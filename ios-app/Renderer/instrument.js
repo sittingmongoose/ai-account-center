@@ -35,6 +35,20 @@ function assembly(centerZ) {
   return {add,geometry,move(on) {moving=on;}};
 }
 
+function gauge() {
+  const {add,geometry}=assembly(depth);
+  for (let i=-5;i<=5;i++) {
+    const x=i*6;
+    const z=22;
+    const height=67;
+    const a=Math.sign(i)*.104;
+    add(new THREE.CylinderGeometry(.45,.45,height,12).rotateZ(-a),2,x+.5*height*Math.sin(a),height*.5*Math.cos(a),z-depth,0);
+    add(new THREE.SphereGeometry(1.48,16,8),0,x,0,z-depth,0);
+    add(new THREE.SphereGeometry(1.19,16,8),2,x+height*Math.sin(a),height*Math.cos(a),z-depth,0);
+  }
+  return geometry();
+}
+
 function hoops() {
   const x=new THREE.Vector3(1,0,0), y=new THREE.Vector3(0,1,0);
   const planes=[new THREE.Vector3(),new THREE.Vector3(),new THREE.Vector3()];
@@ -532,6 +546,8 @@ export function calibrationModel() {
   const {panel,grid,span,opening}=surface();
   const chamber=vault(assembly(0));
   const body=instrumentBody();
+  const sculpture=body.geometry;
+  let marker;
   const wheel=hoops();
   const orbit=new THREE.Vector2();
   panel.material.uniforms.orbit=body.material.uniforms.orbit={value:orbit};
@@ -547,6 +563,8 @@ export function calibrationModel() {
     scene,
     render(output,size,config,eye,rise=1,reference,winding=rise) {
       const smooth=THREE.MathUtils.smootherstep;
+      panel.visible=!config.gauge;
+      body.geometry=config.gauge ? marker??=gauge() : sculpture;
       const seconds=windingTime*.001*winding;
       const swing=-.47+1.04*(1-smooth(seconds,.87,2.61))-.19*(smooth(seconds,1.96,2.88)-smooth(seconds,2.88,3.9));
       const drive=-1.62*(1-smooth(seconds,1.02,3.28))+.28*(smooth(seconds,2.48,3.17)-smooth(seconds,3.17,4.17));
@@ -583,7 +601,7 @@ export function calibrationModel() {
       chamber.material.uniforms.viewer.value.copy(passes[0].camera.position).applyMatrix4(chamber.matrixWorld.clone().invert());
       output.begin(size,passes,true);
       for(const [i,pass] of passes.entries()){
-        chamber.visible=i===0;
+        chamber.visible=i===0 && !config.gauge;
         opening.set(i===0?vaultScale:0,elevation);
         span.set(pass.halfWidthMm,i?-pass.farMm:pass.nearMm,i?-pass.nearMm:pass.farMm);
         output.draw(scene,pass);
@@ -592,6 +610,8 @@ export function calibrationModel() {
       return output.result(rise<1||winding<1);
     },
     dispose() {
+      body.geometry=sculpture;
+      marker?.dispose();
       for(const mesh of [panel,chamber,body]){
         mesh.geometry.dispose();
         mesh.material.dispose();

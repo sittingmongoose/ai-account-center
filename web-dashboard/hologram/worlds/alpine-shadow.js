@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-const width = 416, height = 232;
+const width = 416, height = 232, density = 4, skew = .424, offsetX = 38, offsetZ = 34;
 
 let nativeImprint, nativeLight;
 export function installIceShadows(imprint, light) {
@@ -14,8 +14,8 @@ function imprint({attributes:{position,geology},index}, heights) {
   const u = new Float32Array(position.count), v = new Float32Array(position.count);
   for (let k=0;k<position.count;k++) {
     const x = data[k*3];
-    u[k] = (x+38)*4-.5;
-    v[k] = (data[k*3+2]+.424*x+34)*4-.5;
+    u[k] = (x+offsetX)*density-.5;
+    v[k] = (data[k*3+2]+skew*x+offsetZ)*density-.5;
   }
   for (let i=0;i<index.count;i+=3) {
     const a = faces[i], b = faces[i+1], c = faces[i+2];
@@ -39,6 +39,22 @@ function imprint({attributes:{position,geology},index}, heights) {
   }
 }
 
+function shadowFront(pixels) {
+  const pairs = new Uint16Array(pixels.buffer);
+  let front = -width*skew;
+  for (let j=height-1;j>=0 && j>front;j--) {
+    const end = Math.min(width,(j-front)/skew);
+    for (let i=0;i<end;i++) {
+      const redGreen = pairs[2*(j*width+i)];
+      if (redGreen) {
+        front = Math.max(front,j-skew*i);
+        break;
+      }
+    }
+  }
+  return (front+.5*(1-skew))/density-offsetZ+skew*offsetX;
+}
+
 export function glacierLight(kit) {
   const heights = new Float32Array(width*height);
   let count = 0;
@@ -47,13 +63,13 @@ export function glacierLight(kit) {
     imprint(node.geometry,heights);
     count++;
   });
-  if (!count) return { iceShadow:{ value:null }, iceRise:{ value:0 } };
+  if (!count) return { iceShadow:{ value:null }, iceRise:{ value:0 }, iceFront:{ value:0 } };
   const pixels = new Uint8Array(width*height*4);
   if (!nativeLight?.(heights,pixels)) for (let j=0;j<height;j++) {
     let horizon = 0, caster = 0;
     for (let i=0;i<width;i++) {
       const k = j*width+i;
-      horizon -= .45/4;
+      horizon -= .45/density;
       if (heights[k]>=horizon) {
         horizon = heights[k];
         caster = i;
@@ -70,5 +86,5 @@ export function glacierLight(kit) {
   kit.release?.(()=>map.dispose());
   const iceRise = { value:1 };
   kit.animate(t=>iceRise.value=t);
-  return { iceShadow:{value:map}, iceRise };
+  return { iceShadow:{value:map}, iceRise, iceFront:{value:shadowFront(pixels)} };
 }

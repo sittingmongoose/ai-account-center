@@ -1,0 +1,298 @@
+import * as THREE from 'three';
+import { layers } from '../../web-dashboard/hologram/worlds/crossing.js';
+
+const { cos, max, min, sin, PI } = Math;
+const { smoothstep } = THREE.MathUtils;
+const reach={side:8,front:5.2,lead:36,soft:.6,rim:.5,round:14,ledge:18};
+export const spans={side:16,corner:5,front:28};
+const crests=2*(spans.side+spans.corner)+spans.front+1;
+const steps=60;
+const finer=4;
+const skirt=.7;
+export const hold=.3;
+const facets=2.4;
+const flank=6;
+
+const soil={depth:5.1,cap:.7,wave:.5,beds:.62,stones:.42,course:0,wet:0,vault:0};
+const cuts={
+  skyline:{...soil,colors:[0x364259,0x2f2f39,0x111017,0x4a4650],cap:.8,wave:0,beds:0,stones:.12,vault:9.5},
+  beams:{...soil,colors:[0x9fe2e0,0x0e5866,0x021219,0x8fe3df],cap:.3,wave:.35,wet:1},
+  heat:{...soil,colors:[0xb7daf0,0x0d4670,0x020b17,0x8cc8ee],cap:.3,wave:.5,wet:1},
+  ring:{...soil,colors:[0xe9c78f,0x94602f,0x3f2214,0xd9be93],cap:.9,beds:.5,stones:.3},
+  deck:{...soil,colors:[0x3f4557,0x2a2c39,0x0e0c0f,0x4a4a58],cap:0,wave:0,beds:0,stones:0,course:2.7},
+  columns:{...soil,colors:[0xb9822f,0x3b1f0d,0x170b05,0x7d5f40],cap:.8,beds:.4,stones:.5},
+  stack:{...soil,colors:[0xe8935c,0xa8452a,0x4b1c22,0xe0b283],cap:.5,beds:.9,stones:.1},
+  ribbon:{...soil,colors:[0xf1f7ff,0x7fb0e8,0x1c3560,0xcfe6ff],depth:6,cap:2.2,beds:.5,stones:.12},
+};
+
+function evenly(trail,count,put) {
+  const lengths=[0];
+  trail.forEach((point,i)=>i && lengths.push(lengths[i-1]+point.distanceTo(trail[i-1])));
+  for (let j=0,k=1;j<=count;j++) {
+    const at=lengths.at(-1)*j/count;
+    while (k<trail.length-1 && lengths[k]<at) k++;
+    put(j,trail[k-1].clone().lerp(trail[k],max(0,at-lengths[k-1])/max(1e-6,lengths[k]-lengths[k-1])));
+  }
+}
+
+const cell=3,tall=8;
+const cellAt=(x,z)=>4096*Math.round(x/cell)+Math.round(z/cell);
+function bluffs(root) {
+  const tops=new Map(),spot=new THREE.Vector3(),place=new THREE.Matrix4(),inverse=root.matrixWorld.clone().invert();
+  root.traverse(node=>{
+    if (!node.isMesh || !node.userData.bluff) return;
+    const {position}=node.geometry.attributes;
+    place.multiplyMatrices(inverse,node.matrixWorld);
+    for (let i=0;i<position.count;i++) {
+      const {x,y,z}=spot.fromBufferAttribute(position,i).applyMatrix4(place),key=cellAt(x,z);
+      if (!(tops.get(key)>=y)) tops.set(key,y);
+    }
+  });
+  return tops.size && ((x,z)=>{
+    let top=-Infinity;
+    for (const u of [-cell,0,cell]) for (const v of [-cell,0,cell]) top=max(top,tops.get(cellAt(x+u,z+v)) ?? -Infinity);
+    return top;
+  });
+}
+
+export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,ceiling,height,bluff=()=>-Infinity},out=new Float32Array(3*crests)) {
+  const {side,corner,front}=spans,last=crests-1,{round}=reach,heights=[];
+  const advance=(y,h)=>{
+    const s=(shore*level+h-seat*toward)/(y*level-seat*toward);
+    return (seat*(1-s)-h*toward)/level;
+  };
+  const half=lead=>(halfWidth+reach.side*smoothstep(lead,0,reach.lead))*(seat-lead)/seat;
+  const on=(a,b,h)=>new THREE.Vector3(a,shore-b*toward+h*level,b*level+h*toward);
+  const place=(i,point)=>point.toArray(out,3*i);
+  const foot=-(halfHeight+reach.front),top=advance(ceiling+reach.rim,0),near=-reach.lead;
+  let mean=0,brink=advance(foot,0),lead=brink*level;
+  for (let pass=0;pass<4;pass++) {
+    let sum=0;
+    for (let i=0;i<=front;i++) sum+=heights[i]=height(half(lead)*(2*i/front-1),brink);
+    mean=sum/(front+1);
+    brink=advance(foot,max(mean,max(...heights)-reach.ledge));
+    lead=brink*level+mean*toward;
+  }
+  const edges=[-1,1].map(sign=>{
+    let edge=halfWidth,from,broad=halfWidth+reach.rim;
+    const trail=[];
+    for (let j=0;j<=steps;j++) {
+      const t=j/steps*1.25-.25,b=t<0 ? near+4*t*(near-top) : near+(brink-round-near)*t*t;
+      const land=height(sign*edge,b),rock=bluff(sign*edge,b),stands=on(sign*edge,b,rock).z;
+      if (stands>0) broad=max(broad,halfWidth+reach.side*smoothstep(stands,0,reach.lead));
+      let point=on(sign*edge,b,max(land,stands>0 ? rock : land));
+      if (point.z>0) {
+        if (on(sign*edge,b,land).z>0) from??=b;
+        broad=max(broad,halfWidth+reach.side*smoothstep(point.z,0,reach.lead));
+        edge=max(from===undefined ? 0 : half(lead*(b-from)/(brink-from)),broad*(seat-point.z)/seat);
+        point=on(sign*edge,b,max(height(sign*edge,b),stands>0 ? rock : -Infinity));
+      }
+      trail.push(point.z>0 ? point : point.set(sign*broad,point.y*seat/(seat-point.z),0));
+    }
+    const start=min(steps-1,trail.findLastIndex(({y,z})=>y*seat>=(ceiling+reach.rim)*(seat-z)));
+    evenly(trail.slice(max(0,start)),side,(j,point)=>place(sign<0 ? j : last-j,point));
+    for (let j=1;j<=corner;j++) {
+      const angle=j*PI/2/corner,a=sign*(edge-round*(1-cos(angle))),b=brink-round*(1-sin(angle));
+      place(sign<0 ? side+j : last-side-j,on(a,b,height(a,b)));
+    }
+    return sign*(edge-round);
+  });
+  for (let i=1;i<front;i++) {
+    const a=THREE.MathUtils.lerp(...edges,i/front);
+    heights[i]=height(a,brink);
+    place(side+corner+i,on(a,brink,heights[i]));
+  }
+  return {crest:out,mean,lowest:min(...heights),front:{y:shore-brink*toward+mean*level,z:brink*level+mean*toward}};
+}
+
+const vertexShader=(grip,own='')=>`
+  attribute vec3 spot;
+  uniform mat4 glass,grain;
+  uniform vec3 crest[${crests}];
+  uniform vec4 form,slope,rim,panel;
+  uniform float depthShift;${own}
+  varying vec4 cut;
+  varying vec3 place,over;
+  varying float facing;
+  vec3 ridge(float at) {
+    int k=int(min(floor(at),${(crests-2).toFixed(1)}));
+    float f=at-float(k);
+    vec3 a=crest[max(k-1,0)],b=crest[k],c=crest[k+1],d=crest[min(k+2,${crests-1})];
+    return b+.5*f*(c-a+f*(2.*a-5.*b+4.*c-d+f*(3.*(b-c)+d-a)));
+  }
+  void main() {
+    float row=position.x,front=spot.y,inner=1.-min(row,1.);
+    vec3 at=ridge(spot.x);
+    vec3 axis=vec3(grain[0].x,0.,grain[0].z),here=(grain*vec4(at,1.)).xyz;
+    float aside=sign(spot.z)*step(.001,abs(spot.z));
+    vec2 inland=vec2(slope.y,-slope.x);
+    float lies=(dot(here,normalize(axis))+aside*dot(at.yz-crest[${(crests-1)/2}].yz,inland)*length(axis))*${facets.toFixed(1)};
+    at.yz+=slope.xy*(front*form.z*(1.-inner)*(.5*sin(.41*lies)+.3*sin(1.13*lies+1.7)+.2*sin(2.7*lies+.6)));
+    at.x-=spot.z*inner*(1.-front)*${reach.soft.toFixed(1)}*smoothstep(0.,9.,at.z);
+    at.yz-=vec2(-slope.y,slope.x)*(inner*front*${reach.rim.toFixed(1)});
+    float high=dot(at.yz,slope.xy)-slope.z,deep=high*front*step(1.5,row);
+    at.yz-=slope.xy*deep;
+    vec4 view=viewMatrix*(glass*vec4(at,1.));
+    gl_Position=projectionMatrix*view;
+    vec2 seen=gl_Position.xy/gl_Position.w*vec2(panel.x,panel.z),core=rim.xz-rim.w;
+    vec2 jamb=vec2(aside==0. ? clamp(seen.x,-core.x,core.x) : aside*core.x,front>.001 ? -core.y : max(seen.y,-core.y))+rim.w*vec2(spot.z,-front);
+    float bare=step(.0001,dot(jamb-seen,vec2(spot.z,-front))),sunk=bare*step(2.5,row)*(dot(at.yz,slope.xy)-jamb.y*slope.x)/${flank.toFixed(1)},ahead=at.z;
+    if(bare*row>2.5) {
+      at=vec3(jamb,0.);
+      gl_Position=projectionMatrix*(viewMatrix*(glass*vec4(at,1.)));
+    }
+    gl_Position.xy+=vec2(spot.z,-front)*(${skirt.toFixed(1)}*step(3.5,row)*gl_Position.w);
+    vec3 beside=(viewMatrix*(glass*vec4(spot.z,0.,0.,0.))).xyz;
+    vec3 ray=vec3((gl_Position.xy/gl_Position.w+projectionMatrix[2].xy)/vec2(projectionMatrix[0].x,projectionMatrix[1].y),-1.);
+    float beyond=dot(view.xyz,beside),wall=max(0.,beyond)/max(.000001,dot(ray,beside));
+    float side=step(.00001,beyond)*smoothstep(0.,${reach.lead.toFixed(1)},ahead);
+    float away=min(mix(-view.z,max(wall,-.4*view.z),side),-view.z*(1.-${grip}*step(.5,row)*position.y));
+    gl_Position.z=(projectionMatrix[3][2]/away-projectionMatrix[2][2])*gl_Position.w;
+    gl_Position.z=mix(gl_Position.z,gl_Position.w,depthShift);
+    cut=vec4(lies,deep+sunk,row+(1.-bare)*step(1.5,row)*step(row,2.5),high-deep-sunk);
+    place=at;
+    over=vec3(gl_Position.xy,gl_Position.w);
+    facing=max(front,bare*step(row,1.5));
+  }`;
+
+const fragmentShader=(uniforms,frameInk)=>`
+  uniform vec4 form,bed,rim,panel;
+  uniform vec3 colors[4];
+  uniform float time;
+  uniform ${uniforms};
+  varying vec4 cut;
+  varying vec3 place,over;
+  varying float facing;
+  ${frameInk}
+  float hash(float n) { return fract(sin(n*127.1)*4375.85); }
+  float waver(float x) {
+    float i=floor(x),f=fract(x);
+    return mix(hash(i),hash(i+1.),f*f*(3.-2.*f));
+  }
+  float mottle(vec2 p) {
+    float row=floor(p.y),f=fract(p.y);
+    return mix(waver(p.x+37.*row),waver(p.x+37.*row+37.),f*f*(3.-2.*f));
+  }
+  vec3 ground(float along,float deep,float high) {
+    float level=high*bed.x+1.5*waver(.09*along)+.5*waver(.53*along+7.),layer=floor(level),within=fract(level),kind=hash(layer+3.7);
+    vec3 earth=mix(colors[1],colors[2],smoothstep(0.,16.,deep+3.*waver(.21*along)));
+    earth=mix(earth,mix(colors[0],colors[3],kind),step(.62,kind)*(.16+.5*step(.8,bed.x)));
+    earth*=.78+.4*mottle(vec2(1.3*along,2.6*high))+.22*mottle(vec2(4.7*along,5.3*high));
+    earth*=1.-.38*smoothstep(.7,1.,within)*step(.01,bed.x);
+    vec2 grid=vec2(along/3.1+.5*hash(floor(high/2.1)),high/2.1),cell=floor(grid),off=fract(grid)-.5;
+    float pick=hash(cell.x*1.7+cell.y*9.2);
+    off-=.3*vec2(hash(cell.x+17.*cell.y)-.5,hash(3.*cell.x+5.*cell.y)-.5);
+    float stone=length(off*vec2(1.+pick,1.5+pick));
+    earth*=1.-.45*(1.-smoothstep(.3,.42,length((off+vec2(0.,.07))*vec2(1.+pick,1.5+pick))))*step(pick,bed.y);
+    return mix(earth,colors[3]*(.55+1.3*off.y+.25*pick),(1.-smoothstep(.27,.32,stone))*step(pick,bed.y));
+  }
+  vec3 masonry(float along,float high) {
+    float row=floor(high/bed.z),x=along/(2.3*bed.z)+.5*row+.3*hash(row),block=floor(x)+31.*row;
+    vec2 edge=vec2(.5-abs(fract(x)-.5),.5-abs(fract(high/bed.z)-.5))*vec2(2.3*bed.z,bed.z);
+    float gap=min(edge.x,edge.y);
+    vec3 stone=mix(colors[1],colors[0],hash(block))*(.7+.45*mottle(vec2(1.9*along,2.7*high)));
+    stone*=.86+.34*smoothstep(.55,.95,fract(high/bed.z));
+    return mix(colors[2],stone,smoothstep(.1,.32,gap));
+  }
+  vec3 water(float along,float deep) {
+    float ripple=waver(.55*along+2.2*sin(.5*deep+.35*time)+.3*time),glint=pow(ripple,4.);
+    return mix(colors[1],colors[2],smoothstep(0.,7.,deep))*(.85+.6*ripple)+colors[3]*(.5*glint*(1.-smoothstep(0.,5.,deep)));
+  }
+  void main() {
+    float along=cut.x,deep=cut.y,row=cut.z,high=cut.w;
+    vec2 point=over.xy/over.z*vec2(panel.x,panel.z),q=abs(point)-rim.xz+rim.w;
+    float d=length(max(q,0.))+min(max(q.x,q.y),0.)-rim.w;
+    vec3 shine,graze;
+    lampLight(place.xy,place.z,shine,graze);
+    float cap=form.y*(.72+.56*mix(.5,waver(.37*along),step(.01,form.z)));
+    vec3 face=bed.w>.5 ? water(along,deep) : bed.z>0. ? masonry(along,high) : ground(along,deep,high);
+    face*=1.-.4*exp(-1.1*max(0.,deep-cap))*(1.-bed.w);
+    vec3 crust=colors[0]*(1.-.3*deep/max(.01,cap))*(.86+.28*waver(2.3*along));
+    face=mix(crust,face,smoothstep(cap-.14,cap+.14,deep+1e3*step(cap,.01)));
+    face*=(.6+.4*facing)*(.42+.58*smoothstep(0.,.6*form.x,high))*(1.-.6*smoothstep(form.x,3.*form.x,deep));
+    face*=.86+.3*bounce.rgb+.9*graze/(1.+graze);
+    if(form.w>0.) {
+      float bay=floor(along/form.w),x=(fract(along/form.w)-.5)*form.w,y=high-.7;
+      float arch=max(abs(x)-3.,length(vec2(x,max(0.,y-.4))/vec2(3.,2.4))*3.-3.);
+      vec3 glow=mix(vec3(1.,.56,.17),vec3(.2,.72,.95),step(.76,hash(bay)))*(.5+.5*exp(-.32*x*x))*(1.-.18*y);
+      glow*=1.-.75*(1.-smoothstep(.08,.2,abs(abs(x)-1.05)));
+      face=mix(face,glow,(1.-smoothstep(-.14,.1,arch))*smoothstep(-.05,.1,y));
+      face+=glow*(.16*exp(-1.1*max(0.,arch)));
+    }
+    vec3 lit=colors[0]*(1.05+.3*bounce.rgb+.5*graze/(1.+graze));
+    vec3 dark=frameInk(point,d)*mix(.12,1.,smoothstep(-.25,.2,d));
+    float below=smoothstep(2.95,3.,row);
+    float edge=mix(row*row*(3.-2.*row),row*.8,facing);
+    gl_FragColor=row<1. ? vec4(mix(dark,lit,facing),edge) : vec4(mix(face,dark,below),1.);
+  }`;
+
+function ribbon(gripping=false) {
+  const {side,corner,front}=spans,rows=5,position=[],spot=[],index=[];
+  let last=0;
+  for (let i=0;i<=finer*(crests-1);i++) {
+    const at=i/finer,left=at<(crests-1)/2,from=left ? at : crests-1-at;
+    const angle=Math.min(1,max(0,(from-side)/corner))*PI/2,grip=smoothstep(from-side,-3,1);
+    for (let row=0;row<rows;row++) {
+      const v=position.length/3;
+      position.push(row,grip,0);
+      spot.push(at,sin(angle),(left ? -1 : 1)*cos(angle));
+      if (i && row && (!gripping || last || grip)) index.push(v-rows-1,v-1,v-rows,v-rows,v-1,v);
+    }
+    last=grip;
+  }
+  const geometry=new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(position,3));
+  geometry.setAttribute('spot',new THREE.Float32BufferAttribute(spot,3));
+  geometry.setIndex(index);
+  return geometry;
+}
+
+const raw=hex=>[16,8,0].map(shift=>(hex>>shift & 255)/255);
+
+export function frontEdge({uniforms:shared,names,frameInk}) {
+  const crest=new Float32Array(3*crests),grain=new THREE.Matrix4();
+  const uniforms={...shared,glass:{value:new THREE.Matrix4()},grain:{value:grain},crest:{value:crest},slope:{value:new THREE.Vector4()},
+    form:{value:new THREE.Vector4()},bed:{value:new THREE.Vector4()},colors:{value:Array.from({length:4},()=>new THREE.Vector3())},time:{value:0},depthShift:{value:0}};
+  const band=ribbon(true);
+  function strip(name,renderOrder,geometry,material) {
+    const sheet=new THREE.Mesh(geometry,new THREE.ShaderMaterial({...material,transparent:true,depthFunc:THREE.AlwaysDepth,side:THREE.DoubleSide,forceSinglePass:true}));
+    return Object.assign(sheet,{name,renderOrder,frustumCulled:false,raycast(){}});
+  }
+  const gate=(name,order,grip)=>strip(name,order,band,{uniforms:{...uniforms,grip:{value:grip}},vertexShader:vertexShader('grip','\n  uniform float grip;'),fragmentShader:'void main() { gl_FragColor=vec4(0.); }'});
+  const mesh=strip('Glass shoreline',layers.shoreline,ribbon(),{uniforms,vertexShader:vertexShader(hold.toFixed(2)),fragmentShader:fragmentShader(names,frameInk)});
+  mesh.visible=false;
+  mesh.add(gate('Glass shoreline released',layers.released,0),gate('Glass shoreline held again',layers.heldAgain,hold));
+  const up=new THREE.Vector3(),turn=new THREE.Quaternion(),spot=new THREE.Vector3(),traced=[];
+  let front,rocks,owner;
+  function update(pass,glass,rig) {
+    const {depth,cap,wave,beds,stones,course,wet,vault,colors}=cuts[rig.kind] ?? cuts.columns,{relief}=rig.phase ?? {};
+    up.set(0,1,0).applyQuaternion(turn.copy(pass.camera.quaternion).invert());
+    grain.copy(rig.root.matrixWorld).invert().multiply(glass);
+    uniforms.glass.value.copy(glass);
+    uniforms.time.value=rig.phase?.time?.value ?? 0;
+    uniforms.depthShift.value=rig.phase?.depthShift ?? 0;
+    const {x:halfWidth,z:halfHeight}=shared.rim.value,{shore}=pass,seat=(pass.seatDepth ?? pass.glassDistance)/pass.unitsPerMm;
+    const state=[rig,relief,up.y,up.z,shore,seat,halfWidth,halfHeight,...grain.elements];
+    if (state.every((value,i)=>value===traced[i])) return front;
+    traced.splice(0,traced.length,...state);
+    const scale=spot.setFromMatrixColumn(grain,0).length();
+    if (owner!==rig) { owner=rig; rocks=bluffs(rig.root); }
+    const bluff=rocks && ((a,b)=>{
+      const {x,y,z}=spot.set(a,shore-b*up.z,b*up.y).applyMatrix4(grain);
+      const top=rocks(x,z);
+      return top>(relief?.(x,z) ?? 0)+tall ? (top-y)/scale : -Infinity;
+    });
+    const height=(a,b)=>{
+      if (!relief) return 0;
+      const {x,y,z}=spot.set(a,shore-b*up.z,b*up.y).applyMatrix4(grain);
+      return (relief(x,z)-y)/scale;
+    };
+    const {mean,lowest,front:stands}=landCrest({rise:[up.y,up.z],shore,seat,halfWidth,halfHeight,ceiling:pass.farMm,height,...rocks && {bluff}},crest);
+    uniforms.slope.value.set(up.y,up.z,shore*up.y+min(mean-depth,lowest-.4*depth),0);
+    uniforms.form.value.set(depth,cap,wave,vault);
+    uniforms.bed.value.set(beds,stones,course,wet);
+    colors.forEach((hex,i)=>uniforms.colors.value[i].set(...raw(hex)));
+    return front=stands;
+  }
+  return {mesh,update};
+}

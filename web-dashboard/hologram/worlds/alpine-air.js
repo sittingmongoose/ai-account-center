@@ -1,4 +1,20 @@
+import { flightPeriod, flightPhase } from './rescue-clock.js';
 import { rescueCraft } from './alpine-rescue.js';
+
+export const rotorTurns=232;
+export const rotorSweep=`
+  float sweptBlade(float x,float halfBlade) {
+    const float period=1.5707963;
+    float k=floor(x/period), u=x-k*period;
+    return 2.*halfBlade*k+min(u,halfBlade)+max(0.,u-period+halfBlade);
+  }
+  float rotorCover(float angle,float radius,float window) {
+    float halfBlade=min(.7853982,.04/max(radius,.14));
+    float h=max(window,.0001);
+    float x=angle+.018+.031*smoothstep(.7,1.,radius);
+    return (sweptBlade(x+h,halfBlade)-sweptBlade(x-h,halfBlade))/(2.*h);
+  }
+`;
 
 const glasshouse=`
   float panel(vec2 d,float r) {
@@ -22,6 +38,7 @@ const avionics=`
 `;
 
 const common=`
+  ${rotorSweep}
   ${avionics}
   ${glasshouse}
   vec3 sheen(vec3 n,vec3 v,float gloss){
@@ -157,14 +174,9 @@ const windshield=`
       float radius=length(r)/R;
       if(radius>1. || radius<.1)discard;
       float angle=atan(r.y,r.x)-(mainBlade?spins.x+.45:spins.y+.785398);
-      angle+=mainBlade?.018+.031*smoothstep(.7,1.,radius):.0;
-      float phase=abs(fract(angle*.63661977+.5)-.5)*1.5707963;
       float tip=smoothstep(mainBlade?.901:.83,mainBlade?.937:.891,radius);
-      float chord=mainBlade?.04:.049;
-      float spread=mainBlade?.142:.81;
-      float dr=chord/max(radius,.14);
-      float arc=min(2.*min(spread,dr),max(.0,spread+dr-phase))/(2.*spread);
-      alpha=(mainBlade?mix(.009,arc,.97):dr*1.2732)*(.90+.1*tip);
+      float dr=.049/max(radius,.14);
+      alpha=(mainBlade?mix(.009,rotorCover(angle,radius,.142),.97):dr*1.2732)*(.90+.1*tip);
       rgb=mix(vec3(.009,.014,.026),vec3(1.56,.721,.036),tip);
     }
     gl_FragColor=vec4(rgb,alpha);
@@ -188,7 +200,8 @@ const overflight = [
   [-53.8, 25, 18.6],
   [-35.84, 23.43, 34.41],
 ];
-export const flightPeriod = 42;
+export { flightPeriod };
+export const hullScale = 1.225;
 export function mountainRescue(THREE, kit, light) {
   const get = THREE.scenerySet('rescue', () =>
     rescueCraft(THREE),
@@ -211,6 +224,7 @@ export function mountainRescue(THREE, kit, light) {
         uniforms,
         side: THREE.DoubleSide,
         transparent: true,
+        blending: glass ? THREE.NormalBlending : THREE.NoBlending,
         forceSinglePass: true,
         depthWrite: !glass,
       }),
@@ -242,16 +256,12 @@ export function mountainRescue(THREE, kit, light) {
     lightDirection = new THREE.Vector3();
   const air = { value: Array.from({ length: 4 }, () => new THREE.Vector4()) };
   const [hull, nose, mast, apron] = air.value;
-  const { sin, cos, PI } = Math;
+  const { sin, PI } = Math;
   const wrap = (t) => t - Math.floor(t);
-  function tick(seconds) {
-    const t = seconds / flightPeriod;
-    const a = (t - 0.18) * 2 * PI;
-    const easing = 0.59 * sin(a) + 0.142 * sin(2 * a) + 0.027 * sin(3 * a);
-    const velocity = 1 - 0.59 * cos(a) - 0.284 * cos(2 * a) - 0.081 * cos(3 * a);
-    const braking = 0.59 * sin(a) + 0.568 * sin(2 * a) + 0.243 * sin(3 * a);
-    const u = wrap(0.097 + t - 0.18 - easing / (2 * PI));
-    const p = outer.position;
+  const derivatives = {};
+  function pose(seconds,p) {
+    const u = wrap(flightPhase(seconds,derivatives));
+    const { t, a, velocity, braking } = derivatives;
     route.getPointAt(u, p);
     route.getPointAt(wrap(u + 0.0175), ahead);
     route.getPointAt(wrap(u - 0.0175), aft);
@@ -271,21 +281,33 @@ export function mountainRescue(THREE, kit, light) {
       .makeBasis(forward, zenith, side)
       .multiply(bank.makeRotationX(tilting))
       .multiply(lift.makeRotationZ(nod));
-    outer.quaternion.setFromRotationMatrix(heading).normalize();
+    p.y += 0.256 * sin(9 * a + 0.221) + 0.099 * sin(23 * a);
+    p.z += kit.phase?.heroStep ?? 0;
+    return heading;
+  }
+  let angle = 0;
+  function tick(seconds) {
+    const t = seconds / flightPeriod;
+    outer.quaternion.setFromRotationMatrix(pose(seconds,outer.position)).normalize();
+    outer.scale.setScalar(hullScale);
+    angle = wrap(t * rotorTurns) * 2 * PI;
+    uniforms.spins.value.set(angle, wrap(t * 1233) * 2 * PI);
+    relay();
+  }
+  function relay() {
+    const p = outer.position;
     const enter = THREE.MathUtils.smootherstep(light.reveal.value, 0.02, 0.78);
     outer.visible = enter > 0;
-    outer.scale.setScalar(1.225 * enter);
-    p.y += 0.256 * sin(9 * a + 0.221) + 0.099 * sin(23 * a) + 7 * (1 - enter);
+    outer.scale.multiplyScalar(enter);
+    p.y += 7 * (1 - enter);
     const sun = light.sunrise.value;
     lightDirection.set(-0.85, 0.36 + 0.05 * sun, 0.33 + 0.06 * sun).normalize();
     axes.copy(outer.quaternion).conjugate();
     uniforms.sunAxis.value.copy(lightDirection).applyQuaternion(axes);
     uniforms.skyAxis.value.copy(zenith).applyQuaternion(axes);
-    const angle = wrap(t * 232) * 2 * PI,
-      tail = wrap(t * 1233) * 2 * PI;
-    uniforms.spins.value.set(angle, tail);
     const moving = kit.phase?.enabled !== false;
     uniforms.blur.value = moving ? 1 : 0;
+    heading.makeRotationFromQuaternion(outer.quaternion);
     east.setFromMatrixColumn(heading, 0);
     side.setFromMatrixColumn(heading, 1);
     hull.set(p.x, p.y, p.z, outer.scale.x);
@@ -295,7 +317,9 @@ export function mountainRescue(THREE, kit, light) {
   tick(0);
   return {
     plane: outer,
+    circuit: { period: flightPeriod, pose },
     tick,
+    relay,
     air,
     receive(group) {
       apron.set(group.scale.y, group.position.y, 0, 0);

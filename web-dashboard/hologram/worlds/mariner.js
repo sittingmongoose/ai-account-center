@@ -1,3 +1,4 @@
+import { faceWindow, keepInWindow } from './scene-view.js';
 import * as THREE from 'three';
 import { hourMark } from '../guides.js';
 import { hourPosition } from './hour-glass.js';
@@ -60,7 +61,7 @@ function needle(light,reach) {
   shape.setIndex(index);
   shape.computeVertexNormals();
   const mesh=new THREE.Mesh(shape,new THREE.ShaderMaterial({
-    side: THREE.DoubleSide, uniforms:{day:light.daylight,clock:light.seconds,reach},
+    side: THREE.FrontSide, uniforms:{day:light.daylight,clock:light.seconds,reach},
     vertexShader: `
       varying vec3 facet; varying vec2 finish;
       attribute float brass;
@@ -82,7 +83,7 @@ function needle(light,reach) {
         vec3 n=normalize(facet);
         float sheen=pow(max(0.,dot(n,normalize(vec3(.34,.86,.41)))),8.);
         float flash=1.-smoothstep(.0,.18,abs(sweep-finish.x));
-        float tone=abs(finish.y);
+        float tone=min(1.,abs(finish.y));
         float gleam=finish.y<0.?.31*sheen:2.28*flash+.47;
         vec3 c=vec3(.044,.021,.007)+vec3(1.,.47,.114)*(tone*(1.75+day+gleam)+.54*sheen);
         c+=vec3(.96,.71,.34)*pow(tone,5.);
@@ -100,7 +101,19 @@ function needle(light,reach) {
   return mesh;
 }
 
-export function mariner(kit,light,first) {
+const facing=new THREE.Quaternion(), toTick=new THREE.Vector3(), toSign=new THREE.Vector3();
+
+function clearance(eye,tick,sign) {
+  facing.copy(sign.quaternion).invert();
+  toTick.copy(tick.position).sub(eye).applyQuaternion(facing);
+  toSign.copy(sign.position).sub(eye).applyQuaternion(facing);
+  const near=toSign.z/toTick.z, a=tick.geometry.parameters, b=sign.geometry.parameters;
+  const across=Math.abs(toTick.x*near-toSign.x)-(a.width*tick.scale.x*near+b.width*sign.scale.x)/2;
+  const along=Math.abs(toTick.y*near-toSign.y)-(a.height*tick.scale.x*near+b.height*sign.scale.x)/2;
+  return Math.max(across,along)/(a.height*tick.scale.x*near);
+}
+
+export function mariner(kit,light,first,ticks=[]) {
   const reach={value:0};
   const hand=needle(light,reach);
   kit.root.add(hand);
@@ -146,7 +159,10 @@ export function mariner(kit,light,first) {
       kit.readout?.(point,up);
       sign.position.copy(point);
       sign.scale.setScalar(kit.phase.folded ? 1.45 : 1);
-      sign.quaternion.setFromRotationMatrix(pose.lookAt(eye,point,up));
+      if (!keepInWindow(kit,sign,sign.geometry.parameters) && !faceWindow(kit,sign)) sign.quaternion.setFromRotationMatrix(pose.lookAt(eye,point,up));
+    }
+    for (const tick of ticks) {
+      tick.material.opacity=sign?.visible ? THREE.MathUtils.smoothstep(clearance(eye,tick,sign),0,.3) : 1;
     }
   });
   kit.animate(t=>{ progress=t; place(); });

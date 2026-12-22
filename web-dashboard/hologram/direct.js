@@ -6,19 +6,27 @@ const mix = (a, b, blend) => a + (b - a) * blend;
 const near = (a, b) => Math.abs(a - b) < 0.0002;
 const stopAt = (from, to, k) => near(from, to) ? to : mix(from, to, k);
 
+function gestureElapsed(start, end) {
+  if (!Number.isFinite(start.capturedAt) || !Number.isFinite(end.capturedAt)) return end.time - start.time;
+  return end.capturedAt >= start.capturedAt ? end.capturedAt - start.capturedAt : NaN;
+}
+
 function velocity(window, point) {
-  while (window.length && point.time - window[0].time > 205) window.shift();
+  const previous = window.at(-1);
+  if (previous && (Number.isFinite(previous.capturedAt) !== Number.isFinite(point.capturedAt)
+      || point.capturedAt <= previous.capturedAt)) window.length = 0;
+  while (window.length && gestureElapsed(window[0], point) > 205) window.shift();
   window.push(point);
   let peak = 0, direction = 0, steps = 0;
   for (let i = window.length - 2; i >= 0; i--) {
     const first = window[i], next = window[i + 1];
     const step = next.x - first.x;
-    if (Math.abs(step) > Math.min(0.016, (next.time - first.time) * 0.00032)) {
+    if (Math.abs(step) > Math.min(0.016, gestureElapsed(first, next) * 0.00032)) {
       if (direction && direction !== Math.sign(step)) break;
       direction = Math.sign(step);
       steps++;
-    } else if (!steps && point.time - first.time >= 42) break;
-    const elapsed = point.time - first.time;
+    } else if (!steps && gestureElapsed(first, point) >= 42) break;
+    const elapsed = gestureElapsed(first, point);
     const dx = point.x - first.x;
     if (elapsed < 48 || steps < 2 || Math.abs(dx) < 0.115 || Math.abs(dx) < 1.65 * Math.abs(point.y - first.y)) continue;
     const speed = dx * 1000 / elapsed;
@@ -81,15 +89,15 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
     changed();
   }
 
-  function release(time, cancelled = false) {
+  function release(time, cancelled = false, ending = { time }) {
     const prior = hand;
     hand = null;
     targetLift = 0;
     if (!prior) return;
     if (prior.kind === 'pair') expand(targetSpread >= 0.46);
     if (!cancelled && prior.kind === 'pinch') {
-      if (prior.aimed && !prior.moved && time - prior.start.time < 395) touchAt(prior.aimed, time);
-      if (prior.moved && time - prior.last.time < 245 && Math.abs(prior.velocity) >= 0.82) {
+      if (prior.aimed && !prior.moved && gestureElapsed(prior.start, ending) < 395) touchAt(prior.aimed, time);
+      if (prior.moved && gestureElapsed(prior.last, ending) < 245 && Math.abs(prior.velocity) >= 0.82) {
         rotate(prior.velocity, time);
       }
     }
@@ -99,7 +107,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
 
   function accept(kind, data, touch = false) {
     const { time } = data;
-    if (kind === 'release' || kind === 'cancel') return release(time, kind === 'cancel');
+    if (kind === 'release' || kind === 'cancel') return release(time, kind === 'cancel', data);
     const pointer = cursor(data, touch);
     if (kind === 'tap') {
       if (time > cooldown) touchAt(pointer, time);
@@ -108,8 +116,8 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
     if (hand && time - hand.last.time > 365) release(time, true);
     if (hand?.kind !== kind) {
       const aimed = !touch && kind === 'pinch' && hand?.kind === 'point' && !hand.fired
-        && time - hand.start.time >= 150 && distance(hand.last, data) < 0.13 ? hand.pointer : null;
-      if (hand) release(time, hand.kind === 'pair' || kind === 'pair');
+        && gestureElapsed(hand.start, data) >= 150 && distance(hand.last, data) < 0.13 ? hand.pointer : null;
+      if (hand) release(time, hand.kind === 'pair' || kind === 'pair', data);
       if (kind !== 'point') {
         if (returnFlight?.flick) cancelGestures?.();
         resting = returnFlight = null;

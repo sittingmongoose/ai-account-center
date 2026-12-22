@@ -37,6 +37,10 @@ function scree(draw,sides) {
   return geometry;
 }
 
+export function runnel(x) {
+  return 8.17+.55*sin(.23*x);
+}
+
 export function arroyo(x) {
   return 21.7+2.7*sin(.139*x)+1.27*sin(.32*x+.56)+.077*x;
 }
@@ -48,6 +52,33 @@ export function thicket(draw,ground) {
     traits.push(u,v,tone);
     return positions.push(x,y,z)/3-1;
   }
+  function footing(x,z,accept) {
+    for(let ring=0;ring<=56;ring++) {
+      const count=Math.max(1,6*ring);
+      for(let step=0;step<count;step++) {
+        const a=2*PI*step/count,dx=ring*.25*cos(a),dz=ring*.25*sin(a);
+        if(accept(x+dx,z+dz,ground(x+dx,z+dz))) return;
+      }
+    }
+    throw new Error('No exposed footing below the canyon sightline');
+  }
+  function visible(x,y,z) {
+    return y+.002<.31*Math.hypot(Math.max(0,Math.abs(x)-36),Math.max(0,Math.abs(z)-14));
+  }
+  function placePlant(first,x,z,y) {
+    footing(x,z,(a,b,h)=>{
+      const dx=a-x,dy=h-y,dz=b-z;
+      for(let i=first;i<positions.length;i+=3) {
+        if(!visible(positions[i]+dx,positions[i+1]+dy,positions[i+2]+dz)) return false;
+      }
+      for(let i=first;i<positions.length;i+=3) {
+        positions[i]+=dx;
+        positions[i+1]+=dy;
+        positions[i+2]+=dz;
+      }
+      return true;
+    });
+  }
   function stoneAt(x,z,size,large) {
     const height = size*(.36+.76*draw());
     const depth = size*(.56+.53*draw());
@@ -57,7 +88,7 @@ export function thicket(draw,ground) {
     stone[+large].push(matrix);
   }
   function saguaro(x,z,h,angle,arms) {
-    const y = ground(x,z)-.077;
+    const first=positions.length,base=ground(x,z),y=base-.077;
     function branch(turn,path) {
       const c = cos(turn), s = sin(turn);
       const sides = 10;
@@ -87,10 +118,30 @@ export function thicket(draw,ground) {
         [u*.81,v+.048,.04],[u*.97,v+.091,.039],[u,top-.064,.041],
         [u+.007,top-.029,.034],[u+.009,top-.008,.022],[u+.009,top,0]]);
     }
+    placePlant(first,x,z,base);
   }
-  function yucca(x,z,h) {
-    const y = ground(x,z)-.063*h;
+  function yucca(x,z,h,spike) {
+    const first=positions.length,base=ground(x,z),y=base-.063*h;
     const root = point(x,y,z,0,0,1);
+    if (spike) {
+      const stem = [], turn = x+z;
+      const foot=point(x,y,z,0,0,4);
+      for (let j=0;j<3;j++) {
+        const a=turn+2*PI*j/3;
+        stem.push(point(x+h*(.084+.042*cos(a)),y+1.26*h,z+.042*h*sin(a),0,.63,4));
+      }
+      const tip = point(x+.23*h,y+2.05*h,z-.08*h,0,1,4);
+      for (let j=0;j<3;j++) {
+        const a=stem[j],b=stem[(j+1)%3];
+        indices.push(foot,a,b,b,a,tip);
+      }
+      for (let j=0;j<5;j++) {
+        const a=turn+2*PI*j/5, s=.28-.027*j;
+        const bud=point(x+h*(.15+s*cos(a)),y+h*(1.45+.12*j),z+h*(s*sin(a)-.05),1,1,4);
+        const lip=point(x+h*(.15+s*cos(a+.54)),y+h*(1.35+.12*j),z+h*(s*sin(a+.54)-.05),1,.77,4);
+        indices.push(stem[j%3],bud,lip,lip,bud,tip);
+      }
+    }
     for (let j=0;j<17;j++) {
       const a = 2.39996*j+.4*draw(), c = cos(a), s = sin(a);
       const rank = (j+.31*draw())/17;
@@ -110,6 +161,7 @@ export function thicket(draw,ground) {
       const b0 = blade(.71,-1,.043), b1 = blade(.71,1,.043);
       indices.push(root,a0,a1,a0,b0,b1,a0,b1,a1,b0,blade(1,0,0),b1);
     }
+    placePlant(first,x,z,base);
   }
   function tumbleweed(x,z,r) {
     const y = ground(x,z);
@@ -119,7 +171,9 @@ export function thicket(draw,ground) {
       const rise = .81+.95*draw();
       function twig(t,u,w) {
         const d = reach*(t+.27*sin(t*PI*1.49));
-        return point(x+r*(d*c-u*s),y+r*(t*rise+w),z+r*(d*s+u*c),u,t,3);
+        const px=x+r*(d*c-u*s),pz=z+r*(d*s+u*c);
+        const base=t<=0 ? Math.min(y,ground(px,pz)) : y;
+        return point(px,base+r*(t*rise+w),pz,u,t,3);
       }
       let left = twig(-.041,-.027,0), right = twig(-.041,.027,0);
       for (let i=1;i<=4;i++) {
@@ -136,12 +190,11 @@ export function thicket(draw,ground) {
     [-21,29,3.4,3],[25,32,3.9,2],[28,33,2.3,1],[-46,-12,2.6,2],
     [-34,-33,4.7,2],[-10,-28,3.2,1],[18,-30,3.8,3],[42,-25,2.8,2],
   ]) {
-    const h = Math.min(height,.29*(Math.abs(z)>14 ? Math.abs(z)-15 : Math.abs(x)-37)-ground(x,z));
-    saguaro(x,z,h,draw()-.72,arms);
+    saguaro(x,z,height,draw()-.72,arms);
     yucca(x+1.1,z+.41,.88);
     stoneAt(x-.61,z+.1,.67,true);
   }
-  for (const [x,z,r] of [[-12,23,.66],[10,20,.5],[18,26,.77],[-25,-22,.78],[29,-27,.91]]) {
+  for (const [x,z,r] of [[-12,22.3,.66],[10,23.5,.5],[18,23.6,.77],[-25,-22,.78],[29,-27,.91]]) {
     tumbleweed(x,z,r);
   }
   for (let i=0;i<42;i++) {
@@ -157,20 +210,37 @@ export function thicket(draw,ground) {
   }
   for (let i=0;i<76;i++) {
     const x = draw()*71-35.5;
-    const z = 8.17+.55*sin(.23*x)+.72*(draw()-.5);
-    stoneAt(x,z,.052+.108*draw()**2,false);
+    const z = runnel(x)+.72*(draw()-.5);
+    const chip = draw();
+    const scour = THREE.MathUtils.smoothstep(-ground(x,z),.55,1.24);
+    stoneAt(x,z,.052+.108*chip**2+.37*scour*chip**5,false);
   }
   const rocks = stone.map((sites,i)=>({sites,shape:scree(draw,5+3*i)}));
-  for (const [x,z,h] of [
-    [-15,35,1.23],[-13.8,34.6,.68],[11,26.8,.87],[34.5,36,1.12],
-    [-8.6,47.2,1.46],[-7.2,47.5,.82],[-6.4,47.1,.42],
-    [31,54,1.16],[32.4,53.6,.71],[34.6,55,.46],
+  for (const [x,z,h,bloom] of [
+    [-15,35,1.23,true],[-13.8,34.6,.68],[11,32.5,.87,true],[34.5,36,1.12],
+    [-8.6,47.2,1.46,true],[-7.2,47.5,.82],[-6.4,47.1,.42],
+    [31,54,1.16,true],[32.4,53.6,.71],[34.6,55,.46],
   ]) {
-    yucca(x,z,h);
+    yucca(x,z,h,bloom);
     if (z<37) {
       stoneAt(x+.66*h,z-.23,.47*h,false);
       stoneAt(x+1.63*h,z+.36,.26*h,false);
       stoneAt(x-1.32*h,z-.39,.19*h,false);
+    }
+  }
+  const pointOnStone=new THREE.Vector3();
+  for(const {sites,shape} of rocks) {
+    const {position}=shape.attributes;
+    for(const site of sites) {
+      const m=site.elements;
+      footing(m[12],m[14],(a,b,h)=>{
+        site.setPosition(a,h-.073*m[5],b);
+        for(let i=0;i<position.count;i++) {
+          const {x,y,z}=pointOnStone.fromBufferAttribute(position,i).applyMatrix4(site);
+          if(!visible(x,y,z) || Math.abs(x+y*.86/.46)>52 || Math.abs(z+y*.55/.46)>40) return false;
+        }
+        return true;
+      });
     }
   }
   const geometry = new THREE.BufferGeometry();
@@ -198,7 +268,8 @@ export const brushFragment = `
   void main() {
     vec3 N = normalize(n);
     float speck = texture2D(grain,(p.xz+p.y)*.12).r;
-    float light = max(0.,dot(N,sun));
+    float nds = dot(N,sun);
+    float light = max(0.,nds);
     float bloom = 0.;
     vec3 color;
     if (leaf.z<.5) {
@@ -209,8 +280,12 @@ export const brushFragment = `
       color = mix(vec3(.072,.105,.039),vec3(.195,.277,.074),leaf.y);
       color *= 1.+(ridge-.5)*relief*.74;
       bloom = .72*spine*relief;
+    } else if (leaf.z>3.5) {
+      light = abs(nds);
+      color = mix(vec3(.18,.124,.035),vec3(.975,.453,.133),leaf.x);
+      bloom = leaf.x*(.36+.46*speck);
     } else {
-      light = abs(dot(N,sun));
+      light = abs(nds);
       float tip = smoothstep(.31,1.,leaf.y);
       float margin = smoothstep(.65,.98,abs(leaf.x));
       float dry = smoothstep(.21,.94,tip*(2.-leaf.z)+.16*speck);
@@ -219,7 +294,11 @@ export const brushFragment = `
       color *= .84+.37*speck+.22*margin;
       bloom = tip*(.14+.23*speck+.27*margin);
     }
-    float shade = max(max(mesaShade(p,.5),sceneShade(p+.14*sun)),passingShade(p));
+    float shade = mesaShade(p,.5);
+    if (shade<1.) shade = max(shade,sceneShade(p+.14*sun,0.));
+    if (shade<.8) shade = max(shade,hawkShade(p));
+    if (shade<.72) shade = max(shade,passingShade(p));
+    if (shade<1.) shade = max(shade,surveyShade(p).x);
     color *= (vec3(.38,.43,.59)+vec3(2.8,1.83,.85)*light*(1.-shade))*(.54+.46*smoothstep(0.,.39,leaf.y));
     color += vec3(1.,.56,.16)*bloom*(1.-shade);
     gl_FragColor = vec4(desertAir(color,p),1.);

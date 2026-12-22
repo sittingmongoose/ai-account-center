@@ -6,11 +6,13 @@ const {cos,sin,PI}=Math;
 function quarter(THREE){
   let seed=5927;
   const random=()=> (seed=seed*16807%2147483647)/2147483647;
-  const positions=[],indices=[],finish=[],coords=[];
+  const positions=[],indices=[],finish=[],coords=[],lots=[];
+  let center;
   function face(kind,tone,points,uv){
     const first=positions.length/3;
     for(const [i,p] of points.entries()){
       positions.push(...p);
+      lots.push(center?.[0]??p[0],center?.[1]??p[2]);
       finish.push(kind,tone,0);
       coords.push(...(uv?.[i]??[+(i===1||i===2),+(i>1)]));
       if(i>1) indices.push(first,first+i-1,first+i);
@@ -47,6 +49,7 @@ function quarter(THREE){
     const a=degrees*PI/180,r=radius+jitter*(random()-.5);
     seed=712+Math.floor(degrees*15337+radius*7351);
     const [x,,z]=polar(a,r,0);
+    center=[x,z];
     const y=r<105?0:Math.max(hill(a,r),grade([x,0,z]));
     const angle=a+(random()-.5)*(tiers?.95:.54);
     const point=(u,h,v)=>[x+u*cos(angle)-v*sin(angle),y+h,z+u*sin(angle)+v*cos(angle)];
@@ -262,7 +265,7 @@ function quarter(THREE){
   for(let i=0;i<21;i++) lot(39+14*i,132,0,9,terraces[i]);
   for(let i=0;i<27;i++) lot(35+10.72*i,176,i===14?4:i===5||i===22?3:0,9,i===13?[-3,11]:null);
   const geometry=new THREE.BufferGeometry();
-  for(const [name,data,size] of [['position',positions,3],['finish',finish,3],['uv',coords,2]])
+  for(const [name,data,size] of [['position',positions,3],['finish',finish,3],['uv',coords,2],['lotCenter',lots,2]])
     geometry.setAttribute(name,new THREE.Float32BufferAttribute(data,size));
   geometry.setIndex(indices);
   return geometry;
@@ -409,8 +412,8 @@ export function neighborhood(THREE,kit,street){
       cool:{value:kit.style==='holographic'?1:0}},
     vertexShader:street.perspective+`
       attribute vec3 finish;
+      attribute vec2 lotCenter;
       uniform float clock;
-      uniform vec3 viewer;
       varying vec3 p,paint;
       varying vec2 q;
       void main(){
@@ -428,8 +431,12 @@ export function neighborhood(THREE,kit,street){
           p.xz+=vec2(.88,.38)*breeze;
           if(finish.x<4.5) p.y+=.08*uv.y*sway*tremor;
         }
-        vec2 axis=vista.z>0.?vista.xy:-viewer.xz/max(.01,length(viewer.xz));
-        float distanceBack=dot(axis,p.xz);
+        vec2 axis=vista.xy;
+        float distanceBack=dot(axis,vista.z>0.?lotCenter:p.xz);
+        if(vista.z>0. && finish.x!=${slope}. && distanceBack<=0.){
+          gl_Position=vec4(2.,0.,0.,1.);
+          return;
+        }
         p.y=mix(-1.,p.y,smoothstep(0.,48.,distanceBack));
         gl_Position=projectionMatrix*modelViewMatrix*street(p);
         ${street.depth}

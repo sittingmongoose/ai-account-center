@@ -1,3 +1,5 @@
+export const moonward='vec3(-.77,.72,.33)';
+
 export const capeShadow=`
   uniform highp vec4 castAxis,castShape;
   uniform highp vec2 castShift;

@@ -1,13 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { displayHighlights } from '../hologram/highlights.js';
 import { headroom } from '../hologram/headroom.js';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
 function fixture(t) {
+  const buffers = globalThis.GPUBufferUsage;
+  globalThis.GPUBufferUsage = { COPY_DST: 8, UNIFORM: 64 };
   const usage = globalThis.GPUTextureUsage;
   globalThis.GPUTextureUsage = { COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 16 };
   t.after(() => {
+    if (buffers) globalThis.GPUBufferUsage = buffers;
+    else delete globalThis.GPUBufferUsage;
     if (usage) globalThis.GPUTextureUsage = usage;
     else delete globalThis.GPUTextureUsage;
   });
@@ -44,12 +49,20 @@ function fixture(t) {
       textures.push(texture);
       return texture;
     },
-    createBindGroup: ({ entries }) => entries[0].resource,
+    createBuffer(options) {
+      this.range = { ...options, destroy() { this.destroyed = true; } };
+      return this.range;
+    },
+    createBindGroup({ entries }) {
+      this.rangeBinding = entries.find(item => item.binding === 1)?.resource.buffer;
+      return entries[0].resource;
+    },
     createCommandEncoder: () => ({
       beginRenderPass: () => pass,
       finish: () => 'command',
     }),
     queue: {
+      writeBuffer() {},
       copyExternalImageToTexture(...args) { copies.push(args); },
       submit() {},
       async onSubmittedWorkDone() {},
@@ -229,4 +242,74 @@ test('shader preserves the calibrated linear signal through extended sRGB output
   assert.ok(Math.abs(ramp[255] - 8) < 1e-6);
   assert.match(device.shader, /pixel\.rgb \/ pixel\.a/);
   assert.match(device.shader, /expand\(rgb\.b\)\) \* pixel\.a, pixel\.a/);
+});
+
+test('each extended frame uses the active display limit and retires its range buffer', async t => {
+  const { hdr, canvas, device, textures, pass } = fixture(t);
+  const writes = [], copies = [];
+  const copy = device.queue.copyExternalImageToTexture;
+  device.queue.copyExternalImageToTexture = (...args) => {
+    copies.push(writes.at(-1));
+    copy(...args);
+  };
+  device.queue.writeBuffer = (buffer, offset, data) => {
+    assert.equal(buffer, device.range);
+    assert.equal(offset, 0);
+    assert.equal(data.byteLength, buffer.size);
+    writes.push(data[0]);
+  };
+  await hdr.enable();
+  const limits = [1, 1.4, 1.4, 2.2, 1600 / 203, 1600 / 203, 1, 1.6];
+  for (const limit of limits) hdr.present(limit);
+  const expected = limits.map(n => Math.fround(1.055 * n ** (1 / 2.4) - .055));
+  assert.deepEqual(copies, expected, 'the ceiling must reach the output pass before each image');
+  assert.deepEqual(writes, expected.filter((v, i) => v !== expected[i - 1]));
+  const range = device.range;
+  assert.equal(range.usage, GPUBufferUsage.COPY_DST | GPUBufferUsage.UNIFORM);
+  assert.equal(device.rangeBinding, range);
+  canvas.width++;
+  hdr.present(limits.at(-1));
+  assert.equal(device.rangeBinding, range);
+  assert.equal(pass.group, textures.at(-1));
+  assert.equal(textures.length, 2);
+  assert.equal(writes.length, 6);
+  hdr.dispose();
+  assert.equal(range.destroyed, true);
+});
+
+test('a failed ceiling upload keeps the original canvas and releases the extended resources', async t => {
+  const { hdr, canvas, device, reports, copies, textures } = fixture(t);
+  await hdr.enable();
+  hdr.present(1.6);
+  await tick();
+  assert.equal(hdr.visible, true);
+  device.queue.writeBuffer = () => { throw new Error('lost range buffer'); };
+  hdr.present(1);
+  assert.equal(hdr.active, false);
+  assert.equal(canvas.style.opacity, '0.85');
+  assert.equal(copies.length, 1);
+  assert.equal(textures[0].destroyed, true);
+  assert.equal(device.range.destroyed, true);
+  assert.equal(reports.at(-1), 'HDR requested · SDR fallback');
+});
+
+test('the decoder sees the same 600 ms rise and immediate drop as the film', async t => {
+  const { device, canvas } = fixture(t);
+  const ui = { canvas, hdr: { checked: true }, hdrStatus: {}, hdrOptions: {}, brilliance: { value: '100', nextElementSibling: {} } };
+  const active = Promise.withResolvers(), values = [];
+  device.queue.writeBuffer = (buffer, offset, levels) => values.push(levels[0]);
+  const display = displayHighlights(ui, active.resolve);
+  t.after(() => display.dispose());
+  display.resume(true);
+  await active.promise;
+  assert.equal(display.active, true);
+  const steps = [2.2, 2.2, 2.2, 2.2, 2.2, 2.2, 1, 1, 3.4];
+  const expected = [1.2, 1.4, 1.6, 1.8, 2, 2.2, 1, 1, 1.4];
+  for (const [i, range] of steps.entries()) {
+    display.adapt(range, 100);
+    assert.ok(Math.abs(display.limit - expected[i]) < .00001);
+    display.present();
+    assert.equal(values.at(-1), Math.fround(1.055 * expected[i] ** (1 / 2.4) - .055));
+  }
+  assert.equal(values.length, steps.length - 1);
 });

@@ -62,12 +62,116 @@ enum LandscapeShadows {
         context.setObject(cast, forKeyedSubscript: "__aacCast" as NSString)
     }
 
-    static func installNormals(in context: JSContext, compute: @escaping ([Float], [UInt32]) -> [Float]) {
+    private static func applyPose(_ points: [Double], _ poses: [Double], _ stride: Int, _ p: UnsafeMutableBufferPointer<Float>) {
+        let count = points.count / 4, batches = poses.count / stride
+        var dest = 0
+        for batch in 0..<batches {
+            let a = batch * stride
+            let x = poses[a], y = poses[a+1], z = poses[a+2]
+            let forward = poses[a+3], side = poses[a+4], up = poses[a+5], lean = poses[a+6]
+            for i in 0..<count {
+                let u = points[i*4], v = points[i*4+1], h = points[i*4+2], slot = points[i*4+3]
+                var along = u, across = v, height = h
+                if slot == 3 {
+                    across *= poses[a+14]
+                    height += (u + poses[a+18]) * poses[a+15]
+                } else if slot != 0 {
+                    if abs(slot) == 2 {
+                        along -= v * poses[a+11]
+                        across = poses[a+12] + poses[a+9] * v - poses[a+10] * h
+                        height = poses[a+13] + poses[a+10] * v + poses[a+9] * h
+                    } else {
+                        across = poses[a+16] + poses[a+7] * v - poses[a+8] * h
+                        height = poses[a+17] + poses[a+8] * v + poses[a+7] * h
+                    }
+                    if slot < 0 { across = -across }
+                }
+                let w = across * up - height * lean
+                unsafe p[dest] = Float(x + along * forward - w * side)
+                unsafe p[dest+1] = Float(y + across * lean + height * up)
+                unsafe p[dest+2] = Float(z + along * side + w * forward)
+                dest += 3
+            }
+        }
+    }
+
+    private static func binding(_ source: JSValue) -> [Double]? {
+        guard let points: [Double] = copy(source, kJSTypedArrayTypeFloat64Array),
+              !points.isEmpty, points.count.isMultiple(of: 4), points.allSatisfy(\.isFinite) else { return nil }
+        for i in stride(from: 3, to: points.count, by: 4) {
+            let slot = points[i]
+            guard slot >= -2, slot <= 3, slot.rounded() == slot else { return nil }
+        }
+        return points
+    }
+
+    private static func topology(_ index: JSValue, count: Int) -> [UInt32]? {
+        let faces: [UInt32]
+        if let narrow: [UInt16] = copy(index, kJSTypedArrayTypeUint16Array) {
+            faces = narrow.map(UInt32.init)
+        } else if let wide: [UInt32] = copy(index, kJSTypedArrayTypeUint32Array) {
+            faces = wide
+        } else { return nil }
+        guard faces.count.isMultiple(of: 3), faces.allSatisfy({ $0 < count }) else { return nil }
+        return faces
+    }
+
+    private static func bindFlight(in context: JSContext) {
+        let mode = ProcessInfo.processInfo.environment["LANDSCAPE_FLIGHT"] ?? "0"
+        if mode == "0" { return }
+        context.setObject(mode == "check", forKeyedSubscript: "__aacFlightCheck" as NSString)
+        let prepare: @convention(block) (JSValue, JSValue, Int, Int) -> JSValue? = { source, index, stride, batches in
+            guard let points = binding(source), stride == 19, batches > 0, batches <= (1 << 21) / stride,
+                  let js = source.context else { return nil }
+            let count = points.count / 4 * batches
+            guard count <= (1 << 21) / 3, let faces = topology(index, count: count) else { return nil }
+            let length = count * 3
+            var normals = [Float](repeating: 0, count: length)
+            let deform: @convention(block) (JSValue, JSValue, JSValue) -> Bool = { palette, output, normal in
+                guard let poses: [Double] = copy(palette, kJSTypedArrayTypeFloat64Array, stride * batches),
+                      poses.allSatisfy(\.isFinite) else { return false }
+                let written: Bool? = unsafe withBuffer(output, kJSTypedArrayTypeFloat32Array, length) {
+                    (p: UnsafeMutableBufferPointer<Float>) in
+                    unsafe applyPose(points, poses, stride, p)
+                    guard unsafe p.allSatisfy({ abs($0) <= 1024 }) else { return false }
+                    unsafe GlacierSurface.updateNormals(p, faces, into: &normals)
+                    return true
+                }
+                guard written == true else { return false }
+                return unsafe withBuffer(normal, kJSTypedArrayTypeFloat32Array, length) {
+                    (n: UnsafeMutableBufferPointer<Float>) in
+                    for i in normals.indices { unsafe n[i] = normals[i] }
+                    return true
+                } ?? false
+            }
+            return JSValue(object: deform, in: js)
+        }
+        context.setObject(prepare, forKeyedSubscript: "__aacPrepareFlight" as NSString)
+    }
+
+    static func installPose(in context: JSContext) {
+        bindFlight(in: context)
+        let project: @convention(block) (JSValue, JSValue, Int, JSValue) -> Bool = { source, palette, stride, output in
+            guard stride == 19, let poses: [Double] = copy(palette, kJSTypedArrayTypeFloat64Array),
+                  !poses.isEmpty, poses.count.isMultiple(of: stride), poses.allSatisfy(\.isFinite),
+                  let points = binding(source) else { return false }
+            let count = points.count / 4
+            let batches = poses.count / stride
+            let (length, overflow) = (count * 3).multipliedReportingOverflow(by: batches)
+            guard !overflow else { return false }
+            return unsafe withBuffer(output, kJSTypedArrayTypeFloat32Array, length) { (p: UnsafeMutableBufferPointer<Float>) in
+                unsafe applyPose(points, poses, stride, p)
+                return true
+            } ?? false
+        }
+        context.setObject(project, forKeyedSubscript: "__aacPose" as NSString)
+    }
+
+    static func installNormals(in context: JSContext) {
         let surface: @convention(block) (JSValue, JSValue, JSValue) -> Bool = { points, index, output in
             guard let mesh = Mesh(points, index) else { return false }
-            let normals = compute(mesh.points, mesh.faces)
-            return unsafe withBuffer(output, kJSTypedArrayTypeFloat32Array, normals.count) { (values: UnsafeMutableBufferPointer<Float>) in
-                for i in normals.indices { unsafe values[i] = normals[i] }
+            return unsafe withBuffer(output, kJSTypedArrayTypeFloat32Array, mesh.points.count) { (values: UnsafeMutableBufferPointer<Float>) in
+                unsafe GlacierSurface.normals(mesh.points, mesh.faces, into: values)
                 return true
             } ?? false
         }
@@ -118,13 +222,8 @@ enum LandscapeShadows {
             guard let data: [Float] = copy(position, kJSTypedArrayTypeFloat32Array),
                   data.count.isMultiple(of: 3), data.allSatisfy({ abs($0) <= 1024 }) else { return nil }
             points = data
-            if let narrow: [UInt16] = copy(index, kJSTypedArrayTypeUint16Array) {
-                faces = narrow.map(UInt32.init)
-            } else if let wide: [UInt32] = copy(index, kJSTypedArrayTypeUint32Array) {
-                faces = wide
-            } else { return nil }
-            let count = data.count / 3
-            guard faces.count.isMultiple(of: 3), faces.allSatisfy({ $0 < count }) else { return nil }
+            guard let parsed = topology(index, count: data.count / 3) else { return nil }
+            faces = parsed
         }
 
         func project(ice: Bool, x: Double, z: Double) -> [Vertex]? {

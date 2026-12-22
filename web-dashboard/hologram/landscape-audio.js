@@ -31,7 +31,7 @@ export function landscapeMix(context, destination, kind, bank) {
 export function landscapeAudio(context, destination, kind, bank) {
   const space = Object.hasOwn(worlds, kind) ? landscapeSpace(context, destination, kind) : null;
   const voices = new Set();
-  let stopped = false, now, last, moving, daylight;
+  let stopped = false, now;
 
   function follow(param, start, response) {
     let target = Math.fround(start);
@@ -95,28 +95,8 @@ export function landscapeAudio(context, destination, kind, bank) {
     if (!handle.clip.play(source, now, offset)) handle.release();
   }
 
-  let cosine = 1, sine = 0;
-  const locate = (x, z) => Math.max(-1, Math.min(1, cosine * x + sine * z));
-  const update = Object.hasOwn(worlds, kind) ? worlds[kind](layer, call, locate, focus) : null;
-  const start = context.currentTime + .005;
-  let offset = 0;
-  for (const { source, clip } of voices) {
-    clip.play(source, start, offset);
-    offset += 1.347;
-  }
-
-  function frame(seconds, live, closeup = 0, turn = 0, soundPan, levels) {
-    if (!update || stopped || !Number.isFinite(seconds)) return;
-    const elapsed = seconds - last;
-    const light = kind === 'heat' && Number.isFinite(levels?.[0]) ? levels[0] : daylight;
-    if (moving === live && (!live ? daylight === light : elapsed >= 0 && elapsed < 1 / 36)) return;
-    daylight = light;
-    const angle = live && Number.isFinite(turn) ? turn : 0;
-    cosine = Math.cos(angle);
-    sine = sin(angle);
+  const advance = landscapeTimeline(kind, layer, call, focus, (live, near, seek, soundPan) => {
     now = context.currentTime;
-    const seek = moving && (!live || elapsed < 0 || elapsed >= .25);
-    const near = clamp(closeup || 0);
     space.mix(now, live, near, seek);
     if (seek) {
       for (const { source, volume } of voices) {
@@ -130,11 +110,16 @@ export function landscapeAudio(context, destination, kind, bank) {
         if (anchor !== undefined && Number.isFinite(soundPan[anchor])) position(soundPan[anchor]);
       }
     }
-    const from = moving && live && elapsed > 0 && elapsed < .25 ? last : seconds;
-    const accent = update(seconds, live ? 1 : 0, near, from, soundPan, levels);
-    last = seconds;
-    moving = live;
-    return accent;
+  });
+  const start = context.currentTime + .005;
+  let offset = 0;
+  for (const { source, clip } of voices) {
+    clip.play(source, start, offset);
+    offset += 1.347;
+  }
+
+  function frame(...args) {
+    if (!stopped) return advance(...args);
   }
 
   function stop() {
@@ -149,4 +134,29 @@ export function landscapeAudio(context, destination, kind, bank) {
 
   frame(0, false);
   return { frame, stop };
+}
+
+export function landscapeTimeline(kind, layer, call, focus, prepare) {
+  let last, moving, daylight;
+  let cosine = 1, sine = 0;
+  const locate = (x, z) => Math.max(-1, Math.min(1, cosine * x + sine * z));
+  const update = Object.hasOwn(worlds, kind) ? worlds[kind](layer, call, locate, focus) : null;
+  return function frame(seconds, live, closeup = 0, turn = 0, soundPan, levels) {
+    if (!update || !Number.isFinite(seconds)) return;
+    const elapsed = seconds - last;
+    const light = kind === 'heat' && Number.isFinite(levels?.[0]) ? levels[0] : daylight;
+    if (moving === live && (!live ? daylight === light : elapsed >= 0 && elapsed < 1 / 36)) return;
+    daylight = light;
+    const angle = live && Number.isFinite(turn) ? turn : 0;
+    cosine = Math.cos(angle);
+    sine = sin(angle);
+    const seek = moving && (!live || elapsed < 0 || elapsed >= .25);
+    const near = clamp(closeup || 0);
+    prepare(live, near, seek, soundPan);
+    const from = moving && live && elapsed > 0 && elapsed < .25 ? last : seconds;
+    const accent = update(seconds, live ? 1 : 0, near, from, soundPan, levels);
+    last = seconds;
+    moving = live;
+    return accent;
+  };
 }

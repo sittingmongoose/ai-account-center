@@ -761,6 +761,16 @@ export const tests = {
 					};
 				});
 				const facts = JSON.stringify(f);
+				await t.until('the account rows are drawn', () => document.querySelectorAll('.home .hrow').length >= 8, null, { timeout: 45000, hard: true });
+				const names = await t.page.evaluate(() => [...document.querySelectorAll('.home .hrow')].map((row) => {
+					const range = document.createRange();
+					range.selectNodeContents(row.querySelector('.hemail'));
+					const ink = range.getBoundingClientRect();
+					const slot = row.querySelector('.hslot button')?.getBoundingClientRect();
+					return { name: range.toString(), right: Math.round(ink.right), room: Math.round(slot?.left ?? row.getBoundingClientRect().right), lines: Math.round(ink.height / 18) };
+				}));
+				await t.check(`${p.name}: every account name ends before the buttons beside it`, names.length >= 8 && names.every((n) => n.right <= n.room), JSON.stringify(names));
+				await t.check(`${p.name}: a name that fits its line stays on one line per part`, names.filter((n) => /^(codex\.second|fifth\.claude)@/.test(n.name)).every((n) => n.lines <= 2), JSON.stringify(names));
 				await t.check(`${p.name}: a rail layout`, f.chrome === 'rail', facts, { hard: true });
 				await t.check(`${p.name}: every rail control fits without scrolling`, f.fits, facts);
 				if (p === POSE.duoFolded) {

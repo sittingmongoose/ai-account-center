@@ -47,4 +47,18 @@ import { autumn, heroRippleCalls } from './kyoto-maples.js';
 
 export const artwork = {
   redTail, raptorShadow, flock, mountainRescue, spottedRay, volcanicRelief, autumn, heroRippleCalls,
-  tyreHeights, barn, farmhouse, tractor, rainforest, arch, rim, foothills, cascades, understory, alps, beacon, chalet, fastback, tug, station, blocks, interiors, finishes, promenade, merchantQuarter, neighborhood, hotel, waterfront, night, cutters, elevator, crown, tideClock, fountain, breakersSky, evening, fish, seawall, reef, lagoon, tower, hour, coast, surf };
+  tyreHeights, barn, farmhouse, tractor, rainforest, arch, rim, foothills, cascades, understory, alps, station, blocks, interiors, finishes, promenade, merchantQuarter, neighborhood, hotel, waterfront, night, cutters, elevator, crown, tideClock, fountain, breakersSky, evening, fish, seawall, reef, lagoon, tower, hour, coast, surf };
+
+for (const [name, source] of Object.entries({ beacon, chalet, fastback, tug })) {
+  if (typeof source === 'function') {
+    let model;
+    Object.defineProperty(artwork, name, {
+      enumerable: true,
+      configurable: true,
+      get: () => model ??= source(),
+      set(value) {
+        Object.defineProperty(this, name, { value, configurable: true, enumerable: true, writable: true });
+      },
+    });
+  } else artwork[name] = source;
+}

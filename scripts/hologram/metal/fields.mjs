@@ -1,10 +1,10 @@
-const context = new Set(['projectionMatrix','modelViewMatrix','modelMatrix','normalMatrix','viewMatrix','cameraPosition','aacProjectionOffset','aacViewportHeight']);
+const context = new Set(['projectionMatrix','modelViewMatrix','modelMatrix','normalMatrix','viewMatrix','cameraPosition','aacProjectionOffset','aacViewportHeight','aacPaneSize']);
 
 const dimensions = new Map([
   ['int',4],['float',4],['vec2',8],['vec3',12],['vec4',16],['mat3',48],['mat4',64],
 ]);
 
-function validate({bytes,uniforms}) {
+export function validateLayout({bytes,uniforms}) {
   if(!Number.isSafeInteger(bytes) || bytes<0 || bytes%16 || !Array.isArray(uniforms)) throw Error('Invalid Metal block');
   let end=0;
   const names=new Set();
@@ -39,7 +39,7 @@ function field({name,offset,type,count}) {
 
 export function nativeLayouts(layouts) {
   const programs = Object.entries(layouts).map(([id,layout])=>{
-    validate(layout);
+    validateLayout(layout);
     const base=JSON.stringify(layout);
     const writes=layout.uniforms.map(field).join('');
     const view=layout.uniforms.filter(f=>context.has(f.name)&&f.name!=='modelMatrix').map(field).join('');

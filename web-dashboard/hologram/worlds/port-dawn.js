@@ -1,11 +1,14 @@
 export const dawn = `
   uniform vec4 portAxis;
   uniform vec2 swing;
+  uniform vec3 skySlope;
   const vec2 eastLight=vec2(-.09262337,-.99570122);
+  const float wharfTop=6.6;
   vec3 skyLine(vec3 ray){
     float run=dot(ray.xz,portAxis.xy);
     float stretch=(portAxis.z*(1.-.635*portAxis.w)-dot(eye.xz,portAxis.xy))/max(.000001,run);
     vec3 meet=eye+ray*stretch;
+    meet-=skySlope*meet.y;
     float distanceToSky=max(.01,length(meet.xz));
     return vec3(meet.xz/distanceToSky,atan(meet.y,distanceToSky)*129.);
   }
@@ -82,16 +85,20 @@ export const dawn = `
     vec3 sky=(exp2(plate*8.)-1.)*.0625;
     sky*=mix(vec3(.32,.535,.91),vec3(.795,.675,.596),warmth);
     sky=sky/(1.+.16*max(sky.r,max(sky.g,sky.b)));
-    float cloud=smoothstep(-.117,.086,plate.r-plate.b);
-    vec3 morning=mix(vec3(.495,.427,.608),vec3(.076,.205,.416),smoothstep(6.,36.,altitude));
-    float silver=smoothstep(.17,.42,plate.r);
-    morning+=vec3(.82,.361,.19)*cloud*(.17+.69*silver);
-    vec3 veilLight=vec3(.21,.385,.67)*sky;
-    sky=mix(sky,morning*.74+veilLight*.71,lee);
+    if(lee>0.) {
+      float cloud=smoothstep(-.117,.086,plate.r-plate.b);
+      vec3 morning=mix(vec3(.495,.427,.608),vec3(.076,.205,.416),smoothstep(6.,36.,altitude));
+      float silver=smoothstep(.17,.42,plate.r);
+      morning+=vec3(.82,.361,.19)*cloud*(.17+.69*silver);
+      vec3 veilLight=vec3(.21,.385,.67)*sky;
+      sky=mix(sky,morning*.74+veilLight*.71,lee);
+    }
     sky=mix(sky,hazeColor,.7*exp(-.103*altitude));
-    float foreshorten=portAxis.w>0.?max(.38,length(ray.xz)/length(ray)):1.;
-    float solar=129.*length(vec2(sunArc(view.xy),foreshorten*(altitude/129.-.04648)));
-    sky+=warmth*vec3(1.,.54,.182)*(1.19*exp(-solar*.054)+7.*(1.-smoothstep(3.88,4.32,solar)));
+    if(warmth>0.) {
+      float foreshorten=portAxis.w>0.?max(.38,length(ray.xz)/length(ray)):1.;
+      float solar=129.*length(vec2(sunArc(view.xy),foreshorten*(altitude/129.-.04648)));
+      sky+=warmth*vec3(1.,.54,.182)*(1.19*exp(-solar*.054)+7.*(1.-smoothstep(3.88,4.32,solar)));
+    }
     vec3 forest=texture2D(sea,view.xy*.89).rgb-.5;
     float aa=clamp(.62*fwidth(view.z),.105,.37);
     float channel=inlet(view.xy);
@@ -102,21 +109,21 @@ export const dawn = `
     vec3 summit=mix(vec3(.161,.204,.354),vec3(.736,.378,.198),warmth);
     float veil=exp(-altitude*.18);
     sky=mix(sky,mix(summit,hazeColor,.14+.44*veil),mountain*.81);
+    if(altitude>=9.3) return sky;
     float spur=(4.83+2.17*sin(roll*14.+.1)+1.09*cos(roll*34.)+.39*sin(roll*113.)+.84*forest.r)*channel;
     float bluff=1.-smoothstep(spur-aa,spur+aa,altitude);
     sky=mix(sky,mix(summit*.74,hazeColor,.09+.37*veil),bluff*.83);
+    if(altitude>=wharfTop) return sky;
     float ridge=(2.97+1.23*cos(roll*11.+.46)+.63*sin(roll*37.)+.43*sin(roll*82.+.4)+forest.b*1.47)*channel;
     float nearSide=1.-smoothstep(ridge-aa,ridge+aa,altitude);
     vec3 coast=mix(vec3(.046,.118,.164),vec3(.401,.189,.105),warmth);
     float mist=exp(-altitude*.61);
     sky=mix(sky,mix(coast,hazeColor,.081+.18*mist+.037*forest.r),nearSide);
-    if(altitude<6.6){
-      vec3 quay=wharf(roll,altitude,aa);
-      vec3 wall=mix(coast*.49,hazeColor,.032+.154*quay.y+.025*altitude);
-      wall+=vec3(.138,.073,.031)*quay.y*quay.y;
-      sky=mix(sky,wall,channel*quay.x);
-      sky+=vec3(1.56,.68,.19)*quay.z*channel;
-    }
+    vec3 quay=wharf(roll,altitude,aa);
+    vec3 wall=mix(coast*.49,hazeColor,.032+.154*quay.y+.025*altitude);
+    wall+=vec3(.138,.073,.031)*quay.y*quay.y;
+    sky=mix(sky,wall,channel*quay.x);
+    sky+=vec3(1.56,.68,.19)*quay.z*channel;
     return sky;
   }
 `;
@@ -187,25 +194,29 @@ export const rollingLight = `
     water=mix(water,light*(.39+.31*swell),mist*.68);
     float flash=smoothstep(.117,.276,facet);
     water+=mix(vec3(.49,.79,1.),vec3(1.,.74,.51),hot)*flash*flash*(.086+.33*field);
-    float glint=abs(sunArc(view.xy)+sunArc(n.xz)*(.79-.27*field)+.042*foam);
     float inv=inversesqrt(1.+min(3.6,pixel*pixel*6.));
-    glint*=inv;
-    vec3 gleam=vec3(1.,.56,.218)*hot*inv*exp(-glint*17.4);
-    float shine=smoothstep(.028,.157,.14*foam-dot(n.xz,eastLight));
-    float slit=1.-smoothstep(.014,.051,glint);
-    water+=gleam*(.015+.037*field+shine*(.84+slit*1.28))*(.46+.93*field-.65*mist);
+    if(hot>0.) {
+      float glint=abs(sunArc(view.xy)+sunArc(n.xz)*(.79-.27*field)+.042*foam);
+      glint*=inv;
+      vec3 gleam=vec3(1.,.56,.218)*hot*inv*exp(-glint*17.4);
+      float shine=smoothstep(.028,.157,.14*foam-dot(n.xz,eastLight));
+      float slit=1.-smoothstep(.014,.051,glint);
+      water+=gleam*(.015+.037*field+shine*(.84+slit*1.28))*(.46+.93*field-.65*mist);
+    }
     float satin=clamp(dot(reflected,vec3(eastLight.x*.7924,.61,eastLight.y*.7924)),0.,1.);
     float broken=clamp(.21+.8*crest-1.73*facet,.03,1.);
     water+=vec3(1.,.655,.323)*broken*(.093*pow(satin,38.)+.71*inv*inv*pow(satin,431.*inv*inv));
     if(view.z> -9.){
       float stretch=-view.z;
-      float ripples=sunArc(n.xz)*.009+foam*.004;
-      float roll=atan(view.x,-view.y)+ripples*(.19+.43*stretch);
       float y=stretch*clamp(.72+facet*1.84+.49*foam,.09,1.43);
-      vec3 quay=wharf(roll,y,.18+.05*stretch);
       float reflection=smoothstep(-9.,0.,view.z)*inlet(view.xy);
-      water=mix(water,light*(.11+.26*quay.y),reflection*quay.x*.69);
-      water+=vec3(1.,.47,.16)*quay.z*(.77+.85*flash)*reflection;
+      if(y<wharfTop && reflection>0.) {
+        float ripples=sunArc(n.xz)*.009+foam*.004;
+        float roll=atan(view.x,-view.y)+ripples*(.19+.43*stretch);
+        vec3 quay=wharf(roll,y,.18+.05*stretch);
+        water=mix(water,light*(.11+.26*quay.y),reflection*quay.x*.69);
+        water+=vec3(1.,.47,.16)*quay.z*(.77+.85*flash)*reflection;
+      }
     }
     return water;
   }

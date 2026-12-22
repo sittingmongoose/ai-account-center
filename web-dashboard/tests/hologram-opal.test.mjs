@@ -187,3 +187,22 @@ test('a seated lean exposes the sides of the share cards without turning their f
     }
   }
 });
+
+test('embedded gold covers adjacent samples in both directions without blurring the mineral pattern',t=>{
+  const {ring}=lagoon(t,[33,28,25,14]);
+  const {data,width,height}=ring.material.uniforms.grain.value.image;
+  const shimmer=(x,y)=>data[4*((x%width)+(y%height)*width)+3]/255;
+  for (const [dx,dy] of [[1,0],[0,1]]) {
+    let seam=0,local=0,far=0;
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      const here=shimmer(x,y);
+      const adjacent=Math.abs(here-shimmer(x+dx,y+dy));
+      if (x+dx===width || y+dy===height) seam+=adjacent;
+      local+=adjacent;
+      far+=Math.abs(here-shimmer(x+dx*6,y+dy*6));
+    }
+    assert.ok(far/(width*height)>.23,'Lost large flakes');
+    assert.ok(local<far*.67,'Single-texel sparkle '+(local/far).toFixed(3));
+    assert.ok(seam*(dx?width:height)<1.3*local,'Visible tile seam');
+  }
+});

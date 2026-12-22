@@ -301,10 +301,10 @@ final class Dashboard: NSObject, ObservableObject {
             let delta = sample ?? .zero
             self.send(["valid": sample != nil, "x": delta.x, "y": delta.y, "z": delta.z,
                        "ageMs": milliseconds, "sentAt": Date().timeIntervalSince1970 * 1000], pose: true)
-        } handEvent: { [weak self] event, milliseconds in
+        } handEvent: { [weak self] event, milliseconds, capture in
             guard let self, self.session.request == request, self.active, self.gestures else { return }
             guard self.trusted, self.browser?.window != nil else { return self.end() }
-            var detail: [String: Any] = ["ageMs": milliseconds, "sentAt": Date().timeIntervalSince1970 * 1000]
+            var detail: [String: Any] = ["ageMs": milliseconds, "sentAt": Date().timeIntervalSince1970 * 1000, "capturedAt": capture * 1000]
             switch event {
             case .gesture(let action):
                 detail["gesture"] = action.rawValue

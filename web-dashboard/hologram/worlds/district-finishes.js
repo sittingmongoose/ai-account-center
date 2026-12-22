@@ -18,7 +18,7 @@ export const finishes = `
     if (style==0.) tint=mix(vec3(.049,.113,.134),tint,kiln);
     float patina=mix(.65+.52*slab.x,.91,smoothstep(.06,.24,scale));
     float seam=1.-mortar*(.51-.22*brick)*(1.-smoothstep(.06,.21,scale));
-    float damp=1.-.45*exp(-1.6*site.y);
+    float damp=1.-.45*exp(-1.6*max(0.,site.y));
     return (tint*patina*seam*damp+metal*.29)*weather;
   }
 

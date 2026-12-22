@@ -40,6 +40,11 @@ test('read-only geometry and maps use independent, aligned copies and reject inc
     source.addGroup(0,3,2);
     source.setDrawRange(0,3);
     scenery('mesh',()=>source);
+    const span=new THREE.BufferGeometry();
+    span.setAttribute('flag',new THREE.Uint8BufferAttribute([5],1));
+    span.setAttribute('exact',new THREE.BufferAttribute(Float64Array.of(1/3,-(2**-40),1e300),1));
+    scenery('span',()=>span);
+    scenery('extent',()=>Float64Array.of(Math.PI,-0.1,2**53+2));
     const {pixels}=imprint('sun',3,3);
     pixels[3]=97;
   });
@@ -57,6 +62,11 @@ test('read-only geometry and maps use independent, aligned copies and reject inc
   assert.deepEqual(g.index.array,Uint16Array.of(0,1,2));
   assert.deepEqual(g.groups,[{start:0,count:3,materialIndex:2}]);
   assert.deepEqual(g.drawRange,{start:0,count:3});
+  const span=scenery('span',skip);
+  assert.equal(span.attributes.flag.getX(0),5);
+  assert.deepEqual(span.attributes.exact.array,Float64Array.of(1/3,-(2**-40),1e300));
+  assert.equal(span.attributes.exact.array.byteOffset%8,0);
+  assert.deepEqual(scenery('extent',skip),Float64Array.of(Math.PI,-0.1,2**53+2));
   g.attributes.side.setX(2,77);
   assert.equal(scenery('mesh',skip).attributes.side.getX(2),-88);
   const {pixels,ready}=imprint('sun',3,3);

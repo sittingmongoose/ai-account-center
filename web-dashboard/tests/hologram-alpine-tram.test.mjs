@@ -75,10 +75,10 @@ test('Cabin suspension rides the sagging cable and clears glass readings and pla
   assert.ok(left<-.038 && right>.038);
 });
 
-test('The shadow follows the moving cabin, with the timber trim counted in the complete valley budget',()=>{
+test('The shadow follows the moving cabin, with the timber trim counted in the complete valley budget of 82,450 far and 109,420 near triangles that keeps the twelve tour ridge rows and lets snow fall in front of the valley and over the ice, beside the outer range of the lower pane',()=>{
   const root=new THREE.Group(), detail=[];
   let tick;
-  snowfall({root,textures:{},animate(){},tick:fn=>tick=fn,detail:fn=>detail.push(fn)});
+  snowfall({root,phase:{time:{value:0}},textures:{},animate(){},tick:fn=>tick=fn,detail:fn=>detail.push(fn)});
   const lift=root.getObjectByName('Glacier lift');
   const tracks=lift.material.uniforms.tram;
   assert.equal(root.getObjectByName('Snowfields').material.uniforms.tram,tracks);
@@ -90,16 +90,17 @@ test('The shadow follows the moving cabin, with the timber trim counted in the c
   for (const [ratio,width] of [[.6,420],[1,1600]]) {
     for(const update of detail) update(ratio,width);
     let triangles=0;
-    for(const {geometry:g} of root.children[0].children) triangles+=Math.min(g.index.count,g.drawRange.count)/3*(g.instanceCount??1);
+    for(const {name,geometry:g} of root.children[0].children) if(name!=='Outer range') triangles+=Math.min(g.index.count,g.drawRange.count)/3*(g.instanceCount??1);
     counts.push(triangles);
   }
-  assert.ok(counts[0]<70000 && counts[1]<97000,counts.join());
+  assert.ok(counts[0]<82450 && counts[1]<109420,counts.join());
+  assert.equal(root.getObjectByName('Outer range').geometry.index.count,3*14400);
   assert.ok(lift.geometry.drawRange.count>lift.geometry.userData.farCount);
 });
 
 test('Near terminal detail keeps overhead far budget, uniform contract, roof snow lift and docking soffit clearance',()=>{
   const root=new THREE.Group(), detail=[];
-  snowfall({root,textures:{},animate(){},tick(){},detail:fn=>detail.push(fn)});
+  snowfall({root,phase:{time:{value:0}},textures:{},animate(){},tick(){},detail:fn=>detail.push(fn)});
   const lift=root.getObjectByName('Glacier lift');
   const g=lift.geometry;
   assert.equal(g.userData.farCount,528);

@@ -1,8 +1,14 @@
+import { passUnder } from './passage.js';
 import * as THREE from 'three';
 import { canopy } from './boulevard-leaves.js';
+import { track } from './traffic-routes.js';
+import { axles } from './tyre-water.js';
 
 const tau = Math.PI*2;
 const night = [.009,.013,.021], iron = [.036,.056,.061], bronze = [.39,.205,.076];
+export const spillHeight = .025;
+export const frontLamp = { line:1.83, x:1.856, y:.494, z:.497 };
+export const rearLamp = { line:-1.89, x:-1.89, y:.62, z:.57 };
 const corners = [[-1,-1],[1,-1],[1,1],[-1,1]];
 const posts = [
   ...[-48,-26,-15,-3,9,22,38,49].map(x => [x,7.22,0,1]),
@@ -60,8 +66,8 @@ function lamp(face,index,warmth,distant) {
   if (distant) {
     turn(face,x,z,[0,1,4,6,7,9,12,14,16].map(i => profile[i]),4,1,
       j => j===3 || j===6 ? bronze : iron);
-    pipe(face,arm([[0,4.25],[.04,4.63],[.22,4.92],[.56,5.045],[.86,4.92],[.96,4.71],[.96,4.61]]),
-      [.064,.054,.047,.043,.041,.035,.036],3,1,iron);
+    pipe(face,arm([[0,4.25],[.04,4.63],[.22,4.92],[.56,5.045],[.86,4.92],[.96,4.688]]),
+      [.064,.054,.047,.043,.041,.035],3,1,iron);
     pipe(face,arm([[0,3.84],[.33,4.43],[.59,4.755],[.434,4.922],[.34,4.865],[.41,4.759]]),
       [.037,.03,.026,.024,.023,.044],3,1,iron);
     turn(face,a,b,[[3.88,.02],[4.052,.193],[4.082,.177]],5,1,j => j ? bronze : iron);
@@ -169,16 +175,16 @@ function tree(face,{x,z,trunk,limbs},distant) {
   }
 }
 
-function effects(light) {
+function effects(light,poolHeight=spillHeight) {
   return {
     halo(point,radius,color) {
       light(5,color,[point,point,point,point],corners.map(([x,y]) => [x*radius,y*radius]));
     },
     pool(x,z,length,width,color) {
-      light(4,color,corners.map(([u,v]) => [x+length*u,.025,z+width*v]),corners);
+      light(4,color,corners.map(([u,v]) => [x+length*u,poolHeight,z+width*v]),corners);
     },
     spill(kind,x,z,shape,color) {
-      light(kind,color,shape.map(([u,v]) => [x+u,.025,z+v]),kind === 9 ? shape : shape.map(([u,v]) => [Math.abs(u),Math.sign(u)*v]));
+      light(kind,color,shape.map(([u,v]) => [x+u,spillHeight,z+v]),kind === 9 ? shape : shape.map(([u,v]) => [Math.abs(u),Math.sign(u)*v]));
     },
   };
 }
@@ -233,14 +239,15 @@ export function streetscape(solid,light,contact,lamps,distantSolid) {
   const plantings = arbor();
   const warmth = posts.map((_,i) => .5+.5*Math.sin(16.5*i));
   function scenery(draw,distant) {
-    const face = (kind,color,points) => draw(0,kind,color,points);
+    const face = (kind,color,points,uv) => draw(0,kind,color,points,uv);
     paving(face);
+    passUnder(face,distant);
     for (let i=0; i<posts.length; i++) lamp(face,i,warmth[i],distant);
     for (const planting of plantings) tree(face,planting,distant);
   }
   scenery(solid,false);
   if (distantSolid) scenery(distantSolid,true);
-  const shadow = effects((...args) => contact(0,...args));
+  const shadow = effects((...args) => contact(0,...args),0);
   const { halo,pool,spill } = effects((...args) => light(0,...args));
   for (const [i,[x,z]] of posts.entries()) {
     const {x:a,y,z:b} = lanterns[i];
@@ -257,15 +264,15 @@ export function streetscape(solid,light,contact,lamps,distantSolid) {
 export function automobile(light,contact,id,{dx,dz}) {
   const transform = ([x,y,z]) => [x*dx-z*dz,y,x*dz+z*dx];
   const mist = (kind,color,points,uv) => light(id,kind,color,points.map(transform),uv);
-  const shadow = effects((kind,color,points,uv) => contact(id,kind,color,points.map(transform),uv));
+  const shadow = effects((kind,color,points,uv) => contact(id,kind,color,points.map(transform),uv),0);
   shadow.pool(0,0,3.34,1.64,night);
   const { halo,spill } = effects(mist);
-  spill(8,1.83,0,[[.1,-1.1],[9.6,-4.2],[9.6,4.2],[.1,1.1]],[.257,.28,.306]);
-  spill(10,-1.89,0,[[-.1,-1.05],[-5.4,-2.3],[-5.4,2.3],[-.1,1.05]],[.15,.006,.002]);
+  spill(8,frontLamp.line,0,[[.1,-1.1],[9.6,-4.2],[9.6,4.2],[.1,1.1]],[.257,.28,.306]);
+  spill(10,rearLamp.line,0,[[-.1,-1.05],[-5.4,-2.3],[-5.4,2.3],[-.1,1.05]],[.15,.006,.002]);
   for (const s of [-1,1]) {
-    for (const x of [-1.14,1.15]) shadow.pool(x,s*.65,.56,.32,night);
-    halo([1.856,.494,.497*s],.91,[1.28,1.247,1.12]);
-    halo([-1.89,.62,.57*s],.59,[1.1,.023,.003]);
+    for (const x of axles) shadow.pool(x,s*track,.56,.32,night);
+    halo([frontLamp.x,frontLamp.y,frontLamp.z*s],.91,[1.28,1.247,1.12]);
+    halo([rearLamp.x,rearLamp.y,rearLamp.z*s],.59,[1.1,.023,.003]);
     for (let i = 0; i < 22; i++) {
       const drop = [-2.92-i*.038,.12+.34*((i*13)%23)/23,s*(1.27+.54*((i*7)%19)/19)];
       mist(7,[.49,.44,.36],[drop,drop,drop,drop],corners);

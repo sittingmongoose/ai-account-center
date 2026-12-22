@@ -1,3 +1,5 @@
+import { decodeHighlights } from './highlight-codes.js';
+
 const format = 'rgba16float';
 const shader = `
   @group(0) @binding(0) var film: texture_2d<f32>;
@@ -14,11 +16,11 @@ const shader = `
     return select(1.055 * pow(light, 1.0 / 2.4) - 0.055, 12.92 * light, light <= 0.0031308);
   }
 
+  ${decodeHighlights}
   @fragment fn display(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let pixel = textureLoad(film, vec2i(position.xy), 0);
     if (pixel.a == 0.0) { return vec4f(0.0); }
-    let rgb = saturate(pixel.rgb / pixel.a);
-    return vec4f(vec3f(expand(rgb.r), expand(rgb.g), expand(rgb.b)) * pixel.a, pixel.a);
+    return presentLight(pixel);
   }
 `;
 
@@ -43,7 +45,8 @@ function resize(session, width, height) {
   });
   session.group = device.createBindGroup({
     layout: pipeline.getBindGroupLayout(0),
-    entries: [{ binding: 0, resource: session.texture.createView() }],
+    entries: [{ binding: 0, resource: session.texture.createView() },
+      { binding: 1, resource: { buffer: session.buffer } }],
   });
 }
 
@@ -80,6 +83,7 @@ export function headroom(canvas, report) {
     device?.removeEventListener('uncapturederror', fail);
     context?.unconfigure();
     texture?.destroy();
+    session.buffer?.destroy();
     device?.destroy();
   }
 
@@ -119,6 +123,8 @@ export function headroom(canvas, report) {
         device, format, colorSpace: 'srgb', alphaMode: 'premultiplied', toneMapping: { mode: 'extended' },
       });
       checkSurface(session);
+      session.range = new Float32Array(1);
+      session.buffer = device.createBuffer({ size: session.range.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       const module = device.createShaderModule({ code: shader });
       const pipeline = await device.createRenderPipelineAsync({
         layout: 'auto',
@@ -136,7 +142,7 @@ export function headroom(canvas, report) {
     }
   }
 
-  function present() {
+  function present(limit = 1) {
     const session = current;
     if (!session?.pipeline) return;
     const { width, height } = canvas;
@@ -147,6 +153,11 @@ export function headroom(canvas, report) {
       if (changed) {
         device.pushErrorScope('validation');
         resize(session, width, height);
+      }
+      if (session.limit !== limit) {
+        session.range[0] = 1.055 * limit ** (1 / 2.4) - .055;
+        device.queue.writeBuffer(session.buffer, 0, session.range);
+        session.limit = limit;
       }
       draw(session, canvas);
       if (changed) {

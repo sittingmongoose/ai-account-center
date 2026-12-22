@@ -14,6 +14,41 @@ function build(index,value=71.875,height=33.55) {
   },{item,index,x:0,z:0,width:index===1 ? 11.72 : 11.22,depth:9.94,height});
 }
 
+test('a pointer beside a rigid tower skips its triangles and the neighboring ray still hits', () => {
+  for (let index=0;index<4;index++) {
+    const group=build(index);
+    const mesh=group.children[0];
+    const bounds=new THREE.Box3().setFromBufferAttribute(mesh.geometry.attributes.position);
+    const center=bounds.getCenter(new THREE.Vector3());
+    const vertex=mesh.getVertexPosition;
+    let visits=0;
+    mesh.getVertexPosition=function (i,target) {
+      visits++;
+      return vertex.call(this,i,target);
+    };
+    for (const amount of [1,.22,.76]) {
+      mesh.scale.y=amount;
+      group.rotation.y=amount;
+      group.updateMatrixWorld(true);
+      const rayAt=x=>{
+        const origin=center.clone().setX(x).setZ(bounds.max.z+32).applyMatrix4(mesh.matrixWorld);
+        const direction=new THREE.Vector3(0,0,-1).transformDirection(mesh.matrixWorld);
+        return new THREE.Raycaster(origin,direction);
+      };
+      const outside=rayAt(bounds.max.x+.01);
+      mesh.geometry.computeBoundingSphere();
+      const sphere=mesh.geometry.boundingSphere.clone().applyMatrix4(mesh.matrixWorld);
+      assert.ok(outside.ray.intersectsSphere(sphere));
+      visits=0;
+      assert.deepEqual(outside.intersectObject(group),[]);
+      assert.equal(visits,0,'A pointer outside the local box reached tower triangles');
+      assert.equal(rayAt(center.x).intersectObject(group)[0]?.object,mesh);
+      assert.ok(visits>0);
+      assert.deepEqual(mesh.geometry.boundingBox,bounds);
+    }
+  }
+});
+
 function profile(mesh,kind) {
   const {position,part:surface} = mesh.geometry.attributes;
   const bands = new Map();

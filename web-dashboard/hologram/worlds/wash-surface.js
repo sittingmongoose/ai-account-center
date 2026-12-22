@@ -1,9 +1,14 @@
+import { scenicProfile, stageReach } from './scenic-depth.js';
 import * as THREE from 'three';
-import { courseUniforms } from './port-tide.js';
+import { courseUniforms, wash } from './port-tide.js';
+import { sightline } from './port-light.js';
+
+const highestBow = { power:1.46, still:.19, ramp:.082, chop:.039*1.51, sunk:.017 };
+export const washCrest = highestBow.power*(highestBow.still+highestBow.ramp+highestBow.chop)-highestBow.sunk;
 
 export function seaSurface() {
-  const vertices = Array(12).fill(0);
-  const indices = [0,2,1,2,3,1];
+  const vertices = Array(18).fill(0);
+  const indices = [0,2,1,2,3,1,2,4,3,4,5,3];
   function sheet(rows,columns,kind) {
     const start = vertices.length/3;
     for(let i=0;i<=rows;i++){
@@ -26,7 +31,7 @@ export function seaSurface() {
   }
   const geometry = new THREE.BufferGeometry();
   const positions = new Float32Array(vertices.length);
-  positions.set([-1200,0,1200,1200,0,1200,-1200,0,-1200,1200,0,-1200]);
+  positions.set([-1200,0,1200,1200,0,1200,-1200,0,-stageReach,1200,0,-stageReach,-1200,0,-1200,1200,0,-1200]);
   geometry.setAttribute('position',new THREE.BufferAttribute(positions,3));
   geometry.setAttribute('washPart',new THREE.Float32BufferAttribute(vertices,3));
   geometry.setIndex(indices);
@@ -34,6 +39,7 @@ export function seaSurface() {
 }
 
 export const surfaceVertex = `
+  ${scenicProfile}
   attribute vec3 washPart;
   varying vec2 shore;
   varying vec3 breaker;
@@ -63,8 +69,12 @@ export const surfaceVertex = `
     float h = 0.;
     breaker = vec3(0.);
     if(kind==0.){
-      float run=position.z<0. ? portAxis.z*(1.-.635*portAxis.w) : -position.z;
-      shore=portAxis.xy*run+vec2(-portAxis.y,portAxis.x)*position.x;
+      vec2 across=vec2(-portAxis.y,portAxis.x);
+      float horizon=portAxis.z*(1.-${1-sightline.compression}*portAxis.w);
+      float facing=dot(portAxis.xy,scenicPlane.xz);
+      float crease=scenicLift.w>0. && facing>0. ? min(horizon,-(scenicPlane.w+position.x*dot(across,scenicPlane.xz))/facing) : ${stageReach}.;
+      float run=position.z<-${stageReach}. ? horizon : position.z==-${stageReach}. ? crease : -position.z;
+      shore=portAxis.xy*run+across*position.x;
     } else if(abs(kind)==1.){
       float s = uv.x*2.;
       vec2 hull = shoulder(s);
@@ -121,7 +131,7 @@ export const surfaceVertex = `
       shore = boat.xz+basis*point;
       breaker = vec3(h,1.,1.);
     }
-    gl_Position = projectionMatrix*(modelViewMatrix*vec4(shore.x,h,shore.y,1.));
+    gl_Position = projectionMatrix*(modelViewMatrix*scenicPoint(vec4(shore.x,h,shore.y,1.)));
   }
 `;
 
@@ -131,12 +141,12 @@ export const wakeField = `
   float surge = .13*tide.b+.17*wave.b+.084*chop.b;
   vec3 surfacePoint = vec3(shore.x,breaker.x,shore.y);
   vec3 face = cross(dFdx(surfacePoint),dFdy(surfacePoint));
-  if(dot(offset,offset)<441.){
+  if(nearWake){
     vec4 path = wakePath(offset);
     float aged = path.y;
     float track = path.x+surge*1.36+textureFoam*.084;
     float fade = (1.-smoothstep(4.,14.8,aged))*smoothstep(.0,.53,aged);
-    float ridge = track-1.14-aged*.354;
+    float ridge = track-${wash.beam}-aged*${wash.divergence};
     float feather = 5.1*aged+3.2*ridge-.93*clock+textureFoam*1.6;
     float train = 8.7*ridge-.79*sin(feather)+textureFoam*1.15;
     float envelope = fade*exp(-abs(ridge)*1.53)*(.72+.28*cos(feather));

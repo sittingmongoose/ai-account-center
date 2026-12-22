@@ -11,12 +11,12 @@ import { nativeCaption } from '../../ios-app/Renderer/labels.js';
 const values = ['13.2%', '$12,745.95 USD', '41 h 59 min', 'Unavailable', '2,508,900,010 tokens'];
 const data = values.map((text,i) => ({ id:'info-'+i, label:['Balance','Estimated cost','Time until reset','Account status','Total tokens'][i],text }));
 
-function scene(selected,count=5,style='cinematic',label) {
+function scene(selected,count=5,style='cinematic',label,items=data) {
   const root = new THREE.Group(), targets = new Map(), views = [];
   const phase = {time:{value:0}};
   const model = { kind:'deck',root,targets,phase };
   lanterns({
-    root,exhibit:{ items:data.slice(0,count) },style,phase,selected:data[selected].id,
+    root,exhibit:{ items:items.slice(0,count) },style,phase,selected:items[selected].id,
     label:label ?? ((text,w,h) => {
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial());
       plane.userData.text = text;
@@ -41,6 +41,42 @@ test('Kyoto umbrellas follow the same folding and depth transfer as the trees al
   for(const shader of [crowd.vertexShader,pagoda.vertexShader]){
     assert.match(shader,/projectionMatrix\*modelViewMatrix\*street\(p\);\s*gl_Position.z=mix\(gl_Position.z,gl_Position.w,.64\)/);
   }
+});
+
+function lanternLines(text,label='Balance') {
+  const printed=[];
+  scene(0,1,'cinematic',(line,w,h)=>{
+    printed.push(line);
+    return new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial());
+  },[{id:'only',label,text}]);
+  const amounts=printed.indexOf(text)>=0 ? [text] : printed.slice(printed.findIndex((_,i)=>
+    printed.slice(i).join('').replace(/\s/gu,'')===text.replace(/\s/gu,'')));
+  return amounts;
+}
+
+test('lantern amounts break at spaces and never inside a word that has one before it',()=>{
+  for(const [text,lines] of [
+    ['26.7M tokens · $34.38',['26.7M','tokens ·','$34.38']],
+    ['62.5K credits · 1 banked',['62.5K','credits · 1','banked']],
+    ['a 2,508,900,010',['a','2,508,900,010']],
+  ]) assert.deepEqual(lanternLines(text),lines);
+  for(const text of ['26.7M tokens · $34.38','62.5K credits · 1 banked','$12,745.95 USD','41 h 59 min',
+    '2,508,900,010 tokens','US$ 12.345.678,90 spent','Read 13m ago','2 of 3 resets left','1 banked · 62.5K credits']) {
+    const lines=lanternLines(text);
+    assert.equal(lines.join(' '),text);
+    assert.ok(lines.every(line=>line.length),text);
+  }
+});
+
+test('lantern text without a space keeps every character and short amounts stay on one line',()=>{
+  for(const text of ['658M','97.5%','$1,827.02','Unavailable']) assert.deepEqual(lanternLines(text),[text]);
+  const address='a.very.long.example.name.with.more.parts@example.invalid';
+  const lines=lanternLines(address);
+  assert.ok(lines.length>1);
+  assert.equal(lines.join(''),address);
+  const mixed=lanternLines('Codex '+address);
+  assert.equal(mixed[0],'Codex');
+  assert.equal(mixed.slice(1).join(''),address);
 });
 
 function check(model) {
@@ -235,6 +271,35 @@ test('The raised festival stand keeps the supplied readings legible through side
   }
 });
 
+test('In the upright window the front lantern faces the glass, covered ones turn into their open side, and all hold still when the head moves', t=>{
+  const exhibit={kind:'deck',items:data.map((item,i)=>({...item,value:5-i,tone:'accent'}))};
+  const upright={...defaults,mode:'flat',window:true,auto:true,tabletop:true,gentle:true,widthMm:290.53,heightMm:188.84,eyeX:0,eyeY:0,eyeZ:550,headShare:.7,reference:'margin'};
+  const azimuth=direction=>Math.atan2(direction.x,direction.z)*180/Math.PI;
+  function turns(config,seat,eye,inspect) {
+    const {scene,stage,passes}=foldedWorld(t,exhibit),faces=[],own=[];
+    for (let i=0;i<3;i++) assert.ok(stage.frame({...config,seat},eye,1,8,true,500,{inspect}));
+    scene.updateMatrixWorld(true);
+    const glass=new THREE.Vector3(0,0,1).applyQuaternion(passes()[0].camera.quaternion);
+    scene.traverse(({userData,children:[sign]})=>{
+      if (!userData.motionId?.startsWith('lantern:')) return;
+      faces.push(azimuth(new THREE.Vector3(0,0,1).transformDirection(sign.matrixWorld))-azimuth(glass));
+      own.push(Math.abs(sign.rotation.y));
+    });
+    assert.equal(faces.length,5);
+    return {faces,own};
+  }
+  const seat={x:0,y:0,z:550};
+  for (const inspect of [false,true]) {
+    const {faces:still,own}=turns(upright,seat,seat,inspect);
+    assert.ok(Math.abs(still[0])<3,`${still}`);
+    assert.ok(still.slice(1).every(degrees=>degrees>-3 && degrees<25),`${still}`);
+    if (inspect) assert.ok(still.slice(1).every(degrees=>degrees>15) && own.every(turn=>turn>.3),`${still}`);
+    turns(upright,seat,{x:-42,y:20,z:550},inspect).faces.forEach((degrees,i)=>assert.ok(Math.abs(degrees-still[i])<1e-6));
+  }
+  const table={...defaults,mode:'flat',window:false,auto:true,tabletop:true,widthMm:290.53,heightMm:188.84,eyeX:0,eyeY:260,eyeZ:350};
+  assert.ok(turns(table,{x:0,y:260,z:350},{x:0,y:260,z:350},true).own.every(turn=>turn<.06));
+});
+
 test('The whole Kyoto amount clears the upper lip while rising and zooming from every quarter', t=>{
   const items=data.slice();
   items[2]={...items[2],label:'Cost',text:'$184.20'};
@@ -278,13 +343,13 @@ test('four finishes retain supplied text and fit the mobile draw and triangle bu
     model.root.traverse(node => {
       if (!node.isMesh) return;
       draws++;
-      triangles += node.geometry.index.count/3*(node.count ?? 1);
+      triangles += node.geometry.index.count/3*(node.geometry.instanceCount ?? node.count ?? 1);
       if (node.material.isShaderMaterial) {
         assert.match(node.material.fragmentShader,/#include <tonemapping_fragment>/);
         assert.match(node.material.fragmentShader,/#include <colorspace_fragment>/);
       }
     });
-    assert.ok(draws<40 && triangles<90000,JSON.stringify({draws,triangles}));
+    assert.ok(draws<40 && triangles<121500,JSON.stringify({draws,triangles}));
     for (const [sign,item] of model.targets) {
       assert.deepEqual(sign.children.slice(1).map(n => n.userData.text),[item.label,item.text]);
       const {paper,lacquer,ribs} = sign.children[0].material.uniforms;

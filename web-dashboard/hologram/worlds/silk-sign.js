@@ -30,7 +30,7 @@ function shell(style) {
     }
   }
   const skin = [];
-  for (let i = -8; i <= 8; i++) {
+  for (let i = -7; i <= 7; i++) {
     const y = 10*Math.sin(Math.PI*i/16);
     const t = y*.1;
     const f = Math.sqrt(1-.14*t*t-.52*t**6);
@@ -175,7 +175,7 @@ function silk(kit,geometry,index) {
   });
   const body = new THREE.Mesh(geometry,material);
   body.name = 'Ribbed silk';
-  body.userData.unlit = true;
+  body.userData.unlit = body.userData.crosses = true;
   return body;
 }
 
@@ -183,9 +183,8 @@ function rows(text,limit) {
   const letters = Array.from(text);
   const lines = [];
   while (letters.length > limit) {
-    let end = limit;
-    while (end > limit*.54 && !/\s/u.test(letters[end])) end--;
-    if (end <= limit*.54) {
+    let end = letters.slice(0,limit+1).findLastIndex(ch => /\s/u.test(ch));
+    if (end < 1) {
       const boundary = letters.findIndex(ch => /\s/u.test(ch));
       end = boundary>limit && boundary<=limit*1.6 ? boundary : limit;
       if (boundary<0 && letters.length<=limit*1.6) end = letters.length;

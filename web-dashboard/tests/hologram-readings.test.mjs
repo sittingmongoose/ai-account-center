@@ -63,7 +63,7 @@ function panel(options={}) {
   }
   const actions = [];
   let current;
-  const chart = createReadings('analytics', { ui, choose }, {
+  const chart = createReadings('analytics', { ui, choose, amount: text => { ui.value.textContent = text; } }, {
     render(exhibit, id, reason, direction) {
       current = { exhibit, id, reason, direction };
     },

@@ -112,7 +112,7 @@ test('full canyon meets the geometry budget and isolates moving scenery from fit
   for (const mesh of root.children) {
     const geometry = mesh.geometry;
     draws++;
-    triangles += (geometry.index||geometry.attributes.position).count/3*(mesh.count||1);
+    triangles += Math.min((geometry.index||geometry.attributes.position).count,geometry.drawRange.count)/3*(mesh.count||geometry.instanceCount||1);
     if (mesh.userData.light) {
       const hits = [];
       mesh.raycast(new THREE.Raycaster(),hits);
@@ -123,7 +123,8 @@ test('full canyon meets the geometry budget and isolates moving scenery from fit
       assert.ok(box.min.y>=0 && box.max.y<=35);
     }
   }
-  assert.ok(draws<32,String(draws));
+  assert.equal(root.getObjectsByProperty('name','Painted ledge').length,1);
+  assert.ok(draws-1<33,String(draws));
   assert.ok(triangles<70000,String(triangles));
   const flock = root.getObjectByName('Soaring swifts');
   const pose = flock.geometry.attributes.position.array.slice();

@@ -2,29 +2,54 @@ import * as THREE from 'three';
 import { scenery } from './scenery.js';
 import { artwork } from './artwork.js';
 import { farmGrove } from './farm-grove.js';
-import { farmMesh } from './farm-mesh.js';
+import { farmMesh, metal, plank, soil } from './farm-mesh.js';
+import { farmBench } from './farm-relief.js';
 import { prairieWind } from './farm-wind.js';
 import { gustCycle, fenceHit, roofHit, railHit, sheetTear } from './farm-clock.js';
+import { funnelAxisGlsl, funnelPath, glslFloat } from './squall-field.js';
 
 const vertexShader = prairieWind+`
   attribute vec4 motion, surface;
-  uniform vec3 bank;
+  uniform vec3 bank, eye;
+  uniform float rise;
   attribute vec3 tint;
   attribute float finish;
   flat varying vec3 albedo;
   varying vec4 finishDetail;
   varying vec3 point, rest, viewRay;
+  varying float covered;
   flat varying float materialId;
   mat2 rotateBy(float a) { float c = cos(a), s = sin(a); return mat2(c,s,-s,c); }
   float win(float x,float a,float b,float c,float d){return smoothstep(a,b,x)*(1.-smoothstep(c,d,x));}
   float slam(float u,float t0,float t1,float t){float p=smoothstep(t0-1.2,t0,u),d=max(0.,u-t1);return p*(1.-p)*(.9+.3*sin(24.*t))+win(u,t0-.15,t0+.45,t1-.75,t1)*(1.+.1*sin(13.*t))+.26*step(t1,u)*abs(sin(d*8.7))*exp(-3.4*d);}
-  vec3 arc(vec3 p0,vec3 p1,float a,float h,float sd){
+  ${funnelAxisGlsl}
+  float coreRadius(float y) { float h = clamp(y*(1./${glslFloat(funnelPath.height)}),0.,1.); return 3.9+h*(7.8+12.5*h*h); }
+  vec3 passFunnel(vec3 from,vec3 ray,float y,float t) {
+    vec2 axis = funnelAxis(y,t)-from.xz;
+    float along = clamp(dot(axis,ray.xz)/max(.0001,dot(ray.xz,ray.xz)),0.,1.);
+    return vec3(along,from.y+ray.y*along,length(axis-ray.xz*along));
+  }
+  float behindFunnel(vec3 at,vec3 viewer,vec3 lean,float t) {
+    float level = viewer.y/(1.+lean.y);
+    vec3 from = vec3(viewer.x-lean.x*level,level,viewer.z-lean.z*level), ray = at-from;
+    vec3 pass = passFunnel(from,ray,passFunnel(from,ray,passFunnel(from,ray,at.y,t).y,t).y,t);
+    float core = coreRadius(pass.y);
+    return smoothstep(0.,2.,(1.-pass.x)*length(ray))*(1.-smoothstep(.62*core,.95*core,pass.z))*(1.-smoothstep(36.,60.,pass.y));
+  }
+  vec3 arc(vec3 p0,vec3 p1,float a,float h,float sd,float t,float u){
     bool hp=h>0.;if(hp&&a<=1.2){float k=a/1.2;return mix(p0,p1,k)+vec3(0.,h*4.*k*(1.-k),0.);}
-    float d=hp?a-1.2:a,l=smoothstep(0.,3.,d),r=7.+sin(sd)*2.+d,g=1.2+sd*.2+d*1.4;
-    return mix(hp?p1:p0,vec3(24.+r*cos(g),6.5+d*4.8,-32.+r*sin(g)),l)+vec3(-3.2*(1.-l)*d,d*2.+2.*win(d,0.,.8,1.6,3.4),-1.9*(1.-l)*d);
+    float d=hp?a-1.2:a,l=smoothstep(0.,3.,d),ej=smoothstep(7.3,10.1,u);
+    vec3 base=hp?p1:p0;
+    float y=mix(base.y,6.5+d*3.6,l)+d*1.4+2.*win(d,0.,.8,1.6,3.4);
+    y=mix(y,.35,ej*ej);
+    vec2 ax=funnelAxis(y,t), rel=base.xz-ax;
+    float r0=max(.001,length(rel)), r=mix(r0,6.2+sin(sd)*1.8+d*.85,l)+7.5*ej*ej;
+    vec2 dir=rotateBy(-d*(1.35+.7*l))*(rel/r0);
+    return vec3(ax.x+r*dir.x,y,ax.y+r*dir.y);
   }
   void main() {
     vec3 p = position;
+    float flight = 0.;
     float t = seconds, lv = step(.0001,t), u = lv*mod(t,${gustCycle}.);
     if (motion.w < 0.) {
       float h = max(0.,p.y);
@@ -51,31 +76,61 @@ const vertexShader = prairieWind+`
       vec3 local = p-motion.xyz;
       float mw = motion.w;
       if (motion.y < 0.) {
-        float life = fract(t*.086+mw), age = 12.*life;
+        flight=1.;
+        float tier = clamp((-motion.y-1.)*(1./6.),0.,1.);
+        float id = fract(mw*37.13), band = floor(fract(mw*13.7)*3.);
+        float rate = mix(.148,.102,tier)*(.88+.24*id);
+        float life = fract(t*rate+mw);
+        float inflow = 1.-smoothstep(0.,.22,life), eject = smoothstep(.58,.94,life);
+        float climb = smoothstep(.10,.60,life), drop = clamp((life-.58)*(1./.36),0.,1.);
+        float peakY = mix(14.,46.,tier*(.55+.45*tier))*(.86+.28*fract(mw*19.3));
+        float y = .35+(peakY-.35)*climb*(1.-drop*drop)+.7*sin(life*12.566+mw*19.)*climb*(1.-drop);
         vec3 squall = windAt(motion.xz+vec2(-1.,-2.)*motion.y,t);
-        float radius = 5.+squall.z*1.8+(-motion.y)*(1.-life*.52)+life*life*14., angle = mw*71.+life*9.;
-        vec3 center = vec3(24.+4.*sin(life*4.),.5+life*life*48.+.63*life*sin(3.*angle),-32.);
-        center.xz += radius*vec2(cos(angle),sin(angle))+squall.xy*squall.z*2.;
-        local *= win(life,0.,.08,.69,1.);
-        local.xy = rotateBy(age*4.7)*local.xy;
-        local.yz = rotateBy(age*(6.+sin(mw)*3.))*local.yz;
+        float suction = 1.4*(1.-tier*.6)*(1.-eject)*sin(band*2.0944-t*2.4+life*6.);
+        float radius = coreRadius(y)+mix(1.2,3.8,tier)+1.8*id+8.5*inflow+mix(9.5,12.5,1.-tier*.25)*eject*eject+squall.z*1.1+suction;
+        float turns = mix(2.9,2.1,tier)*(.9+.2*id);
+        float fastCore = .62*life+.38*smoothstep(.12,.64,life);
+        float angle = band*2.094395+(id-.5)*.95-fastCore*turns*6.283185;
+        vec2 ax = funnelAxis(y,t);
+        vec3 center = vec3(ax.x+radius*cos(angle),y,ax.y+radius*sin(angle));
+        center.xz += squall.xy*(squall.z*1.1*(1.-.5*eject));
+        float spin = t*(4.4+5.8*id)+mw*41.;
+        local *= smoothstep(0.,.05,life)*(1.-smoothstep(.94,1.,life));
+        local.xy = rotateBy(spin)*local.xy;
+        local.yz = rotateBy(spin*(.72+.54*fract(mw*23.1)))*local.yz;
+        local.xz = rotateBy(-angle+.35*sin(spin*.6))*local.xz;
         p = center+local;
       } else if (mw<47.) {
         float age=max(0.,t-mw),radius,angle;
         vec3 center, storm=windAt(motion.xz,t);
         float flap = (.034+.233*storm.z)*smoothstep(mw-2.,mw,t)*(.59+.41*sin(13.*t+mw))*(1.-smoothstep(0.,.39,age));
+        flight=smoothstep(.8,3.7,age);
         float dx=motion.x-31.,side=sign(dx);
         vec2 hinge=vec2(-side*.285,(abs(dx)>2.28?1.32:.39)*.285-.0185);
         float wv=lv*win(u,2.,3.4,5.,7.)*(.16+.23*fract(mw*6.)+.18*sin(17.*t+mw*9.));
         local.xy = rotateBy(side*(flap+wv*(1.-smoothstep(0.,.4,age))))*(local.xy-hinge)+hinge;
-        float lift = smoothstep(.0,2.6,age), sm = sin(mw);
-        radius = 9.+sm*2.; angle = 1.35+age*1.18;
-        center = mix(motion.xyz,vec3(24.+radius*cos(angle),13.,-32.+radius*sin(angle)),lift);
-        center.xz += storm.xy*(1.-lift)*age*(2.+4.*storm.z);
-        center.y += age*(2.3+.78*sm)+.52*sin(age*5.);
-        local *= 1.-smoothstep(6.,10.,age);
+        float sm = sin(mw), sid = fract(mw*17.3);
+        if (age < 9.2) {
+          float lift = smoothstep(.0,2.4,age), ej = smoothstep(5.4,8.6,age);
+          float y = mix(motion.y,13.,lift)+age*(1.8+.5*sm);
+          y = max(.35,y*(1.-ej*ej)+.35*ej*ej+.52*sin(age*5.)*(1.-ej));
+          radius = 7.5+sm*2.+11.*ej*ej; angle = 1.35-age*2.15;
+          vec2 ax = funnelAxis(y,t);
+          center = mix(motion.xyz,vec3(ax.x+radius*cos(angle),y,ax.y+radius*sin(angle)),lift);
+          center.xz += storm.xy*(1.-lift)*age*(2.+4.*storm.z);
+          local *= 1.-smoothstep(8.2,9.2,age);
+        } else {
+          float sl = fract((age-9.2)*(.105+.035*sid)), ej = smoothstep(.56,.94,sl);
+          float cl = smoothstep(.08,.58,sl), dr = clamp((sl-.56)*(1./.38),0.,1.);
+          float y = .35+(16.+20.*sid)*cl*(1.-dr*dr);
+          radius = 5.6+3.2*sid+7.5*(1.-smoothstep(0.,.20,sl))+10.5*ej*ej;
+          angle = mw*9.+sid*6.283185-(.62*sl+.38*smoothstep(.12,.64,sl))*14.5;
+          vec2 ax = funnelAxis(y,t);
+          center = vec3(ax.x+radius*cos(angle),y,ax.y+radius*sin(angle));
+          local *= smoothstep(0.,.06,sl)*(1.-smoothstep(.94,1.,sl));
+        }
         local.xy = rotateBy(age*4.7)*local.xy;
-        local.yz = rotateBy(age*(6.+sin(mw)*3.))*local.yz;
+        local.yz = rotateBy(age*(6.+sm*3.))*local.yz;
         p = center+local;
       } else if (mw<50.) {
         if(mw<49.){float s=clamp(local.z/3.3,0.,1.),a=lv*1.62*slam(u,3.25,${roofHit},t);local.xy=rotateBy(-.08*a*s)*local.xy;local.zy=rotateBy(a*(.64+.46*s))*local.zy;}
@@ -84,17 +139,19 @@ const vertexShader = prairieWind+`
       } else if (mw < 99.) {
         float id=mw-50.,a=u-${sheetTear}-id*.25,sh=step(id,.5),sz=sh*clamp((local.z+1.75)/3.5,0.,1.);
         if(a<0.){float pr=lv*smoothstep(-1.1,0.,a)*(.42+.1*sin(24.*t+id)*(1.-smoothstep(-.2,0.,a)));local.zy=rotateBy(pr*sz)*local.zy;local.xy=rotateBy(pr*(1.-sh))*local.xy;p=motion.xyz+local;}
-        else if(u<10.7){float b1=step(1.5,id);local.zy=rotateBy(.42*(1.-smoothstep(0.,.6,a))*sz)*local.zy;local.xy=rotateBy(.42*(1.-sh)+(b1>.5&&a>1.2?9.6-4.*a:4.*a))*local.xy;local.yz=rotateBy(a*4.5)*local.yz;p=arc(motion.xyz,vec3(34.5,.75,-5.2),a,1.5*b1,2.1+id*3.)+local*(1.-smoothstep(9.6,10.7,u));}
+        else if(u<10.7){flight=smoothstep(1.2,4.4,a);float b1=step(1.5,id);local.zy=rotateBy(.42*(1.-smoothstep(0.,.6,a))*sz)*local.zy;local.xy=rotateBy(.42*(1.-sh)+(b1>.5&&a>1.2?9.6-4.*a:4.*a))*local.xy;local.yz=rotateBy(a*4.5)*local.yz;p=arc(motion.xyz,vec3(34.5,.75,-5.2),a,1.5*b1,2.1+id*3.,t,u)+local*(1.-smoothstep(10.05,10.7,u));}
         else{p=motion.xyz+local*smoothstep(12.2,12.45,u);p.y-=mix(.12*id,.055,sh)*(1.-smoothstep(12.5,13.7,u));}
       } else {
         vec4 b=baleAt(t);float id=mw-100.,dt=u-${fenceHit};
         if(u<=${fenceHit}||u>=10.9){local.xy=rotateBy(b.z)*local.xy;p=vec3(b.x,.88+.06*abs(sin(b.z*2.))*win(u,3.45,3.6,5.,${fenceHit}),b.y)+local*(u<6.?1.:smoothstep(10.9,11.4,u));}
-        else{local.xy=rotateBy(10.4+dt*(3.+id))*local.xy;local.yz=rotateBy(dt*(2.5-id))*local.yz;p=arc(vec3(31.8,.88,-5.),vec3(26.2+id,.92,-7.8+id*.6),dt,id<1.5?1.2+.4*id:0.,1.5+id*2.)+local*(1.-smoothstep(9.6,10.7,u));}
+        else{flight=smoothstep(1.2,4.4,dt);local.xy=rotateBy(10.4+dt*(3.+id))*local.xy;local.yz=rotateBy(dt*(2.5-id))*local.yz;p=arc(vec3(31.8,.88,-5.),vec3(26.2+id,.92,-7.8+id*.6),dt,id<1.5?1.2+.4*id:0.,1.5+id*2.,t,u)+local*(1.-smoothstep(10.05,10.7,u));}
       }
     }
-    if (motion.w>0.) p+=bank*p.y*smoothstep(7.,14.,p.y);
+    covered = flight>0. ? flight*behindFunnel(p,eye,bank,t) : 0.;
+    if (motion.w>0.) p+=bank*p.y*mix(smoothstep(7.,14.,p.y),1.,flight);
     finishDetail = finish<.5&&surface.w>.5 ? vec4(position-motion.xyz,1.) : surface;
     point = p; rest = position; materialId = finish; albedo = tint;
+    p.y=p.y*rise+${farmBench}*(1.-flight);
     vec4 mv = modelViewMatrix*vec4(p,1.);
     viewRay = finish < 2.5 ? -mv.xyz * mat3(modelViewMatrix) : vec3(0.);
     gl_Position = projectionMatrix*mv;
@@ -107,13 +164,16 @@ const fragmentShader = `
   flat varying vec3 albedo;
   varying vec4 finishDetail;
   varying vec3 point, rest, viewRay;
+  varying float covered;
   flat varying float materialId;
+  uniform float seconds;
   float hash(vec2 p) { vec3 v = fract(p.xyx*.1031); v += dot(v,v.yzx+33.33); return fract((v.x+v.y)*v.z); }
   float weather(vec2 p) {
     vec2 cell = floor(p), f = fract(p); f *= f*(3.-2.*f);
     return mix(mix(hash(cell),hash(cell+vec2(1,0)),f.x),mix(hash(cell+vec2(0,1)),hash(cell+1.),f.x),f.y);
   }
   void main() {
+    if (covered>.5) discard;
     vec3 dx = dFdx(point), dy = dFdy(point), dRest = fwidth(rest);
     M vec3 c, a = albedo;
     M float py = point.y;
@@ -178,6 +238,9 @@ const fragmentShader = `
       }
     } else if (materialId < 4.5) c = a*(.62+.42*m(weather(rest.xz*5.6)));
     else c = rest.x>34. ? vec3(5.1,2.32,.66) : vec3(2.61,.716,.103)*exp(-.63*m(length(rest.xy-vec2(31.19,1.69))))*(.51+.49*m(weather(rest.xy*vec2(19.,1.7))));
+    float flash = mod(seconds+2.1,17.9);
+    M float bolt = exp(-14.*abs(flash-6.))+.4*exp(-11.*abs(flash-6.29));
+    c+=vec3(.32,.53,.91)*bolt*(.19+.81*a)*smoothstep(.04,3.2,py);
     gl_FragColor = vec4(c*(.45+.55*smoothstep(0.,1.16,py))+vec3(.009,.011,.014),1.);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
@@ -190,16 +253,37 @@ function damageGeometry(random) {
   artwork.farmhouse(farm);
   farmGrove(farm);
   artwork.tractor(farm);
+  const sheets = [0x9aa6a8,0x7b898c,0x8e4b35,0x5c6b73];
+  const boards = [0xb38752,0x8a5b39,0x67412d,0xb3361d,0xd9c7a3];
+  const chaff = [0xd59f3e,0xb68a38,0x7c5432,0x563d28];
+  const clods = [0x3c291d,0x4e3625,0x5f422c,0x2f2018];
   for (let i=0; i<113; i++) {
-    const size = .1+random()**3*.86;
-    farm.box(24,-1-random()*6,-32,size,.046,size*.51,random()<.6 ? 0x785032 : 0x483328,0,.01+random());
+    const tier = (i+random())/113;
+    const phase = .01+((i*.6180339887+random()*.08)%1);
+    const scale = tier>.78 ? .80+.2*random() : 1;
+    const kind = i%10;
+    let w, h, d, paint, finish = plank;
+    if (kind===0 || kind===5) {
+      w = (.62+random()*.70)*scale; h = .045; d = (.40+random()*.44)*scale;
+      paint = sheets[i%sheets.length]; finish = metal;
+    } else if (kind===4 || kind===9) {
+      w = (.38+random()*.32)*scale; h = (.20+random()*.12)*scale; d = (.30+random()*.24)*scale;
+      paint = clods[i%clods.length]; finish = soil;
+    } else if (kind===3 || kind===8) {
+      w = (.46+random()*.44)*scale; h = (.14+random()*.10)*scale; d = (.28+random()*.22)*scale;
+      paint = chaff[i%chaff.length];
+    } else {
+      w = (.72+random()*.80)*scale; h = (.075+random()*.04)*scale; d = (.18+random()*.14)*scale;
+      paint = boards[i%boards.length];
+    }
+    farm.box(24,-1-tier*6,-32,w,h,d,paint,0,phase,finish);
   }
   return farm.geometry();
 }
 
-export function prairieDamage(add,random,seconds,bank={value:new THREE.Vector3()}) {
+export function prairieDamage(add,random,seconds,bank={value:new THREE.Vector3()},eye={value:new THREE.Vector3(0,55,140)}) {
   const geometry = scenery('farm',() => damageGeometry(random));
   return add('Wind damage',geometry,new THREE.ShaderMaterial({
-    vertexShader, fragmentShader, side: THREE.DoubleSide, uniforms: { seconds, bank },
+    vertexShader, fragmentShader, side: THREE.DoubleSide, uniforms: { seconds, bank, eye, rise: {value:1} },
   }),0);
 }

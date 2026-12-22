@@ -64,11 +64,46 @@ function rockAndIce(kit, ink, limit, focus, growth, depth) {
       focus, growth, viewer: { value: kit.terrainEye }, depth: { value: depth }, seconds: kit.phase.time, limit: { value: limit },
       granite: { value:kit.textures?.acquire?.('strata') ?? null },
       graniteRelief: { value:kit.textures?.acquire?.('strata-relief') ?? null },
+      caustic: { value:kit.textures?.acquire?.('caustic') ?? null },
       tint: { value: new THREE.Color(ink) },
       finish: { value: ['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style) },
     },
     ...artwork.alps.ice,
   });
+}
+
+function ridgePicker(mesh,rest,spans,reveal) {
+  const { geometry } = mesh;
+  const index = geometry.index.array;
+  const ordered = spans.every(({a,b},i)=>a<=b && (!i || spans[i-1].b<=a));
+  const ray = new THREE.Ray(), inverse = new THREE.Matrix4();
+  const bounds = new THREE.Box3();
+  function boundary(first,pad) {
+    bounds.copy(geometry.boundingBox).expandByScalar(pad);
+    let lo = 0, hi = index.length/3;
+    while (lo < hi) {
+      const mid = (lo+hi) >>> 1, i = mid*3;
+      const a = rest[3*index[i]], b = rest[3*index[i+1]], c = rest[3*index[i+2]];
+      if (first) bounds.max.x = Math.max(a,b,c)+pad;
+      else bounds.min.x = Math.min(a,b,c)-pad;
+      if (ray.intersectsBox(bounds) === first) hi = mid;
+      else lo = mid+1;
+    }
+    return lo*3;
+  }
+  return (caster,hits) => {
+    reveal?.();
+    const { start,count } = geometry.drawRange;
+    if (!ordered || start !== 0 || count !== Infinity) return THREE.Mesh.prototype.raycast.call(mesh,caster,hits);
+    ray.copy(caster.ray).applyMatrix4(inverse.copy(mesh.matrixWorld).invert());
+    if (!ray.intersectsBox(geometry.boundingBox)) return;
+    const pad = 64*Number.EPSILON*(ray.origin.length()+geometry.boundingSphere.radius);
+    const left = boundary(true,pad), right = boundary(false,pad);
+    if (left >= right) return;
+    geometry.setDrawRange(left,right-left);
+    try { THREE.Mesh.prototype.raycast.call(mesh,caster,hits); }
+    finally { geometry.setDrawRange(start,count); }
+  };
 }
 
 function range(kit, lane, budget) {
@@ -94,11 +129,8 @@ function range(kit, lane, budget) {
     const hits = geometry.attributes.position;
     geometry.setAttribute('position',new THREE.BufferAttribute(rest,3));
     mountain.getVertexPosition = (index,point) => point.fromBufferAttribute(hits,index);
-    mountain.raycast = (caster,result) => {
-      reveal(rise);
-      THREE.Mesh.prototype.raycast.call(mountain,caster,result);
-    };
   }
+  mountain.raycast = ridgePicker(mountain,rest,lane.spans,kit.vertexMotion ? ()=>reveal(rise) : null);
   kit.animate(t => {
     replay = (t-delay)/(1-delay);
     mountain.visible = replay > 0;
@@ -113,17 +145,28 @@ function range(kit, lane, budget) {
 
 function iceEnvelope() {
   const radii = new Float64Array(36);
+  const bands = Array.from(radii,()=>new THREE.Box3());
+  const point = new THREE.Vector3();
+  const roof = [];
   return {
+    roof,
     include(vertices) {
       for (let i = 0; i < vertices.length; i += 3) {
         const h = vertices[i+1];
         const j = Math.ceil(seatRise*h);
+        bands[j].expandByPoint(point.fromArray(vertices,i));
         const x = vertices[i]-seatRake*h, z = vertices[i+2]+.424*seatRake*h;
         const reach = Math.max(Math.abs(z),z+travel);
         radii[j] = Math.max(radii[j],x*x+reach*reach);
       }
     },
     settle() {
+      for (const band of bands) {
+        if (band.isEmpty()) continue;
+        const {min,max} = band;
+        for (let i=0;i<4;i++) roof.push(new THREE.Vector3(i&1 ? max.x:min.x,max.y,i&2 ? max.z:min.z));
+      }
+      bands.length=0;
       for (let i=0;i<radii.length;i++) radii[i] = Math.sqrt(radii[i]);
     },
     gain(phase) {

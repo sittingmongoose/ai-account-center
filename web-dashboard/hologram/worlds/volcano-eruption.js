@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { bursts, cycle, strikes, storm, thunderAge } from './eruption-clock.js';
 
 const turn = Math.PI*2;
+const flung = 120;
 
 export function eruptionLight(seconds) {
   let flare = .31+.085*Math.cos(seconds*3.8)+.05*Math.sin(seconds*8.9);
@@ -29,6 +30,14 @@ const common = `
   vec3 lava(float heat) {
     return mix(vec3(.78,.022,.002), vec3(3.45,.82,.014), smoothstep(.04,.74,heat))
       +vec3(2.15,1.82,.34)*smoothstep(.64,1.,heat);
+  }
+`;
+
+const retirement = `
+  void retire() {
+    gl_Position = vec4(2.,2.,2.,1.);
+    gl_PointSize = 1.;
+    radiance = vec3(0.);
   }
 `;
 
@@ -89,6 +98,7 @@ const bombs = `
 
 const sparks = `
   ${fountain}
+  ${retirement}
   uniform float pixels;
   varying float halo;
   void main() {
@@ -122,6 +132,7 @@ const sparks = `
     float diameter = size*.5*pixels*projectionMatrix[1][1]/max(1.,gl_Position.w);
     gl_PointSize = clamp(diameter,1.45,42.);
     radiance *= min(1.,diameter/gl_PointSize);
+    if (all(equal(radiance,vec3(0.)))) retire();
   }
 `;
 
@@ -184,19 +195,26 @@ function fountainGeometry(random) {
     spray.grain.push(random()*512,burst ? cycle : 4.3+random()*3,
       .083+random()**3*.38,random()*2.3);
   }
+  for (let i=1;i<=flung;i++) {
+    const [aside,pace,rise,wait] = [.618034,.754878,.569840,.324718].map(step => i*step%1);
+    spray.position.push(.4*wait,0,.04+.05*rise);
+    spray.launch.push(8*wait,.38+.4*aside,28+20*pace,16+10*rise);
+    spray.grain.push(7*i%512,7+2*rise,.62+.66*((aside+pace)%1),2*wait);
+  }
   return [geometry(streams,faces),geometry(clots),geometry(spray)];
 }
 
 const discharge = `
+  ${retirement}
   attribute vec4 channel;
   uniform vec3 chargeOffset;
-  uniform float pixels;
+  #ifdef AUREOLE
+    uniform float pixels;
+  #endif
   varying float halo;
   void main() {
     if (flash<=0.) {
-      gl_Position = vec4(2.,2.,2.,1.);
-      gl_PointSize = 1.;
-      radiance = vec3(0.);
+      retire();
       halo = 0.;
       return;
     }
@@ -277,14 +295,15 @@ export function volcanoEruption(kit,light) {
     seed = (Math.imul(seed,1664525)+1013904223)>>>0;
     return seed/4294967296;
   }
-  const pixels = {value:900}, viewport = new THREE.Vector4();
-  const uniforms = {...light,pixels};
-  const lightningUniforms = {...uniforms,chargeOffset:light.chargeOffset??{value:new THREE.Vector3()},flash:{
+  const viewport = new THREE.Vector4();
+  const lightningUniforms = {...light,chargeOffset:light.chargeOffset??{value:new THREE.Vector3()},flash:{
     get value() { return kit.phase?.enabled===false ? 0 : light.flash.value; },
   }};
-  function add(name,geo,shader,points=false,bolt=false) {
+  function add(name,geo,shader,points=false,bolt=false,thrown=0) {
+    const uniforms = {...(bolt ? lightningUniforms : light)};
+    if (points) uniforms.pixels = {value:900};
     const material = new THREE.ShaderMaterial({
-      uniforms: bolt ? lightningUniforms : uniforms,defines: points ? {AUREOLE:1} : {},
+      uniforms,defines: points ? {AUREOLE:1} : {},
       transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
       vertexShader: common+shader,
       fragmentShader: `
@@ -311,13 +330,17 @@ export function volcanoEruption(kit,light) {
     object.userData.light = true;
     object.raycast = () => {};
     object.frustumCulled = false;
-    if (points) object.onBeforeRender = renderer => { pixels.value = renderer.getCurrentViewport(viewport).w; };
+    const settled = geo.attributes.position.count-thrown;
+    if (points) object.onBeforeRender = renderer => {
+      uniforms.pixels.value = renderer.getCurrentViewport(viewport).w;
+      if (thrown) geo.setDrawRange(0,settled+(kit.phase?.folded ? 0 : thrown));
+    };
     kit.root.add(object);
   }
   const get=scenerySet('eruption',()=>[...fountainGeometry(random),...lightning(random)]);
   add('Molten fountain',get(0),strands);
   add('Spinning lava clots',get(1),bombs);
-  add('Airborne cinders',get(2),sparks,true);
+  add('Airborne cinders',get(2),sparks,true,false,flung);
   add('Volcanic lightning',get(3),discharge,false,true);
   add('Ionized air',get(4),discharge,true,true);
 }

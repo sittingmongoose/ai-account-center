@@ -49,5 +49,6 @@ export function programLayout(vert, frag) {
       bytes = Math.ceil(block.block_size / 16) * 16;
     }
   }
-  return { uniforms, bytes, attributes, textures: [...textures.values()].sort((a, b) => a.slot - b.slot) };
+  const readableDepth = (frag.outputs ?? []).some(({ location, name, type }) => location === 1 && name === 'aacDepth' && type === 'vec4');
+  return { uniforms, bytes, attributes, textures: [...textures.values()].sort((a, b) => a.slot - b.slot), readableDepth };
 }

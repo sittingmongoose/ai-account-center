@@ -7,7 +7,7 @@ import { boughMotion } from '../hologram/worlds/powder-wind.js';
 
 const root = new Group();
 let advance;
-snowfall({root,tick:fn=>advance=fn,animate(){}});
+snowfall({root,phase:{time:{value:0}},tick:fn=>advance=fn,animate(){}});
 const [field,trees,,weather,powder] = root.children[0].children;
 const ground = snowfield({vertex(){},triangle(){}});
 const grove = trees.geometry.attributes;

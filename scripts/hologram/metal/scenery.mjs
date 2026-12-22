@@ -1,18 +1,22 @@
 import { deflateRawSync } from 'node:zlib';
 import { scenerySource } from '../../../web-dashboard/hologram/worlds/scenery.js';
 
+const sealedTypes={Float64Array,Float32Array,Uint32Array,Uint16Array,Uint8Array,Int16Array,Int8Array};
+
 function encode(value) {
   let size=0;
   const buffers=[];
   function typed(array) {
-    if (!array?.byteLength || !/^(Float32|Uint32|Uint16|Uint8|Int16|Int8)Array$/.test(array.constructor.name)) {
+    if (!array?.byteLength || !Object.hasOwn(sealedTypes,array.constructor.name)) {
       throw Error('Unexpected native scenery attribute');
     }
-    const start=size;
+    const lead=(-size)&(Math.max(4,array.BYTES_PER_ELEMENT)-1);
+    if (lead) buffers.push(Buffer.alloc(lead));
+    const start=size+lead;
     const bytes=Buffer.from(array.buffer,array.byteOffset,array.byteLength);
     const padding=(-bytes.length)&3;
     buffers.push(bytes,Buffer.alloc(padding));
-    size+=bytes.length+padding;
+    size=start+bytes.length+padding;
     return {type:array.constructor.name,start,count:array.length};
   }
   const meta={};
@@ -41,8 +45,16 @@ function encode(value) {
   return {meta,bytes:Buffer.concat(buffers,size)};
 }
 
+function decode({meta,bytes},attribute) {
+  const data=attribute ? meta.attributes?.find(entry=>entry.name===attribute)?.data : meta.data;
+  if (!data) throw Error('Unexpected scenery derivation source');
+  const ArrayType=sealedTypes[data.type];
+  const copy=Uint8Array.from(bytes.subarray(data.start,data.start+data.count*ArrayType.BYTES_PER_ELEMENT));
+  return new ArrayType(copy.buffer);
+}
+
 export function bakeScenery(generate, {packed = false} = {}) {
-  const pending=new Map(), captures=new Map();
+  const pending=new Map(), captures=new Map(), derivations=new Map();
   const seal=key=>{
     if (!pending.has(key)) return;
     const asset=encode(pending.get(key));
@@ -53,13 +65,24 @@ export function bakeScenery(generate, {packed = false} = {}) {
     if (!first) captures.set(key,asset);
     pending.delete(key);
   };
-  scenerySource({collect(key,value) {
-    seal(key);
-    pending.set(key,value);
-  }});
+  scenerySource({
+    collect(key,value) {
+      seal(key);
+      pending.set(key,value);
+    },
+    derive(name,attribute,key,derive) {
+      derivations.set(key,{name,attribute,derive});
+    },
+  });
   try {
     const result=generate();
     for (const key of pending.keys()) seal(key);
+    for (const [key,{name,attribute,derive}] of derivations) {
+      const base=captures.get(name);
+      if (!base || captures.has(key)) throw Error('Unexpected scenery derivation '+key);
+      const value=derive(decode(base,attribute));
+      if (value) captures.set(key,encode(value));
+    }
     let start=0;
     const directory={},blocks=[];
     for (const [key,{meta,bytes}] of captures) {

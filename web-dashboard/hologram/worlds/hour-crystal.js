@@ -24,6 +24,8 @@ export function prism() {
   }
   const shape = new THREE.BufferGeometry();
   shape.setAttribute('position', new THREE.Float32BufferAttribute(vertices,3));
+  shape.userData.touchPoints=[...bottom,...top,[0,0,0],[0,1,0]].map(([x,y,z])=>
+    new THREE.Vector3(.95*x,.5+.95*(y-.5),.95*z));
   shape.computeVertexNormals();
   return shape;
 }

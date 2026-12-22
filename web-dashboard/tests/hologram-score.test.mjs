@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { reels } from '../hologram/recordings.js';
-import { openBank,recordingBank } from '../hologram/landscape-samples.js';
+import { decodedReels,openBank,recordingBank } from '../hologram/landscape-samples.js';
 import { allPlaces, studio } from './sound-fixture.mjs';
-import { packed } from './sound-recordings.mjs';
+import { decodePCM, packed } from './sound-recordings.mjs';
 
 function fake(rate, channels, frames, label = '') {
   const data=Array.from({length:channels},()=>new Float32Array(frames));
@@ -158,6 +158,80 @@ test('network and cached startup both verify the exact signed-in page recording 
   await assert.rejects(run(),/offline/);
   assert.equal(cached.length,3);
   assert.equal(reads.length,2);
+});
+
+test('all seventeen recordings survive a broken cache upgrade, eviction and offline return with identical PCM', async t => {
+  const entries = [['sounds', allPlaces[0], reels.sounds]];
+  for (const place of allPlaces) {
+    for (const channel of ['music', 'ambience']) entries.push([channel, place, reels[channel][place]]);
+  }
+  const library = new Map(entries.map(([, , reel]) => [reel.url, reel]));
+  assert.equal(library.size, 17);
+  let offline = false, reads = 0, decodes = 0, requested;
+  intercept(t, 'fetch', async url => {
+    reads++;
+    requested = library.get(url);
+    assert.ok(requested, url);
+    if (offline) throw Error('offline');
+    return new Response(packed(requested));
+  });
+  intercept(t, 'caches', {
+    async keys() { return ['aac-shell-incomplete', 'aac-shell-last-good']; },
+    async open(name) {
+      return { match(url) {
+        assert.equal(url, requested.url);
+        const data = packed(requested);
+        if (name === 'aac-shell-incomplete') data[0] ^= 1;
+        return new Response(data);
+      } };
+    },
+  });
+  const context = {
+    sampleRate: 44100,
+    decodeAudioData(bytes) {
+      decodes++;
+      const input = Buffer.from(bytes);
+      assert.ok(input.equals(packed(requested)), requested.url);
+      return decodePCM(requested, input);
+    },
+  };
+  const limit = 180 * 1024 * 1024;
+  const cache = decodedReels(context, limit);
+  const signal = new AbortController().signal;
+  const original = new Map();
+  for (const returning of [false, true]) {
+    offline = returning;
+    cache.clear();
+    assert.equal(cache.bytes, 0);
+    for (const [channel, place, reel] of entries) {
+      const bank = await cache.open(channel, place, signal, openBank);
+      assert.equal(bank.bytes, reel.frames * reel.channels * 4);
+      assert.ok(cache.bytes >= bank.bytes && cache.bytes <= limit);
+      assert.equal(await cache.open(channel, place, signal, openBank), bank);
+      assert.equal(bank.clips.size, Object.keys(reel.clips).length);
+      const hash = createHash('sha256');
+      for (const [name, [offset, length, loop]] of Object.entries(reel.clips)) {
+        const voice = { start() {} };
+        const clip = bank.clips.get(name);
+        assert.equal(clip.start, offset / context.sampleRate);
+        assert.equal(clip.duration, length / context.sampleRate);
+        assert.equal(clip.loop, loop);
+        assert.ok(clip.play(voice, 0));
+        for (let side = 0; side < reel.channels; side++) {
+          const data = voice.buffer.getChannelData(side).subarray(offset, offset + length);
+          let energy = 0;
+          for (let i = 0; i < data.length; i++) energy += data[i] * data[i];
+          assert.ok(Number.isFinite(energy) && energy > 0, name);
+          hash.update(data);
+        }
+      }
+      const digest = hash.digest('hex');
+      if (returning) assert.equal(digest, original.get(reel.url), reel.url);
+      else original.set(reel.url, digest);
+    }
+  }
+  assert.equal(reads, 2 * entries.length);
+  assert.equal(decodes, reads);
 });
 
 test('a wrong full-length recording, redirected payload, failed status or truncated upload cannot reach a decoder', async t=>{

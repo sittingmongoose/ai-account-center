@@ -1,5 +1,29 @@
 import * as THREE from 'three';
-import { volumeJitter } from './squall-field.js';
+import { funnelPath, funnelProfileBounds, glslFloat } from './squall-field.js';
+import { farmBench, farmBenchSolid } from './farm-relief.js';
+import { farmOccluderBoxes } from './farm-buildings.js';
+
+const cone = {
+  baseX: funnelPath.x0 + 1,
+  baseZ: funnelPath.z0,
+  shiftX: funnelPath.tiltX - 3,
+  height: funnelPath.height,
+  rBot: 26,
+  rTop: 57,
+  dustTop: 14,
+};
+
+const vec3Glsl = (x, y, z) => `vec3(${glslFloat(x)},${glslFloat(y)},${glslFloat(z)})`;
+
+const corners = ({ minX, minY, minZ, maxX, maxY, maxZ }) => `${vec3Glsl(minX, minY, minZ)},${vec3Glsl(maxX, maxY, maxZ)}`;
+
+const bench = farmBenchSolid();
+const slopes = faces => ['rise', 'east', 'south'].map((name, k) => `${name} = vec${faces.length}(${faces.map(face => glslFloat(face[k])).join(',')})`).join(', ');
+
+const occluderGlsl = farmOccluderBoxes()
+  .map(box => ({ ...box, minY: farmBench + box.minY, maxY: farmBench + box.maxY }))
+  .map(box => `tOcc=min(tOcc,meets(boxSpan(eye,invW,${corners(box)})));`)
+  .join('\n    ');
 
 const vertexShader = `
   varying vec3 entry;
@@ -8,9 +32,25 @@ const vertexShader = `
   uniform vec3 bank;
   void main() {
     entry = position+bank*position.y;
-    if (enclosed>.5) entry+=eye-vec3(18.5,41.,-32.)-bank*41.;
+    if (enclosed>.5) {
+      entry+=eye-${vec3Glsl(cone.baseX + cone.shiftX * .5, cone.height * .5, cone.baseZ)}-bank*${glslFloat(cone.height * .5)};
+      gl_Position = projectionMatrix*modelViewMatrix*vec4(entry,1.);
+      gl_Position.z=0.;
+      return;
+    }
+    vec3 axisDir = vec3(${glslFloat(cone.shiftX)}/${glslFloat(cone.height)},1.,0.)+bank;
+    vec3 toEye = eye-${vec3Glsl(cone.baseX, 0, cone.baseZ)};
+    vec3 planeN = toEye-axisDir*(dot(toEye,axisDir)/dot(axisDir,axisDir));
+    vec3 ray = entry-eye;
+    float rn = dot(ray,planeN);
+    if (rn<-.001 && position.y>.5) {
+      float s = max(1.,min(-dot(planeN,planeN)/rn,3.));
+      if (ray.y<-.001) s = max(1.,min(s,(.25-eye.y)/ray.y));
+      float axisY = eye.y+ray.y*s;
+      float w = max(smoothstep(${glslFloat(cone.dustTop)},20.,position.y),smoothstep(3.5,8.5,axisY));
+      entry = eye+ray*(1.+(s-1.)*w);
+    }
     gl_Position = projectionMatrix*modelViewMatrix*vec4(entry,1.);
-    if (enclosed>.5) gl_Position.z=0.;
   }
 `;
 
@@ -48,25 +88,78 @@ export const chartClearance = `  uniform float towerHeight;
     return smoothstep(18.49,19.83,distance2);
   }`;
 
-const fragmentShader = `
+const whole = {
+  within:`vec3 invW = 1./(chartRay+(1.-step(vec3(1e-6),abs(chartRay)))*vec3(1e-6));
+    float tOcc = benchMeets(eye,chartRay,invW);
+    ${occluderGlsl}
+    if (tOcc>0. && tOcc<1e8) bounds.y = min(bounds.y,(tOcc-1.)*(v2*invV));`,
+  sampled:`float visibility = chartClearance(normalize(chartRay));
+    if (visibility<=0.) discard;
+    #ifdef AAC_METAL
+    const int steps = 20;
+    #else
+    const int steps = 16;
+    #endif`,
+};
+const piercing = {
+  within:'',
+  sampled:`const float visibility = 1.;
+    const int steps = 16;`,
+};
+
+export const evenSteps = `vec2 cell = mod(floor(gl_FragCoord.xy),2.);
+    float shift = .25*cell.x+.5*cell.y-.375;`;
+
+const stormFragment = ({within,sampled}) => `
   uniform float closeup;
   uniform vec3 bank;
   vec3 domain;
-  uniform float seconds, reveal, span;
+  uniform float seconds, reveal, span, dustLift;
   uniform vec3 eye;
   uniform highp sampler3D field, shadeMap;
   uniform sampler2D profile;
   uniform vec2 drift;
   varying vec3 entry;
 
-  const vec3 foot = vec3(25.,2.,-32.);
-  const vec3 waist = vec3(25.,29.,-32.);
-  const vec3 crown = vec3(12.,87.,-32.);
-  const vec3 invDust = 1./vec3(24.,12.,23.);
-  const vec3 invStem = 1./vec3(16.,41.,16.);
-  const vec3 invCap = 1./vec3(54.,45.,52.);
-  const vec2 sun = vec2(-.898,-.44);
-  const mediump vec2 sunM = vec2(-.898,-.44);
+  const vec3 foot = ${vec3Glsl(cone.baseX, 2, cone.baseZ)};
+  const vec3 waist = ${vec3Glsl(cone.baseX - 2, 29, cone.baseZ)};
+  const vec3 crown = ${vec3Glsl(cone.baseX + cone.shiftX, cone.height + 5, cone.baseZ)};
+  const vec3 invDust = 1./vec3(24.,${glslFloat(cone.dustTop - 2)},23.);
+  const vec3 invStem = 1./vec3(20.,45.,18.);
+  const vec3 invCap = 1./vec3(54.,48.,52.);
+  const vec2 frameMirror = vec2(-1.,1.);
+  const vec2 worldSun = vec2(-.898,-.44);
+  const vec2 sun = worldSun*frameMirror;
+  const mediump vec2 sunM = worldSun*frameMirror;
+
+  vec2 boxSpan(vec3 ro, vec3 invD, vec3 bMin, vec3 bMax) {
+    vec3 t0 = (bMin-ro)*invD, t1 = (bMax-ro)*invD;
+    vec3 lo = min(t0,t1), hi = max(t0,t1);
+    return vec2(max(max(lo.x,lo.y),lo.z),min(min(hi.x,hi.y),hi.z));
+  }
+
+  float meets(vec2 span) {
+    return span.y>=max(0.,span.x) ? span.x : 1e9;
+  }
+
+  vec2 backSpan(vec3 ro, vec3 rd, vec2 span) {
+    const vec2 ${slopes(bench.back)};
+    vec2 sink = rd.y-east*rd.x-south*rd.z;
+    sink += (1.-step(1e-6,abs(sink)))*1e-6;
+    vec2 at = (rise+east*ro.x+south*ro.z-ro.y)/sink, leaves = step(0.,sink);
+    vec2 enter = at-1e9*leaves, leave = at+1e9*(1.-leaves);
+    return vec2(max(span.x,max(enter.x,enter.y)),min(span.y,min(leave.x,leave.y)));
+  }
+
+  float benchMeets(vec3 ro, vec3 rd, vec3 invD) {
+    const vec3 ${slopes(bench.side)};
+    vec2 span = backSpan(ro,rd,boxSpan(ro,invD,${corners(bench)}));
+    vec3 sink = rd.y-east*rd.x-south*rd.z;
+    sink += (1.-step(1e-6,abs(sink)))*1e-6;
+    vec3 at = (rise+east*ro.x+south*ro.z-ro.y)/sink, leaves = step(0.,sink);
+    vec3 enter = max(at-1e9*leaves,span.x), leave = min(at+1e9*(1.-leaves),span.y);
+    return min(meets(vec2(enter.x,leave.x)),meets(vec2(max(enter.y,enter.z),min(leave.y,leave.z))));
+  }
 
   vec3 lobe(vec3 ray, vec3 center, vec3 invExtent) {
     vec3 p = (domain-center)*invExtent;
@@ -117,15 +210,16 @@ ${chartClearance}
     vec3 dust = lobe(ray,foot,invDust);
     vec3 stem = lobe(ray,waist,invStem);
     vec3 cap = lobe(ray,crown,invCap);
-    float maxPlume = max(stem.z,cap.z);
-    if (max(dust.z,maxPlume)<=0.) discard;
+    if (max(dust.z,max(stem.z,cap.z))<=0.) discard;
+    float thinsFrom = mix(48.,32.,closeup);
     vec2 bounds=vec2(-v2*invV,1e6);
     if (abs(ray.y)>.00001) {
       float invRy = 1./ray.y;
-      vec2 slab = vec2(-domain.y,82.-domain.y)*invRy;
+      vec2 slab = vec2(-domain.y,thinsFrom+33.-domain.y)*invRy;
       bounds.x = max(bounds.x,min(slab.x,slab.y));
       bounds.y = max(slab.x,slab.y);
     }
+    ${within}
     vec2 a=interval(dust,bounds), b=interval(stem,bounds), c=interval(cap,bounds);
     float dustPath=a.y-a.x;
     orderByEntry(a,b);
@@ -137,27 +231,20 @@ ${chartClearance}
     vec2 cut=vec2(a.y,b.y-gap.x);
     float lengthInStorm=c.y-a.x-gap.x-gap.y;
     if (lengthInStorm<=0.) discard;
-    float visibility = chartClearance(normalize(chartRay));
-    if (visibility<=0.) discard;
-    #ifdef AAC_METAL
-    const int steps = 24;
-    #else
-    const int steps = 16;
-    #endif
-    ${volumeJitter}
-    mediump float backlight = max(0.,dot(ray.xz,sun));
+    ${sampled}
+    ${evenSteps}
+    mediump float backlight = max(0.,dot(ray.xz*frameMirror,sun));
     mediump float closeupM = closeup;
-    mediump float soilScale = .247*mix(1.,.095,closeupM);
+    mediump float soilScale = .247*dustLift*mix(1.,.095,closeupM);
     mediump vec2 driftM = drift;
     float driftHeight = seconds*(2.635/64.);
     float scrollUv = fract(driftHeight);
     float fineOffset = fract(floor(driftHeight)*3.76);
     vec2 entryFoot = domain.xz-foot.xz;
     float stride = lengthInStorm/float(steps);
-    float deepRay = smoothstep(.58,.93,maxPlume);
-    float wideStep = smoothstep(2.1,5.0,stride);
-    float jitterMix = deepRay*wideStep;
-    float shift=mix(mix(.12,.26,wideStep),.64,jitterMix)*(jitter-.5);
+    float across = length(ray.xz);
+    float spinA = -.62*seconds;
+    vec2 spin = vec2(cos(spinA),sin(spinA));
     float dustBias=-.6*ray.y*smoothstep(0.,8.,dustPath)*(1.-smoothstep(48.,96.,lengthInStorm));
     float delta=-2.*dustBias*stride/float(steps);
     float stepW=stride*(1.+dustBias)+.5*delta;
@@ -172,30 +259,34 @@ ${chartClearance}
       float t=cursor+sw*(.5+shift);
       cursor+=sw;
       stepW+=delta;
-      shift=mix(-shift,fract(shift+.618034)-.5,jitterMix);
       t+=dot(gap,step(cut,vec2(t)));
       vec3 dist=vec3(t)-center;
       vec3 column = erosion-dist*dist*quadratic;
       float py = domain.y+ray.y*t;
       float sand = column.x;
       float plume = max(column.y,column.z);
-      mediump float topFade = 1.-ramp((py-48.)*(1./33.));
-      mediump float plumeFade = ramp(plume*(1./.28));
+      mediump float topFade = 1.-ramp((py-thinsFrom)*(1./33.));
+      mediump float plumeFade = ramp(plume*(1./.14));
       mediump float activePlume = plumeFade*topFade;
       if (activePlume<.0002 && sand<=0.) continue;
-      vec2 df = entryFoot+ray.xz*t;
-      float h = py*(1./82.);
-      float lip = smoothstep(.36,.91,h);
-      float footFlare = 1.-smoothstep(0.,.14,h);
-      float baseW = 3.8+h*(8.+4.*h);
-      float width = 3.75+1.1*footFlare*footFlare+h*(7.3+4.3*h)+21.5*lip*lip;
-      width -= 1.38*(1.-smoothstep(.34,.63,h))*smoothstep(.11,.26,h);
+      vec2 worldDf = entryFoot+ray.xz*t;
+      vec2 df = worldDf*frameMirror;
+      float h = py*(1./${glslFloat(cone.height)});
+      float growth = h*(7.3+4.3*h);
+      float width;
+      if (h<.30) {
+        float footFlare = 1.-smoothstep(0.,.14,h);
+        width = 3.75+1.1*footFlare*footFlare+growth-1.38*smoothstep(.11,.26,h);
+      } else {
+        float lip = smoothstep(.36,.91,h);
+        width = 3.75+growth+21.5*lip*lip-1.38*(1.-smoothstep(.34,.63,h));
+      }
       vec4 track = textureLod(profile,vec2(h*(127./128.)+(.5/128.),.5),0.);
-      vec2 offset = df+vec2(21.,4.)-track.xy*vec2(28.,8.);
+      vec2 offset = (worldDf+vec2(${glslFloat(cone.baseX - funnelProfileBounds.xMin)},${glslFloat(cone.baseZ - funnelProfileBounds.zMin)})-track.xy*vec2(${glslFloat(funnelProfileBounds.xSpan)},${glslFloat(funnelProfileBounds.zSpan)}))*frameMirror;
       float r2 = dot(offset,offset);
       float rCap = py<62. ? 1.84 : 1.64;
       float maxR = width*rCap;
-      bool hitDust = sand>0. && py<14.;
+      bool hitDust = sand>0. && py<${glslFloat(cone.dustTop)};
       if ((r2>maxR*maxR || activePlume<.0002) && !hitDust) continue;
       float invWidth = 1./width;
       float invR = inversesqrt(max(1e-12,r2));
@@ -206,24 +297,27 @@ ${chartClearance}
       if ((rM>rCap || activePlume<.0002) && bankSize>1.68) continue;
       vec2 rotation = track.zw*2.-1.;
       mediump float flare = smoothstep(.35,.84,h);
-      float twistA = .051*py*(1.-.38*h)-.415*seconds;
+      float twistA = .0204*py*(1.-.38*h)-.415*seconds;
       vec2 extraRot = vec2(cos(twistA),sin(twistA));
       vec2 swirlRot = wind(rotation,extraRot);
       vec2 spun = wind(offset,swirlRot);
       vec2 roll = spun;
+      float scaleUv = (2.65/64.)/(1.+width*.060);
       mediump float skirt = 0., driftWeight = 0.;
       if (py<18.) {
         skirt = 1.-ramp((py-2.)*(1./16.));
         driftWeight = skirt*ramp((radial-4.)*(1./9.));
         vec2 baseSpun = wind(offset,rotation);
         roll = mix(mix(spun,baseSpun,float(driftWeight)),wind(df,drift),float(driftWeight));
+        float baseW = 3.8+h*(8.+4.*h);
+        scaleUv = mix(scaleUv,(2.15/64.)/(1.+baseW*.081),float(driftWeight));
       }
-      float scaleUv = mix((2.65/64.)/(1.+width*.060),(2.15/64.)/(1.+baseW*.081),float(driftWeight));
       vec3 uv = vec3(roll*scaleUv,py*(mix(1.72,1.24,float(driftWeight))/64.)-scrollUv);
       mediump vec2 billowRaw = textureLod(field,uv,0.).rg;
       mediump vec2 billow = billowRaw-.5;
       mediump float rCull = py<62. ? 1.62 : 1.44;
-      if (rM-billow.x*.74>rCull && (!hitDust || bankSize-billow.x*1.84>1.56)) continue;
+      mediump float inside = rCull-rM+.74*min(billow.x,.27);
+      if (inside<0. && (!hitDust || bankSize-billow.x*1.84>1.56)) continue;
       vec3 fineUv = uv*vec3(2.96,2.96,3.76)+vec3(billow.x*(6./64.),-billow.x*(6./64.),billow.y*(1.44/64.)-fineOffset);
       mediump vec2 curlRaw = textureLod(field,fineUv,0.).rg;
       mediump vec2 curl = curlRaw-.5;
@@ -234,27 +328,44 @@ ${chartClearance}
       mediump vec2 warp = normalize(vec2(1.,wPhase));
       mediump vec2 rib2 = windM(u2,warp);
       mediump float rib = rib2.x*(1.-.65*flare);
-      mediump float coreEdge = rM-.11*rib-.87*turb;
-      mediump float core = 1.-smoothstep(.35,1.03,coreEdge);
+      mediump vec2 lobeU = windM(offset*invR,wind(extraRot,spin));
+      mediump vec2 lobe2 = vec2(lobeU.x*lobeU.x-lobeU.y*lobeU.y,2.*lobeU.x*lobeU.y);
+      mediump vec2 lobe3 = vec2(lobe2.x*lobeU.x-lobe2.y*lobeU.y,lobe2.x*lobeU.y+lobe2.y*lobeU.x);
+      mediump vec2 flute = windM(lobe3,warp);
+      mediump float keep = 1.-.65*flare;
+      mediump float reach = sw*across*invWidth;
+      mediump float angularStep = reach/max(.6,rM);
+      mediump float fluteDepth = .20/(1.+2.7*angularStep*angularStep);
+      mediump float relief = (.14*lobeU.y+fluteDepth*flute.x)*keep;
+      mediump float reliefSlope = (.14*lobeU.x-3.*fluteDepth*flute.y)*keep;
+      mediump float soft = max(0.,reach-.68)*.5;
+      mediump float coreEdge = rM-.11*rib-relief-.87*turb;
+      mediump float core = 1.-smoothstep(.35-soft,1.03+soft,coreEdge);
       mediump float filMask = smoothstep(2.5,10.,py)*(1.-smoothstep(40.,62.,py));
-      mediump vec2 fDir = windM(u,driftM);
       mediump vec2 eRotM = extraRot;
       mediump vec2 f1 = windM(u2,eRotM);
-      mediump float rS1 = 1.15+.16*f1.y+.24*billow.x+.08*flare;
-      mediump float band1 = (1.-smoothstep(.05,.36,abs(rM-rS1)))*smoothstep(.24,.89,f1.x+.68*billow.x+.81*curl.x);
-      mediump vec2 f2 = windM(fDir,vec2(eRotM.x,-eRotM.y));
-      mediump float rS2 = 1.37+.19*f2.y+.26*billow.x+.06*flare;
-      mediump float band2 = (1.-smoothstep(.06,.38,abs(rM-rS2)))*smoothstep(.24,.88,f2.x+.82*billow.x+.76*curl.x);
-      mediump float filaments = (band1*.76+band2*.70)*filMask;
+      mediump float filaments = 0.;
+      if (filMask!=0.) {
+        mediump float rS1 = 1.15+.16*f1.y+.24*billow.x+.08*flare;
+        mediump float edge1 = max(.36,.05+.5*reach), edge2 = max(.38,.06+.5*reach);
+        mediump float band1 = (1.-smoothstep(.05,edge1,abs(rM-rS1)))*(.41/(.05+edge1))*smoothstep(.24,.89,f1.x+.68*billow.x+.81*curl.x);
+        mediump vec2 fDir = windM(u,driftM);
+        mediump vec2 f2 = windM(fDir,vec2(eRotM.x,-eRotM.y));
+        mediump float rS2 = 1.37+.19*f2.y+.26*billow.x+.06*flare;
+        mediump float band2 = (1.-smoothstep(.06,edge2,abs(rM-rS2)))*(.44/(.06+edge2))*smoothstep(.24,.88,f2.x+.82*billow.x+.76*curl.x);
+        mediump vec2 strands = windM(vec2(lobe3.x*lobe3.x-lobe3.y*lobe3.y,2.*lobe3.x*lobe3.y),warp);
+        filaments = (band1*.76+band2*.70)*filMask*(1.+.8*strands.x/(1.+10.8*angularStep*angularStep));
+      }
       mediump float wisp = (1.-smoothstep(.80,1.62,rM-turb*1.18))*smoothstep(.0,.36,turb)*(.25+.28*flare);
-      mediump float env = activePlume*(3.76/width);
+      mediump float env = activePlume*(3.76/width)*ramp(inside*4.);
       mediump float vapor = (core*(1.12-.30*flare)+filaments*.52+wisp)*env;
       mediump float soil = 0.;
       if (hitDust) {
         mediump float dustTurb = turb+.12*billow.y+.11*curl.y;
-        mediump float bowl = 1.-smoothstep(.32,1.16,bankSize-dustTurb*1.84-.12*f1.x*skirt*(1.-driftWeight));
-        mediump float collar = (1.-smoothstep(.55,1.68,rM-turb*.85))*(1.-ramp((py-1.2)*(1./13.)))*.60;
-        soil = soilScale*ramp(sand*(1./.28))*(bowl+collar);
+        mediump float bowl = 1.-smoothstep(.30,1.18,bankSize-dustTurb*1.84-.14*f1.x*skirt*(1.-driftWeight));
+        mediump float collar = (1.-smoothstep(.52,1.72,rM-turb*.88))*(1.-ramp((py-1.6)*(1./14.)))*.74;
+        mediump float suction = (1.-smoothstep(.08,.56,abs(rM-(1.24+.22*billow.x))))*smoothstep(.16,.84,lobe3.x*.64+curl.x*.85+billow.x*.48)*(1.-ramp((py-1.5)*(1./13.)))*.68;
+        soil = soilScale*ramp(sand*(1./.28))*(bowl+collar+suction);
       }
       mediump float density = vapor+soil;
       if (density<.0004) continue;
@@ -270,20 +381,23 @@ ${chartClearance}
       mediump float billowRelief = billow.x-shadow+.58*curl.x+.12*billow.y;
       mediump float ribSlope = -.38*rib2.y*(1.-.65*flare)-.48*flare;
       mediump float selfShadow = exp2(-2.3372*coreOcc-2.4814*soil);
-      mediump float nDotL = clamp(.01+.66*facing+.25*ribSlope+1.72*billowRelief,0.,1.0);
+      mediump float tangentSun = (offset.x*sun.y-offset.y*sun.x)*min(10.,invR);
+      mediump float tilt = reliefSlope/max(.45,rM);
+      mediump float lit = (facing-tilt*tangentSun)*inversesqrt(1.+tilt*tilt);
+      mediump float nDotL = clamp(.01+.66*lit+.25*ribSlope+1.72*billowRelief,0.,1.0);
       mediump float dome = .48+.63*smoothstep(-.28,.3,billowRelief);
       mediump float directSun = clamp(nDotL*selfShadow,0.,1.)*dome*(.72+.45*backlight);
       mediump float filTerm = (filaments*.52+wisp*.45)*env;
       mediump float filShare = clamp(filTerm/density,0.,1.);
       mediump float filWrap = smoothstep(-.92,.32,facing+.42*billow.x)*(1.-.56*smoothstep(.08,1.38,coreOcc));
       mediump float filLight = (filWrap*(.72+.60*backlight)+.20)*(.38+.62*clamp(.5+1.55*curl.x+.95*billow.x,0.,1.));
-      mediump float entrain = (1.-ramp((py-2.5)*(1./22.)))*clamp(.45+.55*f1.x+turb,0.,1.)*.48;
-      mediump float earth = clamp(max(soil/density,max(skirt*.78,entrain)*(1.-.42*filShare)),0.,1.);
-      mediump vec3 shadeCore = mix(vec3(.018,.022,.031),vec3(.044,.025,.014),earth);
-      mediump vec3 skyFill = mix(vec3(.074,.086,.106),vec3(.125,.075,.040),earth);
-      mediump vec3 sunCol = mix(vec3(.76,.47,.29),vec3(.56,.275,.107),earth);
+      mediump float entrain = (1.-ramp((py-2.5)*(1./22.)))*clamp(.45+.55*f1.x+turb,0.,1.)*.54;
+      mediump float earth = clamp(max(soil/density,max(skirt*.84,entrain)*(1.-.46*filShare)),0.,1.);
+      mediump vec3 shadeCore = mix(vec3(.018,.022,.031),vec3(.036,.020,.011),earth);
+      mediump vec3 skyFill = mix(vec3(.074,.086,.106),vec3(.112,.065,.033),earth);
+      mediump vec3 sunCol = mix(vec3(.76,.47,.29),vec3(.52,.25,.095),earth);
       mediump vec3 filCol = mix(vec3(.41,.465,.535),vec3(1.02,.70,.42),clamp(.46+.54*facing,0.,1.));
-      mediump float ao = clamp(.22+.45*rM+.26*ribSlope+.84*billowRelief,.12,1.15);
+      mediump float ao = clamp(.22+.45*rM+.26*ribSlope+.84*billowRelief+.9*relief,.12,1.15);
       ao *= .38+.62*ramp(py*.20);
       mediump vec3 color = shadeCore+skyFill*ao*(.34+.66*max(0.,.45+.55*ribSlope))+sunCol*directSun+filCol*(filShare*filLight*(.78-.42*earth));
       color = max(color,vec3(0.));
@@ -301,26 +415,34 @@ ${chartClearance}
 `;
 
 export function squallVolume(uniforms) {
-  const geometry = new THREE.CylinderGeometry(57,26,82,24);
+  const rings = [0, 11, 21, cone.height];
+  const geometry = new THREE.CylinderGeometry(cone.rTop,cone.rBot,cone.height,12,rings.length-1);
   const points = geometry.attributes.position;
   for (let i = 0; i < points.count; i++) {
-    const y = points.getY(i)+41;
-    points.setXYZ(i,points.getX(i)+25-13*y/82,y,points.getZ(i)-32);
+    let y = points.getY(i)+cone.height*.5;
+    let x = points.getX(i), z = points.getZ(i);
+    const targetY = rings[Math.round(y/cone.height*(rings.length-1))];
+    if (targetY !== y && Math.hypot(x,z) > .01) {
+      const k = (cone.rBot+(cone.rTop-cone.rBot)*targetY/cone.height)/(cone.rBot+(cone.rTop-cone.rBot)*y/cone.height);
+      x *= k; z *= k;
+    }
+    y = targetY;
+    points.setXYZ(i,x+cone.baseX+cone.shiftX*y/cone.height,y,z+cone.baseZ);
   }
   const enclosed={value:0},bank={value:new THREE.Vector3()};
   const material = new THREE.ShaderMaterial({
-    vertexShader, fragmentShader, transparent: true, depthWrite: false, uniforms:{enclosed,bank,towerHeight:{value:1},...uniforms},
+    vertexShader, fragmentShader: stormFragment(whole), transparent: true, depthWrite: false, uniforms:{enclosed,bank,dustLift:{value:1},towerHeight:{value:1},...uniforms},
   });
   function sightline(viewer,scale) {
     const lean=bank.value;
     const y=viewer.y/(1+lean.y),x=viewer.x-lean.x*y,z=viewer.z-lean.z*y;
     uniforms.eye.value.copy(viewer);
-    const cap=THREE.MathUtils.clamp(y/82,0,1);
+    const cap=THREE.MathUtils.clamp(y/cone.height,0,1);
     const margin=9*(1+lean.length())/Math.max(.2,scale);
-    const side=x-25+13*cap, rear=z+32, radius=26+31*cap+margin;
-    const near=y<82+margin && y> -margin && side*side+rear*rear<radius*radius;
+    const side=x-cone.baseX-cone.shiftX*cap, rear=z-cone.baseZ, radius=cone.rBot+(cone.rTop-cone.rBot)*cap+margin;
+    const near=y<cone.height+margin && y> -margin && side*side+rear*rear<radius*radius;
     enclosed.value=+near;
     material.side=near ? THREE.BackSide : THREE.FrontSide;
   }
-  return { geometry, material, sightline };
+  return { geometry, material, sightline, foot:new THREE.Vector2(cone.baseX,cone.baseZ), pierces:stormFragment(piercing) };
 }

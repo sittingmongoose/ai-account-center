@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
+import test from 'node:test';
+
+const root = new URL('../../', import.meta.url);
+const read = path => readFileSync(new URL(path, root), 'utf8');
+const mac = readdirSync(new URL('macos-landscapes/', root), { recursive: true })
+  .filter(file => file.endsWith('.swift') && !/^checks[\\/]/.test(file))
+  .map(file => read('macos-landscapes/' + file)).join('\n');
+
+test('Mac interactive and benchmark capture share one typed built-in device input', () => {
+  assert.equal(mac.match(/\.external\w*|\.continuityCamera|\.deskViewCamera|DiscoverySession|systemPreferredCamera|userPreferredCamera|LANDSCAPE_CAMERA_SOURCE/g), null);
+  assert.equal(mac.match(/AVCaptureDeviceInput\s*\(/g)?.length, 1);
+  assert.equal(mac.match(/AVCaptureDevice\.default\s*\(/g)?.length, 1);
+  assert.match(mac, /let type = AVCaptureDevice\.DeviceType\.builtInWideAngleCamera/);
+  assert.match(mac, /guard let camera = AVCaptureDevice\.default\(type, for: \.video, position: \.unspecified\),\s+accepts\(camera\.deviceType, connected: camera\.isConnected, suspended: camera\.isSuspended,\s+continuity: camera\.isContinuityCamera\) else \{ return nil \}/);
+  assert.match(mac, /guard let camera = MacWebcam\.device\(\) else \{ throw LandscapeFailure\.unavailable \}/);
+  assert.match(mac, /AVCaptureDeviceInput\(device: camera\)/);
+});
+
+test('Mac and Duo benchmarks use the same staged lean clock for fixed input and keep webcam timing separate', () => {
+  const app = read('KitSource/AccountCenterApp.swift');
+  const build = read('macos-landscapes/build.zsh');
+  assert.match(build, /ReferenceLeanClock/);
+  assert.match(read('macos-landscapes/checks/verify.zsh'), /LeanClockChecks/);
+  for (const host of [mac, app]) {
+    assert.match(host, /ReferenceLeanClock\(start:/);
+    assert.match(host, /LeanPath\(/);
+    assert.match(host, /referenceClock\?\.capture\(at:/);
+    assert.match(host, /referenceClock\?\.record\(into: &row\)/);
+    assert.match(host, /cameraSeat\(capture\), capture: capture, arrival: arrival/);
+  }
+});
+
+test('a folded tour records the actual reserved scene area alongside each device geometry', () => {
+  for (const host of [read('KitSource/AccountCenterApp.swift'), read('macos-landscapes/MacTour.swift')]) {
+    assert.ok(host.includes('"sceneBounds": size'), 'log the same scene size used for layout');
+    assert.ok(host.includes('"size": size, "config": config'));
+  }
+});
+
+test('uncapped Mac runs carry the selected glass and real output size through to the renderer', () => {
+  const host = read('macos-landscapes/MacTour.swift').split('func capacity(')[1].split('func json(')[0];
+  const trial = read('KitSource/AccountCenterApp.swift').split('struct CapacityTrial {')[1].split('\n}\n')[0];
+  assert.match(host, /surface\.panel\.nativePixels/);
+  assert.match(host, /usesPanel \? CapacityTrial\.Panel\(width: Int\(pixels\.width\), height: Int\(pixels\.height\), layout: makeLayout\(\)\) : nil/);
+  assert.match(host, /CapacityTrial\.run\(.*panel: panel\)/);
+  assert.match(trial, /panel\?\.width \?\? 1878, height = panel\?\.height \?\? 2670/);
+  assert.match(trial, /hinge: panel == nil \? 0\.5 : nil/);
+  assert.match(trial, /if let layout = panel\?\.layout \{\s+try renderer\.scene\.configure\(layout\)/);
+  assert.match(trial, /"regions":frame\.regions\.count/);
+  assert.match(trial, /"outputWidth":frame\.outputWidth,"outputHeight":frame\.outputHeight/);
+  assert.match(trial, /"poseHz":poseHz/);
+});
+
+test('The Mac bundle requires a distinct device type for Continuity Camera', () => {
+  assert.match(read('macos-landscapes/Info.plist'), /<key>NSCameraUseContinuityCameraDeviceType<\/key>\s*<true\/>/);
+});
+
+test('Mac Follow cannot redirect through a picker, shortcut, phone launch or benchmark override', () => {
+  assert.equal(mac.match(/AAC_MAC_PHONE_ID|MacPhone|MacMotionSource|FaceLink|devicectl|\.phone\b|iPhone|chooseCamera|pickCamera|selectedCamera/g), null);
+  assert.match(mac, /guard AVCaptureDevice\.authorizationStatus\(for: \.video\) == \.authorized else/);
+  assert.match(mac, /tracker\.start\(in: surface, gestures: allowHands/);
+  assert.match(mac, /tracker\.configureHands\(handsOn\)/);
+  assert.match(mac, /tracker\.configureHands\(allowHands\)/);
+  assert.match(mac, /info\["trackingSource"\] = "mac"/);
+});
+
+test('standalone Duo and iPhone launches retain local tracking and camera diagnostics without the Mac bridge', () => {
+  const app = read('KitSource/AccountCenterApp.swift');
+  assert.equal(app.match(/FaceLink|PhoneTracking|LANDSCAPE_FACE_LINK/g), null);
+  assert.match(app, /WindowGroup \{\s+if GradeTrial\.requested/);
+  assert.match(app, /LandscapeHost\(\)\.ignoresSafeArea\(\)\.statusBarHidden\(\)/);
+  assert.match(app, /tracker\.start\(in: surface, gestures: allowHands/);
+  assert.match(app, /Camera & Pose Diagnostics/);
+  for (const path of ['KitSource/stage.mjs', 'macos-landscapes/build.zsh', 'macos-landscapes/checks/metal.zsh', 'macos-landscapes/checks/verify.zsh']) {
+    assert.doesNotMatch(read(path), /FaceLink|PhoneTracking|MacPhone/, path);
+  }
+});

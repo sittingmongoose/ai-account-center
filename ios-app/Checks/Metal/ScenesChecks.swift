@@ -14,7 +14,7 @@ struct ScenesChecks {
         return UInt8((min(display, 1) * 255).rounded())
     }
 
-    static func evidence(_ image: any MTLTexture, output: URL, limit: Float) {
+    static func evidence(_ image: any MTLTexture, output: URL, limit: Float, backdrop: SIMD3<Float>) {
         let w = image.width
         let h = image.height
         let count = w * h
@@ -23,26 +23,31 @@ struct ScenesChecks {
             image.getBytes($0.baseAddress!, bytesPerRow: w * 8, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
         }
         var pixels = Data(count: count * 4)
-        var low = 255, high = 0, covered = 0, peak: Float = 0, valid = true
+        let ground = (0..<3).map { Float16(backdrop[$0]) }
+        var low = 255, high = 0, covered = 0, peak: Float = 0, valid = true, opaque = true
         pixels.withUnsafeMutableBytes { bytes in
             let p = bytes.bindMemory(to: UInt8.self)
             for i in 0..<count {
                 let index = i * 4
+                var drawn = false
                 for c in 0..<3 {
                     let value = half[index+c]
                     p[index+c] = codes[Int(value)]
                     let sample = Float(Float16(bitPattern: value))
                     valid = valid && sample.isFinite
                     peak = max(peak, sample)
+                    drawn = drawn || abs(sample - Float(ground[c])) > Float(ground[c].ulp)
                 }
                 p[index+3] = 255
                 let average = (Int(p[index])+Int(p[index+1])+Int(p[index+2])) / 3
                 low = min(low, average)
                 high = max(high, average)
-                if Float16(bitPattern: half[index+3]) > 0.96 { covered += 1 }
+                opaque = opaque && Float16(bitPattern: half[index+3]) == 1
+                if drawn { covered += 1 }
             }
         }
         print(output.lastPathComponent,"lit",covered,"range",low,high,"linear peak",peak)
+        precondition(opaque)
         precondition(valid && peak <= limit + 0.001 && high > low + 32 && covered > count / 2)
         let space = CGColorSpace(name: CGColorSpace.sRGB)!
         let frame = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w*4,
@@ -356,7 +361,7 @@ struct ScenesChecks {
                 try data.check()
             }
             let out = try data.buffer(123, flight: flight)
-            let bytes = UnsafeRawBufferPointer(start: out.contents(), count: out.length)
+            let bytes = UnsafeRawBufferPointer(start: out.contents, count: out.length)
             precondition(bytes.elementsEqual(source))
             queue.abort(flight)
         }
@@ -381,6 +386,7 @@ struct ScenesChecks {
         try checkSceneUploads(device, library, resources)
         let started = CACurrentMediaTime()
         let renderer = try LandscapeRenderer(device: device, library: library, resources: resources, samples: Int(env["MSAA"] ?? "") ?? 4)
+        print("Metal sample count", renderer.samples)
         if env["REEL"] == nil {
             print("Device", device.name, "loaded in", CACurrentMediaTime() - started, "capabilities", renderer.capabilities)
         }
@@ -411,6 +417,9 @@ struct ScenesChecks {
         let exerciseScaling = env["RESIZE"] == "1"
         if adaptive && (method == .spatial || exerciseScaling) { throw LandscapeFailure.invalidFrame }
         let limit = Float(env["HDR"] ?? "") ?? 1
+        let backdropParts = (env["BACKDROP"] ?? "0,0,0").split(separator: ",").compactMap { Float($0) }
+        guard backdropParts.count == 3 else { throw LandscapeFailure.invalidFrame }
+        let backdrop = SIMD3<Float>(backdropParts)
         let input = try LandscapeFrame(width: width, height: height, ratio: ratio, hinge: folded ? 0.5 : nil)
         let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: width, height: height, mipmapped: false)
         descriptor.storageMode = paced ? .private : .shared
@@ -596,12 +605,14 @@ struct ScenesChecks {
                     }
                     frame.delta = close && i < 3 ? 500 : 1000 / 120
                     frame.limit = limit
+                    frame.backdrop = backdrop
                     heap?.invalidateCounterRange(0..<5)
                     let begin = CACurrentMediaTime()
                     submitted = try renderer.render(frame, into: outputs[current], began: frameStart, timestamps: heap)
                     let sent = CACurrentMediaTime()
                     let elapsed = sent - begin
                     precondition(submitted != nil)
+                    precondition(renderer.finishJoined == frame.joined)
                     if frame.adaptiveTemporal { precondition(submitted?.resolve == .temporal) }
                     if exerciseScaling && submitted?.resolve == .temporal && i % 10 < 7 {
                         precondition(submitted!.refining)
@@ -659,10 +670,10 @@ struct ScenesChecks {
                   "draws", result.draws,"triangles",result.triangles,"MiB",startMemory >> 20,device.currentAllocatedSize >> 20)
             precondition(result.draws > 3 && result.triangles > 500)
             if env["NO_SHOTS"] == nil {
-                evidence(texture, output: output.appendingPathComponent(title+".png"), limit: limit)
+                evidence(texture, output: output.appendingPathComponent(title+".png"), limit: limit, backdrop: backdrop)
                 if let witness {
                     try witness.capture()
-                    evidence(witness.image, output: output.appendingPathComponent(title+"-eye.png"), limit: limit)
+                    evidence(witness.image, output: output.appendingPathComponent(title+"-eye.png"), limit: limit, backdrop: backdrop)
                 }
             }
         }

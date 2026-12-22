@@ -164,7 +164,7 @@ test('one traversal keeps independent visibility, layer order and draw ranges on
     group.renderOrder=13;
     scene.add(group);
     const geometry=new THREE.PlaneGeometry(2,2);
-    const material=new THREE.MeshBasicMaterial();
+    const material=new THREE.MeshBasicMaterial({depthWrite:false});
     t.after(()=>{geometry.dispose();material.dispose()});
     let transforms=0;
     const indices=[];
@@ -207,7 +207,7 @@ test('one traversal keeps independent visibility, layer order and draw ranges on
 });
 
 test('Only an adjacent update on the same storage can reuse a prefix or a suffix of a flight buffer',t=>{
-  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshBasicMaterial());
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(),new THREE.MeshBasicMaterial({depthWrite:false}));
   const bound=[];
   const storage=assets(packed,(kind,id,info,bytes)=>{
     if (kind===1 || kind===4) bound.push({id,info,bytes});

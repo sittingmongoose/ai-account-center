@@ -6,6 +6,104 @@ const turn = 2*Math.PI;
 const basalt = 0, turf = 1, grass = 2, flagstone = 3, masonry = 4, iron = 5, glass = 6, scrub = 7;
 const { clamp, lerp } = THREE.MathUtils;
 
+const edgeOnProjectionShare = .1;
+const blendPower = 4;
+const excessSine = Math.sin(Math.atan((edgeOnProjectionShare/(1-edgeOnProjectionShare)/2)**(1/blendPower)));
+
+function gather(values, sources) {
+  const out = new Float32Array(sources.length*3);
+  for (let i=0; i<sources.length; i++) out.set(values.subarray(sources[i]*3,sources[i]*3+3),i*3);
+  return out;
+}
+
+function sharesEdge(index, p, q, vertex) {
+  for (let i=p; i<p+3; i++) {
+    const other = index[i];
+    if (other!==vertex && (other===index[q] || other===index[q+1] || other===index[q+2])) return true;
+  }
+  return false;
+}
+
+function creaseGroups(position, normal, finish, index) {
+  const corners = index.length, count = position.length/3;
+  const facets = new Float64Array(corners), areas = new Float64Array(corners/3);
+  for (let t=0; t<corners; t+=3) {
+    const a=index[t]*3, b=index[t+1]*3, c=index[t+2]*3;
+    const ux=position[b]-position[a], uy=position[b+1]-position[a+1], uz=position[b+2]-position[a+2];
+    const vx=position[c]-position[a], vy=position[c+1]-position[a+1], vz=position[c+2]-position[a+2];
+    const x=uy*vz-uz*vy, y=uz*vx-ux*vz, z=ux*vy-uy*vx, length=Math.hypot(x,y,z);
+    if (length) facets.set([x/length,y/length,z/length],t);
+    areas[t/3]=length;
+  }
+  const granite = t=>finish[index[t]*3]<.5 || finish[index[t+1]*3]<.5 || finish[index[t+2]*3]<.5;
+  const grained = t=>granite(t) && (facets[t]!==0 || facets[t+1]!==0 || facets[t+2]!==0);
+  const serves = (x,y,z,t)=>{
+    const length = Math.hypot(x,y,z);
+    return facets[t]*x+facets[t+1]*y+facets[t+2]*z>0
+      && Math.max(Math.abs(x)/length-Math.abs(facets[t]),Math.abs(y)/length-Math.abs(facets[t+1]),Math.abs(z)/length-Math.abs(facets[t+2]))<=excessSine;
+  };
+  const start = new Uint32Array(count+1), fan = new Uint32Array(corners);
+  for (let k=0; k<corners; k++) start[index[k]+1]++;
+  for (let v=0; v<count; v++) start[v+1]+=start[v];
+  const fill = start.slice(0,count);
+  for (let k=0; k<corners; k++) fan[fill[index[k]]++]=k;
+  const sources = Array.from({length:count},(_,v)=>v), axes = Array.from(normal), remap = new Uint32Array(index);
+  const parent = [], faces = [], members = [], sums = [], copy = new Map();
+  const root = i=>{ while (parent[i]!==i) i=parent[i]=parent[parent[i]]; return i; };
+  let kept;
+  function merge(i, j) {
+    const a = root(i), b = root(j);
+    if (a===b || a===kept || b===kept) return;
+    const sum = sums[a].map((x,k)=>x+sums[b][k]);
+    const inside = t=>serves(sum[0],sum[1],sum[2],t);
+    if (!members[a].every(inside) || !members[b].every(inside)) return;
+    parent[a]=b;
+    sums[b]=sum;
+    members[b]=members[b].concat(members[a]);
+  }
+  for (let v=0; v<count; v++) {
+    const from = start[v], size = start[v+1]-from;
+    faces.length = 0;
+    for (let i=0; i<size; i++) faces.push(fan[from+i]-fan[from+i]%3);
+    const inside = faces.map(t=>grained(t) && serves(normal[v*3],normal[v*3+1],normal[v*3+2],t));
+    if (faces.every((t,i)=>inside[i] || !grained(t))) continue;
+    kept = inside.indexOf(true);
+    for (let i=0; i<size; i++) {
+      const t = faces[i];
+      parent[i]=inside[i] ? kept : i;
+      members[i]=[t];
+      sums[i]=[facets[t]*areas[t/3],facets[t+1]*areas[t/3],facets[t+2]*areas[t/3]];
+    }
+    for (let i=0; i<size; i++) {
+      if (!grained(faces[i])) continue;
+      const reached = new Set([i]), open = [i];
+      while (open.length) {
+        const at = open.pop();
+        for (let j=0; j<size; j++) {
+          if (reached.has(j) || !sharesEdge(index,faces[at],faces[j],v)) continue;
+          reached.add(j);
+          if (!grained(faces[j])) open.push(j);
+          else merge(i,j);
+        }
+      }
+    }
+    const anchor = kept>=0 ? kept : faces.findIndex(grained);
+    copy.clear();
+    const group = i=>root(grained(faces[i]) || anchor<0 ? i : anchor);
+    if (kept>=0) copy.set(kept,v);
+    for (let i=0; i<size; i++) {
+      if (!copy.has(group(i))) copy.set(group(i),copy.size ? sources.push(v)-1 : v);
+      remap[fan[from+i]]=copy.get(group(i));
+    }
+    for (const [key,id] of copy) {
+      if (key===kept) continue;
+      const sum = sums[key], length = Math.hypot(...sum);
+      for (let k=0; k<3; k++) axes[id*3+k] = length ? sum[k]/length : normal[v*3+k];
+    }
+  }
+  return { sources, axes:new Float32Array(axes), index:remap };
+}
+
 function batch() {
   const positions = [], surfaces = [], indices = [];
   function vertex(p, kind, shade, tint) {
@@ -23,11 +121,19 @@ function batch() {
     for (let i=2; i<row.length; i++) indices.push(row[0],row[i-1],row[i]);
   }
   function geometry() {
+    const smooth=new THREE.BufferGeometry();
+    smooth.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    smooth.setIndex(indices);
+    smooth.computeVertexNormals();
+    const position=smooth.attributes.position.array, normal=smooth.attributes.normal.array;
+    const finish=new Float32Array(surfaces);
+    const { sources, axes, index }=creaseGroups(position,normal,finish,smooth.index.array);
     const geo=new THREE.BufferGeometry();
-    geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
-    geo.setAttribute('finish',new THREE.Float32BufferAttribute(surfaces,3));
-    geo.setIndex(indices);
-    geo.computeVertexNormals();
+    geo.setAttribute('position',new THREE.BufferAttribute(gather(position,sources),3));
+    geo.setAttribute('finish',new THREE.BufferAttribute(gather(finish,sources),3));
+    geo.setAttribute('normal',new THREE.BufferAttribute(gather(normal,sources),3));
+    geo.setAttribute('grainAxis',new THREE.BufferAttribute(axes,3));
+    geo.setIndex(new THREE.BufferAttribute(sources.length>65535 ? new Uint32Array(index) : new Uint16Array(index),1));
     return geo;
   }
   return { positions, surfaces, indices, vertex, join, cap, geometry };
@@ -466,6 +572,7 @@ export function headland(kit,light) {
   function attach(key,name,finish=material) {
     const mesh=new THREE.Mesh(part(key),finish);
     mesh.name=name;
+    mesh.userData.crosses=finish===material;
     mesh.userData.light=mesh.userData.unlit=true;
     mesh.raycast=()=>{};
     kit.root.add(mesh);

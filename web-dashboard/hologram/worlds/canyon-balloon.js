@@ -1,6 +1,8 @@
-import { burnerPhase } from './balloon-clock.js';
+import { prepareLayout } from './scene-view.js';
+import { burnerHeat, burnerPhase } from './balloon-clock.js';
 import * as THREE from 'three';
 import { scenery } from './scenery.js';
+import { flightPath, visitor } from './frame-flight.js';
 
 function aerostat() {
   const positions = [], panels = [], indices = [];
@@ -97,8 +99,8 @@ const fragmentShader = `
   if (fabric.x<.5) {
     float r=length(p.xz),dr=max(.01,fwidth(r));
     vec2 rad=p.xz/max(.001,r);
-    vec3 N0=normalize(vec3(rad*length(n.xz)*S(0.,.45,r),n.y)),T=vec3(-rad.y,0.,rad.x),M=cross(T,N0);
-    float inn=1.-step(0.,dot(N0,V)),gore=fabric.y*10./max(.01,radius),aa=max(.001,fwidth(gore));
+    vec3 N0=normalize(vec3(rad*length(n.xz)*S(0.,.45,r),n.y).xzy),T=vec3(-rad.y,0.,rad.x),M=cross(T,N0);
+    float inn=gl_FrontFacing ? 0. : 1.,gore=fabric.y*10./max(.01,radius),aa=max(.001,fwidth(gore));
     float u=fract(gore),s=2.*u-1.,sd=.5-abs(u-.5),res=1.-S(.13,.58,aa);
     float crs=atan(p.y-.65,max(.01,r))*3.2,dc=max(.002,fwidth(crs)),hRes=1.-S(.14,.52,dc);
     float cap=step(3.5,p.y),vent=cap*S(1.63,1.53,r),vRing=cap*R(r-1.58,.08,dr);
@@ -123,13 +125,13 @@ const fragmentShader = `
     silk=mix(mix(silk,specC*.25,hub),ink*.5+sandB*.18,skt);
     float tT=.58*s*S(0.,max(.05,aa*1.5),sd)*S(1.,2.3,r)*(1.-.85*vent)*res+ws.x;
     float tM=-.085*sin(6.283*crs)*body*hRes+ws.y+3.*vRing*(1.58-r);
-    vec3 N=normalize(N0+T*tT+M*tM)*(1.-2.*inn);
+    vec3 N=normalize(N0+T*tT+M*tM)*(gl_FrontFacing ? 1. : -1.);
     float mnl=dot(N0,L),ndl=dot(N,L),nh=max(0.,dot(N,H)),litM=S(-.2,.16,mnl);
     float ao=(.8+.2*val)*(1.-.25*tape-.08*hSeam-.14*vRing-.06*eSeam);
     float tm=clamp(1.-.75*tape-.4*hSeam-.6*vRing-.6*skt-.32*eSeam,.12,1.)*(.85+.15*val);
     float key=max(0.,ndl)*litM*mix(.48+.52*val,.8+.2*val,S(.05,.6,mnl))*(1.-.22*tape)*(1.-inn);
     vec3 amb=mix(mix(skyLo,skyHi,max(0.,N.y))+sandB*max(0.,-N.y)*(.55+.45*litM),skyLo*.5,inn)*ao;
-    float sT=.2*S(-.6,.1,ndl)*(1.-S(0.,.5,ndl))+S(.4,-.7,mnl)*(.25+.75*backV)*(.22+.12*inn);
+    float sT=.2*S(-.6,.1,ndl)*(1.-S(0.,.5,ndl))+S(.4,-.7,mnl)*(.25+.75*backV)*(gl_FrontFacing ? .22 : .34);
     vec3 sTrans=silk*(.4+.6*silk)*mix(fireC,sunC,.2)*sT*tm*(.6+.4*val);
     float rv=1.-max(0.,dot(N,V)),r0=1.-abs(dot(N0,V)),sh=nh*nh;
     sh*=sh; sh*=sh; r0*=r0;
@@ -178,12 +180,14 @@ const fragmentShader = `
 export const balloonShade = `
   uniform vec4 aerostats[2];
   float penumbra(vec3 p,vec4 balloon) {
+    float area = balloon.w*balloon.w;
+    if (area<.001) return 0.;
     vec3 delta = balloon.xyz-p;
     float reach = dot(delta,sun);
+    if (reach<0.) return 0.;
     vec3 axis = delta-sun*reach;
     float d = dot(axis,axis);
-    float area = balloon.w*balloon.w;
-    if (reach<0. || area<.001 || d>144.*area) return 0.;
+    if (d>144.*area) return 0.;
     float pen = .091*reach*balloon.w;
     float shade = 1.-smoothstep(15.*area-pen,33.*area+pen,d-.19*axis.y*axis.y);
     vec3 rig = vec3(0.,8.9,-.19-2.*max(0.,balloon.w-1.))*balloon.w;
@@ -196,12 +200,31 @@ export const balloonShade = `
   }
 `;
 
+const ridge=flightPath([[.4,.63,.63],[.7,.48,.8],[.95,.36,.98],[.81,.7,1.],[.52,.95,.9],[.25,.86,.69]]);
+
+function rimBalloon(kit,geometry,direction) {
+  const sun={value:direction.clone()},burn={value:0};
+  function build() {
+    const uniforms={time:kit.phase.time,variant:{value:0},burn,sunlight:sun,sun};
+    const craft=new THREE.Mesh(geometry,new THREE.ShaderMaterial({uniforms,vertexShader,fragmentShader,side:THREE.DoubleSide}));
+    craft.name='Balloon over the rim';
+    return craft;
+  }
+  visitor(kit,build,{path:ridge,period:66,size:.0216,start:.2,sun:direction,
+    lamp:{at:[0,-6.6,0],color:[1,.46,.12],level:seconds=>.25+1.5*burnerHeat(seconds,0)},
+    steer(node,{seconds}) {
+      burn.value=burnerPhase(seconds,0);
+      node.rotation.set(.035*Math.sin(.31*seconds),.07*seconds,.04*Math.sin(.27*seconds+1));
+    }});
+}
+
 export function balloons(kit,foreshorten) {
   const geometry = scenery('aerostat',aerostat);
   const sun = new THREE.Vector3(-.86,.46,-.55).normalize();
   const inverse = new THREE.Quaternion();
   const crosswind = new THREE.Vector3();
   const {smoothstep,lerp} = THREE.MathUtils;
+  rimBalloon(kit,geometry,sun);
   const paths = [[-17,31.5,-95,1],[5,37,-124,.59]];
   const aerostats = paths.map(([x,y,z,size],variant)=>{
     const sunlight = sun.clone();
@@ -211,7 +234,8 @@ export function balloons(kit,foreshorten) {
     });
     const craft = new THREE.Mesh(geometry,surface);
     craft.name = variant ? 'Far balloon' : 'Sunrise balloon';
-    craft.userData.light = true;
+    craft.userData.light = craft.userData.roams = true;
+    craft.userData.crosses = !variant;
     craft.raycast = ()=>{};
     craft.scale.setScalar(size);
     kit.root.add(craft);
@@ -249,7 +273,7 @@ export function balloons(kit,foreshorten) {
       craft.position.copy(route);
       center.set(route.x,route.y,route.z,craft.scale.x);
     });
-    kit.prepareView?.(eye=>{
+    prepareLayout(kit,eye=>{
       const {folded} = kit.phase;
       const sweep = passage();
       const compression = foreshorten.value;
@@ -292,7 +316,7 @@ export function balloons(kit,foreshorten) {
           const pull=depth/Math.max(1,high*back+forward*up);
           const offset=altitude*(1-pull);
           const height=(offset*up+high*pull-unit*kit.root.position.y)/span;
-          const distance=(forward*pull-offset*back-unit*kit.root.position.z)/span;
+          const distance=(forward*pull-offset*back-unit*kit.root.position.z+(kit.phase.setback||0))/span;
           const advance=fit*(distance+s*center.x-c*center.z);
           center.y+=fit*(height-center.y);
           center.x-=s*advance;

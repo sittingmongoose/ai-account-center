@@ -1,3 +1,4 @@
+import { prepareLayout } from './scene-view.js';
 import { artwork } from './artwork.js';
 import * as THREE from 'three';
 import { fieldNoise } from './farm-light.js';
@@ -57,9 +58,11 @@ function nameplate(face,focused) {
   plate.renderOrder = -9;
   plate.position.z = -.055;
   plate.name = 'Enamel nameplate';
-  plate.userData.unlit = true;
+  Object.assign(plate.userData,{ unlit:true, crosses:true });
   return plate;
 }
+
+export const catwalkLamp = { x: -5, z: -2.1, width: .24, height: .28, base: 28.22, stanchion: .13, seat: .025, stringer: { y: 27.57, z: .74 } };
 
 function steelwork(style) {
   const positions = [], normals = [], surfaces = [], indices = [];
@@ -100,24 +103,34 @@ function steelwork(style) {
   }
   for (const side of [-1,1]) {
     add(box, 2, side*1.19, 11.4, 4.14, .13, 20.9, .22);
-    add(box, 2, side*2.1, 24.18, 4.63, .12, .15, 1.96);
+    add(box, 7, side*2.1, 24.18, 4.63, .12, .15, 1.96);
     add(box, 6, side*2.1, 24.965, 5.48, .09, 1.57, .09);
-    add(box, 4, 3.25+side*.4, 13.04, 3.39, .082, 24.72, .1);
-    add(box, 2, 0, 27.57, side*.74, 10.4, .29, .16);
+    add(box, 2, 0, catwalkLamp.stringer.y, side*catwalkLamp.stringer.z, 10.4, .29, .16);
     add(box, 4, 0, 28.66, side*.74, 10.4, .081, .08);
     for (let i = -4; i <= 4; i+=2) add(box, 4, i, 28.1, side*.74, .066, 1.1, .066);
   }
   add(box, 2, 0, 27.47, 0, 10.4, .2, 1.48);
-  for (let i = 0; i < 43; i++) add(box, 2, 3.25, .99+i*.57, 3.39, .84, .072, .09);
-  for (let i = 0; i < 8; i++) {
-    add(box, 2, 3.25, 1.3+i*3.32, 2.93, .82, .11, 1);
-    add(box, 2, i-3.5, 26.99, -.65, 1.43, .095, .11, i%2 ? .7 : -.7);
+  const climb = Math.atan2(3.25, 3.39), reach = 4.75, gauge = .4, pitch = 3;
+  const frame = (radial, lateral) => [
+    radial*Math.sin(climb)+lateral*Math.cos(climb), radial*Math.cos(climb)-lateral*Math.sin(climb),
+  ];
+  for (const side of [-1,1]) {
+    const [x, z] = frame(reach, side*gauge);
+    add(box, 4, x, 12.7, z, .082, 25.4, .1, 0, climb);
   }
+  const [rungX, rungZ] = frame(reach, 0);
+  for (let i = 0; i < 43; i++) add(box, 2, rungX, .99+i*.57, rungZ, .84, .072, .09, 0, climb);
+  const anchor = 4.22, [supportX, supportZ] = frame((anchor+reach)/2, 0);
+  for (let i = 0; i < 8; i++) add(box, 2, supportX, 1.5+i*pitch, supportZ, .82, .11, reach-anchor, 0, climb);
+  for (let i = 0; i < 8; i++) add(box, 2, i-3.5, 26.99, -.65, 1.43, .095, .11, i%2 ? .7 : -.7);
   if (style === 'mechanical') {
-    for (let i = 0; i < 8; i++) course(4, 2+i*3, 2.16+i*3, 4.43, 4.43, true);
+    for (let i = 0; i < 8; i++) course(4, 2+i*pitch, 2.16+i*pitch, 4.43, 4.43, true);
   }
-  add(box, 2, -3.62, 28.96, 0, .13, 1.21, .13);
-  add(box, 5, -3.62, 29.68, 0, .24, .28, .24);
+  const { x: lampX, z: lampZ, width, height, base, stanchion, seat, stringer } = catwalkLamp;
+  const foot = stringer.y-stanchion/2, crown = base+seat, rail = Math.sign(lampZ)*stringer.z;
+  add(box, 2, lampX, stringer.y, (rail+lampZ)/2, stanchion, stanchion, Math.abs(rail-lampZ));
+  add(box, 2, lampX, (foot+crown)/2, lampZ, stanchion, crown-foot, stanchion);
+  add(box, 5, lampX, base+height/2, lampZ, width, height, width);
   box.dispose();
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
@@ -139,7 +152,7 @@ export function granary(kit, centers, grainMap) {
   const valid = item => item.state !== 'unavailable' && Number.isFinite(item.value) && item.value >= 0;
   const max = Math.max(quota ? 100 : 0, exhibit.max || 0, ...exhibit.items.filter(valid).map(i => i.value)) || 1;
   const names = towerNames(exhibit.items.map(i => i.label ? i : { ...i, label: '' }));
-  exhibit.items.forEach((item, i) => {
+  return exhibit.items.map((item, i) => {
     const silo = new THREE.Group();
     silo.name = 'Grain elevator';
     silo.position.set(centers[i], 0, -2);
@@ -167,7 +180,7 @@ export function granary(kit, centers, grainMap) {
     body.boundingSphere = structure.boundingSphere.clone();
     artwork.elevator.postPicking(body,uniforms);
     const post = new THREE.Vector3();
-    body.userData.unlit = true;
+    Object.assign(body.userData,{ unlit:true, crosses:true });
     silo.add(body);
     const board = new THREE.Group();
     board.position.set(0, 25.75, 5.61);
@@ -188,9 +201,8 @@ export function granary(kit, centers, grainMap) {
     reading.position.y = -1.23;
     board.add(nameplate(face,uniforms.focused), title, reading);
     silo.add(board);
-    kit.prepareView(eye => {
+    prepareLayout(kit,(seat,eye) => {
       const local = uniforms.eye.value.copy(eye).sub(silo.position);
-      body.scale.y=phase.towerHeight.value;
       local.y/=body.scale.y;
       if(phase.config?.tabletop && phase.folded) {
         position(board,silo,uniforms);
@@ -204,7 +216,7 @@ export function granary(kit, centers, grainMap) {
       board.position.set(0,25.75,5.61);
       board.rotation.set(0,0,0);
       board.scale.set(1,.84,1);
-      const slope = (local.y-21.8)/Math.max(1,local.z-4.3);
+      const slope = ((seat.y-silo.position.y)/body.scale.y-21.8)/Math.max(1,seat.z-silo.position.z-4.3);
       board.position.y = 25.75+THREE.MathUtils.clamp(2.4*(slope-.76),0,2.4);
       board.rotation.x = -THREE.MathUtils.clamp(Math.atan(slope),-.3,.66);
       if (phase.config?.stripMm>0 && phase.passes?.length===2) {
@@ -225,5 +237,6 @@ export function granary(kit, centers, grainMap) {
     kit.animate(t => {
       uniforms.level.value = height*(phase.enabled ? THREE.MathUtils.smootherstep(t,0,1) : 1);
     });
+    return body;
   });
 }

@@ -117,13 +117,15 @@ test('the windpump turns independently of both fence blows and the roof sheet', 
 });
 
 test('tram arrival, halted rope, approaching and departing helicopter', () => {
-  const data = timeline('ribbon');
+  const data = trace('ribbon', 90, () => projection);
   const at = tramTrip - tramOffset;
   aligned(data, 'arrival', Array.from({ length: 5 }, (_, i) => at + i * tramCycle / 2), 1);
   assert.equal(layer(data, 'sheaves').data[36 * (at + .5)][1], 0);
   const rotor = layer(data, 'rotor').data;
   assert.ok(rotor.every(d => d[2] === projection[2]));
   assert.ok(rotor[7 * 36][1] > 5 * rotor[25 * 36][1]);
+  const reported = layer(trace('ribbon', 90, () => projection, t => [t < 20 ? 0 : 1]), 'rotor').data;
+  assert.ok(reported[25 * 36][1] > 5 * reported[7 * 36][1]);
 });
 
 test('eruption cadence and three delayed thunder strikes', () => {

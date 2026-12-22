@@ -1,14 +1,21 @@
+import { prepareLayout } from './scene-view.js';
+import { wardStart, wardFalloff } from './city-depth.js';
+import { scenicDepth } from './scenic-depth.js';
 import * as THREE from 'three';
 import { scenerySet } from './scenery.js';
 import { districtMaterial, spillMaterial } from './district-optics.js';
 import { artwork } from './artwork.js';
+import { markChanged } from './changed-range.js';
+import { layers } from './crossing.js';
 
 function batch() {
-  const positions = [], panels = [], finishes = [], indices = [];
+  const positions = [], panels = [], finishes = [], indices = [], sites = [];
+  let anchor;
   function polygon(points, uvs, finish) {
     const start = positions.length / 3;
     for (let i = 0; i < points.length; i++) {
       positions.push(...points[i]);
+      sites.push(anchor?.x ?? points[i][0],anchor?.z ?? points[i][2]);
       panels.push(...(uvs?.[i] ?? [0,0]));
       finishes.push(...finish);
       if (i > 1) indices.push(start,start+i-1,start+i);
@@ -19,10 +26,11 @@ function batch() {
     geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
     geometry.setAttribute('uv',new THREE.Float32BufferAttribute(panels,2));
     geometry.setAttribute('finish',new THREE.Float32BufferAttribute(finishes,4));
+    geometry.setAttribute('lotSite',new THREE.Float32BufferAttribute(sites,2));
     geometry.setIndex(indices);
     return geometry;
   }
-  return { polygon, build, get count() { return indices.length; } };
+  return { polygon, build, anchor(x,z) { anchor={x,z}; }, get count() { return indices.length; } };
 }
 
 function mesh({attributes,index,boundingBox,boundingSphere},name,material) {
@@ -45,9 +53,7 @@ function mesh({attributes,index,boundingBox,boundingSphere},name,material) {
         count += end-start;
       }
       geometry.setDrawRange(0,count);
-      geometry.index.clearUpdateRanges();
-      geometry.index.addUpdateRange(0,count);
-      geometry.index.needsUpdate = true;
+      markChanged(geometry.index,0,count);
     },
   };
 }
@@ -299,6 +305,8 @@ function blocks() {
         x-=1.3;
         w+=2.5;
       }
+      solid.anchor(x,z);
+      lights.anchor(x,z);
       const start = solid.count, glow = lights.count;
       const regular = construct(solid,lights,random,x,z,w,d,radius,landmark);
       lots.push(x,z,w,d,start,regular,solid.count,glow,lights.count);
@@ -316,12 +324,15 @@ export function district(kit) {
     const [x,z,w,d,start,regular,end,glow,limit] = data.subarray(i,i+9);
     lots.push({x,z,w,d,bin:i/9*artwork.night.cityStride,walls:[start,regular,end],spill:[glow,limit,limit]});
   }
-  const walls = mesh(get(0),'Distant neighborhood',districtMaterial(kit.phase.time,kit.textures));
-  const spill = mesh(get(1),'Arcade light pools',spillMaterial(kit.phase.time,kit.textures));
+  const depth = scenicDepth(kit);
+  const walls = mesh(get(0),'Distant neighborhood',districtMaterial(kit.phase.time,kit.textures,depth));
+  const spill = mesh(get(1),'Arcade light pools',spillMaterial(kit.phase.time,kit.textures,depth));
+  spill.object.renderOrder = layers.held;
   kit.root.add(walls.object,spill.object);
   const ordered=get(3),cuts=get(4);
   const original=walls.object.onBeforeRender;
-  const focus = new THREE.Vector3(), lastEye=new THREE.Vector3();
+  const focus = new THREE.Vector3(), lastEye=new THREE.Vector3(), local=new THREE.Vector3();
+  const lastLift=new THREE.Vector4(), lastPlane=new THREE.Vector4();
   let lastTurn, lastOverhead;
   function view(eye) {
     const root = kit.root;
@@ -333,10 +344,14 @@ export function district(kit) {
     const {config,closeup}=kit.phase;
     const table=!!(kit.phase.floorExtent && config?.tabletop && !(closeup>=.55));
     const along=Math.sin(root.rotation.y), across=Math.cos(root.rotation.y);
-    const q=.0134*(47-eye.x*along+eye.z*across);
+    const q=wardFalloff*(wardStart-eye.x*along+eye.z*across);
     const overhead=eye.y>34*(1+q);
     const fixed=table && !closeup && q>1;
-    if(fixed && lastOverhead===overhead && lastTurn===root.rotation.y && eye.distanceToSquared(lastEye)<9) return;
+    const lift=depth.scenicLift.value, plane=depth.scenicPlane.value;
+    const still=lastLift.equals(lift) && lastPlane.equals(plane);
+    if(fixed && still && lastOverhead===overhead && lastTurn===root.rotation.y && eye.distanceToSquared(lastEye)<9) return;
+    lastLift.copy(lift);
+    lastPlane.copy(plane);
     lastEye.copy(eye);
     lastTurn=fixed ? root.rotation.y : undefined;
     let changed = table && lastOverhead!==overhead, spillChanged = false;
@@ -348,7 +363,17 @@ export function district(kit) {
       const front = x*u+z*v + Math.abs(u)*(lot.w/2+.4) + Math.abs(v)*(lot.d/2+.4);
       const visible = front < lead+Math.max(0,side-33)*.64;
       const inspect = visible && kit.phase.closeup>.34 && lot.walls[1]!==lot.walls[2];
-      const heading=table ? artwork.night.cityBlock(lot.x,lot.z,eye,along,across,q) : null;
+      let heading=null;
+      if (table) {
+        const grow=1+wardFalloff*Math.max(0,lot.x*along-lot.z*across-wardStart);
+        const cx=wardStart*along, cz=-wardStart*across;
+        const reach=Math.max(0,plane.x*(cx+(lot.x-cx)/grow)+plane.z*(cz+(lot.z-cz)/grow)+plane.w);
+        const lean=1+lift.w*reach;
+        local.set(eye.x*lean-lift.x*reach,0,eye.z*lean-lift.z*reach);
+        local.x=cx+(local.x-cx)*grow;
+        local.z=cz+(local.z-cz)*grow;
+        heading=artwork.night.cityBlock(lot.x,lot.z,local,grow*lean);
+      }
       if (visible !== lot.visible || (inspect !== lot.inspect && lot.spill[1] !== lot.spill[2])) spillChanged = true;
       if (spillChanged || inspect !== lot.inspect || heading !== lot.heading) changed = true;
       lot.heading=heading;
@@ -364,8 +389,9 @@ export function district(kit) {
       if (spillChanged) spill.show(lots,'spill');
     }
   }
-  kit.prepareView(view);
+  prepareLayout(kit,view);
   kit.animate(t => {
     walls.object.scale.y = spill.object.scale.y = .8+.2*THREE.MathUtils.smoothstep(t,0,.65);
   });
+  return {walls:walls.object.geometry,pools:spill.object.geometry};
 }

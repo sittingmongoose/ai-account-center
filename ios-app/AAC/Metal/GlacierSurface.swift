@@ -95,6 +95,8 @@ enum GlacierSurface {
             var geology = [Float](repeating: 0, count: count * 3)
             var profile = [Float](repeating: 0, count: columns.count)
             var rise = [Double](repeating: 0, count: columns.count)
+            var altitudes = [Double](repeating: 0, count: count)
+            var surface = [Double](repeating: 0, count: count)
             for j in 0...steps {
                 let d = j < rear ? Double(rear - j) / Double(rear) : Double(j - rear) / Double(steps - rear)
                 let crest = 1 - smoothstep(d, 0, 0.18)
@@ -104,16 +106,19 @@ enum GlacierSurface {
                     let column = columns[i]
                     let reach = column.state < 0 ? d : d * (1 + column.shoulder * (1 - d))
                     let depth = z + reach * (j < rear ? column.rear : column.front)
-                    let k = 3 * (i * stride + j)
+                    let v = i * stride + j
+                    let k = 3 * v
                     let altitude = interior ? lerp(Double(profile[i]), column.height, crest) : column.height
-                    let surface = column.state < 0 ? 1 - smoothstep(d, 0, 0.52) : relief(column.x, depth, d, altitude)
+                    altitudes[v] = altitude
+                    surface[v] = column.state < 0 ? 1 - smoothstep(d, 0, 0.52) : relief(column.x, depth, d, altitude)
                     rest[k] = Float(column.x)
-                    rest[k + 1] = Float(altitude * surface)
                     rest[k + 2] = Float(depth)
                     geology[k] = Float(d)
                     geology[k + 1] = Float(column.state)
                 }
             }
+            let sculpted = bandLimit(surface, stride)
+            for v in 0..<count { rest[3 * v + 1] = Float(altitudes[v] * sculpted[v]) }
             shadeIce(rest, &geology, stride)
             let (indices, owners) = triangles(rest, stride)
             let needsWide = indices.contains { $0 >= 65535 }
@@ -124,6 +129,29 @@ enum GlacierSurface {
                   let normal = output(normals(rest, indices), kJSTypedArrayTypeFloat32Array, in: context),
                   let faces = output(owners, kJSTypedArrayTypeUint32Array, in: context) else { return nil }
             return JSValue(object: [position, ice, index, normal, faces], in: context)
+        }
+
+        func bandLimit(_ surface: [Double], _ stride: Int) -> [Double] {
+            var across = surface, sculpted = surface
+            func interior(_ j: Int) -> Bool { j > 0 && j < stride - 1 && j != rear }
+            func joins(_ i: Int, _ step: Int) -> Int {
+                var n = i + step
+                while columns.indices.contains(n) && columns[n].x == columns[i].x { n += step }
+                return columns.indices.contains(n) && columns[n].state >= 0 ? n : i
+            }
+            for i in columns.indices where columns[i].state >= 0 {
+                let left = joins(i, -1) * stride, right = joins(i, 1) * stride, row = i * stride
+                for j in 1..<(stride - 1) where interior(j) {
+                    across[row + j] = 0.25 * (surface[left + j] + 2 * surface[row + j] + surface[right + j])
+                }
+            }
+            for i in columns.indices where columns[i].state >= 0 {
+                let row = i * stride
+                for j in 1..<(stride - 1) where interior(j) {
+                    sculpted[row + j] = 0.25 * (across[row + j - 1] + 2 * across[row + j] + across[row + j + 1])
+                }
+            }
+            return sculpted
         }
 
         func shapeRow(_ profile: inout [Float], _ rise: inout [Double], _ d: Double, _ z: Double) {
@@ -200,6 +228,24 @@ enum GlacierSurface {
 
     static func normals(_ rest: [Float], _ indices: [UInt32]) -> [Float] {
         var result = [Float](repeating: 0, count: rest.count)
+        accumulate(rest, indices, into: &result)
+        return result
+    }
+
+    static func updateNormals(_ points: UnsafeMutableBufferPointer<Float>, _ faces: [UInt32], into normals: inout [Float]) {
+        unsafe accumulate(points, faces, into: &normals)
+    }
+
+    static func normals(_ rest: [Float], _ indices: [UInt32], into output: UnsafeMutableBufferPointer<Float>) {
+        precondition(output.count == rest.count)
+        var result = unsafe output
+        unsafe accumulate(rest, indices, into: &result)
+    }
+
+    private static func accumulate<Points: RandomAccessCollection, Output: MutableCollection & RandomAccessCollection>(
+        _ rest: Points, _ indices: [UInt32], into result: inout Output
+    ) where Points.Index == Int, Points.Element == Float, Output.Index == Int, Output.Element == Float {
+        for i in result.indices { result[i] = 0 }
         for i in stride(from: 0, to: indices.count, by: 3) {
             let a = Int(indices[i]) * 3, b = Int(indices[i + 1]) * 3, c = Int(indices[i + 2]) * 3
             let ux = Double(rest[c]) - Double(rest[b])
@@ -226,7 +272,6 @@ enum GlacierSurface {
             result[i + 1] = Float(y * scale)
             result[i + 2] = Float(z * scale)
         }
-        return result
     }
 
     private static func hash(_ i: Int, _ j: Int) -> Double {

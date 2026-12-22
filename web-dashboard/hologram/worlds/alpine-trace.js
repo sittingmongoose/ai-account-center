@@ -1,9 +1,14 @@
+import { keepInWindow, prepareLayout, viewLocal } from './scene-view.js';
 import * as THREE from 'three';
 import { architecture } from './architecture.js';
 import { artwork } from './artwork.js';
+import { layers } from './crossing.js';
 import { selectionLayer } from '../selection.js';
 
 const summit = 1.67;
+const summitReach = Math.SQRT2*summit;
+const foreground = new THREE.Vector3(-12,1,52);
+const captionOrder = { below:35, above:40 };
 const sample = 1.12;
 const stroke = .397;
 
@@ -62,7 +67,7 @@ function glow(kit,lane,ink,dominant,growth,eye) {
       uniform float seconds, overlook, dominant, density;
       uniform vec3 color;
       void main() {
-        float bead = type.x;
+        float bead = floor(type.x+.5), state = floor(type.y+.5);
         float d = bead > 0. ? length(st) : abs(st.y);
         float aa = clamp(fwidth(d),.02,.48);
         float radius = mix(.28+.119*dominant,.183-.035*density+.052*dominant,stepFace);
@@ -71,22 +76,22 @@ function glow(kit,lane,ink,dominant,growth,eye) {
         float halo = exp(-d*d*mix(4.6,6.2,stepFace));
         vec3 ink = color*mix(1.29+dominant*1.05,1.16,stepFace);
         if (bead==0. && stepFace<.5 && dominant>.5) ink += vec3(.21,.23,.26);
-        if (type.y == 1.) {
+        if (state == 1.) {
           ink = vec3(3.,1.26,.26);
           if (bead == 0.) core *= .15+.85*step(.29,fract(st.x*.73+.32));
         }
-        if (type.y == 2. && bead == 0.) core *= .45+.55*step(.15,fract(st.x*2.));
+        if (state == 2. && bead == 0.) core *= .45+.55*step(.15,fract(st.x*2.));
         if (excess > 0.) ink = vec3(3.2,.08,.045)*(.9+.1*sin(seconds*3.));
         if (bead == 2.) {
           float band = abs(d-.57);
           float rim = 1.-smoothstep(.05,.068+aa*.63,band);
-          vec3 center = excess > 0. || type.y == 1. ? ink : mix(ink,vec3(2.6,1.84,.78),.8);
+          vec3 center = excess > 0. || state == 1. ? ink : mix(ink,vec3(2.6,1.84,.78),.8);
           ink = mix(center,vec3(1.78,1.96,2.21),rim);
           core = max(core,rim);
           halo = 1.-smoothstep(.71,.83+aa*.25,d);
         }
         float emphasis = mix(.56,1.,dominant);
-        if (type.y==1. || excess>0.) emphasis=max(emphasis,.87);
+        if (state==1. || excess>0.) emphasis=max(emphasis,.87);
         float contrast = bead == 2. ? 1. : mix(.86,.4,stepFace);
         float coverage = (1.-stepFace*mix(.36,.66,density)*(1.-.43*dominant))*emphasis;
         float keyline = 1.-smoothstep(radius+.07,radius+.31,d);
@@ -105,7 +110,7 @@ export function alpineLabel(exhibit, item, ink) {
   const secondary = item.label && item.label!==item.series && item.label!==value ? item.label : '';
   const w = THREE.MathUtils.clamp(1.73*Math.max(text.length,secondary.length)+2.2,8.6,29);
   return [text,w,secondary?6.45:3.72,{
-    size:secondary?.81:.7, fit:true, color:'#ffffff', weight:700, shadow:true,
+    size:secondary?.81:.7, fit:true, color:'#ffffff', weight:700, shadow:true, background:'transparent',
     secondary, secondaryColor:ink,
   }];
 }
@@ -117,38 +122,88 @@ function caption(kit, point, ink) {
   const label = kit.label(...spec);
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(w,h),artwork.night.nameplate(architecture,w/h));
   plate.name = 'Summit enamel';
-  plate.userData.light = true;
+  plate.userData.overlay = plate.userData.light = true;
   plate.raycast = ()=>{};
-  plate.renderOrder = 39;
   plate.position.z = -.04;
   label.add(plate);
   label.userData.overlay = true;
   label.userData.light = true;
   label.material.depthTest = false;
   label.material.depthWrite = false;
-  label.renderOrder = 40;
   kit.pick(label,item);
   kit.overlays.add(label);
   const anchor = new THREE.Vector3();
-  const eye = new THREE.Vector3(0,28,100);
-  const layout=artwork.alps.pinSummit({Vector3:THREE.Vector3,Line:THREE.Line,BufferGeometry:THREE.BufferGeometry,LineBasicMaterial:THREE.LineBasicMaterial},kit,label,anchor,w,h);
+  const eye = new THREE.Vector3(0,28,100), target = new THREE.Vector3();
+  const layout=artwork.alps.pinSummit({Vector3:THREE.Vector3,Line:THREE.Line,BufferGeometry:THREE.BufferGeometry,LineBasicMaterial:THREE.LineBasicMaterial},kit,label,anchor,w,h,summitReach,-plate.position.z);
   let altitude = 0;
+  function atSummit(phase,root,magnify,correct) {
+    label.position.copy(anchor);
+    const seat=phase.folded && phase.config?.seat;
+    if (seat) target.set(seat.x ?? 0,seat.y,seat.z);
+    else root.localToWorld(target.copy(eye));
+    if (correct && phase.folded && phase.config?.tabletop) label.up.set(0,target.z,-target.y).normalize();
+    else label.up.set(0,1,0);
+    label.lookAt(target);
+    label.translateY(h*.5*magnify+1.72);
+    label.position.x+=THREE.MathUtils.clamp(anchor.x,-35+w*magnify/2,35-w*magnify/2)-anchor.x;
+  }
+  function slope(y,frame,view) {
+    const p=target.set(0,y,0).applyQuaternion(label.quaternion).add(label.position).applyMatrix4(frame).applyMatrix4(view);
+    return p.y/p.z;
+  }
+  function atCrest(phase,pass,magnify) {
+    const {root,terrain}=kit;
+    const {camera,seat,seatDepth}=pass;
+    const frame=root.matrixWorld,view=camera.matrixWorldInverse;
+    const e=frame.elements;
+    const dx=e[12]-seat.x,dz=seat.z-e[14];
+    const distance=Math.hypot(dx,dz);
+    const scale=root.scale.x;
+    let high=-Infinity,reach=0;
+    for (const peak of kit.envelope.roof) {
+      const p=target.copy(peak).applyMatrix4(terrain.matrix).applyMatrix4(frame);
+      high=Math.max(high,p.y);
+      reach=Math.max(reach,Math.hypot(e[12]-p.x,e[14]-p.z));
+    }
+    if (seatDepth) {
+      const clearance=scale*(summitReach+h);
+      const rise=reach*(seat.y-high+clearance)/distance;
+      label.position.set(e[12],high+clearance+rise,e[14]);
+    } else {
+      atSummit(phase,root,magnify,true);
+      const half=h*.5*magnify;
+      const span=Math.abs(slope(half,frame,view)-slope(-half,frame,view));
+      const clearance=scale*(summitReach+h*.5);
+      const diameter=scale*Math.hypot(w,h,2*plate.position.z);
+      const setback=Math.max(0,e[14]-diameter);
+      const rise=(reach/distance-setback/dz)*(seat.y-high);
+      label.position.set(e[12]+reach*dx/distance,high+clearance+rise,e[14]-setback);
+      const depth=-target.copy(label.position).applyMatrix4(view).z;
+      label.scale.setScalar(Math.max(1,span*depth/(scale*h)));
+    }
+    viewLocal(kit,label.position);
+    root.getWorldQuaternion(label.quaternion).invert().multiply(camera.quaternion);
+  }
+  function beforeIce() {
+    viewLocal(kit,label.position.copy(foreground));
+    keepInWindow(kit,label,label.geometry.parameters);
+  }
   function orient(correct) {
     anchor.set(x,altitude,z).applyMatrix4(kit.terrain.matrix);
     label.material.opacity = 1-THREE.MathUtils.smoothstep(kit.phase.closeup ?? 0,0,.64);
     plate.material.uniforms.opacity.value = plate.material.opacity = .84*label.material.opacity;
-    label.position.copy(anchor);
-    const target=kit.root.localToWorld(eye.clone());
-    if (correct && kit.phase.folded && kit.phase.config?.tabletop) label.up.set(0,target.z,-target.y).normalize();
-    else label.up.set(0,1,0);
-    label.lookAt(target);
-    const magnify=kit.phase.captionScale ?? 1;
+    const {phase,root}=kit;
+    const pass=phase.passes?.[0];
+    label.renderOrder = pass?.opening ? captionOrder.below : captionOrder.above;
+    plate.renderOrder = label.renderOrder-1;
+    const magnify=phase.captionScale ?? 1;
     label.scale.setScalar(magnify);
-    label.translateY(h*.5*magnify+1.72);
-    label.position.x += THREE.MathUtils.clamp(anchor.x,-35+w*magnify/2,35-w*magnify/2)-anchor.x;
-    if (correct) layout();
+    if (correct && pass?.opening) beforeIce();
+    else if (correct && !phase.folded && pass?.seat) atCrest(phase,pass,magnify);
+    else atSummit(phase,root,magnify,correct);
+    if (correct) layout(target);
   }
-  kit.prepareView(view => { eye.copy(view); orient(true); });
+  prepareLayout(kit,view => { eye.copy(view); orient(true); });
   return rise => {
     label.visible = rise(x) > .01;
     altitude = y*rise(x);
@@ -216,7 +271,7 @@ export function illuminate(kit,lane,lines,ink,dominant,growth) {
   for (const p of points) footprint.expandByPoint(point.set(p.x,p.y,z));
   footprint.min.y = 0;
   geometry.boundingSphere = footprint.getBoundingSphere(new THREE.Sphere());
-  geometry.boundingSphere.radius += Math.SQRT2*summit;
+  geometry.boundingSphere.radius += summitReach;
   geometry.setIndex(indices);
   geometry.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
   geometry.setAttribute('mark',mark);
@@ -253,7 +308,7 @@ export function illuminate(kit,lane,lines,ink,dominant,growth) {
     const focus = byId.get(id);
     const active = lane.count === 1 || !!focus || !id && index === 0;
     mesh.material.uniforms.dominant.value = Number(active);
-    mesh.renderOrder = 20+index+(active ? 10 : 0);
+    mesh.renderOrder = layers.held+.01*(index+(active ? 10 : 0));
     if (chosen !== undefined) {
       if (chosen === extra) quads[extra].low=quads[extra].high=0;
       updateMarker(chosen,1);

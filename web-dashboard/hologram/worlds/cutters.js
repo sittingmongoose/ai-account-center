@@ -1,34 +1,19 @@
-const routes=[[.284,64,.98,1,.0],[1.97,58,.78,1.22,.91],[4.16,49.5,1.96,1.91,.22],[4.81,76,1.16,.81,.77]];
+import { routes, pilot, courseAt, passage } from './coast-clock.js';
+import { shaderFloat } from './motion-phase.js';
 
-const course=`
-  attribute vec4 voyage;
-  uniform float seconds;
-  uniform float horizon;
-  vec4 sailing(vec3 p){
-    float course=voyage.x+seconds*.019*voyage.w;
-    vec2 tangent=vec2(cos(course),sin(course));
-    p.xz=tangent*p.x+vec2(-tangent.y,tangent.x)*(p.z-voyage.y);
-    vec4 world=modelMatrix*vec4(p,1.);
-    if(horizon>.2){
-      float d=max(.0,-world.z-28.);
-      world.z+=d*d/(17.+d);
-    }
-    return projectionMatrix*viewMatrix*world;
-  }
-`;
+const farDepth=.1;
 
 export const foam=`
-  uniform mat4 modelMatrix;
-  uniform vec3 cutters[4];
-  vec3 trail(vec3 water,vec2 route,vec2 dx,vec2 dy,float arc){
+  uniform vec4 cutters[${2*routes.length}];
+  const float wakeEnd=22.;
+  vec3 trail(vec3 water,vec2 route,vec2 dx,vec2 dy,float arc,float gap){
     vec3 eddy=textureGrad(northsea,route*.127+seconds*vec2(.18,.013),dx*.127,dy*.127).rgb-.5;
     vec3 rill=textureGrad(northsea,route*.45+vec2(seconds*.223,0.)+.18*eddy.xy,dx*.45,dy*.45).rgb-.5;
-    float gap=max(.0,5.75-route.x);
     float aft=max(.0,-route.x);
     float side=abs(route.y-arc*aft*aft+eddy.r*.83+rill.g*.27);
     float wake=side-.18*gap-.27+.16*eddy.x;
     float wave=exp(-abs(wake)*2.2)+.4*exp(-abs(wake+.77)*4.);
-    float fromHull=smoothstep(0.,1.4,gap)*(1.-smoothstep(4.,22.,gap));
+    float fromHull=smoothstep(0.,1.4,gap)*(1.-smoothstep(4.,wakeEnd,gap));
     float wash=wave*fromHull;
     float churn=exp(-abs(side-.22)*1.41)*smoothstep(8.7,10.3,gap)*(1.-smoothstep(11.,20.,gap));
     float foam=.24+.66*smoothstep(-.22,.23,eddy.b+.59*rill.b);
@@ -39,22 +24,15 @@ export const foam=`
     vec3 flash=vec3(1.5,.5,.14)*(1.-daylight)*heel*max(.0,.43+2.*rill.g);
     return mix(water,mix(vec3(.008,.059,.081),surf,mist)+flash,clamp(mist+.48*heel,0.,.89));
   }
-  vec3 backwash(vec3 water,vec2 point,vec2 along){
+  vec3 backwash(vec3 water,vec2 point){
     vec2 dx=dFdx(point),dy=dFdy(point);
-    if(horizon>.2){
-      float behind=-28.-cameraPosition.z-waterRay.z;
-      if(behind>=16.99) return water;
-      if(behind>0.) point-=along*behind*behind/((17.-behind)*length(modelMatrix[0].xz));
-    }
-    float r2=dot(point,point);
-    if(r2>33.*33.&&r2<93.*93.){
-      for(int i=0;i<4;i++){
-        vec3 d=cutters[i];
-        vec2 route=vec2(dot(point,d.xy),point.y*d.x-point.x*d.y+d.z);
-        if(abs(route.x+5.)<12.&&abs(route.y)<11.){
-          mat2 course=mat2(d.x,-d.y,d.y,d.x);
-          water=trail(water,route,course*dx,course*dy,.5/d.z);
-        }
+    for(int i=0;i<${2*routes.length};i+=2){
+      vec4 along=cutters[i],across=cutters[i+1];
+      vec2 route=vec2(dot(point,along.xy)+along.z,dot(point,across.xy)+across.z);
+      float gap=5.75-route.x;
+      if(gap>0.&&gap<wakeEnd&&abs(route.y)<11.){
+        mat2 course=mat2(along.x,across.x,along.y,across.y);
+        water=trail(water,route,course*dx,course*dy,along.w,gap);
       }
     }
     return water;
@@ -62,16 +40,17 @@ export const foam=`
 `;
 
 const sailVertex=`
-  ${course}
+  attribute vec3 voyage;
   attribute vec2 paint;
+  uniform float seconds,farHeight;
   uniform vec3 balance,lantern;
+  uniform vec4 fleet[${routes.length}];
   varying vec2 beamRay;
   varying vec3 cloth,n;
   varying vec3 deck;
   void main(){
-    float voyageTime=seconds*.019;
-    float course=voyage.x+voyageTime*voyage.w;
-    vec2 tangent=vec2(cos(course),sin(course));
+    vec4 berth=fleet[int(voyage.y)];
+    vec2 tangent=vec2(cos(berth.z),sin(berth.z));
     vec2 waterward=vec2(-tangent.y,tangent.x);
     vec3 local=position;
     float phase=voyage.x*9.+seconds*1.36;
@@ -100,11 +79,15 @@ const sailVertex=`
     face.xy=trim*face.xy;
     vec3 p=local*voyage.z;
     p.y+=flagship ? balance.x+.064 : .131*waves.x+.098*waves.y+.088;
-    beamRay=tangent*p.x+waterward*(p.z-voyage.y)-lantern.xz;
+    p.xz=berth.xy+tangent*p.x+waterward*p.z;
+    p.y*=mix(1.,farHeight,berth.w);
+    beamRay=p.xz-lantern.xz;
     n=normalMatrix*vec3(tangent.x*face.x+waterward.x*face.z,face.y,tangent.y*face.x+waterward.y*face.z);
     cloth=vec3(paint.xy,voyage.z);
     deck=position;
-    gl_Position=sailing(p);
+    vec4 world=modelMatrix*vec4(p,1.),center=modelMatrix*vec4(berth.x,0.,berth.y,1.);
+    world.z=mix(world.z,center.z,${shaderFloat(1-farDepth)}*berth.w);
+    gl_Position=projectionMatrix*viewMatrix*world;
   }
 `;
 
@@ -156,12 +139,12 @@ const sailFragment=`
 
 function flotilla(T) {
   const xyz=[], paint=[], indexes=[], path=[];
-  for(const [heading,radius,scale,pace,shade] of routes) {
+  for(const [berth,[heading,,scale,pace,shade]] of routes.entries()) {
     const pilot=scale>1.5,tender=!pilot&&pace>1.03;
     function put(point,kind,tone=shade) {
       xyz.push(...point);
       paint.push(kind,tone);
-      path.push(heading,radius,scale,pace);
+      path.push(heading,berth,scale);
       return xyz.length/3-1;
     }
     function join(a,b,c,d) {
@@ -267,15 +250,14 @@ function flotilla(T) {
   const geometry=new T.BufferGeometry();
   geometry.setAttribute('position',new T.Float32BufferAttribute(xyz,3));
   geometry.setAttribute('paint',new T.Float32BufferAttribute(paint,2));
-  geometry.setAttribute('voyage',new T.Float32BufferAttribute(path,4));
+  geometry.setAttribute('voyage',new T.Float32BufferAttribute(path,3));
   geometry.setIndex(indexes);
   geometry.computeVertexNormals();
   return geometry;
 }
 
-function ride(T,kit){
-  const sea=new T.Vector3();
-  const [phase,radius,size,speed]=routes[2];
+function ride(){
+  const size=pilot[2];
   function sample(x,z,t){
     const tx=Math.sin(.101*x+.061*z+.145*t),tz=Math.sin(-.044*x+.126*z-.238*t);
     const ex=Math.sin(.172*x-.147*z+.49*t+tz),ez=Math.sin(.211*x+.088*z+.36*t+tx);
@@ -288,54 +270,64 @@ function ride(T,kit){
     const cross=(.263-.094*tide)*Math.sin((-.823*(px+cx/1.365)+.568*(pz+cz/1.365))*.785+2.74*t);
     return ((.28+.71*tide)*(main+side)+cross)*.92;
   }
-  function floatBoat(seconds) {
-    const a=phase+seconds*.019*speed,c=Math.cos(a),s=Math.sin(a);
-    const x=radius*s,z=-radius*c;
+  return function float(sea,{x,y:z,z:course},seconds) {
+    const c=Math.cos(course),s=Math.sin(course);
     const forward=sample(x+size*3.6*c,z+size*3.6*s,seconds);
     const aft=sample(x-size*3.6*c,z-size*3.6*s,seconds);
     const port=sample(x-size*s,z+size*c,seconds);
     const starboard=sample(x+size*s,z-size*c,seconds);
     sea.set((forward+aft+port+starboard)*.25,(forward-aft)/(size*7.2),(starboard-port)/(size*2));
-  }
-  floatBoat(0);
-  kit.tick?.(floatBoat);
-  return sea;
+  };
 }
 
-export function cutters(T,kit,light,mirror) {
-  const sea={lantern:light.lantern,balance:{value:ride(T,kit)},daylight:light.daylight,seconds:light.seconds,horizon:light.horizon};
+export function convoy({Vector3,Vector4},kit) {
+  const fleet=routes.map(()=>new Vector4());
+  const wakes=routes.flatMap(()=>[new Vector4(),new Vector4()]);
+  const balance=new Vector3();
+  const float=ride(),at={},center={};
+  function steer() {
+    const time=kit.phase.time.value;
+    const e=kit.root.matrixWorld.elements;
+    const scale=Math.hypot(e[0],e[2]),turn=Math.atan2(e[8],e[0]);
+    const cos=Math.cos(turn),sin=Math.sin(turn);
+    center.x=e[12];
+    center.z=e[14];
+    for(const [i,route] of routes.entries()) {
+      const [,radius,size]=route;
+      passage(at,courseAt(time,route)-turn,radius*scale,center,kit.phase.folded);
+      const dx=(at.x-e[12])/scale,dz=(at.z-e[14])/scale;
+      const x=dx*cos-dz*sin,z=dx*sin+dz*cos,course=at.course+turn;
+      fleet[i].set(x,z,course,at.far);
+      const c=Math.cos(course),s=Math.sin(course);
+      const squeeze=1/(1-(1-farDepth)*at.far)-1;
+      const length=squeeze*Math.sin(at.course),beam=squeeze*Math.cos(at.course);
+      const ux=(c-length*sin)/size,uz=(s+length*cos)/size;
+      const vx=(-s-beam*sin)/size,vz=(c+beam*cos)/size;
+      wakes[2*i].set(ux,uz,-ux*x-uz*z,.5*size/radius*(1-at.far));
+      wakes[2*i+1].set(vx,vz,-vx*x-vz*z,0);
+      if(route===pilot) float(balance,fleet[i],time);
+    }
+  }
+  steer();
+  return {fleet,wakes,balance,steer};
+}
+
+export function cutters(T,kit,light,mirror,{fleet,balance,steer}) {
+  const sea={lantern:light.lantern,balance:{value:balance},fleet:{value:fleet},farHeight:light.farHeight,daylight:light.daylight,seconds:light.seconds};
   const boats=new T.Mesh(T.scenery('cape/cutters',()=>flotilla(T)),new T.ShaderMaterial({
     uniforms:{...sea,twilight:light.twilight,sweepAngle:light.sweepAngle},
     side:T.DoubleSide,vertexShader:sailVertex,fragmentShader:sailFragment,
   }));
   boats.name='Island cutters';
+  boats.userData.crosses=boats.userData.roams=true;
   boats.frustumCulled=false;
   boats.userData.light=true;
   boats.layers.enable(mirror);
   boats.raycast=()=>{};
   kit.root.add(boats);
-  const [phase,radius,size,speed]=routes[2];
-  function horizon(p) {
-    if(light.horizon.value<=.2) return;
-    const d=Math.max(0,-p.z-28);
-    p.z+=d*d/(17+d);
-  }
+  const helm=fleet[routes.indexOf(pilot)];
   kit.prepareView?.(()=>{
-    const a=phase+light.seconds.value*.019*speed;
-    kit.soundAt?.(2,boats,radius*Math.sin(a),sea.balance.value.x+size,-radius*Math.cos(a),horizon);
+    steer();
+    kit.soundAt?.(2,boats,helm.x,balance.x+pilot[2],helm.y);
   });
-}
-
-export function backwash(Vector,kit) {
-  const lanes=routes.map(()=>new Vector());
-  function navigate(time){
-    for(let i=0;i<routes.length;i++){
-      const [phase,radius,size,rate]=routes[i];
-      const a=phase+time*.019*rate;
-      lanes[i].set(Math.cos(a)/size,Math.sin(a)/size,radius/size);
-    }
-  }
-  navigate(0);
-  kit.tick?.(navigate);
-  return lanes;
 }

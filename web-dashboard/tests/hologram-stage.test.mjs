@@ -823,6 +823,13 @@ test('a selected foreground caption wins over a rear summit at the same screen l
 		.lerp(new THREE.Vector3().fromBufferAttribute(position, position.count - 1), .5).applyMatrix4(rear.matrixWorld);
 	const xy = pixel(flat, point);
 	assert.equal(flat.projection.pick(...xy, [rear])?.object, rear);
+	assert.ok(flat.projection.pick(...xy, [root])?.object === rear);
+	assertPick(model, flat, point, exhibit.items[3]);
+	const caption = nodes(root, isLabel)[0];
+	const eye = flat.passes[0].camera.position;
+	const overlap = point.clone().lerp(eye, .05);
+	caption.position.copy(caption.parent.worldToLocal(overlap));
+	root.updateMatrixWorld(true);
 	assert.equal(flat.projection.pick(...xy, [root])?.object.userData.text, exhibit.items[7].series + ' · ' + exhibit.items[7].text);
 	assertPick(model, flat, point, exhibit.items[7]);
 });

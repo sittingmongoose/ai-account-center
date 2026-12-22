@@ -3,6 +3,20 @@ import * as THREE from 'three';
 
 let stone;
 
+function goldInclusions(pixels) {
+  const rows=new Uint16Array(256*256);
+  for (let y=0;y<256;y++) for (let x=0;x<256;x++) {
+    const start=y*1024+3;
+    rows[y*256+x]=pixels[start+4*((x+255)&255)]+2*pixels[start+4*x]+pixels[start+4*((x+1)&255)];
+  }
+  const contrast=.81, weightNorm=6;
+  for (let y=0;y<256;y++) for (let x=0;x<256;x++) {
+    const i=y*256+x;
+    const sum=rows[(i-256)&65535]+2*rows[i]+rows[(i+256)&65535];
+    pixels[i*4+3]=Math.round(Math.max(0,Math.min(255,127.5+(sum-16*127.5)*(contrast/weightNorm))));
+  }
+}
+
 function veins() {
   const pixels=new Uint8Array(256*256*4);
   let seed=9973;
@@ -23,6 +37,7 @@ function veins() {
     pixels[k+2]=orientation*255;
     pixels[k+3]=rand()*255;
   }
+  goldInclusions(pixels);
   return pixels;
 }
 
@@ -96,7 +111,8 @@ export function geology(kit,arcs,light) {
       }
       void main() {
         float r=length(p.xz);
-        float seam=r*min(bounds.x,bounds.y);
+        float reach=r*min(bounds.x,bounds.y);
+        float seam=max(0.,reach);
         float separator=min(.103,r*(bounds.x+bounds.y)*.062);
         vec3 n=normalize(cross(dFdx(p),dFdy(p)));
         vec3 v=normalize(gaze);
@@ -161,7 +177,7 @@ export function geology(kit,arcs,light) {
         color+=mix(sky,dye,.32)*(.043+.16*F)*crown*smoothstep(.76,.98,-R.z+.21*polish.r);
         float ridge=min(abs(stone.x-.039),abs(stone.x-.956));
         float bevel=crown*(1.-smoothstep(.001,.007+.86*fwidth(ridge),ridge));
-        float lip=1.-smoothstep(.0,.079+.58*fwidth(seam),abs(seam-separator));
+        float lip=1.-smoothstep(.0,.079+.58*fwidth(reach),abs(seam-separator));
         float glint=pow(max(0.,dot(R,normalize(vec3(-.52,.54,-.79)))),136.);
         float sparkle=pow(max(.0,1.-abs(dot(R.xz,outward)-.61)),18.);
         vec3 rim=mix(dye,vec3(1.,.94,.78),.6);

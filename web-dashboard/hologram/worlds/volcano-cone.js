@@ -204,8 +204,23 @@ void main(){
 }
 `;
 
+const smooth=(a,b,x)=>{const t=Math.min(1,Math.max(0,(x-a)/(b-a)));return t*t*(3-2*t);};
+
+export function tabletopRelief(out,x,y,z,lip) {
+  const distanceToVent=(x+20)*.41718+(z+88)*.90882;
+  const slope=Math.min(0,distanceToVent+4)*.77;
+  const skirt=Math.max(0,6-y)*4;
+  let height=y+(lip>80?-skirt:slope);
+  const across=(x+20)*.90882-(z+88)*.41718;
+  const shelf=smooth(14,49,Math.abs(across))*(lip<=80?1:0)*(1-smooth(26,37,distanceToVent));
+  const ledge=2.8+.58*Math.sin(.45*across+.338*distanceToVent)+.34*Math.sin(1.12*across-.62*distanceToVent);
+  height+=shelf*Math.max(0,Math.min(8,ledge-height))*smooth(-5,12,distanceToVent)*(1-smooth(61,68,lip));
+  return out.set(x+.90882*across*.184*shelf,height,z-.41718*across*.184*shelf);
+}
+
 export function volcanoCone(kit, light) {
   const material = new THREE.ShaderMaterial({
+    side: THREE.DoubleSide,
     uniforms: {
       basin:{value:0},...light,
       basalt: { value: kit.textures?.acquire?.('basalt') ?? null },
@@ -219,8 +234,11 @@ export function volcanoCone(kit, light) {
     mesh.name = name;
     mesh.userData.light = true;
     mesh.raycast = () => {};
+    mesh.userData.relief = tabletopRelief;
     parent.add(mesh);
+    return mesh;
   }
-  mount(kit.root, kit.foothills ? 'summit' : 'all', 'Stratovolcano and lava deltas');
+  const cone = mount(kit.root, kit.foothills ? 'summit' : 'all', 'Stratovolcano and lava deltas');
   if (kit.foothills) mount(kit.foothills, 'foothills', 'Distant volcanic ridges');
+  return cone;
 }

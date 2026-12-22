@@ -1,5 +1,7 @@
 import { calibrationModel } from '../../../ios-app/Renderer/instrument.js';
 import { tabletop } from '../../../ios-app/Renderer/tabletop.js';
+import { paneCasts } from '../../../ios-app/Renderer/pane-casts.js';
+import { recess } from '../../../web-dashboard/hologram/recess.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
@@ -8,8 +10,9 @@ import { firmament } from '../../../web-dashboard/hologram/worlds/firmament.js';
 import { surfaceMap } from '../../../web-dashboard/hologram/worlds/textures.js';
 import { beacon } from '../../../web-dashboard/hologram/beacon.js';
 import { exhibit } from '../../../web-dashboard/tests/browser/optics/samples.js';
-import { programFor, drawStyle } from '../../../ios-app/Renderer/programs.js';
-import { stormResolver } from '../../../ios-app/Renderer/volume.js';
+import { subjectScenery } from '../../../web-dashboard/hologram/subject.js';
+import { programFor, drawStyle, writesDepth } from '../../../ios-app/Renderer/programs.js';
+import { smallStorm, stormResolver } from '../../../ios-app/Renderer/volume.js';
 
 const finishes = ['cinematic', 'sculpted', 'mechanical', 'holographic'];
 const worlds = ['skyline','columns','ribbon','ring','deck','stack','beams','heat'];
@@ -51,7 +54,18 @@ export function survey(collect) {
   const instrument=calibrationModel();
   instrument.scene.children.forEach(node=>collect(node));
   instrument.dispose();
-  collect(tabletop().mesh);
+  const frame=tabletop();
+  collect(frame.mesh);
+  for (const material of frame.finishes) {
+    frame.reference.material = material;
+    collect(frame.reference);
+  }
+  for (const overlay of [...frame.overlays,...frame.foreground]) overlay.traverse(node=>collect(node));
+  collect(recess().mesh);
+  const casts = paneCasts(), shape = new THREE.BoxGeometry(), plain = new THREE.MeshBasicMaterial();
+  collect(casts.proxy(new THREE.Mesh(shape, plain)));
+  collect(casts.proxy(new THREE.InstancedMesh(shape, plain, 1)));
+  casts.dispose();
   const reticles = new THREE.Group();
   beacon(reticles);
   const maps = new Map();
@@ -67,6 +81,10 @@ export function survey(collect) {
     if (!mesh.material?.visible) return;
     collect(mesh);
     if (mesh.name==='Supercell') collect(stormResolver(mesh));
+    if (!mesh.userData.own) return;
+    smallStorm.drawn=true;
+    collect(mesh);
+    smallStorm.drawn=false;
   };
   reticles.traverse(visit);
   for (const finish of finishes) {
@@ -74,7 +92,10 @@ export function survey(collect) {
       for (const chart of examples(location)) {
         const rig = assembly(chart, (chart.items[1] ?? chart.items[0]).id, finish, true, label, textures);
         try {
+          subjectScenery(rig);
+          rig.phase.guests?.forEach(join => join());
           sky.set(rig, 12, true, true);
+          frame.raise(rig.root,false);
           rig.frame(1);
           rig.tick();
           rig.placed();
@@ -87,6 +108,7 @@ export function survey(collect) {
           rig.prepareView(eye, .72, 600);
           rig.root.traverse(visit);
         } finally {
+          frame.raise(null,false);
           rig.dispose();
         }
       }
@@ -95,14 +117,15 @@ export function survey(collect) {
 }
 
 export function catalog() {
-  const found = new Map();
+  const found = new Map(), writers = new Set();
   survey(node => {
     const program = programFor(node);
     const previous = found.get(program.key);
     if (previous && JSON.stringify(previous) !== JSON.stringify(program)) throw Error('Metal program collision ' + program.key);
     found.set(program.key, program);
+    if (writesDepth(node.material)) writers.add(program.key);
   });
-  return [...found.values()].sort((a,b) => a.key < b.key ? -1 : 1);
+  return [...found.values()].sort((a,b) => a.key < b.key ? -1 : 1).map(program => ({...program, writesDepth: writers.has(program.key)}));
 }
 
 export function configurations(layouts) {

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { gunzipSync } from 'node:zlib';
-import { readFileSync } from 'node:fs';
-import { PlaneGeometry, Mesh, MeshBasicMaterial, DataTexture, Vector3 } from 'three';
+import { readFileSync, readdirSync } from 'node:fs';
+import { PlaneGeometry, Mesh, MeshBasicMaterial, DataTexture, Raycaster, Vector3, Material } from 'three';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { nativeCaption } from '../../ios-app/Renderer/labels.js';
@@ -19,7 +19,7 @@ test('draws keep 16-bit index streams compact and rebind 32-bit replacements wit
     if (kind===3) draws.set(id,JSON.parse(text));
     if (kind===1) buffers.set(id,array);
   });
-  const plane=new PlaneGeometry(), mesh=new Mesh(plane,new MeshBasicMaterial());
+  const plane=new PlaneGeometry(), mesh=new Mesh(plane,new MeshBasicMaterial({depthWrite:false}));
   plane.setDrawRange(3,3);
   const small=draws.get(cache.draw(mesh).id);
   assert.equal(small.indexBytes,2);
@@ -45,7 +45,7 @@ test('draws keep 16-bit index streams compact and rebind 32-bit replacements wit
 });
 
 test('unchanged Metal streams survive trimming while edits and replacements reach the next draw',()=>{
-  const plane=new PlaneGeometry(), mesh=new Mesh(plane,new MeshBasicMaterial());
+  const plane=new PlaneGeometry(), mesh=new Mesh(plane,new MeshBasicMaterial({depthWrite:false}));
   const other=new Mesh(plane,mesh.material);
   const uploads=[], removed=[];
   const cache=assets(lib.layouts,(kind,id,text,data)=>{
@@ -348,7 +348,7 @@ test('a harbor preview preserves reveal timing and rejects a moving or replaced 
   assert.equal(next.selected,metadata.target);
   const draw=p=>world.frame(1252,1780,1878,2670,1,0,0,p,12,true,8,1040,false);
   draw(.33);
-  assert.equal(world.capture(),'');
+  assert.equal(JSON.parse(world.capture()).pose.current,.33);
   assert.equal(JSON.parse(world.capture(true)).pose.current,.33);
   assert.equal(world.crossing(request),metadata.target);
   for(const input of [{inspect:true},{spread:1}]) {
@@ -418,7 +418,7 @@ test('native activation restores the last displayed inspection pose in both dire
         assert.equal(result[2],0);
         assert.deepEqual(result.slice(12,28),target.slice(12,28));
         assert.deepEqual(styles(next,result),expected);
-        assert.equal(JSON.parse(next.capture()).inspected,Number(!close));
+        assert.equal(JSON.parse(next.capture()).pose.inspection.progress,Number(!close));
       }
     }
   }
@@ -536,15 +536,17 @@ test('the Atlantic horizon clips before fragment shading and both lava flows kee
   }
 });
 
-test('the shipped storm shader integrates each view ray without borrowing opacity from another pixel', () => {
+test('the shipped storm shaders, in the window and over its border, integrate each view ray without borrowing opacity from another pixel', () => {
   const storms=Object.keys(lib.layouts).filter(key=>lib.layouts[key].textures.some(t=>t.name==='shadeMap'));
-  assert.equal(storms.length,1);
-  const source=lib.metal.split(`namespace aac_${storms[0]}_f {`)[1].split('namespace aac_')[0];
-  assert.match(source,/\bhalf[234]?\s/);
-  assert.match(source,/profile\.sample\(/);
-  assert.match(source,/field\.sample\(/);
-  assert.match(source,/shadeMap\.sample\(/);
-  assert.doesNotMatch(source,/\b(?:quad|simd)_(?:shuffle|broadcast|read|permute)\w*\b/);
+  assert.equal(storms.length,2);
+  for(const storm of storms) {
+    const source=lib.metal.split(`namespace aac_${storm}_f {`)[1].split('namespace aac_')[0];
+    assert.match(source,/\bhalf[234]?\s/);
+    assert.match(source,/profile\.sample\(/);
+    assert.match(source,/field\.sample\(/);
+    assert.match(source,/shadeMap\.sample\(/);
+    assert.doesNotMatch(source,/\b(?:quad|simd)_(?:shuffle|broadcast|read|permute)\w*\b/);
+  }
 });
 
 function label(text,w,h,options) {
@@ -554,6 +556,34 @@ function label(text,w,h,options) {
   mesh.userData.secondary=options?.secondary;
   return mesh;
 }
+
+test('native cinematic close-ups carry the same theme brightness as the browser through both packet clocks',t=>{
+  const chart=exhibit('skyline');
+  const config={...defaults,mode:'flat',window:true,auto:true,eyeY:0,eyeZ:550,widthMm:290.53,heightMm:188.93};
+  const eye={x:0,y:0,z:550};
+  for(const clock of [false,true]) {
+    const prior=globalThis.__aacClock, edges=[];
+    let world;
+    try {
+      if(clock) globalThis.__aacClock=n=>edges.push(n);
+      else delete globalThis.__aacClock;
+      world=metalWorld(lib.layouts,label,()=>{});
+      const sample=(effects,inspect)=>world.frame({size,config,eye,time:8,progress:1,delta:500,effects,control:{inspect,angle:.24}});
+      for(const dark of [true,false,true]) {
+        world.set(chart,chart.items[0].id,'cinematic',dark,'refresh');
+        for(const inspect of [false,true]) {
+          assert.equal(sample(true,inspect).brightness,dark?.64:.36);
+          assert.equal(sample(false,inspect).brightness,0);
+        }
+      }
+      assert.deepEqual(edges,clock?Array.from({length:12},()=>[0,1,2,3]).flat():[]);
+    } finally {
+      world?.dispose();
+      if(prior===undefined) delete globalThis.__aacClock;
+      else globalThis.__aacClock=prior;
+    }
+  }
+});
 
 test('only an exhibit or style borrows light from the departing world, never a changed filter',t=>{
   const world=metalWorld(lib.layouts,label,()=>{});
@@ -677,6 +707,15 @@ test('both panes locate the braking coach, wheel spray, funnel, bell and rain ch
     const surface={...size,...bounds};
     native.set(chart,chart.items[0].id,'cinematic',true,'entry');
     const house=scene.getObjectByName('Machiya and shoji');
+    const site=(x,h,z)=>{
+      const ground=scene.getObjectByName('Prairie and wagon road');
+      const surface=new Mesh(ground.geometry,ground.material);
+      const ray=new Raycaster(new Vector3(x,100,z),new Vector3(0,-1,0));
+      const [contact]=ray.intersectObject(surface,false);
+      assert.ok(contact);
+      return contact.point.add(new Vector3(0,h,0));
+    };
+    const field=kind==='columns'?[site(31.8,.88,-5),site(41.88,2.55,-5.6)]:[];
     const lip=new Vector3();
     if(kind==='deck'){
       const {position,surface}=house.geometry.attributes;
@@ -720,8 +759,8 @@ test('both panes locate the braking coach, wheel spray, funnel, bell and rain ch
         const storm=scene.getObjectByName('Supercell');
         const {data,width}=storm.material.uniforms.profile.value.image;
         assert.equal(packet.soundPan.length,4);
-        expect(2,storm.parent,new Vector3(31.8,.88,-5));
-        expect(3,storm.parent,new Vector3(41.88,2.55,-5.6));
+        expect(2,storm.parent,field[0].clone());
+        expect(3,storm.parent,field[1].clone());
         const lean=storm.material.uniforms.bank.value;
         assert.equal(lean,scene.getObjectByName('Wind damage').material.uniforms.bank.value);
         for(const [i,row] of [0,Math.round(.29*(width-1))].entries()){
@@ -732,11 +771,15 @@ test('both panes locate the braking coach, wheel spray, funnel, bell and rain ch
         const temple=scene.getObjectByName('Hillside temple');
         const v=temple.material.uniforms.vista.value;
         const p=temple.geometry.boundingBox.getCenter(new Vector3());
-        const advance=Math.max(0,v.x*p.x+v.y*p.z-v.w)*v.z;
         if(!temple.visible) p.multiplyScalar(-32/(v.x*p.x*temple.scale.x+v.y*p.z));
-        expect(0,temple,p.addScaledVector(new Vector3(v.x,0,v.y),advance*v.w).divideScalar(1+advance));
-        const r=Math.max(0,v.x*lip.x+v.y*lip.z-v.w)*v.z;
-        expect(1,house,lip.clone().addScaledVector(new Vector3(v.x,0,v.y),r*v.w).divideScalar(1+r));
+        const axis=new Vector3(v.x,0,v.y);
+        const place=point=>{
+          const distance=axis.dot(point);
+          point.y*=1.18;
+          return point.addScaledVector(axis,distance*v.w).divideScalar(1+distance*v.z);
+        };
+        expect(0,temple,place(p));
+        expect(1,house,place(lip.clone()));
       }
     }
   }
@@ -775,14 +818,9 @@ test('rescue, hawk, pilot cutter and crane foley project from the posed subjects
           expect(slot,subject.parent.localToWorld(new Vector3(load.x,load.z,load.y)));
         }
       } else if(kind==='heat'){
-        const {seconds,balance,horizon}=subject.material.uniforms;
-        const theta=4.16+seconds.value*.019*1.91;
-        const point=subject.localToWorld(new Vector3(Math.sin(theta)*49.5,balance.value.x+1.96,-Math.cos(theta)*49.5));
-        if(horizon.value>.2){
-          const d=Math.max(0,-point.z-28);
-          point.z+=d*d/(17+d);
-        }
-        expect(0,point);
+        const {fleet,balance}=subject.material.uniforms;
+        const {x,y}=fleet.value[2];
+        expect(0,subject.localToWorld(new Vector3(x,balance.value.x+1.96,y)));
       } else expect(0,subject.getWorldPosition(new Vector3()));
     }
     for(const slot of distinct.slice(0,kind==='beams'?2:1)) assert.ok(slot.size>10,kind);
@@ -960,7 +998,7 @@ for(const mode of ['flat','duo']) {
       const draws=inspect(packet,resources,mode==='duo')
         .filter(({layout})=>layout.uniforms.some(field=>field.name==='dominant'));
       assert.equal(draws.length,mode==='duo'?6:3);
-      assert.ok(draws.every(({style})=>style.depthTest===close && !style.depthWrite));
+      assert.ok(draws.every(({style})=>style.depthTest===close && style.writesDepth===false));
       return new Set(draws.map(d=>d.id));
     };
     const normal=sample(false,1);
@@ -972,6 +1010,77 @@ for(const mode of ['flat','duo']) {
     assert.equal(resources.size,0);
   });
 }
+
+function watchDepthState(sites) {
+  const values = new WeakMap(), keys = ['depthTest','depthWrite'];
+  for (const key of keys) Object.defineProperty(Material.prototype, key, {
+    configurable: true,
+    get() { return values.get(this)?.[key]; },
+    set(value) {
+      values.set(this, {...values.get(this), [key]: value});
+      const site = new Error().stack.split('\n')[2].match(/((?:web-dashboard\/hologram|ios-app\/Renderer)\/[\w/.-]+\.js):(\d+)/);
+      if (site) sites.add(site[1]+':'+site[2]+' '+key+'='+value);
+    },
+  });
+  return () => { for (const key of keys) delete Material.prototype[key]; };
+}
+
+function depthAssignments() {
+  const root = new URL('../../', import.meta.url);
+  return ['web-dashboard/hologram','ios-app/Renderer'].flatMap(dir =>
+    readdirSync(new URL(dir, root), {recursive: true}).filter(file => file.endsWith('.js'))
+      .map(file => file.replaceAll('\\', '/')).flatMap(file =>
+      readFileSync(new URL(`${dir}/${file}`, root), 'utf8').split('\n')
+        .flatMap((line, i) => /\.(depthWrite|depthTest)\s*=(?!=)/.test(line) ? [`${dir}/${file}:${i+1}`] : []))).sort();
+}
+
+test('every runtime depth toggle draws a baked style on every frame into and out of the close-up, spread, turned, at evening and night, flat, folded and on the tabletop, so a depth writer without readable depth stops only the bake',()=>{
+  const sites = new Set(), restore = watchDepthState(sites);
+  const seat = {x:0,y:314,z:223};
+  const configs = [{...defaults,mode:'flat'},{...defaults,mode:'duo'},
+    {...defaults,mode:'duo',auto:true,tabletop:true,seat,angle:134.06,bendRadius:3.1*360/(Math.PI*45.94)},{...defaults,mode:'flat'}];
+  const views = [{hour:8},{hour:8.5,inspect:true},{hour:9},{hour:10,spread:.5},{hour:10.5,spread:1},{hour:11,angle:2.4},{hour:19.2},{hour:23.5}];
+  let styles = 0, writers = 0, closeUps = 0;
+  try {
+    for (const name of ['skyline','columns','ribbon','ring','deck','stack','beams','heat']) {
+      for (const heatView of name==='heat'?['dial','day','city','map']:[undefined]) {
+        const resources = new Map();
+        const world = metalWorld(lib.layouts,label,(kind,id,text,bytes)=>{
+          if (!kind) resources.delete(id);
+          else resources.set(id,kind===1 ? bytes : JSON.parse(text));
+        });
+        const chart = {...exhibit(name),heatView};
+        world.set(chart,chart.items[1].id,'cinematic',true,'entry');
+        for (const config of configs) for (const {hour,inspect:close=false,...control} of views) {
+          let frame = 0;
+          do {
+            const packet = world.frame({size,config,time:hour+frame/600,progress:1,delta:60,effects:true,quality:1,
+              control:{angle:.2,spread:0,inspect:close,...control}});
+            if (packet) for (const {style,layout} of inspect(packet,resources,config.mode==='duo')) {
+              styles++;
+              if (style.writesDepth) writers++;
+              assert.ok(!style.writesDepth || layout.readableDepth, style.key);
+            }
+          } while ((++frame < 8 || world.entryPose?.inspection.progress !== Number(close)) && frame < 64);
+          assert.equal(world.entryPose.inspection.progress, Number(close), `${name} ${config.mode} close-up settles at ${Number(close)}`);
+          closeUps += close;
+        }
+        world.dispose();
+      }
+    }
+  } finally {
+    restore();
+  }
+  assert.equal(closeUps, 11*configs.length);
+  assert.ok(writers > 0 && writers < styles);
+  assert.deepEqual([...new Set([...sites].map(site => site.split(' ')[0]))].sort(), depthAssignments(),
+    'every depth assignment in the renderer sources runs in these views');
+  const toggled = name => [true,false].every(value => [...sites].some(site => site.includes(`/${name}.js:`) && site.endsWith('='+value)));
+  assert.ok(toggled('alpine-trace') && toggled('skyline'), [...sites].join(', '));
+  assert.deepEqual([...new Set([...sites].map(site => site.split(':')[0].split('/').pop()))].sort(),
+    ['alpine-trace.js','constellation.js','lagoon-signs.js','lighthouse.js','mariner.js','skyline.js']);
+  assert.ok([...sites].every(site => site.endsWith('=false') || /\/(alpine-trace|skyline)\.js:\d+ depthTest=true$/.test(site)), [...sites].join(', '));
+});
 
 test('the physical bend survives reflection, storm and ordinary draw packets and clears with the manual mount',async t=>{
   await import('../../ios-app/Renderer/entry.js');
@@ -1076,8 +1185,8 @@ test('stopping and restarting the seated camera leaves the floor and vault regis
   const saved=globalThis.__aacBind;
   t.after(()=>{globalThis.__aacBind=saved;});
   globalThis.__aacBind=()=>{};
-  const config={...defaults,mode:'duo',instrument:true,auto:true,angle:121.71};
-  for(const [y,z] of [[224,199],[234,199],[244,199],[314,223],[414,246]]) {
+  for(const response of [{},{viewResponse:'window'}]) for(const [y,z] of [[224,199],[234,199],[244,199],[314,223],[414,246]]) {
+    const config={...defaults,...response,mode:'duo',instrument:true,auto:true,angle:121.71};
     const model=globalThis.__aacOpen(lib.layouts);
     t.after(()=>model.dispose());
     const set=(eyeX)=>model.configure(JSON.stringify({size,config:{...config,eyeX}}));

@@ -80,7 +80,7 @@ function joints(count, draw) {
   });
 }
 
-export function strata({seed, radius, height, layers}) {
+export function strata({seed, radius, height, layers, footprint}) {
   const positions=[], stone=[], indices=[], colors=[], occlusion=[];
   let state = Math.round(seed*1e6);
   const draw = () => (state = Math.imul(1664525,state)+1013904223 >>> 0)/4294967296;
@@ -120,6 +120,7 @@ export function strata({seed, radius, height, layers}) {
             triangle(previous+j,start+i,start+j);
           }
         }
+        if (bottom) footprint?.(positions,start,count,peak);
         if (cap || bottom) {
           const center=occlusion.length;
           vertex(x,y,z,shade,radius);

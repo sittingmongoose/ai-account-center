@@ -83,8 +83,14 @@ test('Synchronised ripples keep the drop landing hash while a finer puddle layer
   rain(k);
   const ground = k.root.getObjectByName('Rain garden').material.fragmentShader;
   const drops = k.root.getObjectByName('Cloudburst').material.vertexShader;
-  assert.match(drops,/hash\(site\+27\.73\)/);
-  assert.match(drops,/hash\(site\+\(floor\(clock\)\+1\.\)\*1\.75\)\.xy-\.5\)\*\.59\+\.5\)\/\.72/);
+  const large = k.root.getObjectByName('Large raindrops').material.vertexShader;
+  for (const shader of [drops,large]) {
+    assert.match(shader,/hash\(site\+27\.73\)/);
+    assert.match(shader,/vec2 dropTarget\(vec2 site,float visit\) \{ return \(site\+\(hash\(site\+visit\*1\.75\)\.xy-\.5\)\*\.59\+\.5\)\/0\.72; \}/);
+  }
+  assert.match(drops,/float clock = dropPhase\(site\.xy\);\s*vec2 target = dropTarget\(site\.xy,floor\(clock\)\+1\.\+site\.z\);/);
+  assert.match(large,/phase=dropPhase\(site\.xy\),turn=fract\(phase\),storey=max\(0\.,-site\.z\);/);
+  assert.match(large,/falling=1\.-step\(\.5,site\.z\);\s*float visit=floor\(phase\)\+falling\*\(1\.\+storey\);[\s\S]*dropTarget\(site\.xy,visit\)/);
   assert.match(ground,/vec3 seed=hash\(cell\+salt\)/);
   assert.match(ground,/hash\(cell\+floor\(clock\)\*1\.75\+salt-27\.73\)/);
   assert.match(ground,/vec2 gap=fract\(p\)-\(\(spot\.xy-\.5\)\*\.59\+\.5\)/);

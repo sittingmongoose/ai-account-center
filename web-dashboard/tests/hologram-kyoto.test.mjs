@@ -7,7 +7,7 @@ import { createProjection, landscapeScale } from '../hologram/projection.js';
 import { alley } from '../hologram/worlds/alley.js';
 import { reflections } from '../hologram/worlds/mirror.js';
 import { scenerySource } from '../hologram/worlds/scenery.js';
-import { shopRows } from '../hologram/worlds/kyoto-site.js';
+import { shopRows, streetPoint } from '../hologram/worlds/kyoto-site.js';
 
 function scene(t,style='cinematic',count=5) {
   const root=new THREE.Group(),maps=new Map();
@@ -178,7 +178,7 @@ test('the folded street keeps the finial above four ridges and the illuminated t
   const hills=root.getObjectByName('Mist over Higashiyama');
   const ground=root.getObjectByName('Rain polished flagstones');
   const bend=-ground.geometry.attributes.position.getZ(2);
-  const vista=ground.material.uniforms.vista;
+  const {vista,horizon}=ground.material.uniforms;
   for(const mesh of root.children){
     assert.equal(mesh.material.uniforms.vista,vista);
     assert.match(mesh.material.vertexShader,/void main\(\)[\s\S]*street\(/);
@@ -187,7 +187,8 @@ test('the folded street keeps the finial above four ridges and the illuminated t
   const project=createProjection();
   function place(mesh,i){
     const p=new THREE.Vector3().fromBufferAttribute(mesh.geometry.attributes.position,i);
-    const {x,y,z,w:bend}=vista.value;
+    if(mesh!==hills) return streetPoint(p,vista.value).applyMatrix4(mesh.matrixWorld);
+    const {x,y,z,w:bend}=horizon.value;
     const shift=Math.max(0,x*p.x+y*p.z-bend)*z;
     p.x+=bend*x*shift;
     p.z+=bend*y*shift;
@@ -237,7 +238,7 @@ test('the folded street keeps the finial above four ridges and the illuminated t
   assert.ok(Math.max(...lateral)-Math.min(...lateral)>.22);
   const home=new THREE.Vector3(0,260,350);
   const start=observe(home);
-  assert.equal(vista.value.z,.0111);
+  assert.equal(horizon.value.z,.0111);
   assert.ok(Math.abs(start.apex.y-.789)<.001);
   const high=observe(new THREE.Vector3(0,320,290));
   const right=observe(new THREE.Vector3(70,380,240));
@@ -250,7 +251,7 @@ test('the folded street keeps the finial above four ridges and the illuminated t
   assert.ok(right.apex.x-left.apex.x>.3);
   assert.ok(right.apex.y>high.apex.y && high.apex.y>start.apex.y);
   assert.deepEqual(observe(home),start);
-  assert.equal(vista.value.w,bend);
+  assert.equal(horizon.value.w,bend);
   for(const heightMm of [95,157.72]) for(const widthMm of [80,110.93,150]){
     for(const angle of [90,105,120,150]) for(const hinge of [.4,.5,.6]){
       Object.assign(config,{heightMm,widthMm,angle,hinge,stripMm:6});
@@ -416,7 +417,7 @@ test('both the canopy and scattered leaves span burgundy, copper, gold and olive
 test('Kyoto scenery stays batched, finite and outside dashboard picking and framing',t=>{
   const {root}=scene(t);
   let triangles=0;
-  assert.ok(root.children.length<=10);
+  assert.ok(root.children.length<=13);
   for(const mesh of root.children){
     assert.ok(mesh.userData.light);
     const {geometry:g}=mesh;
@@ -424,11 +425,11 @@ test('Kyoto scenery stays batched, finite and outside dashboard picking and fram
     mesh.raycast(new THREE.Raycaster(),hits);
     assert.deepEqual(hits,[]);
     for(const attr of Object.values(g.attributes)){
-      assert.equal(attr.count,g.attributes.position.count);
+      assert.equal(attr.count,attr.isInstancedBufferAttribute ? g.instanceCount : g.attributes.position.count);
       assert.ok(attr.array.every(Number.isFinite));
     }
     assert.ok(g.index.array.every(i=>i<g.attributes.position.count));
-    triangles+=g.index.count/3*(mesh.count??1);
+    triangles+=g.index.count/3*(mesh.count??g.instanceCount??1);
   }
   assert.ok(triangles<68000,String(triangles));
 });

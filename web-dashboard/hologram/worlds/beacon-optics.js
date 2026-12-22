@@ -1,6 +1,6 @@
-import { capeShadow } from './cape-shadow.js';
+import { capeShadow,moonward } from './cape-shadow.js';
 export { ocean, seaDistance } from './atlantic-light.js';
-export { backwash } from './cutters.js';
+export { convoy } from './cutters.js';
 
 const coastVertex=`
       attribute vec3 paint, finish;
@@ -15,13 +15,22 @@ const coastVertex=`
         float story=(p.y-1.45)*(1./3.31);
         p.y+=extensionHeight*clamp(story,0.,1.);
         if(story>0. && story<1.) axis.y*=1./(1.+extensionHeight*(1./3.31));
-        float footing=1.-smoothstep(.025,1.38,p.y);
-        p.y-=footing*dot(vec2(modelMatrix[0].y,modelMatrix[2].y),p.xz)/max(.00001,modelMatrix[1].y);
-        vec4 world=modelMatrix*vec4(p,1.);
         vec3 normLength=vec3(dot(modelMatrix[0].xyz,modelMatrix[0].xyz),dot(modelMatrix[1].xyz,modelMatrix[1].xyz),dot(modelMatrix[2].xyz,modelMatrix[2].xyz));
         vec3 inverseScale=inversesqrt(normLength);
+        axis*=inverseScale;
+        if(story<1.){
+          vec3 up=vec3(modelMatrix[0].y,modelMatrix[1].y,modelMatrix[2].y)*inverseScale;
+          vec3 bisector=(up+vec3(0.,1.,0.))/(1.+up.y);
+          float lift=dot(vec2(modelMatrix[0].y,modelMatrix[2].y),p.xz);
+          float level=1.-max(0.,story);
+          p-=bisector*(level*lift)*inverseScale;
+          vec3 gradient=vec3(up.x,0.,up.z)*level;
+          if(story>0.) gradient.y=-lift*inverseScale.y/(3.31+extensionHeight);
+          axis+=gradient*(dot(bisector,axis)/(1.-dot(bisector,gradient)));
+        }
+        vec4 world=modelMatrix*vec4(p,1.);
         v=((cameraPosition-world.xyz)*mat3(modelMatrix))*inverseScale;
-        n=normalize(axis*inverseScale);
+        n=normalize(axis);
         gl_Position=projectionMatrix*(viewMatrix*world);
       }
     `;
@@ -149,12 +158,15 @@ export const beacon={vertexShader:coastVertex,fragmentShader:coastFragment};
 
 const vertexShader = `
   uniform float breeze;
-  attribute vec3 finish;
-  varying vec3 p, surface, eye, slope;
+  attribute vec3 finish, grainAxis;
+  varying vec3 p, surface, eye, slope, veinWeight;
   void main(){
     surface=finish;
     p=position;
     slope=normal;
+    vec3 squared=grainAxis*grainAxis;
+    vec3 fourth=squared*squared;
+    veinWeight=fourth/max(.001,dot(fourth,vec3(1.)));
     if(finish.x==2.) {
       float bend=finish.y*finish.y*(.036+.022*sin(2.8*breeze+position.x*.68+position.z*.94));
       p.x+=bend;
@@ -173,9 +185,9 @@ const fragmentShader = `
   uniform sampler2D heights, grain, granite, graniteRelief;
   uniform float daylight, twilight, sweepAngle;
   uniform vec3 sun, lanterns[2], lookout, lantern;
-  varying vec3 p, surface, eye, slope;
+  varying vec3 p, surface, eye, slope, veinWeight;
   float elevation(vec2 q) {
-    return texture2D(heights,(q+vec2(32.,23.))/vec2(48.,28.)).r*31.875;
+    return textureLod(heights,(q+vec2(32.,23.))/vec2(48.,28.),0.).r*31.875;
   }
   float shadow(vec3 q,vec3 ray,float distanceToSample) {
     vec3 s=q+ray*distanceToSample;
@@ -190,18 +202,20 @@ const fragmentShader = `
     float d=dot(l,l);
     vec3 dir=l*inversesqrt(.001+d);
     float face=max(0.,dot(n,dir));
-    float spec=pow(max(0.,dot(reflection,dir)),24.);
+    float alignment=dot(reflection,dir),spec=0.;
+    if(alignment>0.)spec=pow(alignment,24.);
     vec3 mid=q+l*.44;
     float mask=smoothstep(.12,.68,elevation(mid.xz)-mid.y);
     return (.16+face+polish*spec*3.4)*(1.-.81*mask)/(1.+d+.037*d*d);
   }
-  void main(){
+  vec3 headlandColor(){
     vec3 view=normalize(eye);
     vec3 dx=dFdx(p), dy=dFdy(p);
     vec3 face=normalize(cross(dx,dy));
     float up=max(0.,face.y);
     float kind=surface.x;
-    float tint=surface.z;
+    float tint=clamp(surface.z,0.,1.);
+    float occlusionLight=clamp(surface.y,0.,1.34);
     vec3 bed=vec3(p.x-.32*p.y,p.y+.22*p.x+.17*p.z,p.z+.13*p.y);
     vec3 field=texture(strata,bed*vec3(.026,.013,.023)).rgb;
     vec3 cracks=texture(strata,bed*vec3(.074,.038,.061)+field*.014).rgb;
@@ -231,7 +245,7 @@ const fragmentShader = `
       albedo=mix(heath,vec3(.19,.133,.078),smoothstep(.57,.85,cracks.g))*rough;
       gloss=.014;
     } else if(kind>=1.5 && kind<2.5) {
-      albedo=mix(vec3(.066,.112,.017),vec3(.58,.435,.119),tint*.46+.37*surface.y);
+      albedo=mix(vec3(.066,.112,.017),vec3(.58,.435,.119),tint*.46+.37*occlusionLight);
       gloss=.022;
     } else if(kind>=2.5 && kind<3.5) {
       albedo=mix(vec3(.191,.164,.132),vec3(.41,.33,.242),tint)*rough;
@@ -260,13 +274,10 @@ const fragmentShader = `
       vec2 fissures=vec2(p.x-.43*p.z,.89*p.y+.44*p.z+.16*p.x)*.083+.012*cracks.rg;
       vec3 rockColor=texture2D(granite,fissures,-.42).rgb;
       vec3 vein=bed*.089+.009*cracks+.003*sand;
-      vec3 weight=bevel*bevel;
-      weight*=weight;
-      weight/=max(.001,dot(weight,vec3(1.)));
       vec2 side=texture2D(graniteRelief,vein.zy,-.36).rg*2.-1.;
       vec2 cap=texture2D(graniteRelief,vein.xz,-.36).rg*2.-1.;
       vec2 front=texture2D(graniteRelief,vein.xy,-.36).rg*2.-1.;
-      vec3 fracture=weight.x*vec3(0.,side.yx)+weight.y*vec3(cap.x,0.,cap.y)+weight.z*vec3(front,0.);
+      vec3 fracture=veinWeight.x*vec3(0.,side.yx)+veinWeight.y*vec3(cap.x,0.,cap.y)+veinWeight.z*vec3(front,0.);
       n=normalize(n+fracture*1.16);
       float line=dot(rockColor,vec3(.21,.74,.05));
       float tarnish=clamp(.83+(line-.606)*4.31,.11,1.58);
@@ -275,26 +286,32 @@ const fragmentShader = `
       albedo+=vec3(.14,.15,.16)*quartz*(1.-moss);
       gloss*=.49+(.34+.58*wet)*smoothstep(.16,.88,tarnish);
     }
+    if(kind>5.5 && kind<6.5) return mix(vec3(17.,7.5,1.78),vec3(.71,.49,.22),daylight);
     vec3 q=p+face*.21;
     float occlusion=0.;
     for(int i=0;i<4;i++) {
       vec2 dir=vec2(i<2 ? 1. : -1.,i==0||i==2 ? 1. : -1.);
       occlusion+=smoothstep(.02,1.11,elevation(q.xz+.46*dir)-q.y);
     }
-    float ao=surface.y*(1.-occlusion*.164)*(.63+.37*smoothstep(-.1,1.2,p.y));
+    float ao=occlusionLight*(1.-occlusion*.164)*(.63+.37*smoothstep(-.1,1.2,p.y));
     if(kind<.5) ao*=(1.-.93*fissure)*(1.-.073*occlusion)*(.76+.24*smoothstep(.16,.82,surface.y));
-    vec3 moon=normalize(vec3(-.77,.72,.33));
+    vec3 moon=normalize(${moonward});
     vec3 ray=mix(moon,sun,daylight);
     ray=normalize(vec3(ray.x,max(ray.y,.12),ray.z));
-    float cover=max(shadow(q,ray,.48),shadow(q,ray,1.26));
-    cover=max(cover,max(shadow(q,ray,2.82),shadow(q,ray,5.5)));
-    cover=max(cover,shadow(q,ray,10.));
     float eclipse=towerShadow(p*vec3(1.27,1.36,1.27)+vec3(1.35,0.,2.43));
-    float direct=max(0.,dot(n,ray))*(1.-.92*max(cover,eclipse));
+    vec3 reflection=reflect(-view,n);
+    float direct=max(0.,dot(n,ray)),spec=0.;
+    if(direct>0.){
+      float cover=max(shadow(q,ray,.48),shadow(q,ray,1.26));
+      if(cover<1.){
+        cover=max(cover,max(shadow(q,ray,2.82),shadow(q,ray,5.5)));
+        cover=max(cover,shadow(q,ray,10.));
+      }
+      direct*=1.-.92*max(cover,eclipse);
+      spec=pow(max(0.,dot(reflection,ray)),mix(16.,76.,wet));
+    }
     vec3 ambient=mix(vec3(.041,.097,.18),vec3(.46,.61,.79),daylight)*(.68+.53*up);
     vec3 key=mix(vec3(.314,.517,.84),vec3(2.04,1.79,1.48),daylight)+twilight*vec3(1.12,.32,.035);
-    vec3 reflection=reflect(-view,n);
-    float spec=pow(max(0.,dot(reflection,ray)),mix(16.,76.,wet));
     float rim=pow(1.-clamp(dot(view,n),0.,1.),3.);
     float skyline=smoothstep(-.24,.68,reflection.y);
     vec3 color=albedo*(ambient*(1.-.22*eclipse)+key*direct);
@@ -326,9 +343,10 @@ const fragmentShader = `
     } else if(kind>4.5 && kind<5.5) {
       color+=amber*(.005+.14*up+.062*rim)*smoothstep(4.,8.,p.y);
     }
-    color*=ao;
-    if(kind>5.5 && kind<6.5) color=mix(vec3(17.,7.5,1.78),vec3(.71,.49,.22),daylight);
-    gl_FragColor=vec4(color,1.);
+    return color*ao;
+  }
+  void main(){
+    gl_FragColor=vec4(headlandColor(),1.);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }

@@ -1,4 +1,5 @@
 import { glass, hay, lantern, metal, shingle } from './farm-materials.js';
+import { farmMesh } from './farm-mesh.js';
 
 const ivory = 0xffedc5, cedar = 0xb38752, oak = 0x67412d, coal = 0x261e1c;
 const zinc = 0x899797, iron = 0x353339, oxblood = 0xb3361d, vermilion = 0xd04421;
@@ -56,8 +57,12 @@ function barnLoft({box,panel,face}) {
   panel(31.043,4.54,-6.45,.119,.047,iron,.57,metal);
 }
 
+const barnHeight = u => 6.02-.39*Math.min(u,2.28)-1.32*Math.max(u-2.28,0);
+const roofBack = -12.895;
+const houseRidge = 5.204;
+
 function barnRoof({box,face,random}) {
-  const height = u => 6.02-.39*Math.min(u,2.28)-1.32*Math.max(u-2.28,0);
+  const height = barnHeight;
   for (const s of sides) {
     for (const [a,b,slope] of [[0,2.28,.39],[2.28,3.42,1.32]]) {
       const width = Math.hypot(b-a,height(b)-height(a));
@@ -73,7 +78,7 @@ function barnRoof({box,face,random}) {
       const y = height(u)+.065, low = height(next)+.102;
       box(x,y-.104,-10,.104,.088,5.625,oak);
       for (let col=0; col<10; col++) {
-        const z = -12.895+col*.58;
+        const z = roofBack+col*.58;
         const loss = random() < (s===1 ? .73 : .42);
         const release = 3+(5-row)*6.9+(9-col)*.18+random()*1.1;
         const motion = [(x+end)/2,(y+low)/2,z+.285,loss ? release : 0];
@@ -235,7 +240,7 @@ function houseRoof({box,face,panel}) {
       }
     }
   }
-  box(37.39,5.204,ridge,5.611,.137,.197,zinc,0,0,metal);
+  box(37.39,houseRidge,ridge,5.611,.137,.197,zinc,0,0,metal);
   box(37.41,3.222,ridge,5.06,.163,4.285,coal);
   for (let j=1; j<6; j++) {
     box(38.92,5.068-.352*j,ridge+j*.437,2.137,.074,.084,oak);
@@ -254,7 +259,7 @@ function houseRoof({box,face,panel}) {
   box(38.644,6.074,-11.36,.423,.098,.469,coal);
 }
 
-export function farmhouse(mesh) {
+function farmhouseWalls(mesh) {
   const {box,face,random,panel} = mesh;
   for (const s of sides) {
     const x = 37.35+s*2.5, z = -10.71+s*2.12;
@@ -284,9 +289,66 @@ export function farmhouse(mesh) {
       panel(0,3.846,.028,.68,.061,ivory);
     });
   }
+}
+
+export function farmhouse(mesh) {
+  farmhouseWalls(mesh);
   houseRoof(mesh);
   porch(mesh);
   hayShed(mesh);
+}
+
+export function farmOccluderBoxes(limit) {
+  function envelope(build,maxWallY) {
+    const yLo = Math.min(.5, maxWallY * .5);
+    const mesh = farmMesh(() => .5);
+    build(mesh);
+    const geom = mesh.geometry();
+    const pos = geom.attributes.position, mot = geom.attributes.motion, idx = geom.index;
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    const add = (x, z) => {
+      if (x < minX) minX = x; if (x > maxX) maxX = x;
+      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+    };
+    const count = idx ? idx.count : pos.count;
+    for (let i = 0; i < count; i += 3) {
+      const i0 = idx ? idx.getX(i) : i;
+      const i1 = idx ? idx.getX(i + 1) : i + 1;
+      const i2 = idx ? idx.getX(i + 2) : i + 2;
+      if (mot.getW(i0) !== 0 || mot.getW(i1) !== 0 || mot.getW(i2) !== 0) continue;
+      const pts = [
+        [pos.getX(i0), pos.getY(i0), pos.getZ(i0)],
+        [pos.getX(i1), pos.getY(i1), pos.getZ(i1)],
+        [pos.getX(i2), pos.getY(i2), pos.getZ(i2)],
+      ];
+      const lo = Math.min(pts[0][1], pts[1][1], pts[2][1]);
+      const hi = Math.max(pts[0][1], pts[1][1], pts[2][1]);
+      if (hi < yLo || lo > maxWallY) continue;
+      for (const p of pts) {
+        if (p[1] >= yLo && p[1] <= maxWallY) add(p[0], p[2]);
+      }
+      for (let e = 0; e < 3; e++) {
+        const a = pts[e], b = pts[(e + 1) % 3];
+        for (const yCut of [yLo, maxWallY]) {
+          if ((a[1] - yCut) * (b[1] - yCut) < 0) {
+            const t = (yCut - a[1]) / (b[1] - a[1]);
+            add(a[0] + t * (b[0] - a[0]), a[2] + t * (b[2] - a[2]));
+          }
+        }
+      }
+    }
+    geom.dispose();
+    return { minX, maxX, minY: 0, maxY: maxWallY, minZ, maxZ };
+  }
+  const eave = barnHeight(2.56);
+  const boxes = [
+    envelope(barn,limit ?? eave),
+    envelope(mesh => { farmhouseWalls(mesh); porch(mesh); },limit ?? houseRidge),
+  ];
+  if (limit == null) {
+    boxes.push({minX:29,maxX:33,minZ:roofBack,maxZ:-7.17,minY:eave,maxY:barnHeight(.25)});
+  }
+  return boxes;
 }
 
 function hayShed({box,face,strip,panel,place}) {

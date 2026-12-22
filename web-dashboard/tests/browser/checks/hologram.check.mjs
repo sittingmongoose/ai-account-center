@@ -529,6 +529,12 @@ tests['Hologram Lighthouse follows the chosen weekday and local hour across four
   };
   await t.equal('Dial opens by default',await pressed('dial'),'true');
   await t.equal('All 24 local hours are selectable',await t.page.locator(field('hour')+' option').count(),24);
+  await t.check('The time instruction is readable beside the dial',await t.page.locator(field('dialTip')).evaluate(tip=>{
+    const rect=tip.getBoundingClientRect();
+    const summary=document.querySelector('[data-ui=hourSummary]').getBoundingClientRect();
+    return tip.textContent.includes('hour') && rect.height>=12 && tip.scrollWidth<=tip.clientWidth+1 &&
+      rect.bottom<=innerHeight && (rect.bottom<=summary.top || rect.right<=summary.left);
+  }));
   const peak=await hour();
   await t.page.locator('.hx-week [data-row="2"]').click();
   await pick(21);
@@ -543,6 +549,7 @@ tests['Hologram Lighthouse follows the chosen weekday and local hour across four
     await settled(t,'heat');
     await t.equal('The same hour remains selected in '+key,await hour(),id);
     await t.equal('Active hourly view '+key,await pressed(key),'true');
+    await t.equal('The crystal hint belongs to the dial in '+key,await t.page.locator(field('dialTip')).isVisible(),key==='dial');
     await t.check('All hourly controls fit '+key,await t.page.evaluate(()=>{
       const row=document.querySelector('.hx-heat');
       return row.scrollWidth<=row.clientWidth+1 && row.getBoundingClientRect().bottom<=innerHeight;

@@ -198,6 +198,8 @@ export const raySwim = `
   }
 `;
 
+export const rayHead = 1.79;
+
 export const raySpot = {
   margin: .335, compression: .09, radius: .106, variation: .07,
   support: .271, spread: .58, areaCorrection: .2, average: .07,
@@ -213,12 +215,25 @@ export const raySkin = `
     float x=skinPoint.x;
     float z=abs(skinPoint.z);
     float h=skinPoint.y;
+    vec2 g=skinPoint.xz*vec2(3.04,3.37);
+    g+=vec2(.18,-.27)*sin(g.yx*.74)+.65*sin(g.yx*.29);
+    float footprint=max(.024,.55*length(fwidth(g)));
+    float throat=1.-smoothstep(.708,1.025,z);
+    vec3 pearl=vec3(.71,.78,.73)*(.94+.033*cos(x*4.+z*5.));
+    if(detail.w<0.) {
+      float gills=smoothstep(.7,.99,cos(36.*(x-.6*z*z)))*smoothstep(.4,.59,z)
+        *(1.-smoothstep(.94,1.24,z))*(1.-smoothstep(1.55,1.72,x))*smoothstep(.68,.84,x);
+      float disk=length(vec2((x-2.245)*.91,(z-.493)*.76));
+      float pores=smoothstep(.92,.993,cos(135.*disk))*smoothstep(.95,.994,sin(183.*z));
+      float grin=1.-smoothstep(.03,.064,abs(x-2.966+.683*z*z));
+      float nostril=length(vec2((x-2.951+.28*z)*11.,(z-.29)*23.));
+      float mouth=max(grin*(1.-smoothstep(.425,.587,z)),1.-smoothstep(.54,1.14,nostril));
+      return pearl*(1.-.61*gills-.08*pores)*mix(1.,.028,mouth);
+    }
     float wing=smoothstep(.82,1.87,z);
     float keel=1.-smoothstep(.029,.32,z);
     float border=min(min(u,1.-u),1.-z/5.6);
     float hem=wing*(1.-smoothstep(.008,.072,border));
-    vec2 g=skinPoint.xz*vec2(3.04,3.37);
-    g+=vec2(.18,-.27)*sin(g.yx*.74)+.65*sin(g.yx*.29);
     vec2 cell=floor(g);
     vec3 bits=fract(cell.xyx*vec3(.1031,.11369,.13787));
     bits+=dot(bits,bits.yzx+19.19);
@@ -226,7 +241,6 @@ export const raySkin = `
     vec2 site=${F(raySpot.margin)}+${F(1-2*raySpot.margin)}*fract(hash*vec2(11.23,31.65));
     vec2 d=fract(g)-site;
     d.x*=${F(1-raySpot.compression)}+${F(raySpot.compression)}*cos(.7*g.y);
-    float footprint=max(.024,.55*length(fwidth(g)));
     float r=${F(raySpot.radius)}+${F(raySpot.variation)}*hash;
     float blur=min(${F(raySpot.support)}-r,footprint*${F(raySpot.spread)});
     float fleck=1.-smoothstep(r-blur,r+blur,length(d));
@@ -239,39 +253,29 @@ export const raySkin = `
     back+=vec3(.017,.013,.011)*(.93*keel+.47*hem+.35*cos(3.7*x+z));
     back+=vec3(.014,.017,.019)*(.35+.28*grain)*(1.-smoothstep(.09,.29,footprint));
     vec3 color=mix(back,vec3(.77,.84,.79),dots);
-    float throat=1.-smoothstep(.708,1.025,z);
-    vec3 pearl=vec3(.71,.78,.73)*(.94+.033*cos(x*4.+z*5.));
-    float gills=smoothstep(.7,.99,cos(36.*(x-.6*z*z)))*smoothstep(.4,.59,z)
-      *(1.-smoothstep(.94,1.24,z))*(1.-smoothstep(1.55,1.72,x))*smoothstep(.68,.84,x);
-    float crownMask=smoothstep(1.79,2.29,x)*throat;
-    float fold=smoothstep(2.876,3.326,x);
-    float bill=h-.025+.161*fold+.021*cos(11.*z);
-    float cheek=smoothstep(.5,.823,z)*.079;
-    float chin=1.-smoothstep(-.027,.014,bill-cheek);
-    float disk=length(vec2((x-2.245)*.91,(z-.493)*.76));
-    float pores=smoothstep(.92,.993,cos(135.*disk))*smoothstep(.95,.994,sin(183.*z));
-    if(detail.w<0.) {
-      float grin=1.-smoothstep(.03,.064,abs(x-2.966+.683*z*z));
-      float nostril=length(vec2((x-2.951+.28*z)*11.,(z-.29)*23.));
-      float mouth=max(grin*(1.-smoothstep(.425,.587,z)),1.-smoothstep(.54,1.14,nostril));
-      return pearl*(1.-.61*gills-.08*pores)*mix(1.,.028,mouth);
+    if(x>${F(rayHead)}) {
+      float crownMask=smoothstep(${F(rayHead)},2.29,x)*throat;
+      float fold=smoothstep(2.876,3.326,x);
+      float bill=h-.025+.161*fold+.021*cos(11.*z);
+      float cheek=smoothstep(.5,.823,z)*.079;
+      float chin=1.-smoothstep(-.027,.014,bill-cheek);
+      color*=1.-.43*fold;
+      color+=vec3(.053,.043,.035)*crownMask*(1.-smoothstep(.3,.62,h))*(1.-fold);
+      color=mix(color,pearl*.986,chin*crownMask);
+      float rostrum=x+.735*z;
+      float ledge=smoothstep(2.756,3.108,x);
+      float cleft=h+.035*ledge+.082*smoothstep(3.108,3.492,rostrum)-.039+.042*cos(8.9*z);
+      float lip=(1.-smoothstep(.014,.035,abs(cleft)))*smoothstep(2.63,2.935,x);
+      lip*=(1.-smoothstep(3.344,3.506,rostrum))*throat;
+      color=mix(color,pearl*.86,(1.-smoothstep(-.043,-.015,cleft))*crownMask*smoothstep(2.556,2.95,x));
+      color=mix(color,vec3(.004,.008,.014),lip);
+      color+=vec3(.054,.064,.08)*fold*smoothstep(3.162,3.477,rostrum);
+      vec2 pore=vec2((x-2.163+.285*(z-.78))*8.75,(z-.778+.019*(x-2.16))*14.61);
+      float channel=length(pore);
+      channel+=max(0.,.075-h)*9.5;
+      color+=vec3(.047,.039,.032)*(1.-smoothstep(.99,1.37,channel));
+      color*=.027+.973*smoothstep(.642,1.08,channel);
     }
-    color*=1.-.43*fold;
-    color+=vec3(.053,.043,.035)*crownMask*(1.-smoothstep(.3,.62,h))*(1.-fold);
-    color=mix(color,pearl*.986,chin*crownMask);
-    float rostrum=x+.735*z;
-    float ledge=smoothstep(2.756,3.108,x);
-    float cleft=h+.035*ledge+.082*smoothstep(3.108,3.492,rostrum)-.039+.042*cos(8.9*z);
-    float lip=(1.-smoothstep(.014,.035,abs(cleft)))*smoothstep(2.63,2.935,x);
-    lip*=(1.-smoothstep(3.344,3.506,rostrum))*throat;
-    color=mix(color,pearl*.86,(1.-smoothstep(-.043,-.015,cleft))*crownMask*smoothstep(2.556,2.95,x));
-    color=mix(color,vec3(.004,.008,.014),lip);
-    color+=vec3(.054,.064,.08)*fold*smoothstep(3.162,3.477,rostrum);
-    vec2 pore=vec2((x-2.163+.285*(z-.78))*8.75,(z-.778+.019*(x-2.16))*14.61);
-    float channel=length(pore);
-    channel+=max(0.,.075-h)*9.5;
-    color+=vec3(.047,.039,.032)*(1.-smoothstep(.99,1.37,channel));
-    color*=.027+.973*smoothstep(.642,1.08,channel);
     if(detail.w>.4 && detail.w<.6) {
       vec2 iris=vec2((x-2.484)*9.44,(h-.328+.211*(x-2.488))*12.11-(z-.813)*4.5);
       float eye=length(iris);

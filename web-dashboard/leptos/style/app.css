@@ -2467,7 +2467,7 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 }
 .hrow:active:not(:has(button:active)) { background: var(--pressed); }
 .hid { grid-area: id; display: flex; align-items: center; gap: 12px; min-width: 0; }
-.hid-t { display: grid; min-width: 0; }
+.hid-t { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .hdom { white-space: nowrap; }
 .hemail { font-size: var(--fs-body); font-weight: 600; font-variation-settings: 'wght' 600; color: var(--ink); overflow-wrap: break-word; line-height: 1.35; }
 .hmeta, .hamts { font-size: var(--fs-small); color: var(--ink-3); line-height: 1.4; }
@@ -3120,7 +3120,11 @@ body:has(.hx[data-metal='true'][open]) > :not(dialog.hx) { visibility: hidden; }
 .hx-meta i { width: 8px; height: 8px; border-radius: 2px; flex: none; }
 .hx-meta span:first-of-type { flex: none; }
 .hx-reading { gap: 12px; }
-.hx-reading b { max-width: 54%; font-size: clamp(24px, 4vmin, 32px); line-height: 1.12; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.hx-reading b { max-width: max(54%, min(88px, 100% - 44px), 100% - 120px); font-size: clamp(24px, 4vmin, 32px); line-height: 1.12; letter-spacing: -.04em; font-variant-numeric: tabular-nums; }
+.hx .hx-ui .hx-dock .hx-reading b[data-tight] { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  white-space: normal; text-wrap: balance; font-size: 13px; line-height: 1; letter-spacing: -.02em; }
+.hx .hx-ui .hx-dock .hx-reading b[data-tight='whole'] { -webkit-line-clamp: 3; max-width: calc(100% - 29px); }
+.hx-reading:has(> b[data-tight='whole']) { gap: 5px; }
 .hx-reading .hx-choice { padding: 0; min-width: 0; flex: 1; justify-content: space-between; gap: 1px; color: var(--ink-2); font-size: 15px; }
 .hx .hx-note { min-height: 36px; color: var(--ink-2); padding: 0 4px; font-size: 12px; font-weight: 480; font-variation-settings: 'wght' 480; width: 100%; }
 .hx-note svg { width: 15px; height: 15px; }
@@ -3189,7 +3193,7 @@ body:has(.hx[data-metal='true'][open]) > :not(dialog.hx) { visibility: hidden; }
   .hx-reading b { font-size: 23px; }
   .hx-tools { padding-top: 2px; }
 }
-@media (max-height: 630px) and (min-width: 570px) {
+@media (max-height: 630px) and (min-width: 590px) {
   .hx .hx-ui { align-items: flex-start; justify-content: space-between; }
   .hx-top { justify-content: flex-end; }
   .hx-brand { margin-right: auto; }
@@ -3209,7 +3213,7 @@ body:has(.hx[data-metal='true'][open]) > :not(dialog.hx) { visibility: hidden; }
   .hx-notice { max-width: 90%; }
   .hx .hx-ui { align-items: center; }
 }
-@media (max-height: 540px) and (max-width: 569px) {
+@media (max-height: 540px) and (max-width: 589px) {
   .hx .hx-top button span, .hx-tools > :is(button, .hx-choice) span { display: none; }
   .hx-title .hx-choice { min-height: 34px; }
   .hx .hx-note { min-height: 30px; }
@@ -3345,6 +3349,12 @@ body:has(.hx[data-metal='true'][open]) > :not(dialog.hx) { visibility: hidden; }
 .hx[data-kind=heat] .hx-heat :is(button,.hx-choice) { color:#ebf5fa; }
 .hx[data-kind=heat] .hx-heat button[aria-pressed=true] { color:#ffdf9f; background:#ffb55224; border-color:#ffb55255; }
 .hx[data-kind=heat] .hx-spacer { width:100%; }
+.hx-dial-tip { display:none; }
+.hx[data-kind=heat][data-hour-view=dial] .hx-dial-tip {
+  display:block; max-width:45%; margin:0 auto 12px 0; padding:6px 10px;
+  color:#f5faff; background:#041329bd; border-radius:10px; pointer-events:none;
+  font-size:clamp(12px,1.7vmin,16px); line-height:1.3; text-wrap:balance;
+}
 @media (max-width:600px) {
   .hx[data-kind=heat] .hx-title { align-items:center; text-align:center; }
   .hx[data-kind=heat] .hx-title .hx-charts { max-width:100%; }

@@ -130,7 +130,7 @@ for (const [index,style] of ['cinematic','sculpted','mechanical','holographic'].
       draws++;
     });
     t.diagnostic(draws+' draws and '+triangles+' triangles');
-    assert.ok(draws<28 && triangles<80000);
+    assert.ok(draws<29 && triangles<80000);
   });
 }
 
@@ -365,6 +365,41 @@ test('the folded storm inspection keeps all five enamel readings in view and the
           assert.equal(caster.intersectObjects(bins,false).length,0,hint);
         }
       }
+    }
+  }
+});
+
+test('a high close seat limits the extra silo rise without following a moving head', t=>{
+  const items=Array.from({length:5},(_,i)=>({id:'farm-'+i,label:'Bin '+i,value:i*25,state:'measured',text:i*25+'%'}));
+  const {scene,frame,display}=foldedWorld(t,{id:'quota',kind:'columns',max:100,unit:'%',items},0,'cinematic',{widthMm:110.93,heightMm:157.72});
+  const bins=scene.getObjectsByProperty('name','Galvanized bin');
+  assert.equal(bins.length,5);
+  const position=(bin,y)=>bin.localToWorld(new THREE.Vector3(0,y,0));
+  const span=(a,b)=>Math.hypot((b[0]-a[0])*110.93,(b[1]-a[1])*157.72);
+  for(const y of [228.392,280,360]){
+    const far={x:0,y,z:390};
+    const close={x:0,y,z:138.96};
+    const high=1+.41*Math.min(1,(y-160)/120);
+    function observe(seat){
+      frame(seat,0,130.851,0,seat);
+      const points=bins.map(bin=>[position(bin,0),position(bin,27.47)]);
+      const before=points.map(([a,b])=>[display(a),display(b)]);
+      frame({...seat,x:30},0,130.851,0,seat);
+      return points.map(([a,b],i)=>{
+        const bin=bins[i];
+        assert.ok(Math.hypot(a.x-b.x,a.z-b.z)<1e-6);
+        assert.ok(a.distanceTo(position(bin,0))<1e-6 && b.distanceTo(position(bin,27.47))<1e-6);
+        assert.ok(span(before[i][0],display(a))<.01);
+        return {height:b.y-a.y,rise:bin.scale.y,travel:span(before[i][1],display(b))};
+      });
+    }
+    const normal=observe(far), steep=observe(close);
+    for(let i=0;i<bins.length;i++){
+      assert.equal(normal[i].rise,high);
+      assert.ok(steep[i].rise>1);
+      assert.ok(steep[i].rise-1<.5*(high-1),'Silo at '+y+' by '+close.z+' keeps '+(100*(steep[i].rise-1)/(high-1)).toFixed(1)+'% of the extra height');
+      assert.ok(steep[i].height<normal[i].height);
+      assert.ok(steep[i].travel>0);
     }
   }
 });

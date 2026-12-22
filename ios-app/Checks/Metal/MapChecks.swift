@@ -15,25 +15,73 @@ struct MapChecks {
         """
     }
 
-    static func read(_ texture: any MTLTexture, _ channels: Int, level: Int = 0) -> [UInt8] {
+    static func read(
+        _ texture: any MTLTexture, _ channels: Int, level: Int = 0,
+        device: any MTLDevice, queue: any MTL4CommandQueue
+    ) throws -> [UInt8] {
         let width = max(1, texture.width >> level), height = max(1, texture.height >> level)
         let depth = max(1, texture.depth >> level), row = width * channels
+        let readable: any MTLTexture
+        let sourceLevel: Int
+        if texture.storageMode == .private {
+            let descriptor = MTLTextureDescriptor()
+            descriptor.textureType = texture.textureType
+            descriptor.width = width
+            descriptor.height = height
+            descriptor.depth = depth
+            descriptor.pixelFormat = texture.pixelFormat
+            descriptor.mipmapLevelCount = 1
+            descriptor.storageMode = .shared
+            descriptor.usage = .shaderRead
+            guard let staging = device.makeTexture(descriptor: descriptor),
+                  let allocator = device.makeCommandAllocator(),
+                  let command = device.makeCommandBuffer(),
+                  let event = device.makeSharedEvent() else { fatalError("Readback setup failed") }
+            let residency = try device.makeResidencySet(descriptor: MTLResidencySetDescriptor())
+            residency.addAllocation(texture)
+            residency.addAllocation(staging)
+            residency.commit()
+            command.beginCommandBuffer(allocator: allocator)
+            command.useResidencySet(residency)
+            guard let encoder = command.makeComputeCommandEncoder() else { fatalError("Readback encoding failed") }
+            encoder.copy(sourceTexture: texture, sourceSlice: 0, sourceLevel: level,
+                         sourceOrigin: MTLOrigin(), sourceSize: MTLSize(width: width, height: height, depth: depth),
+                         destinationTexture: staging, destinationSlice: 0, destinationLevel: 0,
+                         destinationOrigin: MTLOrigin())
+            encoder.endEncoding()
+            command.endCommandBuffer()
+            queue.commit([command])
+            queue.signalEvent(event, value: 1)
+            withExtendedLifetime((allocator, residency, command, texture, staging)) {
+                precondition(event.wait(untilSignaledValue: 1, timeoutMS: 10_000))
+            }
+            readable = staging
+            sourceLevel = 0
+        } else {
+            readable = texture
+            sourceLevel = level
+        }
         var pixels = [UInt8](repeating: 0, count: row * height * depth)
         pixels.withUnsafeMutableBytes {
-            texture.getBytes($0.baseAddress!, bytesPerRow: row, bytesPerImage: texture.textureType == .type3D ? row * height : 0,
-                             from: MTLRegionMake3D(0, 0, 0, width, height, depth), mipmapLevel: level, slice: 0)
+            readable.getBytes($0.baseAddress!, bytesPerRow: row,
+                              bytesPerImage: readable.textureType == .type3D ? row * height : 0,
+                              from: MTLRegionMake3D(0, 0, 0, width, height, depth),
+                              mipmapLevel: sourceLevel, slice: 0)
         }
         return pixels
     }
 
-    static func checkImage(_ texture: any MTLTexture, file: URL, channels: Int, flip: Bool) {
+    static func checkImage(
+        _ texture: any MTLTexture, file: URL, channels: Int, flip: Bool,
+        device: any MTLDevice, queue: any MTL4CommandQueue
+    ) throws {
         let source = CGImageSourceCreateWithURL(file as CFURL, nil)!
         let image = CGImageSourceCreateImageAtIndex(source, 0, nil)!
         let data = image.dataProvider!.data!
         precondition(image.bitsPerPixel == 32 && image.alphaInfo == .noneSkipLast)
         precondition(texture.width == image.width && texture.height == image.height)
         precondition(texture.textureType == .type2D && texture.depth == 1)
-        let pixels = read(texture, channels)
+        let pixels = try read(texture, channels, device: device, queue: queue)
         let original = CFDataGetBytePtr(data)!
         for y in 0..<image.height {
             let sourceRow = (flip ? image.height - 1 - y : y) * image.bytesPerRow
@@ -63,17 +111,18 @@ struct MapChecks {
                 let srgb = ["asphalt", "metropolitan", "polar", "supercell", "sealine", "violet"].contains(name)
                 let spec = description("\"name\":\"\(name)\"", srgb: srgb, flip: true)
                 let (texture, _) = try maps.make(spec, bytes: nil)
+                precondition(texture.storageMode == .private && !MetalMaps.rowWritable(texture))
                 precondition(texture.pixelFormat == (srgb ? .rgba8Unorm_srgb : .rgba8Unorm))
                 precondition(texture.mipmapLevelCount == 1 + Int(log2(Double(max(texture.width, texture.height)))))
-                checkImage(texture, file: file, channels: 4, flip: true)
                 atlas.append(texture)
             }
         }
         let storm = #""name":"storm""#
+        var stormMaps: [(Int, any MTLTexture)] = []
         for channels in [1, 2, 4] {
             let (image, _) = try maps.make(description(storm, channels: channels, mips: false), bytes: nil)
-            checkImage(image, file: folder.appendingPathComponent("storm.webp"), channels: channels, flip: false)
-            precondition(image.mipmapLevelCount == 1)
+            precondition(image.storageMode == .private && image.mipmapLevelCount == 1 && !MetalMaps.rowWritable(image))
+            stormMaps.append((channels, image))
         }
 
         let volume = #""width":4,"height":4,"depth":4"#
@@ -83,35 +132,27 @@ struct MapChecks {
             field.append(255 - i * 2)
         }
         let (noise, _) = try maps.make(description(volume, channels: 2, flip: true, wrap: 7), bytes: field)
-        precondition(noise.textureType == .type3D && noise.pixelFormat == .rg8Unorm)
+        precondition(noise.storageMode == .private && noise.textureType == .type3D && noise.pixelFormat == .rg8Unorm)
         precondition(noise.width == 4 && noise.height == 4 && noise.depth == 4 && noise.mipmapLevelCount == 3)
-        let values = read(noise, 2)
-        for z in 0..<4 {
-            for y in 0..<4 {
-                let source = z * 32 + (3 - y) * 8
-                let target = z * 32 + y * 8
-                precondition(values[target..<(target + 8)].elementsEqual(field[source..<(source + 8)]))
-            }
-        }
         let red = Data(0..<15)
         let flat = #""width":3,"height":5"#
         let (single, _) = try maps.make(description(flat, channels: 1, flip: true, mips: false), bytes: red)
-        precondition(single.pixelFormat == .r8Unorm && read(single, 1) == [12, 13, 14, 9, 10, 11, 6, 7, 8, 3, 4, 5, 0, 1, 2])
+        precondition(single.storageMode == .private && single.pixelFormat == .r8Unorm && single.mipmapLevelCount == 1)
         let layers = #""width":3,"height":1,"depth":5"#
         let (stack, _) = try maps.make(description(layers, channels: 1, srgb: true), bytes: red)
-        precondition(stack.textureType == .type3D && stack.pixelFormat == .r8Unorm_srgb)
-        precondition(stack.mipmapLevelCount == 3 && read(stack, 1) == Array(red))
+        precondition(stack.storageMode == .private && stack.textureType == .type3D && stack.pixelFormat == .r8Unorm_srgb)
+        precondition(stack.mipmapLevelCount == 3)
         let (rg, _) = try maps.make(description(volume, channels: 2, srgb: true, mips: false), bytes: field)
-        precondition(rg.pixelFormat == .rg8Unorm_srgb && read(rg, 2) == Array(field))
+        precondition(rg.storageMode == .private && rg.pixelFormat == .rg8Unorm_srgb && rg.mipmapLevelCount == 1)
 
         let pair = #""width":2,"height":1"#
         let raw = Data([0, 255, 0, 0, 255, 0, 0, 16])
         let (color, sampler) = try maps.make(description(pair, srgb: true), bytes: raw)
-        precondition(color.pixelFormat == .rgba8Unorm_srgb && read(color, 4) == Array(raw))
+        precondition(color.storageMode == .private && color.pixelFormat == .rgba8Unorm_srgb)
         let pixel = #""width":1,"height":1"#
         func state(_ spec: String) throws -> any MTLSamplerState {
             let (texture, state) = try maps.make(spec, bytes: raw.prefix(4))
-            precondition(texture.mipmapLevelCount == 1)
+            precondition(texture.storageMode == .shared && texture.mipmapLevelCount == 1)
             return state
         }
         let cached = try state(description(pixel))
@@ -132,33 +173,102 @@ struct MapChecks {
             let residency = try device.makeResidencySet(descriptor: MTLResidencySetDescriptor())
             let allocator = device.makeCommandAllocator()!
             let command = device.makeCommandBuffer()!
+            var retained = [Any]()
             command.beginCommandBuffer(allocator: allocator)
-            try maps.generate(commandBuffer: command, residency: residency)
+            let encoded = try maps.generate(commandBuffer: command, residency: residency) { retained.append($0) }
+            precondition(encoded == !expected.isEmpty)
             residency.commit()
-            precondition(residency.allocationCount == expected.count)
+            precondition(retained.count == expected.count)
+            precondition(residency.allocationCount == expected.count * 2)
             for texture in expected { precondition(residency.containsAllocation(texture)) }
             command.useResidencySet(residency)
             command.endCommandBuffer()
             let event = device.makeSharedEvent()!
             queue.commit([command])
             queue.signalEvent(event, value: 1)
-            withExtendedLifetime((allocator, residency, command, expected)) {
+            withExtendedLifetime((allocator, residency, command, expected, retained)) {
                 precondition(event.wait(untilSignaledValue: 1, timeoutMS: 10_000))
             }
         }
-        try generate(atlas + [noise, color, stack])
+        precondition(maps.needsPreparation)
+        try generate(atlas + stormMaps.map(\.1) + [noise, single, stack, rg, color])
+        precondition(!maps.needsPreparation)
         for (file, texture) in zip(files, atlas) {
-            checkImage(texture, file: file, channels: 4, flip: true)
-            precondition(read(texture, 4, level: texture.mipmapLevelCount - 1)[3] == 255)
+            try checkImage(texture, file: file, channels: 4, flip: true, device: device, queue: queue)
+            let coarsestLevel = try read(texture, 4, level: texture.mipmapLevelCount - 1, device: device, queue: queue)
+            precondition(coarsestLevel[3] == 255)
         }
-        let average = read(noise, 2, level: 2)
+        for (channels, image) in stormMaps {
+            try checkImage(image, file: folder.appendingPathComponent("storm.webp"), channels: channels, flip: false,
+                           device: device, queue: queue)
+        }
+        let values = try read(noise, 2, device: device, queue: queue)
+        for z in 0..<4 {
+            for y in 0..<4 {
+                let source = z * 32 + (3 - y) * 8
+                let target = z * 32 + y * 8
+                precondition(values[target..<(target + 8)].elementsEqual(field[source..<(source + 8)]))
+            }
+        }
+        let singleBytes = try read(single, 1, device: device, queue: queue)
+        precondition(singleBytes == [12, 13, 14, 9, 10, 11, 6, 7, 8, 3, 4, 5, 0, 1, 2])
+        let stackBytes = try read(stack, 1, device: device, queue: queue)
+        precondition(stackBytes == Array(red))
+        let pairBytes = try read(rg, 2, device: device, queue: queue)
+        precondition(pairBytes == Array(field))
+        let colorBytes = try read(color, 4, device: device, queue: queue)
+        precondition(colorBytes == Array(raw))
+        let average = try read(noise, 2, level: 2, device: device, queue: queue)
         precondition(abs(Int(average[0]) - 63) <= 1 && abs(Int(average[1]) - 192) <= 1)
-        let blend = read(color, 4, level: 1)
+        let blend = try read(color, 4, level: 1, device: device, queue: queue)
         precondition(abs(Int(blend[0]) - 188) <= 1 && abs(Int(blend[1]) - 188) <= 1 && blend[2] == 0 && blend[3] == 8)
+
+        var borrowed = [UInt8(205)] + Array(field) + [UInt8(221)]
+        let sourceSpec = description(volume, channels: 2, wrap: 7)
+        let saved = try borrowed.withUnsafeMutableBytes { bytes in
+            let visible = UnsafeRawBufferPointer(rebasing: UnsafeRawBufferPointer(bytes)[1..<(bytes.count - 1)])
+            let (texture, _) = try maps.make(sourceSpec, source: visible)
+            bytes.initializeMemory(as: UInt8.self, repeating: 0)
+            return texture
+        }
+        precondition(borrowed.allSatisfy { $0 == 0 })
+        try generate([saved])
+        let savedBytes = try read(saved, 2, device: device, queue: queue)
+        precondition(savedBytes == Array(field))
+        let savedMean = try read(saved, 2, level: 2, device: device, queue: queue)
+        precondition(savedMean == average)
+
+        let rowStrip = #""width":128,"height":1"#
+        let stripBytes = Data((0..<512).map { UInt8($0 & 255) })
+        let (mutableRow, _) = try maps.make(description(rowStrip, mips: false), bytes: stripBytes)
+        precondition(mutableRow.storageMode == .shared && MetalMaps.rowWritable(mutableRow) && !maps.needsPreparation)
+        let rowStripBytes = try read(mutableRow, 4, device: device, queue: queue)
+        precondition(rowStripBytes == Array(stripBytes))
+        let privateRowDescriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 128, height: 1, mipmapped: false)
+        privateRowDescriptor.storageMode = .private
+        guard let privateRow = device.makeTexture(descriptor: privateRowDescriptor) else { fatalError("Private row setup failed") }
+        precondition(privateRow.height == 1 && privateRow.depth == 1 && privateRow.mipmapLevelCount == 1)
+        precondition(!MetalMaps.rowWritable(privateRow))
+
+        try generate([])
+        weak var lost: (any MTLTexture)?
+        try autoreleasepool {
+            let (temporary, _) = try maps.make(description(pair), bytes: raw)
+            lost = temporary
+        }
+        precondition(lost == nil && !maps.needsPreparation)
         try generate([])
         let (second, _) = try maps.make(description(pair), bytes: raw)
+        precondition(second.storageMode == .private && !MetalMaps.rowWritable(second) && maps.needsPreparation)
         try generate([second])
-        precondition(read(second, 4, level: 1) == [128, 128, 0, 8])
+        precondition(!maps.needsPreparation)
+        let secondLevelBytes = try read(second, 4, level: 1, device: device, queue: queue)
+        precondition(secondLevelBytes == [128, 128, 0, 8])
+
+        let (twoRows, _) = try maps.make(description(#""width":128,"height":2"#, mips: false), bytes: Data(count: 1024))
+        precondition(twoRows.storageMode == .private && !MetalMaps.rowWritable(twoRows) && maps.needsPreparation)
+        try generate([twoRows])
+        precondition(!maps.needsPreparation)
 
         func reject(_ spec: String, _ bytes: Data? = nil) {
             do {
@@ -175,6 +285,6 @@ struct MapChecks {
         reject(description(pair, channels: 3), raw.prefix(6))
         reject(description(pair + #","depth":0"#), Data())
         reject(description(#""width":9223372036854775807,"height":2"#), raw)
-        print(device.name, "passed", files.count, "WebP maps, 3D field, mipmaps, sampler reuse and invalid inputs")
+        print(device.name, "passed", files.count, "private WebP maps, 2D/3D procedural maps, shared row strip, mipmaps, sampler reuse and invalid inputs")
     }
 }

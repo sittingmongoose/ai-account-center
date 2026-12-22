@@ -13,12 +13,20 @@ const movement = {
 const gains = { tap: 1, grab: .86, style: .85, on: .92, spin: .74, chart: .87, replay: .82, expand: .72, collapse: .72 };
 const contact = { ribbon: .69, stack: .81 };
 
+export function cuePattern(kind, name) {
+  if (!Object.hasOwn(movement, name)) return;
+  const pair = name === 'expand' || name === 'collapse';
+  const gain = name === 'tap' ? contact[kind] ?? gains.tap : gains[name];
+  return { pair, gain, path: movement[name] };
+}
+
 export function playCue(context, destination, bank, name, when, direction = 1, kind = 'skyline', finished) {
   const clip = bank.clips.get(kind + '-' + name);
-  if (!clip || !Object.hasOwn(movement, name)) return;
-  const pair = name === 'expand' || name === 'collapse';
+  const pattern = cuePattern(kind, name);
+  if (!clip || !pattern) return;
+  const { pair, gain, path } = pattern;
   const gate = context.createGain();
-  gate.gain.value = name === 'tap' ? contact[kind] ?? gains.tap : gains[name];
+  gate.gain.value = gain;
   gate.connect(destination);
   const voices = new Set();
   let closing = false;
@@ -35,7 +43,6 @@ export function playCue(context, destination, bank, name, when, direction = 1, k
     source.connect(pan);
     pan.connect(gate);
     const at = when + delay;
-    const path = movement[name];
     pan.pan.setValueAtTime(side * path[0], at);
     for (let i = 1; i < path.length; i++) {
       pan.pan.linearRampToValueAtTime(side * path[i], at + clip.duration * i / (path.length - 1));

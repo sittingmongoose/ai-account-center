@@ -1,19 +1,29 @@
+import { prepareLayout } from './scene-view.js';
 import { surveyTurn } from '../choreography.js';
 import { selectionLayer } from '../selection.js';
 import * as THREE from 'three';
 import { butte } from './canyon-rock.js';
-import { desert } from './canyon-floor.js';
+import { desert, contactGrain } from './canyon-floor.js';
+import { optionalScenery } from './scenery.js';
 
-function grainMap(draw) {
-  const data = new Uint8Array(256*256);
-  for (let i=0; i<data.length; i++) data[i] = Math.floor(draw()*256);
-  const texture = new THREE.DataTexture(data,256,256,THREE.RedFormat);
+function grainMap() {
+  const size=256, count=size*size;
+  let state=731;
+  const draw=()=>(state=Math.imul(1664525,state)+1013904223 >>> 0)/4294967296;
+  const samples=optionalScenery('basin/grain',()=>{
+    const data=new Uint8Array(count+4);
+    for (let i=0;i<count;i++) data[i]=Math.floor(draw()*256);
+    new DataView(data.buffer).setUint32(count,state);
+    return data;
+  });
+  state=new DataView(samples.buffer,samples.byteOffset,samples.byteLength).getUint32(count);
+  const texture = new THREE.DataTexture(samples.subarray(0,count),size,size,THREE.RedFormat);
   texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
   texture.magFilter = THREE.LinearFilter;
   texture.minFilter = THREE.LinearMipmapLinearFilter;
   texture.generateMipmaps = true;
   texture.needsUpdate = true;
-  return texture;
+  return {grain:texture,draw};
 }
 
 const surveyDepth = -1.84;
@@ -46,14 +56,19 @@ function plateScale(row,eye) {
 
 function survey(kit, spacing, total, count) {
   const height=total ? 4.18 : 2.18;
-  const y=total ? 1.91 : 1.02;
+  const base=total ? 1.91 : 1.02;
+  const elevation = (folded,bypass) => base+(folded ? .48+5.68*bypass : 13.5*bypass);
   const width=.862*spacing;
-  const row = {total,revision:0,yaw:0,pitch:-.63,z:12,y,shift:0,scale:1,center:0,spacing,width,count,tall:0};
+  const row = {total,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0};
   row.plates=Array.from({length:count},()=>({x:0,y:0,z:0,pins:false}));
   row.swing=row.splay=0;
   row.across=i=>i%2 ? -row.splay : row.splay;
   row.depth=i=>row.z+(i%2 ? -row.swing : row.swing);
-  kit.prepareView?.(eye=>{
+  const reference=new THREE.Vector3();
+  prepareLayout(kit,eye=>{
+    const {folded,config}=kit.phase;
+    const seat=folded && config?.tabletop && config.seat;
+    if (seat) eye=kit.root.worldToLocal(reference.set(seat.x??0,seat.y,seat.z));
     const turn=kit.root.rotation.y;
     const extent=kit.phase.floorExtent;
     if (row.turn===turn && row.folded===kit.phase.folded && row.extent===extent && row.eye.equals(eye)) return;
@@ -67,7 +82,7 @@ function survey(kit, spacing, total, count) {
     const bypass=surveyTurn(yaw);
     let z=-14+26*THREE.MathUtils.smoothstep(Math.cos(yaw),-.33,.33);
     const opening=count>1 ? Math.min(7,.8*width)*(1-THREE.MathUtils.smootherstep(Math.abs(Math.cos(yaw)),.28,.52)) : 0;
-    const y=(total ? 1.91 : 1.02)+(kit.phase.folded ? 4.6 : 13.5)*bypass;
+    const y=elevation(kit.phase.folded,bypass);
     const pitch=kit.phase.folded ? -.98 : -.63;
     const c=Math.cos(yaw), s=Math.sin(yaw);
     const swing=s*s*opening,splay=-s*c*opening;
@@ -249,7 +264,7 @@ function legend(kit, items, x, spacing, delay, row, column) {
   });
   enamel(plate,chosen,width,height);
   plate.name = 'Survey label';
-  plate.position.set(x,row.total ? 1.91 : 1.02,12);
+  plate.position.set(x,row.y,row.z);
   plate.rotation.set(-.63,0,0,'YXZ');
   kit.prepareView?.(()=>{
     const {yaw,pitch,shift,center,scale}=row;
@@ -276,10 +291,10 @@ function legend(kit, items, x, spacing, delay, row, column) {
 }
 
 export function canyon(kit) {
-  let state = 731;
-  const draw = () => (state = Math.imul(1664525,state)+1013904223 >>> 0)/4294967296;
-  const grain = grainMap(draw);
+  const {grain,draw} = grainMap();
   kit.release(() => grain.dispose());
+  const sand = contactGrain(grain);
+  kit.release(()=>sand.texture.dispose());
   const grouped = new Map();
   const daily = kit.exhibit.id==='daily';
   for (const item of kit.exhibit.items) {
@@ -321,7 +336,8 @@ export function canyon(kit) {
       height = top;
     }
     if (layers.length) {
-      const mesa = butte(kit,{x,z,radius,seed,height,layers},grain);
+      const footprint = (points,start,count,peak)=>sand.trace(x,z,points,start,count,peak);
+      const mesa = butte(kit,{x,z,radius,seed,height,layers,footprint},grain);
       for (const {item} of layers) sites.set(item.id,mesas[i]);
       kit.animate(t => {
         const reveal = THREE.MathUtils.smootherstep(t,delay,.81+delay);
@@ -340,5 +356,5 @@ export function canyon(kit) {
     if (mesa) site.set(mesa.x,mesa.y,mesa.w);
     else site.z=0;
   });
-  desert(kit,grain,mesas,radius,draw,site,row);
+  desert(kit,grain,mesas,radius,draw,site,row,sand.texture);
 }

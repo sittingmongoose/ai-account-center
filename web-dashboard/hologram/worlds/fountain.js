@@ -23,7 +23,7 @@ function surface(THREE,kit,name,vertexShader,fragmentShader,transparent=false) {
     geometry.setIndex(indices);
     const material=new THREE.ShaderMaterial({
       uniforms:{seconds:kit.phase.time},
-      transparent,depthWrite:!transparent,vertexShader,fragmentShader,
+      transparent,depthWrite:!transparent,vertexShader,fragmentShader,...(!transparent && {side:THREE.DoubleSide}),
     });
     const mesh=new THREE.Mesh(geometry,material);
     mesh.position.set(1,0,36.5);

@@ -53,6 +53,64 @@ function envelope(lobes,low) {
   return map;
 }
 
+export function sceneDepth(kit) {
+  const texture = new THREE.ExternalTexture();
+  const formats = new WeakMap();
+  let context, copy, width = 0, height = 0, format = 0, frame = -1;
+  kit.release(()=>{
+    context?.deleteTexture(texture.sourceTexture);
+    context?.deleteFramebuffer(copy);
+    texture.dispose();
+  });
+  function depthFormat(gl, source) {
+    const key = source ?? gl;
+    if (!formats.has(key)) {
+      const [depth, stencil] = source ? [gl.DEPTH_ATTACHMENT, gl.STENCIL_ATTACHMENT] : [gl.DEPTH, gl.STENCIL];
+      const query = (point, name) => gl.getFramebufferAttachmentParameter(gl.READ_FRAMEBUFFER, point, name);
+      const packed = query(stencil, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE) !== gl.NONE && query(stencil, gl.FRAMEBUFFER_ATTACHMENT_STENCIL_SIZE) > 0;
+      formats.set(key, query(depth, gl.FRAMEBUFFER_ATTACHMENT_COMPONENT_TYPE) === gl.FLOAT
+        ? packed ? gl.DEPTH32F_STENCIL8 : gl.DEPTH_COMPONENT32F
+        : query(depth, gl.FRAMEBUFFER_ATTACHMENT_DEPTH_SIZE) > 16
+          ? packed ? gl.DEPTH24_STENCIL8 : gl.DEPTH_COMPONENT24
+          : gl.DEPTH_COMPONENT16);
+    }
+    return formats.get(key);
+  }
+  function read(renderer) {
+    if (renderer.info.render.frame === frame) return;
+    frame = renderer.info.render.frame;
+    const gl = renderer.getContext(), state = renderer.state, target = renderer.getRenderTarget();
+    const source = gl.getParameter(gl.DRAW_FRAMEBUFFER_BINDING), reading = gl.getParameter(gl.READ_FRAMEBUFFER_BINDING);
+    const w = target ? target.width : gl.drawingBufferWidth, h = target ? target.height : gl.drawingBufferHeight;
+    state.bindFramebuffer(gl.READ_FRAMEBUFFER, source);
+    const needed = depthFormat(gl, source);
+    if (w !== width || h !== height || needed !== format) {
+      context = gl;
+      gl.deleteTexture(texture.sourceTexture);
+      const image = gl.createTexture();
+      state.bindTexture(gl.TEXTURE_2D, image);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, needed, w, h);
+      state.unbindTexture();
+      copy ??= gl.createFramebuffer();
+      state.bindFramebuffer(gl.DRAW_FRAMEBUFFER, copy);
+      const point = needed === gl.DEPTH24_STENCIL8 || needed === gl.DEPTH32F_STENCIL8 ? gl.DEPTH_STENCIL_ATTACHMENT : gl.DEPTH_ATTACHMENT;
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, gl.DEPTH_STENCIL_ATTACHMENT, gl.TEXTURE_2D, null, 0);
+      gl.framebufferTexture2D(gl.DRAW_FRAMEBUFFER, point, gl.TEXTURE_2D, image, 0);
+      texture.sourceTexture = image;
+      width = w;
+      height = h;
+      format = needed;
+    }
+    state.bindFramebuffer(gl.DRAW_FRAMEBUFFER, copy);
+    gl.blitFramebuffer(0, 0, w, h, 0, 0, w, h, gl.DEPTH_BUFFER_BIT, gl.NEAREST);
+    state.bindFramebuffer(gl.DRAW_FRAMEBUFFER, source);
+    state.bindFramebuffer(gl.READ_FRAMEBUFFER, reading);
+  }
+  return { uniform: { value: texture }, read };
+}
+
 const vertexShader = `
 varying vec3 entry;
 varying vec2 cap;
@@ -63,9 +121,29 @@ void main() {
 }
 `;
 
-const fragmentShader = `
+function plumeShader({image:{data,width,height,depth}}) {
+  const columns=width/4, rows=height/2, slices=depth/2;
+  const cells=new Uint32Array(columns*rows);
+  const texels=new DataView(data.buffer,data.byteOffset,data.byteLength);
+  let i=0;
+  for(let z=0;z<depth;z++) {
+    const mask=(1<<(Math.max(0,z-1)>>1))|(1<<(Math.min(depth-1,z+1)>>1));
+    for(let y=0;y<height;y++) {
+      const first=Math.max(0,y-1)>>1, last=Math.min(height-1,y+1)>>1;
+      for(let x=0;x<columns;x++,i+=4) {
+        if(texels.getUint32(i) || (x>0 && data[i-1]) || (x+1<columns && data[i+4])) {
+          cells[first*columns+x]|=mask;
+          cells[last*columns+x]|=mask;
+        }
+      }
+    }
+  }
+  return `
 #define M mediump
+const uint support[${cells.length}] = uint[](${Array.from(cells,v=>v+'u').join(',')});
 uniform highp sampler3D shape, field;
+uniform highp sampler2D sceneDepth;
+uniform highp mat4 projectionMatrix, modelViewMatrix;
 varying vec2 cap;
 uniform float ceiling;
 uniform vec3 low, span, origin, eye, unit;
@@ -78,6 +156,17 @@ M vec2 shadow(vec3 p,vec3 a,vec3 b,vec3 uv,vec3 s,M float swell,M float fold,M f
   M float nearMass = smoothstep(.11,.82,local+.92*ridge+.7*swell);
   M float farMass = smoothstep(.24,.76,textureLod(shape,p+b,0.).r);
   return vec2(exp(-depth*nearMass-1.95*farMass),clamp(.5+2.5*(fold-ridge),0.,1.));
+}
+
+float surfaceEnd(vec3 start,vec3 ray,float depth) {
+  vec4 near = projectionMatrix*(modelViewMatrix*vec4(start,1.)), along = projectionMatrix*(modelViewMatrix*vec4(ray,0.));
+  float surface = depth*2.-1.;
+  return (surface*near.w-near.z)/(along.z-surface*along.w);
+}
+
+vec2 marchRange(float t0,float t1,float stride,float s0) {
+  if (t0>=t1) return vec2(0.);
+  return vec2(max(0.,ceil(t0/stride-s0-1e-3)),min(float(STEPS),floor(t1/stride-s0+1e-3)+1.));
 }
 
 void main() {
@@ -116,11 +205,12 @@ void main() {
   vec4 c2 = (lo2-o2)*k2, e2 = (hi2-o2)*k2, n2 = min(c2,e2), f2 = max(c2,e2);
   t0 = max(t0,max(max(n2.x,n2.y),max(n2.z,n2.w)));
   t1 = min(t1,min(min(f2.x,f2.y),min(f2.z,f2.w)));
-  if (t0>=t1) discard;
+  t1 = min(t1,surfaceEnd(entry,ray,texelFetch(sceneDepth,ivec2(gl_FragCoord.xy),0).r));
 
   ${volumeJitter}
   float stride = chord/float(STEPS), s0 = .257+.486*jitter;
-  int i0 = max(0,int(ceil(t0/stride-s0-1e-3))), i1 = min(STEPS,int(floor(t1/stride-s0+1e-3))+1);
+  ivec2 range = ivec2(marchRange(t0,t1,stride,s0));
+  int i0 = range.x, i1 = range.y;
   if (i0>=i1) discard;
 
   vec3 is = 1./span, os = -low*is, dp = ray*stride, p = entry+dp*(s0+float(i0));
@@ -144,10 +234,16 @@ void main() {
   #endif
 
   vec4 volume = vec4(0.);
+  const M float skin = .25;
+  M float outer = 0., inner = 0.;
+  float at = 1.;
+  int landings = 2;
   for (int i=i0;i<i1;i++) {
+    M float mass = 0.;
     vec3 pu = p*is+os;
-    M float m = textureLod(shape,pu,0.).r;
-    if (m>=.025) {
+    ivec3 cell = clamp(ivec3(pu*vec3(${columns},${rows},${slices})),ivec3(0),ivec3(${columns-1},${rows-1},${slices-1}));
+    M float m = (support[cell.y*${columns}+cell.x] & (1u<<cell.z))!=0u ? textureLod(shape,pu,0.).r : 0.;
+    if (m>=.034) {
       float qx = p.x-.21*p.y*smoothstep(3.,24.,p.y);
       M float swell = textureLod(field,vec3(qx,p.y,p.z)*(1./outerScale)-t1v,0.).r-.5;
       float turn = .28*p.y+t0y+.13*qx+swell*4.4;
@@ -160,8 +256,9 @@ void main() {
         #else
           M float edge = min(p.y,48.-p.y);
         #endif
-        M float density = smoothstep(.24,.61,m+billow+.24*detail)*smoothstep(.025,.28,m)*smoothstep(0.,2.,edge);
-        if (density>=.005) {
+        mass = m+billow+.24*detail;
+        M float density = smoothstep(.24,.61,mass)*smoothstep(.025,.28,m)*smoothstep(0.,2.,edge);
+        if (landings==0 && density>=.005) {
           vec3 fire = source-p;
           float r2 = dot(fire,fire), ir = inversesqrt(max(.01,r2));
           M float range = max(.1,r2*ir);
@@ -215,7 +312,20 @@ void main() {
         }
       }
     }
-    p += dp;
+    if (landings==0 || landings==2 && mass<skin) {
+      outer = mass;
+      p += dp;
+    } else {
+      float surface = mass<skin ? mix(at,1.,(skin-mass)/(inner-mass)) : at*(skin-outer)/(mass-outer);
+      landings--;
+      float shift = surface-at+(landings==0 ? .5 : 0.);
+      inner = mass;
+      at = surface;
+      s0 += shift;
+      p += dp*shift;
+      i1 = int(marchRange(t0,t1,stride,s0).y);
+      i--;
+    }
   }
   if (volume.a<.002) discard;
   gl_FragColor = vec4(volume.rgb/volume.a,volume.a*visible);
@@ -223,6 +333,7 @@ void main() {
   #include <colorspace_fragment>
 }
 `;
+}
 
 export function volcanoPlume(kit,light) {
   const field = turbulenceField(true);
@@ -235,15 +346,17 @@ export function volcanoPlume(kit,light) {
     column.dispose();
     vapor.dispose();
   });
+  const ashShader=plumeShader(column), steamShader=plumeShader(vapor), depth=sceneDepth(kit);
   function add(name,origin,unit,phase,low,map) {
+    const eruption=map===column;
     const geometry = new THREE.BoxGeometry(span.x,span.y,span.z);
     geometry.translate(low.x+span.x/2,low.y+span.y/2,low.z+span.z/2);
     const material = new THREE.ShaderMaterial({
-      vertexShader, fragmentShader, transparent:true, depthWrite:false,
-      defines:map===column ? {STEPS:24} : {STEAM:1,STEPS:20},
+      vertexShader, fragmentShader:eruption ? ashShader : steamShader, transparent:true, depthWrite:false,
+      defines:eruption ? {STEPS:24} : {STEAM:1,STEPS:20},
       uniforms:{
         ...light, ceiling:{value:2}, shape:{value:map}, field:{value:field}, span:{value:span},
-        origin:{value:origin}, unit:{value:null}, low:{value:low}, phase:{value:phase},
+        origin:{value:origin}, unit:{value:null}, low:{value:low}, phase:{value:phase}, sceneDepth:depth.uniform,
       },
     });
     const mesh = new THREE.Mesh(geometry,material);
@@ -252,8 +365,9 @@ export function volcanoPlume(kit,light) {
     mesh.scale.setScalar(unit);
     material.uniforms.unit.value=mesh.scale;
     mesh.userData.light = true;
-    mesh.renderOrder = map===column ? -12 : -10;
+    mesh.renderOrder = eruption ? -12 : -10;
     mesh.raycast = ()=>{};
+    material.onBeforeRender = depth.read;
     kit.root.add(mesh);
     return mesh;
   }

@@ -5,6 +5,7 @@ import { breakwater } from '../hologram/worlds/breakwater.js';
 import { metalwork } from '../hologram/worlds/cargo.js';
 import { harbor } from '../hologram/worlds/harbor.js';
 import { sunlight } from '../hologram/worlds/port-light.js';
+import { terminal as wholeTerminal } from './fixtures/harbor-terminal.mjs';
 
 function terminal(t) {
   const root = new THREE.Group();
@@ -249,7 +250,7 @@ function instanceBoxes(mesh, accept) {
 test('Swept loads never intersect data berths, signs, yard furniture or shuttle envelopes', t => {
   const { root, frame } = fullHarbor(t);
   const cranes = root.children.filter(node => node.name === 'Lattice crane');
-  const yard = root.getObjectByName('Pasir Panjang terminal');
+  const yard = wholeTerminal(root);
   const section = yard.geometry.attributes.section;
   const corridor = box => box.max.z > -33 && box.min.z < -19 && box.max.x > -25 && box.min.x < 25 && box.max.y > .6;
   const furniture = instanceBoxes(yard, (box, i) => corridor(box) && ![54, 56].includes(section.getX(i)));

@@ -1,8 +1,10 @@
+import { subjectLock } from '../../ios-app/Renderer/study.js';
 import { sameReadings } from './selection.js';
 import { caption } from './inscription.js';
 import * as THREE from 'three';
 import { pigment, layoutBounds } from './layout.js';
-import { lightScene } from './studio.js';
+import { lightScene, shadowInputs } from './studio.js';
+import { paneShadowsOn } from './pane-shadows.js';
 import { textureLibrary } from './worlds/textures.js';
 import { firmament } from './worlds/firmament.js';
 import { streetMirror } from './worlds/mirror.js';
@@ -12,7 +14,7 @@ import { beacon } from './beacon.js';
 import { constellation, constellationFlight } from './constellation.js';
 import { frameTimer } from './timing.js';
 import { poseModel, focusTransition, poseSnapshot, manipulate } from './choreography.js';
-import { coastInset, createProjection, defaults, landscapeScale, projectedPan } from './projection.js';
+import { coastInset, createProjection, defaults, landscapeScale, modelSetback, projectedPan, setbackScale } from './projection.js';
 import { skyline } from './worlds/skyline.js';
 import { alpine } from './worlds/alpine.js';
 import { snowfall } from './worlds/snowfall.js';
@@ -22,8 +24,11 @@ import { volcanic } from './worlds/volcanic.js';
 import { canyon } from './worlds/canyon.js';
 import { harbor } from './worlds/harbor.js';
 import { lighthouse } from './worlds/lighthouse.js';
-import { inspection, lighthouseScale } from './inspection.js';
+import { anchoredSea, inspection, lighthouseScale, seaRate } from './inspection.js';
+import { subjectBody } from './subject.js';
 import { lanterns } from './worlds/lanterns.js';
+import { recess } from './recess.js';
+import { viewSpace } from './worlds/scene-view.js';
 
 const builders = {
   skyline,
@@ -31,6 +36,8 @@ const builders = {
   ribbon(kit) { alpine(kit); snowfall(kit); },
   ring: volcanic, stack: canyon, beams: harbor, heat: lighthouse, deck: lanterns,
 };
+
+const exhibitKind = exhibit => exhibit?.id === 'models' ? 'beams' : exhibit?.kind;
 
 export function groups(exhibit) {
   const columns = new Map();
@@ -150,7 +157,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   const followers = [];
   const sightlines = [];
   const source=new THREE.Vector3(), screen=new THREE.Vector3();
-  const localViewer = new THREE.Vector3();
+  const space = viewSpace();
   const targets = new Map();
   const selections = [];
   const ticks = [];
@@ -160,7 +167,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   const orbit = exhibit.kind === 'heat' && exhibit.heatView === 'dial' ? new THREE.Group() : undefined;
   if (orbit) root.add(orbit);
   const kit = {
-    root: orbit ?? root, axis: root, exhibit: page, selected, style, dark, label, phase, cinematic, textures, vertexMotion,
+    root: orbit ?? root, axis: root, space, exhibit: page, selected, style, dark, label, phase, cinematic, textures, vertexMotion,
     color: (item, index) => pigment(item, index + (['columns','skyline'].includes(exhibit.kind) ? page.start : 0), dark, exhibit.kind),
     onSelection: fn => selections.push(fn),
     soundPoint(node,x,y,z) {
@@ -169,11 +176,10 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
       screen.z=pan;
       return screen;
     },
-    soundAt(index,node,x,y,z,warp) {
+    soundAt(index,node,x,y,z) {
       if(!phase.passes?.length) return;
       const pan=phase.soundPan??=[0,0];
-      node.localToWorld(source.set(x,y,z));
-      warp?.(source);
+      space.toWorld(node, source.set(x,y,z));
       pan[index]=projectedPan(phase.passes,source,screen);
     },
     retire(node,shared) {
@@ -198,34 +204,47 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
     ticks.length = details.length = 0;
     for (const fn of cleanup.splice(0)) fn();
   }
+  const kind = exhibitKind(exhibit);
   try {
     const builder = builders[exhibit.id === 'models' && exhibit.kind === 'stack' ? 'beams' : exhibit.kind];
     if (!builder) throw new Error('Unregistered scene ' + exhibit.kind);
     builder(kit);
     for (const fn of ticks) fn(0);
     for (const fn of callbacks) fn(1);
+    if (anchoredSea(kit)) {
+      const subject = subjectBody({ root, kind });
+      if (subject.length) {
+        phase.settledSubject = subject.map(node => ({
+          node, position: node.position.clone(), scale: node.scale.clone(), quaternion: node.quaternion.clone(),
+        }));
+      }
+    }
     root.traverse(node => {
-      if (node.isMesh && !node.userData.light && !node.userData.unlit && !node.material.transparent && !node.material.isMeshBasicMaterial) {
+      if (!node.isMesh || node.material.transparent || node.material.isMeshBasicMaterial) return;
+      if (!node.userData.light && !node.userData.unlit) {
         node.castShadow = true;
         node.receiveShadow = true;
-      }
+      } else node.userData.paneCaster = true;
     });
   } catch (error) {
     dispose();
     throw error;
   }
-  function locate(projection, x, y, frame) {
-    const hit = projection.pick(x, y, expanded.visible ? [expanded, root] : [root], frame);
+  function locate(projection, x, y, frame, touch) {
+    const objects = expanded.visible ? [expanded, root] : [root];
+    const hit = projection.pick(x, y, objects, frame);
     for (let node = hit?.object; node; node = node.parent) {
       const target = targets.get(node);
-      if (target) return { item: typeof target === 'function' ? target(hit) : target, point: hit.point };
+      if (target) return { item: typeof target === 'function' ? target(hit) : target, point: hit.point, subject: hit.object };
     }
-    return null;
+    const close = touch && kit.hours && projection.nearby(x, y, objects, targets, frame);
+    if (!close) return null;
+    const target = targets.get(close.object);
+    return { item: typeof target === 'function' ? target(close) : target, point: close.point, subject: close.object };
   }
   return {
     root, orbit, expanded, phase, dark, cinematic, style, targets, heatView: exhibit.heatView,
-    kind: exhibit.id === 'models' ? 'beams' : exhibit.kind, points: limits(root, exhibit.kind,exhibit.heatView,kit.lanternSpan), mirror: kit.mirror, sky: kit.sky, weather: kit.weather,
-    liveShadows: !!kit.liveShadows,
+    kind, points: limits(root, exhibit.kind,exhibit.heatView,kit.lanternSpan), mirror: kit.mirror, sky: kit.sky, weather: kit.weather,
     hours: kit.hours,
     retarget(chart,id) {
       if (!sameReadings(chart,exhibit)) return false;
@@ -254,8 +273,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
     prepareView(eye,quality = 1,pixels = 1600) {
       for (const fn of details) fn(quality,pixels);
       if (!sightlines.length) return;
-      kit.root.worldToLocal(localViewer.copy(eye));
-      for (const fn of sightlines) fn(localViewer);
+      space.prepare(kit.root, eye, sightlines);
     },
     unfold(spread, angle, eye, flight, progress) {
       expanded.visible = spread > 0;
@@ -269,8 +287,10 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   };
 }
 
-export function createStage(canvas, invalidate, failed) {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'high-performance' });
+export const canvasAttributes = { antialias: true, alpha: true, stencil: true, powerPreference: 'high-performance' };
+
+export function createStage(canvas, invalidate, failed, surround) {
+  const renderer = new THREE.WebGLRenderer({ canvas, ...canvasAttributes });
   renderer.setClearColor(0x000000, 0);
   renderer.autoClear = false;
   renderer.shadowMap.enabled = true;
@@ -278,12 +298,31 @@ export function createStage(canvas, invalidate, failed) {
   renderer.shadowMap.autoUpdate = false;
   const textures = textureLibrary(invalidate, failed);
   const timer = frameTimer(renderer.getContext());
-  let reflection, lens, mirror;
+  let reflection, lens, mirror, stageScene;
+  let firstDraw = true;
+  function drawScene(scene, camera, mainCamera = camera) {
+    if (firstDraw) {
+      scene.traverseVisible(node => {
+        if (!node.material || node.material.visible === false) return;
+        const firstCamera = node.layers.test(camera.layers) ? camera : mainCamera;
+        if (node.layers.test(firstCamera.layers)) renderer.compile(node, firstCamera, scene);
+      });
+      firstDraw = false;
+    }
+    renderer.render(scene, camera);
+  }
+  const lights = {};
+  const shadowsChanged = shadowInputs(lights);
+  let firstPass, shadowDirty = false;
+  const paneCasting = on => stageScene.traverse(node => {
+    if (node.userData.paneCaster) node.castShadow = on;
+  });
   return createWorld({
-    textures, timer, label: caption,
+    textures, timer, label: caption, surround,
     init(scene) {
-      reflection = lightScene(scene, renderer);
-      mirror = streetMirror(renderer);
+      stageScene = scene;
+      reflection = lightScene(scene, renderer, lights);
+      mirror = streetMirror(renderer, drawScene);
       lens = optics(renderer);
     },
     measure(quality) {
@@ -294,14 +333,18 @@ export function createStage(canvas, invalidate, failed) {
         renderer.setSize(pixels.outputWidth, pixels.outputHeight, false);
       return { ...bounds, ...pixels };
     },
-    begin(size, passes, dirty, dissolve, defocus, retainField) {
-      if (dirty) renderer.shadowMap.needsUpdate = true;
+    begin(size, passes, dirty, dissolve, defocus, retainField, config) {
+      const onPanes = paneShadowsOn(config);
+      const aimed = lights.aim(onPanes);
+      if (aimed || onPanes && dirty) paneCasting(onPanes);
+      firstPass = passes[0];
+      shadowDirty ||= aimed || dirty;
       renderer.setScissorTest(false);
       if (passes.length) lens?.begin(size.bufferWidth, size.bufferHeight, size.bufferWidth / size.width, size.outputWidth, size.outputHeight, dissolve, defocus, retainField);
       renderer.clear();
       if (passes.length) renderer.setScissorTest(true);
     },
-    reflect(scene, rig, viewer, quality) { mirror.render(scene, rig, viewer, quality); },
+    reflect(scene, rig, viewer, quality, mainCamera) { mirror.render(scene, rig, viewer, quality, mainCamera); },
     draw(scene, pass) {
       if (lens) lens.region(pass);
       else {
@@ -309,11 +352,16 @@ export function createStage(canvas, invalidate, failed) {
         renderer.setViewport(x, y, width, height);
         renderer.setScissor(x, y, width, height);
       }
-      renderer.render(scene, pass.camera);
+      if (pass === firstPass) {
+        renderer.shadowMap.needsUpdate = shadowsChanged(scene, pass.camera, shadowDirty);
+        shadowDirty = false;
+      }
+      drawScene(scene, pass.camera);
     },
-    present(passes, scale, strength, quality, display, cinematic) {
+    present(passes, scale, strength, quality, display, cinematic, config) {
       const extended = !!lens && display?.active;
-      lens?.present(passes, scale, strength, quality, extended ? display.limit : 0, cinematic);
+      lens?.present(passes, scale, strength, quality, extended ? display.limit : 0, cinematic,
+        config?.contactShading, paneShadowsOn(config) ? lights.key.shadow : null);
       if (extended) {
         display.present();
         if (!display.visible) lens.standardRange();
@@ -330,6 +378,12 @@ export function createStage(canvas, invalidate, failed) {
   });
 }
 
+const { widthMm, heightMm, hinge } = defaults;
+
+function measured(config) {
+  return 'widthMm' in config && 'heightMm' in config && 'hinge' in config ? config : { widthMm, heightMm, hinge, ...config };
+}
+
 export function createWorld(view) {
   const scene = new THREE.Scene();
   scene.matrixWorldAutoUpdate = false;
@@ -337,15 +391,18 @@ export function createWorld(view) {
   scene.add(world);
   const projection = createProjection();
   const illuminate = beacon(scene);
+  const stabilize=subjectLock();
+  let anchoring=false;
   const viewer = new THREE.Vector3();
   const localEye = new THREE.Vector3();
   let model, outgoing, size, progress, transition, disposed = false;
   const { textures, label, timer } = view;
   const sky = firmament(textures);
   scene.add(sky.group);
+  const room = recess();
   const inspect = inspection();
-  let flight, flightTime = 0, quality = 1, gpu, shadowTime;
-  let pose = {}, departure;
+  let flight, flightTime = 0, quality = 1, gpu;
+  let pose = {}, departure, pendingSea, strip, seatY, seatZ;
   let direction = 1, start = 1, current = 0, cut = 0, dissolve = 0, defocus = 0;
   let blendPending=false, retainField=false;
   const finishExit = () => {
@@ -358,6 +415,7 @@ export function createWorld(view) {
     finishExit();
     model?.dispose();
     sky.restore();
+    room.dispose();
     destroy(scene);
     textures.dispose();
     timer?.dispose();
@@ -378,23 +436,36 @@ export function createWorld(view) {
     return !inspect.progress && size && !outgoing && current > 0.15 ? model : null;
   }
 
-  function point(x, y, frame) {
+  function point(x, y, frame, touch=false) {
     const source = frame ? frame.model : pickable();
-    return source ? source.locate(projection, x * size.width, y * size.height, frame) : null;
+    return source ? source.locate(projection, x * size.width, y * size.height, frame, touch) : null;
   }
 
   function frame(config, eye, t, clock = 0, effects = true, delta = 0, control = {}, display) {
     if (disposed || !size) return false;
     gpu = timer?.begin(quality);
     try {
-      return render(config, eye, t, clock, effects, delta, control, display);
+      return render(measured(config), eye, t, clock, effects, delta, control, display);
     } finally {
       timer?.end();
     }
   }
 
+  function worldScale(config, focus, angle, lift, spread, detail, inset, limit) {
+    const base = landscapeScale(config, focus, size, spread, detail, inset);
+    if(focus?.phase.harborScale) return focus.phase.harborScale(config,base,detail,lift,angle);
+    if (focus?.kind !== 'heat' || config.mode !== 'duo' || !config.tabletop) return base;
+    const close = detail ? Math.min(base, limit) : base;
+    if (detail === 1) return close;
+    const stand = Math.min(base, focus.phase.clockScale?.(config, size, angle) ?? lighthouseScale(config, size, lift, inset));
+    return THREE.MathUtils.lerp(stand, close, close > stand ? detail * detail : detail);
+  }
+
   function render(config, eye, t, clock, effects, delta, control, display) {
     const exit = outgoing && t < cut ? departure : null;
+    const engaged=control.wave===3 || !!eye?.focusOffset;
+    if (anchoring && !engaged) stabilize.change();
+    anchoring=engaged;
     const state = exit ?? control;
     const angle = state.angle ?? 0;
     const lift = state.lift ?? 0;
@@ -406,17 +477,40 @@ export function createWorld(view) {
     const remaining = exit ? 1 - THREE.MathUtils.smootherstep(exit.played,0,1) : 1;
     const spread = (state.spread ?? 0) * remaining;
     const wasClose = inspect.progress;
-    const detail=exit ? exit.detail*remaining : inspect.advance(model,control.inspect && spread===0,delta) || 0;
+    const wasSea = exit ? exit.rawSea : inspect.sea;
+    const wantHold = Boolean(control.inspect && !(control.spread > 0));
+    const handoff = !exit && outgoing && anchoredSea(outgoing) ? departure.rawSea : pendingSea;
+    if (!exit) pendingSea = undefined;
+    const detail=exit ? exit.detail*remaining : inspect.advance(model,wantHold,delta,t<1,handoff) || 0;
+    if (exit) {
+      if (exit.promote) {
+        if (exit.sameSea && wantHold) exit.rawSea = 1;
+        exit.promote = false;
+      }
+      if (exit.sameSea && exit.rawSea > 0) {
+        const step = seaRate(wantHold, delta);
+        exit.rawSea = wantHold ? Math.min(1, exit.rawSea + step) : Math.max(0, exit.rawSea - step);
+      }
+    }
+    const sea = exit ? THREE.MathUtils.smootherstep(exit.rawSea, 0, 1) : inspect.sea;
     const location=exit ? exit.view : inspect.view;
     const focus = exit ? outgoing : model;
     const inset = coastInset(config, focus, angle, spread, detail);
-    let scale = landscapeScale(config, focus, size, spread, detail, inset);
-    if (focus?.kind==='heat' && config.mode==='duo' && config.tabletop) {
-      const stand=Math.min(scale,focus.phase.clockScale?.(config,size,angle) ?? lighthouseScale(config,size,lift,inset));
-      const close=detail ? Math.min(scale,lighthouseScale(config,size,lift)) : scale;
-      scale=THREE.MathUtils.lerp(stand,close,close>stand ? detail*detail : detail);
+    const back = Math.max(inset, modelSetback(config) * (1 - Math.max(spread, detail)));
+    const limit = (detail > 0 || sea > 0) && focus?.kind === 'heat' && config.mode === 'duo' && config.tabletop
+      ? lighthouseScale(config, size, lift) : 0;
+    const scale = setbackScale(config, size, worldScale(config, focus, angle, lift, spread, detail, inset, limit), back - inset);
+    if (sea && focus && config.mode === 'duo' && config.tabletop) {
+      const settledInset = coastInset(config, focus, angle, spread, 1);
+      focus.phase.settledInset = settledInset;
+      focus.phase.settledScale = worldScale(config, focus, angle, lift, spread, 1, settledInset, limit);
     }
-    let changed = detail>0 || wasClose>0 || angle !== pose.angle || lift !== pose.lift || spread !== pose.spread;
+    let changed = detail>0 || wasClose>0 || sea>0 || wasSea>0 || angle !== pose.angle || lift !== pose.lift || spread !== pose.spread;
+    const seat=config.seat;
+    changed ||= strip!==config.stripMm || seatY!==seat?.y || seatZ!==seat?.z;
+    strip=config.stripMm;
+    seatY=seat?.y;
+    seatZ=seat?.z;
     pose = state;
     for (const rig of [model, outgoing]) {
       if (!rig) continue;
@@ -429,12 +523,13 @@ export function createWorld(view) {
       rig.phase.floorExtent = extent;
       rig.phase.expanded = spread > .35;
       rig.phase.time.value = effects ? clock : 0;
+      rig.phase.setback = (back - inset) * scale;
     }
     let dirty = false;
-    const advancing = progress !== t || world.scale.x !== scale || world.position.z !== -inset * scale;
+    const advancing = progress !== t || world.scale.x !== scale || world.position.z !== -back * scale;
     if (advancing || changed) {
       world.scale.setScalar(scale);
-      world.position.z = -inset * scale;
+      world.position.z = -back * scale;
       if (outgoing) {
         if (t >= cut) finishExit();
         else {
@@ -469,22 +564,20 @@ export function createWorld(view) {
       overflight, rotation: angle * (1 - spread),
       scale: visible.root.scale.x / visible.stance.width, lift: visible.root.position.y,
     };
-    if (detail>0 || wasClose>0) location?.place(detail,config.mode==='duo');
+    if (detail>0 || wasClose>0 || sea>0 || wasSea>0) location?.place(detail,config.mode==='duo',sea);
     sky.set(visible, clock, effects, config.mode === 'duo');
-    if (visible?.liveShadows && effects && shadowTime !== clock) dirty = true;
-    shadowTime = clock;
     const framing = visible && {
-      detail, airspace, inspection: location, kind: visible.kind, heatView: visible.heatView, points: visible.points, top: size.top, bottom: size.bottom, spread,
+      detail, airspace, inspection: location, land: visible.phase.land, kind: visible.kind, heatView: visible.heatView, points: visible.points, top: size.top, bottom: size.bottom, spread,
       turn: visible.kind === 'ring' ? lift * 0.52
         : Math.min(1, Math.abs(Math.sin(angle * 0.5)) * 1.35 + lift),
     };
     const passes = projection.update({ ...size, config, eye, framing });
     dissolve = !cut || !effects || !passes.length ? 0 : exit ? exit.cover>0 ? exit.cover : -1 : Math.max(0,1-current/.15);
-    if (detail) location?.incline(passes,detail);
+    if (detail || location?.holding) location?.incline(passes);
     defocus = exit && dissolve ? THREE.MathUtils.smootherstep(exit.played,exit.cover>0 ? 0 : .63,.957) : 0;
     retainField = !exit && blendPending && dissolve>0;
     if (!exit) blendPending=false;
-    view.begin(size, passes, dirty, dissolve, defocus, retainField);
+    view.begin(size, passes, dirty, dissolve, defocus, retainField, config);
     if (!passes.length) return false;
     viewer.copy(passes[0].camera.position);
     localEye.copy(viewer).sub(world.position).divideScalar(scale);
@@ -495,10 +588,16 @@ export function createWorld(view) {
     if (visible) {
       visible.root.updateWorldMatrix(true,false);
       visible.phase.passes = passes;
+      const step = passes[0].hero ?? 0;
+      if (step !== (visible.phase.heroStep ?? 0)) {
+        visible.phase.heroStep = step;
+        visible.tick();
+      }
       visible.phase.captionScale = airspace?.captionScale ?? 1;
       visible.phase.reservedTop = (size.top || 0) * config.heightMm / size.height;
       visible.unfold(spread, angle, localEye, exit ? null : flight, flightTime / 485);
       visible.prepareView(viewer,quality,Math.min(size.bufferWidth,size.bufferHeight));
+      if (anchoring) stabilize(visible,passes,eye?.focusOffset,delta);
     }
     if (dirty) scene.updateMatrixWorld(true);
     else {
@@ -506,13 +605,15 @@ export function createWorld(view) {
       if (model?.expanded.visible) model.expanded.updateMatrixWorld(true);
     }
     sky.anchor(visible);
+    room.update(scene,passes,config);
     view.surround?.(scene,passes,config,size,visible,detail,spread);
-    if (visible?.mirror) view.reflect(scene, visible, viewer, quality);
+    view.startDrawing?.();
+    if (visible?.mirror) view.reflect(scene, visible, viewer, quality, passes[0].camera);
     const hover = control.pointer && point(control.pointer.x, control.pointer.y);
-    illuminate(projection, size, scale, viewer, control, clock, hover, visible?.dark, inset);
+    illuminate(projection, size, scale, viewer, control, clock, hover, visible?.dark, back);
     if(view.pair && passes.length===2) view.pair(scene,passes[0],passes[1]);
     else for (const pass of passes) view.draw(scene, pass);
-    view.present(passes, scale, !effects ? 0 : visible?.dark ? 0.64 : 0.36, quality, display, visible?.cinematic);
+    view.present(passes, scale, !effects ? 0 : visible?.dark ? 0.64 : 0.36, quality, display, visible?.cinematic, config);
     view.remember?.(pickable(), passes, size.bufferHeight, visible, sky.group.material.uniforms);
     return true;
   }
@@ -528,20 +629,22 @@ export function createWorld(view) {
     get supportsExtended() { return view.supportsExtended; },
     get changing() { return Boolean(transition || flight || inspect.changing || model?.hours?.changing); },
     get settled() { return !!model && current===1 && !outgoing && !this.changing; },
-    get exitPose() { return outgoing && !model ? {cut,direction,current,blendPending} : null; },
-    get pagePose() {
-      return model?.kind==='beams' && !inspect.progress && !outgoing && !this.changing
-        ? {cut, direction, current} : null;
+    get exitPose() { return outgoing && !model ? {cut,direction,current,blendPending,sea:anchoredSea(outgoing) ? departure.rawSea : undefined} : null; },
+    get pagePose() { return model?.kind==='beams' && !inspect.progress && !this.changing ? this.entryPose : null; },
+    get entryPose() {
+      return model && !outgoing && !transition && !flight && !model.hours?.changing
+        ? {cut, direction, current, inspection: inspect.state} : null;
     },
-    set pagePose(pose) {
-      ({cut, direction, current}=pose);
+    set entryPose(pose) {
+      ({cut, direction, current, sea: pendingSea}=pose);
       blendPending=!!pose.blendPending;
+      inspect.resume(model,pose.inspection);
       progress=undefined;
     },
     get inspected() { return inspect.progress; },
     set inspected(on) {
       if (on) inspect.advance(model,true,500);
-      else if (inspect.progress) {
+      else if (inspect.progress || inspect.sea) {
         inspect.reset();
         progress = undefined;
       }
@@ -555,6 +658,7 @@ export function createWorld(view) {
       resize();
     },
     set(exhibit, selected, style, dark, reason, dir = 1, deferEntry = false) {
+      stabilize.change(selected,reason==='selection');
       if (reason === 'selection' && !outgoing && !inspect.progress && model && model.dark === dark && model.style === style) {
         const before = current === 1 && model.kind === 'deck' ? poseSnapshot(model) : null;
         const exchange = constellationFlight(model.expanded);
@@ -568,21 +672,30 @@ export function createWorld(view) {
         }
       }
       const exchange = exhibit && ['exhibit', 'style'].includes(reason);
+      const sameSea = (from, to) => anchoredSea(from) && (to ? anchoredSea(to) : exhibitKind(exhibit) === from.kind);
       if (exchange && outgoing) {
         departure.origin=departure.played;
         departure.clock=outgoing.phase.time.value;
         departure.firstClock=undefined;
-        if(deferEntry) return;
+        if (deferEntry) {
+          departure.sameSea = sameSea(outgoing, null);
+          return;
+        }
       } else if (exchange && model) {
         blendPending=dissolve>0 && dissolve<.99;
         departure = { cover: dissolve, origin:0, played:0, clock:model.phase.time.value, angle: pose.angle, lift: pose.lift, spread: pose.spread,
-          turn: model.stance?.turn ?? 0, detail: inspect.progress, view: inspect.view };
+          turn: model.stance?.turn ?? 0, detail: inspect.progress, rawSea: inspect.rawSea, view: inspect.view,
+          promote: inspect.progress === 1 };
       }
-      if (reason!=='refresh') inspect.reset();
+      if (reason!=='refresh') {
+        inspect.reset();
+        pendingSea = undefined;
+      }
       const next = deferEntry ? null : exhibit && assembly(exhibit, selected, style, dark, label, textures, view.vertexMotion);
       flight = reason === 'selection' && model?.expanded.visible ? constellationFlight(model.expanded) : null;
       flightTime = 0;
       transition = reason === 'selection' && current === 1 ? focusTransition(model, next) : null;
+      if (exchange && (outgoing || model)) departure.sameSea = sameSea(outgoing || model, next);
       if (exchange && model && !outgoing) {
         outgoing = model;
         start = current;
@@ -596,12 +709,15 @@ export function createWorld(view) {
           blendPending=false;
         }
       }
+      stabilize.detach();
       model = next;
       progress = undefined;
       if (model) world.add(model.root, model.expanded);
     },
     restart() {
+      stabilize.change();
       inspect.reset();
+      pendingSea = undefined;
       transition = null;
       flight = null;
       finishExit();
@@ -612,7 +728,11 @@ export function createWorld(view) {
       progress = undefined;
     },
     pick: (x, y) => !inspect.progress && !outgoing && current > 0.15 ? model?.pick(projection, x, y) : null,
-    point,
+    point(x,y,frame,touch) {
+      const hit=point(x,y,frame,touch);
+      if (anchoring) stabilize.aim(model,hit);
+      return hit && {item:hit.item,point:hit.point};
+    },
     resize, frame, dispose,
   };
 }

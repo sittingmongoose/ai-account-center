@@ -1,4 +1,6 @@
 const rim=50, capsule=51, highway=52, vehicle=53;
+export const berthDeck={length:72,pitch:5,last:35,start:-15,run:40,divisions:20};
+const tick=berthDeck.run/berthDeck.divisions;
 
 export function channel(box,beam,amber,signal) {
   const ivory=0xffd294, navy=0x233c4a, teal=0x236473, steel=0xb3b7ab, gold=0xdf902d;
@@ -115,6 +117,8 @@ export function channel(box,beam,amber,signal) {
   }
 }
 
+export const transferMotion=54;
+
 export const channelMotion=`
   if(kind==${rim}. || kind==${capsule}.){
     float a=clock*.043;
@@ -130,9 +134,9 @@ export const channelMotion=`
     mat2 antenna=mat2(cos(a),sin(a),-sin(a),cos(a));
     placement[0].xz=antenna*placement[0].xz;
     placement[2].xz=antenna*placement[2].xz;
-  } else if(kind==54. || kind==56.) {
-    kind-=54.;
-    placement[3].x+=placement[3].z> -29.94?transfer.x:transfer.y;
+  } else if(kind==${transferMotion}. || kind==${transferMotion+2}.) {
+    kind-=${transferMotion}.;
+    placement[3].x+=section.y*(placement[3].z> -29.94?transfer.x:transfer.y);
   } else if(kind==${vehicle}.) {
     placement[3].z+=mod(section.y+clock*section.z*7.7+61.,122.)-61.-section.y;
   }
@@ -148,8 +152,8 @@ export const shuttleLight=`
   glow+=amber*.68*(light.x+light.y);
 `;
 
-export const channelFinish=`
-  } else if(kind>=60.) {
+const transportFinish=`
+  if(kind>=60.) {
     vec2 q=vec2(local.z*abs(n.x)+local.x*abs(n.z),local.y);
     vec2 blur=vec2(dot(abs(n.xz),localAA.zx),localAA.y);
     float side=1.-abs(n.y);
@@ -228,6 +232,58 @@ export const channelFinish=`
       pigment=mix(pigment,vec3(.104,.097,.078),sling);
       pigment+=vec3(.45,.37,.22)*band(abs(local.x)-.21,.036,localAA.x);
     }
+  } else if(kind==57.) {
+    float gold = step(.84,paint.r);
+    float rail = step(${berthDeck.length/2}.,dims.x);
+    if(rail>.5 && gold>.5){
+      float reflector = band(mod(p.x+2.5,5.)-2.5,.19,aa);
+      float rim=step(.12,dims.y);
+      float enamel=1.-.31*rim;
+      glow=paint*enamel*(.84+.38*reflector);
+      pigment=paint*(.23+.28*rim);
+    } else {
+      float strip = mix(.35,1.,max(abs(n.y),band(local.y,.18,localAA.y)));
+      if(rail>.5) {
+        pigment=paint*(.59+.41*strip);
+      } else {
+        float post = step(.78,dims.y);
+        float high = mix(v.z,v.y,post);
+        float trim = band(high,post>.5?.065:.8,aa);
+        float key = band(high,.041,aa);
+        float shoe = smoothstep(.24,.47,-local.y)*post;
+        float stripe = 2.74*(high+v.x+post*v.z);
+        float pitch = 2.74*(filterSize.x*dims.x+filterSize.z*dims.z+post*filterSize.y*dims.y);
+        float tape = paintLines(stripe,.49,pitch);
+        float beacon = mix(.13+.87*tape,1.,key);
+        pigment = mix(paint,vec3(.019,.032,.042),max(shoe,trim*(1.-tape)*.81));
+        pigment = mix(pigment,vec3(.92,.84,.56),.78*key);
+        glow = paint*mix(.32,.84,gold)*(strip*(.40+.60*beacon)*(1.-shoe));
+      }
+    }
+    polish=mix(.33,.18,rail);
+    wear*=.16;
+  } else if(kind==55.) {
+    float banding=band(local.y,.161,localAA.y);
+    pigment=mix(pigment,p.x>0.?vec3(.89,.065,.016):vec3(.012,.339,.151),banding);
+    pigment*=1.-.49*smoothstep(.22,.5,local.y);
+    glow=amber*band(abs(local.y)-.31,.019,localAA.y)*.71;
+  } else if(kind==${capsule}. || kind==${vehicle}.) {
+    float aperture=band(local.y-.08,.21,localAA.y)*(1.-abs(face.y));
+    float upright=band(fract((v.x+v.z)*.92)-.5,.045,aa);
+    float glass=aperture*(1.-upright);
+    glow+=mix(vec3(.052,.216,.35),vec3(.97,.566,.182),step(.17,stain.y))*glass;
+    pigment*=1.-.71*glass;
+    polish=.5;
+  } else if(kind==${highway}.) {
+    float line=max(band(abs(v.x)-3.64,.081,aa),band(v.x,.06,aa));
+    float dash=smoothstep(.25,.29,abs(fract(p.z*.2)-.5));
+    line=max(line,band(abs(v.x)-1.92,.04,aa)*dash);
+    pigment=mix(pigment,vec3(.95,.78,.52),line*abs(face.y));
+    glow=.072*abs(face.y)*vec3(.61,.76,.91);
+  }
+`;
+
+export const channelFinish=`
   } else if(kind==1. || (kind>=6. && kind<15.)) {
     vec3 pavement = texture2D(asphalt,uv*.094).rgb;
     float patches = stain.b*.6+chips.g*.4;
@@ -238,12 +294,13 @@ export const channelFinish=`
       vec2 mark = vec2(abs(site.x)-39.68,site.y+29.9);
       float road = min(abs(mark.x),abs(mark.y));
       float along = abs(mark.x)<abs(mark.y)?site.y:site.x;
-      float stripe = band(road,.074,aa)*step(.5,fract(along*.28));
+      vec2 span = abs(mark.x)<abs(mark.y)?footprint.zx:footprint.xz;
+      float stripe = band(road,.074,aa)*paintLines(along*.28,.5,span.x*.28);
       stripe += band(road-2.,.08,aa);
-      float apron = band(road-1.63,.27,aa)*step(.5,fract(along*.95+road));
+      float apron = band(road-1.63,.27,aa)*paintLines(along*.95+road,.5,span.x*.95+span.y);
       pigment *= 1.-.32*band(road-1.,.24,aa);
       pigment += (stripe*vec3(.42,.38,.27)+apron*vec3(.62,.32,.048))*(1.-wear);
-      shade = 1.-.86*shadeAt(site);
+      shade = 1.-.86*max(yardShade(site),craneShade(vec2(p.x,p.z+setback.y)));
       if(abs(mark.y)<4.2 && abs(site.x)<16.) {
         ${shuttleLight}
       }
@@ -255,9 +312,11 @@ export const channelFinish=`
       float joint = abs(mod(p.x+1.,4.)-2.);
       float rail = band(across-.91,.06,aa);
       float drain = band(across-1.155,.112,aa);
-      float grooves = .5+(.5-step(.47,fract(p.x*3.)))*band(aa,.101,.066);
-      float measure = abs(mod(p.x+16.,2.)-1.);
-      float rule = band(measure,.022,aa)*band(p.x-5.,20.05,aa)*band(across,1.225,aa);
+      float grooves = .5+(.5-paintLines(p.x*3.,.47,footprint.x*3.))*band(aa,.101,.066);
+      float ruler = p.x/berthScale;
+      float blur = aa/berthScale;
+      float measure = abs(mod(ruler+${tick/2-berthDeck.start}.,${tick}.)-${tick/2}.);
+      float rule = band(measure,.022,blur)*band(ruler-${berthDeck.start+berthDeck.run/2}.,${berthDeck.run/2+.05},blur)*band(across,1.225,aa);
       float pores=dot(chips.rb,vec2(.23,.17))-.2;
       float crack=band(joint-.12-.04*chips.g,.017,aa);
       float concrete=clamp(.57+.4*(patches-.5)+pores,.21,.9);
@@ -268,22 +327,22 @@ export const channelFinish=`
       pigment *= 1.-.24*tyre-.22*crack-.19*damp;
       pigment += vec3(.036,.031,.018)*scuff;
       pigment = mix(pigment,vec3(.018,.027,.044),rule);
-      pigment += vec3(.14,.11,.08)*band(measure-.045,.015,aa)*rule;
+      pigment += vec3(.14,.11,.08)*band(measure-.045,.015,blur)*rule;
       pigment *= 1.-.64*max(band(joint,.058,aa),drain*(.52+.48*grooves));
       pigment = mix(pigment,vec3(.174,.14,.108),rail*.54);
       float lane = band(across-1.386,.084,aa);
-      float hatch = step(.48,fract(v.z*.66+p.x*.82))*band(abs(p.x)-34.96,.98,aa);
+      float hatch = paintLines(v.z*.66+p.x*.82,.48,footprint.z*.66+footprint.x*.82)*band(${berthDeck.length/2}.-min(p.x+${berthDeck.length/2}.,reaches[int(kind-6.+.5)]-p.x)-34.96,.98,aa);
       float socket = band(joint,.16,aa)*band(across-.71,.105,aa);
       pigment += mix(vec3(.78,.37,.052),vec3(.84,.71,.49),step(14.,-p.x))
         *max(max(lane,hatch),socket)*(.49+.5*chips.z)*(1.-wear);
-      float end = ends[int(kind-6.+.5)];
+      float start = ${berthDeck.start}.*berthScale, end = ends[int(kind-6.+.5)];
       vec2 toward = vec2(p.x,v.z)-clamp((v.z+.95)/shadowDirection.y,0.,1.46)*shadowDirection;
-      float shadow = max(max(-15.-toward.x,toward.x-end),abs(toward.y)-.95);
-      float activeRow = step(-14.99999,end);
+      float shadow = max(max(start-toward.x,toward.x-end),abs(toward.y)-.95);
+      float activeRow = step(${berthDeck.start+.00001}*berthScale,end);
       shade = mix(1.,.12+.88*smoothstep(-.05,.29,shadow),activeRow);
       float lamp = length(vec2(mod(p.x+2.5,5.)-2.5,across-1.34));
       float post=length(vec2(mod(p.x+2.31,5.)-2.5,abs(v.z-.18)-1.31));
-      float contact=max(abs(v.z)-.95,max(-15.-p.x,p.x-end));
+      float contact=max(abs(v.z)-.95,max(start-p.x,p.x-end));
       float dry=activeRow*(1.-smoothstep(-.12,.23,contact+.029*chips.r));
       float pillar=1.-smoothstep(.12,.39,post);
       shade*=1.-.74*max(dry,pillar);
@@ -294,6 +353,7 @@ export const channelFinish=`
       glow = amber*(.16*max(0.,1.-lamp*1.24)+.14*streak*(.24+damp))*(1.-wear);
       glow += vec3(.025,.045,.085)*damp*pow(1.-min(1.,abs(ray.y)),2.)*shade;
     }
+    if(kind==1.) shade*=hoistShade(p.xz,p.y);
   } else if(kind==2.) {
     float pitch=11.;
     float rib=fract((local.x+.5)*pitch);
@@ -316,72 +376,39 @@ export const channelFinish=`
     pigment*=.66+.34*smoothstep(.025,.16,edge)+.17*rim;
     float doors = step(.45,abs(n.x));
     float endGrain = abs(local.z);
-    float lock = doors*max(band(endGrain-.34,.019,localAA.z),band(endGrain-.104,.018,localAA.z));
-    float hinge = band(endGrain-.467,.043,localAA.z)*band(abs(local.y)-.31,.036,localAA.y);
-    float split = band(v.z,.029,aa)*doors;
-    vec2 plate = abs(v.xy-vec2(.5*dims.x-.53,.26));
-    float stencil=band(plate.x,.31,aa)*band(plate.y,.117,aa)*side;
-    float serial=band(plate.y,.017,aa)+.67*band(plate.y-.057,.011,aa);
-    float tab=band(local.x+.34,.066,filterSize.x)*band(local.z+.27,.086,filterSize.z)*abs(n.y);
-    float corner=band(abs(local.x)-.478,.025,filterSize.x)*band(endGrain-.448,.064,filterSize.z)*abs(n.y);
-    float stripe=band(v.y+.54,.037,aa)*band(abs(v.x)-.31*dims.x,.28,aa)*side;
-    float vent=band(v.x+.37*dims.x,.135,aa)*band(v.y-.47,.074,aa)*side;
-    pigment=mix(pigment,vec3(.057,.062,.071),vent);
-    pigment+=vec3(.96,.46,.084)*stripe;
     float rustDrip = smoothstep(.67,.87,texture2D(grit,vec2(v.x+v.z,.092*v.y)*.089+paint.rg*.19).r);
-    pigment*=1.-.79*split;
-    pigment*=1.-.28*doors*band(abs(endGrain-.215),.126,localAA.z)*band(local.y,.418,localAA.y);
+    float decal=0., corner=0.;
+    if(side>0.) {
+      vec2 plate = abs(v.xy-vec2(.5*dims.x-.53,.26));
+      float stencil=band(plate.x,.31,aa)*band(plate.y,.117,aa)*side;
+      float serial=band(plate.y,.017,aa)+.67*band(plate.y-.057,.011,aa);
+      decal=stencil*(1.-.55*serial);
+      float stripe=band(v.y+.54,.037,aa)*band(abs(v.x)-.31*dims.x,.28,aa)*side;
+      float vent=band(v.x+.37*dims.x,.135,aa)*band(v.y-.47,.074,aa)*side;
+      pigment=mix(pigment,vec3(.057,.062,.071),vent);
+      pigment+=vec3(.96,.46,.084)*stripe;
+    }
+    if(abs(n.y)>0.) {
+      float tab=band(local.x+.34,.066,filterSize.x)*band(local.z+.27,.086,filterSize.z)*abs(n.y);
+      corner=band(abs(local.x)-.478,.025,filterSize.x)*band(endGrain-.448,.064,filterSize.z)*abs(n.y);
+      decal=max(tab,decal);
+    }
+    float lock=0., hinge=0.;
+    if(doors>0.) {
+      lock=max(band(endGrain-.34,.019,localAA.z),band(endGrain-.104,.018,localAA.z));
+      hinge=band(endGrain-.467,.043,localAA.z)*band(abs(local.y)-.31,.036,localAA.y);
+      pigment*=1.-.79*band(v.z,.029,aa);
+      pigment*=1.-.28*band(abs(endGrain-.215),.126,localAA.z)*band(local.y,.418,localAA.y);
+    }
     pigment+=vec3(.067,.102,.169)*(1.-cove)*flank*.22;
-    pigment = mix(pigment,vec3(.64,.58,.46),.82*max(lock,hinge*doors));
-    pigment = mix(pigment,vec3(.84,.76,.58),.86*max(tab,stencil*(1.-.55*serial)));
+    pigment = mix(pigment,vec3(.64,.58,.46),.82*max(lock,hinge));
+    pigment = mix(pigment,vec3(.84,.76,.58),.86*decal);
     pigment = mix(pigment,vec3(.16,.124,.081),corner);
     float faded = max(0.,face.y)*smoothstep(.34,.83,stain.r);
     pigment = mix(pigment,vec3(.58,.51,.39),.093*faded);
     wear += (.27*rustDrip+.17*chips.r)*(1.-abs(face.y))*(1.-smoothstep(.04,.41,edge));
     shade = .29+.71*smoothstep(-.53,-.27,local.y);
     polish = .102+.24*lock;
-  } else if(kind==57.) {
-    float gold = step(.84,paint.r);
-    float rail = step(50.,dims.x);
-    float post = step(.78,dims.y);
-    float high = mix(v.z,v.y,post);
-    float trim = band(high,post>.5?.065:.8,aa);
-    float key = band(high,.041,aa);
-    float shoe = smoothstep(.24,.47,-local.y)*post;
-    float stripe = fract(2.74*(high+v.x+post*v.z));
-    float pitch = 2.74*(filterSize.x*dims.x+filterSize.z*dims.z+post*filterSize.y*dims.y);
-    float tape = mix(.5,band(stripe-.745,.255,.43*pitch),1.-smoothstep(.25,1.,pitch));
-    float beacon = mix(.13+.87*tape,1.,key);
-    pigment = mix(paint,vec3(.019,.032,.042),max(shoe,trim*(1.-tape)*.81));
-    pigment = mix(pigment,vec3(.92,.84,.56),.78*key);
-    float reflector = band(mod(p.x+2.5,5.)-2.5,.19,aa);
-    float strip = mix(.35,1.,max(abs(n.y),band(local.y,.18,localAA.y)));
-    glow = paint*mix(.32,.84,gold)*mix(strip*(.40+.60*beacon)*(1.-shoe),gold*(.29+.84*reflector),rail);
-    pigment = mix(pigment,paint*(.59+.41*strip),rail);
-    if(rail>.5 && gold>.5){
-      float rim=step(.12,dims.y);
-      float enamel=1.-.31*rim;
-      glow=paint*enamel*(.84+.38*reflector);
-      pigment=paint*(.23+.28*rim);
-    }
-    polish=mix(.33,.18,rail);
-    wear*=.16;
-  } else if(kind==55.) {
-    float banding=band(local.y,.161,localAA.y);
-    pigment=mix(pigment,p.x>0.?vec3(.89,.065,.016):vec3(.012,.339,.151),banding);
-    pigment*=1.-.49*smoothstep(.22,.5,local.y);
-    glow=amber*band(abs(local.y)-.31,.019,localAA.y)*.71;
-  } else if(kind==${capsule}. || kind==${vehicle}.) {
-    float aperture=band(local.y-.08,.21,localAA.y)*(1.-abs(face.y));
-    float upright=band(fract((v.x+v.z)*.92)-.5,.045,aa);
-    float glass=aperture*(1.-upright);
-    glow+=mix(vec3(.052,.216,.35),vec3(.97,.566,.182),step(.17,stain.y))*glass;
-    pigment*=1.-.71*glass;
-    polish=.5;
-  } else if(kind==${highway}.) {
-    float line=max(band(abs(v.x)-3.64,.081,aa),band(v.x,.06,aa));
-    float dash=smoothstep(.25,.29,abs(fract(p.z*.2)-.5));
-    line=max(line,band(abs(v.x)-1.92,.04,aa)*dash);
-    pigment=mix(pigment,vec3(.95,.78,.52),line*abs(face.y));
-    glow=.072*abs(face.y)*vec3(.61,.76,.91);
+  } else if(kind>=${capsule}.) {
+    ${transportFinish}
 `;

@@ -10,14 +10,68 @@ struct LandscapeResult: Sendable {
     let resolve: LandscapeResolve
     let draws: Int
     let triangles: Int
+    #if LANDSCAPE_LAB
+    let eyeTime: Double?
+    let shownEye: SIMD3<Double>?
+    let shownGrowth: Double?
+    let frame: Int
+    #endif
 }
 
 final class LandscapeRenderer {
+    #if LANDSCAPE_LAB
+    private let costMode = Int(ProcessInfo.processInfo.environment["LANDSCAPE_COST"] ?? "0") ?? 0
+    private var diagnostic: Bool { costMode != 0 }
+    private var visiblePrograms: [String] = []
+    private var historyPrograms = [Int: [String]]()
+    private let sampled = ProcessInfo.processInfo.environment["LANDSCAPE_TIMESTAMPS"] == "1"
+    private var counter = 0
+    private let glowStudy = Int(ProcessInfo.processInfo.environment["LANDSCAPE_GLOW"] ?? "0") ?? 0
+    private let batchSize = max(1, Int(ProcessInfo.processInfo.environment["LANDSCAPE_BATCH"] ?? "1") ?? 1)
+    private var recorded = [Int: (any MTL4CounterHeap, Double, Float)]()
+    private func gate(_ slot: Int, _ device: any MTLDevice, _ began: Double, _ quality: Float) -> (any MTL4CounterHeap)? {
+        guard sampled else { return nil }
+        let size = diagnostic ? 8 : 5
+        if let (heap, previous, ratio) = recorded.removeValue(forKey: slot),
+           let bytes = try? heap.resolveCounterRange(0..<size), bytes.count == size * 8 {
+            let stamps = bytes.withUnsafeBytes { raw in
+                (0..<size).map { raw.loadUnaligned(fromByteOffset: $0 * 8, as: UInt64.self) }
+            }
+            let ms = 1000 / Double(device.queryTimestampFrequency())
+            if stamps.max() != UInt64.max, ms.isFinite {
+                let sorted = diagnostic ? [0,1,5,6,7,2,3,4].map { stamps[$0] } : stamps
+                guard sorted == sorted.sorted() else { return nil }
+                let keys = historyPrograms.removeValue(forKey: slot) ?? []
+                let passes = (0..<(size-1)).map { Double(sorted[$0+1] - sorted[$0]) * ms }
+                Task { @MainActor in
+                    DemoController.instance?.log(["passMs": passes, "passTime": previous, "passRatio": ratio, "programs": keys])
+                }
+            }
+        }
+        counter += 1
+        guard diagnostic || glowStudy != 0 || counter % 13 == 5 else { return nil }
+        let descriptor = MTL4CounterHeapDescriptor()
+        descriptor.count = size
+        descriptor.type = .timestamp
+        guard let heap = try? device.makeCounterHeap(descriptor: descriptor) else { return nil }
+        recorded[slot] = (heap, began, quality)
+        return heap
+    }
+    private(set) var directPacket = false
+    private(set) var testPhases = SIMD4<Double>.zero
+    #endif
     private let flights: MetalFlights
+    #if LANDSCAPE_LAB
+    var completionProbe: (@Sendable (Bool) -> Void)?
+    #endif
     private let frames: [LandscapeSlot]
+    #if LANDSCAPE_LAB
+    var resolvedDepthBytes: Int { frames.reduce(0) { $0 + $1.resolvedDepthBytes } }
+    #endif
     private let scalers: [DisplayScaler]
     private let temporal: TemporalGlass?
     private let finish: MetalFinish
+    var finishJoined: Bool { finish.joinedUsed }
     private let mirrorSampler: any MTLSamplerState
     private var history = false
     private var settling = 0
@@ -44,6 +98,9 @@ final class LandscapeRenderer {
     private var auxiliaryExtent: SIMD2<Int>?
     var auxiliarySurfaces: [LandscapeSurface] { frames.compactMap(\.auxiliary) }
     var metrics: MetalFlightSnapshot { flights.snapshot() }
+    #if LANDSCAPE_LAB
+    var shown: [(time: Double, id: Int)] { flights.metrics.presentedFrames() }
+    #endif
     var capabilities: [String: Bool] {
         var methods = scalers[0].capabilities
         methods["metal4AdaptiveTemporal"] = temporal?.supportsVariableInput == true
@@ -53,17 +110,21 @@ final class LandscapeRenderer {
     let samples: Int
 
     init(device: any MTLDevice, library: any MTLLibrary, resources: URL, samples: Int = 4,
-         queue: (any MTL4CommandQueue)? = nil) throws {
+         queue: (any MTL4CommandQueue)? = nil, metrics: MetalFlightMetrics? = nil) throws {
+        #if LANDSCAPE_LAB
+        let pipelines = try LandscapePipelines(device: device, library: library, samples: Int(ProcessInfo.processInfo.environment["LANDSCAPE_SAMPLES"] ?? "") ?? samples)
+        #else
         let pipelines = try LandscapePipelines(device: device, library: library, samples: samples)
+        #endif
         self.samples = pipelines.samples
         if let queue {
             guard queue.device === device else { throw LandscapeFailure.unavailable }
-            flights = try MetalFlights(queue: queue)
+            flights = try MetalFlights(queue: queue, metrics: metrics)
         } else {
-            flights = try MetalFlights(device: device)
+            flights = try MetalFlights(device: device, metrics: metrics)
         }
-        frames = try (0..<3).map { _ in try LandscapeSlot(device: device, samples: pipelines.samples) }
-        scalers = (0..<3).map { _ in DisplayScaler(device: device) }
+        frames = try (0..<MetalFlights.capacity).map { _ in try LandscapeSlot(device: device, samples: pipelines.samples) }
+        scalers = (0..<MetalFlights.capacity).map { _ in DisplayScaler(device: device) }
         temporal = try? TemporalGlass(device: device, library: library)
         finish = try MetalFinish(device: device, library: library)
         let descriptor = MTLSamplerDescriptor()
@@ -93,6 +154,12 @@ final class LandscapeRenderer {
     }
 
     var entryReady: Bool { departure?.delivery.isReady == true }
+    var entryTask: Task<Void, Never>? { departure == nil ? nil : loading }
+
+    var pendingCut: Double? {
+        guard let departure, departure.delivery.isPreparing else { return nil }
+        return replay ? 0 : departure.cut
+    }
 
     func pin(_ press: Double, at stamp: Double) throws {
         let id = acceptsPoints ? flights.metrics.frame(at: stamp) : 0
@@ -103,7 +170,7 @@ final class LandscapeRenderer {
     func point(x: Double, y: Double, at stamp: Double? = nil, press: Double? = nil) throws -> String {
         guard acceptsPoints else { return "null" }
         let id = press != nil && held?.press == press ? held?.id : stamp.map { flights.metrics.frame(at: $0) }
-        return try scene.point(x: x, y: y, frameID: id)
+        return try scene.point(x: x, y: y, frameID: id, touch: true)
     }
 
     func restart() {
@@ -133,15 +200,10 @@ final class LandscapeRenderer {
         clearPage()
         planPage = false
         let images = departure?.images ?? scene.data.namedImages
-        var warm = previous
-        warm.progress = 1
-        let refresh = LandscapeRefresh(json: json, state: state, frame: warm, images: Set(images.keys))
+        let refresh = LandscapeRefresh(json: json, state: state, frame: previous.entered, images: Set(images.keys))
         let offer = LandscapeDelivery()
         departure = (cut, json, offer, images)
-        loading = Task(priority: .userInitiated) { [builder] in
-            guard let next = try? await builder.make(refresh), !Task.isCancelled else { return }
-            offer.put(next)
-        }
+        loading = builder.schedule(refresh, into: offer, priority: .userInitiated)
     }
 
     @discardableResult
@@ -205,15 +267,12 @@ final class LandscapeRenderer {
         let offer = LandscapeDelivery()
         delivery = offer
         neighbor = pages.there
-        loading = Task(priority: .utility) { [builder] in
-            guard let next = try? await builder.make(refresh), !Task.isCancelled else { return }
-            offer.put(next)
-        }
+        loading = builder.schedule(refresh, into: offer, priority: .utility)
     }
 
     func preparation(_ json: String) throws -> LandscapeRefresh? {
         guard let previous, let state = try scene.capture() else { return nil }
-        return LandscapeRefresh(json: json, state: state, frame: previous, images: Set(scene.data.namedImages.keys))
+        return LandscapeRefresh(json: json, state: state, frame: previous.entered, images: Set(scene.data.namedImages.keys))
     }
 
     func activate(_ next: LandscapeScene) throws -> Bool {
@@ -229,7 +288,7 @@ final class LandscapeRenderer {
     }
 
     func render(_ input: LandscapeFrame, into texture: any MTLTexture, drawable: (any CAMetalDrawable)? = nil,
-                began: Double = CACurrentMediaTime(),
+                began: Double = CACurrentMediaTime(), target: Double = 0, deadline: Double = 0,
                 audio: (@MainActor @Sendable (Double, LandscapeSound) -> Void)? = nil,
                 timestamps: (any MTL4CounterHeap)? = nil,
                 recordedSound: ((LandscapeSound) -> Void)? = nil) throws -> LandscapeResult? {
@@ -240,12 +299,17 @@ final class LandscapeRenderer {
             previous?.regions != input.regions
         let retire = scalerChange && previous.map { $0.resolve != .native } == true
         guard let flight = try flights.begin(at: began, replacingEffects: retire) else { return nil }
+        #if LANDSCAPE_LAB
+        let timestamps = timestamps ?? gate(flight.slot, texture.device, began, input.quality)
+        #endif
         let frame = frames[flight.slot]
         let command = flight.commandBuffer
         let residency = flight.residency
         do {
-            if let departure, replay || input.progress >= departure.cut { try finishDeparture() }
-            if replay {
+            if let departure, input.progress >= departure.cut || (replay && pendingCut == nil) {
+                try finishDeparture()
+            }
+            if replay && departure == nil {
                 try scene.restart()
                 replay = false
             }
@@ -263,7 +327,16 @@ final class LandscapeRenderer {
                 width: input.width, regions: input.regions, reset: !history || input.reset, variable: input.adaptiveTemporal
             ) : nil
             frameID += 1
-            let commands = try scene.frame(input, jitter: jitter ?? .zero, slot: flight.slot, frameID: frameID)
+            #if LANDSCAPE_LAB
+            let tickA = CACurrentMediaTime()
+            #endif
+            let commands = try scene.frame(input, jitter: jitter ?? .zero, slot: flight.slot, target: frame, frameID: frameID)
+            #if LANDSCAPE_LAB
+            let tickB = CACurrentMediaTime()
+            let eyeTime = scene.eyeTime
+            let shownEye = scene.shownEye
+            let shownGrowth = scene.shownGrowth
+            #endif
             let amount = input.progress < 0.4 ? commands.forProperty("dissolve") : nil
             let remaining = amount?.isNumber == true ? Float(amount?.toDouble() ?? 0) : 0
             let defocus = remaining != 0 ? Float(commands.forProperty("defocus")?.toDouble() ?? 0) : 0
@@ -280,17 +353,57 @@ final class LandscapeRenderer {
                 outgoing = nil
                 captureSlot = nil
             }
-            let (packet, count) = try commands.withLandscapeBytes { (try frame.upload($0), $0.count / 4) }
+            let (packet, count): (any MTLBuffer, Int)
+            if let direct = scene.takeDirectPacket(from: commands) {
+                #if LANDSCAPE_LAB
+                directPacket = true
+                #endif
+                (packet, count) = direct
+            } else {
+                #if LANDSCAPE_LAB
+                directPacket = false
+                #endif
+                (packet, count) = try commands.withLandscapeBytes { (try frame.upload($0), $0.count / 4) }
+            }
             if let timestamps {
                 flight.keep(timestamps)
                 command.writeTimestamp(counterHeap: timestamps, index: 0)
             }
-            try scene.data.prepare(flight.commandBuffer, flight.residency)
+            try scene.data.prepare(flight)
             var encoder = try LandscapeEncoder(flight: flight, slot: frame, packet: packet, count: count,
                                                data: scene.data, mirrorSampler: mirrorSampler)
-            let preserveDepth = jitter != nil || MetalFinish.needsDepth(effects: input.effects, quality: input.quality)
+            let contactValue = commands.forProperty("contact")
+            let strength = commands.forProperty("brightness")
+            let brightness: Float? = strength?.isNumber == true ? Float(strength?.toDouble() ?? 0) : nil
+            let contact: UInt32? = contactValue?.isNumber == true ? UInt32(clamping: contactValue?.toInt32() ?? 0) : nil
+            var paneShades: [MetalFinish.PaneShade]?
+            if let data = commands.forProperty("paneShadow"), data.isObject {
+                paneShades = try data.withLandscapeBytes { try MetalFinish.paneShades($0.bindMemory(to: Float.self)) }
+            }
+            let preserveDepth = jitter != nil || paneShades != nil ||
+                MetalFinish.needsDepth(effects: input.effects, quality: input.quality, contact: contact)
+            #if LANDSCAPE_LAB
+            encoder.costProbe = diagnostic
+            if costMode == 3 {
+                encoder.comparing = true
+                encoder.outer = counter.isMultiple(of: 2)
+                historyPrograms[flight.slot] = [encoder.outer ? "ABBA" : "BAAB"]
+            }
+            if costMode == 2, !visiblePrograms.isEmpty {
+                let keys = (0..<3).map { visiblePrograms[(counter*3+$0+(counter*3)/visiblePrograms.count) % visiblePrograms.count] }
+                encoder.hidden = keys
+                historyPrograms[flight.slot] = keys
+            }
+            #endif
             let surface = try encoder.encode(input, preserveDepth: preserveDepth, timestamps: timestamps)
-            let extent = frame.auxiliary.map { SIMD2($0.color.width, $0.color.height) }
+            guard (paneShades == nil) == (encoder.paneShadowMap == nil) else { throw LandscapeFailure.command }
+            var paneShadow: MetalFinish.PaneShadow?
+            if let map = encoder.paneShadowMap, let paneShades { paneShadow = MetalFinish.PaneShadow(map: map, panes: paneShades) }
+            #if LANDSCAPE_LAB
+            if costMode == 2 { visiblePrograms = encoder.collected.sorted() }
+            let tickC = CACurrentMediaTime()
+            #endif
+            let extent = frame.auxiliary.map { SIMD2($0.width, $0.height) }
             if auxiliaryExtent != extent {
                 for slot in frames where slot !== frame { slot.discardAuxiliary() }
                 auxiliaryExtent = extent
@@ -302,7 +415,7 @@ final class LandscapeRenderer {
             }
             let images = try jitter == nil ? nil : temporal?.scale(
                 commandBuffer: command, residency: residency, slot: flight.slot, source: surface.color,
-                depth: surface.depth, regions: input.regions, projections: encoder.projections, sky: sky, retain: flight.keep
+                depth: surface.depth(preserving: preserveDepth), regions: input.regions, projections: encoder.projections, sky: sky, retain: flight.keep
             )
             history = images != nil
             if jitter != nil && !history {
@@ -317,12 +430,19 @@ final class LandscapeRenderer {
             if let timestamps { command.writeTimestamp(counterHeap: timestamps, index: 3) }
             let reconstruction: LandscapeResolve = history ? .temporal : enhanced != nil ? .spatial : .native
             if drawable == nil { residency.addAllocation(texture) }
+            #if LANDSCAPE_LAB
+            let sample = max(0, counter - 1) / batchSize
+            let alternate = !(sample & 7).nonzeroBitCount.isMultiple(of: 2)
+            finish.experiment = glowStudy < 0 ? -glowStudy : alternate ? glowStudy : 0
+            #endif
+            finish.backdrop = input.backdrop
             try finish.encode(commandBuffer: command, residency: residency, slot: flight.slot,
-                              source: surface.color, depth: surface.depth, regions: input.regions,
+                              source: surface.color, depth: surface.depth(preserving: preserveDepth), regions: input.regions,
                               enhanced: enhanced, destination: texture, limit: input.limit,
-                              cinematic: input.cinematic, effects: input.effects, quality: input.quality,
-                              jitter: history ? jitter ?? .zero : .zero, bend: encoder.bend, volume: encoder.volume,
-                              outgoing: outgoing, remaining: remaining, defocus: defocus.isFinite ? defocus : 0)
+                              cinematic: input.cinematic, effects: input.effects, quality: input.quality, brightness: brightness, contact: contact,
+                              jitter: history ? jitter ?? .zero : .zero, bend: encoder.bend, joined: input.joined, volume: encoder.volume,
+                              outgoing: outgoing, remaining: remaining, defocus: defocus.isFinite ? defocus : 0,
+                              dependencies: encoder.dependencies, paneShadow: paneShadow)
             mixedSlot = remaining > 0 && outgoing != nil ? flight.slot : nil
             if remaining < 0 {
                 outgoing = MetalFinish.Exposure(image: surface.color, regions: input.regions, outputHeight: input.outputHeight)
@@ -330,6 +450,11 @@ final class LandscapeRenderer {
                 flight.keep(surface)
             }
             if let timestamps { command.writeTimestamp(counterHeap: timestamps, index: 4) }
+            #if LANDSCAPE_LAB
+            if glowStudy != 0 {
+                historyPrograms[flight.slot] = [String(counter), String(finish.experiment), String(finish.trialUsed)]
+            }
+            #endif
             flight.keep(frame)
             flight.keep(scene.data)
             flight.keep(mirrorSampler)
@@ -344,15 +469,28 @@ final class LandscapeRenderer {
                     Task { @MainActor in audio(timestamp, sound) }
                 }
             }
-            try flights.submit(flight, drawable: drawable, frameID: frameID)
+            #if LANDSCAPE_LAB
+            let tickD = CACurrentMediaTime()
+            try flights.submit(flight, drawable: drawable, frameID: frameID, target: target, deadline: deadline, completed:completionProbe)
+            testPhases = SIMD4((tickB-tickA)*1000, scene.cost.total, (tickC-tickB)*1000, (tickD-tickC)*1000)
+            #else
+            try flights.submit(flight, drawable: drawable, frameID: frameID, target: target, deadline: deadline)
+            #endif
             recordedSound?(LandscapeSound(commands))
             scene.data.submitted()
             acceptsPoints = departure == nil
             previous = input
             if planPage { preparePage() }
+            #if LANDSCAPE_LAB
+            return LandscapeResult(changing: packet.contents().load(fromByteOffset: 8, as: UInt32.self) != 0,
+                                   refining: settling > 0, committed: flight.committed,
+                                   resolve: reconstruction, draws: encoder.draws, triangles: encoder.triangles, eyeTime: eyeTime,
+                                   shownEye: shownEye, shownGrowth: shownGrowth, frame: frameID)
+            #else
             return LandscapeResult(changing: packet.contents().load(fromByteOffset: 8, as: UInt32.self) != 0,
                                    refining: settling > 0, committed: flight.committed,
                                    resolve: reconstruction, draws: encoder.draws, triangles: encoder.triangles)
+            #endif
         } catch {
             history = false
             flights.abort(flight)

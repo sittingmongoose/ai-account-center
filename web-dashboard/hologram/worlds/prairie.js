@@ -1,7 +1,11 @@
+import * as THREE from 'three';
 import { windpump } from './farm-windpump.js';
 import { farmGrain } from './farm-light.js';
+import { groundHeight } from './farm-relief.js';
+import { shineOnFrame } from './frame-flight.js';
 import { granary } from './granary.js';
-import { wheat } from './wheat.js';
+import { stormTractor } from './storm-tractor.js';
+import { stormFlash, wheat } from './wheat.js';
 
 export function prairie(kit) {
   const span = Math.max(0,kit.exhibit.items.length-1)*5.2;
@@ -10,12 +14,27 @@ export function prairie(kit) {
   const {phase}=kit;
   const height={value:1};
   phase.towerHeight=height;
-  kit.prepareView(()=>{
-    const seat=phase.config?.seat?.y??phase.config?.eyeY??260;
-    height.value=phase.folded&&phase.config?.tabletop ?
-      1+.41*Math.min(1,Math.max(0,(seat-160)/120))*(phase.sweep?.value??1)*(1-(phase.closeup||0)):1;
-  });
+  phase.poseSubject=()=>{
+    const {seat,eyeY=260,eyeZ=350,tabletop}=phase.config??{};
+    const y=seat?.y??eyeY, z=seat?.z??eyeZ;
+    const lift=Math.min(1,Math.max(0,(y-160)/120));
+    const run=Math.min(1,z/Math.max(1,y));
+    height.value=phase.folded&&tabletop ?
+      1+.41*lift*run*run*(phase.sweep?.value??1)*(1-(phase.closeup||0)):1;
+    for(const bin of bins) bin.scale.y=height.value;
+  };
+  kit.prepareView(phase.poseSubject);
   wheat(kit,span,grain);
-  granary(kit,centers,grain);
+  phase.relief=groundHeight;
+  for (const name of ['Prairie and wagon road','Winter wheat']) kit.root.getObjectByName(name).userData.covers=true;
+  kit.root.getObjectByName('Harvest and twin ruts').userData.floods=true;
+  const bins=granary(kit,centers,grain);
   windpump(kit);
+  stormTractor(kit);
+  const cloud=new THREE.Object3D();
+  cloud.position.set(33,44,-6);
+  kit.root.add(cloud);
+  const lightning={node:cloud,color:[.6,.8,1.25],level:0};
+  shineOnFrame(phase,lightning);
+  kit.tick(seconds=>{ lightning.level=phase.enabled ? 5*stormFlash(seconds) : 0; });
 }

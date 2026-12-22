@@ -4,7 +4,7 @@ import { defaults } from '../../hologram/projection.js';
 
 export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={}) {
   const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:104,bottom:748};
-  let scene,passes;
+  let scene,passes,bounds,rig;
   const stage=createWorld({
     init(root){scene=root;},
     textures:{acquire:()=>null,dispose(){}},
@@ -14,7 +14,9 @@ export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={}) {
       mesh.userData.text=text;
       return mesh;
     },
-    begin(_,views){passes=views;},draw(){},reflect(){},present(){},dispose(){},
+    begin(_,views){passes=views;},
+    surround(_,views,config,size,visible){rig=visible;bounds=visible?.points;},
+    draw(){},reflect(){},present(){},dispose(){},
   });
   t.after(()=>stage.dispose());
   stage.resize();
@@ -52,5 +54,5 @@ export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={}) {
     }
     throw new Error('Outside both panels at '+point.toArray().join(','));
   }
-  return {stage,scene,frame,display,size};
+  return {stage,scene,frame,display,size,passes:()=>passes,bounds:()=>bounds,rig:()=>rig};
 }

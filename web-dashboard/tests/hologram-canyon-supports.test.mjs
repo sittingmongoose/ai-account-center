@@ -5,7 +5,7 @@ import { canyon } from '../hologram/worlds/canyon.js';
 import { createWorld } from '../hologram/stage.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { defaults } from '../hologram/projection.js';
-import { programFor, drawStyle } from '../../ios-app/Renderer/programs.js';
+import { programFor, drawStyle, writesDepth } from '../../ios-app/Renderer/programs.js';
 import { constants } from '../../ios-app/Renderer/constants.js';
 import { compileProgram } from '../../scripts/hologram/metal/compile.mjs';
 import { nativeLayouts } from '../../scripts/hologram/metal/fields.mjs';
@@ -375,7 +375,7 @@ test('supports preserve label text, status metadata, tap picking and compile cle
 
   for (const node of [cairns, stakes, dunesMesh, cliffsMesh]) {
     const prog = programFor(node);
-    const { source, ...layout } = compileProgram(prog);
+    const { source, ...layout } = compileProgram({ ...prog, writesDepth: writesDepth(node.material) });
     assert.ok(source.includes(prog.key + '_f'));
     drawStyle(node, layout);
     const packed = Function('return ' + nativeLayouts({ [prog.key]: layout }))()[prog.key];

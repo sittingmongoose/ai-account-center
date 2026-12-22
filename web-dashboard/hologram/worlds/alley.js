@@ -1,28 +1,36 @@
+import { prepareLayout, viewLocal } from './scene-view.js';
+import { scenicAnchor, scenicDepth, scenicProfile } from './scenic-depth.js';
 import * as THREE from 'three';
+import { defaults, displayWindow } from '../eye.js';
 import { scenery } from './scenery.js';
 import { lighting, streetLight } from './kyoto-light.js';
 import { reflections } from './mirror.js';
 import { artwork } from './artwork.js';
 import { architecture as materials } from './architecture.js';
-import { weather } from './kyoto-rain.js';
-import { rainChain } from './kyoto-site.js';
+import { rainLevel } from './kyoto-contact.js';
+import { lampUniforms, weather } from './kyoto-rain.js';
+import { rainChain, streetHeight, streetPoint } from './kyoto-site.js';
+import { instanceRange, layers, ownMaterial } from './crossing.js';
 
 const finish = `
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 `;
 
+const depthShift = '.64';
+const wetFilm = .07;
 const depth = `
-  gl_Position.z=mix(gl_Position.z,gl_Position.w,.64);
+  gl_Position.z=mix(gl_Position.z,gl_Position.w,${depthShift});
 `;
 
 const bend=53;
 const perspective=`
   uniform vec4 vista;
   vec4 street(vec3 p){
-    float recession=vista.z*max(0.,dot(p.xz,vista.xy)-vista.w);
-    p.xz+=vista.xy*(vista.w*recession);
-    return vec4(p,1.+recession);
+    float distanceBack=dot(p.xz,vista.xy);
+    p.xz+=vista.xy*(vista.w*distanceBack);
+    p.y*=vista.z>0. ? ${streetHeight} : 1.;
+    return vec4(p,1.+vista.z*distanceBack);
   }
 `;
 
@@ -80,7 +88,8 @@ function architecture(env) {
       vec3 v=normalize(viewer-p);
       float sky=max(0.,dot(n,vec3(-.42,.81,.4)));
       float rim=pow(1.-clamp(dot(v,n),0.,1.),3.);
-      float skyLight=exposure(p);
+      float skyLight=1.;
+      if(kind<1.5 || (kind>=3.5 && kind<5.5)) skyLight=exposure(p);
       float grainy=fleck((p.xz+p.y)*2.63).g;
       float temple=smoothstep(139.,155.,-p.z);
       if(kind<.5) skyLight*=1.-.72*temple;
@@ -271,7 +280,14 @@ function foothills(env) {
   env.add('Mist over Higashiyama',new THREE.Mesh(geometry,new THREE.ShaderMaterial({
     uniforms:env.uniforms,side:THREE.DoubleSide,
     vertexShader:perspective+`
+      ${scenicProfile}
       attribute vec3 ridge;
+      uniform vec4 horizon;
+      vec4 street(vec3 p,vec4 profile){
+        float shift=profile.z*max(0.,dot(p.xz,profile.xy)-profile.w);
+        p.xz+=profile.xy*(profile.w*shift);
+        return vec4(p,1.+shift);
+      }
       varying vec3 p,terrain;
       void main(){
         terrain=ridge;
@@ -280,7 +296,7 @@ function foothills(env) {
           float side=smoothstep(.36,.78,abs(p.x)/length(p.xz));
           p.xz*=1.-side*.53*(1.-ridge.y);
         }
-        gl_Position=projectionMatrix*modelViewMatrix*street(p);
+        gl_Position=projectionMatrix*modelViewMatrix*scenicPoint(street(p,horizon));
         gl_Position.z=mix(gl_Position.z,gl_Position.w,vista.z>0. ? .771 : .64);
       }
     `,
@@ -288,7 +304,7 @@ function foothills(env) {
       varying vec3 p,terrain;
       ${atmosphere}
       void main(){
-        if(dot(p.xz,viewer.xz)>0.) discard;
+        if(dot(p.xz,vista.z>0.?viewer.xz:-vista.xy)>0.) discard;
         vec2 uv=vec2(p.x+.37*p.z,p.y);
         float ridge=terrain.x;
         vec2 slope=normalize(p.xz)*(179.+ridge*87.+terrain.y*52.);
@@ -354,7 +370,8 @@ export function alley(kit,lights) {
   let seed=7531;
   const random=()=> (seed=seed*16807%2147483647)/2147483647;
   const viewer=new THREE.Vector3(-13,51,149);
-  const vista=new THREE.Vector4(0,-1,0,bend);
+  const vista=new THREE.Vector4(0,-1,0,0);
+  const horizon=new THREE.Vector4(0,-1,0,bend);
   function add(name,mesh,reflected=false) {
     mesh.name=name;
     mesh.raycast=()=>{};
@@ -363,54 +380,63 @@ export function alley(kit,lights) {
     kit.root.add(mesh);
     return mesh;
   }
-  const uniforms={viewer:{value:viewer},vista:{value:vista},clock:kit.phase.time,grain:{value:kit.textures?.acquire('grain') ?? null}};
+  function aloft(name,mesh,count) {
+    const part=new THREE.InstancedMesh(mesh.geometry,ownMaterial(mesh.material),0);
+    for(const placement of ['instanceMatrix','instanceColor']) part[placement]=instanceRange(mesh[placement],0,count);
+    Object.assign(part,{name,count,frustumCulled:false,raycast(){}});
+    Object.assign(part.userData,{light:true,crosses:true});
+    kit.prepareView?.(()=>{ part.visible=!displayWindow(kit.phase.config); });
+    mesh.add(part);
+  }
+  const uniforms={...scenicDepth(kit),court:{value:null},roofs:{value:null},viewer:{value:viewer},vista:{value:vista},horizon:{value:horizon},clock:kit.phase.time,grain:{value:kit.textures?.acquire('grain') ?? null}};
   const tint=kit.style==='holographic' ? 'cool' : 'warm';
-  const env={add,instances,tint,uniforms,lights,random,depth,atmosphere,finish,perspective,bend,light:streetLight(uniforms),glows:[]};
+  const env={add,aloft,instances,tint,uniforms,lights,random,depth,rainLevel,atmosphere,finish,perspective,bend,light:streetLight(uniforms),glows:[]};
   kit.weather=uniforms.relief.value;
+  Object.assign(kit.phase,{depthShift:Number(depthShift),ground:wetFilm});
   foothills(env);
   const batch=architecture(env);
   const [tower,temple]=artwork.merchantQuarter(batch,env);
   const [chainX,chainY,chainZ]=rainChain(-1,1);
   artwork.autumn(materials,batch,env);
-  weather(kit,env,lights);
+  const lamps=lampUniforms(kit,lights);
+  weather(kit,env,lamps);
+  kit.root.getObjectByName('Chochin haloes').renderOrder=layers.held;
   if(!tower.geometry.boundingBox) tower.geometry.computeBoundingBox();
   const bounds=tower.geometry.boundingBox;
   const finial=bounds.getCenter(new THREE.Vector3());
   finial.y=bounds.max.y;
   if(!temple.geometry.boundingBox) temple.geometry.computeBoundingBox();
   const grove=temple.geometry.boundingBox.getCenter(new THREE.Vector3());
-  const clip=new THREE.Matrix4(),tip=new THREE.Vector4(),pivot=new THREE.Vector4();
-  function frameTower(camera){
-    const distance=finial.x*vista.x+finial.z*vista.y;
-    if(distance<=bend) return;
-    tower.updateWorldMatrix(false,false);
-    const {config,reservedTop,passes}=kit.phase;
-    const seat=config?.tabletop && Number.isFinite(config.angle) && passes[0].farMm>0 && config.seat;
-    let rise,start,slope;
-    if(seat) {
-      const a=(config.angle-90)*Math.PI/180;
-      const y=seat.y+40,z=Math.max(100,seat.z-32);
-      const ceiling=passes[0].farMm-(reservedTop||0)-1.4;
-      const s=Math.sin(a),c=Math.cos(a);
-      pivot.set(0,z+ceiling*s,ceiling*c-y,-ceiling*(y*s+z*c)).applyMatrix4(clip.copy(tower.matrixWorld).transpose());
-      rise=pivot.dot(tip.copy(finial));
-      start=-pivot.w;
-      slope=-vista.x*pivot.x-vista.y*pivot.z;
-      if(rise<=(distance-bend)*vista.z*(start+slope*bend)) return;
-    } else {
-      clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse).multiply(tower.matrixWorld);
-      tip.copy(finial).applyMatrix4(clip);
-      pivot.set(bend*vista.x,0,bend*vista.y,1).applyMatrix4(clip);
-      const shift=(distance-bend)*vista.z;
-      const target=config?.tabletop ? .695 : .84;
-      const excess=(tip.y+pivot.y*shift)/(tip.w+pivot.w*shift)-target;
+  const distance=-finial.z;
+  const towerHeight=1.31;
+  function frameTower(){
+    const {config={},reservedTop,passes}=kit.phase;
+    const {nearMm,farMm}=passes[0];
+    const seated=config.tabletop||config.seat;
+    const manual=kit.phase.config ? null : passes[0].camera;
+    const y=(config.seat?.y??config.eyeY??manual?.position.y??defaults.eyeY)+(seated?40:0);
+    const z=Math.max(100,(config.seat?.z??config.eyeZ??manual?.position.z??defaults.eyeZ)-(seated?32:0));
+    const a=manual ? -manual.rotation.x : ((config.angle??defaults.angle)-90)*Math.PI/180;
+    const s=Math.sin(a),c=Math.cos(a);
+    const m=kit.root.matrixWorld.elements;
+    const height=towerHeight*finial.y*m[5];
+    let ceiling=farMm-(reservedTop||0)-1.4;
+    if(!seated){
+      const shift=(distance-bend)*horizon.z;
+      const top=m[13]+height/(1+shift);
+      const back=m[14]-m[5]*(distance+bend*shift)/(1+shift);
+      const projection=(top*z-back*y)/((y-top)*s+(z-back)*c);
+      const half=(farMm-nearMm)*.5;
+      const excess=(projection-nearMm)/half-1.84;
       if(excess<=0) return;
-      const limit=target+.13*excess/(.13+excess);
-      rise=tip.y-limit*tip.w;
-      start=limit*clip.elements[15]-clip.elements[13];
-      slope=(limit*pivot.w-pivot.y-start)/bend;
+      ceiling=nearMm+half*(1.84+.13*excess/(.13+excess));
     }
-    const limit=seat ? .026 : .0411;
+    const vertical=z+ceiling*s,forward=ceiling*c-y;
+    const start=ceiling*(y*s+z*c)-vertical*m[13]-forward*m[14];
+    const slope=forward*m[5];
+    const rise=vertical*height-slope*distance-start;
+    if(rise<=(distance-bend)*horizon.z*(start+slope*bend)) return;
+    const limit=seated ? .026 : .0411;
     const room=d=>(distance-d)*(start+slope*d);
     if(room(bend)*limit<rise){
       let lo=16,hi=bend;
@@ -419,36 +445,85 @@ export function alley(kit,lights) {
         if(room(d)*limit<rise) hi=d;
         else lo=d;
       }
-      vista.w=lo;
+      horizon.w=lo;
     }
-    const space=room(vista.w);
-    if(space>0) vista.z=THREE.MathUtils.clamp(rise/space,.0111,.0411);
+    const space=room(horizon.w);
+    if(space>0) horizon.z=THREE.MathUtils.clamp(rise/space,.0111,.0411);
+  }
+  const source=new THREE.Vector3();
+  const support=new THREE.Vector4(),base=new THREE.Vector3();
+  const corner=new THREE.Vector4(),glass=new THREE.Vector3(),fold=new THREE.Vector3();
+  function clearance(node){
+    const {config}=kit.phase,lift=uniforms.scenicLift.value;
+    const tilt=((config?.angle??defaults.angle)-90)*Math.PI/180;
+    const yaw=kit.root.rotation.y;
+    glass.set(Math.sin(yaw),-Math.tan(tilt),-Math.cos(yaw));
+    viewLocal(kit, fold.set(0,0,0));
+    const eye=lift.x*glass.x+lift.y*glass.y+lift.z*glass.z-lift.w*fold.dot(glass);
+    if(!(eye<0)) return 0;
+    const box=node.geometry.boundingBox;
+    let nearest=Infinity;
+    for(let i=0;i<8;i++){
+      const x=i&1?box.max.x:box.min.x,y=i&2?box.max.y:box.min.y,z=i&4?box.max.z:box.min.z;
+      const back=x*vista.x+z*vista.y;
+      corner.set(x+vista.x*vista.w*back,y*streetHeight,z+vista.y*vista.w*back,1+vista.z*back).applyMatrix4(node.matrix);
+      nearest=Math.min(nearest,(corner.x*glass.x+corner.y*glass.y+corner.z*glass.z)/corner.w-fold.dot(glass));
+    }
+    return nearest*lift.w/-eye;
+  }
+  function footing(node){
+    const box=node.geometry.boundingBox;
+    return box.getCenter(base).setY(box.min.y);
   }
   function locate(index,node,x,y,z,reach=1){
-    const recession=vista.z*Math.max(0,x*vista.x+z*vista.y-vista.w);
-    const scale=reach/(1+recession);
-    kit.soundAt(index,node,(x+vista.x*vista.w*recession)*scale,y*scale,(z+vista.y*vista.w*recession)*scale);
+    streetPoint(source.set(x,y,z).multiplyScalar(reach),vista);
+    kit.soundAt(index,node,source.x,source.y,source.z);
   }
-  kit.prepareView(eye=>{
-    viewer.copy(eye);
+  prepareLayout(kit,(eye,live)=>{
+    viewer.copy(live);
     const folded=kit.phase.folded;
     const yaw=folded ? kit.root.rotation.y : 0;
-    vista.set(Math.sin(yaw),-Math.cos(yaw),folded ? .0111 : 0,bend);
-    tower.scale.set(folded ? 1.46 : 1,folded ? 1.31 : 1,1);
-    tower.position.x=folded ? -2.8 : 0;
-    temple.scale.x=folded ? 1.48 : 1;
+    horizon.set(Math.sin(yaw),-Math.cos(yaw),folded ? .0111 : 0,bend);
     tower.frustumCulled=temple.frustumCulled=!folded;
+    if(folded && kit.phase.passes?.[0]?.farMm>0) frameTower();
+    const shift=horizon.z*(distance-horizon.w);
+    const viewOnly=folded&&!kit.phase.config;
+    const layout=viewOnly ? .0111*(distance-bend) : shift;
+    const slope=Math.min(0.00585,.56*layout/distance);
+    const size=(1+slope*distance)/(1+layout);
+    const advance=(1+(viewOnly?bend:horizon.w)*layout/distance)*size-1;
     const radius=Math.max(.01,Math.hypot(eye.x,eye.z));
-    const dx=folded?vista.x:-eye.x/radius,dz=folded?vista.y:-eye.z/radius;
+    const dx=folded?horizon.x:-eye.x/radius,dz=folded?horizon.y:-eye.z/radius;
+    vista.set(dx,dz,slope,advance);
+    function model(node,d,span,rise,x=0) {
+      if(!folded){
+        node.position.set(0,0,0);
+        node.scale.set(1,1,1);
+        node.userData.recession=1;
+        return;
+      }
+      node.position.set(x,0,0);
+      const t=horizon.z*(d-horizon.w);
+      const k=(1+slope*d)/(1+t);
+      const facing=THREE.MathUtils.smoothstep(-vista.y,.24,.84);
+      const depth=THREE.MathUtils.lerp(1,k*k/(1+advance),facing);
+      node.scale.set(span*k,rise*k/streetHeight,depth);
+      node.position.z=facing*(depth*d*(1+advance)/(1+slope*d)-(d+horizon.w*t)/(1+t));
+      node.updateMatrix();
+      const ground=footing(node);
+      const back=ground.x*vista.x+ground.z*vista.y;
+      support.set(ground.x+vista.x*advance*back,ground.y*streetHeight,ground.z+vista.y*advance*back,1+slope*back).applyMatrix4(node.matrix);
+      node.userData.recession=scenicAnchor(uniforms,node,support,clearance(node));
+    }
+    model(tower,distance,1.46,towerHeight,-2.8);
+    model(temple,-grove.z,1.48,1);
     tower.visible=dx*(finial.x*tower.scale.x+tower.position.x)+dz*finial.z>-32;
     const bearing=dx*grove.x*temple.scale.x+dz*grove.z;
     temple.visible=bearing>-32;
-    const camera=kit.phase.passes?.[0]?.camera;
-    if(folded && camera) frameTower(camera);
     if(kit.soundAt){
       locate(0,temple,grove.x,grove.y,grove.z,temple.visible ? 1 : -32/bearing);
       locate(1,kit.root,chainX,chainY,chainZ);
     }
   });
-  return {perspective,depth,vista:uniforms.vista};
+  return {perspective,depth,vista:uniforms.vista,add,uniforms,finish,light:env.light,lamps};
 }

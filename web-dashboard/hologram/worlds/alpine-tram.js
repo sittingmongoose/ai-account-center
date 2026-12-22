@@ -279,16 +279,24 @@ const fragmentShader = `
     sun = normalize(vec3(-.85, .36 + .05 * sunrise, .33 + .06 * sunrise));
     vec3 N = n, albedo = iron, emission = vec3(0.);
     float y = part.y, k = part.w, st = valley.x > -20. ? 1. : -1., a = abs(part.z) > .99 ? part.x : part.z,
-          wy = y * 3.1, roughness = .74, metallic = 0., ao = .85, shade = 1., snow = 0., cabinShade = 1.;
-    vec3 timber = cedar * (1.7 + .9 * hash(vec2(floor(a * .9), floor(wy))) + .4 * sin(wy * 10. + sin(a * 2.5))) *
-                  (1. - .4 * ramp(.43, .49, abs(fract(wy) - .5)));
-    if (k > .5 && (k < 1.5 || k > 3.5)) {
+          roughness = .74, metallic = 0., ao = .85, shade = 1., snow = 0., cabinShade = 1.;
+    bool terminal = k > .5 && k < 1.5;
+    bool stationDetail = k > 3.5, nonTimberDetail = k > 5.5;
+    bool shingles = terminal && n.y > .35 && y > .5;
+    vec3 timber = vec3(0.);
+    if ((terminal || stationDetail) && !shingles) {
+      if (!nonTimberDetail) {
+        float wy = y * 3.1;
+        timber = cedar * (1.7 + .9 * hash(vec2(floor(a * .9), floor(wy))) + .4 * sin(wy * 10. + sin(a * 2.5))) *
+                 (1. - .4 * ramp(.43, .49, abs(fract(wy) - .5)));
+      }
       vec3 ray = toCable(sun, st), belowCar = valley - tram.xyz + vec3(0., 2.82, 0.);
       vec2 sl = ray.xz / ray.y;
       vec2 d1 = abs(part.xz + sl * (.56 - y) - vec2(.65, 0.)) - vec2(2.93, 1.62),
            d2 = abs(part.xz + sl * (-4.58 - y) - vec2(-.14, 0.)) - vec2(2.02, 1.54);
       shade = 1. - .75 * ramp(.15, -.15, min(y < .55 ? max(d1.x, d1.y) : 1., y < -4.59 ? max(d2.x, d2.y) : 1.));
-      cabinShade = 1. - .68 * ramp(2., 1.1, length(belowCar.xz)) * ramp(1.3, .4, abs(belowCar.y + .9));
+      if (terminal)
+        cabinShade = 1. - .68 * ramp(2., 1.1, length(belowCar.xz)) * ramp(1.3, .4, abs(belowCar.y + .9));
       float tG = dot(-belowCar, sun);
       shade = min(shade, 1. - .82 * ramp(1.65, .95, length(belowCar + sun * max(0., tG))) * ramp(0., .5, tG));
     }
@@ -314,19 +322,19 @@ const fragmentShader = `
         albedo = iron * (.5 + 4. * spokes(p ? vec2(part.x + 2.16, y + .17) / .19
                                             : vec2(mod(part.x + .78, .39) - .195, y + .04) / .125,
                                           -tram.x * (p ? 4.4 * st : 5.2)));
-    } else if (k > 5.5) {
+    } else if (nonTimberDetail) {
       emission = part.x < -1.92 ? mix(amber * 1.5, vec3(.14, 2.1, .68),
                                       ramp(.04, .4, min(abs(tram.x - 7.65), abs(tram.x + 49.35))))
                                 : amber * 1.5 * (.95 + .05 * sin(clock * 2. + part.x * 4.));
       albedo *= 0.;
-    } else if (k > 3.5) {
+    } else if (stationDetail) {
       albedo = timber;
       ao = .55 + .45 * ramp(-4.6, -3., y);
       snow = ramp(k > 4.5 ? .35 : .65, .88, n.y) * (.55 + .45 * buildup) * step(-8.4, y);
-    } else if (k > .5 && k < 1.5) {
+    } else if (terminal) {
       albedo = timber;
       if (y > .075) {
-        if (n.y > .35 && y > .5) {
+        if (shingles) {
           float px = part.x - .62, sd = sign(px), sD = abs(px), c = sD * 4.6, row = floor(c),
                 cc = part.z * 3.8 + .5 * mod(row, 2.), fx = fract(cc) - .5, sc = fract(c) + .9 * fx * fx,
                 lp = fract(sc);
@@ -335,7 +343,6 @@ const fragmentShader = `
           ao = (.42 + .58 * ramp(0., .26, lp)) * (.74 + .26 * ramp(.49, .36, abs(fx))) *
                (1. - .45 * ramp(.3, 0., abs(sD - dl)));
           N = normalize(n + vec3(st * .958286, 0., -st * .285805) * (sd * .22 * ramp(.72, .98, lp)));
-          shade = 1.;
           snow = ramp(.18, 0., lp) * (.2 + .2 * buildup)
                + ramp(dl + .47, dl - .02, sD + .14 * sin(part.z * 5.2 + sD)) * (.41 + .3 * buildup);
         } else {

@@ -45,11 +45,14 @@ export function entrance(mesh,site) {
   const h = storey*1.18;
   const edge = depth*.478;
   const run = edge-front;
+  const overlap=depth*.014;
+  const tread=depth*.018;
   for (let i=0; i<5; i++) {
-    const d = run*(1-i*.16)+depth*.018;
-    mesh.box(x,i*baseY/5,front+d*.5-depth*.014,span*(1-i*.056),baseY/5,d,part.basalt,part.coping);
+    const d = run*(1-i*.16)+tread;
+    mesh.box(x,i*baseY/5,front+d*.5-overlap,span*(1-i*.056),baseY/5,d,part.basalt,part.coping);
   }
-  mesh.box(x,baseY,front+.06-depth*.052,span*.59,h,depth*.104,part.door,part.basalt);
+  const doorWidth=span*.59;
+  mesh.box(x,baseY,front+.06-depth*.052,doorWidth,h,depth*.104,part.door,part.basalt);
   mesh.box(x,baseY+h,front+run*.25,span,.11,run*1.55,part.bronze,part.coping,part.soffit);
   for (const sign of [-1,1]) {
     mesh.box(x+span*.43*sign,0,edge-.16,.14,baseY+h,.16,part.pier);
@@ -57,6 +60,7 @@ export function entrance(mesh,site) {
     mesh.box(x+span*.184*sign,baseY+h*.979,front+run*.52,span*.205,h*.019,.098,part.lantern);
     mesh.box(x+span*.048*sign,baseY+h*.24,front+.078,.034,h*.32,.051,part.bronze);
   }
+  return {x,edge:edge+tread-overlap,span,mullion:doorWidth*.25};
 }
 
 export function crown(mesh,site,height) {

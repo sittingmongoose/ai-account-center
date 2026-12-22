@@ -1,5 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { sculptureHeader, sculptureColumns, indexSize } from '../web-dashboard/hologram/worlds/sculpture-format.js';
 
 const tfjsOnly = {
   name: 'tfjs-only',
@@ -87,17 +88,24 @@ function atlas(root) {
   return '\nconst worldMaps=' + JSON.stringify(textures) + ';\nexport function aacWorldMap(name){return worldMaps[name]}\n';
 }
 
-const separateScenery = {
-  name: 'separate-scenery',
+const sculptureAssets = {
+  name: 'sculpture-assets',
   setup(build) {
-    build.onLoad({ filter: /[\\/]worlds[\\/]artwork\.js$/ }, () => ({
-      loader: 'js',
-      contents: 'export const artwork = {};',
-    }));
-    build.onLoad({ filter: /[\\/]worlds[\\/].*\.js$/ }, ({ path }) => {
-      const contents = readFileSync(path, 'utf8').replace(/`[^`]*`/g, literal =>
-        /\bvoid\s+main\s*\(/.test(literal) ? literal.replace(/^[ \t]+/gm, '') : literal);
-      return { loader: 'js', contents };
+    build.onLoad({ filter: /[\\/]worlds[\\/]sculptures[\\/][^\\/]+\.js$/ }, async ({ path }) => {
+      const assets = await import('data:text/javascript;base64,' + readFileSync(path, 'base64'));
+      const declarations = Object.entries(assets).map(([name, source]) => {
+        const bytes = Buffer.from(source, 'base64');
+        const { indices } = sculptureHeader(new DataView(bytes.buffer, bytes.byteOffset, bytes.length));
+        if (indices > bytes.length || (bytes.length - indices) % indexSize) throw Error('Invalid sculpture ' + name);
+        const columns = sculptureColumns(source, indices, false);
+        if (sculptureColumns(columns, indices, true) !== source) throw Error('Lossy sculpture ' + name);
+        const standalone = build.config.entrypoints.some(entry => realpathSync(entry) === path);
+        return `export const ${name} =${standalone ? '' : ' () =>'} sculptureColumns(${JSON.stringify(columns)}, ${indices}, true);`;
+      });
+      return {
+        loader: 'js',
+        contents: `import { sculptureColumns } from ${JSON.stringify(join(dirname(path), '..', 'sculpture-format.js'))};\n` + declarations.join('\n'),
+      };
     });
   },
 };
@@ -109,7 +117,7 @@ export async function bundle(root, entry) {
     format: 'esm',
     minify: true,
     metafile: true,
-    plugins: entry === 'landscapes.js' ? [tfjsOnly, separateScenery] : [tfjsOnly],
+    plugins: [tfjsOnly, sculptureAssets],
   });
   const inputs = Object.keys(result.metafile.inputs).map(path => path.replaceAll('\\', '/'));
   const outputs = Object.values(result.metafile.outputs);
@@ -122,14 +130,14 @@ export async function bundle(root, entry) {
   if (/\bWebAssembly\b|\.wasm\b/.test(source)) throw new Error('Unexpected runtime dependency in ' + entry);
   const notice = '/*! Includes long.js under Apache-2.0, modified to remove optional binary acceleration. See THIRD-PARTY-NOTICES.txt. */\n';
   if (entry === 'detector.js') return notice + source + modelExport(root);
-  if (entry === 'worlds/artwork.js' || entry.startsWith('../tests/')) return source + atlas(root);
+  if (entry === 'scenery.js' || entry === 'worlds/artwork.js' || entry.startsWith('../tests/')) return source + atlas(root);
   return source;
 }
 
 export async function presentation(root) {
   const hologram = await bundle(root, 'index.js');
   const landscapes = await bundle(root, 'landscapes.js');
-  const scenery = await bundle(root, 'worlds/artwork.js');
+  const scenery = await bundle(root, 'scenery.js');
   const acoustics = await bundle(root, 'audio.js');
   return { hologram, landscapes, scenery, acoustics };
 }

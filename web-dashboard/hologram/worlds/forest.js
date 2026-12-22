@@ -1,9 +1,11 @@
 import { boughClearance } from './lift-clock.js';
 import { cabinX, cabinZ, clearance } from './snow-clearing.js';
+import { noiseCorners } from './alpine-optics.js';
 
 const tau = 2 * Math.PI;
 
-export function planting(random,ground) {
+export function planting(random,terrain) {
+  const ground = terrain.timberline ?? terrain;
   const trees = [];
   function plant(x,z,h,detail) {
     if (Math.hypot(x-cabinX,z-cabinZ)<6 || (z>21 && z<36 && Math.abs(x-cabinX+.96*(z-22))<2.6)) return;
@@ -135,21 +137,26 @@ export function spruce(material) {
     varying vec3 p, n, view;
     varying vec4 finish;
     varying float shade;
-    float seed(vec2 q){vec3 r=fract(q.xyx*vec3(.1031,.103,.0973));r+=dot(r,r.yzx+33.33);return fract((r.x+r.y)*r.z);}
-    float val(vec2 q){vec2 g=floor(q),t=smoothstep(0.,1.,fract(q));return mix(mix(seed(g),seed(g+vec2(1,0)),t.x),mix(seed(g+vec2(0,1)),seed(g+1.),t.x),t.y);}
+    ${noiseCorners}
+    float val(vec2 q){return interpolateNoise(floor(q),smoothstep(0.,1.,fract(q)));}
     void main(){
-      vec3 sun=normalize(vec3(-.85,.36+.05*sunrise,.33+.06*sunrise)),gN=normalize(n+vec3(0,.0001,0)),V=normalize(view),c;
+      vec3 sun=normalize(vec3(-.85,.36+.05*sunrise,.33+.06*sunrise)),gN=normalize(n+vec3(0,.0001,0)),c;
       float fw=length(fwidth(vec2(clamp((finish.r-.01)*50.,0.,1.2),finish.g*28.5714)));
   if(finish.g<finish.r){
         c=finish.rgb*(.86+.14*sin(p.y*14.+2.4*sin(p.x*5.+p.z*5.)))*(vec3(.32,.48,.82)+max(dot(gN,sun),0.)*vec3(1.22,.72,.38));
       }else{
         float u=clamp((finish.r-.01)*50.,0.,1.2),v=(finish.g-.07)*28.5714,dt=floor(finish.b),sp=fract(finish.b)*20.,br=sp*5.85,sw=abs(v);
         float lod=clamp(log2(max(fw*42.,1.)),0.,4.),fd=1.-smoothstep(.03,.24,fw);
-        float cl=val(vec2(u*4.6+.6*v,3.5*v+br)),sg=mix(.5,val(vec2(u*11.5-3.2*sw,8.2*v+br*1.7)),fd);
-        float sh=.5+.5*sin(26.*(u-.32*sw+.07*cl)+br+1.3*sin(5.2*v)),nd=.5+.5*fd*sin(68.*(u-.46*sw)+4.5*cl+br);
+        float cl=val(vec2(u*4.6+.6*v,3.5*v+br)),sg=.5,fine=0.;
+        if(fd>0.){
+          sg=mix(.5,val(vec2(u*11.5-3.2*sw,8.2*v+br*1.7)),fd);
+          fine=sin(68.*(u-.46*sw)+4.5*cl+br);
+        }
+        float sh=.5+.5*sin(26.*(u-.32*sw+.07*cl)+br+1.3*sin(5.2*v)),nd=.5+.5*fd*fine;
         float hb=smoothstep(.14,.34,u),ld=finish.a+.11*buildup+.30*(cl-.5)+.15*(sh-.5)+.072*(sg-.5),mt=smoothstep(.27,.55,ld);
         float pl=(.19*(sh-.5)+.16*(cl-.5)+.11*fd*(nd-.5))*hb;
         if(hb>.02&&(sw>(dt>1.5?.88:.78)*(1.02-.68*max(0.,u-.38))+pl+.07*mt+.025*lod||u+pl*.55>.97+.012*lod))discard;
+        vec3 V=normalize(view);
         float topFace=smoothstep(-.18,.22,dot(gN,V)),ts=mt*(.18+.82*topFace);
         vec3 dm=normalize(mix(gN,normalize(vec3(gN.x*.62,max(gN.y,.34)+.52*ts+.22*(1.-sw),gN.z*.62)),.44)+vec3(.14*(cl-.5),.08*(sh-.5),.14*(sg-.5))*fd);
         float ao=clamp(shade,.24,1.),sv=smoothstep(.22,.86,shade),nl=dot(dm,sun),lt=smoothstep(-.08,.92,nl+.14*(cl-.5))*sv,wr=smoothstep(-.38,.42,nl)*(1.-lt)*sv;

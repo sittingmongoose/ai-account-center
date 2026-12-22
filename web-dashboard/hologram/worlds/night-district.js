@@ -1,3 +1,8 @@
+import { prepareLayout } from './scene-view.js';
+import { wardFalloff, wardStart } from './city-depth.js';
+import { shaderFloat } from './motion-phase.js';
+import { scenicDepth, scenicProfile } from './scenic-depth.js';
+import { markChanged } from './changed-range.js';
 const bearings=128;
 export const cityStride=bearings+3;
 
@@ -33,15 +38,11 @@ export function cityFaces(geometry,sites) {
   return [order,cuts];
 }
 
-export function cityBlock(x,z,eye,sin,cos,q) {
-  const back=x*sin-z*cos;
-  if(Math.abs(back-47)<8) return -1;
-  const k=back>47?q:0;
-  const dx=eye.x-x-(x-47*sin)*k;
-  const dz=eye.z-z-(z+47*cos)*k;
+export function cityBlock(x,z,eye,grow) {
+  const dx=eye.x-x, dz=eye.z-z;
   const r=dx*dx+dz*dz;
-  if(r<4096*(1+k)*(1+k)) return -1;
-  return heading(dx,dz)+(r<16641*(1+k)*(1+k)?bearings:0);
+  if(r<4096*grow*grow) return -1;
+  return heading(dx,dz)+(r<16641*grow*grow?bearings:0);
 }
 
 function cityRange(_,scene,camera) {
@@ -54,61 +55,81 @@ function cityRange(_,scene,camera) {
 export function drawCity(lots,mesh,order,cuts,overhead) {
   const {geometry}=mesh, target=geometry.index.array;
   let cursor=0;
-  function emit(start,end) {
-    if(end<=start) return;
-    target.set(order.subarray(start,end),cursor);
-    cursor+=end-start;
+  function section(start,end) {
+    return end>start ? order.subarray(start,end) : null;
   }
-  for(const lot of lots) if(lot.visible && lot.heading>=0) {
-    const start=lot.walls[0];
-    emit(start,start+cuts[lot.bin+1]);
+  function emit(indices) {
+    if(!indices) return;
+    target.set(indices,cursor);
+    cursor+=indices.length;
+  }
+  for(const lot of lots) if(lot.visible) {
+    const b=lot.bin, walls=lot.walls, start=walls[0];
+    let faces=lot.faces;
+    if(!faces || faces.order!==order || faces.cuts!==cuts) {
+      faces=lot.faces={
+        order,cuts,
+        roof:section(start,start+cuts[b+1]),
+        trim:section(start+cuts[b+1],start+cuts[b+2]),
+        base:section(start+cuts[b+cityStride-1],walls[1]),
+        detail:section(walls[1],walls[2]),
+        regular:section(start,walls[1]),
+        complete:section(start,walls[2]),
+      };
+    }
+    if(lot.heading<0) continue;
+    emit(faces.roof);
+    if(faces.heading===lot.heading) continue;
+    faces.heading=lot.heading;
+    const spread=lot.heading<bearings?34:36;
+    const first=(lot.heading-spread)&(bearings-1), last=(lot.heading+spread)&(bearings-1);
+    const wraps=first>last;
+    faces.front=section(start+cuts[b+2+(wraps?0:first)],start+cuts[b+3+last]);
+    faces.wrapped=wraps ? section(start+cuts[b+2+first],start+cuts[b+cityStride-1]) : null;
   }
   const roof=cursor;
   for(const lot of lots) if(lot.visible) {
-    const [start,regular,near]=lot.walls;
+    const faces=lot.faces;
     if(lot.heading<0) {
-      emit(start,lot.inspect?near:regular);
+      emit(lot.inspect?faces.complete:faces.regular);
       continue;
     }
-    const b=lot.bin;
-    const spread=lot.heading<bearings?34:36;
-    const first=(lot.heading-spread)&127, last=(lot.heading+spread)&127;
-    emit(start+cuts[b+1],start+cuts[b+2]);
-    if(first<=last) emit(start+cuts[b+2+first],start+cuts[b+3+last]);
-    else {
-      emit(start+cuts[b+2],start+cuts[b+3+last]);
-      emit(start+cuts[b+2+first],start+cuts[b+cityStride-1]);
-    }
-    if(lot.inspect) emit(regular,near);
+    emit(faces.trim);
+    emit(faces.front);
+    emit(faces.wrapped);
+    if(lot.inspect) emit(faces.detail);
   }
   const street=cursor;
-  for(const lot of lots) if(lot.visible && lot.heading>=0) {
-    emit(lot.walls[0]+cuts[lot.bin+cityStride-1],lot.walls[1]);
-  }
+  for(const lot of lots) if(lot.visible && lot.heading>=0) emit(lot.faces.base);
   const visible=overhead?street:cursor;
   geometry.setDrawRange(0,visible);
   geometry.userData.roof=roof;
   geometry.userData.end=cursor;
   geometry.userData.street=visible;
   mesh.onBeforeRender=cityRange;
-  geometry.index.clearUpdateRanges();
-  geometry.index.addUpdateRange(0,cursor);
-  geometry.index.needsUpdate=true;
+  markChanged(geometry.index,0,cursor);
 }
 
 export const recession=`
-  vec3 ward(vec3 point) {
+  vec3 wardAt(vec3 point,vec2 ground) {
     vec2 axis=-normalize(vec2(modelMatrix[0].z,modelMatrix[2].z));
-    float virtualDepth=max(.0,dot(point.xz,axis)-47.);
-    float flatten=1./(1.+.0134*virtualDepth);
-    point.xz=mix(47.*axis,point.xz,flatten);
+    float virtualDepth=max(.0,dot(ground,axis)-${wardStart}.);
+    float flatten=1./(1.+${shaderFloat(wardFalloff)}*virtualDepth);
+    point.xz=mix(${wardStart}.*axis,point.xz,flatten);
     point.y*=flatten;
     return point;
+  }
+  vec3 ward(vec3 point) {
+    return wardAt(point,point.xz);
+  }
+  vec4 lotAnchor(vec2 ground) {
+    return vec4(wardAt(vec3(ground.x,0.,ground.y),ground),1.);
   }
 `;
 
 function blocks(THREE){
-  const positions=[],units=[],ids=[],indices=[];
+  const positions=[],units=[],ids=[],indices=[],sites=[];
+  let anchorX,anchorZ;
   let seed=4058;
   const random=()=> (seed=seed*16807%2147483647)/2147483647;
   function solid(x,z,w,d,y,h,lot,type,slope=1){
@@ -122,6 +143,7 @@ function blocks(THREE){
         positions.push(x+dx,y+(i>1||side===4?h:0),z+dz);
         units.push(i===1||i===2 ? width : 0,i>1 ? height : 0,width,height);
         ids.push(lot,side,type);
+        sites.push(anchorX,anchorZ);
       }
       indices.push(start,start+1,start+2,start,start+2,start+3);
     }
@@ -140,6 +162,8 @@ function blocks(THREE){
     const cluster=.57+.43*Math.pow(Math.abs(Math.sin(Math.atan2(z,x)*5+1.57)),3);
     const h=5.5+cluster*(19.3*tower*tower+3.7*random());
     const lot=Math.floor(random()*711);
+    anchorX=x;
+    anchorZ=z;
     solid(x,z,w,d,-.1,h+.1,lot,0);
     if(tower>.72){
       const n=lot%3,step=h*.115;
@@ -151,31 +175,34 @@ function blocks(THREE){
   const geometry=new THREE.BufferGeometry();
   geometry.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
   geometry.setAttribute('lot',new THREE.Float32BufferAttribute(ids,3));
+  geometry.setAttribute('lotSite',new THREE.Float32BufferAttribute(sites,2));
   geometry.setAttribute('cell',new THREE.Float32BufferAttribute(units,4));
   geometry.setIndex(indices);
   return geometry;
 }
 
 export function borough(THREE,kit){
-  const viewer=new THREE.Vector3();
+  const viewer=new THREE.Vector3(),reference=new THREE.Vector3();
   const material=new THREE.ShaderMaterial({
-    uniforms:{viewer:{value:viewer},seconds:kit.phase.time},
+    uniforms:{...scenicDepth(kit),viewer:{value:viewer},seconds:kit.phase.time},
     vertexShader:`
       ${recession}
+      ${scenicProfile}
       uniform vec3 viewer;
       attribute vec4 cell;
       attribute vec3 lot;
+      attribute vec2 lotSite;
       varying vec3 id;
       varying vec4 surface;
       varying float distanceToCourt;
       void main(){
         vec3 point=position;
-        float back=dot(-viewer.xz/max(.01,length(viewer.xz)),point.xz);
+        float back=dot(-viewer.xz/max(.01,length(viewer.xz)),lotSite);
         point.y=mix(-1.,point.y,smoothstep(-12.,68.,back));
         id=lot;
         surface=cell;
         distanceToCourt=length(point.xz);
-        gl_Position=projectionMatrix*modelViewMatrix*vec4(ward(point),1.);
+        gl_Position=projectionMatrix*modelViewMatrix*(vec4(wardAt(point,lotSite),1.)+scenicOffset(lotAnchor(lotSite)));
       }
     `,
     fragmentShader:`
@@ -191,7 +218,7 @@ export function borough(THREE,kit){
       void main(){
         float lot=floor(id.x+.5);
         float side=floor(id.y+.5);
-        vec2 local=surface.xy;
+        vec2 local=clamp(surface.xy,vec2(0.),surface.zw);
         vec2 edge=min(local,surface.zw-local);
         float r=hash(vec2(lot,.37));
         vec3 stone=mix(vec3(.056,.032,.029),vec3(.027,.056,.098),r);
@@ -230,14 +257,19 @@ export function borough(THREE,kit){
   mesh.userData.light=true;
   mesh.raycast=()=>{};
   kit.root.add(mesh);
-  kit.prepareView(eye=>{
+  prepareLayout(kit,eye=>{
     const {folded,config,closeup}=kit.phase;
     const yaw=kit.root.rotation.y;
     if(folded && config?.tabletop) {
       viewer.set(-Math.sin(yaw),0,Math.cos(yaw));
-      if(closeup) viewer.multiplyScalar(Math.hypot(eye.x,eye.z)).lerp(eye,closeup);
+      if(closeup) {
+        const seat=config.seat;
+        if(seat) eye=kit.root.worldToLocal(reference.set(seat.x??0,seat.y,seat.z));
+        viewer.multiplyScalar(Math.hypot(eye.x,eye.z)).lerp(eye,closeup);
+      }
     } else viewer.copy(eye);
   });
+  return mesh.geometry;
 }
 
 export function skylineSigns(THREE) {
@@ -369,19 +401,19 @@ export function nameplate(THREE,aspect=1.8) {
 }
 
 export const network=`
-  vec3 marquee(vec2 p,vec4 tower,float aa,vec2 rough) {
+  vec3 marquee(vec2 p,vec4 tower,vec3 landing,float aa,vec2 rough) {
     vec2 r=p-tower.xy;
     r.x-=tower.w;
-    float depth=r.y-4.74;
+    float depth=r.y-landing.y;
     if(depth<-.32||depth>7.2||abs(r.x)>5.1) return vec3(0.);
     float t=depth/7.2;
     float x=abs(r.x+rough.x*.42*t);
     float spread=1.+.65*t;
-    float bar=abs(x/spread-.99);
+    float bar=abs(x/spread-landing.z);
     float shade=smoothstep(.05,.1+aa,bar);
     float falloff=1.-smoothstep(.3,1.,t);
     float light=(1.-smoothstep(1.63,2.36,x/spread))*falloff*(.27+.73*shade);
-    float seam=abs(x-2.53);
+    float seam=abs(x-.5*landing.x);
     float trim=1.-smoothstep(.01,.061+aa,seam);
     float line=abs(fract(r.y*1.66)-.5);
     float puddle=exp(-2.2*seam-.45*depth);
@@ -391,33 +423,97 @@ export const network=`
     return gold*(light*(.31+.49*tower.z)+.49*wash+stepLight)*falloff*smoothstep(-.32,.06,depth);
   }
 
-  vec3 sideStreets(vec2 p,float t,vec2 rough,float footprint){
-    vec2 offset=vec2(floor(p.y/36.),floor((p.x+6.)/48.));
-    vec2 block=(p+vec2(0.,3.4)+.37*rough+vec2(sin(offset.x*2.81),cos(offset.y*1.7))*2.3)/12.;
-    vec2 curb=(fract(block+.5)-.5)*12.;
-    float across=step(abs(curb.y),abs(curb.x));
-    float d=mix(curb.x,curb.y,across);
-    float along=mix(p.y,p.x,across);
-    float lane=1.-smoothstep(.89,1.22,abs(d));
-    vec3 tile=hash(floor(block));
-    vec3 road=mix(vec3(.035,.054,.085),vec3(.009,.016,.032),.31+.57*lane);
-    road*=.75+.52*tile.r+.3*rough.y;
-    float curbside=abs(abs(d)-1.05);
-    float edge=exp(-9.*curbside);
-    float bulb=abs(fract(along*.16666+floor(block.x+block.y)*.37)-.5)*6.;
+  vec3 blockLamps(vec2 street,float row,float t,vec2 rough) {
+    float walk=abs(street.x);
+    float side=step(0.,street.x);
+    float curbside=abs(walk-1.05);
+    float band=street.y/6.+row*.37;
+    float bulb=abs(fract(band)-.5)*6.;
+    vec3 tile=hash(vec2(row*2.+side,floor(band)));
+    float receiver=smoothstep(.0,.36,walk)*(1.-smoothstep(2.15,3.12,walk))*(1.-smoothstep(2.36,3.,bulb));
     vec3 lamps=mix(vec3(.94,.34,.086),vec3(.23,.48,1.),step(.76,tile.b));
     float pool=exp(-1.03*bulb-1.75*curbside);
-    road+=lamps*(.058*pool+.008*edge)*(.75+rough.y)*(.43+.92*tile.x);
-    float ripple=.41*rough.x+.13*sin(15.*d+t+rough.y);
-    road+=lamps*exp(-3.5*bulb-6.*abs(curbside+ripple))*(.035+.21*tile.g)*smoothstep(.3,.69,tile.x+rough.y);
-    float head=step(.0,d);
-    float drive=along+t*(1.-2.*head)*(3.4+across*.83)+mix(floor(block.x),floor(block.y),across)*2.63;
-    float cars=abs(fract(drive*.058+.27*head)-.45)*17.24;
-    vec3 lamp=mix(vec3(1.,.045,.003),vec3(.67,.83,1.),head);
-    road+=lamp*exp(-1.75*cars-5.1*abs(abs(d)-.46))*lane*.34;
-    float zebra=1.-smoothstep(.064,.076+footprint,abs(fract(along*2.2)-.5)*.45);
-    road+=vec3(.027,.036,.046)*zebra*lane*smoothstep(1.,1.35,max(abs(curb.x),abs(curb.y)))*(1.-smoothstep(1.7,1.91,max(abs(curb.x),abs(curb.y))));
-    return road;
+    float ripple=.41*rough.x+.13*sin(15.*street.x+t+rough.y);
+    float glint=exp(-3.5*bulb-6.*abs(curbside+ripple))*(.035+.21*tile.g)*smoothstep(.3,.69,tile.x+rough.y);
+    return lamps*(.058*pool*(.75+rough.y)*(.43+.92*tile.x)+glint)*receiver;
+  }
+
+  vec3 saloon(vec2 car,float paint,float filterSize){
+    float rx=abs(car.x), ry=abs(car.y+.08);
+    vec3 body=mix(vec3(.085,.206,.236),vec3(.374,.114,.044),smoothstep(.22,.25,paint));
+    body=mix(body,vec3(.37,.422,.454),smoothstep(.5,.56,paint));
+    body=mix(body,vec3(.36,.201,.043),smoothstep(.77,.8,paint));
+    float f=clamp(filterSize,.035,.42);
+    float glazing=(1.-smoothstep(.72-f,.72+f,ry))*(1.-smoothstep(.82-f,.82+f,rx+.26*max(0.,ry-.42)));
+    float crown=(1.-smoothstep(.33-f,.33+f,ry))*(1.-smoothstep(.69-f,.69+f,rx));
+    vec3 pane=mix(vec3(.009,.019,.041),vec3(.069,.104,.162),smoothstep(-.54,.61,car.y));
+    vec3 enamel=body*(1.-.68*rx*rx)*(.54+.18*car.y);
+    enamel=mix(enamel,pane,glazing);
+    enamel=mix(enamel,body*(.91-.32*rx),crown);
+    float bead=1.-smoothstep(.065,.105+f,abs(rx-.92));
+    float edge=1.-smoothstep(.0,.076+f,abs(ry-.69));
+    enamel+=vec3(.19,.165,.103)*(bead+.93*glazing*edge)*(.1/(.1+f));
+    return max(enamel,vec3(0.));
+  }
+
+  vec4 blockCars(vec2 street,float row,float t,float speed,float footprint) {
+    float lane=abs(street.x);
+    float side=step(0.,street.x);
+    float along=street.y+t*(1.-2.*side)*speed+row*2.63;
+    float center=(fract(along*.058+.27*side)-.5)/.058;
+    float gap=abs(lane-.46);
+    float axle=center*(2.*side-1.);
+    float beam=exp(-3.*abs(axle-.62));
+    float tail=exp(-4.*abs(axle+.62));
+    float f=min(.34,footprint);
+    vec2 local=vec2((lane-.46)/.226,axle/.614);
+    float roundoff=.07*smoothstep(.35,.64,abs(axle));
+    float hull=(1.-smoothstep(.557-f,.633+f,abs(axle)))*(1.-smoothstep(.208-f,.244+f,gap+roundoff));
+    float road=smoothstep(.0,.18,lane)*(1.-smoothstep(.89,1.22,lane));
+    vec3 bulbs=(vec3(.67,.83,1.)*beam+vec3(1.,.045,.003)*tail*.67)*.34*exp(-5.1*gap);
+    if(hull>.0){
+      float coat=fract(floor(along*.058+.27*side)*.61803+row*.2121+.53*side);
+      bulbs+=saloon(local,coat,footprint/.226)*hull*.74;
+    }
+    return vec4(bulbs,hull)*road*(1.-smoothstep(5.,8.,abs(center)));
+  }
+
+  vec2 streetCoverage(float district,float framing,float lane){
+    float pavement=smoothstep(0.,.5,district);
+    float traffic=smoothstep(.5,1.,district);
+    return vec2(mix(district*framing,pavement,lane),traffic);
+  }
+
+  vec3 sideStreets(vec2 p,float t,vec2 rough,float footprint,vec3 surface,float district,float framing){
+    vec2 offset=vec2(p.y/36.,(p.x+6.)/48.);
+    vec2 block=(p+vec2(0.,3.4)+vec2(sin(offset.x*2.81),cos(offset.y*1.7))*2.3)/12.;
+    vec2 row=floor(block+.5);
+    vec2 curb=(block-row)*12.;
+    float d=min(abs(curb.x),abs(curb.y));
+    float lane=1.-smoothstep(.89,1.22,d);
+    vec2 cover=streetCoverage(district,framing,lane);
+    vec2 phase=abs(fract(block)-.5)*2.;
+    float lot=hash(floor(block)).r-.5;
+    float tile=1.+.52*lot*(1.-smoothstep(.57,.88,max(phase.x,phase.y)));
+    vec3 road=mix(vec3(.035,.054,.085),vec3(.009,.016,.032),.31+.57*lane);
+    road*=tile+.3*rough.y;
+    if(d<3.12) {
+      float edge=exp(-9.*abs(d-1.05));
+      road+=vec3(.007,.003,.001)*edge;
+      if(abs(curb.x)<3.12) road+=blockLamps(vec2(curb.x,p.y),row.x,t,rough);
+      if(abs(curb.y)<3.12) road+=blockLamps(vec2(curb.y,p.x),row.y,t,rough);
+    }
+    if(lane>0.) {
+      vec2 bands=abs(fract(p*2.2)-.5)*.45;
+      float zebra=1.-smoothstep(.064,.076+footprint,mix(bands.x,bands.y,smoothstep(.89,1.22,abs(curb.y))));
+      float corner=max(abs(curb.x),abs(curb.y));
+      road+=vec3(.027,.036,.046)*zebra*lane*smoothstep(1.,1.35,corner)*(1.-smoothstep(1.7,1.91,corner));
+      vec4 cars=vec4(0.);
+      if(abs(curb.x)<1.22) cars+=blockCars(vec2(curb.x,p.y),row.x,t,3.4,footprint);
+      if(abs(curb.y)<1.22) cars+=blockCars(vec2(curb.y,p.x),row.y,t,4.23,footprint);
+      road=road*(1.-.92*min(1.,cars.a)*cover.y)+cars.rgb*(framing*cover.y);
+    }
+    return mix(surface,road,cover.x);
   }
 `;
 

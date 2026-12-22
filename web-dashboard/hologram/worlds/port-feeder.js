@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import { surface } from './port-light.js';
 import { beam as waterBeam, ribs, outbound } from './port-current.js';
-export { anchorage } from './port-current.js';
 
 const bone = 0xf9e4c1, blue = 0x123349, boot = 0xbc3519, deck = 0x4b6962, black = 0x14212a;
 const sodium = new THREE.Color(4.8,2.42,.88);
@@ -182,5 +181,6 @@ export function feeder(batch) {
   const ship = mount('Strait feeder');
   ship.position.set(11.5,0,31.21);
   ship.rotation.y = .153;
+  ship.userData.roams = true;
   return ship;
 }

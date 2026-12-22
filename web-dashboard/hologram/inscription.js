@@ -3,7 +3,8 @@ import * as THREE from 'three';
 export function caption(text, width, height, options = {}) {
   const { color = '#f0f7ff', background, size = 0.71, weight = 580, align = 'center', mono = false } = options;
   const canvas = document.createElement('canvas');
-  const lines = String(text).slice(0, 1024).split(/\r\n?|\n/u, 12);
+  const raw = String(text).slice(0, 1024);
+  const lines = raw.indexOf('\n') === -1 && raw.indexOf('\r') === -1 ? [raw] : raw.split(/\r\n?|\n/u, 12);
   const rows = lines.length + (options.secondary ? 1 : 0);
   const w = canvas.width = Math.max(64, Math.min(2048, Math.round(144 * rows * width / height)));
   const h = canvas.height = Math.max(rows, Math.min(2048, Math.round(w * height / width)));
@@ -21,7 +22,7 @@ export function caption(text, width, height, options = {}) {
   ctx.textAlign = align;
   ctx.textBaseline = 'middle';
   const face = mono ? 'ui-monospace, "SF Mono", monospace' : '"Instrument Sans", -apple-system, system-ui, sans-serif';
-  const font = n => weight + ' ' + Math.round(n) + 'px ' + face;
+  const font = n => weight + ' ' + Math.max(1, Math.floor(n)) + 'px ' + face;
   const fit = w - 2 * inset;
   const x = align === 'left' ? inset : align === 'right' ? w - inset : w / 2;
   if (options.shadow) {
@@ -40,14 +41,20 @@ export function caption(text, width, height, options = {}) {
     const secondary = i === lines.length;
     const shrink = secondary || options.fit;
     const pixels = Math.round((secondary ? .85 : size) * lineHeight);
-    let word = Array.from(secondary ? String(options.secondary) : lines[i]).slice(0, 180).join('');
+    const source = secondary ? String(options.secondary) : lines[i];
+    let word = source.length <= 180 ? source : Array.from(source).slice(0, 180).join('');
     ctx.font = font(pixels);
     const scale = Math.min(1, fit / Math.max(1, ctx.measureText(word).width));
-    ctx.font = font(shrink ? Math.max(1, Math.floor(pixels * scale)) : pixels * Math.max(.62, scale));
+    ctx.font = font(pixels * (shrink ? scale : Math.max(.62, scale)));
     if (!shrink && ctx.measureText(word).width > fit) {
       const letters = Array.from(word);
-      while (letters.length && ctx.measureText(letters.join('') + '…').width > fit) letters.pop();
-      word = letters.join('') + '…';
+      let low = 0, high = letters.length;
+      while (low < high) {
+        const mid = (low + high + 1) >> 1;
+        if (ctx.measureText(letters.slice(0, mid).join('') + '…').width <= fit) low = mid;
+        else high = mid - 1;
+      }
+      word = letters.slice(0, low).join('') + '…';
     }
     const y = lineHeight * (i + (secondary ? .47 : .53));
     if (secondary) ctx.fillStyle = options.secondaryColor || color;
@@ -63,7 +70,11 @@ export function caption(text, width, height, options = {}) {
   const material = new THREE.MeshBasicMaterial({
     map, transparent: true, depthWrite: false, toneMapped: false,
   });
-  const display = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material);
+  const geometry = new THREE.PlaneGeometry(width, height);
+  const hw = width * .5, hh = height * .5;
+  geometry.boundingBox = new THREE.Box3(new THREE.Vector3(-hw, -hh, 0), new THREE.Vector3(hw, hh, 0));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), Math.hypot(hw, hh));
+  const display = new THREE.Mesh(geometry, material);
   display.userData.text = text;
   if (options.secondary) display.userData.secondary=options.secondary;
   return display;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { measureBounds } from '../subject.js';
 
 export const turn = Math.PI * 2;
 export const polar = (a, r, y) => [r * Math.sin(a), y, -r * Math.cos(a)];
@@ -136,8 +137,9 @@ export function island(kit, arcs, material) {
     arc.endVertex = buffer.positions.length / 3;
   }
   const rock = buffer.mesh(kit,material,'Caldera');
+  rock.userData.crosses = rock.userData.wades = true;
   const geo = rock.geometry;
-  geo.computeBoundingBox();
+  measureBounds(geo);
   geo.computeBoundingSphere();
   const { position, edges, surface } = geo.attributes;
   kit.onSelection?.(id=>{

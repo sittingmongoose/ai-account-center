@@ -1,3 +1,8 @@
+import { firstSwell, followingSwell, wavePeriod } from './coast-clock.js';
+import { shaderFloat } from './motion-phase.js';
+
+export const impact = [11.21,-6.62];
+
 const lighting = `
   uniform float daylight, twilight, sweepAngle, reveal;
   uniform vec3 sun, viewer, reefScale, reefOrigin;
@@ -302,6 +307,45 @@ const dropFragment = lighting+`
     gl_FragColor = vec4(color,alpha*bead.w*reveal);
 `+output;
 
+const flungMove = `
+  uniform float seconds;
+  uniform vec2 impacts;
+  uniform float reveal;
+  varying vec3 p;
+  vec3 flungFrom(vec3 fate,float side){
+    return vec3(${impact[0]}+1.6*side,.5,${impact[1]}+1.9*(fate.x-.5));
+  }
+  vec3 flungSpeed(vec3 fate,vec3 from,float hang){
+    return vec3((mix(-34.,45.,fate.x)-from.x)/hang,4.905*hang,(mix(4.,58.,fate.y)-from.z)/hang);
+  }
+  Mote launch(){
+    float later=step(.62,seed.x),delay=.05+.42*seed.y*seed.y;
+    float age=mix(impacts.x,impacts.y,later)-delay;
+    float swell=floor((seconds+mix(${shaderFloat(firstSwell)},${shaderFloat(followingSwell)},later))/${shaderFloat(wavePeriod)});
+    vec3 fate=chance(vec2(seed.z*271.+later*7.,swell));
+    float hang=1.25+1.95*sqrt(fate.z);
+    vec3 from=flungFrom(fate,seed.w-.5),speed=flungSpeed(fate,from,hang);
+    float t=clamp(age,0.,hang);
+    p=from+t*(speed-vec3(0.,4.905*t,0.));
+    vec3 going=speed-vec3(0.,9.81*t,0.);
+    float shown=smoothstep(.02,.2,age)*(1.-smoothstep(hang-.09,hang,age))*reveal;
+    float wobble=1.+.16*sin(age*21.+seed.w*40.);
+    return Mote(p,going*.013*wobble,(.085+.17*seed.w*seed.w*seed.w)/wobble,vec4(1.,1.,1.,shown),vec4(0.));
+  }
+`;
+
+const flungPaint = lighting+`
+  vec4 surface(){
+    vec2 q=vec2(film.x*(1.3-.42*film.y),film.y);
+    float r=dot(q,q),body=1.-smoothstep(.28,1.,r);
+    vec2 g=q-vec2(-.28,.4),h=q-vec2(.26,-.46);
+    float glint=exp(-7.*dot(g,g)),heel=exp(-6.*dot(h,h));
+    vec3 color=scatter(normalize(viewer-p),1.)*(.9+4.2*glint+1.5*heel);
+    return vec4(color,tint.a*body*min(1.,.34+.24*r+glint+.6*heel));
+  }
+`;
+
+export const flung={move:flungMove,paint:flungPaint};
 export const wave={vertexShader:waveVertex,fragmentShader:waveFragment};
 export const sheet={vertexShader:sheetVertex,fragmentShader:sheetFragment};
 export const mist={vertexShader:mistVertex,fragmentShader:mistFragment};

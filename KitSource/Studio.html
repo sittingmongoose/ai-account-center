@@ -1,0 +1,21 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' studioaudio:">
+<title>Landscape sound</title>
+<style>
+:root{color-scheme:dark;font:600 14px -apple-system,system-ui;color:white;-webkit-user-select:none;-webkit-touch-callout:none}
+body{margin:0;overflow:hidden}
+section{height:56px;display:flex;gap:4px;align-items:center;background:#0c141fe8;border-radius:17px;padding:0 4px}
+[hidden]{display:none}
+button,label{position:relative;display:flex;align-items:center;justify-content:center;gap:4px;border:0;background:#ffffff0e;color:inherit;font:inherit;flex:1;height:48px;border-radius:13px;padding:0;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+#sound{font-size:13px;flex-direction:column;gap:0}
+#status{font-size:11px;opacity:.85}
+#mix{background:#ffffff14;max-width:50px}
+input{margin:0;position:absolute;inset:0;width:100%;height:100%;opacity:0}
+button[aria-pressed=true],label:has(input:checked){color:#09221e;background:#82e8d4}
+label:focus-within{outline:2px solid white;outline-offset:-2px}
+#close{flex:.85;color:#b6dcff}
+</style></head><body>
+<section id="controls"><button id="sound" type="button">Sound<span id="status">Off</span></button><button id="mix" aria-label="Sound mixer" aria-controls="options" aria-expanded="false" type="button"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M3 7h4m5 0h9M3 17h9m5 0h4"/><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/></svg></button></section>
+<section id="options" hidden><label><input type="checkbox" id="music">Music</label><label><input type="checkbox" id="ambience">World</label><label><input type="checkbox" id="sounds">Taps</label><button type="button" id="close">Done</button></section>
+<div role="status" hidden id="audioStatus"></div><div hidden id="audioError"></div><script></script></body></html>

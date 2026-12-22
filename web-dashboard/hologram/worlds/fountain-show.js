@@ -1,3 +1,4 @@
+import { shaderFloat } from './motion-phase.js';
 const outerCount=8,innerCount=4;
 export const level=.78,gravity=9.81;
 function arc(start,height,peak,end) {
@@ -17,17 +18,29 @@ export const nozzles=Array.from({length:outerCount+innerCount},(_,seed)=>{
   return {seed,inner,turn,...stream,advance:seed*Number(stagger)};
 });
 
+const perimeter={base:.66, range:.34, speed:.8, phase:.7853982};
+const center={base:.9, range:.1, speed:.5, phase:1};
+
+export function jetGain(t,{seed,inner}) {
+  const wave=inner ? center : perimeter;
+  return wave.base + wave.range*Math.sin(wave.speed*t + (inner ? wave.phase : -wave.phase*seed));
+}
+
+function gainWave(wave,offset) {
+  return shaderFloat(wave.base)+'+'+shaderFloat(wave.range)+'*sin('+shaderFloat(wave.speed)+'*seconds'+offset+')';
+}
+
 export const jets=`
   float showLaunch(float seed) {
     return mod(seconds+seed*${stagger},${fountainPeriod});
   }
   float showGain(float seed) {
-    float outer=.66+.34*sin(.8*seconds-.7853982*seed);
-    float center=.9+.1*sin(.5*seconds+1.);
+    float outer=${gainWave(perimeter,'-'+shaderFloat(perimeter.phase)+'*seed')};
+    float center=${gainWave(center,'+'+shaderFloat(center.phase))};
     return mix(outer,center,step(${outerCount-.5},seed));
   }
   float showTone(float seed,float along) {
-    return .5+.5*sin(3.*along-.7853982*seed-1.9*seconds);
+    return .5+.5*sin(3.*along-${shaderFloat(perimeter.phase)}*seed-1.9*seconds);
   }
   float jetFlight(float seed) {
     return mix(mix(${tallJet.flight},${shortJet.flight},mod(seed,2.)),${centerJet.flight},step(${outerCount-.5},seed));

@@ -1,3 +1,5 @@
+import { readingWidthMm } from '../../../ios-app/Renderer/tabletop.js';
+
 export const vertexShader = `
   attribute float surface;
   uniform float signRise;
@@ -8,14 +10,21 @@ export const vertexShader = `
     p = position;
     n = normal;
     part = surface;
-    if (part==6.) {
+    if (part>5.5) {
+      float side=sign(p.x);
       if(mast.y>0.) {
-        vec3 offset=vec3(p.x-sign(p.x)*2.1,0.,p.z-5.48);
-        vec3 high=mast+sign(p.x)*rail;
-        vec3 base=vec3(p.x*.78,27.47,0.);
-        p=mix(base,high,step(25.,p.y))+offset*1.72;
-        n=normalize(n-.23*vec3(0.,dot(n.xz,high.xz-base.xz),0.));
-      } else p.y += step(25.,p.y)*signRise;
+        vec3 high=mast+side*rail;
+        if(part==6.) {
+          vec3 base=vec3(p.x*.78,27.47,0.);
+          p=mix(base,high,step(25.,p.y))+vec3(p.x-side*2.1,0.,p.z-5.48)*1.72;
+          n=normalize(n-.23*vec3(0.,dot(n.xz,high.xz-base.xz),0.));
+        } else {
+          vec3 foot=vec3(side*2.1*.78,27.47,0.), heel=foot+vec3(side*1.83,0.,0.);
+          vec3 brace=mix(foot,high,.3333)-heel, m=vec3(n.x,n.z,-n.y);
+          p=heel+brace*step(4.63,p.z)+vec3(p.x-side*2.1,0.,24.18-p.y)*1.72;
+          n=normalize(m*brace.y-vec3(0.,dot(m.xz,brace.xz),0.));
+        }
+      } else if(part==6.) p.y += step(25.,p.y)*signRise;
       part = 2.;
     }
     gl_Position = projectionMatrix * modelViewMatrix * vec4(p,1.);
@@ -153,19 +162,28 @@ export function postPicking(body,{mast,rail,signRise}) {
   steel.geometry.boundingSphere=body.boundingSphere;
   steel.geometry.boundingBox=null;
   const {surface,position}=body.geometry.attributes;
+  const brace=new mast.value.constructor();
   steel.getVertexPosition=(index,point)=>{
     point.fromBufferAttribute(position,index);
-    if (surface.getX(index)!==6) return point;
+    const part=surface.getX(index);
+    if (part<6) return point;
     const {x,y,z}=point;
     if (mast.value.y<=0) {
-      if (y>=25) point.y+=signRise.value;
+      if (part===6 && y>=25) point.y+=signRise.value;
       return point;
     }
     const side=Math.sign(x);
-    if (y>=25) point.copy(mast.value).addScaledVector(rail.value,side);
-    else point.set(x*.78,27.47,0);
+    if (part===6) {
+      if (y>=25) point.copy(mast.value).addScaledVector(rail.value,side);
+      else point.set(x*.78,27.47,0);
+      point.x+=(x-side*2.1)*1.72;
+      point.z+=(z-5.48)*1.72;
+      return point;
+    }
+    point.set(side*(2.1*.78+1.83),27.47,0);
+    if (z>=4.63) point.set(side*2.1*.78,27.47,0).lerp(brace.copy(mast.value).addScaledVector(rail.value,side),.3333);
     point.x+=(x-side*2.1)*1.72;
-    point.z+=(z-5.48)*1.72;
+    point.z+=(24.18-y)*1.72;
     return point;
   };
   body.raycast=(caster,hits)=>{
@@ -174,6 +192,8 @@ export function postPicking(body,{mast,rail,signRise}) {
     for (let i=start;i<hits.length;i++) hits[i].object=body;
   };
 }
+
+const swivelBar=.11;
 
 export function signRack(T,kit,count) {
   const {phase}=kit;
@@ -192,13 +212,14 @@ export function signRack(T,kit,count) {
     floor.setFromMatrixColumn(passes[1].camera.matrixWorld,2);
     wall.divideScalar(eye.dot(wall));
     floor.divideScalar(eye.dot(floor));
+    const width=readingWidthMm(phase.config)*passes[0].unitsPerMm;
     let left=-Infinity,rightmost=Infinity;
     for(let i=0;i<count;i++) for(let j=0;j<4;j++){
       corner.copy(center).addScaledVector(span,10.4*i-5.2*(count-1))
         .addScaledVector(right,(j&1?4.83:-4.83)*scale)
         .addScaledVector(up,(j&2?2.25:-2.28)*scale*aspect).applyMatrix4(root.matrixWorld);
       const depth=Math.min(corner.dot(wall),corner.dot(floor));
-      const room=.48*phase.config.widthMm*(1-depth);
+      const room=.48*width*(1-depth);
       const shift=eye.x*depth-corner.x;
       left=Math.max(left,shift-room);
       rightmost=Math.min(rightmost,shift+room);
@@ -212,7 +233,8 @@ export function signRack(T,kit,count) {
   }
   function onWall(pass){
     const {root}=kit;
-    const {widthMm}=phase.config;
+    const {unitsPerMm}=pass;
+    const width=readingWidthMm(phase.config)*unitsPerMm;
     const angle=-pass.camera.rotation.x;
     const c=Math.cos(angle),s=Math.sin(angle);
     const yaw=root.rotation.y;
@@ -221,13 +243,13 @@ export function signRack(T,kit,count) {
     up.set(s*a,c,-s*b);
     normal.crossVectors(right,up);
     const eye=pass.camera.position;
-    const near=pass.nearMm+1.2,far=pass.farMm-(phase.reservedTop||0)-1.2;
+    const near=(pass.nearMm+1.2)*unitsPerMm,far=(pass.farMm-(phase.reservedTop||0)-1.2)*unitsPerMm;
     const zoom=root.matrixWorld.getMaxScaleOnAxis();
-    const step=Math.min(1.27*zoom,.92*widthMm/(10.4*count),.97*(far-near)/(5.26*count));
+    const step=Math.min(1.27*zoom,.92*width/(10.4*count),.97*(far-near)/(5.26*count));
     const unit=step/Math.max(Math.abs(a),Math.abs(b));
     const dx=10.4*unit*b, dy=5.26*unit*a;
     const half=2.42*step+.5*(count-1)*Math.abs(dy);
-    const limit=.47*widthMm-4.88*step-.5*(count-1)*Math.abs(dx);
+    const limit=.47*width-4.88*step-.5*(count-1)*Math.abs(dx);
     center.set(-3,height+9/zoom,-2).applyMatrix4(root.matrixWorld);
     const distance=eye.y*s+eye.z*c;
     const focus=T.MathUtils.clamp((center.y*s+center.z*c)/distance,.001,.58);
@@ -299,6 +321,7 @@ export function signRack(T,kit,count) {
     }
     uniforms.mast.value.copy(board.position).addScaledVector(normal,-.112*board.scale.x).addScaledVector(up,-(.63+1.59*T.MathUtils.smootherstep(phase.closeup||0,0,.38))*board.scale.x);
     uniforms.mast.value.y/=phase.towerHeight.value;
-    uniforms.rail.value.copy(right).multiplyScalar(2.22*board.scale.x);
+    const turn=2*T.MathUtils.smoothstep(right.x,-.5,.5)-1;
+    uniforms.rail.value.set((1-Math.abs(turn))*swivelBar,0,0).addScaledVector(right,2.22*turn).multiplyScalar(board.scale.x);
   };
 }

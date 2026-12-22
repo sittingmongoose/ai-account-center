@@ -36,17 +36,24 @@ test('Atlantic white water shares one non-pickable surface and the existing wave
   }
 });
 
-test('Long swells outrun chop, and only the incoming group drives crest compression',()=>{
-  const {vertexShader}=ocean('dial').material;
+function readSwells(vertexShader){
   const crest=vertexShader.indexOf('crest=1.-swellNormal.y');
   const waves=Array.from(vertexShader.matchAll(/swell\(vec2\(([^)]+)\),([^,]+),([^,]+),([^,]+),([^,]+),p\)/g),
     match=>{
       const [x,z]=match[1].split(',').map(Number);
       assert.match(match[3],/^[\d.]+(?:\*energy|-[\d.]+\*current\.z)?$/);
-      return {x,z,k:Number(match[2]),height:parseFloat(match[3]),speed:Number(match[4])/Number(match[2]),
+      const [height,drop]=match[3].split('-').map(parseFloat);
+      if(drop!==undefined)assert.ok(drop<=height);
+      return {x,z,k:Number(match[2]),height,speed:Number(match[4])/Number(match[2]),
         pinch:Number(match[5]),breaking:match.index<crest};
     });
   assert.equal(waves.length,vertexShader.match(/swell\(vec2\(/g).length);
+  return waves;
+}
+
+test('Long swells outrun chop, and only the incoming group drives crest compression',()=>{
+  const {vertexShader}=ocean('dial').material;
+  const waves=readSwells(vertexShader);
   const incoming=waves.filter(wave=>wave.breaking);
   assert.ok(incoming.length>=2);
   const [main]=incoming;
@@ -60,6 +67,39 @@ test('Long swells outrun chop, and only the incoming group drives crest compress
   const [,attenuation]=vertexShader.match(/\(1\.-([\d.]+)\*shelter\)/);
   const height=waves.reduce((sum,wave)=>sum+wave.height,0);
   assert.ok(height*(1-Number(attenuation))<.66);
+});
+
+test('Only folded triangles beyond the reach of every adjacent wave clip before shading',()=>{
+  const {geometry,material}=ocean('dial');
+  const web={vertexShader:material.vertexShader,fragmentShader:material.fragmentShader};
+  material.onBeforeCompile(web);
+  const {vertexShader,fragmentShader}=web;
+  assert.equal(fragmentShader,material.fragmentShader);
+  const folded=vertexShader.slice(vertexShader.indexOf('vec3 waterRay='),vertexShader.indexOf('offing=vec3(0.);'));
+  const clip=folded.match(/#ifdef AAC_METAL\s+gl_ClipDistance\[0\]=ny-1e-5;\s+#else([^]*?)#endif/);
+  assert.ok(clip,'Hidden Atlantic triangles still run the wave textures and sky gradients');
+  assert.equal(vertexShader.replace('\n      #else'+clip[1].trimEnd(),''),material.vertexShader);
+  assert.match(clip[1],/vec3 localUp=vec3\(horizonRays\[0\]\.y,horizonRays\[1\]\.y,horizonRays\[2\]\.y\)\*mat3\(modelMatrix\);/);
+  assert.match(clip[1],/if\(ny< -dot\(abs\(localUp\),cellSpan\+waveSpan\)\)gl_Position\.z=gl_Position\.w-ny;/);
+  assert.match(fragmentShader,/dFdy\(skyUV\);\s*#ifndef AAC_METAL\s*if\(horizon>\.2&&horizonData\.x<=0\.\)discard;/);
+  const [,factor]=clip[1].match(/cellSpan=([\d.]+)\*vec3\(uv\.x,0\.,uv\.y\);/);
+  const {position,uv}=geometry.attributes;
+  const ids=geometry.index.array;
+  for(let i=0;i<ids.length;i+=3)for(let j=0;j<3;j++)for(let k=0;k<3;k++){
+    const a=ids[i+j],b=ids[i+k];
+    assert.ok(Math.abs(position.getX(a)-position.getX(b))<factor*uv.getX(a));
+    assert.ok(Math.abs(position.getZ(a)-position.getZ(b))<factor*uv.getY(a));
+  }
+  const span=clip[1].match(/waveSpan=vec3\(([^)]+)\);/)[1].split(',').map(Number);
+  assert.match(vertexShader,/current\.z=\.5\+\.24\*tide\.x\+\.14\*eddy\.y\+\.12\*gulf\.y;/);
+  assert.match(vertexShader,/float energy=\.28\+\.71\*current\.z;/);
+  const excursion=[0,0,0];
+  for(const {x,z,height,pinch} of readSwells(vertexShader)){
+    excursion[0]+=Math.abs(x)*pinch*height;
+    excursion[1]+=height;
+    excursion[2]+=Math.abs(z)*pinch*height;
+  }
+  for(const [axis,d] of excursion.entries())assert.ok(2*d<span[axis]);
 });
 
 test('The distant shore and its reflections follow the same bearing while the dial turns',()=>{

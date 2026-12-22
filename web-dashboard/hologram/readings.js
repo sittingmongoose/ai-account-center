@@ -52,7 +52,7 @@ function forAccount(exhibits, account) {
 }
 
 export function createReadings(page, panel, { render, action, inspect, detail, dark, prepare, signal }) {
-  const { ui, choose } = panel;
+  const { ui, choose, amount } = panel;
   const analytics = page === 'analytics';
   let exhibits = [], view = {}, chart, item, fresh, load, head, scope;
   let pendingFocus, revision=0;
@@ -109,8 +109,7 @@ export function createReadings(page, panel, { render, action, inspect, detail, d
     ui.count.textContent = item ? (index + 1) + ' / ' + items.length : '';
     ui.state.textContent = join(item?.cached && 'Cached', caption[item?.state], chart?.unit === 'USD' ? 'Estimated cost' : chart?.unit === 'tokens' && 'Tokens');
     ui.dot.style.backgroundColor = item ? pigment(item, tintIndex(chart, item, index), dark(), chart.kind) : 'transparent';
-    ui.value.textContent = item?.text || '';
-    ui.value.title = item?.text || '';
+    amount(item?.text || '');
     choose(ui.exhibit, chart?.id, exhibits.map(e => [e.id, e.label]));
     choose(ui.item, item?.id, items.map(i => [i.id, readingTitle(chart, i)]));
     ui.fullLabel.textContent = readingTitle(chart, item);

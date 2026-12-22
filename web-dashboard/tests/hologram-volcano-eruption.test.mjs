@@ -102,3 +102,29 @@ test('The forked discharge reaches the lower cloud and stays dark with motion di
   }
   assert.ok(light.flash.value>.75);
 });
+
+test('Cinders and discharge leave the clip volume through one exit only when they add no light',()=>{
+  const {objects} = scene();
+  const shader = name => objects.find(o=>o.name===name).material.vertexShader;
+  const cinders = shader('Airborne cinders'), bolts = [shader('Volcanic lightning'),shader('Ionized air')];
+  for (const source of [cinders,...bolts]) {
+    assert.equal(source.match(/void retire\(\)/g)?.length,1);
+    assert.equal(source.match(/vec4\(2\.,2\.,2\.,1\.\)/g)?.length,1);
+  }
+  assert.match(cinders,/radiance\s*\*=\s*min\(1\.,\s*diameter\/gl_PointSize\);\s*if\s*\(\s*all\(\s*equal\(\s*radiance\s*,\s*vec3\(0\.\)\s*\)\s*\)\s*\)\s*retire\(\);\s*\}\s*$/);
+  assert.equal(cinders.match(/retire\(\);/g).length,1);
+  for (const source of bolts) assert.match(source,/if\s*\(\s*flash\s*<=\s*0\.\s*\)\s*\{\s*retire\(\);\s*halo\s*=\s*0\.;\s*return;\s*\}/);
+  for (const name of ['Molten fountain','Spinning lava clots']) {
+    assert.doesNotMatch(shader(name),/retire|gl_PointSize|vec4\(2\.,2\.,2\.,1\.\)/);
+  }
+});
+
+test('Cinders thrown past the frame belong to the upright window, and the folded phone keeps the ones it had',()=>{
+  const {objects,phase}=scene(),cinders=objects.find(({name})=>name==='Airborne cinders'),{launch,position}=cinders.geometry.attributes;
+  const drawn=folded=>{ phase.folded=folded; cinders.onBeforeRender({getCurrentViewport:view=>view.set(0,0,1280,832)}); const {start,count}=cinders.geometry.drawRange; return [start,start+count]; };
+  const [first,held]=drawn(true),[start,all]=drawn(false),speed=(from,to)=>Math.max(...Array.from({length:to-from},(_,i)=>launch.getZ(from+i)));
+  assert.deepEqual([first,start],[0,0]);
+  assert.equal(all,position.count);
+  assert.equal(all-held,120);
+  assert.ok(speed(held,all)>1.5*speed(0,held),`${speed(held,all)} against ${speed(0,held)}`);
+});

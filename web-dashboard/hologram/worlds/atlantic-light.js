@@ -1,21 +1,18 @@
+import { keelRock } from './soundings.js';
+import { firstSwell, followingSwell, wavePeriod, followingGain, cloudDrift } from './coast-clock.js';
+import { shaderFloat } from './motion-phase.js';
+import { islandShelf } from './skerry-chart.js';
 import { capeShadow } from './cape-shadow.js';
 import { coastProfile } from './outer-coast.js';
 import { foam } from './cutters.js';
 
 export const seaDistance=`
-  uniform float waterLevel;
-  const float horizonRange=47.;
-  float headlandAzimuth(vec3 d) {
-    return 5.26*(asin(clamp(d.x,-1.,1.))+atan(cameraPosition.x,length(cameraPosition.yz+vec2(-waterLevel,horizonRange))));
-  }
+  uniform highp mat3 horizonRays;
   vec2 moonAim(float loc,float horizon) {
     return vec2(.027*sin(loc+.3)-(horizon>.2?.395:.542),.29-.024*cos(loc));
   }
   vec2 solarAim(float loc,float altitude) {
     return vec2(-.175*sin(loc),.039+.45*max(.0,altitude));
-  }
-  float headlandAngle(vec3 ray) {
-    return atan(ray.y,-ray.z)+atan(cameraPosition.y-waterLevel,cameraPosition.z+horizonRange);
   }
 `;
 
@@ -27,7 +24,7 @@ const illumination=`
   flat varying vec4 eastSun;
   flat varying vec4 lightsAt;
   flat varying vec3 camSky;
-  varying vec3 waterRay;
+  varying vec3 offing;
   varying vec4 projCrest;
   varying vec3 place;
   varying vec4 swellData;
@@ -37,12 +34,14 @@ const illumination=`
   varying vec4 horizonData;
 `;
 
-const vertex=`
+const vertex=web=>`
   #ifdef AAC_METAL
   out gl_PerVertex { vec4 gl_Position; float gl_ClipDistance[1]; };
   #endif
   uniform mat4 projector;
   ${illumination}
+  ${islandShelf}
+  ${keelRock}
   vec2 basePos;
   vec3 swellNormal;
   vec3 current;
@@ -101,7 +100,15 @@ const vertex=`
     float coast=length(vec2(.58*(p.x+10.),p.z+10.+5.2*bay))-14.85;
     coast-=smoothstep(-10.,0.,p.z)*(1.+.98*smoothstep(0.,11.,p.x));
     coast=min(coast,length(p.xz-vec2(-29.,-4.))-8.7);
-    float edge=abs(coast);
+    vec4 world=modelMatrix*vec4(p,1.);
+    vec2 soundings=p.xz;
+    if(horizon>.2&&world.z<-28.){
+      float b=-28.-world.z;
+      soundings-=modelMatrix[0].zx*b*b/(max(.01,17.-b)*dot(modelMatrix[0].xz,modelMatrix[0].xz));
+    }
+    float cut=min(skerryLip(p.xz),outerSurf(soundings));
+    float edge=min(abs(coast),abs(cut));
+    coast=min(coast,cut);
     if(dialMode>0.)edge=min(edge,abs(length((p.xz-vec2(-1.,12.4))*vec2(.295,1.))-2.35));
     float wallDist=9.;
     if(fieldMode==0.){
@@ -109,8 +116,6 @@ const vertex=`
     }
     float dOut=length((p.xz-vec2(15.55,-6.27))*vec2(.65,1.));
     shoreData=vec4(smoothstep(-1.,3.1,coast),min(edge,90.),min(wallDist,9.),min(dOut,16.));
-    vec4 world=modelMatrix*vec4(p,1.);
-    waterRay=world.xyz-cameraPosition;
     vec4 pr=projector*world;
     projCrest=vec4(pr.xy*.5+pr.w*.5,pr.w,crest);
     gl_Position=projectionMatrix*(viewMatrix*world);
@@ -120,17 +125,25 @@ const vertex=`
     vec2 along=vec2(east.y,east.x);
     float pLen=length(p.xz);
     if(horizon>.2){
-      vec2 camE=normalize(vec2(cameraPosition.z+horizonRange,cameraPosition.y-waterLevel));
+      vec3 waterRay=horizonRays*(world.xyz-cameraPosition);
+      vec3 shelf=horizonRays*(vec3(world.x,modelMatrix[3].y,-28.)-cameraPosition);
+      offing=vec3(waterRay.x,waterRay.y/shelf.y,17./length(modelMatrix[0].xyz));
       eastSun=vec4(east,sr);
       lightsAt=vec4(mn,beam);
-      camSky=vec3(camE,5.26*atan(cameraPosition.x,length(cameraPosition.yz+vec2(-waterLevel,horizonRange))));
-      float ny=(world.z+horizonRange)*camE.y-(world.y-waterLevel)*camE.x;
-      float vx=-waterRay.z*camE.x-waterRay.y*camE.y;
+      camSky=vec3(0.);
+      float ny=-waterRay.y;
+      float vx=-waterRay.z;
       horizonData=vec4(ny,vx,-dot(along,p.xz)-9.,pLen);
       #ifdef AAC_METAL
-      gl_ClipDistance[0]=ny-1e-5;
+      gl_ClipDistance[0]=ny-1e-5;${web?`
+      #else
+      vec3 localUp=vec3(horizonRays[0].y,horizonRays[1].y,horizonRays[2].y)*mat3(modelMatrix);
+      vec3 cellSpan=2.*vec3(uv.x,0.,uv.y);
+      const vec3 waveSpan=vec3(2.,3.,2.);
+      if(ny< -dot(abs(localUp),cellSpan+waveSpan))gl_Position.z=gl_Position.w-ny;`:''}
       #endif
     } else {
+      offing=vec3(0.);
       vec3 sA=aimVec(sr);
       eastSun=vec4(east,sr.x,sA.y);
       lightsAt=vec4(sA.xz,beam);
@@ -154,27 +167,44 @@ const fragment=`
   uniform highp mat4 clockFrame;
   uniform highp float lift;
   highp float dialShadow(highp vec3 q) {
-    if(lift<.01||abs(q.x)>85.||q.z>94.||q.z< -25.)return 0.;
+    const float liftStart=.5,grazing=.025;
+    const vec2 radii=vec2(26.,10.4);
+    if(lift<=liftStart||abs(q.x)>85.||q.z>94.||q.z< -25.)return 0.;
     highp vec3 light=mix(vec3(-.35,.79,-.49),sun,smoothstep(.02,.29,sun.y));
-    highp vec3 local=(q-clockFrame[3].xyz)*mat3(clockFrame);
     highp vec3 dir=light*mat3(clockFrame);
-    highp float t=(.89-local.y)*sign(dir.y)/max(abs(dir.y),.025);
+    if(abs(dir.y)<=grazing)return 0.;
+    highp vec3 local=(q-clockFrame[3].xyz)*mat3(clockFrame);
+    highp float t=(.89-local.y)*sign(dir.y)/abs(dir.y);
     if(t<=0.||t>=96.)return 0.;
-    highp vec2 ray=(local.xz+dir.xz*t-vec2(0.,12.8))/vec2(26.,10.4);
+    highp vec2 ray=(local.xz+dir.xz*t-vec2(0.,12.8))/radii;
     highp float r=length(ray);
-    highp float band=abs(r-1.)*max(.01,r)/max(.0001,length(ray/vec2(26.,10.4)));
+    highp float offset=abs(r-1.);
+    if(offset>.5)return 0.;
+    highp float band=offset*max(.01,r)/max(.0001,length(ray/radii));
     highp float pen=.27+.03*t;
-    return smoothstep(.5,3.,lift)*smoothstep(.025,.135,abs(dir.y))*(1.-smoothstep(70.,96.,t))*(1.-smoothstep(1.15-pen,1.15+pen,band));
+    return smoothstep(liftStart,3.,lift)*smoothstep(grazing,.135,abs(dir.y))*(1.-smoothstep(70.,96.,t))*(1.-smoothstep(1.15-pen,1.15+pen,band));
   }
 
   precision mediump float;
   vec3 spectrum(highp vec2 q){
     return texture2D(northsea,q).rgb-.502;
   }
+  ${cloudDrift}
   vec3 seaSky(sampler2D sky,highp vec3 uv,highp vec3 dx,highp vec3 dy,float mixAt){
-    if(mixAt<=0.)return textureGrad(sky,uv.xz,dx.xz,dy.xz).rgb;
-    if(mixAt>=1.)return textureGrad(sky,uv.yz,dx.yz,dy.yz).rgb;
-    return mix(textureGrad(sky,uv.xz,dx.xz,dy.xz).rgb,textureGrad(sky,uv.yz,dx.yz,dy.yz).rgb,mixAt);
+    if(mixAt<=0.)return overhead(sky,uv.xz,dx.xz,dy.xz);
+    if(mixAt>=1.)return overhead(sky,uv.yz,dx.yz,dy.yz);
+    return mix(overhead(sky,uv.xz,dx.xz,dy.xz),overhead(sky,uv.yz,dx.yz,dy.yz),mixAt);
+  }
+  float roller(highp vec2 sea,float octave){
+    highp vec2 at=vec2(sea.x*.014*exp2(.22*octave)+.37*octave,sea.y*.0104*exp2(-octave)+seconds*.056*exp2(-.25*octave));
+    return textureLod(northsea,at,2.).b-.502;
+  }
+  vec2 offshore(highp vec2 p,highp vec2 east){
+    highp float near=clamp(offing.y,.006,5.);
+    highp vec2 sea=vec2(dot(vec2(east.x,-east.y),p)+190.*capeTurn,offing.z*(1./near-1.));
+    float octave=max(-2.5,log2(offing.z)-7.4-2.*log2(near)),low=floor(octave),part=octave-low;
+    float rows=mix(roller(sea,low),roller(sea,low+1.),part)*inversesqrt(part*part+(1.-part)*(1.-part));
+    return vec2(rows,roller(sea*vec2(.43,1.)+vec2(37.,0.),octave+2.3));
   }
   float glitter(highp vec2 d,vec2 spark){
     if(abs(d.x)>.625)return 0.;
@@ -191,8 +221,8 @@ const fragment=`
     return s;
   }
   float runout(highp float delay){
-    vec2 age=mod(delay+vec2(1.,-1.65),5.6);
-    return dot(vec2(1.,.68),smoothstep(0.,.52,age)*(1.-smoothstep(.59,2.93,age)));
+    vec2 age=mod(delay+vec2(${shaderFloat(firstSwell)},${shaderFloat(followingSwell)}),${wavePeriod});
+    return dot(vec2(1.,${shaderFloat(followingGain)}),smoothstep(0.,.52,age)*(1.-smoothstep(.59,2.93,age)));
   }
   void main(){
     vec3 swell=spectrum(uvSC.xy);
@@ -215,7 +245,8 @@ const fragment=`
     highp vec2 rp=uvRS.xy*(1.+.00018310547*depth*depth)+seconds*vec2(.09375,-.0234375);
     vec3 ripple=spectrum(rp+swell.rg*.09375+chop.rg*.046875);
     vec3 small=spectrum(uvRS.zw+chop.rg*.046875+swell.rg*.03125);
-    highp float azimuth=horizon>.2?5.26*asin(clamp(waterRay.x*inversesqrt(dot(waterRay,waterRay)),-1.,1.))+camSky.z:0.;
+    highp vec3 waterRay=vec3(offing.x,-horizonData.xy);
+    highp float azimuth=horizon>.2?5.26*asin(clamp(waterRay.x*inversesqrt(dot(waterRay,waterRay)),-1.,1.)):0.;
     vec2 g=swell.rg*mat2(.25,.1875,-.25,.28125)
           +chop.rg*mat2(.3125,-.078125,.078125,.3125)*(.6875+.3125*reach)
           +ripple.rg*mat2(-.03125,.25,-.25,-.03125)*(.375+.625*reach)
@@ -252,9 +283,10 @@ const fragment=`
     }
     if(horizon<=.2)azimuth=signedArc;
     float solar=0.,lunar=0.;
+    vec2 swells=reach<1. ? offshore(p,east) : vec2(0.);
     if(horizon>.2){
       highp vec2 plate=vec2(azimuth,5.26*negElevH);
-      vec2 spark=vec2(tilt)*vec2(.25,.875)+vec2(small.x,ripple.y)*(.03125+.046875*reach);
+      vec2 spark=vec2(tilt)*vec2(.25,.875)+vec2(small.x,ripple.y)*(.03125+.046875*reach)+swells.x*vec2(.21,.34)*(1.-reach);
       if(daylight>0.)solar=glitter(plate-eastSun.zw,spark);
       if(daylight<1.)lunar=glitter(plate-lightsAt.xy,spark);
     } else {
@@ -313,22 +345,20 @@ const fragment=`
       if(f2<900.)water+=vec3(1.54,.48,.04)*exp2(-sqrt(float(f2))*.649213)*(.26+abs(.58*nH.z+swell.b));
     }
     water*=.5+.5*occlusion;
-    float rockDist=min(sd.y+2.25*swell.b+1.25*vein-.75*py,max(0.,sd.z-.75)*1.5+1.75*swell.b+1.25*vein);
-    float collar=1.-smoothstep(.125,1.875,rockDist+.5*chop.b);
-    float shore=1.-smoothstep(.375,5.25,rockDist);
-    float wash=.8125*shore+.625*impact;
-    float surge=max(collar,.75*impact);
-    float spill=smoothstep(.1875,.40625,curl+.3125*vein+.15625*ripple.b)*(.08+.92*cz);
-    float lace=1.-smoothstep(.015625,.0859375,abs(vein+.1875*swell.b-.046875));
-    float cells=smoothstep(-.0625,.3125,vein+.375*swell.b+.25*chop.b);
-    float holes=clamp(.125+1.25*cells+.5*lace,0.,1.);
-    float rockCore=clamp(surge*1.5,0.,1.)*smoothstep(.25,.75,surge+.375*cells+.25*lace);
-    float cap=max(spill,smoothstep(.4375,.9375,wash+.4375*heave+.5625*vein));
-    float froth=clamp(max(cap*(.125+.875*holes)+.25*lace*wash,rockCore*(.5+.5*holes)),0.,1.);
-    float dense=clamp(rockCore*.875+cap*cells*.5,0.,1.);
-    vec3 mist=mix(mix(vec3(.21875,.34375,.5),vec3(.75,.9375,1.03125),day),mix(vec3(.46875,.59375,.71875),vec3(1.0625,1.125,1.15625),day),dense)*(.75+.375*max(0.,face)+.25*roll+.375*ripple.b);
-    mist+=vec3(.63,.311,.106)*(dusk*.15625+.25*fiery+(1.-day)*(ray+.125*rockCore*(.375+.625*occlusion)));
-    water=mix(water,mist,clamp(froth*proximity,0.,1.));
+    if(proximity>0.){
+      float rockDist=min(sd.y+2.25*swell.b+1.25*vein-.75*py,max(0.,sd.z-.75)*1.5+1.75*swell.b+1.25*vein);
+      float shore=1.-smoothstep(.375,5.25,rockDist);
+      float wash=.8125*shore+.625*impact;
+      float spill=smoothstep(.1875,.40625,curl+.3125*vein+.15625*ripple.b)*min(1.,.125+1.375*cz);
+      float amount=max(spill,smoothstep(.25,1.0625,wash+.4375*heave+.5625*vein));
+      if(amount>0.){
+        float hole=min(abs(.8125*chop.b+.34375*small.b),abs(.8125*ripple.b-.34375*small.b+.03125));
+        float froth=clamp(1.1875*amount-2.5*hole,0.,1.);
+        vec3 mist=mix(mix(vec3(.21875,.34375,.5),vec3(.75,.9375,1.03125),day),mix(vec3(.46875,.59375,.71875),vec3(1.0625,1.125,1.15625),day),froth)*(.75+.375*max(0.,face)+.25*roll+.375*ripple.b);
+        mist+=vec3(.63,.311,.106)*(dusk*.15625+.25*fiery+(1.-day)*(ray+.125*wash*(.375+.625*occlusion)));
+        water=mix(water,mist,froth*proximity);
+      }
+    }
     float eclipse=towerShadow(place);
     if(dialMode>0.)water*=1.-(.36+.21*day)*dialShadow(place)*(.91+.09*clearSky);
     water*=1.-vec3(.77,.69,.53)*eclipse*(.76+.24*clearSky);
@@ -340,31 +370,41 @@ const fragment=`
     if(reach<1.){
       float negElev=negElevH;
       float calmH=smoothstep(.001953125,.053,negElev);
-      float swellWave=.4375*swell.b+.625*chop.b+.90625*ripple.b+.3125*small.r+.25*face+.25*(cz-.5);
+      float swellWave=.4375*swell.b+.625*chop.b+.90625*ripple.b+.3125*small.r+.25*face+.25*(cz-.5)+4.2*swells.x+1.1*swells.y;
       float chopBand=clamp(.5+swellWave*(.3125+.8125*calmH),.0625,1.0625);
-      vec3 airlight=mix(vec3(.0037,.021,.048),vec3(.055,.1640625,.28125),day);
+      vec3 mist=seaMist(),airlight=mist*mix(vec3(.142,.29,.38),vec3(.116,.244,.355),day);
       if(twilight>0.)airlight=mix(airlight,vec3(.102,.094,.217),dusk*.81)+vec3(.245,.077,.026)*fiery;
       vec3 skyTint=mix(airlight,air*.625+airlight*.375,.375);
       float glintRaw=smoothstep(.203125,.5625,.3125*swell.g+.375*chop.b+.9375*ripple.b+.53125*small.b+.25*face);
       float pathCue=clamp(max(solar,lunar)*2.,0.,1.);
       vec3 farSea=skyTint*(.5+.84375*chopBand)+shine*(.1875+.5625*chopBand)+mix(blue,gold,day)*(glintRaw*(.0390625+.0546875*pathCue)*calmH);
       farSea+=vec3(.004,.013,.019)*(.375+.625*chopBand)*(.5+1.25*cz)*calmH;
+      float whitecap=smoothstep(.13,.28,swells.x)*smoothstep(.0,.12,swells.y)*smoothstep(-.03,.2,small.b+.6*ripple.b)*calmH;
+      farSea=mix(farSea,mix(vec3(.11,.19,.29),vec3(.72,.9,1.),day)+vec3(.31,.15,.05)*fiery,.62*whitecap);
       water=mix(water,farSea,(1.-reach)*(.6875+.28125*(1.-calmH)));
-      water+=(airlight*.3125+mix(vec3(.004,.011,.016),vec3(.0234375,.01953125,.015625),day))*(1.-smoothstep(0.,.0234375,negElev))*(.875+.125*chopBand);
+      water=mix(mist*(.9375+.09375*chopBand)+shine*.25,water,clearOf(5.26*negElev));
       if(negElevH<.019){
         highp float a=azimuth+capeTurn+.005*ripple.g+.003*chop.r;
         highp float ridge=bluff(a);
-        float cove=smoothstep(-.002,.013,float(ridge)),lee=1.-smoothstep(0.,.019,negElev);
-        water*=1.+lee*(.25-.6875*cove)*(.75+.4375*chopBand);
-        highp float lights=village(a,.0025+.008*ripple.b,.0)*smoothstep(.002,.014,ridge);
-        water+=vec3(1.34,.58,.223)*float(lights)*(1.-.92*day)*lee*lee*(.04+.28*smoothstep(.1875,.625,chopBand+.3125*ripple.b));
+        float lee=1.-smoothstep(0.,.019,negElev);
+        water*=1.-.4*(1.-smoothstep(-.016,.012,2.63*negElev-float(ridge)))*(.75+.4375*chopBand);
+        if(ridge>.002){
+          highp float lights=village(a,.0025+.008*ripple.b,.0)*smoothstep(.002,.014,ridge);
+          water+=vec3(1.34,.58,.223)*float(lights)*(1.-.92*day)*lee*lee*(.04+.28*smoothstep(.1875,.625,chopBand+.3125*ripple.b));
+        }
       }
     }
-    water=backwash(water,p,along);
+    water=backwash(water,p);
     gl_FragColor=vec4(water,1.);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
 `;
 
-export const ocean={vertexShader:vertex,fragmentShader:fragment};
+export const ocean={
+  vertexShader:vertex(false),
+  fragmentShader:fragment,
+  onBeforeCompile(shader){
+    shader.vertexShader=vertex(true);
+  },
+};

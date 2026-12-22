@@ -1,26 +1,36 @@
+import { hoistPose, hoistPhase } from './hoist-clock.js';
 import * as THREE from 'three';
 import { artwork } from './artwork.js';
-import { surface } from './port-light.js';
-import { anchorage, freighter } from './port-feeder.js';
+import { landing, quay } from './port-quay.js';
+import { apronHeight, portDepth, surface, terminalFaces } from './port-light.js';
+import { freighter } from './port-feeder.js';
+import { fleet, slipways, voyage } from './port-current.js';
+import { transferMotion } from './port-channel.js';
+import { markChanged } from './changed-range.js';
+import { instanceRange, ownMaterial, sharedRange } from './crossing.js';
 
+export const quayLights = { pitch:6, pairs:6, z:-26.91 };
 const red = 0xec471e, cable = 0x192b37, ivory = 0xffe4b8, gold = 0xf8a121;
 const sodium = new THREE.Color(5.1,2.5,.77);
 const signal = new THREE.Color(5,.13,.035);
 const paints = [0x9d3821,0xb3693e,0x215764,0x284157,0xc28322,0x396b61,0x98251b,0x426c87,0xaeafa0];
 
-function stacks(box,x,z,columns,rows,salt) {
+const apronThickness=.96,containerHeight=1.4,wheelHeight=.58;
+
+function stacks(box,x,z,columns,rows,salt,base=apronHeight) {
   for(let i=0;i<columns;i++) for(let j=0;j<rows;j++) {
     const key = (salt+i*231+j*79+i*j*431)%103;
     if(key%11===0) continue;
     for(let k=0;k<=key%3;k++) {
       const paint = new THREE.Color(paints[(key+k*7)%paints.length]).multiplyScalar(.64+.12*k);
-      box(x+i*4.21,1.27+k*1.43,z+j*1.96,3.98,1.4,1.82,paint,0,0,0,surface.cargo);
+      box(x+i*4.21,base+(k+.5)*containerHeight,z+j*1.96,3.98,containerHeight,1.82,paint,0,0,0,surface.cargo);
     }
   }
 }
 
 function lightTower(box,x,z) {
-  box(x,.89,z,1.23,.65,1.23,0x45423e);
+  const plinth=.65;
+  box(x,apronHeight+plinth/2,z,1.23,plinth,1.23,0x45423e);
   box(x,6.37,z,.24,10.34,.24,cable);
   box(x,11.48,z,2.25,.32,.42,0x544638);
   for(const side of [-1,1]) {
@@ -38,7 +48,7 @@ function hauler(box,x,z,yaw,transfer=0) {
   truck(2.13,1.83,0,1.26,.51,1.49,0x123446);
   truck(2.07,2.17,0,1.33,.17,1.61,ivory);
   for(const side of [-1,1]) {
-    for(const i of [-2.23,-1.59,.89,2.14]) truck(i,.87,.68*side,.53,.58,.31,cable);
+    for(const i of [-2.23,-1.59,.89,2.14]) truck(i,apronHeight+wheelHeight/2,.68*side,.53,wheelHeight,.31,cable);
     truck(2.68,1.23,.49*side,.12,.19,.24,sodium);
     truck(-2.77,1.03,.57*side,.13,.15,.22,0xd3331c);
   }
@@ -83,9 +93,9 @@ function refinery(box,beam) {
     [-52,-51,15,8.3,0],[-38,-52,11,5.1,2],[-25,-50,14,6.4,1],[-12,-50,9,3.8,2],
     [9,-52,13,4.9,1],[23,-50,12,5.84,2],[37,-51,14.5,5.7,0],[51,-52,11,8.4,1],
   ]) {
-    const top=.56+h, front=z+5;
+    const top=apronHeight+h, front=z+5;
     const metal=kind===2?0x516371:kind?0xbe7653:0xbdab87;
-    box(x,.56+h/2,z,w,h,10,metal,0,0,0,surface.shed);
+    box(x,apronHeight+h/2,z,w,h,10,metal,0,0,0,surface.shed);
     for(const s of [-1,1]){
       const door=x+s*w*.244;
       const height=Math.min(3.82,h*.72);
@@ -129,12 +139,30 @@ function refinery(box,beam) {
   for(let i=0;i<3;i++) box(0,5.47,-39.57-i*.43,100,.44,.39,i===0?ivory:0x964826);
 }
 
-export function shipyard(kit,batch) {
-  const { mount,transforms,fixed } = batch();
+function piece(whole,from,to) {
+  const {drawRange}=whole.geometry;
+  const shape=sharedRange(whole.geometry,drawRange.start,drawRange.count);
+  for(const [name,attribute] of Object.entries(shape.attributes))
+    if(attribute.isInstancedBufferAttribute) shape.setAttribute(name,instanceRange(attribute,from,to));
+  const mesh=new THREE.InstancedMesh(shape,ownMaterial(whole.material),0);
+  mesh.instanceMatrix=instanceRange(whole.instanceMatrix,from,to);
+  mesh.instanceColor=instanceRange(whole.instanceColor,from,to);
+  mesh.count=to-from;
+  Object.assign(mesh.userData,whole.userData);
+  mesh.raycast=whole.raycast;
+  mesh.frustumCulled=false;
+  mesh.computeBoundingSphere();
+  return mesh;
+}
+
+export function shipyard(kit,batch,tug,trail=[]) {
+  let anchored=false;
+  const parts=batch(null,null,(kind,left,part)=>terminalFaces(kind,left,part,anchored));
+  const { mount,transforms,fixed } = parts;
   const boundaries = [];
   fixed('yard',(box,beam)=>{
     for(const side of [-1,1]) {
-      box(side*65.65,.08,19,56.7,.96,92,0x323942,0,0,0,surface.asphalt);
+      box(side*65.65,apronHeight-apronThickness/2,19,56.7,apronThickness,92,0x323942,0,0,0,surface.asphalt);
       box(side*37.43,.29,19,.42,.69,92,0x655f50);
       for(let j=-9;j<22;j++) {
         box(side*37.24,.18,j*3,.51,.92,.86,0x18222b);
@@ -142,7 +170,18 @@ export function shipyard(kit,batch) {
       }
       for(let j=0;j<4;j++) {
         const z = -24+j*16.25;
-        stacks(box,side>0?44.13:-56.76,z,4,6,j*7+side+5);
+        const rise=[3.68,5.93,7.76,6.91][j];
+        const center=side*50.445;
+        box(center,apronHeight+rise*.5,z+4.9,16.63,rise,11.68,0x21525a,0,0,0,quay.garage);
+        const roof=.4+rise,thickness=.34;
+        box(center,roof,z+4.9,17.19,thickness,11.98,0xe48a31,0,0,0,quay.nosing);
+        for(const sign of [-1,1]) {
+          const gate=z+4.9+sign*2.83;
+          box(side*41.79,.49+rise,gate,.84,.11,4.72,cable);
+          box(side*41.6,.3+rise,gate,.26,.25,1.32,sodium);
+          box(side*41.98,.54+rise*.5,z+4.9+sign*5.55,.35,rise,.33,ivory);
+        }
+        stacks(box,side>0?44.13:-56.76,z,4,6,j*7+side+5,roof+thickness/2);
         stacks(box,side>0?62.73:-71.15,z,3,6,j*13+side+18);
         lightTower(box,side*42.23,z+11.6);
         hauler(box,side*39.82,z+3+j*1.8,side*Math.PI/2);
@@ -165,12 +204,13 @@ export function shipyard(kit,batch) {
       box(tip,6.89,62.4,.13,.68,.13,ivory);
       boundaries.push(transforms.length);
     }
-    box(0,.08,-43.5,188,.96,33,0x323942,0,0,0,surface.asphalt);
+    box(0,apronHeight-apronThickness/2,-43.5,188,apronThickness,33,0x323942,0,0,0,surface.asphalt);
     box(0,.31,-27,74.55,.69,.44,0x64574a);
-    for(let i=-12;i<=12;i++) {
-      box(i*3,.21,-26.78,.88,.95,.53,0x111a20);
-      box(i*3,.73,-26.99,.61,.14,.44,gold);
-      if(i%2===0) box(i*3,.89,-26.91,.21,.22,.23,sodium);
+    for(let i=-2*quayLights.pairs;i<=2*quayLights.pairs;i++) {
+      const x=i*quayLights.pitch*.5;
+      box(x,.21,-26.78,.88,.95,.53,0x111a20);
+      box(x,.73,-26.99,.61,.14,.44,gold);
+      if(i%2===0) box(x,.89,quayLights.z,.21,.22,.23,sodium);
     }
     for(let i=0;i<6;i++) stacks(box,-58+i*20.8,-37.01,5,3,17+i);
     for(const x of [-37,-14,11,36]) lightTower(box,x,-32.17);
@@ -184,18 +224,29 @@ export function shipyard(kit,batch) {
       box(x,.34,-25.82,9.88,.57,.21,0x63432e);
       for(let i=-4;i<=4;i++) box(x+i,.45,-25.67,.48,.31,.14,i%2?gold:cable,.21);
     }
-    for(const ship of anchorage) freighter(box,...ship);
+    for(const [i,{tanker}] of fleet.entries()) freighter(box,...slipways[i],0,1,tanker);
     boundaries.push(transforms.length);
-    hauler(box,0,-28.89,0,54);
-    hauler(box,0,-30.99,Math.PI,54);
+    hauler(box,0,-28.89,0,transferMotion);
+    hauler(box,0,-30.99,Math.PI,transferMotion);
   },boundaries);
-  const yard = mount('Pasir Panjang terminal',null,5);
-  yard.frustumCulled = false;
+  anchored=true;
+  const quayside=transforms.length;
+  const adjustLanding=landing(parts,tug,trail,batch.material.uniforms);
+  const whole = mount('Pasir Panjang terminal');
+  const live=whole.instanceMatrix.array;
+  const yard=piece(whole,0,quayside/16),pier=piece(whole,quayside/16,live.length/16);
+  yard.name=whole.name;
+  pier.name='Harbor landing';
+  pier.userData.crosses=true;
+  kit.phase.ground=0;
+  kit.root.remove(whole);
+  kit.root.add(yard,pier);
   batch.shadow.project(yard,transforms,boundaries.at(-1));
-  yard.computeBoundingSphere();
   const baseRadius = yard.boundingSphere.radius;
-  let lastWidth = 0;
+  const pieces=[{mesh:yard,first:0},{mesh:pier,first:quayside}];
+  let lastWidth=0;
   const reference = new THREE.Vector3();
+  const sail = voyage(), {fleet:poses,trails} = batch.material.uniforms;
   kit.prepareView(viewer=>{
     const tabletop=kit.phase.folded && kit.phase.config?.tabletop;
     const seat = kit.phase.passes?.[0]?.seat;
@@ -203,16 +254,24 @@ export function shipyard(kit,batch) {
     const slope = 1/Math.max(1,eye.y);
     if(tabletop) batch.setback.set(8*(kit.phase.closeup||0),12);
     else batch.setback.set(Math.max(0,12.7*((Math.abs(eye.x)-36)*slope)-5),Math.max(0,18*((-eye.z-21)*slope)-6));
-    yard.position.z = -batch.setback.y;
-    if(lastWidth===batch.setback.x) return;
-    lastWidth = batch.setback.x;
-    for(let i=0;i<boundaries[3];i+=16) {
-      if(i===boundaries[1]) i=boundaries[2];
-      const x=transforms[i+12];
-      yard.instanceMatrix.array[i+12] = x+Math.sign(x)*lastWidth;
+    yard.position.z = pier.position.z = -batch.setback.y;
+    for(const [i,ship] of fleet.entries()) sail(poses.value[i],trails.value[i],ship,kit.phase.time.value,portDepth(kit)-batch.setback.y);
+    let start=live.length;
+    if(lastWidth!==batch.setback.x) {
+      lastWidth=batch.setback.x;
+      for(let i=0;i<boundaries[3];i+=16) {
+        if(i===boundaries[1]) i=boundaries[2];
+        const x=transforms[i+12];
+        live[i+12]=x+Math.sign(x)*lastWidth;
+      }
+      yard.boundingSphere.radius=baseRadius+lastWidth;
+      start=0;
     }
-    yard.instanceMatrix.needsUpdate = true;
-    yard.boundingSphere.radius = baseRadius + lastWidth;
+    start=Math.min(start,adjustLanding(live,batch.setback.y,batch.hoist.fraction,kit.phase.time.value));
+    for(const {mesh:{instanceMatrix},first} of pieces) {
+      const from=Math.max(0,start-first),end=instanceMatrix.array.length;
+      if(from<end) markChanged(instanceMatrix,from,end-from);
+    }
   });
 }
 
@@ -282,7 +341,8 @@ function lattice(box,beam,height) {
   box(-1.92,9.65,1.39,1.65,.15,1.52,0x57372b);
 }
 
-export function derrick(kit,batch,x,z,side) {
+export function derrick(kit,batch,hoist,slot) {
+  const { x,z,side,rest } = hoist;
   const { box,mount,transforms,fixed } = batch();
   fixed(side>0?'lattice':'outerLattice',(box,beam)=>lattice(box,beam,side>0?17.1:15.28));
   const trolley = transforms.length;
@@ -312,58 +372,32 @@ export function derrick(kit,batch,x,z,side) {
   }
   box(0,-.94,0,3.94,1.46,1.82,side>0?0x176076:0xd86517,0,0,0,surface.cargo);
   const crane = mount('Lattice crane',null,3);
-  crane.position.set(x,.56,z);
-  const rest = side<0 ? Math.PI+.29 : -.62;
+  crane.position.set(x,apronHeight,z);
   crane.rotation.y = rest;
-  batch.shadow.project(crane,transforms,trolley);
+  batch.shadow.cast(crane,transforms,trolley,.24,slot);
   kit.prepareView(()=>{
     const fold=kit.phase.config?.tabletop && kit.phase.folded;
     const factor=fold ? batch.hoist.value/16.9 : 0;
     crane.position.z=z-batch.setback.y;
     crane.scale.y=1+factor*.24;
+    batch.shadow.raise(crane.scale.y,slot);
   });
-  const period = side>0?17.9:19.7, offset = side>0?.02:.39;
-  const reachIn = 4.73, reachOut = 11.43, lowIn = 4.35, lowOut = 2.3, liftTop = 7.3;
-  let poseU = offset, poseReach = reachOut, poseHeight = lowOut, poseDrift = 0;
-  function glide(u,a,b) { return THREE.MathUtils.smootherstep(u,a,b); }
-  function accel(u,a,b) {
-    const x = THREE.MathUtils.clamp((u-a)/(b-a),0,1);
-    return 60*x*(1-x)*(1-2*x)/((b-a)*(b-a));
-  }
-  function ring(u,end) {
-    const tau = ((u-end)%1+1)%1*period;
-    return Math.exp(-2.4*tau)*Math.sin(3.9*tau)*(1-Math.exp(-6*tau));
-  }
-  function settle(u,end) {
-    const tau = ((u-end)%1+1)%1*period;
-    return Math.exp(-3*tau)*Math.sin(5*tau);
-  }
-  function pose(t) {
-    poseU = ((t/period+offset)%1+1)%1;
-    const u = poseU;
-    poseReach = reachOut+(reachIn-reachOut)*(glide(u,.16,.38)-glide(u,.62,.84));
-    poseHeight = lowOut+(liftTop-lowOut)*glide(u,.13,.27)-(liftTop-lowIn)*glide(u,.26,.40)
-      +(liftTop-lowIn)*glide(u,.63,.77)-(liftTop-lowOut)*glide(u,.72,.86)
-      +.06*(settle(u,.40)+settle(u,.86));
-    const drive = (reachIn-reachOut)*(accel(u,.16,.38)-accel(u,.62,.84))/(period*period);
-    poseDrift = (9.41-poseHeight)*(-.038*drive-.045*ring(u,.38)+.045*ring(u,.84));
-  }
-  const slot = Math.min(1,batch.hoistSlot++);
+  const pose = {};
   kit.prepareView(()=>{
-    pose(kit.phase.time.value);
-    const yaw = crane.rotation.y, along = poseReach+poseDrift;
+    hoistPose(hoistPhase(kit.phase.time.value,hoist),hoist,pose);
+    const yaw = crane.rotation.y, { along,height } = pose;
     batch.hoists[slot].set(crane.position.x+along*Math.cos(yaw),crane.position.z-along*Math.sin(yaw),
-      crane.position.y+(poseHeight-.94)*crane.scale.y,yaw);
-    kit.soundAt?.(2+slot,crane,along,poseHeight-.94,0);
+      crane.position.y+(height-.94)*crane.scale.y,yaw);
+    kit.soundAt?.(2+slot,crane,along,height-.94,0);
   });
   const {instanceMatrix} = crane;
   const live = instanceMatrix.array;
   kit.tick(t=>{
-    pose(t);
-    const reach = poseReach, height = poseHeight, drift = poseDrift;
+    hoistPose(hoistPhase(t,hoist),hoist,pose);
+    const { reach,height,drift } = pose;
     const drop = 9.41-height;
     const span = Math.hypot(drop,drift);
-    crane.rotation.y = rest+.005*Math.sin(poseU*6.28318530718);
+    crane.rotation.y = pose.yaw;
     for(let i=trolley;i<transforms.length;i+=16) {
       let x = transforms[i+12]+reach;
       if(i>=load) {
@@ -380,8 +414,6 @@ export function derrick(kit,batch,x,z,side) {
       }
       live[i+12] = x;
     }
-    instanceMatrix.clearUpdateRanges();
-    instanceMatrix.addUpdateRange(trolley,transforms.length-trolley);
-    instanceMatrix.needsUpdate = true;
+    markChanged(instanceMatrix,trolley,transforms.length-trolley);
   });
 }

@@ -5,6 +5,8 @@ import { captionKey } from '../../ios-app/Renderer/labels.js';
 import { createProjection, defaults } from '../hologram/projection.js';
 import { readingTitle } from '../hologram/readings.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { afloat } from './fixtures/hologram-cutters.mjs';
+import { routes } from '../hologram/worlds/coast-clock.js';
 import { exhibit } from './browser/optics/samples.js';
 import { assembly, createWorld } from '../hologram/stage.js';
 
@@ -290,14 +292,20 @@ test('the seated light holds its apparent height and footing and its lantern and
     bounds.copy(tower.geometry.boundingSphere).applyMatrix4(tower.matrixWorld);
     let farthest=0;
     const e=stone.matrixWorld.elements;
+    const scale=new THREE.Vector3().setFromMatrixScale(stone.matrixWorld);
+    const up=new THREE.Vector3(e[1],e[5],e[9]).divide(scale);
+    const level=new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0,1,0),up);
+    const flat=new THREE.Vector3();
     for(let i=0;i<positions.count;i++) {
       const x=original.getX(i),y=original.getY(i),z=original.getZ(i);
-      const story=y+4.12*THREE.MathUtils.clamp((y-1.45)/3.31,0,1);
-      const footing=1-THREE.MathUtils.smoothstep(story,.025,1.38);
-      positions.setY(i,story-footing*(x*e[1]+z*e[9])/e[5]);
+      const progress=THREE.MathUtils.clamp((y-1.45)/3.31,0,1);
+      vertex.set(x,0,z).multiply(scale);
+      flat.copy(vertex).applyQuaternion(level);
+      vertex.lerp(flat,1-progress).divide(scale);
+      positions.setXYZ(i,vertex.x,vertex.y+y+4.12*progress,vertex.z);
       vertex.fromBufferAttribute(positions,i).applyMatrix4(stone.matrixWorld);
       farthest=Math.max(farthest,bounds.center.distanceToSquared(vertex));
-      if(y<.025) near(positions.getY(i)*e[5]+x*e[1]+z*e[9],y*e[5],1e-5);
+      if(y<.025) near(positions.getY(i)*e[5]+positions.getX(i)*e[1]+positions.getZ(i)*e[9],y*e[5],1e-5);
     }
     stone.geometry.computeBoundingSphere();
     assert.ok(farthest<=bounds.radius**2,`Footing or finial at ${Math.sqrt(farthest)} exceeds ${bounds.radius}`);
@@ -424,44 +432,42 @@ test('Offshore hulls and wakes share world routes and clock while the light and 
   const water = root.getObjectByName('Atlantic swell');
   const course=boats.geometry.getAttribute('voyage');
   const lanes=new Map();
-  for(let i=0;i<course.count;i++){
-    const lane=new THREE.Vector4().fromBufferAttribute(course,i);
-    lanes.set(lane.x,lane);
-  }
-  assert.equal(lanes.size,4);
-  assert.equal(water.material.uniforms.cutters.value.length,4);
+  for(let i=0;i<course.count;i++) lanes.set(course.getY(i),[course.getX(i),course.getZ(i)]);
+  assert.deepEqual([...lanes],routes.map(([heading,,size],berth)=>[berth,[Math.fround(heading),Math.fround(size)]]));
+  const wakes=water.material.uniforms.cutters.value;
+  assert.equal(wakes.length,8);
   assert.ok(water.material.depthWrite && !water.material.transparent);
   assert.ok(!root.getObjectByName('Channel wakes'));
   assert.ok(boats.geometry.index.count/3 < 3000);
   const ray=new THREE.Raycaster(new THREE.Vector3(0,100,0),new THREE.Vector3(0,-1,0));
   assert.deepEqual(ray.intersectObjects([boats,water]),[]);
-  for(const mesh of [boats,water]) {
-    assert.equal(mesh.material.uniforms.seconds,rig.phase.time);
-    assert.equal(mesh.material.uniforms.horizon,sky.uniforms.horizon);
-  }
+  for(const mesh of [boats,water]) assert.equal(mesh.material.uniforms.seconds,rig.phase.time);
+  assert.equal(water.material.uniforms.horizon,sky.uniforms.horizon);
+  assert.equal(boats.material.uniforms.farHeight,sky.uniforms.farHeight);
+  const {parent}=root,far=new Set(),scale=.87;
+  rig.phase.folded=true;
+  root.scale.setScalar(scale);
   for (const time of [0,15.19,15.24,...Array.from({length:420},(_,i)=>i),0]) {
     rig.phase.time.value=time;
+    root.rotation.y=.017*time;
+    root.position.set(3,-13,-9);
+    root.updateMatrixWorld(true);
     rig.tick();
-    for (const [i,lane] of [...lanes.values()].entries()){
-      const [phase,radius,size,speed]=lane.toArray();
-      const theta=phase+time*.019*speed;
-      const d=water.material.uniforms.cutters.value[i];
+    rig.prepareView(new THREE.Vector3(95,330,260));
+    root.updateMatrixWorld(true);
+    const toWater=water.matrixWorld.clone().invert();
+    for (const [berth,[,,size]] of routes.entries()){
+      const place=afloat(boats,berth),along=wakes[2*berth],across=wakes[2*berth+1];
+      far.add(boats.material.uniforms.fleet.value[berth].w);
       for(const [run,side] of [[-4.9,0],[-11,-3],[-11,4],[5,.2]]){
-        const x=run*size*Math.cos(theta)-(side*size-radius)*Math.sin(theta);
-        const z=run*size*Math.sin(theta)+(side*size-radius)*Math.cos(theta);
-        const scale=.87,offset=-13;
-        const yaw=.017*time, sin=Math.sin(yaw),cos=Math.cos(yaw);
-        const depth=offset+scale*(cos*z-sin*x);
-        const distance=Math.max(0,-depth-28);
-        const bend=distance*distance/(17+distance);
-        const behind=Math.max(0,-depth-bend-28);
-        const correction=behind*behind/((17-behind)*scale);
-        const px=x-sin*(bend/scale-correction), pz=z+cos*(bend/scale-correction);
-        assert.ok(Math.abs(px*d.x+pz*d.y-run)<.0001);
-        assert.ok(Math.abs(pz*d.x-px*d.y+d.z-side)<.0001);
+        const at=place(new THREE.Vector3(run*size,0,side*size)).applyMatrix4(toWater);
+        assert.ok(Math.abs(at.x*along.x+at.z*along.y+along.z-run)<.0001,[time,berth,run,side].join());
+        assert.ok(Math.abs(at.x*across.x+at.z*across.y+across.z-side)<.0001,[time,berth,run,side].join());
       }
     }
   }
+  assert.ok(far.has(0) && far.has(1));
+  assert.equal(root.parent,parent);
   for(const lift of [0,3,10.2,0]) {
     root.position.y = lift;
     rig.prepareView(new THREE.Vector3(95,330,260));
@@ -471,12 +477,46 @@ test('Offshore hulls and wakes share world routes and clock while the light and 
   }
 });
 
+test('Every boat behind the island sails level with the horizon, from any seat and with the coast turned any way',t=>{
+  const {scene,frame,display}=foldedWorld(t,exhibit('heat'));
+  const boat=scene.getObjectByName('Island cutters');
+  const {fleet}=boat.material.uniforms;
+  const wide=110.93,tall=157.72;
+  const angle=(a,b)=>Math.atan((b[1]-a[1])*tall/((b[0]-a[0])*wide))*180/Math.PI;
+  const seen=new Set();
+  let steepest=0;
+  for(const [opening,seat] of [[120.7,{x:-5,y:395,z:406}],[125.7,{x:0,y:395,z:406}],[134.06,{x:0,y:314,z:223}]]) {
+    for(const [turn,lean] of [[0,0],[0,-60],[0,60],[70,0],[180,25],[265,-25]]) {
+      const eye={...seat,x:seat.x+lean};
+      for(let time=0;time<=330;time+=11) {
+        const stops=routes.map((_,berth)=>{
+          frame(eye,turn,opening,0,seat,time);
+          if(fleet.value[berth].w<1) return null;
+          const place=afloat(boat,berth),size=routes[berth][2];
+          const at=x=>display(place(new THREE.Vector3(x*size,0,0)));
+          return {bow:at(5.4),stern:at(-4.8),middle:at(0)};
+        });
+        frame(eye,turn,opening,0,seat,time+2);
+        for(const [berth,stop] of stops.entries()) {
+          if(!stop || fleet.value[berth].w<1 || stop.middle[0]<0 || stop.middle[0]>1) continue;
+          const next=display(afloat(boat,berth)(new THREE.Vector3()));
+          seen.add(berth);
+          steepest=Math.max(steepest,Math.abs(angle(stop.stern,stop.bow)),Math.abs(angle(stop.middle,next)));
+        }
+      }
+    }
+  }
+  assert.deepEqual([...seen].sort(),[0,1,2,3]);
+  t.diagnostic('steepest hull or course '+steepest.toFixed(2)+' degrees');
+  assert.ok(steepest<3,'a boat in the distance leans '+steepest+' degrees');
+});
+
 test('The entire pilot cutter waterline stays above the dock when the clock is paused',t=>{
   const {scene,frame,display,size}=foldedWorld(t,exhibit('heat'));
   const boat=scene.getObjectByName('Island cutters');
   const {position,voyage,paint}=boat.geometry.attributes;
   const {balance,seconds}=boat.material.uniforms;
-  const point=new THREE.Vector3(),yaw=new THREE.Vector3(0,1,0);
+  const point=new THREE.Vector3();
   const seats=[[126.02,314,223],[126.02,247,182],[110,120,240],[140,400,260]];
   for(const [angle,y,z] of seats) for(const x of [-90,0,90]){
     frame({x,y,z},0,angle,0,{x:0,y,z},11.68,false);
@@ -490,9 +530,7 @@ test('The entire pilot cutter waterline stays above the dock when the clock is p
       point.fromBufferAttribute(position,i).applyEuler(new THREE.Euler(roll,0,pitch,'ZXY'));
       point.multiplyScalar(voyage.getZ(i));
       point.y+=balance.value.x+.064;
-      point.z-=voyage.getY(i);
-      point.applyAxisAngle(yaw,-theta).applyMatrix4(boat.matrixWorld);
-      const [u,v]=display(point);
+      const [u,v]=display(afloat(boat,voyage.getY(i))(point));
       assert.ok(u>.02&&u<.98&&v*size.height<size.bottom,[angle,x,y,z,u,v].join(' '));
       count++;
     }
@@ -505,7 +543,7 @@ test('The red cutter leans with Atlantic swell and returns to its mooring on rep
   const boat=root.getObjectByName('Island cutters');
   const {paint,voyage,position}=boat.geometry.attributes;
   const {balance,seconds}=boat.material.uniforms;
-  const fleet=root.getObjectByName('Atlantic swell').material.uniforms.cutters;
+  const {fleet}=boat.material.uniforms;
   const faces=new Map();
   for(let i=0;i<position.count;i++) if(voyage.getZ(i)>1.5){
     const type=paint.getX(i);
@@ -515,15 +553,14 @@ test('The red cutter leans with Atlantic swell and returns to its mooring on rep
   function pose(time){
     seconds.value=time;
     rig.tick();
+    rig.prepareView(new THREE.Vector3(95,330,260));
     return balance.value.clone();
   }
   const initial=pose(0);
   const extremes=new THREE.Box3();
   for(let i=1;i<=2160;i++){
     const p=pose(i/12);
-    const route=fleet.value[2];
-    const radius=route.z/Math.hypot(route.x,route.y);
-    near(radius,49.5);
+    near(Math.hypot(fleet.value[2].x,fleet.value[2].y),49.5);
     assert.ok(Math.abs(p.x)<.94 && Math.abs(p.y)<.165 && Math.abs(p.z)<.48);
     extremes.expandByPoint(p);
   }
@@ -997,6 +1034,11 @@ test('On both panes the Fresnel lens and shaft agree with the heading reflected 
     const direction=new THREE.Vector3(Math.cos(rotor),0,Math.sin(rotor)).applyQuaternion(tower.quaternion);
     const axis=new THREE.Vector3(1,0,0).applyQuaternion(beam.quaternion);
     near(axis.distanceTo(direction),0);
+    const lens=tower.material.uniforms.lensAxis?.value;
+    assert.ok(lens?.isVector2, 'The lens needs the direction used by the beam');
+    near(lens.length(),1);
+    const face=new THREE.Vector3(lens.x,0,lens.y).applyQuaternion(tower.quaternion);
+    near(face.distanceTo(axis),0);
     const heading=new THREE.Vector2(axis.x,axis.z).normalize();
     near(heading.x,Math.cos(light.sweepAngle.value));
     near(heading.y,Math.sin(light.sweepAngle.value));
@@ -1028,5 +1070,35 @@ test('Dial captions clear all 24 full-height crystals in the portrait projection
     const box = screenBounds(label);
     assert.ok(box.min.x > -1 && box.max.x < 1, word);
     assert.ok(rods.every(rod => !box.intersectsBox(rod)), word);
+  }
+});
+
+test('The four printed dial hours change the light on the selected day in both turning directions',t=>{
+  for (const minutes of [[0],[30],[45],[0,30]]) {
+    const chart=exhibit('heat');
+    chart.items=clockHours(chart.items,minutes);
+    const {scene,frame,display,stage}=foldedWorld(t,chart,44);
+    const selected=chart.items[44];
+    const field=scene.getObjectByName('Day clock');
+    const labels=[];
+    scene.traverse(n=>{
+      if(n.userData.text && /^(6|12)(:\d\d)? [AP]M(\n|$)/.test(n.userData.text)) labels.push(n);
+    });
+    assert.equal(labels.length,4);
+    for (const angle of [108.7,126.02,134.06]) for (const yaw of [-28,0,28]) {
+      const eye=new THREE.Vector3(15,247,182);
+      frame(eye,yaw,angle,0);
+      for (const label of labels) {
+        const word=label.userData.text;
+        const col=(word.startsWith('6')?6:0)+(word.includes('PM')?12:0);
+        const target=label.getWorldPosition(new THREE.Vector3());
+        const hit=stage.point(...display(target));
+        const item=chart.items.find(item=>item.row===selected.row && item.col===col);
+        assert.equal(hit?.item?.id,item.id,[angle,yaw,word,hit?.item?.id,item.id].join('/'));
+        stage.set(chart,item.id,'cinematic',true,'selection');
+        frame(eye,yaw,angle,0);
+        assert.ok(field.userData.cells.every(hour=>hour.row===selected.row));
+      }
+    }
   }
 });

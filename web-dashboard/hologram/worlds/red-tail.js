@@ -1,3 +1,5 @@
+import { frameFlight, stride } from './frame-flight.js';
+import { hawkPeriod, nearPass, farPass, hawkPhase, hawkRoute, hawkEffort, wingAngle, wingReach, bump } from './hawk-clock.js';
 
 const { PI, sin, cos, hypot } = Math;
 const tau = PI*2;
@@ -157,9 +159,9 @@ function raptorGeometry(THREE) {
 
 const wingPose = `
   attribute vec4 plumage;
-  uniform vec4 stroke;
-  uniform vec4 trim;
-  uniform vec4 rudder;
+  attribute float bird;
+  uniform vec4 stroke,trim,rudder,mateStroke,mateTrim,mateRudder;
+  uniform mat4 mate;
   varying vec4 feather;
   varying vec3 rest, face, eye;
   vec2 turn(vec2 p,float a){
@@ -168,6 +170,7 @@ const wingPose = `
   }
   void main(){
     feather=plumage;
+    vec4 wing=mix(stroke,mateStroke,bird),poise=mix(trim,mateTrim,bird),tail=mix(rudder,mateRudder,bird);
     float part=plumage.x;
     vec3 q=position, n=normal;
     float side=sign(q.x), x=abs(q.x);
@@ -176,35 +179,39 @@ const wingPose = `
       float amount=smoothstep(.45,1.12,-q.z);
       vec3 center=vec3(0.,.145,-.8);
       q-=center;
-      q.xy=turn(q.xy,trim.z*amount);
-      n.xy=turn(n.xy,trim.z*amount);
-      q.yz=turn(q.yz,trim.y*amount);
-      n.yz=turn(n.yz,trim.y*amount);
-      q.xz=turn(q.xz,trim.x*amount);
-      n.xz=turn(n.xz,trim.x*amount);
+      q.xy=turn(q.xy,poise.z*amount);
+      n.xy=turn(n.xy,poise.z*amount);
+      q.yz=turn(q.yz,poise.y*amount);
+      n.yz=turn(n.yz,poise.y*amount);
+      q.xz=turn(q.xz,poise.x*amount);
+      n.xz=turn(n.xz,poise.x*amount);
       q+=center;
     } else if(part<6.5) {
       float ext=smoothstep(2.41,4.98,x);
-      float twist=stroke.z*smoothstep(1.15,4.78,x);
+      float twist=wing.z*smoothstep(1.15,4.78,x);
       q.yz=turn(q.yz-vec2(.05,-.34),twist)+vec2(.05,-.34);
       n.yz=turn(n.yz,twist);
-      float fold=stroke.w*side*smoothstep(2.37,3.44,x);
+      float fold=wing.w*side*smoothstep(2.37,3.44,x);
       q.xz=turn(q.xz-vec2(2.46*side,-.44),fold)+vec2(2.46*side,-.44);
       n.xz=turn(n.xz,fold);
-      float curl=side*(stroke.y*smoothstep(2.1,2.92,x)+ext*trim.w);
+      float curl=side*(wing.y*smoothstep(2.1,2.92,x)+ext*poise.w);
       q.xy=turn(q.xy-vec2(2.48*side,.09),curl)+vec2(2.48*side,.09);
       n.xy=turn(n.xy,curl);
-      float beat=(stroke.x+side*rudder.w)*side*smoothstep(.28,.84,x);
+      float beat=(wing.x+side*tail.w)*side*smoothstep(.28,.84,x);
       q.xy=turn(q.xy-vec2(.32*side,.05),beat)+vec2(.32*side,.05);
       n.xy=turn(n.xy,beat);
     } else {
-      float a=side*(.665-rudder.x)*(plumage.w+.5)/5.5;
+      float a=side*(.665-tail.x)*(plumage.w+.5)/5.5;
       q.xz=turn(q.xz-vec2(0.,.839),a)+vec2(0.,.839);
       n.xz=turn(n.xz,a);
-      q.xy=turn(q.xy,rudder.y);
-      n.xy=turn(n.xy,rudder.y);
-      q.yz=turn(q.yz-vec2(0.,.84),rudder.z)+vec2(0.,.84);
-      n.yz=turn(n.yz,rudder.z);
+      q.xy=turn(q.xy,tail.y);
+      n.xy=turn(n.xy,tail.y);
+      q.yz=turn(q.yz-vec2(0.,.84),tail.z)+vec2(0.,.84);
+      n.yz=turn(n.yz,tail.z);
+    }
+    if(bird>.5) {
+      q=(mate*vec4(q,1.)).xyz;
+      n=mat3(mate)*n;
     }
     face=n;
     vec4 view=modelViewMatrix*vec4(q,1.);
@@ -344,19 +351,26 @@ const plumageLight = `
   }
 `;
 
-const hawkPeriod=66;
 
-export function redTail(THREE,kit) {
-  const stroke = new THREE.Vector4(), trim = new THREE.Vector4(), rudder = new THREE.Vector4();
-  const sun=new THREE.Vector3(-.86,.46,-.55).normalize();
-  const sunlight=sun.clone(), inverse=new THREE.Quaternion();
-  const mesh = new THREE.Mesh(raptorGeometry(THREE),new THREE.ShaderMaterial({
+export const mateLoop={at:[0,.62],swing:.97,sweep:.36,lead:.5,depth:.32,pace:-.21,start:1.2,size:.018};
+
+export function redTail(THREE,kit,prepare=build=>build()) {
+  const sun=new THREE.Vector3(-.86,.46,-.55).normalize(), inverse=new THREE.Quaternion();
+  const {index,attributes}=prepare(()=>raptorGeometry(THREE)), geometry=new THREE.InstancedBufferGeometry().setIndex(index);
+  for (const [name,attribute] of Object.entries(attributes)) geometry.setAttribute(name,attribute);
+  geometry.setAttribute('bird',new THREE.InstancedBufferAttribute(new Float32Array([0,1]),1));
+  geometry.instanceCount=1;
+  const raptor=()=>({stroke:new THREE.Vector4(),trim:new THREE.Vector4(),rudder:new THREE.Vector4(),heading:new THREE.Quaternion(),
+    origin:new THREE.Vector3(),ahead:new THREE.Vector3(),behind:new THREE.Vector3(),frame:new THREE.Matrix4()});
+  const hawk=raptor(), mate=raptor(), {stroke,trim,rudder,origin,ahead,behind,frame}=hawk;
+  const sunlight=sun.clone(), beside=new THREE.Matrix4(), away=new THREE.Matrix4(), size=new THREE.Vector3();
+  const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial({
     vertexShader:wingPose,fragmentShader:plumageLight,side:THREE.DoubleSide,
-    uniforms:{stroke:{value:stroke},trim:{value:trim},rudder:{value:rudder},sunlight:{value:sunlight}},
+    uniforms:Object.fromEntries(Object.entries({stroke,trim,rudder,sunlight,mate:beside,mateStroke:mate.stroke,mateTrim:mate.trim,mateRudder:mate.rudder}).map(([key,value])=>[key,{value}])),
   }));
   mesh.frustumCulled=false;
   mesh.name='Red-tailed hawk';
-  mesh.userData.light=true;
+  mesh.userData.light=mesh.userData.crosses=mesh.userData.roams=true;
   mesh.raycast=()=>{};
   kit.root.add(mesh);
   const shade={value:Array.from({length:7},()=>new THREE.Vector4())};
@@ -364,34 +378,31 @@ export function redTail(THREE,kit) {
     [-26,23,14],[-8,19,21],[12,14.8,23],[33,17,17],[46,21,-10],[27,24.5,-19],
     [4,26,-23],[-15,25,-22],[-34,22.5,-16],[-44,20,-3],[-38,20.5,11],[-31,22,15],
   ].map(point=>new THREE.Vector3(...point)),true,'centripetal');
-  const origin = new THREE.Vector3(), ahead = new THREE.Vector3(), behind = new THREE.Vector3();
+  const glideHeight=12.6;
   const velocity = new THREE.Vector3(), accel = new THREE.Vector3();
   const forward = new THREE.Vector3(), right = new THREE.Vector3(), upAxis = new THREE.Vector3(), back = new THREE.Vector3();
   const worldUp = new THREE.Vector3(0,1,0);
-  const basis = new THREE.Matrix4(), roll = new THREE.Matrix4(), pitch = new THREE.Matrix4(), frame = new THREE.Matrix4();
+  const basis = new THREE.Matrix4(), roll = new THREE.Matrix4(), pitch = new THREE.Matrix4();
   let sightSlope = 0;
   function place(tau,out) {
     const w = 2*Math.PI*tau;
-    const u = tau+.0605*(Math.sin(w-.82)+.7311)+.0119*(Math.sin(2*w-1.63)+.9982);
+    const u = hawkRoute(tau);
     curve.getPointAt(((u%1)+1)%1,out);
     out.x += .4*Math.sin(5*w+2.1);
     const pass = THREE.MathUtils.smootherstep(tau,.43,.616)*(1-THREE.MathUtils.smootherstep(tau,.74,.902));
-    out.y += .5*sin(3*w+1.7)+.26*sin(7*w+.4)-8.07*pass-2.41*bump(tau,.631,.155)-1.07*bump(tau,.775,.102);
+    out.y += .5*sin(3*w+1.7)+.26*sin(7*w+.4)-8.07*pass-2.41*bump(tau,farPass,.155)-1.07*bump(tau,.775,.102);
     out.z += .35*sin(4*w+.9)+9.12*bump(tau,.601,.237)+3.8*bump(tau,.733,.104)+1.42*bump(tau,.79,.089);
     if (sightSlope>0) {
       const leg=tau>.7 ? tau-1 : tau;
       const approach=THREE.MathUtils.smootherstep(leg,-.171,-.013)*(1-THREE.MathUtils.smootherstep(leg,.185,.346));
-      const altitude=out.y*Math.min(1,.79/sightSlope);
-      const track=20.68+3.88*bump(tau,.088,.132);
+      const low=out.y*Math.min(1,.79/sightSlope);
+      const shoulder=Math.max(0,2-Math.abs(low-glideHeight));
+      const altitude=Math.max(glideHeight,low)+shoulder*shoulder/8;
+      const track=20.68+3.88*bump(tau,nearPass,.132);
       out.y+=approach*(altitude-out.y);
-      out.z+=approach*(track+sightSlope*altitude-out.z);
+      out.z+=approach*(track+sightSlope*low+Math.min(sightSlope,2.4)*(altitude-low)-out.z);
     }
     return out;
-  }
-  function bump(tau,center,width) {
-    let d = Math.abs(tau-center);
-    d = Math.min(d,1-d);
-    return THREE.MathUtils.smootherstep(1-d/width,0,1);
   }
   const joint = new THREE.Vector3();
   function bone(k,x,y,z,radius) {
@@ -434,7 +445,7 @@ export function redTail(THREE,kit) {
   kit.prepareView?.(()=>kit.soundAt?.(2,mesh,0,0,0));
   kit.tick(time=>{
     const t = kit.phase?.enabled===false ? 0 : time;
-    const tau = ((t%hawkPeriod)+hawkPeriod)%hawkPeriod/hawkPeriod;
+    const tau = hawkPhase(t);
     const w = 2*Math.PI*tau;
     const {config,folded}=kit.phase??{};
     const height=config?.seat?.y??config?.eyeY??260;
@@ -444,23 +455,42 @@ export function redTail(THREE,kit) {
     place(tau,origin);
     place((tau+step)%1,ahead);
     place((tau-step+1)%1,behind);
-    velocity.subVectors(ahead,behind).multiplyScalar(1/.7);
-    accel.copy(ahead).add(behind).addScaledVector(origin,-2).multiplyScalar(1/(.35*.35));
+    fly(hawk,.35,w,hawkEffort(tau),bump(tau,.14,.034),bump(tau,.13,.07));
+    mesh.quaternion.copy(hawk.heading);
+    sunlight.copy(sun).applyQuaternion(inverse.copy(mesh.quaternion).invert());
+    origin.z+=kit.phase?.heroStep??0;
+    pass=THREE.MathUtils.smootherstep(tau,.545,.653)*(1.-THREE.MathUtils.smootherstep(tau,.795,.874));
+    position();
+  });
+  const [{route:[before,spot,after]}]=frameFlight(kit,[mateLoop]);
+  kit.prepareView?.(()=>{
+    geometry.instanceCount=spot.w>0 ? 2 : 1;
+    if (geometry.instanceCount<2) return;
+    const tau=hawkPhase(kit.phase.time.value+hawkPeriod/3);
+    mate.origin.copy(spot);
+    mate.ahead.copy(after);
+    mate.behind.copy(before);
+    fly(mate,stride,2*Math.PI*tau,hawkEffort(tau),0,0,1/spot.w);
+    mesh.updateMatrix();
+    beside.compose(mate.origin,mate.heading,size.setScalar(spot.w)).premultiply(away.copy(mesh.matrix).invert());
+  });
+  function fly({stroke,trim,rudder,heading,origin,ahead,behind,frame},step,w,effort,glance,nod,units=1) {
+    velocity.subVectors(ahead,behind).multiplyScalar(units/(2*step));
+    accel.copy(ahead).add(behind).addScaledVector(origin,-2).multiplyScalar(units/(step*step));
     const speed = velocity.length();
     forward.copy(velocity).normalize();
     right.crossVectors(forward,worldUp).normalize();
     upAxis.crossVectors(right,forward);
     const bank = THREE.MathUtils.clamp(Math.atan2(accel.dot(right),9.8),-.95,.95);
-    const effort = Math.min(1,bump(tau,.30,.14)+.60*bump(tau,.721,.058));
-    const beat=174*w;
+    const beat=wingAngle(w);
     const dive=THREE.MathUtils.clamp((speed-2.2)/3.4,0,1);
-    const reach=.5+.5*sin(beat-.45);
+    const reach=wingReach(beat);
     stroke.set(.112+.04*sin(3*w+1)+effort*.626*sin(beat),
       .081+.027*sin(7*w+.5)+effort*.54*sin(beat-.98),
       -.046-.042*dive+effort*.223*sin(beat-.81),
       .017+effort*.37*reach*reach);
-    trim.set(.244*sin(2*w+.8)+.14*sin(9*w)+.38*bump(tau,.14,.034),
-      -.044+.067*sin(3*w+2.)-.28*bump(tau,.13,.07),
+    trim.set(.244*sin(2*w+.8)+.14*sin(9*w)+.38*glance,
+      -.044+.067*sin(3*w+2.)-.28*nod,
       bank*.84,.061*sin(7*w+.52)+effort*.19*sin(beat-1.65));
     rudder.set(.432+.168*(1.-dive)+.113*effort+.148*Math.abs(bank),
       .3*bank,.032+.044*(1.-dive)+.089*effort+.027*sin(5*w+.82),.032*sin(5*w+.47));
@@ -468,12 +498,9 @@ export function redTail(THREE,kit) {
     roll.makeRotationZ(-bank);
     pitch.makeRotationX(.06+.081*effort+.031*(1-dive)+effort*.026*sin(beat-.4));
     frame.copy(basis).multiply(roll).multiply(pitch);
-    origin.y+=effort*.088*sin(beat-.7);
-    mesh.quaternion.setFromRotationMatrix(frame);
-    sunlight.copy(sun).applyQuaternion(inverse.copy(mesh.quaternion).invert());
-    pass=THREE.MathUtils.smootherstep(tau,.545,.653)*(1.-THREE.MathUtils.smootherstep(tau,.795,.874));
-    position();
-  });
+    origin.y+=effort*.088*sin(beat-.7)/units;
+    heading.setFromRotationMatrix(frame);
+  }
   return shade;
 }
 

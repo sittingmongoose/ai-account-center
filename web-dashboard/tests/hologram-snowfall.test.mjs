@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Group, Vector3, Triangle } from 'three';
-import { createProjection, defaults, fitScale } from '../hologram/projection.js';
+import { createProjection, defaults, fitScale, floorLayer } from '../hologram/projection.js';
 import { forest } from '../hologram/worlds/forest.js';
 import { bakeScenery } from '../../scripts/hologram/metal/scenery.mjs';
 import { installScenery } from '../../ios-app/Renderer/scenery.js';
@@ -11,15 +11,15 @@ import { snowfall } from '../hologram/worlds/snowfall.js';
 const textures = {};
 
 function landscape(cache=textures) {
-  const root = new Group();
-  let advance, reveal, view, release;
+  const root = new Group(), views = [];
+  let advance, reveal, release;
   snowfall({
-    root, textures:cache, tick: fn => advance=fn, animate: fn => reveal=fn,
-    prepareView: fn => view=fn, release: fn => release=fn,
+    root, phase:{time:{value:0},config:defaults}, textures:cache, tick: fn => advance=fn, animate: fn => reveal=fn,
+    prepareView: fn => views.push(fn), release: fn => release=fn,
   });
   const [group] = root.children;
   const [field,trees,lodge,weather] = group.children;
-  return {group,field,trees,lodge,weather,advance,reveal,view,release};
+  return {group,field,trees,lodge,weather,advance,reveal,view:eye=>views.forEach(fn=>fn(eye)),release};
 }
 
 const scene = landscape();
@@ -42,17 +42,20 @@ test('The Alpine floor falls behind a ring of summits in every direction',()=>{
   }
 });
 
-test('Alpine decoration respects the measured valley, picking and the mobile budget',()=>{
+test('Alpine decoration respects the measured valley, picking and the mobile budget of 82,450 far and 109,420 near triangles that keeps the twelve tour ridge rows and lets snow fall in front of the valley and over the ice, with 14,400 more for the outer range on the lower pane alone',()=>{
   const {group} = scene;
   let triangles = 0;
-  assert.ok(group.children.length<=10);
+  const beyond = group.getObjectByName('Outer range');
+  assert.ok(group.children.length<=11);
+  assert.equal(beyond.geometry.index.count/3,14400);
+  assert.equal(beyond.layers.mask,1<<floorLayer);
   for (const mesh of group.children) {
     assert.equal(mesh.userData.light,true);
     const hits = [];
     mesh.raycast(null,hits);
     assert.deepEqual(hits,[]);
     const g = mesh.geometry;
-    triangles += Math.min(g.index.count,g.drawRange.count)/3*(g.instanceCount??1);
+    if (mesh!==beyond) triangles += Math.min(g.index.count,g.drawRange.count)/3*(g.instanceCount??1);
     for (const attr of Object.values(g.attributes)) assert.ok(attr.array.every(Number.isFinite));
     const points = g.attributes.origin ?? g.attributes.position;
     for (let i=0;i<points.count;i++) {
@@ -61,11 +64,39 @@ test('Alpine decoration respects the measured valley, picking and the mobile bud
       if (Math.abs(x)<=36 && z>=-16 && z<=6) assert.ok(points.getY(i)+rise<=0);
     }
   }
-  assert.ok(triangles<70000, String(triangles));
+  assert.ok(triangles<82450, String(triangles));
   const house = scene.lodge.geometry;
   assert.equal(house.drawRange.count,house.userData.farCount);
   assert.ok(house.index.count/3>31000);
-  assert.ok(triangles+(house.index.count-house.drawRange.count)/3<97000);
+  assert.ok(triangles+(house.index.count-house.drawRange.count)/3<109420);
+});
+
+test('The outer range is soft snow that shows no triangle edges and keeps the relief of the valley it continues',()=>{
+  const {position}=scene.group.getObjectByName('Outer range').geometry.attributes;
+  const {array}=scene.group.getObjectByName('Outer range').geometry.index;
+  const corner=i=>new Vector3().fromBufferAttribute(position,i);
+  const normals=[],edges=new Map();
+  for(let t=0;t<array.length;t+=3) {
+    const face=[array[t],array[t+1],array[t+2]];
+    normals.push(new Triangle(...face.map(corner)).getNormal(new Vector3()));
+    face.forEach((a,k)=>{
+      const b=face[(k+1)%3], key=Math.min(a,b)+'/'+Math.max(a,b);
+      edges.set(key,[...edges.get(key)??[],t/3]);
+    });
+  }
+  const bends=[];
+  let low=Infinity,high=-Infinity;
+  for(const [key,faces] of edges) {
+    const ends=key.split('/').map(Number).map(corner);
+    if(faces.length<2 || Math.min(...ends.map(p=>Math.hypot(p.x,p.z)))<114) continue;
+    bends.push(normals[faces[0]].angleTo(normals[faces[1]])*180/Math.PI);
+    for(const {y} of ends) { low=Math.min(low,y); high=Math.max(high,y); }
+  }
+  bends.sort((a,b)=>a-b);
+  assert.ok(bends.length>4000);
+  assert.ok(bends[Math.floor(bends.length*.5)]<7,String(bends[Math.floor(bends.length*.5)]));
+  assert.ok(bends[Math.floor(bends.length*.95)]<30,String(bends[Math.floor(bends.length*.95)]));
+  assert.ok(high-low>25,String(high-low));
 });
 
 test('Chalet snow and terrain share the valley sunrise while the observer moves around the roof',()=>{
@@ -137,11 +168,12 @@ function onSurface(mesh,point,progress) {
 test('Individual flake endpoints follow their moving sloped triangles',()=>{
   const {field,trees,lodge,weather} = scene;
   const {origin,motion} = weather.geometry.attributes;
-  const kinds = new Set();
-  for (let i=0;i<motion.count;i++) kinds.add(motion.getX(i));
-  assert.deepEqual([...kinds],[0,1,2,3]);
+  const kinds = new Map();
+  for (let i=0;i<motion.count;i++) kinds.set(motion.getX(i),[...kinds.get(motion.getX(i))??[],i]);
+  assert.deepEqual([...kinds.keys()].sort((a,b)=>a-b),[-3,-2,-1,0,1,2,3]);
+  const landing = kinds.get(0);
   for (const [mesh,start] of [[lodge,0],[trees,85],[field,560]]) {
-    for (let i=start;i<start+8;i++) {
+    for (const i of landing.slice(start,start+8)) {
       assert.equal(motion.getX(i),0);
       assert.ok(origin.getW(i)>0);
       for (const progress of [0,.5,1]) {
@@ -151,6 +183,27 @@ test('Individual flake endpoints follow their moving sloped triangles',()=>{
       }
     }
   }
+});
+
+test('Every flake falls in one column that reaches the highest level, at the same place, size and pace all the way down',()=>{
+  const {origin,motion,flex} = scene.weather.geometry.attributes;
+  const columns = new Map();
+  for (let i=0;i<motion.count;i++) {
+    if (motion.getX(i)>0) continue;
+    const column = [origin.getX(i),origin.getZ(i),motion.getW(i)].join();
+    columns.set(column,[...(columns.get(column)??[]),i]);
+  }
+  let settled = 0;
+  for (const column of columns.values()) {
+    const levels = column.map(i=>Math.abs(motion.getX(i))).sort();
+    assert.deepEqual(levels,[0,1,2,3].slice(4-levels.length));
+    if (levels.length===4) settled++;
+    for (const i of column) {
+      for (const values of [origin,flex]) for (let k=0;k<4;k++) assert.equal(values.getComponent(i,k),values.getComponent(column[0],k));
+      for (let k=1;k<4;k++) assert.equal(motion.getComponent(i,k),motion.getComponent(column[0],k));
+    }
+  }
+  assert.ok(settled>=2900);
 });
 
 test('Even low side and rear views keep the fully loaded landscape below the sightline to every chart edge',()=>{
@@ -231,6 +284,7 @@ test('Shortening shadows retain trunk contact and selection changes have indepen
   const a = first.field.material.uniforms, b = next.field.material.uniforms;
   assert.notEqual(first.field.geometry,next.field.geometry);
   assert.notEqual(a.shadowField.value,b.shadowField.value);
+  assert.notEqual(a.valleyRelief.value,b.valleyRelief.value);
   assert.equal(first.weather.geometry.instanceCount,next.weather.geometry.instanceCount);
   const {data,width} = a.shadowField.value.image;
   const at = (x,z)=>4*(Math.floor((z+72)*3.2)*width+Math.floor((x+80)*3.2));
@@ -248,12 +302,17 @@ test('Shortening shadows retain trunk contact and selection changes have indepen
   assert.equal(b.buildup.value,0);
   first.advance(0);
   assert.equal(a.sunrise.value,0);
-  let disposals = 0;
-  for (const state of [a,b]) state.shadowField.value.addEventListener('dispose',()=>disposals++);
+  let disposals = 0, reliefs = 0;
+  for (const state of [a,b]) {
+    state.shadowField.value.addEventListener('dispose',()=>disposals++);
+    state.valleyRelief.value.addEventListener('dispose',()=>reliefs++);
+  }
   first.release();
   assert.equal(disposals,1);
+  assert.equal(reliefs,1,'Releasing a landscape must free its strata relief map');
   next.release();
   assert.equal(disposals,2);
+  assert.equal(reliefs,2);
 });
 
 test('The loaded ridges leave open sky across both shoulders in the folded view',()=>{
@@ -279,7 +338,7 @@ test('The loaded ridges leave open sky across both shoulders in the folded view'
   }
 });
 
-test('Snowfall has distinct near and distant layers with large foreground flakes within the original draw',()=>{
+test('Snowfall has distinct near and distant layers with large foreground flakes and one more draw only for the drifting ground streaks',()=>{
   const {origin,motion} = scene.weather.geometry.attributes;
   let near = 0, distant = 0, large = 0;
   for (let i=0;i<origin.count;i++) {
@@ -291,13 +350,18 @@ test('Snowfall has distinct near and distant layers with large foreground flakes
     }
   }
   assert.ok(near>750 && distant>750 && large>175);
-  assert.equal(scene.weather.geometry.instanceCount,3082);
+  const drift = scene.group.getObjectByName('Ground drift').geometry, falling = scene.weather.geometry;
+  assert.equal(falling.instanceCount+drift.instanceCount,motion.count);
+  assert.ok(motion.count<17700,String(motion.count));
+  assert.equal(drift.attributes.origin.count,drift.instanceCount);
+  assert.equal(drift.attributes.motion.array.buffer,motion.array.buffer);
+  for (let i=0;i<motion.count;i++) assert.equal(motion.getX(i)===2,i>=falling.instanceCount);
 });
 
 test('Native snowfall reuses the valley and fixed seeds while each draw owns its instances',t=>{
   t.after(()=>scenerySource(undefined));
   const {directory,bytes,result} = bakeScenery(()=>landscape({}));
-  const parts = ['field','branches','powder','origin','motion','flex','descent'];
+  const parts = ['field','range','branches','powder','origin','motion','flex','descent'];
   assert.ok(parts.reduce((sum,key)=>sum+directory['snow/'+key].size,0)<=4*1024*1024);
   installScenery(directory,(start,size)=>new Uint8Array(bytes.subarray(start,start+size)));
   const restored = landscape({});

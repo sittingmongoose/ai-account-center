@@ -434,3 +434,51 @@ test('both swift meshes share the native normals and recover on a declined frame
   }
   assert.equal(calls,4);
 });
+
+test('the folded renderer receives one whole flock and a declined pose is recomputed before lighting',async t=>{
+  const saved=globalThis.__aacPose;
+  t.after(()=>{
+    installFlightNormals(undefined);
+    if(saved===undefined)delete globalThis.__aacPose;
+    else globalThis.__aacPose=saved;
+  });
+  let tick;
+  const root=new THREE.Group();
+  flock(THREE,{root,tick:update=>{tick=update;}});
+  const visible=root.getObjectByName('Soaring swifts').geometry;
+  const cast=root.getObjectByName('Swift shadows').geometry;
+  assert.equal(cast,visible);
+  const {position,normal}=visible.attributes;
+  const clocks=[0,7.083,7.4,241.5,1200,0];
+  const expected=clocks.map(time=>{
+    tick(time);
+    return [position.array.slice(),normal.array.slice()];
+  });
+  const calls=[];
+  globalThis.__aacPose=(points,poses,stride,out)=>{
+    assert.ok(points instanceof Float64Array);
+    assert.ok(poses instanceof Float64Array);
+    assert.equal(poses.length,stride*7);
+    assert.equal(points.length*3*7,position.count*4*3);
+    assert.equal(out,position.array);
+    const i=calls.length;
+    calls.push(poses.slice());
+    if(i%2){
+      out.fill(NaN);
+      return false;
+    }
+    out.set(expected[i][0]);
+    return true;
+  };
+  await import('../../ios-app/Renderer/shadows.js?articulation');
+  for(const [i,time] of clocks.entries()){
+    const version=position.version;
+    tick(time);
+    assert.equal(calls.length,i+1);
+    assert.equal(position.version,version+1);
+    assert.deepEqual(position.array,expected[i][0]);
+    assert.deepEqual(normal.array,expected[i][1]);
+  }
+  assert.deepEqual(calls.at(-1),calls[0]);
+  assert.notDeepEqual(calls[2],calls[1]);
+});

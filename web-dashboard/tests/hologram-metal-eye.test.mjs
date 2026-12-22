@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { defaults, eyeFilter } from '../hologram/eye.js';
 import { presentationEye } from '../../ios-app/Renderer/presentation-eye.js';
+import { windowEye } from '../hologram/window-eye.js';
 
 const config = {...defaults,mode:'duo',angle:126.05};
 const dt = 1000/120;
@@ -283,12 +284,14 @@ test('a newly centered vault and eye glide together and preserve their blend thr
   assert.deepEqual(before,{x:0,y:286,z:211});
 });
 
-test('off-center Stop, manual preview, warm adoption and Start share the same parked viewing point',()=>{
+for(const [view,response] of [
+  ['A calibrated view',{}],['A folded world',{viewResponse:'window'}],['The depth check',{viewResponse:'window',instrument:true}],
+]) test(view+' keeps its parked viewing point through an off-center Stop, manual preview, warm adoption and Start',()=>{
   for(const mirror of [true,false]) {
-    const seat={...config,auto:true,mirror};
+    const seat={...config,...response,auto:true,mirror};
     const filter=presentationEye();
     for(let i=0;i<54;i++) {
-      filter.receive({...sample(i*17,38),y:54,z:-127},i*17+50);
+      filter.receive({...sample(i*17,38),y:54,z:-127},i*17+50,seat);
       filter.sample(i*17+60,17,seat);
     }
     const held=filter.sample(971,dt,seat).eye;
@@ -304,13 +307,77 @@ test('off-center Stop, manual preview, warm adoption and Start share the same pa
     prepared.reset(seat);
     for(let i=0;i<58;i++) assert.deepEqual(prepared.sample(1100+i*dt,dt,seat).eye,target);
     for(let i=0;i<20;i++){
-      prepared.receive({...sample(1600+i*17,-11),y:26,z:-139},1660+i*17);
+      prepared.receive({...sample(1600+i*17,-11),y:26,z:-139},1660+i*17,seat);
       const frame=prepared.sample(1670+i*17,17,seat);
       if(!i) assert.ok(Math.abs(frame.eye.x-42)<1 && Math.abs(frame.eye.y-314)<1 && Math.abs(frame.eye.z-223)<1);
     }
     assert.deepEqual(prepared.manual(seat),{x:mirror?11:-11,y:286,z:211});
     assert.equal(prepared.manual({...seat,manualSide:true}).x,0);
   }
+});
+
+test('The depth check follows the head through the same filter as the worlds, at full travel',()=>{
+  const world={...config,auto:true,tabletop:true,viewResponse:'window'};
+  const check={...world,instrument:true};
+  const rings=presentationEye(),folded=windowEye();
+  const lean=t=>62*Math.min(1,Math.max(0,(t-900)/420))**2*(3-2*Math.min(1,Math.max(0,(t-900)/420)));
+  let n=0,last;
+  for(let i=0;i<360;i++) {
+    const now=i*dt;
+    while(n*1000/30+88<=now) {
+      const time=n*1000/30;
+      const reading={time,valid:true,x:lean(time)+.31*Math.sin(n*2.1),y:140+.22*Math.cos(n*1.7),z:30+.4*Math.sin(n*2.9)};
+      rings.receive(reading,now,check);
+      folded.receive(reading,now,world);
+      n++;
+    }
+    last=rings.sample(now+8,dt,check);
+    assert.deepEqual(last,folded.sample(now+8,dt,world));
+  }
+  assert.ok(Math.abs(last.eye.x-62)<.5,'A 62 mm lean showed '+last.eye.x+' mm');
+});
+
+test('Opening or leaving the depth check registers the seat where the viewer sits now',()=>{
+  const world={...config,auto:true,tabletop:true,viewResponse:'window',gentle:true,headShare:.55};
+  const check={...world,instrument:true,gentle:false};
+  const viewer=presentationEye();
+  let n=0;
+  const settle=(settings,y)=>{
+    for(const end=n+60;n<end;n++) {
+      viewer.receive({...sample(n*17,0),y},n*17+50,settings);
+      viewer.sample(n*17+58,17,settings);
+    }
+    return viewer.reference(settings);
+  };
+  assert.equal(settle(world,20).y,280);
+  assert.equal(settle(world,60).y,280);
+  assert.equal(settle(check,60).y,320);
+  assert.equal(settle(check,-10).y,320);
+  const copy=presentationEye();
+  copy.restore(JSON.parse(JSON.stringify(viewer.capture())));
+  assert.equal(copy.sample(n*17+40,17,check).valid,true);
+  assert.equal(copy.reference(check).y,320);
+  assert.equal(settle(world,-10).y,250);
+});
+
+test('A Side control moves the eye of a parked view and never its seat',()=>{
+  const world={...config,auto:true,tabletop:true,viewResponse:'window',eyeX:34};
+  const preview=presentationEye();
+  assert.deepEqual(preview.manual(world),{x:34,y:260,z:350});
+  assert.deepEqual(preview.reference(world),{x:0,y:260,z:350});
+  const viewer=presentationEye(),live={...world,eyeX:0};
+  for(let i=0;i<54;i++) {
+    viewer.receive({...sample(i*17,-18),y:54,z:-127},i*17+50,live);
+    viewer.sample(i*17+60,17,live);
+  }
+  const seat=viewer.reference(live);
+  assert.deepEqual(seat,{x:-18,y:314,z:223});
+  for(const eyeX of [0,34,-52]) {
+    assert.equal(viewer.manual({...live,eyeX}).x,eyeX||-18);
+    assert.deepEqual(viewer.reference({...live,eyeX}),seat);
+  }
+  assert.deepEqual(viewer.sample(4000,dt,live).eye,{x:-52,y:314,z:223});
+  assert.deepEqual(viewer.reference(live),seat);
 });
 
 test('slow measured leans track the viewing eye without extrapolating submillimetre noise',()=>{

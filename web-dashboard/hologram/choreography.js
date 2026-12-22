@@ -67,6 +67,7 @@ export function manipulate(model, angle, lift, spread, folded) {
   root.rotation.y = yaw;
   root.scale.setScalar(stance.width * scale);
   root.position.y = lift * 10.2 * (1 - spread);
+  model.phase.fitHours?.(folded,sin,Math.cos(yaw));
 }
 
 function parts(root) {

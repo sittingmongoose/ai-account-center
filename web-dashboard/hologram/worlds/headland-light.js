@@ -75,9 +75,11 @@ export function lanternGlow(light) {
     uniforms:{daylight:light.daylight},
     transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
     vertexShader:`
+      uniform float daylight;
       attribute vec3 finish;
       varying vec2 offset;
       void main() {
+        if (daylight==1.) { gl_Position=vec4(2.,2.,2.,1.); return; }
         offset=finish.yz;
         vec4 center=modelViewMatrix*vec4(position-vec3(offset,0.),1.);
         float radius=length(modelViewMatrix[0].xyz);

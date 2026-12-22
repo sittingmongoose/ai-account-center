@@ -32,7 +32,7 @@ final class MetalMaps {
 
     private struct Pending {
         weak var texture: (any MTLTexture)?
-        let fileBacked: Bool
+        let source: any MTLTexture
     }
 
     private static let names: Set<String> = [
@@ -55,34 +55,45 @@ final class MetalMaps {
     }
 
     func make(_ description: String, bytes: Data?) throws -> (any MTLTexture, any MTLSamplerState) {
+        guard let bytes else { return try make(description, source: nil) }
+        return try bytes.withUnsafeBytes { try make(description, source: $0) }
+    }
+
+    func make(_ description: String, source: UnsafeRawBufferPointer?) throws -> (any MTLTexture, any MTLSamplerState) {
         let map = try JSONDecoder().decode(Map.self, from: Data(description.utf8))
         let format = try map.format()
         let depth = map.depth ?? 1
-        let width, height: Int
-        let pixels: Data
-        switch (map.name, bytes) {
+        switch (map.name, source) {
         case (let name?, nil):
             guard Self.names.contains(name), depth == 1 else { throw Failure.invalidSource }
             let url = resources.appendingPathComponent(name).appendingPathExtension("webp")
             guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
                   let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw Failure.decoding }
-            width = image.width
-            height = image.height
+            let width = image.width, height = image.height
             guard (1...16_384).contains(width), (1...16_384).contains(height),
                   map.width ?? width == width, map.height ?? height == height else { throw Failure.invalidSize }
-            pixels = try decode(image, map: map)
+            return try decode(image, map: map).withUnsafeBytes {
+                try upload(map, format: format, width: width, height: height, pixels: $0)
+            }
         case (nil, let bytes?):
             let limit = depth > 1 ? 2048 : 16_384
-            guard let w = map.width, let h = map.height, (1...2048).contains(depth),
-                  (1...limit).contains(w), (1...limit).contains(h),
-                  bytes.count == w * h * depth * map.channels else { throw Failure.invalidSize }
-            width = w
-            height = h
-            pixels = map.flip && h > 1 ? flipped(bytes, row: w * map.channels, height: h) : bytes
+            guard let width = map.width, let height = map.height, (1...2048).contains(depth),
+                  (1...limit).contains(width), (1...limit).contains(height),
+                  bytes.count == width * height * depth * map.channels else { throw Failure.invalidSize }
+            if map.flip && height > 1 {
+                return try flipped(bytes, row: width * map.channels, height: height).withUnsafeBytes {
+                    try upload(map, format: format, width: width, height: height, pixels: $0)
+                }
+            }
+            return try upload(map, format: format, width: width, height: height, pixels: bytes)
         default:
             throw Failure.invalidSource
         }
+    }
 
+    private func upload(_ map: Map, format: MTLPixelFormat, width: Int, height: Int,
+                        pixels: UnsafeRawBufferPointer) throws -> (any MTLTexture, any MTLSamplerState) {
+        let depth = map.depth ?? 1
         let descriptor = MTLTextureDescriptor()
         descriptor.textureType = depth > 1 ? .type3D : .type2D
         descriptor.width = width
@@ -90,44 +101,77 @@ final class MetalMaps {
         descriptor.depth = depth
         descriptor.pixelFormat = format
         descriptor.mipmapLevelCount = map.mips ? Int.bitWidth - max(width, height, depth).leadingZeroBitCount : 1
-        descriptor.storageMode = .shared
+        let immutable = map.name != nil || height > 1 || depth > 1 || descriptor.mipmapLevelCount > 1
+        descriptor.storageMode = immutable ? .private : .shared
         descriptor.usage = .shaderRead
         guard let texture = device.makeTexture(descriptor: descriptor) else { throw Failure.allocation }
         texture.label = map.name
-        let row = width * map.channels
-        pixels.withUnsafeBytes {
-            texture.replace(region: MTLRegionMake3D(0, 0, 0, width, height, depth), mipmapLevel: 0, slice: 0,
-                            withBytes: $0.baseAddress!, bytesPerRow: row, bytesPerImage: depth > 1 ? row * height : 0)
+        let upload: any MTLTexture
+        if immutable {
+            descriptor.storageMode = .shared
+            descriptor.mipmapLevelCount = 1
+            guard let source = device.makeTexture(descriptor: descriptor) else { throw Failure.allocation }
+            upload = source
+        } else {
+            upload = texture
         }
+        let row = width * map.channels
+        upload.replace(region: MTLRegionMake3D(0, 0, 0, width, height, depth), mipmapLevel: 0, slice: 0,
+                       withBytes: pixels.baseAddress!, bytesPerRow: row, bytesPerImage: depth > 1 ? row * height : 0)
         return try lock.withLock {
             let state = try sampler(map)
-            if texture.mipmapLevelCount > 1 { pending.append(Pending(texture: texture, fileBacked: map.name != nil)) }
+            if immutable {
+                pending.append(Pending(texture: texture, source: upload))
+            }
             return (texture, state)
         }
     }
 
-    var needsMipmaps: Bool { lock.withLock { !pending.isEmpty } }
+    static func rowWritable(_ texture: any MTLTexture) -> Bool {
+        texture.storageMode == .shared && texture.height == 1 && texture.depth == 1 && texture.mipmapLevelCount == 1
+    }
 
-    func generate(commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet) throws {
+    var needsPreparation: Bool {
+        lock.withLock { pending.contains { $0.texture != nil } }
+    }
+
+    @discardableResult
+    func generate(commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet, retain: (Any) -> Void) throws -> Bool {
         try lock.withLock {
-            guard !pending.isEmpty else { return }
-            let textures = pending.compactMap(\.texture)
-            if !textures.isEmpty {
+            guard !pending.isEmpty else { return false }
+            let items = pending.compactMap { item -> (destination: any MTLTexture, source: any MTLTexture)? in
+                guard let destination = item.texture else { return nil }
+                return (destination, item.source)
+            }
+            if !items.isEmpty {
                 guard commandBuffer.device === device, residency.device === device,
                       let encoder = commandBuffer.makeComputeCommandEncoder() else { throw Failure.encoding }
-                for texture in textures {
-                    residency.addAllocation(texture)
-                    encoder.generateMipmaps(texture: texture)
+                for item in items {
+                    retain(item.source)
+                    residency.addAllocation(item.destination)
+                    residency.addAllocation(item.source)
+                    encoder.copy(sourceTexture: item.source, sourceSlice: 0, sourceLevel: 0,
+                                 sourceOrigin: MTLOrigin(),
+                                 sourceSize: MTLSize(width: item.destination.width, height: item.destination.height,
+                                                     depth: item.destination.depth),
+                                 destinationTexture: item.destination, destinationSlice: 0, destinationLevel: 0,
+                                 destinationOrigin: MTLOrigin())
                 }
-                if pending.contains(where: \.fileBacked) {
+                let mipmapped = items.compactMap { $0.destination.mipmapLevelCount > 1 ? $0.destination : nil }
+                if !mipmapped.isEmpty {
                     encoder.barrier(afterEncoderStages: .blit, beforeEncoderStages: .blit, visibilityOptions: .device)
-                    for item in pending where item.fileBacked {
-                        if let texture = item.texture { encoder.optimizeContents(forGPUAccess: texture) }
+                    for texture in mipmapped {
+                        encoder.generateMipmaps(texture: texture)
                     }
+                }
+                encoder.barrier(afterEncoderStages: .blit, beforeEncoderStages: .blit, visibilityOptions: .device)
+                for item in items {
+                    encoder.optimizeContents(forGPUAccess: item.destination)
                 }
                 encoder.endEncoding()
             }
             pending.removeAll(keepingCapacity: true)
+            return !items.isEmpty
         }
     }
 
@@ -149,15 +193,13 @@ final class MetalMaps {
         return state
     }
 
-    private func flipped(_ bytes: Data, row: Int, height: Int) -> Data {
+    private func flipped(_ bytes: UnsafeRawBufferPointer, row: Int, height: Int) -> Data {
         var result = Data(count: bytes.count)
         result.withUnsafeMutableBytes { target in
-            bytes.withUnsafeBytes { source in
-                for slice in stride(from: 0, to: bytes.count, by: row * height) {
-                    for y in 0..<height {
-                        let offset = slice + (height - 1 - y) * row
-                        (target.baseAddress! + slice + y * row).copyMemory(from: source.baseAddress! + offset, byteCount: row)
-                    }
+            for slice in stride(from: 0, to: bytes.count, by: row * height) {
+                for y in 0..<height {
+                    let offset = slice + (height - 1 - y) * row
+                    (target.baseAddress! + slice + y * row).copyMemory(from: bytes.baseAddress! + offset, byteCount: row)
                 }
             }
         }

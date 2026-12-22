@@ -14,6 +14,15 @@ function district() {
   const cars=stock.slice(0,-2);
   assert.equal(stock.at(-2).name,'West Hall platforms');
   assert.equal(stock.at(-1).name,'West Hall glazing');
+  for (const mesh of line.children) {
+    const finish = mesh.geometry.attributes.finish;
+    let hasGlazingFinish = false;
+    for (let i = 0; i < finish.count; i++) {
+      if (finish.getW(i) === -2) { hasGlazingFinish = true; break; }
+    }
+    assert.equal(mesh.material.transparent, mesh.name === 'West Hall glazing');
+    assert.equal(hasGlazingFinish, mesh.name === 'West Hall glazing');
+  }
   return { line, bridge, cars, phase, tick, animate };
 }
 
@@ -206,4 +215,53 @@ test('West Hall doors uncover a recessed vestibule in every carriage on both pla
       geometry.dispose();
     }
   }
+});
+test('West Hall tags survive perspective-correct interpolation and stay one class apart', () => {
+  const { line } = district();
+  const tags = new Set();
+  for (const mesh of line.children) {
+    assert.doesNotMatch(mesh.material.fragmentShader, /\b(coat|paint)\.a\s*==/);
+    const { finish } = mesh.geometry.attributes;
+    for (let i = 0; i < finish.count; i++) {
+      const tag = finish.getW(i);
+      if (tag < 0 && tag > -5.5) tags.add(tag);
+    }
+  }
+  const sorted = [...tags].sort((a, b) => a - b);
+  for (let i = 1; i < sorted.length; i++) assert.ok(sorted[i] - sorted[i - 1] >= .5, sorted.join());
+  const f = Math.fround;
+  let drifted = 0, worst = 0;
+  for (let k = 1; k < 400; k++) {
+    const w = [f(1 + k * .731 % 9), f(1.3 + k * .377 % 11), f(.9 + k * .913 % 7)];
+    const l = [f(k * .618 % 1), f(k * .414 % 1)];
+    const b = [l[0], f(1 - l[0]) * l[1], f(f(1 - l[0]) * f(1 - l[1]))].map(f);
+    let num = 0, den = 0;
+    for (let i = 0; i < 3; i++) {
+      const weight = f(b[i] / w[i]);
+      num = f(num + f(-2 * weight));
+      den = f(den + weight);
+    }
+    const value = f(num * f(1 / den));
+    if (value !== -2) drifted++;
+    worst = Math.max(worst, Math.abs(value + 2));
+  }
+  assert.ok(drifted > 0);
+  assert.ok(worst < 1e-5);
+});
+
+test('West Hall terminal facade covers only the terminal walls and adds no geometry', () => {
+  const { line } = district();
+  const platforms = line.children.find(mesh => mesh.name === 'West Hall platforms');
+  const { position, finish } = platforms.geometry.attributes;
+  const facade = new THREE.Box3(), point = new THREE.Vector3();
+  let count = 0;
+  for (let i = 0; i < finish.count; i++) {
+    if (finish.getW(i) !== -4.5) continue;
+    facade.expandByPoint(point.fromBufferAttribute(position, i));
+    count++;
+  }
+  assert.ok(count > 0);
+  assert.ok(facade.min.x > -75.3 && facade.max.x < -68.6, `${facade.min.x} ${facade.max.x}`);
+  assert.ok(facade.min.z > 11.7 && facade.max.z < 18.3, `${facade.min.z} ${facade.max.z}`);
+  assert.ok(facade.min.y > 3.7 && facade.max.y < 9.4, `${facade.min.y} ${facade.max.y}`);
 });

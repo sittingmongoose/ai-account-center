@@ -25,6 +25,18 @@ export const tests = {
         && Math.abs(samples[1][3] - 0.5) < 0.005
         && [0.15, 0.07, 0.03].every((value, i) => Math.abs(value - samples[1][i]) < 0.01), evidence);
     }
+    for (const [i, requested] of [3.495, 1600 / 203].entries()) {
+      const { limit, samples } = result.limits[i];
+      await t.check('Both opaque and partial coverage reach the extended ceiling at ' + requested,
+        Math.abs(limit - requested) < .00001 && samples.slice(8, 10).every(([r,g,b,a], j) =>
+          Math.abs(a - (j ? .83 : 1)) < .005 && [r,g,b].every(v => v <= requested + .002 && v > requested - .025)),
+        JSON.stringify(samples.slice(8, 10)));
+      await t.check('The black and midtone patches remain stable at ' + requested, samples.slice(0, 4).every(
+        (rgba, n) => rgba.every((channel, m) => Math.abs(channel - white.samples[n][m]) < .00001)));
+    }
+    await t.check('Losing extended range takes effect on the very next frame',
+      result.drop.limit === 1 && result.drop.samples.every((rgba, i) =>
+        rgba.every((v, j) => v <= 1.002 && Math.abs(v - white.samples[i][j]) < .00001)));
     const cinema=result.cinematic.samples;
     await t.check('Cinematic dual-resolution output preserves the live limit and glow',
       cinema[0].every(v=>v===0) && cinema[8][0]>2.14 && cinema.every(pixel=>pixel.every(v=>v>=0 && v<=2.202))

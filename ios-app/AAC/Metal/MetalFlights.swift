@@ -9,11 +9,24 @@ nonisolated struct MetalFlightSnapshot: Sendable {
         let frame: Double
         let began: Double
         let gpuStart: Double
+        let gpuWindowMs: Double
+        #if os(macOS)
+        var offscreen = false
+        #endif
+    }
+
+    struct Presentation: Sendable {
+        let sequence: Int
+        let time: Double
+        let delay: Double
+        let began: Double
+        var skipped: Bool { time <= 0 }
     }
 
     private static let history = 16
     private var timings = [Timing]()
     private var stamps = [Double]()
+    private var outcomes = [Presentation]()
     private(set) var submitted = 0
     private(set) var completed = 0
     private(set) var failed = 0
@@ -26,11 +39,15 @@ nonisolated struct MetalFlightSnapshot: Sendable {
     private(set) var frameMilliseconds = 0.0
     private(set) var presented = 0
     private(set) var skipped = 0
+    #if os(macOS)
+    private(set) var invalidPresentations = 0
+    #endif
     private(set) var presentedTime = 0.0
     private(set) var previousPresentedTime = 0.0
 
     var inFlight: Int { submitted - completed }
     var gpuMilliseconds: Double { (gpuEndTime - gpuStartTime) * 1000 }
+    var presentationSamples: Int { presented + skipped }
 
     func completions(after sequence: Int) -> ArraySlice<Timing> {
         timings.suffix(max(0, gpuSamples - sequence))
@@ -38,6 +55,10 @@ nonisolated struct MetalFlightSnapshot: Sendable {
 
     func presentations(after sequence: Int) -> ArraySlice<Double> {
         stamps.suffix(max(0, presented - sequence))
+    }
+
+    func deliveries(after sequence: Int) -> ArraySlice<Presentation> {
+        outcomes.suffix(max(0, presentationSamples - sequence))
     }
 
     mutating func recordSubmission() {
@@ -49,7 +70,8 @@ nonisolated struct MetalFlightSnapshot: Sendable {
         busy += 1
     }
 
-    mutating func recordCompletion(start: Double, end: Double, error: String?, began: Double = 0) {
+    mutating func recordCompletion(start: Double, end: Double, error: String?, began: Double = 0, deadline: Double = 0,
+                                   offscreen: Bool = false) {
         completed += 1
         if let error {
             failed += 1
@@ -58,7 +80,12 @@ nonisolated struct MetalFlightSnapshot: Sendable {
             gpuSamples += 1
             let duration = began > 0 && began <= start ? (end - began) * 1000 : 0
             if timings.count == Self.history { timings.removeFirst() }
-            timings.append(Timing(sequence: gpuSamples, gpu: (end - start) * 1000, frame: duration, began: began, gpuStart: start))
+            let window = duration > 0 && deadline > start ? (deadline - start) * 1000 : 0
+            timings.append(Timing(sequence: gpuSamples, gpu: (end - start) * 1000, frame: duration,
+                                  began: began, gpuStart: start, gpuWindowMs: window))
+            #if os(macOS)
+            if offscreen { timings[timings.count - 1].offscreen = true }
+            #endif
             if end >= gpuEndTime {
                 gpuStartTime = start
                 gpuEndTime = end
@@ -67,20 +94,27 @@ nonisolated struct MetalFlightSnapshot: Sendable {
         }
     }
 
-    mutating func recordPresentation(_ time: Double) {
-        guard time.isFinite, time > 0 else {
+    mutating func recordPresentation(_ time: Double, target: Double = 0, began: Double = 0) {
+        let valid = time.isFinite && time > 0
+        if valid {
+            presented += 1
+            if stamps.count == Self.history { stamps.removeFirst() }
+            stamps.append(time)
+            if time > presentedTime {
+                previousPresentedTime = presentedTime
+                presentedTime = time
+            } else if time < presentedTime, time > previousPresentedTime {
+                previousPresentedTime = time
+            }
+        } else {
             skipped += 1
-            return
+            #if os(macOS)
+            if time != 0 { invalidPresentations += 1 }
+            #endif
         }
-        presented += 1
-        if stamps.count == Self.history { stamps.removeFirst() }
-        stamps.append(time)
-        if time > presentedTime {
-            previousPresentedTime = presentedTime
-            presentedTime = time
-        } else if time < presentedTime, time > previousPresentedTime {
-            previousPresentedTime = time
-        }
+        let delay = valid && target.isFinite && target > 0 && time > target ? (time - target) * 1000 : 0
+        if outcomes.count == Self.history { outcomes.removeFirst() }
+        outcomes.append(Presentation(sequence: presentationSamples, time: valid ? time : 0, delay: delay, began: began))
     }
 }
 
@@ -103,6 +137,10 @@ nonisolated struct PresentedFrames {
         }
         return best.id
     }
+
+    var recorded: [(time: Double, id: Int)] {
+        entries.filter { $0.id > 0 }
+    }
 }
 
 nonisolated final class MetalFlightMetrics: Sendable {
@@ -111,6 +149,9 @@ nonisolated final class MetalFlightMetrics: Sendable {
         var next = 0
         var snapshot = MetalFlightSnapshot()
         var frames = PresentedFrames()
+        #if os(macOS)
+        var changed: (@MainActor @Sendable () -> Void)?
+        #endif
     }
 
     private let state = Mutex(State())
@@ -118,6 +159,15 @@ nonisolated final class MetalFlightMetrics: Sendable {
     func snapshot() -> MetalFlightSnapshot {
         state.withLock { $0.snapshot }
     }
+
+    #if os(macOS)
+    func observe(_ changed: (@MainActor @Sendable () -> Void)?) -> (time: Double, snapshot: MetalFlightSnapshot) {
+        state.withLock {
+            $0.changed = changed
+            return (CACurrentMediaTime(), $0.snapshot)
+        }
+    }
+    #endif
 
     fileprivate func acquire() -> Int? {
         state.withLock { value in
@@ -138,16 +188,27 @@ nonisolated final class MetalFlightMetrics: Sendable {
         state.withLock { $0.occupied &= ~(1 << slot) }
     }
 
-    fileprivate func submit() {
+    func submit() {
         state.withLock { $0.snapshot.recordSubmission() }
     }
 
-    fileprivate func complete(_ slot: Int, feedback: any MTL4CommitFeedback, began: Double) {
-        let error = feedback.error?.localizedDescription
-        let start = feedback.gpuStartTime
-        let end = feedback.gpuEndTime
-        state.withLock {
-            $0.snapshot.recordCompletion(start: start, end: end, error: error, began: began)
+    private func record(_ event: (inout State) -> Void) {
+        #if os(macOS)
+        let changed = state.withLock { value in
+            event(&value)
+            return value.changed
+        }
+        if let changed { Task { @MainActor in changed() } }
+        #else
+        state.withLock { event(&$0) }
+        #endif
+    }
+
+    func complete(_ slot: Int, start: Double, end: Double, error: String?, began: Double, deadline: Double,
+                  offscreen: Bool) {
+        record {
+            $0.snapshot.recordCompletion(start: start, end: end, error: error, began: began, deadline: deadline,
+                                         offscreen: offscreen)
             $0.occupied &= ~(1 << slot)
         }
     }
@@ -156,31 +217,49 @@ nonisolated final class MetalFlightMetrics: Sendable {
         state.withLock { $0.frames.frame(at: time) }
     }
 
-    fileprivate func present(_ time: Double, id: Int) {
-        state.withLock {
+    func presentedFrames() -> [(time: Double, id: Int)] {
+        state.withLock { $0.frames.recorded }
+    }
+
+    func present(_ time: Double, id: Int, target: Double = 0, began: Double = 0) {
+        record {
             $0.frames.record(id, at: time)
-            $0.snapshot.recordPresentation(time)
+            $0.snapshot.recordPresentation(time, target: target, began: began)
         }
     }
 }
 
 nonisolated final class MetalFlight {
+    private static let serials = Atomic<Int>(0)
+
     fileprivate let began: Double
     fileprivate(set) var committed = 0.0
+    let serial: Int
     let slot: Int
     let commandBuffer: any MTL4CommandBuffer
     let residency: any MTLResidencySet
+    fileprivate let followsTransfers: Bool
+    fileprivate private(set) var transfers = false
     fileprivate var retained: [Any] = []
 
-    fileprivate init(began: Double, slot: Int, commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet) {
+    var awaitsTransfers: Bool { transfers || followsTransfers }
+
+    fileprivate init(began: Double, slot: Int, commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet,
+                     followsTransfers: Bool) {
         self.began = began
+        serial = Self.serials.wrappingAdd(1, ordering: .relaxed).newValue
         self.slot = slot
         self.commandBuffer = commandBuffer
         self.residency = residency
+        self.followsTransfers = followsTransfers
     }
 
     func keep(_ object: Any) {
         retained.append(object)
+    }
+
+    func recordTransfers() {
+        transfers = true
     }
 }
 
@@ -213,21 +292,23 @@ nonisolated final class MetalFlights {
         let retained: [Any]
     }
 
-    fileprivate static let capacity = 3
+    static let capacity = 3
     private let queue: any MTL4CommandQueue
     private var layerResidency: (any MTLResidencySet)?
     private var slots: [Slot]
-    let metrics = MetalFlightMetrics()
+    private var transferFlights = 0
+    let metrics: MetalFlightMetrics
 
-    convenience init(device: any MTLDevice) throws {
+    convenience init(device: any MTLDevice, metrics: MetalFlightMetrics? = nil) throws {
         guard device.supportsFamily(.metal4), let queue = device.makeMTL4CommandQueue() else {
             throw Failure.unavailable
         }
-        try self.init(queue: queue)
+        try self.init(queue: queue, metrics: metrics)
     }
 
-    init(queue: any MTL4CommandQueue) throws {
+    init(queue: any MTL4CommandQueue, metrics: MetalFlightMetrics? = nil) throws {
         self.queue = queue
+        self.metrics = metrics ?? MetalFlightMetrics()
         slots = try (0..<Self.capacity).map { _ in try Slot(device: queue.device) }
     }
 
@@ -257,10 +338,12 @@ nonisolated final class MetalFlights {
             slots[index].commandBuffer = buffer
             slots[index].stale = false
         }
+        let recording = slots.contains { $0.recording != nil }
         let slot = slots[index]
         slot.allocator.reset()
         slot.commandBuffer.beginCommandBuffer(allocator: slot.allocator)
-        let flight = MetalFlight(began: start, slot: index, commandBuffer: slot.commandBuffer, residency: slot.residency)
+        let flight = MetalFlight(began: start, slot: index, commandBuffer: slot.commandBuffer, residency: slot.residency,
+                                 followsTransfers: transferFlights > 0 || recording)
         slots[index].recording = flight
         return flight
     }
@@ -276,7 +359,7 @@ nonisolated final class MetalFlights {
     }
 
     func submit(_ flight: MetalFlight, drawable: (any CAMetalDrawable)? = nil, frameID: Int = 0,
-                completed: (@Sendable (Bool) -> Void)? = nil) throws {
+                target: Double = 0, deadline: Double = 0, completed: (@Sendable (Bool) -> Void)? = nil) throws {
         let index = flight.slot
         guard slots[index].recording === flight else { throw Failure.invalidFlight }
         if let drawable {
@@ -293,20 +376,29 @@ nonisolated final class MetalFlights {
             }
             flight.keep(layerSet)
             flight.keep(drawable)
-            drawable.addPresentedHandler { [metrics] in metrics.present($0.presentedTime, id: frameID) }
+            drawable.addPresentedHandler { [metrics, began = flight.began] in
+                metrics.present($0.presentedTime, id: frameID, target: target, began: began)
+            }
         }
         flight.residency.commit()
         flight.commandBuffer.useResidencySet(flight.residency)
         flight.commandBuffer.endCommandBuffer()
         slots[index].recording = nil
+        if flight.transfers {
+            transferFlights = Self.capacity - 1
+        } else if flight.followsTransfers, transferFlights > 0 {
+            transferFlights -= 1
+        }
         let lifetime = Lifetime(queue: queue, slot: slots[index], retained: flight.retained)
         flight.retained = []
         let options = MTL4CommitOptions()
-        options.addFeedbackHandler { [metrics, began = flight.began] feedback in
+        options.addFeedbackHandler { [metrics, began = flight.began, offscreen = drawable == nil] feedback in
             withExtendedLifetime(lifetime) {
                 lifetime.slot.residency.removeAllAllocations()
                 lifetime.slot.residency.commit()
-                metrics.complete(index, feedback: feedback, began: began)
+                metrics.complete(index, start: feedback.gpuStartTime, end: feedback.gpuEndTime,
+                                 error: feedback.error?.localizedDescription, began: began, deadline: deadline,
+                                 offscreen: offscreen)
             }
             completed?(feedback.error == nil)
         }

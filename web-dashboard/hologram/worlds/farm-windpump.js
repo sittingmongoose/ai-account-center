@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { groundHeight } from './farm-relief.js';
 import {
   prairieWind, pumpX as AX, pumpZ as AZ, pumpLag as TAU, yawLag as TAUY, meanSpeed as MEAN,
   crankStart as CRANK0, crankRatio, crank as crankAt, pumpAngle, drive, steering,
 } from './farm-wind.js';
+import { pumpBench, pumpGround } from './farm-relief.js';
 import { fieldLight } from './farm-light.js';
+import { layers } from './crossing.js';
 
 const PINR = 0.19, RODLEN = 1.75, CDY = 14.48;
 
@@ -346,20 +349,6 @@ vec3 pPlaceN(vec3 n, float part) {
 }
 `;
 
-const groundChunk = `
-float pElev(float x, float z) {
-  float d = length(vec2(x, z));
-  float bank = smoothstep(12., 45., z) * (1. - smoothstep(57., 106., d));
-  float rise = 1.86 + 1.32 * sin(0.094 * x + 0.107 * z) + 0.97 * cos(0.144 * z - 0.051 * x);
-  return bank * rise + smoothstep(45., 132., d) * (5.4 + 3.8 * sin(x * 0.047 + z * 0.024) + 2.13 * cos(0.082 * z - 0.025 * x) + 1.6 * sin(0.13 * x + 0.086 * z));
-}
-float pGround(float x, float z) {
-  float l = floor(x / 12.) * 12., b = floor(z / 12.) * 12., u = (x - l) / 12., v = (z - b) / 12.;
-  float c = pElev(l + 12., b), a = pElev(l, b + 12.);
-  return u + v <= 1. ? (1. - u - v) * pElev(l, b) + u * c + v * a : (u + v - 1.) * pElev(l + 12., b + 12.) + (1. - v) * c + (1. - u) * a;
-}
-`;
-
 const solidVS = prairieWind + rigChunk + `
 attribute vec4 paint;
 attribute vec2 coat;
@@ -438,7 +427,7 @@ void main() {
 }
 `;
 
-const shadowVS = prairieWind + rigChunk + groundChunk + `
+const shadowVS = prairieWind + rigChunk + pumpGround + `
 uniform float reveal;
 attribute vec4 rig;
 varying float vEdge, vH, vRise;
@@ -450,7 +439,7 @@ void main() {
   vEdge = rig.w;
   vH = p.y;
   vRise = smoothstep(0., .34, p.y - pGround(p.x,p.z));
-  vec2 g = vec2(p.x + ${F(pumpSite.sunCast[0])} * p.y, p.z + ${F(pumpSite.sunCast[1])} * p.y);
+  vec2 g = castToField(p, vec2(${F(pumpSite.sunCast[0])}, ${F(pumpSite.sunCast[1])}));
   gl_Position = projectionMatrix * modelViewMatrix * vec4(g.x, pGround(g.x, g.y) + .074, g.y, 1.);
 }
 `;
@@ -461,8 +450,9 @@ varying float vEdge, vH, vRise;
 void main() {
   float flash = mod(seconds + 2.1, 17.9);
   float bolt = exp(-14. * abs(flash - 6.)) + 0.4 * exp(-11. * abs(flash - 6.29));
-  float a = 0.5 * (1. - 0.38 * vEdge * vEdge) * exp(-vH * 0.028) * (1. - 0.3 * bolt);
-  gl_FragColor = vec4(vec3(0.1, 0.065, 0.045), a*vRise);
+  float edge = clamp(vEdge, -1., 1.);
+    float a = 0.5 * (1. - 0.38 * edge * edge) * exp(-max(0., vH) * 0.028) * (1. - 0.3 * bolt);
+  gl_FragColor = vec4(vec3(0.1, 0.065, 0.045), clamp(a*vRise,0.,a));
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }
@@ -482,16 +472,23 @@ export function windpump(kit) {
     polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2,
   }));
   shade.name = 'Windpump shadow';
-  shade.renderOrder = 2;
+  shade.renderOrder = layers.held;
   for (const mesh of [body, shade]) {
+    mesh.position.y = pumpBench;
     mesh.userData.light = true;
     mesh.frustumCulled = false;
     mesh.raycast = () => {};
     kit.root.add(mesh);
   }
+  body.userData.crosses = true;
   kit.tick?.(s => { sec.value = (kit.phase?.enabled ?? true) ? s : 0; });
   kit.animate?.(t => {
     reveal.value = body.scale.y = Math.max(0.001, THREE.MathUtils.smootherstep(t, 0, 0.55));
     body.visible = shade.visible = t > 0;
+  });
+  kit.prepareView?.(() => {
+    const step = kit.phase?.heroStep ?? 0, x = AX - 2.05 * step, z = AZ + step;
+    const climb = groundHeight(x, z) - groundHeight(AX, AZ);
+    for (const mesh of [body, shade]) mesh.position.set(x - AX, pumpBench + climb, z - AZ);
   });
 }

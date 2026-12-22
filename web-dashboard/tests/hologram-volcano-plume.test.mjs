@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Box3, Group, Raycaster, RedFormat, RGFormat, Vector3 } from 'three';
+import { Box3, Group, MathUtils, Raycaster, RedFormat, RGFormat, Vector3 } from 'three';
 import { volcanoPlume } from '../hologram/worlds/volcano-plume.js';
 import { turbulenceField } from '../hologram/worlds/squall-field.js';
 
@@ -151,5 +151,45 @@ test('The density tapers to empty space at every boundary except the source plan
       if (!x || !z || x===width-1 || y===height-1 || z===depth-1) edge = Math.max(edge,data[i]);
     }
     assert.equal(edge,0);
+  }
+});
+
+function billowDepth(shader) {
+  const [,before]=shader.match(/vec4 volume = vec4\(0\.\);([\s\S]*?)for \(int i=i0;/);
+  const [,lit]=shader.match(/if \(([^{}]*density>=\.005)\) \{/);
+  const [,after]=shader.match(/if \(volume\.a>\.988\) break;\s+\}\s+\}\s+\}([\s\S]*?)\n  \}\n  if \(volume\.a<\.002\) discard;/);
+  const [,base,reach]=shader.match(/s0 = ([.\d]+)\+([.\d]+)\*jitter/);
+  const script=source=>source.replace(/(?:const )?(?:M )?\b(?:float|int|bool) (?=\w+ =)/g,'let ');
+  const march=Function('profile','stride','s0','mix','smoothstep','int','marchRange',`
+    let t0=0,t1=24*stride,i1=24,p=stride*s0,dp=stride,opacity=0,depth=0;
+    ${script(before)}
+    for (let i=0;i<i1;i++) {
+      let mass=profile(p);
+      const density=smoothstep(.24,.61,mass);
+      if (${lit}) {
+        const weight=(1-opacity)*(1-Math.exp(-.49*density*stride));
+        depth+=p*weight;
+        opacity+=weight;
+      }
+      ${script(after)}
+    }
+    return {depth:depth/opacity,opacity};`);
+  const range=(t0,t1,stride,s0)=>({y:Math.min(24,Math.floor(t1/stride-s0+1e-3)+1)});
+  return (profile,stride,jitter)=>march(profile,stride,+base+reach*jitter,MathUtils.lerp,(a,b,x)=>MathUtils.smoothstep(x,a,b),Math.trunc,range);
+}
+
+test('Neighboring pixels look equally deep into a billow of smoke, so its surface shows no grain',()=>{
+  const {root}=scene(),stride=3.2,jitters=Array.from({length:33},(_,i)=>i/32);
+  for (const {name,material} of root.children.slice(0,2)) {
+    const look=billowDepth(material.fragmentShader);
+    for (const start of [4.1,17.3,29.8]) for (const rise of [2.5,5,9]) {
+      const billow=p=>Math.min(1,Math.max(0,(p-start)/rise));
+      const seen=jitters.map(jitter=>look(billow,stride,jitter));
+      const depths=seen.map(({depth})=>depth), spread=Math.max(...depths)-Math.min(...depths);
+      assert.ok(seen.every(({opacity})=>opacity>.95),name+' lets the sky through a full billow');
+      assert.ok(spread<.08*stride,name+' looks '+(spread/stride).toFixed(2)+' steps deeper beside a neighbor');
+    }
+    const thin=jitters.map(jitter=>look(p=>.5*Math.max(0,1-Math.abs(p-20)/6),stride,jitter));
+    assert.ok(thin.every(({opacity})=>opacity>.3),name+' loses a thin billow');
   }
 });

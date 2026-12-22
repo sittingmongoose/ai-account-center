@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 
-function halo(pulse) {
+const noop = () => {};
+
+function halo(pulse, geometry) {
   const shader = new THREE.ShaderMaterial({
     uniforms: {
       seconds: { value: 0 }, lock: { value: 0 }, tap: { value: +pulse },
@@ -50,41 +52,59 @@ function halo(pulse) {
     `,
     transparent: true, depthTest: false, depthWrite: false, toneMapped: false,
   });
-  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), shader);
+  const mesh = new THREE.Mesh(geometry, shader);
   mesh.visible = false;
-  mesh.frustumCulled = false;
+  mesh.frustumCulled = true;
   mesh.renderOrder = 1000;
-  mesh.raycast = () => {};
+  mesh.raycast = noop;
   return mesh;
 }
 
 export function beacon(scene) {
-  const reticle = halo(false);
-  const impact = halo(true);
+  const geometry = new THREE.PlaneGeometry(1, 1);
+  geometry.boundingBox = new THREE.Box3(new THREE.Vector3(-.5, -.5, 0), new THREE.Vector3(.5, .5, 0));
+  geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), Math.SQRT1_2);
+  const reticle = halo(false, geometry);
+  const impact = halo(true, geometry);
   scene.add(reticle, impact);
   const center = new THREE.Vector3();
-  return function update(projection, size, scale, eye, state, clock, hover, dark, inset = 0) {
-    center.set(0, 22 * scale, (26 - inset) * scale);
-    function locate(mesh, coord, radius, time, fixed) {
-      mesh.visible = false;
-      if (!coord) return;
-      const x = coord.x * size.width;
-      const y = coord.y * size.height;
-      const position = fixed ?? projection.cursor(x, y, center);
-      if (!position) return;
-      mesh.position.copy(position);
-      mesh.lookAt(eye);
-      mesh.scale.setScalar(radius * scale);
-      mesh.visible = true;
-      const { uniforms } = mesh.material;
-      uniforms.lock.value = +!!hover;
-      uniforms.grip.value = +!!state?.grabbing;
-      uniforms.seconds.value = time;
-      uniforms.light.value = +!dark;
-      mesh.updateMatrixWorld(true);
+  function locate(mesh, projection, size, scale, eye, lock, grip, dark, inset, coord, radius, time, fixed) {
+    if (!coord) {
+      if (mesh.visible) mesh.visible = false;
+      return;
     }
-    locate(reticle, state?.pointer, state?.grabbing ? 4.6 : hover ? 5.1 : 6.2, clock, hover?.point);
+    let position = fixed;
+    if (!position) {
+      center.set(0, 22 * scale, (26 - inset) * scale);
+      position = projection.cursor(coord.x * size.width, coord.y * size.height, center);
+      if (!position) {
+        if (mesh.visible) mesh.visible = false;
+        return;
+      }
+    }
+    mesh.position.copy(position);
+    mesh.lookAt(eye);
+    mesh.scale.setScalar(radius * scale);
+    mesh.visible = true;
+    const { uniforms } = mesh.material;
+    uniforms.lock.value = lock;
+    uniforms.grip.value = grip;
+    uniforms.seconds.value = time;
+    uniforms.light.value = dark;
+    mesh.updateMatrixWorld(true);
+  }
+  return function update(projection, size, scale, eye, state, clock, hover, dark, inset = 0) {
+    const pointer = state?.pointer;
     const flash = state?.flash;
-    locate(impact, flash, flash && 2.6 + (1 - (1 - flash.progress) ** 3) * 20.4, flash?.progress, flash?.hit?.point);
+    if (!pointer && !flash) {
+      if (reticle.visible) reticle.visible = false;
+      if (impact.visible) impact.visible = false;
+      return;
+    }
+    const lock = +!!hover;
+    const grip = +!!state?.grabbing;
+    const light = +!dark;
+    locate(reticle, projection, size, scale, eye, lock, grip, light, inset, pointer, grip ? 4.6 : hover ? 5.1 : 6.2, clock, hover?.point);
+    locate(impact, projection, size, scale, eye, lock, grip, light, inset, flash, flash && 2.6 + (1 - (1 - flash.progress) ** 3) * 20.4, flash?.progress, flash?.hit?.point);
   };
 }

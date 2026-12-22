@@ -6,7 +6,7 @@ export function surfaceMap(name) {
   texture.wrapS = THREE.RepeatWrapping;
   texture.wrapT = ['asphalt', 'grain', 'northsea', 'caustic', 'lime', 'lime-relief', 'strata', 'strata-relief', 'sandstone', 'sandstone-relief', 'arid', 'arid-relief', 'basalt', 'basalt-relief', 'lichen', 'lichen-relief'].includes(name) ? THREE.RepeatWrapping : THREE.ClampToEdgeWrapping;
   texture.colorSpace = ['asphalt','metropolitan','polar','supercell','sealine','violet'].includes(name) ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  texture.anisotropy = 2;
+  texture.anisotropy = texture.wrapT === THREE.RepeatWrapping ? 8 : 2;
   texture.name = name;
   return texture;
 }

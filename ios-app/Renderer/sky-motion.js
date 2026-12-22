@@ -1,9 +1,10 @@
 import { Matrix3, Vector3 } from 'three';
+import { rearWall, wallDistance } from '../../web-dashboard/hologram/worlds/firmament.js';
 
 const scenes = ['skyline','columns','ribbon','ring','stack','deck','beams','heat'];
 
 export function skyMotion() {
-  const basis = new Matrix3(), rotation = new Matrix3(), crown = new Vector3();
+  const basis = new Matrix3(), rotation = new Matrix3(), crown = new Vector3(), viewer = new Vector3();
   const data = new Float32Array(12);
   function plane(x,y,z,a,b,c) {
     basis.set(1-x*a,-x*b,-x*c, -y*a,1-y*b,-y*c, -z*a,-z*b,1-z*c);
@@ -14,24 +15,21 @@ export function skyMotion() {
   return function sample(kind,eye,u) {
     const id = scenes.indexOf(kind)+1;
     if (!id) return null;
-    basis.identity();
     const folded = (u.horizon?.value ?? u.outlook?.value) > .5;
     let azimuth=0, elevation=0;
-    if (kind==='heat') {
-      if (folded) {
-        const y=eye.y-u.waterLevel.value, z=eye.z+47;
-        azimuth=Math.atan2(eye.x,Math.hypot(y,z));
-        elevation=Math.atan2(y,z);
-      }
-    } else if (kind==='ring' || kind==='ribbon') {
-      if (folded) {
-        const y=eye.y-39, z=eye.z+28, d=.72*y+.694*z+30;
-        plane(eye.x,y,z,0,.72/d,.694/d);
-      }
+    if (kind==='heat') basis.copy(u.horizonRays.value);
+    else if (folded && (kind==='ring' || kind==='ribbon')) {
+      const {x,y,z}=viewer.copy(eye).add(u.skyOffset.value), {axis,foot}=rearWall, d=wallDistance(viewer);
+      plane(x,y-foot.x,z-foot.y,0,axis.x/d,axis.y/d);
     } else if (kind==='beams') {
       const {x,y,z}=u.eye.value, axis=u.portAxis.value, swing=u.swing.value;
       const d=x*axis.x+z*axis.y-axis.z*(1-.635*axis.w);
       plane(x,y,z,axis.x/d,0,axis.y/d);
+      const tilt=u.skySlope?.value;
+      if (tilt) {
+        rotation.set(1,-tilt.x,0, 0,1-tilt.y,0, 0,-tilt.z,1);
+        basis.premultiply(rotation);
+      }
       turn(swing.x,swing.y);
       basis.multiply(rotation);
     } else {

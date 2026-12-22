@@ -36,6 +36,7 @@ struct DisplayPlan: Decodable, Equatable, Sendable {
     let cinematic: Bool
     let hdr: Bool
     let intensity: Double
+    let hdrCeiling: Double?
     let tracking: Bool
     let poseStatusOnly: Bool?
     let dark: Bool
@@ -47,6 +48,7 @@ struct DisplayPlan: Decodable, Equatable, Sendable {
               ["duo", "flat"].contains(layout.config.mode), (1...10_000).contains(layout.config.heightMm),
               layout.config.angle > 0, layout.config.angle <= 180, value.version >= 0, (value.epoch ?? 0) >= 0,
               (100...5000).contains(value.duration), (0...1).contains(value.intensity),
+              (1...DisplayHighlightLimit.peak).contains(value.hdrCeiling ?? 1),
               value.replay >= 0 else { return nil }
         value.geometry = layout
         guard (0...0.1).contains(value.gap) else { return nil }
@@ -134,45 +136,92 @@ struct DisplayBudget {
         var temperature: ProcessInfo.ThermalState?
     }
 
+    private struct Tail {
+        var highest = 0.0
+        var second = 0.0
+        var third = 0.0
+
+        mutating func record(_ value: Double) {
+            third = max(third, min(second, value))
+            second = max(second, min(highest, value))
+            highest = max(highest, value)
+        }
+    }
+
+    private struct SubmissionLoad {
+        var samples = 0
+        var totalGpu = 0.0
+        var gpu = Tail()
+        var demand = Tail()
+        var pending = 0
+        var spareWindows = 0
+        var requiredGpu = Double.infinity
+        var proposedGpu = Double.infinity
+    }
+
+    private var load = SubmissionLoad()
+    private var loadBegan = 0.0
     private var active = Pace()
     private var history = [Int: Pace]()
     private(set) var measured: Int
+    private(set) var delivered: Int
     private var pressure = 0
     private var severe = 0
     private var fastest = Double.infinity
     private var headroom = 0
     private var cooldown = 0
+    private var cadenceDebt = 0
+    private var peakGpu = 0.0
+    private var queueMs = 0.0
     private var mode: DisplayPlan.Resolution?
     private var cadence = 0
     private var modeBegan = 0.0
-    private static let ratios = [1.0, 0.92, 0.84, 0.76, 0.68, 0.6]
+    private static let latePenalty = 30
+    private static let settlingFrames = 24
+    private static let fullStep = 2
+    private static let recoveryMargin = 0.94
+    private static let loadSamples = 60
+    private static let ratios = [1.0, 0.96, 0.92, 0.88, 0.84, 0.80, 0.76, 0.72, 0.68, 0.64, 0.6]
 
-    init(after sequence: Int = 0) {
+    init(after sequence: Int = 0, presented: Int = 0) {
         measured = sequence
+        delivered = presented
     }
 
     var ratio: Double { Self.ratios[active.index] }
 
-    mutating func configure(_ resolution: DisplayPlan.Resolution, fps: Int, after sequence: Int, at start: Double = 0) {
-        guard mode != resolution || fps != cadence else { return }
-        if cadence > 30 { history[cadence] = active }
-        let saved = mode == resolution ? history : [:]
-        self = DisplayBudget(after: sequence)
-        mode = resolution
-        modeBegan = start
-        cadence = fps
-        history = saved
-        if let previous = saved[fps] { active = previous }
+    static func deadline(presenting target: Double, fps: Int) -> Double { target - 1 / Double(fps) }
+
+    mutating func configure(_ resolution: DisplayPlan.Resolution, fps: Int, after sequence: Int,
+                            at start: Double = 0, presented: Int = 0, restarting: Bool = false) {
+        if mode != resolution || fps != cadence {
+            if cadence > 30 { history[cadence] = active }
+            let saved = mode == resolution ? history : [:]
+            self = DisplayBudget(after: sequence, presented: presented)
+            mode = resolution
+            modeBegan = start
+            cadence = fps
+            history = saved
+            if let previous = saved[fps] { active = previous }
+        }
+        if restarting {
+            load = SubmissionLoad()
+            loadBegan = start
+            headroom = 0
+            severe = 0
+            cooldown = Self.settlingFrames
+        }
     }
 
-    mutating func sample(_ count: Int, _ gpuMs: Double, frameMs: Double = 0, began: Double = 0,
-                         fps: Int, thermal: ProcessInfo.ThermalState) {
+    mutating func sample(_ count: Int, _ gpuMs: Double, frameMs: Double = 0, gpuWindowMs: Double = 0,
+                         began: Double = 0, fps: Int, thermal: ProcessInfo.ThermalState) {
         guard count > measured else { return }
         measured = count
         guard began >= modeBegan, gpuMs.isFinite, gpuMs > 0 else { return }
         let limit = 1000.0 / Double(min(120, max(30, fps)))
-        let floor = thermal == .critical ? 4 : thermal == .serious ? 2 : 0
+        let floor = (thermal == .critical ? 4 : thermal == .serious ? 2 : 0) * Self.fullStep
         if thermal != active.temperature {
+            load = SubmissionLoad()
             active.temperature = thermal
             active.trial = 0
             active.recovery = 0
@@ -180,16 +229,22 @@ struct DisplayBudget {
             headroom = 0
         }
         if active.index < floor { move(floor) }
-        let target = limit * (floor > 0 ? 0.72 : 0.83)
-        let missed = frameMs.isFinite && frameMs >= gpuMs && frameMs > limit && gpuMs > target
+        peakGpu = max(gpuMs, peakGpu * 0.98)
+        queueMs = gpuWindowMs.isFinite && gpuWindowMs > limit ? gpuWindowMs : 0
+        let queued = queueMs > 0
+        let slack = queued ? queueMs / limit - 1 : 0
+        let utilization = floor > 0 ? 0.72 : min(0.95, 0.83 + 0.24 * slack)
+        let throughputTarget = limit * utilization
+        let missed = queued ? gpuMs > queueMs
+            : frameMs.isFinite && frameMs >= gpuMs && frameMs > limit && gpuMs > throughputTarget
         if cooldown <= 20 && (missed || gpuMs > limit * 1.25) && active.index < Self.ratios.count - 1 {
             severe += 1
             fastest = min(fastest, gpuMs)
             if severe == 3 {
-                let desired = ratio * (target / fastest).squareRoot()
-                var next = active.index + 1
-                while next < min(active.index + 3, Self.ratios.count - 1) && Self.ratios[next] > desired {
-                    next += 1
+                let desired = ratio * (throughputTarget / fastest).squareRoot()
+                var next = min(active.index + Self.fullStep, Self.ratios.count - 1)
+                while next < min(active.index + 3 * Self.fullStep, Self.ratios.count - 1) && Self.ratios[next] > desired {
+                    next = min(next + Self.fullStep, Self.ratios.count - 1)
                 }
                 move(next)
                 return
@@ -198,31 +253,102 @@ struct DisplayBudget {
             severe = 0
             fastest = .infinity
         }
+        let halfPeriod = limit * 0.5
+        let window = gpuWindowMs.isFinite && gpuWindowMs >= halfPeriod ? gpuWindowMs : limit
+        let constrained = window < limit && began >= loadBegan
+        if constrained && cooldown <= 20 {
+            observe(gpuMs, gpuMs / min(window, throughputTarget), floor: floor, utilization: utilization)
+        }
         if cooldown > 0 {
             cooldown -= 1
             return
         }
+        let windowFraction = cadenceDebt > Self.latePenalty ? utilization : 1.0
+        let target = min(throughputTarget, max(halfPeriod, window * windowFraction))
         pressure = gpuMs > target ? pressure + 1 : max(pressure - 2, 0)
-        let gain = Self.ratios[max(0, active.index - 1)] / ratio
+        let gain = Self.ratios[max(0, active.index - Self.fullStep)] / ratio
         let hot = floor > 0 && fps >= 90
         let fixed = hot && !active.conservative ? min(gpuMs, limit * 0.24) : 0
         let projected = fixed + (gpuMs - fixed) * gain * gain
-        if active.trial > 0 && gpuMs < target * 0.94 {
+        if active.trial > 0 && gpuMs < target * Self.recoveryMargin && cadenceDebt == 0 {
             active.trial -= 1
             if active.trial == 0 { active.conservative = false }
         }
         if active.recovery > 0 { active.recovery -= 1 }
-        if active.index > floor {
-            let threshold = active.recovery > 0 ? (hot ? 0.96 : 0.90) : (hot ? 0.98 : 0.94)
-            let spare = projected < target * threshold
+        if active.index > floor && !constrained {
+            let threshold = active.recovery > 0 ? (hot ? 0.96 : 0.90) : (hot ? 0.98 : Self.recoveryMargin)
+            let spare = projected < target * threshold && cadenceDebt == 0
             headroom = spare ? headroom + 1 : max(0, headroom - (hot && gpuMs <= target ? 2 : 5))
         } else {
             headroom = 0
         }
         if pressure >= 7, active.index + 1 < Self.ratios.count {
-            move(active.index + 1)
+            move(min(active.index + Self.fullStep, Self.ratios.count - 1))
+        } else if constrained && load.pending != 0 {
+            let quiet = gpuMs < window * utilization * utilization
+            if quiet || (load.spareWindows >= 2 && gpuMs < target) {
+                let prior = load.proposedGpu
+                move(active.index + load.pending)
+                load.requiredGpu = prior
+            }
         } else if headroom >= (active.recovery > 0 ? 240 : 120), active.index > floor {
-            move(active.index - 1)
+            move(max(floor, active.index - Self.fullStep))
+        }
+    }
+
+    private mutating func observe(_ gpuMs: Double, _ cost: Double, floor: Int, utilization: Double) {
+        load.gpu.record(gpuMs)
+        load.demand.record(cost)
+        load.totalGpu += gpuMs
+        load.samples += 1
+        guard load.samples == Self.loadSamples else { return }
+        let tail = load.demand.third
+        let recoveryTail = load.requiredGpu.isFinite ? load.demand.second : tail
+        let highGpu = load.gpu.third
+        let typicalGpu = load.totalGpu / Double(load.samples)
+        let burst = tail > Self.recoveryMargin && typicalGpu < highGpu * utilization
+        let previous = load.requiredGpu
+        let spare = load.spareWindows
+        load = SubmissionLoad()
+        load.requiredGpu = previous
+        if burst && highGpu < previous && active.index + 1 < Self.ratios.count {
+            let scale = Self.ratios[active.index + 1] / ratio
+            load.proposedGpu = highGpu * (1 + scale * scale) * 0.5
+            load.pending = 1
+        } else if active.index > floor && cadenceDebt == 0 {
+            let threshold = active.recovery > 0 || previous.isFinite ? 0.90 : Self.recoveryMargin
+            var step = min(Self.fullStep, active.index - floor)
+            while step > 0 {
+                let growth = Self.ratios[active.index - step] / ratio
+                if recoveryTail * growth * growth < threshold {
+                    load.spareWindows = min(2, spare + 1)
+                    if active.recovery == 0 || spare > 0 { load.pending = -step }
+                    break
+                }
+                step -= 1
+            }
+        }
+    }
+
+    mutating func presentation(_ count: Int, delayMs: Double = 0, skipped: Bool = false,
+                               began: Double = 0, fps: Int) {
+        guard count > delivered else { return }
+        delivered = count
+        guard began >= modeBegan, cooldown == 0 else { return }
+        let limit = 1000.0 / Double(min(120, max(30, fps)))
+        let late = skipped || (delayMs.isFinite && delayMs > limit * 0.5)
+        if late {
+            if peakGpu >= max(limit * 0.5, queueMs) {
+                load.pending = max(0, load.pending)
+                load.spareWindows = 0
+                cadenceDebt = min(cadenceDebt + Self.latePenalty, 75)
+                headroom = 0
+                if cadenceDebt >= 75, active.index + 1 < Self.ratios.count {
+                    move(min(active.index + Self.fullStep, Self.ratios.count - 1))
+                }
+            }
+        } else if cadenceDebt > 0 {
+            cadenceDebt -= 1
         }
     }
 
@@ -235,25 +361,34 @@ struct DisplayBudget {
             active.recovery = 480
             active.conservative = true
         }
+        load = SubmissionLoad()
         pressure = 0
         headroom = 0
         severe = 0
         fastest = .infinity
+        cadenceDebt = 0
+        peakGpu = 0
         active.index = step
-        cooldown = 24
+        cooldown = Self.settlingFrames
     }
 }
 
 struct DisplayHighlightLimit {
+    static let peak = 1600.0 / 203.0
     private(set) var value = 1.0
-    private var target = 1.0
+    private(set) var target = 1.0
     private var remaining = 0.0
 
     var changing: Bool { remaining > 0 }
 
-    mutating func update(available: Double, intensity: Double, delta: Double) {
-        let limit = available.isFinite ? min(1600.0 / 203.0, max(1, available)) : 1
-        let next = 1 + (limit - 1) * min(1, max(0, intensity))
+    mutating func update(available: Double, plan: DisplayPlan, delta: Double) {
+        update(available: available, intensity: plan.hdr ? plan.intensity : 0, ceiling: plan.hdrCeiling, delta: delta)
+    }
+
+    mutating func update(available: Double, intensity: Double, ceiling: Double?, delta: Double) {
+        let limit = available.isFinite ? min(Self.peak, max(1, available)) : 1
+        let scaled = 1 + (limit - 1) * min(1, max(0, intensity))
+        let next = ceiling.map { min($0, scaled) } ?? scaled
         if next != target {
             target = next
             remaining = target > value ? 600 : 0
@@ -316,7 +451,7 @@ struct LandscapeClock {
     private var last: Double?
     private var replay = -1
 
-    mutating func advance(_ plan: DisplayPlan, now: Double, reset: Bool) {
+    mutating func advance(_ plan: DisplayPlan, now: Double, reset: Bool, pendingCut: Double? = nil) {
         if plan.replay != replay {
             replay = plan.replay
             elapsed = 0
@@ -325,8 +460,14 @@ struct LandscapeClock {
         }
         delta = reset ? 0 : min(65, max(0, now - (last ?? now)))
         last = now
-        elapsed = plan.reduced ? plan.duration : min(plan.duration, elapsed + delta)
-        progress = elapsed / plan.duration
+        let next = plan.reduced ? plan.duration : min(plan.duration, elapsed + delta)
+        if let pendingCut, next / plan.duration >= pendingCut {
+            let current = elapsed / plan.duration
+            progress = current < pendingCut ? current : 0
+        } else {
+            elapsed = next
+            progress = elapsed / plan.duration
+        }
         if !plan.reduced && (plan.live || plan.intro && progress < 1) { clock += delta / 1000 }
     }
 }

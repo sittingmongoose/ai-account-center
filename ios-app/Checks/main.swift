@@ -82,6 +82,29 @@ func checkCommands() {
     precondition(newDocument != first && session.request != next)
 }
 
+func checkCaptureCadence() {
+    var camera = CaptureCadence()
+    precondition(camera.take().isEmpty)
+    camera.receive(1)
+    precondition(camera.take().isEmpty)
+    for frame in 1...60 { camera.receive(1 + Double(frame) / 60) }
+    let full = camera.take()
+    precondition(full["intervals"] == 60 && abs(full["hz"]! - 60) < 0.001)
+    precondition(abs(full["p95Ms"]! - 1000 / 60) < 0.001)
+    camera.receive(.nan)
+    camera.receive(1)
+    camera.receive(2)
+    precondition(camera.take().isEmpty)
+    for frame in 1...30 { camera.receive(2 + Double(frame) / 30) }
+    let half = camera.take()
+    precondition(half["intervals"] == 30 && abs(half["hz"]! - 30) < 0.001)
+    precondition(abs(half["medianMs"]! - 1000 / 30) < 0.001)
+    for frame in 1...60 where frame != 12 { camera.receive(3 + Double(frame) / 60) }
+    let gap = camera.take()
+    precondition(gap["intervals"] == 59 && abs(gap["hz"]! - 59) < 0.001)
+    precondition(abs(gap["p95Ms"]! - 1000 / 60) < 0.001 && abs(gap["maxMs"]! - 1000 / 30) < 0.001)
+}
+
 func checkDisplay() {
     func command(_ generation: Any, _ active: Any) -> DisplayCommand? {
         DisplayCommand(["action": "display", "generation": generation, "active": active])
@@ -854,7 +877,9 @@ func checkHandTracking() {
     }
     precondition(tracking.start(at: 3, now: 3.01))
     precondition(tracking.finish(HandObservation([hand(0.6)], image: front), at: 3, now: 3.02) == nil)
-    precondition(!tracking.start(at: 3.03, now: 3.04))
+    precondition(!tracking.start(at: 3.02, now: 3.03))
+    precondition(tracking.start(at: 3.03, now: 3.04))
+    precondition(tracking.finish(HandObservation([hand(0.6)], image: front), at: 3.03, now: 3.04) == nil)
     precondition(tracking.start(at: 3.1, now: 3.11))
     tracking.interrupt()
     precondition(tracking.finish(nil, at: 3.1, now: 3.12) == nil)
@@ -872,6 +897,124 @@ func checkHandTracking() {
         }
     }
     precondition(received == [.previous])
+
+    var switched = HandTracking()
+    switched.configure(true)
+    precondition(switched.start(at: 10.0, now: 10.01))
+    precondition(switched.finish(HandObservation([], image: front), at: 10.0, now: 10.02) == nil)
+    precondition(!switched.start(at: 10.04, now: 10.05))
+    precondition(switched.start(at: 10.05, now: 10.06))
+    precondition(switched.finish(HandObservation([], image: front), at: 10.05, now: 10.07) == nil)
+    precondition(!switched.start(at: 10.10, now: 10.11))
+    precondition(switched.keep(at: 10.10))
+    precondition(!switched.keep(at: 10.12))
+    precondition(!switched.start(at: 10.14, now: 10.15))
+    precondition(switched.start(at: 10.15, now: 10.16))
+    precondition(switched.finish(HandObservation([hand(0.5)], image: front), at: 10.15, now: 10.17,
+                                 preceding: (HandObservation([hand(0.45)], image: front), 10.10)) == nil)
+    precondition(!switched.start(at: 10.17, now: 10.18))
+    precondition(switched.start(at: 10.18, now: 10.19))
+    precondition(switched.finish(HandObservation([hand(0.5)], image: front), at: 10.18, now: 10.20) == nil)
+    precondition(!switched.keep(at: 10.25))
+    precondition(switched.start(at: 10.45, now: 10.46))
+    precondition(switched.finish(HandObservation([], image: front), at: 10.45, now: 10.47) == nil)
+    precondition(switched.start(at: 10.50, now: 10.51))
+    precondition(switched.finish(HandObservation([], image: front), at: 10.50, now: 10.52) == nil)
+    precondition(switched.start(at: 10.55, now: 10.56))
+    precondition(switched.finish(HandObservation([], image: front), at: 10.55, now: 10.57) == nil)
+    precondition(!switched.start(at: 10.60, now: 10.61))
+    precondition(switched.start(at: 10.65, now: 10.66))
+    precondition(switched.finish(HandObservation([], image: front, acquisition: .gated), at: 10.65, now: 10.67) == nil)
+    precondition(switched.start(at: 10.70, now: 10.71))
+    precondition(!switched.looksBack(before: HandObservation([], image: front), at: 10.70, finishing: 10.72))
+    precondition(switched.looksBack(before: HandObservation([.unknown], image: front), at: 10.70, finishing: 10.72))
+    precondition(switched.looksBack(before: HandObservation([hand(0.5)], image: front), at: 10.70, finishing: 10.72))
+
+    var blurred = HandTracking()
+    blurred.configure(true)
+    for step in 0...6 {
+        let t = 20 + Double(step) * 0.05
+        precondition(blurred.start(at: t, now: t + 0.01))
+        precondition(blurred.finish(HandObservation([.unknown], image: front), at: t, now: t + 0.02) == nil)
+    }
+    precondition(blurred.keep(at: 20.35))
+    precondition(!blurred.looksBack(before: HandObservation([.unknown], image: front), at: 20.30, finishing: 20.32))
+    precondition(!blurred.looksBack(before: HandObservation([hand(0.5)], image: front), at: 20.30, finishing: 20.32))
+}
+
+func checkKeptFrames() {
+    let clear = HandObservation([], image: front)
+    let open = HandObservation([hand(0.5)], image: front)
+    let replay = (observation: HandObservation([hand(0.45)], image: front), at: 10.10)
+    func keeping() -> HandTracking {
+        var tracking = HandTracking()
+        tracking.configure(true)
+        precondition(tracking.start(at: 10.00, now: 10.01))
+        precondition(tracking.finish(clear, at: 10.00, now: 10.02) == nil)
+        precondition(tracking.start(at: 10.05, now: 10.06))
+        precondition(tracking.finish(clear, at: 10.05, now: 10.07) == nil)
+        precondition(!tracking.start(at: 10.10, now: 10.11))
+        precondition(tracking.keep(at: 10.10) && tracking.keptValid)
+        return tracking
+    }
+
+    var brief = keeping()
+    precondition(brief.start(at: 10.15, now: 10.16))
+    brief.lostFace(at: 10.167)
+    precondition(!brief.looksBack(before: open, at: 10.15, finishing: 10.175))
+    precondition(brief.finish(open, at: 10.15, now: 10.175, preceding: replay) == nil)
+    precondition(brief.start(at: 10.20, now: 10.21) && brief.looksBack(before: open, at: 10.20, finishing: 10.22))
+
+    var long = keeping()
+    precondition(long.start(at: 10.15, now: 10.16))
+    long.lostFace(at: 10.30)
+    precondition(!long.looksBack(before: open, at: 10.15, finishing: 10.31))
+    precondition(long.finish(open, at: 10.15, now: 10.31) == nil)
+    for t in [10.35, 10.40] {
+        precondition(long.start(at: t, now: t + 0.01) && long.finish(clear, at: t, now: t + 0.02) == nil)
+    }
+    precondition(!long.start(at: 10.45, now: 10.46) && long.keep(at: 10.45) && long.keptValid)
+    precondition(long.start(at: 10.50, now: 10.51) && long.looksBack(before: open, at: 10.50, finishing: 10.52))
+
+    var waiting = HandTracking()
+    waiting.configure(true)
+    precondition(waiting.start(at: 10.00, now: 10.01) && !waiting.start(at: 10.05, now: 10.06))
+    precondition(!waiting.keep(at: 10.05) && !waiting.keptValid)
+    precondition(waiting.finish(clear, at: 10.00, now: 10.065) == nil)
+    precondition(waiting.keep(at: 10.067) && waiting.keptValid)
+
+    let endings: [(String, (inout HandTracking) -> Void)] = [
+        ("interrupt", { $0.interrupt() }),
+        ("brief face loss", { $0.lostFace(at: 10.12) }),
+        ("long face loss", { $0.lostFace(at: 10.40) }),
+        ("reconfigure", { $0.configure(true) }),
+        ("gestures off", { $0.configure(false) }),
+        ("search failed", { tracking in
+            precondition(tracking.start(at: 10.15, now: 10.16))
+            guard case .unavailable = tracking.finish(nil, at: 10.15, now: 10.17) else { preconditionFailure() }
+        }),
+        ("search stale", { tracking in
+            precondition(tracking.start(at: 10.15, now: 10.16))
+            precondition(tracking.finish(open, at: 10.15, now: 10.34) == nil)
+        })
+    ]
+    for (name, end) in endings {
+        var tracking = keeping()
+        end(&tracking)
+        precondition(!tracking.keptValid, "kept frame outlived: \(name)")
+    }
+
+    var used = keeping()
+    precondition(used.start(at: 10.15, now: 10.16) && used.keptValid)
+    _ = used.consumeReset()
+    precondition(used.keptValid && used.looksBack(before: open, at: 10.15, finishing: 10.17))
+    _ = used.finish(open, at: 10.15, now: 10.17, preceding: replay)
+    precondition(used.keptValid)
+
+    var late = keeping()
+    precondition(late.start(at: 10.15, now: 10.16))
+    precondition(late.looksBack(before: open, at: 10.15, finishing: 10.32))
+    precondition(!late.looksBack(before: open, at: 10.15, finishing: 10.34), "a look-back replay ran with no time left to deliver the search")
 }
 
 func checkHandCadence() {
@@ -890,7 +1033,7 @@ func checkHandCadence() {
                 }
             }
         }
-        precondition(count == (rate == 60 ? 20 : 15))
+        precondition(count == 30)
     }
 
     var tracking = HandTracking()
@@ -915,6 +1058,7 @@ func checkHandCadence() {
 
 func checkHandSearchCadence() {
     let clear = HandObservation([], image: front)
+    let gatedSample = HandObservation([], image: front, acquisition: .gated)
     let candidate = HandObservation([.unknown], image: front)
     let point = HandObservation([hand(0.5, pointing: true)], image: front)
     for rate in [30, 60] {
@@ -923,14 +1067,21 @@ func checkHandSearchCadence() {
             tracking.configure(true)
             let entering = rate * 3 + 1
             let end = entering + (rate == 60 ? 16 : 8)
+            var kept: (observation: HandObservation, at: Double)?
             var moves = [HandAction]()
             for frame in 0..<(rate * 4) {
                 let t = Double(frame) / Double(rate)
-                guard tracking.start(at: t, now: t + 0.048) else { continue }
                 let dx = Double(frame - entering) * (rate == 60 ? 0.02 : 0.035)
                 let palm = hand(0.5 + direction * (dx - 0.2))
                 let sample = (entering..<end).contains(frame) ? HandObservation([palm], image: front) : clear
-                if case .gesture(let action) = tracking.finish(sample, at: t, now: t + 0.07) {
+                guard tracking.start(at: t, now: t + 0.048) else {
+                    if tracking.keep(at: t) { kept = (sample, t) }
+                    continue
+                }
+                let earlier = kept
+                kept = nil
+                if case .gesture(let action) = tracking.finish(sample, at: t, now: t + 0.07,
+                                                               preceding: tracking.looksBack(before: sample, at: t, finishing: t + 0.07) ? earlier : nil) {
                     moves.append(action)
                 }
             }
@@ -940,29 +1091,211 @@ func checkHandSearchCadence() {
             var tracking = HandTracking()
             tracking.configure(true)
             var empty = 0
+            var keptCount = 0
             var first: Int?
+            var search: Int?
             var hit: Int?
+            var held: (frame: Int, at: Double)?
             let entering = 3 * rate + phase
             for frame in 0..<(4 * rate) {
                 let t = Double(frame) / Double(rate)
-                if !tracking.start(at: t, now: t + 0.048) { continue }
-                if (rate..<(3 * rate)).contains(frame) { empty += 1 }
-                if frame == entering - rate / 10 { precondition(tracking.searching) }
-                if first != nil { precondition(!tracking.searching) }
-                var sample = clear
-                if frame >= entering {
-                    sample = first == nil ? candidate : point
-                    if first == nil { first = frame }
+                guard tracking.start(at: t, now: t + 0.048) else {
+                    if tracking.keep(at: t) {
+                        held = (frame, t)
+                        if (rate..<(3 * rate)).contains(frame) { keptCount += 1 }
+                    }
+                    continue
                 }
-                if case .control(let control) = tracking.finish(sample, at: t, now: t + 0.07), hit == nil {
+                if (rate..<(3 * rate)).contains(frame) { empty += 1 }
+                if frame >= rate && first == nil { precondition(tracking.searching) }
+                if first != nil { precondition(!tracking.searching) }
+                let earlier = held
+                held = nil
+                var sample = clear
+                var preceding: (observation: HandObservation, at: Double)?
+                if frame >= entering {
+                    if first == nil {
+                        search = frame
+                        if let earlier {
+                            preceding = (earlier.frame >= entering ? candidate : clear, earlier.at)
+                            if earlier.frame >= entering { first = earlier.frame }
+                        }
+                        sample = first == nil ? candidate : point
+                        if first == nil { first = frame }
+                    } else {
+                        sample = point
+                    }
+                }
+                if case .control(let control) = tracking.finish(sample, at: t, now: t + 0.07, preceding: preceding), hit == nil {
                     precondition(control.kind == .point)
                     hit = frame
                 }
             }
-            precondition(empty == (rate == 60 ? 40 : 30))
-            guard let first, let hit else { preconditionFailure() }
+            precondition(empty == 20 && keptCount == 20)
+            guard let first, let search, let hit else { preconditionFailure() }
             precondition(first - entering < (rate == 60 ? 3 : 2))
-            precondition(hit - first == (rate == 60 ? 6 : 4))
+            precondition(hit - search == (first < search ? (rate == 60 ? 2 : 1) : (rate == 60 ? 4 : 2)))
+        }
+        var gatedTracking = HandTracking()
+        gatedTracking.configure(true)
+        var gatedStarts = 0
+        var gatedKept = 0
+        for frame in 0..<(rate * 4) {
+            let t = Double(frame) / Double(rate)
+            guard gatedTracking.start(at: t, now: t + 0.048) else {
+                if gatedTracking.keep(at: t), (rate..<(3 * rate)).contains(frame) { gatedKept += 1 }
+                continue
+            }
+            if (rate..<(3 * rate)).contains(frame) { gatedStarts += 1 }
+            let sample = gatedTracking.searching ? gatedSample : clear
+            precondition(gatedTracking.finish(sample, at: t, now: t + 0.055) == nil)
+        }
+        precondition(gatedStarts == (rate == 60 ? 40 : 30) && gatedKept == 0)
+    }
+}
+
+func checkQuickSwipesFromIdle() {
+    let clear = HandObservation([], image: front)
+    let width = 384
+    let height = 288
+    var made: CVPixelBuffer?
+    precondition(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nil, &made) == kCVReturnSuccess)
+    let image = made!
+    precondition(CVPixelBufferLockBaseAddress(image, []) == kCVReturnSuccess)
+    let lumaStride = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
+    let chromaStride = CVPixelBufferGetBytesPerRowOfPlane(image, 1)
+    CVPixelBufferUnlockBaseAddress(image, [])
+    let lumaBytes = lumaStride * height
+    let chromaBytes = chromaStride * height / 2
+    var seed: UInt32 = 7
+    func noise(_ amplitude: Int) -> Int {
+        seed = seed &* 1664525 &+ 1013904223
+        return Int((seed >> 16) % UInt32(2 * amplitude + 1)) - amplitude
+    }
+    let backgrounds: [(luma: [UInt8], chroma: [UInt8])] = (0..<31).map { _ in
+        var luma = [UInt8](repeating: 0, count: lumaBytes)
+        var chroma = [UInt8](repeating: 0, count: chromaBytes)
+        for j in 0..<height {
+            for i in 0..<width {
+                let base = i < width / 4 && j < height / 4 ? 116 : (i / 16 + j / 17).isMultiple(of: 2) ? 54 : 168
+                luma[j * lumaStride + i] = UInt8(base + noise(3))
+            }
+        }
+        for j in 0..<(height / 2) {
+            for i in 0..<(width / 2) {
+                chroma[j * chromaStride + 2 * i] = UInt8(128 + noise(1))
+                chroma[j * chromaStride + 2 * i + 1] = UInt8(128 + noise(1))
+            }
+        }
+        return (luma, chroma)
+    }
+    func draw(_ frame: Int, palm: Double?) {
+        precondition(CVPixelBufferLockBaseAddress(image, []) == kCVReturnSuccess)
+        defer { CVPixelBufferUnlockBaseAddress(image, []) }
+        let luma = CVPixelBufferGetBaseAddressOfPlane(image, 0)!.assumingMemoryBound(to: UInt8.self)
+        let chroma = CVPixelBufferGetBaseAddressOfPlane(image, 1)!.assumingMemoryBound(to: UInt8.self)
+        let background = backgrounds[frame % backgrounds.count]
+        background.luma.withUnsafeBufferPointer { luma.update(from: $0.baseAddress!, count: lumaBytes) }
+        background.chroma.withUnsafeBufferPointer { chroma.update(from: $0.baseAddress!, count: chromaBytes) }
+        guard let palm else { return }
+        let center = Int(palm * Double(width))
+        for j in (height / 4)..<(height * 7 / 8) {
+            for i in max(0, center - 28)..<min(width, center + 28) {
+                luma[j * lumaStride + i] = UInt8(min(255, Int(luma[j * lumaStride + i]) + 70))
+            }
+        }
+        for j in (height / 8)..<(height * 7 / 16) {
+            for i in max(0, center / 2 - 14)..<min(width / 2, center / 2 + 14) {
+                chroma[j * chromaStride + 2 * i] = 116
+                chroma[j * chromaStride + 2 * i + 1] = 146
+            }
+        }
+    }
+    struct Look {
+        var tracking = HandTracking()
+        var search = EmptyFrameSearch()
+        var kept: (observation: HandObservation, at: Double)?
+        var vision = 0
+        var gated = 0
+        var keptFrames = 0
+    }
+    func step(_ look: inout Look, frame: Int, rate: Int, palm: Double?, still: Bool) -> HandEvent? {
+        let t = Double(frame) / Double(rate)
+        let sample = palm.map { HandObservation([hand($0)], image: front) } ?? clear
+        guard look.tracking.start(at: t, now: t + 0.048) else {
+            if look.tracking.keep(at: t) {
+                look.kept = (sample, t)
+                look.keptFrames += 1
+            }
+            return nil
+        }
+        let earlier = look.kept
+        look.kept = nil
+        var observed = sample
+        if still {
+            if look.tracking.consumeReset() { look.search.invalidate() }
+            draw(frame, palm: palm)
+            if look.tracking.searching {
+                if look.search.scan(image, image: front, at: t, gating: true, mask: nil).unchanged {
+                    observed = HandObservation([], image: front, acquisition: .gated)
+                } else if sample.seesHand {
+                    look.search.invalidate()
+                }
+            } else {
+                _ = look.search.scan(image, image: front, at: t, gating: false, mask: nil)
+            }
+        }
+        if observed.acquisition == .gated { look.gated += 1 } else { look.vision += 1 }
+        return look.tracking.finish(observed, at: t, now: t + 0.07,
+                                    preceding: look.tracking.looksBack(before: observed, at: t, finishing: t + 0.07) ? earlier : nil)
+    }
+    let baseline = [30: [0, 0, 30, 60, 60, 60, 60, 60],
+                    60: [0, 0, 0, 40, 80, 120, 120, 120, 120, 120, 120, 120, 120, 120, 120]]
+    for still in [true, false] {
+        for rate in [30, 60] {
+            let lengths = rate == 60 ? Array(10...24) : Array(5...12)
+            var history = Look()
+            history.tracking.configure(true)
+            var snapshots = [Look]()
+            var idle = (vision: 0, gated: 0, kept: 0)
+            for frame in 0..<(4 * rate) {
+                if frame == rate { history.vision = 0; history.gated = 0; history.keptFrames = 0 }
+                if frame == 3 * rate {
+                    idle = (history.vision, history.gated, history.keptFrames)
+                    print("Idle \(still ? "still" : "moving") view at \(rate) Hz over 2 s: Vision \(idle.vision), gated \(idle.gated), kept \(idle.kept)")
+                }
+                if frame >= 3 * rate { snapshots.append(history) }
+                _ = step(&history, frame: frame, rate: rate, palm: nil, still: still)
+            }
+            var row = [String]()
+            for (index, length) in lengths.enumerated() {
+                var hits = 0
+                for offset in 0..<rate {
+                    for direction in [-1.0, 1.0] {
+                        var look = snapshots[offset]
+                        let entering = 3 * rate + offset
+                        var moves = [HandAction]()
+                        for frame in entering..<(entering + length + 2) {
+                            let dx = Double(frame - entering) * (rate == 60 ? 0.02 : 0.035)
+                            let palm = frame < entering + length ? 0.5 + direction * (dx - 0.2) : nil
+                            if case .gesture(let action) = step(&look, frame: frame, rate: rate, palm: palm, still: still) {
+                                moves.append(action)
+                            }
+                        }
+                        if moves == [direction > 0 ? .previous : .next] { hits += 1 }
+                    }
+                }
+                row.append("\(length)f \(hits)/\(2 * rate)")
+                precondition(hits >= baseline[rate]![index], "quick swipe from idle missed: \(still ? "still" : "moving") view, \(rate) Hz, \(length) frames, \(hits) of \(2 * rate), baseline \(baseline[rate]![index])")
+            }
+            print("Swipes from idle, \(still ? "still" : "moving") view, \(rate) Hz: " + row.joined(separator: " | "))
+            if still {
+                precondition(idle.vision <= 3 && idle.gated + idle.vision == (rate == 60 ? 40 : 30) && idle.kept == 0,
+                             "idle still view, \(rate) Hz, 2 s: Vision \(idle.vision), gated \(idle.gated), kept \(idle.kept)")
+            } else {
+                precondition(idle.vision == 20 && idle.kept == 20,
+                             "idle moving view, \(rate) Hz, 2 s: Vision \(idle.vision), kept \(idle.kept)")
+            }
         }
     }
 }
@@ -1044,6 +1377,95 @@ func checkEmptyFrameSearch() {
     prime()
     search.invalidate()
     precondition(!search.unchanged(image, image: front, at: 0.5))
+
+    func fillNoisy(_ image: CVPixelBuffer, seed: UInt32, lumaNoise: Int, chromaNoise: Int,
+                   flat: Bool = true, allFlat: Bool = false,
+                   patch: (x0: Int, y0: Int, x1: Int, y1: Int, dy: Int, du: Int, dv: Int, alternating: Bool)? = nil) {
+        precondition(CVPixelBufferLockBaseAddress(image, []) == kCVReturnSuccess)
+        defer { CVPixelBufferUnlockBaseAddress(image, []) }
+        var state = seed == 0 ? 1 : seed
+        func noise(_ amp: Int) -> Int {
+            guard amp > 0 else { return 0 }
+            state = state &* 1664525 &+ 1013904223
+            let span = UInt32(amp * 2 + 1)
+            return Int((state >> 16) % span) - amp
+        }
+        let yBase = CVPixelBufferGetBaseAddressOfPlane(image, 0)!.assumingMemoryBound(to: UInt8.self)
+        let yStride = CVPixelBufferGetBytesPerRowOfPlane(image, 0)
+        let yWidth = CVPixelBufferGetWidthOfPlane(image, 0)
+        let yHeight = CVPixelBufferGetHeightOfPlane(image, 0)
+        for j in 0..<yHeight {
+            for i in 0..<yWidth {
+                let wall = allFlat || (flat && i < 176 && j < 140)
+                let checker = (i / 16 + j / 17).isMultiple(of: 2)
+                var value = (wall ? 116 : (checker ? 54 : 168)) + noise(lumaNoise)
+                if let p = patch, i >= p.x0 && i < p.x1 && j >= p.y0 && j < p.y1 {
+                    value += p.alternating ? (((i / 16 + j / 16).isMultiple(of: 2)) ? p.dy : -p.dy) : p.dy
+                }
+                yBase[j * yStride + i] = UInt8(max(0, min(255, value)))
+            }
+        }
+        let uvBase = CVPixelBufferGetBaseAddressOfPlane(image, 1)!.assumingMemoryBound(to: UInt8.self)
+        let uvStride = CVPixelBufferGetBytesPerRowOfPlane(image, 1)
+        let uvWidth = CVPixelBufferGetWidthOfPlane(image, 1)
+        let uvHeight = CVPixelBufferGetHeightOfPlane(image, 1)
+        for j in 0..<uvHeight {
+            for i in 0..<uvWidth {
+                var u = 128 + noise(chromaNoise)
+                var v = 128 + noise(chromaNoise)
+                if let p = patch, i * 2 >= p.x0 && i * 2 < p.x1 && j * 2 >= p.y0 && j * 2 < p.y1 {
+                    u += p.du
+                    v += p.dv
+                }
+                uvBase[j * uvStride + i * 2] = UInt8(max(0, min(255, u)))
+                uvBase[j * uvStride + i * 2 + 1] = UInt8(max(0, min(255, v)))
+            }
+        }
+    }
+
+    for allFlat in [false, true] {
+        var noisySearch = EmptyFrameSearch()
+        var gatedCount = 0
+        for i in 0...20 {
+            fillNoisy(image, seed: UInt32(100 + i), lumaNoise: 3, chromaNoise: 1, flat: true, allFlat: allFlat)
+            let skipped = noisySearch.unchanged(image, image: front, at: Double(i) / 10)
+            precondition(skipped == (i >= 3 && i != 10 && i != 20))
+            if skipped { gatedCount += 1 }
+        }
+        precondition(gatedCount == 16)
+
+        fillNoisy(image, seed: 201, lumaNoise: 3, chromaNoise: 1, flat: true, allFlat: allFlat,
+                  patch: (x0: 20, y0: 20, x1: 110, y1: 100, dy: 4, du: 0, dv: 0, alternating: false))
+        precondition(!noisySearch.unchanged(image, image: front, at: 2.1))
+    }
+
+    var chromaFlatSearch = EmptyFrameSearch()
+    for i in 0...4 {
+        fillNoisy(image, seed: UInt32(300 + i), lumaNoise: 3, chromaNoise: 1, flat: true, allFlat: true)
+        let skipped = chromaFlatSearch.unchanged(image, image: front, at: Double(i) / 10)
+        if i == 4 { precondition(skipped) }
+    }
+    fillNoisy(image, seed: 305, lumaNoise: 3, chromaNoise: 1, flat: true, allFlat: true,
+              patch: (x0: 20, y0: 20, x1: 120, y1: 100, dy: 0, du: -2, dv: 2, alternating: false))
+    precondition(!chromaFlatSearch.unchanged(image, image: front, at: 0.5))
+
+    var zeroMeanSearch = EmptyFrameSearch()
+    for i in 0...4 {
+        fillNoisy(image, seed: UInt32(400 + i), lumaNoise: 1, chromaNoise: 1, flat: true, allFlat: true)
+        let skipped = zeroMeanSearch.unchanged(image, image: front, at: Double(i) / 10)
+        if i == 4 { precondition(skipped) }
+    }
+    fillNoisy(image, seed: 405, lumaNoise: 1, chromaNoise: 1, flat: true, allFlat: true,
+              patch: (x0: 16, y0: 16, x1: 144, y1: 112, dy: 6, du: 0, dv: 0, alternating: true))
+    precondition(!zeroMeanSearch.unchanged(image, image: front, at: 0.5))
+
+    var activeSearch = EmptyFrameSearch()
+    fillNoisy(image, seed: 500, lumaNoise: 2, chromaNoise: 1, flat: true, allFlat: false)
+    let mask = EmptyFrameSearch.GridMask(colStart: 24, colEnd: 72, rowStart: 18, rowEnd: 54)
+    for i in 0...5 {
+        let res = activeSearch.scan(image, image: front, at: Double(i) / 10, gating: false, mask: i == 0 ? nil : mask)
+        precondition(res.valid && !res.unchanged)
+    }
 }
 
 func checkBlankFrame() async throws {
@@ -1056,10 +1478,135 @@ func checkBlankFrame() async throws {
     }
 }
 
+func checkReplayFailure() async throws {
+    let image = FrontImage(display: CGAffineTransform(scaleX: -1, y: 1), width: 640, height: 480)!
+    func frame(_ shade: UInt8) -> CIImage {
+        var made: CVPixelBuffer?
+        precondition(CVPixelBufferCreate(nil, 640, 480, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, nil, &made) == kCVReturnSuccess)
+        let buffer = made!
+        precondition(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
+        for plane in 0...1 {
+            let base = CVPixelBufferGetBaseAddressOfPlane(buffer, plane)!.assumingMemoryBound(to: UInt8.self)
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(buffer, plane)
+            for j in 0..<CVPixelBufferGetHeightOfPlane(buffer, plane) {
+                for i in 0..<stride {
+                    base[j * stride + i] = plane == 1 ? 128 : (i / 16 + j / 17).isMultiple(of: 2) ? shade : 168
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(buffer, [])
+        return CIImage(cvPixelBuffer: buffer)
+    }
+    let still = frame(54), changed = frame(90)
+    func gated(replayFailing: Bool, next: CIImage) async throws -> Bool {
+        let detector = HandVision()
+        for step in 0...2 {
+            let t = Double(step) / 10
+            let searched = try await detector.observe(still, image: image, search: t, at: t)
+            precondition(searched.acquisition != .gated, "an unproven frame was gated")
+        }
+        let quiet = try await detector.observe(still, image: image, search: 0.3, at: 0.3)
+        precondition(quiet.acquisition == .gated, "a still scene was searched again")
+        if replayFailing {
+            do {
+                _ = try await detector.inspect(.empty(), image: image)
+                preconditionFailure("an empty image was inspected")
+            } catch {}
+        }
+        return try await detector.observe(next, image: image, search: 0.4, at: 0.4).acquisition == .gated
+    }
+    let untouched = try await gated(replayFailing: false, next: still)
+    precondition(untouched)
+    let survived = try await gated(replayFailing: true, next: still)
+    precondition(survived, "a failed look-back replay reset the live search gate")
+    let moved = try await gated(replayFailing: true, next: changed)
+    precondition(!moved, "a changed scene stayed gated after a failed replay")
+}
+
+func checkHandTravel() {
+    let angles = [0.0, 0.5 * Double.pi, -0.5 * Double.pi, Double.pi]
+    var contacts = 0, sweeps = 0, rejected = 0
+    for angle in angles {
+        for upper in [false,true] {
+            let image = FrontImage(display: CGAffineTransform(rotationAngle: angle), width: 1440, height: 1080, upperLeftCamera: upper)!
+            for side in [0.3,0.7] {
+                for row in [0.18,0.82] {
+                    let physical = SIMD2(side,row)
+                    let raw = CGPoint(x:upper ? 1-side : side, y:1-row)
+                    let point = image.joint(raw)
+                    for action in [HandControl.Kind.point,.pinch,.tap,.pair] {
+                        let output = HandControl(action, at:point, image:image)
+                        if simd_distance(output.position,physical) < 1e-12 { contacts += 1 }
+                    }
+                }
+            }
+            for dir in [1.0,-1.0] {
+                for fps in [15.0,20.0] {
+                    for frames in [3,4,7] {
+                        let start = 0.5 - dir * 0.15
+                        let path = (0..<frames).map { start + 0.3 * dir * Double($0)/Double(frames-1) }
+                        for missing in [nil,.thumbTip] as [VNHumanHandPoseObservation.JointName?] {
+                            let shapes = path.map { x in
+                                let point = image.joint(CGPoint(x:upper ? 1-x : x,y:0.5))
+                                return hand(point.x, missing:missing)
+                            }
+                            let observed = actions(shapes,step:1/fps)
+                            if observed == [dir > 0 ? .previous : .next] { sweeps += 1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for fps in [15.0,20.0] {
+        for trace in [[0.31,0.37,0.44],[0.22,0.41,0.47],[0.71,0.61,0.77],[0.45,0.63,0.74,0.56],[0.4,0.4,0.4]] {
+            if actions(trace.map { hand($0) },step:1/fps).isEmpty { rejected += 1 }
+        }
+        let path = [0.3,0.435,0.57]
+        let diagonal = path.map { hand($0,$0) }
+        let bent = path.map { hand($0,pinch:true,missing:.thumbTip) }
+        let unsure = path.map { hand($0,pointing:true,missing:.thumbTip) }
+        let gap = [hand(0.3),.absent,hand(0.43),hand(0.57)]
+        for trace in [diagonal,bent,unsure,gap] {
+            if actions(trace,step:1/fps).isEmpty { rejected += 1 }
+        }
+    }
+    print("Mapped controls",contacts,"/128. Smooth swipes",sweeps,"/192. Wrong swipes rejected",rejected,"/18.")
+    precondition(contacts == 128 && sweeps == 192 && rejected == 18, "contacts \(contacts), swipes \(sweeps), negatives \(rejected)")
+}
+
+func checkEyeDistance() {
+    var count = 0
+    for opening in [110.0,124.85,138.0] {
+        for upper in [false,true] {
+            let mount = CameraMount(["mode":"duo", "auto":true,"camera":upper ? "top" : "floor"])
+            for world in [SIMD3<Float>(0,400,450),SIMD3<Float>(0,330,440),SIMD3<Float>(0,420,560),SIMD3<Float>(0,260,350),SIMD3<Float>(0,260,340),SIMD3<Float>(0,226.632,144.13)] {
+                let r = upper ? Float((opening-90) * .pi/180) : Float.pi*0.5
+                let cameraY = world.y*cos(r) - world.z*sin(r) - (upper ? mount.distance : -mount.distance)
+                let cameraDepth = world.y*sin(r) + world.z*cos(r)
+                var pose = EyePose(registerHeight:true,upperLeftCamera:upper)
+                let face = translation(0,cameraY*0.001,-cameraDepth*0.001)
+                let actual = pose.delta(view:matrix_identity_float4x4,face:face,
+                    left:translation(0.032,0,0),right:translation(-0.032,0,0),mount:mount,hinge:opening)!
+                let eye = EyePose.position(actual)
+                precondition(simd_distance(eye,world)<0.0005)
+                let diagonal = hypot(Double(world.y),Double(world.z))
+                if abs(Double(simd_length(eye))-diagonal)<0.0005 { count += 1 }
+            }
+        }
+    }
+    print("Diagonal measurements",count,"/36")
+    precondition(count == 36)
+}
+
+checkHandTravel()
+checkEyeDistance()
+
 checkRegistration()
 checkFold()
 try checkOrigins()
 checkCommands()
+checkCaptureCadence()
 checkDisplay()
 checkEyes()
 checkGestureSequences()
@@ -1068,9 +1615,91 @@ checkPairs()
 checkIndexTaps()
 checkMirroredGestures()
 checkHandTracking()
+checkKeptFrames()
 checkHandCadence()
 checkChoiceAtTheEdge()
 checkHandSearchCadence()
+checkQuickSwipesFromIdle()
 checkEmptyFrameSearch()
 try await checkBlankFrame()
+try await checkReplayFailure()
 print("AAC origin, command, session, eye, hinge, hand gesture and display checks passed")
+
+func checkPartialHands() {
+    var complete = 0, bridged = 0, negative = 0, hover = 0
+    let occluded: [VNHumanHandPoseObservation.JointName] = [.middleTip,.ringTip]
+    for fps in [15.0,20.0] {
+        let step = 1.0/fps
+        for sign in [-1.0,1.0] {
+            for joint in occluded {
+                for x in [0.38,0.48,0.57] {
+                    let start = hand(x - sign*0.13)
+                    let end = hand(x + sign*0.13)
+                    let middle = hand(x,missing:joint)
+                    let target: [HandAction] = [sign>0 ? .previous : .next]
+                    if actions([start,hand(x),end],step:step)==target { complete += 1 }
+                    if actions([start,middle,end],step:step)==target { bridged += 1 }
+                    let bad: [[HandShape]] = [
+                        [start,middle,middle,end],
+                        [start,middle,hand(x - sign*0.12)],
+                        [start,hand(x,0.52,missing:joint),end],
+                        [start,hand(x - sign*0.078,missing:joint),end],
+                        [start,hand(x,pointing:true,missing:joint),end],
+                        [start,hand(x,pinch:true,missing:joint),end],
+                        [start,hand(x,fist:true,missing:joint),end],
+                        [start,.multiple,end],[start,.unknown,end],[start,.absent,end],
+                        [start,.released,end],[start,hand(x,missing:.indexTip),end],
+                        [start,hand(x,missing:.wrist),end],
+                        [start,hand(x,missing:.littleMCP),end],
+                        [middle,hand(x),end],[start,hand(x),middle],
+                        [start,middle,hand(x)]
+                    ]
+                    for trace in bad {
+                        if actions(trace,step:step).isEmpty { negative += 1 }
+                    }
+                    let index = hand(x,pointing:true)
+                    let partial = hand(x+0.01*sign,pointing:true,missing:joint)
+                    let resume = hand(x+0.02*sign,pointing:true)
+                    let history = events([[index],[index],[partial],[resume]],step:step)
+                    if controls(history,.point).count==3 && controls(history,.tap).isEmpty && commands(history).isEmpty { hover += 1 }
+                    precondition(controls(events([[partial],[partial],[partial]],step:step),.point).isEmpty)
+                    let held = events([[index],[index],[partial],[partial],[partial]],step:step)
+                    precondition(controls(held,.point).count<=2 && controls(held,.tap).isEmpty)
+                    let jumped = events([[index],[index],[hand(x + 0.25*sign,pointing:true,missing:joint)]],step:step)
+                    precondition(controls(jumped,.point).count==1)
+                    precondition(actions([start,middle,end],step:0.11).isEmpty)
+                    precondition(commands(events([[start],[middle,hand(0.89)],[end]],step:step)).isEmpty)
+                }
+            }
+        }
+    }
+    print("Complete",complete,"/24 interior",bridged,"/24 hover",hover,"/24 negatives",negative,"/408")
+    if complete != 24 || negative != 408 || bridged != 24 || hover != 24 { exit(33) }
+}
+
+checkPartialHands()
+
+func interruptedNavigation() {
+    var repeated = 0, newStart = 0, single = 0, normal = 0
+    for rate in [15.0,20.0] {
+        for direction in [1.0,-1.0] {
+            for joint in [VNHumanHandPoseObservation.JointName.middleTip,.ringTip] {
+                for origin in [0.38,0.48,0.57] {
+                    func palm(_ offset: Double, _ clipped: Bool = false) -> HandShape {
+                        hand(origin+offset*direction,missing:clipped ? joint : nil)
+                    }
+                    let expected: [HandAction] = [direction>0 ? .previous : .next]
+                    let supported = [palm(-0.15),palm(-0.10,true),palm(-0.05),palm(0,true),palm(0.05),palm(0.10),palm(0.15)]
+                    precondition(actions(supported,step:1/rate)==expected)
+                    if !actions([palm(-0.12),palm(-0.06,true),palm(0),palm(0.06,true),palm(0.12)],step:1/rate).isEmpty { repeated+=1 }
+                    if !actions([palm(-0.11),palm(-0.13,true),palm(0),palm(0.13)],step:1/rate).isEmpty { newStart+=1 }
+                    if actions([palm(-0.12),palm(-0.06),palm(0,true),palm(0.06),palm(0.12)],step:1/rate)==expected { single+=1 }
+                    if actions([palm(-0.12),palm(-0.06),palm(0),palm(0.06),palm(0.12)],step:1/rate)==expected { normal+=1 }
+                }
+            }
+        }
+    }
+    print("Repeated dropout triggers \(repeated), partial starts \(newStart), single interruption successes \(single), ordinary \(normal)")
+    precondition(repeated == 0 && newStart == 0 && single == 24 && normal == 24)
+}
+interruptedNavigation()

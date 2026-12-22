@@ -133,7 +133,13 @@ function height(a,r,d,strength,outlet) {
   const spur = .78+1.49*smooth((s-17)/28)+.68*cut;
   const wall = (4.09+2.5*cut+1.41*fault(.51*s,.68*d))
     *bell((distance-spur)*1.23)*smooth(distance*1.5)*main*smooth(s/9)*smooth((1-u)*5);
-  const y = rock*(1-bed)+bed*gully+wall+(crown(a)-42)*(1-smooth(s/5));
+  const perched = smooth(strength/.22)*(1-main)*smooth((s-3)/18)*smooth((1-u)*4);
+  const crest = 1.05+.55*cut;
+  const reach = smooth((strength-.22)/.4);
+  const lip = distance<crest ? 1 : bell((distance-crest)*2.4);
+  const moat = bell((distance-crest-1.35)*1.2)*smooth((distance-crest)*1.6);
+  const levee = perched*((3+4.8*reach)*lip-(2.3+3.2*reach)*moat);
+  const y = rock*(1-bed)+bed*gully+wall+levee+(crown(a)-42)*(1-smooth(s/5));
   return min(y,(64.5-r*cos(a))*1.8,43-s*.32);
 }
 

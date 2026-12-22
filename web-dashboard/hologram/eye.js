@@ -30,20 +30,46 @@ export function cameraDistance(config) {
   return z * Math.cos(rotation) - y * Math.sin(rotation);
 }
 
+export const seatBounds = { x: [-measuredSide, measuredSide], y: [150, 680], z: [120, 680] };
+export const manualBounds = { x: [-70,70], y: [180,380], z: [240,490] };
+export const foldedTravel = { y: 60, approach: 70, retreat: 130 };
+export const viewerTravel = { x: 55, y: 42, z: 180 };
+export const windowLean = { gain: 1.5, tremor: 1, reach: 150, pace: .002, ease: 0, nearing: 0 };
+export const foldedLean = { gain: .5, tremor: .5, reach: 300, pace: .0004, ease: 18, nearing: Math.log(1.12) / 150 };
+const displayBounds = { x: [-400,400], y: [-320,320], z: [180,1500] };
+
+export function nearWindowDepth(distance) {
+  return Math.max(displayBounds.z[0], distance - viewerTravel.z);
+}
+
+export function displayWindow(config) {
+  return config?.mode === 'flat' && config.window === true;
+}
+
+export function limitOffset(config, axis, offset) {
+  const [min,max] = (displayWindow(config) ? displayBounds : seatBounds)[axis];
+  const origin = axis === 'x' ? (config.eyeX ?? defaults.eyeX)*(config.mirror ? -1 : 1)
+    : axis === 'y' ? (config.eyeY ?? defaults.eyeY) : (config.eyeZ ?? defaults.eyeZ);
+  return clamp(offset,min-origin,max-origin);
+}
+
 export function applyMotion(config, offset, world = false) {
   const eye = defaultEye(config);
   const rotation = world ? 0 : rotationOf(config);
   const cos = Math.cos(rotation), sin = Math.sin(rotation);
   const dx = offset.x * (config.mirror ? -1 : 1);
-  if (world && config.mode === 'duo' && config.auto) return {
-    x: clamp(eye.x + dx, -measuredSide, measuredSide),
-    y: clamp(eye.y + offset.y, 150, 680),
-    z: clamp(eye.z + offset.z, 120, 680),
-  };
+  if (displayWindow(config) || world && config.mode === 'duo' && config.auto) {
+    const bounds = displayWindow(config) ? displayBounds : seatBounds;
+    return {
+      x: clamp(eye.x + dx, bounds.x[0], bounds.x[1]),
+      y: clamp(eye.y + offset.y, bounds.y[0], bounds.y[1]),
+      z: clamp(eye.z + offset.z, bounds.z[0], bounds.z[1]),
+    };
+  }
   return {
-    x: clamp(eye.x + dx, -70, 70),
-    y: clamp(eye.y + offset.y * cos - offset.z * sin, 180, 380),
-    z: clamp(eye.z + offset.y * sin + offset.z * cos, 240, 490),
+    x: clamp(eye.x + dx, manualBounds.x[0], manualBounds.x[1]),
+    y: clamp(eye.y + offset.y * cos - offset.z * sin, manualBounds.y[0], manualBounds.y[1]),
+    z: clamp(eye.z + offset.y * sin + offset.z * cos, manualBounds.z[0], manualBounds.z[1]),
   };
 }
 
@@ -68,7 +94,7 @@ function consistentSpeed(before, current) {
 }
 
 export function measuredEye(config) {
-  return config?.mode === 'duo' && config.auto &&
+  return displayWindow(config) && config.auto || config?.mode === 'duo' && config.auto &&
     (config.eyeY ?? defaults.eyeY) === defaults.eyeY && (config.eyeZ ?? defaults.eyeZ) === defaults.eyeZ;
 }
 

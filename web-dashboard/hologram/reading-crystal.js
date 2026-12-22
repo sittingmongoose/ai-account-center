@@ -58,22 +58,59 @@ const surface=`
   }
 `;
 
-export function crystal(group,local,accent){
+const noop = () => {};
+const plateHalfX = 10.75;
+const plateHalfY = 6.45;
+const plateDrop = .009 * plateHalfX * plateHalfX + .006 * plateHalfY * plateHalfY;
+const plateHalfDrop = plateDrop * .5;
+const plateRadius = Math.hypot(plateHalfX, plateHalfY, plateHalfDrop) + 1e-4;
+
+function plateGeometry(offsetY, plates) {
+  let geometry = plates?.get(offsetY);
+  if (!geometry) {
+    geometry = new THREE.PlaneGeometry(21.5, 12.9, 12, 4);
+    geometry.boundingBox = new THREE.Box3(
+      new THREE.Vector3(-plateHalfX, -plateHalfY - offsetY, -plateDrop),
+      new THREE.Vector3(plateHalfX, plateHalfY - offsetY, 0),
+    );
+    geometry.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, -offsetY, -plateHalfDrop), plateRadius);
+    plates?.set(offsetY, geometry);
+  }
+  return geometry;
+}
+
+export function crystal(group,local,accent,plates){
   const word=group.getObjectByName('Caption')??group.getObjectByName('Measurement');
   const {width,height}=word.geometry.parameters;
   const {map}=word.material;
+  const offsetY=word.position.y;
   const tilt={value:0};
   const uniform={...local,tilt,stone:{value:new THREE.Color(accent)},image:{value:map},
-    textBox:{value:new THREE.Vector3(width,height,word.position.y)}};
+    textBox:{value:new THREE.Vector3(width,height,offsetY)}};
   word.material.dispose();
   word.material=new THREE.ShaderMaterial({
     vertexShader:face,fragmentShader:surface,uniforms:uniform,
     transparent:true,depthTest:false,depthWrite:false,toneMapped:false
   });
   word.material.map=map;
-  word.geometry=new THREE.PlaneGeometry(21.5,12.9,12,4);
-  word.frustumCulled=false;
+  word.geometry=plateGeometry(offsetY,plates);
+  word.boundingSphere=new THREE.Sphere(new THREE.Vector3(0,-offsetY,-plateHalfDrop),plateRadius);
+  word.frustumCulled=true;
   word.renderOrder=56;
-  word.raycast=()=>{};
-  return tilt;
+  word.raycast=noop;
+  return {tilt,bound:word.boundingSphere};
+}
+
+export function plateReach(bound,scale,quaternion){
+  const sx=scale.x, sy=scale.y, sz=scale.z;
+  if(sx===sy && sy===sz){
+    bound.radius=plateRadius;
+    return;
+  }
+  const {x,y,z,w}=quaternion;
+  const r10=2*(x*y+z*w), r11=1-2*(x*x+z*z), r12=2*(y*z-x*w);
+  const r20=2*(x*z-y*w), r21=2*(y*z+x*w), r22=1-2*(x*x+y*y);
+  const xx=sx*sx, gy=sy*sy-xx, gz=sz*sz-xx;
+  const column=xx+Math.max(gy*r10*r10+gz*r20*r20, gy*r11*r11+gz*r21*r21, gy*r12*r12+gz*r22*r22);
+  bound.radius=plateRadius*Math.max(Math.abs(sx),Math.abs(sy),Math.abs(sz))/Math.sqrt(column);
 }

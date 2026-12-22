@@ -1,3 +1,4 @@
+import { k5Enabled } from '../k5.js';
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
 
@@ -91,26 +92,137 @@ function shadowField() {
   return texture;
 }
 
+export const funnelPath = {
+  height: 82, x0: 24, z0: -32, swayX: 6, swayFreq: 5, tiltX: -10,
+  bendAmpX: 2.2, bendAmpZ: 3, bendRate: .24, bendTwist: 4, bendPhaseZ: .7, zFreq: 6,
+};
+
+export function glslFloat(n) {
+  const s = String(n);
+  return /[.eE]/.test(s) ? s : `${s}.`;
+}
+
+export function profileBoundsFor(p = funnelPath) {
+  let loX = Infinity, hiX = -Infinity;
+  for (let i = 0; i < 128; i++) {
+    const h = i / 127;
+    const cx = p.x0 + p.swayX * Math.sin(h * p.swayFreq) + p.tiltX * h;
+    if (cx < loX) loX = cx;
+    if (cx > hiX) hiX = cx;
+  }
+  const ax = Math.abs(p.bendAmpX), az = Math.abs(p.bendAmpZ);
+  const minX = loX - ax, maxX = hiX + ax;
+  const minZ = p.z0 - az, maxZ = p.z0 + az;
+  const padX = Math.max(1, (maxX - minX) * .08);
+  const padZ = Math.max(1, (maxZ - minZ) * .08);
+  const xMin = Math.floor(minX - padX), xMax = Math.ceil(maxX + padX);
+  const zMin = Math.floor(minZ - padZ), zMax = Math.ceil(maxZ + padZ);
+  return { xMin, xSpan: Math.max(1, xMax - xMin), zMin, zSpan: Math.max(1, zMax - zMin), height: p.height };
+}
+
+export const funnelProfileBounds = profileBoundsFor(funnelPath);
+
+export const funnelTouchdownRadius = Math.hypot(funnelPath.bendAmpX, funnelPath.bendAmpZ) + 8;
+
+export function inFunnelScour(x, z) {
+  return Math.hypot(x - funnelPath.x0, z - funnelPath.z0) < funnelTouchdownRadius;
+}
+
+function centerX(h) {
+  return funnelPath.x0 + funnelPath.swayX * Math.sin(h * funnelPath.swayFreq) + funnelPath.tiltX * h;
+}
+
+function sampleAxis(y, turn, table, k, axis) {
+  let x, bend, phase;
+  if (table) {
+    x = table[k];
+    bend = turn - table[k+1];
+    phase = table[k+2];
+  } else {
+    const h = Math.min(1, Math.max(0, y / funnelPath.height));
+    x = centerX(h);
+    bend = turn - h * funnelPath.bendTwist;
+    phase = h * funnelPath.zFreq;
+  }
+  const center = x + funnelPath.bendAmpX * Math.sin(bend);
+  const depth = funnelPath.z0 + funnelPath.bendAmpZ * Math.sin(bend * funnelPath.bendPhaseZ + phase);
+  if (!axis) return [center, depth];
+  axis[0] = center;
+  axis[1] = depth;
+  return axis;
+}
+
+export function funnelAxisAt(y, seconds) {
+  return sampleAxis(y, seconds * funnelPath.bendRate);
+}
+
+export function decodeProfileAxis(profile, y) {
+  const { data, width } = profile.image;
+  const u = Math.max(0, Math.min(1, y / funnelProfileBounds.height)) * (width - 1);
+  const i0 = Math.floor(u), i1 = Math.min(width - 1, i0 + 1), f = u - i0;
+  return [
+    funnelProfileBounds.xMin + (data[i0 * 4] * (1 - f) + data[i1 * 4] * f) * funnelProfileBounds.xSpan / 255,
+    funnelProfileBounds.zMin + (data[i0 * 4 + 1] * (1 - f) + data[i1 * 4 + 1] * f) * funnelProfileBounds.zSpan / 255,
+  ];
+}
+
+export function buildFunnelAxisGlsl(p = funnelPath) {
+  const f = glslFloat;
+  return `vec2 funnelAxis(float y,float t){float h=clamp(y*(1./${f(p.height)}),0.,1.),bend=t*${f(p.bendRate)}-h*${f(p.bendTwist)};return vec2(${f(p.x0)}+(${f(p.swayX)})*sin(h*${f(p.swayFreq)})+(${f(p.tiltX)})*h+(${f(p.bendAmpX)})*sin(bend),${f(p.z0)}+(${f(p.bendAmpZ)})*sin(bend*${f(p.bendPhaseZ)}+h*${f(p.zFreq)}));}`;
+}
+
+export const funnelAxisGlsl = buildFunnelAxisGlsl(funnelPath);
+
+function twistOffset(y) {
+  const twist = Math.min(1,Math.max(0,(y-12)/10))*Math.min(1,Math.max(0,(52-y)/12));
+  return .0248*(32-y)*twist*twist*(3-2*twist);
+}
+
+function profileColumns() {
+  const data = new Float64Array(levels * 6);
+  let built;
+  return () => {
+    const { height, x0, swayX, swayFreq, tiltX, bendTwist, zFreq } = funnelPath;
+    if (!built || built.height !== height || built.x0 !== x0 || built.swayX !== swayX ||
+        built.swayFreq !== swayFreq || built.tiltX !== tiltX || built.bendTwist !== bendTwist || built.zFreq !== zFreq) {
+      for (let i = 0, k = 0; i < levels; i++, k += 6) {
+        const y = height * (i / (levels - 1));
+        const h = Math.min(1, Math.max(0, y / height));
+        data[k] = centerX(h);
+        data[k+1] = h * bendTwist;
+        data[k+2] = h * zFreq;
+        data[k+3] = .048*y;
+        data[k+4] = .16*y;
+        data[k+5] = twistOffset(y);
+      }
+      built = { height, x0, swayX, swayFreq, tiltX, bendTwist, zFreq };
+    }
+    return data;
+  };
+}
+
 export function squallField() {
   const field=turbulenceField();
   const shadow=shadowField();
   const flow = new Uint8ClampedArray(levels * 4);
   const profile = new THREE.DataTexture(new Uint8Array(flow.buffer),levels,1);
   profile.magFilter = profile.minFilter = THREE.LinearFilter;
+  const columns = k5Enabled('STORMCOLUMNS') ? profileColumns() : null;
+  const pair = columns && [0, 0];
   let last;
   function update(seconds) {
     if (last === seconds) return;
     last = seconds;
-    for (let i = 0; i < levels; i++) {
-      const h = i / (levels-1), y = 82*h;
-      const bend = seconds*.24-h*4;
-      const x = 24+6*Math.sin(h*5)-10*h+2.2*Math.sin(bend);
-      const z = -32+3*Math.sin(bend*.7+h*6);
-      const twist = Math.min(1,Math.max(0,(y-12)/10))*Math.min(1,Math.max(0,(52-y)/12));
-      const angle = .12*y-.62*seconds+.37*Math.sin(.16*y-.34*seconds)
-        +.062*(32-y)*twist*twist*(3-2*twist);
-      flow[i*4] = (x-4)*255/28;
-      flow[i*4+1] = (z+36)*255/8;
+    const table = columns?.();
+    const turn = seconds*funnelPath.bendRate, drift = .62*seconds, wave = .34*seconds;
+    for (let i = 0, k = 0; i < levels; i++, k += 6) {
+      const y = table ? 0 : funnelPath.height*(i/(levels-1));
+      const axis = sampleAxis(y, turn, table, k, pair);
+      const angle = table ? table[k+3]-drift+.37*Math.sin(table[k+4]-wave)+table[k+5]
+        : .048*y-drift+.37*Math.sin(.16*y-wave)+twistOffset(y);
+      const x = axis[0], z = axis[1];
+      flow[i*4] = (x-funnelProfileBounds.xMin)*255/funnelProfileBounds.xSpan;
+      flow[i*4+1] = (z-funnelProfileBounds.zMin)*255/funnelProfileBounds.zSpan;
       flow[i*4+2] = (1+Math.cos(angle))*127.5;
       flow[i*4+3] = (1+Math.sin(angle))*127.5;
     }

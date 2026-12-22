@@ -63,7 +63,7 @@ export const fragment = `
     float bevel = 1.-step(.999,max(abs(facet.x),max(abs(facet.z),abs(facet.y))));
     float edge = seam(d), pixel = clamp(fwidth(edge),.003,.42);
     float rim = max(bevel,1.-smoothstep(.01,.038+.66*pixel,edge));
-    float y = point.y+extent.y;
+    float y = clamp(point.y+extent.y,0.,size.y);
     vec2 uv = point.xz/size.xz;
     float lip = .5-max(abs(uv.x),abs(uv.y));
     float stroke = 1.-smoothstep(.054,.098+min(.145,.65*fwidth(lip)),lip);

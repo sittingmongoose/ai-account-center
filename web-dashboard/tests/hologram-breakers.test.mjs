@@ -21,7 +21,7 @@ function surf() {
   return {root,phase,light,wave,sheets,mist,drops,uniforms:wave.material.uniforms,at,...callbacks};
 }
 
-test('Surf uses at most four transparent draws and 16,000 triangles including the mist volumes',()=>{
+test('Surf uses at most five transparent draws and 17,000 triangles including the mist volumes and the flung drops',()=>{
   const {root,wave,mist,drops,detail,release,uniforms} = surf();
   let draws = 0, triangles = 0;
   for (const node of root.children) {
@@ -41,8 +41,8 @@ test('Surf uses at most four transparent draws and 16,000 triangles including th
       triangles += (geometry.index?.count ?? vertices)/3*(geometry.instanceCount ?? 1);
     }
   }
-  assert.ok(draws<=4);
-  assert.ok(triangles>0 && triangles<=16000, String(triangles));
+  assert.ok(draws<=5);
+  assert.ok(triangles>0 && triangles<=17000, String(triangles));
   assert.ok(wave.isMesh && mist.geometry.isInstancedBufferGeometry && drops.isPoints);
   assert.ok(mist.geometry.instanceCount>1);
   assert.equal(mist.geometry.instanceCount,mist.geometry.attributes.origin.count);

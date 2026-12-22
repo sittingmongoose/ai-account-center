@@ -99,7 +99,7 @@ test('bent wind sheets share a single clock, noise map and transparent draw',t=>
   }
   const decor = root.children.filter(mesh=>mesh.userData.light);
   assert.equal(decor.filter(mesh=>mesh.name==='Crosswind').length,1);
-  assert.ok(decor.reduce((sum,{geometry})=>sum+(geometry.index||geometry.attributes.position).count/3,0)<32000);
+  assert.ok(decor.reduce((sum,{geometry})=>sum+Math.min((geometry.index||geometry.attributes.position).count,geometry.drawRange.count)/3,0)<32000);
 });
 
 function survey(t,gaps=false) {
@@ -159,7 +159,8 @@ function survey(t,gaps=false) {
 test('native canyon scenery replays the same draws, shadows and motion on a different survey',t=>{
   t.after(()=>scenerySource(undefined));
   const {directory,bytes} = bakeScenery(()=>scene(t),{packed:true});
-  for (const key of ['aerostat','basin/dunes','basin/cliffs','basin/brush','basin/wind','desert-shade']) {
+  const prepared=['basin/grain','basin/hawk','basin/dunes-grid','basin/cliffs-grid','desert-shade/clear'];
+  for (const key of ['aerostat','basin/dunes','basin/cliffs','basin/brush','basin/wind','desert-shade',...prepared]) {
     assert.ok(directory[key],key);
   }
   function replay() {
@@ -170,6 +171,7 @@ test('native canyon scenery replays the same draws, shadows and motion on a diff
     pins.getMatrixAt(3,matrix);
     const hash = createHash('sha256');
     for (const map of [floor.grain,floor.sceneryDepth,floor.depths]) hash.update(map.value.image.data);
+    hash.update(JSON.stringify(floor.clearShade.value.toArray()));
     for (const folded of [false,true]) {
       const {frame,project,projection} = view(folded);
       for (const [time,enabled] of [[0,true],[37,true],[37,false]]) {
@@ -190,11 +192,22 @@ test('native canyon scenery replays the same draws, shadows and motion on a diff
     return hash.digest('hex');
   }
   const procedural = replay();
-  installScenery(directory,(start,size,packed)=>{
+  const reads=new Set();
+  function read(start,size,packed) {
+    reads.add(start);
     const data = bytes.subarray(start,start+(packed || size));
     return new Uint8Array(packed ? inflateRawSync(data) : data);
-  });
+  }
+  installScenery(directory,read);
   assert.equal(replay(),procedural);
+  for (const key of prepared) assert.ok(reads.has(directory[key].start),key);
+  const older={...directory};
+  for (const key of prepared) delete older[key];
+  reads.clear();
+  installScenery(older,read);
+  assert.equal(replay(),procedural);
+  assert.ok(reads.has(directory['basin/cliffs'].start));
+  for (const key of prepared) assert.ok(!reads.has(directory[key].start),key);
 });
 
 function projectedSite({foreshorten,direction},x,y,z) {

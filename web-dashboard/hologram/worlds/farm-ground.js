@@ -1,5 +1,7 @@
 export const tractorPose = { x: 28.96, z: 7.27, yaw: .53 };
 
+export const turnout = { halfLength: 1.3, radius: 2.8 };
+
 export const farmGround = `
   vec2 tractorSpace(vec2 p) {
     vec2 a = p-vec2(${tractorPose.x},${tractorPose.z});
@@ -15,7 +17,7 @@ export const farmGround = `
     float house = 1.-smoothstep(.01,1.17,building);
     float posts = length(vec2(max(0.,abs(p.x-32.92)-6.92),p.y+5.92));
     float fence = 1.-smoothstep(.01,.33,posts);
-    float shadow = length((local-vec2(.147,1.042))/vec2(2.83,1.66));
+    float shadow = length((local-vec2(1.07,1.59))/vec2(2.64,2.19));
     float shade = 1.-smoothstep(.68,1.13,shadow);
     vec2 roof = p-vec2(37.27,-8.03);
     float lee = length(max(abs(roof)-vec2(6.03,2.28),vec2(0.)));
@@ -24,7 +26,7 @@ export const farmGround = `
     float roots = 1.-smoothstep(.19,1.18,tree);
     vec4 b = baleAt(seconds);
     float bale = 1.-smoothstep(.45,1.2,min(length(p-vec2(43.58,-3.24)),length(p-b.xy)/max(.01,b.w)));
-    return (1.-.56*roots)*(1.-.43*shade)*(1.-.48*max(house,tractor))*(1.-.48*(1.-smoothstep(.087,.417,tire)))*(1.-.31*fence)*(1.-.46*bale);
+    return (1.-.56*roots)*(1.-.53*shade)*(1.-.48*max(house,tractor))*(1.-.61*(1.-smoothstep(.133,.47,tire)))*(1.-.31*fence)*(1.-.46*bale);
   }
   float tread(vec2 p,float grit) {
     float path = p.y-.051*pow(max(0.,p.x-1.),2.);

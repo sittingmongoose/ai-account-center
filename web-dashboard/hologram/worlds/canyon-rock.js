@@ -20,14 +20,29 @@ const vertexShader = `
   }
 `;
 
-export const weathering = `
-  uniform sampler2D grain;
-  const vec3 sun = normalize(vec3(-.86,.46,-.55));
+export const grainSampling = `
   float noiseAt(vec2 q) {
     return texture2D(grain,q/256.).r;
   }
+  float grainGrad(vec2 uv,vec2 dx,vec2 dy,bool needed) {
+    return needed ? textureGrad(grain,uv,dx,dy).r : 0.;
+  }
+  float grainWhen(vec2 q,bool needed) {
+    vec2 uv = q/256.;
+    return grainGrad(uv,dFdx(uv),dFdy(uv),needed);
+  }
+`;
+
+export const weathering = `
+  uniform sampler2D grain;
+  const vec3 sun = normalize(vec3(-.86,.46,-.55));
+  ${grainSampling}
   float faceNoise(vec3 p, float blend) {
-    return mix(noiseAt(p.xy),noiseAt(p.zy),blend);
+    vec3 uv = p/256.;
+    vec3 dx = dFdx(uv), dy = dFdy(uv);
+    float front = grainGrad(uv.xy,dx.xy,dy.xy,blend<1.);
+    float side = grainGrad(uv.zy,dx.zy,dy.zy,blend>0.);
+    return mix(front,side,blend);
   }
   float splitRock(float field) {
     float aa = max(.005,fwidth(field)*.52);
@@ -38,15 +53,18 @@ export const weathering = `
     float capWeight = smoothstep(.48,.91,abs(N.y));
     wash = faceNoise(p*vec3(.58,.43,.58),blend);
     float vein = faceNoise(p*vec3(2.41,.29,2.41)+.22*wash,blend);
-    float plane = noiseAt(p.xz*1.54+.36*vein);
+    float plane = grainWhen(p.xz*1.54+.36*vein,capWeight>0.);
     float bedding = p.y + .19*wash + .067*vein + .19*sin(.53*p.x+.26*p.z);
     vec2 band = vec2(.17*(p.x+p.z),bedding);
     seam = noiseAt(band*vec2(1.,5.9));
-    float lamina = noiseAt(band*vec2(2.1,15.));
+    float lamina = grainWhen(band*vec2(2.1,15.),capWeight<1.);
     float grit = noiseAt((p.xz+vec2(.43,1.16)*p.y)*11.);
-    float varnish = smoothstep(.56,.86,vein)*smoothstep(.36,.77,wash);
-    float wall = .93+.27*(wash-.5)+.24*(vein-.5)+.31*(seam-.5)+.22*(lamina-.5)-.31*varnish;
-    float face = mix(wall,.89+.54*(plane-.5),capWeight);
+    float face = .89+.54*(plane-.5);
+    if (capWeight<1.) {
+      float varnish = smoothstep(.56,.86,vein)*smoothstep(.36,.77,wash);
+      float wall = .93+.27*(wash-.5)+.24*(vein-.5)+.31*(seam-.5)+.22*(lamina-.5)-.31*varnish;
+      face = mix(wall,face,capWeight);
+    }
     return max(.19,face+.35*(grit-.5));
   }
   vec3 beddingPlanes(vec3 p,float wash,float seam,inout vec3 N) {
@@ -55,13 +73,14 @@ export const weathering = `
     float y = p.y+.21*sin(.39*along+.27*p.y)+.12*crossBed+.129*wash;
     float course = y*.364+.158*sin(1.26*y+.14*along)+.053*seam;
     float aa = clamp(fwidth(course)*.53,.006,.2);
+    float fracture = splitRock(noiseAt(vec2(1.14*along+.39*wash,.14*y))-.53);
+    float face = (1.-smoothstep(.48,.89,abs(N.y)))*(1.-smoothstep(.08,.2,aa));
+    if (face<=0.) { N = normalize(N); return vec3(1.); }
     float t = fract(course)-.5;
     float joint = 1.-smoothstep(.019,.044+aa,abs(t));
     float lip = 1.-smoothstep(.031,.084+aa,abs(t+.094));
     float iron = smoothstep(-.36,-.28,t)-smoothstep(-.18,-.1,t);
     float chalk = smoothstep(.01,.07,t)-smoothstep(.19,.31,t);
-    float fracture = splitRock(noiseAt(vec2(1.14*along+.39*wash,.14*y))-.53);
-    float face = (1.-smoothstep(.48,.89,abs(N.y)))*(1.-smoothstep(.08,.2,aa));
     N = normalize(N+vec3(0.,face*(.45*lip-.58*joint),0.));
     vec3 band = vec3(.987,.978,.954)+chalk*vec3(.17,.39,.54)-iron*vec3(.15,.23,.22);
     band *= 1.+.37*lip-.52*joint-.46*fracture;
@@ -115,10 +134,12 @@ const fragmentShader = `
       rock *= mix(vec3(1.),outcrop(q,N),.76);
       relief = mix(.95,relief,.64);
     }
-    float exposure = sunlightAt(p,facet);
-    float direct = max(0.,dot(N,sun))*exposure;
+    float nds = dot(N,sun);
+    float g = bed.z>.5 ? max(0.,dot(N,normalize(sun+V))) : 0.;
+    float exposure = (nds>-.39 || g>0.) ? sunlightAt(p,facet) : 0.;
+    float direct = max(0.,nds)*exposure;
     float rim = pow(1.-clamp(dot(N,V),0.,1.),3.);
-    float wrap = smoothstep(-.39,.42,dot(N,sun))*(.15+.85*exposure);
+    float wrap = smoothstep(-.39,.42,nds)*(.15+.85*exposure);
     float bounce = max(0.,dot(N,vec3(.58,.05,.81)));
     vec3 ambient = vec3(.31,.346,.587)+sky*vec3(.26,.36,.44)+bounce*vec3(.081,.058,.036);
     vec3 light = ambient + vec3(2.16,1.56,.81)*(direct+.187*wrap);
@@ -140,7 +161,7 @@ const fragmentShader = `
     color /= 1.+.19*max(color-vec3(.6,.32,.29),0.);
     color += ledge*(.27*pigment+vec3(.33,.15,.04));
     if (bed.z>.5) {
-      float glitter = pow(max(0.,dot(N,normalize(sun+V))),26.)*exposure;
+      float glitter = pow(g,26.)*exposure;
       float edge = (.56+.44*wash)*(.27+.44*sky+.45*wrap+.23*rim);
       color *= vec3(1.22,.93,.59);
       color += (.15+.74*rim+.32*wrap)*ao*vec3(.53,.24,.051);
@@ -167,6 +188,7 @@ export function butte(kit, column, grain) {
   });
   const mesh = new THREE.Mesh(geometry, material);
   mesh.name = 'Navajo sandstone';
+  mesh.userData.crosses = true;
   let chosen = column.layers.findIndex(layer=>layer.selected);
   kit.onSelection?.(id=>{
     const index = column.layers.findIndex(layer=>layer.item.id===id);

@@ -62,7 +62,7 @@ test('holding a touch pins one scene through motion, scaling and inspection with
   bridge(t);
   for (const [name,col,row,open=0] of [
     ['skyline',19,9],['columns',12,20],['ribbon',11,19],['stack',31,23],['deck',11,19],
-    ['beams',7,20],['ring',18,18],['heat/map',10,28],['heat/city',10,26],['deck',19,5,1],['ribbon',29,27,1],
+    ['beams',7,20],['ring',19,20],['heat/map',10,28],['heat/city',10,26],['deck',19,5,1],['ribbon',29,27,1],
   ]) {
     const {world,frame,pick}=viewer(name,{},open);
     try {
@@ -81,5 +81,31 @@ test('holding a touch pins one scene through motion, scaling and inspection with
       world.restart();
       assert.equal(pick(x,y,104),null,name);
     } finally { world.dispose(); }
+  }
+});
+
+test('The dial tolerates an off-center touch on each side of the bend without changing exact hits',t=>{
+  bridge(t);
+  const {world,frame,pick}=viewer('heat/dial');
+  t.after(()=>world.dispose());
+  const x=.5;
+  const mid=pick(x,.5,104);
+  assert.ok(mid?.id);
+  const ys=[.5-12/size.height,.5+12/size.height];
+  const touch=(y,id)=>JSON.parse(world.point(x,y,id,true));
+  for (const y of ys) {
+    assert.equal(pick(x,y,104),null);
+    assert.equal(touch(y,104)?.id,mid.id);
+    assert.equal(touch(y,undefined)?.id,mid.id);
+  }
+  world.pin(104);
+  for(let sequence=105;sequence<126;sequence++) frame(sequence,29,Math.PI/3);
+  for (const y of ys) {
+    const latest=touch(y);
+    assert.notEqual(latest?.id,mid.id);
+    assert.equal(touch(y,104)?.id,mid.id);
+    assert.equal(touch(y,0),null);
+    assert.equal(touch(y,103),null);
+    assert.deepEqual(touch(y),latest);
   }
 });

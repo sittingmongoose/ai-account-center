@@ -93,8 +93,12 @@ export function byteFormat(buffer) {
   if (buffer.itemSize===1 && buffer.array instanceof Uint8Array && buffer.normalized) return 'unorm';
 }
 
+export const writesDepth = ({ depthTest, depthWrite }) => depthTest && depthWrite;
+
 export function drawStyle(mesh, layout) {
-  const mat = mesh.material;
+  const mat = mesh.material, key = programFor(mesh).key, depth = writesDepth(mat);
+  if (depth && !layout.readableDepth) throw Error('Depth writer without readable depth ' + mesh.name + ' ' + key);
+  if (!mat.colorWrite) throw Error('Hidden colour has no Metal style ' + mesh.name + ' ' + key);
   const blend = mat.blending === THREE.AdditiveBlending ? (mat.premultipliedAlpha ? 'premultipliedAdd' : 'add')
     : mat.transparent && mat.blending !== THREE.NoBlending ? (mat.premultipliedAlpha ? 'premultiplied' : 'alpha') : 'opaque';
   const attributes = layout.attributes.map(({location,size,name}) => {
@@ -104,7 +108,7 @@ export function drawStyle(mesh, layout) {
     }
     return {location, size, instance: !!data.isInstancedBufferAttribute, bytes:byteFormat(data)};
   });
-  return { key: programFor(mesh).key, blend, attributes, volume:mesh.name==='Supercell' || undefined, depthTest:mat.depthTest, depthWrite:mat.depthWrite,
+  return { key, blend, attributes, volume:mesh.name==='Supercell' || undefined, depthTest:mat.depthTest, writesDepth:depth,
     depthFunc:mat.depthFunc, primitive:mesh.isPoints ? 'point' : mesh.isLineSegments ? 'line' : mesh.isLine ? 'strip' : 'triangle' };
 }
 

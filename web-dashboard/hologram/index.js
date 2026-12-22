@@ -1,4 +1,4 @@
-import { measuredSide } from './eye.js';
+import { measuredEye, measuredSide } from './eye.js';
 import { panel } from './panel.js';
 import { hourInterval, hourStart, legend } from './guides.js';
 import { calibrate } from './calibration.js';
@@ -9,11 +9,39 @@ import { manipulation } from './direct.js';
 import { frameBudget } from './budget.js';
 import { displayHighlights } from './highlights.js';
 import { metalOutput, nativeStage } from './swift.js';
+import { publishWebK5 } from './k5.js';
+
+publishWebK5();
 
 let soundscape, createStage;
 
 function nativeRenderer() {
   return window.aacNativeHinge?.metal === 1 && nativeBridge();
+}
+
+const foldedView = { reference: 'margin' };
+const foldedFollow = { viewResponse: 'window', gentle: true, headShare: 0.55 };
+const usualIntensity = '80';
+
+export function frameLayout(config, ui, motion, metal, checking, depthAdjusted, raiseCount) {
+  const measured = metal && config.mode === 'duo' && measuredEye(config);
+  if (checking) return {
+    ...config, ...measured && { viewResponse: 'window' }, instrument: true, grid: ui.grid.value, raise: ui.depthRaise.hidden ? 0 : raiseCount,
+    manualSide: !motion.running && (depthAdjusted || motion.manualCenter),
+    eyeX: motion.running ? config.eyeX : Number(ui.depthSide.value),
+  };
+  if (!metal) return config;
+  const chart = motion.manualCenter ? { ...config, manualSide: true } : config;
+  if (config.mode !== 'duo' || !ui.tabletop.checked) return chart;
+  return {
+    ...chart, ...foldedView, tabletop: true, grid: ui.grid.value,
+    ...measured && foldedFollow,
+  };
+}
+
+export function openOutput(ui, metal, invalidate) {
+  ui.brilliance.value = usualIntensity;
+  return metal ? metalOutput(ui, invalidate) : displayHighlights(ui, invalidate);
 }
 
 export async function prepare(audio, landscapes, scenery) {
@@ -57,7 +85,7 @@ export function open(page, action) {
   const fingers = new Map();
   const metal = nativeRenderer();
   let playID = 0;
-  const output = metal ? metalOutput(ui, invalidate) : displayHighlights(ui, invalidate);
+  const output = openOutput(ui, metal, invalidate);
   const rate = displayRate(metal ? null : nativeBridge(), window, signal, () => {
     if (output.active) invalidate();
   });
@@ -85,7 +113,7 @@ export function open(page, action) {
     cancelGestures: sound.cancelGestures,
     hit(x, y, pressedAt) {
       if (inspecting) return setCloseup(false);
-      return stage?.point(x, y, pressedAt);
+      return stage?.point(x, y, pressedAt, true);
     },
     cancelPick: () => stage?.cancelPick?.(),
     picked(hit, x) {
@@ -102,7 +130,7 @@ export function open(page, action) {
   }, hand);
   const calibration = calibrate(controls, signal, invalidate, (centerSide, viewpointOnly) => {
     direct.cancel(true);
-    motion.recenter(centerSide, viewpointOnly);
+    motion.recenter(centerSide, viewpointOnly, calibration.view(true));
   }, say);
   const { config } = calibration;
   if (noMotion()) controls.choose(ui.fx, 'intro');
@@ -229,6 +257,7 @@ export function open(page, action) {
       dialog.style.setProperty('--hx-h', vv.height + 'px');
       dialog.style.setProperty('--hx-top', vv.offsetTop + 'px');
     }
+    controls.amount();
     stage?.resize();
     invalidate();
   }
@@ -287,7 +316,8 @@ export function open(page, action) {
     lastTime = now;
     elapsed = noMotion() ? duration : Math.min(duration, elapsed + Math.min(delta, 65));
     if (!metal && (live || (ui.fx.value === 'intro' && elapsed < duration))) clock += Math.min(delta, 65) / 1000;
-    const reading = motion.sample(begin, delta || 16, config);
+    const view = calibration.view(motion.running);
+    const reading = motion.sample(begin, delta || 16, view);
     if (checking && motion.running) {
       ui.headDot.hidden = !reading.valid;
       if (reading.valid) ui.depthSide.value = String(reading.eye.x);
@@ -310,10 +340,7 @@ export function open(page, action) {
       const plan = metal && {duration, replay: playID, fast: responsive || inMotion || elapsed < duration, live, ambience: !checking && ui.ambience.checked, intro: !checking && ui.fx.value === 'intro',
         reduced: noMotion(), tracking: motion.running, poseStatusOnly: !checking, dark: dark()};
       if (checking) ui.depthRaise.hidden = noMotion() || ui.fx.value === 'off';
-      const chartView = metal && motion.manualCenter ? {...config,manualSide:true} : config;
-      const layout = checking ? {...config, instrument:true, grid:ui.grid.value, raise:ui.depthRaise.hidden ? 0 : raiseCount,
-        manualSide:!motion.running && (depthAdjusted || motion.manualCenter),eyeX:motion.running ? config.eyeX : Number(ui.depthSide.value)}
-        : metal && config.mode === 'duo' && ui.tabletop.checked ? {...chartView,tabletop:true,grid:ui.grid.value} : chartView;
+      const layout = frameLayout(view, ui, motion, metal, checking, depthAdjusted, raiseCount);
       if (!stage.frame(layout, reading.eye, elapsed / duration, clock, ui.fx.value !== 'off', noMotion() ? 500 : delta, manipulation, output, plan)) {
         stage.pause?.();
         output.suspend();
@@ -686,7 +713,7 @@ export function open(page, action) {
       status = '';
       say(checking ? '' : 'Manual view · drag to look around');
     } else {
-      motion.start(config);
+      motion.start(calibration.view(true));
     }
     trackingButton();
     invalidate();

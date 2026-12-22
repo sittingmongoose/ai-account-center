@@ -2,6 +2,7 @@ import * as THREE from 'three';
 
 import { prism,glass } from './hour-crystal.js';
 
+const singleBase=1.32, minimum=.215;
 const spans={map:.26,city:12.5,day:10,dial:5.4};
 const shapes={map:[2.49,2.17],city:[2.24,1.91],day:[1.84,1.94],dial:[2.18,2.18]};
 export function hourPosition(mode,col,row) {
@@ -10,6 +11,54 @@ export function hourPosition(mode,col,row) {
     return [26*Math.sin(phase),12.8-10.4*Math.cos(phase)];
   }
   return mode==='day' ? [(col-11.5)*2.78,15.6] : [1.92+(col-11.5)*2.71,4.14+2.52*row];
+}
+
+export function seawardRadius(mode) {
+  const [width,depth]=shapes[mode];
+  let radius=0;
+  for(let i=0;i<24;i++){
+    const [x,z]=hourPosition(mode,i,6);
+    radius=Math.max(radius,Math.hypot(Math.abs(x)+width*.5,z+depth*.5));
+  }
+  return radius;
+}
+
+export function seawardEdge(mode) {
+  return hourPosition(mode,0,6)[1]+shapes[mode][1]*.5;
+}
+
+export function dayChart({phase,root},front,fallback) {
+  const [x,z]=hourPosition('day',23,0);
+  const [width,depth]=shapes.day;
+  const edge=seawardEdge('day');
+  const top=singleBase+minimum+spans.day;
+  function markerDepth(seat,y) {
+    if(seat.y<=top || seat.z>=edge) return front;
+    const slope=(edge-seat.z)/(seat.y-top);
+    return edge+(top-y)*slope+(front-edge)*Math.hypot(1,slope);
+  }
+  phase.fitHours=(folded,sine,cosine)=>{
+    root.position.z=26;
+    const {config,scale,floorExtent}=phase;
+    const halfStrip=config?.stripMm*.5;
+    if (!folded || !floorExtent || !(halfStrip>0) || !(scale.value>0)) return;
+    const seat=config.seat??fallback;
+    const slope=(seat.z-halfStrip)/seat.y;
+    const side=(x+width*.5)*sine;
+    const rim=depth*.5*Math.abs(cosine);
+    const rear=side+rim-z*cosine+top*slope;
+    const lip=side+Math.max(z*cosine+rim,front*cosine);
+    const axis=.5*front*cosine;
+    const turn=Math.hypot(axis,.5*edge*sine)-axis;
+    const crease=(halfStrip-root.parent.position.z)/scale.value+root.position.y*slope;
+    const dock=floorExtent-depth-root.parent.position.z/scale.value;
+    const size=Math.min(root.scale.x,(dock-crease)/(rear+lip),(dock-26)/(lip+turn));
+    if (size>0) {
+      root.scale.setScalar(size);
+      root.position.z=Math.max(26+turn*size,crease+rear*size);
+    }
+  };
+  return {markerDepth};
 }
 
 export function hourGlass(kit,light,first) {
@@ -26,6 +75,7 @@ export function hourGlass(kit,light,first) {
   const field=new THREE.InstancedMesh(shape,glass(kit,mode,light),limit);
   field.name={day:'Hourly totals',map:'Weekly totals',city:'City blocks',dial:'Day clock'}[mode];
   field.userData.unlit=true;
+  field.userData.touchCenter=.5;
   field.renderOrder=8;
   const cells=[];
   const draw=[];
@@ -41,10 +91,10 @@ export function hourGlass(kit,light,first) {
       const fill=cell.height*THREE.MathUtils.smootherstep(t,cell.delay,cell.delay+.42);
       const offset=count*16;
       transforms[offset]=width;
-      transforms[offset+5]=.215+fill;
+      transforms[offset+5]=minimum+fill;
       transforms[offset+10]=span;
       transforms[offset+12]=cell.x;
-      transforms[offset+13]=one?1.32:.66;
+      transforms[offset+13]=one?singleBase:.66;
       transforms[offset+14]=cell.z;
       readings.setXYZW(count,cell.ratio,cell.focus,cell.state,cell.cached);
       field.userData.cells[count++]=cell.item;

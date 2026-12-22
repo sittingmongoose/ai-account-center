@@ -1,5 +1,6 @@
 import { createTracker } from './tracker.js';
-import { cameraDistance, eyeFilter, defaults } from './eye.js';
+import { cameraDistance, displayWindow, eyeFilter, defaults } from './eye.js';
+import { windowEye } from './window-eye.js';
 
 export { clamp, cameraDistance, applyMotion } from './eye.js';
 
@@ -49,7 +50,7 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
           && [x, y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)
           && (gesture !== 'pair' || Number.isFinite(span) && span >= 0 && span <= 1.8)) {
         lastHand = time;
-        onGesture(gesture, null, { x, y, span, time });
+        onGesture(gesture, null, { x, y, span, time, capturedAt: detail.capturedAt });
       }
       return;
     }
@@ -113,8 +114,16 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
 export function createMotion(changed, message, gesture = () => {}) {
   let session, tracker, calibration, centered = false;
   const filter = eyeFilter();
+  let observer, inferenceMs;
+
+  function configure(config) {
+    calibration = config;
+    if (displayWindow(config) && !nativeBridge()) observer ??= windowEye();
+    else observer = null;
+  }
 
   function stop(hold = true) {
+    observer = null;
     filter.stop(hold && calibration);
     session = null;
     if (!hold) {
@@ -129,7 +138,7 @@ export function createMotion(changed, message, gesture = () => {}) {
   function start(config) {
     if (tracker) stop();
     centered = false;
-    calibration = config;
+    configure(config);
     const token = session = {};
     const handlers = {
       onGesture(name, error, data) {
@@ -138,7 +147,10 @@ export function createMotion(changed, message, gesture = () => {}) {
       onPose(sample) {
         if (token !== session) return;
         const now = performance.now();
-        filter.receive(sample,now);
+        if (observer) {
+          observer.receive(sample, now, calibration);
+          inferenceMs = sample.inferenceMs;
+        } else filter.receive(sample, now);
         changed();
       },
       onStatus(text) {
@@ -153,7 +165,9 @@ export function createMotion(changed, message, gesture = () => {}) {
     };
     try {
       message('Starting camera…');
-      tracker = nativeBridge() ? nativeTracker(handlers, config) : createTracker({ ...handlers, distanceMm: () => cameraDistance(config) });
+      tracker = nativeBridge() ? nativeTracker(handlers, config) : createTracker({
+        ...handlers, distanceMm: () => cameraDistance(calibration), calibrated: () => !!observer,
+      });
       Promise.resolve(tracker.start()).catch(handlers.onError);
       changed();
     } catch (error) {
@@ -166,14 +180,25 @@ export function createMotion(changed, message, gesture = () => {}) {
     get running() { return Boolean(tracker); },
     get manualCenter() { return centered; },
     hands() { tracker?.hands?.(); },
-    recenter(centerSide = false, viewpointOnly = false) {
+    recenter(centerSide = false, viewpointOnly = false, config = calibration) {
       if (!tracker) {
         centered ||= centerSide;
         filter.stop(calibration, centerSide);
-      } else if (!viewpointOnly) filter.reset(calibration);
-      tracker?.recenter(centerSide, viewpointOnly);
+      } else {
+        configure(config);
+        if (!viewpointOnly) {
+          filter.reset(calibration);
+          observer?.reset();
+        }
+        if (!viewpointOnly || nativeBridge()) tracker.recenter(centerSide, viewpointOnly);
+      }
       changed();
     },
-    sample: filter.sample,
+    sample(now, delta, config) {
+      if (!observer) return filter.sample(now, delta, config);
+      const reading = observer.sample(now, delta, config);
+      reading.inferenceMs = reading.valid ? inferenceMs : null;
+      return reading;
+    },
   };
 }

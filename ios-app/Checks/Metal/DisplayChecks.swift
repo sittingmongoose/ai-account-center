@@ -3,18 +3,319 @@ import Foundation
 @main
 enum DisplayChecks {
     static let signature = #"{"mode":"duo","angle":105,"hinge":0.55,"heightMm":157,"stripMm":1.57}"#
-    static func request(_ geometry: String = signature, replay: Int = 1, reduced: Bool = false, ambience: Bool = false) -> String {
+    static func request(_ geometry: String = signature, replay: Int = 1, reduced: Bool = false, ambience: Bool = false,
+                        hdr: Bool = true, intensity: Double = 1, ceiling: Any? = nil) -> String {
         let layout = #"{"config":\#(geometry),"size":{"width":610,"height":820,"top":100,"bottom":700}}"#
-        let data: [String: Any] = [
+        var data: [String: Any] = [
             "version": 1, "layout": layout, "resolution": "auto", "duration": 2150, "replay": replay,
             "reduced": reduced, "fast": true, "live": true, "intro": false, "effects": true,
-            "cinematic": true, "hdr": true, "intensity": 1, "tracking": false, "dark": true, "ambience": ambience
+            "cinematic": true, "hdr": hdr, "intensity": intensity, "tracking": false, "dark": true, "ambience": ambience
         ]
+        data["hdrCeiling"] = ceiling
         return String(decoding: try! JSONSerialization.data(withJSONObject: data), as: UTF8.self)
+    }
+
+    struct UncappedHighlightLimit {
+        private(set) var value = 1.0
+        private var target = 1.0
+        private var remaining = 0.0
+
+        var changing: Bool { remaining > 0 }
+
+        mutating func update(available: Double, intensity: Double, delta: Double) {
+            let limit = available.isFinite ? min(1600.0 / 203.0, max(1, available)) : 1
+            let next = 1 + (limit - 1) * min(1, max(0, intensity))
+            if next != target {
+                target = next
+                remaining = target > value ? 600 : 0
+            }
+            let elapsed = min(100, max(0, delta))
+            if remaining > elapsed {
+                value += (target - value) * elapsed / remaining
+                remaining -= elapsed
+            } else {
+                value = target
+                remaining = 0
+            }
+        }
+    }
+
+    static func highlightCeilings() {
+        let cold = 3.005315065383911
+        let hot = 1.2106564044952393
+        let frame = 1000 / 120.0
+        precondition(DisplayHighlightLimit.peak == 1600.0 / 203.0)
+        precondition(DisplayPlan(json: request())!.hdrCeiling == nil)
+        precondition(DisplayPlan(json: request(ceiling: NSNull()))!.hdrCeiling == nil)
+        for valid: Double in [1, 1.6, 2, 7.88] {
+            precondition(envelope("plan", request(ceiling: valid))?.plan?.hdrCeiling == valid)
+        }
+        for invalid: Any in [0, 0.5, 0.999, -2, 7.89, 8, 100, "2", true] {
+            precondition(DisplayPlan(json: request(ceiling: invalid)) == nil)
+            precondition(envelope("plan", request(ceiling: invalid)) == nil)
+        }
+
+        let open = DisplayPlan(json: request(intensity: 0.8))!
+        var today = DisplayHighlightLimit()
+        for _ in 0..<90 { today.update(available: cold, plan: open, delta: frame) }
+        precondition(today.value == 2.604252052307129 && !today.changing)
+        today.update(available: hot, plan: open, delta: frame)
+        precondition(today.value == 1.1685251235961913 && !today.changing)
+
+        for ceiling in [2.0, 1.6] {
+            let plan = DisplayPlan(json: request(intensity: 0.8, ceiling: ceiling))!
+            let needed = 1 + (ceiling - 1) / 0.8
+            var limit = DisplayHighlightLimit()
+            var reference = UncappedHighlightLimit()
+            var rising = 0
+            for _ in 0..<90 {
+                limit.update(available: cold, plan: plan, delta: frame)
+                reference.update(available: needed, intensity: 0.8, delta: frame)
+                precondition(abs(limit.value - reference.value) < 1e-12 && limit.changing == reference.changing)
+                precondition(limit.value <= ceiling)
+                if limit.changing { rising += 1 }
+            }
+            precondition(rising == 72 && limit.value == ceiling && limit.target == ceiling && !limit.changing)
+            limit.update(available: hot, plan: plan, delta: frame)
+            precondition(limit.value == 1.1685251235961913 && !limit.changing)
+            limit.update(available: 1.21, plan: plan, delta: frame)
+            precondition(limit.value == 1 + (1.21 - 1) * 0.8)
+            precondition(abs(limit.value - 1.17) < 0.0025 && !limit.changing)
+            var recovering = UncappedHighlightLimit()
+            for _ in 0..<90 { recovering.update(available: 1.21, intensity: 0.8, delta: frame) }
+            rising = 0
+            for _ in 0..<90 {
+                limit.update(available: cold, plan: plan, delta: frame)
+                recovering.update(available: needed, intensity: 0.8, delta: frame)
+                precondition(abs(limit.value - recovering.value) < 1e-12 && limit.changing == recovering.changing)
+                precondition(limit.value <= ceiling)
+                if limit.changing { rising += 1 }
+            }
+            precondition(rising == 72 && limit.value == ceiling)
+
+            let below: [Double] = [Double.nan, -Double.infinity, -1, 0, 0.5, 1, 1.0001, hot, 1.21, 1.5, needed - 0.25, needed - 1e-9, needed]
+            let steps: [Double] = [0, 1, frame, 16.7, 65, 150]
+            var follow = UncappedHighlightLimit()
+            var held = DisplayHighlightLimit()
+            var random: UInt32 = 17
+            var available = 1.0
+            for _ in 0..<20_000 {
+                random = random &* 1664525 &+ 1013904223
+                if random >> 29 == 0 { available = below[Int(random >> 8) % below.count] }
+                let delta = steps[Int(random >> 4) % steps.count]
+                follow.update(available: available, intensity: 0.8, delta: delta)
+                held.update(available: available, plan: plan, delta: delta)
+                precondition(held.value == follow.value && held.changing == follow.changing)
+            }
+
+            var switching = DisplayHighlightLimit()
+            for _ in 0..<90 { switching.update(available: cold, plan: open, delta: frame) }
+            switching.update(available: cold, plan: plan, delta: frame)
+            precondition(switching.value == ceiling && !switching.changing)
+            var released = UncappedHighlightLimit()
+            for _ in 0..<90 { released.update(available: needed, intensity: 0.8, delta: frame) }
+            for _ in 0..<90 {
+                switching.update(available: cold, plan: open, delta: frame)
+                released.update(available: cold, intensity: 0.8, delta: frame)
+                precondition(switching.value == released.value && switching.changing == released.changing)
+            }
+            precondition(switching.value == 2.604252052307129)
+
+            var standard = DisplayHighlightLimit()
+            let dim = DisplayPlan(json: request(hdr: false, intensity: 0.8, ceiling: ceiling))!
+            for _ in 0..<90 { standard.update(available: cold, plan: dim, delta: frame) }
+            precondition(standard.value == 1 && standard.target == 1 && !standard.changing)
+        }
+
+        let availableSweep: [Double] = [Double.nan, -Double.infinity, Double.infinity, -1, 0, 0.5, 1, 1.0001, hot, 1.21, 1.5,
+                                        1.75, 2, 2.25, 2.5, cold, 4, 1600.0 / 203.0, 8, 12]
+        let intensitySweep: [Double] = [Double.nan, -0.5, 0, 0.25, 0.5, 0.8, 1, 1.5]
+        let deltaSweep: [Double] = [-5, 0, 1, frame, 16.7, 33.4, 65, 100, 150]
+        var baseline = UncappedHighlightLimit()
+        var unset = DisplayHighlightLimit()
+        var atPeak = DisplayHighlightLimit()
+        var random: UInt32 = 2026
+        var available = 1.0
+        var intensity = 1.0
+        var requested = 0
+        for _ in 0..<60_000 {
+            random = random &* 1664525 &+ 1013904223
+            if random >> 28 == 0 { available = availableSweep[Int(random >> 8) % availableSweep.count] }
+            if random >> 28 == 1 { intensity = intensitySweep[Int(random >> 12) % intensitySweep.count] }
+            let delta = deltaSweep[Int(random >> 4) % deltaSweep.count]
+            baseline.update(available: available, intensity: intensity, delta: delta)
+            unset.update(available: available, intensity: intensity, ceiling: nil, delta: delta)
+            atPeak.update(available: available, intensity: intensity, ceiling: DisplayHighlightLimit.peak, delta: delta)
+            precondition(unset.value == baseline.value && unset.changing == baseline.changing)
+            precondition(atPeak.value == baseline.value && atPeak.changing == baseline.changing && atPeak.target == unset.target)
+            if (0...1).contains(intensity) {
+                let bounded = available.isFinite ? min(1600.0 / 203.0, max(1, available)) : 1
+                precondition(unset.target == 1 + (bounded - 1) * intensity)
+                requested += 1
+            }
+        }
+        precondition(requested > 30_000)
+    }
+
+    static func presentationCadence() {
+        let sawtooth = [5.8, 6.0, 6.1, 6.2, 6.4, 6.8, 7.2, 7.4, 7.5, 7.6,
+                        8.2, 8.8, 9.4, 10.2, 10.9, 11.6, 12.2, 12.6, 12.8, 5.9]
+        var skipping = DisplayBudget()
+        var smooth = DisplayBudget()
+        for n in 1...160 {
+            let gpu = sawtooth[(n - 1) % 20]
+            let frame = gpu + 3.4
+            skipping.sample(n, gpu, frameMs: frame, fps: 60, thermal: .nominal)
+            smooth.sample(n, gpu, frameMs: frame, fps: 60, thermal: .nominal)
+            skipping.presentation(n, delayMs: 0.1, skipped: n % 20 == 0, fps: 60)
+            smooth.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
+        }
+        precondition(smooth.ratio == 1 && skipping.ratio == 0.92)
+
+        var delayed = DisplayBudget()
+        for n in 1...3 {
+            delayed.sample(n, 12, frameMs: 15.6, fps: 60, thermal: .nominal)
+            delayed.presentation(n, delayMs: 16.7, skipped: false, fps: 60)
+        }
+        precondition(delayed.ratio == 0.92)
+
+        var glitch = DisplayBudget()
+        for cycle in 0..<3 {
+            for step in 1...62 {
+                let n = cycle * 62 + step
+                glitch.sample(n, 12, frameMs: 15.6, fps: 60, thermal: .nominal)
+                glitch.presentation(n, delayMs: 0.2, skipped: step <= 2, fps: 60)
+            }
+        }
+        precondition(glitch.ratio == 1)
+
+        var cpuStall = DisplayBudget()
+        for n in 1...20 {
+            cpuStall.sample(n, 4, frameMs: 24, fps: 60, thermal: .nominal)
+            cpuStall.presentation(n, skipped: true, fps: 60)
+        }
+        precondition(cpuStall.ratio == 1)
+
+        var trialFail = DisplayBudget()
+        for n in 1...3 { trialFail.sample(n, 18, frameMs: 21, fps: 60, thermal: .nominal) }
+        precondition(trialFail.ratio == 0.84)
+        for n in 4...147 {
+            trialFail.sample(n, 6, frameMs: 9.2, fps: 60, thermal: .nominal)
+            trialFail.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
+        }
+        precondition(trialFail.ratio == 0.92)
+        for n in 148...319 {
+            let gpu = sawtooth[(n - 148) % 20]
+            trialFail.sample(n, gpu, frameMs: gpu + 3.4, fps: 60, thermal: .nominal)
+            trialFail.presentation(n, delayMs: 0.1, skipped: n >= 172 && (n - 148) % 20 == 19, fps: 60)
+        }
+        precondition(trialFail.ratio == 0.84)
+        for n in 320...499 {
+            trialFail.sample(n, 5, frameMs: 8.2, fps: 60, thermal: .nominal)
+            trialFail.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
+        }
+        precondition(trialFail.ratio == 0.84)
+        for n in 500...619 {
+            trialFail.sample(n, 5, frameMs: 8.2, fps: 60, thermal: .nominal)
+            trialFail.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
+        }
+        precondition(trialFail.ratio == 0.92)
+
+        var cooldownMask = DisplayBudget()
+        for n in 1...3 { cooldownMask.sample(n, 16, frameMs: 19, fps: 60, thermal: .nominal) }
+        precondition(cooldownMask.ratio == 0.92)
+        for n in 4...147 {
+            cooldownMask.sample(n, 6, frameMs: 9.2, fps: 60, thermal: .nominal)
+            cooldownMask.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
+        }
+        precondition(cooldownMask.ratio == 1)
+        for n in 148...351 {
+            cooldownMask.sample(n, 9.5, frameMs: 13, fps: 60, thermal: .nominal)
+            cooldownMask.presentation(n, delayMs: 0.1, skipped: n < 152, fps: 60)
+        }
+        precondition(cooldownMask.ratio == 1)
+
+        var floorWindup = DisplayBudget()
+        for n in 1...59 { floorWindup.sample(n, 22, frameMs: 25, fps: 60, thermal: .nominal) }
+        precondition(floorWindup.ratio == 0.6)
+        for n in 60...139 {
+            floorWindup.sample(n, 12, frameMs: 15.5, fps: 60, thermal: .nominal)
+            floorWindup.presentation(n, skipped: true, fps: 60)
+        }
+        precondition(floorWindup.ratio == 0.6)
+        for n in 140...339 {
+            floorWindup.sample(n, 5, frameMs: 8, fps: 60, thermal: .nominal)
+            floorWindup.presentation(n, delayMs: 0.1, skipped: false, fps: 60)
+        }
+        precondition(floorWindup.ratio == 0.68)
+
+        var stale = DisplayBudget()
+        stale.configure(.auto, fps: 60, after: 0, at: 5, presented: 0)
+        stale.sample(1, 12, frameMs: 15.5, began: 5, fps: 60, thermal: .nominal)
+        for n in 1...10 { stale.presentation(n, skipped: true, began: 4.99, fps: 60) }
+        precondition(stale.ratio == 1 && stale.delivered == 10)
+
+        var fastSmooth = DisplayBudget()
+        var fastLate = DisplayBudget()
+        for n in 1...120 {
+            fastSmooth.sample(n, 6, frameMs: 12, fps: 120, thermal: .nominal)
+            fastSmooth.presentation(n, delayMs: 0.2, skipped: false, fps: 120)
+        }
+        for n in 1...3 {
+            fastLate.sample(n, 6, frameMs: 12, fps: 120, thermal: .nominal)
+            fastLate.presentation(n, delayMs: 8.4, skipped: false, fps: 120)
+        }
+        precondition(fastSmooth.ratio == 1 && fastLate.ratio == 0.92)
     }
 
     static func envelope(_ operation: String, _ data: String = "", id: Any = 1) -> LandscapeMessage? {
         LandscapeMessage(["action": "metal", "operation": operation, "generation": id, "payload": data])
+    }
+
+    static func entryTiming(_ plan: DisplayPlan) {
+        let stopped = DisplayPlan(json: request(replay: 2, reduced: true))!
+        for fps in [30, 60, 120] {
+            let step = 1000 / Double(fps)
+            for cut in [0.105, 0.22] {
+                var clock = LandscapeClock()
+                var reference = LandscapeClock()
+                for n in 0...fps {
+                    let now = Double(n) * step
+                    let prior = clock.progress
+                    clock.advance(plan, now: now, reset: false, pendingCut: cut)
+                    reference.advance(plan, now: now, reset: false)
+                    precondition(clock.delta == reference.delta && clock.clock == reference.clock)
+                    precondition(clock.progress < cut)
+                    if reference.progress < cut {
+                        precondition(clock.progress == reference.progress)
+                    } else {
+                        precondition(clock.progress == prior)
+                    }
+                }
+                let held = clock.elapsed
+                let release = Double(fps + 1) * step
+                clock.advance(plan, now: release, reset: false)
+                precondition(clock.progress >= cut && abs(clock.elapsed - held - step) < 1e-6)
+                for n in 1...(fps * 3) {
+                    clock.advance(plan, now: release + Double(n) * step, reset: false)
+                }
+                precondition(clock.progress == 1)
+                clock.advance(stopped, now: 5000, reset: true, pendingCut: cut)
+                precondition(clock.clock == 0 && clock.progress == 0)
+                clock.advance(stopped, now: 5000 + step, reset: false)
+                precondition(clock.clock == 0 && clock.progress == 1)
+                clock.advance(stopped, now: 5000 + 2 * step, reset: true, pendingCut: cut)
+                precondition(clock.progress == 0)
+                clock.advance(stopped, now: 5000 + 3 * step, reset: false)
+                precondition(clock.progress == 1)
+                clock.advance(plan, now: 6000, reset: true, pendingCut: 0)
+                clock.advance(plan, now: 6000 + step, reset: false, pendingCut: 0)
+                precondition(clock.progress == 0 && clock.elapsed == 0)
+                clock.advance(plan, now: 6000 + 2 * step, reset: false)
+                precondition(abs(clock.elapsed - step) < 1e-6)
+            }
+        }
+        print("Display timing held the entry, kept the clock running and resumed without skipping ahead")
     }
 
     static func main() {
@@ -24,6 +325,7 @@ enum DisplayChecks {
         precondition(envelope("press", #"{"x":0.42,"y":0.51,"id":13}"#) == nil)
         precondition(envelope("press", #"{"x":-0.42,"y":0.51,"id":13,"pressedAt":18}"#) == nil)
         let plan = envelope("plan", request())!.plan!
+        entryTiming(plan)
         precondition(plan.hinge == 0.55 && plan.gap == 0.01 && plan.resolution == .auto)
         precondition(envelope("layout", request()) == nil)
         let flat = envelope("plan", request(signature.replacingOccurrences(of: "duo", with: "flat")))!.plan!
@@ -79,15 +381,16 @@ enum DisplayChecks {
         precondition(current.visible)
         var limit = DisplayHighlightLimit()
         for n in 1...72 {
-            limit.update(available: 2.2, intensity: 1, delta: 1000 / 120.0)
+            limit.update(available: 2.2, intensity: 1, ceiling: nil, delta: 1000 / 120.0)
             precondition(abs(limit.value - (1 + 1.2 * Double(n) / 72)) < 1e-8)
         }
-        limit.update(available: 1.31, intensity: 1, delta: 1)
+        limit.update(available: 1.31, intensity: 1, ceiling: nil, delta: 1)
         precondition(limit.value == 1.31 && !limit.changing)
-        for _ in 0..<20 { limit.update(available: 12, intensity: 1, delta: 1000) }
+        for _ in 0..<20 { limit.update(available: 12, intensity: 1, ceiling: nil, delta: 1000) }
         precondition(limit.value == 1600.0 / 203.0)
-        limit.update(available: .nan, intensity: 1, delta: 0)
+        limit.update(available: .nan, intensity: 1, ceiling: nil, delta: 0)
         precondition(limit.value == 1)
+        highlightCeilings()
         var moving = DisplayBudget()
         for sample in 1...100 { moving.sample(sample, 6.62, fps: 120, thermal: .nominal) }
         precondition(moving.ratio == 1)
@@ -273,6 +576,7 @@ enum DisplayChecks {
         var slower = DisplayBudget()
         for n in 1...60 { slower.sample(n, 12, fps: 60, thermal: .nominal) }
         precondition(slower.ratio == 1)
+        presentationCadence()
         var sound = LandscapeAudioClock()
         let audible = DisplayPlan(json: request(ambience: true))!
         let replay = DisplayPlan(json: request(replay: 2, ambience: true))!
@@ -311,6 +615,6 @@ enum DisplayChecks {
         precondition(clock.delta == 0 && clock.progress == 0 && clock.clock == 0)
         clock.advance(DisplayPlan(json: request(replay: 3, reduced: true))!, now: 100_000, reset: false)
         precondition(clock.progress == 1 && clock.clock == 0)
-        print("Metal messages, atomic layout, HDR limits, pacing and replay passed")
+        print("Metal messages, atomic layout, HDR limits and ceilings, pacing and replay passed")
     }
 }

@@ -1,5 +1,7 @@
+import { passage } from './passage.js';
 import { artwork } from './artwork.js';
 import { scenerySet } from './scenery.js';
+import { sculptureHeader, headerSize, finishSize, vertexSize, indexSize } from './sculpture-format.js';
 import * as THREE from 'three';
 
 const decoded = new WeakMap();
@@ -9,18 +11,16 @@ function unpack(source) {
   const bytes = new Uint8Array(text.length);
   for (let i=0;i<text.length;i++) bytes[i]=text.charCodeAt(i);
   const data = new DataView(bytes.buffer);
-  const vertices=data.getUint16(0,true);
-  const finishes=data.getUint16(2,true);
-  const reduced=data.getUint32(4,true);
+  const {vertices,reduced,records,indices}=sculptureHeader(data);
   const positions=new Float32Array(vertices*3);
   const normals=new Int8Array(vertices*3);
   const paints=new Uint8Array(vertices*3);
   const finish=new Uint8Array(vertices*3);
   const v = new THREE.Vector3();
-  let offset=8+finishes*5;
-  for (let i=0; i<vertices; i++, offset+=11) {
+  let offset=records;
+  for (let i=0; i<vertices; i++, offset+=vertexSize) {
     const k=i*3;
-    const pigment=8+data.getUint16(offset+8,true)*5;
+    const pigment=headerSize+data.getUint16(offset+8,true)*finishSize;
     for(let axis=0;axis<3;axis++){
       positions[k+axis]=data.getInt16(offset+axis*2,true)/4096;
       paints[k+axis]=bytes[pigment+axis];
@@ -36,8 +36,8 @@ function unpack(source) {
     normals[k+1]=Math.round(v.y);
     normals[k+2]=Math.round(v.z);
   }
-  const index=new Uint16Array((bytes.length-offset)/2);
-  for (let i=0;i<index.length;i++) index[i]=data.getUint16(offset+i*2,true);
+  const index=new Uint16Array((bytes.length-indices)/indexSize);
+  for (let i=0;i<index.length;i++) index[i]=data.getUint16(indices+i*indexSize,true);
   return {positions,normals,paints,finish,index,reduced};
 }
 
@@ -85,7 +85,7 @@ export function finishMaterial(kit,edition,extra={}) {
       clock: kit.phase?.time ?? {value:0},
       ...extra,
     },
-    side:edition==='COAST'?THREE.FrontSide:THREE.DoubleSide,
+    side:edition==='COAST'||edition==='SNOW'?THREE.FrontSide:THREE.DoubleSide,
     forceSinglePass:true,
     defines:{[edition]:1},
     vertexShader:edition==='COAST'?artwork.coast.beacon.vertexShader:`
@@ -100,6 +100,7 @@ export function finishMaterial(kit,edition,extra={}) {
         attribute vec3 enamel;
         attribute vec2 drive;
         uniform vec3 traffic[13];
+        ${passage}
       #endif
       #ifdef SNOW
         uniform float buildup;
@@ -118,7 +119,7 @@ export function finishMaterial(kit,edition,extra={}) {
         #ifdef STREET
           mirror=step(cameraPosition.y,modelMatrix[3].y);
           vec3 shift=traffic[int(drive.x)];
-          opacity=shift.z;
+          if (shift.z<=0.) {gl_Position=vec4(2.,2.,2.,1.);return;}
           if (finish.x>9.5) base=enamel;
           if (finish.y>.5) {
             vec2 pivot=vec2(finish.y<1.5 ? 1.435 : -1.415,.346);
@@ -128,6 +129,7 @@ export function finishMaterial(kit,edition,extra={}) {
             axis.xy=spin*axis.xy;
           }
           p=(instanceMatrix*vec4(p,1.)).xyz+vec3(shift.x,0.,shift.y);
+          opacity=1.-smoothstep(.51,4.21,coverDistance(p.xz).x);
           axis=mat3(instanceMatrix)*axis;
         #endif
         #ifdef SNOW
@@ -180,29 +182,18 @@ export function finishMaterial(kit,edition,extra={}) {
         a+=dot(a,a.yzx+19.19);
         return fract((a.x+a.y)*a.z);
       }
+      #ifdef PORT
       vec3 reflectSky(vec3 r) {
         float u=atan(r.x,-r.z)/6.283185+.5;
-        #ifdef STREET
-          vec3 city=texture2D(sky,vec2(u*2.,clamp(r.y*.53+.295,.02,1.))).rgb;
-          vec3 windows=vec3(1.65,.78,.23)*pow(max(0.,cos(11.24*r.x+6.43*r.z)),8.);
-          return city*2.8+windows*smoothstep(-.12,.085,r.y)*(1.-smoothstep(.26,.62,r.y));
-        #else
-          float h=clamp(asin(clamp(r.y,-1.,1.))*.76,0.,1.);
-          #ifdef PORT
-            vec3 rx=dFdx(r),ry=dFdy(r);
-            vec2 g=vec2(-r.z,r.x)*(.159155/(dot(r.xz,r.xz)+1e-5));
-            vec3 reflected=(exp2(textureGrad(sky,vec2(u+.105,h),
-              vec2(dot(g,rx.xz),dFdx(h)),vec2(dot(g,ry.xz),dFdy(h))).rgb*8.)-1.)/16.;
-          #else
-            vec3 reflected=(exp2(texture2D(sky,vec2(u+.16,h)).rgb*8.)-1.)/16.;
-          #endif
-          return mix(vec3(.05,.195,.21),reflected,smoothstep(-.07,.09,r.y));
-        #endif
+        float h=clamp(asin(clamp(r.y,-1.,1.))*.76,0.,1.);
+        vec3 rx=dFdx(r),ry=dFdy(r);
+        vec2 g=vec2(-r.z,r.x)*(.159155/(dot(r.xz,r.xz)+1e-5));
+        vec3 reflected=(exp2(textureGrad(sky,vec2(u+.105,h),
+          vec2(dot(g,rx.xz),dFdx(h)),vec2(dot(g,ry.xz),dFdy(h))).rgb*8.)-1.)/16.;
+        return mix(vec3(.05,.195,.21),reflected,smoothstep(-.07,.09,r.y));
       }
+      #endif
       void main(){
-        #ifdef STREET
-          if (opacity<1. && opacity<hash(floor(gl_FragCoord.xy))) discard;
-        #endif
         int material=int(finishData.x+.5);
         #ifdef STREET
           float aperture=length(vec2(dFdx(loc.y),dFdy(loc.y)));
@@ -318,8 +309,27 @@ export function finishMaterial(kit,edition,extra={}) {
         vec3 ambient=indirect*(.64+.4*N.y)*ao;
         vec3 diff=color*(direct*lambert+ambient);
         vec3 spec=direct*light*(.11+polish*.72);
+        float u=atan(R.x,-R.z)/6.283185+.5;
+        vec2 du=vec2(dFdx(u),dFdy(u));
+        du-=round(du);
+        #ifdef STREET
+          float h=clamp(R.y*.53+.295,.02,1.);
+          vec2 uv=vec2(u*2.,h);
+          du*=2.;
+        #else
+          float h=clamp(asin(clamp(R.y,-1.,1.))*.76,0.,1.);
+          vec2 uv=vec2(u+.16,h);
+        #endif
+        vec2 dx=vec2(du.x,dFdx(h)),dy=vec2(du.y,dFdy(h));
         if(polish>.1) {
-          vec3 reflection=reflectSky(R);
+          vec3 plate=textureGrad(sky,uv,dx,dy).rgb;
+          #ifdef STREET
+            vec3 windows=vec3(1.65,.78,.23)*pow(max(0.,cos(11.24*R.x+6.43*R.z)),8.);
+            vec3 reflection=plate*2.8+windows*smoothstep(-.12,.085,R.y)*(1.-smoothstep(.26,.62,R.y));
+          #else
+            vec3 reflected=(exp2(plate*8.)-1.)/16.;
+            vec3 reflection=mix(vec3(.05,.195,.21),reflected,smoothstep(-.07,.09,R.y));
+          #endif
           vec3 coat=mix(vec3(1.),color,.41);
           spec+=reflection*coat*polish*(.29+fresnel*.95);
           if(material==4) {
@@ -342,6 +352,9 @@ export function finishMaterial(kit,edition,extra={}) {
         }
         #endif
         ${edition==='SNOW' ? artwork.alps.snowRoof : 'if(material==9) rgb+=vec3(.09,.131,.19)*ao;'}
+        #ifdef STREET
+          rgb=mix(vec3(.002,.004,.008),rgb,opacity);
+        #endif
         gl_FragColor=vec4(rgb,1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>

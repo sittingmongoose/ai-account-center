@@ -5,6 +5,11 @@ import test from 'node:test';
 import * as tf from '@tensorflow/tfjs-core';
 import { createDetector } from '../hologram/detector.js';
 import { createTracker } from '../hologram/tracker.js';
+import { createMotion } from '../hologram/pose.js';
+import { calibrate } from '../hologram/calibration.js';
+import { frameLayout, openOutput } from '../hologram/index.js';
+import { createProjection, defaults } from '../hologram/projection.js';
+import { Vector3 } from 'three';
 
 function replace(t, name, value) {
 	const descriptor = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -90,9 +95,9 @@ test('TFJS loads both pinned graphs from offline blobs, handles context loss and
 	await assert.rejects(createDetector(controller.signal, assert.fail), /local face model/);
 });
 
-function face({ x = 0, y = 0, z = 0, yaw = 0, roll = 0 } = {}) {
+function face({ x = 0, y = 0, z = 0, yaw = 0, roll = 0, distance = 380 } = {}) {
 	const keypoints = [];
-	const scale = 380 / (380 + z);
+	const scale = distance / (distance + z);
 	for (const [index, offset] of [[33, -44], [133, -19], [362, 19], [263, 44]]) {
 		keypoints[index] = {
 			x: 320 + scale * (offset * Math.cos(yaw) * Math.cos(roll) - x),
@@ -170,14 +175,14 @@ function rig(t, distanceMm) {
 		onPose: pose => poses.push(pose), onError: error => errors.push(error), onStatus: message => statuses.push(message),
 	});
 	t.after(tracker.stop);
-	async function frame(faces = face(), tick = 32) {
+	async function frame(faces = face(), tick = 32, metadata) {
 		assert.ok(pending);
 		result = faces;
 		advance(tick);
 		video.currentTime += tick / 1000;
 		const read = pending;
 		pending = undefined;
-		await read();
+		await read(now, metadata);
 		return poses.at(-1);
 	}
 	async function settle(options) {
@@ -391,4 +396,294 @@ test('calibrated camera-axis distance sets the scale of forward movement', async
 	await r.frame();
 	const sample = await r.settle({ z: 380 / 6 });
 	assert.ok(Math.abs(sample.z - 100) < 0.5, String(sample.z));
+});
+
+test('ordinary camera steps reach the observer without a second low-pass filter', async t => {
+	const r = rig(t);
+	await r.tracker.start();
+	await r.frame();
+	await r.frame();
+	for (const x of [3, 18, 3, 0]) {
+		const pose = await r.frame(face({ x }));
+		assert.equal(pose.x, x);
+	}
+});
+
+test('pose time and expiry include camera buffering while inference time stays separate', async t => {
+	const r = rig(t);
+	await r.tracker.start();
+	await r.frame(face(), 32, { captureTime: 1 });
+	const pose = await r.frame(face(), 32, {captureTime: 21, receiveTime: 35, presentationTime: 55});
+	assert.equal(pose.time, 21);
+	assert.equal(pose.inferenceMs, 8);
+	r.advance(360);
+	assert.ok(r.poses.at(-1).valid);
+	r.advance(1);
+	assert.equal(r.poses.at(-1).valid, false);
+});
+
+test('stale or repeated captures cannot center a new webcam session', async t => {
+	const r = rig(t);
+	await r.tracker.start();
+	r.advance(500);
+	await r.frame(face({ x: 8 }), 32, { captureTime: 120 });
+	await r.frame(face({ x: 8 }), 32, { captureTime: 120 });
+	assert.equal(r.poses.length, 0);
+	await r.frame(face(), 32, { captureTime: 560 });
+	await r.frame(face(), 32, { captureTime: 560 });
+	assert.equal(r.poses.length, 0);
+	const pose = await r.frame(face(), 32, { captureTime: NaN, receiveTime: 636 });
+	assert.equal(pose.time, 636);
+	assert.equal((await r.frame(face(), 32, { captureTime: 10000, presentationTime: 670 })).time, 670);
+	assert.equal((await r.frame()).time, performance.now() - 8);
+});
+
+test('a frame buffered before Recenter cannot establish the new neutral', async t => {
+	const r = rig(t);
+	await r.tracker.start();
+	await r.frame();
+	await r.frame();
+	r.tracker.recenter();
+	const count = r.poses.length;
+	await r.frame(face(), 32, {captureTime: 77});
+	await r.frame(face(), 32, {captureTime: 100});
+	assert.equal(r.poses.length, count);
+	assert.ok((await r.frame(face(), 32, {captureTime: 140})).valid);
+});
+
+async function webcam(t, config) {
+	const r = rig(t);
+	const ready = Promise.withResolvers();
+	const schedule = r.video.requestVideoFrameCallback;
+	r.video.requestVideoFrameCallback = callback => {
+		const id = schedule(callback);
+		ready.resolve();
+		return id;
+	};
+	const motion = createMotion(() => {}, () => {});
+	t.after(() => motion.stop(false));
+	motion.start(config);
+	await ready.promise;
+	const sample = () => motion.sample(performance.now(), 40, config);
+	async function step(options) {
+		await r.frame(face({ distance: config.eyeZ, ...options }), 32, { captureTime: performance.now() + 12 });
+		return sample();
+	}
+	await step();
+	const origin = await step();
+	return { origin, motion, sample, step, frame: r.frame, advance: r.advance, video: r.video, requests: r.requests };
+}
+
+const display = { ...defaults, window: true, auto: true, gentle: true, widthMm: 480, heightMm: 300, eyeY: 0, eyeZ: 600 };
+
+for (const hz of [30, 60]) {
+	test(`a ${hz} Hz webcam lean stays smooth between captures without losing depth response`, async t => {
+		const r = await webcam(t, display);
+		const interval = 1000 / 120;
+		const latency = hz === 30 ? 60 : 38;
+		const depth = time => 120 * Math.sin(Math.max(0, time) * Math.PI / 1100);
+		let previous = 0, speed = 0, acceleration = 0, error = 0, count = 0;
+		for (let i = 0; i < 720; i++) {
+			const time = i * interval;
+			if (i % (120 / hz) === 0) {
+				const captureTime = performance.now() + interval - latency;
+				await r.frame(face({ distance: display.eyeZ, z: depth(time - latency) }), interval - 8, { captureTime });
+			} else r.advance(interval);
+			const { eye, valid } = r.motion.sample(performance.now(), interval, display);
+			assert.ok(valid);
+			const z = eye.z - display.eyeZ;
+			if (i >= 120) {
+				acceleration += (z - previous - speed) ** 2;
+				error += (z / 1.5 - depth(time)) ** 2;
+				count++;
+			}
+			speed = z - previous;
+			previous = z;
+		}
+		const rms = sum => Math.sqrt(sum / count);
+		t.diagnostic(JSON.stringify({ hz, acceleration: rms(acceleration), error: rms(error) }));
+		assert.ok(rms(acceleration) < .25);
+		assert.ok(rms(error) < 22.5);
+	});
+}
+
+test('measured webcam travel crosses the preview limits and keeps the display plane fixed', async t => {
+	const r = await webcam(t, display);
+	const projection = createProjection();
+	const size = { width: 1440, height: 900, bufferWidth: 1440, bufferHeight: 900 };
+	function mark(eye) {
+		const [pass] = projection.update({ ...size, config: display, eye });
+		const pin = new Vector3(0, 21, 26);
+		const right = new Vector3(1, 0, 0).applyQuaternion(pass.camera.quaternion);
+		const front = pin.clone().add(new Vector3(0, 0, 16).applyQuaternion(pass.camera.quaternion));
+		const span = front.clone().add(right).project(pass.camera).x - front.project(pass.camera).x;
+		return { pin: pin.project(pass.camera), span };
+	}
+	const start = mark(r.origin.eye);
+	const travel = [];
+	for (const move of [{ x: 235 }, { z: -210 }, { z: 410 }, {}]) {
+		let reading;
+		for (let n = 0; n < 28; n++) reading = await r.step(move);
+		travel.push(reading.eye);
+	}
+	const [side, near, far, back] = travel;
+	t.diagnostic(JSON.stringify({side, near, far, back}));
+	assert.ok(side.x > 115 && side.x < 125);
+	assert.ok(near.z < 400 && far.z > 990);
+	assert.ok(mark(near).span > start.span && mark(far).span < start.span);
+	for (const eye of travel) {
+		const { pin } = mark(eye);
+		assert.ok(Math.hypot(pin.x - start.pin.x, pin.y - start.pin.y) < 1e-8);
+	}
+	assert.ok(Math.hypot(back.x, back.y, back.z - 600) < .001);
+	assert.equal(r.origin.age, 28);
+	assert.equal(r.origin.inferenceMs, 8);
+	assert.equal(r.requests[0].video.frameRate.ideal, 60);
+	assert.equal(r.requests[0].video.frameRate.min, undefined);
+});
+
+test('a missing face leaves a still measured view in place, a longer absence reports it gone and Stop restores the manual preview', async t => {
+	const r = await webcam(t, display);
+	let previous;
+	for (let n = 0; n < 14; n++) previous = await r.step({ x: 90 });
+	await r.frame([]);
+	const held = r.sample();
+	assert.ok(held.valid);
+	assert.deepEqual(held.eye, previous.eye);
+	assert.deepEqual((await r.step({ x: -90 })).eye, held.eye);
+	const rejoined = await r.step({ x: -90 });
+	assert.ok(rejoined.valid);
+	assert.deepEqual(rejoined.eye, held.eye);
+	let gone;
+	for (let n = 0; n < 20; n++) {
+		await r.frame([]);
+		gone = r.sample();
+	}
+	assert.equal(gone.valid, false);
+	r.motion.stop();
+	assert.equal(r.video.srcObject, null);
+	assert.deepEqual(r.motion.sample(performance.now(), 16, defaults).eye, { x: 0, y: 260, z: 350 });
+});
+
+test('only a measured, unchanged flat canvas uses webcam window geometry', t => {
+	const surface = Object.assign(new EventTarget(), { width: 1920, height: 1080, orientation: { angle: 0 } });
+	const resolution = new EventTarget();
+	const viewport = { scale: 1 };
+	replace(t, 'screen', surface);
+	replace(t, 'window', Object.assign(new EventTarget(), {
+		innerWidth: 1440, innerHeight: 900, devicePixelRatio: 1, screen: surface, visualViewport: viewport,
+		matchMedia: () => resolution,
+	}));
+	const ui = new Proxy({ canvas: { clientWidth: 1440, clientHeight: 900 } }, {
+		get: (target, k) => target[k] ??= { parentElement: {}, nextElementSibling: {}, value: '' },
+	});
+	const dialog = { dataset: {}, style: { setProperty() {} } };
+	const calibration = calibrate({dialog, ui, choose() {}}, new AbortController().signal, () => {}, () => {}, () => {});
+	const preview = calibration.config;
+	const view = () => calibration.view(true);
+	const enter = (key, value) => {
+		ui[key].value = String(value);
+		ui[key].onchange();
+	};
+	assert.equal(view(), preview);
+	for (const width of [0, 1, 10001, NaN]) {
+		enter('windowWidth', width);
+		enter('windowDistance', 600);
+		assert.equal(view(), preview);
+	}
+	enter('windowDistance', '');
+	enter('windowWidth', 480);
+	assert.equal(view(), preview);
+	for (const value of ['', 0, 179, 1510, 'oops']) {
+		enter('windowDistance', value);
+		assert.equal(view(), preview);
+	}
+	enter('windowDistance', 600);
+	for (const [key, value] of Object.entries(display)) assert.equal(view()[key], value, key);
+	assert.equal(calibration.view(false), preview);
+	assert.equal(preview.eyeZ, 350);
+	enter('mode', 'duo');
+	assert.equal(view(), preview);
+	enter('mode', 'flat');
+	assert.ok(view().window);
+	calibration.drag(22, 272);
+	assert.equal(view().eyeX, 22);
+	assert.equal(view().eyeY, 12);
+	ui.center.onclick();
+	assert.equal(view().eyeX, 0);
+	assert.equal(view().eyeY, 12);
+	for (const change of [
+		() => { ui.canvas.clientWidth -= 120; calibration.sizeChanged(); },
+		() => { window.devicePixelRatio = 2; resolution.dispatchEvent(new Event('change')); },
+		() => { surface.width = 1600; surface.dispatchEvent(new Event('change')); },
+		() => { viewport.scale = 1.25; calibration.sizeChanged(); },
+	]) {
+		change();
+		assert.equal(view(), preview);
+		assert.equal(ui.windowWidth.value, '');
+		viewport.scale = 1;
+		calibration.sizeChanged();
+		enter('windowWidth', 440);
+		assert.equal(view().heightMm, 300);
+	}
+	ui.reset.onclick();
+	assert.equal(view(), preview);
+	assert.equal(ui.windowDistance.value, '');
+});
+
+test('Home and Analytics open the folded scene with the same border and head follow as the Landscapes demo', () => {
+	const kit = readFileSync(new URL('../../KitSource/AccountCenterApp.swift', import.meta.url), 'utf8');
+	const looks = readFileSync(new URL('../../KitSource/LandscapeLooks.swift', import.meta.url), 'utf8');
+	const usual = kit.match(/static let usual = HeadTravel\.(\w+)/)[1];
+	const share = Number(kit.match(/var share: Double\? \{[^}]*/)[0].match(new RegExp('case \\.' + usual + ': ([\\d.]+)'))[1]);
+	const border = looks.match(/static let foldedGlass = "(\w+)"/)[1];
+	assert.ok(share > 0 && share < 1);
+	const ui = { grid: {value: 'lines'}, tabletop: {checked: true}, depthRaise: {}, depthSide: {value: '0'} };
+	const folded = frameLayout({ ...defaults, mode: 'duo', auto: true }, ui, { running: true }, true, false, false, 0);
+	assert.equal(folded.reference, border);
+	assert.equal(folded.headShare, share);
+	const flat = frameLayout(defaults, ui, { running: true }, true, false, false, 0);
+	assert.equal(flat.reference, undefined);
+	assert.equal(flat.headShare, undefined);
+});
+
+test('Home and Analytics open with the highlight intensity of the Landscapes demo, and the slider still sets it', t => {
+	const kit = readFileSync(new URL('../../KitSource/AccountCenterApp.swift', import.meta.url), 'utf8');
+	const intensities = [...kit.matchAll(/"intensity": ([\d.]+)/g)].map(match => Number(match[1]));
+	assert.equal(intensities.length, 1);
+	for (const metal of [true, false]) {
+		const shown = {};
+		const brilliance = { nextElementSibling: shown };
+		const canvas = { parentElement: { append() {} } };
+		const ui = { canvas, brilliance, hdr: {}, hdrOptions: {}, hdrStatus: {}, resolve: {}, nativeOptions: {} };
+		const output = openOutput(ui, metal, () => {});
+		t.after(() => output.dispose());
+		output.resume(false);
+		assert.equal(Number(brilliance.value) / 100, intensities[0], metal ? 'Metal' : 'web');
+		assert.equal(shown.textContent, brilliance.value + '%');
+		brilliance.value = '35';
+		brilliance.oninput();
+		assert.equal(brilliance.value, '35');
+		assert.equal(shown.textContent, '35%');
+	}
+});
+
+test('only automatic Metal tabletop and its depth check use the measured response, and the check keeps the full lean', () => {
+	const duo = { ...defaults, mode: 'duo', auto: true };
+	const ui = { grid: {value: 'lines'}, tabletop: {checked: true}, depthRaise: {}, depthSide: {value: '27'} };
+	const motion = { running: true };
+	const layout = (config = duo, metal = true, check = false) => frameLayout(config, ui, motion, metal, check, false, 2);
+	assert.deepEqual(layout(), { ...duo, reference: 'margin', tabletop: true, grid: 'lines', viewResponse: 'window', gentle: true, headShare: 0.55 });
+	assert.equal(layout(duo, false), duo);
+	assert.equal(layout(defaults), defaults);
+	for (const change of [{auto: false}, {eyeZ: 420}, {eyeY: 315}]) {
+		assert.deepEqual(layout({...duo, ...change}), {...duo, ...change, reference: 'margin', tabletop: true, grid: 'lines'});
+	}
+	motion.running = false;
+	motion.manualCenter = true;
+	const check = { instrument: true, grid: 'lines', raise: 2, manualSide: true, eyeX: 27 };
+	assert.deepEqual(layout(duo, true, true), { ...duo, ...check, viewResponse: 'window' });
+	assert.deepEqual(layout({...duo, eyeZ: 420}, true, true), { ...duo, ...check, eyeZ: 420 });
+	ui.tabletop.checked = false;
+	assert.deepEqual(layout(), { ...duo, manualSide: true });
 });

@@ -54,6 +54,20 @@ test('the planted slope fills the opening through the windbreak and thins past i
   }
 });
 
+test('the wheat thins out toward its sides instead of ending in a straight line', t => {
+  const roots = field(t,20.8).crop.geometry.attributes.rootSeed;
+  for (const [back,front,past] of [[-7,16,30],[36,64,20]]) for (const side of [-1,1]) {
+    const strips = Array(11).fill(0);
+    for (let j=0; j<roots.count; j++) {
+      const x=side*roots.getX(j)-past, z=roots.getZ(j);
+      if (x>=0 && x<22 && z>=back && z<front) strips[Math.floor(x/2)]++;
+    }
+    const full = Math.max(...strips), drop = Math.max(...strips.slice(2).map((count,i) => strips[i]-count));
+    assert.ok(full>1.5*(front-back) && strips.at(-1)<.2*full,'no edge of dense wheat to look at');
+    assert.ok(drop<.7*full,'the wheat ends in a straight line '+(side<0 ? 'on the left ' : 'on the right ')+strips.join(' '));
+  }
+});
+
 test('one stable shadow map grounds the nearest trunks and follows the sun across the grain', t => {
   const { land,crop,grove,tick } = field(t,20.8);
   const shade = land.material.uniforms.groveShade.value;

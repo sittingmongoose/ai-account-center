@@ -9,6 +9,14 @@ const fromScreen = () => ({
 const cameraDefaults = { camera: 'top', cameraMm: 33.5, mirror: false, trim: 0, rangeScale: 100, viewingEye: 'both' };
 let saved;
 
+function viewport(canvas) {
+  return {
+    width: canvas.clientWidth, height: canvas.clientHeight,
+    screenWidth: screen.width, screenHeight: screen.height,
+    ratio: window.devicePixelRatio, zoom: window.visualViewport?.scale ?? 1,
+  };
+}
+
 export function sameScreen(a, b) {
   return a && b && a.width === b.width && a.height === b.height && a.angle === b.angle;
 }
@@ -24,6 +32,13 @@ export function calibratedBounds(detail, screen) {
 
 export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, notice) {
   let screenSize = fromScreen();
+  const browser = !nativeBridge();
+  let tracked, measured;
+  if (browser && sameScreen(saved?.size, screenSize) && saved.measured) {
+    measured = saved.measured;
+    ui.windowWidth.value = measured.widthMm || '';
+    ui.windowDistance.value = measured.eyeZ || '';
+  }
   let native = window.aacNativeHinge;
   let nativeAngle = native?.angleDegrees;
   const canFollow = () => Number.isFinite(nativeAngle) && nativeAngle >= 90 && nativeAngle <= 150
@@ -35,6 +50,27 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
     gestures: false,
   };
   const available = () => Number.isFinite(nativeAngle);
+
+  function refreshWindow() {
+    ui.windowCalibration.hidden = config.mode !== 'flat';
+    if (!measured || ui.windowCalibration.hidden) {
+      tracked = null;
+      return;
+    }
+    const { widthMm, eyeZ, size } = measured;
+    const heightMm = widthMm * size.height / size.width;
+    if (!(size.zoom === 1 && widthMm >= 1 && widthMm <= 10000 && heightMm >= 1 && heightMm <= 10000
+        && eyeZ >= 180 && eyeZ <= 1500)) {
+      tracked = null;
+      ui.windowStatus.textContent = size.zoom !== 1 ? 'Return to 100% zoom to measure the view.'
+        : 'Flat preview. Enter a valid width and an eye distance of 180–1500 mm.';
+      return;
+    }
+    tracked = Object.assign(tracked ?? {}, config, {
+      window: true, auto: true, gentle: true, widthMm, heightMm, eyeY: config.eyeY - defaults.eyeY, eyeZ,
+    });
+    ui.windowStatus.textContent = `Track uses a ${+widthMm.toFixed(1)} × ${+heightMm.toFixed(1)} mm window. The Distance slider controls manual preview.`;
+  }
 
   function refresh() {
     if (config.auto) {
@@ -69,7 +105,8 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
       const unit = key === 'angle' || key === 'trim' ? '°' : key === 'hinge' || key === 'rangeScale' ? '%' : ' mm';
       input.nextElementSibling.textContent = +value.toFixed(1) + unit;
     }
-    saved = { size: screenSize, config: { ...config } };
+    if (browser) refreshWindow();
+    saved = { size: screenSize, config: { ...config }, measured };
     invalidate();
   }
 
@@ -81,10 +118,18 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
 
   function sizeChanged() {
     const next = fromScreen();
-    if (sameScreen(next, screenSize)) return;
+    const same = sameScreen(next, screenSize);
+    const size = measured && viewport(ui.canvas);
+    const changed = measured && (!same || Object.keys(size).some(key => size[key] !== measured.size[key]));
+    if (same && !changed) return;
+    if (changed) {
+      measured = null;
+      ui.windowWidth.value = '';
+      ui.windowStatus.textContent = 'View changed. Measure the visible width again to use webcam calibration.';
+    }
     const folded = config.mode === 'duo';
     screenSize = next;
-    if (folded && !config.auto) {
+    if (!same && folded && !config.auto) {
       config.mode = 'flat';
       notice('Screen changed. Recalibrate the fold before continuing.');
     }
@@ -96,7 +141,28 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
     ? 'ARKit and optional hand recognition run on this device. The dashboard receives relative head movement and, with gestures enabled, commands, pointer positions and hand separation. Camera images stay on this device.'
     : 'The front camera runs locally. Images stay on this device. The camera stops when you leave the scene.';
   ui.center.onclick = () => center();
+  if (browser) {
+    function watchScale() {
+      window.matchMedia?.(`(resolution: ${window.devicePixelRatio}dppx)`).addEventListener('change', () => {
+        sizeChanged();
+        watchScale();
+      }, { signal, once: true });
+    }
+    watchScale();
+    screen.addEventListener?.('change', sizeChanged, { signal });
+    ui.windowWidth.onchange = ui.windowDistance.onchange = () => {
+      measured = {
+        widthMm: Number(ui.windowWidth.value), eyeZ: Number(ui.windowDistance.value), size: viewport(ui.canvas),
+      };
+      refresh();
+      recenter();
+    };
+  }
   ui.reset.onclick = () => {
+    if (browser) {
+      measured = null;
+      ui.windowWidth.value = ui.windowDistance.value = ui.windowStatus.textContent = '';
+    }
     Object.assign(config, defaults, calibratedBounds(window.aacNativeHinge, screenSize),
       { ...cameraDefaults, auto: Boolean(nativeBridge()) });
     center(false);
@@ -136,13 +202,14 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
   refresh();
   return {
     config, sizeChanged, center,
+    view(tracking) { return tracking && tracked ? tracked : config; },
     drag(x, y) {
-      const measured = () => config.eyeY === defaults.eyeY && config.eyeZ === defaults.eyeZ;
-      const before = measured();
+      const defaultPosition = () => config.eyeY === defaults.eyeY && config.eyeZ === defaults.eyeZ;
+      const before = defaultPosition();
       config.eyeX = clamp(x, -70, 70);
       config.eyeY = clamp(y, 180, 380);
       refresh();
-      if (measured() !== before) recenter();
+      if (defaultPosition() !== before) recenter();
     },
   };
 }

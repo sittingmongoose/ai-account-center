@@ -35,7 +35,7 @@ function skylineDistrict() {
 
 test('Skyline omits only back faces from the wet reflection and the two folded views throughout a full turn',()=>{
   const {root,aim,submit,walls,triangles}=skylineDistrict();
-  const position=walls.geometry.attributes.position;
+  const {position,lotSite}=walls.geometry.attributes;
   const points=Array.from({length:position.count},()=>new THREE.Vector3());
   const keys=new Uint8Array(position.count);
   const a=new THREE.Vector3(),b=new THREE.Vector3(),v=new THREE.Vector3();
@@ -45,7 +45,7 @@ test('Skyline omits only back faces from the wet reflection and the two folded v
     const dx=Math.sin(root.rotation.y), dz=-Math.cos(root.rotation.y);
     for(const [i,p] of points.entries()) {
       p.fromBufferAttribute(position,i);
-      const factor=1/(1+.0134*Math.max(0,p.x*dx+p.z*dz-47));
+      const factor=1/(1+.0134*Math.max(0,lotSite.getX(i)*dx+lotSite.getY(i)*dz-47));
       p.x=47*dx+(p.x-47*dx)*factor;
       p.z=47*dz+(p.z-47*dz)*factor;
       p.y*=factor;

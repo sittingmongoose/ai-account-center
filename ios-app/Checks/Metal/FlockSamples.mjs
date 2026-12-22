@@ -27,6 +27,21 @@ function check(indices, frames) {
       }
       words += bits.length;
     }
+    const triangle = Float32Array.of(0,0,0, 1,0,0, 0,1,0);
+    const expected = Float32Array.of(0,0,1, 0,0,1, 0,0,1);
+    for (const overlap of ['indices', 'positions']) {
+      const storage = new Float32Array(12).fill(37);
+      const result = storage.subarray(2, 11);
+      const vertices = overlap === 'positions' ? storage.subarray(1, 10) : triangle.slice();
+      const order = overlap === 'indices' ? new Index(storage.buffer, 8 + Index.BYTES_PER_ELEMENT, 3) : new Index(3);
+      vertices.set(triangle);
+      order.set([0, 1, 2]);
+      const before = storage.slice();
+      if (!__aacNormals(vertices, order, result)) throw Error('Rejected overlapping '+overlap);
+      if (result.some((v, i) => v !== expected[i])) throw Error('Overwrote '+overlap+' before computing normals');
+      if ([0, 1, 11].some(i => storage[i] !== before[i])) throw Error('Wrote outside overlapping output');
+      words += result.length;
+    }
   }
   const points = Float32Array.of(1,2,3,4,5,6,7,8,9);
   const faces = Uint16Array.of(0,1,2);

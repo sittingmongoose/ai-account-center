@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { scenerySource } from '../../web-dashboard/hologram/worlds/scenery.js';
 
-const supported={Float32Array,Uint32Array,Uint16Array,Uint8Array,Int16Array,Int8Array};
+const supported={Float64Array,Float32Array,Uint32Array,Uint16Array,Uint8Array,Int16Array,Int8Array};
 
 export function installScenery(directory,reader) {
   if (!directory) return;
   scenerySource({
+    has(key) {
+      return Object.prototype.hasOwnProperty.call(directory,key);
+    },
     read(key) {
       const entry=directory[key];
       if (!entry) throw Error('Missing scenery asset '+key);

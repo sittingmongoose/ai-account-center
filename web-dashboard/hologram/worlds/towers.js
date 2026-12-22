@@ -1,8 +1,17 @@
 import * as THREE from 'three';
 import { artwork } from './artwork.js';
+import { optionalScenery } from './scenery.js';
+import { footing } from './tower-footings.js';
 import { nightSky } from './firmament.js';
 import { structure, envelope, part } from './tower-structure.js';
-import { doorOffset, entrance, garden, crown } from './tower-details.js';
+import { entrance, garden, crown } from './tower-details.js';
+
+const forms=4;
+const widths=[11.22,11.72];
+
+export function skylineSize(slot) {
+  return {height:33.55,width:widths[slot===1?1:0],depth:9.94};
+}
 
 let glazing;
 function towerGlass(kit,item,index,reading,storey) {
@@ -10,9 +19,10 @@ function towerGlass(kit,item,index,reading,storey) {
   const chosen = {value:Number(kit.selected===item.id)};
   kit.onSelection?.(id=>{ chosen.value = Number(id === item.id); });
   return new THREE.ShaderMaterial({
+    side:THREE.DoubleSide,
     vertexShader:artwork.tower.vertex, fragmentShader:glazing ??= artwork.tower.fragment(nightSky,part),
     uniforms: {
-      panorama: {value:kit.textures?.acquire('metropolitan') ?? null}, outlook: {value:.344}, design: {value:index%4},
+      panorama: {value:kit.textures?.acquire('metropolitan') ?? null}, outlook: {value:.344}, design: {value:index%forms},
       baseY: {value:baseY}, roofY: {value:roofY}, limitY: {value:limitY}, levelY: {value:levelY ?? -1},
       over: {value:Number(value>100)}, storey: {value:storey}, seed: {value:index*.731+.28},
       time: kit.phase.time, reveal: {value:1}, chosen,
@@ -139,23 +149,45 @@ function architecture(site,height) {
       if (balcony) mesh.wrap(lip,ring(next+storey*.168,profile,scale),part.rail);
     }
   }
-  entrance(mesh,site);
+  const landing=entrance(mesh,site);
   crown(mesh,site,height);
-  return mesh.geometry();
+  return {geometry:mesh.geometry(),landing};
+}
+
+function towerBody(index,{height,width,depth}) {
+  const baseY=height*.021,roofY=height*.956;
+  const floors=THREE.MathUtils.clamp(Math.round(height/1.62),10,30);
+  const variant=index%forms;
+  const footprintKey=[variant,width,depth,height].join('/');
+  const key='skyline/tower/'+footprintKey;
+  let model;
+  const build=()=>model??=architecture(envelope(variant,width,depth,baseY,roofY,floors),height);
+  const geometry=optionalScenery(key,()=>build().geometry);
+  const [x,edge,span,mullion]=optionalScenery(key+'/landing',()=>{
+    const door=build().landing;
+    return Float64Array.of(door.x,door.edge,door.span,door.mullion);
+  });
+  return {baseY,roofY,floors,geometry,landing:{x,edge,span,mullion},footprintKey};
+}
+
+export function prepareSkyline() {
+  for(let variant=0;variant<forms;variant++) for(let slot=0;slot<widths.length;slot++) {
+    const {geometry,footprintKey}=towerBody(variant,skylineSize(slot));
+    footing(geometry,footprintKey);
+  }
 }
 
 export function tower(kit, {item,index,x,z,height,width,depth}) {
   const group = new THREE.Group();
   const value = item.state !== 'unavailable' && Number.isFinite(item.value) && item.value >= 0 ? item.value : null;
   const max = Math.max(100,kit.exhibit?.max ?? 100,value ?? 0);
-  const baseY = height*.021, roofY = height*.956;
+  const {baseY,roofY,floors,geometry,landing,footprintKey}=towerBody(index,{height,width,depth});
   const limitY = baseY+(roofY-baseY)*(100/max);
   const levelY = value === null ? null : baseY+(roofY-baseY)*(value/max);
-  const floors = THREE.MathUtils.clamp(Math.round(height/1.62),10,30);
-  group.userData = { value, baseY, roofY, limitY, levelY, door:doorOffset(index%4,width) };
+  group.userData = { value, baseY, roofY, limitY, levelY, door:landing.x, landing, footprintKey };
   group.position.set(x,0,z);
   const material = towerGlass(kit,item,index,group.userData,(roofY-baseY)/floors);
-  const mesh = new THREE.Mesh(architecture(envelope(index%4,width,depth,baseY,roofY,floors),height),material);
+  const mesh = new THREE.Mesh(geometry,material);
   group.add(mesh);
   kit.animate(t => {
     mesh.scale.y = .015+.985*THREE.MathUtils.smootherstep(t,0,.83);

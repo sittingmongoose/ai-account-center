@@ -102,9 +102,11 @@ export const swim=`
   }
 `;
 
+export const fishEye=.054;
+
 export const scales=`
   vec3 albedo() {
-    float x=detail.y,y=detail.z;
+    float x=detail.y,y=detail.z,fin=floor(detail.w+.5);
     vec3 ink=vec3(.006,.012,.046), gold=vec3(1.94,1.15,.038);
     vec3 pearl=vec3(1.17,1.43,1.27);
     vec3 c;
@@ -117,26 +119,29 @@ export const scales=`
       c=mix(vec3(.015,.52,1.97),vec3(.048,.058,1.35),smoothstep(-.77,.62,y));
       float saddle=abs(y-.41+.42*sin(7.*x+.83));
       c=mix(ink,c,smoothstep(.14,.24,saddle));
-      if(x<-.29||detail.w==1.) c=gold;
+      if(x<-.29||fin==1.) c=gold;
     } else {
       c=mix(pearl,gold,smoothstep(.03,.7,y));
       float bar=cos(25.*(x+.036*y*y)-.35*y);
       c=mix(c,ink,smoothstep(.13,.47,bar));
-      if(detail.w==1.) c=gold;
+      if(fin==1.) c=gold;
     }
-    if(detail.w>0.&&detail.w<4.) {
-      c=mix(c,gold,detail.w==3.?.61:.16);
+    if(fin>0.&&fin<4.) {
+      c=mix(c,gold,fin==3.?.61:.16);
       c*=.81+.16*cos(47.*x+12.*y);
-      if(detail.w==2.) c=mix(c,ink,smoothstep(1.07,1.24,abs(y)));
+      if(fin==2.) c=mix(c,ink,smoothstep(1.07,1.24,abs(y)));
     } else {
       float row=35.*x+2.*sin(y*14.);
       float glint=smoothstep(.43,.97,cos(row))*(1.-smoothstep(1.,3.2,fwidth(row)));
       c+=vec3(.11,.24,.27)*glint;
     }
-    if(detail.w==4.) c*=mix(.38,1.,smoothstep(.143,.19,x));
+    if(fin==4.) c*=mix(.38,1.,smoothstep(.143,.19,x));
     float d=length(vec2(x-.318,(y-.224)*(detail.x<.5?.155:.237)));
-    c=mix(c,gold,1.-smoothstep(.041,.054,d));
-    c=mix(c,ink,1.-smoothstep(.026,.036,d));
-    return c+vec3(1.8)*max(0.,1.-length(vec2(x-.329,(y-.27)*.22))*89.);
+    if(d<${fishEye}) {
+      c=mix(c,gold,1.-smoothstep(.041,${fishEye},d));
+      c=mix(c,ink,1.-smoothstep(.026,.036,d));
+      c+=vec3(1.8)*max(0.,1.-length(vec2(x-.329,(y-.27)*.22))*89.);
+    }
+    return c;
   }
 `;

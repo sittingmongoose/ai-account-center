@@ -5,7 +5,7 @@ export function connectLeader(geometry, points) {
     if (position.getX(i)===Math.fround(x) && position.getY(i)===Math.fround(y)
         && position.getZ(i)===Math.fround(z)) continue;
     geometry.setFromPoints(points);
-    geometry.boundingSphere = null;
+    if (geometry.boundingSphere) geometry.computeBoundingSphere();
     return;
   }
 }

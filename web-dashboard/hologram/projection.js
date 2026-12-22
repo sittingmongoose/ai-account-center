@@ -1,5 +1,5 @@
-import { MathUtils, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
-import { defaultEye, defaults } from './eye.js';
+import { Euler, MathUtils, Matrix4, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
+import { defaultEye, defaults, displayWindow, foldedTravel, manualBounds, nearWindowDepth, seatBounds, viewerTravel } from './eye.js';
 
 export { defaultEye, defaults };
 export const floorLayer = 1;
@@ -23,7 +23,7 @@ function validDimensions(widthMm, heightMm) {
 export function fitScale(config = defaults) {
 	const { widthMm, heightMm, angle } = { ...defaults, ...config };
 	if (!validDimensions(widthMm, heightMm)) return 0;
-	const lateral = 70, lowest = 180, closest = 240, farthest = 490;
+	const lateral = manualBounds.x[1], lowest = manualBounds.y[0], [closest, farthest] = manualBounds.z;
 	const tilt = (Math.min(180, Math.max(150, angle)) - 90) * Math.PI / 180;
 	const sin = Math.sin(tilt), cos = Math.cos(tilt);
 	const usable = 0.96;
@@ -34,6 +34,31 @@ export function fitScale(config = defaults) {
 	const top = panelLength * (lowest * sin + farthest * cos)
 		/ (model.height * farthest - model.back * lowest + panelLength * (model.height * sin + model.back * cos));
 	return Math.min(1, horizontal, top, panelLength / model.front);
+}
+
+export function modelSetback(config) {
+  if (config?.mode !== 'duo' || !config.midGlass) return 0;
+  const angle = Math.min(150, Math.max(90, config.angle ?? defaults.angle));
+  return center.z + center.y * Math.tan((angle - 90) * Math.PI / 180);
+}
+
+function paneBend(config, angle) {
+	const radius = config.auto && angle >= 90 && angle <= 150 && config.bendRadius > 0 && config.bendRadius <= 12
+		? config.bendRadius : 0;
+	const beta = (180 - angle) * Math.PI / 360;
+	return { radius, beta, extension: radius ? radius * (Math.tan(beta) - beta) : 0 };
+}
+
+export function setbackScale(config, viewport, scale, setback) {
+	if (!(setback > 0)) return scale;
+	const { heightMm, angle, hinge } = { ...defaults, ...config };
+	const tilt = (angle - 90) * Math.PI / 180;
+	const y = config.seat?.y ?? config.eyeY ?? defaults.eyeY;
+	const z = config.seat?.z ?? config.eyeZ ?? defaults.eyeZ;
+	const header = viewport?.top / viewport?.height || 0;
+	const reach = heightMm * (hinge - header) + paneBend(config, angle).extension;
+	const rise = (y - reach * Math.cos(tilt)) / (reach * (y * Math.sin(tilt) + z * Math.cos(tilt)));
+	return reach > 0 && rise > 0 && Number.isFinite(rise) ? scale / (1 + scale * setback * rise) : scale;
 }
 
 const profiles = {
@@ -87,7 +112,7 @@ export function landscapeScale(config, model, viewport, spread = 0, detail = 0, 
 		return Math.min(scale, half / (35.6+(115+half)*depth));
 	}
 	if (!config.tabletop || model.kind !== 'columns' && model.kind !== 'ribbon') return scale;
-	const y = Math.max(150, (config.seat?.y ?? config.eyeY ?? defaults.eyeY) - 60);
+	const y = Math.max(seatBounds.y[0], (config.seat?.y ?? config.eyeY ?? defaults.eyeY) - foldedTravel.y);
 	if (model.kind === 'ribbon') {
 		const header = viewport?.top / viewport?.height || 0;
 		const ceiling = Math.max(1, heightMm * (hinge - header) - 1.5);
@@ -121,6 +146,7 @@ function preview(camera, eye, aspect, corner) {
 	}
 	camera.fov = 360 / Math.PI * Math.atan(slope);
 	camera.updateProjectionMatrix();
+	return distance;
 }
 
 const portraits = {
@@ -130,13 +156,54 @@ const portraits = {
 	stack: [0.22, 0.36, 16], beams: [-0.03, 0.95, 3], ribbon: [-0.29, 0.46, 15],
 };
 
-function portrait(camera, eye, scratch, framing, width, height, seat) {
+class PortraitBounds {
+	matrix = new Matrix4();
+	coordinates = new Float64Array(0);
+	count = 0;
+
+	samePoints(points) {
+		if (this.count !== points.length) return false;
+		const data = this.coordinates;
+		for (let i = 0, j = 0; i < points.length; i++, j += 3) {
+			const p = points[i];
+			if (data[j] !== p.x || data[j + 1] !== p.y || data[j + 2] !== p.z) return false;
+		}
+		return true;
+	}
+
+	measure(matrix, points, scratch) {
+		if (this.matrix.equals(matrix) && this.samePoints(points)) return;
+		this.matrix.copy(matrix);
+		let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+		this.count = points.length;
+		if (this.coordinates.length < points.length * 3) this.coordinates = new Float64Array(points.length * 3);
+		for (let i = 0; i < points.length; i++) {
+			const point = points[i];
+			this.coordinates[i * 3] = point.x;
+			this.coordinates[i * 3 + 1] = point.y;
+			this.coordinates[i * 3 + 2] = point.z;
+			const local = scratch.copy(point).applyMatrix4(matrix);
+			const x = local.x / -local.z, y = local.y / -local.z;
+			minX = Math.min(minX, x);
+			maxX = Math.max(maxX, x);
+			minY = Math.min(minY, y);
+			maxY = Math.max(maxY, y);
+		}
+		this.minX = minX;
+		this.maxX = maxX;
+		this.minY = minY;
+		this.maxY = maxY;
+	}
+}
+
+function portrait(camera, eye, scratch, framing, width, height, seat, viewingDistance, bounds) {
 	const { kind, points, top, bottom } = framing;
 	const unpack = framing.spread || 0;
 	const [originalYaw, originalPitch, originalLevel] = portraits[framing.heatView] ?? portraits[kind];
 	const detail = framing.detail || 0;
 	const yaw = originalYaw * (1 - unpack) * (1 - detail);
-	const pitch = (originalPitch * (1 - unpack) + 0.24 * unpack) * (1-detail) + (framing.inspection?.pitch || 0)*detail;
+	const overview = viewingDistance ? Math.max(originalPitch, Math.atan2(eye.y - originalLevel, viewingDistance - center.z)) : originalPitch;
+	const pitch = (overview * (1 - unpack) + 0.24 * unpack) * (1-detail) + (framing.inspection?.windowFrame?.pitch ?? framing.inspection?.pitch ?? 0)*detail;
 	const level = (originalLevel * (1 - unpack) + 21 * unpack) * (1-detail) + (framing.inspection?.level || 0)*detail;
 	const azimuth = yaw + Math.atan2(eye.x, eye.z - 26) * 2.3;
 	const shore = framing.heatView === 'day' || framing.heatView === 'dial';
@@ -154,15 +221,8 @@ function portrait(camera, eye, scratch, framing, width, height, seat) {
 	);
 	camera.lookAt(0, level, 26);
 	camera.updateMatrixWorld();
-	let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-	for (const point of points) {
-		scratch.copy(point).applyMatrix4(camera.matrixWorldInverse);
-		const x = scratch.x / -scratch.z, y = scratch.y / -scratch.z;
-		minX = Math.min(minX, x);
-		maxX = Math.max(maxX, x);
-		minY = Math.min(minY, y);
-		maxY = Math.max(maxY, y);
-	}
+	bounds.measure(camera.matrixWorldInverse, points, scratch);
+	let { minX, maxX, minY, maxY } = bounds;
 	if (framing.heatView === 'dial') {
 		const { x, z } = camera.position;
 		const q = 9 / Math.hypot(x, z - 56.9);
@@ -222,15 +282,200 @@ function portrait(camera, eye, scratch, framing, width, height, seat) {
 		upper * near, (upper - height / px) * near, near, far,
 	);
 	camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+	return radius;
 }
 
-function panel(camera, eye, rotation, widthMm, bottom, top) {
+function windowView(pass, eye, width, height, distance, shift, neutralDepth, framing, pixels) {
+	const { camera, seat } = pass;
+	const p = camera.projectionMatrix.elements;
+	let units = Math.max(2 * distance / (p[0] * width), 2 * distance / (p[5] * height));
+	const centreX = distance * p[8] / p[0], centreY = distance * p[9] / p[5];
+	const nearSeat = nearWindowDepth(neutralDepth);
+	shift.set(centreX,centreY,-distance).applyQuaternion(camera.quaternion);
+	camera.position.add(shift);
+	const frame = framing?.inspection?.windowFrame;
+	if (frame && framing.detail && framing.bottom - framing.top > 24) {
+		const { top, bottom, detail } = framing;
+		const centreY = height * (.5 - (bottom + top) * .5 / pixels);
+		const horizontal = .44 * width, vertical = .44 * height * (bottom - top) / pixels;
+		const m = camera.matrixWorldInverse.elements;
+		let fit = 0;
+		for (const corner of frame.corners) {
+			const {x,y,z} = shift.subVectors(corner,frame.centre);
+			const right = m[0]*x + m[4]*y + m[8]*z;
+			const up = m[1]*x + m[5]*y + m[9]*z;
+			const reach = (m[2]*x + m[6]*y + m[10]*z) / nearSeat;
+			const depth = Math.max(0,reach);
+			fit = Math.max(fit, depth + (Math.abs(right) + viewerTravel.x * Math.abs(reach)) / horizontal,
+				depth + (Math.abs(up + centreY*reach) + viewerTravel.y * Math.abs(reach)) / vertical);
+		}
+		camera.position.lerp(frame.centre,detail);
+		camera.position.add(shift.set(0,-centreY*fit*detail,0).applyQuaternion(camera.quaternion));
+		units = MathUtils.lerp(units,fit,detail);
+	}
+	if (seat) seat.copy(camera.position).add(shift.set(0, 0, units * neutralDepth).applyQuaternion(camera.quaternion));
+	camera.position.add(shift.copy(eye).multiplyScalar(units).applyQuaternion(camera.quaternion));
+	camera.updateMatrixWorld();
+	const scale = near / eye.z;
+	camera.projectionMatrix.makePerspective(
+		(-width / 2 - eye.x) * scale, (width / 2 - eye.x) * scale,
+		(height / 2 - eye.y) * scale, (-height / 2 - eye.y) * scale, near, far,
+	);
+	camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+	pass.travelY = units * viewerTravel.y;
+	pass.travelZ = units * viewerTravel.z;
+	pass.approach = units * (neutralDepth - nearSeat);
+	pass.seatDepth = units * neutralDepth;
+}
+
+export const marginInset = .1;
+const windowInset = .065, foreshore = 7;
+
+export function windowOpening({ widthMm, heightMm }) {
+	const inset = windowInset * Math.min(widthMm, heightMm);
+	const halfHeight = heightMm / 2 - inset;
+	return { halfWidth: widthMm / 2 - inset, halfHeight };
+}
+
+function clearOpening(size, { top, bottom, detail = 0, spread = 0 }, rows) {
+	const { halfWidth, halfHeight } = windowOpening(size);
+	const strip = foreshore * (1 - Math.max(detail, spread));
+	const ceiling = Math.min(halfHeight, size.heightMm * (.5 - top / rows));
+	const sill = Math.max(strip - halfHeight, size.heightMm * (.5 - bottom / rows));
+	return { halfWidth, halfHeight: (ceiling - sill) / 2, ceiling, sill };
+}
+
+const stageAspect = .59;
+const subjectFill = .97;
+const heroLead = 85;
+const heroRow = 26;
+const foreground = .6;
+export const tilts = { wide: .7, close: .54, unfolded: .24, steepest: 1.24 };
+const stages = {
+	skyline: { turn: .137, foot: 43, span: 76, height: 17 },
+	beams: { turn: -.03, foot: 63.6, span: 85, height: 1.5 },
+	heat: { turn: 0, foot: 59.6, span: 93, height: 12 },
+	map: { turn: 0, foot: 54.5, span: 92, height: 12 },
+	city: { turn: 0, foot: 54.5, span: 92, height: 12 },
+	ring: { turn: 0, foot: 63.4, span: 134, height: 2 },
+	deck: { turn: -.063, foot: 61, span: 89, height: 19 },
+	columns: { turn: -.038, foot: 44.6, span: 80, height: 14.4, hero: 5 },
+	stack: { turn: .22, foot: 51.4, span: 79, height: 10, hero: 24 },
+	ribbon: { turn: -.25, foot: 53, span: 90, height: 16.8, hero: -12 },
+};
+const sideways = new Vector3(1, 0, 0);
+const heading = new Euler(0, 0, 0, 'YXZ');
+const toward = new Vector3();
+const lifted = new Vector3();
+const headroom = 7;
+const easing = 2;
+
+function subjectStage(out, corners, { tilt, fill = subjectFill, aside = 0, rise = .04, hero = 0 }, { halfWidth, halfHeight, sill }, distance) {
+	const { corner } = out;
+	const across = halfWidth * fill, upward = halfHeight * fill;
+	let front = 0, units, middle, side;
+	for (let pass = 0; pass < 6; pass++) {
+		let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity, back = Infinity, fore = -Infinity;
+		for (const point of corners) {
+			const { x, y, z } = corner.copy(point).applyAxisAngle(sideways, tilt);
+			const depth = (front - z) / distance;
+			const wide = across * depth - viewerTravel.x * Math.abs(depth);
+			const tall = upward * depth - viewerTravel.y * Math.abs(depth);
+			left = Math.min(left, x + wide);
+			right = Math.max(right, x - wide);
+			low = Math.min(low, y + tall);
+			high = Math.max(high, y - tall);
+			back = Math.min(back, z);
+			fore = Math.max(fore, z);
+		}
+		units = Math.max((right - left) / across, (high - low) / upward) * .5;
+		side = (left + right) * .5 - units * halfWidth * aside;
+		middle = (low + high) * .5 - units * (sill + halfHeight * (1 + rise));
+		front = (back + fore) * .5 - units * heroLead;
+	}
+	out.tilt = tilt;
+	out.hero = hero;
+	out.units = units;
+	out.centre.set(side, middle, front).applyAxisAngle(sideways, -tilt);
+	return out;
+}
+
+function approachStage(out, { centre, tilt, units, hero }, amount) {
+	out.turn *= 1 - amount;
+	out.hero = MathUtils.lerp(out.hero, hero, amount);
+	out.tilt = MathUtils.lerp(out.tilt, tilt, amount);
+	out.units = MathUtils.lerp(out.units, units, amount);
+	out.centre.lerp(centre, amount);
+}
+
+function floorStage(out, { turn, foot, span, height, hero = 0 }, { halfWidth, halfHeight, sill }, distance) {
+	out.turn = turn;
+	out.hero = hero;
+	out.tilt = tilts.wide;
+	const units = span * .5 * Math.max(1 / halfWidth, stageAspect / halfHeight), middle = foreground * sill;
+	const apron = distance * (middle - sill) / (distance * Math.sin(out.tilt) - sill * Math.cos(out.tilt));
+	out.centre.set(0, -units * middle, 0).applyEuler(heading.set(-out.tilt, turn, 0));
+	out.centre.z += foot - units * apron;
+	toward.set(0, 0, 1).applyEuler(heading);
+	const reach = units * distance + toward.dot(out.centre) - toward.y * height - toward.z * heroRow;
+	out.units = reach / (distance - heroLead);
+	out.centre.addScaledVector(toward, (units - out.units) * distance);
+	return out;
+}
+
+function windowStage(out, inner, { kind, heatView, detail, spread, inspection }, opening, distance) {
+	const set = stages[heatView] ?? stages[kind];
+	floorStage(out, set, opening, distance);
+	if (spread) approachStage(out, subjectStage(inner, modelCorners, { tilt: tilts.unfolded }, opening, distance), spread);
+	const frame = inspection?.windowFrame;
+	if (detail && frame) approachStage(out, subjectStage(inner, frame.corners, frame, opening, distance), detail);
+	return out;
+}
+
+function aboveLand(position, land) {
+	const spare = position.y - land(position) - headroom;
+	if (spare >= easing) return 0;
+	return spare > -easing ? (easing - spare) ** 2 / (4 * easing) : -spare;
+}
+
+function windowCamera(pass, head, { widthMm, heightMm }, { centre, turn, tilt, units, hero }, opening, neutralDepth, scratch, land) {
+	const { camera, seat } = pass;
+	camera.quaternion.setFromEuler(heading.set(-tilt, turn, 0));
+	seat.copy(centre).add(scratch.set(0, 0, units * neutralDepth).applyQuaternion(camera.quaternion));
+	camera.position.copy(centre).add(scratch.copy(head).multiplyScalar(units).applyQuaternion(camera.quaternion));
+	const lift = land ? aboveLand(camera.position, land) : 0;
+	camera.position.y += lift;
+	const eye = lifted.set(0, Math.cos(tilt), Math.sin(tilt)).multiplyScalar(lift / units).add(head);
+	camera.updateMatrixWorld();
+	const scale = near / eye.z;
+	camera.projectionMatrix.makePerspective(
+		(-widthMm / 2 - eye.x) * scale, (widthMm / 2 - eye.x) * scale,
+		(heightMm / 2 - eye.y) * scale, (-heightMm / 2 - eye.y) * scale, near, far,
+	);
+	camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+	pass.hero = hero;
+	pass.opening = opening;
+	pass.safeTop = 2 * opening.ceiling / heightMm;
+	pass.safeBottom = 2 * opening.sill / heightMm;
+	pass.travelY = units * viewerTravel.y;
+	pass.travelZ = units * viewerTravel.z;
+	pass.approach = units * (neutralDepth - nearWindowDepth(neutralDepth));
+	pass.seatDepth = units * neutralDepth;
+	pass.halfWidthMm = widthMm / 2;
+	pass.nearMm = -heightMm / 2;
+	pass.farMm = heightMm / 2;
+	pass.unitsPerMm = units;
+	pass.glassDistance = units * eye.z;
+	pass.shore = -centre.y / (units * Math.cos(tilt));
+}
+
+function panel(camera, eye, unitsPerMm, rotation, widthMm, bottom, top) {
 	const cosine = Math.cos(rotation);
 	const sine = Math.sin(rotation);
 	const vertical = eye.y * cosine + eye.z * sine;
 	const distance = eye.z * cosine - eye.y * sine;
 	if (distance <= sceneClearance) return false;
-	camera.position.copy(eye);
+	camera.position.copy(eye).multiplyScalar(unitsPerMm);
 	camera.rotation.set(rotation, 0, 0);
 	camera.updateMatrixWorld();
 	const scale = near / distance;
@@ -260,13 +505,14 @@ function span(arc) {
 }
 
 function bentEdge(arc, position, pointer) {
-	const [radius, bend, length, start, focus, lateral, distance, sign] = arc;
+	const radius=arc[0], bend=arc[1], lateral=arc[5], distance=arc[6];
 	const a = Math.max(0, bend - position) / radius;
 	const height = radius * (1 - Math.cos(a));
 	const flat = position + radius * (a - Math.sin(a));
 	const change = height / (distance - height);
 	const hinge = flat + change * (flat - lateral);
 	if (pointer) {
+		const length=arc[2], start=arc[3], focus=arc[4], sign=arc[7];
 		pointer.x = (pointer.x + (pointer.x - focus) * change) / span(arc);
 		pointer.y = sign * (2 * (hinge - start) / (length - start) - 1);
 	}
@@ -285,32 +531,36 @@ function bendPanel(values, radius, bend, length, eye, vertical, distance, sign) 
 	return values;
 }
 
+function onGlass(pane, screen) {
+	const arc=pane.arc;
+	if (!arc) return;
+	const radius=arc[0], bend=arc[1], length=arc[2], start=arc[3];
+	const focus=arc[4], distance=arc[6], sign=arc[7];
+	screen.x*=span(arc);
+	let along=start+.5*(1+sign*screen.y)*(length-start);
+	if (along<bend) {
+		let low=0,high=bend;
+		for(let i=0;i<24;i++) {
+			const middle=(low+high)*.5;
+			if (bentEdge(arc,middle)<along) low=middle;
+			else high=middle;
+		}
+		along=(low+high)*.5;
+		const height=radius*(1-Math.cos((bend-along)/radius));
+		screen.x+=(focus-screen.x)*height/distance;
+	}
+	screen.y=sign*(2*along/length-1);
+}
+
 export function projectedPan(passes,source,screen) {
-	const upper=passes[0];
-	let pane=upper;
-	screen.copy(source).project(upper.camera);
+	let pane=passes[0];
+	screen.copy(source).project(pane.camera);
 	if (screen.y < -1 && passes[1]) {
 		pane=passes[1];
 		screen.copy(source).project(pane.camera);
 	}
-	const arc=pane.arc;
-	let pan=screen.x;
-	if (arc) {
-		pan*=span(arc);
-		const [radius,bend,length,start,focus,,distance,sign]=arc;
-		const target=start+.5*(1+sign*screen.y)*(length-start);
-		if (target<bend) {
-			let low=0,high=bend;
-			for(let i=0;i<8;i++){
-				const middle=(low+high)*.5;
-				if (bentEdge(arc,middle)<target) low=middle;
-				else high=middle;
-			}
-			const height=radius*(1-Math.cos((bend-(low+high)*.5)/radius));
-			pan+=(focus-pan)*height/distance;
-		}
-	}
-	return Number.isFinite(pan) ? MathUtils.clamp(pan,-1,1) : 0;
+	onGlass(pane,screen);
+	return Number.isFinite(screen.x) ? MathUtils.clamp(screen.x,-1,1) : 0;
 }
 
 export function createProjection() {
@@ -320,7 +570,11 @@ export function createProjection() {
 	const raycaster = new Raycaster();
 	const pointer = new Vector2();
 	const scratch = new Vector3();
+	const bounds = new PortraitBounds();
 	const neutral = new Vector3();
+	const stage = { centre: new Vector3(), turn: 0, tilt: 0, hero: 0, units: 1 };
+	const inner = { centre: new Vector3(), corner: new Vector3(), tilt: 0, units: 1 };
+	const studio = defaultEye();
 	const plate = new Float64Array(8), base = new Float64Array(8);
 	let passes = [];
 	let cssWidth, cssHeight, rows, frameDistance;
@@ -333,7 +587,8 @@ export function createProjection() {
 			&& width / height > 0 && Number.isFinite(width / height)
 			&& Number.isSafeInteger(bufferWidth) && bufferWidth > 0
 			&& Number.isSafeInteger(bufferHeight) && bufferHeight > 0)) return passes;
-		if (!eye || !(eye.y > sceneClearance && eye.z > sceneClearance)
+		const calibrated = displayWindow(config);
+		if (!eye || !((calibrated || eye.y > sceneClearance) && eye.z > sceneClearance)
 			|| ![eye.x, eye.y, eye.z].every(v => Number.isFinite(v) && Math.abs(v) <= 1500)) return passes;
 
 		cssWidth = width;
@@ -341,15 +596,30 @@ export function createProjection() {
 		rows = bufferHeight;
 		const { mode, widthMm, heightMm, angle, hinge, stripMm } = { ...defaults, ...config };
 		if (mode === 'flat') {
+			if (calibrated && !validDimensions(widthMm, heightMm)) return passes;
 			upper.layers.enable(floorLayer);
-			const seat = framing?.kind === 'beams' ? neutral : undefined;
-			if (framing?.points?.length && portraits[framing.kind] && framing.bottom - framing.top > 24) {
-				portrait(upper, eye, scratch, framing, width, height, seat);
-			} else {
-				preview(upper, eye, width / height, scratch);
-				seat?.copy(defaultEye()).sub(center).multiplyScalar(.5).clampLength(120,300).add(center);
+			const seat = calibrated || framing?.kind === 'beams' || framing?.kind === 'ribbon' ? neutral : undefined;
+			const viewingDistance = calibrated ? config.eyeZ ?? defaults.eyeZ : undefined;
+			const framed = framing?.points?.length && portraits[framing.kind] && framing.bottom - framing.top > 24;
+			const pass = { camera: upper, x: 0, y: 0, width: bufferWidth, height: rows, seat,
+				safeTop: framed ? 1 - 2 * framing.top / height : 1,
+				safeBottom: framed ? 1 - 2 * framing.bottom / height : -1 };
+			passes.push(pass);
+			if (framed && calibrated && config.tabletop) {
+				const size = { widthMm, heightMm }, opening = clearOpening(size, framing, height);
+				windowCamera(pass, eye, size, windowStage(stage, inner, framing, opening, viewingDistance), opening, viewingDistance, scratch, framing.land);
+				if (framing.airspace) framing.airspace.captionScale = 1;
+				return passes;
 			}
-			passes.push({ camera: upper, x: 0, y: 0, width: bufferWidth, height: rows, seat });
+			const view = calibrated ? studio : eye;
+			let distance;
+			if (framed) {
+				distance = portrait(upper, view, scratch, framing, width, height, seat, viewingDistance, bounds);
+			} else {
+				distance = preview(upper, view, width / height, scratch);
+				seat?.copy(studio).sub(center).multiplyScalar(.5).clampLength(120,300).add(center);
+			}
+			if (calibrated) windowView(pass, eye, widthMm, heightMm, distance, scratch, viewingDistance, framing, height);
 			return passes;
 		}
 		upper.layers.disable(floorLayer);
@@ -365,10 +635,7 @@ export function createProjection() {
 		const floorRows = rows - Math.round(rows * (hinge + halfGap / heightMm));
 		if (topRows < 1 || floorRows < 1) return passes;
 		const rotation = (90 - angle) * Math.PI / 180;
-		const radius = config.auto && angle >= 90 && angle <= 150 && config.bendRadius > 0 && config.bendRadius <= 12
-			? config.bendRadius : 0;
-		const beta = (180 - angle) * Math.PI / 360;
-		const extension = radius ? radius * (Math.tan(beta) - beta) : 0;
+		const { radius, beta, extension } = paneBend(config, angle);
 		const start = halfGap + extension;
 		const top = upperMm + extension;
 		const floor = lowerMm + extension;
@@ -384,11 +651,12 @@ export function createProjection() {
 		const topStart = start + (wallArc?.[3] ?? 0);
 		const floorStart = start + (floorArc?.[3] ?? 0);
 		const upperWidth = widthMm * span(wallArc), lowerWidth = widthMm * span(floorArc);
-		if (!panel(upper, eye, rotation, upperWidth, topStart, top)
-			|| !panel(lower, eye, -Math.PI / 2, lowerWidth, -floor, -floorStart)) return passes;
+		const { growth = 1 } = eye, unitsPerMm = 1 / growth;
+		if (!panel(upper, eye, unitsPerMm, rotation, upperWidth, topStart, top)
+			|| !panel(lower, eye, unitsPerMm, -Math.PI / 2, lowerWidth, -floor, -floorStart)) return passes;
 		passes.push(
-			{ camera: upper, arc: wallArc, halfWidthMm: upperWidth / 2, nearMm: topStart, farMm: top, x: 0, y: rows - topRows, width: bufferWidth, height: topRows },
-			{ camera: lower, arc: floorArc, halfWidthMm: lowerWidth / 2, nearMm: floorStart, farMm: floor, x: 0, y: 0, width: bufferWidth, height: floorRows },
+			{ camera: upper, growth, unitsPerMm, arc: wallArc, widthMm, heightMm, halfWidthMm: upperWidth / 2, nearMm: topStart, farMm: top, x: 0, y: rows - topRows, width: bufferWidth, height: topRows },
+			{ camera: lower, growth, unitsPerMm, arc: floorArc, widthMm, heightMm, halfWidthMm: lowerWidth / 2, nearMm: floorStart, farMm: floor, x: 0, y: 0, width: bufferWidth, height: floorRows },
 		);
 		return passes;
 	}
@@ -420,6 +688,94 @@ export function createProjection() {
 			?? hits.find(hit => (hit.distance <= frameDistance || hit.object.material?.depthTest === false) && visible(hit)) ?? null;
 	}
 
+	const center = new Vector3(), pixel = new Vector3();
+	const instance = new Matrix4(), anchor = new Vector3();
+
+	function nearby(x, y, objects, targets, frame) {
+		if (!aim(x,y,frame)) return null;
+		const views=frame?.passes ?? passes;
+		const height=frame?.rows ?? rows;
+		const glass=views.length===2 ? views[0] : null;
+		const dx=glass ? glass.widthMm/cssWidth : 1;
+		const dy=glass ? glass.heightMm/cssHeight : 1;
+		const reach=glass ? 3 : 20;
+		const quantization=1e-6;
+		function printed() {
+			const labels=[];
+			for (const mesh of targets.keys()) mesh.touchRaycast?.(raycaster,labels);
+			return labels.filter(visible).sort((a,b)=>a.distance-b.distance)[0];
+		}
+		const marker=printed();
+		if (marker) return marker;
+		const candidates=[];
+		function project(mesh,index,local) {
+			center.copy(local);
+			if (index!=null) {
+				instance.fromArray(mesh.instanceMatrix.array,index*16);
+				center.applyMatrix4(instance);
+			}
+			center.applyMatrix4(mesh.matrixWorld);
+			let exposed=false, nearest;
+			for (const pass of views) {
+				pixel.copy(center).project(pass.camera);
+				if (Math.abs(pixel.z)>1 || Math.abs(pixel.y)>1) continue;
+				onGlass(pass,pixel);
+				if (Math.abs(pixel.x)>1 || Math.abs(pixel.y)>1) continue;
+				exposed=true;
+				const sx=(pixel.x+1)*cssWidth*.5;
+				const sy=(1-(pass.y+(pixel.y+1)*pass.height*.5)/height)*cssHeight;
+				const distance=Math.hypot((sx-x)*dx,(sy-y)*dy);
+				if (distance<=reach+quantization && (!nearest || distance<nearest.distance))
+					nearest={sx,sy,distance,mesh,index};
+			}
+			return nearest ?? (exposed ? null : undefined);
+		}
+		function visibleAt(candidate) {
+			const {sx,sy,mesh,index}=candidate;
+			const hit=pick(sx,sy,objects,frame) ?? (mesh.touchRaycast && printed());
+			return hit?.object===mesh && hit.instanceId===index ? hit : null;
+		}
+		function exposedPart(mesh,index) {
+			let closest, hit;
+			for (const point of mesh.geometry.userData.touchPoints ?? []) {
+				const part=project(mesh,index,point);
+				if (!part || (closest && closest.distance<=part.distance)) continue;
+				const visible=visibleAt(part);
+				if (visible) {
+					closest=part;
+					hit=visible;
+				}
+			}
+			if (closest) candidates.push({...closest,hit});
+		}
+		for (const mesh of targets.keys()) {
+			const level=mesh.userData.touchCenter;
+			if (level==null || !mesh.visible) continue;
+			const count=mesh.isInstancedMesh ? mesh.count : 1;
+			for (let i=0;i<count;i++) {
+				const index=mesh.isInstancedMesh ? i : undefined;
+				const origin=project(mesh,index,anchor.set(0,level,0));
+				if (origin) candidates.push(origin);
+				else if (origin===undefined) exposedPart(mesh,index);
+			}
+		}
+		const order=c=>c.mesh.userData.cells?.[c.index]?.col ?? Infinity;
+		while(candidates.length) {
+			const first=Math.min(...candidates.map(c=>c.distance));
+			let best;
+			for (const c of candidates) {
+				if (c.distance>first+quantization) continue;
+				if (!best || order(c)<order(best) || (order(c)===order(best) && c.distance<best.distance)) best=c;
+			}
+			if (best.hit) return best.hit;
+			const hit=visibleAt(best);
+			if (hit) return hit;
+			candidates.splice(candidates.indexOf(best),1);
+			exposedPart(best.mesh,best.index);
+		}
+		return null;
+	}
+
 	function cursor(x, y, anchor) {
 		const ray = aim(x, y);
 		if (!ray) return null;
@@ -429,5 +785,5 @@ export function createProjection() {
 		return ray.at(normal.lengthSq() / along, new Vector3());
 	}
 
-	return { update, pick, cursor };
+	return { update, pick, nearby, cursor };
 }

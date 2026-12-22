@@ -12,7 +12,7 @@ struct LandscapeStyle: Decodable, Hashable {
     let attributes: [LandscapeAttribute]
     let blend: String
     let depthTest: Bool
-    let depthWrite: Bool
+    let writesDepth: Bool
     let depthFunc: Int
     let primitive: String
     var volume = false
@@ -20,7 +20,7 @@ struct LandscapeStyle: Decodable, Hashable {
 
 extension LandscapeStyle {
     private enum CodingKeys: CodingKey {
-        case key, attributes, blend, depthTest, depthWrite, depthFunc, primitive, volume
+        case key, attributes, blend, depthTest, writesDepth, depthFunc, primitive, volume
     }
 
     init(from decoder: any Decoder) throws {
@@ -29,7 +29,7 @@ extension LandscapeStyle {
         attributes = try values.decode([LandscapeAttribute].self, forKey: .attributes)
         blend = try values.decode(String.self, forKey: .blend)
         depthTest = try values.decode(Bool.self, forKey: .depthTest)
-        depthWrite = try values.decode(Bool.self, forKey: .depthWrite)
+        writesDepth = try values.decode(Bool.self, forKey: .writesDepth)
         depthFunc = try values.decodeIfPresent(Int.self, forKey: .depthFunc) ?? 3
         primitive = try values.decode(String.self, forKey: .primitive)
         volume = try values.decodeIfPresent(Bool.self, forKey: .volume) ?? false
@@ -54,6 +54,7 @@ final class LandscapePipelines {
         let blend: String
         let topology: MTLPrimitiveTopologyClass
         let volume: Bool
+        let writesDepth: Bool
         var samples = 1
     }
 
@@ -66,7 +67,8 @@ final class LandscapePipelines {
         .never, .always, .less, .lessEqual, .equal, .greaterEqual, .greater, .notEqual
     ]
 
-    private let compiler: any MTL4Compiler
+    private let device: any MTLDevice
+    private var compiler: (any MTL4Compiler)?
     private let library: any MTLLibrary
     private(set) var prepared: [LandscapeStyle: LandscapePipeline]
     private var states: [RenderKey: any MTLRenderPipelineState] = [:]
@@ -76,9 +78,9 @@ final class LandscapePipelines {
 
     init(device: any MTLDevice, library: any MTLLibrary, samples: Int = 1,
          prepared: [LandscapeStyle: LandscapePipeline] = [:]) throws {
+        self.device = device
         self.prepared = prepared
         self.samples = [2, 4].contains(samples) && device.supportsTextureSampleCount(samples) ? samples : 1
-        compiler = try device.makeCompiler(descriptor: MTL4CompilerDescriptor())
         self.library = library
     }
 
@@ -100,10 +102,10 @@ final class LandscapePipelines {
         guard Self.comparisons.indices.contains(descriptor.depthFunc) else {
             throw Failure.depthFunc(descriptor.depthFunc)
         }
-        let render = RenderKey(key: descriptor.key, attributes: descriptor.attributes,
-                               blend: descriptor.blend, topology: topology, volume: descriptor.volume)
         let depth = DepthKey(compare: descriptor.depthTest ? Self.comparisons[descriptor.depthFunc] : .always,
-                             write: descriptor.depthTest && descriptor.depthWrite)
+                             write: descriptor.writesDepth)
+        let render = RenderKey(key: descriptor.key, attributes: descriptor.attributes, blend: descriptor.blend,
+                               topology: topology, volume: descriptor.volume, writesDepth: depth.write)
         var multisample = render
         multisample.samples = samples
         return try LandscapePipeline(state: renderState(render),
@@ -116,7 +118,7 @@ final class LandscapePipelines {
         let descriptor = MTLDepthStencilDescriptor()
         descriptor.depthCompareFunction = key.compare
         descriptor.isDepthWriteEnabled = key.write
-        guard let state = compiler.device.makeDepthStencilState(descriptor: descriptor) else {
+        guard let state = device.makeDepthStencilState(descriptor: descriptor) else {
             throw Failure.depthState
         }
         depths[key] = state
@@ -145,9 +147,19 @@ final class LandscapePipelines {
             color.destinationAlphaBlendFactor = additive || key.volume ? .one : .oneMinusSourceAlpha
         default: throw Failure.blend(key.blend)
         }
-        let state = try compiler.makeRenderPipelineState(descriptor: descriptor, compilerTaskOptions: nil)
+        let readableDepth: MTL4RenderPipelineColorAttachmentDescriptor = descriptor.colorAttachments[1]
+        readableDepth.pixelFormat = .r32Float
+        readableDepth.writeMask = key.writesDepth ? .red : []
+        let state = try activeCompiler().makeRenderPipelineState(descriptor: descriptor, compilerTaskOptions: nil)
         states[key] = state
         return state
+    }
+
+    private func activeCompiler() throws -> any MTL4Compiler {
+        if let compiler { return compiler }
+        let created = try device.makeCompiler(descriptor: MTL4CompilerDescriptor())
+        compiler = created
+        return created
     }
 
     private func function(_ name: String) -> MTL4LibraryFunctionDescriptor {

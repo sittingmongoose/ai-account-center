@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { Group } from 'three';
+import { gunzipSync } from 'node:zlib';
+import { BoxGeometry, Group, Mesh, MeshBasicMaterial } from 'three';
 import { compileProgram } from '../../scripts/hologram/metal/compile.mjs';
-import { shaderPair } from '../../scripts/hologram/metal/shaders-glsl.mjs';
+import { depthEntry, shaderPair } from '../../scripts/hologram/metal/shaders-glsl.mjs';
 import { programLayout, stageSource } from '../../scripts/hologram/metal/shaders-metal.mjs';
 import { atlantic } from '../hologram/worlds/atlantic.js';
 import * as horizon from '../hologram/worlds/farm-horizon-light.js';
+import { squallVolume } from '../hologram/worlds/squall-volume.js';
 import { finishMaterial } from '../hologram/worlds/sculpture.js';
 import { volcanoEruption } from '../hologram/worlds/volcano-eruption.js';
+import { volcanoPlume } from '../hologram/worlds/volcano-plume.js';
+import { drawStyle, writesDepth } from '../../ios-app/Renderer/programs.js';
 
 test('the same names get the same slots even when stage declarations are reordered', () => {
   const { vert, frag } = shaderPair({
@@ -22,6 +27,26 @@ test('the same names get the same slots even when stage declarations are reorder
   assert.ok(frag.includes('layout(set=1,binding=2) uniform sampler3D z;'));
 });
 
+test('Metal maps screen-space pixels from the upper left for every shifted cloud step', () => {
+  const { geometry, material } = squallVolume({});
+  const root = new Group(), releases = [];
+  volcanoPlume({ root, release: fn => releases.push(fn) }, {});
+  for (const [cloud, before, after] of [
+    [material, /cell = mod\(floor\(gl_FragCoord\.xy\),2\.\)/, /cell = mod\(floor\(vec2\(gl_FragCoord\.x, aacViewportHeight - gl_FragCoord\.y\)\),2\.\)/],
+    [root.children[0].material, /pixel=uvec2\(gl_FragCoord\.xy\)/, /pixel=uvec2\(vec2\(gl_FragCoord\.x, aacViewportHeight - gl_FragCoord\.y\)\)/],
+  ]) {
+    const { vert, frag } = shaderPair(cloud);
+    assert.match(cloud.fragmentShader, before);
+    assert.equal(frag.match(/uniform float aacViewportHeight;/g)?.length, 1);
+    assert.match(frag, after);
+    assert.doesNotMatch(frag, /gl_FragCoord\.xy/);
+    assert.doesNotMatch(vert, /aacViewportHeight/);
+  }
+  for (const release of releases) release();
+  geometry.dispose();
+  material.dispose();
+});
+
 test('street and snow materials keep distinct Three defines and instancing inputs', () => {
   const street = shaderPair({ ...finishMaterial({}, 'STREET'), instanced: true, instanceColor: true });
   const snow = shaderPair(finishMaterial({}, 'SNOW'));
@@ -30,7 +55,9 @@ test('street and snow materials keep distinct Three defines and instancing input
   assert.match(street.vert, /in vec3 instanceColor;/);
   assert.match(street.vert, /uniform vec3 cameraPosition;/);
   assert.match(street.frag, /#define STREET 1/);
-  assert.match(street.frag, /aacViewportHeight - gl_FragCoord.y/);
+  assert.match(street.vert, /opacity=1\.-smoothstep\([^;]*coverDistance\(p\.xz\)\.x\)/);
+  assert.match(street.frag, /rgb=mix\([^;]*rgb,opacity\);/);
+  assert.doesNotMatch(street.frag, /aacViewportHeight|gl_FragCoord\.xy|discard;/);
   assert.match(snow.vert, /#define SNOW 1/);
   assert.doesNotMatch(snow.vert, /#define STREET|in mat4 instanceMatrix;/);
   assert.doesNotMatch(street.frag, /#include/);
@@ -55,8 +82,9 @@ test('the Atlantic mirror flips only the render target, preserving offsets on it
   assert.doesNotMatch(frag,/textureLod\((trade|polar|sky),/);
   assert.match(frag,/dFdx\(skyUV\).*dFdy\(skyUV\)/);
   for (const channels of ['xz','yz']) {
-    assert.ok(frag.includes(`textureGrad(sky,uv.${channels},dx.${channels},dy.${channels})`));
+    assert.ok(frag.includes(`overhead(sky,uv.${channels},dx.${channels},dy.${channels})`));
   }
+  assert.equal(frag.match(/textureGrad\(painting,at(?:\+vec2\(\.5,0\.\))?,dx,dy\)/g).length,2);
 });
 
 test('native points, vertical derivatives and explicit fragment depth survive conversion', () => {
@@ -118,4 +146,83 @@ test('empty constants emitted by shader conversion survive only when referenced'
   const result = stageSource(msl, 'frag', 'source');
   assert.doesNotMatch(result, /_14 =/);
   assert.match(result, /constant float3 _141 =/);
+});
+
+const surface = (fragmentShader, writesDepth, key = 'p5') => compileProgram({ key, vertexShader: 'void main() { gl_Position = vec4(position, 1.); }',
+  fragmentShader, defines: {}, instanced: false, instanceColor: false, writesDepth });
+const fragmentOut = source => source.slice(source.indexOf('struct p5_f_out'), source.indexOf('};', source.indexOf('struct p5_f_out')));
+
+test('only depth-writing programs declare the readable depth, written after their own main even when a macro renames it', () => {
+  const renamed = '#define main inner\nvoid main() { gl_FragColor = vec4(.25); }\n#undef main\nvoid main() { inner(); if (gl_FragCoord.x > 1e9) return; }';
+  const writer = surface(renamed, true);
+  assert.match(fragmentOut(writer.source), /float4 aacDepth \[\[color\(1\)\]\];/);
+  assert.match(writer.source, /out\.aacDepth = float4\(gl_FragCoord\.z\);/);
+  assert.match(writer.source, /out\.aacColor = float4\(0\.25\)/);
+  assert.equal(writer.readableDepth, true, 'the layout records the compiled readable depth output');
+  const plain = surface(renamed, false);
+  assert.doesNotMatch(plain.source, /aacDepth|color\(1\)/);
+  assert.equal(plain.readableDepth, false);
+  const explicit = surface('void main() { gl_FragColor = vec4(1.); gl_FragDepth = .5; }', true);
+  assert.match(explicit.source, /out\.aacDepth = float4\(out\.gl_FragDepth\);/);
+  const farm = compileProgram({ key: 'p6', vertexShader: horizon.vertexShader, fragmentShader: horizon.fragmentShader, defines: {},
+    instanced: false, instanceColor: false, writesDepth: true }).source;
+  assert.match(farm, /out\.aacDepth = float4\(out\.gl_FragDepth\);/);
+});
+
+test('a draw writes the readable depth exactly when it writes the depth buffer', () => {
+  for (const [depthTest, depthWrite, written] of [[true, true, true], [true, false, false], [false, true, false], [false, false, false]]) {
+    assert.equal(writesDepth({ depthTest, depthWrite }), written, `depthTest ${depthTest} depthWrite ${depthWrite}`);
+  }
+});
+
+test('a draw style carries the one depth-write decision and refuses a depth writer whose program has no readable depth output', () => {
+  const layout = readableDepth => ({ attributes: [{ name: 'position', location: 0, size: 3 }], readableDepth });
+  for (const [depthTest, depthWrite] of [[true, true], [true, false], [false, true], [false, false]]) {
+    const mesh = new Mesh(new BoxGeometry(), new MeshBasicMaterial({ depthTest, depthWrite }));
+    const style = drawStyle(mesh, layout(true)), written = writesDepth(mesh.material);
+    assert.equal(style.writesDepth, written, `depthTest ${depthTest} depthWrite ${depthWrite}`);
+    assert.equal(style.depthTest, depthTest);
+    assert.equal('depthWrite' in style, false, 'the style holds no second depth-write input');
+    if (written) assert.throws(() => drawStyle(mesh, layout(false)), /Depth writer without readable depth/);
+    else assert.deepEqual(drawStyle(mesh, layout(false)), style);
+  }
+});
+
+test('every baked depth-writing style draws with a fragment that outputs the readable depth, as each layout records', () => {
+  const { layouts, styles, metal } = JSON.parse(gunzipSync(readFileSync(new URL('../../ios-app/Renderer/Landscapes.gz', import.meta.url))));
+  const outputs = key => {
+    const start = metal.indexOf(`struct ${key}_f_out`);
+    return start < 0 ? '' : metal.slice(start, metal.indexOf('};', start));
+  };
+  for (const [key, { readableDepth }] of Object.entries(layouts)) {
+    assert.equal(readableDepth, outputs(key).includes('[[color(1)]]'), `${key} layout matches its Metal output`);
+  }
+  const writers = styles.filter(style => style.writesDepth);
+  assert.ok(writers.length > 0 && writers.length < styles.length, `${writers.length} of ${styles.length} styles write depth`);
+  for (const style of writers) assert.ok(layouts[style.key].readableDepth, `${style.key} writes depth with a readable depth output`);
+  assert.ok(styles.every(style => !('depthWrite' in style)));
+});
+
+test('the depth entry wraps exactly one preprocessed main and refuses anything else', () => {
+  assert.equal(depthEntry('void main(void) { x(); }'), 'void aacMain() { x(); }\nvoid main() { aacMain(); aacDepth = vec4(gl_FragCoord.z); }\n');
+  assert.match(depthEntry('void main() { gl_FragDepth = .5; }'), /aacDepth = vec4\(gl_FragDepth\);/);
+  assert.throws(() => depthEntry('void inner() {}'), /one fragment entry point, found 0/);
+  assert.throws(() => depthEntry('void main() {}\nvoid main() {}'), /one fragment entry point, found 2/);
+});
+
+test('the plume reads the readable depth as its framebuffer input and keeps no depth sampler', () => {
+  const root = new Group();
+  volcanoPlume({ root, release: () => {} }, {});
+  for (const name of ['Eastern steam', 'Eruption column']) {
+    const { material } = root.getObjectByName(name);
+    const { frag } = shaderPair(material);
+    assert.doesNotMatch(frag, /sampler2D sceneDepth|aacDepth/);
+    assert.match(frag, /layout\(input_attachment_index=1,set=2,binding=0\) uniform subpassInput aacScene;/);
+    assert.match(frag, /surfaceEnd\(entry,ray,subpassLoad\(aacScene\)\.r\)/);
+    const { source } = compileProgram({ ...material, key: 'p7', defines: material.defines, instanced: false, instanceColor: false, writesDepth: false });
+    assert.match(source, /float4 aacScene \[\[color\(1\)\]\]/);
+    assert.doesNotMatch(source, /sceneDepth|aacDepth/);
+  }
+  assert.throws(() => shaderPair({ vertexShader: 'void main() {}', fragmentShader: 'uniform sampler2D sceneDepth;\nvoid main() { gl_FragColor = texture(sceneDepth, vec2(.5)); }' }),
+    /sceneDepth is read only as texelFetch/);
 });

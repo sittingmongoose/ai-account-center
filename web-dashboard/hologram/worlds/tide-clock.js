@@ -46,10 +46,10 @@ const finish=`
     float highlightClock=fract(seconds/12.);
     float shimmer=abs(fract(dial/24.-highlightClock+.5)-.5);
     tint+=vec3(.19,.57,.81)*trim*max(0.,1.-shimmer*13.)*(.22+tick);
+    float soft=max(fwidth(hour),.004);
     if(surface.z>.25) {
       float band=abs(across);
       float outside=smoothstep(.68,1.03,band);
-      float soft=max(fwidth(hour),.004);
       float inset=1.-smoothstep(.176,.21+soft,hour);
       float slash=abs(hour-.36);
       float marks=(1.-smoothstep(.009,.026+soft,slash))*(1.-smoothstep(.03,.54,band));

@@ -1,6 +1,10 @@
 import { servicePeriod, brakingAt, openingAt, closingAt, departingAt } from './metro-clock.js';
+import { platform } from './metro-layout.js';
 import { artwork } from './artwork.js';
 import { scenery } from './scenery.js';
+import { southConcourse } from './skyline-arcade.js';
+import { displayWindow } from '../eye.js';
+import { wind } from './skyline-shelter.js';
 import * as THREE from 'three';
 
 const approach = -12.6;
@@ -21,9 +25,29 @@ function route(s, x = 0, y = 0) {
     return [(first ? -33 + dx : -31.4 - dx) + x * Math.cos(a), y,
       (first ? approach + dz : 3.4 - dz) - x * Math.sin(a)];
   }
-  if (s >= end) return [-43 - (s - end), y, 15 + x];
+  if (s >= end) return [platform.x - (s - end), y, platform.z + x];
   const a = (s - bend) / radius;
-  return [-43 + (radius + x) * Math.cos(a), y, 3.4 + (radius + x) * Math.sin(a)];
+  return [platform.x + (radius + x) * Math.cos(a), y, 3.4 + (radius + x) * Math.sin(a)];
+}
+
+const curves = [
+  [approach, approach + half, easement],
+  [approach + half, bend, easement],
+  [bend, end, radius],
+];
+
+function railJoints(start, stop) {
+  const joints = [];
+  for (const [from, to, r] of curves) {
+    const first = Math.max(start, from), last = Math.min(stop, to);
+    if (last <= first) continue;
+    const length = last - first;
+    const count = Math.ceil(length / (.45 * Math.sqrt(r / radius)));
+    if (first > start) joints.push(first);
+    for (let i = 1; i < count; i++) joints.push(first + length * i / count);
+  }
+  if (start < end && stop > end) joints.push(end);
+  return joints;
 }
 
 function batch(track = false) {
@@ -32,20 +56,22 @@ function batch(track = false) {
   function ring(points, z) {
     return points.map(([x, y]) => track ? route(z, x, y) : [x, y, z]);
   }
-  function face(vertices, tint, glow) {
+  function face(vertices, tint, glow = 0, panels) {
     const start = positions.length / 3;
     color.set(tint);
-    for (const p of vertices) {
-      positions.push(...p);
-      finishes.push(color.r, color.g, color.b, glow);
+    for (let i = 0; i < vertices.length; i++) {
+      positions.push(...vertices[i]);
+      if (panels) finishes.push(...panels[i], glow);
+      else finishes.push(color.r, color.g, color.b, Array.isArray(glow) ? glow[i] : glow);
     }
     for (let i = 2; i < vertices.length; i++) indices.push(start, start + i - 1, start + i);
   }
-  function loft(rings, tint, glow = 0, openSides = false) {
+  function loft(rings, tint, glow = 0, {openSides, buried} = {}) {
     face([...rings[0]].reverse(), tint, glow);
     for (let n = 1; n < rings.length; n++) {
       const a = rings[n - 1], b = rings[n];
       for (let i = 0; i < a.length; i++) {
+        if (i === buried) continue;
         if (openSides && n === 2 && (i === 2 || i === 9)) continue;
         const j = (i + 1) % a.length;
         face([a[i], a[j], b[j], b[i]], tint, glow);
@@ -53,15 +79,15 @@ function batch(track = false) {
     }
     face(rings.at(-1), tint, glow);
   }
-  function box(x, y, z, w, h, d, tint, glow = 0) {
+  function box(x, y, z, w, h, d, tint, glow = 0, buried) {
     const points = [[x-w/2,y-h/2],[x+w/2,y-h/2],[x+w/2,y+h/2],[x-w/2,y+h/2]];
     const start = z - d/2, stop = z + d/2;
     const rings = [ring(points, start)];
     if (track && stop > approach && start < end) {
-      for (let s = Math.max(start + .45, approach); s < stop - .001; s += .45) rings.push(ring(points, s));
+      for (const s of railJoints(start, stop)) rings.push(ring(points, s));
     }
     rings.push(ring(points, stop));
-    loft(rings, tint, glow);
+    loft(rings, tint, glow, {buried});
   }
   function geometry() {
     const g = new THREE.BufferGeometry();
@@ -76,8 +102,9 @@ function batch(track = false) {
 
 function viaduct() {
   const { ring, loft, box, geometry } = batch(true);
-  const span = (x, y, w, h, tint, glow) => box(x, y, (end-20)/2, w, h, end+20, tint, glow);
-  span(0, 3.97, 3.78, .44, stone);
+  const bottom = 0, top = 2;
+  const span = (x, y, w, h, tint, glow, buried) => box(x, y, (end-20)/2, w, h, end+20, tint, glow, buried);
+  span(0, 3.97, 3.78, .44, stone, 0, top);
   span(0, 4.21, 3.84, .055, steel);
   for (const s of [-12, -6, 0, 5.95, end-.92]) {
     box(s > 10 ? .32 : 0, .22, s, 1.88, .44, 1.34, stone);
@@ -88,21 +115,21 @@ function viaduct() {
   }
   for (let s = -19.7; s < end-.12; s += .43) {
     box(0, 4.31, s, 2.02, .14, .21, iron);
-    for (const side of [-1,1]) box(side*.54, 4.406, s, .32, .058, .17, steel);
+    for (const side of [-1,1]) box(side*.54, 4.406, s, .32, .058, .17, steel, 0, bottom);
   }
   for (const side of [-1,1]) {
     const rail = side*.54;
-    span(rail, 4.49, .06, .14, iron);
+    span(rail, 4.49, .06, .14, iron, 0, top);
     span(rail, 4.58, .118, .07, silver, .12);
     span(side*1.55, 4.3, .64, .09, steel);
     span(side*1.83, 4.4, .11, .14, iron);
     span(side*1.85, 3.73, .14, .13, steel);
-    span(side*1.78, 3.42, .1, .57, iron);
+    span(side*1.78, 3.42, .1, .57, iron, 0, bottom);
     span(side*1.78, 3.13, .28, .08, steel);
     for (const y of [4.69,4.96,5.24]) span(side*1.83, y, .046, .052, y === 5.24 ? silver : steel);
     for (let s = -13.55; s < end-.04; s += 1.04) {
-      box(side*1.83,4.8,s,.066,.91,.066,steel);
-      box(side*1.83,3.43,s,.12,.56,.075,steel);
+      box(side*1.83,4.8,s,.066,.91,.066,steel, 0, bottom);
+      box(side*1.83,3.43,s,.12,.56,.075,steel, 0, bottom);
       if (Math.round((s+13.55)/1.04)%5 === 0) {
         box(side*1.83,4.52,s,.135,.075,.19,amber,2.6);
       }
@@ -157,7 +184,7 @@ function carriage(cab) {
   const sections = [shell(-2.25,.83,2.29),shell(-2.1,.95,2.39),shell(cab ? 1.42 : 2.1,.95,2.39)];
   if (cab) sections.push(shell(1.82,.91,2.25),shell(2.19,.83,1.85),shell(2.43,.7,1.28));
   else sections.push(shell(2.25,.83,2.29));
-  loft(sections,0x8494a7,0,true);
+  loft(sections,0x8494a7,0,{openSides:true});
   box(0,.44,0,1.78,.25,4.24,iron);
   box(0,.31,0,1.23,.32,1.75,steel);
   if (!cab) {
@@ -240,11 +267,14 @@ function carriage(cab) {
 function surface(head, dispatch, panes) {
   return new THREE.ShaderMaterial({
     uniforms: { pose: { value: null }, head: { value: head }, dispatch: {value:dispatch} },
-    transparent:panes,depthWrite:!panes,
+    transparent:panes,depthWrite:!panes,side:panes ? THREE.FrontSide : THREE.DoubleSide,
     vertexShader: `
       attribute vec4 finish;
       uniform mat4 pose;
-      uniform vec4 dispatch;
+      uniform vec4 dispatch,head;
+      ${wind}
+      ${artwork.night.recession}
+      ${artwork.station.motion}
       varying vec4 paint;
       varying vec3 district;
       varying vec3 eye;
@@ -252,13 +282,18 @@ function surface(head, dispatch, panes) {
       void main() {
         paint = finish;
         vec3 point=position;
+        bool city=finish.a<=metalwork;
         if(finish.a<=-10.) {
           point.x+=sign(point.x)*.049*smoothstep(0.,.11,dispatch.x);
           point.z+=(finish.a<=-20. ? .301 : -.301)*dispatch.x;
           paint.a=mod(-finish.a,10.);
+          city=false;
+        }else if(city) {
+          point=weathered(position,finish,head,dispatch.z);
+          if(finish.a>skylight)paint.a=metalwork-finish.a;
         }
         district = (pose * vec4(point,1.)).xyz;
-        vec4 p = modelViewMatrix * vec4(point,1.);
+        vec4 p = modelViewMatrix * vec4(city?ward(point):point,1.);
         eye = -p.xyz;
         n = normalMatrix * normal;
         gl_Position = projectionMatrix * p;
@@ -280,7 +315,8 @@ function surface(head, dispatch, panes) {
         float wet = smoothstep(.02,.23,paint.b);
         float sky = smoothstep(-.32,.86,R.y);
         float strip = pow(max(0.,dot(R,normalize(vec3(.43,.72,-.56)))),32.);
-        float grain = fract(52.982 * fract(dot(district.xyz,vec3(1.56,3.97,2.68))));
+        float speck = dot(district.xyz,vec3(1.56,3.97,2.68));
+        float grain = mix(fract(52.982 * fract(speck)),.5,smoothstep(.25,.5,52.982*fwidth(speck)));
         vec3 light = vec3(.16,.19,.24) + vec3(.43,.51,.67)*max(0.,N.y)
           + vec3(.38,.26,.18)*max(0.,N.x);
         vec3 c = paint.rgb*light*(.81+.31*grain);
@@ -294,7 +330,9 @@ function surface(head, dispatch, panes) {
         float tunnel=(1.-smoothstep(1.58,2.14,abs(district.x+33.)))*step(4.31,district.y)*step(district.y,7.64);
         c *= 1.-tunnel*.78*(1.-smoothstep(-16.,-12.,district.z));
         c += paint.rgb*max(0.,paint.a);
-        c=stationLight(c,paint,district,V,rim,dispatch);
+        vec2 pixel=max(vec2(.003),fwidth(paint.xy));
+        if(paint.a<skylight+.25) c=arcadeLight(paint,district,sky,rim,strip,dispatch.z,pixel,eye);
+        else c=stationLight(c,paint,district,V,rim,dispatch);
         float inside=(1.-smoothstep(1.23,1.53,abs(district.z-15.)))*step(4.35,district.y)*step(district.y,7.3);
         c *= mix(1.,smoothstep(-20.,-15.8,district.z),tunnel)*mix(1.,smoothstep(-74.6,-68.8,district.x),inside);
         if(district.z<-19.97 && district.y<8.68) {
@@ -306,7 +344,7 @@ function surface(head, dispatch, panes) {
           float window=smoothstep(.18,.27,fract(pane.x))*smoothstep(.29,.38,fract(pane.y));
           c=mix(masonry,vec3(.029,.072,.119)+vec3(1.,.49,.16)*lamp*.77,window*post);
         }
-        gl_FragColor = vec4(c,paint.a==-2.?.38+.42*rim:1.);
+        gl_FragColor = vec4(c,coated(paint,-2.)?.38+.42*rim:1.);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }
@@ -328,14 +366,23 @@ export function metro(kit) {
     line.add(mesh);
     return mesh;
   }
-  add(scenery('viaduct',viaduct));
+  const bridge=add(scenery('viaduct',viaduct));
   const coach = scenery('coach',()=>carriage(false));
   const cars = [add(scenery('engine',()=>carriage(true))), add(coach), add(coach), add(coach), add(coach)];
-  add(scenery('west-hall',()=>artwork.station.westHall(batch(true),end,false))).name='West Hall platforms';
-  add(scenery('west-roof',()=>artwork.station.westHall(batch(true),end,true)),true).name='West Hall glazing';
+  const platforms=add(scenery('west-hall',()=>artwork.station.westHall(batch(true),end,false)));
+  platforms.name='West Hall platforms';
+  platforms.userData.crosses=true;
+  kit.phase.ground=0;
+  const south=southConcourse(platforms.geometry);
+  kit.prepareView?.(() => {
+    const {config,closeup}=kit.phase;
+    platforms.geometry.setDrawRange(displayWindow(config) && !closeup ? south : 0,Infinity);
+  });
+  const glazing=add(scenery('west-roof',()=>artwork.station.westHall(batch(true),end,true)),true);
+  glazing.name='West Hall glazing';
   kit.animate(t => {
     line.visible = t > 0;
-    line.scale.y = THREE.MathUtils.smoothstep(t, 0, .76);
+    line.scale.y = Math.max(t, THREE.MathUtils.smoothstep(t, 0, .76));
   });
   kit.prepareView?.(() => kit.soundAt?.(0,cars[2],0,1,0));
   kit.tick(seconds => {
@@ -362,4 +409,5 @@ export function metro(kit) {
       }
     }
   });
+  return {line,fixed:[bridge,platforms,glazing]};
 }

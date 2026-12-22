@@ -1,11 +1,42 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { BoxGeometry, Group, Mesh, Vector3 } from 'three';
-import { coastInset, createProjection, defaultEye, defaults, fitScale, landscapeScale } from '../hologram/projection.js';
+import { coastInset, createProjection, defaultEye, defaults, fitScale, landscapeScale, projectedPan } from '../hologram/projection.js';
 
 const viewport = { width: 626.5, height: 889.25, bufferWidth: 1097, bufferHeight: 1557 };
 const duo = { ...defaults, mode: 'duo' };
 const eye = { x: 24, y: 240, z: 330 };
+
+test('Curved panel taps and audio pan agree without iterating the same curve at every bisection',()=>{
+	let iterations=0;
+	class Curve extends Float64Array {
+		[Symbol.iterator]() {
+			iterations++;
+			return super[Symbol.iterator]();
+		}
+	}
+	const projection=createProjection();
+	for(const angle of [107,128]) for(const x of [-90,85]) {
+		const config={...duo,auto:true,bendRadius:7.1,stripMm:0,hinge:.477,angle};
+		const passes=projection.update({...viewport,config,eye:{...eye,x}});
+		assert.equal(passes.length,2);
+		for(const [index,pane] of passes.entries()) {
+			assert.ok(pane.arc?.[1]>0);
+			pane.arc=new Curve(pane.arc);
+			for(const part of [.02,.6,1,3]) for(const pan of [-.82,.17,.87]) {
+				const fraction=part*pane.arc[1]/pane.arc[2];
+				const y=viewport.bufferHeight-pane.y-pane.height*(index?1-fraction:fraction);
+				const anchor=new Vector3(0,0,-1).unproject(pane.camera);
+				const source=projection.cursor((1+pan)*viewport.width/2,y*viewport.height/viewport.bufferHeight,anchor);
+				assert.ok(source);
+				const pixel=new Vector3();
+				assert.ok(Math.abs(projectedPan([pane],source,pixel)-pan)<1e-7);
+				assert.ok(Math.abs(pixel.y-(index?-1:1)*(2*fraction-1))<1e-7);
+			}
+		}
+	}
+	assert.equal(iterations,0,'Curved audio and tap projection created '+iterations+' array iterators');
+});
 
 test('the folded overview respects the dock while movement, inspection and spreading keep a consistent world scale', () => {
 	const chart = { kind: 'heat', heatView: 'dial' };

@@ -452,7 +452,7 @@ function heroShaderSwitch(){
   ).join('\n');
 }
 
-function drift(THREE,mapleColor,{random,instances,add,depth,uniforms,finish,atmosphere,perspective,tint,lights}){
+function drift(THREE,mapleColor,{random,instances,add,aloft,depth,uniforms,finish,atmosphere,perspective,tint,lights,rainLevel}){
   const {Vector3:V,Matrix4:M}=THREE;
   const leaf=new THREE.BufferGeometry();
   leaf.setAttribute('position',new THREE.Float32BufferAttribute([-1,.19,-1,0,0,-1,1,.13,-1,-1,.22,1,0,.09,1,1,.2,1],3));
@@ -468,7 +468,17 @@ function drift(THREE,mapleColor,{random,instances,add,depth,uniforms,finish,atmo
       varying float heroFlag;
       uniform float clock;
       uniform vec4 lights[5];
+      ${rainLevel}
       mat2 rot(float a){float c=cos(a),s=sin(a);return mat2(c,s,-s,c);}
+      vec4 falling(vec3 o,float time){
+        vec3 h=fract(o*.17);
+        float a=fract(o.x+o.z),wide=step(.5,a),side=step(.5,fract(o.y+o.x))*2.-1.;
+        float u=fract(h.y+time/(18.+10.*h.z)),t=min(u/.74,1.);
+        vec3 bough=vec3(12.+9.*a,15.+8.*h.z+8.*wide+68.*step(.75,a),-52.-22.*h.x*(1.-.7*wide));
+        float across=mix(bough.x-(7.+10.*h.z)*t,mix(bough.x,41.+2.*h.z,smoothstep(0.,.6,t))+3.5*smoothstep(.7,1.,t),wide);
+        float along=mix(bough.z-3.*t,mix(bough.z,24.+8.*h.y,smoothstep(0.,.8,t)),wide);
+        return vec4(side*across,mix(bough.y,.045,t*(.4+1.8*t-1.2*t*t)),along,u);
+      }
       void main(){
         coord=uv;
         vec3 o=instanceMatrix[3].xyz,q=position,d;
@@ -509,28 +519,30 @@ function drift(THREE,mapleColor,{random,instances,add,depth,uniforms,finish,atmo
           leafNormal=n;
           if(cameraPosition.y<0.) d*=smoothstep(0.,.65,air);
         }else if(o.y>1.){
-          vec3 h=fract(o*.17);float a=fract(o.x+o.z),b=fract(o.y+o.x),u=fract(h.y+clock/(18.+10.*h.z)),t=min(u/.74,1.),w=6.283;
+          vec3 h=fract(o*.17);float a=fract(o.x+o.z),wide=step(.5,a),w=6.283;
+          vec4 at=falling(o,clock);float u=at.w,t=min(u/.74,1.);o=at.xyz;
           air=1.-smoothstep(.67,.74,u);fade=1.-smoothstep(.92,1.,u);float sway=air*smoothstep(0.,.14,t);
-          float side=step(.5,b)*2.-1.;
-          o=vec3(side*(12.+9.*a),15.+8.*h.z,-52.-22.*h.x);
-          float rc=7.+10.*h.z;
-          o=vec3(o.x-side*rc*t,mix(o.y,.045,t*(.4+1.8*t-1.2*t*t)),o.z-3.*t);
           float gust=sin(.86*clock+.06*o.x+.08*o.z),ph=t*(9.+7.*a)+h.x*w+clock*(.55+.35*h.z),sp=sin(ph),cp=cos(ph);
           o.z+=(.7*sp+.35*gust)*sway;o.y=max(.045,o.y+.5*sp*cp*sway*(1.-t));
-          o.x=clamp(o.x+(1.2*cp+.8*gust)*sway,-22.,22.);
+          o.x=clamp(o.x+(1.2*cp+.8*gust)*sway,-22.-28.*wide,22.+28.*wide);
           float f=.28+.72*air,g=.18*gust;q.x*=.9+.2*a;q.y*=f;vec3 n=vec3(-.35*q.x*f,1.,0.);
           mat2 mz=rot((.85*sp+g)*sway),mx=rot(floor(max(0.,4.*a-1.5))*w*smoothstep(0.,.95,t)+(.4*cp+g)*sway),my=rot(h.x*w+t*(8.*a-4.)+.55*sway*cp);
           q.xy=mz*q.xy;n.xy=mz*n.xy;q.yz=mx*q.yz;n.yz=mx*n.yz;q.xz=my*q.xz;n.xz=my*n.xz;
-          d=q*((.72+.34*h.z)*smoothstep(0.,.06,u)*fade);leafNormal=n;
+          d=q*((.72+.34*h.z+.5*wide)*smoothstep(0.,.06,u)*fade);leafNormal=n;
           if(cameraPosition.y<0.) d*=smoothstep(0.,.65,air);
+          if(cameraPosition.y<0.) d*=1.-smoothstep(28.,34.,abs(o.x));
         }else{
+          vec3 plane=landing(o.xz);
+          o.y+=plane.x;
           q.y*=.22;d=mat3(instanceMatrix)*q*1.7;
+          d.y+=dot(d.xz,plane.yz);
+          leafNormal=normalize(vec3(-plane.y,1.,-plane.z));
           if(abs(abs(o.x)-38.1)<.39&&o.z>.39&&o.z<19.){
             float tr=fract((o.z-.39+clock*(1.17+.66*sin(4.2*o.x)))/18.61);wet=1.;
             o.z=.39+tr*18.61;o.x+=.14*sin(o.z*1.42+clock);o.y+=.019*sin(4.2*clock+o.z);
             d.xz=rot(1.36*sin(.89*o.z))*d.xz;d*=1.1*smoothstep(0.,.05,tr)*(1.-smoothstep(.96,1.,tr));
           }
-          if(cameraPosition.y<0.) d=vec3(0.);
+          if(cameraPosition.y<0.&&plane.x==0.) d=vec3(0.);
         }
         p=o+d;ink=instanceColor*(.45+.55*fade);state=vec2(air,wet);heroFlag=isHero;
         vec2 eave=vec2(abs(p.x)-mix(22.,47.5,smoothstep(-68.,10.,p.z)),p.y-12.);
@@ -582,10 +594,10 @@ function drift(THREE,mapleColor,{random,instances,add,depth,uniforms,finish,atmo
     `,
   });
   material.addEventListener('dispose',()=>leaves.dispose());
-  const heroColors=[.42,.52,.36,.62,.48,.58];
+  const heroColors=[.42,.52,.36,.62,.48,.58],airborne=HERO_LEAVES.length+10;
   const mesh=instances('kyoto-drift',leaf,material,486,scatter=>{
     for(let i=0;i<scatter.count;i++){
-      const hero=i<HERO_LEAVES.length,falling=i>=HERO_LEAVES.length&&i<HERO_LEAVES.length+10,afloat=i>=scatter.count-20;
+      const hero=i<HERO_LEAVES.length,falling=!hero&&i<airborne,afloat=i>=scatter.count-20;
       const underBough=!hero&&!falling&&!afloat&&i<76;
       const x=hero ? HERO_LEAVES[i][0] : afloat ? (i%2 ? -1 : 1)*(37.89+.42*random()) : underBough ? -34+random()*31 : (random()-.5)*79;
       const z=hero ? HERO_LEAVES[i][2] : falling ? -50-random()*28 : afloat ? .4+random()*18.5 : underBough ? -36+random()*32 : 5+random()*51+5*sin(x*.43);
@@ -601,6 +613,7 @@ function drift(THREE,mapleColor,{random,instances,add,depth,uniforms,finish,atmo
   });
   mesh.frustumCulled=false;
   add('Fallen and drifting momiji',mesh,true);
+  aloft('Momiji on the wind',mesh,airborne);
 }
 
 export function autumn(THREE,batch,env) {

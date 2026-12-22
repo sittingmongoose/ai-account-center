@@ -544,3 +544,17 @@ test('a large first movement acquires promptly without amplifying noise on the o
   r.emit({ x: 30, y: 0, z: 0, ageMs: 16 });
   assert.ok(r.sample(16).eye.x > 27);
 });
+
+test('capture time survives transport while release freshness and tap feedback keep the local clock', t => {
+  const r = bridge(t);
+  r.config.gestures = true;
+  r.motion.hands();
+  r.emit({});
+  for (const [index, gesture] of ['point','pinch','release'].entries()) {
+    r.advance(70);
+    r.emit({ gesture, x:.52, y:.44, ageMs:15+index*20, capturedAt:881242+index*50 });
+  }
+  assert.deepEqual(r.gestures.map(({data}) => [data.time,data.capturedAt]), [[2055,881242],[2105,881292],[2155,881342]]);
+  r.emit({gesture:'cancel',ageMs:425,capturedAt:881392});
+  assert.equal(r.gestures.length,3);
+});

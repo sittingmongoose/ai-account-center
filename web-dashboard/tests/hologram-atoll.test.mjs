@@ -6,16 +6,19 @@ import { polar, turn } from '../hologram/worlds/basalt.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { volcanic } from '../hologram/worlds/volcanic.js';
+import { tabletopRelief } from '../hologram/worlds/volcano-cone.js';
+import { calloutMargin } from '../hologram/worlds/lagoon-signs.js';
 
-function build(t,values=Array(8).fill(12.5)) {
+function build(t,values=Array(8).fill(12.5),selected=-1) {
   const root=new THREE.Group(), targets=new Map(), phase={enabled:true};
   const items=values.map((value,id)=>({value,id,text:String(value),label:'Model '+id,share:value+'%'}));
   const frames=[], ticks=[], views=[], cleanup=[];
   const kit={
-    root, phase, exhibit:{items,max:100}, selected:-1, style:'cinematic',
+    root, phase, exhibit:{items,max:100}, selected, style:'cinematic',
     animate:fn=>frames.push(fn), tick:fn=>ticks.push(fn), prepareView:fn=>views.push(fn),
     pick:(mesh,resolve)=>targets.set(mesh,resolve), release:fn=>cleanup.push(fn),
     color:()=>0x2dc0d3,
+    label:(text,width,height)=>new THREE.Mesh(new THREE.PlaneGeometry(width,height),new THREE.MeshBasicMaterial()),
   };
   volcanic(kit);
   t.after(()=>cleanup.forEach(fn=>fn()));
@@ -41,6 +44,7 @@ test('volcano, jungle, reef and water have separate geometry budgets and stay ou
     [60000,0,['Stratovolcano and lava deltas','Distant volcanic ridges']],
     [14000,10000,['Molten fountain','Spinning lava clots','Airborne cinders','Volcanic lightning','Ionized air']],
     [36,0,['Eruption column','Eastern steam','Western steam']],
+    [1000,0,['Drifting embers']],
     [24000,0,['Volcano sea stacks','Volcano coconut grove','Volcano shore break']],
     [30000,1000,['Cove limestone and sand','Cove rainforest','Cove stepped waterfalls','Cove waterfall spray']],
     [19000,0,['Cove coral gardens','Cove reef fish']],
@@ -58,7 +62,7 @@ test('volcano, jungle, reef and water have separate geometry budgets and stay ou
       for (const name of names) {
         const mesh=root.getObjectByName(name);
         const {geometry,material}=mesh;
-        const vertices=(geometry.index?.count ?? geometry.attributes.position.count)*(mesh.count ?? 1);
+        const vertices=(geometry.index?.count ?? geometry.attributes.position.count)*(mesh.count ?? geometry.instanceCount ?? 1);
         if (mesh.isPoints) points+=vertices;
         else triangles+=vertices/3;
         assert.ok(vertices>0 && !Array.isArray(material),name);
@@ -209,7 +213,10 @@ test('the seated cove has a deep crater with one stationary shoreline and a grou
   }
   phase.closeup=1;
   frame(1,0,true,eye);
-  for(const [i,n] of nodes.entries()) assert.ok(n.matrixWorld.equals(legacy[i]));
+  for(const [i,n] of nodes.entries()) {
+    assert.ok(n.matrixWorld.elements.every((v,j)=>Math.abs(v-fixed[i].elements[j])<1e-8));
+    assert.ok(!n.matrixWorld.equals(legacy[i]));
+  }
 });
 
 test('the seated summit rises in front of the upper glass with the shore and plume anchored through a lean',t=>{
@@ -311,31 +318,58 @@ test('a low seat fits windblown ash under the upper frame with the lightning sti
   }
 });
 
-test('the tabletop lifts the dial on fixed arches without lifting the island or an empty reading', t=>{
+test('the tabletop carries the dial, its arches and their water contacts along the seated sightline at no less than half the composed lift', t=>{
   const {frame,root,phase}=build(t);
   const dial=root.getObjectByName('Share dial');
   const arch=root.getObjectByName('Basalt springs');
   const summit=root.getObjectByName('Erupting summit');
-  const springs=root.getObjectByName('Cove surface').material.uniforms.springs;
+  const bay=root.getObjectByName('Crater Cove');
+  const water=root.getObjectByName('Cove surface').material.uniforms;
   for(const name of ['Cove surface','Cove shallows']){
     const {uniforms,fragmentShader}=root.getObjectByName(name).material;
     assert.equal(uniforms.rise,arch.material.uniforms.rise);
+    assert.equal(uniforms.circle,water.circle);
+    assert.match(fragmentShader,/uniform vec3 circle;/);
+    assert.doesNotMatch(fragmentShader,/vec2\(0\.,circle\.x\)/);
     assert.match(fragmentShader,/dialShadow\((bed|p\+g\*\.65),throughDial\)/);
   }
-  phase.config={tabletop:true,seat:{y:314,z:223}};
-  const eye={x:0,y:314,z:223};
-  let previous=0;
-  for (const time of [0,.14,.28,.52,.68,.83,1]) {
-    frame(time,0,true,eye);
-    const {x,y,z}=arch.material.uniforms.rise.value;
-    assert.ok(x>=previous && x<=25.8);
-    assert.equal(arch.visible,x>.01);
-    assert.ok(Math.abs(x*1.005-dial.position.y)<1e-8);
-    assert.ok(Math.abs(y*y+z*z-1)<1e-8);
-    assert.ok(Math.abs(x-springs.value*25.8)<1e-8);
-    previous=x;
+  const marks=[[15,0,0],[-11,2,9],[4,-1,-13]].map(p=>new THREE.Vector3(...p));
+  for(const seat of [{x:0,y:314,z:223},{x:-137,y:400,z:450}]) {
+    phase.config={tabletop:true,seat};
+    let previous=0;
+    for (const time of [0,.14,.28,.52,.68,.83,1]) {
+      frame(time,0,true,seat);
+      const {x,y,z}=arch.material.uniforms.rise.value;
+      assert.ok(x>=previous && x<=25.8+1e-9);
+      assert.equal(arch.visible,x>.01);
+      assert.ok(Math.abs(x*dial.scale.y-dial.position.y)<1e-8);
+      assert.ok(Math.abs(y*y+z*z-1)<1e-8);
+      assert.ok(arch.position.clone().setY(dial.position.y).distanceTo(dial.position)<1e-9);
+      assert.equal(arch.position.y,0);
+      assert.deepEqual(arch.scale.toArray(),dial.scale.toArray());
+      const footing=bay.worldToLocal(arch.getWorldPosition(new THREE.Vector3()));
+      assert.ok(Math.abs(footing.z-water.circle.value.x)<1e-9 && Math.abs(footing.x-water.circle.value.z)<1e-9);
+      assert.equal(water.circle.value.y,dial.scale.x);
+      previous=x;
+    }
+    const eye=new THREE.Vector3(seat.x,seat.y,seat.z);
+    const composed=new THREE.Object3D();
+    composed.position.set(0,25.8*1.005,3.15);
+    composed.scale.setScalar(1.005);
+    composed.quaternion.copy(dial.quaternion);
+    composed.updateMatrix();
+    const share=dial.position.y/(25.8*1.005);
+    assert.ok(share>=.5-1e-12 && share<=1);
+    for(const mark of marks) {
+      const shown=dial.localToWorld(mark.clone()).sub(eye);
+      const designed=mark.clone().applyMatrix4(composed.matrix).sub(eye);
+      assert.ok(shown.normalize().distanceTo(designed.normalize())<1e-9);
+      assert.ok(designed.length()<eye.distanceTo(dial.localToWorld(mark.clone())));
+    }
   }
-  assert.equal(previous,25.8);
+  const eye={x:0,y:314,z:223};
+  phase.config={tabletop:true,seat:eye};
+  frame(1,0,true,eye);
   const baseline=[arch,summit].map(node=>node.matrixWorld.clone());
   const marker=dial.localToWorld(new THREE.Vector3(15,0,0));
   for(let step=0;step<32;step++) {
@@ -345,21 +379,176 @@ test('the tabletop lifts the dial on fixed arches without lifting the island or 
       assert.ok(node.matrixWorld.elements.every((n,j)=>Math.abs(n-baseline[i].elements[j])<1e-8));
     }
     const rotated=dial.localToWorld(new THREE.Vector3(15,0,0));
-    assert.ok(Math.abs(rotated.distanceTo(marker)-30.15*Math.sin(angle/2))<1e-7);
+    assert.ok(Math.abs(rotated.distanceTo(marker)-30*dial.scale.x*Math.sin(angle/2))<1e-7);
   }
   phase.closeup=1;
   frame(1,0,true,eye);
   assert.equal(dial.position.y,0);
+  assert.equal(dial.scale.x,1.005);
   assert.equal(arch.visible,false);
   phase.closeup=0;
   frame(1);
-  assert.equal(springs.value,0);
+  assert.equal(water.springs.value,0);
   assert.equal(arch.visible,false);
+  assert.deepEqual(water.circle.value.toArray(),[5.5,1.02,0]);
   const empty=build(t,[0,0]);
   empty.phase.config=phase.config;
   empty.frame(1,0,true,eye);
   assert.equal(empty.root.getObjectByName('Basalt springs').visible,false);
   assert.equal(empty.root.getObjectByName('Share dial').position.y,0);
+});
+
+function islandSurface(root) {
+  const x0=-90,z0=-140,cell=.5,width=360,depth=400;
+  const top=new Float32Array(width*depth).fill(-Infinity);
+  const p=new THREE.Vector3();
+  root.getObjectByName('Crater Cove').traverse(mesh=>{
+    if(!mesh.isMesh||!mesh.layers.isEnabled(2)) return;
+    const {position,channel}=mesh.geometry.attributes,index=mesh.geometry.index;
+    const world=[];
+    for(let i=0;i<position.count;i++) {
+      p.fromBufferAttribute(position,i);
+      if(mesh.material.uniforms?.basin) tabletopRelief(p,p.x,p.y,p.z,channel.getZ(i));
+      world.push(p.clone().applyMatrix4(mesh.matrixWorld));
+    }
+    const corner=k=>world[index?index.getX(k):k];
+    for(let k=0;k<(index?index.count:position.count);k+=3) {
+      const a=corner(k),b=corner(k+1),c=corner(k+2);
+      const det=(b.z-c.z)*(a.x-c.x)+(c.x-b.x)*(a.z-c.z);
+      if(!det) continue;
+      for(let j=Math.max(0,Math.ceil((Math.min(a.z,b.z,c.z)-z0)/cell));j<=Math.min(depth-1,Math.floor((Math.max(a.z,b.z,c.z)-z0)/cell));j++)
+        for(let i=Math.max(0,Math.ceil((Math.min(a.x,b.x,c.x)-x0)/cell));i<=Math.min(width-1,Math.floor((Math.max(a.x,b.x,c.x)-x0)/cell));i++) {
+          const x=x0+i*cell,z=z0+j*cell;
+          const u=((b.z-c.z)*(x-c.x)+(c.x-b.x)*(z-c.z))/det,v=((c.z-a.z)*(x-c.x)+(a.x-c.x)*(z-c.z))/det;
+          if(u<0||v<0||u+v>1) continue;
+          top[j*width+i]=Math.max(top[j*width+i],u*a.y+v*b.y+(1-u-v)*c.y);
+        }
+    }
+  });
+  return q=>{
+    const i=Math.round((q.x-x0)/cell),j=Math.round((q.z-z0)/cell);
+    return i<0||j<0||i>=width||j>=depth?-Infinity:top[j*width+i];
+  };
+}
+
+function seatedParts(root) {
+  const dial=root.getObjectByName('Share dial');
+  const arch=root.getObjectByName('Basalt springs');
+  const waterY=root.getObjectByName('Cove surface').getWorldPosition(new THREE.Vector3()).y;
+  const p=new THREE.Vector3(),j=new THREE.Vector4(),relative=new THREE.Matrix4(),placed=new THREE.Matrix4();
+  return (designed=null)=>{
+    const signs=[],solid=[];
+    dial.traverseVisible(node=>{
+      const position=node.isMesh&&node.material.opacity>0&&node.geometry.attributes.position;
+      if(!position) return;
+      relative.copy(dial.matrixWorld).invert().multiply(node.matrixWorld);
+      placed.copy(designed?designed.dial:dial.matrixWorld).multiply(relative);
+      for(let i=0;i<position.count;i++) (node.material.depthTest===false?signs:solid).push(p.fromBufferAttribute(position,i).applyMatrix4(placed).clone());
+    });
+    const callouts=dial.getObjectByName('Lagoon callouts');
+    if(!designed&&callouts?.visible&&callouts.material.uniforms.opacity.value>0) for(const panel of callouts.material.uniforms.panels.value) {
+      if(panel.z<=0) continue;
+      for(const [u,v] of [[-1,-1],[1,-1],[-1,1],[1,1]])
+        signs.push(callouts.localToWorld(new THREE.Vector3(panel.x+u*(panel.z+calloutMargin),panel.y+v*(panel.w+calloutMargin),0)));
+    }
+    if(arch.visible) {
+      const {position,joint}=arch.geometry.attributes,r=designed?designed.rise:arch.material.uniforms.rise.value;
+      for(let i=0;i<position.count;i++) {
+        p.fromBufferAttribute(position,i);
+        j.fromBufferAttribute(joint,i);
+        const y=-1+(p.y+1)*THREE.MathUtils.smoothstep(r.x,0,1.4)+j.x*(r.x-p.z*r.y);
+        solid.push(new THREE.Vector3(p.x,y,p.z+j.x*(p.z*(r.z-1)-p.y*r.y)).applyMatrix4(designed?designed.arch:arch.matrixWorld));
+      }
+    }
+    const low=list=>Math.min(...list.map(q=>q.y))-waterY;
+    return {signs,solid,signLow:low(signs),solidLow:low(solid)};
+  };
+}
+
+const elevation=Math.atan2(400,450);
+const realSeat=(distance,side)=>({x:side*Math.min(150,distance*.25),y:distance*Math.sin(elevation),z:distance*Math.cos(elevation)});
+const shareLayouts=[[62,38],[31,22,14,11,8,6,5,3],[41,22,13,9,7,4,2,1,1],[100]];
+
+const settledLifts=new Map();
+for(const values of shareLayouts) test(`realistic seats settle the dial with ${values.length} share${values.length>1?'s':''} as low as its signs, water and island allow, at one lift for every turn and lean`, t=>{
+  const {frame,root,phase}=build(t,values,0);
+  const dial=root.getObjectByName('Share dial');
+  const parts=seatedParts(root);
+  const shares=[];
+  for(const distance of [550,602,700]) for(const side of [0,-1]) for(const angle of [125,128,132.292,135.8]) {
+    const seat=realSeat(distance,side);
+    const where=`${values.length} shares ${distance} ${side} ${angle}`;
+    phase.config={tabletop:true,seat,angle};
+    let lift=null,lowest=Infinity;
+    for(let step=0;step<72;step++) {
+      const turn=step*5*Math.PI/180;
+      for(let i=0;i<(step?1:3);i++) frame(1,turn,true,seat);
+      const {signLow,solidLow}=parts();
+      assert.ok(signLow>=.23,`${where} turn ${step*5}: sign ${signLow}`);
+      assert.ok(solidLow>-1.6*dial.scale.x);
+      lowest=Math.min(lowest,signLow);
+      lift??=dial.position.y;
+      assert.ok(Math.abs(dial.position.y-lift)<1e-9);
+      if(step%18) continue;
+      for(const [dx,dz] of [[-20,0],[20,0],[0,-20],[0,20]]) {
+        frame(1,turn,true,{x:seat.x+dx,y:seat.y,z:seat.z+dz});
+        assert.ok(Math.abs(dial.position.y-lift)<1e-9);
+      }
+    }
+    const share=lift/(25.8*1.005);
+    assert.ok(share>=.5-1e-9 && share<1);
+    if(values.length>1) assert.ok(lowest<.25+.25+.05,`${where}: ${lowest} left unused below the signs`);
+    const key=`${distance} ${side} ${angle}`;
+    if(settledLifts.has(key)) assert.ok(values.length>1||lift<=settledLifts.get(key)+1e-9);
+    else settledLifts.set(key,lift);
+    shares.push(share);
+  }
+  if(values.length>1) assert.ok(Math.max(...shares)>.5);
+});
+
+test('the settled dial and its arches meet the lava deltas, ridges, cliffs and groves nowhere the composed dial does not, at 125 to 136 degrees', t=>{
+  for(const values of [shareLayouts[0],shareLayouts[2]]) {
+    const {frame,root,phase}=build(t,values,0);
+    const dial=root.getObjectByName('Share dial');
+    const waterY=root.getObjectByName('Cove surface').getWorldPosition(new THREE.Vector3()).y;
+    const parts=seatedParts(root);
+    for(const distance of [550,602,700]) for(const side of [0,-1]) for(const angle of [125,128,132.292,135.8]) {
+      const seat=realSeat(distance,side);
+      phase.config={tabletop:true,seat,angle};
+      for(let i=0;i<3;i++) frame(1,0,true,seat);
+      const ground=islandSurface(root);
+      const rest=new THREE.Vector3(0,0,3.15);
+      const designed={
+        dial:new THREE.Matrix4().compose(rest.clone().setY(25.8*1.005),dial.quaternion,new THREE.Vector3(1.005,1.005,1.005)),
+        arch:new THREE.Matrix4().compose(rest,new THREE.Quaternion(),new THREE.Vector3(1.005,1.005,1.005)),
+        rise:new THREE.Vector3(25.8,Math.sin(.135),Math.cos(.135)),
+      };
+      const under=list=>list.filter(q=>q.y<ground(q));
+      const settled=under(parts().solid),composed=under(parts(designed).solid);
+      const where=`${values.length} shares ${distance} ${side} ${angle}`;
+      assert.ok(settled.length<=composed.length,`${where}: ${settled.length} points under the island, composed ${composed.length}`);
+      assert.equal(settled.filter(q=>q.y>=waterY).length,0,`${where}: dial or arches under the island above the water`);
+    }
+  }
+});
+
+test('entering the seated cove keeps every shown sign above the water while the dial rises to its settled lift', t=>{
+  const {frame,root,phase}=build(t,shareLayouts[2],0);
+  const dial=root.getObjectByName('Share dial');
+  const parts=seatedParts(root);
+  const seat=realSeat(550,0);
+  phase.config={tabletop:true,seat,angle:125};
+  for(let i=0;i<3;i++) frame(1,0,true,seat);
+  const settled=dial.position.y;
+  let previous=0;
+  for(let time=0;time<=1.0001;time+=.02) {
+    frame(time,.5*Math.sin(time*9),true,seat);
+    const {signs,signLow}=parts();
+    if(signs.length) assert.ok(signLow>=.23,`entry ${time}: sign ${signLow}`);
+    assert.ok(dial.position.y>=previous-1e-9 && dial.position.y<=settled+1e-9);
+    previous=dial.position.y;
+  }
+  assert.ok(Math.abs(previous-settled)<1e-9);
 });
 
 test('shared chart, canopy and plume maps and the sky are each released once',t=>{
@@ -370,8 +559,9 @@ test('shared chart, canopy and plume maps and the sky are each released once',t=
       if (uniform.value?.isTexture) resources.add(uniform.value);
     }
   });
-  assert.equal(resources.size,8);
+  assert.equal(resources.size,9);
   assert.ok(resources.has(root.getObjectByName('Cove shallows').material.uniforms.shoals.value));
+  assert.ok(resources.has(root.getObjectByName('Eastern steam').material.uniforms.sceneDepth.value),'the plume depth copy is one shared resource');
   for (const resource of resources) {
     let disposed=0;
     resource.addEventListener('dispose',()=>disposed++);

@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { reels } from '../hologram/recordings.js';
+import { sculptureColumns, sculptureHeader } from '../hologram/worlds/sculpture-format.js';
 import { packed } from './sound-recordings.mjs';
 
 const ui = new URL('../../dist/ui/', import.meta.url);
@@ -186,12 +190,15 @@ test('the production controller never imports WebGL or its artwork for a native 
   const {bindScenery} = await load('landscapes');
   const construct = bindScenery(art);
   assert.equal(typeof construct,'function');
+  assert.throws(() => bindScenery({ ...art, installArtwork: undefined }), /Incomplete landscape artwork/);
+  assert.equal(bindScenery(art), construct);
+  assert.ok(!Object.hasOwn(art.artwork, 'map'));
   for (const key of ['redTail','raptorShadow','flock','mountainRescue','spottedRay','volcanicRelief','autumn','heroRippleCalls',
     'tower','tower.vertex','tower.fragment','hour','hour.vertex','hour.fragment','barn','farmhouse','tractor','rainforest','alps.planting','alps.forest','alps.spruce','arch','rim','foothills','cascades','understory','station','elevator','station.westHall','station.headhouse','station.fittings','blocks.plan','blocks.hotelSign','interiors','finishes','promenade','merchantQuarter',
     'waterfront.channel','waterfront.channelMotion','waterfront.channelFinish','waterfront.cityFragment','waterfront.gardens','waterfront.terraces','hotel.marina','hotel.marinaVertex',
     'alps.tramway','alps.pinSummit','alps.summits','alps.valleyFinish','alps.snowRoof','alps.sunriseDirection','fish.populateSchools','fish.swim','cutters','tideClock','crown','elevator.signRack','elevator.postPicking','elevator.vertexShader','elevator.fragmentShader','fountain','night.borough','night.cityFaces','night.cityStride','night.cityBlock','night.drawCity','night.nameplate','night.skylineSigns','night.stormSky','neighborhood','evening','breakersSky',
     'alps.ridgeRise','alps.ice','alps.grain','lagoon','lagoon.surface','lagoon.shallows',
-    'coast','coast.seaDistance','coast.ocean','coast.backwash','coast.beacon','coast.headland','surf','surf.wave','surf.sheet','surf.mist','surf.drop',
+    'coast','coast.seaDistance','coast.ocean','coast.convoy','coast.beacon','coast.headland','surf','surf.wave','surf.sheet','surf.mist','surf.drop',
     'seawall.stoneFragment','seawall.surfVertex','seawall.sprayFragment','reef.cliff','reef.surge','reef.canopy']) {
     const [name,part] = key.split('.');
     const damaged = {...art.artwork};
@@ -213,6 +220,81 @@ test('the production controller never imports WebGL or its artwork for a native 
     assert.ok(art.aacWorldMap(name)==='data:image/webp;base64,'+image.toString('base64'));
   }
   assert.equal(globalThis._tfengine,undefined);
+});
+
+test('successive builds in one process use the current sculpture bytes', t => {
+  const root = mkdtempSync(join(tmpdir(), 'sculpture build '));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'worlds/sculptures'), { recursive: true });
+  copyFileSync(new URL('../hologram/worlds/sculpture-format.js', import.meta.url), join(root, 'worlds/sculpture-format.js'));
+  execFileSync('bun', ['-e', `
+    import assert from 'node:assert/strict';
+    import { writeFileSync } from 'node:fs';
+    import { join } from 'node:path';
+    import { bundle } from './scripts/bundle-hologram.mjs';
+    const root = process.argv.at(-1), entry = 'worlds/sculptures/shape.js';
+    const bytes = Buffer.alloc(8 + 5 + 3 * 11 + 6);
+    bytes.writeUInt16LE(3);
+    bytes.writeUInt16LE(1, 2);
+    bytes.writeUInt32LE(3, 4);
+    for (const tone of [19, 81, 81, 19]) {
+      bytes[8] = tone;
+      const source = bytes.toString('base64');
+      writeFileSync(join(root, entry), 'export const shape = ' + JSON.stringify(source) + ';');
+      const module = await bundle(root, entry);
+      const built = await import('data:text/javascript;base64,' + Buffer.from(module).toString('base64'));
+      assert.equal(built.shape, source);
+    }
+  `, root], { cwd: new URL('../../', import.meta.url) });
+});
+
+test('sculpture fields round trip across partial Base64 groups and short final rows', () => {
+  for (const vertices of [3, 4, 5]) {
+    for (const triangles of [1, 2, 3]) {
+      const records = 8 + 5;
+      const indices = records + 11 * vertices;
+      const bytes = Buffer.alloc(indices + 6 * triangles);
+      bytes.writeUInt16LE(vertices);
+      bytes.writeUInt16LE(1, 2);
+      bytes.writeUInt32LE(3, 4);
+      for (let i = 8; i < bytes.length; i++) bytes[i] = 97 * i;
+      const header = sculptureHeader(new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+      assert.deepEqual(header, { vertices, reduced: 3, records, indices });
+      const source = bytes.toString('base64');
+      const columns = sculptureColumns(source, indices, false);
+      assert.equal(columns.length, source.length);
+      assert.equal(sculptureColumns(columns, indices, true), source);
+    }
+  }
+});
+
+test('the standalone renderer restores every baked mesh byte, typed attribute and index after transfer', async () => {
+  const { carvedGeometry } = await import('../hologram/worlds/sculpture.js');
+  const { artwork } = await import('../hologram/worlds/artwork.js');
+  const path = assets.find(name => name.endsWith('/scenery.mjs'));
+  const bundled = await import(new URL(path.slice(1), ui));
+  const models = new URL('../hologram/worlds/sculptures/', import.meta.url);
+  for (const file of readdirSync(models).filter(name => name.endsWith('.js'))) {
+    for (const [name, source] of Object.entries(await import(new URL(file, models)))) {
+      assert.equal(bundled.artwork[name], source, name);
+      const mesh = carvedGeometry({}, name, bundled.artwork[name]);
+      const original = carvedGeometry({}, name, artwork[name]);
+      assert.deepEqual(mesh.drawRange, original.drawRange);
+      assert.deepEqual(mesh.userData, original.userData);
+      assert.deepEqual(Object.keys(mesh.attributes), Object.keys(original.attributes));
+      const attributes = { ...mesh.attributes, index: mesh.index };
+      const buffers = Object.values(attributes).map(attr => attr.array.buffer);
+      const received = structuredClone(attributes, { transfer: buffers });
+      assert.ok(buffers.every(buffer => buffer.byteLength === 0));
+      for (const [key, attr] of Object.entries({ ...original.attributes, index: original.index })) {
+        const copy = received[key];
+        assert.equal(copy.itemSize, attr.itemSize);
+        assert.equal(copy.normalized, attr.normalized);
+        assert.equal(copy.array.constructor, attr.array.constructor);
+        assert.ok(Buffer.from(copy.array.buffer).equals(Buffer.from(attr.array.buffer)), name + ' ' + key);
+      }
+    }
+  }
 });
 
 test('the packaged detector registers WebGL and serves only local model bytes', async t => {

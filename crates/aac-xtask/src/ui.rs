@@ -119,7 +119,7 @@ pub(crate) const HOLOGRAM_MODULES: [(&str, usize); 5] = [
     ("hologram", 128 * 1024),
     ("detector", 2304 * 1024),
     ("landscapes", 384 * 1024),
-    ("scenery", 4480 * 1024),
+    ("scenery", 5632 * 1024),
     ("acoustics", 832 * 1024),
 ];
 const HOLOGRAM_SCRIPT: &str = "scripts/bundle-hologram.mjs";

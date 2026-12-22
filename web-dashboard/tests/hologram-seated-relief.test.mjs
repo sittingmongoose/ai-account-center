@@ -4,6 +4,7 @@ import { Vector3 } from 'three';
 import { defaults } from '../hologram/projection.js';
 import { exhibit } from './browser/optics/samples.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { streetPoint } from '../hologram/worlds/kyoto-site.js';
 
 const stations=[
   [110,108.356,170,290], [117.5,115.243,210,280], [125,121.78,255,260],
@@ -138,9 +139,7 @@ test('the fitted Kyoto street and all five roof tiers stay in one place as the o
         shape??=vista.clone();
         assert.deepEqual(vista,shape,where);
         if (yaw) continue;
-        const {x,y,z,w}=vista;
-        const q=z*Math.max(0,x*finial.x+y*finial.z-w);
-        const tip=finial.clone().addScaledVector(new Vector3(x,0,y),w*q).divideScalar(1+q);
+        const tip=streetPoint(finial.clone(),vista);
         const [u,v]=display(tower.localToWorld(tip));
         assert.ok(u>.05 && u<.95 && v>.05 && v<.25,where);
       }
@@ -246,9 +245,7 @@ test('the top of Yasaka stays below the full navigation bar during a forward lea
       for(let i=0;i<24;i++) {
         stage.frame(config,eye,1,10,true,65,{angle:inspect ? -Math.PI/9 : 0,inspect});
         scene.updateMatrixWorld(true);
-        const {x,y,z,w}=tower.material.uniforms.vista.value;
-        const q=z*Math.max(0,x*finial.x+y*finial.z-w);
-        const tip=finial.clone().addScaledVector(new Vector3(x,0,y),w*q).divideScalar(1+q);
+        const tip=streetPoint(finial.clone(),tower.material.uniforms.vista.value);
         const [u,v]=display(tower.localToWorld(tip));
         assert.ok(v*size.height>size.top && v<.4,[where,inspect,i,u,v].join('/'));
       }

@@ -6,6 +6,44 @@ final class MetalFinish {
         case invalidFrame, allocation, encoding
     }
 
+    final class Meter: @unchecked Sendable {
+        let width, height, step, columns, rows: Int
+        let full: Bool
+        let curve, output: any MTLBuffer
+
+        init(device: any MTLDevice, width: Int, height: Int, step: Int, full: Bool) throws {
+            guard [4, 8, 16, 32].contains(step), (step...8192).contains(width),
+                  (2 * step...8192).contains(height), height.isMultiple(of: 2) else { throw Failure.invalidFrame }
+            self.width = width
+            self.height = height
+            self.step = step
+            self.full = full
+            columns = (width + step / 2 - 1) / step
+            rows = (height / 2 + step / 2 - 1) / step
+            let count = 2 * columns * rows
+            guard let curve = device.makeBuffer(length: 16 + 48 * count, options: .storageModeShared),
+                  let output = device.makeBuffer(length: 8 * (full ? width * height : count), options: .storageModeShared)
+            else { throw Failure.allocation }
+            self.curve = curve
+            self.output = output
+            let grid = SIMD4<Float>(Float(step), Float(columns), Float(rows), full ? 1 : 0)
+            curve.contents().storeBytes(of: grid, as: SIMD4<Float>.self)
+        }
+
+        func bind(_ table: any MTL4ArgumentTable, _ residency: any MTLResidencySet) {
+            residency.addAllocation(curve)
+            residency.addAllocation(output)
+            table.setAddress(curve.gpuAddress, index: 1)
+            table.setAddress(output.gpuAddress, index: 2)
+        }
+    }
+
+    static func halfLimit(_ limit: Float) -> Float {
+        let headroom = limit.isFinite ? min(max(limit, 1), Float(Float16.greatestFiniteMagnitude)) : 1
+        let rounded = Float16(headroom)
+        return Float(Float(rounded) > headroom ? rounded.nextDown : rounded)
+    }
+
     final class Exposure {
         let image: any MTLTexture
         let fields: [any MTLTexture]
@@ -26,7 +64,8 @@ final class MetalFinish {
         }
     }
 
-    private struct Parameters {
+    struct Parameters {
+        let background: SIMD4<Float>
         let inputSize: SIMD2<Float>
         let inputY: Float
         let cavity: UInt32
@@ -43,6 +82,66 @@ final class MetalFinish {
         let dissolve: SIMD4<Float>
         let defocus: Float
         let captured: UInt32
+        let rows: SIMD2<Float>
+        let across: SIMD2<Float>
+        let seamSide: Float
+        let pastRows: SIMD2<Float>
+        let levels: SIMD2<Float>
+    }
+
+    private struct Film {
+        let plain, seam: any MTLRenderPipelineState
+        let look: Look
+    }
+
+    private struct Look: Hashable {
+        var folded = false, measured = false, fixed = false, direct = false, restored = false, cavity = true
+    }
+
+    struct PaneShade {
+        let receiver: simd_float4x4
+        let depths: SIMD4<Float>
+        let contact: SIMD4<Float>
+    }
+
+    struct PaneShadow {
+        let map: any MTLTexture
+        let panes: [PaneShade]
+    }
+
+    static let paneShadeWords = 24
+
+    static func paneShades(_ words: UnsafeBufferPointer<Float>) throws -> [PaneShade] {
+        guard words.count == 2 * paneShadeWords, words.allSatisfy({ $0.isFinite }) else { throw Failure.invalidFrame }
+        return (0..<2).map { pane in
+            let base = pane * paneShadeWords
+            let column = { (c: Int) in SIMD4<Float>(words[base + 4 * c], words[base + 4 * c + 1], words[base + 4 * c + 2], words[base + 4 * c + 3]) }
+            return PaneShade(receiver: simd_float4x4(column(0), column(1), column(2), column(3)),
+                             depths: column(4), contact: column(5))
+        }
+    }
+
+    private final class PaneShading {
+        let pipeline: any MTLComputePipelineState
+        let tables: [any MTL4ArgumentTable]
+        let constants: [any MTLBuffer]
+
+        init(_ compiler: any MTL4Compiler, _ library: any MTLLibrary, slots: Int) throws {
+            let descriptor = MTL4ComputePipelineDescriptor()
+            descriptor.computeFunctionDescriptor = MetalFinish.function(library, "finishPaneShadows")
+            pipeline = try compiler.makeComputePipelineState(descriptor: descriptor, compilerTaskOptions: nil)
+            let table = MTL4ArgumentTableDescriptor()
+            table.maxBufferBindCount = 2
+            table.maxTextureBindCount = 3
+            table.initializeBindings = true
+            tables = try (0..<slots).map { _ in try library.device.makeArgumentTable(descriptor: table) }
+            constants = try (0..<slots).map { _ in
+                guard let buffer = library.device.makeBuffer(length: 512, options: .storageModeShared) else {
+                    throw Failure.allocation
+                }
+                return buffer
+            }
+        }
     }
 
     private final class Frame {
@@ -52,10 +151,10 @@ final class MetalFinish {
         var haze = [[any MTLTexture]](repeating: [], count: 2)
         var shared = [false, false]
 
-        init(_ device: any MTLDevice) throws {
+        init(_ device: any MTLDevice, metering: Bool) throws {
             let descriptor = MTL4ArgumentTableDescriptor()
-            descriptor.maxBufferBindCount = 1
-            descriptor.maxTextureBindCount = 6
+            descriptor.maxBufferBindCount = metering ? 3 : 1
+            descriptor.maxTextureBindCount = 11
             descriptor.initializeBindings = true
             table = try device.makeArgumentTable(descriptor: descriptor)
             guard let buffer = device.makeBuffer(length: 512, options: .storageModeShared) else {
@@ -65,7 +164,11 @@ final class MetalFinish {
         }
 
         func bind(_ panel: Int) {
-            table.setAddress(constants.gpuAddress + UInt64(panel * 256), index: 0)
+            table.setAddress(address(panel), index: 0)
+        }
+
+        func address(_ panel: Int) -> UInt64 {
+            constants.gpuAddress + UInt64(panel * 256)
         }
 
         func prepare(_ panel: Int, width: Int, height: Int, residency: any MTLResidencySet, focus: Bool = false) throws {
@@ -76,7 +179,7 @@ final class MetalFinish {
                 for texture in buffers { residency.addAllocation(texture) }
                 return
             }
-            let allocated = try (focus ? [1, 1] : [1, 2, 6]).map { divisor in
+            let allocated = try (focus ? [1, 1] : [1, 2, 6, 2]).map { divisor in
                 let descriptor = MTLTextureDescriptor.texture2DDescriptor(
                     pixelFormat: .rgba16Float, width: (width + divisor - 1) / divisor,
                     height: (height + divisor - 1) / divisor, mipmapped: false
@@ -94,47 +197,187 @@ final class MetalFinish {
     }
 
     private let frames: [Frame]
-    private let gather: any MTLComputePipelineState
-    private let spread: any MTLComputePipelineState
+    private let compiler: any MTL4Compiler
+    private let library: any MTLLibrary
+    private var paneShading: PaneShading?
+    private var shadedFilms: [Look: Film] = [:]
+    private var shadedMeasuredFilm: (any MTLRenderPipelineState)?
+    private let gather, colorGather: any MTLComputePipelineState
+    private let spread, joint, bloom, bloomJoined: any MTLComputePipelineState
+    private let restore, restoreCavity: Film
+    private static let reduceTrial = 2
+    var experiment = 0 {
+        didSet { experiment &= Self.reduceTrial }
+    }
+    var backdrop = SIMD3<Float>.zero
+    private(set) var trialUsed = 0
     private let aperture: any MTLComputePipelineState
-    private let film, foldedGlow: any MTLRenderPipelineState
+    private let film, foldedGlow, foldedRestore, foldedRestoreCavity, foldedDirect: Film
+    private let measuredFilm: (any MTLRenderPipelineState)?
+    private let spreadJoined, jointJoined: any MTLComputePipelineState
+    private(set) var joinedUsed = false
 
-    init(device: any MTLDevice, library: any MTLLibrary) throws {
+    private static func function(_ library: any MTLLibrary, _ name: String) -> MTL4LibraryFunctionDescriptor {
+        let descriptor = MTL4LibraryFunctionDescriptor()
+        descriptor.library = library
+        descriptor.name = name
+        return descriptor
+    }
+
+    private static func filmPipeline(
+        _ compiler: any MTL4Compiler, _ library: any MTLLibrary, _ look: Look, band: Bool = false, shadowed: Bool = false
+    ) throws -> any MTLRenderPipelineState {
+        var useGlow = look.folded
+        var readback = look.measured
+        var useFixed = look.fixed
+        var useHaze = !look.folded
+        var useDirect = look.direct
+        var useSource = !look.fixed && !look.direct && !look.restored
+        var useRestored = look.restored || look.fixed
+        var useCavity = look.cavity
+        let constants = MTLFunctionConstantValues()
+        constants.setConstantValue(&useGlow, type: .bool, index: 0)
+        constants.setConstantValue(&readback, type: .bool, index: 1)
+        constants.setConstantValue(&useFixed, type: .bool, index: 2)
+        constants.setConstantValue(&useHaze, type: .bool, index: 4)
+        constants.setConstantValue(&useDirect, type: .bool, index: 5)
+        constants.setConstantValue(&useSource, type: .bool, index: 6)
+        constants.setConstantValue(&useRestored, type: .bool, index: 7)
+        constants.setConstantValue(&useCavity, type: .bool, index: 8)
+        if shadowed {
+            var shades = true
+            constants.setConstantValue(&shades, type: .bool, index: 9)
+        }
+        let specialized = MTL4SpecializedFunctionDescriptor()
+        specialized.functionDescriptor = function(library, band ? "finishFilmSeam" : "finishFilm")
+        specialized.constantValues = constants
+        let descriptor = MTL4RenderPipelineDescriptor()
+        descriptor.colorAttachments[0].pixelFormat = .rgba16Float
+        descriptor.vertexFunctionDescriptor = function(library, band ? "finishTriangleBand" : "finishTriangle")
+        descriptor.fragmentFunctionDescriptor = specialized
+        return try compiler.makeRenderPipelineState(descriptor: descriptor, compilerTaskOptions: nil)
+    }
+
+    private static func filmVariant(
+        _ compiler: any MTL4Compiler, _ library: any MTLLibrary, _ look: Look, shadowed: Bool = false
+    ) throws -> Film {
+        Film(plain: try filmPipeline(compiler, library, look, shadowed: shadowed),
+             seam: try filmPipeline(compiler, library, look, band: true, shadowed: shadowed), look: look)
+    }
+
+    private func shadedFilm(_ look: Look) throws -> Film {
+        if let twin = shadedFilms[look] { return twin }
+        let twin = try Self.filmVariant(compiler, library, look, shadowed: true)
+        shadedFilms[look] = twin
+        return twin
+    }
+
+    private func shadedMeasured() throws -> any MTLRenderPipelineState {
+        if let shadedMeasuredFilm { return shadedMeasuredFilm }
+        let state = try Self.filmPipeline(compiler, library, Look(measured: true), shadowed: true)
+        shadedMeasuredFilm = state
+        return state
+    }
+
+    private func paneShader() throws -> PaneShading {
+        if let paneShading { return paneShading }
+        let made = try PaneShading(compiler, library, slots: frames.count)
+        paneShading = made
+        return made
+    }
+
+    private func shade(_ encoder: any MTL4ComputeCommandEncoder, frame: Frame, slot: Int, depth: any MTLTexture,
+                       paneShadow: PaneShadow, residency: any MTLResidencySet) throws {
+        let shading = try paneShader()
+        let table = shading.tables[slot], constants = shading.constants[slot]
+        residency.addAllocation(constants)
+        residency.addAllocation(paneShadow.map)
+        encoder.barrier(afterEncoderStages: .dispatch, beforeEncoderStages: .dispatch, visibilityOptions: .device)
+        encoder.setComputePipelineState(shading.pipeline)
+        encoder.setArgumentTable(table)
+        table.setTexture(depth.gpuResourceID, index: 0)
+        table.setTexture(paneShadow.map.gpuResourceID, index: 2)
+        for (index, pane) in paneShadow.panes.enumerated() {
+            let fine = frame.light[index][0]
+            constants.contents().storeBytes(of: pane, toByteOffset: index * 256, as: PaneShade.self)
+            table.setAddress(constants.gpuAddress + UInt64(index * 256), index: 0)
+            table.setAddress(frame.address(index), index: 1)
+            table.setTexture(fine.gpuResourceID, index: 1)
+            encoder.dispatchThreads(threadsPerGrid: MTLSize(width: fine.width, height: fine.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+        }
+        encoder.setArgumentTable(frame.table)
+    }
+
+    init(device: any MTLDevice, library: any MTLLibrary, metering: Bool = false) throws {
         let compiler = try device.makeCompiler(descriptor: MTL4CompilerDescriptor())
+        self.compiler = compiler
+        self.library = library
         func function(_ name: String) -> MTL4LibraryFunctionDescriptor {
-            let descriptor = MTL4LibraryFunctionDescriptor()
-            descriptor.library = library
-            descriptor.name = name
-            return descriptor
+            Self.function(library, name)
         }
         func compute(_ name: String) throws -> any MTLComputePipelineState {
             let descriptor = MTL4ComputePipelineDescriptor()
             descriptor.computeFunctionDescriptor = function(name)
             return try compiler.makeComputePipelineState(descriptor: descriptor, compilerTaskOptions: nil)
         }
-        gather = try compute("finishGather")
-        spread = try compute("finishSpread")
-        aperture = try compute("finishDefocus")
-        let descriptor = MTL4RenderPipelineDescriptor()
-        descriptor.vertexFunctionDescriptor = function("finishTriangle")
-        descriptor.colorAttachments[0].pixelFormat = .rgba16Float
-        func pipeline(folded: Bool) throws -> any MTLRenderPipelineState {
-            var useGlow = folded
+        func gatherPipeline(_ bindDepth: Bool) throws -> any MTLComputePipelineState {
+            var depth = bindDepth
             let constants = MTLFunctionConstantValues()
-            constants.setConstantValue(&useGlow, type: .bool, index: 0)
+            constants.setConstantValue(&depth, type: .bool, index: 3)
             let specialized = MTL4SpecializedFunctionDescriptor()
-            specialized.functionDescriptor = function("finishFilm")
+            specialized.functionDescriptor = function("finishGather")
             specialized.constantValues = constants
-            descriptor.fragmentFunctionDescriptor = specialized
-            return try compiler.makeRenderPipelineState(descriptor: descriptor, compilerTaskOptions: nil)
+            let descriptor = MTL4ComputePipelineDescriptor()
+            descriptor.computeFunctionDescriptor = specialized
+            return try compiler.makeComputePipelineState(descriptor: descriptor, compilerTaskOptions: nil)
         }
-        film = try pipeline(folded: false)
-        foldedGlow = try pipeline(folded: true)
-        frames = try (0..<3).map { _ in try Frame(device) }
+        gather = try gatherPipeline(true)
+        colorGather = try gatherPipeline(false)
+        spread = try compute("finishSpread")
+        joint = try compute("finishJoint")
+        spreadJoined = try compute("finishSpreadJoined")
+        jointJoined = try compute("finishJointJoined")
+        bloom = try compute("finishBloom")
+        bloomJoined = try compute("finishBloomJoined")
+        aperture = try compute("finishDefocus")
+        film = try Self.filmVariant(compiler, library, Look())
+        foldedGlow = try Self.filmVariant(compiler, library, Look(folded: true))
+        foldedRestore = try Self.filmVariant(compiler, library, Look(folded: true, restored: true, cavity: false))
+        foldedRestoreCavity = try Self.filmVariant(compiler, library, Look(folded: true, restored: true))
+        foldedDirect = try Self.filmVariant(compiler, library, Look(folded: true, direct: true))
+        restore = try Self.filmVariant(compiler, library, Look(folded: true, fixed: true, cavity: false))
+        restoreCavity = try Self.filmVariant(compiler, library, Look(folded: true, fixed: true))
+        measuredFilm = metering ? try Self.filmPipeline(compiler, library, Look(measured: true)) : nil
+        frames = try (0..<3).map { _ in try Frame(device, metering: metering) }
     }
 
-    static func needsDepth(effects: Bool, quality: Float) -> Bool {
-        effects && quality >= 0.88
+    static func cavityPairs(effects: Bool, quality: Float, contact: UInt32? = nil) -> UInt32 {
+        guard effects else { return 0 }
+        if let contact { return min(contact, 3) }
+        return quality >= 0.88 ? 3 : 0
+    }
+
+    static func needsDepth(effects: Bool, quality: Float, contact: UInt32? = nil) -> Bool {
+        cavityPairs(effects: effects, quality: quality, contact: contact) > 0
+    }
+
+    static func across(_ bend: simd_float4x4?, width: Int) -> [SIMD2<Float>] {
+        let identity = [SIMD2<Float>(1, 0), SIMD2<Float>(1, 0)]
+        guard let bend else { return identity }
+        func crease(_ pane: Int) -> SIMD2<Double>? {
+            let shape = SIMD4<Double>(bend[pane * 2]), view = SIMD4<Double>(bend[pane * 2 + 1])
+            let sag = shape.x * (1 - cos(shape.y / shape.x))
+            guard shape.x > 0, sag.isFinite, view.x.isFinite, view.z.isFinite, view.z > sag else { return nil }
+            return SIMD2(view.x, sag / view.z)
+        }
+        guard let first = crease(0), let second = crease(1) else { return identity }
+        func across(_ own: SIMD2<Double>, _ other: SIMD2<Double>) -> SIMD2<Float> {
+            let scale = 1 + abs(other.x) * other.y
+            let ratio = (1 + abs(own.x) * own.y) / scale, offset = (own.x * own.y - other.x * other.y) / scale
+            return SIMD2(Float(ratio), Float((0.5 + 0.5 * (offset - ratio)) * Double(width)))
+        }
+        return [across(first, second), across(second, first)]
     }
 
     func capture(slot: Int, regions: [SIMD4<Int32>], height: Int) throws -> Exposure {
@@ -149,17 +392,21 @@ final class MetalFinish {
         commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet, slot: Int,
         source: any MTLTexture, depth: any MTLTexture, regions: [SIMD4<Int32>],
         enhanced: [any MTLTexture]?, destination: any MTLTexture, limit: Float,
-        cinematic: Bool, effects: Bool, quality: Float, jitter: SIMD2<Float> = .zero,
-        bend: simd_float4x4? = nil, volume: Bool = false,
-        outgoing: Exposure? = nil, remaining: Float = 0, defocus: Float = 0
+        cinematic: Bool, effects: Bool, quality: Float, brightness: Float? = nil, contact: UInt32? = nil, jitter: SIMD2<Float> = .zero,
+        bend: simd_float4x4? = nil, joined: Bool, volume: Bool = false,
+        outgoing: Exposure? = nil, remaining: Float = 0, defocus: Float = 0,
+        dependencies: LandscapeFences? = nil, meter: Meter? = nil, paneShadow: PaneShadow? = nil
     ) throws {
         guard frames.indices.contains(slot), (1...2).contains(regions.count),
+              !joined || regions.count == 2 && Int(regions[1].x) == Int(regions[0].x) + Int(regions[0].y) &&
+                regions[0].z == regions[1].z && Int(regions[0].w) + Int(regions[1].w) == destination.height,
               enhanced == nil || enhanced?.count == regions.count,
               jitter.x.isFinite, jitter.y.isFinite,
               depth.width == source.width, depth.height == source.height,
               source.pixelFormat == .rgba16Float, depth.pixelFormat == .depth32Float,
               destination.pixelFormat == .rgba16Float,
               regions.reduce(0, { $0 + Int($1.w) }) <= destination.height else { throw Failure.invalidFrame }
+        joinedUsed = joined
 
         if let outgoing {
             guard outgoing.image !== source, outgoing.image.pixelFormat == .rgba16Float,
@@ -173,14 +420,36 @@ final class MetalFinish {
             }
         }
         guard (0...1).contains(defocus) else { throw Failure.invalidFrame }
+        trialUsed = 0
         let focus = outgoing != nil && remaining > 0 || defocus > 0
+        let reduce = experiment & Self.reduceTrial != 0 && effects
+        if reduce { trialUsed |= Self.reduceTrial }
         let frame = frames[slot]
-        let cavity = Self.needsDepth(effects: effects, quality: quality)
-        let divisor = cavity ? 3 : 4
-        let headroom = limit.isFinite ? min(max(limit, 1), Float(Float16.greatestFiniteMagnitude)) : 1
-        let rounded = Float16(headroom)
-        let ceiling = Float(rounded) > headroom ? rounded.nextDown : rounded
+        let pairs = Self.cavityPairs(effects: effects, quality: quality, contact: contact)
+        let cavity = pairs > 0
+        let shaded = paneShadow != nil
+        let pyramid = effects || shaded
+        let contrast = cavity || shaded
+        guard depth.storageMode != .memoryless || !contrast,
+              paneShadow.map({ $0.panes.count == regions.count && $0.map.pixelFormat == .depth32Float }) ?? true
+        else { throw Failure.invalidFrame }
+        let divisor = pairs == 3 ? 3 : 4
+        let ceiling = Self.halfLimit(limit)
+        if let meter {
+            guard measuredFilm != nil, bend == nil, !joined, regions.count == 2, meter.width == destination.width,
+                  meter.height == destination.height,
+                  regions.allSatisfy({ Int($0.z) == meter.width && Int($0.w) == meter.height / 2 })
+            else { throw Failure.invalidFrame }
+            meter.bind(frame.table, residency)
+        }
         residency.addAllocation(frame.constants)
+        func rows(_ first: SIMD4<Int32>, _ last: SIMD4<Int32>) -> SIMD2<Float> {
+            SIMD2(Float(first.x) + 0.5, Float(last.x) + (Float(last.y) - 0.5))
+        }
+        let maps = joined ? Self.across(bend, width: source.width) : [SIMD2<Float>(1, 0), SIMD2<Float>(1, 0)]
+        let pastJoined = joined && outgoing.map {
+            $0.regions.count == 2 && Int($0.regions[1].x) == Int($0.regions[0].x) + Int($0.regions[0].y)
+        } == true
         for (index, region) in regions.enumerated() {
             let width = Int(region.z), height = Int(region.w)
             guard region.x >= 0, region.y > 0, Int(region.x) + Int(region.y) <= source.height,
@@ -191,86 +460,182 @@ final class MetalFinish {
             }
             let top = index == 0 ? 0 : destination.height - height
             let old = outgoing?.regions[index]
-            let params = Parameters(
-                inputSize: SIMD2(Float(source.width), Float(region.y)), inputY: Float(region.x), cavity: cavity ? 1 : 0,
-                outputSize: SIMD2(Float(width), Float(height)), outputY: Float(top), enhanced: enhanced == nil ? 0 : 1,
-                jitter: enhanced == nil ? .zero : jitter, ceiling: Float(ceiling), cinematic: cinematic ? 1 : 0,
-                intensity: effects ? (cinematic ? 0.64 * 0.68 : 0.36) : 0, volume: volume ? 1 : 0,
-                bend: bend?[index * 2] ?? .zero, viewer: bend?[index * 2 + 1] ?? .zero,
-                dissolve: SIMD4(outgoing == nil ? 0 : remaining, Float(old?.x ?? 0), Float(old?.y ?? 0), Float(destination.height)),
-                defocus: defocus, captured: outgoing?.fields.isEmpty == false ? 1 : 0
-            )
-            frame.constants.contents().storeBytes(of: params, toByteOffset: index * 256, as: Parameters.self)
+            let pastRows = outgoing.map { prior in
+                (pastJoined ? rows(prior.regions[0], prior.regions[1]) : rows(prior.regions[index], prior.regions[index]))
+                    - Float(prior.regions[index].x)
+            } ?? .zero
             if focus {
                 let fieldWidth = min((width + 1) / 2, 150)
                 let fieldHeight = max(1, min(256, (height * fieldWidth + width / 2) / width))
                 try frame.prepare(index, width: fieldWidth, height: fieldHeight, residency: residency, focus: true)
             }
-            if effects {
+            if pyramid {
                 try frame.prepare(index, width: (source.width + divisor - 1) / divisor,
                                   height: (Int(region.y) + divisor - 1) / divisor, residency: residency)
             }
+            let levels = SIMD2<Float>(pyramid ? Float(frame.light[index][3].height) : 0,
+                                      focus ? Float(frame.haze[index][1].height) : 0)
+            let params = Parameters(
+                background: SIMD4(backdrop, 1),
+                inputSize: SIMD2(Float(source.width), Float(region.y)), inputY: Float(region.x), cavity: pairs,
+                outputSize: SIMD2(Float(width), Float(height)), outputY: Float(top), enhanced: enhanced == nil ? 0 : 1,
+                jitter: enhanced == nil ? .zero : jitter, ceiling: ceiling, cinematic: cinematic ? 1 : 0,
+                intensity: effects ? (brightness ?? (cinematic ? 0.64 : 0.36)) * (cinematic ? 0.68 : 1) : 0,
+                volume: volume ? 1 : 0,
+                bend: bend?[index * 2] ?? .zero, viewer: bend?[index * 2 + 1] ?? .zero,
+                dissolve: SIMD4(outgoing == nil ? 0 : remaining, Float(old?.x ?? 0), Float(old?.y ?? 0), Float(destination.height)),
+                defocus: defocus, captured: outgoing?.fields.isEmpty == false ? 1 : 0,
+                rows: joined ? rows(regions[0], regions[1]) : rows(region, region), across: maps[index],
+                seamSide: joined ? (index == 0 ? 1 : -1) : 0, pastRows: pastRows, levels: levels
+            )
+            frame.constants.contents().storeBytes(of: params, toByteOffset: index * 256, as: Parameters.self)
         }
 
-        if effects || focus {
+        if pyramid || focus {
             guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw Failure.encoding }
+            if let dependencies {
+                encoder.waitForFence(dependencies.main, beforeEncoderStages: .dispatch)
+            }
             if enhanced != nil || outgoing != nil {
                 encoder.barrier(afterQueueStages: .all, beforeStages: .dispatch, visibilityOptions: .device)
             }
             encoder.setArgumentTable(frame.table)
-            frame.table.setTexture(depth.gpuResourceID, index: 1)
-            frame.table.setTexture(source.gpuResourceID, index: 3)
-            frame.table.setTexture((outgoing?.image ?? source).gpuResourceID, index: 5)
-            for level in 0..<(effects ? 3 : 2) {
+            if cavity {
+                frame.table.setTexture(depth.gpuResourceID, index: 1)
+                frame.table.setTexture(source.gpuResourceID, index: 3)
+            }
+            if focus && outgoing?.fields.isEmpty != false {
+                frame.table.setTexture((outgoing?.image ?? source).gpuResourceID, index: 5)
+            }
+            for level in 0..<(pyramid && !reduce ? 3 : 2) {
                 if level > 0 {
                     encoder.barrier(afterEncoderStages: .dispatch, beforeEncoderStages: .dispatch, visibilityOptions: .device)
                 }
                 if focus && level < 2 {
-                    encoder.setComputePipelineState(level == 0 ? aperture : spread)
+                    encoder.setComputePipelineState(level == 0 ? aperture : joined ? spreadJoined : spread)
                     for index in regions.indices {
-                        if let outgoing, !outgoing.fields.isEmpty {
-                            frame.table.setTexture(outgoing.fields[index].gpuResourceID, index: 5)
+                        if level == 0 {
+                            frame.bind(index)
+                            if let outgoing, !outgoing.fields.isEmpty {
+                                frame.table.setTexture(outgoing.fields[index].gpuResourceID, index: 5)
+                            }
+                        } else if joined {
+                            frame.bind(index)
+                            frame.table.setTexture(frame.haze[1 - index][0].gpuResourceID, index: 6)
                         }
                         let field = frame.haze[index]
                         let output = field[level]
-                        frame.bind(index)
                         frame.table.setTexture((level == 0 ? source : field[0]).gpuResourceID, index: 0)
                         frame.table.setTexture(output.gpuResourceID, index: 2)
                         encoder.dispatchThreads(threadsPerGrid: MTLSize(width: output.width, height: output.height, depth: 1),
                                                 threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
                     }
                 }
-                if !effects { continue }
-                encoder.setComputePipelineState(level == 0 ? gather : spread)
+                if !pyramid { continue }
+                if level == 0 || (level == 1 && (reduce || !focus)) {
+                    encoder.setComputePipelineState(level == 0 ? (cavity ? gather : colorGather) :
+                                                    reduce ? (joined ? jointJoined : joint) : joined ? spreadJoined : spread)
+                }
                 for index in regions.indices {
                     let light = frame.light[index]
                     let input = level == 0 ? (enhanced?[index] ?? source) : light[level - 1]
                     let output = light[level]
-                    frame.bind(index)
+                    if level == 0 || joined { frame.bind(index) }
+                    if joined && level > 0 {
+                        frame.table.setTexture(frame.light[1 - index][level - 1].gpuResourceID, index: 6)
+                    }
                     frame.table.setTexture(input.gpuResourceID, index: 0)
                     frame.table.setTexture(output.gpuResourceID, index: 2)
+                    if reduce && level == 1 {
+                        let air = light[2]
+                        frame.table.setTexture(air.gpuResourceID, index: 4)
+                        let groups = MTLSize(width: (air.width + 15) / 16, height: (air.height + 7) / 8, depth: 1)
+                        encoder.dispatchThreadgroups(threadgroupsPerGrid: groups,
+                                                     threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+                        continue
+                    }
                     encoder.dispatchThreads(threadsPerGrid: MTLSize(width: output.width, height: output.height, depth: 1),
                                             threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
                 }
+                if level == 0, let paneShadow {
+                    try shade(encoder, frame: frame, slot: slot, depth: depth, paneShadow: paneShadow, residency: residency)
+                }
             }
-            encoder.barrier(afterStages: .dispatch, beforeQueueStages: .fragment, visibilityOptions: .device)
+            if pyramid {
+                encoder.barrier(afterEncoderStages: .dispatch, beforeEncoderStages: .dispatch, visibilityOptions: .device)
+                encoder.setComputePipelineState(joined ? bloomJoined : bloom)
+                for index in regions.indices {
+                    let light = frame.light[index], shown = light[3]
+                    if joined {
+                        frame.bind(index)
+                        frame.table.setTexture(frame.light[1 - index][2].gpuResourceID, index: 6)
+                    }
+                    frame.table.setTexture(light[1].gpuResourceID, index: 0)
+                    frame.table.setTexture(shown.gpuResourceID, index: 2)
+                    frame.table.setTexture(light[2].gpuResourceID, index: 4)
+                    encoder.dispatchThreads(threadsPerGrid: MTLSize(width: shown.width, height: shown.height, depth: 1),
+                                            threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+                }
+            }
+            if let dependencies {
+                encoder.updateFence(dependencies.finish, afterEncoderStages: .dispatch)
+            } else {
+                encoder.barrier(afterStages: .dispatch, beforeQueueStages: .fragment, visibilityOptions: .device)
+            }
             encoder.endEncoding()
         }
 
+        let bendCovers = bend.map { curve in
+            regions.indices.allSatisfy {
+                let a = curve[$0 * 2], v = curve[$0 * 2 + 1]
+                return a.x == 0 || (a.x.isFinite && a.y.isFinite && a.z.isFinite &&
+                    a.x > 0 && a.y >= 0 && a.z > a.y && a.z >= 1e-30 && a.z <= 1e30 && abs(v.w) == 1)
+            }
+        } ?? true
+        let fullCover = bendCovers &&
+            regions.allSatisfy { Int($0.z) == destination.width } &&
+            regions.reduce(0, { $0 + Int($1.w) }) == destination.height
         let pass = MTL4RenderPassDescriptor()
         pass.colorAttachments[0].texture = destination
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0)
+        pass.colorAttachments[0].loadAction = fullCover ? .dontCare : .clear
+        pass.colorAttachments[0].clearColor = MTLClearColorMake(Double(backdrop.x), Double(backdrop.y), Double(backdrop.z), 1)
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.encoding }
-        if outgoing != nil || enhanced != nil && !effects {
+        if let dependencies {
+            encoder.waitForFence(dependencies.main, beforeEncoderStages: .fragment)
+            if pyramid || focus {
+                encoder.waitForFence(dependencies.finish, beforeEncoderStages: .fragment)
+            }
+        }
+        if outgoing != nil || enhanced != nil && !pyramid {
             encoder.barrier(afterQueueStages: .all, beforeStages: .fragment, visibilityOptions: .device)
         }
         let glowing = effects && !focus && regions.count == 2 &&
             (bend?.columns.0.x ?? 0) > 0 && (bend?.columns.2.x ?? 0) > 0
-        encoder.setRenderPipelineState(glowing ? foldedGlow : film)
+        let metered = meter != nil && measuredFilm != nil
+        let direct = !metered && glowing && enhanced == nil &&
+            regions.allSatisfy { Int($0.z) <= source.width && Int($0.w) <= Int($0.y) }
+        let upscaled = !metered && !direct && glowing && enhanced == nil &&
+            regions.allSatisfy { Int($0.z) > source.width || Int($0.w) > Int($0.y) }
+        let fixed = upscaled && ceiling == 1 && cinematic
+        let base = fixed ? (contrast ? restoreCavity : restore) : direct ? foldedDirect :
+            upscaled ? (contrast ? foldedRestoreCavity : foldedRestore) : glowing ? foldedGlow : film
+        let shading = try shaded ? shadedFilm(base.look) : base
+        let plain = try metered ? (shaded ? shadedMeasured() : measuredFilm) ?? shading.plain : shading.plain
+        encoder.setRenderPipelineState(plain)
+        let useSource = !direct && !upscaled
+        let useHaze = metered || !glowing
         encoder.setArgumentTable(frame.table, stages: [.vertex, .fragment])
-        frame.table.setTexture(source.gpuResourceID, index: 4)
+        if useSource { frame.table.setTexture(source.gpuResourceID, index: 4) }
+        if enhanced == nil {
+            frame.table.setTexture(source.gpuResourceID, index: 0)
+            if !pyramid {
+                for slot in [1, 2, 6, 7] { frame.table.setTexture(source.gpuResourceID, index: slot) }
+            }
+        }
+        if useHaze && !focus {
+            frame.table.setTexture(source.gpuResourceID, index: 5)
+        }
         for (index, region) in regions.enumerated() {
             let width = Int(region.z), height = Int(region.w)
             let top = index == 0 ? 0 : destination.height - height
@@ -278,17 +643,33 @@ final class MetalFinish {
                                             height: Double(height), znear: 0, zfar: 1))
             encoder.setScissorRect(MTLScissorRect(x: 0, y: top, width: width, height: height))
             frame.bind(index)
-            let image = enhanced?[index] ?? source
-            frame.table.setTexture(image.gpuResourceID, index: 0)
-            frame.table.setTexture((focus ? frame.haze[index][1] : source).gpuResourceID, index: 5)
-            for level in 0..<3 {
-                let texture = effects ? frame.light[index][level] : image
-                frame.table.setTexture(texture.gpuResourceID, index: level + 1)
+            if let image = enhanced?[index] {
+                frame.table.setTexture(image.gpuResourceID, index: 0)
+                if !pyramid {
+                    for slot in [1, 2, 6, 7] { frame.table.setTexture(image.gpuResourceID, index: slot) }
+                }
+            }
+            if useHaze && focus {
+                frame.table.setTexture(frame.haze[index][1].gpuResourceID, index: 5)
+            }
+            if pyramid {
+                let light = frame.light[index], across = frame.light[joined ? 1 - index : index]
+                for (slot, level) in [0, 3].enumerated() {
+                    frame.table.setTexture(light[level].gpuResourceID, index: slot + 1)
+                    frame.table.setTexture(across[level].gpuResourceID, index: slot + 6)
+                }
             }
             if bend != nil {
                 encoder.drawPrimitives(primitiveType: .triangleStrip, vertexStart: 0, vertexCount: 20)
             } else {
                 encoder.drawPrimitives(primitiveType: .triangle, vertexStart: 0, vertexCount: 3)
+            }
+            if joined {
+                frame.table.setTexture((useHaze && focus ? frame.haze[1 - index][1] : source).gpuResourceID, index: 9)
+                frame.table.setTexture((enhanced?[1 - index] ?? source).gpuResourceID, index: 10)
+                encoder.setRenderPipelineState(shading.seam)
+                encoder.drawPrimitives(primitiveType: .triangleStrip, vertexStart: 0, vertexCount: 38)
+                encoder.setRenderPipelineState(plain)
             }
         }
         encoder.endEncoding()

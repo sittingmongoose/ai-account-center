@@ -1,6 +1,5 @@
 import { headroom } from './headroom.js';
-
-const maximum = 1600 / 203;
+import { maximum } from './highlight-codes.js';
 
 function bounded(value) {
   return Number.isFinite(value) ? Math.min(maximum, Math.max(1, value)) : 1;
@@ -61,10 +60,10 @@ export function displayHighlights(ui, invalidate) {
     display.enable();
   }
   hdr.onchange = request;
-  brilliance.value = '100';
-  brilliance.nextElementSibling.textContent = '100%';
+  function showIntensity() { brilliance.nextElementSibling.textContent = brilliance.value + '%'; }
+  showIntensity();
   brilliance.oninput = () => {
-    brilliance.nextElementSibling.textContent = brilliance.value + '%';
+    showIntensity();
     if (ready) invalidate();
   };
   return {
@@ -72,7 +71,7 @@ export function displayHighlights(ui, invalidate) {
     get visible() { return display.visible; },
     get changing() { return adaptation.changing; },
     get limit() { return limit; },
-    present: display.present,
+    present() { display.present(limit); },
     adapt(available, delta) {
       if (!display.active) return;
       const ceiling = highlightLimit(1600, available);

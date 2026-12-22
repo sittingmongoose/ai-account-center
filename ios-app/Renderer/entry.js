@@ -1,4 +1,5 @@
 import './glacier.js';
+import { compareParallax } from './study.js';
 import './shadows.js';
 import { installScenery } from './scenery.js';
 import { metalWorld } from './world.js';
@@ -22,8 +23,13 @@ globalThis.__aacOpen = (layouts,scenery) => {
   installScenery(scenery,globalThis.__aacScenery);
   const model = metalWorld(layouts, nativeCaption, globalThis.__aacBind);
   const filter = presentationEye();
+  const compare=compareParallax();
   let config, size, exhibit, selected;
   let direct = {};
+  let viewBase = null, viewCopy = null, shownTime = -1, shownEye = null;
+  const frameReq = { size: null, config: null, eye: null, reference: null, progress: 0, time: 0, effects: false, delta: 0, control: null, quality: 1, jx: 0, jy: 0, sequence: 0 };
+  const sightEye = { x: 0, y: 0, z: 0, growth: 1 };
+  const sightSeat = { x: 0, y: 0, z: 0 };
   return {
     set(json,pending) {
       const change = JSON.parse(json);
@@ -78,38 +84,88 @@ globalThis.__aacOpen = (layouts,scenery) => {
     },
     control(json) { direct=JSON.parse(json); },
     pose(time,x,y,z,valid,now) {
-      filter.receive({time,x,y,z,valid,world:true},now);
+      filter.receive({time,x,y,z,valid,world:true},now,config);
     },
-    recenter() { filter.reset(config); },
+    recenter() {
+      filter.reset(config);
+      compare.recenter(direct.wave===4 ? direct.pulse : undefined);
+    },
     capture(page=false,departing=false) {
       if (!config || !size) return '';
-      const pose=departing ? model.exitPose : page ? model.pagePose : undefined;
-      if (page && (direct.inspect || direct.spread)) return '';
-      if (page || departing ? !pose : !model.settled) return '';
-      return JSON.stringify({config,size,direct,pose,departing,rise:model.risePose,inspected:model.inspected,filter:filter.capture()});
+      const pose=departing ? model.exitPose : page ? model.pagePose : model.entryPose;
+      if (!pose || page && (direct.inspect || direct.spread)) return '';
+      return JSON.stringify({config,size,direct,pose,departing,rise:model.risePose,filter:filter.capture(),study:compare.capture()});
     },
     restore(json) {
       const source=JSON.parse(json);
       ({config,size,direct}=source);
       model.stageEntry(source.departing);
-      model.inspected=source.inspected;
       model.risePose=source.rise;
-      if (source.pose) model.pagePose=source.pose;
+      model.entryPose=source.pose;
       filter.restore(source.filter);
+      compare.restore(source.study);
     },
     frame(width,height,outputWidth,outputHeight,quality,jx,jy,progress,time,effects,delta,now,tracking,sequence) {
+      shownTime=-1;
       if (!size || !config) return null;
       if (size.bufferWidth!==width || size.bufferHeight!==height ||
         size.outputWidth!==outputWidth || size.outputHeight!==outputHeight) {
         size={...size,bufferWidth:width,bufferHeight:height,outputWidth,outputHeight};
       }
-      const eye=tracking ? filter.sample(now,delta || 8,config).eye : filter.manual(config);
+      const pose=tracking && filter.sample(now,delta || 8,config);
+      shownTime=pose && pose.valid && !pose.held ? pose.time : -1;
+      let eye=pose ? pose.eye : filter.manual(config);
       const reference=config.instrument || config.tabletop ? filter.reference(config) : null;
-      const view=reference && !config.instrument ? {...config,seat:reference} : config;
-      return model.frame({size,config:view,eye,reference,progress,time,effects,delta,control:direct,quality,jx,jy,sequence});
+      const needStand=(direct.stand===2 || direct.stand===3) && config.mode==='duo' && config.tabletop && !config.instrument && !direct.noMotion;
+      const needSight=!!(config.sightOffset || config.sightHeight || config.sightDistance);
+      let view=config;
+      if ((reference && !config.instrument) || needStand || needSight) {
+        if (viewBase!==config) { viewBase=config; viewCopy={...config}; }
+        view=viewCopy;
+        view.seat=reference && !config.instrument ? reference : config.seat;
+        view.stand=needStand ? direct.stand : config.stand;
+      }
+      if(Number.isFinite(config.motionSample)) time=config.motionSample;
+      let offset=config.sightOffset;
+      if (offset>=1000) {
+        const t=now*.001;
+        const cycle=Math.sin(t*2*Math.PI*.5);
+        const horizontal=offset===1001 ? .5 : offset===1002 ? 6 : offset===1003 ? 24 : offset===1004 ? 1.5 : 0;
+        offset=horizontal*cycle;
+      }
+      if(needSight) {
+        if (!view.seat) {
+          sightSeat.x=config.eyeX; sightSeat.y=config.eyeY; sightSeat.z=config.eyeZ;
+          view.seat=sightSeat;
+        }
+        sightEye.x=(eye?.x??config.eyeX)+(offset??0);
+        sightEye.y=(eye?.y??config.eyeY)+(config.sightHeight??0);
+        sightEye.z=(eye?.z??config.eyeZ)+(config.sightDistance??0);
+        sightEye.growth=eye?.growth??1;
+        eye=sightEye;
+      }
+      frameReq.size=size; frameReq.config=view; frameReq.reference=reference;
+      frameReq.progress=progress; frameReq.time=time; frameReq.effects=effects;
+      frameReq.delta=delta; frameReq.quality=quality; frameReq.jx=jx; frameReq.jy=jy;
+      frameReq.sequence=sequence;
+      if (config.sightOffset>=1010) {
+        const d={...direct,wave:config.sightOffset<1020?3:2,travel:config.sightOffset%10===1?.5:config.sightOffset%10===2?6:20,rate:.5};
+        shownEye=frameReq.eye=compare(config,eye,d,now,true,true);
+        frameReq.control=d;
+        return model.frame(frameReq);
+      }
+      shownEye=frameReq.eye=compare(config,eye,direct,now,effects,!tracking || pose?.fresh);
+      frameReq.control=direct;
+      return model.frame(frameReq);
     },
+    get eyeTime() { return shownTime; },
+    get shownGrowth() { return shownEye?.growth ?? 1; },
+    get shownEye() { return shownEye ? [shownEye.x,shownEye.y,shownEye.z] : []; },
     pin(id) { model.pin(id); },
-    point(x,y,id) { return JSON.stringify(model.point(x,y,id)); },
+    point(x,y,id,touch) {
+      if (direct.wave===4) compare.cancel(direct.pulse);
+      return JSON.stringify(model.point(x,y,id,touch));
+    },
     dispose() {
       readAhead(null);
       model.dispose();

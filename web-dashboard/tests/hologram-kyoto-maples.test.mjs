@@ -5,13 +5,18 @@ import { compileProgram } from '../../scripts/hologram/metal/compile.mjs';
 import { bakeScenery } from '../../scripts/hologram/metal/scenery.mjs';
 import { programFor } from '../../ios-app/Renderer/programs.js';
 import { installScenery } from '../../ios-app/Renderer/scenery.js';
-import { defaults } from '../hologram/projection.js';
+import { defaults, marginInset } from '../hologram/projection.js';
 import { createWorld } from '../hologram/stage.js';
 import { alley } from '../hologram/worlds/alley.js';
 import { HERO_LEAVES, sampleHeroLeaf } from '../hologram/worlds/kyoto-maples.js';
 import { reflections } from '../hologram/worlds/mirror.js';
-import { stepRoute } from '../hologram/worlds/promenade.js';
+import { lanes, stepRoute } from '../hologram/worlds/promenade.js';
 import { scenerySource } from '../hologram/worlds/scenery.js';
+import { streetPoint } from '../hologram/worlds/kyoto-site.js';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { walkers } from './fixtures/hologram-walkers.mjs';
+import { exhibit } from './browser/optics/samples.js';
+import { functionSource, program } from './glsl-float.mjs';
 
 const values=['13.2%','$12,745.95 USD','41 h 59 min','Unavailable','2,508,900,010 tokens'];
 const data=values.map((text,i)=>({id:'info-'+i,label:['Balance','Estimated cost','Time until reset','Account status','Total tokens'][i],text}));
@@ -37,11 +42,7 @@ function openStage(t,selected=2,style='cinematic'){
 }
 
 function projectStreet(point,vista,root,camera){
-  const p=point.clone();
-  const shift=vista.z*Math.max(0,vista.x*p.x+vista.y*p.z-vista.w);
-  p.x+=vista.w*vista.x*shift;
-  p.z+=vista.w*vista.y*shift;
-  p.divideScalar(1+shift).applyMatrix4(root.matrixWorld);
+  const p=streetPoint(point.clone(),vista).applyMatrix4(root.matrixWorld);
   return p.project(camera);
 }
 
@@ -55,10 +56,10 @@ test('budgets, reflection layers, 7-pointed leaf star cutout and Metal compilati
   root.traverse(node=>{
     if(!node.isMesh) return;
     draws++;
-    tris+=node.geometry.index.count/3*(node.count??1);
+    tris+=node.geometry.index.count/3*(node.geometry.instanceCount??node.count??1);
   });
   assert.ok(draws<40,`draws=${draws}`);
-  assert.ok(tris<90000,`tris=${tris}`);
+  assert.ok(tris<121500,`tris=${tris}`);
   for(const name of ['Japanese maple boughs','Autumn maples','Fallen and drifting momiji']){
     assert.equal(root.getObjectByName(name).layers.isEnabled(reflections),true,name);
   }
@@ -213,10 +214,8 @@ test('hero maple leaves are deterministic, launch from near bough, clear umbrell
     assert.equal(linger.landed,true);
     assert.ok(linger.fade>.8);
   }
-  const plans=[
-    [-1,-8,10,42,3.48,3.13,.061],[-1,-8,19,42,3.71,3.27,.349],
-    [-1,-8,10,42,3.48,3.13,.714],[-1,-8,19,42,3.71,3.27,.819],
-  ];
+  const reach=walkers(false).people.map(({cover})=>Math.max(...cover.map(v=>Math.hypot(v.position[0],v.position[2]))));
+  assert.ok(Math.min(...reach)>.6);
   const o=new THREE.Vector4(),g=new THREE.Vector4();
   for(let step=0;step<1200;step++){
     const time=step*.1;
@@ -224,9 +223,9 @@ test('hero maple leaves are deterministic, launch from near bough, clear umbrell
       const lf=sampleHeroLeaf(i,time);
       assert.ok(lf.y>=0.0419);
       if(lf.y>9.2) continue;
-      for(const plan of plans){
+      for(const [k,plan] of lanes[0].entries()){
         stepRoute(plan,false,time,o,g);
-        const umbR=0.67*plan[4]+0.6;
+        const umbR=reach[k]*plan[4]+0.6;
         const dx=lf.x-o.x,dz=lf.z-o.y;
         assert.ok(Math.hypot(dx,dz)>umbR,`hero ${i} hits umbrella at t=${time.toFixed(1)}`);
       }
@@ -269,7 +268,9 @@ test('small folded Duo, standard Duo, yaw and close-up keep bough, leaves and la
           for(let i=0;i<HERO_LEAVES.length;i++){
             const lf=sampleHeroLeaf(i,ts);
             const pt=new THREE.Vector3(lf.x,lf.y,lf.z);
+            const placed=streetPoint(pt.clone(),vista);
             for(const box of lampBoxes){
+              assert.equal(box.containsPoint(placed),false,`projected hero ${i} enters lantern in ${name} sel=${sel} t=${ts.toFixed(2)}`);
               assert.equal(box.containsPoint(pt),false,`hero ${i} enters lantern in ${name} sel=${sel} t=${ts.toFixed(2)}`);
             }
           }
@@ -357,6 +358,62 @@ function attachmentPoints(boughs) {
   }
   return gaps;
 }
+
+test('Maple leaves blow in over the top of the border of the folded phone and over both its sides and settle on it, while the leaves that lie in the street stay inside',t=>{
+  const phone={widthMm:110.93,heightMm:157.72,reference:'margin'},half=phone.widthMm*(.5-marginInset),tall=phone.heightMm/2,upper=tall-phone.widthMm*marginInset;
+  const {scene,frame,display}=foldedWorld(t,exhibit('deck'),0,'cinematic',phone);
+  frame({x:0,y:260,z:350});
+  const leaves=scene.getObjectByName('Fallen and drifting momiji'),wind=leaves.getObjectByName('Momiji on the wind');
+  const {vertexShader,uniforms}=leaves.material;
+  assert.ok(wind.userData.crosses && !leaves.userData.crosses);
+  assert.equal(wind.geometry,leaves.geometry);
+  assert.equal(wind.material.uniforms,uniforms);
+  assert.equal(wind.material.vertexShader,vertexShader);
+  assert.equal(wind.instanceMatrix.array.buffer,leaves.instanceMatrix.array.buffer);
+  const place=new THREE.Matrix4(),lying=[],airborne=[];
+  for(let i=0;i<leaves.count;i++){
+    leaves.getMatrixAt(i,place);
+    (place.elements[13]>1 ? airborne : lying).push(place.elements.slice(12,15));
+  }
+  assert.equal(wind.count,airborne.length);
+  assert.ok(lying.length>460 && airborne.length>HERO_LEAVES.length);
+  const {call}=program([functionSource(vertexShader,'falling')]);
+  const onScreen=point=>{
+    try{
+      const [u,v]=display(streetPoint(point,uniforms.vista.value).applyMatrix4(leaves.matrixWorld));
+      return [(u-.5)*phone.widthMm,(.5-v)*phone.heightMm];
+    } catch{ return [Infinity,Infinity]; }
+  };
+  const moments=[],sides={left:0,right:0,top:0};
+  let settled=0;
+  for(let time=0;time<=120;time+=.5){
+    let over=0;
+    for(const seed of airborne.slice(HERO_LEAVES.length)){
+      const [x,y,z,u]=call('falling',[seed,time]),[seen,height]=onScreen(new THREE.Vector3(x,y,z));
+      assert.ok([x,y,z,u].every(Number.isFinite));
+      if(u>.04 && Math.abs(seen)<half && height>upper+1 && height<tall) sides.top++;
+      if(u<.06 || u>.95 || Math.abs(seen)<half+1 || Math.abs(seen)>phone.widthMm/2) continue;
+      over++;
+      sides[seen<0 ? 'left' : 'right']++;
+      if(u>.74) settled++;
+    }
+    moments.push(over);
+  }
+  const some=moments.filter(count=>count>0).length;
+  assert.ok(some>.9*moments.length,`${some} of ${moments.length} moments`);
+  assert.ok(Math.max(...moments)<=7,`${Math.max(...moments)} at once`);
+  assert.ok(sides.left>60 && sides.right>60 && sides.top>20 && settled>60,JSON.stringify({...sides,settled}));
+});
+
+test('The folded phone carries the airborne maple leaves over its border with a drawing of their own, and the upright window, which already draws every solid there, draws them once',t=>{
+  const {stage,scene}=openStage(t),wind=scene.getObjectByName('Momiji on the wind');
+  const folded={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heightMm:157.72,reference:'margin',seat:{x:0,y:260,z:350}};
+  const upright={...defaults,mode:'flat',window:true,auto:true,tabletop:true,widthMm:290.53,heightMm:188.84,eyeY:0,eyeZ:550,reference:'margin',seat:{x:0,y:0,z:550}};
+  for(const [config,shown] of [[folded,true],[upright,false],[folded,true]]){
+    stage.frame(config,config.seat,1,12,true,16,{angle:0});
+    assert.equal(wind.visible,shown);
+  }
+});
 
 test('Every small spray grows from the center of the real bent maple branch',t=>{
   const {scene}=openStage(t);

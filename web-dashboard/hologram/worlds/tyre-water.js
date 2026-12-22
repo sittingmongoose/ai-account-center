@@ -1,8 +1,12 @@
+import { shaderFloat } from './motion-phase.js';
 import * as THREE from 'three';
 import { artwork } from './artwork.js';
-import { density, stride, samples } from './traffic-routes.js';
+import { routes, track, density, stride, samples, roadFill, fillingStarts, fillingEnds, laneSpeed, junctionX, junctionZ } from './traffic-routes.js';
+import { roadSlopeShader } from './passage.js';
+import { layers } from './crossing.js';
 
-const axles = [1.435*.803,-1.415*.803];
+export const axles = [1.435*.803,-1.415*.803];
+const { lerp, smoothstep } = THREE.MathUtils;
 let heights;
 
 function field() {
@@ -17,37 +21,43 @@ function depthPair(data,start,along,level) {
   const pos=along*density+stride/2;
   const i=Math.floor(pos),f=pos-i;
   const a=start+i,b=a+stride;
-  const x=THREE.MathUtils.lerp(data.charCodeAt(a),data.charCodeAt(a+1),f);
-  const z=THREE.MathUtils.lerp(data.charCodeAt(b),data.charCodeAt(b+1),f);
-  return THREE.MathUtils.smoothstep(level-x/416,-.014,.18)
-    + THREE.MathUtils.smoothstep(level-z/416,-.014,.18);
+  const x=lerp(data.charCodeAt(a),data.charCodeAt(a+1),f);
+  const z=lerp(data.charCodeAt(b),data.charCodeAt(b+1),f);
+  return smoothstep(level-x/416,-.014,.18)
+    + smoothstep(level-z/416,-.014,.18);
 }
 
-const tide=t=>.185+.41*THREE.MathUtils.smoothstep(t,1,28);
+const tide=t=>.185+.41*roadFill(t);
+const tides=t=>[tide(t),tide(t-.13),tide(t-.26)];
 
-export function axlePressure(car,axle,t) {
+function pressure(car,axle,levels) {
   const along=car.dx ? car.x : car.z;
   const sign=car.dx+car.dz;
-  const speed=sign*(car.dx ? 5 : 3.5);
+  const speed=sign*laneSpeed(car.dx);
   const p=along+sign*axles[axle];
   const path=2*car.path*stride,data=field();
-  const contact=depthPair(data,path,p,tide(t));
-  const crest=depthPair(data,path,p-speed*.13,tide(t-.13));
-  const fan=depthPair(data,path,p-speed*.26,tide(t-.26));
+  const contact=depthPair(data,path,p,levels[0]);
+  const crest=depthPair(data,path,p-speed*.13,levels[1]);
+  const fan=depthPair(data,path,p-speed*.26,levels[2]);
   return Math.max(contact,.89*crest,.68*fan);
+}
+
+export function axlePressure(car,axle,t) {
+  return pressure(car,axle,tides(t));
 }
 
 export function roadSound(kit,cars,seconds) {
   const levels=kit.phase.soundLevels??=[0,0];
-  let pan=0,energy=0;
+  let pan=0,energy=0,tidesNow;
   for (const car of cars) {
     if (!car.fade) continue;
     const point=kit.soundPoint(kit.root,car.x,.08,car.z);
     if (!point) continue;
     const distance=Math.max(Math.abs(point.x),Math.abs(point.y));
     if (distance>=1.08) continue;
-    const from=axlePressure(car,0,seconds),to=axlePressure(car,1,seconds);
-    const pass=car.fade*(1-THREE.MathUtils.smoothstep(distance,.72,1.08))/(1+point.x*point.x*2);
+    tidesNow??=tides(seconds);
+    const from=pressure(car,0,tidesNow),to=pressure(car,1,tidesNow);
+    const pass=car.fade*(1-smoothstep(distance,.72,1.08))/(1+point.x*point.x*2);
     const splash=(from*.27+to*.23)*pass*(car.dx ? 1 : .85);
     energy+=splash*splash;
     pan+=splash*splash*point.z;
@@ -56,27 +66,34 @@ export function roadSound(kit,cars,seconds) {
   levels[1]=Math.min(1,Math.sqrt(energy)*.78);
 }
 
+export const trafficUniform = 'uniform vec3 traffic[13];';
+
 export const roadWater = `
   uniform sampler2D grain;
-  uniform vec3 traffic[13];
+  ${trafficUniform}
   uniform vec2 velocity[13];
   uniform float moving;
   const float frontAxle = ${axles[0]};
   const float rearAxle = ${axles[1]};
-  const float track = .8*.803;
-  float roadSlope(vec2 p) {
-    return min(abs(p.y-11.),abs(p.x-31.5));
-  }
+  const float track = ${shaderFloat(track)};
+  ${roadSlopeShader}
   float gutter(float slope) {
-    return 1.-smoothstep(.0,1.45,abs(slope-2.87));
+    return (1.-smoothstep(.0,1.45,abs(slope-2.87)))*(1.-smoothstep(3.04,3.12,slope));
   }
-  float depthAt(vec2 p,float t) {
-    float overload = smoothstep(1.,28.,t);
+  float standingWater(float depth) {
+    return smoothstep(-.045,.016,depth);
+  }
+  float roadHeight(vec2 p) {
     float tide = sin(p.x*.38+p.y*.27)*.19+sin(p.y*.96)*.115+sin(p.x*1.13+p.y*.3)*.08;
     float broad = textureLod(grain,p*.019,0.).r-.5;
     float bumps = textureLod(grain,p*vec2(.116,.11),0.).r-.5;
-    float height = .58+tide+broad*.55+bumps*.094-.52*gutter(roadSlope(p));
-    return .325+.41*overload-height;
+    return .58+tide+broad*.55+bumps*.094-.52*gutter(roadSlope(p));
+  }
+  float waterLevel(float t) {
+    return .325+.41*smoothstep(${shaderFloat(fillingStarts)},${shaderFloat(fillingEnds)},t);
+  }
+  float depthAt(vec2 p,float t) {
+    return waterLevel(t)-roadHeight(p);
   }
   float displaced(float depth) {
     return smoothstep(-.014,.18,depth);
@@ -174,6 +191,7 @@ export function spray(kit,uniforms) {
   });
   const drops = new THREE.Points(geometry,material);
   drops.name = 'Tyre spray';
+  drops.renderOrder = layers.held;
   drops.frustumCulled = false;
   drops.userData.light = true;
   drops.raycast = () => {};
@@ -189,43 +207,76 @@ export function spray(kit,uniforms) {
   return drops;
 }
 
+const laneOffset = Math.max(...routes.map(([dx,,lane])=>Math.abs(lane-(dx ? junctionZ : junctionX))));
+const fastest = Math.max(...routes.map(([dx])=>laneSpeed(dx)));
+const fleets = routes.map(([,,,times])=>times.length);
+const firstCar = fleets.map((_,r)=>1+fleets.slice(0,r).reduce((a,b)=>a+b,0));
+
 export const wake = `
-  vec4 axleWake(vec2 p,vec2 forward,vec2 side,float speed,float behind,float across,float t,float aa) {
-    if (behind<-.22 || behind>speed*1.42) return vec4(0.);
+  const float wakeLife = 1.42;
+  const float outerSpeed = 1.07;
+  const float rippleSpan = .33;
+  float crestRadius(float age,float rate) {
+    return .104+age*rate;
+  }
+  float crestWidth(float age,float aa) {
+    return .061+age*.095+aa;
+  }
+  vec4 axleWake(vec2 p,vec2 forward,vec2 side,float speed,float behind,float across,float rate,float t,float aa,inout vec2 abreast) {
+    if (behind>=speed*wakeLife) return vec4(0.);
     float age = max(0.,behind)/speed;
-    vec2 contact = p+forward*min(behind,0.)-side*across;
     float reach = length(vec2(min(0.,behind),across));
-    if (reach>.44+age*1.07+aa) return vec4(0.);
-    float hit = displaced(depthAt(contact,t-age));
+    float crest = reach-crestRadius(age,rate);
+    float width = crestWidth(age,aa);
+    float rutWidth = .13+aa+age*.074;
+    if (abs(crest)>=max(width,rippleSpan) && reach>=rutWidth) return vec4(0.);
+    vec2 contact = p+forward*min(behind,0.)-side*across;
+    bool trailing = behind>=0.;
+    float height = abreast.x;
+    if (!trailing || abreast.y==0.) height = roadHeight(contact);
+    if (trailing) abreast = vec2(height,1.);
+    float hit = displaced(waterLevel(t-age)-height);
     if (hit<=0.) return vec4(0.);
-    float fade = hit*(1.-smoothstep(.08,1.42,age));
-    float rut = 1.-smoothstep(.062,.13+aa+age*.074,reach);
-    float crest = reach-.104-age*(across>0. ? 1.07 : .64);
-    float width = .061+age*.095+aa;
+    float fade = hit*(1.-smoothstep(.08,wakeLife,age));
+    float rut = 1.-smoothstep(.062,rutWidth,reach);
     float ridge = 1.-smoothstep(0.,width,abs(crest));
     float filterWidth = 19.8*aa;
-    float ripple = sin(crest*36.)*(1.-smoothstep(0.,.33,abs(crest)))*.33/(1.+filterWidth*filterWidth);
+    float ripple = sin(crest*36.)*(1.-smoothstep(0.,rippleSpan,abs(crest)))*.33/(1.+filterWidth*filterWidth);
     vec2 outward = (side*across-forward*min(0.,behind))/max(.015,reach);
     vec2 bend = outward*(ridge*clamp(crest/(width*.42+aa),-1.,1.)+ripple);
+    ridge *= smoothstep(-aa,aa,across+track);
     return vec4(bend,rut,ridge)*fade;
   }
   vec4 wheelWake(vec2 p,float t,float aa) {
     vec4 wake = vec4(0.);
-    if (roadSlope(p)>3.8 || moving<.5) return wake;
-    for (int i=1;i<=12;i++) {
-      vec3 car = traffic[i];
-      vec2 offset = p-car.xy;
-      if (car.z<=0. || dot(offset,offset)>78.) continue;
-      float speed = length(velocity[i]);
-      vec2 forward = velocity[i]/speed;
-      vec2 side = vec2(-forward.y,forward.x);
-      float x = dot(offset,forward);
-      float z = dot(offset,side);
-      if (x>1.38 || abs(z)>2.46) continue;
-      side *= z<0. ? -1. : 1.;
-      float across = abs(z)-track;
-      wake += car.z*(axleWake(p,forward,side,speed,frontAxle-x,across,t,aa)
-        +.86*axleWake(p,forward,side,speed,rearAxle-x,across,t,aa));
+    float flank = track+crestRadius(wakeLife,outerSpeed)+max(crestWidth(wakeLife,aa),rippleSpan);
+    if (roadSlope(p)>${shaderFloat(laneOffset)}+flank || moving<.5) return wake;
+    float bow = frontAxle+crestRadius(0.,outerSpeed)+max(crestWidth(0.,aa),rippleSpan);
+    float span = max(bow,wakeLife*${shaderFloat(fastest)}-rearAxle);
+    vec4 lanes = abs(vec4(${routes.map(([dx])=>dx ? 'p.y' : 'p.x')})-vec4(${routes.map(([,,lane])=>shaderFloat(lane))}));
+    ivec4 first = ivec4(${firstCar});
+    ivec4 count = ivec4(${fleets});
+    for (int r=0;r<4;r++) {
+      if (lanes[r]>flank+.001) continue;
+      for (int i=first[r];i<first[r]+count[r];i++) {
+        vec3 car = traffic[i];
+        vec2 offset = p-car.xy;
+        if (car.z<=0. || dot(offset,offset)>span*span+flank*flank) continue;
+        float speed = length(velocity[i]);
+        vec2 forward = velocity[i]/speed;
+        vec2 side = vec2(-forward.y,forward.x);
+        float x = dot(offset,forward);
+        float z = dot(offset,side);
+        if (x>bow || x<rearAxle-speed*wakeLife || abs(z)>flank) continue;
+        for (int j=-1;j<=1;j+=2) {
+          float across = float(j)*z-track;
+          vec2 wheel = side*float(j);
+          float rate = mix(.64,outerSpeed,smoothstep(-aa,aa,across));
+          vec2 abreast = vec2(0.);
+          vec4 front = axleWake(p,forward,wheel,speed,frontAxle-x,across,rate,t,aa,abreast);
+          wake += car.z*(front+.86*axleWake(p,forward,wheel,speed,rearAxle-x,across,rate,t,aa,abreast));
+        }
+      }
     }
     return clamp(wake,-1.,1.);
   }

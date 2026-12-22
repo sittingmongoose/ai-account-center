@@ -1,8 +1,48 @@
+import { defaultEye } from '../eye.js';
 import { artwork } from './artwork.js';
 import * as THREE from 'three';
+import { cloudDrift } from './coast-clock.js';
+import { lastScenery, skyEye, skyPlane } from './firmament.js';
 
 const tau=Math.PI*2;
 const wrap=h=>THREE.MathUtils.euclideanModulo(h,24);
+
+const defaultsSeat=defaultEye();
+const tallest=1.4;
+
+const backcloth=skyPlane(), viewer=new THREE.Vector3();
+
+function anchorHorizon(light,{phase,root}) {
+  const rays=light.horizonRays.value;
+  light.farHeight.value=1;
+  const pass=phase.passes?.[0];
+  if (!phase.folded || !pass) {
+    backcloth.place(phase,null,()=>lastScenery(root,'Atlantic swell'));
+    const {skyOffset:{value:{x,y,z}},skyAxis:{value:axis}}=backcloth.uniforms;
+    rays.set(1,0,-x*axis.y, 0,1,-y*axis.y, 0,0,1-z*axis.y);
+    return;
+  }
+  const eye=skyEye(pass,viewer);
+  const {seat,angle}=phase.config;
+  const reference=seat??defaultsSeat;
+  const level=light.waterLevel.value;
+  const tilt=(angle-90)*Math.PI/180;
+  const top=Math.sin(tilt),back=Math.cos(tilt);
+  const depth=11.25;
+  const y=reference.y-level,z=reference.z+47;
+  const distance=eye.y*top+eye.z*back+depth;
+  const offset=(reference.x??0)*(47*back-level*top-depth)/(y*top+z*back);
+  const range=Math.hypot(y,z),s=y/range,c=z/range;
+  light.farHeight.value=Math.min(tallest,1/c);
+  const dx=(eye.x-offset)/distance;
+  const dy=(c*(eye.y-reference.y)-s*(eye.z-reference.z))/distance;
+  const dz=(s*(eye.y-reference.y)+c*(eye.z-reference.z))/distance;
+  rays.set(
+    1,-dx*top,-dx*back,
+    0,c-dy*top,-s-dy*back,
+    0,s-dz*top,c-dz*back
+  );
+}
 
 function projectSun(light) {
   const {x,y,z}=light.sun.value;
@@ -21,8 +61,10 @@ export function coastLight(kit,hour) {
     moonRock:{value:kit.textures?.acquire?.('lunar') ?? null},
     trade:{value:kit.textures?.acquire?.('sealine') ?? null},
     grain:{value:kit.textures?.acquire?.('grain') ?? null},
+    horizonRays:{value:new THREE.Matrix3()},
+    farHeight:{value:1},
     perspective:{value:new THREE.Vector3(0,55,154)},
-    rotor:{value:0},towerSun:{value:new THREE.Vector3()},
+    rotor:{value:0},lensAxis:{value:new THREE.Vector2(1,0)},towerSun:{value:new THREE.Vector3()},
     lantern:{value:new THREE.Vector3()},extensionHeight:{value:0},
     castShift:{value:new THREE.Vector2()},castAxis:{value:new THREE.Vector4()},castShape:{value:new THREE.Vector4()},
     hour:{value:0},litStone:{value:new THREE.Vector2()},
@@ -44,6 +86,7 @@ export function coastLight(kit,hour) {
   kit.prepareView(eye=>{
     light.perspective.value.copy(eye);
     light.waterLevel.value=kit.root.matrixWorld.elements[13];
+    anchorHorizon(light,kit);
     light.capeTurn.value=(kit.axis??kit.root).rotation.y;
   });
   kit.tick(t=>{
@@ -84,7 +127,7 @@ const skyCode=()=>`
   ${artwork.breakersSky}
   varying vec3 direction;
   flat varying vec4 skyAim;
-  flat varying vec2 camAim;
+  ${cloudDrift}
   #define H highp
   precision mediump float;
   vec3 coastalSky(H vec3 dir) {
@@ -92,7 +135,7 @@ const skyCode=()=>`
     H vec2 dxy=fold ? dir.yx : dir.xy;
     H float a1=atan(dxy.x,-dir.z);
     H float a2=asin(clamp(dxy.y*inversesqrt(dot(dir,dir)),-1.,1.));
-    H vec2 ae=fold ? 5.26*(vec2(a2,a1)+camAim) : vec2(a1,a2+camAim.y);
+    H vec2 ae=fold ? 5.26*vec2(a2,a1) : vec2(a1,a2+horizon);
     H float azimuth=ae.x,elevation=ae.y;
     H vec2 fw=fwidth(ae);
     H float uy=1.64*elevation+.056,crown=max(0.,uy-.69),lat=azimuth*.72-.03,edge=abs(lat)-.414;
@@ -106,8 +149,13 @@ const skyCode=()=>`
     }
     float day=daylight,dusk=twilight;
     vec3 night=vec3(0.);
+    H vec2 dx=dFdx(uv),dy=dFdy(uv);
     if (daylight<1.) {
-      night=texture2D(polar,uv).rgb;
+      H float curtain=smoothstep(.3,.62,uv.y);
+      H vec2 sway=vec2(.0065*sin(uv.y*17.+seconds*.61)+.0042*sin(uv.x*23.-seconds*.83),0.)*curtain;
+      night=overhead(polar,uv+sway,dx,dy);
+      float rays=.5+.5*float(sin(uv.x*61.+5.*sin(uv.x*13.-seconds*.31)-seconds*1.1)*sin(uv.x*27.+seconds*.47));
+      night*=1.+curtain*smoothstep(.02,.16,night.g-.7*night.r)*(1.1*rays-.45);
       if (edge>0.) {
         H float t=seconds*.008,ev=clamp(elevation,0.,.75),drift=azimuth*8.1+ev*6.1+t;
         vec2 sheet=vec2(sin(vec2(drift,drift*2.7-.8*t)));
@@ -118,16 +166,18 @@ const skyCode=()=>`
       night=mix(night,vec3(.001,.003,.011),canopy);
       night*=(1.3+.92*night)*vec3(1.2,1.03,1.07);
       night+=night.g*vec3(.02,.36,.27)*(.5+.5*float(sin(uv.x*14.+seconds*.024+uv.y)));
-      H vec2 px=ae*188.;
-      H vec3 sc=fract(floor(px).xyx*vec3(.1031,.103,.0973));
-      sc+=dot(sc,sc.yzx+33.33);
-      H float rnd=fract((sc.x+sc.y)*sc.z);
-      if (rnd>.879) {
-        H float area=max(.085,.58*length(fw*188.));
-        H float dist=length(fract(px)-(.15+.7*fract((sc.xy+sc.zz)*sc.yx)));
-        float star=float(smoothstep(.879,1.,rnd)*(1.-smoothstep(0.,area+.101,dist))*min(1.,.022/(area*area)));
-        star*=.71+.29*float(sin(seconds*.42+rnd*9777.));
-        night+=star*vec3(.95,1.43,1.97)*smoothstep(.04,.25,float(elevation))/(1.+36.*night.g);
+      if (elevation>.04) {
+        H vec2 px=ae*188.;
+        H vec3 sc=fract(floor(px).xyx*vec3(.1031,.103,.0973));
+        sc+=dot(sc,sc.yzx+33.33);
+        H float rnd=fract((sc.x+sc.y)*sc.z);
+        if (rnd>.879) {
+          H float area=max(.085,.58*length(fw*188.));
+          H float dist=length(fract(px)-(.15+.7*fract((sc.xy+sc.zz)*sc.yx)));
+          float star=float(smoothstep(.879,1.,rnd)*(1.-smoothstep(0.,area+.101,dist))*min(1.,.022/(area*area)));
+          star*=.71+.29*float(sin(seconds*.42+rnd*9777.));
+          night+=star*vec3(.95,1.43,1.97)*smoothstep(.04,.25,float(elevation))/(1.+36.*night.g);
+        }
       }
       H vec2 moon=ae-skyAim.xy;
       H float lunar=length(moon);
@@ -140,44 +190,59 @@ const skyCode=()=>`
         night=mix(night,vec3(.74,.862,.945)*disk,float(1.-smoothstep(.0291,.0312,lunar)));
       }
       night+=vec3(.49,.77,.95)*dot(vec2(.016,.255),exp(vec2(float(lunar)*-10.,float(max(0.,lunar-.0305))*-99.)));
-      night=mix(night,night.r*vec3(.94,.85,1.22)+vec3(.008,.014,.068),dusk*.89);
+      if (twilight!=0.) night=mix(night,night.r*vec3(.94,.85,1.22)+vec3(.008,.014,.068),dusk*.89);
     }
     vec3 result=night+vec3(.001,.003,.005);
     if (daylight+twilight>0.) {
       H float glow=length(ae-skyAim.zw);
-      float halo=exp(-float(glow)*3.7),low=exp(-abs(float(elevation))*5.1);
+      float halo=0.,low=0.;
+      if (twilight!=0.) {
+        halo=exp(-float(glow)*3.7);
+        low=exp(-abs(float(elevation))*5.1);
+      }
       if (daylight>0.) {
-        vec3 noon=texture2D(trade,uv).rgb;
+        vec3 noon=overhead(trade,uv,dx,dy);
         noon=mix(mix(noon,vec3(.026,.136,.342)+bank*vec3(.22,.30,.28),fringe),vec3(.005,.049,.195),canopy);
-        vec3 rose=vec3(.082,.128,.314)+noon.b*vec3(.18,.241,.43)
-          +vec3(.86,.169,.056)*low+noon.r*mix(vec3(.52,.14,.09),vec3(2.3,.77,.21),halo);
-        vec3 cirrus=mix(noon*vec3(1.17,1.31,1.46),rose,dusk);
+        vec3 cirrus=noon*vec3(1.17,1.31,1.46);
+        if (twilight!=0.) {
+          vec3 rose=vec3(.082,.128,.314)+noon.b*vec3(.18,.241,.43)
+            +vec3(.86,.169,.056)*low+noon.r*mix(vec3(.52,.14,.09),vec3(2.3,.77,.21),halo);
+          cirrus=mix(cirrus,rose,dusk);
+        }
         float sunL=27.*float(1.-smoothstep(.009,.013,glow))+dot(vec2(.74,.24),exp(float(glow)*vec2(-15.,-6.)));
         cirrus+=mix(vec3(1.,.91,.74),vec3(1.72,.55,.16),dusk)*clamp(noon.r*2.42,.21,1.)*sunL;
         result=mix(result,cirrus,day);
       }
-      result+=dusk*vec3(.49,.104,.039)*low*(.61+halo);
+      if (twilight!=0.) result+=dusk*vec3(.49,.104,.039)*low*(.61+halo);
     }
-    if (elevation<.10546875+2.25*max(.001953125,fw.y)) result=headlands(result,azimuth,elevation);
+    if (elevation<.10546875+2.25*max(.001953125,fw.y)) result=headlands(result,azimuth,elevation,fw.y,skyAim.xz);
     return result;
   }
 `;
 
-export function seascape(kit, light) {
+export const coastGlow=`
+  uniform vec3 sun;
+  uniform float daylight,twilight;
+  vec3 glow(float key,float upward) {
+    vec3 beam=mix(vec3(1.92,1.74,1.45),vec3(2.2,1.06,.5),twilight*.8)*daylight;
+    vec3 air=mix(vec3(.21,.29,.43)*(.45+.55*upward),mix(vec3(.2,.27,.32),vec3(.62,.72,.86),upward),daylight);
+    return beam*key+air;
+  }
+`;
+
+export function seascape(kit, {perspective,...sky}) {
   kit.sky=new THREE.ShaderMaterial({
-    uniforms:light, side:THREE.BackSide, depthWrite:false,
+    uniforms:sky, side:THREE.BackSide, depthWrite:false,
     vertexShader:`
       ${artwork.coast.seaDistance}
       uniform float hour,horizon;
       uniform vec3 sun;
       varying vec3 direction;
       flat varying vec4 skyAim;
-      flat varying vec2 camAim;
       void main() {
-        direction=position;
+        direction=horizonRays*position;
         float loc=hour*6.2831853;
         skyAim=vec4(moonAim(loc,horizon),solarAim(loc,sun.y));
-        camAim=horizon>.2 ? vec2(atan(cameraPosition.x,length(cameraPosition.yz+vec2(-waterLevel,horizonRange))),atan(cameraPosition.y-waterLevel,cameraPosition.z+horizonRange)) : vec2(0.,horizon);
         vec4 p=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);
         gl_Position=p.xyww;
       }
@@ -199,18 +264,17 @@ export function rotatingOptic(material) {
     #define main architectureVertex
     ${material.vertexShader}
     #undef main
-    uniform float rotor;
+    uniform vec2 lensAxis;
     void main() {
       architectureVertex();
       if (finish.x==5. && finish.y==1.) {
-        vec2 axis=vec2(cos(rotor),sin(rotor));
         vec3 lens=position;
         lens.y+=extensionHeight;
-        lens.xz=mat2(axis,vec2(-axis.y,axis.x))*position.xz;
+        lens.xz=mat2(lensAxis,vec2(-lensAxis.y,lensAxis.x))*position.xz;
         gl_Position=projectionMatrix*modelViewMatrix*vec4(lens,1.);
         vec3 center=(modelMatrix*vec4(0.,5.79+extensionHeight,0.,1.)).xyz;
         v=cameraPosition-center;
-        n=normalize(mat3(modelMatrix)*vec3(axis.x,0.,axis.y));
+        n=normalize(mat3(modelMatrix)*vec3(lensAxis.x,0.,lensAxis.y));
       }
     }
   `;
@@ -317,7 +381,7 @@ export function shaft(kit,light,building) {
           H float bH=uvh.x+.024*uvh.y;
           float ribs=.76+.24*float(cos(24.*bH));
           float fade=max(0.,1.-float(p.x*beamA.x));
-          float envelope=smoothstep(${radius},2.18,px)*slit*fade*fade*max(0.,1.-radial);
+          float envelope=smoothstep(${radius},2.18,px)*slit*fade*fade*smoothstep(0.,.6,fade)*max(0.,1.-radial);
           vec2 ex=exp(vec2(-2.4*radial,-12.*band*band-3.8*y2));
           fog+=envelope*vec2(veil*ex.x*(.46+.54*ribs*ribs)+.32*ex.y,ex.y*float(eWalk.x));
           p+=dp; r+=dr; drift+=dDrift; eWalk*=eStep;
@@ -343,6 +407,7 @@ export function shaft(kit,light,building) {
     const x=Math.cos(a),z=Math.sin(a);
     inverse.copy(building.quaternion).invert();
     aimVector.set(x,-x*shift.x-z*shift.y,z).applyQuaternion(inverse);
+    light.lensAxis.value.set(aimVector.x,aimVector.z).normalize();
     const rotor=light.rotor.value=Math.atan2(aimVector.z,aimVector.x);
     mesh.quaternion.setFromAxisAngle(up,-rotor).premultiply(building.quaternion);
   }
@@ -358,10 +423,10 @@ export function shaft(kit,light,building) {
     turn();
     light.towerSun.value.copy(light.sun.value).applyQuaternion(inverse);
   }
-  kit.prepareView(()=>{
+  function poseBuilding(prepare) {
     const {phase}=kit;
     const rise=phase.config?.tabletop && phase.folded ? 1-.57*THREE.MathUtils.smoothstep(phase.closeup||0,0,1) : 0;
-    const config=phase.config, seat=config?.seat, yaw=light.capeTurn.value;
+    const config=phase.config, seat=config?.seat, yaw=(kit.axis??kit.root).rotation.y;
     const y=seat?.y??config?.eyeY??314, z=seat?.z??config?.eyeZ??223;
     const slope=y/Math.max(1,z);
     const room=.26+.74*THREE.MathUtils.smoothstep(z,83,236);
@@ -373,32 +438,36 @@ export function shaft(kit,light,building) {
       1-THREE.MathUtils.smoothstep(phase.closeup||0,0,1) : 0);
     const c=Math.cos(yaw),sine=Math.sin(yaw);
     building.quaternion.setFromAxisAngle(pivot.set(-c,0,-sine),pitch);
-    light.castShift.value.set(sine,-c).multiplyScalar(Math.tan(pitch));
-    light.extensionHeight.value=4.12*rise;
-    const s=4.35*Math.max(.002,building.position.y/9.52);
+    const s=building.scale.x/1.27;
     const height=(1+.24*rise)/(Math.cos(pitch)+(.68+.25*(1-room))*slope*Math.sin(pitch));
     let span=height*s;
-    const glass=phase.passes?.[0];
-    if(rise && config.stripMm>0 && glass?.farMm>0) {
-      const a=(config.angle-90)*Math.PI/180;
-      const margin=(glass.arc ? glass.farMm-glass.arc[2] : glass.nearMm)+.38;
-      const high=Math.min(680,y+40),near=Math.max(120,z-32);
-      const h=Math.sin(a),k=Math.cos(a);
-      const top=near+margin*h,back=margin*k-high;
-      const base=pivot.copy(building.position).applyMatrix4(kit.root.matrixWorld);
-      const axis=aimVector.copy(up).applyQuaternion(building.quaternion)
-        .add(building.position).applyMatrix4(kit.root.matrixWorld).sub(base);
-      const along=top*axis.y+back*axis.z;
-      const across=Math.sqrt(Math.max(0,(top*top+back*back)*axis.lengthSq()-along*along));
-      const gain=along*(5.5+light.extensionHeight.value);
-      const needed=margin*(h*high+k*near)-top*base.y-back*base.z+across*.37*1.27*s;
-      if(gain>0) span+=Math.max(0,Math.min(needed/gain-span,span))
-        *THREE.MathUtils.smoothstep(building.position.y,5,9.52)
-        *(1-THREE.MathUtils.smoothstep(phase.closeup||0,0,.7));
+    if (prepare) {
+      light.castShift.value.set(sine,-c).multiplyScalar(Math.tan(pitch));
+      light.extensionHeight.value=4.12*rise;
+      const glass=phase.passes?.[0];
+      if(rise && config.stripMm>0 && glass?.farMm>0) {
+        const a=(config.angle-90)*Math.PI/180;
+        const margin=(glass.arc ? glass.farMm-glass.arc[2] : glass.nearMm)+.38;
+        const high=Math.min(680,y+40),near=Math.max(120,z-32);
+        const h=Math.sin(a),k=Math.cos(a);
+        const top=near+margin*h,back=margin*k-high;
+        const base=pivot.copy(building.position).applyMatrix4(kit.root.matrixWorld);
+        const axis=aimVector.copy(up).applyQuaternion(building.quaternion)
+          .add(building.position).applyMatrix4(kit.root.matrixWorld).sub(base);
+        const along=top*axis.y+back*axis.z;
+        const across=Math.sqrt(Math.max(0,(top*top+back*back)*axis.lengthSq()-along*along));
+        const gain=along*(5.5+light.extensionHeight.value);
+        const needed=margin*(h*high+k*near)-top*base.y-back*base.z+across*.37*1.27*s;
+        if(gain>0) span+=Math.max(0,Math.min(needed/gain-span,span))
+          *THREE.MathUtils.smoothstep(building.position.y,5,9.52)
+          *(1-THREE.MathUtils.smoothstep(phase.closeup||0,0,.7));
+      }
     }
     building.scale.set(1.27*s,span,1.27*s);
-    aim();
-  });
+    if (prepare) aim();
+  }
+  kit.phase.poseSubject=()=>poseBuilding(false);
+  kit.prepareView(()=>poseBuilding(true));
   kit.animate(t=>{
     const open=THREE.MathUtils.smootherstep(t,.43,.77);
     aim();

@@ -3,23 +3,34 @@ import Metal
 import Synchronization
 
 final class LandscapeDelivery: Sendable {
-    private let pending = Mutex<LandscapeScene?>(nil)
+    private enum State {
+        case preparing, finished(LandscapeScene?)
+    }
 
-    func put(_ scene: sending LandscapeScene) {
-        let transfer = Mutex<LandscapeScene?>(scene)
+    private let pending = Mutex<State>(.preparing)
+
+    func finish(_ scene: sending LandscapeScene?) {
+        let transfer = Mutex<State>(.finished(scene))
         pending.withLock { $0 = Self.drain(transfer) }
     }
 
-    var isReady: Bool { pending.withLock { $0 != nil } }
-
-    func take() -> sending LandscapeScene? {
-        Self.drain(pending)
+    var isPreparing: Bool {
+        pending.withLock { if case .preparing = $0 { true } else { false } }
     }
 
-    private static func drain(_ slot: borrowing Mutex<LandscapeScene?>) -> sending LandscapeScene? {
+    var isReady: Bool {
+        pending.withLock { if case .finished(.some) = $0 { true } else { false } }
+    }
+
+    func take() -> sending LandscapeScene? {
+        if case .finished(let scene) = Self.drain(pending) { return scene }
+        return nil
+    }
+
+    private static func drain(_ slot: borrowing Mutex<State>) -> sending State {
         slot.withLock { value in
             let result = value
-            value = nil
+            value = .finished(nil)
             return result
         }
     }
@@ -50,6 +61,19 @@ actor LandscapeBuilder {
         transfers = device.makeMTL4CommandQueue()
     }
 
+    nonisolated func schedule(_ refresh: LandscapeRefresh, into delivery: LandscapeDelivery,
+                              priority: TaskPriority) -> Task<Void, Never> {
+        Task(priority: priority) {
+            do {
+                let next = try await make(refresh)
+                try Task.checkCancellation()
+                delivery.finish(next)
+            } catch {
+                delivery.finish(nil)
+            }
+        }
+    }
+
     func make(_ refresh: LandscapeRefresh) async throws -> sending LandscapeScene {
         try Task.checkCancellation()
         let cache = try LandscapePipelines(device: device, library: library, samples: samples, prepared: pipelines)
@@ -64,11 +88,11 @@ actor LandscapeBuilder {
             _ = try next.frame(frame, jitter: .zero, slot: 0)
         }
         try Task.checkCancellation()
-        if next.data.needsMipmaps, let transfers {
+        if next.data.needsPreparation, let transfers {
             let uploads = try MetalFlights(queue: transfers)
             if let flight = try uploads.begin() {
                 do {
-                    try next.data.prepare(flight.commandBuffer, flight.residency)
+                    try next.data.prepare(flight)
                     let success: Bool = try await withCheckedThrowingContinuation { continuation in
                         do {
                             try uploads.submit(flight) { continuation.resume(returning: $0) }

@@ -88,7 +88,10 @@ export function panel(page) {
       </div>
       <div class="hx-notice" data-ui="notice" role="status"></div>
       <div class="hx-notice" data-ui="audioStatus" role="status" hidden></div>
-      <div class="hx-spacer">${button('closeup','lens','Close-up')}</div>
+      <div class="hx-spacer">
+        <span class="hx-dial-tip" data-ui="dialTip">Select a crystal to set the hour</span>
+        ${button('closeup','lens','Close-up')}
+      </div>
       <div class="hx-empty" data-ui="empty" hidden></div>
       <nav class="hx-keys" data-ui="keyBar" aria-label="Model shares" hidden></nav>
       <button class="hx-hour" data-ui="hourSummary" hidden>
@@ -135,6 +138,12 @@ export function panel(page) {
           <button data-ui="center">Recenter</button>
         </div>
         <button data-ui="depthCheck">Check depth on the fold</button>
+        <details data-ui="windowCalibration" hidden><summary>Flat screen webcam calibration</summary>
+          <p>Measure the visible 3D area from left to right. Sit centered at your usual distance with the camera parallel to the screen. Enter both measurements to use this view with Track. Clear either for the flat preview.</p>
+          <label class="hx-slide"><span>View width</span><input class="field-input" type="number" inputmode="decimal" min="1" max="10000" step="any" data-ui="windowWidth"><span>mm</span></label>
+          <label class="hx-slide"><span>Eyes to screen</span><input class="field-input" type="number" inputmode="decimal" min="180" max="1500" step="any" data-ui="windowDistance"><span>mm</span></label>
+          <p data-ui="windowStatus" role="status"></p>
+        </details>
         <fieldset class="hx-audio">
           <legend>Sound</legend>
           <label><input type="checkbox" data-ui="music"> Music</label>
@@ -264,7 +273,16 @@ export function panel(page) {
     el.querySelector('span').textContent = key === 'tour' ? active ? 'Pause' : 'Tour' : active ? 'Close' : 'Expand';
     dialog.dataset[key] = String(active);
   }
+  function amount(text = ui.value.textContent) {
+    const { value } = ui;
+    value.textContent = value.title = text;
+    delete value.dataset.tight;
+    for (const room of ['shared', 'whole']) {
+      if (value.scrollWidth <= value.clientWidth && value.scrollHeight <= value.clientHeight * 1.25) break;
+      value.dataset.tight = room;
+    }
+  }
   toggle('tour', false);
   toggle('expand', false);
-  return { dialog, ui, choose, toggle };
+  return { dialog, ui, choose, toggle, amount };
 }

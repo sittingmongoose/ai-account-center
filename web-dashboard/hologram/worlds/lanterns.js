@@ -1,22 +1,29 @@
+import { shineOnFrame } from './frame-flight.js';
+import { prepareLayout } from './scene-view.js';
 import * as THREE from 'three';
 import { reflections } from './mirror.js';
 import { lanternYaw } from '../choreography.js';
+import { displayWindow } from '../eye.js';
 import { artwork } from './artwork.js';
 import { architecture } from './architecture.js';
 import { pedestrians } from './pedestrians.js';
 import { alley } from './alley.js';
+import { festival } from './kyoto-court.js';
+import { gustUmbrella } from './gust-umbrella.js';
 import { signFactory } from './silk-sign.js';
 
 function rigging(root,count,depth) {
   const spans = 18;
   const geometry = new THREE.CylinderGeometry(.13,.13,1,6,1,true);
   const material = new THREE.ShaderMaterial({
+    side:THREE.DoubleSide,
     vertexShader:`
       varying vec3 thread;
       varying vec3 face;
       void main(){
         thread=vec3(uv.x,uv.y*length(instanceMatrix[1].xyz),length(instanceMatrix[0].xyz));
-        face=normalize(mat3(modelViewMatrix)*mat3(instanceMatrix)*normal);
+        vec3 around=mat3(instanceMatrix)*vec3(normal.z,0.,-normal.x);
+        face=normalize(mat3(modelViewMatrix)*cross(around,instanceMatrix[1].xyz));
         gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
         ${depth}
       }
@@ -54,7 +61,7 @@ function rigging(root,count,depth) {
   });
   const ropes = new THREE.InstancedMesh(geometry,material,count*2+spans+14);
   ropes.name = 'Braided hemp';
-  ropes.userData.light = true;
+  ropes.userData.light = ropes.userData.crosses = true;
   ropes.frustumCulled = false;
   ropes.layers.enable(reflections);
   ropes.raycast = () => {};
@@ -85,10 +92,14 @@ function rigging(root,count,depth) {
       }
       const cap=height+36;
       for (const p of [-42,42]) {
-        const point=(v,y)=>v.set(p,y,-foot-(extension-foot)*Math.min(1,y/cap));
-        const post=(y,z,r)=>connect(k++,point(a,y),point(b,z),r);
+        const depthAt=y=>-foot-(extension-foot)*Math.min(1,y/cap);
+        function post(low,high,radius) {
+          const near=depthAt(low),far=depthAt(high);
+          link.matrix.set(radius,0,0,p, 0,high-low,0,(high+low)/2, 0,far-near,radius,(near+far)/2, 0,0,0,1);
+          ropes.setMatrixAt(k++,link.matrix);
+        }
         post(0,cap,4.7);
-        post(.03,1.44,9.34);
+        post(0,1.44,9.34);
         post(1.44,1.9,6.92);
         post(2.28,2.53,5.36);
         post(cap-2.13,cap-1.68,5.78);
@@ -112,8 +123,12 @@ export function lanterns(kit) {
   const supports=kit.phase.supports=new THREE.Vector4();
   const sockets=kit.phase.sockets={value:0};
   const street=alley(kit,lights);
+  const illumination=festival(street);
+  kit.root.getObjectByName('Festival bridge garden').userData.crosses=true;
+  kit.root.getObjectByName('Rain polished flagstones').userData.floods=true;
   artwork.neighborhood(architecture,kit,{...street,scenery:architecture.scenery});
-  pedestrians(kit,false,street);
+  pedestrians(kit,false,{...street,illumination});
+  gustUmbrella(kit);
   if (!count) return;
   const stand = new THREE.Group();
   kit.root.add(stand);
@@ -131,6 +146,8 @@ export function lanterns(kit) {
     stand.add(slot);
     return { slot,sign };
   });
+  const lamps = signs.map(({sign})=>({node:sign,color:[1,.5,.16],level:0}));
+  shineOnFrame(kit.phase,...lamps);
   function select(id) {
     let left = -span/2;
     const index = Math.max(0,items.findIndex(item=>item.id===id));
@@ -145,7 +162,13 @@ export function lanterns(kit) {
   kit.onSelection?.(select);
   const top = new THREE.Vector3();
   let clock = 0, reveal = 1, tilt = .31, back = false;
-  let tabletop=false, setback=0;
+  let tabletop=false, setback=0, turn=0;
+  const outward=new THREE.Vector3(), upright=new THREE.Matrix4();
+  const covered=i=>turn<0 ? i>0 : i<count-1;
+  function towardGlass({camera}) {
+    outward.set(0,0,1).applyQuaternion(camera.quaternion).transformDirection(upright.copy(kit.root.matrixWorld).invert());
+    return Math.atan2(outward.x,outward.z);
+  }
   function elevation() {
     return tabletop ? (29*THREE.MathUtils.smootherstep(reveal,.05,.89)-13)*(1-(kit.phase.closeup||0)) : 0;
   }
@@ -160,7 +183,7 @@ export function lanterns(kit) {
     const end=6.54*big;
     const rim=4.65*big;
     const low=18.44+sunken+rim*u-end*v;
-    const line=pane.nearMm+1.2;
+    const line=(pane.nearMm+1.2)*pane.unitsPerMm;
     const depth=(low*(z+line*b)-line*(z*a+y*b)/scale)/(y-line*a);
     return Math.max(0,base+end*u+rim*v+.28-depth);
   }
@@ -178,7 +201,7 @@ export function lanterns(kit) {
       const rise = THREE.MathUtils.smootherstep(reveal,.05*i,.76+.05*i);
       const arm=34.7+.00076*slot.position.x**2-slot.position.y-6*(1-rise)*slot.scale.y;
       const drift=arm*Math.sin(swing);
-      sign.rotation.set(-tilt,twist+(back ? Math.PI : 0),back?-swing:swing,'YXZ');
+      sign.rotation.set(-tilt,twist+turn*(covered(i) ? .55 : 1)+(back ? Math.PI : 0),back?-swing:swing,'YXZ');
       sign.scale.setScalar(.34+.66*rise);
       sign.position.x=drift/slot.scale.x;
       sign.position.y=6*(1-rise)+(hoist+arm*(1-Math.cos(swing)))/slot.scale.y;
@@ -191,27 +214,30 @@ export function lanterns(kit) {
       connect(i,slot.position.x,top,hoist,boom,sockets.value);
       const ignition=(.48+.52*rise)*(1+.026*Math.sin(2.8*clock+i*2.74)+.012*Math.sin(5.9*clock+i*2.74));
       sign.children[0].material.uniforms.heat.value = ignition*(.61+.14*slot.scale.x);
+      lamps[i].level=ignition*(.39+1.16*slot.scale.x)*size;
       const x=slot.position.x+drift;
-      lights[i].set(x*c+(1.4-boom)*s,(1.4-boom)*c-x*s,ignition*(.39+1.16*slot.scale.x)*size,slot.position.y+sign.position.y*slot.scale.y);
+      lights[i].set(x*c+(1.4-boom)*s,(1.4-boom)*c-x*s,lamps[i].level,slot.position.y+sign.position.y*slot.scale.y);
     });
   }
   kit.follow(place);
   kit.animate(t => { reveal=t; place(); });
   kit.tick(seconds => { clock=seconds; });
-  kit.prepareView(eye => {
+  prepareLayout(kit,eye => {
     const {folded,config}=kit.phase;
     tabletop=folded && config?.tabletop;
     const yaw=kit.root.rotation.y;
     const slope=tabletop ? (config.seat?.y??config.eyeY??260)/(config.seat?.z??config.eyeZ??350) : 0;
     const split=tabletop && config.stripMm>0;
     const opening=split ? (config.angle-90)*Math.PI/180 : 0;
-    sockets.value=split ? 14 : 0;
     const overhead=split ? THREE.MathUtils.smoothstep(slope,2.4,5.5)*Math.cos(opening) : 0;
     stand.rotation.y=tabletop ? lanternYaw(yaw,config)-yaw : 0;
+    const [pane]=kit.phase.passes ?? [];
+    turn=pane && displayWindow(config) ? towardGlass(pane)-stand.rotation.y : 0;
     back = !tabletop && eye.z < 0;
     tilt = tabletop ? THREE.MathUtils.clamp(.58*Math.atan(slope),.23,.69-.245*overhead)
       : THREE.MathUtils.clamp(Math.atan2(eye.y-19,Math.hypot(eye.x,eye.z)),0,.59);
-    setback=split && kit.phase.passes?.length===2 ? clearance(kit.phase.passes[0],opening) : 0;
+    setback=split && kit.phase.passes?.length===2 ? clearance(kit.phase.passes[0],opening) : 0-(kit.phase.heroStep ?? 0);
+    sockets.value=split ? 14 : setback;
     place();
   });
   place();

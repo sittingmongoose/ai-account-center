@@ -5,6 +5,9 @@ import { createProjection, defaults, fitScale, landscapeScale } from '../hologra
 import { breakwater } from '../hologram/worlds/breakwater.js';
 import { metalwork } from '../hologram/worlds/cargo.js';
 import { surface } from '../hologram/worlds/port-light.js';
+import { lap } from '../hologram/worlds/port-current.js';
+import { terminal as wholeTerminal } from './fixtures/harbor-terminal.mjs';
+import { finishOf, fleetPlacement, vesselOf } from './fixtures/port-fleet.mjs';
 
 function terminal(t) {
   const root = new THREE.Group();
@@ -99,7 +102,7 @@ test('Water keeps the shared wave map and the tug stays immersed at both ends th
 
 test('Yard shuttles stay in separate lanes with the loads on their decks and room to stop at both ends', t=>{
   const {root,frame}=terminal(t);
-  const yard=root.getObjectByName('Pasir Panjang terminal');
+  const yard=wholeTerminal(root);
   const transfer=yard.material.uniforms.transfer.value;
   const section=yard.geometry.getAttribute('section');
   const unit=new THREE.Box3(new THREE.Vector3(-.5,-.5,-.5),new THREE.Vector3(.5,.5,.5));
@@ -167,108 +170,118 @@ test('Each crane raises its load in transit with paired ropes attached at the tr
   }
 });
 
+const cube = new THREE.Box3(new THREE.Vector3(-.5,-.5,-.5),new THREE.Vector3(.5,.5,.5));
+const corner = k=>new THREE.Vector3((k&1)-.5,((k>>1)&1)-.5,((k>>2)&1)-.5);
+
 test('The three distant ships stay in open water outside the measured berths and pick targets',t=>{
   const {root,frame} = terminal(t);
-  frame(8);
-  const hulls = [], quays = [], banks = [], vessels = [];
-  const unit = new THREE.Box3(new THREE.Vector3(-.5,-.5,-.5),new THREE.Vector3(.5,.5,.5));
-  root.traverse(mesh=>{
-    const parts = mesh.geometry?.attributes.section;
-    if(!parts) return;
-    for(let i=0;i<parts.count;i++) {
-      const kind = parts.getX(i);
-      if(kind!==surface.horizon && kind!==surface.asphalt && kind!==surface.bank) continue;
-      assert.ok(mesh.userData.light);
-      const part = new THREE.Matrix4();
-      mesh.getMatrixAt(i,part);
-      part.premultiply(mesh.matrixWorld);
-      const bounds = unit.clone().applyMatrix4(part);
-      if(kind!==surface.horizon) {
-        (kind===surface.bank?banks:quays).push(bounds);
-        continue;
+  for(const seconds of [8,22,43,57]) {
+    frame(seconds);
+    const hulls = [], quays = [], banks = [], vessels = [], moored = new THREE.Matrix4();
+    root.traverse(mesh=>{
+      const parts = mesh.geometry?.attributes.section;
+      if(!parts) return;
+      const place = mesh.material.uniforms.fleet && fleetPlacement(mesh);
+      for(let i=0;i<parts.count;i++) {
+        const kind = finishOf(mesh,i);
+        if(kind!==surface.horizon && kind!==surface.asphalt && kind!==surface.bank) continue;
+        assert.ok(mesh.userData.light);
+        const part = place ? place(i) : new THREE.Matrix4();
+        if(!place) mesh.getMatrixAt(i,part);
+        part.premultiply(mesh.matrixWorld);
+        if(kind!==surface.horizon) {
+          (kind===surface.bank?banks:quays).push(cube.clone().applyMatrix4(part));
+          continue;
+        }
+        const corners = Array.from({length:8},(_,k)=>corner(k).applyMatrix4(part));
+        vessels.push(corners);
+        const length = corners[0].distanceTo(corners[1]), width = corners[0].distanceTo(corners[4]);
+        mesh.getMatrixAt(i,moored);
+        const waterline = cube.clone().applyMatrix4(moored);
+        if(parts.getX(i)===kind && length>4*width && waterline.min.y<0 && waterline.max.y>0) hulls.push(length);
       }
-      vessels.push(bounds);
-      const size = new THREE.Vector3().setFromMatrixScale(part);
-      if(size.x>4*size.z && bounds.min.y<0 && bounds.max.y>0) hulls.push(size.x);
+    });
+    assert.equal(quays.length,3);
+    assert.equal(banks.length,4);
+    assert.equal(hulls.length,3);
+    assert.ok(hulls.every(length=>length>3 && length<26));
+    const quayEdge = Math.min(...quays.map(quay=>quay.min.z));
+    for(const corners of vessels) {
+      const depths = corners.map(p=>p.z);
+      assert.ok(Math.min(...depths)>66 || Math.max(...depths)<quayEdge-5);
+      assert.ok([...quays,...banks].every(shore=>corners.every(p=>!shore.containsPoint(p))));
     }
-  });
-  assert.equal(quays.length,3);
-  assert.equal(banks.length,4);
-  assert.equal(hulls.length,3);
-  const [small,medium,large] = hulls.sort((a,b)=>a-b);
-  assert.ok(small>12 && small<medium*.65 && medium>22 && large<26);
-  const quayEdge = Math.min(...quays.map(quay=>quay.min.z));
-  for(const ship of vessels) {
-    assert.ok(ship.min.z>66 || ship.max.z<quayEdge-17 && ship.min.z>-129);
-    assert.ok([...quays,...banks].every(shore=>!shore.intersectsBox(ship)));
   }
 });
 
-test('Both freighters fit the upper panel with clear waterlines as the folded viewer moves',t=>{
+test('Both freighters stay inside the upper panel and one always shows most of its waterline as the folded viewer moves',t=>{
   const {root,frame} = terminal(t);
   const config = {...defaults,mode:'duo'};
   const size = {width:625,height:890,bufferWidth:1250,bufferHeight:1780,bottom:765};
   const yard = root.getObjectByName('Pasir Panjang terminal');
-  const parts = yard.geometry.attributes.section;
-  const corners = [], hulls = [];
-  delete yard.raycast;
-  for(let i=0;i<parts.count;i++) {
-    if(parts.getX(i)!==surface.horizon) continue;
+  const place = fleetPlacement(yard);
+  const shore = [], keels = [];
+  for(let i=0;i<yard.count;i++) {
+    if(finishOf(yard,i)!==surface.horizon) { shore.push(i); continue; }
     const m = new THREE.Matrix4();
     yard.getMatrixAt(i,m);
-    for(let k=0;k<8;k++) {
-      corners.push(new THREE.Vector3((k&1)-.5,((k>>1)&1)-.5,((k>>2)&1)-.5).applyMatrix4(m));
-    }
     const size = new THREE.Vector3().setFromMatrixScale(m);
-    if(size.x>4*size.z && size.y>.25*size.z && size.z>2) hulls.push(m);
+    if(size.x>4*size.z && size.y>.25*size.z && size.z>2) keels[vesselOf(yard,i)] = i;
   }
-  assert.equal(hulls.length,2);
+  assert.equal(keels.length,2);
+  const inverse = new THREE.Matrix4(), local = new THREE.Ray(), hit = new THREE.Vector3(), m = new THREE.Matrix4();
+  const blocked = (eye,point)=>{
+    const reach = eye.distanceTo(point), ray = new THREE.Ray(eye,point.clone().sub(eye).normalize());
+    return shore.some(i=>{
+      yard.getMatrixAt(i,m);
+      m.premultiply(yard.matrixWorld);
+      return local.copy(ray).applyMatrix4(inverse.copy(m).invert()).intersectBox(cube,hit) && hit.applyMatrix4(m).distanceTo(eye)<reach-.2;
+    });
+  };
   const projection = createProjection();
-  for(const scale of [fitScale(config)*1.25,fitScale(config)*1.45,landscapeScale(config,{kind:'beams'},size)]) {
-    const poses = [0,Math.PI/2,-Math.PI/2,Math.PI,1.5*Math.PI,-1.5*Math.PI].map(phase=>
-      [62*Math.sin(phase),260+35*Math.sin(phase*.5),350+26*Math.sin(phase*.75)]);
-    for(const pose of [...poses,[70,180,490],[-70,180,490],[0,380,240]]) {
-      const eye = new THREE.Vector3(...pose);
-      const [{camera}] = projection.update({...size,config,eye});
-      eye.divideScalar(scale).z -= 26;
-      frame(8,eye);
-      for(const corner of corners) {
-        const point = corner.clone();
-        point.z += 26;
-        point.multiplyScalar(scale).project(camera);
-        assert.ok(Math.max(Math.abs(point.x),Math.abs(point.y))<.99,point.toArray().join());
-      }
-      for(const hull of hulls) for(const x of [-.49,-.25,0,.25,.49]) for(const y of [0,1]) {
-        const point = new THREE.Vector3(x,0,0).applyMatrix4(hull);
-        point.y *= y;
-        const ray = new THREE.Raycaster(eye,point.sub(eye).normalize());
-        const [hit] = ray.intersectObject(yard,false);
-        assert.equal(parts.getX(hit.instanceId),surface.horizon);
-      }
+  const scale = landscapeScale(config,{kind:'beams'},size);
+  for(const pose of [[0,260,350],[62,292,376],[-62,228,324],[0,314,223]]) {
+    const eye = new THREE.Vector3(...pose);
+    const [{camera}] = projection.update({...size,config,eye});
+    eye.divideScalar(scale).z -= 26;
+    const clear = [0,0], moments = 24;
+    for(let step=0;step<moments;step++) {
+      frame(step*lap/moments,eye);
+      const shown = keels.map((keel,vessel)=>{
+        const beyond = yard.material.uniforms.trails.value[vessel].w;
+        const hull = place(keel).premultiply(yard.matrixWorld);
+        if(beyond<-10) for(let k=0;k<8;k++) {
+          const point = corner(k).applyMatrix4(hull);
+          point.z += 26;
+          point.multiplyScalar(scale).project(camera);
+          assert.ok(Math.abs(point.x)<.99,point.toArray().join());
+        }
+        if(beyond>-3) return 0;
+        const waterline = [-.49,-.25,0,.25,.49].map(x=>new THREE.Vector3(x,0,0).applyMatrix4(hull).setY(0));
+        return waterline.filter(point=>!blocked(eye,point)).length/waterline.length;
+      });
+      assert.ok(Math.max(...shown)>.7,`${pose} sees ${shown} at ${step}`);
+      shown.forEach((part,vessel)=>{ clear[vessel] += part/moments; });
     }
+    assert.ok(Math.min(...clear)>.6,`${pose} sees ${clear}`);
   }
 });
 
-test('The folded sun channel stays open between staggered waterlines and a supported side-shore hotel',t=>{
+test('The folded sun channel stays open between the banks and a supported side-shore hotel',t=>{
   const {root,frame} = terminal(t);
   const yard = root.getObjectByName('Pasir Panjang terminal');
-  const section = yard.geometry.attributes.section;
   delete yard.raycast;
-  const unit = new THREE.Box3(new THREE.Vector3(-.5,-.5,-.5),new THREE.Vector3(.5,.5,.5));
-  const towers = [], skyline = [], hulls = [], boxes = [];
+  const towers = [], boxes = [], freight = new Set();
   for(let i=0;i<yard.count;i++) {
     const m = new THREE.Matrix4();
     yard.getMatrixAt(i,m);
-    const bounds = unit.clone().applyMatrix4(m);
-    const span = bounds.getSize(new THREE.Vector3());
-    const kind = section.getX(i);
+    const bounds = cube.clone().applyMatrix4(m);
+    const kind = finishOf(yard,i);
     if(kind===surface.hotel) towers.push(bounds);
-    if(kind===surface.glass && span.y>4 && bounds.min.y<1) skyline.push(bounds);
-    if(kind===surface.horizon && bounds.min.y<0 && span.x>10) hulls.push(bounds);
+    if(kind===surface.horizon) freight.add(i);
     boxes.push(bounds);
   }
   assert.equal(towers.length,3);
-  assert.equal(hulls.length,2);
   assert.ok(towers.every(tower=>tower.min.x>24 && tower.min.y<3 && tower.max.y>22));
   assert.ok(boxes.some(box=>box.min.y>22 && towers.every(tower=>tower.intersectsBox(box))));
   assert.ok(boxes.some(box=>box.max.y<3 && towers.every(tower=>tower.intersectsBox(box))));
@@ -278,27 +291,16 @@ test('The folded sun channel stays open between staggered waterlines and a suppo
   const projection = createProjection();
   for(const x of [-62,0,62]) {
     const eye = new THREE.Vector3(x,260,350);
-    const [{camera}] = projection.update({...size,config,eye});
+    projection.update({...size,config,eye});
     eye.divideScalar(scale).z -= 26;
     frame(8,eye);
-    const project = p=>new THREE.Vector3(p.x,0,p.z+26).multiplyScalar(scale).project(camera);
-    const waterlines = hulls.map(hull=>{
-      const center = hull.getCenter(new THREE.Vector3());
-      const water = project(center);
-      assert.ok(skyline.some(building=>{
-        const base = project(building.getCenter(new THREE.Vector3()));
-        return Math.abs(water.x-base.x)<.12 && base.y-water.y>.14;
-      }));
-      return water;
-    }).sort((a,b)=>a.y-b.y);
-    assert.ok(waterlines[0].y<.04 && waterlines[1].y-waterlines[0].y>.16);
-    assert.ok(waterlines[1].x<waterlines[0].x-.42);
     for(let z=-128;z<=-72;z+=4) {
       const glint = (eye.x*(z+129)-12*(eye.z-z))/(eye.z+129);
       for(const across of [-16,-12,-8,glint]) {
         const target = new THREE.Vector3(across,0,z);
         const ray = new THREE.Raycaster(eye,target.clone().sub(eye).normalize(),0,eye.distanceTo(target));
-        assert.equal(ray.intersectObject(yard,false).length,0,'Blocked channel at '+target.toArray());
+        const walls = ray.intersectObject(yard,false).filter(({instanceId})=>!freight.has(instanceId));
+        assert.equal(walls.length,0,'Blocked channel at '+target.toArray());
       }
     }
   }

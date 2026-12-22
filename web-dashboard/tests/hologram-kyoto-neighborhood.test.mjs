@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { createProjection, landscapeScale } from '../hologram/projection.js';
 import { alley } from '../hologram/worlds/alley.js';
 import { neighborhood } from '../hologram/worlds/kyoto-neighborhood.js';
+import { streetPoint } from '../hologram/worlds/kyoto-site.js';
 
 function scene(t){
   const root=new THREE.Group(),views=[],maps=new Map();
@@ -76,6 +77,35 @@ test('the hillside is one finite indexed draw with the street projection, grain 
   }
   assert.ok(counts.slice(0,9).every(n=>n>100));
   assert.equal(counts[9],19*4);
+});
+
+test('only fully submerged folded lots bypass terrace rasterization',t=>{
+  const {mesh:{geometry,material}}=scene(t);
+  const {position,finish,lotCenter}=geometry.attributes;
+  const indices=geometry.index.array;
+  const gate=material.vertexShader.match(/float distanceBack=dot\(axis,vista.z>0.\?lotCenter:p.xz\);\s*if\(([^{}]+)\)\{\s*gl_Position=vec4\(2\.,0\.,0\.,1\.\);\s*return;\s*\}\s*p.y=mix\(-1\.,p.y,smoothstep\(0\.,48\.,distanceBack\)\);/);
+  assert.ok(gate,'Buried lots still reach the rasterizer');
+  const clipped=Function('vista','finish','distanceBack','return '+gate[1]);
+  const materials=new Set();
+  let slopes=0,buried=0;
+  for(let i=0;i<indices.length;i+=3){
+    const a=indices[i],kind=finish.getX(a);
+    materials.add(kind);
+    const x=lotCenter.getX(a),z=lotCenter.getY(a);
+    for(let j=i;j<i+3;j++){
+      const v=indices[j];
+      assert.equal(finish.getX(v),kind);
+      assert.equal(lotCenter.getX(v),kind===5?position.getX(v):x);
+      assert.equal(lotCenter.getY(v),kind===5?position.getZ(v):z);
+    }
+    if(kind===5) slopes++;
+    if(clipped({z:.005},{x:kind},-z)) buried++;
+  }
+  assert.ok(slopes>0&&buried>indices.length/6);
+  for(const x of materials) for(const z of [0,.005]) for(const d of [-96,-.0001,0,.0001,24,48,96]){
+    const weight=THREE.MathUtils.smoothstep(d,0,48);
+    assert.equal(clipped({z},{x},d),z>0&&x!==5&&weight===0);
+  }
 });
 
 test('each side and the rear have lit paper, lamps, trees, finials and roofs at three depths outside the street',t=>{
@@ -229,7 +259,7 @@ test('the full wind sweep of every hillside maple clears its own tiles and the a
 
 test('folded turns keep the pagoda opening, side coverage and parallax across three roof layers',t=>{
   const {kit:{root,phase},mesh,street,views}=scene(t);
-  const {position,finish}=mesh.geometry.attributes;
+  const {position,finish,lotCenter}=mesh.geometry.attributes;
   const size={width:1024,height:1024,bufferWidth:1024,bufferHeight:1024,bottom:880};
   const config={mode:'duo'};
   const scale=landscapeScale(config,{kind:'deck'},size);
@@ -246,7 +276,7 @@ test('folded turns keep the pagoda opening, side coverage and parallax across th
     const local=root.worldToLocal(eye.clone());
     for(const update of views) update(local);
     assert.deepEqual(mesh.material.uniforms.viewer.value,local);
-    const {x,y,z,w}=street.vista.value;
+    const {x,y}=street.vista.value;
     const bins=new Set();
     const layers=[90,180,270].includes(degrees)?[[],[],[]]:null;
     let peak=-1,nearest=Infinity;
@@ -255,13 +285,11 @@ test('folded turns keep the pagoda opening, side coverage and parallax across th
       if(kind!==1&&kind!==6) continue;
       p.fromBufferAttribute(position,i);
       const depth=x*p.x+y*p.z;
-      p.y=THREE.MathUtils.lerp(-1,p.y,THREE.MathUtils.smoothstep(depth,0,48));
+      const block=x*lotCenter.getX(i)+y*lotCenter.getY(i);
+      p.y=THREE.MathUtils.lerp(-1,p.y,THREE.MathUtils.smoothstep(block,0,48));
       if(p.y<0) continue;
 
-      const shift=z*Math.max(0,depth-w);
-      p.x+=w*x*shift;
-      p.z+=w*y*shift;
-      p.divideScalar(1+shift).applyMatrix4(mesh.matrixWorld);
+      streetPoint(p,street.vista.value).applyMatrix4(mesh.matrixWorld);
       if(layers&&kind===1&&depth>54){
         const [a,b]=eyes.map(view=>p.clone().project(view));
         if(Math.max(Math.abs(a.x),Math.abs(a.y),Math.abs(b.x),Math.abs(b.y))<.85){

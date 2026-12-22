@@ -1,7 +1,14 @@
-import { pumpStroke, pumpX, pumpZ } from './worlds/farm-wind.js';
+import { pilot, courseAt, firstSwell, followingSwell, centeredWave, followingGain } from './worlds/coast-clock.js';
+import { flightPhase, rotorApproach } from './worlds/rescue-clock.js';
+import { windFront, windPulse, shedLoad, snowPack } from './worlds/powder-wind.js';
+import { driveBy, roadFill } from './worlds/traffic-routes.js';
+import { hawkPeriod, nearPass, farPass, hawkPhase, hawkRoute, hawkEffort, wingAngle, wingReach } from './worlds/hawk-clock.js';
+import { hoists, hoistPhase, hoistPose, hoistSpeed, dropIn, dropOut } from './worlds/hoist-clock.js';
+import { cycle, distance, ramp } from './worlds/motion-phase.js';
 import { swiftDistance, lap as swiftLap } from './worlds/swift-clock.js';
+import { pumpStroke, pumpX, pumpZ, wheatForce } from './worlds/farm-wind.js';
 import { gustCycle, sheetTear, fenceHit, railHit, roofHit } from './worlds/farm-clock.js';
-import { nozzles, fountainPeriod } from './worlds/fountain-show.js';
+import { nozzles, fountainPeriod, jetGain } from './worlds/fountain-show.js';
 import { servicePeriod, brakingAt, openingAt, closingAt, departingAt } from './worlds/metro-clock.js';
 import { tramCycle, tramTrip, tramOffset, cabinTrip, haulSpeed } from './worlds/lift-clock.js';
 import { HERO_LEAVES } from './worlds/kyoto-maples.js';
@@ -11,8 +18,6 @@ import { bursts, cycle as eruptionCycle, thunderAge } from './worlds/eruption-cl
 import { landscapeDuration } from './landscape-samples.js';
 
 const { sin, abs, exp } = Math;
-const cycle = (t, period) => t - period * Math.floor(t / period);
-const distance = (t, period) => cycle(t + period / 2, period) - period / 2;
 const clamp = x => Math.min(1, Math.max(0, x));
 
 function crossed(from, to, start, period) {
@@ -20,8 +25,7 @@ function crossed(from, to, start, period) {
 }
 
 function smooth(x) {
-  x = clamp(x);
-  return x * x * (3 - 2 * x);
+  return ramp(0,1,x);
 }
 
 function burst(age, rise, decay) {
@@ -37,7 +41,6 @@ function skyline(layer, call, locate, focus) {
   const tyre = focus('tyreSpray', 0, .64);
   const jets = focus('fountain', .02, 1);
   const spray = focus('tyreSpray', 0, 1.18);
-  const crossings = [-.65, 6.4, 11.3, 18.2];
   function trainSound(from, t, live, name, start, level, train, x, z) {
     if (!live) return;
     if (from !== t && !crossed(from, t, start, servicePeriod)) return;
@@ -53,9 +56,9 @@ function skyline(layer, call, locate, focus) {
     const drift = live * sin(1.4 * t + 11 * .17);
     const surge = live * (.5 + .5 * sin(.73 * t + .9));
     let sprayGain = 0;
-    for (const { seed, inner, flight, advance } of nozzles) {
-      const intensity = inner ? .9 + .1 * sin(.5 * t + 1) : .66 + .34 * sin(.8 * t - .7853982 * seed);
-      sprayGain += intensity * burst(cycle(t + advance - flight, fountainPeriod), .16, .46);
+    for (const nozzle of nozzles) {
+      const age = cycle(t + nozzle.advance - nozzle.flight, fountainPeriod);
+      sprayGain += jetGain(t,nozzle) * burst(age, .16, .46);
     }
     jets(live * (.032 + (.019 + near * .017) * sprayGain), locate(.02, .715));
     hum(.122 + live * .013 * sin(.43 * t));
@@ -63,15 +66,11 @@ function skyline(layer, call, locate, focus) {
     gutter(.107 + .022 * surge);
     left(live * (.076 + near * .038 - .022 * drift));
     right(live * (.072 + near * .042 + .024 * drift));
-    let age = 12;
-    for (const crossing of crossings) {
-      const delta = distance(t - crossing + 31.5 / 5, 24);
-      if (abs(delta) < abs(age)) age = delta;
-    }
+    const age = driveBy(t);
     const pan = Number.isFinite(soundPan?.[1]) ? soundPan[1] : locate(1.54 * clamp(.5 + age * .33) - .77, .37);
     const pass = live / (1 + 2.2 * age * age);
     tyre(.168 * pass, pan);
-    const wet = .33 + .67 * smooth((t - 1) / 27);
+    const wet = .33 + .67 * roadFill(t);
     if (Number.isFinite(levels?.[1]) && Number.isFinite(levels[0])) {
       spray((.153 + .085 * near) * live * clamp(levels[1]), Math.max(-1, Math.min(1, levels[0])));
       return;
@@ -79,22 +78,6 @@ function skyline(layer, call, locate, focus) {
     spray((.18 + .062 * near) * wet * pass
       * (burst(age + .23, .06, .21) + .8 * burst(age - .227, .06, .26)), pan);
   };
-}
-
-function wheatForce(t, x, z) {
-  const r = Math.hypot(24 - x, -32 - z);
-  const wave = .466 * r + 3.45 * t;
-  const lane = (54 * (24 - x) - 37 * (-32 - z)) / r + .061 * r + .47 * t;
-  const filament = sin(lane + .72 * sin(.37 * lane - .26 * t));
-  const front = wave + .92 * sin(.153 * x + .094 * z + .87 * t) + .35 * filament;
-  const crest = .5 + .5 * sin(front);
-  const pulse = .52 + .48 * sin(.184 * r + 1.293 * t + .099 * z);
-  const u = cycle(t, gustCycle);
-  const age = u - 5.9 + .075 * r;
-  const gust = smooth((age + .75) / 1.1) * (1 - smooth((age - 1.9) / 2.5)) * (1 - smooth((r - 42) / 26));
-  const stream = smooth((filament + .61) / 1.54);
-  return Math.min(1.48, .11 + (.58 * crest * crest + .22 * stream) * (.55 + .45 * pulse) + .14 * pulse
-    + .051 * sin(2.26 * wave + .34 * x - .23 * z) + .52 * gust * (.8 + .2 * sin(11 * u - .35 * r)));
 }
 
 function columns(layer, call, locate, focus) {
@@ -137,7 +120,7 @@ function ribbon(layer, call, locate, focus) {
   const frost = focus('spindriftIce', -.42, 1.19);
   const snow = layer('powderThump', 0, 1.48);
   const thump = focus('powderThump', .18, .76);
-  return (t, live, near, from, soundPan) => {
+  return (t, live, near, from, soundPan, levels) => {
     const trip = cabinTrip(t);
     const speed = haulSpeed(t);
     const pan = Number.isFinite(soundPan?.[0]) ? soundPan[0] : locate(.133 - .95 * trip, .4 + .24 * trip);
@@ -145,15 +128,13 @@ function ribbon(layer, call, locate, focus) {
     const hall = trip < .5;
     if (live && crossed(from, t, tramTrip - tramOffset, tramCycle / 2)) call('arrival', hall ? .223 : .162, cabin, hall ? 1 : .75, 1);
     rope(live * (.164 + near * .049) * speed * (1 - .37 * trip), pan);
-    const a = (t / 42 - .18) * 2 * Math.PI;
-    const route = .097 * 2 * Math.PI + a - .59 * sin(a) - .142 * sin(2 * a) - .027 * sin(3 * a);
-    const x = .94 * sin(route - .315), z = .69 * Math.cos(route - .315) + .075;
-    const craft = Number.isFinite(soundPan?.[2]) ? soundPan[2] : locate(x, z);
-    const approach = smooth((z + .42) / 1.177) ** 1.65;
+    const route = flightPhase(t) * 2 * Math.PI;
+    const craft = Number.isFinite(soundPan?.[2]) ? soundPan[2] : locate(.94 * sin(route - .315), .69 * Math.cos(route - .315) + .075);
+    const approach = Number.isFinite(levels?.[0]) ? clamp(levels[0]) : rotorApproach(t);
     rotor(live * (.018 + (.174 + .054 * near) * approach), craft);
-    const front = distance(t, 8.6);
-    const gust = live * (1 - smooth((abs(front) - .05) / 1.63));
-    const shed = live * smooth((t - front) / 2) * (.59 + .41 * clamp(t / 32));
+    const front = windFront(t);
+    const gust = live * windPulse(front);
+    const shed = live * shedLoad(t,front) * (.59 + .41 * snowPack(t));
     glacier(.178 + .038 * gust);
     cable(.116 + .028 * gust);
     spindrift(.131 + .044 * gust);
@@ -221,15 +202,17 @@ function stack(layer, call, locate, focus) {
     flame((.284 + .053 * near) * fire, pan);
     hiss(.092 * fire * fire, pan);
     distant(.146 * live * burnerHeat(t, 1), Number.isFinite(soundPan?.[1]) ? soundPan[1] : locate(.121 + .08 * sin(t * .061), -.84));
-    const flight = cycle(t, 66) / 66;
-    const arc = 2 * Math.PI * flight;
-    const phase = arc + 2 * Math.PI * (.0605 * (sin(arc - .82) + .7311) + .0119 * (sin(2 * arc - 1.63) + .9982));
-    const hawk = Number.isFinite(soundPan?.[2]) ? soundPan[2] : locate(.853 * sin(phase - .529), .428 * Math.cos(phase - .529));
-    const wingbeat = .5 + .5 * sin(174 * arc - .45);
-    const effort = smooth(1 - abs(flight - .3) / .14) + .6 * smooth(1 - abs(flight - .721) / .058);
+    const flight = hawkPhase(t);
+    let hawk = soundPan?.[2];
+    if (!Number.isFinite(hawk)) {
+      const phase = 2 * Math.PI * hawkRoute(flight) - .529;
+      hawk = locate(.853 * sin(phase), .428 * Math.cos(phase));
+    }
+    const wingbeat = wingReach(wingAngle(2 * Math.PI * flight));
+    const effort = hawkEffort(flight);
     wings(live * (.082 + .055 * near) * effort * wingbeat * wingbeat, hawk);
-    if (live && crossed(from, t, .088 * 66, 66)) call('raptor', .143, hawk, 1, 2);
-    if (live && crossed(from, t, .631 * 66, 66)) call('raptor', .124, hawk, .911, 2);
+    if (live && crossed(from, t, nearPass * hawkPeriod, hawkPeriod)) call('raptor', .143, hawk, 1, 2);
+    if (live && crossed(from, t, farPass * hawkPeriod, hawkPeriod)) call('raptor', .124, hawk, .911, 2);
     if (live && crossed(swiftDistance(from), swiftDistance(t), 27.5, swiftLap)) {
       call('swifts', .132, locate(-.323, -.581), 1);
     }
@@ -270,33 +253,35 @@ function beams(layer, call, locate, focus) {
   const rigging = layer('yardRigging', -.68, 1);
   const wake = focus('tugWake', -.52, .94);
   const bow = focus('quaySlap', -.32, 1.32);
-  const cranes = [
-    [17.9, .02, -24.7, 2, focus('winch', -.48, .94)],
-    [19.7, .39, 24.7, 3, focus('winch', .48, 1.13)]
-  ];
+  const cranes = hoists.map((hoist, i) => ({
+    hoist, anchor: 2+i, move: focus('winch', -.48*hoist.side, i ? 1.13 : .94),
+  }));
+  const load = {};
   let px, pz;
   const point = { set(x, z) { px = x; pz = z; } };
   return (t, live, near, from, soundPan) => {
     const turn = channel(point, tugArc(t));
     const heave = tugHeave(t);
-    let hoist = 0;
-    for (const [period, offset, x, anchor, move] of cranes) {
-      const u = cycle(t / period + offset, 1);
-      const travel = smooth((u - .16) / .22) - smooth((u - .62) / .22);
-      const spot = x - Math.sign(x) * (11.43 - 6.7 * travel);
-      const where = Number.isFinite(soundPan?.[anchor]) ? soundPan[anchor] : locate(spot / 51, -29.87 / 51);
-      const phase = u < .55 ? (u - .13) / .27 : (u - .62) / .24;
-      const speed = sin(Math.PI * clamp(phase)) ** 2;
+    let winches = 0;
+    for (const {hoist, anchor, move} of cranes) {
+      const {period, offset, x, z} = hoist;
+      const u = hoistPhase(t,hoist);
+      let where = soundPan?.[anchor];
+      if (!Number.isFinite(where)) {
+        hoistPose(u,hoist,load);
+        where = locate((x + load.along * Math.cos(load.yaw)) / 51, (z - load.along * sin(load.yaw)) / 51);
+      }
+      const speed = hoistSpeed(u);
       move(live * (.176 + near * .057) * speed, where);
-      hoist += speed;
-      if (live && crossed(from, t, (.4 - offset) * period, period)) call('container', .183, where, anchor === 2 ? 1 : .889, anchor);
-      if (live && crossed(from, t, (.86 - offset) * period, period)) call('container', .219, where, anchor === 2 ? .824 : 1.068, anchor);
+      winches += speed;
+      if (live && crossed(from, t, (dropIn - offset) * period, period)) call('container', .183, where, anchor === 2 ? 1 : .889, anchor);
+      if (live && crossed(from, t, (dropOut - offset) * period, period)) call('container', .219, where, anchor === 2 ? .824 : 1.068, anchor);
     }
     const pan = Number.isFinite(soundPan?.[0]) ? soundPan[0] : locate(px / 51, pz / 51);
     const stern = Number.isFinite(soundPan?.[1]) ? soundPan[1] : pan;
     diesel(.158 + live * .022 * turn);
     quay(.127 - live * heave * .36);
-    rigging(.123 + live * .027 * hoist);
+    rigging(.123 + live * .027 * winches);
     wake(live * (.128 + .062 * turn + .046 * near), stern);
     bow(live * (.082 + .048 * turn - .64 * heave), pan);
     if (live && crossed(from, t, hornAt, hornPeriod)) call('horn', .251, pan, 1, 0);
@@ -322,13 +307,14 @@ function heat(layer, call, locate, focus) {
       if (dawn ? previous <= .925 && day > .925 : previous >= .925 && day < .925) call('escapement', .093, .33, 1568 / 1175);
     }
     previous = day;
-    const main = distance(t + 1, 5.6);
-    const second = distance(t - 1.65, 5.6);
-    const wave = (delay, rise, decay) => live * (burst(main - delay, rise, decay) + .68 * burst(second - delay, rise, decay));
+    const main = centeredWave(t,firstSwell);
+    const second = centeredWave(t,followingSwell);
+    const wave = (delay, rise, decay) => live * (burst(main - delay, rise, decay) + followingGain * burst(second - delay, rise, decay));
     const impact = Number.isFinite(soundPan?.[0]) ? soundPan[0] : locate(.32, -.15);
     const wash = Number.isFinite(soundPan?.[1]) ? soundPan[1] : locate(.42, -.12);
-    const angle = 4.16 + t * .019 * 1.91;
-    const px = .971 * sin(angle), pz = -.971 * Math.cos(angle);
+    const angle = courseAt(t,pilot);
+    const radius = pilot[1] / 51;
+    const px = radius * sin(angle), pz = -radius * Math.cos(angle);
     const boat = Number.isFinite(soundPan?.[2]) ? soundPan[2] : locate(px, pz);
     const proximity = .22 + .78 * smooth((pz + .89) / 1.87);
     vessel(live * (.163 + .082 * near + .038 * sin(t * 2.12)) * proximity, boat);

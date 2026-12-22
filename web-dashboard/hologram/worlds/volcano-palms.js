@@ -178,22 +178,25 @@ function palm(leaves, random, side, x, y, z, height, lean, depth) {
     const pairs = hero ? 25:16;
     for (const edge of [-1,1]) {
       for (let j=0; j<pairs; j++) {
-        const t = .09+.88*(j+random()*.52)/pairs;
+        const binding=.5+.5*sin(2.91*phase+edge*1.7+Math.floor(j/3)*2.37);
+        const t = .09+.88*(j+.11+random()*.30)/pairs;
         const notch = sin(j*.68+phase+edge)>.94 && j%2===0;
         const span = scale*(.28+1.88*sin(PI*t)**.74)*(.84+.28*random())*(notch ? .68 : 1);
         const sweep = (.34+.32*t+.2*random())*span/reach;
         const droop = span*(.62+.26*random()+.27*edge*cos(a+3*t)+.14*sin(phase+t*9.));
-        const width = (.44+.2*random())/pairs;
+        const width = (.54+.15*random())/pairs;
+        const group=Math.min(pairs-1,3*Math.floor(j/3)+1);
+        const rake=(group-j)*(.28+.47*binding)/pairs;
         const id = phase+random()*6.28;
         const tint = color+.1*random();
         function leaflet(u,offset) {
-          return leaves.point(blade(t+sweep*u+offset,edge*span*u*(1.28-.51*u),droop*u*(.24+.76*u)),
+          return leaves.point(blade(t+sweep*u+rake*(.19+.81*u)+offset,edge*span*u*(1.28-.51*u),droop*u*(.24+.76*u)),
             scale*(1+t+offset),u*span*.72,id,tint,u,offset/width);
         }
         const k = leaflet(0,-width);
         leaflet(0,width);
-        leaflet(.54,-width*.72);
-        leaflet(.54,width*.72);
+        leaflet(.54,-width*.79);
+        leaflet(.54,width*.79);
         leaflet(1,0);
         leaves.bridge(k,k+1,k+2,k+3);
         leaves.indices.push(k+2,k+3,k+4);

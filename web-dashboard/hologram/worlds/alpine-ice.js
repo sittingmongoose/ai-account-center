@@ -142,6 +142,30 @@ function rimCut(distance) {
   return 1-smoothstep(distance,0,.37);
 }
 
+function bandLimit(columns,surface,stride,rear) {
+  const across = surface.slice(), sculpted = surface.slice();
+  const interior = j => j > 0 && j < stride-1 && j !== rear;
+  function joins(i,step) {
+    let n = i+step;
+    while (n >= 0 && n < columns.length && columns[n].x === columns[i].x) n += step;
+    return n >= 0 && n < columns.length && columns[n].state >= 0 ? n : i;
+  }
+  for (let i=0;i<columns.length;i++) {
+    if (columns[i].state < 0) continue;
+    const left = joins(i,-1)*stride, right = joins(i,1)*stride, self = i*stride;
+    for (let j=1;j<stride-1;j++) {
+      if (interior(j)) across[self+j] = .25*(surface[left+j]+2*surface[self+j]+surface[right+j]);
+    }
+  }
+  for (let i=0;i<columns.length;i++) {
+    if (columns[i].state < 0) continue;
+    for (let k=i*stride+1;k<(i+1)*stride-1;k++) {
+      if (interior(k-i*stride)) sculpted[k] = .25*(across[k-1]+2*across[k]+across[k+1]);
+    }
+  }
+  return sculpted;
+}
+
 function shadeIce(columns,rest,geology,stride) {
   const horizon = new Float32Array(columns.length*stride);
   for (let i=0;i<columns.length;i++) {
@@ -174,6 +198,7 @@ function webSurface({ z,back,width },columns,strips,steps,rear) {
     column.shoulder = .28+.55*noise(x*.32,z*.47);
     column.rear = (.53+.31*noise(x*.26,3)+.16*noise(x,4))*(back-z);
   }
+  const altitudes = new Float64Array(count), surface = new Float64Array(count);
   for (let j=0;j<=steps;j++) {
     const d = j < rear ? (rear-j)/rear : (j-rear)/(steps-rear);
     const crest = 1-smoothstep(d,0,.18);
@@ -182,16 +207,18 @@ function webSurface({ z,back,width },columns,strips,steps,rear) {
       const { x,height,state,front,rear:behind,shoulder } = columns[i];
       const reach = state < 0 ? d : d*(1+shoulder*(1-d));
       const depth = z+reach*(j < rear ? behind : front);
-      const k = 3*(i*stride+j);
+      const v = i*stride+j, k = 3*v;
       const altitude = d > 0 && d < 1 ? lerp(profile[i],height,crest) : height;
-      const surface = state < 0 ? 1-smoothstep(d,0,.52) : relief(x,depth,d,altitude);
+      altitudes[v] = altitude;
+      surface[v] = state < 0 ? 1-smoothstep(d,0,.52) : relief(x,depth,d,altitude);
       rest[k] = x;
-      rest[k+1] = altitude*surface;
       rest[k+2] = depth;
       geology[k] = d;
       geology[k+1] = state;
     }
   }
+  const sculpted = bandLimit(columns,surface,stride,rear);
+  for (let v=0;v<count;v++) rest[3*v+1] = altitudes[v]*sculpted[v];
   shadeIce(columns,rest,geology,stride);
   const indices = [], owners = [];
   function vertex(i,j) {

@@ -398,6 +398,17 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
     write(&source, "worlds/artwork.js", "export const artwork = {};");
     write(
         &source,
+        "worlds/sculpture-format.js",
+        include_bytes!("../../../web-dashboard/hologram/worlds/sculpture-format.js"),
+    );
+    write(&source, "stage.js", "export const createStage = () => 1;");
+    write(
+        &source,
+        "scenery.js",
+        include_bytes!("../../../web-dashboard/hologram/scenery.js"),
+    );
+    write(
+        &source,
         "detector.js",
         "export const createDetector = () => 2;",
     );

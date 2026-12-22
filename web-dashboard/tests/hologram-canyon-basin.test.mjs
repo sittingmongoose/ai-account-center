@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { canyon } from '../hologram/worlds/canyon.js';
+import { bedrock } from '../hologram/worlds/canyon-shelves.js';
+import { functionSource, program } from './glsl-float.mjs';
 
 function setting(t,textures,items=[]) {
   const root = new THREE.Group(), cleanup = [], animations = [];
@@ -66,7 +68,7 @@ test('all instances fit the triangle budget and leave the dates and spires visib
     assert.equal(mesh.userData.light,true);
     const {position} = mesh.geometry.attributes;
     const count = mesh.isInstancedMesh ? mesh.count : 1;
-    triangles += (mesh.geometry.index||position).count/3*count;
+    triangles += Math.min((mesh.geometry.index||position).count,mesh.geometry.drawRange.count)/3*count;
     if (!mesh.isInstancedMesh) continue;
     for (let i=0;i<count;i++) {
       mesh.getMatrixAt(i,matrix);
@@ -154,4 +156,194 @@ test('spires, cliffs, plants and sand share one measured silhouette as the surve
   assert.ok(floor.mesas.value[0].z>0);
   frame(1);
   assert.equal(floor.reveal.value,1);
+});
+
+test('sand contact follows the bottom edges of the spires, fins and loose rock without filling an empty day',t=>{
+  const items = Array.from({length:9},(_,at)=>({
+    at,row:0,id:String(at),label:'Day '+at,state:'measured',value:at===4 ? 0 : 86,
+  }));
+  const {root,frame,dispose} = setting(t,undefined,items);
+  frame(1);
+  const {grain,sandGrain} = root.getObjectByName('Painted dunes').material.uniforms;
+  const source = grain.value.image;
+  assert.ok(sandGrain,'The ground lacks a contact field for the rock outlines');
+  const {data,width,height} = sandGrain.value.image;
+  assert.equal(sandGrain.value.format,THREE.RGFormat);
+  for (let y=0;y<height;y++) for (let x=0;x<width;x++) {
+    assert.equal(data[2*(y*width+x)],source.data[y*source.width+x%source.width]);
+  }
+  const cell = (v,n)=>(Math.floor(v*6.8+.215)+n)%n;
+  const contact = (x,z)=>data[2*(cell(z,height)*width+cell(x,width))+1];
+  const spires = root.children.filter(mesh=>mesh.name==='Navajo sandstone');
+  assert.equal(spires.length,8);
+  let edges=0, shaded=0;
+  for (const mesh of spires) {
+    const {attributes:{position:p},index} = mesh.geometry;
+    for (let i=0;i<index.count;i+=3) {
+      const base = [0,1,2].map(k=>index.getX(i+k)).filter(j=>p.getY(j)===0);
+      if (base.length!==2) continue;
+      const [a,b] = base;
+      const x = mesh.position.x+.5*(p.getX(a)+p.getX(b));
+      const z = mesh.position.z+.5*(p.getZ(a)+p.getZ(b));
+      edges++;
+      assert.ok(contact(x,z)>0);
+      if (contact(x,z)>100) shaded++;
+      assert.equal(contact(x,z+16),0);
+    }
+  }
+  t.diagnostic(JSON.stringify({edges,shaded}));
+  assert.ok(edges>900 && shaded>.95*edges);
+  for (let z=-10;z<10;z+=.25) assert.equal(contact(0,z),0);
+  let released=0;
+  sandGrain.value.addEventListener('dispose',()=>released++);
+  dispose();
+  assert.equal(released,1);
+});
+
+test('narrow sandstone fins retain a broad exposed foot on both high and low dunes',t=>{
+  const {root}=setting(t);
+  const sand=bedrock(root.getObjectByName('Painted dunes').geometry);
+  const stone=bedrock(root.getObjectByName('Painted cliffs').geometry);
+  for (const [x,z] of [[-16,-63],[-49,-111],[-53,-113]]) {
+    const base=sand(x,z);
+    let sampled=0,exposed=0;
+    for (let i=-15;i<=15;i++) for (let j=-15;j<=15;j++) {
+      if (i*i+j*j>225) continue;
+      const u=x+i/10,v=z+j/10;
+      sampled++;
+      if (stone(u,v)>Math.max(base+1.5,sand(u,v))) exposed++;
+    }
+    t.diagnostic(JSON.stringify({x,z,base,sampled,exposed}));
+    assert.ok(stone(x,z)>base+4);
+    assert.ok(exposed>sampled/2,`fin at ${x},${z} rests on only ${exposed}/${sampled} samples`);
+  }
+});
+
+test('airborne dust follows the basin between anchors without spanning steep drops',t=>{
+  const {root}=setting(t);
+  const sand=bedrock(root.getObjectByName('Painted dunes').geometry);
+  const stone=bedrock(root.getObjectByName('Painted cliffs').geometry);
+  const wind=root.getObjectByName('Crosswind');
+  const {position:p,seed,uv,supply}=wind.geometry.attributes;
+  const active=new Set();
+  let previous,bridged=-Infinity,steep=0,open=0;
+  for (let i=0;i<p.count;i++) {
+    if (uv.getY(i)) continue;
+    const sheet=seed.getX(i);
+    if (previous!==undefined && seed.getX(previous)===sheet) {
+      const a=new THREE.Vector3().fromBufferAttribute(p,previous);
+      const b=new THREE.Vector3().fromBufferAttribute(p,i);
+      const load=Math.max(supply?.getX(previous)??1,supply?.getX(i)??1);
+      if (load>0) {
+        active.add(sheet);
+        if (Math.abs(b.y-a.y)>Math.hypot(b.x-a.x,b.z-a.z)) steep++;
+        for (let j=1;j<100;j++) {
+          const {x,y,z}=a.clone().lerp(b,j/100);
+          bridged=Math.max(bridged,y-Math.max(sand(x,z),stone(x,z)));
+        }
+      }
+      if (load===1) open++;
+    }
+    previous=i;
+  }
+  t.diagnostic(JSON.stringify({bridged,steep,open,gusts:active.size}));
+  assert.ok(bridged<=0,`dust bridges ${bridged} above terrain`);
+  assert.equal(steep,0);
+  assert.equal(active.size,13);
+  assert.ok(open>100);
+  assert.match(wind.material.vertexShader,/strength\s*=\s*supply\s*\*/);
+});
+
+const unit = v=>{ const l=Math.hypot(...v); return v.map(c=>c/l); };
+const mix = (a,b,t)=>a.map((v,c)=>v+(b[c]-v)*t);
+const dot = (a,b)=>a.reduce((sum,v,c)=>sum+v*b[c],0);
+const sun = unit([-.86,.46,-.55]);
+
+function rockLight({fragmentShader,uniforms}) {
+  const main = fragmentShader.slice(fragmentShader.lastIndexOf('void main()'));
+  const set = name=>main.match(new RegExp(`^ *(?:float|vec3) ${name} = [^;]+;`,'m'))?.[0] ?? '';
+  const {data,width,height} = uniforms.sceneryDepth.value.image;
+  const texel = (x,y)=>data[Math.min(height-1,Math.max(0,y))*width+Math.min(width-1,Math.max(0,x))]/255;
+  function textureLod(_,[u,v]) {
+    const x=u*width-.5, y=v*height-.5, i=Math.floor(x), j=Math.floor(y), s=x-i, t=y-j;
+    return Array(4).fill((texel(i,j)*(1-s)+texel(i+1,j)*s)*(1-t)+(texel(i,j+1)*(1-s)+texel(i+1,j+1)*s)*t);
+  }
+  const shader = program([
+    ...['shadowUV','occluder','sceneShade'].map(name=>functionSource(fragmentShader,name)),
+    `float sunlight(vec3 p,vec3 n,vec3 facet) {
+      ${['radial','nUnit','N','facing','offset'].map(set).join('\n')}
+      float exposure = 1.-${main.match(/sceneShade\((?:[^()]|\([^()]*\))*\)/)[0]};
+      ${['nds','direct'].map(set).join('\n')}
+      return direct;
+    }`,
+  ],{sun,sceneryDepth:0,clearShade:uniforms.clearShade.value.toArray()},{textureLod,normalize:unit});
+  return (...args)=>shader.call('sunlight',args);
+}
+
+function meshEdges({geometry},matrix=new THREE.Matrix4()) {
+  const {position,normal} = geometry.attributes, faces=geometry.index.array, turn=new THREE.Matrix3().getNormalMatrix(matrix);
+  const v = new THREE.Vector3();
+  const points = Array.from({length:position.count},(_,i)=>v.fromBufferAttribute(position,i).applyMatrix4(matrix).toArray());
+  const normals = Array.from({length:position.count},(_,i)=>v.fromBufferAttribute(normal,i).applyMatrix3(turn).normalize().toArray());
+  const edges = new Map(), u = new THREE.Vector3();
+  for (let i=0;i<faces.length;i+=3) {
+    const corner=[...faces.slice(i,i+3)], [a,b,c]=corner.map(k=>points[k]);
+    u.fromArray(b).sub(v.fromArray(a));
+    const flat=u.cross(v.fromArray(c).sub(new THREE.Vector3(...a))).normalize().toArray();
+    corner.forEach((k,j)=>{
+      const next=corner[(j+1)%3], key=Math.min(k,next)+':'+Math.max(k,next);
+      const edge=edges.get(key) ?? {ends:[k,next],faces:[]};
+      edge.faces.push({flat,corner});
+      edges.set(key,edge);
+    });
+  }
+  return {points,normals,edges:[...edges.values()].filter(({faces})=>faces.length===2)};
+}
+
+test('The sun crosses every canyon rock and arch without a step at a mesh edge',t=>{
+  const {root} = setting(t);
+  const cliffs = root.getObjectByName('Painted cliffs'), light = rockLight(cliffs.material);
+  const place = ([x,,z])=>Math.abs(x)<60 && z>15 && z<57 ? 'front rocks' : Math.hypot(x+61,z+66)<30 ? 'left arch'
+    : Math.hypot(x-38,z+95)<36 ? 'right arch' : 'outer walls';
+  const found = {}, seen = {};
+  function check(mesh,matrix,name=place) {
+    const {points,normals,edges} = meshEdges(mesh,matrix);
+    for (const {ends:[a,b],faces:[one,other]} of edges) {
+      const at=mix(points[a],points[b],.5), n=mix(normals[a],normals[b],.5);
+      if (at[1]<0) continue;
+      const key=name(at);
+      seen[key]=(seen[key] ?? 0)+1;
+      const jump=Math.abs(light(at,n,one.flat)-light(at,n,other.flat));
+      if (jump>.05) found[key]=(found[key] ?? 0)+1;
+    }
+  }
+  check(cliffs);
+  const stones = root.children.filter(node=>node.name==='Alluvial talus');
+  for (const stone of stones) for (let i=0;i<stone.count;i+=7) check(stone,new THREE.Matrix4().fromArray(stone.instanceMatrix.array,16*i),()=>'loose stones');
+  assert.deepEqual(Object.keys(seen).sort(),['front rocks','left arch','loose stones','outer walls','right arch']);
+  assert.deepEqual(found,{},'the sunlight steps at mesh edges, out of '+JSON.stringify(seen));
+  assert.ok(light([0,200,0],sun,sun)>.99,'rock that faces the sun is fully lit');
+  assert.ok(light([0,200,0],[0,1,0],[0,1,0])>.4,'a flat top keeps its light');
+  assert.equal(light([0,200,0],sun.map(v=>-v),sun.map(v=>-v)),0,'rock that turns away is dark');
+});
+
+test('A front rock rolls into its own shade behind the crest without a hard line',t=>{
+  const {root} = setting(t);
+  const cliffs = root.getObjectByName('Painted cliffs'), light = rockLight(cliffs.material);
+  const {points,normals,edges} = meshEdges(cliffs);
+  const crest = edges.find(({ends})=>ends.every(k=>Math.abs(points[k][0]+16)<.1 && points[k][1]>8 && points[k][2]>41));
+  const shady = crest.faces.find(({flat})=>dot(flat,sun)<0), [a,b] = crest.ends, c = shady.corner.find(k=>!crest.ends.includes(k));
+  const falls = [];
+  for (let s=.1;s<.95;s+=.1) {
+    const from=k=>mix(k[a],k[b],s), to=k=>k[c], reach=Math.hypot(...from(points).map((v,i)=>v-to(points)[i]));
+    let last, steepest=0;
+    for (let d=0;d<Math.min(3,reach);d+=.25) {
+      const now=light(mix(from(points),to(points),d/reach),mix(from(normals),to(normals),d/reach),shady.flat);
+      steepest=Math.max(steepest,(last ?? now)-now);
+      last=now;
+    }
+    falls.push(steepest);
+  }
+  falls.sort((x,y)=>x-y);
+  assert.ok(falls[falls.length>>1]<.06,'light lost per quarter unit behind the crest: '+falls.map(v=>v.toFixed(2)));
 });

@@ -4,12 +4,15 @@ import * as THREE from 'three';
 import { defaults } from '../hologram/projection.js';
 import { assembly, createWorld } from '../hologram/stage.js';
 import { harbor } from '../hologram/worlds/harbor.js';
-import { surface } from '../hologram/worlds/port-light.js';
+import { surface, transferReach } from '../hologram/worlds/port-light.js';
+import { transferMotion } from '../hologram/worlds/port-channel.js';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { scenerySource } from '../hologram/worlds/scenery.js';
 import { examples } from '../../scripts/hologram/metal/catalog.mjs';
 import { bakeScenery } from '../../scripts/hologram/metal/scenery.mjs';
 import { installScenery } from '../../ios-app/Renderer/scenery.js';
 import { exhibit } from './browser/optics/samples.js';
+import { terminal as wholeTerminal } from './fixtures/harbor-terminal.mjs';
 
 function foldedHarbor(t,tabletop=false) {
   const config = {...defaults,mode:'duo',tabletop,angle:tabletop?134.06:defaults.angle};
@@ -53,7 +56,7 @@ test('The nine lifting platforms clear the water, carry both readings and keep t
   }
   near(last,16.9);
   near(crane.scale.y,1.24);
-  const yard=scene.getObjectByName('Pasir Panjang terminal');
+  const yard=wholeTerminal(scene);
   const origin=yard.position.clone();
   const gantry=crane.position.clone();
   const first=yard.instanceMatrix.array.slice(0,16);
@@ -359,12 +362,13 @@ function checkSelection(rig,chart,style,index,t) {
       assert.deepEqual(mesh.geometry.attributes.section.array,other.geometry.attributes.section.array);
       const {section}=mesh.geometry.attributes;
       assert.equal(section.getX(1),surface.pier+j);
-      const rails=[];
+      const rails=[], deck=new THREE.Matrix4();
+      mesh.getMatrixAt(1,deck);
       for(let id=0;id<mesh.count;id++){
         if(section.getX(id)!==surface.guard) continue;
         const m=new THREE.Matrix4();
         mesh.getMatrixAt(id,m);
-        if(m.elements[0]>70) rails.push(new THREE.Box3().setFromCenterAndSize(
+        if(m.elements[0]===deck.elements[0]) rails.push(new THREE.Box3().setFromCenterAndSize(
           new THREE.Vector3().setFromMatrixPosition(m),new THREE.Vector3().setFromMatrixScale(m),
         ));
       }
@@ -477,13 +481,14 @@ test('a full terminal fits the scene budget and leaves a navigable channel',()=>
   root.traverse(node=>{
     if(!node.isMesh) return;
     draws++;
-    triangles += Math.min(node.geometry.index.count,node.geometry.drawRange.count)/3*(node.count??1);
+    triangles += Math.min(node.geometry.index.count,node.geometry.drawRange.count)/3*(node.count??node.geometry.instanceCount??1);
     if(node.material.isShaderMaterial) {
       assert.match(node.material.fragmentShader,/tonemapping_fragment/);
       assert.match(node.material.fragmentShader,/colorspace_fragment/);
     }
   });
-  assert.ok(draws<35,String(draws));
+  assert.equal(root.getObjectsByProperty('name','Harbor landing').length,1);
+  assert.ok(draws-1<36,String(draws));
   assert.ok(triangles<70000,String(triangles));
   const sea = root.getObjectByName('Singapore Strait');
   const tug = root.getObjectByName('Harbor tug');
@@ -660,4 +665,222 @@ test('the port owns its shadow and wave maps and borrows the shared asphalt and 
   assert.equal(disposed.length,2);
   assert.ok(disposed.includes(yard.yard.value));
   assert.ok(disposed.includes(sea.sea.value));
+});
+
+const quayStart = -15, quayRun = 40, carried = surface.steel+transferMotion;
+
+function terminal(readings) {
+  const root = new THREE.Group();
+  const phase = { time: { value: 0 }, enabled: true };
+  const items = readings.map((value,i)=>({
+    label: 'Model '+i, text: value===null ? 'Unavailable' : '$'+value,
+    id: 'id'+i, value, state: value===null ? 'unavailable' : 'measured',
+  }));
+  const frames = [], views = [], ticks = [], cleanup = [], rows = new Map();
+  harbor({
+    phase, root, style: 'cinematic', selected: items[0].id, exhibit: { items, max: 100 },
+    color: ()=>'#45b7ac', pick: (row,item)=>rows.set(row,item), release: fn=>cleanup.push(fn),
+    tick: fn=>ticks.push(fn), animate: fn=>frames.push(fn), prepareView: fn=>views.push(fn),
+    label: (text,w,h)=>new THREE.Mesh(new THREE.PlaneGeometry(w,h)),
+  });
+  function frame(t,seconds=0) {
+    phase.time.value = seconds;
+    for(const tick of ticks) tick(seconds);
+    for(const reveal of frames) reveal(t);
+    root.updateMatrixWorld(true);
+    for(const view of views) view(new THREE.Vector3(0,126,89));
+    root.updateMatrixWorld(true);
+  }
+  frame(1);
+  return { root, rows, items, frame, cleanup };
+}
+
+function pieces(mesh) {
+  const {section} = mesh.geometry.attributes, m = new THREE.Matrix4(), list = [];
+  for(let i=0;i<mesh.count;i++) {
+    mesh.getMatrixAt(i,m);
+    list.push({ i, kind: section.getX(i), box: new THREE.Box3().setFromCenterAndSize(
+      new THREE.Vector3().setFromMatrixPosition(m), new THREE.Vector3().setFromMatrixScale(m)) });
+  }
+  return list;
+}
+
+const readings = [100,92,47,0,null,8,.001,61,23];
+const valueEnd = value=>quayStart+quayRun*(value ?? 0)/100;
+
+test('long readings rise in staggered stacks that sit on the measured cargo and stop before the value end',t=>{
+  const { rows, items, cleanup } = terminal(readings);
+  t.after(()=>cleanup.forEach(fn=>fn()));
+  const patterns = [], counts = new Map();
+  for(const [row,item] of rows) {
+    const list = pieces(row.children[0]);
+    const bodies = list.filter(p=>p.kind===surface.cargo && Math.abs(p.box.max.y-2.05)<1e-6 && Math.abs(p.box.min.y-.59)<1e-6);
+    const stacks = list.filter(p=>p.kind===surface.cargo && p.box.min.y>2);
+    const tip = valueEnd(item.value);
+    for(const {box} of stacks) {
+      assert.ok(Math.abs(box.min.y-2.05)<1e-6, 'stack floats at '+box.min.y);
+      assert.ok(box.max.y>3 && box.min.x>quayStart && box.max.x<tip, item.label);
+      assert.ok(bodies.some(body=>body.box.min.x<box.min.x && body.box.max.x>box.max.x), 'unsupported stack '+item.label);
+      assert.ok(box.max.z<.95 && box.min.z>-.95);
+    }
+    counts.set(item.label,stacks.length);
+    if(stacks.length) {
+      const last = Math.max(...bodies.map(b=>b.box.min.x));
+      assert.ok(stacks.every(({box})=>box.max.x<=last+1e-6), item.label+' covers its value end');
+    }
+    patterns.push(stacks.map(({box})=>Math.round(box.min.x*10)).join());
+  }
+  for(const label of ['Model 0','Model 1']) assert.ok(counts.get(label)>=2, label+' has '+counts.get(label)+' stacks');
+  assert.notEqual(patterns[0],patterns[1]);
+  assert.ok(new Set(patterns.filter(Boolean)).size>=2);
+});
+
+test('stacks stay out of the sightline band of either neighbor price tag',t=>{
+  const { rows, items, cleanup } = terminal(readings);
+  t.after(()=>cleanup.forEach(fn=>fn()));
+  const list = [...rows.keys()];
+  list.forEach((row,i)=>{
+    const stacks = pieces(row.children[0]).filter(p=>p.kind===surface.cargo && p.box.min.y>2);
+    for(const neighbor of [items[i-1],items[i+1]]) {
+      if(!neighbor) continue;
+      const tag = valueEnd(neighbor.value)+6.03;
+      for(const {box} of stacks) assert.ok(box.max.x<tag-4.71-3+.1+1e-6 || box.min.x>tag+4.71+3-.1-1e-6, items[i].label+' blocks '+neighbor.label);
+    }
+  });
+});
+
+test('the deck stands on an open trestle instead of a solid wall',t=>{
+  const { rows, cleanup } = terminal(readings);
+  t.after(()=>cleanup.forEach(fn=>fn()));
+  for(const row of rows.keys()) {
+    const list = pieces(row.children[0]);
+    const deck = list[1].box;
+    assert.equal(list[1].kind>=surface.pier,true);
+    const below = list.filter(({box})=>box.min.y<deck.min.y && box.max.y>-.5 && box.max.x-box.min.x>=deck.max.x-deck.min.x && Math.abs(box.max.z+box.min.z)<1);
+    assert.ok(below.length>=1);
+    for(const {box} of below) assert.ok(box.max.z-box.min.z<=(deck.max.z-deck.min.z)/2, 'solid pier body '+(box.max.z-box.min.z));
+  }
+});
+
+test('each berth decks only its working reach past the price and opens the slip beyond it to the water',t=>{
+  const { rows, cleanup } = terminal(readings);
+  t.after(()=>cleanup.forEach(fn=>fn()));
+  const ends = [];
+  for(const [row,item] of rows) {
+    const list = pieces(row.children[0]);
+    const deck = list[1].box;
+    const price = row.children[2];
+    const priceEnd = price.position.x+price.geometry.parameters.width*price.scale.x/2;
+    const posts = list.filter(({box})=>Math.abs(box.max.x-box.min.x-.68)<1e-6 && Math.abs(box.max.y-box.min.y-.78)<1e-6)
+      .map(({box})=>(box.min.x+box.max.x)/2);
+    const columns = [...new Set(posts)].sort((a,b)=>a-b);
+    const pitch = columns[1]-columns[0], last = columns.at(-1);
+    assert.equal(deck.min.x,-36);
+    assert.ok(priceEnd<=deck.max.x,item.label+' price '+priceEnd+' overhangs the deck end '+deck.max.x);
+    assert.ok(last-pitch<priceEnd,item.label+' decks a whole bay past its price: post '+last+', price '+priceEnd);
+    assert.ok(Math.abs(deck.max.x-last-(36-35))<1e-9,item.label+' deck end '+deck.max.x+' leaves the outer post '+last);
+    for(const {box} of list) if(box.max.y>deck.min.y) assert.ok(box.max.x<=deck.max.x+1e-9,item.label+' fitting stands past the deck at '+box.max.x);
+    if(deck.max.x<34.35) assert.ok(list.some(({box})=>box.min.x>deck.max.x && box.max.y<deck.min.y),item.label+' slip frame stops at the deck');
+    ends.push(deck.max.x);
+  }
+  assert.equal(Math.max(...ends),36);
+  assert.ok(Math.min(...ends)<=1);
+});
+
+test('a straddle carrier works every bar long enough for the transfer travel and stays inside the value',t=>{
+  const { rows, items, frame, cleanup } = terminal([100,54.1,53.9,3.7,0,null,61,99,20]);
+  t.after(()=>cleanup.forEach(fn=>fn()));
+  for(const [row,item] of rows) {
+    const mesh = row.children[0];
+    const list = pieces(mesh);
+    const carrier = list.filter(p=>p.kind===carried);
+    const length = quayRun*(item.value ?? 0)/100;
+    if(length<2*transferReach+1.8) {
+      assert.equal(carrier.length,0,item.label);
+      continue;
+    }
+    assert.ok(carrier.length>=8,item.label);
+    const span = carrier.reduce((all,{box})=>all.union(box),new THREE.Box3());
+    assert.ok(Math.abs((span.min.x+span.max.x)/2-(quayStart+length/2))<.31,item.label);
+    assert.ok(span.min.x-transferReach>quayStart && span.max.x+transferReach<quayStart+length,item.label);
+    assert.ok(span.max.y>3.6 && span.min.y>.5 && span.min.y<.7);
+    assert.ok(list.filter(p=>p.kind===surface.cargo).every(({box})=>box.max.y<span.max.y),'carrier clears the stacks');
+    const fixed = mesh.instanceMatrix.array.slice();
+    for(const seconds of [1.7,15.25,124.5]) {
+      frame(1,seconds);
+      assert.deepEqual(mesh.instanceMatrix.array,fixed);
+    }
+    frame(.45);
+    const early = pieces(mesh).filter(p=>p.kind===carried);
+    assert.ok(early.every(({box})=>box.max.x-box.min.x<1e-9 && box.max.y-box.min.y<1e-9),'carrier waits for the bar');
+    frame(1);
+  }
+});
+
+test('taps through a moving carrier still pick the reading underneath',t=>{
+  const { root, rows, cleanup } = terminal([100,80]);
+  t.after(()=>cleanup.forEach(fn=>fn()));
+  for(const [row,item] of rows) {
+    const carrier = pieces(row.children[0]).filter(p=>p.kind===carried);
+    assert.ok(carrier.length>=8,item.label);
+    const top = carrier.reduce((all,{box})=>all.union(box),new THREE.Box3()).getCenter(new THREE.Vector3());
+    for(const shift of [-transferReach,0,transferReach]) {
+      const ray = new THREE.Raycaster(row.localToWorld(new THREE.Vector3(top.x+shift,40,0)),new THREE.Vector3(0,-1,0));
+      const hit = ray.intersectObject(root,true)[0];
+      assert.equal(hit?.object.parent,row);
+      assert.notEqual(hit.instanceId,undefined);
+      assert.notEqual(row.children[0].geometry.attributes.section.getX(hit.instanceId),carried);
+      assert.equal(rows.get(hit.object.parent),item);
+    }
+  }
+});
+
+const seatStations = [[400,450],[330,440],[420,560]];
+
+for(const count of [9,3,1]) test(`seated readers at the measured stations pick every ${count}-row price tag and model sign`,t=>{
+  const chart = exhibit('beams');
+  chart.items = chart.items.slice(0,count);
+  const { frame, display, scene, stage } = foldedWorld(t,chart);
+  const rows = scene.getObjectsByProperty('name','Mooring berth').map(n=>n.parent);
+  assert.equal(rows.length,count);
+  for(const opening of [125,133]) for(const [y,z] of seatStations) for(const yaw of (y===400 ? [0,28,-28] : [0])) {
+    const a = yaw*Math.PI/180;
+    const eye = { x: z*Math.sin(a), y, z: z*Math.cos(a) };
+    frame(eye,0,opening,0,eye);
+    rows.forEach((row,i)=>{
+      for(const label of row.children.slice(1)) {
+        const hit = stage.point(...display(label.getWorldPosition(new THREE.Vector3())));
+        assert.equal(hit?.item.id,chart.items[i].id,[count,opening,y,z,yaw,i].join('/'));
+      }
+    });
+  }
+});
+
+test('the water and the deck paint follow each berth\'s own deck reach for 1, 3 and 9 rows',t=>{
+  for(const values of [readings,[8,61,23],[.001]]) {
+    const { root, rows, cleanup } = terminal(values);
+    t.after(()=>cleanup.forEach(fn=>fn()));
+    const ocean = root.getObjectByName('Singapore Strait');
+    const {reaches,pitch,edge} = ocean.material.uniforms;
+    const water = ocean.material.fragmentShader;
+    assert.equal(water.match(/deckSpan\(/g)?.length,5,'footprint, sun shadow, lamp glow and reflected lamps each read the row deck span');
+    assert.doesNotMatch(water,/abs\(p\.x\)-36\.|-\.51\)-36\.|smoothstep\(35\.,36\./,'the water bakes a fixed pier end');
+    const port = [...rows.keys()][0].children[0].material;
+    assert.match(port.fragmentShader,/min\(p\.x\+36\.,reaches\[int\(kind-6\.\+\.5\)\]-p\.x\)/,'the deck end hatch reads the row deck reach');
+    const rail = Number(/float rail = step\(([\d.]+),dims\.x\)/.exec(port.fragmentShader)[1]);
+    const short = [];
+    for(const [row,item] of rows) {
+      const list = pieces(row.children[0]);
+      const deck = list[1];
+      const index = Math.round((row.position.z+edge.value)/pitch.value);
+      assert.equal(reaches.value[index],deck.box.max.x,item.label+' water deck reach');
+      assert.equal(port.uniforms.reaches.value[deck.kind-surface.pier],deck.box.max.x,item.label+' deck paint reach');
+      for(const {kind,box} of list.filter(p=>p.kind===surface.guard)) {
+        const width = box.max.x-box.min.x, along = box.min.x===deck.box.min.x;
+        assert.equal(width>=rail,along,item.label+' guard '+width+' painted as '+(width>=rail?'rail':'fitting'));
+      }
+      if(deck.box.max.x<36) short.push(deck.box.max.x);
+    }
+    assert.ok(values.length===1 || short.length>0,'a short deck is traced');
+  }
 });

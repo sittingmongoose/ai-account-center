@@ -1,7 +1,21 @@
+const bedBounds=`uniform vec2 aacPaneSize;
+attribute vec4 foldedBounds;
+float opaqueBed(highp vec3 viewer) {
+  if (horizon<=.3 || viewer.y<=25. || max(abs(viewer.x),abs(viewer.z))>=640. || foldedBounds.w>=-78.) return 0.;
+  highp float crest=.15,vertical=viewer.y+2.12,h=viewer.y-crest;
+  highp vec2 reach=max(abs(viewer.xz-foldedBounds.xy),abs(viewer.xz-foldedBounds.zw));
+  highp float s=(viewer.y+crest)*length(vec3(reach,vertical))/vertical;
+  highp vec2 pixel=2./(max(aacPaneSize,vec2(1.))*vec2(projectionMatrix[0][0],projectionMatrix[1][1]));
+  highp float shift=length(pixel)*s;
+  highp float crossing=viewer.z+h*(foldedBounds.w-viewer.z)/vertical;
+  return float(shift<h && max(crossing,foldedBounds.w)+shift*s/(h-shift)<=-61.03125);
+}
+`;
+
 const commonDecl=`
 #define H highp
 uniform float seconds,flare,flash,turn,sweep;
-uniform vec2 circle;
+uniform vec3 circle;
 uniform vec3 eye,molten,rise;
 precision mediump sampler2D;
 uniform sampler2D northsea,sunset,shore,caustic;
@@ -50,7 +64,7 @@ vec3 opalLight(H vec2 v,H vec2 dx,H vec2 dy,H float b){
   return r.rgb*r.a;
 }
 vec3 prism(H vec2 q){
-  H vec2 off=(q-vec2(0.,circle.x))*(1./circle.y),dx=dFdx(off),dy=dFdy(off);
+  H vec2 off=(q-circle.zx)*(1./circle.y),dx=dFdx(off),dy=dFdy(off);
   H float d=abs(length(off)-18.);
   if(d>=19. || sweep<=0.) return vec3(0.);
   return opalLight(off,dx,dy,0.)*exp2(-.6203589*float(d));
@@ -61,7 +75,7 @@ vec3 dialShadow(H vec2 pos,out H vec3 hit){
   H vec2 sl=vec2(-.32,-.67*(cs+sn));
   H float sl2=dot(sl,sl),sll=sqrt(sl2);
   float raised=smoothstep(0.,1.4,float(h));
-  H vec2 q=(pos-vec2(0.,circle.x))*ic;
+  H vec2 q=(pos-circle.zx)*ic;
   hit=vec3(0.);
   H float al=dot(q,AZ),r2=dot(q,q),l2=r2-al*al;
   if(any(bvec4(sweep<=0.&&h<=0.,l2>676.,al>26.,al<-36.-h*1.15))) return vec3(0.);
@@ -125,11 +139,11 @@ vec3 dialShadow(H vec2 pos,out H vec3 hit){
 }
 `;
 
-const shelf=`
+const shelf=extra=>`
 uniform float horizon;
 attribute vec3 foldedPlace;
 varying vec3 localPlace;
-vec3 shoal() {
+${extra}vec3 shoal() {
   return horizon>.3?foldedPlace:position;
 }
 `;
@@ -150,7 +164,7 @@ void main() {
     return;
   }
   H vec2 p=localPlace.xz;
-  H float ic=1./circle.y,r=length((p-vec2(0.,circle.x))*ic);
+  H float ic=1./circle.y,r=length((p-circle.zx)*ic);
   vec3 sA=swell(uvAB.xy);
   float ly=float(localPlace.y);
   float pool=smoothstep(6.,14.2,float(min(r,32.))),coast=smoothstep(-2.08,.19,ly),exp_=smoothstep(-.31,.22,ly);
@@ -210,7 +224,7 @@ uniform mat4 projector;
 uniform float seconds;
 varying vec3 projected;
 varying vec3 sight;
-${shelf}
+${shelf('')}
 varying float depth;
 varying vec2 slope;
 varying vec4 uvBC;
@@ -237,7 +251,7 @@ void main() {
 }
 `;
 
-const transmission=atmosphere=>`
+const transmission=(atmosphere,sea)=>`
 #define DIAL_T 0
 ${atmosphere}
 varying vec3 sight;
@@ -262,15 +276,18 @@ vec4 seaLight() {
   bool fd=horizon>.3;
   H float horizonLine=fd?smoothstep(37.,61.,-p.y):smoothstep(61.,243.,-p.y);
   vec3 at=vec3(0.);
-  {
-    H vec3 outside=atmosphereUV(normalize(sight),seconds);
+${sea?`#ifdef AAC_METAL
+  if(subgroupAny(horizonLine>0. || openSky>.5))
+#endif
+`:''}  {
+    H vec3 outside=atmosphereUV(normalize(skyRay(sight)),seconds);
     H vec2 oX=dFdx(outside.xy),oY=dFdy(outside.xy);
     if(horizonLine>0.) at=atmosphereAt(outside,flash,sunset,oX,oY);
   }
   if(openSky>.5) return vec4(at,1.);
   vec3 a=swell(p*vec2(.013,.027)+drift.zw);
   H float ic=1./circle.y;
-  H vec2 q=p-vec2(0.,circle.x);
+  H vec2 q=p-circle.zx;
   H float r=length(q)*ic;
   float lag=smoothstep(6.,14.6,float(min(r,32.)));
   vec3 b=swell(uvBC.xy+.017*a.rg),c=swell(uvBC.zw+.019*b.rg);
@@ -285,6 +302,7 @@ vec4 seaLight() {
   H vec2 g=(slope+(.212*a.rg+.145*b.rg+.074*c.rg))*float(.57+.43*lag);
   vec3 rim=prism(p+g*1.48);
   H vec3 v=normalize(eye-localPlace),n=normalize(vec3(g.x,1.,g.y)),ray=reflect(-v,n);
+  ray=normalize(skyEcho(ray));
   H vec3 bearings=fastB(ray.xz,drift.x,drift.y);
   H float h=.045+max(0.,ray.y)*1.61;
   H vec3 gx=dFdx(vec3(bearings.xy,h)),gy=dFdy(vec3(bearings.xy,h));
@@ -365,8 +383,8 @@ void main() {
 }
 `;
 
-export const shallows={vertexShader:`
-${shelf}
+const shallowsFor=bed=>({vertexShader:`
+${shelf(bed?bedBounds:'')}
 uniform vec3 eye;
 uniform float seconds;
 flat varying vec3 weights;
@@ -375,13 +393,14 @@ varying vec4 uvAB;
 varying vec2 uvL;
 void main(){
   localPlace=shoal();
-  float span=max(abs(eye.x),abs(eye.z));
+${bed?`  buriedFloor=opaqueBed(eye);
+`:`  float span=max(abs(eye.x),abs(eye.z));
   float crest=.15, floorDepth=2.12;
   float opaqueBand=62., frontEdge=74.;
   float reach=(eye.y-crest)*(frontEdge-opaqueBand);
   buriedFloor=float(horizon>.3 && localPlace.z< -78. && eye.y>25. && span<640.
     && reach>(span+opaqueBand)*(floorDepth+crest));
-  vec2 p=localPlace.xz;
+`}  vec2 p=localPlace.xz;
   uvAB=vec4(p*.015+fract(seconds*vec2(.01,-.009)),p.yx*.051+fract(seconds*vec2(-.013,.017)));
   uvL=p*.032+fract(seconds*vec2(.006,-.003));
   vec3 shift=vec3(0.,-2.094395,2.094395)+1.13*seconds;
@@ -390,5 +409,7 @@ void main(){
   weights=w/dot(w,vec3(1.));
   gl_Position=projectionMatrix*modelViewMatrix*vec4(localPlace,1.);
 }
-`,fragmentShader:sand};
-export const surface=atmosphere=>({vertexShader:ripples,fragmentShader:transmission(atmosphere)});
+`,fragmentShader:sand});
+export const shallows=shallowsFor(false);
+export const buriedShallows=shallowsFor(true);
+export const surface=(atmosphere,sea)=>({vertexShader:ripples,fragmentShader:transmission(atmosphere,sea)});

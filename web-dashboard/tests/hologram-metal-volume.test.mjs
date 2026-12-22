@@ -3,9 +3,13 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { scenePacket } from '../../ios-app/Renderer/packet.js';
 import { programFor } from '../../ios-app/Renderer/programs.js';
-import { stormResolver } from '../../ios-app/Renderer/volume.js';
+import { smallStorm, smallStormOver, stormResolver } from '../../ios-app/Renderer/volume.js';
+import { tabletop } from '../../ios-app/Renderer/tabletop.js';
+import { defaults } from '../hologram/projection.js';
+import { exhibit } from './browser/optics/samples.js';
+import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { shaderPair } from '../../scripts/hologram/metal/shaders-glsl.mjs';
-import { chartClearance, squallVolume } from '../hologram/worlds/squall-volume.js';
+import { chartClearance, evenSteps, squallVolume } from '../hologram/worlds/squall-volume.js';
 
 function fixture(t) {
   const scene = new THREE.Scene();
@@ -72,13 +76,47 @@ test('the Metal storm uses the original ray marcher and resolves premultiplied l
   const source=programFor(storm), resolve=programFor(resolver);
   assert.equal(source.vertexShader,resolve.vertexShader);
   assert.ok(source.fragmentShader.includes(chartClearance) && resolve.fragmentShader.includes(chartClearance));
-  assert.match(source.fragmentShader,/#ifdef AAC_METAL\s+const int steps = 24;\s+#else\s+const int steps = 16;/);
+  assert.match(source.fragmentShader,/#ifdef AAC_METAL\s+const int steps = 20;\s+#else\s+const int steps = 16;/);
   const {frag}=shaderPair(resolve);
   assert.doesNotMatch(frag,/aacViewportHeight|aacMirror|scatter\(/);
-  assert.equal(frag.match(/textureLod\(planar,/g)?.length,2);
-  assert.match(frag,/textureLod\(planar,clamp\(uv-blend,atlasLimits\.xy,atlasLimits\.zw\),0\.\)/);
-  assert.match(frag,/textureLod\(planar,clamp\(uv\+blend,atlasLimits\.xy,atlasLimits\.zw\),0\.\)/);
-  assert.match(frag,/\(a\+b\)\*\(\.5\*visibility\)/);
+  assert.match(frag,/clamp\(vec4\(uv-beside,uv\+beside\),atlasLimits\.xyxy,atlasLimits\.zwzw\)/);
+});
+
+function enlarged(shader,texel,x,y) {
+  const reach=Number(shader.match(/vec2 beside = ([.\d]+)\/vec2\(textureSize\(planar,0\)\);/)[1]);
+  const corners=[...shader.matchAll(/textureLod\(planar,taps\.([xz])([yw]),0\.\)/g)];
+  const share=Number(shader.match(/gl_FragColor = light\*\(([.\d]+)\*visibility\);/)[1]);
+  assert.equal(shader.match(/textureLod\(planar,/g).length,corners.length);
+  return share*corners.reduce((sum,[,across,up])=>{
+    const u=x+(across==='x'?-reach:reach)-.5, v=y+(up==='y'?-reach:reach)-.5;
+    const i=Math.floor(u), j=Math.floor(v), s=u-i, t=v-j;
+    return sum+(1-s)*(1-t)*texel(i,j)+s*(1-t)*texel(i+1,j)+(1-s)*t*texel(i,j+1)+s*t*texel(i+1,j+1);
+  },0);
+}
+
+test('the enlarged storm averages out every pattern of its two-by-two step offsets and keeps smooth light in place',t=>{
+  const {resolver}=fixture(t);
+  const {fragmentShader}=smallStormOver();
+  for (const shader of [programFor(resolver).fragmentShader,fragmentShader]) for (let k=0;k<64;k++) {
+    const x=20+.25+(k&7)*.5, y=30+.25+(k>>3)*.5;
+    for (const corner of [0,1,2,3]) {
+      const pattern=(i,j)=>+((i&1)+2*(j&1)===corner);
+      assert.ok(Math.abs(enlarged(shader,pattern,x,y)-.25)<1e-12,`offset ${corner} shows at ${x},${y}`);
+    }
+    const ramp=(i,j)=>.3*(i+.5)-.7*(j+.5)+4;
+    assert.ok(Math.abs(enlarged(shader,ramp,x,y)-(.3*x-.7*y+4))<1e-12);
+  }
+});
+
+test('neighbouring pixels of the storm share out one whole step evenly for the length of the ray',t=>{
+  const {storm}=fixture(t);
+  const shader=programFor(storm).fragmentShader;
+  assert.ok(shader.includes(evenSteps));
+  const [,across,up,start]=evenSteps.match(/float shift = ([.\d]+)\*cell\.x\+([.\d]+)\*cell\.y-([.\d]+);/).map(Number);
+  const offsets=[0,1,2,3].map(k=>across*(k&1)+up*(k>>1)-start).sort((a,b)=>a-b);
+  assert.deepEqual(offsets,[-.375,-.125,.125,.375]);
+  assert.match(shader,/float t=cursor\+sw\*\(\.5\+shift\);/);
+  assert.equal(shader.match(/\bshift\b/g).length,2);
 });
 
 test('storm packet preserves the jittered mesh and isolates flat, adjacent odd and gapped panels',t=>{
@@ -100,7 +138,7 @@ test('storm packet preserves the jittered mesh and isolates flat, adjacent odd a
       assert.equal(resolve.style.blend,'premultiplied');
       assert.equal(source.style.volume,true);
       assert.equal(resolve.style.volume,true);
-      assert.ok(resolve.style.depthTest && !resolve.style.depthWrite);
+      assert.ok(resolve.style.depthTest && resolve.style.writesDepth===false);
       assert.equal(resolve.index,source.index);
       assert.deepEqual(resolve.buffers,source.buffers);
       const a=source.uniforms,b=resolve.uniforms;
@@ -157,6 +195,95 @@ test('full quality, tiny panels and a reflection bypass the atlas without stale 
     }
     assert.equal(header,words.length);
   }
+});
+
+function stormOverBorder(t) {
+  const {scene,stage,passes,rig,size}=foldedWorld(t,exhibit('columns'));
+  const glass=tabletop(), seat={x:0,y:260,z:350};
+  const config={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heightMm:157.72,angle:125,bendRadius:3.1*360/(55*Math.PI),grid:'dots',reference:'margin',seat};
+  assert.ok(stage.frame(config,seat,1,12,true,500,{}));
+  glass.update(scene,passes(),config,size,rig(),0,0);
+  scene.updateMatrixWorld(true);
+  const layouts={}, draws=new Map();
+  const words={float:1,vec2:2,vec3:3,vec4:4,mat4:16};
+  const learn=mesh=>{
+    const {key,vertexShader,fragmentShader}=programFor(mesh), uniforms=[];
+    const names=new Set([...(vertexShader+fragmentShader).matchAll(/uniform\s+(?:highp\s+)?(\w+)\s+([^;]+);/g)].flatMap(([,type,list])=>list.split(',').map(name=>type+' '+name.trim())));
+    let bytes=0;
+    for (const entry of names) {
+      const [type,name]=entry.split(' ');
+      const [,plain,count]=name.match(/^(\w+)(?:\[(\d+)\])?$/);
+      if (!words[type]) continue;
+      uniforms.push({name:plain,type,offset:bytes,count:Number(count??1)});
+      bytes+=16*Math.ceil(words[type]/4)*Number(count??1);
+    }
+    const textures=[...names].filter(entry=>entry.startsWith('sampler')).map((entry,slot)=>({name:entry.split(' ')[1],slot}));
+    layouts[key]={bytes,uniforms,textures,attributes:[{name:'position',location:0,size:3}],name:mesh.name,marches:fragmentShader.includes('for (int i=0;i<steps;i++)')};
+  };
+  const copies=[];
+  scene.traverse(node=>{
+    if (!node.material) return;
+    if (!/^Supercell/.test(node.name)) node.layers.mask=0;
+    else copies.push(node);
+  });
+  const small=smallStorm.drawn;
+  t.after(()=>{ smallStorm.drawn=small; });
+  for (const node of copies) for (const drawn of [false,true]) {
+    smallStorm.drawn=drawn;
+    learn(node);
+    if (node.name==='Supercell') learn(stormResolver(node));
+  }
+  const packet=scenePacket(layouts,null,(kind,id,text)=>{ if (kind===3) draws.set(id,JSON.parse(text)); });
+  t.after(()=>packet.dispose());
+  return function frame(panes=passes(),mirror=false) {
+    packet.size(size,.25,-.125);
+    packet.begin(size,panes);
+    if (mirror) packet.reflect(scene,{root:scene,mirror:{planar:{},projector:{value:new THREE.Matrix4()}}},new THREE.Vector3(0,55,140),1);
+    for (const pane of panes) packet.draw(scene,pane);
+    packet.present();
+    const words=packet.result(false).slice(), floats=new Float32Array(words.buffer), found=[];
+    for (let header=words[3]&2 ? 20 : 4,k=0;k<words[0];k++) {
+      const kind=words[header], end=words[header+7];
+      for (let at=header+24;at<end;) {
+        const {style}=draws.get(words[at]), {name,marches,textures,uniforms,bytes}=layouts[style.key];
+        const base=(at+6+textures.length+3)&~3, small=textures.findIndex(texture=>texture.name==='planar');
+        const read=field=>{ const {offset,type}=uniforms.find(uniform=>uniform.name===field); return Array.from(floats.slice(base+offset/4,base+offset/4+Number(type.at(-1)))); };
+        found.push({kind,pane:k,name,marches,blend:style.blend,source:small<0 ? null : words[at+6+small],place:small<0 ? null : [read('atlasTransform'),read('atlasLimits')]});
+        at=base+bytes/4;
+      }
+      header=end;
+    }
+    return found;
+  };
+}
+
+test('the storm over the border reads the small picture at the very place where the window of its panel reads it',t=>{
+  const frame=stormOverBorder(t);
+  const over=frame().filter(({name})=>name==='Supercell over the border');
+  assert.ok(over.length>0);
+  for (const {pane,marches,blend,source,place} of over) {
+    assert.equal(marches,false,'the border marches its own storm beside the enlarged one');
+    assert.deepEqual([blend,source],['premultiplied',0]);
+    const window=frame().find(draw=>draw.name==='Supercell' && draw.pane===pane && draw.source===0);
+    assert.deepEqual(place,window.place);
+    assert.ok(place[0].every(Number.isFinite) && place[0][0]>0 && place[1][2]>place[1][0] && place[1][3]>place[1][1]);
+  }
+});
+
+test('the storm over the border marches at full size wherever no small picture is drawn',t=>{
+  const frame=stormOverBorder(t);
+  const prior=globalThis.__aacFullStorm;
+  t.after(()=>{ if (prior===undefined) delete globalThis.__aacFullStorm; else globalThis.__aacFullStorm=prior; });
+  const over=found=>found.filter(({kind,name})=>!kind && name==='Supercell over the border');
+  const whole=found=>over(found).length>0 && over(found).every(({marches,source})=>marches && source===null);
+  const enlarged=found=>over(found).length>0 && over(found).every(({marches,source})=>!marches && source===0);
+  assert.ok(enlarged(frame()));
+  globalThis.__aacFullStorm=true;
+  assert.ok(whole(frame()),'full quality');
+  globalThis.__aacFullStorm=false;
+  assert.ok(enlarged(frame()));
+  assert.ok(whole(frame(undefined,true)),'a frame with a reflection');
+  assert.ok(enlarged(frame()));
 });
 
 test('the storm covers the eye inside the cloud once per panel and returns to exterior culling',t=>{

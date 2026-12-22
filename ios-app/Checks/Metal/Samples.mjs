@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import { writeFileSync } from 'node:fs';
 import { exhibit, reel } from '../../../web-dashboard/tests/browser/optics/samples.js';
 
@@ -101,7 +102,15 @@ function week(phase = 0) {
   return scenes;
 }
 
-if (process.argv[3]) {
-  writeFileSync(process.argv[3],JSON.stringify({...reel,samples:week(),updates:[1,2,3].map(week)}));
+export function sampleCharts() {
+  return Object.fromEntries(names.map(name => [name, make(name)]));
 }
-writeFileSync(process.argv[2],JSON.stringify(Object.fromEntries(names.map(name=>[name,make(name)]))));
+
+export function sampleTour(script = reel) {
+  return { ...script, samples: week(), updates: [1, 2, 3].map(week) };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  if (process.argv[3]) writeFileSync(process.argv[3], JSON.stringify(sampleTour()));
+  writeFileSync(process.argv[2], JSON.stringify(sampleCharts()));
+}

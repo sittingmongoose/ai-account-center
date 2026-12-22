@@ -15,12 +15,12 @@ function swell() {
   return geometry;
 }
 
-export function atlantic(kit,light) {
+export function atlantic(kit,light,wakes,skerryScale={value:1}) {
   const mirror=kit.mirror={planar:{value:null},projector:{value:new THREE.Matrix4()}};
   const geometry=scenery('swell',swell);
   const mode=kit.exhibit.heatView ?? 'day';
   const material=new THREE.ShaderMaterial({
-    uniforms:{...light,...mirror,cutters:{value:artwork.coast.backwash(THREE.Vector3,kit)},
+    uniforms:{skerryScale,...light,...mirror,cutters:{value:wakes},
       fieldMode:{value:Number(mode==='map'||mode==='city')},dialMode:{value:Number(mode==='dial')},
       northsea:{value:kit.textures?.acquire?.('northsea') ?? null},
     },
@@ -28,7 +28,7 @@ export function atlantic(kit,light) {
   });
   const water=new THREE.Mesh(geometry,material);
   water.name='Atlantic swell';
-  water.userData.light=true;
+  water.userData.light=water.userData.floods=true;
   water.raycast=()=>{};
   kit.root.add(water);
 }

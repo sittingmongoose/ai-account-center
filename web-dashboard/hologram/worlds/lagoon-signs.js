@@ -1,3 +1,4 @@
+import { faceWindow, prepareLayout, windowBand } from './scene-view.js';
 import * as THREE from 'three';
 
 export function centralSigns(current,unit,print) {
@@ -21,7 +22,28 @@ export function otherSectors(arcs,current) {
 }
 
 export function singleSign(item) {
-  return [item.text,Math.min(17,Math.max(6,item.text.length*1.31+1)),2.78,{size:.85,shadow:true}];
+  return [item.text,Math.min(17,Math.max(6,item.text.length*1.31+1)),2.78,{size:.85,shadow:true,fit:true}];
+}
+
+export const calloutMargin=1.1;
+const rimSlide=.02;
+
+export function signFrame(normal,right,up,orbit) {
+  right.set(normal.z,0,-normal.x).normalize();
+  up.crossVectors(normal,right);
+  return orbit.set(29.2,Math.max(13.1,normal.y*21.7+3.8));
+}
+
+export function separate(a,b) {
+  const dx=a.x-b.x,dy=a.y-b.y;
+  const need=Math.max(Math.abs(dx)/(a.z+b.z+.48),Math.abs(dy)/(a.w+b.w+.48));
+  if (need && need<1) {
+    const gap=.5/need-.5;
+    a.x+=dx*gap;
+    b.x-=dx*gap;
+    a.y+=dy*gap;
+    b.y-=dy*gap;
+  }
 }
 
 export function lagoonSigns(kit,arcs) {
@@ -36,7 +58,9 @@ export function lagoonSigns(kit,arcs) {
     kit.root.add(caption);
     kit.pick(caption,current);
     const sight=new THREE.Vector3();
-    kit.prepareView(eye=>caption.lookAt(sight.copy(eye).applyMatrix4(kit.root.matrixWorld)));
+    kit.prepareView(eye=>{
+      if (!faceWindow(kit,caption)) caption.lookAt(sight.copy(eye).applyMatrix4(kit.root.matrixWorld));
+    });
     return;
   }
   const labels=[],groups=[];
@@ -71,6 +95,23 @@ export function lagoonSigns(kit,arcs) {
     kit.root.add(card);
   }
   const guides=callouts(kit,active,others);
+  const layout={
+    angles:groups.map(group=>group.angle),face:face.position,faceScale:new THREE.Vector2(),
+    cardScales:groups.map(()=>new THREE.Vector2()),extents:new Array(2+2*groups.length).fill(0),
+    frame:signFrame,separate,margin:calloutMargin,
+    measure(folded) {
+      layout.faceScale.set(folded ? 1.29 : 1,folded ? .97 : 1);
+      layout.extents[0]=halfWidth*layout.faceScale.x;
+      layout.extents[1]=4.42*layout.faceScale.y;
+      groups.forEach(({width},i)=>{
+        const scale=layout.cardScales[i].set(folded ? Math.min(1.18,17.8/width) : 1,folded ? .94 : 1);
+        layout.extents[2+2*i]=width*scale.x*.5+.29;
+        layout.extents[3+2*i]=2.99*scale.y;
+      });
+      return layout.extents;
+    },
+  };
+  kit.phase.signLayout=layout;
   const inverse=new THREE.Matrix4();
   function hitPanel(card,item,panel) {
     card.userData.overlay=true;
@@ -94,7 +135,7 @@ export function lagoonSigns(kit,arcs) {
   hitPanel(face,current,guides.panels[0]);
   groups.forEach(({card,arc},i)=>hitPanel(card,arc.item,guides.panels[i+1]));
   const normal=new THREE.Vector3(),right=new THREE.Vector3(),up=new THREE.Vector3(),orientation=new THREE.Matrix4();
-  const point=new THREE.Vector3(),viewer=new THREE.Vector3();
+  const point=new THREE.Vector3(),viewer=new THREE.Vector3(),orbit=new THREE.Vector2();
   let revealed=1;
   kit.animate(t=>{
     revealed=THREE.MathUtils.smoothstep(t,.57,.94);
@@ -103,20 +144,22 @@ export function lagoonSigns(kit,arcs) {
     guides.opacity.value=revealed;
     guides.mesh.visible=face.visible=revealed>0;
   });
-  kit.prepareView(eye=>{
+  prepareLayout(kit,(seat,eye)=>{
     viewer.copy(eye).sub(face.position);
     const {config,folded}=kit.phase;
     if (folded && config?.tabletop) {
       normal.set(0,config.seat?.y??config.eyeY,config.seat?.z??config.eyeZ);
       kit.root.worldToLocal(normal).sub(face.position);
-    } else normal.copy(viewer);
+    } else normal.copy(seat).sub(face.position);
     normal.normalize();
+    const elevation=normal.y;
+    if (faceWindow(kit,face)) normal.set(0,0,1).applyQuaternion(face.quaternion);
     const distance=viewer.dot(normal);
-    right.set(normal.z,0,-normal.x).normalize();
-    up.crossVectors(normal,right);
+    signFrame(normal,right,up,orbit);
     orientation.makeBasis(right,up,normal);
     face.quaternion.setFromRotationMatrix(orientation);
-    face.scale.set(kit.phase.folded ? 1.29 : 1,kit.phase.folded ? .97 : 1,1);
+    const extents=layout.measure(kit.phase.folded);
+    face.scale.set(layout.faceScale.x,layout.faceScale.y,1);
     guides.mesh.position.copy(face.position);
     guides.mesh.quaternion.copy(face.quaternion);
     guides.mesh.visible=face.visible=revealed>0 && !kit.phase.expanded;
@@ -128,35 +171,33 @@ export function lagoonSigns(kit,arcs) {
       point.sub(viewer).multiplyScalar(scale).add(viewer);
       return guides.pins[index].set(point.dot(right),point.dot(up));
     }
-    guides.panels[0].set(0,0,halfWidth*face.scale.x,4.42*face.scale.y);
+    point.copy(face.position).applyMatrix4(kit.root.matrixWorld);
+    const sill=(windowBand(kit.phase,point)?.low ?? -Infinity)+calloutMargin;
+    guides.panels[0].set(0,0,extents[0],extents[1]);
     if (active) project(0,active,active.start+active.width*.5,.23);
     for (let i=0;i<groups.length;i++) {
       const {card,arc,angle,width}=groups[i];
-      card.visible=face.visible && normal.y>.21;
+      card.scale.set(layout.cardScales[i].x,layout.cardScales[i].y,1);
+      card.visible=face.visible && elevation>.21;
       const panel=guides.panels[i+1];
       if (!card.visible) {
         panel.set(0,0,0,0);
         continue;
       }
       project(i+1,arc,angle,.63);
-      card.scale.set(kit.phase.folded ? Math.min(1.18,17.8/width) : 1,kit.phase.folded ? .94 : 1,1);
-      const half=width*card.scale.x*.5;
-      const x=29.2*Math.sin(angle+heading);
-      const y=Math.max(13.1,normal.y*21.7+3.8)*Math.cos(angle+heading);
-      panel.set(x,y,half+.29,2.99*card.scale.y);
+      const x=orbit.x*Math.sin(angle+heading);
+      const y=orbit.y*Math.cos(angle+heading);
+      const lowest=sill+extents[3+2*i]+rimSlide*(y+orbit.y);
+      if (y<lowest) panel.set(Math.sign(x)*orbit.x*Math.sqrt(1-(lowest/orbit.y)**2),lowest,extents[2+2*i],extents[3+2*i]);
+      else panel.set(x,y,extents[2+2*i],extents[3+2*i]);
       card.quaternion.copy(face.quaternion);
     }
     if (groups.length===2) {
       const [,a,b]=guides.panels;
-      const dx=a.x-b.x,dy=a.y-b.y;
-      const need=Math.max(Math.abs(dx)/(a.z+b.z+.48),Math.abs(dy)/(a.w+b.w+.48));
-      if (need && need<1) {
-        const gap=.5/need-.5;
-        a.x+=dx*gap;
-        b.x-=dx*gap;
-        a.y+=dy*gap;
-        b.y-=dy*gap;
-      }
+      separate(a,b);
+      const lift=Math.max(0,sill+a.w-a.y,sill+b.w-b.y);
+      a.y+=lift;
+      b.y+=lift;
     }
     const fit=kit.phase.fitSigns?.(face.position,right,up,guides.panels)??1;
     if (fit<1) {
@@ -205,7 +246,7 @@ function callouts(kit,active,others) {
         ink=tint[i];
         kind=i==0?0.:1.;
         extent=panel.zw;
-        offset=position.xy*(extent+vec2(1.1));
+        offset=position.xy*(extent+vec2(${calloutMargin}));
         vec2 p=panel.xy+offset;
         if(position.z>=3.) {
           kind=2.;

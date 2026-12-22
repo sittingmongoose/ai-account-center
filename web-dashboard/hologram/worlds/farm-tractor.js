@@ -38,7 +38,7 @@ function wheel({strip,face},s,x,r,w,n) {
   }
 }
 
-function tractorBody({box,strip,face,panel}) {
+export function tractorBody({box,strip,face,panel}) {
   const body = (x,y,z,w,h,d,color,tilt=0) => box(x,y,z,w,h,d,color,tilt,0,metal);
   body(0,.773,0,3.56,.284,.723,iron);
   body(-1.487,.564,0,.171,.178,1.92,iron);
@@ -95,12 +95,15 @@ function tractorBody({box,strip,face,panel}) {
   }
 }
 
+export const axles = [{ x: 1.03, radius: .982, width: .516, sides: 18 }, { x: -1.487, radius: .529, width: .321, sides: 12 }];
+
+export function tractorWheel(mesh,side,{ x, radius, width },sides) {
+  wheel(mesh,side,x,radius,width,sides);
+}
+
 export function tractor(mesh) {
   mesh.place(tractorPose.x,tractorPose.z,tractorPose.yaw,() => {
-    for (const s of [-1,1]) {
-      wheel(mesh,s,1.03,.982,.516,18);
-      wheel(mesh,s,-1.487,.529,.321,12);
-    }
+    for (const side of [-1,1]) for (const axle of axles) tractorWheel(mesh,side,axle,axle.sides);
     tractorBody(mesh);
   });
 }

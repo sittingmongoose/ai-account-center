@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { encodeHighlights } from './highlight-codes.js';
+import { paneContact, paneContactTaps, paneShadow, panePlane } from './pane-shadows.js';
 
 const vertex = `
   varying vec2 point;
@@ -9,24 +11,89 @@ const vertex = `
 `;
 
 const prefilter = `
+#ifdef CONTACT_PAIRS
+#define TAP_PAIRS CONTACT_PAIRS
+#else
+#define TAP_PAIRS 3
+#endif
   varying vec2 point;
   uniform sampler2D image, depths;
   uniform vec2 texel, divide;
   uniform mat4 topWorld, bottomWorld;
   uniform float softness, radius;
   vec3 positionAt(vec2 p) {
-    vec4 q = vec4(p, texture2D(depths, p).x, 1.0);
-    vec4 world = p.y < divide.x ? bottomWorld * q : topWorld * q;
-    return world.xyz / world.w;
+    float d = texture2D(depths, p).x;
+    mat4 frame = p.y < divide.x ? bottomWorld : topWorld;
+    vec3 world = frame[0].xyz * p.x + frame[1].xyz * p.y + frame[2].xyz * d + frame[3].xyz;
+    return world / (frame[2].w * d + frame[3].w);
   }
+#ifdef PANE_SHADOWS
+  uniform sampler2DShadow shadowDepth;
+  uniform mat4 shadowMatrix;
+  uniform vec4 floorPlane, wallPlane, contactShape;
+  uniform vec3 eye;
+  uniform vec2 shadowBias;
+  uniform float glassFall, shadowStrength;
+  const vec2 contactTaps[4] = vec2[4](${paneContactTaps.map(([x, y]) => `vec2(${x.toFixed(2)}, ${y.toFixed(2)})`).join(', ')});
+  vec3 shadowPoint(vec3 world, vec3 lift) {
+    vec4 coord = shadowMatrix * vec4(world + lift, 1.);
+    return coord.xyz / coord.w;
+  }
+  vec3 glassPoint(vec3 surface, vec4 plane) {
+    vec3 ray = surface - eye;
+    return eye - ray * (dot(plane.xyz, eye) + plane.w) / dot(plane.xyz, ray);
+  }
+  float occluded(vec3 texel, vec2 slope, float radius, float reach) {
+    float open = 0.;
+    for (int i = 0; i < 4; i++) {
+      vec2 offset = contactTaps[i] * radius;
+      open += texture(shadowDepth, vec3(texel.xy + offset, texel.z - reach + dot(slope, offset)));
+    }
+    return 1. - .25 * open;
+  }
+  float contact(vec3 p, vec3 a, vec3 b, vec3 toward, float fall) {
+    if (p.x <= 0. || p.y <= 0. || p.x >= 1. || p.y >= 1. || p.z >= 1.) return 0.;
+    vec3 n = cross(a, b);
+    float facing = -n.z * inversesqrt(max(dot(n, n), 1e-30)) * (dot(n, toward) < 0. ? -1. : 1.);
+    float lit = smoothstep(.05, .35, facing);
+    if (lit <= 0.) return 0.;
+    float det = a.x * b.y - a.y * b.x;
+    vec2 slope = abs(det) > 1e-12 ? clamp(vec2(a.z * b.y - b.z * a.y, b.z * a.x - a.z * b.x) / det, -4., 4.) : vec2(0.);
+    vec3 texel = vec3(p.xy, p.z + shadowBias.x);
+    float hold = min(contactShape.x, fall);
+    float touching = occluded(texel, slope, contactShape.z, 0.);
+    float casting = fall > hold ? occluded(texel, slope, contactShape.w, hold) : 0.;
+    if (touching + casting <= 0.) return 0.;
+    float near = touching > 0. ? touching - occluded(texel, slope, contactShape.z, hold) : 0.;
+    float far = casting > 0. ? casting - occluded(texel, slope, contactShape.w, fall) : 0.;
+    return lit * clamp(near + .5 * far, 0., 1.);
+  }
+  float paneShadow(vec2 p) {
+    vec4 plane = p.y < divide.x ? floorPlane : wallPlane;
+    vec3 lift = plane.xyz * shadowBias.y;
+    vec3 surface = positionAt(p);
+    vec3 left = positionAt(p - vec2(texel.x, 0.)), right = positionAt(p + vec2(texel.x, 0.));
+    vec3 below = positionAt(p - vec2(0., texel.y)), above = positionAt(p + vec2(0., texel.y));
+    bool ahead = distance(right, surface) <= distance(surface, left), rising = distance(above, surface) <= distance(surface, below);
+    vec3 s = shadowPoint(surface, lift);
+    vec3 a = ahead ? shadowPoint(right, lift) - s : s - shadowPoint(left, lift);
+    vec3 b = rising ? shadowPoint(above, lift) - s : s - shadowPoint(below, lift);
+    float shade = contact(s, a, b, shadowPoint(mix(surface, eye, .5), lift) - s, contactShape.y);
+    if (dot(plane.xyz, surface) + plane.w < 0.) {
+      vec3 glass = glassPoint(surface, plane);
+      vec3 g = shadowPoint(glass, lift);
+      shade = max(shade, contact(g, shadowPoint(glassPoint(right, plane), lift) - g, shadowPoint(glassPoint(above, plane), lift) - g,
+        shadowPoint(mix(glass, eye, .5), lift) - g, glassFall));
+    }
+    return shade;
+  }
+#endif
   float horizon(vec3 world, vec3 n, vec2 offset) {
     vec3 delta = positionAt(point + texel * offset) - world;
     float d = dot(delta,delta);
     return max(0.,dot(delta,n) * inversesqrt(d + 0.006) - 0.13) * max(0.,1.0 - d * radius);
   }
   void main() {
-    vec3 world = positionAt(point);
-    vec3 normal = cross(dFdx(world),dFdy(world));
     vec2 stepSize = texel * 0.73;
     vec4 hdr = texture2D(image, point + stepSize)
       + texture2D(image, point - stepSize)
@@ -34,32 +101,81 @@ const prefilter = `
       + texture2D(image, point + stepSize * vec2(1.,-1.));
     vec3 rgb = max(hdr.rgb * 0.25,vec3(0.0));
     float shade = 0.;
-    if (hdr.a > 2.99 && softness > 0.0 && dot(normal,normal) > 1e-10) {
-      normal = normalize(normal);
-      vec2 a = vec2(2.57, 1.25) * softness;
-      vec2 b = vec2(-2.1, 4.3) * softness;
-      vec2 c = vec2(6.4,-3.4) * softness;
-      shade = horizon(world, normal, a) + horizon(world, normal, -a)
-        + horizon(world, normal, b) + horizon(world, normal, -b)
-        + horizon(world, normal, c) + horizon(world, normal, -c);
+    if (softness > 0.0) {
+      vec3 world = positionAt(point);
+      vec3 normal = cross(dFdx(world),dFdy(world));
+      if (hdr.a > 2.99 && dot(normal,normal) > 1e-10) {
+        normal = normalize(normal);
+        vec2 a = vec2(2.57, 1.25) * softness;
+        vec2 b = vec2(-2.1, 4.3) * softness;
+        vec2 c = vec2(6.4,-3.4) * softness;
+        shade = horizon(world, normal, a) + horizon(world, normal, -a)
+#if TAP_PAIRS > 1
+          + horizon(world, normal, b) + horizon(world, normal, -b)
+#endif
+#if TAP_PAIRS > 2
+          + horizon(world, normal, c) + horizon(world, normal, -c)
+#endif
+          ;
+#if TAP_PAIRS < 3
+        shade *= 3. / float(TAP_PAIRS);
+#endif
+      }
     }
     float peak = max(rgb.r, max(rgb.g, rgb.b));
     vec3 bloom = min(rgb, vec3(8.0)) * smoothstep(0.45,1.7,peak) * (0.4 + 0.6 * smoothstep(0.17,0.89, dot(rgb,vec3(0.24,0.68,0.08))));
+#ifdef PANE_SHADOWS
+    gl_FragColor = vec4(bloom, (1.0 - min(0.56, shade * 0.17)) * (1. - shadowStrength * paneShadow(point)));
+#else
     gl_FragColor = vec4(bloom, 1.0 - min(0.56, shade * 0.17));
+#endif
+  }
+`;
+
+const tent = 1, cubic = 2;
+
+export const spline = `
+  vec2 bell(vec2 d, float reach) {
+    d = abs(d);
+    vec2 skirt = max(reach - d, 0.);
+    return reach < 2. ? skirt : mix(skirt * skirt * skirt / 6., 2. / 3. - d * d * (1. - .5 * d), step(d, vec2(1.)));
+  }
+  vec4 pair(vec2 p, vec2 breadth, float reach, float k) {
+    vec2 first = floor(p - reach * breadth - .5) + 1.5 + 2. * k;
+    vec2 a = bell((first - p) / breadth, reach), b = bell((first + 1. - p) / breadth, reach);
+    return vec4(first + b / max(a + b, 1e-6), (a + b) / breadth);
+  }
+  vec4 blend(sampler2D image, vec2 texel, vec2 p, vec2 breadth, float reach) {
+    vec4 taps[4];
+    for (int k = 0; k < 4; k++) taps[k] = pair(p, breadth, reach, float(k));
+    ivec2 pairs = ivec2(reach * breadth);
+    vec4 glow = vec4(0.);
+    for (int j = 0; j < pairs.y; j++) for (int i = 0; i < pairs.x; i++)
+      glow += texture2D(image, vec2(taps[i].x, taps[j].y) * texel) * taps[i].z * taps[j].w;
+    return glow;
   }
 `;
 
 const diffusion = `
   varying vec2 point;
   uniform sampler2D image;
-  uniform vec2 texel;
+  uniform vec2 texel, breadth;
+  uniform float reach;
+  ${spline}
   void main() {
-    vec4 glow = texture2D(image,point) * 4.;
-    glow += texture2D(image,point + texel);
-    glow += texture2D(image,point - texel);
-    glow += texture2D(image,point + vec2(texel.x,-texel.y));
-    glow += texture2D(image,point + vec2(-texel.x,texel.y));
-    gl_FragColor = glow * 0.125;
+    gl_FragColor = blend(image, texel, point / texel, breadth, reach);
+  }
+`;
+
+const swell = `
+  varying vec2 point;
+  uniform sampler2D localLight, airLight;
+  uniform vec2 texel;
+  ${spline}
+  void main() {
+    vec4 middle = texture2D(localLight, point);
+    vec4 broad = blend(airLight, texel, point / texel, vec2(1.), ${cubic.toFixed(1)});
+    gl_FragColor = vec4(middle.rgb * .36 + broad.rgb * .71, middle.a);
   }
 `;
 
@@ -115,10 +231,11 @@ const scatter = `
 const film = `
   varying vec2 point;
   uniform vec2 divide;
-  uniform sampler2D image, micro, localLight, airLight, haze;
+  uniform sampler2D image, micro, bloomLight, haze;
   uniform float dissolve, defocus;
   uniform vec3 grid;
-  uniform float intensity, contrast, limit, maximumCode, cinematic, reconstruction;
+  uniform float intensity, contrast, limit, cinematic, reconstruction;
+  ${encodeHighlights}
   uniform vec2 texel;
   vec4 restoreDetail(vec2 p) {
     vec2 center=floor(p/texel-.5)+.5;
@@ -172,10 +289,9 @@ const film = `
     }
     vec4 src = reconstruction>0. ? restoreDetail(point) : texture2D(image,point);
     vec4 fine = texture2D(micro,point);
-    vec4 middle = texture2D(localLight,point);
-    vec3 broad = texture2D(airLight,point).rgb;
-    vec3 glare = (fine.rgb * 0.17 + middle.rgb * 0.36 + broad * 0.71) * intensity;
-    vec3 direct = max(vec3(0.),src.rgb) * mix(1.,fine.a * 0.80 + middle.a * 0.20,contrast);
+    vec4 broad = texture2D(bloomLight,point);
+    vec3 glare = (fine.rgb * 0.17 + broad.rgb) * intensity;
+    vec3 direct = max(vec3(0.),src.rgb) * mix(1.,fine.a * 0.80 + broad.a * 0.20,contrast);
     if (dissolve>0. || defocus>0.) {
       bool floorPanel=point.y<divide.x;
       vec2 panel=floorPanel ? vec2(0.,grid.z) : vec2(grid.z,1.);
@@ -197,8 +313,8 @@ const film = `
     if (limit > 0.) mapped /= 1. + mapped;
     gl_FragColor = vec4(mapped,alpha);
     #include <colorspace_fragment>
-    gl_FragColor.rgb *= alpha;
-    if (limit > 0.) gl_FragColor.rgb = min(gl_FragColor.rgb,vec3(floor(maximumCode * alpha) / 255.));
+    if (limit > 0.) gl_FragColor.rgb = highlightCodes(mapped,gl_FragColor.rgb,alpha,limit);
+    else gl_FragColor.rgb *= alpha;
   }
 `;
 
@@ -213,6 +329,11 @@ export function worldLookup(out, pass, rows) {
   return out.premultiply(camera.projectionMatrixInverse).premultiply(camera.matrixWorld);
 }
 
+export function contactPairs(quality, scaled = false) {
+  if (quality >= 0.88) return 3;
+  return scaled ? Math.max(1, Math.min(3, Math.round(3 * (quality / 0.88) ** 2))) : 0;
+}
+
 export function supportsHdr(renderer) {
   return renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float');
 }
@@ -225,6 +346,7 @@ export function optics(renderer) {
   const micro = new THREE.WebGLRenderTarget(1, 1, hdr);
   const local = new THREE.WebGLRenderTarget(1, 1, hdr);
   const air = new THREE.WebGLRenderTarget(1, 1, hdr);
+  const bloom = new THREE.WebGLRenderTarget(1, 1, hdr);
   const topWorld = new THREE.Matrix4();
   const bottomWorld = new THREE.Matrix4();
   const divide = new THREE.Vector2();
@@ -243,24 +365,30 @@ export function optics(renderer) {
       depthTest: false, depthWrite: false, blending: THREE.NoBlending,
     });
   }
-  const first = pass(prefilter, { image: negative.texture, depths: negative.depthTexture, texel, topWorld, bottomWorld, divide, softness: 1, radius: 1 });
-  const spread = pass(diffusion, { image: null, texel: new THREE.Vector2() });
+  const floorPlane = new THREE.Vector4(), wallPlane = new THREE.Vector4();
+  const first = pass(prefilter, { image: negative.texture, depths: negative.depthTexture, texel, topWorld, bottomWorld, divide, softness: 1, radius: 1,
+    shadowDepth: null, shadowMatrix: new THREE.Matrix4(), shadowBias: new THREE.Vector2(), floorPlane, wallPlane, eye: new THREE.Vector3(),
+    contactShape: new THREE.Vector4(), glassFall: 0, shadowStrength: paneShadow.strength });
+  const spread = pass(diffusion, { image: null, texel: new THREE.Vector2(), breadth: new THREE.Vector2(), reach: cubic });
+  const gathered = pass(swell, { localLight: local.texture, airLight: air.texture, texel: new THREE.Vector2() });
   const grid = new THREE.Vector3();
   let frost = new THREE.WebGLRenderTarget(1,1,hdr);
   const haze = new THREE.WebGLRenderTarget(1,1,hdr);
   const blurField = pass(soften,{image:null, outgoing:null, captured:false, grid, divide, oldDivide:new THREE.Vector2(), oldPixel:0, pixel:0, dissolve:0});
   const scatterField = pass(scatter,{image:frost.texture, grid});
-  const final = pass(film, { image: negative.texture, micro: micro.texture, localLight: local.texture,
+  const final = pass(film, { image: negative.texture, micro: micro.texture, bloomLight: bloom.texture,
     haze: haze.texture, grid, defocus:0, dissolve:0,
-    airLight: air.texture, divide, texel, reconstruction: 0, cinematic: 0, intensity: 1, contrast: 1, limit: 0, maximumCode: 255 });
+    divide, texel, reconstruction: 0, cinematic: 0, intensity: 1, contrast: 1, limit: 0 });
   function render(target, material) {
     quad.material = material;
     renderer.setRenderTarget(target);
     renderer.render(scene, camera);
   }
-  function blur(input, output, step) {
+  function blur(input, output, reach) {
     spread.uniforms.image.value = input.texture;
-    spread.uniforms.texel.value.set(step / input.width, step / input.height);
+    spread.uniforms.texel.value.set(1 / input.width, 1 / input.height);
+    spread.uniforms.breadth.value.set(Math.ceil(input.width / output.width), Math.ceil(input.height / output.height));
+    spread.uniforms.reach.value = reach;
     render(output, spread);
   }
   let division = 2, outputWidth, outputHeight;
@@ -302,6 +430,7 @@ export function optics(renderer) {
       micro.setSize(Math.ceil(width / division),Math.ceil(height / division));
       local.setSize(Math.ceil(width / (division * 2)),Math.ceil(height / (division * 2)));
       air.setSize(Math.ceil(width / (division * 6)),Math.ceil(height / (division * 6)));
+      bloom.setSize(local.width,local.height);
       negative.viewport.set(0,0,width,height);
       negative.scissorTest = false;
       renderer.setRenderTarget(negative);
@@ -312,7 +441,7 @@ export function optics(renderer) {
       negative.scissorTest = true;
       renderer.setRenderTarget(negative);
     },
-    present(passes, scale, brightness, quality, limit = 0, cinematic = false) {
+    present(passes, scale, brightness, quality, limit = 0, cinematic = false, contact = false, shadow = null) {
       const [upper, lower] = passes;
       const rows = negative.height;
       worldLookup(topWorld, upper, rows);
@@ -326,13 +455,33 @@ export function optics(renderer) {
         field.captured.value=false;
         field.dissolve.value=0;
       }
-      first.uniforms.softness.value = quality >= 0.88 ? division * 0.76 : 0;
+      const pairs = contactPairs(quality, contact);
+      const reduced = pairs > 0 && pairs < 3 ? pairs : undefined;
+      const shaded = !!shadow?.map && !!lower;
+      if (first.defines.CONTACT_PAIRS !== reduced || !!first.defines.PANE_SHADOWS !== shaded) {
+        if (reduced) first.defines.CONTACT_PAIRS = reduced;
+        else delete first.defines.CONTACT_PAIRS;
+        if (shaded) first.defines.PANE_SHADOWS = 1;
+        else delete first.defines.PANE_SHADOWS;
+        first.needsUpdate = true;
+      }
+      if (shaded) {
+        first.uniforms.shadowDepth.value = shadow.map.depthTexture;
+        first.uniforms.shadowMatrix.value.copy(shadow.matrix);
+        first.uniforms.shadowBias.value.set(shadow.bias, shadow.normalBias);
+        const contact = paneContact(shadow);
+        first.uniforms.contactShape.value.set(contact.hold, contact.fall, contact.sharp, contact.soft);
+        first.uniforms.glassFall.value = contact.glass;
+        panePlane(lower.camera, floorPlane);
+        panePlane(upper.camera, wallPlane);
+        first.uniforms.eye.value.setFromMatrixPosition(upper.camera.matrixWorld);
+      }
+      first.uniforms.softness.value = pairs ? division * 0.76 : 0;
       first.uniforms.radius.value = 1 / (scale * scale * 42.25);
       final.uniforms.cinematic.value = Number(cinematic);
       final.uniforms.intensity.value = brightness * (cinematic ? .68 : 1);
-      final.uniforms.contrast.value = quality >= 0.88 ? 1 : 0;
+      final.uniforms.contrast.value = pairs || shaded ? 1 : 0;
       final.uniforms.limit.value = limit;
-      if (limit > 0) final.uniforms.maximumCode.value = 255 * (1.055 * (limit / (1 + limit)) ** (1 / 2.4) - .055);
       renderer.setScissorTest(false);
       final.uniforms.dissolve.value=field.dissolve.value;
       if(field.dissolve.value || final.uniforms.defocus.value) {
@@ -348,8 +497,10 @@ export function optics(renderer) {
         render(haze,scatterField);
       }
       render(micro, first);
-      blur(micro, local, 1.43);
-      blur(local, air, 2.35);
+      blur(micro, local, cubic);
+      blur(local, air, tent);
+      gathered.uniforms.texel.value.set(1 / air.width, 1 / air.height);
+      render(bloom, gathered);
       renderer.setViewport(0,0,outputWidth,outputHeight);
       render(null, final);
     },
@@ -359,7 +510,7 @@ export function optics(renderer) {
     },
     dispose() {
       previous?.dispose();
-      for (const resource of [first, spread, final, geometry, negative, micro, local, air, blurField, scatterField, frost, haze]) resource.dispose();
+      for (const resource of [first, spread, gathered, final, geometry, negative, micro, local, air, bloom, blurField, scatterField, frost, haze]) resource.dispose();
     },
   };
 }

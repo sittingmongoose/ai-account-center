@@ -67,6 +67,64 @@ struct DisplayCadence {
     }
 }
 
+enum FaceCaptureRate: Int {
+    case matched = 30
+    case live = 60
+    static let configured = preferred(ProcessInfo.processInfo.environment["LANDSCAPE_SENSOR"])
+
+    static func preferred(_ value: String?) -> Self { requested(value) ?? .matched }
+
+    static func requested(_ value: String?) -> Self? {
+        value.flatMap(Int.init).flatMap(Self.init(rawValue:))
+    }
+
+    func format<Format>(in formats: [Format], matching size: CGSize,
+                        rate: KeyPath<Format, Int>, resolution: KeyPath<Format, CGSize>) -> Format? {
+        let available = formats.filter { $0[keyPath: rate] == rawValue }
+        return available.first { $0[keyPath: resolution] == size } ?? (self == .live ? available.first : nil)
+    }
+}
+
+enum FaceCaptureSize {
+    static let configured = requested(ProcessInfo.processInfo.environment["LANDSCAPE_SENSOR_SIZE"])
+
+    static func requested(_ value: String?) -> CGSize? {
+        let sides = (value ?? "").split(separator: "x", omittingEmptySubsequences: false).map { Int($0) ?? 0 }
+        return sides.count == 2 && sides.allSatisfy { $0 > 0 } ? CGSize(width: sides[0], height: sides[1]) : nil
+    }
+}
+
+struct CaptureCadence {
+    private var previous: TimeInterval?
+    private var intervals = [Double]()
+
+    mutating func receive(_ timestamp: TimeInterval) {
+        guard timestamp.isFinite else { return }
+        if let previous {
+            guard timestamp > previous else { return }
+            intervals.append((timestamp - previous) * 1000)
+        }
+        previous = timestamp
+    }
+
+    mutating func take(requested: FaceCaptureRate? = .configured) -> [String: Double] {
+        guard !intervals.isEmpty else { return [:] }
+        defer { intervals.removeAll(keepingCapacity: true) }
+        intervals.sort()
+        let count = intervals.count
+        let span = intervals.reduce(0,+)
+        var timing = ["intervals": Double(count), "hz": Double(count) * 1000 / span, "spanMs": span,
+                      "medianMs": intervals[count/2], "p95Ms": intervals[count*95/100], "maxMs": intervals[count-1]]
+        if let requested {
+            let period = 1000 / Double(requested.rawValue)
+            let long = intervals.suffix(from: intervals.firstIndex { $0 > 1.5 * period } ?? intervals.endIndex)
+            timing["longIntervals"] = Double(long.count)
+            timing["missedFramesEstimate"] = long.reduce(0) { $0 + ($1 / period).rounded() - 1 }
+        }
+        return timing
+    }
+}
+
 struct TrackingCommand {
     enum Action: String {
         case start, stop, recenter
@@ -189,6 +247,16 @@ struct DuoGlass {
 }
 
 struct CameraMount {
+    static func setTravel(in config: inout [String: Any], share: Double?, even: Bool) {
+        let aligning = config["instrument"] as? Bool == true
+        let folded = config["mode"] as? String == "duo"
+        let even = even && !aligning
+        config["gentle"] = share != nil && !aligning
+        config["headShare"] = share
+        config["viewResponse"] = folded && !even ? "window" : nil
+        config["evenTravel"] = even ? true : nil
+    }
+
     let upper: Bool
     let folded: Bool
     let follow: Bool
@@ -216,6 +284,9 @@ struct CameraMount {
         case "left": selectedEye = -1
         case "right": selectedEye = 1
         case "both": selectedEye = 0
+        #if LANDSCAPE_LAB
+        case "fitted": selectedEye = (message["sightBias"] as? NSNumber)?.floatValue ?? 0
+        #endif
         default: selectedEye = nil
         }
         let offset = (message["cameraMm"] as? NSNumber)?.floatValue ?? DuoGlass.lensToFold
@@ -338,7 +409,12 @@ struct EyePose {
     private var screenAxes: SIMD2<Float>?
     private let registerHeight: Bool
     private let lensSide: Float?
-    private let upperLeftCamera: Bool
+    let upperLeftCamera: Bool
+    static let reference = SIMD3<Float>(0,260,350)
+
+    static func position(_ offset: SIMD3<Float>) -> SIMD3<Float> {
+        reference + offset
+    }
     private var registration = EyeRegistration()
     private var centeredBias: Float = 0
 
@@ -388,7 +464,7 @@ struct EyePose {
             } else { initial = viewer }
             if mount.folded && mount.selectedEye == nil && lensSide == nil && choosingEye { return nil }
             if registerHeight && mount.measuredEye {
-                neutral = SIMD3(initial.x, 260, 350)
+                neutral = SIMD3(initial.x, Self.reference.y, Self.reference.z)
                 viewer = initial
             } else {
                 neutral = initial

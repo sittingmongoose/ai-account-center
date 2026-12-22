@@ -25,14 +25,15 @@ function clamp(value, min, max) {
 	return Math.min(max, Math.max(min, value));
 }
 
-function relativePose(sample, neutral, previous, elapsed) {
-	const x = clamp(sample.x - neutral.x, -180, 180);
-	const y = clamp(sample.y - neutral.y, -150, 150);
-	const z = clamp(neutral.distanceMm * (neutral.span / sample.span - 1), -180, 320);
+function previewPose(offset, previous, time) {
+	const x = clamp(offset.x, -180, 180);
+	const y = clamp(offset.y, -150, 150);
+	const z = clamp(offset.z, -180, 320);
 	if (!previous) return { x, y, z };
+	const elapsed = previous.valid ? clamp(time - previous.time, 1, 64) : 16;
 	const distance = Math.hypot(x - previous.x, y - previous.y, z - previous.z);
-	const tau = distance < 6 ? 95 : 36;
-	const gain = Math.min(1 - Math.exp(-elapsed / tau), elapsed / Math.max(1, distance));
+	if (distance <= elapsed) return { x, y, z };
+	const gain = elapsed / distance;
 	return {
 		x: previous.x + (x - previous.x) * gain,
 		y: previous.y + (y - previous.y) * gain,
@@ -40,11 +41,18 @@ function relativePose(sample, neutral, previous, elapsed) {
 	};
 }
 
+function frameTime(metadata, now) {
+	for (const time of [metadata?.captureTime, metadata?.receiveTime, metadata?.presentationTime]) {
+		if (Number.isFinite(time) && time >= 0 && time <= now) return time;
+	}
+	return now;
+}
+
 function orientation() {
 	return window.screen.orientation?.angle ?? window.orientation ?? 0;
 }
 
-export function createTracker({ onPose, onStatus, onError, distanceMm = () => 380 }) {
+export function createTracker({ onPose, onStatus, onError, distanceMm = () => 380, calibrated = () => false }) {
 	const controller = new AbortController();
 	const { signal } = controller;
 	const stopped = new Promise(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
@@ -61,6 +69,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 	let resetDetector = false;
 	let format;
 	let lastFrame;
+	let lastCapture = -Infinity;
 	let lastStatus;
 	let neutral;
 	let candidate;
@@ -113,7 +122,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		status('Looking for a face');
 	}
 
-	function recenter() {
+	function resetReference() {
 		if (signal.aborted) return;
 		revision++;
 		neutral = null;
@@ -121,12 +130,18 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		lastPose = null;
 	}
 
-	function publish(sample, time, inferenceMs) {
-		if (!sample || inferenceMs > maxPoseAgeMs) {
+	function recenter() {
+		lastCapture = performance.now();
+		resetReference();
+	}
+
+	function publish(sample, time, inferenceMs, age) {
+		if (!sample || age >= maxPoseAgeMs) {
 			lose();
 			return;
 		}
-		if (!lastPose?.valid) {
+		const world = calibrated();
+		if (!lastPose?.valid && (!world || !neutral)) {
 			const stable = candidate && time - candidate.time < maxPoseAgeMs &&
 				Math.hypot(sample.x - candidate.x, sample.y - candidate.y) < 28 &&
 				Math.abs(sample.span / candidate.span - 1) < 0.1;
@@ -134,11 +149,15 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 			if (!stable) return;
 			neutral ??= { ...sample, distanceMm: distanceMm() };
 		}
-		const elapsed = lastPose?.valid ? clamp(time - lastPose.time, 1, 64) : 16;
-		const delta = relativePose(sample, neutral, lastPose, elapsed);
+		const offset = {
+			x: sample.x - neutral.x,
+			y: sample.y - neutral.y,
+			z: neutral.distanceMm * (neutral.span / sample.span - 1),
+		};
+		const delta = world ? { ...offset, world } : previewPose(offset, lastPose, time);
 		lastPose = { ...delta, time, inferenceMs, valid: true };
 		clearTimeout(expiry);
-		expiry = setTimeout(lose, maxPoseAgeMs - inferenceMs);
+		expiry = setTimeout(lose, maxPoseAgeMs - age);
 		onPose(lastPose);
 		status(`Tracking · ${video.width}×${video.height} · WebGL`);
 	}
@@ -155,7 +174,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		stall = setTimeout(() => fail(new Error('Camera tracking stalled. Restart tracking.')), 12000);
 	}
 
-	async function readFrame() {
+	async function readFrame(_, metadata) {
 		frame = null;
 		if (signal.aborted) return;
 		if (track.muted || video.readyState < 2 || !video.videoWidth || !video.videoHeight ||
@@ -166,7 +185,6 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		lastFrame = video.currentTime;
 		busy = true;
 		try {
-			watchStream();
 			const width = video.videoWidth;
 			const height = video.videoHeight;
 			const angle = orientation();
@@ -175,7 +193,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 				video.width = width;
 				video.height = height;
 				format = key;
-				recenter();
+				resetReference();
 			}
 			if (signal.aborted) return;
 			if (resetDetector) {
@@ -183,15 +201,20 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 				resetDetector = false;
 			}
 			const generation = revision;
-			const time = performance.now();
+			const start = performance.now();
+			const time = frameTime(metadata, start);
+			if (time <= lastCapture) return;
+			lastCapture = time;
+			if (start - time >= maxPoseAgeMs) return lose();
+			watchStream();
 			const faces = await detector.estimateFaces(video);
-			const inferenceMs = performance.now() - time;
+			const end = performance.now();
 			if (signal.aborted || generation !== revision) return;
 			if (angle !== orientation() || width !== video.videoWidth || height !== video.videoHeight) {
 				recenter();
 				return;
 			}
-			publish(measure(faces[0]?.keypoints, width, height), time, inferenceMs);
+			publish(measure(faces[0]?.keypoints, width, height), time, end - start, end - time);
 		} catch (error) {
 			fail(error);
 		} finally {
@@ -210,7 +233,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		if (signal.aborted) return;
 		const camera = await navigator.mediaDevices.getUserMedia({
 			audio: false,
-			video: { facingMode: { exact: 'user' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } },
+			video: { facingMode: { exact: 'user' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
 		});
 		if (signal.aborted) {
 			camera.getTracks().forEach(item => item.stop());

@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { boughMotion } from './powder-wind.js';
+import { boughMotion, accumulation } from './powder-wind.js';
 
 export function powderGeometry(grove,tips,ground) {
   const {position,layerData,flex} = grove.attributes;
@@ -60,7 +60,7 @@ export function powderCloud(uniforms,geometry) {
           return;
         }
         float time = min(clock,start+releaseTime);
-        float pack = min(time/32.,1.);
+        float pack = min(time/${accumulation}.,1.);
         float shed = shedFraction(time,flex);
         vec3 a = bent(position,layers.x,flex,time,pack,shed);
         vec3 b = bent(tip,layers.y,vec4(flex.x,tipFlex,flex.w),time,pack,shed);

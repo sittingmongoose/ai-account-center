@@ -54,11 +54,19 @@ export const tests = {
   },
   async 'Weather at the high folded eye and across the back of the panorama'(t) {
     await t.goto('/');
-    const result=await t.page.evaluate(()=>window.weatherPixels());
+    const targets=[.439,.098,.290];
+    const result=await t.page.evaluate(list=>window.weatherPixels(list),targets);
     const {left,right,join,forward,density}=result;
     await t.check('The outbound wake stays with the bow through 192 phases of motion and yaw',result.wake,JSON.stringify(result));
     await t.check('Crossing cutter routes leave the full sailboat wash visible at 321 seconds',
       result.wash.every(([foam,expected])=>expected>10 && Math.abs(foam-expected)<=1),JSON.stringify(result.wash));
+    await t.check('The current pilot wake survives an overlapping earlier route across the entire strip',
+      result.both.length===16&&result.both.every(n=>n===2)&&result.pilotWash.length===16&&
+      result.pilotWash.every(([foam,expected])=>expected>10&&Math.abs(foam-expected)<=1),JSON.stringify([result.both,result.pilotWash]));
+    await t.check('The current sailboat wash follows the moved boat and clears the previous route',
+      result.sailWash.length===16&&result.sailWash.every(([foam,expected])=>expected>10&&Math.abs(foam-expected)<=1)&&
+      result.clearWater.length===16&&result.clearWater.every(([foam,expected])=>expected<3&&Math.abs(foam-expected)<=1),
+      JSON.stringify([result.sailWash,result.clearWater]));
     await t.check('A shuttle roof casts a continuous shadow across the two lanes at the terminal',
       result.shadows.every(value=>Math.abs(value-56)<=1),JSON.stringify(result.shadows));
     await t.check('Rear reflections join opposite edges without sampling the center of the photograph',
@@ -66,10 +74,9 @@ export const tests = {
       join.every(([r,g,b])=>Math.abs(r-127.5)<3 && Math.abs(b-127.5)<3 && g<3),JSON.stringify(result));
     await t.check('The front bearing uses the signed gradient to resolve a fine checkerboard',
       forward.every(value=>Math.abs(value-127.5)<3),JSON.stringify(forward));
-    for (const [index,reference] of [.439,.098,.290].entries()) {
-      await t.check('Every jittered high-eye ray at opacity '+reference+' resolves with 16 and 24 samples',
-        density[index].every(([low,average,high])=>low>reference*.5 && high<reference*1.5 &&
-          Math.abs(average-reference)<.095),JSON.stringify(density[index]));
+    for (const {steps,opacities} of density) for (const {target,rays,bias,mean,p95} of opacities) {
+      const id='The storm seen from high at opacity '+target+' with '+steps+' samples';
+      await t.check(id+' settles over each block of four pixels',rays>20 && mean<.025 && p95<.085 && Math.abs(bias)<.0125,JSON.stringify({rays,bias,mean,p95}));
     }
   },
   async 'Folding screen reconstruction keeps each side of the joint separate'(t) {

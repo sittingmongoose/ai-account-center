@@ -2,6 +2,13 @@ import Foundation
 import Metal
 import QuartzCore
 
+private extension LandscapeBuilder {
+    func holdEntry(_ entered: DispatchSemaphore, until release: DispatchSemaphore) {
+        entered.signal()
+        precondition(release.wait(timeout: .now() + 5) == .success)
+    }
+}
+
 @main
 @MainActor
 enum RefreshChecks {
@@ -263,6 +270,16 @@ enum RefreshChecks {
         print("Adaptive temporal settled on 8 samples at each size without requesting fast cadence")
     }
 
+    static func waitForEntry(_ renderer: LandscapeRenderer, since start: Double = CACurrentMediaTime(),
+                             expectReady: Bool = true) async {
+        guard let task = renderer.entryTask else { preconditionFailure("Missing scene build") }
+        let timeout = DispatchWorkItem { preconditionFailure("Unfinished scene build") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + max(0, 5 - (CACurrentMediaTime() - start)), execute: timeout)
+        defer { timeout.cancel() }
+        await task.value
+        precondition(renderer.entryReady == expectReady && CACurrentMediaTime() - start < 5)
+    }
+
     static func busyEntrance(_ renderer: LandscapeRenderer, queue: any MTL4CommandQueue, descriptor: MTLTextureDescriptor,
                              sample: Any) async throws {
         let device = queue.device
@@ -282,11 +299,7 @@ enum RefreshChecks {
             chart["reason"] = "style"
             chart["finish"] = value == 1 ? "mechanical" : "cinematic"
             try renderer.navigate(json(chart))
-            let start = CACurrentMediaTime()
-            while !renderer.entryReady && CACurrentMediaTime() - start < 5 {
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            precondition(renderer.entryReady)
+            await waitForEntry(renderer)
             try autoreleasepool {
                 queue.waitForEvent(gate, value: UInt64(value))
                 defer { gate.signaledValue = UInt64(value) }
@@ -357,6 +370,94 @@ enum RefreshChecks {
         print("A filter canceled the outgoing light immediately and both pending readers retained it through completion")
     }
 
+    static func delayedEntrance(_ renderer: LandscapeRenderer, texture: any MTLTexture, samples: [String: Any]) async throws {
+        enum Mode: CaseIterable { case normal, replay, redirect, cancelled, reduced }
+        for (index, mode) in Mode.allCases.enumerated() {
+            let geometry = """
+            {"config":{"mode":"duo","widthMm":110.93,"heightMm":157.72,"angle":134,"hinge":0.5,"stripMm":1.57},
+             "size":{"width":939,"height":1335,"top":157,"bottom":1148}}
+            """
+            func request(replay: Int) throws -> DisplayPlan {
+                DisplayPlan(json: try json([
+                    "version": 1, "layout": geometry, "resolution": "auto", "duration": 1500, "replay": replay,
+                    "reduced": mode == .reduced, "fast": true, "live": true, "intro": true, "effects": true,
+                    "cinematic": true, "hdr": true, "intensity": 0.8, "tracking": true, "dark": true
+                ]))!
+            }
+            var plan = try request(replay: 1)
+            var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: 0.68,
+                                           hinge: plan.hinge, gap: plan.gap)
+            frame.now = 66000 + Double(index) * 3000
+            frame.progress = 1
+            frame.delta = 500
+            frame.limit = 1.6
+            frame.tracking = true
+            func payload(_ key: String, _ reason: String) throws -> String {
+                var chart = samples[key] as! [String: Any]
+                chart["reason"] = reason
+                return try json(chart)
+            }
+            try renderer.scene.configure(geometry)
+            try renderer.navigate(payload("ring", "filter"))
+            try renderer.scene.control(#"{"angle":0.53,"lift":0.17}"#)
+            try renderer.scene.pose(time: frame.now, offset: SIMD3(22,-80,-170), valid: true, now: frame.now)
+            try draw(renderer, frame, texture)
+            let original = ObjectIdentifier(renderer.scene)
+            let completed = renderer.metrics.completed
+            let heldFrames = 0...11
+            var clock = LandscapeClock()
+            func tick() throws {
+                frame.now += 50
+                clock.advance(plan, now: frame.now, reset: false, pendingCut: renderer.pendingCut)
+                frame.progress = clock.progress
+                frame.delta = plan.reduced ? 500 : clock.delta
+                frame.time = clock.clock
+                try renderer.scene.pose(time: frame.now, offset: SIMD3(18,-60,-130), valid: true, now: frame.now)
+                try draw(renderer, frame, texture)
+            }
+            let entered = DispatchSemaphore(value: 0)
+            let release = DispatchSemaphore(value: 0)
+            let blocker = Task.detached { [builder = renderer.builder] in
+                await builder.holdEntry(entered, until: release)
+            }
+            precondition(entered.wait(timeout: .now() + 5) == .success)
+            do {
+                defer { release.signal() }
+                try renderer.navigate(payload("stack", "exhibit"))
+                for step in heldFrames {
+                    if step == 2 {
+                        if mode == .replay {
+                            plan = try request(replay: 2)
+                            renderer.restart()
+                        }
+                        if mode == .redirect { try renderer.navigate(payload("heat", "exhibit")) }
+                        if mode == .cancelled { renderer.entryTask?.cancel() }
+                    }
+                    try tick()
+                    let active = try renderer.scene.capture(departing: true)
+                    guard active != nil, renderer.entryTask != nil, ObjectIdentifier(renderer.scene) == original else {
+                        print("Lost pending scene at step", step, mode, "progress", frame.progress)
+                        throw LandscapeFailure.invalidFrame
+                    }
+                }
+            }
+            precondition(renderer.metrics.completed == completed + heldFrames.count)
+            await blocker.value
+            await waitForEntry(renderer, expectReady: mode != .cancelled)
+            try tick()
+            precondition(renderer.entryTask == nil)
+            precondition((ObjectIdentifier(renderer.scene) != original) == (mode != .cancelled))
+            let pending = try renderer.scene.capture(departing: true)
+            precondition(pending == nil)
+            if mode == .reduced { precondition(frame.progress == 1) }
+            frame.progress = 1
+            frame.now += 1500
+            try draw(renderer, frame, texture)
+            precondition(renderer.outgoing == nil)
+        }
+        print("Late entrances kept rendering across replay, redirection, cancellation and reduced motion")
+    }
+
     static func redirectedEntrance(_ renderer: LandscapeRenderer, texture: any MTLTexture,
                                    samples: [String: Any]) async throws {
         var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: 0.68, hinge: 0.5)
@@ -388,11 +489,7 @@ enum RefreshChecks {
             final["reason"] = change["reason"]
             final["finish"] = "cinematic"
             try renderer.navigate(json(final))
-            let start = CACurrentMediaTime()
-            while !renderer.entryReady && CACurrentMediaTime() - start < 5 {
-                try await Task.sleep(for: .milliseconds(1))
-            }
-            precondition(renderer.entryReady)
+            await waitForEntry(renderer)
             frame.progress = 0.221
             frame.now += 9
             try draw(renderer, frame, texture)
@@ -465,12 +562,93 @@ enum RefreshChecks {
         print("Partial Skyline light survived two redirects and slot reuse with separate fields per pane")
     }
 
+    static let folded = """
+    {"config":{"mode":"duo","widthMm":110.93,"heightMm":157.72,"angle":134.06,"hinge":0.5,
+    "tabletop":true,"halfBendMm":3.1,"auto":true},"size":{"width":626,"height":890,"top":104,"bottom":748}}
+    """
+
+    static func overlappedRefreshes(_ renderer: LandscapeRenderer, control: LandscapeRenderer, texture: any MTLTexture,
+                                    samples: [String: Any], changes: [String: Any], names: [String]) async throws {
+        var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: 0.68, hinge: 0.5)
+        frame.progress = 1
+        frame.now = 2000
+        frame.delta = 1000 / 120
+        frame.time = 4
+        frame.tracking = true
+        frame.limit = 1.6
+        func advance(to progress: Double) throws {
+            frame.progress = progress
+            frame.now += 40
+            frame.time = 4 + progress
+            for view in [renderer, control] {
+                try view.scene.pose(time: frame.now, offset: SIMD3(22,-80,-170), valid: true, now: frame.now)
+            }
+        }
+        func step(_ progress: Double) throws {
+            try advance(to: progress)
+            for view in [renderer, control] { try draw(view, frame, texture) }
+        }
+        var count = 0
+        func compare(_ label: String, _ progress: Double) throws {
+            try advance(to: progress)
+            try draw(renderer, frame, texture)
+            let actual = pixels(texture), hits = try picks(renderer.scene)
+            try draw(control, frame, texture)
+            let expected = pixels(texture), reference = try picks(control.scene)
+            guard actual == expected && hits == reference else {
+                print("Mismatch", label, progress, delta(actual, expected), "hits", zip(hits, reference).filter { $0 != $1 }.count)
+                throw LandscapeFailure.invalidFrame
+            }
+            count += 1
+        }
+        func refresh(_ name: String, _ label: String, at progress: Double) async throws {
+            let json = try json(changes[name]!)
+            guard let request = try renderer.preparation(json) else {
+                print("No background build", label, progress)
+                throw LandscapeFailure.invalidFrame
+            }
+            let next = try await renderer.builder.make(request)
+            try step(progress)
+            guard try renderer.activate(next) else {
+                print("Not adopted", label, progress)
+                throw LandscapeFailure.invalidFrame
+            }
+            try control.set(json)
+        }
+        for view in [renderer, control] {
+            try view.scene.configure(folded)
+            try view.set(json(samples[names.last!]!))
+        }
+        try step(1)
+        for (index, name) in names.enumerated() {
+            var arrival = samples[name] as! [String: Any]
+            arrival["reason"] = "exhibit"
+            arrival["direction"] = index % 2 == 0 ? 1 : -1
+            for view in [renderer, control] { try view.set(json(arrival)) }
+            for progress in [0, 0.14] { try step(progress) }
+            let leaving = try renderer.preparation(json(changes[name]!))
+            precondition(leaving == nil, "A departing scene has no steady state to hand over")
+            let early = index % 2 == 0
+            try step(early ? 0.221 : 0.28)
+            try await refresh(name, name + " entrance", at: early ? 0.224 : 0.33)
+            for progress in [early ? 0.23 : 0.36, 0.5, 0.86, 1] { try compare(name + " entrance", progress) }
+            for view in [renderer, control] { try view.scene.control(#"{"inspect":true}"#) }
+            frame.delta = 60
+            for view in [renderer, control] { view.restart() }
+            for progress in [0, 0.04, 0.08] { try step(progress) }
+            try await refresh(name, name + " close-up replay", at: 0.12)
+            for progress in [0.16, 0.4, 0.7] { try compare(name + " close-up replay", progress) }
+            frame.delta = 500
+            try compare(name + " close-up replay", 1)
+            for view in [renderer, control] { try view.scene.control("{}") }
+            try step(1)
+            frame.delta = 1000 / 120
+        }
+        print("Refreshes during entrances and replays matched", count, "frames and", 713*count, "picks")
+    }
+
     static func entrances(_ renderer: LandscapeRenderer, control: LandscapeRenderer, texture: any MTLTexture,
                           samples: [String: Any], names: [String]) async throws {
-        let folded = """
-        {"config":{"mode":"duo","widthMm":110.93,"heightMm":157.72,"angle":134.06,"hinge":0.5,
-        "tabletop":true,"halfBendMm":3.1,"auto":true},"size":{"width":626,"height":890,"top":104,"bottom":748}}
-        """
         var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: 0.68, hinge: 0.5)
         frame.progress = 1
         frame.now = 2000
@@ -497,11 +675,7 @@ enum RefreshChecks {
                 let superseded = try json(skipped)
                 try renderer.navigate(superseded)
                 try control.set(superseded)
-                let began = CACurrentMediaTime()
-                while !renderer.entryReady && CACurrentMediaTime() - began < 5 {
-                    try await Task.sleep(for: .milliseconds(1))
-                }
-                precondition(renderer.entryReady)
+                await waitForEntry(renderer)
             }
             let prior = ObjectIdentifier(renderer.scene)
             let start = CACurrentMediaTime()
@@ -515,10 +689,7 @@ enum RefreshChecks {
                 frame.now += 100
                 frame.time = progress * 1.5
                 if progress == 0.221 {
-                    while !renderer.entryReady && CACurrentMediaTime() - start < 5 {
-                        try await Task.sleep(for: .milliseconds(1))
-                    }
-                    precondition(renderer.entryReady)
+                    await waitForEntry(renderer, since: start)
                 }
                 for view in [renderer, control] {
                     try view.scene.pose(time: frame.now, offset: SIMD3(22,-80,-170), valid: true, now: frame.now)
@@ -550,8 +721,17 @@ enum RefreshChecks {
         var budget = DisplayBudget()
         var serial = DisplayBudget()
         func report(_ before: MetalFlightSnapshot) -> LandscapeReport {
+            #if LANDSCAPE_LAB
+            LandscapeReport(before: before, metrics: stats, result: nil, limit: 1, quality: 1,
+                            pointID: nil, contact: nil, changing: true, clock: 0, progress: 1, cpu: 1,
+                            resolvedDepthBytes: 0, directPacket: false, testPhases: .zero, extraCPU: 0,
+                            extraDue: false, targetWork: 160, displayHz: 60, pendingWork: false, poseAge: nil, poseWait: nil,
+                            horizon: 0, dispatch: 0, eyeTime: nil, eyeArrival: nil, target: 0, shown: [],
+                            poseWaitDrawn: nil, deadline: 0, presentSlack: nil, hold: 0, drawCost: nil)
+            #else
             LandscapeReport(before: before, metrics: stats, result: nil, limit: 1, quality: 1,
                             pointID: nil, contact: nil, changing: true, clock: 0, progress: 1, cpu: 1)
+            #endif
         }
         for i in 0..<10 {
             let before = stats
@@ -574,6 +754,9 @@ enum RefreshChecks {
         precondition(abs(metrics["render"] as! Double - 14) < 0.001)
         precondition(abs(metrics["interval"] as! Double - 10) < 0.001)
         precondition(abs(metrics["fps"] as! Double - 100) < 0.001)
+        #if LANDSCAPE_LAB
+        precondition(metrics["displayHz"] as? Int == 60 && metrics["targetWork"] as? Int == 160)
+        #endif
         for n in 1...3 {
             stats.recordSubmission()
             stats.recordCompletion(start: 3 - Double(n) / 50, end: 3.012 - Double(n) / 50, error: nil)
@@ -597,6 +780,71 @@ enum RefreshChecks {
         stats.recordCompletion(start: 4.02, end: 4.032, error: nil, began: 4.01)
         policy.sample(stats, fps: 120, thermal: .nominal)
         precondition(policy.ratio == 0.76)
+
+        let sawtooth = [5.8, 6.0, 6.1, 6.2, 6.4, 6.8, 7.2, 7.4, 7.5, 7.6,
+                        8.2, 8.8, 9.4, 10.2, 10.9, 11.6, 12.2, 12.6, 12.8, 5.9]
+        var lateStats = MetalFlightSnapshot()
+        var smoothStats = MetalFlightSnapshot()
+        var delayed = DisplayBudget()
+        var smooth = DisplayBudget()
+        delayed.configure(.auto, fps: 60, after: 0, at: 10, presented: 0)
+        smooth.configure(.auto, fps: 60, after: 0, at: 10, presented: 0)
+        for _ in 0..<5 { lateStats.recordPresentation(0, target: 9.99, began: 9.95) }
+        delayed.sample(lateStats, fps: 60, thermal: .nominal)
+        precondition(delayed.ratio == 1 && delayed.delivered == 5)
+        for batch in 0..<16 {
+            for j in 0..<10 {
+                let index = batch * 10 + j
+                let began = 10.0 + Double(index) / 60.0
+                let gpu = sawtooth[index % 20]
+                let start = began + 0.0034
+                let end = start + gpu / 1000.0
+                let target = began + 1.0 / 30.0
+                lateStats.recordSubmission()
+                lateStats.recordCompletion(start: start, end: end, error: nil, began: began)
+                smoothStats.recordSubmission()
+                smoothStats.recordCompletion(start: start, end: end, error: nil, began: began)
+                if index % 20 == 19 {
+                    let time = (index / 20) % 2 == 0 ? 0.0 : target + 0.0167
+                    lateStats.recordPresentation(time, target: target, began: began)
+                } else {
+                    lateStats.recordPresentation(target + 0.0001, target: target, began: began)
+                }
+                smoothStats.recordPresentation(target + 0.0001, target: target, began: began)
+            }
+            delayed.sample(lateStats, fps: 60, thermal: .nominal)
+            delayed.sample(lateStats, fps: 60, thermal: .nominal)
+            smooth.sample(smoothStats, fps: 60, thermal: .nominal)
+        }
+        precondition(smooth.ratio == 1 && delayed.ratio == 0.92)
+
+        var interleavedStats = MetalFlightSnapshot()
+        var interleaved = DisplayBudget()
+        for n in 1...3 {
+            let began = 1.0 + Double(n) * 0.016
+            interleavedStats.recordSubmission()
+            interleavedStats.recordCompletion(start: began + 0.003, end: began + 0.021, error: nil, began: began)
+            interleavedStats.recordPresentation(began + 0.033, target: began + 0.033, began: began)
+        }
+        interleaved.sample(interleavedStats, fps: 60, thermal: .nominal)
+        precondition(interleaved.ratio == 0.84)
+        for n in 4...142 {
+            let began = 1.0 + Double(n) * 0.016
+            interleavedStats.recordSubmission()
+            interleavedStats.recordCompletion(start: began + 0.003, end: began + 0.012, error: nil, began: began)
+            interleavedStats.recordPresentation(began + 0.033, target: began + 0.033, began: began)
+            interleaved.sample(interleavedStats, fps: 60, thermal: .nominal)
+        }
+        precondition(interleaved.ratio == 0.84)
+        for j in 0..<10 {
+            let n = 143 + j
+            let began = 1.0 + Double(n) * 0.016
+            interleavedStats.recordSubmission()
+            interleavedStats.recordCompletion(start: began + 0.003, end: began + 0.012, error: nil, began: began)
+            interleavedStats.recordPresentation(j == 1 ? 0 : began + 0.033, target: began + 0.033, began: began)
+        }
+        interleaved.sample(interleavedStats, fps: 60, thermal: .nominal)
+        precondition(interleaved.ratio == 0.84)
         print("Grouped timing, p95, presentation order and adaptive resolution passed")
     }
 
@@ -631,6 +879,13 @@ enum RefreshChecks {
             try await entrances(renderer, control: control, texture: texture, samples: samples, names: names)
             try await busyEntrance(renderer, queue: queue, descriptor: descriptor, sample: samples["heat"]!)
             try await redirectedEntrance(renderer, texture: texture, samples: samples)
+            try await delayedEntrance(renderer, texture: texture, samples: samples)
+            return
+        }
+        if ProcessInfo.processInfo.environment["REFRESHES"] == "1" {
+            let control = try LandscapeRenderer(device: device, library: library, resources: root, samples: renderer.samples)
+            try await overlappedRefreshes(renderer, control: control, texture: texture, samples: samples,
+                                          changes: changes[0], names: names)
             return
         }
         if ProcessInfo.processInfo.environment["REFINEMENT"] == "1" {

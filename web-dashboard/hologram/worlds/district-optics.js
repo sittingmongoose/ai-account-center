@@ -1,3 +1,4 @@
+import { scenicProfile } from './scenic-depth.js';
 import * as THREE from 'three';
 import { skyPlate } from './firmament.js';
 import { artwork } from './artwork.js';
@@ -74,7 +75,7 @@ const facade = () => `
     if (kind==OFFICE) color=offices(ray,masonry,glass,aa);
     else if (kind==LOBBY || kind==DOOR) color=shop(ray,glass,metal,aa);
     else color=detailFinish(metal,masonry,glass,weather,aa,key);
-    float lowMist=exp(-site.y*.15);
+    float lowMist=exp(-max(0.,site.y)*.15);
     float basin=smoothstep(22.,96.,length(site.xz));
     float streetFog=.5+.5*sin(.133*site.x+.192*site.z+.32*seconds);
     float density=.017+.456*basin+(.073+.27*streetFog)*lowMist;
@@ -93,18 +94,21 @@ const facade = () => `
   }
 `;
 
-export function districtMaterial(time,textures) {
+export function districtMaterial(time,textures,depth) {
   return new THREE.ShaderMaterial({
+    side:THREE.DoubleSide,
     defines:Object.fromEntries(Object.entries(artwork.blocks.finish).map(([name,value])=>[name.toUpperCase(),value+'.0'])),
     uniforms:{
-      seconds:time,
+      ...depth,seconds:time,
       grain:{value:textures?.acquire('grain') ?? null},
       aggregate:{value:textures?.acquire('asphalt') ?? null},
       city:{value:textures?.acquire('metropolitan') ?? null},
     },
     vertexShader:`
       ${artwork.night.recession}
+      ${scenicProfile}
       attribute vec4 finish;
+      attribute vec2 lotSite;
       flat varying vec4 detail;
       varying vec2 panel;
       varying vec3 site, eye;
@@ -113,8 +117,8 @@ export function districtMaterial(time,textures) {
         site = position;
         panel = uv;
         detail = finish;
-        vec4 world = modelMatrix*vec4(ward(position),1.);
-        eye = (cameraPosition-world.xyz)*mat3(modelMatrix);
+        vec4 world = modelMatrix*(vec4(wardAt(position,lotSite),1.)+scenicOffset(lotAnchor(lotSite)));
+        eye = (cameraPosition*world.w-world.xyz)*mat3(modelMatrix);
         distanceFade = smoothstep(40.,112.,length(site.xz));
         gl_Position = projectionMatrix*viewMatrix*world;
       }
@@ -123,21 +127,24 @@ export function districtMaterial(time,textures) {
   });
 }
 
-export function spillMaterial(time,textures) {
+export function spillMaterial(time,textures,depth) {
   return new THREE.ShaderMaterial({
-    uniforms:{seconds:time,grain:{value:textures?.acquire('grain') ?? null}},
+    uniforms:{...depth,seconds:time,grain:{value:textures?.acquire('grain') ?? null}},
     transparent:true, depthWrite:false, forceSinglePass:true,
     vertexShader:`
       ${artwork.night.recession}
+      ${scenicProfile}
       attribute vec4 finish;
+      attribute vec2 lotSite;
       flat varying vec4 detail;
       varying vec2 panel;
       varying vec3 eye;
       varying float range;
       void main() {
-        eye=(cameraPosition-(modelMatrix*vec4(ward(position),1.)).xyz)*mat3(modelMatrix);
+        vec4 local=vec4(wardAt(position,lotSite),1.)+scenicOffset(lotAnchor(lotSite));
+        eye=(cameraPosition*local.w-(modelMatrix*local).xyz)*mat3(modelMatrix);
         range=length(position.xz);
-        vec4 view = modelViewMatrix*vec4(ward(position),1.);
+        vec4 view = modelViewMatrix*local;
         if (finish.x > .5) view.xy += uv*finish.y*length(modelViewMatrix[0].xyz);
         gl_Position = projectionMatrix*view;
         panel = uv;

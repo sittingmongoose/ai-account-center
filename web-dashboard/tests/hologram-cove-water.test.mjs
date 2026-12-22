@@ -84,7 +84,7 @@ test('surface and bed share one shelf, clock and projection within the water bud
     mesh.raycast(new THREE.Raycaster(),hits);
     assert.deepEqual(hits,[]);
   }
-  for(const attr of Object.values(bed.geometry.attributes)) {
+  for(const attr of [bed.geometry.attributes.position,bed.geometry.attributes.foldedPlace]) {
     assert.ok(attr.array.every(Number.isFinite));
     assert.equal(attr.count,bed.geometry.attributes.position.count);
     const p=new THREE.Vector3();
@@ -152,8 +152,14 @@ test('Folded sea shades the full horizon and keeps depth for the hidden floor un
   assert.match(sea,/if\(openSky>\.5\) return vec4\(at,1\.\)/);
   assert.ok(sea.indexOf('at=atmosphereAt(')<sea.indexOf('if(openSky'));
   assert.doesNotMatch(sand,/discard/);
-  assert.match(floor,/localPlace\.z< -78\./);
-  assert.match(floor,/reach>\(span\+opaqueBand\)\*\(floorDepth\+crest\)/);
+  if(bed.geometry.hasAttribute('foldedBounds')) {
+    assert.match(floor,/foldedBounds.w>=-78\./);
+    assert.match(floor,/buriedFloor=opaqueBed\(eye\);/);
+    assert.match(sand,/if\(buriedFloor>\.5\) \{/);
+  } else {
+    assert.match(floor,/localPlace\.z< -78\./);
+    assert.match(floor,/reach>\(span\+opaqueBand\)\*\(floorDepth\+crest\)/);
+  }
   let opaque=0,buried=0;
   const extent=Math.max(...Array.from({length:shelf.count},(_,i)=>Math.abs(shelf.getX(i))));
   for(let i=0;i<index.count;i+=3){

@@ -33,7 +33,9 @@ test('The rescue canopy has a clear view of the crew and both swept rotors stay 
   assert.ok(body.geometry.index.count / 3 + coat.geometry.index.count / 3 <= 6000);
   const trace = scene.getObjectByName('Summit trace');
   assert.ok(body.material.transparent && body.material.depthWrite && body.renderOrder > trace.renderOrder);
+  assert.equal(body.material.blending, THREE.NoBlending);
   assert.ok(coat.material.transparent && !coat.material.depthWrite && coat.renderOrder > body.renderOrder);
+  assert.equal(coat.material.blending, THREE.NormalBlending);
   assert.ok(body.material.depthTest && coat.material.depthTest);
   assert.equal(body.material.uniforms.spins, coat.material.uniforms.spins);
   const { position, normal, finish, joint } = body.geometry.attributes;

@@ -1,8 +1,8 @@
 import * as THREE from 'three';
-import { squallVolume } from '../../../hologram/worlds/squall-volume.js';
+import { evenSteps, squallVolume } from '../../../hologram/worlds/squall-volume.js';
 import { squallField } from '../../../hologram/worlds/squall-field.js';
-import { passage, departing, outbound } from '../../../hologram/worlds/port-current.js';
-import { backwash, foam } from '../../../hologram/worlds/cutters.js';
+import { passage, wakePlacement, outbound } from '../../../hologram/worlds/port-current.js';
+import { convoy, foam } from '../../../hologram/worlds/cutters.js';
 import { shuttleLight } from '../../../hologram/worlds/port-channel.js';
 import { skyPlate } from '../../../hologram/worlds/firmament.js';
 import { optics } from '../../../hologram/optics.js';
@@ -162,7 +162,7 @@ window.pavement = async ({source,depth,lanes}) => {
   return Array.from(data);
 };
 
-window.weatherPixels = () => {
+window.weatherPixels = (targets=[.439,.098,.290]) => {
   const gl=renderer.getContext();
   const screen=new THREE.Scene();
   const quad=new THREE.Mesh(new THREE.PlaneGeometry(2,2),null);
@@ -185,7 +185,7 @@ window.weatherPixels = () => {
     fragmentShader:`
       float clock;
       ${passage}
-      ${departing}
+      ${wakePlacement}
       void main(){
         float turn=.153+.06*sin(gl_FragCoord.x);
         vec2 axis=vec2(cos(turn),-sin(turn));
@@ -195,40 +195,61 @@ window.weatherPixels = () => {
         clock=(gl_FragCoord.x-.5)*.243;
         vec3 expected=current(localShip);
         vec2 center=anchor+(localShip.xy+expected.xz)*frame;
-        vec4 vessel;
-        vec3 shift=departure(vessel,frame,anchor,axis);
+        WakePose vessel=wakePose(outboundShip,frame,anchor,current(outboundShip),vec2(0.),0.);
         vec2 bow=center+vec2(cos(turn+localShip.z),-sin(turn+localShip.z))*15.*localShip.w;
-        vec2 normal=vec2(cos(vessel.z),-sin(vessel.z));
-        vec2 predicted=vessel.xy+shift.xz+normal*15.*vessel.w;
-        float error=length(predicted-bow)+abs(expected.y-shift.y);
+        vec2 normal=vec2(1.,0.)*vessel.turn;
+        vec2 predicted=vessel.center+vessel.motion.xz+normal*15.*vessel.scale;
+        float error=length(predicted-bow)+abs(expected.y-vessel.motion.y);
         gl_FragColor=vec4(min(1.,error*16.),1.,0.,1.);
       }
     `,
   }),192);
   const wake=Array.from(track).every((v,i)=>v===[0,255,0,255][i%4]);
-  const cutters=backwash(THREE.Vector3,{tick:advance=>advance(321)});
+  const {wakes}=convoy(THREE,{
+    phase:{time:{value:321},folded:true},root:new THREE.Group(),prepareView(){},
+  });
   const wave=new THREE.DataTexture(new Uint8Array([128,128,164,255]),1,1);
   wave.needsUpdate=true;
-  const crossing=read(new THREE.ShaderMaterial({
-    uniforms:{northsea:{value:wave},cutters:{value:cutters}},
-    vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
-    fragmentShader:`
-      uniform sampler2D northsea;
-      const float seconds=321.,daylight=1.,horizon=0.;
-      const vec3 waterRay=vec3(0.);
-      ${foam}
-      void main(){
-        vec2 point=vec2(-21.315+(gl_FragCoord.x-8.)*.016,70.431);
-        vec3 water=backwash(vec3(0.),point,vec2(0.,1.));
-        vec3 boat=cutters[3];
-        vec2 route=vec2(dot(point,boat.xy),point.y*boat.x-point.x*boat.y+boat.z);
-        vec3 expected=trail(vec3(0.),route,vec2(.02,0.),vec2(0.,.02));
-        gl_FragColor=vec4(water.b,expected.b,0.,1.);
-      }
-    `,
-  }),16);
+  function wakeLine(fleet,slot,x,y){
+    const crossing=read(new THREE.ShaderMaterial({
+      uniforms:{northsea:{value:wave},cutters:{value:fleet},spot:{value:new THREE.Vector2(x,y)},lane:{value:slot}},
+      vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
+      fragmentShader:`
+        uniform sampler2D northsea;
+        uniform vec2 spot;
+        uniform int lane;
+        const float seconds=321.,daylight=1.;
+        ${foam}
+        void main(){
+          vec2 point=spot+vec2((gl_FragCoord.x-8.)*.016,0.);
+          vec3 water=backwash(vec3(0.),point);
+          vec4 along=cutters[2*lane],across=cutters[2*lane+1];
+          vec2 route=vec2(dot(point,along.xy)+along.z,dot(point,across.xy)+across.z);
+          vec3 expected=trail(vec3(0.),route,vec2(.02,0.),vec2(0.,.02),along.w,max(0.,5.75-route.x));
+          gl_FragColor=vec4(water.b,expected.b,0.,1.);
+        }
+      `,
+    }),16);
+    return Array.from({length:16},(_,i)=>[crossing[4*i],crossing[4*i+1]]);
+  }
+  const original=[ [.284,64,.98,1],[1.97,58,.78,1.22],[3.29,70,.96,1.04],[4.81,76,1.16,.81] ].flatMap(([phase,radius,size,rate])=>{
+    const angle=phase+321*.019*rate,c=Math.cos(angle)/size,s=Math.sin(angle)/size;
+    return [new THREE.Vector4(c,s,0,.5*size/radius),new THREE.Vector4(-s,c,radius/size,0)];
+  });
+  const wash=wakeLine(original,3,-21.315,70.431);
+  const pilotWash=wakeLine(wakes,2,6.372,53.695);
+  const sailWash=wakeLine(wakes,3,-21.7626,71.7575);
+  const clearWater=wakeLine(wakes,3,-21.315,70.431);
+  const both=Array.from({length:16},(_,i)=>{
+    const x=6.372+(i-7.5)*.016,y=53.695;
+    return wakes.filter((along,slot)=>{
+      if(slot%2) return false;
+      const across=wakes[slot+1];
+      const gap=5.75-(x*along.x+y*along.y+along.z);
+      return gap>0&&gap<22&&Math.abs(x*across.x+y*across.y+across.z)<11;
+    }).length;
+  });
   wave.dispose();
-  const wash=Array.from({length:16},(_,i)=>[crossing[4*i],crossing[4*i+1]]);
   const lanes=read(new THREE.ShaderMaterial({
     vertexShader:'void main(){gl_Position=vec4(position.xy,0.,1.);}',
     fragmentShader:`
@@ -289,25 +310,73 @@ window.weatherPixels = () => {
     field:{value:field},shadeMap:{value:shadow},profile:{value:profile},
     closeup:{value:0},seconds:{value:8},reveal:{value:1},
   });
-  material.vertexShader=`
-    varying vec3 entry;
-    uniform vec3 path;
-    void main() {
-      entry=path;
-      gl_Position=vec4(position.xy,0.,1.);
-    }`;
-  const density=[[22.3669,82,10.3343],[17.38,82,21.56],[48.4,82,11.2]].map(path=>{
-    material.uniforms.path={value:new THREE.Vector3(...path)};
-    return [false,true].map(metal=>{
-      material.defines=metal?{AAC_METAL:1}:{};
-      material.needsUpdate=true;
-      const alpha=Array.from(read(material,32).filter((x,i)=>i%4===3),x=>x/255);
-      return [Math.min(...alpha),alpha.reduce((sum,x)=>sum+x,0)/alpha.length,Math.max(...alpha)];
+  const baseFs=material.fragmentShader;
+  const stepBlock=/#ifdef AAC_METAL[\s\S]*?#endif/;
+  if (!stepBlock.test(baseFs) || !baseFs.includes(evenSteps)) {
+    throw new Error('squallVolume shader missing expected step count or step offsets');
+  }
+  g.computeBoundingBox();
+  const topY=g.boundingBox.max.y;
+  const pos=g.attributes.position;
+  let bx0=Infinity,bx1=-Infinity,bz0=Infinity,bz1=-Infinity;
+  for (let i=0;i<pos.count;i++) {
+    if (pos.getY(i)<.01) {
+      const x=pos.getX(i),z=pos.getZ(i);
+      if (x<bx0) bx0=x;
+      if (x>bx1) bx1=x;
+      if (z<bz0) bz0=z;
+      if (z>bz1) bz1=z;
+    }
+  }
+  const eyePos=material.uniforms.eye.value;
+  const projFoot=(eyePos.y-topY)/eyePos.y;
+  const projWaist=(eyePos.y-topY)/(eyePos.y-topY*.35);
+  const cx=eyePos.x+((bx0+bx1)*.5-eyePos.x)*projFoot;
+  const footZ=eyePos.z+((bz0+bz1)*.5-eyePos.z)*projFoot;
+  const waistZ=eyePos.z+((bz0+bz1)*.5-eyePos.z)*projWaist;
+  const rBot=Math.max(bx1-bx0,bz1-bz0)*.5;
+  const spanX=rBot*2,minX=cx-spanX*.5,minZ=waistZ,spanZ=footZ+rBot*.15-waistZ,gridN=32;
+  const refGrid=(steps,shift)=>{
+    const refMat=new THREE.ShaderMaterial({
+      uniforms:{...material.uniforms,spanBox:{value:new THREE.Vector4(minX,minZ,spanX,spanZ)},topY:{value:topY}},
+      vertexShader:`
+        varying vec3 entry;
+        uniform vec4 spanBox;
+        uniform float topY;
+        void main() {
+          vec2 uv=position.xy*.5+.5;
+          entry=vec3(spanBox.x+uv.x*spanBox.z,topY,spanBox.y+uv.y*spanBox.w);
+          gl_Position=vec4(position.xy,0.,1.);
+        }`,
+      fragmentShader:baseFs.replace(stepBlock,`const int steps = ${steps};`).replace(evenSteps,`float shift = ${shift};`),
+      blending:THREE.NoBlending,
+      transparent:true,
+      depthWrite:false,
     });
+    quad.material=refMat;
+    renderer.setSize(gridN,gridN,false);
+    renderer.setClearColor(0,0);
+    renderer.clear();
+    renderer.render(screen,camera);
+    const pixels=new Uint8Array(gridN*gridN*4);
+    gl.readPixels(0,0,gridN,gridN,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+    refMat.dispose();
+    return Array.from({length:gridN*gridN},(_,i)=>pixels[i*4+3]/255);
+  };
+  const settled=refGrid(96,'0.');
+  const [,metalSteps,webSteps]=baseFs.match(stepBlock)[0].match(/steps = (\d+)[\s\S]*steps = (\d+)/).map(Number);
+  const density=[metalSteps,webSteps].map(steps=>{
+    const cell=['-.375','-.125','.125','.375'].map(shift=>refGrid(steps,shift));
+    return {steps,opacities:targets.map(target=>{
+      const errors=settled.flatMap((value,i)=>Math.abs(value-target)>.1 ? [] : cell.reduce((sum,grid)=>sum+grid[i],0)/4-value);
+      const sizes=errors.map(Math.abs).sort((a,b)=>a-b);
+      return {target,rays:errors.length,bias:errors.reduce((sum,x)=>sum+x,0)/errors.length,
+        mean:sizes.reduce((sum,x)=>sum+x,0)/sizes.length,p95:sizes[Math.floor(.95*sizes.length)]};
+    })};
   });
   for (const resource of [field,shadow,profile,g,quad.geometry]) resource.dispose();
   const rgb=index=>Array.from(pair.slice(index*4,index*4+3));
-  return {wake,wash,shadows,left:rgb(0),right:rgb(125),join:[rgb(62),rgb(63)],forward:[forward[0],forward[4]],density};
+  return {wake,wash,pilotWash,sailWash,clearWater,both,shadows,left:rgb(0),right:rgb(125),join:[rgb(62),rgb(63)],forward:[forward[0],forward[4]],density};
 };
 
 const query = window.matchMedia.bind(window);
@@ -323,6 +392,7 @@ function linear(code) {
 }
 
 window.measure = async () => {
+  brilliance.value = '100';
   const { promise, resolve } = Promise.withResolvers();
   const display = displayHighlights({
     canvas, brilliance, hdrStatus, hdr: document.querySelector('input'), hdrOptions: document.querySelector('section'),
@@ -367,9 +437,19 @@ window.measure = async () => {
     brilliance.value = '0';
     brilliance.dispatchEvent(new Event('input'));
     const white = await frame(2.2, 1);
+    brilliance.value = '100';
+    brilliance.dispatchEvent(new Event('input'));
+    const limits = [];
+    const caps = [3.495, 1600 / 203];
+    const whites = [scene.children[8], scene.children[9]];
+    const initial = whites.map(tile => tile.material.color.clone());
+    for (const tile of whites) tile.material.color.setRGB(4096, 4096, 4096);
+    for (const cap of caps) limits.push(await frame(cap, 6));
+    whites.forEach((tile, i) => tile.material.color.copy(initial[i]));
+    const drop = await frame(1, 1);
     buffer.destroy();
     return { vendor, architecture, isFallbackAdapter, format, mode: toneMapping.mode, alphaMode, colorSpace,
-      visible: display.visible, half, full, bloom, reduced, white, cinematic };
+      visible: display.visible, half, full, bloom, reduced, white, cinematic, limits, drop };
   } finally {
     display.dispose();
     lens.dispose();
@@ -377,4 +457,29 @@ window.measure = async () => {
     scene.children.forEach(tile => tile.material.dispose());
     renderer.dispose();
   }
+};
+
+window.webglRange = () => {
+  const gl=renderer.getContext();
+  const row=new Uint8Array(width*4);
+  function sample(){
+    gl.readPixels(0,height/2,width,1,gl.RGBA,gl.UNSIGNED_BYTE,row);
+    if(gl.getError()||gl.isContextLost())throw Error('Canvas transfer failed');
+    return patches.map((_,i)=>Array.from(row.slice((i*height+height/2)*4,(i*height+height/2+1)*4)));
+  }
+  function render(limit){
+    lens.begin(width,height,1,width,height);
+    renderer.clear();
+    renderer.render(scene,camera);
+    lens.present([{camera,y:0,height}],1,0,1,limit,false);
+    return sample();
+  }
+  for(const tile of scene.children.slice(8))tile.material.color.setRGB(4096,4096,4096);
+  const sdr=render(0);
+  const rows=[1,1.4,1.6,2.2,2.522,3.495,1600/203,1,3.495,1].map(limit=>{
+    const data=render(limit);
+    lens.standardRange();
+    return {limit,data,fallback:sample()};
+  });
+  return {sdr,rows};
 };

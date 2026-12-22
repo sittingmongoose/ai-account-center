@@ -1,8 +1,9 @@
 import { artwork } from './artwork.js';
 import { scenery } from './scenery.js';
 import * as THREE from 'three';
-import { skyPlate, skyWindow } from './firmament.js';
+import { backdrop, skyPlate, skyWindow } from './firmament.js';
 import { reefTexture } from './cove-tidepools.js';
+import { k5Enabled } from '../k5.js';
 
 const atmosphere=`
 ${skyPlate}
@@ -34,13 +35,20 @@ vec3 atmosphereAt(vec3 uv,float lightning,sampler2D light,vec2 dx,vec2 dy) {
 }
 `;
 
-export function islandSunset(kit,light) {
+const echo=`
+vec3 skyEcho(vec3 ray) {
+  return ray-dot(ray.yz,skyAxis)*skyOffset*vec3(1.,-1.,1.);
+}
+`;
+
+export function islandSunset(kit,{horizon,seconds,flash,sunset,skyOffset,skyAxis}) {
   kit.sky=new THREE.ShaderMaterial({
-    uniforms:light,side:THREE.BackSide,depthWrite:false,
+    uniforms:{horizon,seconds,flash,sunset,skyOffset,skyAxis},side:THREE.BackSide,depthWrite:false,
     vertexShader:`
+${backdrop}
 varying vec3 bearing;
 void main(){
-  bearing=position;
+  bearing=skyRay(position);
   vec4 p=projectionMatrix*vec4(mat3(viewMatrix)*position,1.);
   gl_Position=p.xyww;
 }
@@ -83,17 +91,56 @@ function lagoonFloor() {
   return geometry;
 }
 
+function boundedFloor(source) {
+  const { index, attributes: { position, foldedPlace } } = source;
+  const bounds = new Float32Array(foldedPlace.count*4);
+  for (let i=0; i<bounds.length; i+=4) bounds.set([Infinity,Infinity,-Infinity,-Infinity],i);
+  for (let i=0; i<index.count; i+=3) {
+    const a=index.getX(i), b=index.getX(i+1), c=index.getX(i+2);
+    const ax=foldedPlace.getX(a), bx=foldedPlace.getX(b), cx=foldedPlace.getX(c);
+    const az=foldedPlace.getZ(a), bz=foldedPlace.getZ(b), cz=foldedPlace.getZ(c);
+    const left=Math.min(ax,bx,cx), right=Math.max(ax,bx,cx);
+    const back=Math.min(az,bz,cz), front=Math.max(az,bz,cz);
+    for (const vertex of [a,b,c]) {
+      const off=vertex*4;
+      bounds[off]=Math.min(bounds[off],left);
+      bounds[off+1]=Math.min(bounds[off+1],back);
+      bounds[off+2]=Math.max(bounds[off+2],right);
+      bounds[off+3]=Math.max(bounds[off+3],front);
+    }
+  }
+  const geometry=new THREE.BufferGeometry();
+  geometry.setIndex(index);
+  geometry.setAttribute('position',position);
+  geometry.setAttribute('foldedPlace',foldedPlace);
+  geometry.setAttribute('foldedBounds',new THREE.BufferAttribute(bounds,4));
+  return geometry;
+}
+
 export function lagoonWater(kit,light) {
   const sample=name=>({value:kit.textures?.acquire(name)??null});
+  const bed=k5Enabled('COVEBED'), sea=k5Enabled('COVESEA');
   const uniforms={springs:{value:0},rise:{value:new THREE.Vector3(0,0,1)},...light,shoals:reefTexture(kit),caustic:sample('caustic'),northsea:sample('northsea'),stones:sample('basalt'),sediment:sample('arid')};
-  const floor=scenery('lagoon',lagoonFloor);
-  const folded=floor.attributes.foldedPlace;
-  floor.boundingSphere=new THREE.Sphere(new THREE.Vector3(),Math.hypot(folded.getX(0),folded.getZ(0),5));
+  const shelf=scenery('lagoon',lagoonFloor);
+  const folded=shelf.attributes.foldedPlace;
+  shelf.boundingSphere=new THREE.Sphere(new THREE.Vector3(),Math.hypot(folded.getX(0),folded.getZ(0),5));
+  const floor=bed?boundedFloor(shelf):shelf;
+  floor.boundingSphere=shelf.boundingSphere;
+  const pane={value:new THREE.Vector2()};
+  const bedUniforms=bed?{...uniforms,aacPaneSize:pane}:uniforms;
   const sandbed=new THREE.Mesh(floor,
-    new THREE.ShaderMaterial({uniforms,...artwork.lagoon.shallows}));
+    new THREE.ShaderMaterial({uniforms:bedUniforms,...(bed?artwork.lagoon.buriedShallows:artwork.lagoon.shallows)}));
+  if(bed && !kit.vertexMotion) {
+    const viewport=new THREE.Vector4();
+    sandbed.onBeforeRender=renderer=>{
+      renderer.getCurrentViewport(viewport);
+      pane.value.set(viewport.z,viewport.w);
+      sandbed.material.uniformsNeedUpdate=true;
+    };
+  }
   sandbed.name='Cove shallows';
   const water=new THREE.Mesh(floor,new THREE.ShaderMaterial({
-    uniforms,transparent:true,depthWrite:false,...artwork.lagoon.surface(atmosphere),
+    uniforms,transparent:true,depthWrite:false,...artwork.lagoon.surface(backdrop+echo+atmosphere,sea),
   }));
   water.renderOrder=-16;
   water.name='Cove surface';

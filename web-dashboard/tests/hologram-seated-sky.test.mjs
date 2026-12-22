@@ -7,6 +7,40 @@ import { skyPlane } from '../hologram/worlds/firmament.js';
 
 const seat = {x:0,y:314,z:223};
 
+for (const kind of ['skyline','deck']) {
+  test(kind+' holds its panoramic wall on the glass as the viewer leans, keeping the reflection and the optional recess aligned',t=>{
+    const reference={x:-18,y:400,z:382};
+    for (const deepSpace of [false,true]) {
+      const {frame,scene}=foldedWorld(t,exhibit(kind),0,'cinematic',{viewResponse:'window',deepSpace});
+      for (const fold of [110,125,141]) {
+        const tilt=(fold-90)*Math.PI/180;
+        const normal=new Vector3(0,Math.sin(tilt),Math.cos(tilt));
+        const glass=new Vector3(-17,35*normal.z,-35*normal.y);
+        for (const turn of [0,70,173]) {
+          let initial;
+          for (const eye of [reference,{x:-63,y:348,z:359},{x:-63,y:465,z:367},{x:24,y:300,z:239}]) {
+            frame(eye,turn,fold,0,reference);
+            let sky;
+            scene.traverse(o=>{if(o.material?.uniforms?.skyAxis && o.name!=='Rain garden') sky=o.material.uniforms;});
+            const {skyOffset,skyAxis}=sky;
+            const depth=1/skyAxis.value.length()-normal.dot(eye);
+            if(deepSpace) assert.ok(depth>34);
+            else assert.ok(Math.abs(depth)<1e-6,`Backdrop moves on its own at depth ${depth} mm`);
+            const ray=glass.clone().addScaledVector(normal,-depth).sub(eye);
+            ray.addScaledVector(skyOffset.value,-ray.y*skyAxis.value.x-ray.z*skyAxis.value.y).normalize();
+            initial ??= ray.clone();
+            assert.ok(ray.distanceTo(initial)<1e-6);
+            if(kind==='skyline') {
+              const street=scene.getObjectByName('Rain garden').material.uniforms;
+              for(const k of ['skyAxis','skyOffset','metropolis','heading','outlook']) assert.deepEqual(street[k].value,sky[k].value,k);
+            }
+          }
+        }
+      }
+    }
+  });
+}
+
 for (const [kind,distance] of [['columns',21],['skyline',34],['stack',32],['deck',34]]) {
   test(kind+' keeps its horizon on a finite plane behind the upper pane during leans and turns', t=>{
     const {frame,scene} = foldedWorld(t,exhibit(kind));

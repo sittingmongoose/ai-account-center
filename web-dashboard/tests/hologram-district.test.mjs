@@ -6,6 +6,7 @@ import { installScenery } from '../../ios-app/Renderer/scenery.js';
 import { scenerySource } from '../hologram/worlds/scenery.js';
 import { district } from '../hologram/worlds/district.js';
 import { locationView } from '../hologram/inspection.js';
+import { cityStride, drawCity } from '../hologram/worlds/night-district.js';
 
 function scene() {
   const root = new THREE.Group(), phase = { time:{value:0} };
@@ -25,6 +26,73 @@ function scene() {
   }
   return {root,walls,phase,orbit,animate};
 }
+
+test('Quarter turns, changing visibility and close-ups reuse only the correct street index sections',()=>{
+  let views=0;
+  class Indices extends Uint32Array {
+    subarray(start,end) {
+      ++views;
+      return super.subarray(start,end);
+    }
+  }
+  const width=cityStride*3, size=width+6;
+  const lots=[-1,0,34,127,128,175].map((heading,i)=>({
+    walls:[i*size,i*size+width,(i+1)*size],bin:i*cityStride,heading,visible:true,inspect:i%2===0,
+  }));
+  const geometry=new THREE.BufferGeometry();
+  const length=lots.length*size;
+  const order=Indices.from({length},(_,i)=>i+1);
+  const cuts=Uint16Array.from({length:lots.length*cityStride},(_,i)=>i%cityStride*3);
+  geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(length),1));
+  const mesh=new THREE.Mesh(geometry);
+  const camera=new THREE.PerspectiveCamera();
+  function check(data,overhead) {
+    const roofs=[],walls=[],bases=[];
+    for(const lot of lots) {
+      if(!lot.visible) continue;
+      const start=lot.walls[0],heading=lot.heading;
+      const limit=lot.inspect?size:width;
+      for(let j=0;j<limit;j++) {
+        const band=Math.floor(j/3),value=data[start+j];
+        if(heading<0||band>=cityStride||band===1) walls.push(value);
+        else if(band===0) roofs.push(value);
+        else if(band===cityStride-1) bases.push(value);
+        else {
+          const gap=Math.abs(band-2-heading%128);
+          if(Math.min(gap,128-gap)<=(heading<128?34:36)) walls.push(value);
+        }
+      }
+    }
+    drawCity(lots,mesh,data,cuts,overhead);
+    const sorted=[...roofs,...walls,...bases];
+    assert.deepEqual([...geometry.index.array.subarray(0,sorted.length)],sorted);
+    assert.deepEqual(geometry.index.updateRanges,[{start:0,count:sorted.length}]);
+    camera.layers.enable(2);
+    mesh.onBeforeRender(null,null,camera);
+    assert.deepEqual(geometry.drawRange,{start:roofs.length,count:walls.length+bases.length});
+    camera.layers.disable(2);
+    mesh.onBeforeRender(null,null,camera);
+    assert.deepEqual(geometry.drawRange,{start:0,count:sorted.length-(overhead?bases.length:0)});
+  }
+  check(order,false);
+  assert.ok(views>0);
+  const initial=views;
+  check(order,true);
+  const repeated=views-initial;
+  for(let i=0;i<256;i++) {
+    lots[0].visible=i%2!==1;
+    lots[2].heading=i;
+    lots[3].inspect=i%3!==0;
+    lots[4].heading=i%7===0?-1:255-i;
+    check(order,i%2===1);
+  }
+  lots[0].visible=true;
+  check(Indices.from(order,v=>v+length),false);
+  check(order,true);
+  for(const lot of lots) lot.visible=false;
+  check(order,false);
+  assert.equal(repeated,0,'An unchanged set of street walls recreated '+repeated+' typed views');
+});
 
 test('The precinct fits inside the wet plaza with both boulevards and the elevated line clear', () => {
   const {walls} = scene();

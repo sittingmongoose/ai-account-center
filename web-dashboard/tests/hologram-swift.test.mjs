@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { defaults } from '../hologram/projection.js';
-import { metalOutput, nativeStage } from '../hologram/swift.js';
+import { openOutput } from '../hologram/index.js';
+import { nativeStage } from '../hologram/swift.js';
 
 const chart = { kind: 'columns', items: [{ id: 'one', value: 25 }, { id: 'two', value: 75 }] };
 const config = { ...defaults, mode: 'duo', stripMm: 2 };
@@ -26,7 +27,7 @@ function session(t) {
   const bridge = { postMessage: message => messages.push(message) };
   const invalidate = () => {};
   globalThis.window = new EventTarget();
-  const output = metalOutput(ui, invalidate);
+  const output = openOutput(ui, true, invalidate);
   const stage = nativeStage({ dialog, ui }, bridge, invalidate, () => failures.push(true), data => reports.push(data));
   const generation = window.aacMetalSession;
   const emit = data => window.dispatchEvent(new CustomEvent('aac-metal', { detail: { generation, ...data } }));
@@ -95,7 +96,7 @@ test('Metal sends one versioned layout per change, independent of manipulation a
   const plan = payload();
   assert.deepEqual(JSON.parse(plan.layout), { config, size });
   assert.deepEqual(plan, {
-    ...timeline, layout: plan.layout, version: 1, epoch: 0, resolution: 'auto', cinematic: true, hdr: true, intensity: 1, effects: true,
+    ...timeline, layout: plan.layout, version: 1, epoch: 0, resolution: 'auto', cinematic: true, hdr: true, intensity: 0.8, effects: true,
   });
   const input = { spread: 1, inspect: false };
   frame(config, input);

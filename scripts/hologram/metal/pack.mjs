@@ -4,17 +4,25 @@ import { gunzipSync } from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 import { nativeLayouts } from './fields.mjs';
 import { bakeScenery } from './scenery.mjs';
-import { catalog, configurations, programDigest } from './catalog.mjs';
+import { prepareSkyline } from '../../../web-dashboard/hologram/worlds/towers.js';
+import { programDigest } from './catalog.mjs';
+import { catalogEvery, stylesEvery } from './variants.mjs';
+import { validateArchive } from './archive.mjs';
 
 const root = fileURLToPath(new URL('../../../',import.meta.url));
 const [derived, resources] = process.argv.slice(2);
 if (!derived || !resources) throw Error('Specify the derived sources and app resources directories');
 const scenes = join(root,'ios-app/Renderer');
-const {digest, layouts, styles, metal} = JSON.parse(gunzipSync(readFileSync(join(scenes,'Landscapes.gz'))));
-const staticData = bakeScenery(catalog, {packed:true});
+const archive = JSON.parse(gunzipSync(readFileSync(join(scenes,'Landscapes.gz'))));
+validateArchive(archive);
+const {digest, layouts, styles, metal} = archive;
+const staticData = bakeScenery(()=>{
+  prepareSkyline();
+  return catalogEvery();
+}, {packed:true});
 if (staticData.bytes.length >= 32*1024*1024) throw Error('Native scenery exceeds 32 MiB');
 const actual = programDigest(staticData.result);
-if (digest!==actual || JSON.stringify(configurations(layouts))!==JSON.stringify(styles)) throw Error('Changed surface programs. Run node scripts/hologram/metal/bake.mjs');
+if (digest!==actual || JSON.stringify(stylesEvery(layouts))!==JSON.stringify(styles)) throw Error('Changed surface programs. Run node scripts/hologram/metal/bake.mjs');
 const result = await Bun.build({
   entrypoints:[join(scenes,'entry.js')], target:'browser', format:'iife', minify:true,
   sourcemap:'none', splitting:false, write:false,

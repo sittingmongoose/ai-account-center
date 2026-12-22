@@ -14,8 +14,7 @@ export function packed(reel) {
   return bytes;
 }
 
-export function decode(reel) {
-  const input = packed(reel);
+export function decodePCM(reel, input) {
   const args = ['-v','error','-nostdin','-threads','1','-i','-','-f','f32le','-threads','1','-'];
   const raw = execFileSync('ffmpeg',args,{ input, maxBuffer: 64 * 1024 * 1024 });
   const interleaved = new Float32Array(raw.buffer, raw.byteOffset, raw.byteLength/4);
@@ -27,11 +26,15 @@ export function decode(reel) {
     for (let i = 0; i < data.length; i++) data[i] = interleaved[i*reel.channels+side];
     channels.push(data);
   }
-  const recording = {
+  return {
     getChannelData(i) { return channels[i]; },
     numberOfChannels: reel.channels, sampleRate: 44100, length: reel.frames,
     duration: reel.frames / 44100,
   };
+}
+
+export function decode(reel) {
+  const recording = decodePCM(reel, packed(reel));
   const bank = recordingBank(reel, recording);
   const clips = new Map();
   for (const [name, [offset, size, loop]] of Object.entries(reel.clips)) {
@@ -41,7 +44,7 @@ export function decode(reel) {
     assert.equal(clip.duration,size/44100);
     clips.set(name, {
       name, loop, duration: clip.duration, sampleRate: 44100, length: size,
-      getChannelData(index) { return channels[index].subarray(offset,offset+size); },
+      getChannelData(index) { return recording.getChannelData(index).subarray(offset,offset+size); },
       numberOfChannels: reel.channels,
     });
   }

@@ -8,7 +8,7 @@ export default ({configDir}) => ({
   testTimeoutMs: 30000,
   beforeEach: async t => {
     if (existsSync(join(configDir, 'static/fixture.js'))) return;
-    const body = execFileSync('bun',['build','./fixture.js','--target=browser'],{cwd:configDir,maxBuffer:5000000});
+    const body = execFileSync('bun',['build','./fixture.js','--target=browser'],{cwd:configDir,maxBuffer:24000000});
     await t.page.route('**/fixture.js',route => route.fulfill({body,contentType:'text/javascript'}));
   },
 });

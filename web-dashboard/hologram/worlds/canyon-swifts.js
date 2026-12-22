@@ -1,4 +1,5 @@
 import { climb, reach, rise, headingAt, swiftDistance, flockSize } from './swift-clock.js';
+import { layers } from './crossing.js';
 
 const {cos,sin,PI}=Math;
 
@@ -114,8 +115,10 @@ const fragmentShader=`
   }
 `;
 
-let surfaceNormals;
-export function installFlightNormals(compute){
+let surfaceNormals, surfacePose, flightBuilder;
+export function installFlightNormals(compute,pose,build){
+  flightBuilder=build;
+  surfacePose=pose;
   surfaceNormals=compute;
 }
 
@@ -123,28 +126,103 @@ function flightNormals(THREE,geometry) {
   const points=geometry.attributes.position.array, indices=geometry.index.array;
   const normals=new THREE.BufferAttribute(new Float32Array(points.length),3);
   geometry.setAttribute('normal',normals);
-  const n=normals.array;
+  const n=normals.array, iLen=indices.length, nLen=n.length;
   return ()=>{
     if(surfaceNormals?.(points,indices,n)){
       normals.needsUpdate=true;
       return;
     }
     n.fill(0);
-    for(let i=0;i<indices.length;i+=3){
+    for(let i=0;i<iLen;i+=3){
       const a=indices[i]*3,b=indices[i+1]*3,c=indices[i+2]*3;
-      const ux=points[c]-points[b],uy=points[c+1]-points[b+1],uz=points[c+2]-points[b+2];
-      const vx=points[a]-points[b],vy=points[a+1]-points[b+1],vz=points[a+2]-points[b+2];
+      const bx=points[b],by=points[b+1],bz=points[b+2];
+      const ux=points[c]-bx,uy=points[c+1]-by,uz=points[c+2]-bz;
+      const vx=points[a]-bx,vy=points[a+1]-by,vz=points[a+2]-bz;
       const x=uy*vz-uz*vy,y=uz*vx-ux*vz,z=ux*vy-uy*vx;
       n[a]+=x; n[a+1]+=y; n[a+2]+=z;
       n[b]+=x; n[b+1]+=y; n[b+2]+=z;
       n[c]+=x; n[c+1]+=y; n[c+2]+=z;
     }
-    for(let i=0;i<n.length;i+=3){
+    for(let i=0;i<nLen;i+=3){
       const x=n[i],y=n[i+1],z=n[i+2],s=1/(Math.sqrt(x*x+y*y+z*z)||1);
       n[i]=x*s; n[i+1]=y*s; n[i+2]=z*s;
     }
     normals.needsUpdate=true;
   };
+}
+
+
+const socket=.05, shoulder=.062, radius=.59, hinge=.11, tailPivot=.262;
+const armSpan=radius-socket, armRise=hinge-shoulder;
+const fields=19;
+function binding(shape) {
+  const points=new Float64Array(shape);
+  for(let i=0;i<points.length;i+=4) {
+    const kind=points[i+3];
+    if (kind===1) {
+      const reach=Math.abs(points[i+1]), tip=reach>.62;
+      points[i+3]=Math.sign(points[i+1])*(tip?2:1);
+      points[i+1]=reach-(tip ? radius : socket);
+      points[i+2]-=tip ? hinge : shoulder;
+    } else if (kind===2) {
+      points[i+3]=3;
+    }
+  }
+  return points;
+}
+
+function transform(points,frames,stride,output) {
+  if(surfacePose?.(points,frames,stride,output))return;
+  let dest=0;
+  const fLen=frames.length, pLen=points.length;
+  for(let a=0;a<fLen;a+=stride) {
+    const x=frames[a], y=frames[a+1], z=frames[a+2];
+    const forward=frames[a+3], side=frames[a+4], up=frames[a+5], lean=frames[a+6];
+    const c=frames[a+7],s=frames[a+8],ct=frames[a+9],st=frames[a+10];
+    const bend=frames[a+11],wrist=frames[a+12],level=frames[a+13],fan=frames[a+14],tilt=frames[a+15];
+    const offset=frames[a+16],rise=frames[a+17],pivot=frames[a+18];
+    for(let i=0;i<pLen;i+=4) {
+      const u=points[i],v=points[i+1],h=points[i+2],slot=points[i+3]|0;
+      let along=u, across=v, height=h;
+      if(slot===3){
+        across*=fan;
+        height+=(u+pivot)*tilt;
+      } else if(slot!==0) {
+        if(slot===2 || slot===-2) {
+          along-=v*bend;
+          across=wrist+ct*v-st*h;
+          height=level+st*v+ct*h;
+        } else {
+          across=offset+c*v-s*h;
+          height=rise+s*v+c*h;
+        }
+        if(slot<0)across=-across;
+      }
+      const w=across*up-height*lean;
+      output[dest++]=x+along*forward-w*side;
+      output[dest++]=y+across*lean+height*up;
+      output[dest++]=z+along*side+w*forward;
+    }
+  }
+}
+
+function skeleton(frames,start,x,y,z,forward,side,up,lean,c,s,cw,sw,bend,fan,tilt) {
+  frames[start]=x;
+  frames[start+1]=y;
+  frames[start+2]=z;
+  frames[start+3]=forward;
+  frames[start+4]=side;
+  frames[start+5]=up;
+  frames[start+6]=lean;
+  frames[start+7]=c;
+  frames[start+8]=s;
+  frames[start+9]=c*cw-s*sw;
+  frames[start+10]=c*sw+s*cw;
+  frames[start+11]=bend;
+  frames[start+12]=socket+c*armSpan-s*armRise;
+  frames[start+13]=shoulder+s*armSpan+c*armRise;
+  frames[start+14]=fan;
+  frames[start+15]=tilt;
 }
 
 export function flock(THREE,kit) {
@@ -160,7 +238,16 @@ export function flock(THREE,kit) {
   geometry.setAttribute('position',position);
   geometry.setAttribute('quill',new THREE.BufferAttribute(quills,4));
   geometry.setIndex(indices);
+  const bind=binding(shape), frames=new Float64Array(fields*count);
+  for(let i=0;i<count;i++){
+    const o=i*fields;
+    frames[o+16]=socket;
+    frames[o+17]=shoulder;
+    frames[o+18]=tailPivot;
+  }
   const faceNormals=flightNormals(THREE,geometry);
+  const applyFlight=flightBuilder?.(bind,geometry.index.array,fields,count);
+  const normal=geometry.attributes.normal;
   function add(name,material){
     const mesh=new THREE.Mesh(geometry,material);
     mesh.name=name;
@@ -170,22 +257,31 @@ export function flock(THREE,kit) {
     kit.root.add(mesh);
     return mesh;
   }
-  add('Soaring swifts',new THREE.ShaderMaterial({vertexShader,fragmentShader,side:THREE.DoubleSide}));
+  const flock=add('Soaring swifts',new THREE.ShaderMaterial({vertexShader,fragmentShader,side:THREE.DoubleSide}));
+  flock.userData.crosses=flock.userData.roams=true;
   const shadows=add('Swift shadows',new THREE.MeshBasicMaterial({
     color:0x512234,side:THREE.DoubleSide,transparent:true,opacity:.31,depthWrite:false,forceSinglePass:true,
   }));
+  shadows.renderOrder=layers.held;
   shadows.matrixAutoUpdate=false;
   shadows.matrix.set(1,.86/.46,0,0, 0,.0001,0,-.019, 0,.55/.46,1,0, 0,0,0,1);
+  const posArr=position.array, normArr=normal.array;
+  const flutterSpan=.97-.01;
   kit.tick(t=>{
     for(let i=0;i<count;i++){
       const a=headingAt(swiftDistance(t,i));
-      const thermal=climb*(1+sin(a));
-      const x=-23.829+21*sin(a)-thermal*1.54;
+      const sa=sin(a), ca=cos(a);
+      const thermal=climb*(1+sa);
+      const x=-23.829+21*sa-thermal*1.54;
       const y=15.29+.71*cos(2*a+i*.51)+1.72*cos(i*3.063)+.23*sin(3*i+t*1.18)+thermal;
-      const z=-23.034+4.145*cos(a)+.2*cos(i*2.44)+.36*sin(a+i)-thermal*.55/.46;
-      const flutter=THREE.MathUtils.smoothstep(cos(t*1.87+i),.01,.97);
+      const z=-23.034+4.145*ca+.2*cos(i*2.44)+.36*sin(a+i)-thermal*.55/.46;
+      const cv=cos(t*1.87+i);
+      let flutter;
+      if(cv<=.01) flutter=0;
+      else if(cv>=.97) flutter=1;
+      else { const u=(cv-.01)/flutterSpan; flutter=u*u*(3-2*u); }
       const beat=t*(18.3+.39*i)+i*4.3;
-      const heading=Math.atan2(-4.145*sin(a)-rise*cos(a)+.36*cos(a+i),reach*cos(a));
+      const heading=Math.atan2(-4.145*sa-rise*ca+.36*cos(a+i),reach*ca);
       const forward=cos(heading),side=sin(heading);
       const bank=.819*side*side+.152*cos(a*3+i);
       const up=cos(bank),lean=sin(bank);
@@ -195,33 +291,14 @@ export function flock(THREE,kit) {
       const cw=cos(wrist),sw=sin(wrist);
       const fan=.89+.21*side*side+.119*cos(a*6+i);
       const bend=.101-.097*cos(beat-.91),tilt=.075*flutter*sin(beat-.13)+.103*sin(3*a+i);
-      const p=position.array;
-      for(let j=0;j<stride;j++){
-        const k=j*4;
-        let u=shape[k],v=shape[k+1],h=shape[k+2];
-        if(shape[k+3]===1){
-          const sign=Math.sign(v);
-          let reach=Math.abs(v);
-          if(reach>.62){
-            const d=reach-.59;
-            u-=d*flutter*bend;
-            reach=.59+cw*d-sw*(h-.11);
-            h=.11+sw*d+cw*(h-.11);
-          }
-          const wing=reach-.05;
-          v=sign*(.05+c*wing-s*(h-.062));
-          h=.062+s*wing+c*(h-.062);
-        }else if(shape[k+3]===2){
-          v*=fan;
-          h+=(u+.262)*tilt;
-        }
-        const w=v*up-h*lean;
-        const at=3*(i*stride+j);
-        p[at]=x+u*forward-w*side;
-        p[at+1]=y+v*lean+h*up;
-        p[at+2]=z+u*side+w*forward;
-      }
+      skeleton(frames,i*fields,x,y,z,forward,side,up,lean,c,s,cw,sw,flutter*bend,fan,tilt);
     }
+    if(applyFlight?.(frames,posArr,normArr)){
+      position.needsUpdate=true;
+      normal.needsUpdate=true;
+      return;
+    }
+    transform(bind,frames,fields,posArr);
     position.needsUpdate=true;
     faceNormals();
   });

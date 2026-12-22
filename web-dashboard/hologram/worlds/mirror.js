@@ -3,6 +3,20 @@ import { supportsHdr } from '../optics.js';
 
 export const reflections = 2;
 
+export const mirrorSampler = `
+  vec4 mirrorTap(vec2 uv){
+    #ifdef AAC_METAL
+    uv.y=1.-uv.y;
+    #endif
+    return textureLod(planar,uv,0.);
+  }
+  vec4 mirrorImage(vec2 uv,vec2 spread){
+    vec2 texel=1./vec2(textureSize(planar,0)),side=step(0.,spread)*2.-1.;
+    vec2 rough=side*(max(abs(spread),texel)-.5*texel),core=side*vec2(.5,-.5)*texel;
+    return .25*(mirrorTap(uv+rough)+mirrorTap(uv-rough)+mirrorTap(uv+core)+mirrorTap(uv-core));
+  }
+`;
+
 export function mirrorCamera() {
   const camera = new THREE.PerspectiveCamera(44,1.6,.5,3000);
   camera.layers.set(reflections);
@@ -24,11 +38,11 @@ export function mirrorCamera() {
   };
 }
 
-export function streetMirror(renderer) {
+export function streetMirror(renderer, drawScene = renderer.render.bind(renderer)) {
   const reflect = mirrorCamera();
   let target;
   return {
-    render(scene, rig, viewer, quality) {
+    render(scene, rig, viewer, quality, mainCamera) {
       const width = quality < .86 ? 384 : 640;
       if (!target) {
         target = new THREE.WebGLRenderTarget(width,width*5/8,{
@@ -46,7 +60,7 @@ export function streetMirror(renderer) {
         renderer.setScissorTest(false);
         renderer.setRenderTarget(target);
         renderer.clear();
-        renderer.render(scene,camera);
+        drawScene(scene, camera, mainCamera);
       } finally {
         renderer.shadowMap.needsUpdate = redraw;
         renderer.setRenderTarget(output);

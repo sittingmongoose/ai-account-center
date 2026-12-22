@@ -1,4 +1,4 @@
-const reflectionPaths = {
+export const reflectionPaths = {
   skyline: [10.9, 18.4, 4230, .23],
   columns: [24.2, 14.8, 2420, .153],
   ribbon: [35.4, 63.6, 2950, .213],

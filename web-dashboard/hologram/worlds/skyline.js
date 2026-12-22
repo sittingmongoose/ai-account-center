@@ -1,3 +1,4 @@
+import { keepInWindow, prepareLayout } from './scene-view.js';
 import { connectLeader } from './leader.js';
 import * as THREE from 'three';
 import { architecture } from './architecture.js';
@@ -5,17 +6,24 @@ import { artwork } from './artwork.js';
 import { pedestrians } from './pedestrians.js';
 import { defaults } from '../eye.js';
 import { avenue } from './boulevard-art.js';
-import { tower } from './towers.js';
+import { skylineSize, tower } from './towers.js';
 import { boulevard } from './boulevard.js';
 import { district } from './district.js';
+import { nightAirship } from './night-airship.js';
 import { metro } from './metro.js';
 import { plaza, rain } from './rain.js';
+import { cover, streetReach } from './skyline-shelter.js';
+import { streetProjection } from './city-depth.js';
+import { scenicDepth } from './scenic-depth.js';
 import { reflections } from './mirror.js';
 
-function shortened(value, limit) {
-  const chars=Array.from(value);
-  if (chars.length<=limit) return value;
-  return chars.slice(0,limit-5).join('')+'…'+chars.slice(-4).join('');
+const lineRoom=30;
+
+function lines(words) {
+  if (words.length<=lineRoom) return words;
+  const pairs=[...words.matchAll(/ · |(?=@)/gu)].map(({index,0:mark})=>[words.slice(0,index),words.slice(index+mark.length)]);
+  const longest=rows=>Math.max(...rows.map(row=>row.length));
+  return pairs.reduce((best,pair)=>longest(pair)<longest(best) ? pair : best,[words]).join('\n');
 }
 
 export function towerNames(items) {
@@ -29,13 +37,13 @@ export function towerNames(items) {
   const initials=rows.map(row=>row.owner.split('@')[0]);
   const names=rows.map(({service,owner,window},i)=>{
     const duplicate=rows.some((row,j)=>i!==j && initials[i]===initials[j] && owner!==row.owner);
-    const who=shortened(duplicate ? owner : initials[i],15);
+    const who=duplicate ? owner : initials[i];
     const heading=[service,window].filter(Boolean).join(' · ');
     return { name:who || heading, window:who ? heading : '' };
   });
   const repeated=names.map(({name,window})=>name+'\0'+window);
   return names.map(({name,window},i)=>({
-    name:repeated.indexOf(repeated[i])===repeated.lastIndexOf(repeated[i]) ? name : (i+1)+' · '+shortened(name,11),
+    name:repeated.indexOf(repeated[i])===repeated.lastIndexOf(repeated[i]) ? name : (i+1)+' · '+name,
     window,
   }));
 }
@@ -46,13 +54,13 @@ function placard(kit, building, item, label, centered, signs) {
   const sign = Math.sign(building.position.x);
   const group = new THREE.Group();
   group.name = 'Skyline reading';
-  const legend = kit.label(label.name,15.6,2.3,{size:.83,weight:660,shadow:true});
+  const legend = kit.label(lines(label.name),15.6,2.3,{size:.83,weight:660,shadow:true,fit:true});
   if (label.window) {
-    const duration = kit.label(label.window,15.6,2.1,{size:.82,weight:630,color:'#c3e2ff',shadow:true});
+    const duration = kit.label(lines(label.window),15.6,2.1,{size:.82,weight:630,color:'#c3e2ff',shadow:true,fit:true});
     duration.position.y = 1.69;
     group.add(duration);
   }
-  const amount = kit.label(item.text,14,4.4,{size:.86,weight:680,shadow:true});
+  const amount = kit.label(item.text,14,4.4,{size:.86,weight:680,shadow:true,fit:true});
   amount.scale.setScalar(active ? 1 : .846);
   kit.onSelection?.(id=>{
     active = id === item.id;
@@ -115,7 +123,7 @@ function placard(kit, building, item, label, centered, signs) {
   const pack=signs.mount(group,connect,glass.position);
   building.matrixAutoUpdate=false;
   let shifted = false;
-  kit.prepareView(eye => {
+  prepareLayout(kit,eye => {
     const {config,passes} = kit.phase;
     const table=!!config?.tabletop && passes?.length===2;
     const show = kit.phase.expanded !== true && (table || active || Math.abs(eye.x)<.76*Math.max(.01,Math.abs(eye.z)));
@@ -144,7 +152,9 @@ function placard(kit, building, item, label, centered, signs) {
       view.set(0,config.seat?.y??314,config.seat?.z??248);
     }
     else view.copy(eye).applyMatrix4(kit.root.matrixWorld);
-    group.lookAt(view);
+    const framed = keepInWindow(kit,group,glass.geometry.parameters,glass.position,1/6);
+    if (!framed) group.lookAt(view);
+    glass.material.uniforms.opacity.value = framed ? .95*group.userData.reveal : glass.material.opacity;
     const fold = (table || config?.stripMm>0) && passes?.length===2;
     if (fold) {
       const {camera} = passes[table?0:panel];
@@ -159,11 +169,12 @@ function placard(kit, building, item, label, centered, signs) {
       if (table) pack(matrix,view,width,height);
       group.position.add(view.sub(glass.position).applyQuaternion(group.quaternion));
     }
-    if (fold || shifted) {
-      if (!table) connect(fold);
-      line.material.depthTest = !fold;
+    const moved = fold || framed;
+    if (moved || shifted) {
+      if (!table) connect(moved);
+      line.material.depthTest = !moved;
     }
-    shifted = fold;
+    shifted = moved;
   });
 }
 
@@ -171,20 +182,31 @@ export function skyline(kit) {
   const {items,start=0} = kit.exhibit;
   const towers = items.map((item,i) => tower(kit,{
     item,index:i+start,x:(i-(items.length-1)/2)*18.7,z:i===1?-5.35:-3.4,
-    height:33.55,width:i===1?11.72:11.22,depth:9.94,
+    ...skylineSize(i),
   }));
-  district(kit);
-  metro(kit);
+  const projection=streetProjection(streetReach);
+  scenicDepth(kit,projection);
+  const {walls,pools}=district(kit);
+  projection.include(walls);
+  projection.include(pools);
+  nightAirship(kit);
+  const station=metro(kit);
+  const shelter=cover(kit,station);
   const traffic = boulevard(kit);
   avenue(kit);
   artwork.fountain(architecture,kit);
   kit.root.traverse(node => {
     if (node.isMesh && !node.material.transparent) node.layers.enable(reflections);
   });
-  artwork.night.borough(architecture,kit);
-  pedestrians(kit,true);
-  plaza(kit,towers,traffic.uniforms);
-  rain(kit);
+  projection.include(artwork.night.borough(architecture,kit));
+  const commuters=pedestrians(kit,true);
+  kit.animate(()=>{
+    commuters.scale.y=station.line.scale.y;
+    commuters.visible=station.line.visible;
+  });
+  plaza(kit,towers,traffic.uniforms,shelter);
+  rain(kit,shelter);
+  for (const name of ['Rain garden','Arcade light pools','Boulevard shadows','Sunburst court','Boulevard mist','Distant boulevard']) kit.root.getObjectByName(name).userData.floods=true;
   const labels = towerNames(items);
   const signs=artwork.night.skylineSigns(architecture);
   items.forEach((item,i) => {

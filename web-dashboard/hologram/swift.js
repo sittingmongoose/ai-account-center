@@ -12,7 +12,6 @@ export function metalOutput(ui, invalidate) {
     invalidate();
   };
   nativeOptions.hidden = false;
-  brilliance.value = '100';
   hdr.checked = true;
   hdr.onchange = brilliance.oninput = change;
   resolve.onchange = invalidate;

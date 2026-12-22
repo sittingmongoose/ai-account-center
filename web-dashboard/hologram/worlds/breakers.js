@@ -1,4 +1,6 @@
+import { impactAge, firstSwell, followingSwell, wavePeriod } from './coast-clock.js';
 import { artwork } from './artwork.js';
+import { drift } from './drift.js';
 import * as THREE from 'three';
 
 function front() {
@@ -78,7 +80,7 @@ function geometry(attributes,index) {
   return mesh;
 }
 
-const impact = [11.21,-6.62], outwash = [14.56,-5.38];
+const {impact} = artwork.surf, outwash = [14.56,-5.38];
 
 function fans(random) {
   const plumes = [];
@@ -204,6 +206,9 @@ export function breakers(kit,light) {
   add('Breaking sheets',ribbons(random,plumes),artwork.surf.sheet);
   add('Salt mist',mist(random,plumes),artwork.surf.mist,THREE.FrontSide);
   const drops = add('Spindrift',droplets(random,plumes),artwork.surf.drop,THREE.FrontSide,THREE.Points);
+  const flung = drift({name:'Flung spray',count:420,density:260000,uniforms,...artwork.surf.flung});
+  kit.root.add(flung);
+  effects.push(flung);
   const viewport = new THREE.Vector4();
   drops.onBeforeRender = renderer => {
     uniforms.pixels.value = renderer.getCurrentViewport(viewport).w;
@@ -221,10 +226,10 @@ export function breakers(kit,light) {
     for (const mesh of effects) mesh.visible = uniforms.reveal.value>0;
   });
   function update(time) {
-    const age = THREE.MathUtils.euclideanModulo(time+1,5.6);
-    const second = THREE.MathUtils.euclideanModulo(time-1.65,5.6);
+    const age = impactAge(time,firstSwell);
+    const second = impactAge(time,followingSwell);
     uniforms.impacts.value.set(age,second);
-    uniforms.swells.value.set(age<2 ? age : age-5.6,second<2 ? second : second-5.6);
+    uniforms.swells.value.set(age<2 ? age : age-wavePeriod,second<2 ? second : second-wavePeriod);
   }
   kit.tick(update);
   update(kit.phase.time.value);

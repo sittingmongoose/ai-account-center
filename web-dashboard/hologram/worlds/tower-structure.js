@@ -58,6 +58,7 @@ export function structure() {
     for (const [key,data,size] of [['position',positions,3],['normal',normals,3],['uv',panels,2],['part',kinds,1]]) {
       mesh.setAttribute(key,new THREE.Float32BufferAttribute(data,size));
     }
+    mesh.computeBoundingBox();
     return mesh;
   }
   return { wrap,cap,box,volume,beam,geometry };

@@ -40,6 +40,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private var pending = false
     private var ready = false
     private var drawing = false
+    private var activation: Task<Void, Never>?
     private var latest = 0
     private var ticket = 0
     private var scene: String?
@@ -57,8 +58,27 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private var moving = false
     private var size: CGSize = .zero
     private var wasVisible = false
+    #if LANDSCAPE_LAB
+    var freshPose = false
+    var referencePose: ((TimeInterval) -> (offset: SIMD3<Float>, capture: TimeInterval)?)?
+    private var cadence = PoseCadence()
+    private var drawCosts = DrawCosts()
+    private var held: (update: CAMetalDisplayLink.Update, requested: Double)?
+    private var holdTimer: (any DispatchSourceTimer)?
+    #endif
     var emit: (([String: Any]) -> Void)?
     var supported: Bool { device?.supportsFamily(.metal4) == true }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        registerForTraitChanges(UITraitCollection.systemTraitsAffectingColorAppearance) { (view: DisplayView, previous: UITraitCollection) in
+            guard let surface = view.surface,
+                  view.planBackdrop(in: surface, traits: previous) != view.planBackdrop(in: surface, traits: view.traitCollection) else { return }
+            view.refresh()
+        }
+    }
+
+    required init?(coder: NSCoder) { nil }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -95,10 +115,23 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         } else { suspend() }
     }
 
-    func pose(_ delta: SIMD3<Float>?, capture: TimeInterval, arrival: TimeInterval) {
-        guard engine != nil, active, !paused else { return }
+    private func appendPose(_ delta: SIMD3<Float>?, capture: TimeInterval, arrival: TimeInterval) {
         updates.poses.append(delta, capture: capture, arrival: arrival)
+        #if LANDSCAPE_LAB
+        cadence.note(arrival)
+        #endif
+    }
+
+    @discardableResult
+    func pose(_ delta: SIMD3<Float>?, capture: TimeInterval, arrival: TimeInterval) -> Bool {
+        guard engine != nil, active, !paused else { return false }
+        appendPose(delta, capture: capture, arrival: arrival)
+        #if LANDSCAPE_LAB
+        if held != nil { releaseHeld() } else { refresh() }
+        #else
         refresh()
+        #endif
+        return true
     }
 
     func recenter() {
@@ -140,7 +173,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
             plan = next
             updateScreen()
         case .prepare:
-            guard let engine, active, !paused, presentation.visible, command.serial > serial else {
+            guard let engine, active, !paused, command.serial > serial else {
                 send(["prepared": command.serial])
                 return
             }
@@ -201,7 +234,8 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         layer.device = device
         layer.pixelFormat = .rgba16Float
         layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
-        layer.isOpaque = false
+        // https://developer.apple.com/documentation/quartzcore/calayer/isopaque requires opaque content over the whole bounds
+        layer.isOpaque = true
         layer.maximumDrawableCount = 3
         layer.framebufferOnly = true
         self.layer.addSublayer(layer)
@@ -222,6 +256,14 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
                 self.refresh()
             } catch { self?.fail(engine) }
         }
+    }
+
+    private func planBackdrop(in surface: CAMetalLayer, traits: UITraitCollection) -> SIMD3<Float>? {
+        guard let space = surface.colorspace,
+              let color = backgroundColor?.resolvedColor(with: traits).cgColor
+                .converted(to: space, intent: .defaultIntent, options: nil),
+              let parts = color.components, parts.count == 4 else { return nil }
+        return SIMD3(Float(parts[0]), Float(parts[1]), Float(parts[2]))
     }
 
     private func updateScreen() {
@@ -250,6 +292,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         version = 0
         ready = false
         drawing = false
+        activation = nil
         pending = false
         paused = true
         moving = false
@@ -269,6 +312,14 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     }
 
     private func suspend() {
+        #if LANDSCAPE_LAB
+        holdTimer?.cancel()
+        holdTimer = nil
+        if held != nil {
+            held = nil
+            drawing = false
+        }
+        #endif
         preparing?.cancel()
         preparing = nil
         if let engine, serial > 0 {
@@ -296,17 +347,16 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
 
     private func refresh() {
         pending = true
-        guard ready, active, !paused, window != nil, let engine, !drawing else { return }
+        guard ready, active, !paused, window != nil, let engine, !drawing, activation == nil else { return }
         idle?.cancel()
         idle = nil
         if let scene {
             self.scene = nil
-            drawing = true
-            Task(priority: .userInitiated) { [weak self] in
+            activation = Task(priority: .userInitiated) { [weak self] in
                 do {
                     try await engine.set(scene)
                     guard let self, engine === self.engine else { return }
-                    self.drawing = false
+                    self.activation = nil
                     self.refresh()
                 } catch { self?.fail(engine) }
             }
@@ -318,13 +368,71 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         }
     }
 
+    #if LANDSCAPE_LAB
+    var presentationInfo: (Float,Double)?
+    func measuredLatency(_ value:Float) {
+        link?.preferredFrameLatency = value
+    }
+    #endif
     func metalDisplayLink(_ link: CAMetalDisplayLink, needsUpdate update: CAMetalDisplayLink.Update) {
-        guard self.link === link, active, !paused, !drawing, ready, let engine, let plan, plan.version == version,
-              let screen = window?.windowScene?.screen, let surface,
-              update.drawable.layer === surface, update.drawable.texture.width == Int(size.width),
-              update.drawable.texture.height == Int(size.height) else { return }
+        guard self.link === link, !drawing, let state = drawable(update) else { return }
+        #if LANDSCAPE_LAB
+        let requested = CACurrentMediaTime()
+        if let pose = referencePose?(requested) {
+            appendPose(pose.offset, capture: pose.capture, arrival: requested)
+        }
+        #else
+        let requested = 0.0
+        #endif
         drawing = true
         pending = false
+        #if LANDSCAPE_LAB
+        if freshPose, !updates.poses.waiting, let bound = drawCosts.bound {
+            let latest = update.targetTimestamp - bound / 1000
+            if cadence.arrives(after: requested, by: latest) {
+                hold(update, requested: requested, until: latest)
+                return
+            }
+        }
+        #endif
+        render(update, link: link, requested: requested, dispatched: requested, state: state)
+    }
+
+    private func drawable(_ update: CAMetalDisplayLink.Update) -> (engine: DisplayEngine, plan: DisplayPlan, screen: UIScreen, backdrop: SIMD3<Float>)? {
+        guard active, !paused, scene == nil, ready, let engine, let plan, plan.version == version,
+              let screen = window?.windowScene?.screen, let surface, let backdrop = planBackdrop(in: surface, traits: traitCollection),
+              update.drawable.layer === surface, update.drawable.texture.width == Int(size.width),
+              update.drawable.texture.height == Int(size.height) else { return nil }
+        return (engine, plan, screen, backdrop)
+    }
+
+    #if LANDSCAPE_LAB
+    private func hold(_ update: CAMetalDisplayLink.Update, requested: Double, until latest: Double) {
+        held = (update, requested)
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + max(0, latest - CACurrentMediaTime()), leeway: .nanoseconds(0))
+        timer.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.releaseHeld() } }
+        timer.resume()
+        holdTimer = timer
+    }
+
+    private func releaseHeld() {
+        holdTimer?.cancel()
+        holdTimer = nil
+        guard let (update, requested) = held else { return }
+        held = nil
+        guard let link, let state = drawable(update) else {
+            drawing = false
+            if pending { refresh() }
+            return
+        }
+        render(update, link: link, requested: requested, dispatched: CACurrentMediaTime(), state: state)
+    }
+    #endif
+
+    private func render(_ update: CAMetalDisplayLink.Update, link: CAMetalDisplayLink, requested: Double, dispatched: Double,
+                        state: (engine: DisplayEngine, plan: DisplayPlan, screen: UIScreen, backdrop: SIMD3<Float>)) {
+        let (engine, plan, screen, backdrop) = state
         let revision = presentation.token
         if !presentation.visible {
             update.drawable.addPresentedHandler { [weak self] frame in
@@ -339,29 +447,51 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         }
         let headroom = plan.hdr ? screen.displayHeadroom.current : 1
         lastHeadroom = headroom
-        let frame = PresentedFrame(surface: PresentationSurface(drawable: update.drawable),
+        #if LANDSCAPE_LAB
+        presentationInfo = (link.preferredFrameLatency,(update.targetPresentationTimestamp - requested) * 1000)
+        #endif
+        var frame = PresentedFrame(surface: PresentationSurface(drawable: update.drawable),
                                    target: update.targetPresentationTimestamp, plan: plan, updates: updates,
                                    headroom: headroom, maximumFPS: screen.maximumFramesPerSecond,
-                                   thermal: ProcessInfo.processInfo.thermalState) { [weak self] stamp, time, progress, sound in
+                                   thermal: ProcessInfo.processInfo.thermalState, backdrop: backdrop) { [weak self] stamp, time, progress, sound in
             guard let self, self.active, !self.paused, self.presentation.token == revision,
                   let playing = self.soundClock.presented(plan, current: self.plan, at: stamp,
                                                          clock: time, progress: progress, levels: sound.levels, kind: sound.kind) else { return }
             var fields: [String: Any] = ["audioClock": time, "playing": playing, "version": plan.version,
                                          "epoch": plan.epoch ?? 0, "replay": plan.replay]
+            #if LANDSCAPE_LAB
+            fields["soundPresented"] = stamp
+            #endif
             fields["soundKind"] = sound.kind
             fields["soundTime"] = sound.time
             fields["soundPan"] = sound.pan
             fields["soundLevels"] = sound.levels
             self.send(fields)
         }
+        #if LANDSCAPE_LAB
+        frame.requested = requested
+        frame.dispatched = dispatched
+        frame.deadline = update.targetTimestamp
+        #endif
         updates = LandscapeUpdates()
-        Task(priority: .userInitiated) { [weak self] in
+        let activation = self.activation
+        Task(priority: .userInitiated) { [weak self, frame] in
             do {
+                if let activation {
+                    await activation.value
+                    guard self?.engine === engine else { return }
+                }
                 let report = try await engine.draw(frame)
                 guard let self, engine === self.engine else { return }
                 self.drawing = false
+                #if LANDSCAPE_LAB
+                if let cost = report.drawCost { self.drawCosts.note(cost) }
+                #endif
                 if self.active, !self.paused, self.presentation.token == revision {
                     self.report(report, plan: plan)
+                    #if LANDSCAPE_LAB
+                    if report.pendingWork { try await engine.drawSpare(after: frame.target) }
+                    #endif
                 } else if let point = frame.updates.point {
                     self.miss(point)
                 }
@@ -416,6 +546,7 @@ final class DisplayView: UIView {
     func shutdown() {}
     func setActive(_ value: Bool) {}
     func recenter() {}
-    func pose(_ delta: SIMD3<Float>?, capture: TimeInterval, arrival: TimeInterval) {}
+    @discardableResult
+    func pose(_ delta: SIMD3<Float>?, capture: TimeInterval, arrival: TimeInterval) -> Bool { false }
 }
 #endif
