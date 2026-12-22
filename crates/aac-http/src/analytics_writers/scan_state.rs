@@ -7240,10 +7240,11 @@ mod tests {
 
         let pass1 = aac_usage::protocol::scan(&build_req(&store), home.path(), &env);
         assert!(apply_codex(&store, &pass1));
-        let saved1 = checkpoint_prints(&store, "fixture", "codex");
-        assert_eq!(saved1.as_object().expect("saved1").len(), 40);
         let indexed = aac_usage::protocol::scan_persistent(&build_req(&store), home.path(), &env);
         assert_eq!(indexed["kinds"]["codex"]["state"], "ok", "{indexed}");
+        assert!(apply_codex(&store, &indexed));
+        let saved1 = checkpoint_prints(&store, "fixture", "codex");
+        assert_eq!(saved1.as_object().expect("saved1").len(), 40);
 
         {
             let mut file = std::fs::OpenOptions::new()
@@ -7309,6 +7310,137 @@ mod tests {
         let loaded3 = Cache::load(&store, "fixture").expect("load cache 3");
         let total_in3: u64 = loaded3.rows.iter().map(|r| r.tokens[0]).sum();
         assert_eq!(total_in3, 4_050);
+    }
+
+    #[test]
+    fn r74_wincodex_partial_answer_when_recorded_mark_was_lost_recovers_backfill_and_appended_message()
+     {
+        let home = tempfile::tempdir().expect("fixture home");
+        let store_dir = tempfile::tempdir().expect("store dir");
+        let store = fixture_store(store_dir.path());
+        let dir = home.path().join(".codex/sessions/2026/11/15");
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let mut appended_path = std::path::PathBuf::new();
+        for i in 0..40usize {
+            let id = format!("22222222-2222-4222-8222-{i:012}");
+            let path = dir.join(format!("rollout-2026-11-15T13-00-00-{id}.jsonl"));
+            let mut file = std::fs::File::create(&path).expect("create rollout");
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"session_meta","payload":{"id":id,"originator":"codex_cli_rs","cli_version":"1"}})
+            )
+            .expect("meta");
+            writeln!(
+                file,
+                "{}",
+                json!({"type":"turn_context","payload":{"model":"gpt-6.1-sol"}})
+            )
+            .expect("turn");
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp":"2026-11-15T13:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":100,"output_tokens":10}}}})
+            )
+            .expect("usage");
+            if i == 0 {
+                appended_path = path;
+            }
+        }
+        let env = aac_usage::discover::Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let build_req = |store: &Engine| {
+            let prior = checkpoint_prints(store, "fixture", "codex");
+            let wire = json!({
+                "kinds": ["codex"],
+                "minDateMs": 0,
+                "messages": true,
+                "cwd": false,
+                "fingerprints": {
+                    "_store": {"settledBefore": {"codex": 0}, "settledSlot": 1},
+                    "codex": prior,
+                }
+            });
+            aac_usage::protocol::parse_request(wire.to_string().as_bytes()).expect("parse req")
+        };
+        let apply_codex = |store: &Engine, answer: &Value| {
+            let mut checkpoint = Checkpoint::load(store, "fixture").expect("load cp");
+            let complete = answer["kinds"]["codex"]["partial"] != true
+                && answer["kinds"]["codex"]["state"] == "ok";
+            let changed = checkpoint
+                .change(store, "fixture", 0, None, |change| {
+                    let mut cache = change.tool("codex")?;
+                    let applied = change.apply(
+                        "codex",
+                        &mut cache,
+                        &mut Answer::from_value(answer),
+                        complete,
+                    )?;
+                    change.put("codex", cache)?;
+                    Ok((applied, true))
+                })
+                .expect("change");
+            changed.saved.expect("saved").expect("write");
+            changed.out
+        };
+
+        let pass1 = aac_usage::protocol::scan(&build_req(&store), home.path(), &env);
+        assert!(apply_codex(&store, &pass1));
+        let indexed = aac_usage::protocol::scan_persistent(&build_req(&store), home.path(), &env);
+        assert_eq!(indexed["kinds"]["codex"]["state"], "ok", "{indexed}");
+
+        {
+            let mut file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&appended_path)
+                .expect("append");
+            writeln!(
+                file,
+                "{}",
+                json!({"timestamp":"2026-11-15T14:00:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":150,"output_tokens":15}}}})
+            )
+            .expect("append usage");
+        }
+
+        let cap = 16 * 1024;
+        let mut saw_message = false;
+        let mut prev_recorded = 0usize;
+        for _ in 0..8 {
+            let bytes = aac_usage::protocol::scan_persistent_bounded_bytes(
+                build_req(&store),
+                home.path(),
+                &env,
+                cap,
+            );
+            assert!(bytes.len() <= cap, "pass {} > {cap}", bytes.len());
+            let pass: Value = serde_json::from_slice(&bytes).expect("pass json");
+            if pass["messages"].as_array().is_some_and(|m| !m.is_empty()) {
+                saw_message = true;
+            }
+            let _ = apply_codex(&store, &pass);
+            let saved = checkpoint_prints(&store, "fixture", "codex");
+            let saved_map = saved.as_object().expect("saved");
+            assert_eq!(saved_map.len(), 40);
+            let recorded = saved_map
+                .values()
+                .filter(|p| p.get("recorded") == Some(&json!(true)))
+                .count();
+            assert!(recorded >= prev_recorded);
+            prev_recorded = recorded;
+            if recorded == 40 && saw_message && pass["kinds"]["codex"]["partial"] != true {
+                break;
+            }
+        }
+        assert_eq!(
+            prev_recorded, 40,
+            "every lost recorded mark recovers under 16 KB cap"
+        );
+        assert!(saw_message, "appended message must be delivered");
+        let loaded = Cache::load(&store, "fixture").expect("load cache");
+        let total_in: u64 = loaded.rows.iter().map(|r| r.tokens[0]).sum();
+        assert_eq!(total_in, 4_050);
     }
 
     #[test]
