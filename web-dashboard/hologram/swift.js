@@ -158,6 +158,7 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
     resolution() {},
     resetTiming() {},
     pause,
+    cover(on) { post('cover', String(on)); },
     cancelPick,
     resize() { cancelPick(); bounds = null; },
     prepare(exhibit, selected, finish, dark) {

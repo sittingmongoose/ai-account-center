@@ -130,6 +130,7 @@ export function panel(page) {
         </div>
       </div>
     </div>
+    <div class="hx-wake" data-ui="wake" aria-hidden="true" hidden></div>
     <div data-ui="curtain" class="hx-curtain" hidden></div>
     <section class="hx-sheet" data-ui="sheet" aria-label="Hologram controls" hidden>
       <div class="hx-sheet-top"><h2 data-ui="heading"></h2>${button('done','close','Done')}</div>

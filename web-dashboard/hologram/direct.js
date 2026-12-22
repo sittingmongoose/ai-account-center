@@ -1,4 +1,5 @@
 const tau = 2 * Math.PI;
+const doubleTap = 350;
 const clamp = (v, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, v));
 const deadZone = (n, amount) => Math.sign(n) * Math.max(0, Math.abs(n) - amount);
 const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
@@ -35,20 +36,21 @@ function velocity(window, point) {
   return peak;
 }
 
-export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cancelGestures }) {
-  let interaction = 0;
+export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cancelGestures, stays = false }) {
+  let interaction = 0, home = 0;
   let hand, returnFlight, resting, lastTap = -Infinity, cooldown = -Infinity, flash;
   let angle = 0, targetAngle = 0, lift = 0, targetLift = 0, spread = 0, targetSpread = 0;
   const cursor = (data, touch) => touch ? data : {
     x: clamp(0.5 + (data.x - 0.5) * 1.83, 0.005, 0.995),
     y: clamp(0.46 + (data.y - 0.47) * 1.64, 0.005, 0.995),
   };
+  const homeFrom = from => home + Math.round((from - home) / tau) * tau;
   function rotate(speed, time) {
     if (returnFlight?.flick) cancelGestures?.();
     const origin = angle;
     const dir = Math.sign(speed);
     const turns = Math.abs(speed) > 2.12 ? 2 : 1;
-    const end = (Math.round(origin / tau) + dir * turns) * tau;
+    const end = homeFrom(origin) + dir * turns * tau;
     const duration = clamp(1000 * Math.abs(end - origin) * 2.5 / (Math.abs(speed) * 9.6), 980, 1790);
     returnFlight = { origin, end, start: time, duration, flick: true };
     targetAngle = origin;
@@ -70,6 +72,11 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
   }
 
   function touchAt(point, time) {
+    if (home && time - lastTap < doubleTap) {
+      home = 0;
+      resting = time;
+      return changed();
+    }
     if (time - lastTap < 290) return;
     lastTap = time;
     flash = { ...point, time };
@@ -101,7 +108,8 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
         rotate(prior.velocity, time);
       }
     }
-    if (!returnFlight && Math.abs(targetAngle) > 0.001) resting = time + (cancelled ? 0 : 620);
+    if (stays && !returnFlight && prior.touch && prior.kind === 'pinch') home = targetAngle;
+    if (!returnFlight && Math.abs(targetAngle - home) > 0.001) resting = time + (cancelled ? 0 : 620);
     changed();
   }
 
@@ -156,20 +164,29 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
     cancelPick?.();
     cancelGestures?.();
     hand = flash = returnFlight = resting = null;
-    targetLift = targetAngle = 0;
+    targetLift = 0;
+    targetAngle = home;
     targetSpread = reset ? 0 : +(targetSpread >= 0.46);
-    if (reset) spread = angle = lift = 0;
+    if (reset) {
+      spread = lift = 0;
+      angle = home;
+    }
     changed();
+  }
+
+  function straighten() {
+    home = 0;
+    cancel(true);
   }
 
   function sample(time, delta, reduced) {
     if (hand && !hand.touch && time - hand.last.time > 365) release(time, true);
     if (reduced && returnFlight?.flick) cancelGestures?.();
     if (reduced && !hand) {
-      angle = targetAngle = 0;
+      angle = targetAngle = home;
       resting = returnFlight = null;
     } else if (resting != null && time >= resting) {
-      returnFlight = { origin: angle, end: Math.round(angle / tau) * tau, start: time, duration: 630 };
+      returnFlight = { origin: angle, end: homeFrom(angle), start: time, duration: 630 };
       resting = null;
     }
     const blend = reduced ? 1 : 1 - Math.exp(-Math.min(delta, 65) / 53);
@@ -179,7 +196,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
       const ease = flick ? 1 - (1 - f) ** 2.5 : f * f * f * (10 - 15 * f + 6 * f * f);
       angle = mix(origin, end, ease);
       if (f >= 1 || reduced) {
-        angle = targetAngle = 0;
+        angle = targetAngle = home;
         returnFlight = null;
       }
     } else angle = stopAt(angle, targetAngle, blend);
@@ -195,7 +212,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
   }
 
   return {
-    accept, sample, cancel, expand, release, tap: touchAt,
+    accept, sample, cancel, straighten, expand, release, tap: touchAt,
     get expanded() { return targetSpread >= 0.46; },
     get engaged() { return Boolean(hand); },
   };

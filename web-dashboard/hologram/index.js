@@ -8,6 +8,7 @@ import { displayRate, frameMeter } from './cadence.js';
 import { manipulation } from './direct.js';
 import { frameBudget } from './budget.js';
 import { displayHighlights } from './highlights.js';
+import { quietControls } from './quiet.js';
 import { metalOutput, nativeStage } from './swift.js';
 import { publishWebK5 } from './k5.js';
 
@@ -109,6 +110,7 @@ export function open(page, action) {
   const scoreFor = show => show?.id === 'models' && show.kind === 'stack' ? 'beams' : show?.kind;
   const sound = soundscape(controls, active, invalidate);
   const direct = manipulation({
+    stays: !!metal,
     cue: sound.cue,
     cancelGestures: sound.cancelGestures,
     hit(x, y, pressedAt) {
@@ -128,8 +130,11 @@ export function open(page, action) {
     say(text);
     if (metal) trackingButton();
   }, hand);
+  const quiet = metal && quietControls(controls, () => active() && aligned() && !checking && !awaitingAlignment
+    && ui.sheet.hidden && ui.empty.hidden && window.aacNativeHinge?.assistive !== true, signal);
   const calibration = calibrate(controls, signal, invalidate, (centerSide, viewpointOnly) => {
-    direct.cancel(true);
+    if (centerSide) direct.straighten();
+    else direct.cancel(true);
     motion.recenter(centerSide, viewpointOnly, calibration.view(true));
   }, say);
   const { config } = calibration;
@@ -229,6 +234,7 @@ export function open(page, action) {
 
   function invalidate() {
     if (!active()) return;
+    if (quiet) quiet.check();
     if (!aligned()) {
       if (dialog.dataset.aligned !== 'false') {
         dialog.dataset.aligned = 'false';
@@ -293,9 +299,11 @@ export function open(page, action) {
       if (ui.depthHelp.textContent !== help) ui.depthHelp.textContent = help;
     }
     const label = motion.running ? 'Stop' : 'Track';
+    const flipped = ui.track.getAttribute('aria-label') !== label;
     ui.track.querySelector('span').textContent = label;
     ui.track.setAttribute('aria-label', label);
     ui.track.setAttribute('aria-pressed', String(motion.running));
+    if (quiet && flipped) quiet.update();
   }
 
   let awaitingAlignment = false;
@@ -347,6 +355,7 @@ export function open(page, action) {
         rate.release();
         awaitingAlignment = true;
         say('Recalibrate to align both displays.');
+        if (quiet) quiet.check();
         return;
       }
     } catch {
@@ -477,7 +486,8 @@ export function open(page, action) {
   function render(next, item, reason, direction) {
     dialog.dataset.style = ui.style.value;
     if (!next || ui.after.disabled || (reason !== 'refresh' && !tourStep)) stopTour();
-    if (['entry', 'exhibit', 'filter'].includes(reason)) direct.cancel(true);
+    if (reason === 'exhibit') direct.straighten();
+    else if (reason === 'entry' || reason === 'filter') direct.cancel(true);
     sound.place(scoreFor(next));
     ui.tour.disabled = !next || ui.after.disabled;
     ui.expand.disabled = !next;
@@ -536,6 +546,7 @@ export function open(page, action) {
   function inspect(account) {
     sheet();
     halt();
+    stage?.cover?.(false);
     dialog.close();
     dispatch(account ? 'details' : 'inspect', account);
   }
@@ -562,10 +573,12 @@ export function open(page, action) {
         observer.observe(canvas);
         for (const el of dialog.querySelectorAll('.hx-title, .hx-notice, .hx-heat, .hx-week, .hx-keys, .hx-dock')) observer.observe(el);
       }
+      stage.cover?.(true);
       readings.refresh('resume');
       resize();
       if (active() && aligned()) output.resume(stage.supportsExtended);
       ui.exit.focus({preventScroll: true});
+      if (quiet) quiet.update();
     } catch {
       fail();
     }
@@ -584,6 +597,7 @@ export function open(page, action) {
     lastTime = null;
     resize();
     if (active() && aligned()) output.resume(stage?.supportsExtended);
+    if (quiet) quiet.release();
   }
 
   on(window, 'resize', resize);
@@ -786,7 +800,7 @@ export function open(page, action) {
   for (const view of ['day', 'dial', 'map', 'city']) ui[view].onclick = () => {
     if (heatView === view || chart?.kind !== 'heat') return;
     heatView = view;
-    direct.cancel(true);
+    direct.straighten();
     readings.refresh('style');
   };
   ui.peak.onclick = () => {
