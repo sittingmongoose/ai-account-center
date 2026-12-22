@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import { topologyOf } from './browser/optics/culled-surfaces/entry.js';
+import { exposure } from './browser/optics/culled-surfaces/exposure.js';
 import { activeSurface, auditDraws, drawnRanges } from './geometry/culled-surfaces.mjs';
 
 const front = new THREE.MeshBasicMaterial();
@@ -211,4 +212,29 @@ test('shared edges distinguish balanced solid contacts from duplicated faces', (
   assert.equal(contact.nonManifold, 1);
   assert.equal(contact.boundary, 0);
   assert.equal(contact.sameDir, 0);
+});
+
+const row = (...pixels) => ({ width: pixels.length, height: 1, bits: Uint16Array.from(pixels.flatMap(value => [value, value, value, 1])) });
+
+test('back faces count as exposed only where they cover what no front face covers', () => {
+  const sky = 40, near = 300, far = 310, paint = 900, glazed = 41, tinted = 60;
+  const seen = {
+    'a hole shows the inside': [sky, far, sky, paint],
+    'the inside wins the depth of a front face': [near, far, paint, paint],
+    'glass passes on an inside over a front face': [sky, glazed, tinted, tinted],
+    'glass passes on a hole': [sky, glazed, sky, tinted],
+    'an inside in the colour of the sky': [sky, sky, sky, paint],
+    'nothing drawn': [sky, sky, sky, sky],
+  };
+  const [before, after, closed, open] = [0, 1, 2, 3].map(i => row(...Object.values(seen).map(pixel => pixel[i])));
+  const { exposed, authoredCutout, spots, mask } = exposure({ before, after, closed, open });
+  assert.deepEqual(spots.map(([x]) => Object.keys(seen)[x]), ['a hole shows the inside', 'glass passes on a hole']);
+  assert.deepEqual([exposed, authoredCutout], [2, 0]);
+  assert.deepEqual([...mask], [255, 0, 0, 255, 0, 0]);
+});
+
+test('an inside seen through a hole the author cut is told apart from a missing front face', () => {
+  const [before, after, closed, open, uncut] = [row(40, 40), row(310, 310), row(40, 40), row(900, 900), row(900, 40)];
+  const { exposed, authoredCutout, spots } = exposure({ before, after, closed, open, uncut });
+  assert.deepEqual({ exposed, authoredCutout, spots }, { exposed: 1, authoredCutout: 1, spots: [[1, 0]] });
 });

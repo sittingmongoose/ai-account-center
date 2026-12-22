@@ -4,11 +4,12 @@ import { defaults, limitOffset } from '../../../../hologram/eye.js';
 import { reflections } from '../../../../hologram/worlds/mirror.js';
 import { exhibit } from '../samples.js';
 import { cachedSurface, coverageKind, drawnRanges, opaqueDepthSurface } from '../../../geometry/culled-surfaces.mjs';
+import { changed, exposure } from './exposure.js';
 
 const width = 626, height = 890;
 const viewport = new THREE.Vector4();
 let stage, canvas, renderer, scope, calls, images, frameOutput, meshKeys, wantedCull, controlBox;
-const marked = new Map();
+const painted = new Map();
 const gates = new Map();
 let drawIds = new Map();
 let topologyCache = new WeakMap();
@@ -33,35 +34,35 @@ function keyFor(node) {
   return key;
 }
 
-function taggedMaterial(original, instances, includeDiscarded) {
-  const variants = marked.get(original) ?? new Map();
-  const key = original.side + ':' + (instances ? 'instanced' : 'single') + (includeDiscarded ? ':uncut' : ':trimmed');
+function afterEntry(source, statement) {
+  const entry = source.match(/\bvoid\s+main\s*\(\s*(?:void)?\s*\)/g)?.at(-1);
+  if (!entry) throw Error('The coverage shader has no entry point');
+  const start = source.lastIndexOf(entry);
+  return source.slice(0, start) + 'void aacShade()' + source.slice(start + entry.length) + '\nvoid main(){aacShade();' + statement + '}';
+}
+
+function paintedMaterial(original, includeDiscarded) {
+  const variants = painted.get(original) ?? new Map();
+  const key = original.side + (includeDiscarded ? ':uncut' : ':trimmed');
   if (variants.has(key)) return variants.get(key);
-  marked.set(original, variants);
-  const tagged = original.clone();
-  const annotate = shader => {
-    const value = instances ? 'float(gl_InstanceID)' : '0.';
-    const declaration = 'flat varying float aacCoverageInstance;\n';
-    const begin = /void\s+main\s*\(\s*\)\s*\{/;
-    const end = /}(\s*)$/;
-    if (!begin.test(shader.vertexShader) || !end.test(shader.fragmentShader)) throw Error('The GPU coverage tag cannot locate shader entry points');
-    shader.vertexShader = declaration + shader.vertexShader.replace(begin, entry => entry + 'aacCoverageInstance=' + value + ';');
+  painted.set(original, variants);
+  const flat = original.clone();
+  const cover = shader => {
     if (includeDiscarded) shader.fragmentShader = shader.fragmentShader.replace(/\bdiscard\s*;/g, '{}');
-    shader.fragmentShader = declaration + shader.fragmentShader.replace(end,
-      'gl_FragColor=vec4(gl_FrontFacing?23.:29.,mod(aacCoverageInstance,256.),floor(aacCoverageInstance/256.),1.);}$1');
+    shader.fragmentShader = afterEntry(shader.fragmentShader, 'gl_FragColor=vec4(23.,23.,23.,1.);');
   };
   if (original.isShaderMaterial) {
-    tagged.uniforms = original.uniforms;
-    annotate(tagged);
+    flat.uniforms = original.uniforms;
+    cover(flat);
   } else {
-    tagged.onBeforeCompile = (shader, current) => {
+    flat.onBeforeCompile = (shader, current) => {
       original.onBeforeCompile(shader, current);
-      annotate(shader);
+      cover(shader);
     };
-    tagged.customProgramCacheKey = () => original.customProgramCacheKey() + ':coverage:' + key;
+    flat.customProgramCacheKey = () => original.customProgramCacheKey() + ':coverage:' + key;
   }
-  variants.set(key, tagged);
-  return tagged;
+  variants.set(key, flat);
+  return flat;
 }
 
 function gatedMaterial(original, gate, side) {
@@ -71,13 +72,8 @@ function gatedMaterial(original, gate, side) {
     material = original.clone();
     const uniforms = { aacGate: { value: null }, aacGateOrigin: { value: new THREE.Vector2() } };
     const definition = 'uniform sampler2D aacGate;\nuniform vec2 aacGateOrigin;\n';
-    const facing = '!gl_FrontFacing';
-    const predicate = 'if (' + facing + ' && texelFetch(aacGate,ivec2(gl_FragCoord.xy-aacGateOrigin),0).r<.5) discard;';
-    const inject = source => {
-      const end = /}(\s*)$/;
-      if (!end.test(source)) throw Error('The coverage filter cannot locate the end of the shader entry point');
-      return definition + source.replace(end, predicate + '}$1');
-    };
+    const inject = source => definition + afterEntry(source,
+      'if(!gl_FrontFacing && texelFetch(aacGate,ivec2(gl_FragCoord.xy-aacGateOrigin),0).r<.5) discard;');
     if (original.isShaderMaterial) {
       material.uniforms = { ...original.uniforms, ...uniforms };
       material.fragmentShader = inject(original.fragmentShader);
@@ -154,11 +150,10 @@ function observe(current, scene, camera) {
       if ((scope.hidden?.includes(id)) && (!scope.onlyPass || scope.onlyPass === scope.pass)) return;
       const enableBoth = scope.open === id && scope.onlyPass === scope.pass;
       if (enableBoth && scope.gate) material = gatedMaterial(material, scope.gate, material.side);
-      if (scope.tag === id && scope.onlyPass === scope.pass) {
-        const hasInstances = !!(node.isInstancedMesh || geometry.isInstancedBufferGeometry);
-        const tagged = taggedMaterial(material, hasInstances, !!scope.includeDiscarded);
-        tagged.uniformsNeedUpdate = material.uniformsNeedUpdate;
-        material = tagged;
+      if (scope.paint === id && scope.onlyPass === scope.pass) {
+        const flat = paintedMaterial(material, !!scope.includeDiscarded);
+        flat.uniformsNeedUpdate = material.uniformsNeedUpdate;
+        material = flat;
       }
       wantedCull = enableBoth ? false : null;
       reverseControlWinding = !!scope.reverseControl && node === controlBox;
@@ -248,8 +243,8 @@ export async function setup(kind) {
   return () => {
     stage.dispose();
     canvas.remove();
-    for (const variants of marked.values()) for (const material of variants.values()) material.dispose();
-    marked.clear();
+    for (const variants of painted.values()) for (const material of variants.values()) material.dispose();
+    painted.clear();
     for (const { material } of gates.values()) material.dispose();
     gates.clear();
     controlBox?.geometry.dispose();
@@ -283,56 +278,12 @@ function recorded(witness, overrides) {
   return images;
 }
 
-function changed(a, b, offset) {
-  return a[offset] !== b[offset] || a[offset + 1] !== b[offset + 1] || a[offset + 2] !== b[offset + 2] || a[offset + 3] !== b[offset + 3];
-}
-
-function compare(before, after, hidden) {
-  if (!before || !after || !hidden || before.width !== after.width || before.height !== after.height
-    || before.width !== hidden.width || before.height !== hidden.height)
-    throw Error('The same render target region was not captured in all three frames');
-  let affected = 0, background = 0, original = 0, otherColor = 0;
-  for (let i = 0; i < before.data.length; i += 4) {
-    const fromBackground = !changed(before.bits, hidden.bits, i);
-    if (!fromBackground) original++;
-    if (!changed(before.bits, after.bits, i)) continue;
-    affected++;
-    if (fromBackground) background++;
-    else otherColor++;
-  }
-  return { affected, background, original, otherColor };
-}
-
-function tagValue(target, offset) {
-  const value = target[offset];
-  if (!(target instanceof Uint16Array) || value === 0) return value;
-  const exponent = (value >> 10) & 31;
-  return (1 + (value & 1023) / 1024) * 2 ** (exponent - 15);
-}
-
-function confirmed(before, after, hidden, tagged, uncut) {
-  const instances = new Set();
-  const backgroundMask = new Uint8Array(before.width * before.height);
-  let taggedBackground = 0, unclassifiedBackground = 0, taggedOverdraw = 0, authoredCutout = 0;
-  const front = tagged.data instanceof Uint16Array ? 0x4dc0 : 23;
-  const back = tagged.data instanceof Uint16Array ? 0x4f40 : 29;
-  const added = back;
-  const retained = front;
-  for (let i = 0; i < before.data.length; i += 4) {
-    if (!changed(before.bits, after.bits, i)) continue;
-    const background = !changed(before.bits, hidden.bits, i);
-    const marker = tagged.data[i] === added;
-    if (background && marker && uncut?.data[i] === retained) authoredCutout++;
-    else if (background && marker) {
-      taggedBackground++;
-      backgroundMask[i / 4] = 255;
-    }
-    else if (background) unclassifiedBackground++;
-    else if (marker) taggedOverdraw++;
-    if (marker) instances.add(tagValue(tagged.data, i + 1) + 256 * tagValue(tagged.data, i + 2));
-  }
-  return { taggedBackground, taggedOverdraw, unclassifiedBackground, authoredCutout,
-    affectedInstances: [...instances].sort((a, b) => a - b), backgroundMask };
+function compare(before, after) {
+  if (!before || !after || before.width !== after.width || before.height !== after.height)
+    throw Error('The same render target region was not captured in both frames');
+  let affected = 0;
+  for (let i = 0; i < before.data.length; i += 4) if (changed(before.bits, after.bits, i)) affected++;
+  return affected;
 }
 
 function gatedCoverage(witness, id, pass, before, finished, mask) {
@@ -352,7 +303,7 @@ function gatedCoverage(witness, id, pass, before, finished, mask) {
     else rawOutside++;
   }
   return {
-    pixels: compare(finished, filtered.finished, finished).affected,
+    pixels: compare(finished, filtered.finished),
     rawInside, rawOutside,
   };
 }
@@ -362,7 +313,7 @@ export function audit(witness, mirrorControl = false) {
   calls = [];
   const reference = recorded(witness, { inspect: true, control: mirrorControl, finish: true });
   const repeated = recorded(witness, { finish: true });
-  if (compare(reference.finished, repeated.finished, reference.finished).affected) throw Error('Repeated finished renders differ');
+  if (compare(reference.finished, repeated.finished)) throw Error('Repeated finished renders differ');
   const eyes = calls;
   const candidates = new Map();
   for (const draw of eyes) {
@@ -371,7 +322,7 @@ export function audit(witness, mirrorControl = false) {
     }
   }
   const repeats = [...reference].map(([pass, captured]) => ({
-    pass, changed: compare(captured, repeated.get(pass), captured).affected, determinant: captured.determinant,
+    pass, changed: compare(captured, repeated.get(pass)), determinant: captured.determinant,
   }));
   if (repeats.some(row => row.changed)) throw Error('Repeated target renders differ: ' + JSON.stringify(repeats));
   const issues = [];
@@ -380,27 +331,28 @@ export function audit(witness, mirrorControl = false) {
     const { key, id, pass } = call;
     const before = reference.get(pass);
     const after = recorded(witness, { open: id, onlyPass: pass }).get(pass);
-    const hidden = recorded(witness, { hidden: [id], onlyPass: pass }).get(pass);
-    const measured = compare(before, after, hidden);
-    if (controlBox && key === meshKeys.get(controlBox)) controls.push({ ...call, ...measured });
-    else if (measured.affected) {
-      const tagged = recorded(witness, { open: id, onlyPass: pass, tag: id }).get(pass);
-      const node = drawIds.get(id);
-      const materials = Array.isArray(node.material) ? node.material : [node.material];
-      const discards = materials.some(material => /\bdiscard\b/.test(material.fragmentShader ?? ''));
-      const uncut = discards && measured.background
-        ? recorded(witness, { tag: id, onlyPass: pass, includeDiscarded: true }).get(pass) : null;
-      const { backgroundMask, ...classification } = confirmed(before, after, hidden, tagged, uncut);
-      const display = classification.taggedBackground
-        ? gatedCoverage(witness, id, pass, before, reference.finished, backgroundMask) : null;
-      issues.push({ ...call, ...measured, ...classification, display });
+    const affected = compare(before, after);
+    if (controlBox && key === meshKeys.get(controlBox)) {
+      const hidden = recorded(witness, { hidden: [id], onlyPass: pass }).get(pass);
+      controls.push({ ...call, affected, original: compare(before, hidden) });
+      continue;
     }
+    if (!affected) continue;
+    const node = drawIds.get(id);
+    const materials = Array.isArray(node.material) ? node.material : [node.material];
+    const discards = materials.some(material => /\bdiscard\b/.test(material.fragmentShader ?? ''));
+    const closed = recorded(witness, { paint: id, onlyPass: pass }).get(pass);
+    const open = recorded(witness, { paint: id, onlyPass: pass, open: id }).get(pass);
+    const uncut = discards ? recorded(witness, { paint: id, onlyPass: pass, includeDiscarded: true }).get(pass) : null;
+    const { mask, ...found } = exposure({ before, after, closed, open, uncut });
+    const display = found.exposed ? gatedCoverage(witness, id, pass, before, reference.finished, mask) : null;
+    issues.push({ ...call, affected, ...found, display });
   }
   let reversedWindingPixels = null;
   if (mirrorControl && controlBox) {
     const normal = reference.get('mirror');
     const reversed = recorded(witness, { reverseControl: true, onlyPass: 'mirror' }).get('mirror');
-    reversedWindingPixels = compare(normal, reversed, normal).affected;
+    reversedWindingPixels = compare(normal, reversed);
     controlBox.removeFromParent();
     controlBox.geometry.dispose();
     for (const material of controlBox.material) material.dispose();

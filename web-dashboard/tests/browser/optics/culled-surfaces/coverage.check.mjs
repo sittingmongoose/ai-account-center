@@ -37,9 +37,8 @@ export const tests = Object.fromEntries(Object.keys(worlds).map(kind => [
     } finally {
       await t.page.evaluate(() => window.endCoverage());
     }
-    const issues = cases.flatMap(({ witness, issues }) => issues.filter(issue => issue.unclassifiedBackground || issue.display?.pixels || issue.display?.rawOutside
-      || issue.display && issue.display.rawInside !== issue.taggedBackground)
-      .map(issue => ({ witness, ...issue })));
+    const issues = cases.flatMap(({ witness, issues }) => issues.filter(({ exposed, display }) => exposed
+      && (display.pixels || display.rawOutside || display.rawInside !== exposed)).map(issue => ({ witness, ...issue })));
     const output = process.env.HOLOGRAM_COVERAGE_RESULTS;
     if (output) writeFileSync(join(output, scene.kind + '.json'), JSON.stringify({ cases, mirror }));
     await t.check('face culling does not expose background through geometry', issues.length === 0,
