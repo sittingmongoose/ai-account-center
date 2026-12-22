@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { foldedWorld, until } from './fixtures/hologram-fold.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { defaults, windowOpening } from '../hologram/projection.js';
 import { tabletop } from '../../ios-app/Renderer/tabletop.js';
@@ -27,7 +27,7 @@ function shelf(t,kind,inspect,frame='controls hidden') {
   const {scene,stage,passes,rig,size:layout}=foldedWorld(t,exhibit(kind)),glass=tabletop();
   Object.assign(layout,frames[frame]);
   stage.resize();
-  t.after(()=>{ for (const {geometry,material} of [glass.mesh,glass.reference,...glass.overlays,...glass.foreground]) { geometry.dispose(); material.dispose(); } });
+  until(t,glass,({mesh,reference,overlays,foreground})=>{ for (const {geometry,material} of [mesh,reference,...overlays,...foreground]) { geometry.dispose(); material.dispose(); } });
   const [edge,lip]=['Glass shoreline','Glass shoreline lip'].map(sheet=>glass.overlays.find(({name})=>name===sheet)),{uniforms}=edge.material,[mirror]=glass.foreground;
   openings.set(edge,glass.overlays.find(({name})=>name==='Glass opening'));
   return (eye=seat)=>{

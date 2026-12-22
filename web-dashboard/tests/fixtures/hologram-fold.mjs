@@ -2,6 +2,15 @@ import * as THREE from 'three';
 import { createWorld } from '../../hologram/stage.js';
 import { defaults } from '../../hologram/projection.js';
 
+export function until(t,thing,end) {
+  const held=[thing,end];
+  t.after(()=>{
+    const [last,finish]=held.splice(0);
+    finish(last);
+  });
+  return thing;
+}
+
 export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={}) {
   const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:104,bottom:748};
   let scene,passes,bounds,rig,presented;
@@ -18,7 +27,7 @@ export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={}) {
     surround(_,views,config,size,visible){rig=visible;bounds=visible?.points;},
     draw(){},reflect(){},present(...asked){presented=asked;},dispose(){},
   });
-  t.after(()=>stage.dispose());
+  until(t,stage,made=>made.dispose());
   stage.resize();
   stage.set(chart,chart.items[chosen].id,finish,true,'entry');
   const config={...defaults,mode:'duo',auto:true,tabletop:true,...dimensions};
