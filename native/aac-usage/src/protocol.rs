@@ -4,7 +4,7 @@ use crate::prior::{CompactHash, PriorPrint, PriorState, RawFingerprints, Settled
 use crate::read;
 use crate::util::{self, Print, ReadProgress};
 use base64::{Engine as _, engine::general_purpose::STANDARD_NO_PAD};
-use serde::de::{self, Deserializer, MapAccess, Visitor};
+use serde::de::{self, DeserializeSeed, Deserializer, MapAccess, Visitor};
 use serde::ser::SerializeMap;
 use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Map, Value, json};
@@ -67,16 +67,23 @@ fn pack_grok_atomic(data: &[u8], cap: usize) -> Option<Vec<u8>> {
         return None;
     }
     let packed = zstd::bulk::compress(data, 1).ok()?;
-    let encoded = STANDARD_NO_PAD.encode(packed);
-    let wrapper = json!({
-        "version": VERSION,
-        "truncated": true,
-        "kinds": {"grok": {"state": "pending", "fingerprints": {}}},
-        "rows": [],
-        "srows": [],
-        "grokAtomic": encoded,
-    });
-    serde_json::to_vec(&wrapper).ok().filter(|bytes| bytes.len() <= cap)
+    let encoded_len = base64::encoded_len(packed.len(), false)?;
+    let prefix = format!(
+        r#"{{"version":{VERSION},"truncated":true,"kinds":{{"grok":{{"state":"pending","fingerprints":{{}}}}}},"rows":[],"srows":[],"grokAtomic":""#
+    );
+    const SUFFIX: &[u8] = br#""}"#;
+    let total = prefix.len().checked_add(encoded_len)?.checked_add(SUFFIX.len())?;
+    if total > cap {
+        return None;
+    }
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(prefix.as_bytes());
+    let start = out.len();
+    out.resize(start + encoded_len, 0);
+    let written = STANDARD_NO_PAD.encode_slice(&packed, &mut out[start..]).ok()?;
+    out.truncate(start + written);
+    out.extend_from_slice(SUFFIX);
+    Some(out)
 }
 
 #[derive(Clone)]
@@ -1061,18 +1068,39 @@ struct AtomicWrapper<'a> {
     grok_atomic: Option<std::borrow::Cow<'a, str>>,
 }
 
+enum Applied {
+    Plain,
+    Packed(Vec<u8>),
+    CorruptPacked,
+}
+
 impl<'a> Delivered<'a> {
     fn of(bytes: &'a [u8]) -> Self {
         serde_json::from_slice(bytes).unwrap_or_default()
     }
 
-    fn applied(bytes: &[u8]) -> Option<Vec<u8>> {
+    fn applied_state(bytes: &[u8]) -> Applied {
         const KEY: &[u8] = b"\"grokAtomic\"";
         if !bytes.windows(KEY.len()).any(|window| window == KEY) {
-            return None;
+            return Applied::Plain;
         }
-        let wrapper: AtomicWrapper<'_> = serde_json::from_slice(bytes).ok()?;
-        unpack_grok_atomic(&wrapper.grok_atomic?)
+        let Ok(wrapper) = serde_json::from_slice::<AtomicWrapper<'_>>(bytes) else {
+            return Applied::CorruptPacked;
+        };
+        let Some(encoded) = wrapper.grok_atomic else {
+            return Applied::Plain;
+        };
+        match unpack_grok_atomic(&encoded) {
+            Some(inner) => Applied::Packed(inner),
+            None => Applied::CorruptPacked,
+        }
+    }
+
+    fn applied(bytes: &[u8]) -> Option<Vec<u8>> {
+        match Self::applied_state(bytes) {
+            Applied::Packed(inner) => Some(inner),
+            Applied::Plain | Applied::CorruptPacked => None,
+        }
     }
 
     fn carries(&self, kind: &str, key: &str) -> bool {
@@ -2254,11 +2282,12 @@ impl ScanAnswer {
     }
 
     fn bounded_bytes(mut self, cap: usize, evidence: Option<crate::evidence::Plan>) -> Vec<u8> {
+        let kinds: Vec<String> = self.kinds.iter().map(|(kind, _)| kind.clone()).collect();
         let commits = std::mem::take(&mut self.ledger_commits);
         let mut bytes = self.page_bytes(cap);
         let omitted = self.omitted_quiet_confirmations();
         drop(self);
-        commit_delivered(&mut bytes, commits, evidence, &omitted, Some(cap));
+        commit_delivered(&mut bytes, &kinds, commits, evidence, &omitted, Some(cap));
         bytes
     }
 
@@ -2477,20 +2506,8 @@ impl ScanAnswer {
         {
             return packed;
         }
-        let encode = |answer: &Self| encoded(answer);
-        self.truncated = true;
-        for (_, data) in &mut self.kinds {
-            *data = KindAnswer::pending();
-        }
-        self.rows.clear();
-        self.srows.clear();
-        self.sessions.clear();
-        self.messages.clear();
-        self.messages_limit = None;
-        self.messages_wanted = false;
-        self.messages_cut = false;
-        self.discovery = json!({"kinds": {}});
-        let page = encode(self);
+        let kinds: Vec<String> = self.kinds.iter().map(|(kind, _)| kind.clone()).collect();
+        let page = encoded(&pending_scan_answer(&kinds, self.tombstones));
         if page.len() <= cap { page } else { fallback }
     }
 
@@ -4071,81 +4088,197 @@ pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
     serde_json::from_slice(&scan_persistent_owned_bytes(request.clone(), home, env)).unwrap_or(Value::Null)
 }
 
-fn strip_failed_recorded(bytes: &mut Vec<u8>, failed: &[(String, String)], cap: Option<usize>) {
-    if failed.is_empty() {
-        return;
-    }
-    let strip = |raw: &[u8]| -> Option<Vec<u8>> {
-        let mut value: Value = serde_json::from_slice(raw).ok()?;
-        let kinds = value.get_mut("kinds")?.as_object_mut()?;
-        let mut changed = false;
-        for (kind, filekey) in failed {
-            if let Some(print) = kinds
-                .get_mut(kind)
-                .and_then(|entry| entry.get_mut("fingerprints"))
-                .and_then(|prints| prints.get_mut(filekey))
-                .and_then(Value::as_object_mut)
-                && print.shift_remove("recorded").is_some()
-            {
-                changed = true;
+#[derive(Deserialize)]
+struct RawKindsRoot<'a> {
+    #[serde(borrow)]
+    kinds: &'a serde_json::value::RawValue,
+}
+
+#[derive(Deserialize)]
+struct RawFingerprintsKind<'a> {
+    #[serde(borrow, default)]
+    fingerprints: Option<&'a serde_json::value::RawValue>,
+}
+
+struct OrderedRawFields<'a>(Vec<(std::borrow::Cow<'a, str>, &'a serde_json::value::RawValue)>);
+
+impl<'de: 'a, 'a> Deserialize<'de> for OrderedRawFields<'a> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct FieldsVisitor;
+        impl<'de> Visitor<'de> for FieldsVisitor {
+            type Value = OrderedRawFields<'de>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON object")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                let mut fields = Vec::new();
+                while let Some((key, val)) =
+                    map.next_entry::<std::borrow::Cow<'de, str>, &'de serde_json::value::RawValue>()?
+                {
+                    fields.push((key, val));
+                }
+                Ok(OrderedRawFields(fields))
             }
         }
-        changed.then(|| serde_json::to_vec(&value).ok()).flatten()
-    };
-    if let Some(inner) = Delivered::applied(bytes) {
-        if let Some(patched) = strip(&inner)
-            && let Some(wrapped) = pack_grok_atomic(&patched, cap.unwrap_or(usize::MAX))
-        {
-            *bytes = wrapped;
+        deserializer.deserialize_map(FieldsVisitor)
+    }
+}
+
+struct FingerprintsRemovalSeed<'a, 'b> {
+    bytes_base: usize,
+    bytes_len: usize,
+    keys: &'b HashSet<&'b str>,
+    removals: &'b mut Vec<(usize, usize)>,
+    _marker: std::marker::PhantomData<&'a ()>,
+}
+
+impl<'de: 'a, 'a, 'b> de::DeserializeSeed<'de> for FingerprintsRemovalSeed<'a, 'b> {
+    type Value = ();
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        struct FingerprintsVisitor<'a, 'b> {
+            bytes_base: usize,
+            bytes_len: usize,
+            keys: &'b HashSet<&'b str>,
+            removals: &'b mut Vec<(usize, usize)>,
+            _marker: std::marker::PhantomData<&'a ()>,
         }
-    } else if let Some(patched) = strip(bytes)
-        && cap.is_none_or(|limit| patched.len() <= limit)
+        impl<'de: 'a, 'a, 'b> Visitor<'de> for FingerprintsVisitor<'a, 'b> {
+            type Value = ();
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a fingerprints map")
+            }
+            fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+                while let Some(filekey) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+                    if self.keys.contains(filekey.as_ref()) {
+                        let print_raw: &'de serde_json::value::RawValue = map.next_value()?;
+                        collect_print_recorded_removals(
+                            self.bytes_base,
+                            self.bytes_len,
+                            print_raw.get(),
+                            self.removals,
+                        )
+                        .map_err(|()| de::Error::custom("invalid print"))?;
+                    } else {
+                        let _: de::IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(())
+            }
+        }
+        deserializer.deserialize_map(FingerprintsVisitor {
+            bytes_base: self.bytes_base,
+            bytes_len: self.bytes_len,
+            keys: self.keys,
+            removals: self.removals,
+            _marker: self._marker,
+        })
+    }
+}
+
+fn collect_print_recorded_removals(
+    bytes_base: usize,
+    bytes_len: usize,
+    print_text: &str,
+    removals: &mut Vec<(usize, usize)>,
+) -> Result<(), ()> {
+    if !print_text.starts_with('{') {
+        return Ok(());
+    }
+    let print_ptr = print_text.as_ptr() as usize;
+    let print_base = print_ptr.checked_sub(bytes_base).ok_or(())?;
+    let print_bytes = print_text.as_bytes();
+    if print_base
+        .checked_add(print_bytes.len())
+        .is_none_or(|end| end > bytes_len)
     {
-        *bytes = patched;
+        return Err(());
     }
+    let OrderedRawFields(fields) = serde_json::from_str(print_text).map_err(|_| ())?;
+    let mut kept_before = false;
+    let mut prev_end = 0usize;
+    let mut prev_after_comma = 1usize;
+    for (idx, (key, val)) in fields.iter().enumerate() {
+        let val_start = (val.get().as_ptr() as usize).checked_sub(print_ptr).ok_or(())?;
+        let val_end = val_start.checked_add(val.get().len()).ok_or(())?;
+        if val_end > print_bytes.len() {
+            return Err(());
+        }
+        if key == "recorded" {
+            if kept_before {
+                removals.push((print_base + prev_end, print_base + val_end));
+            } else if idx + 1 < fields.len() {
+                let comma_rel = print_bytes[val_end..].iter().position(|&b| b == b',').ok_or(())?;
+                let after_comma = val_end + comma_rel + 1;
+                removals.push((print_base + prev_after_comma, print_base + after_comma));
+                prev_after_comma = after_comma;
+            } else {
+                let close_rel = print_bytes[val_end..].iter().position(|&b| b == b'}').ok_or(())?;
+                removals.push((print_base + prev_after_comma, print_base + val_end + close_rel));
+            }
+        } else {
+            kept_before = true;
+        }
+        prev_end = val_end;
+    }
+    Ok(())
 }
 
-fn commit_delivered(
-    bytes: &mut Vec<u8>,
-    commits: Vec<crate::ledger::CheckedCommit>,
-    evidence: Option<crate::evidence::Plan>,
-    omitted: &HashMap<String, HashSet<String>>,
-    cap: Option<usize>,
-) {
-    if commits.is_empty() && evidence.is_none() {
-        return;
+fn strip_recorded_in_place(bytes: &mut Vec<u8>, failed: &HashMap<&str, HashSet<&str>>) -> Result<bool, ()> {
+    let mut removals: Vec<(usize, usize)> = Vec::new();
+    {
+        let bytes_base = bytes.as_ptr() as usize;
+        let bytes_len = bytes.len();
+        let root: RawKindsRoot<'_> = serde_json::from_slice(bytes).map_err(|_| ())?;
+        let kinds_map: HashMap<std::borrow::Cow<'_, str>, &serde_json::value::RawValue> =
+            serde_json::from_str(root.kinds.get()).map_err(|_| ())?;
+        for (kind, keys) in failed {
+            let Some(kind_raw) = kinds_map.get(*kind) else {
+                continue;
+            };
+            let kind_obj: RawFingerprintsKind<'_> = serde_json::from_str(kind_raw.get()).map_err(|_| ())?;
+            let Some(fp_raw) = kind_obj.fingerprints else {
+                continue;
+            };
+            let mut de = serde_json::Deserializer::from_str(fp_raw.get());
+            FingerprintsRemovalSeed {
+                bytes_base,
+                bytes_len,
+                keys,
+                removals: &mut removals,
+                _marker: std::marker::PhantomData,
+            }
+            .deserialize(&mut de)
+            .map_err(|_| ())?;
+            de.end().map_err(|_| ())?;
+        }
     }
-    let atomic = Delivered::applied(bytes);
-    let delivered = Delivered::of(atomic.as_deref().unwrap_or(bytes));
-    for commit in commits {
-        commit.commit(|kind, key| delivered.carries(kind, key));
+    if removals.is_empty() {
+        return Ok(false);
     }
-    let Some(evidence) = evidence else {
-        return;
-    };
-    let report = evidence.commit(|kind, key| {
-        delivered.carries_rows(kind)
-            && (delivered.carries(kind, key) || omitted.get(kind).is_some_and(|keys| keys.contains(key)))
-    });
-    drop(delivered);
-    drop(atomic);
-    strip_failed_recorded(bytes, &report.failed, cap);
+    removals.sort_unstable_by_key(|&(start, _)| start);
+    let mut write = 0usize;
+    let mut read = 0usize;
+    for (start, end) in removals {
+        if start < read || end < start || end > bytes.len() {
+            return Err(());
+        }
+        if write != read {
+            bytes.copy_within(read..start, write);
+        }
+        write += start - read;
+        read = end;
+    }
+    let len = bytes.len();
+    if write != read {
+        bytes.copy_within(read..len, write);
+    }
+    write += len - read;
+    bytes.truncate(write);
+    Ok(true)
 }
 
-pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
-    let index = persistent_index(home, env);
-    let (mut answer, evidence) = scan_with_evidence(request, home, env, Some(&index), None);
-    let commits = std::mem::take(&mut answer.ledger_commits);
-    let mut answer = answer.uncapped();
-    let mut bytes = encoded(&answer);
-    let omitted = answer.omitted_quiet_confirmations();
-    drop(answer);
-    commit_delivered(&mut bytes, commits, evidence, &omitted, None);
-    bytes
-}
-
-fn min_bounded_frame_bytes(kinds: &[String]) -> usize {
-    let answer = ScanAnswer {
+fn pending_scan_answer(kinds: &[String], tombstones: bool) -> ScanAnswer {
+    ScanAnswer {
         truncated: true,
         discovery_truncated: false,
         kinds: kinds.iter().map(|kind| (kind.clone(), KindAnswer::pending())).collect(),
@@ -4162,9 +4295,150 @@ fn min_bounded_frame_bytes(kinds: &[String]) -> usize {
         devin_cut_plan: None,
         grok_moves: Vec::new(),
         ledger_commits: Vec::new(),
-        tombstones: true,
+        tombstones,
+    }
+}
+
+fn pending_answer(kinds: &[String], failed: &[(String, String)]) -> Vec<u8> {
+    let mut owned: Vec<String> = Vec::new();
+    let list: &[String] = if !kinds.is_empty() {
+        kinds
+    } else {
+        let mut seen = HashSet::new();
+        for (kind, _) in failed {
+            if seen.insert(kind.as_str()) {
+                owned.push(kind.clone());
+            }
+        }
+        &owned
     };
-    json_size(&answer)
+    encoded(&pending_scan_answer(list, true))
+}
+
+fn strip_failed_recorded_with(
+    bytes: &mut Vec<u8>,
+    atomic: Applied,
+    kinds: &[String],
+    failed: &[(String, String)],
+    cap: Option<usize>,
+) -> bool {
+    if failed.is_empty() {
+        return true;
+    }
+    let mut failed_by_kind: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (kind, filekey) in failed {
+        failed_by_kind
+            .entry(kind.as_str())
+            .or_default()
+            .insert(filekey.as_str());
+    }
+    match atomic {
+        Applied::Plain => match strip_recorded_in_place(bytes, &failed_by_kind) {
+            Ok(_) if cap.is_none_or(|limit| bytes.len() <= limit) => true,
+            _ => {
+                *bytes = pending_answer(kinds, failed);
+                false
+            }
+        },
+        Applied::Packed(mut inner) => match strip_recorded_in_place(&mut inner, &failed_by_kind) {
+            Ok(false) if cap.is_none_or(|limit| bytes.len() <= limit) => true,
+            Ok(true) => {
+                *bytes = Vec::new();
+                let limit = cap.unwrap_or(usize::MAX);
+                if let Some(wrapped) = pack_grok_atomic(&inner, limit) {
+                    *bytes = wrapped;
+                    true
+                } else if cap.is_none_or(|limit| inner.len() <= limit) {
+                    *bytes = inner;
+                    true
+                } else {
+                    drop(inner);
+                    *bytes = pending_answer(kinds, failed);
+                    false
+                }
+            }
+            _ => {
+                drop(inner);
+                *bytes = pending_answer(kinds, failed);
+                false
+            }
+        },
+        Applied::CorruptPacked => {
+            *bytes = pending_answer(kinds, failed);
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+fn strip_failed_recorded(bytes: &mut Vec<u8>, failed: &[(String, String)], cap: Option<usize>) {
+    if failed.is_empty() {
+        return;
+    }
+    let atomic = Delivered::applied_state(bytes);
+    let _ = strip_failed_recorded_with(bytes, atomic, &[], failed, cap);
+}
+
+fn commit_delivered(
+    bytes: &mut Vec<u8>,
+    kinds: &[String],
+    commits: Vec<crate::ledger::CheckedCommit>,
+    evidence: Option<crate::evidence::Plan>,
+    omitted: &HashMap<String, HashSet<String>>,
+    cap: Option<usize>,
+) {
+    if commits.is_empty() && evidence.is_none() {
+        return;
+    }
+    let atomic = Delivered::applied_state(bytes);
+    let inner = match &atomic {
+        Applied::Packed(data) => Some(data.as_slice()),
+        Applied::Plain | Applied::CorruptPacked => None,
+    };
+    let delivered = Delivered::of(inner.unwrap_or(bytes));
+    let failed = match evidence {
+        Some(evidence) => {
+            evidence
+                .commit(|kind, key| {
+                    delivered.carries_rows(kind)
+                        && (delivered.carries(kind, key) || omitted.get(kind).is_some_and(|keys| keys.contains(key)))
+                })
+                .failed
+        }
+        None => Vec::new(),
+    };
+    if failed.is_empty() {
+        for commit in commits {
+            commit.commit(|kind, key| delivered.carries(kind, key));
+        }
+        return;
+    }
+    drop(delivered);
+    let kept = strip_failed_recorded_with(bytes, atomic, kinds, &failed, cap);
+    if kept && !commits.is_empty() {
+        let atomic = Delivered::applied(bytes);
+        let delivered = Delivered::of(atomic.as_deref().unwrap_or(bytes));
+        for commit in commits {
+            commit.commit(|kind, key| delivered.carries(kind, key));
+        }
+    }
+}
+
+pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
+    let index = persistent_index(home, env);
+    let (mut answer, evidence) = scan_with_evidence(request, home, env, Some(&index), None);
+    let kinds: Vec<String> = answer.kinds.iter().map(|(kind, _)| kind.clone()).collect();
+    let commits = std::mem::take(&mut answer.ledger_commits);
+    let mut answer = answer.uncapped();
+    let mut bytes = encoded(&answer);
+    let omitted = answer.omitted_quiet_confirmations();
+    drop(answer);
+    commit_delivered(&mut bytes, &kinds, commits, evidence, &omitted, None);
+    bytes
+}
+
+fn min_bounded_frame_bytes(kinds: &[String]) -> usize {
+    json_size(&pending_scan_answer(kinds, true))
 }
 
 pub fn scan_persistent_bounded_bytes(request: Request, home: &Path, env: &Env, cap: usize) -> Vec<u8> {
@@ -7303,5 +7577,159 @@ mod g2_invariant_and_picker_tests {
         }
         assert_eq!(rec_count("claude"), claude_count);
         assert_eq!(rec_count("omp"), omp_count);
+    }
+
+    #[test]
+    fn strip_failed_recorded_edits_byte_exact_and_keeps_healthy_unchanged() {
+        let base = json!({
+            "version": VERSION,
+            "truncated": false,
+            "discoveryTruncated": false,
+            "kinds": {
+                "claude": {
+                    "state": "ok",
+                    "fingerprints": {
+                        "k1": {"size": 10, "mtimeMs": 100, "head": "h1", "tail": "t1", "recorded": true},
+                        "k2": {"size": 20, "mtimeMs": 200, "head": "h2", "tail": "t2", "recorded": true},
+                        "k3": {"recorded": true, "size": 30},
+                        "k4": {"recorded": true}
+                    }
+                },
+                "omp": {
+                    "state": "ok",
+                    "fingerprints": {
+                        "o1": {"size": 40, "recorded": true, "mtimeMs": 400}
+                    }
+                }
+            },
+            "rows": [{"h": "2026-12-22 00:00", "k": "claude", "f": "k1", "m": "m", "i": 10, "o": 1, "cr": 0, "cw": 0, "c": 0.0, "e": 1}],
+            "srows": [],
+            "discovery": {"kinds": {}},
+            "reader": version_json(),
+            "sessions": {}
+        });
+        let original = serde_json::to_vec(&base).unwrap();
+
+        let mut healthy = original.clone();
+        strip_failed_recorded(&mut healthy, &[], Some(original.len()));
+        assert_eq!(healthy, original, "healthy answer must stay unchanged to the byte");
+
+        let mut stripped = original.clone();
+        let failed = vec![
+            ("claude".to_string(), "k1".to_string()),
+            ("claude".to_string(), "k3".to_string()),
+            ("claude".to_string(), "k4".to_string()),
+            ("omp".to_string(), "o1".to_string()),
+        ];
+        strip_failed_recorded(&mut stripped, &failed, Some(original.len()));
+        let expected = serde_json::to_vec(&json!({
+            "version": VERSION,
+            "truncated": false,
+            "discoveryTruncated": false,
+            "kinds": {
+                "claude": {
+                    "state": "ok",
+                    "fingerprints": {
+                        "k1": {"size": 10, "mtimeMs": 100, "head": "h1", "tail": "t1"},
+                        "k2": {"size": 20, "mtimeMs": 200, "head": "h2", "tail": "t2", "recorded": true},
+                        "k3": {"size": 30},
+                        "k4": {}
+                    }
+                },
+                "omp": {
+                    "state": "ok",
+                    "fingerprints": {
+                        "o1": {"size": 40, "mtimeMs": 400}
+                    }
+                }
+            },
+            "rows": [{"h": "2026-12-22 00:00", "k": "claude", "f": "k1", "m": "m", "i": 10, "o": 1, "cr": 0, "cw": 0, "c": 0.0, "e": 1}],
+            "srows": [],
+            "discovery": {"kinds": {}},
+            "reader": version_json(),
+            "sessions": {}
+        }))
+        .unwrap();
+        assert_eq!(
+            stripped, expected,
+            "stripped answer must equal healthy answer minus failed marks byte for byte"
+        );
+    }
+
+    #[test]
+    fn strip_failed_recorded_never_leaves_false_mark_on_corrupt_json_or_tight_packed_grok() {
+        let mut inner_prints = Map::new();
+        for i in 0..80 {
+            inner_prints.insert(
+                format!("{i:064x}"),
+                json!({
+                    "size": 100 + i,
+                    "mtimeMs": 1_795_000_000_000i64 + i,
+                    "head": format!("{i:064x}"),
+                    "tail": format!("{:064x}", i + 1000),
+                    "recorded": true
+                }),
+            );
+        }
+        let inner_json = json!({
+            "version": VERSION,
+            "truncated": false,
+            "discoveryTruncated": false,
+            "kinds": {"grok": {"state": "ok", "fingerprints": inner_prints}},
+            "rows": [],
+            "srows": [],
+            "discovery": {"kinds": {}},
+            "reader": version_json(),
+            "sessions": {}
+        });
+        let inner_bytes = serde_json::to_vec(&inner_json).unwrap();
+        let failed = vec![("grok".to_string(), format!("{:064x}", 17))];
+
+        let mut packed = pack_grok_atomic(&inner_bytes, usize::MAX).expect("pack grok");
+        let generous_cap = packed.len() + 1024;
+        strip_failed_recorded(&mut packed, &failed, Some(generous_cap));
+        assert!(packed.len() <= generous_cap);
+        let unpacked = Delivered::applied(&packed).expect("repacked grokAtomic");
+        let mut expected_inner = inner_json.clone();
+        expected_inner["kinds"]["grok"]["fingerprints"][&failed[0].1]
+            .as_object_mut()
+            .unwrap()
+            .shift_remove("recorded");
+        assert_eq!(
+            unpacked,
+            serde_json::to_vec(&expected_inner).unwrap(),
+            "packed grok inner must equal healthy inner minus failed mark byte for byte"
+        );
+
+        let mut tight_packed = pack_grok_atomic(&inner_bytes, usize::MAX).expect("pack grok");
+        let tight_cap = min_bounded_frame_bytes(&["grok".to_string()]);
+        assert!(tight_packed.len() > tight_cap);
+        strip_failed_recorded(&mut tight_packed, &failed, Some(tight_cap));
+        assert!(
+            tight_packed.len() <= tight_cap,
+            "tight packed fallback must respect cap ({} > {tight_cap})",
+            tight_packed.len()
+        );
+        assert!(
+            !String::from_utf8_lossy(&tight_packed).contains("\"recorded\""),
+            "tight packed fallback must not leave any recorded mark"
+        );
+        assert!(
+            Delivered::applied(&tight_packed).is_none(),
+            "tight packed fallback must not leave stale grokAtomic carrying false recorded mark"
+        );
+        let fallback_val: Value = serde_json::from_slice(&tight_packed).expect("valid pending fallback json");
+        assert_eq!(fallback_val["truncated"], true);
+        assert_eq!(fallback_val["kinds"]["grok"]["state"], "pending");
+
+        let mut corrupt = br#"{"kinds":{"omp":{"fingerprints":{"k1":{"recorded":true"#.to_vec();
+        strip_failed_recorded(&mut corrupt, &[("omp".to_string(), "k1".to_string())], Some(4096));
+        assert!(
+            !String::from_utf8_lossy(&corrupt).contains("\"recorded\""),
+            "corrupt JSON must never be delivered with a recorded mark"
+        );
+        let parsed: Value = serde_json::from_slice(&corrupt).expect("corrupt fallback must be valid pending JSON");
+        assert_eq!(parsed["truncated"], true);
+        assert_eq!(parsed["kinds"]["omp"]["state"], "pending");
     }
 }

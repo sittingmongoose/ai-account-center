@@ -399,3 +399,220 @@ fn a_lost_recorded_mark_re_reads_once_without_sealing_and_then_seals_the_same_fo
     assert_eq!(sealed_folders(ccs.path()), 4, "next pass seals the same four folders");
     assert_eq!(without_recorded(&settled), plain1);
 }
+
+#[test]
+fn sealed_folders_backfill_records_for_all_sealing_tools_and_skip_recorded_neighbors() {
+    let slot = NOW / SLOT_MS;
+    let cutoff = NOW - 3 * 86_400_000;
+    let min_date = NOW - 31 * 86_400_000;
+    let age = |path: &Path| {
+        OpenOptions::new()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(OLD as u64))
+            .unwrap();
+    };
+    let scan_kind = |kind: &str, home: &Path, ccs: &Path, previous: Option<&Value>| {
+        let mut prints = json!({"_store": {"settledBefore": {kind: cutoff}, "settledSlot": slot}});
+        if let Some(previous) = previous {
+            prints[kind] = previous["kinds"][kind]["fingerprints"].clone();
+        }
+        let input = json!({
+            "kinds": [kind],
+            "minDateMs": min_date,
+            "messages": false,
+            "cwd": false,
+            "fingerprints": prints,
+        });
+        let request = protocol::parse_request(input.to_string().as_bytes()).unwrap();
+        let env: Env = [("CCS_HOME".to_string(), ccs.to_string_lossy().into_owned())]
+            .into_iter()
+            .collect();
+        protocol::scan_persistent(&request, home, &env)
+    };
+    let rec_files = |kind: &str, ccs: &Path| {
+        let dir = ccs.join("analytics-records-v1").join(aac_usage::kind_folder(kind));
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".rec"))
+            .count()
+    };
+
+    for kind in ["claude", "codex", "omp", "muse"] {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let mut folder0_path_keys = Vec::new();
+        for folder in 0..2u64 {
+            for item in 0..2u64 {
+                let path = match kind {
+                    "claude" => {
+                        let p = transcript_path(home.path(), folder, item);
+                        transcript(&p, &format!("c{folder}s{item}"), 1);
+                        p
+                    }
+                    "codex" => {
+                        let day = 10 + folder;
+                        let id = format!("00000000-0000-4000-8000-{folder:04}{item:08}");
+                        let dir = home.path().join(format!(".codex/sessions/2026/11/{day:02}"));
+                        fs::create_dir_all(&dir).unwrap();
+                        let p = dir.join(format!("rollout-2026-11-{day:02}T00-00-00-{id}.jsonl"));
+                        let stamp = aac_usage::util::iso_from_ms(OLD);
+                        let lines = [
+                            json!({"timestamp": stamp, "type": "session_meta",
+                                "payload": {"id": id, "model_provider": "openai", "cwd": "/home/u/p"}}),
+                            json!({"timestamp": stamp, "type": "turn_context",
+                                "payload": {"model": "gpt-6.1-sol"}}),
+                            json!({"timestamp": stamp, "type": "event_msg",
+                                "payload": {"type": "token_count", "info": {
+                                    "total_token_usage": {"input_tokens": 100 + item, "cached_input_tokens": 0, "output_tokens": 1},
+                                    "last_token_usage": {"input_tokens": 100 + item, "cached_input_tokens": 0, "output_tokens": 1}}}}),
+                        ];
+                        let body: String = lines.iter().map(|line| line.to_string() + "\n").collect();
+                        fs::write(&p, body).unwrap();
+                        age(&p);
+                        p
+                    }
+                    "omp" => {
+                        let dir = home.path().join(format!(".omp/agent/sessions/proj-{folder}"));
+                        fs::create_dir_all(&dir).unwrap();
+                        let p = dir.join(format!("2026-11-10T00-00-00_s{folder}_{item}.jsonl"));
+                        let line = json!({
+                            "type": "message",
+                            "id": format!("om-{folder}-{item}"),
+                            "timestamp": OLD,
+                            "message": {
+                                "role": "assistant",
+                                "model": "fixture-model",
+                                "usage": {"input": 100 + item, "output": 1, "cacheRead": 0, "cacheWrite": 0}
+                            }
+                        })
+                        .to_string()
+                            + "\n";
+                        fs::write(&p, line).unwrap();
+                        age(&p);
+                        p
+                    }
+                    "muse" => {
+                        let dir = home
+                            .path()
+                            .join(format!(".local/share/muse/sessions/group-{folder}-{item}"));
+                        fs::create_dir_all(&dir).unwrap();
+                        let p = dir.join("session.jsonl");
+                        let line = json!({
+                            "recorded_at": OLD,
+                            "payload": {"event": {
+                                "kind": "model_completed",
+                                "model": "fixture-model",
+                                "usage": {
+                                    "input_tokens": 100 + folder * 10 + item,
+                                    "output_tokens": 1,
+                                    "cache_read_tokens": 0,
+                                    "cache_write_tokens": 0
+                                }
+                            }}
+                        })
+                        .to_string()
+                            + "\n";
+                        fs::write(&p, line).unwrap();
+                        age(&p);
+                        p
+                    }
+                    _ => unreachable!(),
+                };
+                if folder == 0 {
+                    folder0_path_keys.push(aac_usage::util::filekey(kind, &aac_usage::util::realpath(&path)));
+                }
+            }
+        }
+
+        let pass0 = scan_kind(kind, home.path(), ccs.path(), None);
+        assert_eq!(rec_files(kind, ccs.path()), 4, "{kind}: initial records");
+        let folder0_keys: Vec<String> = pass0["kinds"][kind]["fingerprints"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(k, p)| {
+                folder0_path_keys
+                    .iter()
+                    .any(|pk| k.as_str() == pk || p.get("pathKey").and_then(Value::as_str) == Some(pk.as_str()))
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        assert_eq!(folder0_keys.len(), 2, "{kind}: expected 2 keys in folder 0");
+        let total_sealed = if kind == "muse" { 4 } else { 2 };
+        let opened_for_f0 = if kind == "muse" { 2 } else { 1 };
+        let pass1 = scan_kind(kind, home.path(), ccs.path(), Some(&pass0));
+        assert_eq!(
+            sealed_folders(ccs.path()),
+            total_sealed,
+            "{kind}: all old folders sealed"
+        );
+
+        fsx::reset_listings();
+        let steady = scan_kind(kind, home.path(), ccs.path(), Some(&pass1));
+        let settled_listings = fsx::listings();
+        assert_eq!(total_input(&steady), 0, "{kind}: steady emits no rows");
+
+        let mut unrecorded_prior = steady.clone();
+        let kind_dir = ccs
+            .path()
+            .join("analytics-records-v1")
+            .join(aac_usage::kind_folder(kind));
+        for key in &folder0_keys {
+            let print = unrecorded_prior["kinds"][kind]["fingerprints"][key]
+                .as_object_mut()
+                .unwrap_or_else(|| panic!("{kind}: missing key {key}"));
+            assert_eq!(print.remove("recorded"), Some(json!(true)));
+            let rec = kind_dir.join(format!("{key}.rec"));
+            fs::remove_file(&rec).unwrap();
+        }
+        assert_eq!(rec_files(kind, ccs.path()), 2);
+        assert_eq!(sealed_folders(ccs.path()), total_sealed);
+
+        fsx::reset_listings();
+        let upgraded = scan_kind(kind, home.path(), ccs.path(), Some(&unrecorded_prior));
+        let upgrade_listings = fsx::listings();
+        assert_eq!(total_input(&upgraded), 0, "{kind}: backfill is evidence-only");
+        assert_eq!(
+            rec_files(kind, ccs.path()),
+            4,
+            "{kind}: sealed unrecorded folder must backfill every .rec"
+        );
+        for key in &folder0_keys {
+            assert_eq!(
+                upgraded["kinds"][kind]["fingerprints"][key]["recorded"], true,
+                "{kind}: backfilled file {key} must be marked recorded"
+            );
+        }
+        assert_eq!(
+            upgrade_listings,
+            settled_listings + opened_for_f0,
+            "{kind}: only the unrecorded sealed folder may be opened; recorded neighbor stays sealed ({upgrade_listings} vs {settled_listings})"
+        );
+        assert_eq!(
+            sealed_folders(ccs.path()),
+            total_sealed - opened_for_f0,
+            "{kind}: recorded neighbor folder remains sealed"
+        );
+
+        let resealed = scan_kind(kind, home.path(), ccs.path(), Some(&upgraded));
+        assert_eq!(total_input(&resealed), 0);
+        assert_eq!(
+            sealed_folders(ccs.path()),
+            total_sealed,
+            "{kind}: backfilled folder seals again on the next steady pass"
+        );
+
+        fsx::reset_listings();
+        let final_steady = scan_kind(kind, home.path(), ccs.path(), Some(&resealed));
+        let final_listings = fsx::listings();
+        assert_eq!(total_input(&final_steady), 0);
+        assert_eq!(
+            final_listings, settled_listings,
+            "{kind}: steady pass after re-sealing skips both folders without opening them"
+        );
+    }
+}

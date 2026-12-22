@@ -2987,3 +2987,185 @@ fn grown_file_under_blocked_records_folder_recovers_in_store_before_deletion() {
         "deleted grown file keeps all usage gained during the blocked pass"
     );
 }
+
+#[test]
+fn upgrade_from_sealed_462_folders_backfills_every_record_and_stays_ok_after_deletion() {
+    let older_h = -5 * 24;
+    for kind in ["claude", "codex", "omp", "muse"] {
+        let lab = Lab::of(kind);
+        let cutoff = (lab.now - 3 * DAY) as u64;
+        lab.settled_before.set(cutoff);
+        let old_ms = (lab.at + older_h * HOUR) as u64;
+        let age = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(path)
+                .expect("open old")
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(old_ms))
+                .expect("mtime");
+        };
+        let (recent, exp_in, exp_out, exp_ev) = match kind {
+            "claude" => {
+                let old_dir = lab.dir(".claude/projects/-work-old");
+                let new_dir = lab.dir(".claude/projects/-work-recent");
+                let old1 = old_dir.join("old-1.jsonl");
+                let old2 = old_dir.join("old-2.jsonl");
+                let recent = new_dir.join("recent.jsonl");
+                lab.write(&old1, &lab.claude("s-o1", "m-o1", 60, older_h));
+                lab.write(&old2, &lab.claude("s-o2", "m-o2", 70, older_h));
+                age(&old1);
+                age(&old2);
+                lab.write(&recent, &lab.claude("s-rec", "m-r1", 120, 0));
+                (recent, 250u64, 3u64, 3u64)
+            }
+            "codex" => {
+                let old_iso = lab.iso(older_h);
+                let old_folder = format!(
+                    ".codex/sessions/{}/{}/{}",
+                    &old_iso[0..4],
+                    &old_iso[5..7],
+                    &old_iso[8..10]
+                );
+                let old_stamp = old_iso[0..19].replace(':', "-");
+                let old_dir = lab.dir(&old_folder);
+                let old1 = old_dir.join(format!(
+                    "rollout-{old_stamp}-11111111-1111-1111-1111-111111111111.jsonl"
+                ));
+                let old2 = old_dir.join(format!(
+                    "rollout-{old_stamp}-22222222-2222-2222-2222-222222222222.jsonl"
+                ));
+                let recent = lab.codex_path("33333333-3333-3333-3333-333333333333");
+                lab.write(
+                    &old1,
+                    &lab.codex("11111111-1111-1111-1111-111111111111", &[(older_h, 60)]),
+                );
+                lab.write(
+                    &old2,
+                    &lab.codex("22222222-2222-2222-2222-222222222222", &[(older_h, 70)]),
+                );
+                age(&old1);
+                age(&old2);
+                lab.write(
+                    &recent,
+                    &lab.codex("33333333-3333-3333-3333-333333333333", &[(0, 120)]),
+                );
+                (recent, 250, 3, 3)
+            }
+            "omp" => {
+                let old_dir = lab.sessions("old-proj");
+                let new_dir = lab.sessions("recent-proj");
+                let old1 = old_dir.join("2026-12-15T10-00-00_o1.jsonl");
+                let old2 = old_dir.join("2026-12-15T11-00-00_o2.jsonl");
+                let recent = new_dir.join("2026-12-20T10-00-00_r1.jsonl");
+                lab.write(&old1, &lab.record(60, "o-1", 0, older_h));
+                lab.write(&old2, &lab.record(70, "o-2", 0, older_h));
+                age(&old1);
+                age(&old2);
+                lab.write(&recent, &lab.record(120, "r-1", 0, 0));
+                (recent, 250, 3, 3)
+            }
+            "muse" => {
+                let old1 = lab
+                    .dir(".local/share/muse/sessions/old-1")
+                    .join("session.jsonl");
+                let old2 = lab
+                    .dir(".local/share/muse/sessions/old-2")
+                    .join("session.jsonl");
+                let recent = lab
+                    .dir(".local/share/muse/sessions/recent")
+                    .join("session.jsonl");
+                lab.write(&old1, &lab.muse(60, older_h));
+                lab.write(&old2, &lab.muse(70, older_h));
+                age(&old1);
+                age(&old2);
+                lab.write(&recent, &lab.muse(120, 0));
+                (recent, 250, 3, 3)
+            }
+            _ => unreachable!(),
+        };
+
+        let seed = lab.scan(false);
+        assert_no_read_failures(&seed, kind, "462-seed");
+        assert_eq!(store_columns(&lab), (exp_in, exp_out, 0, 0, exp_ev));
+        assert!(!lab.records_dir().exists());
+
+        let seal_ccs = tempfile::tempdir().expect("seal ccs");
+        let slot = lab.now as u64 / aac_usage::collector::SETTLED_CHECK_MS;
+        let seal_env = aac_usage::discover::Env::from([
+            ("HOME".into(), lab.root.to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                seal_ccs.path().to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ]);
+        let mut prior_prints = Value::Null;
+        for _ in 0..2 {
+            let mut fp = json!({"_store": {"settledBefore": {kind: cutoff}, "settledSlot": slot}});
+            if !prior_prints.is_null() {
+                fp[kind] = prior_prints.clone();
+            }
+            let input = json!({
+                "kinds": [kind],
+                "minDateMs": lab.cutoff(),
+                "messages": true,
+                "cwd": false,
+                "fingerprints": fp,
+            });
+            let req = aac_usage::protocol::parse_request(input.to_string().as_bytes())
+                .expect("seal request");
+            let answer = aac_usage::protocol::scan_persistent(&req, &lab.root, &seal_env);
+            prior_prints = answer["kinds"][kind]["fingerprints"].clone();
+        }
+        let seal_src = seal_ccs.path().join("analytics-sealed-folders-v1");
+        let seal_doc: Value = serde_json::from_slice(&std::fs::read(&seal_src).expect("seal file"))
+            .expect("seal json");
+        assert!(
+            seal_doc["folders"]
+                .as_object()
+                .is_some_and(|folders| !folders.is_empty()),
+            "{kind}: expected at least one pre-upgrade sealed folder: {seal_doc}"
+        );
+        std::fs::create_dir_all(lab.root.join(".ccs")).expect("ccs dir");
+        std::fs::copy(&seal_src, lab.root.join(".ccs/analytics-sealed-folders-v1"))
+            .expect("copy seals");
+
+        let upgrade = lab.scan(true);
+        assert_no_read_failures(&upgrade, kind, "upgrade-from-sealed");
+        assert_eq!(upgrade["kinds"][kind]["state"], "ok", "{kind}: {upgrade}");
+        assert_ne!(
+            upgrade["kinds"][kind]["partial"], true,
+            "{kind}: upgrade must not stay partial: {upgrade}"
+        );
+        let rec_count = lab
+            .entries()
+            .iter()
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|n| n.to_string_lossy().ends_with(".rec"))
+            })
+            .count();
+        assert_eq!(
+            rec_count, 3,
+            "{kind}: every old sealed file and recent file must have its .rec after upgrade"
+        );
+        assert_eq!(store_columns(&lab), (exp_in, exp_out, 0, 0, exp_ev));
+
+        std::fs::remove_file(&recent).expect("delete recent");
+        let after_del = lab.scan(true);
+        assert_no_read_failures(&after_del, kind, "after-delete");
+        assert_eq!(
+            after_del["kinds"][kind]["state"], "ok",
+            "{kind}: tool must stay ok after deleting recent session: {after_del}"
+        );
+        assert_ne!(
+            after_del["kinds"][kind]["partial"], true,
+            "{kind}: deleting recent session must not leave tool scanning/partial: {after_del}"
+        );
+        assert_eq!(
+            store_columns(&lab),
+            (exp_in, exp_out, 0, 0, exp_ev),
+            "{kind}: totals must remain exact after deletion"
+        );
+    }
+}

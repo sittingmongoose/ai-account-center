@@ -151,7 +151,7 @@ fn build_home(home: &Path, shape: &Shape, now: i64) -> Vec<(PathBuf, String)> {
     active
 }
 
-fn run_agent(binary: &Path, home: &Path, frame: &[u8]) -> (Value, u64) {
+fn run_agent_raw(binary: &Path, home: &Path, frame: &[u8]) -> (Vec<u8>, u64) {
     let metric = home.join("agent-maxrss.txt");
     let mut child = std::process::Command::new("/usr/bin/time")
         .arg("-o")
@@ -195,6 +195,11 @@ fn run_agent(binary: &Path, home: &Path, frame: &[u8]) -> (Value, u64) {
         .trim()
         .parse()
         .unwrap();
+    (stdout, kib)
+}
+
+fn run_agent(binary: &Path, home: &Path, frame: &[u8]) -> (Value, u64) {
+    let (stdout, kib) = run_agent_raw(binary, home, frame);
     let event: Value = serde_json::from_slice(&stdout).expect("one result event");
     assert_eq!(event["type"], "result", "{event}");
     (event["value"].clone(), kib)
@@ -522,5 +527,158 @@ fn a_many_file_omp_cold_and_backfill_pass_peak() {
         mib(backfill_kib) <= max,
         "many-file omp backfill pass peak {:.1} MiB > {max} MiB",
         mib(backfill_kib)
+    );
+}
+
+#[test]
+#[ignore = "benchmark: run on purpose with a release aac-agent (see the module comment)"]
+fn a_near_cap_answer_with_failed_record_stays_inside_memory_budget() {
+    let files = knob("AAC_R4_M2_FILES", 5_300);
+    let binary = std::env::var_os("AAC_AGENT_BENCH_BIN")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_aac-agent")));
+    let home = tempfile::tempdir().unwrap();
+    let ccs = home.path().join(".ccs");
+    std::fs::create_dir_all(&ccs).unwrap();
+    let sessions = home.path().join(".omp/agent/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let at = ((now - DAY_MS) / 3_600_000) * 3_600_000;
+    for i in 0..files {
+        let at2 = at + 3_600_000;
+        let line1 = format!(
+            "{{\"type\":\"message\",\"id\":\"m-{i}-0\",\"timestamp\":{at},\"message\":{{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":\"xxxxxxxxxxxxxxxxxxxx\",\"usage\":{{\"input\":{},\"output\":20,\"cacheRead\":0,\"cacheWrite\":0}}}}}}\n",
+            100 + (i % 97)
+        );
+        let line2 = format!(
+            "{{\"type\":\"message\",\"id\":\"m-{i}-1\",\"timestamp\":{at2},\"message\":{{\"role\":\"assistant\",\"model\":\"claude-sonnet-4-6\",\"content\":\"yyyyyyyyyyyyyyyyyyyy\",\"usage\":{{\"input\":{},\"output\":15,\"cacheRead\":0,\"cacheWrite\":0}}}}}}\n",
+            50 + (i % 53)
+        );
+        std::fs::write(
+            sessions.join(format!("s{i:06}.jsonl")),
+            format!("{line1}{line2}"),
+        )
+        .unwrap();
+    }
+    let req = frame(json!({
+        "kinds": ["omp"],
+        "minDateMs": now - 31 * DAY_MS,
+        "presence": false,
+        "messages": true,
+        "cwd": false,
+        "deadlineMs": 100_000,
+        "fingerprints": {},
+    }));
+
+    let (healthy_raw, healthy_kib0) = run_agent_raw(&binary, home.path(), &req);
+    let healthy_event: Value = serde_json::from_slice(&healthy_raw).expect("healthy event");
+    assert_eq!(healthy_event["type"], "result", "{healthy_event}");
+    let healthy = &healthy_event["value"];
+    assert_eq!(healthy["kinds"]["omp"]["state"], "ok");
+    assert_ne!(healthy["kinds"]["omp"]["partial"], true);
+    let healthy_prints = healthy["kinds"]["omp"]["fingerprints"].as_object().unwrap();
+    assert_eq!(healthy_prints.len(), files);
+    assert!(
+        healthy_raw.len() > 6 * 1024 * 1024 && healthy_raw.len() <= 8 * 1024 * 1024 + 4096,
+        "expected near-cap answer around 7-8 MiB, got {} bytes",
+        healthy_raw.len()
+    );
+    let target_key = healthy_prints
+        .keys()
+        .nth(files / 2)
+        .expect("target key")
+        .clone();
+    drop(healthy_event);
+
+    let key_needle = format!("\"{target_key}\":{{");
+    let key_pos = String::from_utf8_lossy(&healthy_raw)
+        .find(&key_needle)
+        .expect("target key in healthy bytes");
+    let rec_needle = b",\"recorded\":true";
+    let rel_pos = healthy_raw[key_pos..]
+        .windows(rec_needle.len())
+        .position(|w| w == rec_needle)
+        .expect("recorded mark in target print");
+    let remove_at = key_pos + rel_pos;
+    let mut expected_raw = Vec::with_capacity(healthy_raw.len() - rec_needle.len());
+    expected_raw.extend_from_slice(&healthy_raw[..remove_at]);
+    expected_raw.extend_from_slice(&healthy_raw[remove_at + rec_needle.len()..]);
+
+    let kind_dir = ccs
+        .join("analytics-records-v1")
+        .join(aac_usage::kind_folder("omp"));
+    let mut healthy_samples = vec![healthy_kib0];
+    let mut failed_samples = Vec::with_capacity(3);
+    for round in 0..3 {
+        if round > 0 {
+            std::fs::remove_dir_all(&ccs).unwrap();
+            std::fs::create_dir_all(&ccs).unwrap();
+            let (neighbor_raw, h_kib) = run_agent_raw(&binary, home.path(), &req);
+            assert_eq!(
+                neighbor_raw, healthy_raw,
+                "healthy neighbor run must match byte for byte"
+            );
+            healthy_samples.push(h_kib);
+        }
+        std::fs::remove_dir_all(&ccs).unwrap();
+        std::fs::create_dir_all(kind_dir.join(format!("{target_key}.rec"))).unwrap();
+        let (failed_raw, f_kib) = run_agent_raw(&binary, home.path(), &req);
+        if round == 0 {
+            let failed_event: Value = serde_json::from_slice(&failed_raw).expect("failed event");
+            assert_eq!(failed_event["type"], "result", "{failed_event}");
+            let failed = &failed_event["value"];
+            assert_eq!(failed["kinds"]["omp"]["state"], "ok");
+            assert_ne!(failed["kinds"]["omp"]["partial"], true);
+            let failed_prints = failed["kinds"]["omp"]["fingerprints"].as_object().unwrap();
+            assert_eq!(failed_prints.len(), files);
+            assert!(
+                failed_prints[&target_key].get("recorded").is_none(),
+                "blocked record must not carry recorded mark"
+            );
+            assert_eq!(
+                failed_prints
+                    .values()
+                    .filter(|print| print["recorded"] == true)
+                    .count(),
+                files - 1
+            );
+        }
+        assert_eq!(
+            failed_raw, expected_raw,
+            "failed-record answer must equal healthy answer minus the one recorded mark byte for byte"
+        );
+        failed_samples.push(f_kib);
+    }
+
+    healthy_samples.sort_unstable();
+    failed_samples.sort_unstable();
+    let healthy_kib = healthy_samples[healthy_samples.len() / 2];
+    let failed_kib = failed_samples[failed_samples.len() / 2];
+    let mib = |kib: u64| kib as f64 / 1024.0;
+    eprintln!(
+        "R4 near-cap M2 scan peak (VmHWM, med of 3): healthy {:.1} MiB ({:?}), one-failed {:.1} MiB ({:?}) ({} bytes); {files} files",
+        mib(healthy_kib),
+        healthy_samples
+            .iter()
+            .map(|&k| format!("{:.1}", mib(k)))
+            .collect::<Vec<_>>(),
+        mib(failed_kib),
+        failed_samples
+            .iter()
+            .map(|&k| format!("{:.1}", mib(k)))
+            .collect::<Vec<_>>(),
+        expected_raw.len()
+    );
+    let max = std::env::var("AAC_R4_MAX_MIB")
+        .ok()
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(DEFAULT_OMP_MAX_MIB);
+    assert!(
+        mib(failed_kib) <= max,
+        "near-cap answer with one failed record peak {:.1} MiB > {max} MiB",
+        mib(failed_kib)
     );
 }
