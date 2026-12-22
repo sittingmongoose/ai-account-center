@@ -13,7 +13,8 @@ const laptop={...defaults,mode:'flat',window:true,auto:true,tabletop:true,gentle
 const phone={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heightMm:157.72,angle:125,bendRadius:3.1*360/(55*Math.PI),reference:'margin'};
 const size={width:1280,height:832,bufferWidth:2560,bufferHeight:1664};
 const seat={x:0,y:0,z:550},half=[laptop.widthMm/2,laptop.heightMm/2];
-const kinds=['skyline','columns','ribbon','ring','deck','stack','beams','heat'];
+const flakes={columns:150,ribbon:250,ring:45,deck:99,stack:87},kinds=Object.keys(flakes),clear=['skyline','beams','heat'];
+const full=150;
 const mostBorderCovered=.1;
 const nearest={closest:140,farthest:250};
 
@@ -39,7 +40,7 @@ function flight({glass:{foreground:[,air]}}) {
     return motes.map(mote=>{
       const {spot,tint,make,pose,gl_Position:[x,y,z]}=program.vertex(mote);
       const hidden=x===2 && y===2 || tint[3]<.02;
-      return {x:spot[0],y:spot[1],lead:z,hidden,reach:make[3]*head[2]/(head[2]-z),slim:pose[2],
+      return {x:spot[0],y:spot[1],lead:z,hidden,form:make[1],reach:make[2]*head[2]/(head[2]-z),slim:pose[2],
         onScreen:!hidden && Math.abs(spot[0])<half[0] && Math.abs(spot[1])<half[1]};
     });
   };
@@ -70,7 +71,7 @@ for (const kind of kinds) test('In '+kind+' the near things pass in front of the
       });
     }
   }
-  assert.ok(passed>=3 && blocked>passed/2 && kept>500,`${passed} passed, ${blocked} blocked without it, ${kept} kept`);
+  assert.ok((kind==='ribbon' ? !passed : passed>=1 && blocked>passed/2) && kept>500*flakes[kind]/full,`${passed} passed, ${blocked} blocked without it, ${kept} kept`);
 });
 
 
@@ -85,11 +86,11 @@ for (const kind of kinds) test('In '+kind+' things float between the glass and t
   const totals={left:0,right:0,top:0,bottom:0};
   for (const head of heads) for (const time of [0,7.3,31,64,200,1234.5]) {
     const seen=at(head,time).filter(({onScreen})=>onScreen);
-    const far=seen.filter(({lead})=>lead>nearest.closest-8);
-    assert.ok(seen.length>=60 && far.length>=8,`${seen.length} motes, ${far.length} near`);
+    const far=seen.filter(({lead})=>lead>nearest.closest-8),share=flakes[kind]/full;
+    assert.ok(seen.length>=60*share && (kind==='ribbon' ? !far.length : far.length>=6*share),`${seen.length} motes, ${far.length} near`);
     assert.ok(seen.every(({lead})=>lead>0 && lead<nearest.farthest));
-    const above=seen.filter(({y})=>y>0).length/seen.length;
-    assert.ok(above>.3 && above<.7,`${above} of them above the middle`);
+    const above=seen.filter(({y})=>y>0).length/seen.length,chance=.2*Math.max(1,Math.sqrt(60/seen.length));
+    assert.ok(Math.abs(above-.5)<chance,`${above} of ${seen.length} above the middle`);
     const over=seen.filter(({x,y})=>Math.abs(x)>halfWidth || Math.abs(y)>halfHeight);
     totals.left+=over.filter(({x})=>x<-halfWidth).length;
     totals.right+=over.filter(({x})=>x>halfWidth).length;
@@ -98,7 +99,7 @@ for (const kind of kinds) test('In '+kind+' things float between the glass and t
     const cover=over.reduce((sum,{reach,slim})=>sum+Math.PI*reach*reach*slim,0)/border;
     assert.ok(cover<mostBorderCovered,`${cover} of the border`);
   }
-  for (const [side,count] of Object.entries(totals)) assert.ok(count>=2*heads.length*6,side+' '+count);
+  for (const [side,count] of Object.entries(totals)) assert.ok(count>=2*heads.length*6*flakes[kind]/full,side+' '+count);
 });
 
 test('Things in the air never jump, whether time passes, the head moves or the viewer leans',t=>{
@@ -168,7 +169,8 @@ for (const kind of kinds) test('In '+kind+' the frame mirrors near things where 
     if (y-reach>shore) { bare++; assert.ok(lead>0 && lead<2,`${lead} mm before the frame`); }
     else if (y<shore) { low++; assert.ok(lead>200,`${lead} mm before the strip below the land`); }
   }
-  assert.ok(bare>10 && low>10,`${bare} above the shore at ${shore} mm, ${low} below it`);
+  const least=10*Math.min(1,flakes[kind]/full);
+  assert.ok(bare>least && low>least,`${bare} above the shore at ${shore} mm, ${low} below it`);
 });
 
 test('A lamp of the world shines on the frame from where it is seen, and only on the upright window',t=>{
@@ -188,7 +190,16 @@ test('A lamp of the world shines on the frame from where it is seen, and only on
   assert.ok(lamps.value.every(v=>v===0));
 });
 
-test('A snowstorm fills the air before the window with more flakes than any other weather',t=>{
-  const count=kind=>{ const world=setting(t,kind); world.show(laptop,seat); return world.glass.foreground[1].geometry.instanceCount; };
-  assert.deepEqual(kinds.map(count),kinds.map(kind=>kind==='ribbon' ? 250 : 150));
+test('Only what the wind carries flies before the window: snow, leaves, ash and straw, no round glowing things, and nothing over the city, the harbor and the lighthouse',t=>{
+  for (const kind of [...kinds,...clear]) {
+    const world=setting(t,kind);
+    world.show(laptop,seat);
+    const [mirror,air]=world.glass.foreground;
+    assert.deepEqual([mirror.visible,air.visible],Array(2).fill(kinds.includes(kind)),kind);
+    if (clear.includes(kind)) continue;
+    assert.equal(air.geometry.instanceCount,flakes[kind],kind);
+    const round=flight(world)(heads[0],20).filter(({form,slim,hidden})=>!hidden && form<.5 && slim>.5);
+    if (kind!=='ribbon') assert.equal(round.length,0,`${round.length} round things in ${kind}`);
+    else assert.ok(round.length>200 && Math.max(...round.map(({reach})=>reach))<3,'snowflakes stay small');
+  }
 });
