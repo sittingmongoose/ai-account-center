@@ -955,6 +955,53 @@ fn install_rules_portable_updates_both_gemini_locations() {
     check_gemini_delivery(reader);
 }
 
+fn check_zcode_home_stays_untouched(mut reader: std::process::Command) {
+    let home = tempfile::tempdir().expect("isolated installer fixture");
+    let zcode = home.path().join(".zcode");
+    let gemini = home.path().join(".gemini");
+    for folder in [&zcode, &gemini] {
+        std::fs::create_dir(folder).expect("agent home present");
+    }
+    let result = reader
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(home.path())
+        .env("HOME", home.path())
+        .env("USERPROFILE", home.path())
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("offline installer");
+    assert!(result.status.success(), "{result:?}");
+    let status = String::from_utf8(result.stdout).expect("installer status");
+    assert_eq!(
+        std::fs::read_dir(&zcode).expect("ZCode home").count(),
+        0,
+        "{status}"
+    );
+    assert!(!status.contains(".zcode"), "{status}");
+    assert_eq!(
+        status_word_for(&status, &gemini.join("GEMINI.md")),
+        "updated",
+        "{status}"
+    );
+}
+
+#[test]
+fn install_rules_native_leaves_a_zcode_home_untouched() {
+    check_zcode_home_stays_untouched(std::process::Command::new(env!("CARGO_BIN_EXE_aac-usage")));
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_portable_leaves_a_zcode_home_untouched() {
+    let mut reader = std::process::Command::new("python3");
+    reader.arg("-I").arg(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage"),
+    );
+    check_zcode_home_stays_untouched(reader);
+}
+
 #[cfg(unix)]
 #[test]
 fn install_rules_cli_reports_managed_for_agent_core_file() {

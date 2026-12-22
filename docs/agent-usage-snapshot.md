@@ -94,7 +94,6 @@ logged once per folder (`agent_usage_snapshot.write_failed`).
 `aac-usage install-rules` writes a short managed block (`<!-- aac-usage rules: start ... -->`) into
 every agent rules file on that computer: `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md`,
 `~/.omp/agent/AGENTS.md`, `~/.gemini/config/GEMINI.md`, `~/.gemini/GEMINI.md`,
-`~/.zcode/AGENTS.md`,
 `~/.claude-t3/CLAUDE.md` and the T3 account files that exist (`~/.claude-t3/*/CLAUDE.md`,
 `~/.codex-t3/AGENTS.override.md`, `~/.codex-t3/*/AGENTS.override.md`). It rewrites the block in
 place, so hard-linked files stay linked. Files containing an agent core (`<!-- agent-core:`)
