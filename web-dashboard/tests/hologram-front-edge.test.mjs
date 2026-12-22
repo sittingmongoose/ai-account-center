@@ -22,12 +22,14 @@ const frames=Object.fromEntries([['controls hidden',false],['controls shown',tru
   return [name,{...size,top:top/rows*size.height,bottom:bottom/rows*size.height}];
 }));
 
+const openings=new WeakMap(),glassOf=edge=>openings.get(edge);
 function shelf(t,kind,inspect,frame='controls hidden') {
   const {scene,stage,passes,rig,size:layout}=foldedWorld(t,exhibit(kind)),glass=tabletop();
   Object.assign(layout,frames[frame]);
   stage.resize();
   t.after(()=>{ for (const {geometry,material} of [glass.mesh,glass.reference,...glass.overlays,...glass.foreground]) { geometry.dispose(); material.dispose(); } });
   const [edge,lip]=['Glass shoreline','Glass shoreline lip'].map(sheet=>glass.overlays.find(({name})=>name===sheet)),{uniforms}=edge.material,[mirror]=glass.foreground;
+  openings.set(edge,glass.overlays.find(({name})=>name==='Glass opening'));
   return (eye=seat)=>{
     for (let i=0;i<3;i++) assert.ok(stage.frame({...laptop,seat},eye,1,20,true,500,{inspect}));
     glass.update(scene,passes(),laptop,size,rig(),Number(inspect),0);
@@ -183,7 +185,7 @@ for (const kind of [...level,...hilly]) for (const inspect of [false,true]) test
 
 test('Every draw of the edge shifts its depth by the same amount, after the depth is settled',t=>{
   const {edge}=shelf(t,'deck',false)();
-  assert.equal(edge.children.length,2);
+  assert.equal(edge.children.length,3);
   for (const {material:{uniforms,vertexShader}} of [edge,...edge.children]) {
     assert.equal(uniforms.depthShift,edge.material.uniforms.depthShift);
     assert.equal(vertexShader.match(/gl_Position\.z=[^;]*;/g).at(-1),'gl_Position.z=mix(gl_Position.z,gl_Position.w,depthShift);');
@@ -202,10 +204,10 @@ test('The corner holds back what lies before the land as firmly as the front doe
 });
 
 test('The edge lets go only along the front and the corners, never along the sides',t=>{
-  const {edge}=shelf(t,'beams',false)(),crests=2*(spans.side+spans.corner)+spans.front;
+  const {edge}=shelf(t,'beams',false)(),crests=2*(spans.side+spans.corner)+spans.front,[released,held]=edge.children;
   const reached=({geometry:{index,attributes:{spot}}})=>[...new Set([...index.array].map(i=>spot.getX(i)))].sort((a,b)=>a-b);
   assert.deepEqual([reached(edge)[0],reached(edge).at(-1)],[0,crests]);
-  for (const gate of edge.children) {
+  for (const gate of [released,held]) {
     const at=reached(gate);
     assert.ok(at[0]>=spans.side-3.5 && at.at(-1)<=crests-spans.side+3.5 && at[0]<spans.side,`${at[0]} to ${at.at(-1)}`);
   }
@@ -285,10 +287,10 @@ function everyDraw(world) {
 function besideTheLand(world,fwidth=()=>.05) {
   const {uniforms,fragmentShader}=world.edge.material,vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices);
   const given=Object.entries(vertices[0].given).map(([name,value])=>[name,Array.isArray(value) ? value.length : 1]);
-  const parts=['hash','waver','mottle','ground','masonry','water','frameInk','main'].map(name=>functionSource(fragmentShader,name).replace(/lampLight\([^;]*;/,''));
+  const parts=['hash','waver','mottle','ground','masonry','water','frameInk','overTheFrame','main'].map(name=>functionSource(fragmentShader,name).replace(/lampLight\([^;]*;/,''));
   const ink=program([...parts,...given.map(([name,size])=>`void ${name}From(${size===1 ? 'float' : 'vec'+size} value) { ${name}=value; }`),'vec4 ink() { return gl_FragColor; }'],{
     ...Object.fromEntries(['form','bed','rim','panel'].map(name=>[name,uniforms[name].value.toArray()])),...Object.fromEntries(given.map(([name])=>[name,0])),
-    colors:uniforms.colors.value.map(color=>color.toArray()),bounce:[.4,.4,.4,0],time:20,gl_FragColor:[0,0,0,0]},{fwidth});
+    colors:uniforms.colors.value.map(color=>color.toArray()),bounce:[.4,.4,.4,0],time:20,opened:0,projectionMatrix:{mat:[...world.camera.projectionMatrix.elements]},gl_FragColor:[0,0,0,0]},{fwidth});
   const lines=[-1,1].map(side=>vertices.filter(vertex=>!vertex.front && vertex.side===side && vertex.row===1));
   const front=vertices.filter(vertex=>vertex.front===1 && vertex.row===2);
   const reach=(line,along,out)=>line.flatMap((b,i)=>{
@@ -734,4 +736,45 @@ test('In ribbon no spruce hangs in the black over the window while the slope it 
   });
   assert.equal(hanging.length,0,`${hanging.length} spruces hang there`);
   assert.ok(rooted>0);
+});
+
+for (const kind of [...level,...hilly]) for (const inspect of [false,true]) test(`In ${kind}, ${inspect ? 'close' : 'wide'}, the cut edge is drawn with the solids inside the glass, before all that is see-through, and only over the frame once the glass is cut out`,t=>{
+  const look=shelf(t,kind,inspect),{edge,scene}=look(),inside=edge.children.find(({material:{uniforms:{opened}}})=>opened?.value===0),clear=[];
+  assert.ok(inside,'no edge stands behind what is see-through inside the glass');
+  scene.traverse(node=>{ if (node.material?.transparent && node!==inside) clear.push(node); });
+  assert.ok(clear.length>5);
+  for (const {name,renderOrder,isGroup} of clear) assert.ok(renderOrder>inside.renderOrder && !isGroup,name);
+  for (let group=inside.parent;group;group=group.parent) assert.ok(!group.isGroup);
+  assert.deepEqual([inside.geometry,inside.material.vertexShader,inside.material.fragmentShader],[edge.geometry,edge.material.vertexShader,edge.material.fragmentShader]);
+  for (const [name,uniform] of Object.entries(edge.material.uniforms)) if (name!=='opened') assert.equal(inside.material.uniforms[name],uniform,name);
+  assert.equal(edge.material.uniforms.opened.value,1);
+});
+
+test('Once the glass is cut out the edge covers the whole frame, its inner wall with it, and nothing further in',t=>{
+  const step=.11,source=vertexShader=>vertexShader.match(/if\(look\.y==0\. && d==0\.\) \{([\s\S]*?)\n    \}/)[1];
+  const look=shelf(t,'heat',false),places=[];
+  for (const [x,y,z] of [...heads,...turned,...lowered]) {
+    const {edge,scene,camera}=look({x,y,z}),gate=glassOf(edge);
+    gate.onBeforeRender(null,scene,camera);
+    const {rim,panel}=edge.material.uniforms,projectionMatrix={mat:[...camera.projectionMatrix.elements]};
+    const wall=program([`vec2 wall(vec2 point,vec2 arc) { float d=0.; vec4 section=vec4(0.); bool atFold=false; ${source(gate.material.vertexShader)} return point; }`],{panel:panel.value.toArray(),projectionMatrix});
+    const frame=program([functionSource(edge.material.fragmentShader,'overTheFrame')],{panel:panel.value.toArray(),projectionMatrix},{fwidth:()=>step});
+    const covered=point=>{
+      const q=[Math.abs(point[0])-rim.value.x+rim.value.w,Math.abs(point[1])-rim.value.z+rim.value.w];
+      return frame.call('overTheFrame',[point,q,Math.hypot(Math.max(q[0],0),Math.max(q[1],0))+Math.min(Math.max(...q),0)-rim.value.w]);
+    };
+    const {x:across,z:up,w:round}=rim.value,edges=[];
+    for (let i=-9;i<=9;i++) edges.push([[i/10*across,-up],[0,-1]],[[i/10*across,up],[0,1]],[[-across,i/10*up],[-1,0]],[[across,i/10*up],[1,0]]);
+    for (const [sx,sy] of [[-1,-1],[1,-1],[1,1],[-1,1]]) for (const angle of [.2,.6,1.1,1.4]) {
+      const arc=[sx*Math.cos(angle),sy*Math.sin(angle)];
+      edges.push([[sx*(across-round)+arc[0]*round,sy*(up-round)+arc[1]*round],arc]);
+    }
+    for (const [point,arc] of edges) {
+      const inner=wall.call('wall',[point,arc]),past=mm=>covered(inner.map((v,k)=>v+arc[k]*mm)),deep=Math.hypot(inner[0]-point[0],inner[1]-point[1]);
+      places.push(deep);
+      assert.deepEqual([past(0),past(.5),past(4),past(9)],[1,1,1,1],`the frame shows at ${point}, head ${[x,y,z]}`);
+      assert.ok(past(-.3)===0 && past(-3)===0,`the edge covers the glass at ${point}, head ${[x,y,z]}`);
+    }
+  }
+  assert.ok(places.length>1000 && Math.max(...places)>1.5,`${places.length} places, wall up to ${Math.max(...places)} mm`);
 });

@@ -536,11 +536,10 @@ test('the Atlantic horizon clips before fragment shading and both lava flows kee
   }
 });
 
-test('the shipped storm shaders, in the window and over its border, integrate each view ray without borrowing opacity from another pixel', () => {
-  const storms=Object.keys(lib.layouts).filter(key=>lib.layouts[key].textures.some(t=>t.name==='shadeMap'));
-  assert.equal(storms.length,2);
-  for(const storm of storms) {
-    const source=lib.metal.split(`namespace aac_${storm}_f {`)[1].split('namespace aac_')[0];
+test('the shipped storm shaders, inside the glass, over the border of the folded phone and over the border of an upright pane, integrate each view ray without borrowing opacity from another pixel', () => {
+  const storms=Object.keys(lib.layouts).filter(key=>lib.layouts[key].textures.some(t=>t.name==='shadeMap')).map(key=>lib.metal.split(`namespace aac_${key}_f {`)[1].split('namespace aac_')[0]);
+  assert.deepEqual(storms.map(source=>/\[\[depth\(any\)\]\]/.test(source)).sort(),[false,false,true]);
+  for(const source of storms) {
     assert.match(source,/\bhalf[234]?\s/);
     assert.match(source,/profile\.sample\(/);
     assert.match(source,/field\.sample\(/);

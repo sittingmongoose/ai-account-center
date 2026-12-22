@@ -159,16 +159,23 @@ const vertexShader=(grip,own='')=>`
     facing=front;
   }`;
 
-const fragmentShader=(uniforms,frameInk)=>`
+const fragmentShader=(uniforms,frameInk,frameDepth)=>`
+  uniform mat4 projectionMatrix;
   uniform vec4 form,bed,rim,panel;
   uniform vec3 colors[4];
-  uniform float time;
+  uniform float time,opened;
   uniform ${uniforms};
   varying vec4 cut;
   varying vec3 place,over;
   varying vec2 behind;
   varying float facing;
   ${frameInk}
+  float overTheFrame(vec2 point,vec2 q,float d) {
+    vec2 away=sign(point)*(min(q.x,q.y)>0. ? q/length(q) : step(q.yx,q)),foot=-vec2(panel.x,panel.z)*projectionMatrix[2].xy;
+    vec2 reach=max(vec2(0.),away*(point-away*d-foot));
+    float inner=(reach.x+reach.y)*${frameDepth.toFixed(1)}/(${frameDepth.toFixed(1)}+panel.x*projectionMatrix[0][0]);
+    return clamp((d+inner)/fwidth(d)+1.5,0.,1.);
+  }
   float hash(float n) { return fract(sin(n*127.1)*4375.85); }
   float waver(float x) {
     float i=floor(x),f=fract(x);
@@ -240,6 +247,7 @@ const fragmentShader=(uniforms,frameInk)=>`
     vec3 dark=frameInk(point,d)*mix(.12,1.,smoothstep(-.25,.2,d));
     float edge=mix(row*row*(3.-2.*row),row*mix(.3,.8,turned),lip);
     gl_FragColor=row<1. ? vec4(mix(dark,lit,lip),edge) : vec4(mix(face,dark,below),1.);
+    gl_FragColor.a*=mix(1.,overTheFrame(point,q,d),opened);
   }`;
 
 function ribbon(covers,{firm=1,lift=0}={}) {
@@ -265,7 +273,7 @@ function ribbon(covers,{firm=1,lift=0}={}) {
 
 const raw=hex=>[16,8,0].map(shift=>(hex>>shift & 255)/255);
 
-export function frontEdge({uniforms:shared,names,frameInk}) {
+export function frontEdge({uniforms:shared,names,frameInk,frameDepth}) {
   const crest=new Float32Array(3*crests),grain=new THREE.Matrix4();
   const uniforms={...shared,glass:{value:new THREE.Matrix4()},grain:{value:grain},crest:{value:crest},slope:{value:new THREE.Vector4()},
     form:{value:new THREE.Vector4()},bed:{value:new THREE.Vector4()},colors:{value:Array.from({length:4},()=>new THREE.Vector3())},time:{value:0},depthShift:{value:0}};
@@ -275,11 +283,13 @@ export function frontEdge({uniforms:shared,names,frameInk}) {
     return Object.assign(sheet,{name,renderOrder,frustumCulled:false,raycast(){}});
   }
   const gate=(name,order,grip)=>strip(name,order,band,{uniforms:{...uniforms,grip:{value:grip}},vertexShader:vertexShader('grip','\n  uniform float grip;'),fragmentShader:'void main() { gl_FragColor=vec4(0.); }'});
-  const looks={uniforms,vertexShader:vertexShader(hold.toFixed(2)),fragmentShader:fragmentShader(names,frameInk)};
-  const mesh=strip('Glass shoreline',layers.shoreline,ribbon((row,holds)=>holds || row>1),looks);
-  const lip=strip('Glass shoreline lip',layers.lip,ribbon((row,holds)=>!holds && row===1,{lift:.02}),{...looks,depthFunc:THREE.LessEqualDepth,depthWrite:false});
+  const looks={vertexShader:vertexShader(hold.toFixed(2)),fragmentShader:fragmentShader(names,frameInk,frameDepth)},cut=ribbon((row,holds)=>holds || row>1);
+  const drawn=opened=>({...looks,uniforms:{...uniforms,opened:{value:opened}}});
+  const mesh=strip('Glass shoreline',layers.shoreline,cut,drawn(1));
+  const lip=strip('Glass shoreline lip',layers.lip,ribbon((row,holds)=>!holds && row===1,{lift:.02}),{...drawn(0),depthFunc:THREE.LessEqualDepth,depthWrite:false});
   mesh.visible=lip.visible=false;
-  mesh.add(gate('Glass shoreline released',layers.released,0),gate('Glass shoreline held again',layers.heldAgain,hold));
+  mesh.add(gate('Glass shoreline released',layers.released,0),gate('Glass shoreline held again',layers.heldAgain,hold),
+    strip('Glass shoreline in the scene',layers.foreland,cut,drawn(0)));
   const up=new THREE.Vector3(),turn=new THREE.Quaternion(),spot=new THREE.Vector3(),traced=[];
   let front,rocks,owner;
   function update(pass,glass,rig) {

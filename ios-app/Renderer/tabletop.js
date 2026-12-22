@@ -159,6 +159,7 @@ const referenceVertex=borderVertex();
 const bodyVertex=borderVertex('; uniform mat4 sight; varying vec3 entry',`
     entry=(sight*vec4((clip+projectionMatrix[2].xy)/vec2(projectionMatrix[0][0],projectionMatrix[1][1])*extent,-extent,1.)).xyz;`);
 const atItsFront=(fragmentShader,entersAt)=>`${fragmentShader.replace('void main()','void body()')}
+  uniform mat4 projectionMatrix;
   uniform vec3 viewer;${entersAt}
   void main() {
     body();
@@ -396,7 +397,7 @@ export function tabletop() {
   const dusk=sheet('Glass dusk',layers.dusk,
     {transparent:true,forceSinglePass:true,depthFunc:THREE.GreaterDepth,depthWrite:false},
     {...standsAt,dusk:{value:new THREE.Vector3(footing.dusk,footing.top,footing.post)}},poles);
-  const edge=frontEdge({uniforms:{rim:{value:rim},panel:{value:panel},bounce:{value:bounce},lamps:{value:lamps}},names:lighting,frameInk}),{mesh:shoreline,lip}=edge;
+  const edge=frontEdge({uniforms:{rim:{value:rim},panel:{value:panel},bounce:{value:bounce},lamps:{value:lamps}},names:lighting,frameInk,frameDepth:lipDepth}),{mesh:shoreline,lip}=edge;
   const airspace=sheet('Glass airspace',layers.airspace,
     {transparent:true,forceSinglePass:true,depthFunc:THREE.LessDepth},{panel:{value:threshold},opacity:{value:0}});
   const softening=sheet('Glass fade',layers.glass,
