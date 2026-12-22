@@ -184,7 +184,7 @@ extension DemoController {
     }
 }
 
-extension DemoController: MacMenuOwner {
+extension DemoController {
     var menuState: MacMenuState? {
         guard active, let controls else { return nil }
         return MacMenuState(scene: index, detail: inspect, touring: controls.touring, requesting: controls.requesting,

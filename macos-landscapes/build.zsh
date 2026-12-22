@@ -117,8 +117,8 @@ else
   read -t 120 -u $answer signed || true
   launchctl bootout "gui/$UID/$signer"
   if [[ $signed != 0 ]]; then
-    cat "$work/signed.log" >&2
     print -u2 "The signed-in Mac session did not sign the app. Its screen may show a keychain question."
+    cat "$work/signed.log" >&2
     exit 1
   fi
 fi

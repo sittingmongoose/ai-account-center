@@ -45,7 +45,7 @@ finish() {
       mv "$replaced[$home]" "$home"
     fi
   done
-  if [[ -n $mounted ]]; then diskutil eject force "$volume" > /dev/null; fi
+  if [[ -n $mounted ]]; then diskutil eject force "$volume" > /dev/null || true; fi
   rm -rf $leftovers
 }
 trap finish EXIT

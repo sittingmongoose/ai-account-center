@@ -29,6 +29,7 @@ extension Checks {
         let menu = MacMenu(name: name, owner: owner)
         let menus = menu.bar.items.compactMap(\.submenu)
         precondition(menus.map(\.title) == [name, "Landscape", "View", "Window"])
+        precondition(UserDefaults.standard.object(forKey: "NSFullScreenMenuItemEverywhere") as? Bool == false)
         let items = menus.flatMap(\.items).filter { !$0.isSeparatorItem }
 
         for title in menus.map(\.title) + items.map(\.title) {

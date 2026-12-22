@@ -35,16 +35,26 @@ final class MacRootView: NSView {
 }
 
 @MainActor
-final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, MacMenuOwner {
+    private static let name = "AAC Landscapes"
     private var window: LandscapeWindow?
     private var controller: DemoController?
     private var menu: MacMenu?
     private var waitingForPanel = false
 
+    var menuState: MacMenuState? { controller?.menuState }
+    func act(_ action: MacAction) { controller?.act(action) }
+
     private func panel() -> MacPanel? {
         let environment = ProcessInfo.processInfo.environment
         let pixels = MacLaunch.usesPanel(environment) ? nil : MacPanel.size(environment["AAC_MAC_PIXELS"])
         return MacPanel.builtIn()?.emulating(pixels)
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let menu = MacMenu(name: Self.name, owner: self)
+        self.menu = menu
+        NSApp.mainMenu = menu.bar
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -61,7 +71,7 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.autoresizingMask = [.width, .height]
         root.addSubview(view)
         window.contentView = root
-        window.title = "AAC Landscapes"
+        window.title = Self.name
         window.backgroundColor = .black
         window.isOpaque = true
         window.isReleasedWhenClosed = false
@@ -74,9 +84,6 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         self.controller = controller
         window.controller = controller
         window.delegate = self
-        let menu = MacMenu(name: window.title, owner: controller)
-        self.menu = menu
-        NSApp.mainMenu = menu.bar
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
         NSApp.presentationOptions = [.hideDock, .autoHideMenuBar]
@@ -137,7 +144,7 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         exit(2)
         #else
         let alert = NSAlert()
-        alert.messageText = "AAC Landscapes"
+        alert.messageText = name
         alert.informativeText = message
         alert.addButton(withTitle: "Quit")
         alert.runModal()
