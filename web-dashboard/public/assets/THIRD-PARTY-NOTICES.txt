@@ -1,4 +1,141 @@
-Third-party libraries, models, artwork, icons and fonts in the AI Account Center dashboard
+Third-party libraries, models, artwork, sounds, icons and fonts in AI Account Center
+
+Part 1 lists what the landscapes contain, wherever they are shown.
+Part 2 lists what the dashboard contains besides them.
+
+Part 1: The landscapes
+
+Landscape score
+
+Original instrumental compositions using recordings by Versilian Studios and contributors
+from VSCO 2 Community Edition and the Versilian Community Sample Library.
+The arrangements use sampled instruments with live changes of tempo,
+dynamics, articulation, stereo position and room sound. The final recordings
+are distributed as MPEG Layer III audio.
+https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e
+https://github.com/sgossner/VCSL/tree/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e
+CC0 1.0 Universal — https://creativecommons.org/publicdomain/zero/1.0/
+
+Landscape ambience and interaction sounds
+
+Sources for the edited, mixed and spatially placed field recordings and effects
+
+CC0 1.0 Universal - https://creativecommons.org/publicdomain/zero/1.0/
+
+AntumDeluge - Tree Creaking
+https://opengameart.org/content/tree-creaking
+Bashar3A - Mild Wind Background Noise
+https://opengameart.org/content/mild-wind-background-noise
+Brian MacIntosh - Mechanical Sounds
+https://opengameart.org/content/mechanical-sounds
+Diramus - Wood crack
+https://freesound.org/people/Diramus/sounds/351422/
+Dr. Macak - HotAirBaloonTorch.wav
+https://freesound.org/people/Dr.%20Macak/sounds/491300/
+DreamArtSoundDesigners - Construction Ext Crane Various Engine
+https://freesound.org/people/DreamArtSoundDesigners/sounds/702342/
+FacadeGaikan - Ambient bird sounds
+https://opengameart.org/content/ambient-bird-sounds
+KikeVilaplana - Cars ambience passing R-L on wet road
+https://freesound.org/people/KikeVilaplana/sounds/436526/
+Qvantor - Foghorn
+https://freesound.org/people/Qvantor/sounds/882934/
+Sandermotions - Pneumatic door close 1.WAV
+https://freesound.org/people/Sandermotions/sounds/275443/
+StarNinjas - Fireplace Sound loop
+https://opengameart.org/content/fireplace-sound-loop
+Stoner Games - Fire Crackling
+https://opengameart.org/content/fire-crackling
+TRP - 121023 Car passes wet street rain splash, urban residential, Toronto.wav
+https://freesound.org/people/TRP/sounds/616807/
+TheLittleCrow - Splitting Wood
+https://freesound.org/people/TheLittleCrow/sounds/589868/
+Walking.With.Microphones - An ED4M electric train stops at the platform and then pulls away; sound moving from left to right.
+https://freesound.org/people/Walking.With.Microphones/sounds/871704/
+Walter_Odington - ship_creak.mp3
+https://freesound.org/people/Walter_Odington/sounds/31574/
+XeonFolf - AMB Rain Loop 2
+https://opengameart.org/content/amb-rain-loop-2
+YannSauvin - Hot air balloon burner
+https://freesound.org/people/YannSauvin/sounds/778358/
+craigsmith - R28-03-Large Wood Ship Creaking.wav
+https://freesound.org/people/craigsmith/sounds/483355/
+felix.blume - Ship horns in the harbor of Valparaiso
+https://freesound.org/people/felix.blume/sounds/482950/
+jasinski - Beach, Ocean Waves
+https://opengameart.org/content/beach-ocean-waves
+kindland - rain and thunders
+https://opengameart.org/content/rain-and-thunders
+loganzsound - hawk_cry
+https://freesound.org/people/loganzsound/sounds/774252/
+lwdickens - footsteps snow crunchy close.wav
+https://freesound.org/people/lwdickens/sounds/261222/
+mpuffenbarger - SFX Electric Actuator 2.mp3
+https://freesound.org/people/mpuffenbarger/sounds/683807/
+qubodup - Helicopter Rotor Loop
+https://freesound.org/people/qubodup/sounds/187681/
+qubodup - Wind1
+https://opengameart.org/content/wind1
+swelltoe77 - Subway Doors_Closing Interior 01.wav
+https://freesound.org/people/swelltoe77/sounds/160517/
+xkeril - Footsteps on snow (clean)
+https://freesound.org/people/xkeril/sounds/611277/
+
+Poly Haven sky and surface maps
+Creative Commons Zero (CC0 1.0), https://polyhaven.com/license
+https://polyhaven.com/a/kloppenheim_07_puresky (storm.webp)
+https://polyhaven.com/a/industrial_sunset_puresky (dusk.webp)
+https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky (cloud.webp)
+https://polyhaven.com/a/kloppenheim_06_puresky (sunrise.webp)
+https://polyhaven.com/a/clean_asphalt (asphalt.webp, grain.webp)
+The upper hemispheres of the 2K HDR panoramas are stored in a logarithmic
+encoding. The sky maps, asphalt color and normal maps are converted to WebP.
+The lighthouse and coastal rocks use albedo and surface normals from
+https://polyhaven.com/a/whitewashed_brick (lime.webp, lime-relief.webp)
+https://polyhaven.com/a/rock_boulder_cracked (strata.webp, strata-relief.webp)
+The canyon and the volcanic lagoon use albedo and surface normals from
+https://polyhaven.com/a/cliff_side (sandstone.webp, sandstone-relief.webp)
+https://polyhaven.com/a/red_sand (arid.webp, arid-relief.webp)
+https://polyhaven.com/a/dark_rock_02 (basalt.webp, basalt-relief.webp)
+https://polyhaven.com/a/mossy_rock (lichen.webp, lichen-relief.webp)
+These maps are converted to WebP for display.
+
+Lunar color map
+NASA's Scientific Visualization Studio, Ernie Wright, LROC and LOLA.
+CGI Moon Kit, https://svs.gsfc.nasa.gov/4720/
+The 2025 LROC color map is resampled and encoded as a WebP texture (lunar.webp).
+
+Pictures made for this project
+The light on the sea floor (caustic.webp) and the waves (northsea.webp) are computed by this
+project's own programs. The skies (polar.webp, sealine.webp, supercell.webp, violet.webp) and
+the city (metropolitan.webp) were made for these landscapes with an image generator.
+
+Landscape rendering
+
+three 0.187.0 (https://github.com/mrdoob/three.js)
+The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+Part 2: The dashboard
 
 The dashboard (the Leptos app in web-dashboard/leptos) embeds or serves the files below.
 Product names and marks remain their respective owners' trademarks; they identify the
@@ -69,105 +206,7 @@ AI Account Center logo
 The Apex Soft logo (leptos/src/ui/icons.rs Logo, public/assets/aac-logo.svg, favicon.svg) is this
 project's own artwork.
 
-Hologram score
-
-Original instrumental compositions using recordings by Versilian Studios and contributors
-from VSCO 2 Community Edition and the Versilian Community Sample Library.
-The arrangements use sampled instruments with live changes of tempo,
-dynamics, articulation, stereo position and room sound. The final recordings
-are distributed as MPEG Layer III audio.
-https://github.com/sgossner/VSCO-2-CE/tree/440300901dfe9275fd84e0b7763af1f8443ae62e
-https://github.com/sgossner/VCSL/tree/c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e
-CC0 1.0 Universal — https://creativecommons.org/publicdomain/zero/1.0/
-
-Landscape ambience and interaction sounds
-
-Sources for the edited, mixed and spatially placed field recordings and effects
-CC0 1.0 Universal - https://creativecommons.org/publicdomain/zero/1.0/
-
-AntumDeluge - Tree Creaking
-https://opengameart.org/content/tree-creaking
-Bashar3A - Mild Wind Background Noise
-https://opengameart.org/content/mild-wind-background-noise
-Brian MacIntosh - Mechanical Sounds
-https://opengameart.org/content/mechanical-sounds
-Diramus - Wood crack
-https://freesound.org/people/Diramus/sounds/351422/
-Dr. Macak - HotAirBaloonTorch.wav
-https://freesound.org/people/Dr.%20Macak/sounds/491300/
-DreamArtSoundDesigners - Construction Ext Crane Various Engine
-https://freesound.org/people/DreamArtSoundDesigners/sounds/702342/
-FacadeGaikan - Ambient bird sounds
-https://opengameart.org/content/ambient-bird-sounds
-KikeVilaplana - Cars ambience passing R-L on wet road
-https://freesound.org/people/KikeVilaplana/sounds/436526/
-Qvantor - Foghorn
-https://freesound.org/people/Qvantor/sounds/882934/
-Sandermotions - Pneumatic door close 1.WAV
-https://freesound.org/people/Sandermotions/sounds/275443/
-StarNinjas - Fireplace Sound loop
-https://opengameart.org/content/fireplace-sound-loop
-Stoner Games - Fire Crackling
-https://opengameart.org/content/fire-crackling
-TRP - 121023 Car passes wet street rain splash, urban residential, Toronto.wav
-https://freesound.org/people/TRP/sounds/616807/
-TheLittleCrow - Splitting Wood
-https://freesound.org/people/TheLittleCrow/sounds/589868/
-Walking.With.Microphones - An ED4M electric train stops at the platform and then pulls away; sound moving from left to right.
-https://freesound.org/people/Walking.With.Microphones/sounds/871704/
-Walter_Odington - ship_creak.mp3
-https://freesound.org/people/Walter_Odington/sounds/31574/
-XeonFolf - AMB Rain Loop 2
-https://opengameart.org/content/amb-rain-loop-2
-YannSauvin - Hot air balloon burner
-https://freesound.org/people/YannSauvin/sounds/778358/
-craigsmith - R28-03-Large Wood Ship Creaking.wav
-https://freesound.org/people/craigsmith/sounds/483355/
-felix.blume - Ship horns in the harbor of Valparaiso
-https://freesound.org/people/felix.blume/sounds/482950/
-jasinski - Beach, Ocean Waves
-https://opengameart.org/content/beach-ocean-waves
-kindland - rain and thunders
-https://opengameart.org/content/rain-and-thunders
-loganzsound - hawk_cry
-https://freesound.org/people/loganzsound/sounds/774252/
-lwdickens - footsteps snow crunchy close.wav
-https://freesound.org/people/lwdickens/sounds/261222/
-mpuffenbarger - SFX Electric Actuator 2.mp3
-https://freesound.org/people/mpuffenbarger/sounds/683807/
-qubodup - Helicopter Rotor Loop
-https://freesound.org/people/qubodup/sounds/187681/
-qubodup - Wind1
-https://opengameart.org/content/wind1
-swelltoe77 - Subway Doors_Closing Interior 01.wav
-https://freesound.org/people/swelltoe77/sounds/160517/
-xkeril - Footsteps on snow (clean)
-https://freesound.org/people/xkeril/sounds/611277/
-
-Hologram rendering and local face tracking
-
-three 0.187.0 (https://github.com/mrdoob/three.js)
-The MIT License
-
-Copyright © 2010-2026 three.js authors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in
-all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
-THE SOFTWARE.
+Local face tracking
 
 seedrandom 3.0.5 (https://github.com/davidbau/seedrandom), including Alea
 Copyright (C) 2010 by Johannes Baagøe <baagoe@baagoe.org>
@@ -419,27 +458,3 @@ WebAssembly initialization removed.
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
-
-Poly Haven sky and surface maps
-Creative Commons Zero (CC0 1.0), https://polyhaven.com/license
-https://polyhaven.com/a/kloppenheim_07_puresky
-https://polyhaven.com/a/industrial_sunset_puresky
-https://polyhaven.com/a/kloofendal_48d_partly_cloudy_puresky
-https://polyhaven.com/a/kloppenheim_06_puresky
-https://polyhaven.com/a/clean_asphalt
-The upper hemispheres of the 2K HDR panoramas are stored in a logarithmic
-encoding. The sky maps, asphalt color and normal maps are converted to WebP.
-The lighthouse and coastal rocks use albedo and surface normals from
-https://polyhaven.com/a/whitewashed_brick
-https://polyhaven.com/a/rock_boulder_cracked
-The canyon and the volcanic lagoon use albedo and surface normals from
-https://polyhaven.com/a/cliff_side
-https://polyhaven.com/a/red_sand
-https://polyhaven.com/a/dark_rock_02
-https://polyhaven.com/a/mossy_rock
-These maps are converted to WebP for display.
-
-Lunar color map
-NASA's Scientific Visualization Studio, Ernie Wright, LROC and LOLA.
-CGI Moon Kit, https://svs.gsfc.nasa.gov/4720/
-The 2025 LROC color map is resampled and encoded as a WebP texture.

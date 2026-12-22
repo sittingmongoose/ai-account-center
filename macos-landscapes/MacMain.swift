@@ -14,14 +14,19 @@ final class LandscapeWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if event.type == .keyDown, let controller,
-           event.modifierFlags.intersection([.option, .control]).isEmpty,
-           let action = MacAction.key(event.charactersIgnoringModifiers ?? "",
-                                      command: event.modifierFlags.contains(.command), repeating: event.isARepeat, mixerFocused: mixerFocused),
+           event.modifierFlags.isDisjoint(with: [.command, .option, .control]),
+           let action = MacAction.key(event.charactersIgnoringModifiers ?? "", repeating: event.isARepeat, mixerFocused: mixerFocused),
            action == .quit || !controller.benchmark {
             controller.act(action)
             return
         }
         super.sendEvent(event)
+    }
+
+    override func performClose(_ sender: Any?) { NSApp.terminate(sender) }
+
+    override func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(performClose(_:)) || super.validateMenuItem(item)
     }
 }
 
@@ -30,15 +35,26 @@ final class MacRootView: NSView {
 }
 
 @MainActor
-final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, MacMenuOwner {
+    private static let name = "AAC Landscapes"
     private var window: LandscapeWindow?
     private var controller: DemoController?
+    private var menu: MacMenu?
     private var waitingForPanel = false
+
+    var menuState: MacMenuState? { controller?.menuState }
+    func act(_ action: MacAction) { controller?.act(action) }
 
     private func panel() -> MacPanel? {
         let environment = ProcessInfo.processInfo.environment
         let pixels = MacLaunch.usesPanel(environment) ? nil : MacPanel.size(environment["AAC_MAC_PIXELS"])
         return MacPanel.builtIn()?.emulating(pixels)
+    }
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        let menu = MacMenu(name: Self.name, owner: self)
+        self.menu = menu
+        NSApp.mainMenu = menu.bar
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -55,7 +71,7 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         view.autoresizingMask = [.width, .height]
         root.addSubview(view)
         window.contentView = root
-        window.title = "AAC Landscapes"
+        window.title = Self.name
         window.backgroundColor = .black
         window.isOpaque = true
         window.isReleasedWhenClosed = false
@@ -70,7 +86,7 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         window.delegate = self
         window.makeKeyAndOrderFront(nil)
         NSApp.activate()
-        NSApp.presentationOptions = [.hideDock, .hideMenuBar]
+        NSApp.presentationOptions = [.hideDock, .autoHideMenuBar]
         if controller.benchmark { NSCursor.setHiddenUntilMouseMoves(true) }
         controller.launch()
         updateFocus()
@@ -128,7 +144,7 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         exit(2)
         #else
         let alert = NSAlert()
-        alert.messageText = "AAC Landscapes"
+        alert.messageText = name
         alert.informativeText = message
         alert.addButton(withTitle: "Quit")
         alert.runModal()
