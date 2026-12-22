@@ -367,7 +367,7 @@ export function visitor(kit, build, { path, period, start = 0, share = 1, pace =
     clear?.settle(glass, within(reached), seconds);
     along(reached, node.position);
     way.subVectors(along(reached + .004, ahead), along(reached - .004, way)).applyQuaternion(inward.copy(facing).invert()).normalize();
-    node.scale.setScalar(path.ofScene ? MathUtils.lerp(...size, phase.closeup ?? 0) : size * glass.across);
+    node.scale.setScalar(path.scale ?? (path.ofScene ? MathUtils.lerp(...size, phase.closeup ?? 0) : size * glass.across));
     steer(node, { part, way, seconds, round: floor(round), upright: facing });
     node.quaternion.premultiply(facing);
     inward.copy(node.quaternion).invert();

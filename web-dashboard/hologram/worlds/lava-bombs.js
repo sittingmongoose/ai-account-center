@@ -6,8 +6,8 @@ import { visitor } from './frame-flight.js';
 const {PI,atan2,cos,sin,sqrt,abs,min,max,pow,hypot,floor,exp}=Math;
 const west=new THREE.Vector3(-.51,.43,-.74).normalize();
 const waterline=0,tumble=[.36,.82,.44];
-const pull=.62,fuse=.15,impact=3.1,launch=1.1,burst=2.3,flight=impact+burst,period=5.9,start=1-1.2/period,size=.075;
-const channel={lift:.54,lands:[[-2.5,-32],[.5,-35]]},shallows={lift:.47,lands:[[26,26],[-28.5,24]]};
+const weight=8.27,fuse=.15,impact=3.1,launch=1.1,burst=2.3,flight=impact+burst,period=5.9,start=1-1.2/period;
+const channel={size:7.4,lift:7.2,lands:[[-2.5,-32],[.5,-35]]},shallows={size:3.46,lift:6.27,lands:[[26,26],[-28.5,24]]};
 const hot=[1,.26,.022],amber=[1,.5,.085],gold=[1,.74,.27];
 
 function cells(count,random) {
@@ -122,12 +122,12 @@ function thrown({phase},bay,mouth) {
   const from=new THREE.Vector3(),to=new THREE.Vector3();
   let throwing=NaN,scale=1,air=1,gravity=1,heading=0;
   const since=part=>max(-fuse,part*flight-impact+air);
-  function aim(turn,across) {
-    const {lift,lands}=phase.closeup>.9 ? shallows : channel,[x,z]=lands[(turn%lands.length+lands.length)%lands.length];
+  function aim(turn) {
+    const {size,lift,lands}=phase.closeup>.9 ? shallows : channel,[x,z]=lands[(turn%lands.length+lands.length)%lands.length];
     throwing=turn;
-    scale=size*across;
-    gravity=pull*across;
-    air=sqrt(8*lift/pull);
+    scale=size;
+    gravity=weight*size;
+    air=sqrt(8*lift/weight);
     from.set(mouth.x,waterline,mouth.z+scale);
     to.set(x,waterline,z);
     heading=atan2(to.z-from.z,from.x-to.x);
@@ -137,9 +137,9 @@ function thrown({phase},bay,mouth) {
     get air() { return air; },
     get scale() { return scale; },
     get heading() { return heading; },
-    settle({across}) {
+    settle() {
       const turn=floor(phase.time.value/period+start);
-      if (turn!==throwing) aim(turn,across);
+      if (turn!==throwing) aim(turn);
     },
     along(part,out) {
       const seconds=since(part),landing=gravity*air/2,sunk=seconds>air ? 2*scale*(1-exp(-landing*(seconds-air)/(2*scale))) : 0;
@@ -165,14 +165,13 @@ export function lavaBombs(kit,bay,mouth) {
     rock.add(trail,glow,glare);
     return rock;
   }
-  visitor(kit,build,{path,period,share:flight/period,start,size,sun:west,
+  visitor(kit,build,{path,period,share:flight/period,start,sun:west,
     lamp:{at:[0,0,0],color:[1,.33,.07],level:(seconds,part)=>{
       const age=path.since(part);
       return (2.5+.3*sin(5.1*seconds)+.2*sin(8.7*seconds))*smoothstep(age,-fuse,.2)*(1-smoothstep(age-path.air,0,.25));
     }},
     steer(node,{part,seconds}) {
       const {uniforms}=node.material,age=path.since(part);
-      node.scale.setScalar(path.scale);
       uniforms.turn.value=2.4*seconds;
       uniforms.apart.value=-.8*pow(sin(PI/2*smoothstep(age/path.air,.02,.7)),1.4);
       uniforms.glow.value=1+.12*sin(3.1*seconds)+.08*sin(7.3*seconds);
