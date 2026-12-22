@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { assemble, craft, dice, disc, falling, foam, ink, loft, lumps, ringOf, seamOf, unlit } from './craft.js';
 import { scenery } from './scenery.js';
-import { flightPath, visitor } from './frame-flight.js';
+import { flightPath, onGlass, visitor } from './frame-flight.js';
 import { leapingPath } from './open-water.js';
 
 const {PI,cos,sin,abs,min,max,pow,hypot,exp,atan2}=Math,{smoothstep,clamp,lerp,degToRad}=THREE.MathUtils;
@@ -179,6 +179,12 @@ export function whaleBreach(kit,light) {
     return tilt.set(degToRad(15-170*smoothstep(u,.04,.76)),degToRad(lerp(42,10,tip)),degToRad(74-78*tip),'YZX');
   }
   const path=leapingPath(kit,breach,{span:whole,size:scale,gap,bodies,pace,pose,sink:.3,early:.1,low:[.04,.88]});
+  const reach=max(...bodies.flat().map(([x,,z,radius])=>hypot(x,z)+radius))*scale+gap,[rising,landing]=[.14,.74].map(pace);
+  kit.phase.leaping=(glass,up,down)=>{
+    onGlass(glass,breach,rising,up);
+    onGlass(glass,breach,landing,down);
+    return reach*glass.across;
+  };
   let shed,crown,pool,stage=0;
   function build() {
     const body=craft('Breaching whale',scenery('whale/body',whale),paint);

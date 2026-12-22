@@ -1,6 +1,7 @@
-import { routes, pilot, courseAt, passage } from './coast-clock.js';
+import { routes, pilot, courseAt, earshot, passage } from './coast-clock.js';
 import { shaderFloat } from './motion-phase.js';
 import { inTheWay } from './frame-flight.js';
+import { boatLane } from './boat-lane.js';
 
 const farDepth=.1;
 
@@ -285,7 +286,7 @@ export function convoy({Vector3,Vector4},kit) {
   const fleet=routes.map(()=>new Vector4());
   const wakes=routes.flatMap(()=>[new Vector4(),new Vector4()]);
   const balance=new Vector3();
-  const float=ride(),at={},center={};
+  const float=ride(),lane=boatLane(kit,routes.length),at={},center={};
   function steer() {
     const time=kit.phase.time.value;
     const e=kit.root.matrixWorld.elements;
@@ -293,37 +294,47 @@ export function convoy({Vector3,Vector4},kit) {
     const cos=Math.cos(turn),sin=Math.sin(turn);
     center.x=e[12];
     center.z=e[14];
+    const turning=lane.settle(turn);
     for(const [i,route] of routes.entries()) {
       const [,radius,size]=route;
-      passage(at,courseAt(time,route)-turn,radius*scale,center,kit.phase.folded);
-      const dx=(at.x-e[12])/scale,dz=(at.z-e[14])/scale;
-      const x=dx*cos-dz*sin,z=dx*sin+dz*cos,course=at.course+turn;
-      fleet[i].set(x,z,course,at.far);
-      const c=Math.cos(course),s=Math.sin(course);
-      const squeeze=1/(1-(1-farDepth)*at.far)-1;
-      const length=squeeze*Math.sin(at.course),beam=squeeze*Math.cos(at.course);
-      const ux=(c-length*sin)/size,uz=(s+length*cos)/size;
-      const vx=(-s-beam*sin)/size,vz=(c+beam*cos)/size;
-      wakes[2*i].set(ux,uz,-ux*x-uz*z,.5*size/radius*(1-at.far));
-      wakes[2*i+1].set(vx,vz,-vx*x-vz*z,0);
+      if(turning) {
+        const {x,z,course}=lane.sail(i,time,at),arc=lane.wakeBend(i,time,size,at),c=Math.cos(course)/size,s=Math.sin(course)/size;
+        fleet[i].set(x,z,course,0);
+        wakes[2*i].set(c,s,-c*x-s*z,arc);
+        wakes[2*i+1].set(-s,c,s*x-c*z,0);
+      } else {
+        passage(at,courseAt(time,route)-turn,radius*scale,center,kit.phase.folded);
+        const dx=(at.x-e[12])/scale,dz=(at.z-e[14])/scale;
+        const x=dx*cos-dz*sin,z=dx*sin+dz*cos,course=at.course+turn;
+        fleet[i].set(x,z,course,at.far);
+        const c=Math.cos(course),s=Math.sin(course);
+        const squeeze=1/(1-(1-farDepth)*at.far)-1;
+        const length=squeeze*Math.sin(at.course),beam=squeeze*Math.cos(at.course);
+        const ux=(c-length*sin)/size,uz=(s+length*cos)/size;
+        const vx=(-s-beam*sin)/size,vz=(c+beam*cos)/size;
+        wakes[2*i].set(ux,uz,-ux*x-uz*z,.5*size/radius*(1-at.far));
+        wakes[2*i+1].set(vx,vz,-vx*x-vz*z,0);
+      }
       if(route===pilot) float(balance,fleet[i],time);
     }
   }
   steer();
-  return {fleet,wakes,balance,steer};
+  return {fleet,wakes,balance,steer,lane};
 }
 
-const quarters=[-3,1,5],beam=2.4,masthead=9,stride=1.5;
-const laneOf=route=>(from,to,take)=>{
-  const [,radius,size]=route,last=courseAt(to,route);
-  for (let angle=courseAt(from,route);;angle=Math.min(last,angle+stride/radius)) {
-    const s=Math.sin(angle),c=Math.cos(angle);
-    for (const ahead of quarters) take(radius*s+ahead*size*c,ahead*size*s-radius*c,beam*size,masthead*size);
-    if (angle>=last) return;
-  }
-};
+const quarters=[-3,1,5],beam=2.4,masthead=9,moment=.8;
+function courseOf(lane,berth) {
+  const [,,size]=routes[berth],at={};
+  return (from,to,take)=>{
+    for (let time=from;;time=Math.min(to,time+moment)) {
+      const {x,z,course}=lane.sail(berth,time,at),s=Math.sin(course),c=Math.cos(course);
+      for (const ahead of quarters) take(x+ahead*size*c,z+ahead*size*s,beam*size,masthead*size);
+      if (time>=to) return;
+    }
+  };
+}
 
-export function cutters(T,kit,light,mirror,{fleet,balance,steer}) {
+export function cutters(T,kit,light,mirror,{fleet,balance,steer,lane}) {
   const sea={lantern:light.lantern,balance:{value:balance},fleet:{value:fleet},farHeight:light.farHeight,daylight:light.daylight,seconds:light.seconds};
   const boats=new T.Mesh(T.scenery('cape/cutters',()=>flotilla(T)),new T.ShaderMaterial({
     uniforms:{...sea,twilight:light.twilight,sweepAngle:light.sweepAngle},
@@ -335,11 +346,10 @@ export function cutters(T,kit,light,mirror,{fleet,balance,steer}) {
   boats.layers.enable(mirror);
   boats.raycast=()=>{};
   kit.root.add(boats);
-  const helm=fleet[routes.indexOf(pilot)],hulls=routes.map(route=>{
-    const [,,size]=route;
+  const helm=fleet[routes.indexOf(pilot)],hulls=routes.map(([,,size],berth)=>{
     const hull=new T.Group();
     hull.scale.setScalar(size);
-    inTheWay(kit,hull,[[-3.4,.8,0,1.7],[5,.8,0,1.7]],[[0,1,0,2.6],[0,8,0,.8]]).lane=laneOf(route);
+    inTheWay(kit,hull,[[-3.4,.8,0,1.7],[5,.8,0,1.7]],[[0,1,0,2.6],[0,8,0,.8]]).lane=courseOf(lane,berth);
     return hull;
   });
   kit.prepareView?.(()=>{
@@ -349,5 +359,7 @@ export function cutters(T,kit,light,mirror,{fleet,balance,steer}) {
       hulls[i].rotation.y=-z;
     });
     kit.soundAt?.(2,boats,helm.x,balance.x+pilot[2],helm.y);
+    const e=kit.root.matrixWorld.elements,turn=Math.atan2(e[8],e[0]);
+    kit.phase.soundLevels[2]=T.MathUtils.clamp((helm.y*Math.cos(turn)-helm.x*Math.sin(turn))/earshot,-1,1);
   });
 }

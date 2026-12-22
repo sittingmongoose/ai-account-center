@@ -20,9 +20,9 @@ function take(kind,project=(x,z)=>x) {
   const update = worlds[kind](voice,(...event)=>events.push(event),project,voice);
   return {
     events,
-    at(seconds, live=1, projection, start=seconds) {
+    at(seconds, live=1, projection, start=seconds, levels) {
       events.length=0;
-      update(seconds,live,0,start,projection);
+      update(seconds,live,0,start,projection,levels);
     },
     channel(name,index=0) {
       return voices.filter(row=>row.name===name)[index];
@@ -111,6 +111,18 @@ test('pilot hull panning uses the actual turning circle even without a projected
     close(mix.channel('pilotHull').pan,.264,t);
     mix.at(t,0);
     assert.equal(mix.channel('pilotHull').gain,0);
+  }
+});
+
+test('the pilot hull is as loud as the boat is near, wherever the scene has it sail',()=>{
+  const mix=take('heat'),loudness=(t,depth)=>{
+    mix.at(t,1,[0,0,.264],t,[0,0,depth]);
+    return mix.channel('pilotHull').gain;
+  };
+  for (const t of [0,26.5,99,184,444]) {
+    const depths=[-1,-.6,-.2,.2,.6,.97],heard=depths.map(depth=>loudness(t,depth)),full=.163+.038*Math.sin(t*2.12);
+    heard.forEach((gain,i)=>close(gain,full*(.22+.78*ramp(depths[i],-.89,.98)),t));
+    close(loudness(t,-Math.cos(4.16+t*.019*1.91)*49.5/51),loudness(t),t);
   }
 });
 

@@ -1,4 +1,4 @@
-import { pilot, courseAt, firstSwell, followingSwell, centeredWave, followingGain } from './worlds/coast-clock.js';
+import { pilot, courseAt, earshot, firstSwell, followingSwell, centeredWave, followingGain } from './worlds/coast-clock.js';
 import { flightPhase, rotorApproach } from './worlds/rescue-clock.js';
 import { windFront, windPulse, shedLoad, snowPack } from './worlds/powder-wind.js';
 import { driveBy, roadFill } from './worlds/traffic-routes.js';
@@ -313,10 +313,11 @@ function heat(layer, call, locate, focus) {
     const impact = Number.isFinite(soundPan?.[0]) ? soundPan[0] : locate(.32, -.15);
     const wash = Number.isFinite(soundPan?.[1]) ? soundPan[1] : locate(.42, -.12);
     const angle = courseAt(t,pilot);
-    const radius = pilot[1] / 51;
+    const radius = pilot[1] / earshot;
     const px = radius * sin(angle), pz = -radius * Math.cos(angle);
     const boat = Number.isFinite(soundPan?.[2]) ? soundPan[2] : locate(px, pz);
-    const proximity = .22 + .78 * smooth((pz + .89) / 1.87);
+    const depth = Number.isFinite(levels?.[2]) ? levels[2] : pz;
+    const proximity = .22 + .78 * smooth((depth + .89) / 1.87);
     vessel(live * (.163 + .082 * near + .038 * sin(t * 2.12)) * proximity, boat);
     atlantic(.17 - .052 * day);
     shingle(.103 + .027 * day);

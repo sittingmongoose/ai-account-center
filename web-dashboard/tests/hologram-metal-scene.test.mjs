@@ -680,7 +680,7 @@ test('Harbor, Alpine, Lighthouse and Cove sounds follow the same folded coordina
       assert.deepEqual(packet.soundPan,stage.soundPan);
       assert.deepEqual(packet.soundLevels,stage.soundLevels);
       if(kind==='skyline' || kind==='heat'){
-        assert.equal(packet.soundLevels.length,2);
+        assert.equal(packet.soundLevels.length,kind==='heat' ? 3 : 2);
         assert.ok(packet.soundLevels.every(v=>Number.isFinite(v) && Math.abs(v)<=1));
         assert.notEqual(packet.soundLevels,stage.soundLevels);
       } else assert.equal(packet.soundLevels,undefined);
@@ -739,7 +739,7 @@ test('both panes locate the braking coach, wheel spray, funnel, bell and rain ch
       assert.deepEqual(packet.soundPan,stage.soundPan);
       assert.deepEqual(packet.soundLevels,stage.soundLevels);
       if(kind==='skyline' || kind==='heat'){
-        assert.equal(packet.soundLevels.length,2);
+        assert.equal(packet.soundLevels.length,kind==='heat' ? 3 : 2);
         assert.ok(packet.soundLevels.every(v=>Number.isFinite(v) && Math.abs(v)<=1));
         assert.notEqual(packet.soundLevels,stage.soundLevels);
       } else assert.equal(packet.soundLevels,undefined);

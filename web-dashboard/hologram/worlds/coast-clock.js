@@ -1,5 +1,5 @@
 export const firstSwell=1, followingSwell=-1.65, wavePeriod=5.6, followingGain=.68;
-export const sailingRate=.019;
+export const sailingRate=.019, earshot=51;
 export const pilot=[4.16,49.5,1.96,1.91,.22];
 export const routes=[[.284,65,.98,1,.0],[1.97,61,.78,1.22,.91],pilot,[4.81,77.4,1.16,.81,.77]];
 
