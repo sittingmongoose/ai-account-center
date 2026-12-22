@@ -6,6 +6,7 @@ extension Checks {
         presentationDeadline()
         warmingStart()
         risingClock()
+        savingClock()
         for fps in [30, 60, 90, 120] {
             let scale = 60.0 / Double(fps)
             func ratio(_ count: Int, window: Double, gpu: Double = 12, lead: Double = 4,
@@ -152,6 +153,39 @@ extension Checks {
             precondition(crowding.ratio < 1 && crowding.changes.count <= 5)
             let heavy = play(900) { n, ratio in n < 200 ? 14 : 22 * ratio * ratio }
             precondition(heavy.ratio <= 0.84 && heavy.changes.count == 1)
+        }
+    }
+
+    static func savingClock() {
+        let busy = 0.66, work = { (ratio: Double) in 0.1 + 0.45 * ratio * ratio }
+        for fps in [60, 120] {
+            func play(seconds: Int, power: Double, load: (Int) -> Double = { _ in 1 }) -> (ratio: Double, late: Int, climbs: Int, falls: Int) {
+                let refresh = 1000 / Double(fps)
+                var budget = DisplayBudget()
+                budget.configure(.auto, fps: fps, after: 0, at: 1)
+                var clock = 1.0, late = 0, climbs = 0, falls = 0
+                for n in 0..<seconds * fps {
+                    let began = 1 + Double(n) / Double(fps), ratio = budget.ratio
+                    let part = work(ratio) / clock * load(n), missed = part > 1
+                    let wanted = min(power, work(ratio) / busy)
+                    clock = missed ? power : clock + (wanted - clock) * (wanted > clock ? 0.12 : 0.03)
+                    budget.sample(n + 1, part * refresh, frameMs: (part + 0.35) * refresh, began: began, fps: fps, thermal: .nominal)
+                    budget.presentation(n + 1, delayMs: missed ? refresh : 0, began: began, fps: fps)
+                    if missed { late += 1 }
+                    if budget.ratio > ratio { climbs += 1 }
+                    if budget.ratio < ratio { falls += 1 }
+                }
+                return (budget.ratio, late, climbs, falls)
+            }
+
+            let stumbled = play(seconds: 60, power: 1) { $0 < 60 ? 2.6 : 1 }
+            precondition(stumbled.falls == 3 && stumbled.late == 5 && stumbled.climbs == 5 && stumbled.ratio == 1)
+            let steady = play(seconds: 60, power: 1)
+            precondition(steady.ratio == 1 && steady.late == 0 && steady.climbs == 0)
+            for (power, ratio) in [(0.6, 0.92), (0.55, 0.84), (0.5, 0.76)] {
+                let weak = play(seconds: 600, power: power)
+                precondition(weak.ratio == ratio && weak.late == 0 && weak.climbs <= 12)
+            }
         }
     }
 

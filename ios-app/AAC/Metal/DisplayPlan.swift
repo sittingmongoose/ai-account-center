@@ -133,6 +133,8 @@ struct DisplayBudget {
         var recovery = 0
         var trial = 0
         var conservative = false
+        var calm = 0
+        var patience = DisplayBudget.calmFrames
         var temperature: ProcessInfo.ThermalState?
     }
 
@@ -191,6 +193,9 @@ struct DisplayBudget {
     private static let revertPause = 480
     private static let fullStep = 2
     private static let recoveryMargin = 0.94
+    private static let fit = 0.97
+    private static let calmFrames = 480
+    private static let longestPatience = 7680
     private static let loadSamples = 60
     private static let ratios = [1.0, 0.96, 0.92, 0.88, 0.84, 0.80, 0.76, 0.72, 0.68, 0.64, 0.6]
 
@@ -223,6 +228,8 @@ struct DisplayBudget {
             headroom = 0
             severe = 0
             cooldown = Self.settlingFrames
+            active.calm = 0
+            active.patience = Self.calmFrames
         }
     }
 
@@ -239,6 +246,8 @@ struct DisplayBudget {
             active.trial = 0
             active.recovery = 0
             active.conservative = false
+            active.calm = 0
+            active.patience = Self.calmFrames
             unproven = nil
             headroom = 0
         }
@@ -301,15 +310,21 @@ struct DisplayBudget {
         let projected = fixed + (gpuMs - fixed) * gain * gain
         if active.trial > 0 && gpuMs < target * Self.recoveryMargin && cadenceDebt == 0 {
             active.trial -= 1
-            if active.trial == 0 { active.conservative = false }
+            if active.trial == 0 {
+                active.conservative = false
+                active.patience = Self.calmFrames
+            }
         }
         if active.recovery > 0 { active.recovery -= 1 }
         if active.index > floor && !constrained {
             let threshold = active.recovery > 0 ? (hot ? 0.96 : 0.90) : (hot ? 0.98 : Self.recoveryMargin)
             let spare = projected < target * threshold && cadenceDebt == 0
             headroom = spare ? headroom + 1 : max(0, headroom - (hot && gpuMs <= target ? 2 : 5))
+            let calm = floor == 0 && gpuMs < target && projected < limit * Self.fit && cadenceDebt == 0
+            active.calm = calm ? active.calm + 1 : max(0, active.calm - 1)
         } else {
             headroom = 0
+            active.calm = 0
         }
         if pressure >= 7, active.index + 1 < Self.ratios.count {
             move(min(active.index + Self.fullStep, Self.ratios.count - 1))
@@ -320,7 +335,7 @@ struct DisplayBudget {
                 move(active.index + load.pending)
                 load.requiredGpu = prior
             }
-        } else if headroom >= (active.recovery > 0 ? 240 : 120), active.index > floor {
+        } else if headroom >= (active.recovery > 0 ? 240 : 120) || active.calm >= active.patience, active.index > floor {
             move(max(floor, active.index - Self.fullStep))
         }
     }
@@ -389,7 +404,9 @@ struct DisplayBudget {
             active.trial = 0
             active.recovery = 480
             active.conservative = true
+            active.patience = min(2 * active.patience, Self.longestPatience)
         }
+        active.calm = 0
         load = SubmissionLoad()
         pressure = 0
         headroom = 0
