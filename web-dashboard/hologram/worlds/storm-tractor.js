@@ -5,13 +5,13 @@ import { farmMesh, glass, metal, plank, tire } from './farm-mesh.js';
 import { tractorPose } from './farm-ground.js';
 import { farmBench, groundHeight } from './farm-relief.js';
 import { axles, tractor, tractorBody, tractorWheel } from './farm-tractor.js';
-import { glassAcross, glassUp, seenAt, stagedRoute, visitor } from './frame-flight.js';
+import { seenAt, stagedRoute, visitor } from './frame-flight.js';
 import { scenery } from './scenery.js';
-import { funnelAxisAt, funnelPath } from './squall-field.js';
+import { funnelAxisAt, funnelPath, funnelWidthAt } from './squall-field.js';
 import { stormFlash } from './wheat.js';
 
 const {PI,atan2,cos,max,sin}=Math;
-const {degToRad,lerp,smoothstep}=THREE.MathUtils;
+const {clamp,degToRad,lerp,smoothstep}=THREE.MathUtils;
 const middle=1.1,beat=1.2,standing=THREE.MathUtils.radToDeg(tractorPose.yaw);
 const daylight=new THREE.Vector3(-.787766,.512522,-.341681);
 const light={sun:daylight.toArray(),key:[2.63,1.63,.74],sky:[.594,.703,.874],ground:[.503,.401,.36],axis:[0,0,1]};
@@ -127,63 +127,32 @@ function emptied(farm) {
   return yard;
 }
 
-const storeys=14,around=14,storey=4,maskUp=75,maskAcross=126;
+const smokeReach=.72,smokeDepth=5.6,smokeEdge=1.8,storey=4;
 
-function sightThroughGlass({phase,root}) {
-  const corners=[[-1,1],[1,1],[1,-1],[-1,-1]].map(([side,up])=>({side,up,at:new THREE.Vector3()}));
-  const eye=new THREE.Vector3(),heart=new THREE.Vector3(),across=new THREE.Vector3(),lid=new THREE.Plane(),walls=[new THREE.Plane(),new THREE.Plane()];
-  const through=(plane,from,to)=>{
-    plane.setFromCoplanarPoints(eye,corners[from].at,corners[to].at);
-    if (plane.distanceToPoint(heart)>0) plane.negate();
-  };
-  return {lid,walls,across,
-    settle(glass) {
-      for (const {side,up,at} of corners) glass.seen(side*maskAcross/glassAcross,up*maskUp/glassUp,0,at);
-      glass.seen(0,0,0,heart);
-      across.subVectors(corners[1].at,corners[0].at).normalize();
-    },
-    look() {
-      root.worldToLocal(eye.setFromMatrixPosition(phase.passes[0].camera.matrixWorld));
-      through(lid,0,1);
-      through(walls[0],3,0);
-      through(walls[1],1,2);
-    }};
-}
-
-function funnelCore() {
-  const ring=Array.from({length:around},(_,i)=>[cos(2*PI*i/around),0,sin(2*PI*i/around)]);
-  const core=craft('Funnel core',assemble([{shape:loft(Array.from({length:storeys},(_,i)=>ring.map(([x,,z])=>[x,i*storey,z]))),cover:[1,0]}]),unlit,{clear:true,depthWrite:true});
-  core.renderOrder=layers.roaming-.005;
-  core.frustumCulled=false;
-  core.raycast=()=>{};
-  core.userData.light=true;
-  const {position}=core.geometry.attributes,unit=position.array.slice();
-  const rings=Array.from({length:storeys},()=>({x:0,y:0,z:0,radius:0})),above=new THREE.Vector3(),below=new THREE.Vector3();
-  const at=(i,{x,y,z,radius},out)=>out.set(x+radius*unit[i],y,z+radius*unit[i+2]);
-  return {core,follow(seconds,bank,swell,{lid,walls,across}) {
-    rings.forEach((ring,k)=>{
-      const y=k*storey,h=y/funnelPath.height,[x,z]=funnelAxisAt(y,seconds);
-      ring.x=x+bank.x*y;
-      ring.y=y*(1+bank.y);
-      ring.z=z+bank.z*y;
-      ring.radius=.8*swell*(3.9+h*(7.8+12.5*h*h));
-    });
-    for (let i=0;i<unit.length;i+=3) {
-      let k=unit[i+1]/storey;
-      at(i,rings[k],above);
-      for (let over=lid.distanceToPoint(above);over>0 && k>0;) {
-        const under=lid.distanceToPoint(at(i,rings[--k],below));
-        above.lerp(below,under>0 ? 1 : over/(over-under));
-        over=under;
-      }
-      for (const wall of walls) {
-        const past=wall.distanceToPoint(above);
-        if (past>0) above.addScaledVector(across,-past/wall.normal.dot(across));
-      }
-      above.toArray(position.array,i);
+function smokeInFront({phase,root}) {
+  const own=new THREE.Matrix4();
+  return ({matrix,position,material:{uniforms:{smoke,viewer,stem,rising}}},seconds)=>{
+    const lean=phase.stormBank,eye=root.worldToLocal(viewer.value.setFromMatrixPosition(phase.passes[0].camera.matrixWorld)),east=eye.x-position.x,south=eye.z-position.z;
+    const storeyAt=y=>clamp(y/(1+lean.y),0,funnelPath.height-storey);
+    const axis=(y,out)=>{
+      const [x,z]=funnelAxisAt(y,seconds);
+      return out.set(x+lean.x*y,y*(1+lean.y),z+lean.z*y);
+    };
+    let height=storeyAt(position.y);
+    for (let i=0;i<4;i++) {
+      axis(height,stem.value);
+      const passing=clamp(((stem.value.x-position.x)*east+(stem.value.z-position.z)*south)/(east*east+south*south),0,1);
+      height=storeyAt(lerp(position.y,eye.y,passing));
     }
-    position.needsUpdate=true;
-  }};
+    axis(height,stem.value);
+    const length=axis(height+storey,rising.value).distanceTo(stem.value),around=smokeReach*funnelWidthAt(height);
+    own.copy(matrix).invert();
+    eye.applyMatrix4(own);
+    stem.value.applyMatrix4(own);
+    rising.value.applyMatrix4(own).sub(stem.value);
+    smoke.value.set(around*rising.value.length()/length,(smokeReach*funnelWidthAt(height+storey)-around)/length,smokeDepth,smokeEdge);
+    rising.value.normalize();
+  };
 }
 
 function groundShade() {
@@ -213,22 +182,19 @@ function groundShade() {
 export function stormTractor(kit) {
   const route=stagedRoute(kit.phase,{wide,close,home:(_,i,out)=>out.set(tractorPose.x,farmBench+middle,tractorPose.z)});
   const now={spot:new THREE.Vector3(),size:1,pose:[0,0,0,0]},angles=new THREE.Euler(0,0,0,'YZX'),turned=new THREE.Quaternion();
-  const sight=sightThroughGlass(kit);
-  const path={settle(glass) {
-    route.settle(glass);
-    sight.settle(glass);
-  },along:(part,out)=>out.copy(route.sample(part*wide.length,now))};
-  let farm,whole,yard,machine,funnel,shade;
+  const path={settle:route.settle,along:(part,out)=>out.copy(route.sample(part*wide.length,now))};
+  const coverBySmoke=smokeInFront(kit);
+  let farm,whole,yard,machine,shade;
   function build() {
     farm=kit.root.getObjectByName('Wind damage');
     whole=farm.geometry;
     yard=emptied(whole);
     kit.release?.(()=>yard.dispose());
-    funnel=funnelCore();
     shade=groundShade();
-    kit.root.add(funnel.core,shade.mesh);
-    machine=craft('Tractor in the storm',scenery('prairie/tractor',solid),light);
-    machine.add(craft('Tractor lights',scenery('prairie/headlights',headlights),light,{clear:true,uniforms:machine.material.uniforms}));
+    kit.root.add(shade.mesh);
+    machine=craft('Tractor in the storm',scenery('prairie/tractor',solid),light,{clear:true,depthWrite:true,inSmoke:true});
+    machine.renderOrder=layers.roaming;
+    machine.add(craft('Tractor lights',scenery('prairie/headlights',headlights),light,{clear:true,inSmoke:true,uniforms:machine.material.uniforms}));
     return machine;
   }
   const away=part=>smoothstep(part*wide.length,1.6,3)*(1-smoothstep(part*wide.length,19,20.5));
@@ -247,17 +213,12 @@ export function stormTractor(kit) {
       uniforms.glow.value=lift*(1+.12*sin(23*seconds)*sin(7*seconds));
       uniforms.spray.value.set(lift>.02 ? seconds/1.5 : 9,1,3.4,lift>.02 ? 1 : -9);
       uniforms.sky.value.set(...light.sky).addScaledVector(bolt,flash);
-    }});
+    },
+    attend:(node,{seconds})=>coverBySmoke(node,seconds)});
   kit.prepareView?.(()=>{
     if (!machine) return;
     const seconds=kit.phase.time.value,beats=seconds/beat%wide.length;
     farm.geometry=machine.visible ? yard : whole;
-    const swell=smoothstep(beats,4,5)*(1-smoothstep(beats,10,11));
-    funnel.core.visible=machine.visible && swell>0;
-    if (funnel.core.visible) {
-      sight.look();
-      funnel.follow(seconds,kit.phase.stormBank,swell,sight);
-    }
     shade.mesh.visible=machine.visible && beats>1 && beats<21;
     if (shade.mesh.visible) shade.follow(machine.position,angles.y);
   });

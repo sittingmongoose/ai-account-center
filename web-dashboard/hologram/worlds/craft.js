@@ -67,12 +67,23 @@ export function assemble(parts) {
   return geometry;
 }
 
-const vertexShader=`
+const open={held:'',thinned:''};
+const smoky={held:`
+  uniform vec4 smoke;
+  uniform vec3 viewer,stem,rising;`,thinned:`
+    vec3 from=viewer-stem,to=p-stem;
+    float up=dot(to,rising),high=dot(from,rising);
+    from-=rising*high;
+    to-=rising*up;
+    vec3 way=to-from;
+    float far=length(way),past=dot(to,way)/far,broad=max(.3*smoke.x,smoke.x+smoke.y*mix(up,high,clamp(past/far,0.,1.)));
+    film.y*=exp(-smoke.z*exp((past*past-dot(to,to))/(broad*broad))/(1.+exp(min(60.,-smoke.w*past/broad))));`};
+const vertexShader=({held,thinned})=>`
   attribute vec4 tint,axle;
   attribute vec3 veil;
   uniform vec4 flex,spray;
   uniform vec3 zenith,axis;
-  uniform float turn,apart,recede;
+  uniform float turn,apart,recede;${held}
   varying vec4 paint;
   varying vec3 norm,sight;
   varying vec2 film;
@@ -95,7 +106,7 @@ const vertexShader=`
     float free=clamp(.55-p.x,0.,2.),wave=flex.z*p.x+flex.w;
     float slope=-2.*flex.x*p.x+flex.y*(flex.z*free*cos(wave)-step(p.x,.55)*sin(wave));
     p.y+=flex.y*free*sin(wave)-flex.x*p.x*p.x;
-    n.x-=slope*n.y;
+    n.x-=slope*n.y;${thinned}
     vec4 view=modelViewMatrix*vec4(p,1.);
     norm=n;
     sight=-view.xyz*mat3(modelViewMatrix);
@@ -134,11 +145,12 @@ const fragmentShader=`
 
 export const unlit={sun:[0,1,0],key:[0,0,0],sky:[0,0,0],ground:[0,0,0]};
 
-export function craft(name,geometry,{sun,key,sky,ground,axis=[0,1,0]},{clear=false,depthWrite=!clear,uniforms}={}) {
+export function craft(name,geometry,{sun,key,sky,ground,axis=[0,1,0]},{clear=false,depthWrite=!clear,inSmoke=false,uniforms}={}) {
   const color=values=>({value:new THREE.Vector3(...values)});
   uniforms??={sun:color(sun),zenith:color([0,1,0]),key:color(key),sky:color(sky),ground:color(ground),glow:{value:1},
-    axis:color(axis),turn:{value:0},apart:{value:1},recede:{value:0},flex:{value:new THREE.Vector4()},spray:{value:new THREE.Vector4()}};
-  const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial({uniforms,vertexShader,fragmentShader,side:THREE.DoubleSide,
+    axis:color(axis),turn:{value:0},apart:{value:1},recede:{value:0},flex:{value:new THREE.Vector4()},spray:{value:new THREE.Vector4()},
+    ...inSmoke && {smoke:{value:new THREE.Vector4()},viewer:color([0,0,1]),stem:color([0,0,0]),rising:color([0,1,0])}};
+  const mesh=new THREE.Mesh(geometry,new THREE.ShaderMaterial({uniforms,vertexShader:vertexShader(inSmoke ? smoky : open),fragmentShader,side:THREE.DoubleSide,
     transparent:clear,premultipliedAlpha:clear,depthWrite,forceSinglePass:true}));
   mesh.name=name;
   return mesh;

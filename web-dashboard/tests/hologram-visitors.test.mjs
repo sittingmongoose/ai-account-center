@@ -9,7 +9,8 @@ import { bakeScenery } from '../../scripts/hologram/metal/scenery.mjs';
 import { drawStyle } from '../../ios-app/Renderer/programs.js';
 import { tabletop } from '../../ios-app/Renderer/tabletop.js';
 import { surfaceVertex, washCrest } from '../hologram/worlds/wash-surface.js';
-import { funnelAxisAt, funnelPath } from '../hologram/worlds/squall-field.js';
+import { funnelAxisAt, funnelPath, funnelWidthAt } from '../hologram/worlds/squall-field.js';
+import { program } from './glsl-float.mjs';
 
 const guests={
   skyline:['Night airship'],
@@ -25,26 +26,35 @@ const waterline={ring:0,beams:0,heat:0};
 const laptop={...defaults,mode:'flat',window:true,auto:true,tabletop:true,gentle:true,widthMm:290.53,heightMm:188.84,eyeX:0,eyeY:0,eyeZ:550,headShare:.7,reference:'margin'};
 const phone={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heightMm:157.72,angle:125,bendRadius:3.1*360/(55*Math.PI),reference:'margin'};
 const seat={x:0,y:0,z:550},half=[laptop.widthMm/2,laptop.heightMm/2],opening=windowOpening(laptop);
-const {smoothstep}=THREE.MathUtils;
-const maskToFrame=6,farthestLead=230,nearestLead=40,mostTriangles=12000,mostDraws=4,calmest=60,step=.25,mostAskew=20,mostPast=3;
+const {smoothstep}=THREE.MathUtils,ragged=[-.3,-.15,0,.15,.3];
+const farthestLead=230,nearestLead=40,mostTriangles=12000,mostDraws=4,calmest=60,step=.25,mostAskew=20,mostPast=3;
 const hurled={ring:{fastest:260,overFrame:.08}},gliding={fastest:calmest,overFrame:.1};
 
-function behindCore(eye,point,clock,swell) {
-  const spot=new THREE.Vector3();
-  for (let part=.5;part<1;part+=.004) {
-    spot.lerpVectors(eye,point,part);
+function clearThrough(eye,point,clock) {
+  const spot=new THREE.Vector3(),steps=160,length=eye.distanceTo(point),reach=Math.min(length,60),thick=reach/steps;
+  let depth=0;
+  for (let i=0;i<steps;i++) {
+    spot.lerpVectors(point,eye,(i+.5)*thick/length);
     const h=spot.y/funnelPath.height;
     if (h<0 || h>1) continue;
-    const [x,z]=funnelAxisAt(spot.y,clock);
-    if (Math.hypot(spot.x-x,spot.z-z)<.7*swell*(3.9+h*(7.8+12.5*h*h))) return true;
+    const [x,z]=funnelAxisAt(spot.y,clock),width=funnelWidthAt(spot.y),out=Math.hypot(spot.x-x,spot.z-z)/width;
+    const smoke=billow=>1.12*(1-smoothstep(out-billow,.35,1.03))+.25*smoothstep(billow,0,.36)*(1-smoothstep(out-1.3*billow,.8,1.62));
+    depth+=3.76/width*ragged.reduce((sum,billow)=>sum+smoke(billow),0)/ragged.length*thick;
   }
-  return false;
+  return Math.exp(-depth);
+}
+
+function throughSmoke({material:{vertexShader,uniforms}}) {
+  const first=vertexShader.indexOf('vec3 from=viewer-stem'),last=vertexShader.indexOf('vec4 view=',first),values=['smoke','viewer','stem','rising'].map(name=>[name,uniforms[name].value.toArray()]);
+  assert.ok(first>0 && last>first);
+  const shader=program([`float shownAt(vec3 p){ vec2 film=vec2(1.); ${vertexShader.slice(first,last)} return film.y; }`],Object.fromEntries(values));
+  return point=>shader.call('shownAt',[point.toArray()]);
 }
 
 function setting(t,kind) {
   const {stage,passes,rig}=foldedWorld(t,exhibit(kind));
-  const show=(clock,{config=laptop,eye=seat,spread=0,effects=true,inspect=false}={})=>
-    assert.ok(stage.frame({...config,seat:config===phone ? eye : seat},eye,1,clock,effects,500,{spread,inspect}));
+  const show=(clock,{config=laptop,eye=seat,spread=0,effects=true,inspect=false,angle}={})=>
+    assert.ok(stage.frame({...config,seat:config===phone ? eye : seat},eye,1,clock,effects,500,{spread,inspect,...angle!==undefined && {angle}}));
   const drawn=node=>{
     const parts=[];
     node.traverse(part=>part.isMesh && parts.push(part));
@@ -58,7 +68,7 @@ function setting(t,kind) {
     const hidden=point=>Math.abs(point.x)>half[0] || Math.abs(point.y)>half[1] || sunk(point) || point.lead<0 && beside(point);
     return {visible:node.visible,...centre(node,passes()[0],rig().root,half),
       front:points.filter(({lead})=>lead>0),before:beyond.filter(({lead})=>lead>=0),behind:beyond.filter(({lead})=>lead<0),covers:beyond.filter(({lead})=>lead>=0).length/points.length,
-      away:parts.every(part=>part.material.transparent && part.material.uniforms.glow?.value<.02 || shape(part).every(hidden))};
+      away:parts.every(part=>part.material.transparent && !part.material.depthWrite && part.material.uniforms.glow?.value<.02 || shape(part).every(hidden))};
   };
   const askew=part=>{
     const model=new THREE.Matrix4().multiplyMatrices(passes()[0].camera.matrixWorldInverse,part.matrixWorld),eye=new THREE.Vector3().setFromMatrixPosition(model).negate();
@@ -197,58 +207,52 @@ test('Visitors that meet no water keep the depth their world gives them',t=>{
   assert.ok(kept.length>5 && kept.every(Boolean));
 });
 
-test('What hides the tractor behind the tornado hides nothing else, and swells and shrinks instead of switching',t=>{
-  const {show,guest,world}=setting(t,'columns'),widths=[],frame=tabletop();
-  const thick=({count,array})=>{
-    const height=i=>array[3*i+1],all=Array.from({length:count},(_,i)=>i),foot=Math.min(...all.map(height)),ring=all.filter(i=>height(i)===foot).map(i=>array[3*i]);
-    return Math.max(...ring)-Math.min(...ring);
-  };
-  for (let i=0;i<=360;i++) {
-    show(36+i/10);
-    const {visible,geometry}=guest('Funnel core');
-    widths.push(visible ? thick(geometry.attributes.position) : 0);
-  }
-  const widest=Math.max(...widths);
-  assert.ok(widest>6);
-  widths.forEach((width,i)=>assert.ok(Math.abs(width-(widths[i-1] ?? 0))<.15*widest,`from ${widths[i-1]} to ${width} at ${i/10} s`));
-  frame.raise(world(),true);
-  const [from,to]=['Funnel core','Tractor in the storm'].map(name=>guest(name).renderOrder),between=[];
-  world().traverse(({name,isMesh,renderOrder})=>isMesh && renderOrder>from && renderOrder<to && between.push(name));
-  frame.raise(null,false);
-  assert.ok(from<to);
-  assert.deepEqual(between,[]);
+test('The tractor is covered over the width the tornado is drawn with',t=>{
+  const {show,guest}=setting(t,'columns');
+  show(40);
+  const {fragmentShader}=guest('Supercell').material,first=fragmentShader.indexOf('float growth = h*'),last=fragmentShader.indexOf('vec4 track',first);
+  assert.ok(first>0 && last>first);
+  const drawn=program([`float widthAt(float h){ ${fragmentShader.slice(first,last)} return width; }`]);
+  for (let y=0;y<=funnelPath.height;y+=2) assert.ok(Math.abs(drawn.call('widthAt',[y/funnelPath.height])-funnelWidthAt(y))<1e-5,`at height ${y}`);
 });
 
-test('What hides the tractor behind the tornado keeps clear of the frame from every seat, where its edge would be shaded, and still hides all of it',t=>{
-  const {show,guest,world,camera}=setting(t,'columns'),cast=new THREE.Raycaster(),sides=new THREE.MeshBasicMaterial({side:THREE.DoubleSide});
+test('The tornado covers the tractor as much as its smoke stands in front of it, from every seat',t=>{
+  const {show,guest,world,camera}=setting(t,'columns'),counted={gone:0,seen:0,between:0};
   const heads={'the seat':seat,'the right':{x:91,y:0,z:550},'the left':{x:-91,y:0,z:550},'close by':{x:0,y:0,z:325},'above':{x:0,y:60,z:500},'below':{x:0,y:-60,z:500}};
-  let hidden=0;
-  for (const inspect of [false,true]) for (const [from,eye] of Object.entries(heads)) for (let clock=41.25;clock<49;clock+=.75) {
-    show(clock,{inspect,eye});
-    const core=guest('Funnel core'),machine=guest('Tractor in the storm'),where=`at ${clock} from ${from}, ${inspect ? 'close' : 'wide'}`;
-    if (!core.visible) continue;
+  let worst=0,sum=0,all=0;
+  for (const angle of [0,140]) for (const inspect of [false,true]) for (const [from,eye] of Object.entries(heads)) for (let clock=39.5;clock<49;clock+=.95) {
+    show(clock,{inspect,eye,angle});
+    const machine=guest('Tractor in the storm'),thinned=throughSmoke(machine),{position}=machine.geometry.attributes;
     world().updateWorldMatrix(true,true);
-    const wall=core.geometry.attributes.position,parts=machine.geometry.attributes.position,viewer=new THREE.Vector3().setFromMatrixPosition(camera().matrixWorld);
-    for (let i=0;i<wall.count;i++) {
-      const {x,y}=new THREE.Vector3().fromBufferAttribute(wall,i).applyMatrix4(core.matrixWorld).project(camera());
-      assert.ok(Math.abs(x*half[0])<opening.halfWidth-maskToFrame && y*half[1]<opening.halfHeight-maskToFrame,`the mask reaches ${(x*half[0]).toFixed(1)} mm across and ${(y*half[1]).toFixed(1)} mm up ${where}, the frame opens to ${opening.halfWidth.toFixed(1)} and ${opening.halfHeight.toFixed(1)}`);
+    const home=world().matrixWorld.clone().invert(),viewer=new THREE.Vector3().setFromMatrixPosition(camera().matrixWorld).applyMatrix4(home);
+    for (let i=0;i<position.count;i+=997) {
+      const own=new THREE.Vector3().fromBufferAttribute(position,i),point=own.clone().applyMatrix4(machine.matrixWorld).applyMatrix4(home);
+      const real=clearThrough(viewer,point,clock),shown=thinned(own),off=Math.abs(shown-real);
+      counted[real<.05 ? 'gone' : real>.95 ? 'seen' : 'between']++;
+      worst=Math.max(worst,off);
+      sum+=off;
+      all++;
+      assert.ok(off<.34,`${shown.toFixed(2)} of the tractor shows where the smoke lets ${real.toFixed(2)} through, at ${clock.toFixed(2)} s from ${from}, ${inspect ? 'close' : 'wide'}, turned ${angle}`);
     }
-    const shape=new THREE.Mesh(core.geometry.clone(),sides);
-    shape.geometry.boundingSphere=shape.geometry.boundingBox=null;
-    shape.matrixWorld.copy(core.matrixWorld);
-    const swell=smoothstep(clock/1.2%30,4,5)*(1-smoothstep(clock/1.2%30,10,11)),home=world().matrixWorld.clone().invert(),eyeAt=viewer.clone().applyMatrix4(home);
-    for (let i=0;i<parts.count;i+=211) {
-      const point=new THREE.Vector3().fromBufferAttribute(parts,i).applyMatrix4(machine.matrixWorld),way=point.clone().sub(viewer),far=way.length();
-      if (Math.abs(point.clone().project(camera()).x*half[0])>opening.halfWidth-1 || !behindCore(eyeAt,point.clone().applyMatrix4(home),clock,swell)) continue;
-      hidden++;
-      cast.set(viewer,way.normalize());
-      cast.far=far;
-      assert.ok(cast.intersectObject(shape).length>0,`a part of the tractor shows through the tornado ${where}`);
-    }
-    shape.geometry.dispose();
   }
-  assert.ok(hidden>500,`${hidden} points behind the tornado`);
-  sides.dispose();
+  t.diagnostic(`${all} points, off by ${(sum/all).toFixed(3)} on average and ${worst.toFixed(2)} at most; behind the smoke ${counted.gone}, clear of it ${counted.seen}, at its edge ${counted.between}`);
+  assert.ok(sum/all<.04 && counted.gone>200 && counted.seen>200 && counted.between>200);
+});
+
+test('The tractor sinks into the tornado and comes out of it without a jump',t=>{
+  const {show,guest}=setting(t,'columns'),every=.05;
+  for (const inspect of [false,true]) {
+    let before=null,lowest=1;
+    for (let clock=36;clock<72;clock+=every) {
+      show(clock,{inspect});
+      const machine=guest('Tractor in the storm'),thinned=throughSmoke(machine),{position}=machine.geometry.attributes;
+      const now=Array.from({length:12},(_,k)=>thinned(new THREE.Vector3().fromBufferAttribute(position,k*1409)));
+      now.forEach((shown,k)=>assert.ok(Math.abs(shown-(before ?? now)[k])<.2,`from ${before?.[k].toFixed(2)} to ${shown.toFixed(2)} at ${clock.toFixed(2)} s, ${inspect ? 'close' : 'wide'}`));
+      before=now;
+      lowest=Math.min(lowest,...now);
+    }
+    assert.ok(lowest<.05,`the ${inspect ? 'close' : 'wide'} route passes behind the smoke`);
+  }
 });
 
 for (const [kind,name] of Object.entries(hovering)) test(name+' is whole on the screen from every seat while it is in front of the glass',t=>{

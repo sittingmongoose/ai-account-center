@@ -156,6 +156,12 @@ export function funnelAxisAt(y, seconds) {
   return sampleAxis(y, seconds * funnelPath.bendRate);
 }
 
+export function funnelWidthAt(y) {
+  const h = y / funnelPath.height, growth = 3.75 + h * (7.3 + 4.3 * h), { smoothstep } = THREE.MathUtils;
+  if (h < .3) return growth + 1.1 * (1 - smoothstep(h, 0, .14)) ** 2 - 1.38 * smoothstep(h, .11, .26);
+  return growth + 21.5 * smoothstep(h, .36, .91) ** 2 - 1.38 * (1 - smoothstep(h, .34, .63));
+}
+
 export function decodeProfileAxis(profile, y) {
   const { data, width } = profile.image;
   const u = Math.max(0, Math.min(1, y / funnelProfileBounds.height)) * (width - 1);
