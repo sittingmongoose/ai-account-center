@@ -26,6 +26,9 @@ export const lanternYaw = (angle, config) => config?.stripMm>0 ? 0 : .21*Math.si
 
 export const surveyTurn = yaw => 1 - ease(Math.abs(Math.cos(yaw)), .425, .89);
 
+const firstTurn = Math.sin(THREE.MathUtils.degToRad(9));
+export const setOff = rise => rise < firstTurn ? rise * rise * (2 - rise / firstTurn) / firstTurn : rise;
+
 export function manipulate(model, angle, lift, spread, folded) {
   const { root, kind, stance } = model;
   const yaw = angle * (1 - spread) + stance.turn;
@@ -44,7 +47,7 @@ export function manipulate(model, angle, lift, spread, folded) {
   }
   let clearance = kind === 'ring' || angle === 0 ? 1 : folded
     ? Math.min(1, 25.4 / (reach * stance.width), Math.max(front,kind === 'beams' || kind === 'columns' ? 20 : 24) / (forward * stance.width))
-    : 1 / (1 + 0.28 * sin);
+    : 1 / (1 + 0.28 * setOff(sin));
   if (folded && model.phase.floorExtent && (kind==='stack' || kind==='skyline' || kind==='beams' || kind==='ribbon')) {
     const length = model.phase.floorExtent;
     const margin=kind==='beams'?2:kind==='skyline' ? Math.min(8,.145*length) : Math.min(4,.07*length);

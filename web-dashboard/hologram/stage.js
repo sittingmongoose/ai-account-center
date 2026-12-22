@@ -13,7 +13,7 @@ import { raster } from './raster.js';
 import { beacon } from './beacon.js';
 import { constellation, constellationFlight } from './constellation.js';
 import { frameTimer } from './timing.js';
-import { poseModel, focusTransition, poseSnapshot, manipulate } from './choreography.js';
+import { poseModel, focusTransition, poseSnapshot, manipulate, setOff } from './choreography.js';
 import { coastInset, createProjection, defaults, landscapeScale, modelSetback, projectedPan, setbackScale } from './projection.js';
 import { skyline } from './worlds/skyline.js';
 import { alpine } from './worlds/alpine.js';
@@ -586,7 +586,7 @@ export function createWorld(view) {
     const framing = visible && {
       detail, airspace, inspection: location, land: visible.phase.land, kind: visible.kind, heatView: visible.heatView, points: visible.points, top: size.top, bottom: size.bottom, spread,
       turn: visible.kind === 'ring' ? lift * 0.52
-        : Math.min(1, Math.abs(Math.sin(angle * 0.5)) * 1.35 + lift),
+        : Math.min(1, setOff(Math.abs(Math.sin(angle * 0.5))) * 1.35 + lift),
     };
     const passes = projection.update({ ...size, config, eye, framing });
     dissolve = !cut || !effects || !passes.length ? 0 : exit ? exit.cover>0 ? exit.cover : -1 : Math.max(0,1-current/.15);

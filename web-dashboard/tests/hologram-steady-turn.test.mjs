@@ -41,7 +41,7 @@ function kickOf({passes,rig,show,follow},zoom,turns=round) {
   });
 }
 
-const looks=[['close',controlsHidden,1,1.1],['close with the controls shown',controlsShown,1,1.1]];
+const looks=[['wide',controlsHidden,0,.8],['halfway',controlsHidden,.5,.8],['close',controlsHidden,1,1.1],['close with the controls shown',controlsShown,1,1.1]];
 
 for (const {kind} of reel.scenes) test(`${kind} turns all the way round, and nothing at the glass gets a kick`,t=>{
   const world=shown(t,{kind});
@@ -50,6 +50,14 @@ for (const {kind} of reel.scenes) test(`${kind} turns all the way round, and not
     const {millimetres,turn}=kickOf(world,zoom);
     t.diagnostic(`${look}: at most ${millimetres.toFixed(2)} mm in one picture, at ${turn} degrees`);
     assert.ok(millimetres<most,`${look}: ${millimetres.toFixed(2)} mm at ${turn} degrees`);
+  }
+});
+
+test('Every world sets off without a kick in a measured browser window as well',t=>{
+  for (const {kind} of reel.scenes) {
+    const {millimetres}=kickOf(shown(t,{kind,pane:controlsHidden,config:{...laptop,tabletop:undefined}}),0,[-pictureTurn,0,pictureTurn]);
+    t.diagnostic(`${kind}: ${millimetres.toFixed(2)} mm`);
+    assert.ok(millimetres<1.2,`${kind}: ${millimetres.toFixed(2)} mm`);
   }
 });
 
