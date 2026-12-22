@@ -31,12 +31,12 @@ export function twister(kit) {
 
   const eye = new THREE.Vector3(0,55,140);
   const drift = new THREE.Vector2(1,0);
-  const { geometry, material, sightline, foot, pierces } = squallVolume({
+  const { geometry, material, sightline, foot, pierces, entersAt } = squallVolume({
     towerHeight:kit.phase.towerHeight??{value:1}, seconds, reveal, field: { value: field }, shadeMap: { value: shadow }, profile: { value: profile },
     closeup: {value:0}, eye: { value: eye }, drift: { value: drift },
     span: { value: Math.max(0,kit.exhibit.items.length-1)*5.2 },
   });
-  add('Supercell',geometry,material,-20).userData.pierces = pierces;
+  Object.assign(add('Supercell',geometry,material,-20).userData,{pierces,entersAt});
   const bank=material.uniforms.bank;
   kit.phase.stormBank=bank.value;
   const farm = prairieDamage(add,random,seconds,bank,material.uniforms.eye);

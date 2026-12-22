@@ -282,7 +282,8 @@ for (const [kind,{over,inside,air,covers=[],pierces=[],wades=[],lying=[],billows
       const body=copyOf(cloud);
       standsWhereTheWallStands(body,wall);
       assert.equal(sortedOf(cloud),undefined);
-      assert.equal(body.material.fragmentShader,cloud.userData.pierces);
+      assert.ok(body.material.fragmentShader.startsWith(cloud.userData.pierces.replace('void main()','void body()')),cloud.name);
+      assert.ok(standing.every(node=>after(copyOf(node),body)<0),cloud.name+' is drawn after all that stands on the land');
       assert.ok(body.geometry===gate.geometry && !body.material.depthWrite && camera.layers.test(body.layers),cloud.name);
       assert.ok([gate,shoreline,...land.map(copyOf)].every(node=>after(body,node)>0) && named(passing).every(node=>after(body,node)<0),cloud.name);
       body.onBeforeRender(null,scene,camera);

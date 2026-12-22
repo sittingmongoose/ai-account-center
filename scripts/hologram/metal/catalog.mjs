@@ -107,6 +107,8 @@ export function survey(collect) {
           rig.phase.closeup = 1;
           rig.prepareView(eye, .72, 600);
           rig.root.traverse(visit);
+          frame.raise(rig.root,true);
+          rig.root.traverse(node => node.parent?.userData.pierces && visit(node));
         } finally {
           frame.raise(null,false);
           rig.dispose();

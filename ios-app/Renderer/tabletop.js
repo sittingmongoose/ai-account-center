@@ -158,6 +158,14 @@ const borderVertex=(more='',settle='')=>stageVertex(`panel,rim,look,mitre[${sect
 const referenceVertex=borderVertex();
 const bodyVertex=borderVertex('; uniform mat4 sight; varying vec3 entry',`
     entry=(sight*vec4((clip+projectionMatrix[2].xy)/vec2(projectionMatrix[0][0],projectionMatrix[1][1])*extent,-extent,1.)).xyz;`);
+const atItsFront=(fragmentShader,entersAt)=>`${fragmentShader.replace('void main()','void body()')}
+  uniform vec3 viewer;${entersAt}
+  void main() {
+    body();
+    float reach=max(1e-4,entersAt(viewer,entry-viewer));
+    gl_FragDepth=min(gl_FragCoord.z,.5-.5*projectionMatrix[2][2]-.5*projectionMatrix[3][2]/(viewMatrix[3].z*reach));
+  }
+`;
 const etchedFragment=stageFragment('bounce,beam,look',dotInk,'look.x*','max(pixel,vec2(look.w))');
 const lampLight=`
   void lampLight(vec2 at,float proud,out vec3 shine,out vec3 graze) {
@@ -447,7 +455,7 @@ export function tabletop() {
       if (runsOut) {
         flowing=true;
         copyOver(node,material.transparent ? layers.growth : layers.ground);
-      } else if (upright && !crosses && solid(node)) copyOver(node,level);
+      } else if (upright && !crosses && solid(node)) copyOver(node,roams || material.transparent ? level : layers.standing);
       if (pierces) pierced.push(node);
       if (!crosses || runsOut) return;
       if (wades) return copyOver(node,level);
@@ -457,7 +465,7 @@ export function tabletop() {
       node.renderOrder=transparent ? Math.max(renderOrder,level) : level;
     });
     for (const node of pierced) {
-      bodyOver(node,node.userData.pierces);
+      bodyOver(node,upright);
       if (covered) sortOver(node);
     }
   }
@@ -481,12 +489,12 @@ export function tabletop() {
     copy.raycast=()=>{};
     attach(node,copy);
   }
-  function bodyOver(node,fragmentShader) {
-    const {uniforms}=node.material,sight=new THREE.Matrix4(),{follow,...small}=smallStormOver();
+  function bodyOver(node,upright) {
+    const {material:{uniforms},userData:{pierces,entersAt}}=node,sight=new THREE.Matrix4(),{follow,...small}=smallStormOver();
     const stands={vertexShader:bodyVertex,transparent:true,forceSinglePass:true,depthFunc:THREE.LessDepth,depthWrite:false,...addsCover};
-    const placed={...standsAt,sight:{value:sight}};
-    const copy=sheet(node.name+' over the border',layers.body,{...stands,fragmentShader},{...uniforms,...placed});
-    const marched=copy.material,enlarged=coat({...stands,...small},{...placed,...small.uniforms});
+    const placed={...standsAt,sight:{value:sight},viewer:uniforms.eye},placing=shader=>upright ? atItsFront(shader,entersAt) : shader;
+    const copy=sheet(node.name+' over the border',layers.body,{...stands,fragmentShader:placing(pierces)},{...uniforms,...placed});
+    const marched=copy.material,enlarged=coat({...stands,...small,fragmentShader:placing(small.fragmentShader)},{...placed,...small.uniforms});
     copy.userData.own=[marched,enlarged];
     Object.defineProperty(copy,'material',{get:()=>smallStorm.drawn ? enlarged : marched});
     Object.defineProperty(copy,'geometry',{get:()=>covered ? arch : gate.geometry});

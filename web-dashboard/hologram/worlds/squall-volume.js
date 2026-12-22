@@ -107,6 +107,16 @@ const piercing = {
     const int steps = 16;`,
 };
 
+const entersAt = `
+  float entersAt(vec3 from, vec3 way) {
+    const vec2 lean = vec2(${glslFloat(cone.shiftX / cone.height)},0.);
+    vec2 q = from.xz-vec2(${glslFloat(cone.baseX)},${glslFloat(cone.baseZ)})-lean*from.y, u = way.xz-lean*way.y;
+    float r = ${glslFloat(cone.rBot)}+${glslFloat((cone.rTop - cone.rBot) / cone.height)}*from.y, w = ${glslFloat((cone.rTop - cone.rBot) / cone.height)}*way.y;
+    float a = dot(u,u)-w*w, b = dot(q,u)-r*w, c = dot(q,q)-r*r;
+    float side = c>0. ? c/max(1e-4,sqrt(max(0.,b*b-a*c))-b) : 0.;
+    return max(side,(from.y-${glslFloat(cone.height)})/max(1e-4,-way.y));
+  }`;
+
 export const evenSteps = `vec2 cell = mod(floor(gl_FragCoord.xy),2.);
     float shift = .25*cell.x+.5*cell.y-.375;`;
 
@@ -454,5 +464,5 @@ export function squallVolume(uniforms) {
     enclosed.value=+near;
     material.side=near ? THREE.BackSide : THREE.FrontSide;
   }
-  return { geometry, material, sightline, foot:new THREE.Vector2(cone.baseX,cone.baseZ), pierces:stormFragment(piercing) };
+  return { geometry, material, sightline, foot:new THREE.Vector2(cone.baseX,cone.baseZ), pierces:stormFragment(piercing), entersAt };
 }
