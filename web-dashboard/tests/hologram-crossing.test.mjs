@@ -343,6 +343,42 @@ test('Ripples and lamplight under the walkers end with the wet street, and the w
   assert.ok(outside>50,`${outside}`);
 });
 
+test('No tree that ends at the edge of the glass hides a walker who comes over the border',t=>{
+  const {stage,passes,rig}=foldedWorld(t,exhibit('skyline')),{halfWidth,halfHeight}=windowOpening(margin),reach=.7;
+  const inside=({x,y})=>Math.abs(x)<halfWidth && Math.abs(y)<halfHeight,shown=({x,y})=>Math.abs(x)<margin.widthMm/2 && Math.abs(y)<margin.heightMm/2;
+  let crossings=0;
+  for (const seat of [{x:-5,y:395,z:406},...seats]) for (const inspect of [false,true]) {
+    const frame=clock=>assert.ok(stage.frame({...margin,seat},seat,1,clock,true,500,{inspect}));
+    frame(0);
+    const {root}=rig(),{camera}=passes()[1],spot=new THREE.Vector3();
+    const seen=(x,y,z)=>{
+      const depth=-spot.set(x,y,z).applyMatrix4(root.matrixWorld).applyMatrix4(camera.matrixWorldInverse).z;
+      spot.applyMatrix4(camera.projectionMatrix);
+      return {x:spot.x*margin.widthMm/2,y:(spot.y-1)*margin.heightMm/4,depth};
+    };
+    const {basePoint}=root.getObjectByName('Rain soaked crowns').geometry.attributes;
+    const leaves=Array.from({length:basePoint.count},(_,i)=>seen(basePoint.getX(i),basePoint.getY(i),basePoint.getZ(i))).filter(leaf=>inside(leaf) && halfWidth-Math.abs(leaf.x)<12);
+    const {geometry:{attributes:{position,rig:part}},material:{uniforms:{trail,gait}}}=root.getObjectByName('Last train commuters');
+    for (let clock=0;clock<68;clock+=.5) {
+      frame(clock);
+      const crowd=trail.value.map(()=>[]);
+      for (let i=0;i<position.count;i+=23) {
+        const walker=Math.round(part.getX(i)),path=trail.value[walker],height=gait.value[walker].y,x=position.getX(i)*height,z=position.getZ(i)*height;
+        crowd[walker].push(seen(path.x+path.w*x+path.z*z,position.getY(i)*height,path.y-path.z*x+path.w*z));
+      }
+      crowd.forEach((body,walker)=>{
+        const over=body.filter(point=>shown(point) && !inside(point)).length/body.length,within=body.filter(inside);
+        if (over<.05 || within.length<.05*body.length) return;
+        crossings++;
+        const hidden=within.filter(({x,y,depth})=>leaves.some(leaf=>leaf.depth<depth && Math.hypot(leaf.x-x,leaf.y-y)<reach)).length/body.length;
+        assert.ok(hidden<.05,`${Math.round(100*hidden)} % of walker ${walker} is behind a tree with ${Math.round(100*over)} % over the border, ${clock} s, ${inspect ? 'close' : 'wide'}, seat ${Object.values(seat)}`);
+      });
+    }
+  }
+  t.diagnostic(`${crossings} moments with a walker across the edge of the glass`);
+  assert.ok(crossings>20);
+});
+
 for (const kind of Object.keys(worlds).filter(kind=>worlds[kind].covers)) test('In '+kind+' the border ends where the land rises beside the fold, and its uneven end stays on the same land when the head or the world moves',t=>{
   const {scene,stage,passes,rig}=foldedWorld(t,exhibit(kind));
   const glass=border(t), [gate,wall,dusk]=glass.overlays;
