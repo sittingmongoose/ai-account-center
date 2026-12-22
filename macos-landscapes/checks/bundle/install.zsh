@@ -31,11 +31,14 @@ contents() {
 }
 
 put() {
-  HOME=$1 zsh "$mac/release.zsh" --install "$image" "$1/System" > "$work/log" 2>&1
+  local code=0
+  HOME=$1 TMPDIR=$work/temporary zsh "$mac/release.zsh" --install "$image" "$1/System" > "$work/log" 2>&1 || code=$?
+  [[ -z $(print -rl -- "$work/temporary"/*(DN)) ]] || fail "$2: temporary files are left"
+  return $code
 }
 
 accepted() {
-  put "$work/$1" || fail "$2"
+  put "$work/$1" "$2" || fail "$2"
   [[ $(cd "$work/$1" && print -rl -- System/*(DN) Applications/*(DN)) == "System/$name.app" && ! -L "$work/$1/System/$name.app" ]] || fail "$2: another copy is left"
   [[ -z ${installed:-} || $(contents "$work/$1/System/$name.app") == $installed ]] || fail "$2: the app differs from the first install"
   print -r -- "PASS $2"
@@ -43,12 +46,13 @@ accepted() {
 
 refused() {
   local before=$(contents "$work/$1")
-  if put "$work/$1"; then fail "$2: accepted"; fi
+  if put "$work/$1" "$2"; then fail "$2: accepted"; fi
   grep -qF -- "$3" "$work/log" || fail "$2: refused for another reason"
   [[ $(contents "$work/$1") == $before ]] || fail "$2: the installed app changed"
   print -r -- "PASS $2"
 }
 
+mkdir "$work/temporary"
 for home in empty link locked open foreign; do mkdir -p "$work/$home/System" "$work/$home/Applications"; done
 
 accepted empty "a first install leaves one app"

@@ -44,6 +44,7 @@ final class MacMenu: NSObject, NSMenuItemValidation {
     init(name: String, owner: any MacMenuOwner) {
         self.owner = owner
         super.init()
+        UserDefaults.standard.register(defaults: ["NSFullScreenMenuItemEverywhere": false])
         let about = system("About " + name, #selector(showAbout(_:)))
         about.target = self
         let others = system("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h")

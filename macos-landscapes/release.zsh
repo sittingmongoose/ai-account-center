@@ -18,7 +18,7 @@ if (( $# < 1 || $# > 2 )) || [[ $1 == -* ]]; then
   stop "Build, sign and pack:   release.zsh <output directory> [packed scenery]
 Put into Applications:  release.zsh --install <disk image> [applications directory]" 64
 fi
-source=${1:a}
+given=${1:a}
 extra=(${2:+"${2:a}"})
 
 applications=/Applications
@@ -32,6 +32,7 @@ done
 
 work=$(mktemp -d "${TMPDIR:-/tmp}/$program.XXXXXXXX")
 work=${work:A}
+image=$work/$name.dmg
 volume=$work/volume
 mounted=
 leftovers=("$work")
@@ -44,7 +45,7 @@ finish() {
       mv "$replaced[$home]" "$home"
     fi
   done
-  if [[ -n $mounted ]]; then hdiutil detach -quiet -force "$volume"; fi
+  if [[ -n $mounted ]]; then diskutil eject force "$volume" > /dev/null; fi
   rm -rf $leftovers
 }
 trap finish EXIT
@@ -53,18 +54,8 @@ trap 'exit 130' HUP INT TERM
 xcrun -sdk macosx swiftc -swift-version 6 -parse-as-library -module-cache-path "$work/Modules" \
   "$mac/checks/bundle/Bundle.swift" -o "$work/bundle"
 
-open_image() {
-  mkdir "$volume"
-  hdiutil attach -quiet -readonly -nobrowse -mountpoint "$volume" "$1"
-  mounted=1
-  if [[ ! -d $volume/$name.app || $(readlink "$volume/Applications") != /Applications ]]; then
-    stop "$1 does not hold $name and the Applications shortcut."
-  fi
-}
-
-release() {
-  local image=$source/$name.dmg disk=$work/disk identities
-  if [[ -e $image ]]; then stop "$image exists. Choose an empty output directory."; fi
+if [[ $step == release ]]; then
+  if [[ -e $given/$name.dmg ]]; then stop "$given/$name.dmg exists. Choose an empty output directory."; fi
   if [[ -z ${CODE_SIGN_IDENTITY:-} ]]; then
     identities=($(security find-identity -v -p codesigning | awk '$1 ~ /^[0-9]+\)$/ {print $2}'))
     if (( $#identities != 1 )); then
@@ -74,39 +65,54 @@ release() {
   fi
   bun "$mac/../KitSource/stage.mjs"
   zsh "$mac/build.zsh" "$work/build" $extra
-  mkdir "$disk"
-  mv "$work/build/$program.app" "$disk/$name.app"
-  ln -s /Applications "$disk/Applications"
-  "$work/bundle" "$disk/$name.app" $installed
-  hdiutil create -quiet -volname "$name" -srcfolder "$disk" -fs APFS -format ULFO "$work/$name.dmg"
-  open_image "$work/$name.dmg"
-  diff -r "$disk/$name.app" "$volume/$name.app"
-  codesign --verify --deep --strict "$volume/$name.app"
-  mkdir -p "$source"
-  mv "$work/$name.dmg" "$image"
-  print -r -- "$image"
-}
+  built=$work/build/$program.app
+  "$work/bundle" "$built" $installed
+  diskutil image create blank --format ASIF --size 1g --volumeName "$name" --fs APFS "$work/disk.asif" > /dev/null
+  diskutil image attach --nobrowse --mountPoint "$volume" "$work/disk.asif" > /dev/null
+  mounted=1
+  ditto "$built" "$volume/$name.app"
+  ln -s /Applications "$volume/Applications"
+  python3 -B "$mac/disk_window.py" "$volume/.DS_Store" "$name.app"
+  cp "$built/Contents/Resources/AppIcon.icns" "$volume/.VolumeIcon.icns"
+  has_custom_icon=$(printf '%016x04%046x' 0 0)
+  xattr -wx com.apple.FinderInfo "$has_custom_icon" "$volume"
+  diskutil eject force "$volume" > /dev/null
+  mounted=
+  diskutil image create from --format ULFO "$work/disk.asif" "$image" > /dev/null
+else
+  cp -c "$given" "$image"
+fi
 
-install() {
-  local home slot
-  open_image "$source"
-  "$work/bundle" "$volume/$name.app" $installed
-  slot=$(mktemp -d "$applications/.$program.XXXXXXXX")
-  leftovers+=("$slot")
-  ditto "$volume/$name.app" "$slot/$name.app"
-  diff -r "$volume/$name.app" "$slot/$name.app"
-  if pgrep -x "$program" > /dev/null; then stop "$name is open. Quit it, then install."; fi
-  for home in $homes; do
-    if [[ -e $home || -L $home ]]; then
-      replaced[$home]=${home:h}/.$program.$$
-      mv "$home" "$replaced[$home]"
-    fi
-  done
-  mv "$slot/$name.app" "$target"
-  "$work/bundle" "$target"
-  leftovers+=($replaced)
-  replaced=()
-  print -r -- "$target"
-}
+diskutil image attach --readOnly --nobrowse --mountPoint "$volume" "$image" > /dev/null
+mounted=1
+new=$volume/$name.app
+if [[ ! -d $new || $(readlink "$volume/Applications") != /Applications ]]; then
+  stop "The disk image does not hold $name and the Applications shortcut."
+fi
 
-$step
+if [[ $step == release ]]; then
+  diff -r "$built" "$new"
+  "$work/bundle" "$new" $installed
+  mkdir -p "$given"
+  mv "$image" "$given/"
+  print -r -- "$given/$name.dmg"
+  exit
+fi
+
+"$work/bundle" "$new" $installed
+slot=$(mktemp -d "$applications/.$program.XXXXXXXX")
+leftovers+=("$slot")
+ditto "$new" "$slot/$name.app"
+diff -r "$new" "$slot/$name.app"
+if pgrep -x "$program" > /dev/null; then stop "$name is open. Quit it, then install."; fi
+for home in $homes; do
+  if [[ -e $home || -L $home ]]; then
+    replaced[$home]=${home:h}/.$program.$$
+    mv "$home" "$replaced[$home]"
+  fi
+done
+mv "$slot/$name.app" "$target"
+"$work/bundle" "$target"
+leftovers+=($replaced)
+replaced=()
+print -r -- "$target"
