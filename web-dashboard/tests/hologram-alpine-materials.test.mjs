@@ -4,6 +4,7 @@ import { ClampToEdgeWrapping, Group, LinearFilter, NormalBlending } from 'three'
 import { glacierLight, installIceShadows } from '../hologram/worlds/alpine-shadow.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { exhibit } from './browser/optics/samples.js';
+import { functionSource, program } from './glsl-float.mjs';
 
 const {scene,frame}=foldedWorld(test,exhibit('ribbon'));
 frame({x:0,y:314,z:223},-13.75,134.06,6,undefined,2.44);
@@ -108,6 +109,28 @@ test('Skipped real snowfield receivers cannot sample contact or obstruction, eve
     }
   }
   assert.ok(skipped>0&&retained>0);
+});
+
+test('The shadow of the ice wall runs out softly far from the ice and stays crisp at its foot',()=>{
+  const {fragmentShader,uniforms:{iceFront,iceShadow}}=mesh('Snowfields').material,{data,width,height}=iceShadow.value.image;
+  const between=(a,b,f)=>a+(b-a)*f,texel=(x,y,c)=>data[4*(y*width+x)+c]/255;
+  const textureLod=(_,[u,v])=>{
+    const x=Math.min(width-1.001,Math.max(0,u*width-.5)),y=Math.min(height-1.001,Math.max(0,v*height-.5)),i=Math.floor(x),j=Math.floor(y);
+    return [0,1,2,3].map(c=>between(between(texel(i,j,c),texel(i+1,j,c),x-i),between(texel(i,j+1,c),texel(i+1,j+1,c),x-i),y-j));
+  };
+  const shader=program([functionSource(fragmentShader,'glacierShade')],{iceFront:iceFront.value,iceRise:1,iceShadow:0},{textureLod});
+  const fades={near:[],far:[]};
+  for(let j=24;j<height-24;j+=4) for(let i=24;i<width-24;i+=4) {
+    const [,top,,away]=[0,1,2,3].map(c=>texel(i,j,c)),group=away>.05&&away<.1 ? 'near' : away>.75&&away<.99 ? 'far' : '';
+    if(!group||top*32<2) continue;
+    const shadeAt=y=>shader.call('glacierShade',[[(i+.5)/4-38,y,zAt(i,j)]])[1];
+    const full=shadeAt(0),reaches=share=>{ let low=0,high=33; for(let k=0;k<11;k++) { const y=(low+high)/2; if(shadeAt(y)>share*full) low=y; else high=y; } return high; };
+    if(full>.99) fades[group].push(reaches(.1)-reaches(.9));
+  }
+  const {near:foot,far:end}=Object.fromEntries(Object.entries(fades).map(([group,values])=>[group,values.sort((a,b)=>a-b)]));
+  assert.ok(foot.length>20&&end.length>20,`${foot.length} and ${end.length} places`);
+  assert.ok(end[0]>3,`Far from the ice the shadow ends within ${end[0].toFixed(2)} units of height`);
+  assert.ok(foot[0]<1.3,`At its foot the shadow needs ${foot[0].toFixed(2)} units of height`);
 });
 
 test('Walk and ski curves only run in range and the walk envelope leaves the entire corridor intact',()=>{

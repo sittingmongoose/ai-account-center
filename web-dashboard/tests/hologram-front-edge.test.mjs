@@ -69,6 +69,12 @@ for (const kind of [...level,...hilly]) for (const inspect of [false,true]) {
     spots.forEach((spot,i)=>{ if (i) assert.ok(spot.distanceTo(spots[i-1])<40,`step ${i}`); });
   });
 
+  test(`In ${kind}, ${view}, the cut stands over its base all along the front and round both corners`,t=>{
+    const {spots,down,edge}=shelf(t,kind,inspect)(),{form,slope}=edge.material.uniforms;
+    const walls=spots.slice(spans.side,-spans.side).map(spot=>spot.dot(down)-slope.value.z),lowest=Math.min(...walls);
+    assert.ok(lowest>.4*form.value.x-1e-4,`${lowest.toFixed(2)} mm of wall at place ${spans.side+walls.indexOf(lowest)}, ${form.value.x.toFixed(2)} mm in the middle`);
+  });
+
   test(`In ${kind}, ${view}, both sides run in one smooth line towards the viewer`,t=>{
     const {spots,foot}=shelf(t,kind,inspect)(),{side}=spans;
     for (const line of [spots.slice(0,side+1),spots.slice(-side-1).reverse()]) {
@@ -276,13 +282,13 @@ function everyDraw(world) {
     return above && !(below && depthAt(above)>depthAt(below)) ? above : below;
   };
 }
-function besideTheLand(world) {
+function besideTheLand(world,fwidth=()=>.05) {
   const {uniforms,fragmentShader}=world.edge.material,vertices=edgeVertices(world),drawnAt=drawing(world.edge.geometry,vertices);
   const given=Object.entries(vertices[0].given).map(([name,value])=>[name,Array.isArray(value) ? value.length : 1]);
   const parts=['hash','waver','mottle','ground','masonry','water','frameInk','main'].map(name=>functionSource(fragmentShader,name).replace(/lampLight\([^;]*;/,''));
   const ink=program([...parts,...given.map(([name,size])=>`void ${name}From(${size===1 ? 'float' : 'vec'+size} value) { ${name}=value; }`),'vec4 ink() { return gl_FragColor; }'],{
     ...Object.fromEntries(['form','bed','rim','panel'].map(name=>[name,uniforms[name].value.toArray()])),...Object.fromEntries(given.map(([name])=>[name,0])),
-    colors:uniforms.colors.value.map(color=>color.toArray()),bounce:[.4,.4,.4,0],time:20,gl_FragColor:[0,0,0,0]},{fwidth:()=>.05});
+    colors:uniforms.colors.value.map(color=>color.toArray()),bounce:[.4,.4,.4,0],time:20,gl_FragColor:[0,0,0,0]},{fwidth});
   const lines=[-1,1].map(side=>vertices.filter(vertex=>!vertex.front && vertex.side===side && vertex.row===1));
   const front=vertices.filter(vertex=>vertex.front===1 && vertex.row===2);
   const reach=(line,along,out)=>line.flatMap((b,i)=>{
@@ -306,7 +312,8 @@ function besideTheLand(world) {
     if (!columns.has(key)) columns.set(key,[]);
     columns.get(key)[vertex.row]=vertex;
   }
-  const between=(at,upper,lower,share)=>inked({corners:[columns.get(at)[upper],columns.get(at)[lower],columns.get(at)[lower]],shares:[1-share,share,0]});
+  const as=(corner,row)=>row ? {...corner,given:{...corner.given,cut:corner.given.cut.with(2,row)}} : corner;
+  const between=(at,upper,lower,share,row)=>inked({corners:[upper,lower,lower].map(k=>as(columns.get(at)[k],row)),shares:[1-share,share,0]});
   return {edgeAt,footAt,colour,between,columns};
 }
 const inwards=[.6,1.2,2,3.2,4.8,7,10,14,19,25],heights=Array.from({length:29},(_,i)=>-opening.halfHeight+5+5.3*i),widths=Array.from({length:12},(_,i)=>19*(i-5.5));
@@ -347,6 +354,28 @@ for (const kind of [...level,...hilly]) test(`In ${kind} every point the edge dr
       }
     }
   }
+});
+
+for (const kind of [...level,...hilly]) test(`In ${kind} the dark line under the cut fills a pixel however low the land stands, and leaves the rest of the wall to the stone`,t=>{
+  const pixel=laptop.widthMm/size.bufferWidth,bright=([r,g,b])=>r+g+b;
+  let walls=0;
+  for (const inspect of [false,true]) {
+    let perPixel=.05;
+    const {columns,between}=besideTheLand(shelf(t,kind,inspect)(),()=>perPixel);
+    for (const [at,[,crest,base]] of columns) {
+      if (!crest.given.facing) continue;
+      const wall=Math.hypot(crest.x-base.x,crest.y-base.y)/pixel;
+      perPixel=1/wall;
+      const wallAt=(up,row)=>bright(between(at,1,2,1-up,row));
+      const line=up=>(wallAt(up,1.001)-wallAt(up))/(wallAt(up,1.001)-wallAt(up,2)),view=`${inspect ? 'close' : 'wide'}, place ${at}, ${wall.toFixed(0)} pixels of wall`;
+      walls++;
+      const last=Math.min(.5/wall,1/3);
+      assert.ok(line(last)>.7,`${view}: ${(100*line(last)).toFixed(0)} % of the line in its last pixel`);
+      const free=Math.min(1,Math.max(2/wall,.03));
+      assert.ok(Math.abs(line(free))<.01,`${view}: ${(100*line(free)).toFixed(0)} % of the line ${(free*wall).toFixed(1)} pixels up`);
+    }
+  }
+  assert.ok(walls>70,`${walls} places`);
 });
 
 const above=(world,{foot,tall,side},out)=>foot.clone().addScaledVector(world.down,tall).setX(side*out);

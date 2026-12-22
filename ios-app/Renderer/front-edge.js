@@ -65,7 +65,12 @@ export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,c
   const on=(a,b,h)=>new THREE.Vector3(a,shore-b*toward+h*level,b*level+h*toward);
   const place=(i,point)=>point.toArray(out,3*i);
   const foot=-(halfHeight+reach.front),top=advance(ceiling+reach.rim,0),near=-reach.lead;
-  let mean=0,brink=advance(foot,0),lead=brink*level;
+  let mean=0,lowest=Infinity,brink=advance(foot,0),lead=brink*level;
+  const cut=(i,a,b)=>{
+    const h=height(a,b);
+    lowest=min(lowest,h);
+    place(i,on(a,b,h));
+  };
   for (let pass=0;pass<4;pass++) {
     let sum=0;
     for (let i=0;i<=front;i++) sum+=heights[i]=height(half(lead)*(2*i/front-1),brink);
@@ -92,16 +97,12 @@ export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,c
     evenly(trail.slice(max(0,start)),side,(j,point)=>place(sign<0 ? j : last-j,point));
     for (let j=1;j<=corner;j++) {
       const angle=j*PI/2/corner,a=sign*(edge-round*(1-cos(angle))),b=brink-round*(1-sin(angle));
-      place(sign<0 ? side+j : last-side-j,on(a,b,height(a,b)));
+      cut(sign<0 ? side+j : last-side-j,a,b);
     }
     return sign*(edge-round);
   });
-  for (let i=1;i<front;i++) {
-    const a=THREE.MathUtils.lerp(...edges,i/front);
-    heights[i]=height(a,brink);
-    place(side+corner+i,on(a,brink,heights[i]));
-  }
-  return {crest:out,mean,lowest:min(...heights),front:{y:shore-brink*toward+mean*level,z:brink*level+mean*toward}};
+  for (let i=1;i<front;i++) cut(side+corner+i,THREE.MathUtils.lerp(...edges,i/front),brink);
+  return {crest:out,mean,lowest,front:{y:shore-brink*toward+mean*level,z:brink*level+mean*toward}};
 }
 
 const vertexShader=(grip,own='')=>`
@@ -206,7 +207,7 @@ const fragmentShader=(uniforms,frameInk)=>`
     float along=cut.x,deep=cut.y,row=cut.z,high=cut.w;
     vec2 point=over.xy/over.z*vec2(panel.x,panel.z),q=abs(point)-rim.xz+rim.w;
     float d=length(max(q,0.))+min(max(q.x,q.y),0.)-rim.w;
-    float shade=(.6+.4*facing)*(.42+.58*smoothstep(0.,.6*form.x,high)),below=smoothstep(1.975,2.,row),turned=smoothstep(0.,.3,facing),lip=max(turned,1.-smoothstep(-.3,0.,d)),lamp=1.,under=deep;
+    float shade=(.6+.4*facing)*(.42+.58*smoothstep(0.,.6*form.x,high)),below=smoothstep(2.-clamp(1.5*fwidth(row),.025,1.),2.,row),turned=smoothstep(0.,.3,facing),lip=max(turned,1.-smoothstep(-.3,0.,d)),lamp=1.,under=deep;
     vec3 stands=place;
     if(row>1.+step(.001,facing)) {
       stands=vec3(point,0.);

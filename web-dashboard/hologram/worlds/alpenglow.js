@@ -192,7 +192,7 @@ export const valleyFinish = (cabinX,cabinZ)=>`
     mediump vec4 right = textureLod(iceShadow,uv-off,0.);
     mediump float qy = q.y;
     mediump vec3 levels = vec3(left.g,sampleIce.g,right.g)*32.-qy;
-    mediump vec3 blocked = smoothstep(vec3(0.),vec3(1.04+sampleIce.a*.693),levels);
+    mediump vec3 blocked = smoothstep(vec3(0.),vec3(1.04+sampleIce.a*5.),levels);
     mediump float contact = .29*(left.r+right.r)+.42*sampleIce.r;
     mediump float shadow = dot(blocked,vec3(.24,.52,.24));
     mediump float fade = 1.-smoothstep(.45,.5,border);
