@@ -45,8 +45,13 @@ else
   bun scripts/hologram/metal/pack.mjs "$work" "$res"
 fi
 cp "$src"/{tour.json,DuoSound.jsbundle,Studio.html,*.mp3} LICENSE "$res/"
-awk '/^Part [0-9]+: / { copying = $0 == "Part 1: The landscapes"; found += copying; next } copying; END { exit found != 1 }' \
-  web-dashboard/public/assets/THIRD-PARTY-NOTICES.txt > "$res/THIRD-PARTY-NOTICES.txt"
+notices=web-dashboard/public/assets/THIRD-PARTY-NOTICES.txt
+part="Part 1: The landscapes"
+if ! awk -v part="$part" '/^Part [0-9]+: / { copying = $0 == part; found += copying; next } copying; END { exit found != 1 }' \
+  "$notices" > "$res/THIRD-PARTY-NOTICES.txt"; then
+  print -u2 "$notices needs exactly one heading \"$part\". The app shows the credits below it."
+  exit 1
+fi
 for shader in "$src"/Metal/{MetalFinish,TemporalGlass}.metal "$work/Landscapes.metal"; do
   xcrun -sdk macosx metal -mmacosx-version-min="$deployment" -c "$shader" -o "$work/${shader:t:r}.air"
 done
