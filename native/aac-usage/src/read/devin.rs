@@ -1031,7 +1031,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
         if collector.row_cap {
             return "ok";
         }
-        collector.note_session("devin", &session, sqlite::text(&reply[15]));
+        collector.note_session("devin", Some(&filekey), &session, sqlite::text(&reply[15]));
         if node_ms == 0 {
             null_hasher.update(key.as_bytes());
             null_hasher.update([0u8]);

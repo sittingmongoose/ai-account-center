@@ -2062,3 +2062,932 @@ fn an_output_cap_stop_after_whole_delivery_keeps_missing_records_and_unvisited_f
         assert_eq!(held_end, 33);
     }
 }
+
+fn store_columns(lab: &Lab) -> (u64, u64, u64, u64, u64) {
+    let query = json!({"fromMs": lab.cutoff(), "toMs": lab.now + HOUR}).to_string();
+    let answer = aac_store::ops::call(&lab.store, "activityRange", &query).expect("range");
+    answer["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .fold((0, 0, 0, 0, 0), |acc, row| {
+            (
+                acc.0 + row[5].as_u64().unwrap_or(0),
+                acc.1 + row[6].as_u64().unwrap_or(0),
+                acc.2 + row[7].as_u64().unwrap_or(0),
+                acc.3 + row[8].as_u64().unwrap_or(0),
+                acc.4 + row[12].as_u64().unwrap_or(0),
+            )
+        })
+}
+
+fn agy_varint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while value >= 128 {
+        out.push((value as u8 & 127) | 128);
+        value >>= 7;
+    }
+    out.push(value as u8);
+    out
+}
+
+fn agy_number(field: u64, value: u64) -> Vec<u8> {
+    [agy_varint(field * 8), agy_varint(value)].concat()
+}
+
+fn agy_bytes(field: u64, value: &[u8]) -> Vec<u8> {
+    [
+        agy_varint(field * 8 + 2),
+        agy_varint(value.len() as u64),
+        value.to_vec(),
+    ]
+    .concat()
+}
+
+fn agy_step_blob(id: &str, at: i64, input: u64, output: u64) -> Vec<u8> {
+    let model = [agy_bytes(12, b"claude-opus-4-6"), agy_number(1, 1026)].concat();
+    let usage = [
+        agy_number(1, 0),
+        agy_number(2, input),
+        agy_number(3, output),
+        agy_bytes(11, id.as_bytes()),
+    ]
+    .concat();
+    let stamp = [
+        agy_number(1, (at / 1000) as u64),
+        agy_number(2, (at % 1000) as u64 * 1_000_000),
+    ]
+    .concat();
+    [
+        agy_bytes(24, &model),
+        agy_bytes(9, &usage),
+        agy_bytes(8, &stamp),
+    ]
+    .concat()
+}
+
+fn setup_devin_db(lab: &Lab) -> PathBuf {
+    let db = lab.root.join(".local/share/devin/cli/sessions.db");
+    std::fs::create_dir_all(db.parent().expect("parent")).expect("dir");
+    rusqlite::Connection::open(&db)
+        .expect("devin db")
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             CREATE TABLE IF NOT EXISTS message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT,
+               chat_message TEXT, created_at INTEGER);
+             INSERT OR IGNORE INTO sessions VALUES ('s-devin', '/home/u/proj', 'swe-2-max');",
+        )
+        .expect("schema");
+    db
+}
+
+fn put_devin_reply(db: &Path, row_id: i64, id: &str, at: i64, input: u64, output: u64) {
+    let message = json!({
+        "message_id": id,
+        "role": "assistant",
+        "metadata": {
+            "created_at": aac_usage::util::iso_from_ms(at),
+            "generation_model": "swe-2-max",
+            "request_id": format!("req-{id}"),
+            "metrics": {
+                "input_tokens": input,
+                "output_tokens": output,
+                "cache_read_tokens": 0,
+                "cache_creation_tokens": 0
+            }
+        }
+    });
+    rusqlite::Connection::open(db)
+        .expect("open")
+        .execute(
+            "INSERT INTO message_nodes (row_id, session_id, chat_message, created_at) VALUES (?1, 's-devin', ?2, ?3)",
+            rusqlite::params![row_id, message.to_string(), at / 1000],
+        )
+        .expect("insert");
+}
+
+fn setup_cursor_db(lab: &Lab, project: &str) -> PathBuf {
+    let db = lab.root.join(format!(
+        ".cursor/projects/{project}/sdk-agent-store/store/index.db"
+    ));
+    std::fs::create_dir_all(db.parent().expect("parent")).expect("dir");
+    rusqlite::Connection::open(&db)
+        .expect("cursor db")
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS runs (run_id TEXT, agent_id TEXT, model TEXT, started_at TEXT,
+              finished_at TEXT, usage_json TEXT);",
+        )
+        .expect("schema");
+    db
+}
+
+fn put_cursor_run(db: &Path, id: &str, at: i64, input: u64, output: u64) {
+    let usage = json!({
+        "inputTokens": input,
+        "outputTokens": output,
+        "cacheReadTokens": 0,
+        "cacheWriteTokens": 0,
+        "totalTokens": input + output
+    });
+    rusqlite::Connection::open(db)
+        .expect("open")
+        .execute(
+            "INSERT INTO runs VALUES (?1, 'agent-one', 'fixture-model', ?2, ?2, ?3)",
+            rusqlite::params![id, aac_usage::util::iso_from_ms(at), usage.to_string()],
+        )
+        .expect("insert");
+}
+
+fn setup_agy_db(lab: &Lab, name: &str) -> PathBuf {
+    let db = lab
+        .root
+        .join(format!(".gemini/antigravity/conversations/{name}.db"));
+    std::fs::create_dir_all(db.parent().expect("parent")).expect("dir");
+    rusqlite::Connection::open(&db)
+        .expect("agy db")
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS steps (idx INTEGER, metadata BLOB);
+             CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (data BLOB);",
+        )
+        .expect("schema");
+    db
+}
+
+fn put_agy_step(db: &Path, idx: i64, id: &str, at: i64, input: u64, output: u64) {
+    rusqlite::Connection::open(db)
+        .expect("open")
+        .execute(
+            "INSERT INTO steps VALUES (?1, ?2)",
+            rusqlite::params![idx, agy_step_blob(id, at, input, output)],
+        )
+        .expect("insert");
+}
+
+fn assert_no_read_failures(answer: &Value, kind: &str, label: &str) {
+    assert!(
+        answer["kinds"][kind].get("readFailures").is_none(),
+        "{kind} {label} had readFailures: {answer}"
+    );
+}
+
+#[test]
+fn upgrade_from_462_state_preserves_every_tool_through_central_and_store() {
+    let older_h = -5 * 24;
+    for messages in [false, true] {
+        for kind in [
+            "claude",
+            "codex",
+            "omp",
+            "muse",
+            "vibe",
+            "grok",
+            "devin",
+            "cursor",
+            "antigravity",
+        ] {
+            let lab = Lab::of(kind);
+            lab.messages.set(messages);
+            let (primary, older, mut exp_in, mut exp_out, mut exp_ev) = match kind {
+                "claude" => {
+                    let dir = lab.dir(".claude/projects/-work");
+                    let primary = dir.join("recent.jsonl");
+                    let older = dir.join("older.jsonl");
+                    let extra = dir.join("empty-candidate.jsonl");
+                    lab.write(
+                        &primary,
+                        &(lab.claude("s-rec", "m-r1", 120, 0)
+                            + &lab.claude("s-rec", "m-r2", 80, 1)),
+                    );
+                    lab.write(&older, &lab.claude("s-old", "m-o1", 60, older_h));
+                    lab.write(&extra, &lab.claude("s-emp", "m-e1", 40, 0));
+                    (primary, older, 300u64, 4u64, 4u64)
+                }
+                "codex" => {
+                    let primary = lab.codex_path("11111111-1111-1111-1111-111111111111");
+                    let older = lab.codex_path("22222222-2222-2222-2222-222222222222");
+                    let extra = lab.codex_path("33333333-3333-3333-3333-333333333333");
+                    lab.write(
+                        &primary,
+                        &lab.codex("11111111-1111-1111-1111-111111111111", &[(0, 120), (1, 80)]),
+                    );
+                    lab.write(
+                        &older,
+                        &lab.codex("22222222-2222-2222-2222-222222222222", &[(older_h, 60)]),
+                    );
+                    lab.write(
+                        &extra,
+                        &lab.codex("33333333-3333-3333-3333-333333333333", &[(0, 40)]),
+                    );
+                    (primary, older, 300, 3, 4)
+                }
+                "omp" => {
+                    let dir = lab.sessions("proj");
+                    let primary = dir.join("2026-12-20T10-00-00_recent.jsonl");
+                    let older = dir.join("2026-12-15T10-00-00_older.jsonl");
+                    let extra = dir.join("2026-12-20T11-00-00_extra.jsonl");
+                    lab.write(
+                        &primary,
+                        &(lab.record(120, "o-r1", 0, 0) + &lab.record(80, "o-r2", 0, 1)),
+                    );
+                    lab.write(&older, &lab.record(60, "o-o1", 0, older_h));
+                    lab.write(&extra, &lab.record(40, "o-e1", 0, 0));
+                    (primary, older, 300, 4, 4)
+                }
+                "muse" => {
+                    let primary = lab
+                        .dir(".local/share/muse/sessions/recent")
+                        .join("session.jsonl");
+                    let older = lab
+                        .dir(".local/share/muse/sessions/older")
+                        .join("session.jsonl");
+                    let extra = lab
+                        .dir(".local/share/muse/sessions/extra")
+                        .join("session.jsonl");
+                    lab.write(&primary, &(lab.muse(120, 0) + &lab.muse(80, 1)));
+                    lab.write(&older, &lab.muse(60, older_h));
+                    lab.write(&extra, &lab.muse(40, 0));
+                    (primary, older, 300, 4, 4)
+                }
+                "vibe" => {
+                    let primary = lab.vibe_session("v-recent");
+                    let older = lab.vibe_session("v-older");
+                    let extra = lab.vibe_session("v-extra");
+                    lab.write(
+                        &primary,
+                        &(lab.vibe("va-1", 120, 0) + &lab.vibe("va-2", 80, 1)),
+                    );
+                    lab.write(&older, &lab.vibe("vo-1", 60, older_h));
+                    lab.write(&extra, &lab.vibe("ve-1", 40, 0));
+                    (primary, older, 300, 4, 4)
+                }
+                "grok" => {
+                    let primary =
+                        lab.grok_session("g-recent", None, &[("gt-1", 120, 0), ("gt-2", 80, 1)]);
+                    let older = lab.grok_session("g-older", None, &[("go-1", 60, older_h)]);
+                    let _extra = lab.grok_session("g-extra", None, &[("ge-1", 40, 0)]);
+                    (primary, older, 300, 4, 4)
+                }
+                "devin" => {
+                    let primary = setup_devin_db(&lab);
+                    put_devin_reply(&primary, 1, "dv-1", lab.at, 120, 10);
+                    put_devin_reply(&primary, 2, "dv-2", lab.at + HOUR, 80, 10);
+                    put_devin_reply(&primary, 3, "dv-3", lab.at + older_h * HOUR, 60, 10);
+                    (primary, PathBuf::new(), 260, 30, 3)
+                }
+                "cursor" => {
+                    let primary = setup_cursor_db(&lab, "p-recent");
+                    let older = setup_cursor_db(&lab, "p-older");
+                    put_cursor_run(&primary, "cr-1", lab.at, 120, 20);
+                    put_cursor_run(&primary, "cr-2", lab.at + HOUR, 80, 20);
+                    put_cursor_run(&older, "co-1", lab.at + older_h * HOUR, 60, 20);
+                    (primary, older, 260, 60, 3)
+                }
+                "antigravity" => {
+                    let primary = setup_agy_db(&lab, "ag-recent");
+                    let older = setup_agy_db(&lab, "ag-older");
+                    put_agy_step(&primary, 1, "ag-1", lab.at, 120, 7);
+                    put_agy_step(&primary, 2, "ag-2", lab.at + HOUR, 80, 7);
+                    put_agy_step(&older, 1, "ag-o1", lab.at + older_h * HOUR, 60, 7);
+                    (primary, older, 260, 21, 3)
+                }
+                _ => unreachable!(),
+            };
+
+            let base_462 = lab.scan(false);
+            assert_no_read_failures(&base_462, kind, "462-seed");
+            assert_eq!(
+                store_columns(&lab),
+                (exp_in, exp_out, 0, 0, exp_ev),
+                "{kind} messages={messages} 462 seed"
+            );
+            assert!(
+                !lab.records_dir().exists(),
+                "{kind}: 462 state has no evidence"
+            );
+
+            let upgrade = lab.scan(true);
+            assert_no_read_failures(&upgrade, kind, "upgrade-pass1");
+            assert_eq!(
+                store_columns(&lab),
+                (exp_in, exp_out, 0, 0, exp_ev),
+                "{kind} messages={messages} first pass after 462 upgrade"
+            );
+            let steady = lab.scan(true);
+            assert_no_read_failures(&steady, kind, "upgrade-steady");
+            assert_eq!(
+                store_columns(&lab),
+                (exp_in, exp_out, 0, 0, exp_ev),
+                "{kind} messages={messages} steady pass after upgrade"
+            );
+
+            match kind {
+                "claude" => {
+                    lab.append(&primary, &lab.claude("s-rec", "m-r3", 55, 2));
+                    exp_in += 55;
+                    exp_out += 1;
+                    exp_ev += 1;
+                }
+                "codex" => {
+                    lab.write(
+                        &primary,
+                        &lab.codex(
+                            "11111111-1111-1111-1111-111111111111",
+                            &[(0, 120), (1, 80), (2, 55)],
+                        ),
+                    );
+                    exp_in += 55;
+                    exp_ev += 1;
+                }
+                "omp" => {
+                    lab.append(&primary, &lab.record(55, "o-r3", 0, 2));
+                    exp_in += 55;
+                    exp_out += 1;
+                    exp_ev += 1;
+                }
+                "muse" => {
+                    lab.append(&primary, &lab.muse(55, 2));
+                    exp_in += 55;
+                    exp_out += 1;
+                    exp_ev += 1;
+                }
+                "vibe" => {
+                    lab.append(&primary, &lab.vibe("va-3", 55, 2));
+                    exp_in += 55;
+                    exp_out += 1;
+                    exp_ev += 1;
+                }
+                "grok" => {
+                    lab.grok_session(
+                        "g-recent",
+                        None,
+                        &[("gt-1", 120, 0), ("gt-2", 80, 1), ("gt-3", 55, 2)],
+                    );
+                    exp_in += 55;
+                    exp_out += 1;
+                    exp_ev += 1;
+                }
+                "devin" => {
+                    put_devin_reply(&primary, 4, "dv-4", lab.at + 2 * HOUR, 55, 10);
+                    exp_in += 55;
+                    exp_out += 10;
+                    exp_ev += 1;
+                }
+                "cursor" => {
+                    put_cursor_run(&primary, "cr-3", lab.at + 2 * HOUR, 55, 20);
+                    exp_in += 55;
+                    exp_out += 20;
+                    exp_ev += 1;
+                }
+                "antigravity" => {
+                    put_agy_step(&primary, 3, "ag-3", lab.at + 2 * HOUR, 55, 7);
+                    exp_in += 55;
+                    exp_out += 7;
+                    exp_ev += 1;
+                }
+                _ => unreachable!(),
+            }
+            let appended = lab.scan(true);
+            assert_no_read_failures(&appended, kind, "appended");
+            assert_eq!(
+                store_columns(&lab),
+                (exp_in, exp_out, 0, 0, exp_ev),
+                "{kind} messages={messages} appended"
+            );
+
+            match kind {
+                "claude" => {
+                    lab.write(&primary, &lab.claude("s-rec", "m-r1", 120, 0));
+                    exp_in -= 135;
+                    exp_out -= 2;
+                    exp_ev -= 2;
+                }
+                "codex" => {
+                    lab.write(
+                        &primary,
+                        &lab.codex("11111111-1111-1111-1111-111111111111", &[(0, 120)]),
+                    );
+                    exp_in -= 135;
+                    exp_ev -= 2;
+                }
+                "omp" => {
+                    lab.write(&primary, &lab.record(120, "o-r1", 0, 0));
+                    exp_in -= 135;
+                    exp_out -= 2;
+                    exp_ev -= 2;
+                }
+                "muse" => {
+                    lab.write(&primary, &lab.muse(120, 0));
+                    exp_in -= 135;
+                    exp_out -= 2;
+                    exp_ev -= 2;
+                }
+                "vibe" => {
+                    lab.write(&primary, &lab.vibe("va-1", 120, 0));
+                    exp_in -= 135;
+                    exp_out -= 2;
+                    exp_ev -= 2;
+                }
+                "grok" => {
+                    lab.grok_session("g-recent", None, &[("gt-1", 120, 0)]);
+                    exp_in -= 135;
+                    exp_out -= 2;
+                    exp_ev -= 2;
+                }
+                "devin" => {
+                    rusqlite::Connection::open(&primary)
+                        .expect("open")
+                        .execute("DELETE FROM message_nodes WHERE row_id = 2", [])
+                        .expect("del");
+                }
+                "cursor" => {
+                    rusqlite::Connection::open(&primary)
+                        .expect("open")
+                        .execute("DELETE FROM runs WHERE run_id = 'cr-2'", [])
+                        .expect("del");
+                    if !messages {
+                        exp_in -= 80;
+                        exp_out -= 20;
+                        exp_ev -= 1;
+                    }
+                }
+                "antigravity" => {
+                    rusqlite::Connection::open(&primary)
+                        .expect("open")
+                        .execute("DELETE FROM steps WHERE idx = 2", [])
+                        .expect("del");
+                }
+                _ => unreachable!(),
+            }
+            let shrunk = lab.scan(true);
+            assert_no_read_failures(&shrunk, kind, "shrunk");
+            assert_eq!(
+                store_columns(&lab),
+                (exp_in, exp_out, 0, 0, exp_ev),
+                "{kind} messages={messages} shrunk"
+            );
+
+            match kind {
+                "claude" | "codex" | "omp" | "muse" | "vibe" => {
+                    std::fs::remove_file(&older).expect("delete older");
+                }
+                "grok" => {
+                    std::fs::remove_dir_all(&older).expect("delete grok older");
+                }
+                "devin" => {
+                    rusqlite::Connection::open(&primary)
+                        .expect("open")
+                        .execute("DELETE FROM message_nodes WHERE row_id = 3", [])
+                        .expect("del");
+                }
+                "cursor" | "antigravity" => {
+                    std::fs::remove_file(&older).expect("delete db");
+                }
+                _ => unreachable!(),
+            }
+            let deleted = lab.scan(true);
+            assert_no_read_failures(&deleted, kind, "deleted");
+            assert_eq!(
+                store_columns(&lab),
+                (exp_in, exp_out, 0, 0, exp_ev),
+                "{kind} messages={messages} deleted keeps evidence"
+            );
+
+            if matches!(kind, "claude" | "codex" | "omp" | "muse" | "vibe") {
+                let lab_cut = Lab::of(kind);
+                lab_cut.messages.set(messages);
+                let file = match kind {
+                    "claude" => {
+                        let p = lab_cut.dir(".claude/projects/-cut").join("cut.jsonl");
+                        lab_cut.write(
+                            &p,
+                            &(lab_cut.claude("sc", "c1", 50, 0)
+                                + &lab_cut.claude("sc", "c2", 60, 0)
+                                + &lab_cut.claude("sc", "c3", 70, 0)
+                                + &lab_cut.claude("sc", "c4", 80, 0)),
+                        );
+                        p
+                    }
+                    "codex" => {
+                        let p = lab_cut.codex_path("44444444-4444-4444-4444-444444444444");
+                        lab_cut.write(
+                            &p,
+                            &lab_cut.codex(
+                                "44444444-4444-4444-4444-444444444444",
+                                &[(0, 50), (0, 60), (0, 70), (0, 80)],
+                            ),
+                        );
+                        p
+                    }
+                    "omp" => {
+                        let p = lab_cut
+                            .sessions("cut")
+                            .join("2026-12-20T10-00-00_cut.jsonl");
+                        lab_cut.write(
+                            &p,
+                            &(lab_cut.record(50, "oc1", 0, 0)
+                                + &lab_cut.record(60, "oc2", 0, 0)
+                                + &lab_cut.record(70, "oc3", 0, 0)
+                                + &lab_cut.record(80, "oc4", 0, 0)),
+                        );
+                        p
+                    }
+                    "muse" => {
+                        let p = lab_cut
+                            .dir(".local/share/muse/sessions/cut")
+                            .join("session.jsonl");
+                        lab_cut.write(
+                            &p,
+                            &(lab_cut.muse(50, 0)
+                                + &lab_cut.muse(60, 0)
+                                + &lab_cut.muse(70, 0)
+                                + &lab_cut.muse(80, 0)),
+                        );
+                        p
+                    }
+                    "vibe" => {
+                        let p = lab_cut.vibe_session("v-cut");
+                        lab_cut.write(
+                            &p,
+                            &(lab_cut.vibe("vc1", 50, 0)
+                                + &lab_cut.vibe("vc2", 60, 0)
+                                + &lab_cut.vibe("vc3", 70, 0)
+                                + &lab_cut.vibe("vc4", 80, 0)),
+                        );
+                        p
+                    }
+                    _ => unreachable!(),
+                };
+                lab_cut.scan(false);
+                assert_eq!(store_columns(&lab_cut).0, 260, "{kind} cut-base");
+                let cut_pass = lab_cut.scan_lines(true, Some(3));
+                assert_no_read_failures(&cut_pass, kind, "upgrade-cut");
+                assert_eq!(
+                    store_columns(&lab_cut).0,
+                    260,
+                    "{kind} messages={messages} cut during upgrade must not drop usage"
+                );
+                match kind {
+                    "claude" => lab_cut.append(&file, &lab_cut.claude("sc", "c5", 90, 1)),
+                    "codex" => lab_cut.write(
+                        &file,
+                        &lab_cut.codex(
+                            "44444444-4444-4444-4444-444444444444",
+                            &[(0, 50), (0, 60), (0, 70), (0, 80), (1, 90)],
+                        ),
+                    ),
+                    "omp" => lab_cut.append(&file, &lab_cut.record(90, "oc5", 0, 1)),
+                    "muse" => lab_cut.append(&file, &lab_cut.muse(90, 1)),
+                    "vibe" => lab_cut.append(&file, &lab_cut.vibe("vc5", 90, 1)),
+                    _ => unreachable!(),
+                }
+                let resumed = lab_cut.scan(true);
+                assert_no_read_failures(&resumed, kind, "cut-then-appended-resumed");
+                let expected_out = if kind == "codex" { 1 } else { 5 };
+                assert_eq!(
+                    store_columns(&lab_cut),
+                    (350, expected_out, 0, 0, 5),
+                    "{kind} messages={messages} cut+append+resume"
+                );
+            }
+
+            if matches!(kind, "claude" | "codex" | "omp" | "muse" | "vibe" | "grok") {
+                let lab_empty = Lab::of(kind);
+                lab_empty.messages.set(messages);
+                let f = match kind {
+                    "claude" => {
+                        let p = lab_empty.dir(".claude/projects/-empty").join("emp.jsonl");
+                        lab_empty.write(&p, &lab_empty.claude("s-e", "me-1", 95, 0));
+                        p
+                    }
+                    "codex" => {
+                        let p = lab_empty.codex_path("55555555-5555-5555-5555-555555555555");
+                        lab_empty.write(
+                            &p,
+                            &lab_empty.codex("55555555-5555-5555-5555-555555555555", &[(0, 95)]),
+                        );
+                        p
+                    }
+                    "omp" => {
+                        let p = lab_empty
+                            .sessions("empty")
+                            .join("2026-12-20T10-00-00_empty.jsonl");
+                        lab_empty.write(&p, &lab_empty.record(95, "oe-1", 0, 0));
+                        p
+                    }
+                    "muse" => {
+                        let p = lab_empty
+                            .dir(".local/share/muse/sessions/empty")
+                            .join("session.jsonl");
+                        lab_empty.write(&p, &lab_empty.muse(95, 0));
+                        p
+                    }
+                    "vibe" => {
+                        let p = lab_empty.vibe_session("v-empty");
+                        lab_empty.write(&p, &lab_empty.vibe("ve-1", 95, 0));
+                        p
+                    }
+                    "grok" => lab_empty.grok_session("g-empty", None, &[("ge-1", 95, 0)]),
+                    _ => unreachable!(),
+                };
+                lab_empty.scan(false);
+                assert_eq!(store_columns(&lab_empty).0, 95);
+                lab_empty.scan(true);
+                assert_eq!(store_columns(&lab_empty).0, 95);
+                match kind {
+                    "claude" => lab_empty.write(
+                        &f,
+                        "{\"type\":\"user\",\"sessionId\":\"s-e\",\"message\":\"hi\"}\n",
+                    ),
+                    "codex" => lab_empty.write(
+                        &f,
+                        &lab_empty.codex("55555555-5555-5555-5555-555555555555", &[]),
+                    ),
+                    "omp" => lab_empty.write(
+                        &f,
+                        &(json!({"type": "message", "id": "u1", "timestamp": lab_empty.iso(0),
+                            "message": {"role": "user", "content": "hi"}})
+                        .to_string()
+                            + "\n"),
+                    ),
+                    "muse" => lab_empty.write(
+                        &f,
+                        &(json!({"recorded_at": lab_empty.at, "payload": {"event": {"kind": "session_started"}}})
+                            .to_string()
+                            + "\n"),
+                    ),
+                    "vibe" => lab_empty.write(
+                        &f,
+                        &(json!({"role": "user", "content": "hi"}).to_string() + "\n"),
+                    ),
+                    "grok" => {
+                        lab_empty.grok_session("g-empty", None, &[]);
+                    }
+                    _ => unreachable!(),
+                }
+                let cleared = lab_empty.scan(true);
+                assert_no_read_failures(&cleared, kind, "became-empty");
+                assert_eq!(
+                    store_columns(&lab_empty).0,
+                    0,
+                    "{kind} messages={messages} file that truly became empty must clear its old rows"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ownership_move_a_to_b_keeps_exact_store_totals_for_claude_codex_and_grok() {
+    let claude = Lab::of("claude");
+    let claude_session = "99999999-0000-0000-0000-000000000001";
+    let projects = claude.dir(".claude/projects");
+    let dir_one = claude.dir(".claude/projects/-home-u-one");
+    let dir_two = claude.dir(".claude/projects/-home-u-two");
+    let walked: Vec<PathBuf> = std::fs::read_dir(&projects)
+        .expect("projects")
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .collect();
+    let (first_dir, second_dir) = if walked.first() == Some(&dir_one) {
+        (dir_one, dir_two)
+    } else {
+        (dir_two, dir_one)
+    };
+    let file_a = second_dir.join(format!("{claude_session}.jsonl"));
+    let file_b = first_dir.join(format!("{claude_session}.jsonl"));
+    let shared =
+        claude.claude(claude_session, "m-1", 100, 0) + &claude.claude(claude_session, "m-2", 50, 1);
+    claude.write(&file_a, &shared);
+    claude.scan(true);
+    assert_eq!(claude.total(), 150);
+    let key_a = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&file_a));
+    let key_b = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&file_b));
+    claude.write(
+        &file_b,
+        &(shared + &claude.claude(claude_session, "m-3", 70, 2)),
+    );
+    let moved_claude = claude.scan(true);
+    assert_no_read_failures(&moved_claude, "claude", "copy-move");
+    let replaced = moved_claude["kinds"]["claude"]["replacedFiles"]
+        .as_array()
+        .expect("claude replacedFiles");
+    assert!(
+        replaced.iter().any(|v| v == &json!(key_a)),
+        "file A must be listed as replaced when rows move to B: {moved_claude}"
+    );
+    let rows_a = moved_claude["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|r| r["f"] == key_a)
+        .count();
+    let rows_b = moved_claude["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|r| r["f"] == key_b)
+        .count();
+    assert_eq!(rows_a, 0, "file A sends no rows after ownership moves to B");
+    assert!(rows_b > 0, "file B carries the moved rows");
+    assert_eq!(
+        claude.total(),
+        220,
+        "Claude A->B move must not double count or drop"
+    );
+
+    let codex = Lab::of("codex");
+    let codex_a = codex.codex_path("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    let codex_b = codex.codex_path("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+    let pad = "x".repeat(260);
+    let head_line = json!({"timestamp": codex.iso(0), "type": "session_meta",
+        "payload": {"id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa", "model_provider": "openai", "cwd": "/home/u/p", "extra": pad}})
+        .to_string()
+        + "\n";
+    let mid_usage = json!({"timestamp": codex.iso(0), "type": "event_msg",
+        "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"input_tokens": 130, "cached_input_tokens": 0, "output_tokens": 1},
+            "last_token_usage": {"input_tokens": 130, "cached_input_tokens": 0, "output_tokens": 1}}}})
+        .to_string()
+        + "\n";
+    let tail_line = json!({"timestamp": codex.iso(0), "type": "turn_context",
+        "payload": {"model": "gpt-6.1-sol", "extra": pad}})
+    .to_string()
+        + "\n";
+    let turn_ctx = json!({"timestamp": codex.iso(0), "type": "turn_context",
+        "payload": {"model": "gpt-6.1-sol"}})
+    .to_string()
+        + "\n";
+    codex.write(
+        &codex_a,
+        &format!("{head_line}{turn_ctx}{mid_usage}{tail_line}"),
+    );
+    let orig_mtime = std::fs::metadata(&codex_a)
+        .expect("meta")
+        .modified()
+        .expect("mtime");
+    std::thread::sleep(std::time::Duration::from_millis(75));
+    let seeded_codex = codex.scan(false);
+    assert_eq!(codex.total(), 130);
+    let codex_key_a = seeded_codex["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .expect("codex prints")
+        .keys()
+        .next()
+        .expect("key a")
+        .clone();
+    let mid_noop_prefix = "{\"type\":\"note\",\"text\":\"";
+    let mid_noop_suffix = "\"}\n";
+    let filler_len = mid_usage.len() - mid_noop_prefix.len() - mid_noop_suffix.len();
+    let mid_noop = format!(
+        "{mid_noop_prefix}{}{mid_noop_suffix}",
+        "n".repeat(filler_len)
+    );
+    assert_eq!(mid_noop.len(), mid_usage.len());
+    {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(&codex_a)
+            .expect("reopen");
+        f.write_all(format!("{head_line}{turn_ctx}{mid_noop}{tail_line}").as_bytes())
+            .expect("rewrite");
+        f.set_modified(orig_mtime).expect("restore mtime");
+    }
+    codex.write(
+        &codex_b,
+        &codex.codex("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", &[(0, 130)]),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(75));
+    let moved_codex = codex.scan(false);
+    assert_no_read_failures(&moved_codex, "codex", "move");
+    let codex_replaced = moved_codex["kinds"]["codex"]["replacedFiles"]
+        .as_array()
+        .expect("codex replacedFiles");
+    assert!(
+        codex_replaced.iter().any(|v| v == &json!(codex_key_a)),
+        "Codex file A must be listed as replaced with no rows: {moved_codex}"
+    );
+    let codex_key_b = moved_codex["kinds"]["codex"]["fingerprints"]
+        .as_object()
+        .expect("codex prints")
+        .keys()
+        .find(|key| **key != codex_key_a)
+        .expect("key b")
+        .clone();
+    let rows_codex_a = moved_codex["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|r| r["f"] == codex_key_a)
+        .count();
+    let rows_codex_b = moved_codex["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|r| r["f"] == codex_key_b)
+        .count();
+    assert_eq!(rows_codex_a, 0);
+    assert!(rows_codex_b > 0);
+    assert_eq!(codex.total(), 130, "Codex A->B move keeps exact total");
+
+    let grok = Lab::of("grok");
+    let child_dir = grok.grok_session("child", None, &[("t1", 100, 0), ("t2", 50, 1)]);
+    grok.scan(true);
+    assert_eq!(grok.total(), 150);
+    let child_key = aac_usage::util::filekey(
+        "grok",
+        &aac_usage::util::realpath(&child_dir.join("usage.json")),
+    );
+    let parent_dir = grok.grok_session("parent", None, &[("t1", 100, 0), ("t3", 30, 2)]);
+    grok.write(&child_dir.join("grok-fork"), "parent");
+    let parent_key = aac_usage::util::filekey(
+        "grok",
+        &aac_usage::util::realpath(&parent_dir.join("usage.json")),
+    );
+    let moved_grok = grok.scan(true);
+    assert_no_read_failures(&moved_grok, "grok", "ownership-move");
+    let grok_replaced = moved_grok["kinds"]["grok"]["replacedFiles"]
+        .as_array()
+        .expect("grok replacedFiles");
+    assert!(
+        grok_replaced.iter().any(|v| v == &json!(child_key)),
+        "Grok child A must be listed as replaced with no rows: {moved_grok}"
+    );
+    let rows_child = moved_grok["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|r| r["f"] == child_key)
+        .count();
+    let rows_parent = moved_grok["rows"]
+        .as_array()
+        .expect("rows")
+        .iter()
+        .filter(|r| r["f"] == parent_key)
+        .count();
+    assert_eq!(rows_child, 0);
+    assert!(rows_parent > 0);
+    assert_eq!(
+        grok.total(),
+        180,
+        "Grok A->B ownership move keeps exact total"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn grown_file_under_blocked_records_folder_recovers_in_store_before_deletion() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    struct ReadOnly(PathBuf);
+    impl Drop for ReadOnly {
+        fn drop(&mut self) {
+            let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let lab = Lab::of("omp");
+    let dir = lab.sessions("blocked-grow");
+    let grown = dir.join("2026-12-20T10-00-00_grown.jsonl");
+    let steady = dir.join("2026-12-20T11-00-00_steady.jsonl");
+    lab.write(&grown, &lab.record(100, "g-1", 0, 0));
+    lab.write(&steady, &lab.record(50, "s-1", 0, 0));
+    let pass1 = lab.scan(true);
+    assert_eq!(store_columns(&lab), (150, 2, 0, 0, 2));
+    let grown_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&grown));
+    assert_eq!(
+        pass1["kinds"]["omp"]["fingerprints"][&grown_key]["recorded"],
+        true
+    );
+
+    let kind_dir = lab.records_dir().join(aac_usage::kind_folder("omp"));
+    let _guard = ReadOnly(kind_dir.clone());
+    std::fs::set_permissions(&kind_dir, std::fs::Permissions::from_mode(0o500)).expect("ro");
+    lab.append(&grown, &lab.record(250, "g-2", 0, 1));
+    let pass2 = lab.scan(true);
+    assert_ne!(pass2["kinds"]["omp"]["partial"], true, "{pass2}");
+    assert!(
+        pass2["kinds"]["omp"]["fingerprints"][&grown_key]
+            .get("recorded")
+            .is_none(),
+        "blocked write must not claim recorded: {pass2}"
+    );
+    assert_eq!(store_columns(&lab), (400, 3, 0, 0, 3));
+    drop(_guard);
+
+    let pass3 = lab.scan(true);
+    assert_ne!(pass3["kinds"]["omp"]["partial"], true, "{pass3}");
+    assert_eq!(
+        pass3["kinds"]["omp"]["fingerprints"][&grown_key]["recorded"], true,
+        "healthy pass rewrites stale .rec without file changing again: {pass3}"
+    );
+    assert_eq!(store_columns(&lab), (400, 3, 0, 0, 3));
+
+    std::fs::remove_file(&grown).expect("delete grown");
+    let pass4 = lab.scan(true);
+    assert_ne!(pass4["kinds"]["omp"]["partial"], true, "{pass4}");
+    assert_eq!(
+        store_columns(&lab),
+        (400, 3, 0, 0, 3),
+        "deleted grown file keeps all usage gained during the blocked pass"
+    );
+}

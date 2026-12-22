@@ -2,6 +2,7 @@ use crate::prior::{CompactHash, CompactShaIndex, PriorKindMap, PriorPrint, Prior
 use crate::util::{self, Print, ReadProgress};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -65,8 +66,116 @@ pub struct SessionRow {
     pub stamped: bool,
 }
 
-type RowKey = (String, String, String, String, String, Option<String>, u8);
-type SessionRowKey = (String, String, String, String, String, u8);
+enum IndexSlot {
+    One(usize),
+    Many(Vec<usize>),
+}
+
+impl IndexSlot {
+    fn find(&self, mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
+        match self {
+            Self::One(idx) => matches(*idx).then_some(*idx),
+            Self::Many(list) => list.iter().copied().find(|&idx| matches(idx)),
+        }
+    }
+
+    fn push(&mut self, idx: usize) {
+        match self {
+            Self::One(first) => *self = Self::Many(vec![*first, idx]),
+            Self::Many(list) => list.push(idx),
+        }
+    }
+}
+
+fn index_insert(map: &mut HashMap<u64, IndexSlot>, hash: u64, idx: usize) {
+    match map.get_mut(&hash) {
+        Some(slot) => slot.push(idx),
+        None => {
+            map.insert(hash, IndexSlot::One(idx));
+        }
+    }
+}
+
+struct RowKeyRef<'a> {
+    kind: &'a str,
+    filekey: &'a str,
+    model: &'a str,
+    provider: &'a str,
+    hour: &'a str,
+    session: Option<&'a str>,
+    class: u8,
+}
+
+impl RowKeyRef<'_> {
+    fn hash_u64(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.kind.hash(&mut hasher);
+        self.filekey.hash(&mut hasher);
+        self.model.hash(&mut hasher);
+        self.provider.hash(&mut hasher);
+        self.hour.hash(&mut hasher);
+        self.session.hash(&mut hasher);
+        self.class.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn matches(&self, row: &Row) -> bool {
+        row.kind == self.kind
+            && row.filekey == self.filekey
+            && row.model == self.model
+            && row.provider.as_deref().unwrap_or("") == self.provider
+            && row.hour == self.hour
+            && row.session.as_deref() == self.session
+            && cost_class(row.cost, row.stamped) == self.class
+    }
+}
+
+struct SessionRowKeyRef<'a> {
+    kind: &'a str,
+    filekey: &'a str,
+    session: &'a str,
+    model: &'a str,
+    provider: &'a str,
+    class: u8,
+}
+
+impl SessionRowKeyRef<'_> {
+    fn hash_u64(&self) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        self.kind.hash(&mut hasher);
+        self.filekey.hash(&mut hasher);
+        self.session.hash(&mut hasher);
+        self.model.hash(&mut hasher);
+        self.provider.hash(&mut hasher);
+        self.class.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn matches(&self, row: &SessionRow) -> bool {
+        row.kind == self.kind
+            && row.filekey == self.filekey
+            && row.session == self.session
+            && row.model == self.model
+            && row.provider.as_deref().unwrap_or("") == self.provider
+            && cost_class(row.cost, row.stamped) == self.class
+    }
+}
+
+struct RowDelta {
+    tokens: Tokens,
+    cost: f64,
+    events: u64,
+    stamped: bool,
+    limit: usize,
+}
+
+struct SessionRowDelta {
+    span: (i64, i64),
+    tokens: Tokens,
+    cost: f64,
+    events: u64,
+    stamped: bool,
+}
 
 pub(crate) fn cost_class(cost: f64, stamped: bool) -> u8 {
     if stamped { 2 } else { u8::from(cost > 0.0) }
@@ -201,6 +310,13 @@ pub struct Message {
     pub(crate) zcode_rowid: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReplaceReason {
+    Content,
+    Empty,
+    Moved,
+}
+
 pub struct RolloutHeader {
     pub path: PathBuf,
     pub path_key: String,
@@ -217,9 +333,9 @@ pub struct Collector {
     pub prior: PriorState,
     pub fresh: BTreeMap<String, BTreeMap<String, Print>>,
     pub pending: BTreeMap<String, BTreeMap<String, Print>>,
-    rows: HashMap<RowKey, usize>,
+    rows: HashMap<u64, IndexSlot>,
     pub row_list: Vec<Row>,
-    srows: HashMap<SessionRowKey, usize>,
+    srows: HashMap<u64, IndexSlot>,
     pub srow_list: Vec<SessionRow>,
     pub truncated: bool,
     pub row_cap: bool,
@@ -236,9 +352,7 @@ pub struct Collector {
     pub codex_compressed_unread: HashSet<String>,
     pub usage_partial: HashSet<String>,
     pub read_failures: HashMap<String, BTreeSet<String>>,
-    pub replaced_files: BTreeSet<String>,
-    pub(crate) codex_replaced_files: BTreeSet<String>,
-    pub(crate) grok_replaced_files: BTreeSet<String>,
+    replaced: HashMap<String, BTreeMap<String, ReplaceReason>>,
     pub(crate) grok_moves: Vec<crate::read::grok::OwnershipMove>,
     pub(crate) grok_atomic_rows: bool,
     pub(crate) grok_uncertain_inventory: bool,
@@ -288,7 +402,6 @@ pub struct Collector {
     ledger: HashMap<String, LedgerView>,
     seals: crate::seal::Seals,
     pub(crate) decoded: Option<crate::read::decoded::Cache>,
-    evidence_only_backfill: bool,
 }
 
 struct LedgerView {
@@ -503,9 +616,7 @@ impl Collector {
             usage_partial: HashSet::new(),
             optional_roots: HashMap::new(),
             read_failures: HashMap::new(),
-            replaced_files: BTreeSet::new(),
-            codex_replaced_files: BTreeSet::new(),
-            grok_replaced_files: BTreeSet::new(),
+            replaced: HashMap::new(),
             grok_moves: Vec::new(),
             grok_atomic_rows: false,
             grok_uncertain_inventory: false,
@@ -554,7 +665,6 @@ impl Collector {
             ledger: HashMap::new(),
             seals: crate::seal::Seals::none(),
             decoded: None,
-            evidence_only_backfill: false,
         }
     }
 
@@ -588,12 +698,204 @@ impl Collector {
         }
     }
 
-    pub(crate) fn evidence_only_backfill(&self) -> bool {
-        self.evidence_only_backfill
+    fn print_of(&self, kind: &str, key: &str) -> Option<&Print> {
+        self.pending
+            .get(kind)
+            .and_then(|prints| prints.get(key))
+            .or_else(|| self.fresh.get(kind).and_then(|prints| prints.get(key)))
     }
 
-    pub(crate) fn set_evidence_only_backfill(&mut self, value: bool) {
-        self.evidence_only_backfill = value;
+    fn print_of_mut(&mut self, kind: &str, key: &str) -> Option<&mut Print> {
+        if let Some(print) = self.pending.get_mut(kind).and_then(|prints| prints.get_mut(key)) {
+            return Some(print);
+        }
+        self.fresh.get_mut(kind).and_then(|prints| prints.get_mut(key))
+    }
+
+    pub(crate) fn is_evidence_only(&self, kind: &str, key: &str) -> bool {
+        self.print_of(kind, key).is_some_and(|print| print.evidence_only)
+    }
+
+    pub(crate) fn settle_group_backfill(&mut self, kind: &str, keys: &[String]) {
+        let any_needs_rows = keys
+            .iter()
+            .any(|key| self.print_of(kind, key).is_some_and(|print| !print.evidence_only));
+        if any_needs_rows {
+            for key in keys {
+                if let Some(print) = self.print_of_mut(kind, key) {
+                    print.evidence_only = false;
+                }
+            }
+        }
+    }
+
+    pub(crate) fn require_rows(&mut self, kind: &str, key: &str) {
+        if let Some(print) = self.print_of_mut(kind, key) {
+            print.evidence_only = false;
+        }
+    }
+
+    pub(crate) fn wants_plain_messages(&self, kind: &str, key: &str) -> bool {
+        self.messages_wanted && !self.is_evidence_only(kind, key)
+    }
+
+    pub(crate) fn mark_replaced(&mut self, kind: &str, key: &str, reason: ReplaceReason) {
+        if self.is_evidence_only(kind, key) {
+            return;
+        }
+        self.replaced
+            .entry(kind.to_string())
+            .or_default()
+            .insert(key.to_string(), reason);
+    }
+
+    pub(crate) fn mark_claude_group_replaced(
+        &mut self,
+        owner: &str,
+        members: &BTreeSet<String>,
+        retired_prior: &[String],
+        had_usage: bool,
+    ) {
+        if self.is_evidence_only("claude", owner) {
+            return;
+        }
+        let owner_has_progress = self
+            .print_of("claude", owner)
+            .is_some_and(|print| print.progress.is_some());
+        let owner_reason = if had_usage || owner_has_progress {
+            ReplaceReason::Content
+        } else {
+            ReplaceReason::Empty
+        };
+        self.mark_replaced("claude", owner, owner_reason);
+        for key in members {
+            if key != owner {
+                self.mark_replaced("claude", key, ReplaceReason::Moved);
+            }
+        }
+        for key in retired_prior {
+            if !members.contains(key) {
+                self.mark_replaced("claude", key, ReplaceReason::Moved);
+            }
+        }
+    }
+
+    pub(crate) fn record_grok_ownership_move(&mut self, fresh: Vec<String>, retired: Vec<String>) {
+        for key in &retired {
+            self.mark_replaced(crate::read::grok::KIND, key, ReplaceReason::Moved);
+        }
+        self.grok_moves
+            .push(crate::read::grok::OwnershipMove { fresh, retired });
+    }
+
+    pub(crate) fn is_replaced(&self, kind: &str, key: &str) -> bool {
+        self.replaced.get(kind).is_some_and(|entries| entries.contains_key(key))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn force_replaced_for_test(&mut self, kind: &str, key: &str, reason: ReplaceReason) {
+        self.replaced
+            .entry(kind.to_string())
+            .or_default()
+            .insert(key.to_string(), reason);
+    }
+
+    pub(crate) fn replaced_files_for(&self, kind: &str) -> Vec<String> {
+        self.replaced
+            .get(kind)
+            .map(|entries| entries.keys().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn finalize_replaced_files(&mut self, kind: &str) {
+        let Some(entries) = self.replaced.get(kind) else {
+            return;
+        };
+        if entries.is_empty() {
+            return;
+        }
+        let mut files_with_rows: HashSet<&str> = HashSet::new();
+        for row in &self.row_list {
+            if row.kind == kind {
+                files_with_rows.insert(row.filekey.as_str());
+            }
+        }
+        for row in &self.srow_list {
+            if row.kind == kind {
+                files_with_rows.insert(row.filekey.as_str());
+            }
+        }
+        let fresh = self.fresh.get(kind);
+        let mut bad: Vec<String> = Vec::new();
+        for (key, reason) in entries {
+            let print = fresh.and_then(|prints| prints.get(key));
+            let valid = match reason {
+                ReplaceReason::Content => print.is_some_and(|p| {
+                    !p.evidence_only && (files_with_rows.contains(key.as_str()) || p.progress.is_some())
+                }),
+                ReplaceReason::Empty => print.is_some_and(|p| {
+                    !p.evidence_only
+                        && !files_with_rows.contains(key.as_str())
+                        && !p.saw_in_window_evidence
+                        && !self.verified_clocks.contains_key(&(kind.to_string(), key.clone()))
+                        && !self.estimated_files.contains(&(kind.to_string(), key.clone()))
+                }),
+                ReplaceReason::Moved => print.is_none_or(|p| !p.evidence_only),
+            };
+            if !valid {
+                bad.push(key.clone());
+            }
+        }
+        if bad.is_empty() {
+            return;
+        }
+        let bad_set: HashSet<String> = bad.iter().cloned().collect();
+        if let Some(entries) = self.replaced.get_mut(kind) {
+            for key in &bad {
+                entries.remove(key);
+            }
+        }
+        if kind == crate::read::grok::KIND {
+            for unit in &mut self.grok_moves {
+                unit.retired.retain(|key| !bad_set.contains(key));
+                unit.fresh.retain(|key| !bad_set.contains(key));
+            }
+            self.grok_moves
+                .retain(|unit| !unit.fresh.is_empty() || !unit.retired.is_empty());
+        }
+        for key in &bad {
+            if let Some(old) = self.fresh.get_mut(kind).and_then(|prints| prints.remove(key)) {
+                let sub = self.fresh_print_weight(kind, key, &old);
+                self.output.sub_fresh_print(sub);
+            }
+        }
+        self.drop_file_rows(&bad_set);
+        for key in bad {
+            self.read_failure(kind, key);
+        }
+    }
+
+    pub(crate) fn save_append_state(
+        &mut self,
+        kind: &str,
+        key: &str,
+        from: u64,
+        build: impl FnOnce(&Print) -> Option<Value>,
+    ) {
+        if !self.store_incremental || self.is_evidence_only(kind, key) {
+            return;
+        }
+        self.set_pending(kind, key, |print| {
+            if let Some(state) = build(print) {
+                print.append_state = Some(state);
+            }
+            if from > 0 {
+                print.progress = Some(util::ReadProgress {
+                    from: Some(from),
+                    ..Default::default()
+                });
+            }
+        });
     }
 
     fn insert_fresh(&mut self, kind: &str, key: String, print: Print) {
@@ -1007,7 +1309,6 @@ impl Collector {
     }
 
     pub fn read_failure(&mut self, kind: &str, key: String) {
-        self.evidence_only_backfill = false;
         if let Some(pending) = self.pending.get_mut(kind) {
             pending.remove(&key);
         }
@@ -1220,10 +1521,6 @@ impl Collector {
             self.usage_skip_rechecks.insert(key.clone());
         }
         let recheck_grok = current.grok_recheck || (current.grok_messages_left && self.messages_wanted);
-        self.pending
-            .entry(kind.to_string())
-            .or_default()
-            .insert(key.clone(), current);
         let backfill = self.evidence_backfill(kind, &key);
         let unchanged = same
             && clock_known
@@ -1235,7 +1532,11 @@ impl Collector {
             && !replay_prefix
             && !reread_codex
             && !recheck_grok;
-        self.evidence_only_backfill = kind != crate::read::grok::KIND && unchanged && backfill;
+        current.evidence_only = unchanged && backfill;
+        self.pending
+            .entry(kind.to_string())
+            .or_default()
+            .insert(key.clone(), current);
         if unchanged && !backfill { None } else { Some(key) }
     }
 
@@ -1258,7 +1559,7 @@ impl Collector {
         complete: bool,
         floor: Option<u64>,
     ) {
-        if self.evidence_only_backfill {
+        if self.is_evidence_only("codex", key) {
             return;
         }
         self.msg_cursor.remove(&("codex".to_owned(), key.to_owned()));
@@ -1277,22 +1578,24 @@ impl Collector {
             .unwrap_or((0, Value::Null))
     }
 
-    pub fn cut_file(&mut self, kind: &str, key: &str, from: u64, through: u64, state: Value, path: &Path) {
-        if self.evidence_only_backfill {
-            self.evidence_only_backfill = false;
+    pub fn cut_file(&mut self, kind: &str, key: &str, from: u64, through: u64, state: Value, path: &Path) -> bool {
+        if self.is_evidence_only(kind, key) {
             if let Some(prints) = self.pending.get_mut(kind) {
                 prints.remove(key);
             }
-            return;
+            if let Some(evidence) = self.evidence.as_mut() {
+                evidence.forget_files(&HashSet::from([key.to_string()]));
+            }
+            return false;
         }
         if through <= from {
-            return;
+            return false;
         }
         if kind == "codex" {
             self.note_codex_read_from(key, from);
         }
         let Some(mut print) = self.pending.get_mut(kind).and_then(|m| m.remove(key)) else {
-            return;
+            return false;
         };
         self.carry_prior_flags(kind, key, &mut print, self.usage_skip_rechecks.contains(key));
         if print.usage_skipped == Some(true) || print.unread_usage == Some(true) {
@@ -1318,6 +1621,7 @@ impl Collector {
             decoded: decoded_size(path),
         });
         self.insert_fresh(kind, key.to_string(), print);
+        true
     }
 
     pub fn finish_resumed(&mut self, kind: &str, key: &str, from: u64) {
@@ -1333,7 +1637,7 @@ impl Collector {
     }
 
     pub fn sent_through(&mut self, kind: &str, key: &str, path: &Path, through: Option<u64>) {
-        if !self.messages_wanted || self.evidence_only_backfill {
+        if !self.messages_wanted || self.is_evidence_only(kind, key) {
             return;
         }
         let Some(size) = self.pending.get(kind).and_then(|m| m.get(key)).map(|p| p.size) else {
@@ -1410,7 +1714,6 @@ impl Collector {
     }
 
     pub fn confirm_file(&mut self, kind: &str, key: &str) {
-        self.evidence_only_backfill = false;
         let Some(pending) = self.pending.get_mut(kind).and_then(|m| m.remove(key)) else {
             return;
         };
@@ -1469,7 +1772,6 @@ impl Collector {
     }
 
     pub fn reopen_file(&mut self, kind: &str, key: &str) {
-        self.evidence_only_backfill = false;
         if let Some(old) = self.fresh.get_mut(kind).and_then(|prints| prints.remove(key)) {
             let sub = self.fresh_print_weight(kind, key, &old);
             self.output.sub_fresh_print(sub);
@@ -1660,6 +1962,49 @@ impl Collector {
         self.add_classed(kind, filekey, model, None, hour, tokens, cost, events, true)
     }
 
+    fn add_row_with_hash(&mut self, hash: u64, key: RowKeyRef<'_>, delta: RowDelta) -> bool {
+        let index = match self
+            .rows
+            .get(&hash)
+            .and_then(|slot| slot.find(|idx| key.matches(&self.row_list[idx])))
+        {
+            Some(index) => index,
+            None => {
+                if self.row_list.len() >= delta.limit {
+                    self.truncated = true;
+                    self.row_cap = true;
+                    return false;
+                }
+                let row = Row {
+                    kind: key.kind.to_string(),
+                    filekey: key.filekey.to_string(),
+                    model: key.model.to_string(),
+                    provider: (!key.provider.is_empty()).then(|| key.provider.to_string()),
+                    hour: key.hour.to_string(),
+                    session: key.session.map(str::to_string),
+                    tokens: [0; 4],
+                    cost: 0.0,
+                    events: 0,
+                    stamped: delta.stamped,
+                };
+                if self.counts_toward_output(key.kind, key.filekey) {
+                    self.output.add_row(&row);
+                }
+                self.row_list.push(row);
+                let idx = self.row_list.len() - 1;
+                index_insert(&mut self.rows, hash, idx);
+                idx
+            }
+        };
+        let row = &mut self.row_list[index];
+        for (slot, value) in row.tokens.iter_mut().zip(delta.tokens) {
+            *slot += value;
+        }
+        row.cost += delta.cost;
+        row.events += delta.events;
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_classed(
         &mut self,
@@ -1673,60 +2018,35 @@ impl Collector {
         events: u64,
         stamped: bool,
     ) -> bool {
-        let key = (
-            kind.to_string(),
-            filekey.to_string(),
-            model.to_string(),
-            provider.unwrap_or("").to_string(),
-            hour.to_string(),
-            None,
-            cost_class(cost, stamped),
-        );
-        let index = match self.rows.get(&key) {
-            Some(index) => *index,
-            None => {
-                if self.row_list.len()
-                    >= if self.grok_atomic_rows {
-                        crate::read::grok::MAX_ATOMIC_ROWS
-                    } else {
-                        MAX_ROWS
-                    }
-                {
-                    self.truncated = true;
-                    self.row_cap = true;
-                    return false;
-                }
-                let row = Row {
-                    kind: kind.to_string(),
-                    filekey: filekey.to_string(),
-                    model: model.to_string(),
-                    provider: provider.filter(|p| !p.is_empty()).map(str::to_string),
-                    hour: hour.to_string(),
-                    session: None,
-                    tokens: [0; 4],
-                    cost: 0.0,
-                    events: 0,
-                    stamped,
-                };
-                if self.counts_toward_output(kind, filekey) {
-                    self.output.add_row(&row);
-                }
-                self.row_list.push(row);
-                self.rows.insert(key, self.row_list.len() - 1);
-                self.row_list.len() - 1
-            }
+        let key = RowKeyRef {
+            kind,
+            filekey,
+            model,
+            provider: provider.unwrap_or(""),
+            hour,
+            session: None,
+            class: cost_class(cost, stamped),
         };
-        let row = &mut self.row_list[index];
-        for (slot, value) in row.tokens.iter_mut().zip(tokens) {
-            *slot += value;
-        }
-        row.cost += cost;
-        row.events += events;
-        true
+        let limit = if self.grok_atomic_rows {
+            crate::read::grok::MAX_ATOMIC_ROWS
+        } else {
+            MAX_ROWS
+        };
+        self.add_row_with_hash(
+            key.hash_u64(),
+            key,
+            RowDelta {
+                tokens,
+                cost,
+                events,
+                stamped,
+                limit,
+            },
+        )
     }
 
     pub(crate) fn usage(&mut self, usage: &crate::evidence::Record<'_>) -> bool {
-        if !self.evidence_only_backfill && !self.usage_rows(usage) {
+        if !self.usage_rows(usage) {
             return false;
         }
         self.note_record(usage);
@@ -1734,13 +2054,20 @@ impl Collector {
     }
 
     pub(crate) fn note_record(&mut self, usage: &crate::evidence::Record<'_>) {
+        if usage.at >= self.min_date_ms
+            && let Some(print) = self.print_of_mut(usage.kind, usage.filekey)
+        {
+            print.saw_in_window_evidence = true;
+        }
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.note(usage, self.min_date_ms);
         }
     }
 
     pub(crate) fn keep_in_place(&mut self, filekey: &str) {
-        self.grok_replaced_files.remove(filekey);
+        if let Some(entries) = self.replaced.get_mut(crate::read::grok::KIND) {
+            entries.remove(filekey);
+        }
         for unit in &mut self.grok_moves {
             if let Some(at) = unit.retired.iter().position(|key| key == filekey) {
                 unit.retired.remove(at);
@@ -1780,6 +2107,9 @@ impl Collector {
     }
 
     pub(crate) fn usage_rows(&mut self, usage: &crate::evidence::Record<'_>) -> bool {
+        if self.is_evidence_only(usage.kind, usage.filekey) {
+            return true;
+        }
         let events = usage.events;
         self.add_classed(
             usage.kind,
@@ -1807,18 +2137,27 @@ impl Collector {
     }
 
     pub(crate) fn read_whole(&mut self, kind: &str, filekey: &str) {
+        if let Some(print) = self.print_of_mut(kind, filekey) {
+            print.read_evidence = true;
+        }
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.read_whole(kind, filekey);
         }
     }
 
     pub(crate) fn read_exact(&mut self, kind: &str, filekey: &str) {
+        if let Some(print) = self.print_of_mut(kind, filekey) {
+            print.read_evidence = true;
+        }
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.read_exact(kind, filekey);
         }
     }
 
     pub(crate) fn read_extend(&mut self, kind: &str, filekey: &str) {
+        if let Some(print) = self.print_of_mut(kind, filekey) {
+            print.read_evidence = true;
+        }
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.read_extend(kind, filekey);
         }
@@ -1868,49 +2207,26 @@ impl Collector {
         tokens: Tokens,
         events: u64,
     ) -> bool {
-        let key = (
-            kind.to_string(),
-            filekey.to_string(),
-            model.to_string(),
-            provider.unwrap_or("").to_string(),
-            hour.to_string(),
-            Some(session.to_string()),
-            0,
-        );
-        let index = match self.rows.get(&key) {
-            Some(index) => *index,
-            None => {
-                if self.row_list.len() >= MAX_ROWS {
-                    self.truncated = true;
-                    self.row_cap = true;
-                    return false;
-                }
-                let row = Row {
-                    kind: kind.to_string(),
-                    filekey: filekey.to_string(),
-                    model: model.to_string(),
-                    provider: provider.filter(|p| !p.is_empty()).map(str::to_string),
-                    hour: hour.to_string(),
-                    session: Some(session.to_string()),
-                    tokens: [0; 4],
-                    cost: 0.0,
-                    events: 0,
-                    stamped: false,
-                };
-                if self.counts_toward_output(kind, filekey) {
-                    self.output.add_row(&row);
-                }
-                self.row_list.push(row);
-                self.rows.insert(key, self.row_list.len() - 1);
-                self.row_list.len() - 1
-            }
+        let key = RowKeyRef {
+            kind,
+            filekey,
+            model,
+            provider: provider.unwrap_or(""),
+            hour,
+            session: Some(session),
+            class: 0,
         };
-        let row = &mut self.row_list[index];
-        for (slot, value) in row.tokens.iter_mut().zip(tokens) {
-            *slot += value;
-        }
-        row.events += events;
-        true
+        self.add_row_with_hash(
+            key.hash_u64(),
+            key,
+            RowDelta {
+                tokens,
+                cost: 0.0,
+                events,
+                stamped: false,
+                limit: MAX_ROWS,
+            },
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2014,6 +2330,57 @@ impl Collector {
         )
     }
 
+    fn add_srow_with_hash(&mut self, hash: u64, key: SessionRowKeyRef<'_>, delta: SessionRowDelta) -> bool {
+        let index = match self
+            .srows
+            .get(&hash)
+            .and_then(|slot| slot.find(|idx| key.matches(&self.srow_list[idx])))
+        {
+            Some(index) => index,
+            None => {
+                if self.srow_list.len()
+                    >= if self.grok_atomic_rows {
+                        crate::read::grok::MAX_ATOMIC_ROWS
+                    } else {
+                        MAX_SROWS
+                    }
+                {
+                    self.truncated = true;
+                    return false;
+                }
+                let row = SessionRow {
+                    kind: key.kind.to_string(),
+                    filekey: key.filekey.to_string(),
+                    session: key.session.to_string(),
+                    model: key.model.to_string(),
+                    provider: (!key.provider.is_empty()).then(|| key.provider.to_string()),
+                    first: delta.span.0,
+                    last: delta.span.1,
+                    tokens: [0; 4],
+                    cost: 0.0,
+                    events: 0,
+                    stamped: delta.stamped,
+                };
+                if self.counts_toward_output(key.kind, key.filekey) {
+                    self.output.add_srow(&row, &mut self.sessions);
+                }
+                self.srow_list.push(row);
+                let idx = self.srow_list.len() - 1;
+                index_insert(&mut self.srows, hash, idx);
+                idx
+            }
+        };
+        let row = &mut self.srow_list[index];
+        row.first = row.first.min(delta.span.0);
+        row.last = row.last.max(delta.span.1);
+        for (slot, value) in row.tokens.iter_mut().zip(delta.tokens) {
+            *slot += value;
+        }
+        row.cost += delta.cost;
+        row.events += delta.events;
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn sadd_range_clock(
         &mut self,
@@ -2042,57 +2409,25 @@ impl Collector {
             self.estimated_clocks.insert(kind.to_string());
             self.estimated_files.insert((kind.to_string(), filekey.to_string()));
         }
-        let key = (
-            kind.to_string(),
-            filekey.to_string(),
-            session.to_string(),
-            model.to_string(),
-            provider.unwrap_or("").to_string(),
-            cost_class(cost, stamped),
-        );
-        let index = match self.srows.get(&key) {
-            Some(index) => *index,
-            None => {
-                if self.srow_list.len()
-                    >= if self.grok_atomic_rows {
-                        crate::read::grok::MAX_ATOMIC_ROWS
-                    } else {
-                        MAX_SROWS
-                    }
-                {
-                    self.truncated = true;
-                    return false;
-                }
-                let row = SessionRow {
-                    kind: kind.to_string(),
-                    filekey: filekey.to_string(),
-                    session: session.to_string(),
-                    model: model.to_string(),
-                    provider: provider.filter(|p| !p.is_empty()).map(str::to_string),
-                    first: span.0,
-                    last: span.1,
-                    tokens: [0; 4],
-                    cost: 0.0,
-                    events: 0,
-                    stamped,
-                };
-                if self.counts_toward_output(kind, filekey) {
-                    self.output.add_srow(&row, &mut self.sessions);
-                }
-                self.srow_list.push(row);
-                self.srows.insert(key, self.srow_list.len() - 1);
-                self.srow_list.len() - 1
-            }
+        let key = SessionRowKeyRef {
+            kind,
+            filekey,
+            session,
+            model,
+            provider: provider.unwrap_or(""),
+            class: cost_class(cost, stamped),
         };
-        let row = &mut self.srow_list[index];
-        row.first = row.first.min(span.0);
-        row.last = row.last.max(span.1);
-        for (slot, value) in row.tokens.iter_mut().zip(tokens) {
-            *slot += value;
-        }
-        row.cost += cost;
-        row.events += events;
-        true
+        self.add_srow_with_hash(
+            key.hash_u64(),
+            key,
+            SessionRowDelta {
+                span,
+                tokens,
+                cost,
+                events,
+                stamped,
+            },
+        )
     }
 
     pub fn drop_file_rows(&mut self, keys: &HashSet<String>) {
@@ -2114,32 +2449,34 @@ impl Collector {
             if self.counts_toward_output(&row.kind, &row.filekey) {
                 self.output.add_row(&row);
             }
-            let key = (
-                row.kind.clone(),
-                row.filekey.clone(),
-                row.model.clone(),
-                row.provider.clone().unwrap_or_default(),
-                row.hour.clone(),
-                row.session.clone(),
-                cost_class(row.cost, row.stamped),
-            );
+            let hash = RowKeyRef {
+                kind: &row.kind,
+                filekey: &row.filekey,
+                model: &row.model,
+                provider: row.provider.as_deref().unwrap_or(""),
+                hour: &row.hour,
+                session: row.session.as_deref(),
+                class: cost_class(row.cost, row.stamped),
+            }
+            .hash_u64();
             self.row_list.push(row);
-            self.rows.insert(key, self.row_list.len() - 1);
+            index_insert(&mut self.rows, hash, self.row_list.len() - 1);
         }
         for row in srows {
             if self.counts_toward_output(&row.kind, &row.filekey) {
                 self.output.add_srow(&row, &mut self.sessions);
             }
-            let key = (
-                row.kind.clone(),
-                row.filekey.clone(),
-                row.session.clone(),
-                row.model.clone(),
-                row.provider.clone().unwrap_or_default(),
-                cost_class(row.cost, row.stamped),
-            );
+            let hash = SessionRowKeyRef {
+                kind: &row.kind,
+                filekey: &row.filekey,
+                session: &row.session,
+                model: &row.model,
+                provider: row.provider.as_deref().unwrap_or(""),
+                class: cost_class(row.cost, row.stamped),
+            }
+            .hash_u64();
             self.srow_list.push(row);
-            self.srows.insert(key, self.srow_list.len() - 1);
+            index_insert(&mut self.srows, hash, self.srow_list.len() - 1);
         }
         self.messages.retain(|m| !keys.contains(&m.filekey));
     }
@@ -2165,7 +2502,6 @@ impl Collector {
     }
 
     pub fn drop_kind(&mut self, kind: &str) {
-        self.evidence_only_backfill = false;
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.drop_kind(kind);
         }
@@ -2194,23 +2530,20 @@ impl Collector {
         self.rows.shrink_to_fit();
         self.srows.clear();
         self.srows.shrink_to_fit();
-        if kind == "claude" {
-            self.replaced_files.clear();
-        }
+        self.replaced.remove(kind);
         if kind == "omp" {
             self.usage_skip_rechecks.clear();
         }
         if kind == "codex" {
             self.codex_plans.clear();
-            self.codex_replaced_files.clear();
             self.codex_compressed_unread.clear();
             self.unreadable_logs.clear();
             self.no_session_logs.clear();
         }
     }
 
-    pub fn note_session(&mut self, kind: &str, raw_id: &str, cwd: Option<String>) {
-        if self.evidence_only_backfill {
+    pub fn note_session(&mut self, kind: &str, filekey: Option<&str>, raw_id: &str, cwd: Option<String>) {
+        if filekey.is_some_and(|key| self.is_evidence_only(kind, key)) {
             return;
         }
         let (Some(key), Some(hash)) = (
@@ -2307,7 +2640,7 @@ impl Collector {
         cost: f64,
         offset: Option<u64>,
     ) -> bool {
-        if self.evidence_only_backfill
+        if self.is_evidence_only(kind, filekey)
             || !self.messages_wanted
             || self.capture.is_some()
             || self
@@ -2444,4 +2777,173 @@ pub fn decoded_size(path: &Path) -> Option<u64> {
         }
     }
     zstd::zstd_safe::get_frame_content_size(&header[..read]).ok().flatten()
+}
+
+#[cfg(test)]
+mod row_index_tests {
+    use super::*;
+
+    #[test]
+    fn row_and_srow_hash_collisions_never_merge_distinct_keys() {
+        let mut collector = Collector::new(0, 30.0, Map::new());
+        let row_hash = 0xdead_beef_u64;
+        assert!(collector.add_row_with_hash(
+            row_hash,
+            RowKeyRef {
+                kind: "omp",
+                filekey: "file-a",
+                model: "m1",
+                provider: "p1",
+                hour: "2026-12-22 05:00",
+                session: None,
+                class: 0,
+            },
+            RowDelta {
+                tokens: [10, 1, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+                limit: MAX_ROWS,
+            },
+        ));
+        assert!(collector.add_row_with_hash(
+            row_hash,
+            RowKeyRef {
+                kind: "omp",
+                filekey: "file-b",
+                model: "m1",
+                provider: "p1",
+                hour: "2026-12-22 05:00",
+                session: None,
+                class: 0,
+            },
+            RowDelta {
+                tokens: [20, 2, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+                limit: MAX_ROWS,
+            },
+        ));
+        assert!(collector.add_row_with_hash(
+            row_hash,
+            RowKeyRef {
+                kind: "omp",
+                filekey: "file-a",
+                model: "m1",
+                provider: "p1",
+                hour: "2026-12-22 05:00",
+                session: None,
+                class: 0,
+            },
+            RowDelta {
+                tokens: [5, 1, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+                limit: MAX_ROWS,
+            },
+        ));
+        assert!(collector.add_row_with_hash(
+            row_hash,
+            RowKeyRef {
+                kind: "omp",
+                filekey: "file-a",
+                model: "m1",
+                provider: "p1",
+                hour: "2026-12-22 05:00",
+                session: None,
+                class: 1,
+            },
+            RowDelta {
+                tokens: [30, 3, 0, 0],
+                cost: 0.5,
+                events: 1,
+                stamped: false,
+                limit: MAX_ROWS,
+            },
+        ));
+        assert_eq!(collector.row_list.len(), 3);
+        assert_eq!(collector.row_list[0].filekey, "file-a");
+        assert_eq!(collector.row_list[0].tokens, [15, 2, 0, 0]);
+        assert_eq!(collector.row_list[0].events, 2);
+        assert_eq!(collector.row_list[1].filekey, "file-b");
+        assert_eq!(collector.row_list[1].tokens, [20, 2, 0, 0]);
+        assert_eq!(collector.row_list[2].filekey, "file-a");
+        assert_eq!(collector.row_list[2].tokens, [30, 3, 0, 0]);
+
+        let srow_hash = 0xcafe_babe_u64;
+        assert!(collector.add_srow_with_hash(
+            srow_hash,
+            SessionRowKeyRef {
+                kind: "omp",
+                filekey: "file-a",
+                session: "s1",
+                model: "m1",
+                provider: "p1",
+                class: 0,
+            },
+            SessionRowDelta {
+                span: (1000, 1000),
+                tokens: [10, 1, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+            },
+        ));
+        assert!(collector.add_srow_with_hash(
+            srow_hash,
+            SessionRowKeyRef {
+                kind: "omp",
+                filekey: "file-b",
+                session: "s1",
+                model: "m1",
+                provider: "p1",
+                class: 0,
+            },
+            SessionRowDelta {
+                span: (2000, 2000),
+                tokens: [25, 2, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+            },
+        ));
+        assert!(collector.add_srow_with_hash(
+            srow_hash,
+            SessionRowKeyRef {
+                kind: "omp",
+                filekey: "file-a",
+                session: "s1",
+                model: "m1",
+                provider: "p1",
+                class: 0,
+            },
+            SessionRowDelta {
+                span: (1500, 1500),
+                tokens: [7, 1, 0, 0],
+                cost: 0.0,
+                events: 1,
+                stamped: false,
+            },
+        ));
+        assert_eq!(collector.srow_list.len(), 2);
+        assert_eq!(collector.srow_list[0].filekey, "file-a");
+        assert_eq!(collector.srow_list[0].tokens, [17, 2, 0, 0]);
+        assert_eq!(
+            (collector.srow_list[0].first, collector.srow_list[0].last),
+            (1000, 1500)
+        );
+        assert_eq!(collector.srow_list[1].filekey, "file-b");
+        assert_eq!(collector.srow_list[1].tokens, [25, 2, 0, 0]);
+
+        collector.drop_file_rows(&HashSet::from(["file-a".to_string()]));
+        assert_eq!(collector.row_list.len(), 1);
+        assert_eq!(collector.row_list[0].filekey, "file-b");
+        assert_eq!(collector.srow_list.len(), 1);
+        assert_eq!(collector.srow_list[0].filekey, "file-b");
+        collector.add("omp", "file-b", "m1", Some("p1"), "2026-12-22 05:00", [4, 0, 0, 0], 0.0);
+        assert_eq!(collector.row_list.len(), 1);
+        assert_eq!(collector.row_list[0].tokens, [24, 2, 0, 0]);
+    }
 }

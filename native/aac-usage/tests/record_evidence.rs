@@ -24,6 +24,16 @@ struct Central {
     rows: BTreeMap<String, Vec<Value>>,
 }
 
+fn same_mock_file(old: Option<&Value>, fresh: &Value) -> bool {
+    let Some(old) = old else {
+        return false;
+    };
+    ["size", "mtimeMs", "head", "tail", "walSize", "walMtimeMs"]
+        .iter()
+        .all(|field| old.get(*field) == fresh.get(*field))
+        && (old.get("fileIdentity").is_none() || old.get("fileIdentity") == fresh.get("fileIdentity"))
+}
+
 impl Central {
     fn apply(&mut self, kind: &str, answer: &Value) {
         let read = &answer["kinds"][kind];
@@ -58,7 +68,7 @@ impl Central {
                 .collect();
             if delta {
                 self.rows.entry(key.clone()).or_default().extend(rows);
-            } else if whole || self.prints.get(key) != Some(print) || !rows.is_empty() {
+            } else if whole || !same_mock_file(self.prints.get(key), print) || !rows.is_empty() {
                 self.rows.insert(key.clone(), rows);
             }
             self.prints.insert(key.clone(), print.clone());
@@ -1124,5 +1134,81 @@ mod blocked_writes {
                 "{blocked:?}: (total, graves, partial) as writable, old index kept, total once the writes work again"
             );
         }
+    }
+
+    #[test]
+    fn grown_and_new_files_under_blocked_folder_do_not_claim_recorded_and_recover_before_deletion() {
+        let mut lab = Lab::new("omp");
+        let at = hour_ago(3);
+        let sessions = lab.home.path().join(".omp/agent/sessions/p");
+        fs::create_dir_all(&sessions).unwrap();
+        let grown = sessions.join("2026-12-17T10-00-00_grown.jsonl");
+        let steady = sessions.join("2026-12-17T10-00-00_steady.jsonl");
+        let created = sessions.join("2026-12-17T10-00-00_created.jsonl");
+        fs::write(&grown, omp_turn(at, "g-1", 100)).unwrap();
+        fs::write(&steady, omp_turn(at, "s-1", 50)).unwrap();
+        let pass1 = lab.scan();
+        assert_eq!(lab.central.total("i"), 150);
+        let grown_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&grown));
+        let steady_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&steady));
+        assert_eq!(pass1["kinds"]["omp"]["fingerprints"][&grown_key]["recorded"], true);
+        assert_eq!(pass1["kinds"]["omp"]["fingerprints"][&steady_key]["recorded"], true);
+        let old_rec_path = lab.records().join(format!("{grown_key}.rec"));
+        let old_rec_bytes = fs::read(&old_rec_path).unwrap();
+
+        fs::write(&grown, omp_turn(at, "g-1", 100) + &omp_turn(at + 60_000, "g-2", 250)).unwrap();
+        fs::write(&created, omp_turn(at, "c-1", 75)).unwrap();
+        let created_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&created));
+        fs::set_permissions(lab.records(), fs::Permissions::from_mode(0o500)).unwrap();
+        let guard = ReadOnly(lab.records());
+        let pass2 = lab.scan();
+        drop(guard);
+
+        assert_eq!(lab.central.total("i"), 475);
+        assert_ne!(pass2["kinds"]["omp"]["partial"], true, "{pass2}");
+        assert!(
+            pass2["kinds"]["omp"]["fingerprints"][&grown_key]
+                .get("recorded")
+                .is_none(),
+            "failed rename must not claim recorded for grown file: {pass2}"
+        );
+        assert!(
+            pass2["kinds"]["omp"]["fingerprints"][&created_key]
+                .get("recorded")
+                .is_none(),
+            "failed rename must not claim recorded for new file: {pass2}"
+        );
+        assert_eq!(
+            pass2["kinds"]["omp"]["fingerprints"][&steady_key]["recorded"], true,
+            "untouched file keeps recorded claim"
+        );
+        assert_eq!(
+            fs::read(&old_rec_path).unwrap(),
+            old_rec_bytes,
+            "old .rec stays in place when rename fails"
+        );
+        assert!(!lab.records().join(format!("{created_key}.rec")).exists());
+
+        let pass3 = lab.scan();
+        assert_eq!(lab.central.total("i"), 475);
+        assert_ne!(pass3["kinds"]["omp"]["partial"], true, "{pass3}");
+        assert_eq!(pass3["kinds"]["omp"]["fingerprints"][&grown_key]["recorded"], true);
+        assert_eq!(pass3["kinds"]["omp"]["fingerprints"][&created_key]["recorded"], true);
+        assert_ne!(
+            fs::read(&old_rec_path).unwrap(),
+            old_rec_bytes,
+            "healthy pass must rewrite stale .rec without further file change"
+        );
+        assert!(lab.records().join(format!("{created_key}.rec")).exists());
+
+        fs::remove_file(&grown).unwrap();
+        fs::remove_file(&created).unwrap();
+        let pass4 = lab.scan();
+        assert_eq!(
+            lab.central.total("i"),
+            475,
+            "deleting grown and created files after healthy pass keeps 100% of usage: {pass4}"
+        );
+        assert_eq!(graves(&pass4, "omp"), 2);
     }
 }

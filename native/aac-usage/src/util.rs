@@ -469,6 +469,9 @@ pub struct Print {
     pub grok_recheck: bool,
     pub grok_messages_left: bool,
     pub reader_revision: u16,
+    pub(crate) evidence_only: bool,
+    pub(crate) saw_in_window_evidence: bool,
+    pub(crate) read_evidence: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -581,6 +584,9 @@ impl Print {
             grok_recheck: false,
             grok_messages_left: false,
             reader_revision: 0,
+            evidence_only: false,
+            saw_in_window_evidence: false,
+            read_evidence: false,
         }
     }
 

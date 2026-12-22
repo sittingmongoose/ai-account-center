@@ -1108,7 +1108,7 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
         events: 1,
     });
     if let Some(raw) = session.as_deref() {
-        collector.note_session(kind, raw, line_box.cwd.clone());
+        collector.note_session(kind, Some(filekey), raw, line_box.cwd.clone());
     }
     if line_box.offset >= line_box.message_from {
         let id = record.get("id").and_then(Value::as_str).map(str::to_string);
@@ -1250,13 +1250,13 @@ pub fn collect(
                 break;
             }
         }
-        let added = paths[start..].to_vec();
-        collector.count_root("omp", root, &added);
+        collector.count_root("omp", root, &paths[start..]);
         if collector.expired() || capped {
             break;
         }
     }
     let ordered = drop_resume_copies(&newest_first(&paths));
+    drop(paths);
     let mut regular = Vec::with_capacity(ordered.len());
     let mut repairs: Vec<(u64, PathBuf)> = Vec::new();
     for path in ordered {

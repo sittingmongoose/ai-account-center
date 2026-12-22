@@ -906,10 +906,11 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         tokens[0], tokens[1], tokens[2], tokens[3]
     );
     if !collector.keep_record(Some(record_key.clone())) {
+        line_box.deduped_usage = true;
         return;
     }
     let session_key = util::session_key(kind, Some(&session));
-    collector.usage(&Record {
+    if collector.usage(&Record {
         kind,
         filekey,
         ids: &[record_key.as_str()],
@@ -923,8 +924,10 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         clock: Clock::Verified,
         stamped: false,
         events: 1,
-    });
-    collector.note_session(kind, &session, line_box.cwd.clone());
+    }) {
+        line_box.emitted_usage = true;
+    }
+    collector.note_session(kind, Some(filekey), &session, line_box.cwd.clone());
     if line_box.offset >= line_box.message_from {
         let key = util::sha256_hex(format!("aac-msg-v1:{kind}:{record_key}").as_bytes())[..16].to_string();
         let sent = collector.message(

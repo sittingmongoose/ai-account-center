@@ -1286,6 +1286,10 @@ struct BackfillPlan {
 }
 
 impl BackfillPlan {
+    fn already_recorded(key: &str, print: &PriorPrint, stored: &HashSet<u64>) -> bool {
+        print.recorded() && stored.contains(&key_hash(key))
+    }
+
     fn prefix_cutoff(
         prints: &PriorKindMap,
         stored: &HashSet<u64>,
@@ -1301,7 +1305,7 @@ impl BackfillPlan {
                 continue;
             }
             let bucket = hash.with_str(|key| {
-                if stored.contains(&key_hash(key)) {
+                if Self::already_recorded(key, print, stored) {
                     return None;
                 }
                 if prev_b0.is_some_and(|want| prefix_bucket(key, 0) != want) {
@@ -1334,7 +1338,7 @@ impl BackfillPlan {
             let Some(newest) = print.newest_usage_ms().filter(|newest| *newest >= min_date_ms) else {
                 continue;
             };
-            if hash.with_str(|key| stored.contains(&key_hash(key))) {
+            if hash.with_str(|key| Self::already_recorded(key, print, &stored)) {
                 continue;
             }
             let size = print.size().unwrap_or(0);
@@ -1385,7 +1389,7 @@ impl BackfillPlan {
             .filter(|(_, print)| !is_tombstone(print) && print.newest_usage_ms() == Some(boundary_newest))
             .filter_map(|(hash, print)| {
                 let keep = hash.with_str(|key| {
-                    !stored.contains(&key_hash(key))
+                    !Self::already_recorded(key, print, &stored)
                         && prefix_bucket(key, 0) == boundary_b0
                         && prefix_bucket(key, 1) == boundary_b1
                 });
@@ -1419,7 +1423,7 @@ impl BackfillPlan {
         let Some(newest) = print.newest_usage_ms().filter(|newest| *newest >= self.min_date_ms) else {
             return false;
         };
-        if self.stored.contains(&key_hash(key)) {
+        if Self::already_recorded(key, print, &self.stored) {
             return false;
         }
         match &self.bound {
@@ -1819,9 +1823,7 @@ impl Evidence {
                     }
                     None if fail_if_missing => {
                         self.uncovered.insert((kind.to_string(), filekey.clone()));
-                        if !self.staged.push(&mut self.dirs, kind, &filekey, None, existing) {
-                            collector.usage_partial.insert(kind.to_string());
-                        }
+                        let _ = self.staged.push(&mut self.dirs, kind, &filekey, None, existing);
                         return;
                     }
                     None => {}
@@ -1899,15 +1901,13 @@ impl Evidence {
                 .then(|| fresh.encode(&home, kind, &filekey, crate::read::reader_revision(kind)));
             let kept = fresh.recs.iter().any(|rec| rec.kept);
             drop(fresh);
-            if !self.staged.push(
+            let _ = self.staged.push(
                 &mut self.dirs,
                 kind,
                 &filekey,
                 bytes.map(|bytes| (bytes, kept)),
                 existing,
-            ) {
-                collector.usage_partial.insert(kind.to_string());
-            }
+            );
         };
         for (filekey, mode, fresh) in finished {
             settle_one(filekey, mode, fresh);
@@ -1922,7 +1922,12 @@ impl Evidence {
         read_ids
     }
 
-    fn commit(mut self, delivered: impl Fn(&str, &str) -> bool, unheld: &HashMap<String, HashSet<String>>) {
+    fn commit(
+        mut self,
+        delivered: impl Fn(&str, &str) -> bool,
+        unheld: &HashMap<String, HashSet<String>>,
+    ) -> CommitReport {
+        let mut report = CommitReport::default();
         let mut staged = std::mem::take(&mut self.staged);
         staged.drain_commit(|kind, filekey, entry, existing| {
             if !delivered(kind, filekey) {
@@ -1944,6 +1949,7 @@ impl Evidence {
                         })
                     });
                     if !written {
+                        report.failed.push((kind.to_string(), filekey.to_string()));
                         return;
                     }
                     Some(kept)
@@ -1972,6 +1978,7 @@ impl Evidence {
             }
             let _ = write_replacing(&self.dirs.root, REREAD_NAME, &out.sealed());
         }
+        report
     }
 
     fn unheld_files(&self, collector: &Collector, kind: &str) -> HashSet<String> {
@@ -2014,9 +2021,8 @@ impl Evidence {
                 .is_some_and(|entries| entries.contains_key(hash))
         };
         let in_window = |print: &PriorPrint| print.newest_usage_ms().is_some_and(|newest| newest >= min_date_ms);
-        let grok_replaced = |collector: &Collector, key: &str| {
-            kind == crate::read::grok::KIND && collector.grok_replaced_files.contains(key)
-        };
+        let grok_replaced =
+            |collector: &Collector, key: &str| kind == crate::read::grok::KIND && collector.is_replaced(kind, key);
         let mut graves: Vec<Grave> = Vec::new();
         let mut gone: Vec<String> = Vec::new();
         let mut withheld: HashSet<String> = HashSet::new();
@@ -2203,18 +2209,22 @@ impl Evidence {
             return;
         }
         let stored_set = stored.get_or_insert_with(|| self.stored_set(kind));
+        let prior_map = collector.prior.kinds.get(kind);
         for (key, print) in fresh.iter_mut() {
-            print.recorded = !is_fresh_tombstone(print) && stored_set.contains(&key_hash(key));
+            print.recorded = !is_fresh_tombstone(print)
+                && !print.read_evidence
+                && stored_set.contains(&key_hash(key))
+                && prior_map
+                    .and_then(|prior| prior.get_str(key))
+                    .is_some_and(PriorPrint::recorded);
         }
-        if !self.staged.spool_failed {
-            self.staged.for_each_header(kind, |filekey, has_entry| {
-                if let Some(print) = fresh.get_mut(filekey)
-                    && !is_fresh_tombstone(print)
-                {
-                    print.recorded = has_entry;
-                }
-            });
-        }
+        self.staged.for_each_header(kind, |filekey, has_entry| {
+            if let Some(print) = fresh.get_mut(filekey)
+                && !is_fresh_tombstone(print)
+            {
+                print.recorded = has_entry;
+            }
+        });
     }
 
     fn raise(
@@ -2246,15 +2256,13 @@ impl Evidence {
             }
             let bytes = (!entry.recs.is_empty())
                 .then(|| entry.encode(&self.home, kind, filekey, crate::read::reader_revision(kind)));
-            if !self.staged.push(
+            let _ = self.staged.push(
                 &mut self.dirs,
                 kind,
                 filekey,
                 bytes.map(|bytes| (bytes, true)),
                 EXISTING_BOTH,
-            ) {
-                collector.usage_partial.insert(kind.to_string());
-            }
+            );
         }
         collector.keep_in_place(filekey);
         let mut print = crate::util::Print::plain(0, newest.unwrap_or(0), head.clone(), head);
@@ -2304,6 +2312,11 @@ fn grave_head(old: &Records, kept: &[&Rec]) -> String {
     format!("{TOMBSTONE_HEAD}{}", grave_digest(old, kept))
 }
 
+#[derive(Default)]
+pub struct CommitReport {
+    pub failed: Vec<(String, String)>,
+}
+
 pub struct Plan {
     evidence: Evidence,
     unheld: HashMap<String, HashSet<String>>,
@@ -2317,8 +2330,8 @@ impl Plan {
         })
     }
 
-    pub fn commit(self, delivered: impl Fn(&str, &str) -> bool) {
-        self.evidence.commit(delivered, &self.unheld);
+    pub fn commit(self, delivered: impl Fn(&str, &str) -> bool) -> CommitReport {
+        self.evidence.commit(delivered, &self.unheld)
     }
 }
 

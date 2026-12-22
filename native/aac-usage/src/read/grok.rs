@@ -1372,6 +1372,9 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
         && prior.is_some_and(|prior| {
             prior.read_through().is_none() && prior.has_newest_usage_key() && !prior.grok_recheck()
         });
+    if !unchanged {
+        collector.require_rows(KIND, &filekey);
+    }
     let limit = |normal| {
         if collector.grok_atomic_rows {
             MAX_ATOMIC_ROWS
@@ -1451,7 +1454,7 @@ fn deliver(collector: &mut Collector, pass: &mut Pass, filekey: String, members:
                 } else {
                     None
                 };
-                collector.note_session(KIND, &member.session.id, cwd);
+                collector.note_session(KIND, Some(&filekey), &member.session.id, cwd);
             }
         }
     }
@@ -1709,8 +1712,8 @@ mod tests {
             120,
             "the covered group can replace its old per-file rows"
         );
-        assert_eq!(collector.grok_replaced_files.len(), 1);
-        assert!(collector.grok_replaced_files.contains(&fixture_key(&child)));
+        assert_eq!(collector.replaced_files_for(KIND).len(), 1);
+        assert!(collector.is_replaced(KIND, &fixture_key(&child)));
         assert!(collector.usage_partial.contains(KIND));
         let moves = &collector.grok_moves;
         assert_eq!(moves.len(), 1);
@@ -1742,7 +1745,7 @@ mod tests {
             "the readable legacy donor can migrate while the orphan waits"
         );
         assert!(collector.fresh[KIND].contains_key(&fixture_key(&donor)));
-        assert!(!collector.grok_replaced_files.contains(&fixture_key(&dangling)));
+        assert!(!collector.is_replaced(KIND, &fixture_key(&dangling)));
         assert!(collector.usage_partial.contains(KIND));
         let donor_key = fixture_key(&donor);
         let mut donor = collector.fresh[KIND][&donor_key].to_json();
@@ -1757,7 +1760,7 @@ mod tests {
             17,
             "the orphan and repaired peer now land without replaying the donor"
         );
-        assert!(repaired.grok_replaced_files.contains(&fixture_key(&dangling)));
+        assert!(repaired.is_replaced(KIND, &fixture_key(&dangling)));
         assert!(!repaired.usage_partial.contains(KIND));
     }
 
@@ -2187,8 +2190,8 @@ mod tests {
                 .or_insert_with(|| Value::Object(Map::new()))
                 .as_object_mut()
                 .unwrap();
-            for key in &collector.grok_replaced_files {
-                grok.remove(key);
+            for key in collector.replaced_files_for(KIND) {
+                grok.remove(&key);
             }
             for (key, print) in collector.fresh.get(KIND).into_iter().flatten() {
                 let mut value = print.to_json();
@@ -2428,8 +2431,8 @@ mod tests {
             "b-legacy must migrate on pass 1 when c-saved cannot fit in max_files=2"
         );
         assert!(p1.usage_partial.contains(KIND));
-        for key in &p1.grok_replaced_files {
-            prior[KIND].as_object_mut().unwrap().remove(key);
+        for key in p1.replaced_files_for(KIND) {
+            prior[KIND].as_object_mut().unwrap().remove(&key);
         }
         for (key, print) in p1.fresh.get(KIND).into_iter().flatten() {
             let mut value = print.to_json();
@@ -2438,7 +2441,7 @@ mod tests {
         }
         let p2 = settled_scan(prior.clone(), 2);
         assert!(!p2.usage_partial.contains(KIND));
-        assert!(p2.grok_replaced_files.contains(&deleted_key));
+        assert!(p2.is_replaced(KIND, &deleted_key));
         assert!(p2.fresh[KIND].contains_key(&fixture_key(&added)));
         assert!(prior[KIND].as_object().unwrap().contains_key(&saved_key));
     }

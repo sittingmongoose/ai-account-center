@@ -51,9 +51,10 @@ fn capped_scan(home: &Path, kind: &str, previous: &Value, cap: usize) -> (Value,
     (serde_json::from_slice(&bytes).unwrap(), bytes.len())
 }
 
-fn index_records(home: &Path, kind: &str, delivered: &Value) {
+fn index_records(home: &Path, kind: &str, delivered: &Value) -> Value {
     let indexed = protocol::scan_persistent(&request_with(kind, Some(delivered), json!({})), home, &Env::default());
     assert_eq!(indexed["kinds"][kind]["state"], "ok", "{indexed}");
+    indexed
 }
 
 fn scan(home: &Path, kind: &str, previous: Option<&Value>) -> Value {
@@ -362,7 +363,7 @@ fn recent_omp_home() -> (tempfile::TempDir, Value) {
     }
     let first = scan(home.path(), "omp", None);
     assert_eq!(prints(&first, "omp").len(), RECENT_OMP_SESSIONS);
-    index_records(home.path(), "omp", &first);
+    let first = index_records(home.path(), "omp", &first);
     (home, first)
 }
 
@@ -424,7 +425,7 @@ fn unchanged_omp_home(mtime_ms: i64) -> (tempfile::TempDir, Value) {
     );
     let first = scan(home.path(), "omp", None);
     assert_eq!(prints(&first, "omp").len(), UNCHANGED_OMP_SESSIONS);
-    index_records(home.path(), "omp", &first);
+    let first = index_records(home.path(), "omp", &first);
     (home, first)
 }
 
@@ -654,4 +655,95 @@ fn claude_candidate_closure_unsets_transitive_members_without_touching_unrelated
     assert_ne!(fresh[&key_a]["claudeGroup"], fresh[&key_d]["claudeGroup"]);
     assert_eq!(fresh[&key_c]["settledCheckedSlot"], NOW / SLOT_MS);
     assert_eq!(fresh[&key_m]["settledCheckedSlot"], NOW / SLOT_MS);
+}
+
+#[test]
+fn unchanged_omp_sessions_whose_record_answer_was_lost_reread_once_and_then_confirm_compactly() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = omp_sessions(home.path());
+    for n in 0..RECENT_OMP_SESSIONS {
+        let path = sessions.join(format!("2026-11-14T{:02}-{:02}-00_recent.jsonl", 12 + n / 60, n % 60));
+        write_at(&path, &[omp_line(n % 2 == 0)], CUTOFF + 60_000);
+    }
+    let first = scan(home.path(), "omp", None);
+    let initial_input = input(&first);
+    assert_eq!(initial_input, (RECENT_OMP_SESSIONS as u64 / 2) * 100);
+    let _lost_answer = index_records(home.path(), "omp", &first);
+    let rec_dir = home
+        .path()
+        .join(".ccs/analytics-records-v1")
+        .join(aac_usage::kind_folder("omp"));
+    let before_recs: Vec<PathBuf> = fs::read_dir(&rec_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("rec"))
+        .collect();
+    assert_eq!(before_recs.len(), RECENT_OMP_SESSIONS / 2);
+    for path in &before_recs {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(OLD as u64))
+            .unwrap();
+    }
+
+    let whole_bytes = serde_json::to_vec(&scan(home.path(), "omp", Some(&first)))
+        .unwrap()
+        .len();
+    let frame_cap = whole_bytes * 2;
+    let (reread, reread_bytes) = capped_scan(home.path(), "omp", &first, frame_cap);
+    assert!(reread_bytes <= frame_cap);
+    assert_ne!(reread["kinds"]["omp"]["partial"], true, "{reread}");
+    assert_eq!(reread["truncated"], false);
+    assert_eq!(
+        input(&reread),
+        0,
+        "evidence-only re-read keeps central totals unchanged"
+    );
+    assert_eq!(prints(&reread, "omp").len(), RECENT_OMP_SESSIONS);
+    assert_eq!(
+        prints(&reread, "omp")
+            .values()
+            .filter(|print| print["recorded"] == true)
+            .count(),
+        RECENT_OMP_SESSIONS / 2
+    );
+    let rewritten = before_recs
+        .iter()
+        .filter(|path| {
+            fs::metadata(path)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
+                > OLD
+        })
+        .count();
+    assert_eq!(
+        rewritten,
+        RECENT_OMP_SESSIONS / 2,
+        "every unconfirmed file was re-read once"
+    );
+
+    let synced = merged_prints(&first, &reread, "omp");
+    let mut steady_req = request_with("omp", Some(&synced), json!({}));
+    steady_req.line_budget = Some(1);
+    let steady_bytes =
+        protocol::scan_persistent_bounded_bytes(steady_req, home.path(), &Env::default(), whole_bytes / 2);
+    assert!(steady_bytes.len() <= whole_bytes / 2);
+    let steady: Value = serde_json::from_slice(&steady_bytes).unwrap();
+    assert_ne!(steady["kinds"]["omp"]["partial"], true, "{steady}");
+    assert_eq!(
+        steady["truncated"], false,
+        "pass after recovery reads 0 files: {steady}"
+    );
+    assert_eq!(input(&steady), 0);
+    let confirmed = prints(&steady, "omp");
+    assert_eq!(confirmed.len(), RECENT_OMP_SESSIONS);
+    for (file, print) in confirmed {
+        assert_eq!(print, &json!({"settledConfirmed": true}), "{file}");
+    }
 }

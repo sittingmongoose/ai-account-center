@@ -1415,6 +1415,7 @@ fn same_saved_print(prior_map: &crate::prior::PriorKindMap, prior: &PriorPrint, 
         && print.same_grok_time_proof(prior)
         && prior.grok_recheck() == print.grok_recheck
         && prior.grok_messages_left() == print.grok_messages_left
+        && prior.recorded() == print.recorded
         && MsgState::from_prior(prior).same_saved_progress(&MsgState::from_print(print))
 }
 
@@ -2239,45 +2240,26 @@ impl ScanAnswer {
         self.grok_moves.clear();
     }
 
-    fn bounded_bytes(mut self, cap: usize, evidence: Option<crate::evidence::Plan>) -> Vec<u8> {
-        let commits = std::mem::take(&mut self.ledger_commits);
-        let bytes = self.page_bytes(cap);
-        self.commit_delivered(&bytes, commits, evidence);
-        bytes
-    }
-
-    fn commit_delivered(
-        &self,
-        bytes: &[u8],
-        commits: Vec<crate::ledger::CheckedCommit>,
-        evidence: Option<crate::evidence::Plan>,
-    ) {
-        if commits.is_empty() && evidence.is_none() {
-            return;
-        }
-        let atomic = Delivered::applied(bytes);
-        let delivered = Delivered::of(atomic.as_deref().unwrap_or(bytes));
-        for commit in commits {
-            commit.commit(|kind, key| delivered.carries(kind, key));
-        }
-        let Some(evidence) = evidence else {
-            return;
-        };
-        let omitted: HashMap<&str, HashSet<&str>> = self
-            .kinds
-            .iter()
+    fn omitted_quiet_confirmations(&mut self) -> HashMap<String, HashSet<String>> {
+        self.kinds
+            .iter_mut()
             .filter(|(_, data)| data.fingerprints.omit_confirmations && !data.fingerprints.quiet.is_empty())
             .map(|(kind, data)| {
                 (
-                    kind.as_str(),
-                    data.fingerprints.quiet.iter().map(String::as_str).collect(),
+                    kind.clone(),
+                    std::mem::take(&mut data.fingerprints.quiet).into_iter().collect(),
                 )
             })
-            .collect();
-        evidence.commit(|kind, key| {
-            delivered.carries_rows(kind)
-                && (delivered.carries(kind, key) || omitted.get(kind).is_some_and(|keys| keys.contains(key)))
-        });
+            .collect()
+    }
+
+    fn bounded_bytes(mut self, cap: usize, evidence: Option<crate::evidence::Plan>) -> Vec<u8> {
+        let commits = std::mem::take(&mut self.ledger_commits);
+        let mut bytes = self.page_bytes(cap);
+        let omitted = self.omitted_quiet_confirmations();
+        drop(self);
+        commit_delivered(&mut bytes, commits, evidence, &omitted, Some(cap));
+        bytes
     }
 
     fn page_bytes(&mut self, cap: usize) -> Vec<u8> {
@@ -3365,13 +3347,9 @@ fn finalize_kind(
         collector
             .prior_kind(kind)
             .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
-    } else if kind == "codex" && !collector.codex_replaced_files.is_empty() {
-        Some(collector.codex_replaced_files.iter().cloned().collect())
-    } else if kind == read::grok::KIND && !collector.grok_replaced_files.is_empty() {
-        Some(collector.grok_replaced_files.iter().cloned().collect())
     } else {
-        (kind == "claude" && !collector.replaced_files.is_empty())
-            .then(|| collector.replaced_files.iter().cloned().collect::<Vec<_>>())
+        let replaced = collector.replaced_files_for(kind);
+        (!replaced.is_empty()).then_some(replaced)
     };
     let compressed_unread = (kind == "codex" && !collector.codex_compressed_unread.is_empty()).then(|| {
         partial = true;
@@ -3429,7 +3407,7 @@ fn finalize_kind(
                     }
                     let text = key.to_hex_string();
                     !fresh.is_some_and(|f| f.contains_key(&text))
-                        && !(kind == "claude" && collector.replaced_files.contains(&text))
+                        && !(kind == "claude" && collector.is_replaced("claude", &text))
                 })
                 .count()
         });
@@ -3625,12 +3603,11 @@ fn finalize_kind(
                     if !msg_files.is_empty() && msg_files.contains(key.as_str()) {
                         prior_msg_state.insert(key.clone(), MsgState::from_prior(prior));
                     }
-                    let replaces_prior = match kind {
-                        "codex" => collector.codex_replaced_files.contains(key),
-                        "claude" => collector.replaced_files.contains(key),
-                        _ => false,
-                    };
-                    if !replaces_prior && same_unchanged_aggregate(prior, print) {
+                    let replaces_prior = collector.is_replaced(kind, key);
+                    if !replaces_prior
+                        && !collector.evidence_backfill(kind, key)
+                        && same_unchanged_aggregate(prior, print)
+                    {
                         prior_unchanged.insert(key.clone());
                     }
                     if !replaces_prior
@@ -3824,6 +3801,10 @@ fn scan_with_evidence(
         ran_kinds.insert(kind.clone());
         let expired = collector.expired();
         let cut = expired || (collector.truncated && !cut_before) || collector.row_cap;
+        if collector.truncated || collector.row_cap {
+            collector.keep_confirmed_kind(kind);
+        }
+        collector.finalize_replaced_files(kind);
         crate::evidence::Evidence::decide(&mut collector, kind, cut);
         let partial_from_run = collector.usage_partial.contains(kind)
             || (collector.truncated && !cut_before)
@@ -3940,6 +3921,7 @@ fn scan_with_evidence(
     collector.save_seals();
 
     let mut rows = std::mem::take(&mut collector.row_list);
+    rows.shrink_to_fit();
     rows.sort_by(|a, b| {
         (
             &a.hour,
@@ -3961,6 +3943,7 @@ fn scan_with_evidence(
             ))
     });
     let mut srows = std::mem::take(&mut collector.srow_list);
+    srows.shrink_to_fit();
     srows.sort_by(|a, b| {
         (
             a.last,
@@ -4088,13 +4071,76 @@ pub fn scan_persistent(request: &Request, home: &Path, env: &Env) -> Value {
     serde_json::from_slice(&scan_persistent_owned_bytes(request.clone(), home, env)).unwrap_or(Value::Null)
 }
 
+fn strip_failed_recorded(bytes: &mut Vec<u8>, failed: &[(String, String)], cap: Option<usize>) {
+    if failed.is_empty() {
+        return;
+    }
+    let strip = |raw: &[u8]| -> Option<Vec<u8>> {
+        let mut value: Value = serde_json::from_slice(raw).ok()?;
+        let kinds = value.get_mut("kinds")?.as_object_mut()?;
+        let mut changed = false;
+        for (kind, filekey) in failed {
+            if let Some(print) = kinds
+                .get_mut(kind)
+                .and_then(|entry| entry.get_mut("fingerprints"))
+                .and_then(|prints| prints.get_mut(filekey))
+                .and_then(Value::as_object_mut)
+                && print.shift_remove("recorded").is_some()
+            {
+                changed = true;
+            }
+        }
+        changed.then(|| serde_json::to_vec(&value).ok()).flatten()
+    };
+    if let Some(inner) = Delivered::applied(bytes) {
+        if let Some(patched) = strip(&inner)
+            && let Some(wrapped) = pack_grok_atomic(&patched, cap.unwrap_or(usize::MAX))
+        {
+            *bytes = wrapped;
+        }
+    } else if let Some(patched) = strip(bytes)
+        && cap.is_none_or(|limit| patched.len() <= limit)
+    {
+        *bytes = patched;
+    }
+}
+
+fn commit_delivered(
+    bytes: &mut Vec<u8>,
+    commits: Vec<crate::ledger::CheckedCommit>,
+    evidence: Option<crate::evidence::Plan>,
+    omitted: &HashMap<String, HashSet<String>>,
+    cap: Option<usize>,
+) {
+    if commits.is_empty() && evidence.is_none() {
+        return;
+    }
+    let atomic = Delivered::applied(bytes);
+    let delivered = Delivered::of(atomic.as_deref().unwrap_or(bytes));
+    for commit in commits {
+        commit.commit(|kind, key| delivered.carries(kind, key));
+    }
+    let Some(evidence) = evidence else {
+        return;
+    };
+    let report = evidence.commit(|kind, key| {
+        delivered.carries_rows(kind)
+            && (delivered.carries(kind, key) || omitted.get(kind).is_some_and(|keys| keys.contains(key)))
+    });
+    drop(delivered);
+    drop(atomic);
+    strip_failed_recorded(bytes, &report.failed, cap);
+}
+
 pub fn scan_persistent_owned_bytes(request: Request, home: &Path, env: &Env) -> Vec<u8> {
     let index = persistent_index(home, env);
     let (mut answer, evidence) = scan_with_evidence(request, home, env, Some(&index), None);
     let commits = std::mem::take(&mut answer.ledger_commits);
-    let answer = answer.uncapped();
-    let bytes = encoded(&answer);
-    answer.commit_delivered(&bytes, commits, evidence);
+    let mut answer = answer.uncapped();
+    let mut bytes = encoded(&answer);
+    let omitted = answer.omitted_quiet_confirmations();
+    drop(answer);
+    commit_delivered(&mut bytes, commits, evidence, &omitted, None);
     bytes
 }
 
@@ -6809,5 +6855,453 @@ mod grok_atomic_tests {
         encoder.set_pledged_src_size(Some(size)).unwrap();
         std::io::copy(&mut std::io::repeat(b' ').take(size), &mut encoder).unwrap();
         assert!(read_grok_atomic::<Value>(&STANDARD_NO_PAD.encode(encoder.finish().unwrap())).is_none());
+    }
+}
+
+#[cfg(test)]
+mod g2_invariant_and_picker_tests {
+    use super::*;
+    use crate::collector::ReplaceReason;
+
+    #[test]
+    fn print_internal_flags_never_serialize_to_json_or_wire() {
+        let mut print = Print::plain(128, 1_790_000_000_000, "h".into(), "t".into());
+        print.evidence_only = true;
+        print.saw_in_window_evidence = true;
+        print.read_evidence = true;
+        for encoded in [
+            print.to_json().to_string(),
+            serde_json::to_value(&print).unwrap().to_string(),
+            serde_json::to_string(&print).unwrap(),
+        ] {
+            for forbidden in [
+                "evidence_only",
+                "evidenceOnly",
+                "saw_in_window_evidence",
+                "sawInWindowEvidence",
+                "read_evidence",
+                "readEvidence",
+            ] {
+                assert!(!encoded.contains(forbidden), "leaked {forbidden} in {encoded}");
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                home.path().join(".ccs").to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ]);
+        let sessions = home.path().join(".omp/agent/sessions/p");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let at = ((now - 3_600_000) / 3_600_000) * 3_600_000;
+        let line = json!({
+            "type": "message",
+            "id": "m-1",
+            "timestamp": at,
+            "message": {
+                "role": "assistant",
+                "model": "fixture-model",
+                "usage": {"input": 50, "output": 5, "cacheRead": 0, "cacheWrite": 0}
+            }
+        })
+        .to_string()
+            + "\n";
+        std::fs::write(sessions.join("2026-12-20T10-00-00_a.jsonl"), line).unwrap();
+        let req_462 = parse_request(
+            json!({"kinds":["omp"], "minDateMs": now - 31 * 86_400_000, "messages": false, "cwd": false})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let first: Value = serde_json::from_slice(&scan_owned_bytes(req_462, home.path(), &env)).unwrap();
+        let req_bf = parse_request(
+            json!({
+                "kinds": ["omp"],
+                "minDateMs": now - 31 * 86_400_000,
+                "messages": false,
+                "cwd": false,
+                "fingerprints": {"omp": first["kinds"]["omp"]["fingerprints"]}
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        let raw = String::from_utf8(scan_persistent_owned_bytes(req_bf, home.path(), &env)).unwrap();
+        for forbidden in [
+            "evidence_only",
+            "evidenceOnly",
+            "saw_in_window_evidence",
+            "read_evidence",
+        ] {
+            assert!(!raw.contains(forbidden), "leaked {forbidden} in scan answer");
+        }
+    }
+
+    #[test]
+    fn broken_reader_replaced_without_content_is_disclosed_as_read_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::default();
+        let key_empty_content = "a".repeat(64);
+        let key_false_empty = "b".repeat(64);
+        let key_evidence_only = "c".repeat(64);
+
+        let mut collector = Collector::new(1_000, 60.0, Map::new());
+        let mut p1 = Print::plain(100, 2_000, "h1".into(), "t1".into());
+        p1.usage_clock = true;
+        collector
+            .fresh
+            .entry("codex".into())
+            .or_default()
+            .insert(key_empty_content.clone(), p1);
+        collector.mark_replaced("codex", &key_empty_content, ReplaceReason::Content);
+
+        let mut p2 = Print::plain(100, 2_000, "h2".into(), "t2".into());
+        p2.usage_clock = true;
+        p2.saw_in_window_evidence = true;
+        collector
+            .fresh
+            .entry("codex".into())
+            .or_default()
+            .insert(key_false_empty.clone(), p2);
+        collector.mark_replaced("codex", &key_false_empty, ReplaceReason::Empty);
+
+        let mut p3 = Print::plain(100, 2_000, "h3".into(), "t3".into());
+        p3.evidence_only = true;
+        collector
+            .fresh
+            .entry("codex".into())
+            .or_default()
+            .insert(key_evidence_only.clone(), p3);
+        collector.force_replaced_for_test("codex", &key_evidence_only, ReplaceReason::Moved);
+
+        collector.finalize_replaced_files("codex");
+        let (answer, _) = finalize_kind(
+            &mut collector,
+            "codex",
+            "ok",
+            true,
+            false,
+            false,
+            false,
+            home.path(),
+            &env,
+            &[],
+        );
+        assert!(answer.partial, "broken replaced entry must mark answer partial");
+        assert_eq!(answer.read_failures, Some(3));
+        assert!(answer.replaced_files.is_none());
+        assert!(answer.fingerprints.fresh.is_empty());
+    }
+
+    #[test]
+    fn normal_pass_never_triggers_replaced_invariant_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::default();
+        let key_content = "1".repeat(64);
+        let key_empty = "2".repeat(64);
+        let key_moved = "3".repeat(64);
+
+        let mut collector = Collector::new(1_000, 60.0, Map::new());
+        let p1 = Print::plain(100, 2_000, "h1".into(), "t1".into());
+        let p2 = Print::plain(50, 2_000, "h2".into(), "t2".into());
+        let p3 = Print::plain(50, 2_000, "h3".into(), "t3".into());
+        collector
+            .fresh
+            .entry("codex".into())
+            .or_default()
+            .insert(key_content.clone(), p1);
+        collector
+            .fresh
+            .entry("codex".into())
+            .or_default()
+            .insert(key_empty.clone(), p2);
+        collector
+            .fresh
+            .entry("codex".into())
+            .or_default()
+            .insert(key_moved.clone(), p3);
+        collector.add(
+            "codex",
+            &key_content,
+            "gpt-6.1-sol",
+            None,
+            "2026-12-20 10:00",
+            [10, 1, 0, 0],
+            0.0,
+        );
+        collector.mark_replaced("codex", &key_content, ReplaceReason::Content);
+        collector.mark_replaced("codex", &key_empty, ReplaceReason::Empty);
+        collector.mark_replaced("codex", &key_moved, ReplaceReason::Moved);
+
+        collector.finalize_replaced_files("codex");
+        let (answer, _) = finalize_kind(
+            &mut collector,
+            "codex",
+            "ok",
+            true,
+            false,
+            false,
+            false,
+            home.path(),
+            &env,
+            &[],
+        );
+        assert!(!answer.partial);
+        assert_eq!(answer.read_failures, None);
+        assert_eq!(answer.replaced_files, Some(vec![key_content, key_empty, key_moved]));
+    }
+
+    #[test]
+    fn cut_during_backfill_never_leaks_evidence_only_to_later_kind() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                home.path().join(".ccs").to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ]);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let at = ((now - 3_600_000) / 3_600_000) * 3_600_000;
+        let omp_dir = home.path().join(".omp/agent/sessions/p");
+        std::fs::create_dir_all(&omp_dir).unwrap();
+        let mut omp_body = String::new();
+        for i in 0..8 {
+            omp_body.push_str(
+                &json!({
+                    "type": "message",
+                    "id": format!("o-{i}"),
+                    "timestamp": at + i * 1000,
+                    "message": {
+                        "role": "assistant",
+                        "model": "fixture-model",
+                        "usage": {"input": 10, "output": 1, "cacheRead": 0, "cacheWrite": 0}
+                    }
+                })
+                .to_string(),
+            );
+            omp_body.push('\n');
+        }
+        std::fs::write(omp_dir.join("2026-12-20T10-00-00_a.jsonl"), omp_body).unwrap();
+
+        let claude_dir = home.path().join(".claude/projects/-work");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        let mut claude_body = String::new();
+        for i in 0..8 {
+            claude_body.push_str(
+                &json!({
+                    "type": "assistant",
+                    "timestamp": util::iso_from_ms(at + i * 1000),
+                    "sessionId": "s-claude",
+                    "requestId": format!("r-{i}"),
+                    "message": {
+                        "id": format!("c-{i}"),
+                        "model": "claude-opus-5-5",
+                        "usage": {"input_tokens": 10, "output_tokens": 1}
+                    }
+                })
+                .to_string(),
+            );
+            claude_body.push('\n');
+        }
+        std::fs::write(claude_dir.join("s-claude.jsonl"), claude_body).unwrap();
+
+        let db = crate::read::devin::database(home.path(), &env);
+        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
+        let conn = rusqlite::Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT PRIMARY KEY, working_directory TEXT, model TEXT);
+             INSERT INTO sessions VALUES ('dev-s', NULL, 'fixture');
+             CREATE TABLE message_nodes (row_id INTEGER PRIMARY KEY, session_id TEXT, chat_message TEXT, created_at INTEGER);",
+        )
+        .unwrap();
+        let reply = json!({
+            "message_id": "d-1",
+            "role": "assistant",
+            "metadata": {"metrics": {"input_tokens": 77, "output_tokens": 7}}
+        });
+        conn.execute(
+            "INSERT INTO message_nodes (session_id, chat_message, created_at) VALUES ('dev-s', ?1, ?2)",
+            rusqlite::params![reply.to_string(), at / 1000],
+        )
+        .unwrap();
+        drop(conn);
+
+        let seed_req = parse_request(
+            json!({"kinds":["omp","claude"], "minDateMs": now - 31 * 86_400_000, "messages": false, "cwd": false})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let seed: Value = serde_json::from_slice(&scan_owned_bytes(seed_req, home.path(), &env)).unwrap();
+
+        for first_kind in ["omp", "claude"] {
+            let mut prior_map = Map::new();
+            prior_map.insert(first_kind.into(), seed["kinds"][first_kind]["fingerprints"].clone());
+            let mut prior_state = PriorState::from_map(&prior_map);
+            let index = home.path().join(".ccs/analytics-scan-index-v1");
+            let ev = crate::evidence::Evidence::open(
+                &index,
+                home.path(),
+                &[first_kind.to_string(), "devin".to_string()],
+                &mut prior_state,
+                now - 31 * 86_400_000,
+            )
+            .ok();
+            let mut collector = Collector::with_message_prior(now - 31 * 86_400_000, 60.0, prior_state, false);
+            collector.evidence = ev;
+            collector.lines_left = Some(3);
+            if first_kind == "omp" {
+                read::omp::collect(&mut collector, home.path(), &env, &[], &[], &[]);
+            } else {
+                read::claude::collect(&mut collector, home.path(), &env, &[], &[], &[]);
+            }
+            collector.lines_left = None;
+            read::devin::collect(&mut collector, home.path(), &env);
+            let direct_devin: u64 = collector
+                .row_list
+                .iter()
+                .filter(|r| r.kind == "devin")
+                .map(|r| r.tokens[0])
+                .sum();
+            assert_eq!(
+                direct_devin, 77,
+                "direct collector reuse after {first_kind} cut must not leak evidence_only to devin"
+            );
+        }
+    }
+
+    #[test]
+    fn backfill_makes_strict_progress_under_small_answer_cap_across_tools() {
+        let home = tempfile::tempdir().unwrap();
+        let env = Env::from([
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            (
+                "CCS_HOME".into(),
+                home.path().join(".ccs").to_string_lossy().into_owned(),
+            ),
+            ("PATH".into(), String::new()),
+        ]);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let at = ((now - 3_600_000) / 3_600_000) * 3_600_000;
+        let claude_dir = home.path().join(".claude/projects/-work");
+        let omp_dir = home.path().join(".omp/agent/sessions/p");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::create_dir_all(&omp_dir).unwrap();
+        let claude_count = 160usize;
+        let omp_count = 60usize;
+        for i in 0..claude_count {
+            let line = json!({
+                "type": "assistant",
+                "timestamp": util::iso_from_ms(at),
+                "sessionId": format!("cs-{i:04}"),
+                "requestId": format!("cr-{i:04}"),
+                "message": {
+                    "id": format!("cm-{i:04}"),
+                    "model": "claude-opus-5-5",
+                    "usage": {"input_tokens": 10, "output_tokens": 1}
+                }
+            })
+            .to_string()
+                + "\n";
+            std::fs::write(claude_dir.join(format!("c{i:04}.jsonl")), line).unwrap();
+        }
+        for i in 0..omp_count {
+            let line = json!({
+                "type": "message",
+                "id": format!("om-{i:04}"),
+                "timestamp": at,
+                "message": {
+                    "role": "assistant",
+                    "model": "fixture-model",
+                    "usage": {"input": 10, "output": 1, "cacheRead": 0, "cacheWrite": 0}
+                }
+            })
+            .to_string()
+                + "\n";
+            std::fs::write(omp_dir.join(format!("2026-12-20T10-00-00_o{i:04}.jsonl")), line).unwrap();
+        }
+        let seed_req = parse_request(
+            json!({"kinds":["claude","omp"], "minDateMs": now - 31 * 86_400_000, "messages": false, "cwd": false})
+                .to_string()
+                .as_bytes(),
+        )
+        .unwrap();
+        let seed: Value = serde_json::from_slice(&scan_owned_bytes(seed_req, home.path(), &env)).unwrap();
+        let mut prints = json!({
+            "claude": seed["kinds"]["claude"]["fingerprints"],
+            "omp": seed["kinds"]["omp"]["fingerprints"],
+        });
+        let rec_count = |kind: &str| {
+            let dir = home
+                .path()
+                .join(".ccs/analytics-records-v1")
+                .join(crate::evidence::kind_folder(kind));
+            std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".rec"))
+                .count()
+        };
+        let cap = 28_000usize;
+        let mut prev_total = 0usize;
+        let mut passes = 0usize;
+        while prev_total < claude_count + omp_count {
+            passes += 1;
+            assert!(
+                passes <= 25,
+                "backfill stalled at {prev_total}/{}",
+                claude_count + omp_count
+            );
+            let req = parse_request(
+                json!({
+                    "kinds": ["claude", "omp"],
+                    "minDateMs": now - 31 * 86_400_000,
+                    "messages": false,
+                    "cwd": false,
+                    "fingerprints": prints,
+                })
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+            let bytes = scan_persistent_bounded_bytes(req, home.path(), &env, cap);
+            assert!(bytes.len() <= cap, "frame {} > cap {cap}", bytes.len());
+            let page: Value = serde_json::from_slice(&bytes).unwrap();
+            for kind in ["claude", "omp"] {
+                if let Some(fresh) = page["kinds"][kind]["fingerprints"].as_object() {
+                    let target = prints[kind].as_object_mut().unwrap();
+                    for (k, v) in fresh {
+                        target.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            let total = rec_count("claude") + rec_count("omp");
+            assert!(
+                total > prev_total,
+                "pass {passes} made no progress under cap {cap}: stayed at {total} (claude {}, omp {})",
+                rec_count("claude"),
+                rec_count("omp")
+            );
+            prev_total = total;
+        }
+        assert_eq!(rec_count("claude"), claude_count);
+        assert_eq!(rec_count("omp"), omp_count);
     }
 }

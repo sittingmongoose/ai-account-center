@@ -1065,7 +1065,7 @@ pub fn collect(collector: &mut Collector, home: &Path, extra: &[PathBuf]) -> &'s
         t3_threads(home, collector)
     };
     for (agent, cwd) in agents {
-        collector.note_session("cursor", &agent, cwd);
+        collector.note_session("cursor", None, &agent, cwd);
         if let Some((thread, instance)) = threads.get(&agent) {
             collector.note_t3("cursor", &agent, thread, instance);
         }

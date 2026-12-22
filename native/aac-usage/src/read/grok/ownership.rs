@@ -1155,8 +1155,7 @@ impl Snapshot<'_> {
                 pass.doubt();
                 return;
             }
-            collector.grok_replaced_files.extend(retired.iter().cloned());
-            collector.grok_moves.push(OwnershipMove { fresh, retired });
+            collector.record_grok_ownership_move(fresh, retired);
         }
     }
 }

@@ -119,7 +119,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         events: 1,
     });
     if let Some(raw) = session.as_deref() {
-        collector.note_session(kind, raw, None);
+        collector.note_session(kind, Some(filekey), raw, None);
     }
     if line_box.offset >= line_box.message_from {
         let unit = format!("@{filekey}:{}", line_box.offset);

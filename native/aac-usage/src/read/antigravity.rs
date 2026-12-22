@@ -1861,7 +1861,7 @@ pub fn collect(collector: &mut Collector, home: &Path, env: &Env) -> &'static st
             stamped: false,
             events: 1,
         });
-        collector.note_session("antigravity", session, None);
+        collector.note_session("antigravity", Some(&storekey), session, None);
         if collector.messages_wanted {
             let (key, smallest, aliases) = if group.ids.is_empty() {
                 let base = format!(

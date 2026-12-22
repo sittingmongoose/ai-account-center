@@ -66,6 +66,8 @@ pub struct LineBox {
     pub omp_track_recovered: bool,
     pub omp_recovered_offsets: Vec<u64>,
     pub omp_recovered_message_cut: bool,
+    pub emitted_usage: bool,
+    pub deduped_usage: bool,
 }
 
 impl LineBox {
@@ -1067,32 +1069,24 @@ fn end_hashes(file: &mut std::fs::File, size: u64) -> Option<(String, String)> {
 }
 
 fn save_append(collector: &mut Collector, kind: &str, path: &Path, key: &str, line: &LineBox, from: u64) {
-    if !collector.store_incremental || collector.evidence_only_backfill() {
-        return;
-    }
-    collector.set_pending(kind, key, |print| {
-        if line.line_ended
+    collector.save_append_state(kind, key, from, |print| {
+        (line.line_ended
             && line.through == print.size
             && !path_text(path).ends_with(".zst")
-            && print.file_identity.is_some()
-            && let Some((head, tail)) = fsx::open_regular(path)
+            && print.file_identity.is_some())
+        .then(|| {
+            let (head, tail) = fsx::open_regular(path)
                 .ok()
-                .and_then(|mut file| end_hashes(&mut file, print.size))
-        {
+                .and_then(|mut file| end_hashes(&mut file, print.size))?;
             let mut parser = line.checkpoint_state(codex::is_plain(kind, path));
             if let Some(key) = &line.claude_checkpoint {
                 parser["claudeLast"] = json!(key);
             }
-            print.append_state = Some(json!({
+            Some(json!({
                 "head": head, "tail": tail, "parser": parser,
-            }));
-        }
-        if from > 0 {
-            print.progress = Some(util::ReadProgress {
-                from: Some(from),
-                ..Default::default()
-            });
-        }
+            }))
+        })
+        .flatten()
     });
 }
 
@@ -1354,7 +1348,7 @@ fn read_open_file(
     let compressed = kind == "codex" && path_text(path).ends_with(".jsonl.zst");
     let skip = line_box.through;
     if plain_codex {
-        line_box.plain_messages = collector.messages_wanted && !collector.evidence_only_backfill();
+        line_box.plain_messages = collector.wants_plain_messages(kind, filekey);
         if line_box.plain_messages && line_box.codex_prefix.is_none() {
             line_box.codex_prefix = if skip == 0 {
                 Some(DualXxh64::new())
@@ -1978,7 +1972,7 @@ pub fn scan_kind_files(
         match outcome {
             Outcome::Cut => {
                 if collector::resumable(kind) && !collector.row_cap {
-                    collector.cut_file(kind, &filekey, from, line_box.through, line_box.codex_state(), &path);
+                    let _ = collector.cut_file(kind, &filekey, from, line_box.through, line_box.codex_state(), &path);
                 }
                 return true;
             }
@@ -2433,32 +2427,38 @@ fn scan_codex_work(
             let append = line_box.plain_append_from;
             match outcome {
                 Outcome::Cut => {
-                    if !collector.row_cap && append == 0 && !collector.evidence_only_backfill() {
+                    if !collector.row_cap && append == 0 {
                         if replaces_prior && from == 0 && line_box.through > 0 {
-                            collector.codex_replaced_files.insert(key.clone());
+                            collector.mark_replaced("codex", &key, collector::ReplaceReason::Content);
                         }
                         line_box.save_plain_codex_messages(collector, &key, false);
-                        collector.cut_file(
+                        if collector.cut_file(
                             "codex",
                             &key,
                             from,
                             line_box.through,
                             line_box.checkpoint_state(codex::is_plain("codex", path)),
                             path,
-                        );
-                        if from == 0 {
-                            collector.read_whole("codex", &key);
-                        } else {
-                            collector.read_extend("codex", &key);
+                        ) {
+                            if from == 0 {
+                                collector.read_whole("codex", &key);
+                            } else {
+                                collector.read_extend("codex", &key);
+                            }
                         }
-                    } else if collector.evidence_only_backfill() {
-                        collector.cut_file("codex", &key, from, line_box.through, Value::Null, path);
                     }
                     return true;
                 }
                 Outcome::Ok => {
                     if replaces_prior && from == 0 && append == 0 {
-                        collector.codex_replaced_files.insert(key.clone());
+                        let reason = if line_box.emitted_usage {
+                            collector::ReplaceReason::Content
+                        } else if line_box.deduped_usage {
+                            collector::ReplaceReason::Moved
+                        } else {
+                            collector::ReplaceReason::Empty
+                        };
+                        collector.mark_replaced("codex", &key, reason);
                     }
                     collector.note_codex_read_from(&key, if append > 0 { append } else { from });
                     save_append(collector, "codex", path, &key, &line_box, append);

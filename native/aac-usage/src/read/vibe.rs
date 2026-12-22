@@ -117,7 +117,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         events: 1,
     });
     if let Some(raw) = session.as_deref() {
-        collector.note_session(kind, raw, line_box.cwd.clone());
+        collector.note_session(kind, Some(filekey), raw, line_box.cwd.clone());
     }
     if line_box.offset >= line_box.message_from {
         let unit = match command.get("action_id").and_then(Value::as_str) {

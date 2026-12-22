@@ -95,7 +95,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         && collector.capture.is_none()
     {
         let cwd = record.get("cwd").and_then(Value::as_str).map(str::to_string);
-        collector.note_session(kind, raw, cwd);
+        collector.note_session(kind, Some(filekey), raw, cwd);
     }
     let message_id = message
         .get("id")
@@ -132,17 +132,25 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         };
         match line_box.claude_pending.take() {
             Some(previous) if previous.key.as_deref() == Some(key.as_str()) => {}
-            Some(previous) => emit(collector, kind, filekey, previous, line_box.message_from),
+            Some(previous) => {
+                if emit(collector, kind, filekey, previous, line_box.message_from) {
+                    line_box.emitted_usage = true;
+                }
+            }
             None => {}
         }
         line_box.claude_pending = Some(pending);
         return;
     }
     line_box.claude_previous = None;
-    if let Some(previous) = line_box.claude_pending.take() {
-        emit(collector, kind, filekey, previous, line_box.message_from);
+    if let Some(previous) = line_box.claude_pending.take()
+        && emit(collector, kind, filekey, previous, line_box.message_from)
+    {
+        line_box.emitted_usage = true;
     }
-    emit(collector, kind, filekey, pending, line_box.message_from);
+    if emit(collector, kind, filekey, pending, line_box.message_from) {
+        line_box.emitted_usage = true;
+    }
 }
 
 fn identity(pending: &Pending) -> String {
@@ -163,7 +171,7 @@ thread_local! {
     static CHOSEN: std::cell::RefCell<Option<HashMap<String, Pending>>> = const { std::cell::RefCell::new(None) };
 }
 
-fn emit(collector: &mut Collector, kind: &str, filekey: &str, pending: Pending, message_from: u64) {
+fn emit(collector: &mut Collector, kind: &str, filekey: &str, pending: Pending, message_from: u64) -> bool {
     let chosen = CHOSEN.with(|cell| cell.borrow().is_some());
     if chosen {
         let id = identity(&pending);
@@ -184,16 +192,17 @@ fn emit(collector: &mut Collector, kind: &str, filekey: &str, pending: Pending, 
             collector.row_cap = true;
             collector.truncated = true;
         }
-        return;
+        return false;
     }
     let record_key = pending
         .key
         .as_ref()
         .map(|k| format!("m:{}", k.split('\n').next().unwrap_or("")));
     if !collector.keep_record(record_key) {
-        return;
+        return false;
     }
     count(collector, kind, filekey, &pending, message_from);
+    true
 }
 
 fn count(collector: &mut Collector, kind: &str, filekey: &str, pending: &Pending, message_from: u64) {
@@ -235,7 +244,9 @@ pub fn flush(collector: &mut Collector, kind: &str, filekey: &str, line_box: &mu
     line_box.claude_checkpoint = line_box.claude_previous.take();
     if let Some(pending) = line_box.claude_pending.take() {
         line_box.claude_checkpoint = pending.key.as_ref().map(|key| util::sha256_hex(key.as_bytes()));
-        emit(collector, kind, filekey, pending, line_box.message_from);
+        if emit(collector, kind, filekey, pending, line_box.message_from) {
+            line_box.emitted_usage = true;
+        }
     }
 }
 
@@ -541,12 +552,10 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
             .cloned()
             .unwrap_or_default();
         let mut changed = false;
-        let mut needs_rows = false;
         let mut usable = Vec::new();
         for path in &group {
             if collector.note_file("claude", path, Some(&deps)).is_some() {
                 changed = true;
-                needs_rows |= !collector.evidence_only_backfill();
             }
             let key = util::filekey("claude", path);
             if collector.is_pending("claude", &key) {
@@ -559,7 +568,6 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
             }
         }
         if usable.len() != group.len() {
-            collector.set_evidence_only_backfill(false);
             continue;
         }
         if !changed {
@@ -568,7 +576,8 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
             }
             continue;
         }
-        collector.set_evidence_only_backfill(!needs_rows);
+        let member_keys: Vec<String> = members.iter().cloned().collect();
+        collector.settle_group_backfill("claude", &member_keys);
         let mut stamped: Vec<(u64, PathBuf)> = Vec::new();
         for path in &usable {
             match std::fs::metadata(path) {
@@ -601,6 +610,7 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
         let mut parsed: Vec<PathBuf> = Vec::new();
         let mut through_by_path: HashMap<PathBuf, u64> = HashMap::new();
         let mut chosen: HashMap<String, Pending> = HashMap::new();
+        let mut had_usage = false;
         let mut cut = false;
         let mut readers: Vec<PathBuf> = kept.clone();
         readers.extend(covered.iter().map(|(small, _)| small.clone()));
@@ -649,6 +659,7 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
                     }
                 }
             }
+            had_usage |= line_box.emitted_usage;
             through_by_path.insert(path.clone(), line_box.through);
             parsed.push(path.clone());
             if !dedupe {
@@ -687,6 +698,7 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
         chosen.sort_by(|a, b| a.epoch_ms.cmp(&b.epoch_ms).then(a.message_key.cmp(&b.message_key)));
         for pending in chosen {
             count(collector, "claude", &filekey, &pending, 0);
+            had_usage = true;
             if collector.row_cap {
                 collector.drop_file_rows(&member_set);
                 return true;
@@ -705,25 +717,20 @@ pub fn scan_groups(collector: &mut Collector, mut paths: Vec<PathBuf>, parse: Pa
                         last_line_end(path, size, collector.deadline())
                     })
                 });
-                if needs_rows {
-                    collector.sent_through("claude", &key, path, through);
-                }
+                collector.sent_through("claude", &key, path, through);
                 collector.confirm_file("claude", &key);
                 if group.len() > 1 {
                     collector.read_whole("claude", &key);
                 }
             }
         }
-        if needs_rows {
-            collector.replaced_files.extend(members.iter().cloned());
-            for old in previous {
-                if let Some(keys) = prior_groups.get(&old) {
-                    collector
-                        .replaced_files
-                        .extend(keys.iter().map(CompactHash::to_hex_string));
-                }
+        let mut retired_prior: Vec<String> = Vec::new();
+        for old in previous {
+            if let Some(keys) = prior_groups.get(&old) {
+                retired_prior.extend(keys.iter().map(CompactHash::to_hex_string));
             }
         }
+        collector.mark_claude_group_replaced(&filekey, &members, &retired_prior, had_usage);
     }
     false
 }
