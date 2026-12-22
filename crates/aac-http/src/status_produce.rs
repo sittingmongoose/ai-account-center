@@ -4349,6 +4349,58 @@ mod machine_deadline_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_cards_the_browser_pass_read_reach_the_shared_computers_file_with_their_own_age() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        let share = configure_share(&produce, &root);
+        set_probe(&produce, fast_probe());
+        let read_at = clamp_i64(now_ms()) - 40_000;
+        let raw = json!({"rows": [
+            {"machine": {"name": "vm"}, "state": {
+                "gpu_util": 3,
+                "graphics": aac_status::produce::graphics::parse_cards("Quadro P1000, 3, 4096, 3412, 44"),
+            }},
+            {"machine": {"name": "nas1"}, "state": {"gpu_util": null, "graphics": null}},
+        ]});
+        let rows = browsers::parse_slots_with_workers(&raw, None).unwrap();
+        let first = browsers::merge_rows(None, rows, read_at);
+        let failed = browsers::parse_slots_with_workers(
+            &json!({"rows": [{"machine": {"name": "vm"}, "state": {"error": "no answer"}}]}),
+            None,
+        )
+        .unwrap();
+        let kept = browsers::merge_rows(Some(&first), failed, read_at + 30_000);
+        produce.state().browsers = Collected::succeeded(
+            kept.into_iter().chain(first.into_iter().skip(1)).collect(),
+            read_at + 30_000,
+        );
+        produce.collect_machines_running().await;
+        let machines_file = share.join("machines.json");
+        wait_for_message(
+            || machines_file.is_file(),
+            "machines.json was not published",
+        )
+        .await;
+        let doc: Json =
+            serde_json::from_str(&std::fs::read_to_string(&machines_file).unwrap()).unwrap();
+        let row = |id: &str| {
+            doc["machines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(row("vm")["gpus"][0]["name"], "Quadro P1000");
+        assert_eq!(row("vm")["gpus"][0]["busyPercent"], 3);
+        assert_eq!(row("vm")["gpus"][0]["memoryFreeBytes"], 3_577_741_312_u64);
+        assert_eq!(row("vm")["gpus"][0]["readAt"], iso_at(read_at));
+        assert_eq!(row("vm")["gpus"][0]["stale"], false);
+        assert!(row("vm")["cpu"]["busyPercent"].is_number());
+        assert!(row("nas1").get("gpus").is_some_and(Json::is_null));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn slow_machine_probes_respect_the_bound_and_passes_do_not_overlap() {
         let (_scratch, _root, produce) = produce_in_scratch();
         produce
@@ -5031,58 +5083,6 @@ mod pins_tests {
             "{markdown}"
         );
         assert!(json_text.is_ascii() && markdown.is_ascii());
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn the_cards_the_browser_pass_read_reach_the_shared_computers_file_with_their_own_age() {
-        let (_scratch, root, produce) = produce_in_scratch();
-        let share = configure_share(&produce, &root);
-        set_probe(&produce, fast_probe());
-        let read_at = clamp_i64(now_ms()) - 40_000;
-        let raw = json!({"rows": [
-            {"machine": {"name": "vm"}, "state": {
-                "gpu_util": 3,
-                "graphics": aac_status::produce::graphics::parse_cards("Quadro P1000, 3, 4096, 3412, 44"),
-            }},
-            {"machine": {"name": "nas1"}, "state": {"gpu_util": null, "graphics": null}},
-        ]});
-        let rows = browsers::parse_slots_with_workers(&raw, None).unwrap();
-        let first = browsers::merge_rows(None, rows, read_at);
-        let failed = browsers::parse_slots_with_workers(
-            &json!({"rows": [{"machine": {"name": "vm"}, "state": {"error": "no answer"}}]}),
-            None,
-        )
-        .unwrap();
-        let kept = browsers::merge_rows(Some(&first), failed, read_at + 30_000);
-        produce.state().browsers = Collected::succeeded(
-            kept.into_iter().chain(first.into_iter().skip(1)).collect(),
-            read_at + 30_000,
-        );
-        produce.collect_machines_running().await;
-        let machines_file = share.join("machines.json");
-        wait_for_message(
-            || machines_file.is_file(),
-            "machines.json was not published",
-        )
-        .await;
-        let doc: Json =
-            serde_json::from_str(&std::fs::read_to_string(&machines_file).unwrap()).unwrap();
-        let row = |id: &str| {
-            doc["machines"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == id)
-                .unwrap()
-                .clone()
-        };
-        assert_eq!(row("vm")["gpus"][0]["name"], "Quadro P1000");
-        assert_eq!(row("vm")["gpus"][0]["busyPercent"], 3);
-        assert_eq!(row("vm")["gpus"][0]["memoryFreeBytes"], 3_577_741_312_u64);
-        assert_eq!(row("vm")["gpus"][0]["readAt"], iso_at(read_at));
-        assert_eq!(row("vm")["gpus"][0]["stale"], false);
-        assert!(row("vm")["cpu"]["busyPercent"].is_number());
-        assert!(row("nas1").get("gpus").is_some_and(Json::is_null));
     }
 
     #[test]

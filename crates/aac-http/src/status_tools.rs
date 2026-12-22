@@ -1703,7 +1703,7 @@ mod tests {
                 4096,
             )
             .await;
-            assert_eq!(result.code, Some(0), "{}", result.stderr);
+            assert_eq!(result.code, Some(0));
             serde_json::from_str::<Json>(&result.stdout).unwrap()
         };
 
