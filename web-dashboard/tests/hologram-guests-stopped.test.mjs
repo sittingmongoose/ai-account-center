@@ -21,7 +21,7 @@ function travellers(root) {
   });
   return seen;
 }
-for (const kind of ['ribbon','heat','columns','beams','stack','deck','skyline']) test(`A moment of ${kind} drawn twice shows every traveller in exactly the same place`,t=>{
+for (const kind of ['ribbon','heat','columns','beams','stack','deck','ring','skyline']) test(`A moment of ${kind} drawn twice shows every traveller in exactly the same place`,t=>{
   const {rig,show,follow,restless}=shown(t,{kind}),beat=1000/60;
   function twice(how,view,watched) {
     follow(...view,watched[0]);

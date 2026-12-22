@@ -354,7 +354,6 @@ export function volcanic(kit) {
     bay.getObjectByName(name).userData.floods=true;
   bay.getObjectByName('Stratovolcano and lava deltas').userData.bluff=true;
   islandSunset(kit,{...light,...backcloth.uniforms});
-  lavaBombs(kit,bay,surface.molten.value);
   const distant=-86,foot=39;
   function place() {
     const folded=phase.folded;
@@ -442,6 +441,7 @@ export function volcanic(kit) {
     bay.updateMatrix();
     return bay.matrix;
   };
+  phase.poseSubject=place;
   place();
   kit.prepareView(eye=>{
     place();
@@ -457,4 +457,5 @@ export function volcanic(kit) {
     local.eye.value.z-=mount.matrix.elements[6]*local.eye.value.y/mount.scale.y;
     local.eye.value.divide(mount.scale).applyAxisAngle(vertical,-islandFrame.rotation.y).sub(cone.position);
   });
+  lavaBombs(kit,bay,surface.molten.value);
 }
