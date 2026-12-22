@@ -92,7 +92,7 @@ export function keepClear(flights) {
       const closest=sky(t,flight),gaps=from.map(([progress,turn])=>({progress,turn,...closest(progress,turn)}));
       t.diagnostic(`${guest}: ${gaps.map(({progress,turn,millimetres,from})=>`${progress}/${turn} ${millimetres.toFixed(1)} ${from}`).join(', ')}`);
       for (const {progress,turn,millimetres,from,clock,shown} of gaps) {
-        assert.ok(shown>=often*lap/every,`${guest} shows itself ${shown} times`);
+        assert.ok(shown>=often*lap/every,`${guest} shows itself ${shown} times, zoom ${progress}, turn ${turn}`);
         assert.ok(millimetres>=least,`${guest} comes within ${millimetres.toFixed(1)} mm of ${from} at ${clock} s, zoom ${progress}, turn ${turn}`);
       }
     });

@@ -183,16 +183,16 @@ function nearestFirst() {
   return cells.sort((a, b) => a.away - b.away);
 }
 
-export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodies, pace, pose, sink, early, low: [from, to] }) {
+export function leapingPath(kit, courses, { level = 0, span, size: scale, gap, bodies, pace, pose, sink, early, preferred, low: [from, to] }) {
   const spot = new Vector3(), shift = new Vector3(), crest = new Vector3(), aside = new Vector3(), before = new Vector3(), surveyed = new Vector3(), was = new Vector3(), now = new Vector3();
   const trails = ['x', 'y', 'z'].map(axis => ({ axis, left: 0, rate: 0 })), cells = nearestFirst();
-  const moments = Array.from({ length: ceil((to - from) / beat) + 1 }, (_, i) => {
-    const at = min(to, from + i * beat), pitch = pose(at);
-    return { at, reached: pace(at), height: 0, near: [], count: 0, balls: bodies.flat().map(([x, y, z, radius]) => ({ offset: new Vector3(x, y, z).applyEuler(pitch).multiplyScalar(scale), girth: radius * scale, x: 0, y: 0, z: 0 })) };
-  });
-  const trial = { u: 0, v: 0, lift: 1 };
-  let water, glass, then, last, begun, high, ahead, next, step, lift = 1, open = false;
-  function onWay(reached, out) {
+  const flights = courses.map((path, course) => ({ path, moments: Array.from({ length: ceil((to - from) / beat) + 1 }, (_, i) => {
+    const at = min(to, from + i * beat), turned = pose(at, course);
+    return { at, reached: pace(at), height: 0, near: [], count: 0, balls: bodies.flat().map(([x, y, z, radius]) => ({ offset: new Vector3(x, y, z).applyQuaternion(turned).multiplyScalar(scale), girth: radius * scale, x: 0, y: 0, z: 0 })) };
+  }) }));
+  const trial = { u: 0, v: 0, lift: 1, course: 0 };
+  let water, glass, then, last, begun, high, since, others, ahead, next, step, lift = 1, course = 0, open = false;
+  function onWay(reached, out, { path } = flights[course]) {
     onGlass(glass, path, MathUtils.clamp(reached, 0, 1), out);
     if (reached > .5 && out.y < level) out.y = level + sink * (out.y - level);
     return out;
@@ -207,16 +207,29 @@ export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodi
     const seen = up => glass.cast(spot.set(crest.x + u, up * crest.y, crest.z + v)).y, now = seen(1);
     return now >= high ? 1 : 1 + .1 * (high - now) / (seen(1.1) - now);
   }
-  function begin(since, first) {
-    aside.set(1, 0, 0).applyQuaternion(glass.upright);
-    high = glass.cast(spot.copy(onWay(.5, crest))).y;
+  function enter(tried) {
+    const { moments } = flights[trial.course = tried];
+    onWay(.5, crest, flights[tried]);
     ahead = moments.filter(({ at }) => at > since);
     for (const moment of ahead) moment.count = -1;
-    next = ahead.length ? first : Infinity;
     step = 0;
   }
+  function begin(started, first, [tried, ...rest]) {
+    aside.set(1, 0, 0).applyQuaternion(glass.upright);
+    high = glass.cast(onWay(.5, spot, flights[0])).y;
+    since = started;
+    others = rest;
+    enter(tried);
+    next = ahead.length ? first : Infinity;
+  }
+  function turnOver() {
+    if (next !== cells.length || !others.length) return false;
+    enter(others.shift());
+    next = 0;
+    return true;
+  }
   function survey(moment) {
-    const { at, reached, near, balls } = moment, { x: middle, y, z: deep } = onWay(reached, spot), { across } = glass, u = across * aside.x, v = across * aside.z, when = begun + at * span;
+    const { at, reached, near, balls } = moment, { x: middle, y, z: deep } = onWay(reached, spot, flights[trial.course]), { across } = glass, u = across * aside.x, v = across * aside.z, when = begun + at * span;
     let wide = 0;
     moment.height = y;
     moment.count = 0;
@@ -257,26 +270,27 @@ export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodi
       trial.u = (side * aside.x - near * aside.z) * glass.across;
       trial.v = (side * aside.z + near * aside.x) * glass.across;
     }
-    trial.lift = liftAt(trial.u, trial.v);
+    trial.lift = min(tallest, liftAt(trial.u, trial.v));
   }
   function take(reached) {
     along(reached, was);
     shift.set(trial.u, 0, trial.v);
     lift = trial.lift;
+    course = trial.course;
     along(reached, now);
     for (const trail of trails) trail.left += was[trail.axis] - now[trail.axis];
     next = Infinity;
     open = true;
   }
   function look(checks, reached) {
-    for (; checks > 0 && next < cells.length; checks--) {
+    for (; checks > 0 && (next < cells.length || turnOver()); checks--) {
       if (step === 0) aim();
       const moment = ahead[step];
       if (moment.count < 0) {
         survey(moment);
         checks -= 2;
       }
-      if (trial.lift > tallest || blocked(moment, trial)) {
+      if (blocked(moment, trial)) {
         if (step) ahead.unshift(...ahead.splice(step, 1));
         step = 0;
         next++;
@@ -284,16 +298,17 @@ export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodi
     }
   }
   return {
-    closed: path.closed,
+    closed: courses[0].closed,
     along, early,
     get open() { return open; },
-    prepare({ across }) { water = openWater(kit, level, across * max(...moments[0].balls.map(({ girth }) => girth + gap))); },
+    get course() { return course; },
+    prepare({ across }) { water = openWater(kit, level, across * max(...flights[0].moments[0].balls.map(({ girth }) => girth + gap))); },
     settle(frame, seconds, part, reached) {
       glass = frame;
       const passed = seconds - then, going = passed >= 0 && passed < together && part >= last, under = part < from;
       then = seconds;
       last = part;
-      onGlass(glass, path, .5, spot);
+      onWay(.5, spot, flights[0]);
       const moving = spot.distanceTo(before) / glass.across > still, astray = spot.distanceTo(surveyed) / glass.across > (moving ? drifted : still);
       before.copy(spot);
       begun = seconds - part * span;
@@ -303,10 +318,10 @@ export function leapingPath(kit, path, { level = 0, span, size: scale, gap, bodi
       }
       if (!going || astray) {
         surveyed.copy(spot);
-        begin(going ? part - beat : 0, open ? -1 : 0);
+        begin(going ? part - beat : 0, open ? -1 : 0, open ? [course] : [preferred(), 1 - preferred()]);
       }
       look(going ? briskly * passed : part < 0 ? 1 : Infinity, reached);
-      if (under && next === cells.length) open = false;
+      if (under && next === cells.length && !others.length) open = false;
       for (const trail of trails) {
         if (!going || under) trail.left = trail.rate = 0;
         else fade(trail, passed, gently);

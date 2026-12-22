@@ -14,7 +14,7 @@ import { tabletop } from '../../ios-app/Renderer/tabletop.js';
 
 const screens={'13 inch':[290.53,188.84],'16 inch':[345.6,223.4],'27 inch':[596.7,335.7],ultrawide:[800,335]};
 const windows={'controls hidden':controlsHidden,'controls shown':{...controlsHidden,top:102,bottom:834}};
-const straight=[[0,0],[.25,0],[.5,0],[.75,0],[1,0]],turned=[[0,40],[0,-75],[0,180],[.5,120],[1,-40],[1,90],[1,180]];
+const straight=[[0,0],[.25,0],[.5,0],[.75,0],[1,0]],turned=[[0,40],[0,-75],[0,75],[0,120],[0,180],[0,-135],[.5,120],[1,-40],[1,45],[1,90],[1,135],[1,180]];
 const boats=[0,1,2,3],lap=112,every=4,horizon=-600,deck=.8,wet=.12;
 const least={sea:2,rock:2,boat:12};
 
@@ -74,7 +74,7 @@ function fleetAtSea(t,config,pane) {
   return (progress,turn)=>{
     const {outline,toGlass}=ends(progress,turn),worst={sea:{gap:Infinity},rock:{gap:Infinity},boat:{gap:Infinity},foot:-Infinity};
     function note(kind,gap,clock,berth,from) {
-      assert.ok(Number.isFinite(gap),`${kind} at ${clock} s`);
+      assert.ok(Number.isFinite(gap),`boat ${berth} has no place at ${clock} s, zoom ${progress}, turn ${turn}`);
       if (gap<worst[kind].gap) worst[kind]={gap,clock,berth,from};
     }
     show(0,progress,turn);
@@ -246,4 +246,4 @@ test('A wake ends softly at the side of its strip',()=>{
 });
 
 const fleet=(root,node)=>node.material.uniforms.fleet.value.map(({x,y:z})=>root.localToWorld(new THREE.Vector3(x,0,z)));
-keepCalm([{kind:'heat',name:'Island cutters',guest:'fleet of the lighthouse',starts:[42,55,68,81],spots:fleet,jolt:3,pane:controlsHidden}]);
+keepCalm([{kind:'heat',name:'Island cutters',guest:'fleet of the lighthouse',starts:[42,55,68,81],turns:[-195,-67,60],spots:fleet,jolt:3,pane:controlsHidden}]);

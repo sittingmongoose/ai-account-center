@@ -5,10 +5,11 @@ import { highestBy, rooftops } from './rooftops.js';
 
 const { PI, abs, asin, atan2, cos, exp, floor, hypot, max, min, sin, sqrt } = Math;
 const rays = 72, ray = 2 * PI / rays, farthest = 95, dry = .12, girth = 5, hull = .35, veering = 1.2, rounding = 3, blend = 3;
-const turning = 11, mean = 50, lap = 112, start = .797, beside = .95, beam = 4.2, abreast = 6, nearest = 2, widest = 12, ahead = 1.5, midwake = 8, depths = [25, 75], fading = .05;
+const turning = 11, mean = 50, lap = 112, start = .797, beside = .95, beam = 5.2, abreast = 6, nearest = 2, widest = 12, landing = 2, ahead = 1.5, midwake = 8, depths = [25, 75], fading = .05;
 
 const wrapped = i => (i % rays + rays) % rays;
 const easing = away => away < hull ? cos(away) : cos(hull) * exp(hull - away);
+const outOf = ({ water, middle }, aside) => middle * cos(aside) + sqrt(water * water - (middle * sin(aside)) ** 2);
 
 function coastline(kit) {
   const high = (kit.phase.rooftops ??= rooftops(kit)).within(girth), all = [...Array(rays).keys()];
@@ -24,18 +25,20 @@ function coastline(kit) {
 }
 
 export function boatLane(kit, boats) {
-  const { phase } = kit, glass = glassFrame(kit), opening = new Vector2(1, 1), spot = new Vector3(), up = new Vector3(), down = new Vector3(), weights = new Vector4(), here = {}, there = {};
-  const bend = turning / mean, end = PI * turning, seen = new Float32Array(8);
-  let coast, water = 0, middle = 0, toward = 0, brink = 0, slack = 0, turn = 0, left = 0, right = 0, straight = 0;
+  const { phase } = kit, glass = glassFrame(kit), opening = new Vector2(1, 1), spot = new Vector3(), weights = new Vector4(), here = {}, there = {};
+  const bend = turning / mean, end = PI * turning, seen = [];
+  let coast, clearings = [], turn = 0, left = 0, right = 0, straight = 0;
   function away(angle) {
     const at = angle / ray, first = floor(at);
     glide(at - first, weights);
     let shore = 0;
     for (let k = 0; k < 4; k++) shore += coast[wrapped(first - 1 + k)] * weights.getComponent(k);
-    if (!water) return shore;
-    const round = (angle - toward) / (2 * PI), aside = 2 * PI * abs(round - floor(round + .5));
-    const off = aside < brink ? middle * cos(aside) + sqrt(water * water - (middle * sin(aside)) ** 2) : slack * exp(veering * (brink - aside));
-    return (shore + off + hypot(shore - off, blend)) / 2;
+    for (const ring of clearings) {
+      const round = (angle - ring.toward) / (2 * PI), aside = 2 * PI * abs(round - floor(round + .5));
+      const off = outOf(ring, min(aside, ring.brink)) * exp(veering * min(0, ring.brink - aside));
+      shore += ring.share * (off - shore + hypot(shore - off, blend)) / 2;
+    }
+    return shore;
   }
   function place(way, out) {
     const round = 2 * (straight + end);
@@ -62,22 +65,18 @@ export function boatLane(kit, boats) {
   const across = (x, depth) => glass.cast(spot.set(x * cos(turn) + depth * sin(turn), 0, x * sin(turn) - depth * cos(turn))).x;
   function seaEnd(side, near, far) {
     const lean = (far - near) / (depths[1] - depths[0]), room = near - depths[0] * lean - beam;
-    let most = 0, before = 0;
-    for (let k = nearest; k <= widest; k++) {
+    let end = widest + landing, most = 0, before = 0;
+    for (let k = nearest; k <= end; k++) {
       most = max(most, away(turn + side * k * ray) + 2 * turning);
       const out = most * (sin(k * ray) - lean * cos(k * ray));
-      if (out >= room) return (k - (k > nearest ? (out - room) / (out - before) : 0)) * ray;
+      if (out >= room) end = k - (k > nearest ? (out - room) / (out - before) : 0);
       before = out;
     }
-    return widest * ray;
+    return (min(end, widest) - max(0, landing - abs(end - widest)) ** 2 / (4 * landing)) * ray;
   }
-  function keepOff(x, z, radius) {
-    water = radius;
-    middle = hypot(x, z);
-    toward = atan2(x, -z);
-    const aside = veering / hypot(1, veering) * water / middle;
-    brink = asin(aside);
-    slack = middle * cos(brink) + water / hypot(1, veering);
+  function clearing({ x, z, radius, share }) {
+    const water = radius + abreast, middle = hypot(x, z), steepest = veering / hypot(1, veering) * water / middle;
+    return { share, water, middle, toward: atan2(x, -z), brink: steepest < 1 ? asin(steepest) : PI };
   }
   return {
     opening,
@@ -86,15 +85,15 @@ export function boatLane(kit, boats) {
       coast ??= coastline(kit);
       glass.opening(opening);
       turn = turned;
-      const radius = phase.leaping ? phase.leaping(glass, up, down) + hypot(up.x - down.x, up.z - down.z) / 2 + abreast : 0, x = (up.x + down.x) / 2, z = (up.z + down.z) / 2;
+      const leaps = phase.leaping?.(glass) ?? [];
       const sides = depths.flatMap(depth => {
         const middle = across(0, depth), step = across(1, depth) - middle;
         return [(beside - middle) / step, (beside + middle) / step];
       });
-      const view = [turn, radius, x, z, ...sides];
+      const view = [turn, ...leaps.flatMap(({ x, z, radius, share }) => [x, z, radius, share]), ...sides];
       if (view.every((value, i) => abs(value - seen[i]) < 1e-4)) return true;
-      seen.set(view);
-      if (radius) keepOff(x, z, radius);
+      seen.splice(0, seen.length, ...view);
+      clearings = leaps.filter(({ share }) => share > 0).map(clearing);
       right = seaEnd(1, sides[0], sides[2]);
       left = -seaEnd(-1, sides[1], sides[3]);
       straight = max(0, right - left - 2 * bend) * mean;

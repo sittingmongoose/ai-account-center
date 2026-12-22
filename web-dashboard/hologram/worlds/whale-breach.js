@@ -4,8 +4,9 @@ import { scenery } from './scenery.js';
 import { flightPath, onGlass, visitor } from './frame-flight.js';
 import { leapingPath } from './open-water.js';
 
-const {PI,cos,sin,abs,min,max,pow,hypot,exp,atan2}=Math,{smoothstep,clamp,lerp,degToRad}=THREE.MathUtils;
-const breach=flightPath([[.55,-.62,-.42],[.56,-.2,-.02],[.57,.2,.3],[.6,.5,.5],[.64,.645,.6],[.67,.672,.62],[.695,.71,.61],[.72,.65,.55],[.735,.4,.42],[.74,.1,.2],[.75,-.25,-.1],[.75,-.65,-.45]],false);
+const {PI,cos,sin,abs,min,max,pow,hypot,exp,atan2,floor}=Math,{smoothstep,clamp,lerp,degToRad,radToDeg}=THREE.MathUtils;
+const arc=[[.55,-.62,-.42],[.56,-.2,-.02],[.57,.2,.3],[.6,.5,.5],[.64,.645,.6],[.67,.672,.62],[.695,.71,.61],[.72,.65,.55],[.735,.4,.42],[.74,.1,.2],[.75,-.25,-.1],[.75,-.65,-.45]];
+const starboard=0,port=1,courses=[flightPath(arc,false),flightPath(arc.map(([side,...rest])=>[-.375-.5*side,...rest]),false)];
 const spine=[-1,-.92,-.8,-.65,-.5,-.35,-.15,.05,.25,.45,.6,.75,.87,.95,1];
 const girth=[[.028,.028,.022],[.04,.038,.024],[.052,.048,.032],[.066,.064,.05],[.088,.086,.078],[.118,.116,.112],[.148,.158,.15],[.165,.19,.176],[.166,.212,.188],[.152,.218,.184],[.132,.205,.166],[.104,.172,.138],[.07,.122,.102],[.04,.072,.064],[.006,.014,.012]];
 const hull=new THREE.CubicInterpolant(spine,girth.flat(),3);
@@ -173,17 +174,28 @@ export function whaleBreach(kit,light) {
   const spot=new THREE.Vector3(),inverse=new THREE.Matrix4(),size=new THREE.Vector3(),turned=new THREE.Quaternion(),upward=new THREE.Vector3(0,1,0),nose=new THREE.Vector3(),day=new THREE.Vector3();
   const night=[[1.1,.76,.44],[.24,.34,.5],[.05,.25,.26]],noon=[[1.92,1.74,1.45],[.5,.6,.74],[.15,.28,.32]],dusk=[2.2,1.06,.5];
   const height=u=>u+.88*sin(2*PI*u)/(2*PI),pace=part=>height(flown(part));
-  const bodies=[[[-.9,0,0,.24],[0,0,0,.34],[.9,0,0,.24]],[[.3,0,-.7,.16],[.3,0,.7,.16]]],flown=part=>min(1,part*whole/flight),tilt=new THREE.Euler();
-  function pose(part) {
+  const bodies=[[[-.9,0,0,.24],[0,0,0,.34],[.9,0,0,.24]],[[.3,0,-.7,.16],[.3,0,.7,.16]]],flown=part=>min(1,part*whole/flight),tilt=new THREE.Euler(),attitude=new THREE.Quaternion(),about=new THREE.Quaternion(0,1,0,0);
+  function pose(part,course) {
     const u=flown(part),tip=smoothstep(u,.24,.86);
-    return tilt.set(degToRad(15-170*smoothstep(u,.04,.76)),degToRad(lerp(42,10,tip)),degToRad(74-78*tip),'YZX');
+    attitude.setFromEuler(tilt.set(degToRad(15-170*smoothstep(u,.04,.76)),degToRad(lerp(42,10,tip)),degToRad(74-78*tip),'YZX'));
+    return course===port ? attitude.set(attitude.x,-attitude.y,-attitude.z,attitude.w).multiply(about) : attitude;
   }
-  const path=leapingPath(kit,breach,{span:whole,size:scale,gap,bodies,pace,pose,sink:.3,early:.1,low:[.04,.88]});
+  function portside() {
+    const {closeup=0,swing=0}=kit.phase,degrees=radToDeg(swing),turned=degrees-360*floor(degrees/360);
+    const landed=lerp(67,37,closeup),cleared=lerp(237,170,closeup),handover=22;
+    return smoothstep(turned,landed-handover,landed+handover)*(1-smoothstep(turned,cleared-handover,cleared+handover));
+  }
+  const path=leapingPath(kit,courses,{span:whole,size:scale,gap,bodies,pace,pose,sink:.3,early:.1,preferred:()=>portside()>.5 ? port : starboard,low:[.04,.88]});
   const reach=max(...bodies.flat().map(([x,,z,radius])=>hypot(x,z)+radius))*scale+gap,[rising,landing]=[.14,.74].map(pace);
-  kit.phase.leaping=(glass,up,down)=>{
-    onGlass(glass,breach,rising,up);
-    onGlass(glass,breach,landing,down);
-    return reach*glass.across;
+  const up=new THREE.Vector3(),down=new THREE.Vector3(),places=courses.map(()=>({x:0,z:0,radius:0,share:0}));
+  kit.phase.leaping=glass=>{
+    const aside=portside();
+    courses.forEach((course,i)=>{
+      onGlass(glass,course,rising,up);
+      onGlass(glass,course,landing,down);
+      Object.assign(places[i],{x:(up.x+down.x)/2,z:(up.z+down.z)/2,radius:reach*glass.across+hypot(up.x-down.x,up.z-down.z)/2,share:i===port ? aside : 1-aside});
+    });
+    return places;
   };
   let shed,crown,pool,stage=0;
   function build() {
@@ -218,7 +230,7 @@ export function whaleBreach(kit,light) {
     lamp:{at:[0,0,0],color:[.3,.95,.88],level:()=>1.1*stage*(1-light.daylight.value)},
     steer(node,{part,seconds}) {
       const u=flown(part),{uniforms}=node.material;
-      node.rotation.copy(pose(part));
+      node.quaternion.copy(pose(part,path.course));
       uniforms.turn.value=-1.15*(1-smoothstep(u,.18,.42))+.1*sin(1.1*seconds)+.3*smoothstep(u,.62,.84);
       uniforms.flex.value.set(-.1*sin(PI*u),.075*(1-.55*smoothstep(u,.2,.4)),1.7,-1.5*seconds);
       lit(node.position,uniforms);
