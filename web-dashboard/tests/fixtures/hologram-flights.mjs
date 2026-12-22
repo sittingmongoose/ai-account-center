@@ -27,12 +27,13 @@ export const resident=(root,node)=>[hawkSurface(root,node)];
 const half=[laptop.widthMm/2,laptop.heightMm/2],opening=windowOpening(laptop);
 export const inSight=(root,node,pass)=>node.visible && outline(node,pass,root,half).some(({x,y,lead})=>
   Math.abs(x)<(lead<0 ? opening.halfWidth : half[0]) && Math.abs(y)<(lead<0 ? opening.halfHeight : half[1])) && [craftSurface(root,node)];
-function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
+export function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
   const {stage,passes,rig,size}=foldedWorld(t,data(exhibit(kind)),chosen);
-  if (pane) {
+  function resize(pane) {
     Object.assign(size,pane);
     stage.resize();
   }
+  if (pane) resize(pane);
   function draw(clock,progress,turn) {
     stage.frame(config,config.seat,1,clock,true,0,{inspect:progress>0,angle:THREE.MathUtils.degToRad(turn)});
     rig().root.updateMatrixWorld(true);
@@ -41,7 +42,7 @@ function shown(t,{kind,config=laptop,data=asShown,chosen=0,pane}) {
     stage.entryPose={...stage.entryPose,inspection:{progress,target:progress>0 ? 1 : 0,sea:0,opening:false}};
     draw(clock,progress,turn);
   }
-  return {passes,rig,follow,show(...view) {
+  return {passes,rig,resize,follow,show(...view) {
     draw(...view);
     follow(...view);
   }};

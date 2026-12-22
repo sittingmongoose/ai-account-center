@@ -285,6 +285,30 @@ function portrait(camera, eye, scratch, framing, width, height, seat, viewingDis
 	return radius;
 }
 
+const cornerTurn = MathUtils.degToRad(9), even = .04;
+const upright = new Vector3(0, 1, 0), way = new Vector3();
+const box = { middle: new Vector3(), edges: Array.from({ length: 3 }, () => ({ turned: new Vector3(), straight: new Vector3() })) };
+const easement = (value, within) => Math.max(0, within - Math.abs(value)) ** 2 / (2 * within || 1);
+const larger = (a, b) => Math.max(a, b) + easement(a - b, even * b) / 2;
+
+function boxAround(corners, swing = 0) {
+	box.middle.addVectors(corners[0], corners[7]).multiplyScalar(.5);
+	box.edges.forEach(({ turned, straight }, i) => {
+		turned.subVectors(corners[1 << i], corners[0]).multiplyScalar(.5);
+		straight.copy(turned).applyAxisAngle(upright, -swing);
+	});
+	return box;
+}
+
+function outline({ edges }, x, y, z) {
+	way.set(x, y, z);
+	const level = cornerTurn * Math.hypot(x, z);
+	return edges.reduce((reach, { turned, straight }) => {
+		const within = level * Math.hypot(turned.x, turned.z), side = turned.dot(way);
+		return reach + Math.abs(side) + easement(side, within) - easement(straight.dot(way), within);
+	}, 0);
+}
+
 function windowView(pass, eye, width, height, distance, shift, neutralDepth, framing, pixels) {
 	const { camera, seat } = pass;
 	const p = camera.projectionMatrix.elements;
@@ -298,17 +322,12 @@ function windowView(pass, eye, width, height, distance, shift, neutralDepth, fra
 		const { top, bottom, detail } = framing;
 		const centreY = height * (.5 - (bottom + top) * .5 / pixels);
 		const horizontal = .44 * width, vertical = .44 * height * (bottom - top) / pixels;
-		const m = camera.matrixWorldInverse.elements;
-		let fit = 0;
-		for (const corner of frame.corners) {
-			const {x,y,z} = shift.subVectors(corner,frame.centre);
-			const right = m[0]*x + m[4]*y + m[8]*z;
-			const up = m[1]*x + m[5]*y + m[9]*z;
-			const reach = (m[2]*x + m[6]*y + m[10]*z) / nearSeat;
-			const depth = Math.max(0,reach);
-			fit = Math.max(fit, depth + (Math.abs(right) + viewerTravel.x * Math.abs(reach)) / horizontal,
-				depth + (Math.abs(up + centreY*reach) + viewerTravel.y * Math.abs(reach)) / vertical);
-		}
+		const m = camera.matrixWorldInverse.elements, subject = boxAround(frame.corners, frame.swing);
+		const past = (right, up, toward) => outline(subject, m[0]*right + m[1]*up + m[2]*toward, m[4]*right + m[5]*up + m[6]*toward, m[8]*right + m[9]*up + m[10]*toward);
+		const reach = (right, up, lean, travel) => Math.max(past(right, up, (lean + 1 + travel) / nearSeat), past(right, up, (lean - travel) / nearSeat));
+		const side = way => reach(way / horizontal, 0, 0, viewerTravel.x / horizontal);
+		const rise = way => reach(0, way / vertical, way * centreY / vertical, viewerTravel.y / vertical);
+		const fit = larger(Math.max(side(1), side(-1)), Math.max(rise(1), rise(-1)));
 		camera.position.lerp(frame.centre,detail);
 		camera.position.add(shift.set(0,-centreY*fit*detail,0).applyQuaternion(camera.quaternion));
 		units = MathUtils.lerp(units,fit,detail);
@@ -371,33 +390,26 @@ const lifted = new Vector3();
 const headroom = 7;
 const easing = 2;
 
-function subjectStage(out, corners, { tilt, fill = subjectFill, aside = 0, rise = .04, hero = 0 }, { halfWidth, halfHeight, sill }, distance) {
-	const { corner } = out;
-	const across = halfWidth * fill, upward = halfHeight * fill;
-	let front = 0, units, middle, side;
+function subjectStage(out, corners, { tilt, fill = subjectFill, aside = 0, rise = .04, hero = 0, swing }, { halfWidth, halfHeight, sill }, distance) {
+	const across = halfWidth * fill, upward = halfHeight * fill, cos = Math.cos(tilt), sin = Math.sin(tilt), subject = boxAround(corners, swing), { middle } = subject;
+	const depth = middle.y * sin + middle.z * cos, height = middle.y * cos - middle.z * sin;
+	let front = 0, units, wide, tall;
+	const past = (x, y, slope) => outline(subject, x, y * cos + slope * sin, slope * cos - y * sin) + slope * (depth - front);
+	const reach = (x, y, room, travel) => Math.max(past(x, y, (room - travel) / distance), past(x, y, (room + travel) / distance));
 	for (let pass = 0; pass < 6; pass++) {
-		let left = Infinity, right = -Infinity, low = Infinity, high = -Infinity, back = Infinity, fore = -Infinity;
-		for (const point of corners) {
-			const { x, y, z } = corner.copy(point).applyAxisAngle(sideways, tilt);
-			const depth = (front - z) / distance;
-			const wide = across * depth - viewerTravel.x * Math.abs(depth);
-			const tall = upward * depth - viewerTravel.y * Math.abs(depth);
-			left = Math.min(left, x + wide);
-			right = Math.max(right, x - wide);
-			low = Math.min(low, y + tall);
-			high = Math.max(high, y - tall);
-			back = Math.min(back, z);
-			fore = Math.max(fore, z);
-		}
-		units = Math.max((right - left) / across, (high - low) / upward) * .5;
-		side = (left + right) * .5 - units * halfWidth * aside;
-		middle = (low + high) * .5 - units * (sill + halfHeight * (1 + rise));
-		front = (back + fore) * .5 - units * heroLead;
+		wide = [1, -1].map(way => reach(way, 0, across, viewerTravel.x));
+		tall = [1, -1].map(way => reach(0, way, upward, viewerTravel.y));
+		units = larger((wide[0] + wide[1]) / across, (tall[0] + tall[1]) / upward) * .5;
+		front = depth - units * heroLead;
 	}
 	out.tilt = tilt;
 	out.hero = hero;
 	out.units = units;
-	out.centre.set(side, middle, front).applyAxisAngle(sideways, -tilt);
+	out.centre.set(
+		middle.x + (wide[0] - wide[1]) * .5 - units * halfWidth * aside,
+		height + (tall[0] - tall[1]) * .5 - units * (sill + halfHeight * (1 + rise)),
+		front,
+	).applyAxisAngle(sideways, -tilt);
 	return out;
 }
 
@@ -579,7 +591,7 @@ export function createProjection() {
 	const bounds = new PortraitBounds();
 	const neutral = new Vector3();
 	const stage = { centre: new Vector3(), turn: 0, tilt: 0, hero: 0, units: 1 };
-	const inner = { centre: new Vector3(), corner: new Vector3(), tilt: 0, units: 1 };
+	const inner = { centre: new Vector3(), tilt: 0, units: 1 };
 	const studio = defaultEye();
 	const plate = new Float64Array(8), base = new Float64Array(8);
 	let passes = [];

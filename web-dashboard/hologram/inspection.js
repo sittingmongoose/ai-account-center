@@ -182,6 +182,7 @@ export function locationView(rig) {
     if (bounds.isEmpty()) return;
     if (stationRise) for (const [angle,level] of [['pitch',windowPitch],['tilt',tilts.close]])
       windowFrame[angle]=THREE.MathUtils.lerp(level,tilts.steepest,stationRise(bounds,windowTurn,level,tilts.steepest));
+    windowFrame.swing=rig.phase.swing;
     root.position.x=0;
     if (!rig.phase.fitHours) root.position.z=26;
     root.updateWorldMatrix(true,false);
