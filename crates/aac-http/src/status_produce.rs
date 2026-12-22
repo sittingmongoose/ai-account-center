@@ -18,6 +18,7 @@ use aac_status::produce::answered::{ResolvedWaits, resolved_card_waits};
 use aac_status::produce::answers_feed::AnswersFeed;
 use aac_status::produce::browsers::{self, BrowserMachine};
 use aac_status::produce::facts::ZoneFacts;
+use aac_status::produce::graphics::GraphicsCard;
 use aac_status::produce::machines::{self as machines_produce, HostOs, Platform, Sample};
 use aac_status::produce::pinned_input;
 use aac_status::produce::simlock::{self, Status as SimlockStatus};
@@ -119,8 +120,18 @@ type MachineProbeOverride = Arc<
 #[cfg(test)]
 type MachineShareWriteHook = Arc<dyn Fn() + Send + Sync>;
 
+struct MachineReadings {
+    samples: BTreeMap<String, Collected<Sample>>,
+    graphics: BTreeMap<String, GraphicsReading>,
+}
+
+struct GraphicsReading {
+    cards: Vec<GraphicsCard>,
+    read_at: i64,
+}
+
 struct MachineShareWrite {
-    machines: BTreeMap<String, Collected<Sample>>,
+    readings: MachineReadings,
     now: i64,
 }
 
@@ -617,7 +628,7 @@ impl Produce {
 
     fn request_machines_share_write(
         self: &Arc<Self>,
-        machines: BTreeMap<String, Collected<Sample>>,
+        readings: MachineReadings,
         now: i64,
     ) {
         let generation = {
@@ -625,7 +636,7 @@ impl Produce {
                 .machine_share_queue
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
-            queue.pending = Some(MachineShareWrite { machines, now });
+            queue.pending = Some(MachineShareWrite { readings, now });
             if queue.running {
                 None
             } else {
@@ -665,7 +676,7 @@ impl Produce {
                     }
                 }
             };
-            publish_machines(&self.ccs_dir, &write.machines, write.now);
+            publish_machines(&self.ccs_dir, &write.readings, write.now);
             #[cfg(test)]
             {
                 let hook = self
@@ -1104,7 +1115,7 @@ impl Produce {
             .await;
         let mut outcomes: HashMap<String, Result<Sample, String>> = finished.into_iter().collect();
         let now_i64 = clamp_i64(now);
-        let machines = {
+        let readings = {
             let mut state = self.state();
             for machine in machine_ids {
                 let result = outcomes
@@ -1121,10 +1132,13 @@ impl Produce {
             }
             state.sources_dirty = true;
             state.sources_gen = state.sources_gen.wrapping_add(1);
-            state.machines.clone()
+            MachineReadings {
+                samples: state.machines.clone(),
+                graphics: graphics_readings(state.browsers.data.as_deref().unwrap_or_default()),
+            }
         };
         drop(guard);
-        self.request_machines_share_write(machines, now_i64);
+        self.request_machines_share_write(readings, now_i64);
         self.trigger_publish();
     }
 
@@ -1889,7 +1903,69 @@ impl Produce {
     }
 }
 
-fn publish_machines(ccs_dir: &Path, machines: &BTreeMap<String, Collected<Sample>>, now: i64) {
+fn graphics_readings(browsers: &[BrowserMachine]) -> BTreeMap<String, GraphicsReading> {
+    browsers
+        .iter()
+        .filter_map(|row| {
+            Some((
+                row.machine.clone(),
+                GraphicsReading {
+                    cards: row.graphics.clone()?,
+                    read_at: row.read_at.flatten()?,
+                },
+            ))
+        })
+        .collect()
+}
+
+fn graphics_json(reading: &GraphicsReading, now: i64) -> Json {
+    let stale = past_the_stale_limit(reading.read_at, now);
+    reading
+        .cards
+        .iter()
+        .map(|card| {
+            json!({
+                "name": card.name.as_deref().map(ascii_text),
+                "busyPercent": card.busy_percent,
+                "memoryFreeBytes": card.memory_free_bytes,
+                "memoryTotalBytes": card.memory_total_bytes,
+                "temperatureC": card.temperature_c,
+                "readAt": iso_at(reading.read_at),
+                "stale": stale,
+            })
+        })
+        .collect()
+}
+
+fn graphics_words(card: &GraphicsCard, read_at: i64, now: i64) -> String {
+    let mut words = format!(
+        "GPU {}",
+        card.name.as_deref().map_or_else(|| "?".to_owned(), ascii_text)
+    );
+    match card.busy_percent {
+        Some(busy) => words.push_str(&format!(" {busy}% busy")),
+        None => words.push_str(" busy not reported"),
+    }
+    if let (Some(free), Some(total)) = (card.memory_free_bytes, card.memory_total_bytes) {
+        words.push_str(&format!(
+            ", {:.1} GiB free of {:.1} GiB",
+            free as f64 / GIB,
+            total as f64 / GIB
+        ));
+    }
+    if let Some(degrees) = card.temperature_c {
+        words.push_str(&format!(", {degrees} C"));
+    }
+    if past_the_stale_limit(read_at, now) {
+        words.push_str(&format!(
+            " (STALE: read {} ago)",
+            age_words(now.saturating_sub(read_at))
+        ));
+    }
+    words
+}
+
+fn publish_machines(ccs_dir: &Path, readings: &MachineReadings, now: i64) {
     let Some(settings) = crate::registered::snapshot_settings(ccs_dir) else {
         return;
     };
@@ -1897,7 +1973,7 @@ fn publish_machines(ccs_dir: &Path, machines: &BTreeMap<String, Collected<Sample
     if !directory.is_dir() {
         return;
     }
-    let (json_text, markdown) = machines_files(machines, now);
+    let (json_text, markdown) = machines_files(readings, now);
     let _ = aac_files::share::write_atomically(&directory, MACHINES_JSON, &json_text, 0o644);
     let _ = aac_files::share::write_atomically(&directory, MACHINES_MARKDOWN, &markdown, 0o644);
 }
@@ -1926,9 +2002,13 @@ struct MetricAge {
     words: String,
 }
 
+fn past_the_stale_limit(read_at: i64, now: i64) -> bool {
+    now.saturating_sub(read_at) > MACHINES_STALE_AFTER_MS
+}
+
 fn metric_age(row_read_at: Option<i64>, metric_read_at: Option<i64>, now: i64) -> MetricAge {
     let read_at = metric_read_at.or(row_read_at);
-    let stale = read_at.is_none_or(|at| now.saturating_sub(at) > MACHINES_STALE_AFTER_MS);
+    let stale = read_at.is_none_or(|at| past_the_stale_limit(at, now));
     let words = match (read_at, row_read_at) {
         (Some(at), Some(row)) if at < row => {
             let age = age_words(now.saturating_sub(at));
@@ -1956,7 +2036,8 @@ fn age_words(ms: i64) -> String {
     }
 }
 
-fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (String, String) {
+fn machines_files(readings: &MachineReadings, now: i64) -> (String, String) {
+    let machines = &readings.samples;
     let labels: BTreeMap<&str, &str> = aac_status::computers::machine_labels()
         .into_iter()
         .collect();
@@ -1974,7 +2055,7 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
         "# AI Account Center machines".to_owned(),
         String::new(),
         format!(
-            "Snapshot {} {} UTC. AI Account Center reads CPU, memory and disk on every machine about every minute; a machine read more than {} minutes ago is marked STALE and its numbers are old. Machine-readable: machines.json, or run aac-usage machines.",
+            "Snapshot {} {} UTC. AI Account Center reads CPU, memory, disk and NVIDIA graphics cards on every machine about every minute; a machine read more than {} minutes ago is marked STALE and its numbers are old. Machine-readable: machines.json, or run aac-usage machines.",
             &stamp[..10],
             &stamp[11..16],
             MACHINES_STALE_AFTER_MS / 60_000
@@ -1985,10 +2066,11 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
     for id in &ids {
         let label = ascii_text(labels.get(id.as_str()).copied().unwrap_or(id.as_str()));
         let held = machines.get(id);
+        let graphics = readings.graphics.get(id);
         let id = ascii_text(id);
         let sample = held.and_then(|collected| collected.data.as_ref());
         let read_at = held.and_then(|collected| collected.as_of);
-        let stale = read_at.is_none_or(|at| now.saturating_sub(at) > MACHINES_STALE_AFTER_MS);
+        let stale = read_at.is_none_or(|at| past_the_stale_limit(at, now));
         let mut problems: Vec<String> = Vec::new();
         if let Some(error) = held.and_then(|collected| collected.error.as_ref()) {
             problems.push(ascii_text(&error.reason));
@@ -2035,6 +2117,7 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
                 "readAt": disk_age.read_at.map(iso_at),
                 "stale": disk_age.stale,
             })),
+            "gpus": graphics.map(|reading| graphics_json(reading, now)),
             "problems": problems,
         }));
         let mut parts = Vec::new();
@@ -2067,6 +2150,14 @@ fn machines_files(machines: &BTreeMap<String, Collected<Sample>>, now: i64) -> (
                     disk_age.words
                 ));
             }
+        }
+        if let Some(reading) = graphics {
+            parts.extend(
+                reading
+                    .cards
+                    .iter()
+                    .map(|card| graphics_words(card, reading.read_at, now)),
+            );
         }
         let when = match read_at {
             Some(at) if stale => format!("STALE: read {} ago", age_words(now.saturating_sub(at))),
@@ -4862,6 +4953,131 @@ mod pins_tests {
         assert_eq!(local_pins_res.merged[0].machine, "vm");
     }
 
+    fn samples_only(samples: BTreeMap<String, Collected<Sample>>) -> MachineReadings {
+        MachineReadings {
+            samples,
+            graphics: BTreeMap::new(),
+        }
+    }
+
+    fn graphics_reading(answer: &str, read_at: i64) -> GraphicsReading {
+        GraphicsReading {
+            cards: aac_status::produce::graphics::parse_cards(answer).unwrap(),
+            read_at,
+        }
+    }
+
+    #[test]
+    fn machines_files_show_every_graphics_card_with_its_age_and_never_invent_a_number() {
+        let now = 1_796_700_000_000_i64;
+        let readings = MachineReadings {
+            samples: BTreeMap::new(),
+            graphics: BTreeMap::from([
+                (
+                    "windows".to_owned(),
+                    graphics_reading(
+                        "NVIDIA GeForce RTX 3090, 0, 24576, 22229, 34\nCaf\u{e9} Card, [N/A], [N/A], [N/A], [N/A]\n",
+                        now - 30_000,
+                    ),
+                ),
+                (
+                    "vm".to_owned(),
+                    graphics_reading("Quadro P1000, 3, 4096, 3412, 44\n", now - 600_000),
+                ),
+                ("nas1".to_owned(), graphics_reading("", now - 30_000)),
+            ]),
+        };
+        let (json_text, markdown) = machines_files(&readings, now);
+        let doc: Json = serde_json::from_str(&json_text).unwrap();
+        let rows = doc["machines"].as_array().unwrap();
+        let gpus = |id: &str| {
+            rows.iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+                .get("gpus")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(
+            gpus("windows"),
+            json!([
+                {
+                    "name": "NVIDIA GeForce RTX 3090",
+                    "busyPercent": 0,
+                    "memoryFreeBytes": 23_308_795_904_u64,
+                    "memoryTotalBytes": 25_769_803_776_u64,
+                    "temperatureC": 34,
+                    "readAt": iso_at(now - 30_000),
+                    "stale": false,
+                },
+                {
+                    "name": "Caf? Card",
+                    "busyPercent": null,
+                    "memoryFreeBytes": null,
+                    "memoryTotalBytes": null,
+                    "temperatureC": null,
+                    "readAt": iso_at(now - 30_000),
+                    "stale": false,
+                },
+            ])
+        );
+        assert_eq!(gpus("vm")[0]["stale"], true);
+        assert_eq!(gpus("vm")[0]["readAt"], iso_at(now - 600_000));
+        assert_eq!(gpus("nas1"), json!([]));
+        assert_eq!(gpus("mac"), Json::Null);
+        assert!(markdown.contains("GPU NVIDIA GeForce RTX 3090 0% busy, 21.7 GiB free of 24.0 GiB, 34 C; GPU Caf? Card busy not reported; not read yet"), "{markdown}");
+        assert!(markdown.contains("GPU Quadro P1000 3% busy, 3.3 GiB free of 4.0 GiB, 44 C (STALE: read 10m ago)"), "{markdown}");
+        assert!(json_text.is_ascii() && markdown.is_ascii());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_cards_the_browser_pass_read_reach_the_shared_computers_file_with_their_own_age() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        let share = configure_share(&produce, &root);
+        set_probe(&produce, fast_probe());
+        let read_at = clamp_i64(now_ms()) - 40_000;
+        let raw = json!({"rows": [
+            {"machine": {"name": "vm"}, "state": {
+                "gpu_util": 3,
+                "graphics": aac_status::produce::graphics::parse_cards("Quadro P1000, 3, 4096, 3412, 44"),
+            }},
+            {"machine": {"name": "nas1"}, "state": {"gpu_util": null, "graphics": null}},
+        ]});
+        let rows = browsers::parse_slots_with_workers(&raw, None).unwrap();
+        let first = browsers::merge_rows(None, rows, read_at);
+        let failed = browsers::parse_slots_with_workers(
+            &json!({"rows": [{"machine": {"name": "vm"}, "state": {"error": "no answer"}}]}),
+            None,
+        )
+        .unwrap();
+        let kept = browsers::merge_rows(Some(&first), failed, read_at + 30_000);
+        produce.state().browsers = Collected::succeeded(
+            kept.into_iter().chain(first.into_iter().skip(1)).collect(),
+            read_at + 30_000,
+        );
+        produce.collect_machines_running().await;
+        let machines_file = share.join("machines.json");
+        wait_for_message(|| machines_file.is_file(), "machines.json was not published").await;
+        let doc: Json =
+            serde_json::from_str(&std::fs::read_to_string(&machines_file).unwrap()).unwrap();
+        let row = |id: &str| {
+            doc["machines"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(row("vm")["gpus"][0]["name"], "Quadro P1000");
+        assert_eq!(row("vm")["gpus"][0]["busyPercent"], 3);
+        assert_eq!(row("vm")["gpus"][0]["memoryFreeBytes"], 3_577_741_312_u64);
+        assert_eq!(row("vm")["gpus"][0]["readAt"], iso_at(read_at));
+        assert_eq!(row("vm")["gpus"][0]["stale"], false);
+        assert!(row("vm")["cpu"]["busyPercent"].is_number());
+        assert!(row("nas1").get("gpus").is_some_and(Json::is_null));
+    }
+
     #[test]
     fn machines_files_show_every_machine_with_its_levels_and_age() {
         let now = 1_796_700_000_000_i64;
@@ -4893,7 +5109,7 @@ mod pins_tests {
                 false,
             ),
         );
-        let (json_text, markdown) = machines_files(&machines, now);
+        let (json_text, markdown) = machines_files(&samples_only(machines), now);
         let doc: Json = serde_json::from_str(&json_text).unwrap();
         let rows = doc["machines"].as_array().unwrap();
         assert_eq!(rows.len(), aac_status::computers::machine_ids().len());
@@ -5011,7 +5227,7 @@ mod pins_tests {
                 now - 20_000,
             ),
         );
-        let (json_text, markdown) = machines_files(&machines, now);
+        let (json_text, markdown) = machines_files(&samples_only(machines), now);
         assert!(json_text.is_ascii(), "{json_text}");
         assert!(markdown.is_ascii(), "{markdown}");
         assert!(!json_text.contains("review-fixture-user"), "{json_text}");
@@ -5108,7 +5324,7 @@ mod pins_tests {
         }
         let mut machines = BTreeMap::new();
         machines.insert("nas1".to_owned(), failed);
-        let (json_text, markdown) = machines_files(&machines, now);
+        let (json_text, markdown) = machines_files(&samples_only(machines), now);
         let doc: Json = serde_json::from_str(&json_text).unwrap();
         let nas1 = doc["machines"]
             .as_array()

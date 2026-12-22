@@ -157,4 +157,47 @@ describe('the aac-usage reader prints plain ASCII', () => {
     expect(rows.find((row) => row.id === 'odroid')?.stale).toBe(false);
     expect(rows.find((row) => row.id === 'odroid')?.disk?.stale).toBe(true);
   }, caseMs);
+
+  it('prints every graphics card, leaves out what the card does not report and marks an old reading', () => {
+    const cards = mkdtempSync(path.join(folder, 'cards-'));
+    const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+    const card = (over: object) => ({
+      name: 'Quadro P1000',
+      busyPercent: 0,
+      memoryFreeBytes: 3 * 1024 ** 3,
+      memoryTotalBytes: 4 * 1024 ** 3,
+      temperatureC: 44,
+      readAt: ago(30_000),
+      stale: false,
+      ...over,
+    });
+    const unknown = { busyPercent: null, memoryFreeBytes: null, memoryTotalBytes: null, temperatureC: null };
+    const row = (id: string, gpus: object[] | null) => ({ id, label: id, readAt: ago(5_000), stale: false, gpus });
+    writeFileSync(
+      path.join(cards, 'machines.json'),
+      JSON.stringify({
+        version: 1,
+        generatedAt: ago(0),
+        readEverySeconds: 60,
+        staleAfterSeconds: 300,
+        machines: [
+          row('vm', [card({}), card({ name: 'RTX 3090', ...unknown })]),
+          row('windows', [card({ readAt: ago(600_000) })]),
+          row('nas1', null),
+          row('odroid', []),
+        ],
+      }),
+    );
+    const text = runReader(['machines', '--dir', cards]).stdout;
+    expect(text).toMatch(
+      /vm {11}gpu Quadro P1000 0% busy, 3\.0\/4\.0 GiB free, 44 C {2}gpu RTX 3090 busy not reported {2}read \d+s ago\n/,
+    );
+    expect(text).toMatch(/windows .*gpu Quadro P1000 0% busy, .*44 C \(STALE: read 10m ago\) {2}read \d+s ago\n/);
+    expect(text).toMatch(/nas1 {9}read \d+s ago\n/);
+    expect(text).toMatch(/odroid {7}read \d+s ago\n/);
+    const rows = JSON.parse(runReader(['machines', '--dir', cards, '--json']).stdout).machines;
+    expect(rows[1].gpus[0].stale).toBe(true);
+    expect(rows[2].gpus).toBeNull();
+    expect(rows[3].gpus).toEqual([]);
+  }, caseMs);
 });

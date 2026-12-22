@@ -567,7 +567,27 @@ def freshen(row, now, stale_after):
                 metric_age = age
             metric["stale"] = bool(metric.get("stale")) or metric_age is None or metric_age > stale_after
             row[key] = metric
+    if isinstance(row.get("gpus"), list):
+        row["gpus"] = [freshen_card(card, now, stale_after) for card in row["gpus"]]
     return row
+
+
+def freshen_card(card, now, stale_after):
+    age = age_of(card.get("readAt"), now)
+    return dict(card, stale=bool(card.get("stale")) or age is None or age > stale_after)
+
+
+def card_words(card, now):
+    words = "gpu %s %s" % (card.get("name") or "?", "busy not reported" if card.get("busyPercent") is None
+                             else "%s%% busy" % card["busyPercent"])
+    if card.get("memoryFreeBytes") is not None and card.get("memoryTotalBytes") is not None:
+        words += ", %s/%s GiB free" % (gib(card["memoryFreeBytes"]), gib(card["memoryTotalBytes"]))
+    if card.get("temperatureC") is not None:
+        words += ", %s C" % card["temperatureC"]
+    if card["stale"]:
+        age = age_of(card.get("readAt"), now)
+        words += " (STALE: read %s)" % ("at an unknown time" if age is None else "%s ago" % span(age))
+    return words
 
 
 def kept(metric, row, now):
@@ -608,6 +628,7 @@ def cmd_machines(args):
         if disk:
             parts.append("disk %s/%s GiB free (%s%% used)%s" % (gib(disk.get("freeBytes")), gib(disk.get("totalBytes")),
                                                                percent(disk.get("usedPercent")), kept(disk, row, now)))
+        parts.extend(card_words(card, now) for card in row.get("gpus") or [])
         age = age_of(row.get("readAt"), now)
         if age is None:
             when = "not read yet"
