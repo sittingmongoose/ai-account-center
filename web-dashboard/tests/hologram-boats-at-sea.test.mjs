@@ -4,6 +4,9 @@ import * as THREE from 'three';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { afloat } from './fixtures/hologram-cutters.mjs';
 import { solidScenery } from './fixtures/hologram-clearance.mjs';
+import { functionSource, program } from './glsl-float.mjs';
+import { foam } from '../hologram/worlds/cutters.js';
+import { routes } from '../hologram/worlds/coast-clock.js';
 import { controlsHidden, keepCalm, laptop } from './fixtures/hologram-flights.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { windowOpening } from '../hologram/projection.js';
@@ -119,6 +122,95 @@ test('The red boat is heard from as far away as it sails',t=>{
     const {z}=red(new THREE.Vector3()).sub(origin.setFromMatrixPosition(root.matrixWorld)).divideScalar(root.getWorldScale(new THREE.Vector3()).x*earshot);
     assert.ok(Math.abs(phase.soundLevels[2]-Math.max(-1,z))<1e-6 && z<-.3,`${phase.soundLevels[2]} and ${z} at ${clock} s, zoom ${progress}, turn ${turn}`);
   }
+});
+
+function sailsOverTheFrame(t,config,seen) {
+  const ends=seaOnTheGlass(t,config,controlsHidden),{scene,show}=lighthouse(t,config,controlsHidden),{halfHeight}=windowOpening(config);
+  const boat=scene.getObjectByName('Island cutters'),mast=Array.from({length:35},(_,i)=>i/4),before=[1,1,1,1];
+  for (const [progress,turn] of [[0,0],[.5,0],[0,40],[0,-40],[1,120]]) {
+    const {toGlass}=ends(progress,turn);
+    show(0,progress,turn);
+    for (let clock=0;clock<lap;clock+=.25) {
+      show(clock,progress,turn);
+      for (const [berth,[,,size]] of routes.entries()) {
+        const place=afloat(boat,berth),line=mast.map(height=>place(new THREE.Vector3(.86*size,height*size,0)).applyMatrix4(toGlass));
+        const rise=({y,z})=>y*config.seat.z/(config.seat.z-z)-halfHeight,over=line.some(point=>point.z>0 && rise(point)>1),first=line.findIndex(({z})=>z>0);
+        const shown=boat.material.uniforms.overFrame?.value.getComponent(berth) ?? 1,moment=`boat ${berth} at ${clock} s on ${config.widthMm} mm, zoom ${progress}, turn ${turn}`;
+        if (over && first>0) {
+          const {y,z}=line[first-1],crossing=y+(line[first].y-y)*z/(z-line[first].z)-halfHeight;
+          if (crossing>0) {
+            seen.loose[berth]++;
+            assert.ok(shown<.004,`${moment}: a piece of sail shows ${crossing.toFixed(1)} mm above the frame's edge without its boat, brightness ${shown.toFixed(2)}`);
+          }
+          if (crossing<-8) {
+            seen.held[berth]++;
+            assert.ok(shown>.99,`${moment}: the sail is dimmed to ${shown.toFixed(2)} although it hangs ${-crossing.toFixed(1)} mm under the frame's edge`);
+          }
+          if (clock) assert.ok(Math.abs(shown-before[berth])<.45,`${moment}: the sail over the frame jumps from ${before[berth].toFixed(2)} to ${shown.toFixed(2)}`);
+        }
+        before[berth]=shown;
+      }
+    }
+  }
+}
+
+test('A sail shows over the frame only while it hangs on its boat',t=>{
+  const seen={loose:[0,0,0,0],held:[0,0,0,0]};
+  for (const [widthMm,heightMm] of Object.values(screens)) sailsOverTheFrame(t,{...laptop,widthMm,heightMm},seen);
+  t.diagnostic(`quarter seconds with the sail over the frame, boat by boat: come loose ${seen.loose.join('/')}, hanging on ${seen.held.join('/')}`);
+  assert.ok(seen.loose[2]>40 && seen.held[2]>40,'the red boat passes behind the frame and in front of it');
+});
+
+test('Only the part of a boat over the frame is dimmed, up to being left out',t=>{
+  const {scene}=lighthouse(t,laptop,controlsHidden),{fragmentShader}=scene.getObjectByName('Island cutters').material;
+  const first=fragmentShader.indexOf('float shown='),last=fragmentShader.indexOf('if(shown<.004) discard;',first);
+  assert.ok(first>0 && last>first && fragmentShader.includes('gl_FragColor=vec4(light*shown,1.);'));
+  const sail=program([`float shownAt(vec4 at){ pane=at; ${fragmentShader.slice(first,last)} return shown; }`],{pane:[0,0,0,0]});
+  for (const depth of [.4,1,90]) for (const [x,y,over] of [[0,0,0],[.99,-.99,0],[-1.01,.2,1],[.3,1.01,1],[1.1,1.1,1]]) for (const share of [0,.3,1]) {
+    assert.ok(Math.abs(sail.call('shownAt',[[x*depth,y*depth,depth,share]])-(over ? share : 1))<1e-6);
+  }
+});
+
+function wakes(scene) {
+  let found;
+  scene.traverse(({material})=>{ found??=material?.uniforms?.cutters?.value; });
+  return found;
+}
+
+test('A turning boat keeps a wake as wide as it is, and the wake follows the way it came',t=>{
+  const {scene,show}=lighthouse(t,laptop,controlsHidden),boat=scene.getObjectByName('Island cutters'),{value:fleetNow}=boat.material.uniforms.fleet,bends=wakes(scene),every=.25,back=8;
+  let followed=0;
+  for (const [progress,turn] of [[0,0],[1,0],[.5,0],[0,40],[1,-40]]) {
+    show(0,progress,turn);
+    const ways=routes.map(()=>[]);
+    for (let clock=0;clock<lap+20;clock+=every) {
+      show(clock,progress,turn);
+      for (const [berth,[,,size]] of routes.entries()) {
+        const {x,y:z,z:course}=fleetNow[berth],{w:bend}=bends[2*berth],moment=`boat ${berth} at ${clock} s, zoom ${progress}, turn ${turn}`,way=ways[berth];
+        const slope=2*Math.sqrt(11*Math.abs(bend)),share=1/Math.hypot(1,slope);
+        assert.ok(share>.35,`${moment}: the wake is squeezed to ${(100*share).toFixed(0)} % of its width`);
+        way.push({x,z,course,at:way.length ? way.at(-1).at+Math.hypot(x-way.at(-1).x,z-way.at(-1).z) : 0});
+        const start=way.findLastIndex(({at})=>at<=way.at(-1).at-back*size);
+        if (start<0 || way.slice(start).some(then=>Math.cos(then.course-course)<Math.cos(.6))) continue;
+        const u=(way[start].x-x)/size,v=(way[start].z-z)/size,aft=-(u*Math.cos(course)+v*Math.sin(course)),aside=v*Math.cos(course)-u*Math.sin(course);
+        followed++;
+        assert.ok(Math.abs(aside-bend*aft*aft)<.18*(5.75+aft),`${moment}: the wake runs ${(aside-bend*aft*aft).toFixed(2)} boat sizes beside the way it came`);
+      }
+    }
+  }
+  t.diagnostic(`${followed} wakes compared with the way the boat came`);
+  assert.ok(followed>4000);
+});
+
+test('A wake ends softly at the side of its strip',()=>{
+  const sea=program([functionSource(foam,'trail')],{northsea:0,seconds:3,daylight:0,wakeEnd:22},{textureGrad:()=>[.5,.5,.5,1]}),water=[.01,.05,.08];
+  const light=(aft,side,bend)=>Math.max(...sea.call('trail',[water,[-aft,side],[0,0],[0,0],bend,5.75+aft]).map((value,i)=>Math.abs(value-water[i])));
+  let brightest=0;
+  for (let aft=0;aft<16;aft+=.25) for (const bend of [.02,.06,.155]) for (const side of [-1,1]) {
+    assert.ok(light(aft,10.95*side,bend*side)<.002,`the wake is cut off at the side, ${aft} behind, bend ${bend}`);
+    for (let at=0;at<8;at+=.5) brightest=Math.max(brightest,light(aft,at*side,bend*side));
+  }
+  assert.ok(brightest>.2);
 });
 
 const fleet=(root,node)=>node.material.uniforms.fleet.value.map(({x,y:z})=>root.localToWorld(new THREE.Vector3(x,0,z)));

@@ -41,6 +41,7 @@ export function glassFrame({ phase, root }) {
   return {
     upright, untouched, cast,
     get across() { return across; },
+    get rim() { return 2 - edge; },
     get wingspan() { return wingspan; },
     settle() {
       const pass = phase.passes?.[0];
@@ -64,6 +65,10 @@ export function glassFrame({ phase, root }) {
       upright.setFromAxisAngle(upward, 2 * atan2(quaternion.y, quaternion.w)).premultiply(root.getWorldQuaternion(turned).invert());
       untouched.copy(swing.setFromAxisAngle(upward, phase.swing ?? 0)).multiply(upright);
       return true;
+    },
+    opening(out) {
+      const { halfWidthMm, nearMm, farMm } = phase.passes[0], border = 2 * halfBorder(phase.config);
+      return out.set(1 - border / halfWidthMm, 1 - 2 * border / (farMm - nearMm));
     },
     seen(side, height, lead, out) {
       return out.set(side, height, 0).applyMatrix4(frame).lerp(seated, lead * across / range);

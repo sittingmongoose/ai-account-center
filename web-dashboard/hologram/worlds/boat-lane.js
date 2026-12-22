@@ -1,11 +1,11 @@
-import { Vector3, Vector4 } from 'three';
+import { MathUtils, Vector2, Vector3, Vector4 } from 'three';
 import { displayWindow } from '../eye.js';
 import { glassFrame, glide } from './frame-flight.js';
 import { highestBy, rooftops } from './rooftops.js';
 
 const { PI, abs, asin, atan2, cos, exp, floor, hypot, max, min, sin, sqrt } = Math;
 const rays = 72, ray = 2 * PI / rays, farthest = 95, dry = .12, girth = 5, hull = .35, veering = 1.2, rounding = 3, blend = 3;
-const turning = 11, mean = 50, lap = 112, start = .797, beside = .95, beam = 4.2, abreast = 6, nearest = 2, widest = 12, ahead = 1.5, midwake = 8, depths = [25, 75];
+const turning = 11, mean = 50, lap = 112, start = .797, beside = .95, beam = 4.2, abreast = 6, nearest = 2, widest = 12, ahead = 1.5, midwake = 8, depths = [25, 75], fading = .08;
 
 const wrapped = i => (i % rays + rays) % rays;
 const easing = away => away < hull ? cos(away) : cos(hull) * exp(hull - away);
@@ -24,7 +24,7 @@ function coastline(kit) {
 }
 
 export function boatLane(kit, boats) {
-  const { phase } = kit, glass = glassFrame(kit), spot = new Vector3(), up = new Vector3(), down = new Vector3(), weights = new Vector4(), here = {}, there = {};
+  const { phase } = kit, glass = glassFrame(kit), opening = new Vector2(1, 1), spot = new Vector3(), up = new Vector3(), down = new Vector3(), weights = new Vector4(), here = {}, there = {};
   const bend = turning / mean, end = PI * turning, seen = new Float32Array(8);
   let coast, water = 0, middle = 0, toward = 0, brink = 0, slack = 0, turn = 0, left = 0, right = 0, straight = 0;
   function away(angle) {
@@ -80,9 +80,11 @@ export function boatLane(kit, boats) {
     slack = middle * cos(brink) + water / hypot(1, veering);
   }
   return {
+    opening,
     settle(turned) {
       if (!displayWindow(phase.config) || !glass.settle()) return false;
       coast ??= coastline(kit);
+      glass.opening(opening);
       turn = turned;
       const radius = phase.leaping ? phase.leaping(glass, up, down) + hypot(up.x - down.x, up.z - down.z) / 2 + abreast : 0, x = (up.x + down.x) / 2, z = (up.z + down.z) / 2;
       const sides = depths.flatMap(depth => {
@@ -107,8 +109,14 @@ export function boatLane(kit, boats) {
     },
     wakeBend(berth, seconds, size, { x, z, course }) {
       place(wayOf(berth, seconds) - midwake * size, there);
-      const u = there.x - x, v = there.z - z, c = cos(course), s = sin(course), aft = u * c + v * s;
-      return size * (v * c - u * s) / max(aft * aft, abs(aft) * size);
+      const u = there.x - x, v = there.z - z, c = cos(course), s = sin(course), aft = u * c + v * s, tightest = size / (turning * (1 + cos(midwake * size / turning)));
+      return MathUtils.clamp(size * (v * c - u * s) / max(aft * aft, size * size), -tightest, tightest);
+    },
+    overFrame(x, z, mast) {
+      const at = height => glass.cast(spot.set(x, height, z)), foot = at(0).z, top = at(mast).z;
+      if (foot >= 0) return 1;
+      if (top <= 0) return 0;
+      return 1 - MathUtils.smoothstep(at(mast * foot / (foot - top)).y, glass.rim - fading, glass.rim);
     },
   };
 }

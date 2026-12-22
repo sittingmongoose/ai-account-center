@@ -3,7 +3,7 @@ import { shaderFloat } from './motion-phase.js';
 import { inTheWay } from './frame-flight.js';
 import { boatLane } from './boat-lane.js';
 
-const farDepth=.1;
+const farDepth=.1,masthead=9,stepped=.86;
 
 export const foam=`
   uniform vec4 cutters[${2*routes.length}];
@@ -22,6 +22,9 @@ export const foam=`
     float wavelet=.5+.5*cos(3.6*gap-seconds*4.77+eddy.b*4.);
     float mist=clamp((wash*(.78+.42*wavelet)+.84*churn)*foam,0.,1.);
     float heel=exp(-abs(side-1.06)*4.)*smoothstep(.44,2.9,gap)*(1.-smoothstep(8.,10.6,gap));
+    float inside=1.-smoothstep(8.,11.,abs(route.y));
+    mist*=inside;
+    heel*=inside;
     vec3 surf=mix(vec3(.27,.67,.91),vec3(.9,.95,1.),daylight);
     vec3 flash=vec3(1.5,.5,.14)*(1.-daylight)*heel*max(.0,.43+2.*rill.g);
     return mix(water,mix(vec3(.008,.059,.081),surf,mist)+flash,clamp(mist+.48*heel,0.,.89));
@@ -46,7 +49,9 @@ const sailVertex=`
   attribute vec2 paint;
   uniform float seconds,farHeight;
   uniform vec3 balance,lantern;
-  uniform vec4 fleet[${routes.length}];
+  uniform vec4 fleet[${routes.length}],overFrame;
+  uniform vec2 opening;
+  varying vec4 pane;
   varying vec2 beamRay;
   varying vec3 cloth,n;
   varying vec3 deck;
@@ -90,14 +95,18 @@ const sailVertex=`
     vec4 world=modelMatrix*vec4(p,1.),center=modelMatrix*vec4(berth.x,0.,berth.y,1.);
     world.z=mix(world.z,center.z,${shaderFloat(1-farDepth)}*berth.w);
     gl_Position=projectionMatrix*viewMatrix*world;
+    pane=vec4(gl_Position.xy/opening,gl_Position.w,overFrame[int(voyage.y)]);
   }
 `;
 
 const sailFragment=`
+  varying vec4 pane;
   varying vec3 cloth,n,deck;
   varying vec2 beamRay;
   uniform float daylight,twilight,sweepAngle,seconds;
   void main(){
+    float shown=max(abs(pane.x),abs(pane.y))>pane.z ? pane.w : 1.;
+    if(shown<.004) discard;
     float type=cloth.x;
     vec3 blue=vec3(.053,.116,.18);
     vec3 sunset=vec3(1.14,.48,.16);
@@ -133,7 +142,7 @@ const sailFragment=`
       float edge=1.-smoothstep(.05,.12,abs(deck.x-.81));
       light+=base*vec3(1.,.46,.13)*(.28+.39*edge)*(1.-daylight);
     }
-    gl_FragColor=vec4(light,1.);
+    gl_FragColor=vec4(light*shown,1.);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
   }
@@ -285,7 +294,7 @@ function ride(){
 export function convoy({Vector3,Vector4},kit) {
   const fleet=routes.map(()=>new Vector4());
   const wakes=routes.flatMap(()=>[new Vector4(),new Vector4()]);
-  const balance=new Vector3();
+  const balance=new Vector3(),overFrame=new Vector4(1,1,1,1);
   const float=ride(),lane=boatLane(kit,routes.length),at={},center={};
   function steer() {
     const time=kit.phase.time.value;
@@ -299,10 +308,13 @@ export function convoy({Vector3,Vector4},kit) {
       const [,radius,size]=route;
       if(turning) {
         const {x,z,course}=lane.sail(i,time,at),arc=lane.wakeBend(i,time,size,at),c=Math.cos(course)/size,s=Math.sin(course)/size;
+        const forward=stepped*size*size;
         fleet[i].set(x,z,course,0);
+        overFrame.setComponent(i,lane.overFrame(x+forward*c,z+forward*s,masthead*size));
         wakes[2*i].set(c,s,-c*x-s*z,arc);
         wakes[2*i+1].set(-s,c,s*x-c*z,0);
       } else {
+        overFrame.setComponent(i,1);
         passage(at,courseAt(time,route)-turn,radius*scale,center,kit.phase.folded);
         const dx=(at.x-e[12])/scale,dz=(at.z-e[14])/scale;
         const x=dx*cos-dz*sin,z=dx*sin+dz*cos,course=at.course+turn;
@@ -319,10 +331,10 @@ export function convoy({Vector3,Vector4},kit) {
     }
   }
   steer();
-  return {fleet,wakes,balance,steer,lane};
+  return {fleet,wakes,balance,overFrame,steer,lane};
 }
 
-const quarters=[-3,1,5],beam=2.4,masthead=9,moment=.8;
+const quarters=[-3,1,5],beam=2.4,moment=.8;
 function courseOf(lane,berth) {
   const [,,size]=routes[berth],at={};
   return (from,to,take)=>{
@@ -334,8 +346,8 @@ function courseOf(lane,berth) {
   };
 }
 
-export function cutters(T,kit,light,mirror,{fleet,balance,steer,lane}) {
-  const sea={lantern:light.lantern,balance:{value:balance},fleet:{value:fleet},farHeight:light.farHeight,daylight:light.daylight,seconds:light.seconds};
+export function cutters(T,kit,light,mirror,{fleet,balance,overFrame,steer,lane}) {
+  const sea={lantern:light.lantern,balance:{value:balance},fleet:{value:fleet},overFrame:{value:overFrame},opening:{value:lane.opening},farHeight:light.farHeight,daylight:light.daylight,seconds:light.seconds};
   const boats=new T.Mesh(T.scenery('cape/cutters',()=>flotilla(T)),new T.ShaderMaterial({
     uniforms:{...sea,twilight:light.twilight,sweepAngle:light.sweepAngle},
     side:T.DoubleSide,vertexShader:sailVertex,fragmentShader:sailFragment,
