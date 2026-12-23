@@ -29,7 +29,10 @@ serving one hologram file as missing, silent or cut short, or slowing the line. 
   failed download leaving the installed copy in charge.
 - `consistent.check.mjs`: opt-in cross-version regressions taking retained, genuine packaged UIs served unmodified by
   `aac-http --public` (their wasm SHA-256 is verified against their manifest):
-  `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`.
+  `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`,
+  including the way back: with `fix1Ui` set to the `dist/ui` of the release that would return, the newer app with a
+  saved scene hands over to it once, on Reload and by itself, and only that release's copy remains,
+  beside the saved scene when that release keeps one.
 - `hologram.check.mjs`: a visitor who never opens the hologram downloads none of it, an opened one plays offline and
   updates fetch only its changed files, neither a faulty hologram file nor a full storage holds up an update, and a
   return to an open scene waits with the update until it is closed.
