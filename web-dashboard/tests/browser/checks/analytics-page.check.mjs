@@ -53,18 +53,26 @@ export async function serveView(t, payloadFor) {
 
 const isView = (url) => new URL(url).pathname === '/api/views/analytics';
 
-const sceneQuestions = (t) => {
-	const asked = [];
+const viewReads = (t) => {
+	const reads = [];
 	t.page.on('request', (request) => {
-		if (isView(request.url())) asked.push(analyticsSceneAsked(request.headers()));
+		if (!isView(request.url())) return;
+		const wants = analyticsSceneAsked(request.headers()) ? 'scene' : 'page';
+		reads.push(new URL(request.url()).searchParams.get('refresh') === 'true' ? `${wants}, refreshed` : wants);
 	});
-	return asked;
+	return reads;
 };
+
+const sceneNumbersKept = (t) =>
+	t.until('the saved copy holds the scene\'s numbers', () => {
+		const kept = JSON.parse(localStorage.getItem('aac.analytics.saved.v1') ?? '{}');
+		return !!kept.views?.['7d']?.view?.spatial;
+	}, null, { timeout: 20000, hard: true });
 
 const sceneCharts = () => !!document.querySelector('.hx[open][data-kind="ribbon"] [data-ui="value"]')?.textContent;
 
-async function stubData(t, { keptDays = 120, gapAll = false } = {}) {
-	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
+async function stubData(t, { keptDays = 120, gapAll = false, refreshIntervalSeconds = DASHBOARD.settings.refreshIntervalSeconds } = {}) {
+	await t.app.stub('/api/accounts/dashboard', { ...DASHBOARD, settings: { ...DASHBOARD.settings, refreshIntervalSeconds } });
 	await serveView(t, (url) => {
 		const range = url.searchParams.get('range') || '7d';
 		const days = url.searchParams.get('from') ? { from: url.searchParams.get('from'), to: url.searchParams.get('to') } : null;
@@ -279,24 +287,26 @@ export const tests = {
 
 	async 'analytics: the scenes\' numbers are asked for only while a scene is open, and kept for one opened offline'(t) {
 		await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
-		await stubData(t);
+		await stubData(t, { refreshIntervalSeconds: 3600 });
 		await t.app.signIn();
-		const asked = sceneQuestions(t);
+		const reads = viewReads(t);
 		const plain = () => window.__aacLastAnalytics?.version === 7 && !window.__aacLastAnalytics.spatial;
 		const close = async () => {
 			await t.page.locator('.hx[open] [data-ui="exit"]').click();
 			await t.page.locator('.hx').waitFor({ state: 'detached' });
 		};
 		await openAnalytics(t);
-		await t.equal('the page\'s first read asks for no scene numbers', asked[0], false);
-		const askedBefore = asked.filter(Boolean).length;
-		await t.page.locator('.holo-entry:visible').click();
-		await t.until('the opened scene draws its charts', sceneCharts, null, { timeout: 15000, hard: true });
-		await t.equal('its one read asked for the numbers', asked.filter(Boolean).length - askedBefore, 1);
-		await close();
-		await t.page.getByRole('button', { name: 'Refresh', exact: true }).click();
-		await t.until('the next refresh leaves the scene numbers out', plain, null, { timeout: 15000, hard: true });
-		await t.equal('and did not ask for them', asked.at(-1), false);
+		await t.equal('the page\'s first read asks for no scene numbers', reads[0], 'page');
+		await sceneNumbersKept(t);
+		for (const [when, wanted] of [['right after the quiet read', []], ['on plain numbers', ['scene']]]) {
+			reads.length = 0;
+			await t.page.locator('.holo-entry:visible').click();
+			await t.until(`a scene opened ${when} draws its charts`, sceneCharts, null, { timeout: 15000, hard: true });
+			await close();
+			await t.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+			await t.until('the next refresh leaves the scene numbers out', plain, null, { timeout: 15000, hard: true });
+			await t.equal(`all reads of a scene opened ${when}, closed and refreshed`, reads.join(' / '), [...wanted, 'page, refreshed'].join(' / '));
+		}
 		await t.page.route(isView, (route) => route.abort('internetdisconnected'));
 		await recordRequestFailures(t, async () => {
 			await t.page.locator('.holo-entry:visible').click();
@@ -310,16 +320,13 @@ export const tests = {
 
 	async 'analytics: a page that never opened a scene draws the scene\'s charts offline'(t) {
 		await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
-		await stubData(t);
+		await stubData(t, { refreshIntervalSeconds: 3600 });
 		await t.app.signIn();
-		const asked = sceneQuestions(t);
+		const reads = viewReads(t);
 		await openAnalytics(t);
-		await t.equal('the page\'s first read asks for no scene numbers', asked[0], false);
-		await t.until('the saved copy holds the scene\'s numbers', () => {
-			const kept = JSON.parse(localStorage.getItem('aac.analytics.saved.v1') ?? '{}');
-			return !!kept.views?.['7d']?.view?.spatial;
-		}, null, { timeout: 20000, hard: true });
-		await t.equal('one read brought them', asked.filter(Boolean).length, 1);
+		await t.equal('the page\'s first read asks for no scene numbers', reads[0], 'page');
+		await sceneNumbersKept(t);
+		await t.equal('one read brought them', reads.filter((read) => read === 'scene').length, 1);
 		await t.page.route(isView, (route) => route.abort('internetdisconnected'));
 		await recordRequestFailures(t, async () => {
 			await t.goto('/app/analytics?e2e', { settleMs: 0 });

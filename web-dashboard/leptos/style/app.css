@@ -3022,7 +3022,7 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
   :root[data-chrome='desk'] .holo-entry { width: auto; display: flex; padding-inline: 10px; gap: 7px; }
   :root[data-chrome='desk'] .holo-entry span { display: block; font-size: 13px; font-weight: 620; font-variation-settings: 'wght' 620; white-space: nowrap; }
 }
-body:has(.hx[open]) { overflow: hidden; }
+body:has(.hx[open]) { overflow: hidden; padding-right: var(--hx-scrollbar, 0px); }
 dialog.hx { --hx-inset: clamp(8px, 1.6vmin, 18px); --hx-gap: 8px;
   position: fixed; inset: var(--hx-top, 0px) 0 auto; margin: 0; padding: 0; width: 100dvw; max-width: none; height: var(--hx-h, 100dvh);
   max-height: none; border: 0; background: var(--bg); color: var(--ink); overflow: hidden; overscroll-behavior: none; text-align: left; }
