@@ -1676,9 +1676,10 @@ fn rootless_install_block_refuses_linked_folder_above_missing_middle() {
         .prefix("aac-ar43-rootless-")
         .tempdir()
         .expect("valid offline reader fixture");
-    let native_elsewhere = root.path().join("native-elsewhere");
+    let base = std::fs::canonicalize(root.path()).expect("valid offline reader fixture");
+    let native_elsewhere = base.join("native-elsewhere");
     std::fs::create_dir_all(&native_elsewhere).expect("valid offline reader fixture");
-    let native_linked = root.path().join("native-linked");
+    let native_linked = base.join("native-linked");
     std::os::unix::fs::symlink(&native_elsewhere, &native_linked)
         .expect("valid offline reader fixture");
     let error = aac_snapshot::reader::rules::install_block(
@@ -1689,7 +1690,7 @@ fn rootless_install_block_refuses_linked_folder_above_missing_middle() {
     .expect_err("linked folder above a missing middle is refused without a root");
     assert!(error.contains("is a link"), "{error}");
     assert!(!native_elsewhere.join("missing").exists(), "{error}");
-    let native_plain = root.path().join("native-plain/missing/rules.md");
+    let native_plain = base.join("native-plain/missing/rules.md");
     assert_eq!(
         aac_snapshot::reader::rules::install_block(&native_plain, "new rules\n", None)
             .expect("valid rootless path updates"),
@@ -1701,9 +1702,9 @@ fn rootless_install_block_refuses_linked_folder_above_missing_middle() {
     );
     let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/agent-usage/aac-usage");
-    let portable_elsewhere = root.path().join("portable-elsewhere");
+    let portable_elsewhere = base.join("portable-elsewhere");
     std::fs::create_dir_all(&portable_elsewhere).expect("valid offline reader fixture");
-    let portable_linked = root.path().join("portable-linked");
+    let portable_linked = base.join("portable-linked");
     std::os::unix::fs::symlink(&portable_elsewhere, &portable_linked)
         .expect("valid offline reader fixture");
     let script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\ntry:\n print(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3],None,None))\nexcept ValueError as e:\n print('error:'+str(e))\n";
@@ -1728,7 +1729,7 @@ fn rootless_install_block_refuses_linked_folder_above_missing_middle() {
         !portable_elsewhere.join("missing").exists(),
         "{portable_out}"
     );
-    let portable_plain = root.path().join("portable-plain/missing/rules.md");
+    let portable_plain = base.join("portable-plain/missing/rules.md");
     assert_eq!(run(&portable_plain), "updated");
     assert_eq!(
         std::fs::read_to_string(&portable_plain).expect("valid offline reader fixture"),
