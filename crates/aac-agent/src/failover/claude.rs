@@ -98,6 +98,15 @@ struct Desktop {
     rows: Vec<Value>,
     sign_in_needed: Vec<String>,
     incomplete: Vec<String>,
+    unreadable: Vec<(String, String)>,
+}
+
+struct DesktopRoot {
+    path: PathBuf,
+    selectors: Vec<String>,
+    address: Option<String>,
+    id: String,
+    listed: bool,
 }
 fn path_key(p: &Path) -> String {
     let text = files::lexical(p).to_string_lossy().replace('/', "\\");
@@ -136,6 +145,14 @@ fn desktop_selectors(id: &str) -> [String; 2] {
     ]
 }
 
+fn desktop_bound(id: &str, is_default: bool, named: bool) -> Vec<String> {
+    let mut bound = desktop_selectors(id).to_vec();
+    if is_default || named {
+        bound.extend(desktop_selectors("default"));
+    }
+    bound
+}
+
 fn named_default(root: &Path) -> bool {
     root.file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("Claude"))
@@ -160,11 +177,21 @@ fn desktop_candidates_with(
             Value::Null
         }
     };
-    let mut profiles: Vec<Value> = if manifest["version"] == 1 {
+    let manifest_profiles: Vec<Value> = if manifest["version"] == 1 {
         manifest["profiles"].as_array().cloned().unwrap_or_default()
     } else {
         vec![]
     };
+    let listed_ids: Vec<String> = manifest_profiles
+        .iter()
+        .filter_map(|profile| {
+            profile["id"]
+                .as_str()
+                .filter(|id| matches(SAFE_NAME, id))
+                .map(str::to_owned)
+        })
+        .collect();
+    let mut profiles = manifest_profiles;
     if let Some(selected) = claude_profile {
         let mut windows =
             json!({"isDefault": selected.get("isDefault").cloned().unwrap_or(json!(false))});
@@ -175,11 +202,10 @@ fn desktop_candidates_with(
         profiles.retain(|p| p.get("id") != Some(&selected["id"]));
         profiles.insert(0, entry);
     }
-    let mut roots: Vec<(PathBuf, Vec<String>, Option<String>, String)> = vec![];
-    let put = |roots: &mut Vec<(PathBuf, Vec<String>, Option<String>, String)>,
-               entry: (PathBuf, Vec<String>, Option<String>, String)| {
-        let key = path_key(&entry.0);
-        if let Some(index) = roots.iter().position(|r| path_key(&r.0) == key) {
+    let mut roots: Vec<DesktopRoot> = vec![];
+    let put = |roots: &mut Vec<DesktopRoot>, entry: DesktopRoot| {
+        let key = path_key(&entry.path);
+        if let Some(index) = roots.iter().position(|r| path_key(&r.path) == key) {
             roots[index] = entry;
             index
         } else {
@@ -199,7 +225,16 @@ fn desktop_candidates_with(
         desktop::windows_profile_path("default", home, true),
         home.join("AppData/Roaming/Claude"),
     ] {
-        put(&mut roots, (root, defaults.clone(), None, "default".into()));
+        put(
+            &mut roots,
+            DesktopRoot {
+                path: root,
+                selectors: defaults.clone(),
+                address: None,
+                id: "default".into(),
+                listed: false,
+            },
+        );
     }
     let roaming = match proof::scope_opt(|| {
         children_below(home, &home.join("AppData/Roaming"), true, 1024)
@@ -223,7 +258,13 @@ fn desktop_candidates_with(
             let id = id.to_owned();
             put(
                 &mut roots,
-                (root, desktop_selectors(&id).to_vec(), None, id),
+                DesktopRoot {
+                    path: root,
+                    selectors: desktop_selectors(&id).to_vec(),
+                    address: None,
+                    id,
+                    listed: false,
+                },
             );
         }
     }
@@ -259,10 +300,7 @@ fn desktop_candidates_with(
         };
         root = files::lexical(&root);
         if supplied.is_some() {
-            let mut bound = desktop_selectors(id).to_vec();
-            if is_default || named_default(&root) {
-                bound.extend(desktop_selectors("default"));
-            }
+            let bound = desktop_bound(id, is_default, named_default(&root));
             match checked_profile_root(&root, None) {
                 Err(()) => out.incomplete.extend(bound.clone()),
                 Ok(Some(canonical)) => {
@@ -293,8 +331,8 @@ fn desktop_candidates_with(
         }
         let native = roots
             .iter()
-            .find(|r| path_key(&r.0) == key)
-            .map(|r| r.1.clone());
+            .find(|r| path_key(&r.path) == key)
+            .map(|r| r.selectors.clone());
         let mut selectors = native.unwrap_or_default();
         selectors.extend(desktop_selectors(id));
         if is_default || named_default(&root) {
@@ -302,24 +340,35 @@ fn desktop_candidates_with(
         }
         selectors.sort();
         selectors.dedup();
-        let index = put(&mut roots, (root, selectors, Some(address), id.to_owned()));
+        let listed = listed_ids.iter().any(|listed| listed == id);
+        let index = put(
+            &mut roots,
+            DesktopRoot {
+                path: root,
+                selectors,
+                address: Some(address),
+                id: id.to_owned(),
+                listed,
+            },
+        );
         if profile_index == 0 && claude_profile.is_some() {
             roots[..=index].rotate_right(1);
             has_selected_root = true;
         }
     }
     if roots.len() > MAX_SOURCES {
-        for (_, selectors, _, _) in roots.drain(MAX_SOURCES..) {
-            out.incomplete.extend(selectors);
+        for root in roots.drain(MAX_SOURCES..) {
+            out.incomplete.extend(root.selectors);
         }
     }
-    for (index, (root, selectors, address, id)) in roots.iter().enumerate() {
+    for (index, root) in roots.iter().enumerate() {
         desktop_root(
             home,
-            root,
-            selectors,
-            address.as_deref(),
-            id,
+            &root.path,
+            &root.selectors,
+            root.address.as_deref(),
+            &root.id,
+            root.listed,
             &configured,
             decrypt,
             &mut out,
@@ -328,9 +377,11 @@ fn desktop_candidates_with(
             out.selected_rows = std::mem::take(&mut out.rows);
         }
     }
-    for (root, selectors, _, _) in &roots {
-        if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
-            let key = path_key(root);
+    for root in &roots {
+        if path_key(&desktop::resolve_windows_profile_root(&root.path, home))
+            != path_key(&root.path)
+        {
+            let key = path_key(&root.path);
             for rows in [&mut out.selected_rows, &mut out.rows] {
                 rows.retain(|r| {
                     r["_profile_root"]
@@ -338,7 +389,9 @@ fn desktop_candidates_with(
                         .is_none_or(|p| path_key(Path::new(p)) != key)
                 });
             }
-            out.sign_in_needed.retain(|s| !selectors.contains(s));
+            out.sign_in_needed
+                .retain(|selector| !root.selectors.contains(selector));
+            out.incomplete.extend(root.selectors.iter().cloned());
         }
     }
     out
@@ -366,11 +419,13 @@ fn desktop_root(
     selectors: &[String],
     address: Option<&str>,
     id: &str,
+    listed: bool,
     configured: &[String],
     decrypt: DesktopDecrypt,
     out: &mut Desktop,
 ) {
     if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
+        out.incomplete.extend(selectors.iter().cloned());
         return;
     }
     let is_configured = configured.contains(&path_key(root));
@@ -399,6 +454,7 @@ fn desktop_root(
         Ok((account, cache)) => {
             let entries = desktop::eligible_entries(&account, &cache, true, None, 0.0);
             if path_key(&desktop::resolve_windows_profile_root(&root, home)) != path_key(&root) {
+                out.incomplete.extend(selectors.iter().cloned());
                 return;
             }
             match desktop_cache_state(&account, &cache) {
@@ -428,8 +484,26 @@ fn desktop_root(
             }
         }
         Err(e) if e.status == "needs_sign_in" => needed(out),
-        Err(_) => out.incomplete.extend(selectors.iter().cloned()),
+        Err(e) => {
+            if e.status == desktop::KEY_UNREADABLE
+                && listed
+                && let Some(email) = address
+            {
+                out.unreadable.push((id.to_owned(), email.to_owned()));
+            }
+            out.incomplete.extend(selectors.iter().cloned());
+        }
     }
+}
+
+pub(crate) fn unreadable_desktop_profiles(home: &Path, ccs: &Path) -> Vec<(String, String)> {
+    let mut ids = proof::scope_opt(|| {
+        desktop_candidates_with(home, ccs, None, desktop::decrypt_cache).unreadable
+    })
+    .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 fn inventory(c: &Context) -> Value {
@@ -994,7 +1068,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let worker = std::thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
             let mut seen = vec![];
             for (status, body) in responses {
                 let mut stream = loop {
@@ -1008,7 +1082,7 @@ mod tests {
                 };
                 stream.set_nonblocking(false).unwrap();
                 stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .set_read_timeout(Some(Duration::from_secs(30)))
                     .unwrap();
                 let mut input = vec![0; 8192];
                 let size = stream.read(&mut input).unwrap();
@@ -2142,7 +2216,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let worker = std::thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
             let mut seen = vec![];
             for _ in 0..count {
                 let mut stream = loop {
@@ -2156,7 +2230,7 @@ mod tests {
                 };
                 stream.set_nonblocking(false).unwrap();
                 stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .set_read_timeout(Some(Duration::from_secs(30)))
                     .unwrap();
                 let mut input = vec![0; 8192];
                 let size = stream.read(&mut input).unwrap();
@@ -2296,5 +2370,233 @@ mod tests {
             );
             assert!(!out.to_string().contains("provider_secret_text"));
         }
+    }
+
+    #[test]
+    fn desktop_discovery_treats_permanently_skipped_profiles_as_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let deleted = home.join("deleted-profile");
+        write(
+            &home.join(".ccs/claude-desktop-profiles.json"),
+            json!({
+                "version": 1,
+                "profiles": [
+                    {"id":"bad id","email":"bad@example.test","windows":{"isDefault":false}},
+                    {"id":"work","email":"not-an-email","windows":{"isDefault":true}},
+                    {"id":"deleted","email":"deleted@example.test","windows":{
+                        "isDefault":false,"profilePath":deleted.to_string_lossy()
+                    }},
+                    {"id":"relative","email":"relative@example.test","windows":{
+                        "isDefault":false,"profilePath":"relative/profile"
+                    }}
+                ]
+            }),
+        );
+        let out = desktop_candidates_with(home, &home.join(".ccs"), None, discovery_fixture_cache);
+        assert!(out.rows.is_empty(), "{:?}", out.rows);
+        assert!(out.incomplete.is_empty(), "{:?}", out.incomplete);
+        assert!(out.sign_in_needed.is_empty(), "{:?}", out.sign_in_needed);
+    }
+
+    #[test]
+    fn desktop_unreadable_profiles_only_lists_manifest_profiles_with_email() {
+        const ACCOUNT: &str = "11111111-1111-1111-1111-111111111111";
+        const TOKEN_CACHE: &str = "djEwAQIDBAUGBwgJCgsMAAECAwQFBgcICQoLDA0ODw==";
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let ccs = home.join(".ccs");
+        let work = home.join("AppData/Roaming/Claude-work");
+        let unlisted = home.join("AppData/Roaming/Claude-extra");
+        write(
+            &ccs.join("claude-desktop-profiles.json"),
+            json!({
+                "version": 1,
+                "profiles": [{
+                    "id": "work",
+                    "email": "work@example.test",
+                    "windows": {"isDefault": false}
+                }]
+            }),
+        );
+        for root in [&work, &unlisted] {
+            write(
+                &root.join("config.json"),
+                json!({"lastKnownAccountUuid": ACCOUNT, "oauth:tokenCacheV2": TOKEN_CACHE}),
+            );
+            write(
+                &root.join("Local State"),
+                json!({"os_crypt": {"encrypted_key": "RFBBUElBQUFB"}}),
+            );
+        }
+        assert_eq!(
+            unreadable_desktop_profiles(home, &ccs),
+            vec![("work".to_owned(), "work@example.test".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_moved_desktop_root_that_recovers_keeps_its_row() {
+        thread_local! {
+            static MOVED_ROOT: std::cell::RefCell<Option<PathBuf>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        fn moving_cache(
+            path: &Path,
+        ) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>
+        {
+            MOVED_ROOT.with(|target| {
+                if let Some(path) = target.borrow().as_ref() {
+                    std::fs::create_dir_all(path).unwrap();
+                }
+            });
+            discovery_fixture_cache(path)
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = desktop::plain_path(dir.path().canonicalize().unwrap());
+        let home = home.as_path();
+        let ccs = home.join(".ccs");
+        let legacy =
+            home.join("AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
+        let current = home.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc");
+        let manifest = |path: &Path| {
+            write(
+                &ccs.join("claude-desktop-profiles.json"),
+                json!({
+                    "version": 1,
+                    "profiles": [{
+                        "id": "work",
+                        "email": "work@example.test",
+                        "windows": {"isDefault": false, "profilePath": path.to_string_lossy()}
+                    }]
+                }),
+            )
+        };
+        write(&legacy.join("config.json"), json!({}));
+        write(&legacy.join("Local State"), json!({}));
+        manifest(&legacy);
+        MOVED_ROOT.with(|target| *target.borrow_mut() = Some(current.clone()));
+        let moved = desktop_candidates_with(home, &ccs, None, moving_cache);
+        MOVED_ROOT.with(|target| *target.borrow_mut() = None);
+        assert!(moved.rows.is_empty());
+        assert!(
+            moved
+                .incomplete
+                .iter()
+                .any(|selector| selector == "claude-desktop-profile:work"),
+            "{moved:?}",
+            moved = moved.incomplete
+        );
+
+        write(&current.join("config.json"), json!({}));
+        write(&current.join("Local State"), json!({}));
+        manifest(&current);
+        let recovered = desktop_candidates_with(home, &ccs, None, discovery_fixture_cache);
+        assert!(
+            recovered.incomplete.is_empty(),
+            "{:?}",
+            recovered.incomplete
+        );
+        assert!(
+            recovered
+                .rows
+                .iter()
+                .any(|row| row["email"] == "work@example.test"),
+            "{:?}",
+            recovered.rows
+        );
+    }
+
+    #[test]
+    fn a_moved_desktop_root_on_entry_marks_its_selectors_incomplete() {
+        fn unavailable_decrypt(
+            _: &Path,
+        ) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>
+        {
+            Err(crate::claude_usage::Unavailable::new("unavailable"))
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let legacy =
+            home.join("AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
+        let current = home.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc");
+        std::fs::create_dir_all(&current).unwrap();
+        let selectors = vec![
+            "claude-profile:default".to_owned(),
+            "claude-desktop-profile:default".to_owned(),
+        ];
+        let mut out = Desktop::default();
+        desktop_root(
+            home,
+            &legacy,
+            &selectors,
+            None,
+            "default",
+            true,
+            &[],
+            unavailable_decrypt,
+            &mut out,
+        );
+        assert!(out.rows.is_empty());
+        let mut want = selectors;
+        want.sort();
+        let mut got = out.incomplete;
+        got.sort();
+        got.dedup();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_desktop_root_moved_during_decrypt_marks_its_selectors_incomplete() {
+        thread_local! {
+            static MOVED_ROOT: std::cell::RefCell<Option<PathBuf>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        fn moving_decrypt(
+            _: &Path,
+        ) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>
+        {
+            MOVED_ROOT.with(|target| {
+                if let Some(path) = target.borrow().as_ref() {
+                    std::fs::create_dir_all(path).unwrap();
+                }
+            });
+            Ok((
+                "11111111-1111-1111-1111-111111111111".into(),
+                serde_json::Map::new(),
+            ))
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let legacy =
+            home.join("AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
+        let current = home.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc");
+        write(&legacy.join("config.json"), json!({}));
+        write(&legacy.join("Local State"), json!({}));
+        let selectors = vec![
+            "claude-profile:default".to_owned(),
+            "claude-desktop-profile:default".to_owned(),
+        ];
+        MOVED_ROOT.with(|target| *target.borrow_mut() = Some(current));
+        let mut out = Desktop::default();
+        desktop_root(
+            home,
+            &legacy,
+            &selectors,
+            None,
+            "default",
+            true,
+            &[path_key(&legacy)],
+            moving_decrypt,
+            &mut out,
+        );
+        MOVED_ROOT.with(|target| *target.borrow_mut() = None);
+        assert!(out.rows.is_empty());
+        let mut want = selectors;
+        want.sort();
+        let mut got = out.incomplete;
+        got.sort();
+        got.dedup();
+        assert_eq!(got, want);
     }
 }

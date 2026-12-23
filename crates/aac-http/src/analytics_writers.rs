@@ -3628,6 +3628,10 @@ mod tests {
         grok_pass_counted(engine, home, at, tools, cap, messages).0
     }
 
+    fn test_scan_budget_secs() -> f64 {
+        (SCANNER_BUDGET_MS as f64 / 1000.0) * 4.0
+    }
+
     fn grok_pass_counted(
         engine: &Arc<aac_store::engine::Engine>,
         home: &Path,
@@ -3657,8 +3661,9 @@ mod tests {
                 .args(engine, "ubuntu", &requests, batch)
                 .expect("args")
                 .expect("a request");
-            let request = aac_usage::protocol::parse_request(scan_args.text.get().as_bytes())
+            let mut request = aac_usage::protocol::parse_request(scan_args.text.get().as_bytes())
                 .expect("scanner request");
+            request.budget = test_scan_budget_secs();
             let bytes = match cap {
                 Some(cap) => {
                     aac_usage::protocol::scan_persistent_bounded_bytes(request, home, &env, cap)

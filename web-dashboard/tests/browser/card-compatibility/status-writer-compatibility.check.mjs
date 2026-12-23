@@ -1,6 +1,7 @@
 import { createHash, verify } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { untilInPage } from '../until-in-page.mjs';
 
 const wait = 12000;
 const card = 'article.q-card';
@@ -83,12 +84,13 @@ async function checkBoundaryAnswer(t, local, control, expectedLabel) {
   await t.page.locator('.q-send .primary').click({ timeout: wait });
   await t.page.locator('.review .q-send .primary').click({ timeout: wait });
   await t.page.locator('.sent .ok').filter({ hasText: /Sent 1 at/ }).waitFor({ timeout: wait });
-  await t.page.waitForFunction(async (cardId) => {
+  await untilInPage(t, 'the sent answer appears in the Status read', async (cardId) => {
     const read = async (url) => (await fetch(url, { signal: AbortSignal.timeout(10000), cache: 'no-store' })).json();
     const status = await read('/api/status');
-    return status.cards.answered.some((row) => row.card.id === cardId) &&
-      !status.cards.open.some((row) => row.id === cardId);
-  }, id(local), { timeout: 30000, polling: 300 });
+    const answered = status.cards.answered.some((row) => row.card.id === cardId);
+    const open = status.cards.open.some((row) => row.id === cardId);
+    return { met: answered && !open, answered, open };
+  }, id(local), { timeout: 30000, hard: true });
 
   const dir = path.join(t.state.reports, 'v1');
   const answerDir = path.join(dir, 'answers');

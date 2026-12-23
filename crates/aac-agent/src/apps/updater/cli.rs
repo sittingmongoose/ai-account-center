@@ -359,7 +359,7 @@ fn stray_location(host: &Host, path: &Path, resolved: &Path) -> &'static str {
     }
 }
 
-async fn stray_version(cx: &Context, path: &Path, resolved: &Path) -> Option<String> {
+pub(super) async fn stray_version(cx: &Context, path: &Path, resolved: &Path) -> Option<String> {
     if resolved.file_name().is_some_and(|name| name == "codex.js")
         && let Some(bin) = resolved.parent()
         && bin.file_name().is_some_and(|name| name == "bin")
@@ -391,7 +391,7 @@ fn effective_folders(host: &Host) -> Vec<PathBuf> {
     unique(folders)
 }
 
-async fn strays(cx: &Context, found: &[PathBuf], managed: &Path) -> Vec<Value> {
+pub(super) async fn strays(cx: &Context, found: &[PathBuf], managed: &Path) -> Vec<Value> {
     let host = &cx.host;
     let mut seen = std::collections::HashSet::from([real(managed)]);
     let mut copies = Vec::new();
@@ -474,7 +474,7 @@ fn current_block(install: &Installed) -> Option<&'static str> {
     None
 }
 
-fn blocked_current(
+pub(super) fn blocked_current(
     install: &Installed,
     before: Option<&str>,
     attempted: bool,

@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::Instant;
 
 pub fn conversation_id(name: &str) -> Option<String> {
     let stem = name
@@ -197,8 +197,9 @@ pub(super) fn grouping_header(path: &Path, deadline: Option<Instant>) -> Groupin
     };
     let binding = file.metadata().ok().and_then(|meta| {
         let identity = fsx::opened_identity(&file, &meta)?;
-        let settled_change_stamp = fsx::opened_change_time_ns(&file, &meta)
-            .filter(|stamp| now_unix_ns().is_some_and(|now| now.saturating_sub(*stamp) >= BIND_SETTLE_NS));
+        let settled_change_stamp = fsx::opened_change_time_ns(&file, &meta).filter(|stamp| {
+            crate::clock::now_unix_ns().is_some_and(|now| now.saturating_sub(*stamp) >= BIND_SETTLE_NS)
+        });
         Some(HeaderBinding {
             identity,
             settled_change_stamp,
@@ -446,7 +447,7 @@ pub(super) fn read_range_hash(file: &mut File, start: u64, len: u64, collector: 
 pub(crate) fn settled_change_stamp(path: &Path) -> Option<i128> {
     let meta = fsx::metadata(path).ok()?;
     let (_, stamp) = fsx::identity_and_change_stamp(path, &meta)?;
-    (now_unix_ns()?.saturating_sub(stamp) >= BIND_SETTLE_NS).then_some(stamp)
+    (crate::clock::now_unix_ns()?.saturating_sub(stamp) >= BIND_SETTLE_NS).then_some(stamp)
 }
 
 #[cfg(test)]
@@ -455,13 +456,6 @@ pub(super) fn session_key_until(path: &Path, deadline: Option<Instant>) -> Optio
         SessionPeek::Found(id) => Some(file_key_for(&id)),
         SessionPeek::NoHeader | SessionPeek::Unreadable => None,
     }
-}
-
-fn now_unix_ns() -> Option<i128> {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|duration| duration.as_nanos() as i128)
 }
 
 pub(super) fn compute_bind(
@@ -489,7 +483,7 @@ pub(super) fn settled_bind(
     digest: &str,
     midstate: &str,
 ) -> Option<String> {
-    let now_ns = now_unix_ns()?;
+    let now_ns = crate::clock::now_unix_ns()?;
     (now_ns.saturating_sub(stamp.ctime_ns) >= BIND_SETTLE_NS)
         .then(|| compute_bind(stamp, head, tail, end, digest, midstate))
 }

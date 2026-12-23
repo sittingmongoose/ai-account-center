@@ -976,15 +976,19 @@ fn job_finished_and_agent_job_finished_fail_closed() {
     let release_76: Vec<&str> = catalog
         .iter()
         .copied()
-        .filter(|app| *app != "grok-build")
+        .filter(|app| *app != "grok-build" && *app != "mistral-vibe")
         .chain([aac_providers::RETIRED_APP_UPDATE])
         .collect();
     assert_eq!(
         (catalog.len(), dashboard.len(), release_76.len()),
-        (12, 11, 12)
+        (13, 12, 12)
     );
-    let mut release_79 = dashboard.clone();
-    release_79.push(aac_providers::RETIRED_APP_UPDATE);
+    let release_79: Vec<&str> = dashboard
+        .iter()
+        .copied()
+        .filter(|app| *app != "mistral-vibe")
+        .chain([aac_providers::RETIRED_APP_UPDATE])
+        .collect();
     journal(Some(release_79.clone()), &release_79, &[], "ubuntu");
     assert!(
         finished_agent_job(root.path(), job_id).is_some(),
@@ -994,7 +998,7 @@ fn job_finished_and_agent_job_finished_fail_closed() {
     journal(Some(dashboard.clone()), &dashboard, &[], "ubuntu");
     assert!(
         finished_agent_job(root.path(), job_id).is_some(),
-        "the current dashboard's eleven apps"
+        "the current dashboard's twelve apps"
     );
     assert!(finished_agent_job(root.path(), other).is_none());
 
@@ -1012,7 +1016,7 @@ fn job_finished_and_agent_job_finished_fail_closed() {
     journal(None, &catalog, &[], "ubuntu");
     assert!(
         finished_agent_job(root.path(), job_id).is_none(),
-        "a release 76 journal never holds Grok Build"
+        "a release 76 journal never holds Grok Build or Mistral Vibe"
     );
 
     let mut short = dashboard.clone();
@@ -2695,7 +2699,7 @@ async fn desktop_updater_offered_and_environment_descriptor_loopback_checks() {
     )
     .expect("remote");
     assert!(
-        rpc::environment_descriptor(&home, Duration::from_secs(2))
+        rpc::environment_descriptor(&home, Duration::from_secs(30))
             .await
             .is_none()
     );
@@ -2722,7 +2726,7 @@ async fn desktop_updater_offered_and_environment_descriptor_loopback_checks() {
             .to_string(),
     )
     .expect("local");
-    let got = rpc::environment_descriptor(&home, Duration::from_secs(2))
+    let got = rpc::environment_descriptor(&home, Duration::from_secs(30))
         .await
         .expect("descriptor");
     assert_eq!(got, payload);

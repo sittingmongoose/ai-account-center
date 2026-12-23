@@ -1,6 +1,6 @@
 use crate::contract::{self, HOUR_MS, Report};
 use crate::db::{self, Key};
-use crate::engine::{self, DAY_MS, Engine, LogId, Projector, ReplayReadings, begin, now_ms};
+use crate::engine::{self, DAY_MS, Db, Engine, LogId, Projector, ReplayReadings, begin, now_ms};
 use crate::error::Result;
 use crate::event::Event;
 use crate::fail;
@@ -902,7 +902,7 @@ fn recover_complete_coverage(
     Ok(coverage)
 }
 
-fn restore_live_coverage(db: &redb::Database) -> Result<()> {
+fn restore_live_coverage(db: &Db<'_>) -> Result<()> {
     let txn = begin(db)?;
     let mut restored = false;
     {
@@ -994,7 +994,7 @@ impl Projector for ActivityProjector {
     }
     fn before_replay(
         &self,
-        db: &redb::Database,
+        db: &Db<'_>,
         log: LogId,
         event: &Event,
         flush: &mut dyn FnMut() -> Result<()>,
@@ -1008,7 +1008,7 @@ impl Projector for ActivityProjector {
         }
         Ok(())
     }
-    fn finish_replay(&self, db: &redb::Database) -> Result<()> {
+    fn finish_replay(&self, db: &Db<'_>) -> Result<()> {
         replay_readings_messages(db, u64::MAX)?;
         restore_live_coverage(db)
     }
@@ -1092,7 +1092,7 @@ fn readings_messages_due(db: &redb::Database, through_ms: u64) -> Result<bool> {
         .is_some_and(|(_, record)| record.value().0 <= through_ms))
 }
 
-fn replay_readings_messages(db: &redb::Database, through_ms: u64) -> Result<()> {
+fn replay_readings_messages(db: &Db<'_>, through_ms: u64) -> Result<()> {
     while readings_messages_due(db, through_ms)? {
         let txn = begin(db)?;
         {
@@ -2322,7 +2322,7 @@ fn ingest_reports(engine: &Engine, reports: &[Report], verified_scanner: bool) -
     let mut touched = vec![false; prepared.len()];
     let mut closed: Option<u32> = None;
     let mut observations = BTreeMap::new();
-    let mut logs = engine.lock_logs();
+    let mut logs = engine.lock_logs()?;
     for log in [LogId::Readings, LogId::Ledger] {
         observations.clear();
         let (put, del, sess, events) = engine.commit_locked(&mut logs, log, |batch| {
@@ -2964,7 +2964,7 @@ pub fn prune(engine: &Engine, now: u64, retention_days: Option<u64>) -> Result<J
     let cutoff_h = (cutoff / HOUR_MS) as u32;
     let mut removed = 0usize;
     loop {
-        let _logs = engine.lock_logs();
+        let _logs = engine.lock_logs()?;
         let n = engine.with_db(|db| {
             let txn = begin(db)?;
             let mut n = 0usize;
@@ -3833,7 +3833,7 @@ struct ReimportMsgsEv<'a> {
 }
 
 pub fn hour_totals(engine: &Engine, computer: &str, tool: &str, from_h: u32, to_h: u32) -> Result<HourTotals> {
-    engine.with_db(|db| read_hour_totals(db, computer, tool, from_h..=to_h))
+    engine.with_db(|db| read_hour_totals(&**db, computer, tool, from_h..=to_h))
 }
 
 fn read_hour_totals(
@@ -4088,10 +4088,10 @@ pub fn reimport_hours(
 ) -> Result<ReimportResult> {
     let p = prepare_reimport(report, from_h, to_h)?;
     if dry_run {
-        return engine.with_db(|db| reimport_preview(Some(db), &p, from_h, to_h));
+        return engine.with_db(|db| reimport_preview(Some(&**db), &p, from_h, to_h));
     }
-    let mut logs = engine.lock_logs();
-    let mut result = engine.with_db(|db| reimport_preview(Some(db), &p, from_h, to_h))?;
+    let mut logs = engine.lock_logs()?;
+    let mut result = engine.with_db(|db| reimport_preview(Some(&**db), &p, from_h, to_h))?;
     result.dry_run = false;
     if result.messages_added == 0 {
         return Ok(result);

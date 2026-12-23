@@ -427,6 +427,8 @@ fn scan_row(
         .get("error")
         .and_then(Value::as_str)
         .is_some_and(|error| error.contains("keychain"));
+    let desktop_unreadable = row.get("error").and_then(Value::as_str)
+        == Some(aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP);
     let ends = instant(row.get("loggedOutAt")).or_else(|| instant(row.get("refreshExpiresAt")));
     let signed_in = match row.get("state")?.as_str()? {
         "logged_out" => Some(("needs_you", "Signed out")),
@@ -435,6 +437,10 @@ fn scan_row(
             Some((_, at)) if *at - now <= EXPIRING_DAYS * DAY_MS => ("expiring", "Ends soon"),
             _ => ("ok", "Working"),
         }),
+        "unavailable" if desktop_unreadable => Some((
+            "needs_you",
+            aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP,
+        )),
         "unavailable" if keychain => Some(("unknown", "Keychain not readable")),
         _ => None,
     };
@@ -448,8 +454,14 @@ fn scan_row(
         provider_label: "Claude".into(),
         account: email_value(row.get("email")).unwrap_or_else(|| profile.clone()),
         computer: computer_label(&host),
-        tool: format!("Claude Code · {profile}"),
-        location: if settings_unsafe {
+        tool: if desktop_unreadable {
+            "Claude Desktop".into()
+        } else {
+            format!("Claude Code · {profile}")
+        },
+        location: if desktop_unreadable {
+            "Claude desktop app"
+        } else if settings_unsafe {
             "Claude settings"
         } else if keychain {
             "Mac Keychain"
@@ -1920,5 +1932,34 @@ mod tests {
             .expect("a row for the leftover copy");
         assert_eq!(row.health, "needs_you");
         assert_eq!(row.health_text, "Only an older backup here");
+    }
+
+    #[test]
+    fn a_claude_desktop_key_that_cannot_be_read_names_the_computer_and_step() {
+        let sign_in = [json!({
+            "name": "Claude Desktop work",
+            "provider": "claude",
+            "email": "work@example.test",
+            "platform": "windows",
+            "machine": "windows",
+            "state": "unavailable",
+            "fixCommand": "",
+            "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+        })];
+        let view = compose(&[], None, &sign_in, &[], &empty_inventory(), NOW);
+        let row = view
+            .rows
+            .iter()
+            .find(|row| row.tool == "Claude Desktop")
+            .expect("desktop row");
+        assert_eq!(row.computer, "Windows");
+        assert_eq!(row.account, "work@example.test");
+        assert_eq!(row.location, "Claude desktop app");
+        assert_eq!(row.health, "needs_you");
+        assert_eq!(
+            row.health_text,
+            aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+        );
+        assert_eq!(view.counts.needs_you, 1);
     }
 }

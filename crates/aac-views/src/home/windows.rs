@@ -360,12 +360,27 @@ pub(crate) fn clears_text(w: &Win) -> R<String> {
     })
 }
 
-/// view-model.mjs `isMeterWindow`.
-pub fn is_meter(w: &Win) -> bool {
-    !["balance", "extra_usage", "spend"]
+fn is_money(w: &Win) -> bool {
+    ["balance", "extra_usage", "spend"]
         .iter()
         .any(|k| is_str(w.get("kind"), k))
-        && !is_true(w.get("unlimited"))
+}
+
+fn is_off(w: &Win) -> bool {
+    is_false(w.get("enabled"))
+}
+
+fn is_unlimited(w: &Win) -> bool {
+    is_true(w.get("unlimited")) && !is_off(w)
+}
+
+/// view-model.mjs `isMeterWindow`.
+pub fn is_meter(w: &Win) -> bool {
+    !is_money(w) && !is_true(w.get("unlimited"))
+}
+
+pub(super) fn tells_usage(w: &Win) -> bool {
+    !is_money(w) || is_unlimited(w)
 }
 
 /// view-model.mjs `usedPercent` over a bare window-shaped object (an analytics history point is read by the
@@ -715,9 +730,10 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
     let provider = str_field(account.get("provider"))?;
     let window_status = w.and_then(|w| w.get("status")).and_then(Value::as_str);
     let failed = window_status.is_some_and(|status| !matches!(status, "ok" | "cached"));
+    let off = w.is_some_and(is_off);
     let pending = !failed && pending_reset(cx, account, w)?;
     let reported = w.and_then(used_percent);
-    let value = if failed || pending {
+    let value = if failed || pending || off {
         None
     } else {
         w.and_then(|w| display_percent(cx, w))
@@ -822,6 +838,7 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         } else {
             match &pending_clock {
                 Some(clock) => format!("Reset at {clock}"),
+                None if off => "Disabled".into(),
                 None => opts.na_text.into(),
             }
         },
@@ -996,7 +1013,11 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             s
         }
     };
-    if rolled_up_packs(account, w) && w.num("limit").is_some() {
+    let reset = || exact(cx, w.get("resetAt"), "Resets ");
+    if !is_money(w) && is_true(w.get("unlimited")) {
+        value = if is_off(w) { "Disabled" } else { "Unlimited" }.into();
+        sub = joined(&[reset()?, expires]);
+    } else if rolled_up_packs(account, w) && w.num("limit").is_some() {
         icon = "pack";
         value = or_unavailable(unit_amount(num("remaining"), None)?);
         if let Some(limit) = num("limit") {
@@ -1035,12 +1056,19 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             expires,
         ]);
     } else if is_str(w.get("kind"), "spend") {
-        value = or_unavailable(unit_amount(num("used"), unit_opt)?);
-        suffix = match num("limit") {
+        let spent_so_far = or_unavailable(unit_amount(num("used"), unit_opt)?);
+        let beside = match num("limit") {
             Some(l) => format!("of {} spent", unit_amount(Some(l), unit_opt)?),
             None => "spent".into(),
         };
-        sub = exact(cx, w.get("resetAt"), "Resets ")?;
+        if is_off(w) {
+            value = "Off".into();
+            sub = joined(&[format!("{spent_so_far} {beside}"), reset()?]);
+        } else {
+            value = spent_so_far;
+            suffix = beside;
+            sub = reset()?;
+        }
     } else if is_str(w.get("kind"), "extra_usage") {
         icon = "zap";
         if is_false(w.get("enabled")) {
@@ -1135,7 +1163,6 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             value = "Unavailable".into();
             show_used_in_sub = false;
         }
-        let reset = exact(cx, w.get("resetAt"), "Resets ")?;
         let same_exp = valid_date(w.get("expiresAt"))?.is_some()
             && valid_date(w.get("expiresAt"))? == valid_date(w.get("resetAt"))?;
         sub = joined(&[
@@ -1147,7 +1174,7 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             } else {
                 String::new()
             },
-            reset,
+            reset()?,
             if same_exp { String::new() } else { expires },
         ]);
     } else {
@@ -1156,14 +1183,15 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             (None, Some(u)) => format!("{} used", unit_amount(Some(u), unit_opt)?),
             _ => "Unavailable".into(),
         };
-        sub = joined(&[
-            if is_false(w.get("enabled")) {
-                "Off".into()
-            } else {
-                String::new()
-            },
-            expires,
-        ]);
+        sub = joined(&[if is_off(w) { "Off" } else { "" }.into(), expires]);
+    }
+    if is_money(w) && is_unlimited(w) && w.key() != Some(super::API_CREDITS_KEY) {
+        let own_reset = if is_str(w.get("kind"), "spend") {
+            String::new()
+        } else {
+            reset()?
+        };
+        sub = joined(&["Unlimited".into(), sub, own_reset]);
     }
     Ok(AmountView {
         key: format!("{}|{}", text(account.get("id")), w.text("key")),

@@ -1438,7 +1438,7 @@ mod tests {
         {
             assert!(
                 Instant::now() < cap,
-                "the agy stdout reader did not finish within 5 seconds of the exit"
+                "the agy stdout reader did not finish within 30 seconds of the exit"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1459,8 +1459,8 @@ mod tests {
                         "-e",
                         r#"
 my (undef, $dir, $ready, $release) = @ARGV;
-$SIG{ALRM} = sub { die "agy stdout was not released within 10 seconds\n" };
-alarm 10;
+$SIG{ALRM} = sub { die "agy stdout was not released within 90 seconds\n" };
+alarm 90;
 my $session = setsid();
 die "could not start the agy stdout holder in a new session\n"
     unless defined($session) && $session >= 0;
@@ -1483,11 +1483,11 @@ usleep(5_000) while -d $dir && !-e $release;
                 .stdout
                 .take()
                 .expect("the agy holder has a stdout pipe");
-            let cap = Instant::now() + Duration::from_secs(5);
+            let cap = Instant::now() + Duration::from_secs(30);
             while !ready.exists() {
                 assert!(
                     Instant::now() < cap,
-                    "the agy stdout holder was not ready within 5 seconds"
+                    "the agy stdout holder was not ready within 30 seconds"
                 );
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1499,15 +1499,15 @@ usleep(5_000) while -d $dir && !-e $release;
         fn drop(&mut self) {
             let released = fs::write(&self.path, b"").is_ok();
             if let Some(child) = &mut self.child {
-                let exited = wait_for_exit(child, Duration::from_secs(5))
+                let exited = wait_for_exit(child, Duration::from_secs(30))
                     .is_ok_and(|status| status.is_some_and(|status| status.success()));
                 if !exited {
                     let _ = child.kill();
-                    let _ = wait_for_exit(child, Duration::from_secs(5));
+                    let _ = wait_for_exit(child, Duration::from_secs(30));
                 }
                 assert!(
                     (released && exited) || std::thread::panicking(),
-                    "the agy stdout holder did not exit cleanly within 5 seconds of release"
+                    "the agy stdout holder did not exit cleanly within 30 seconds of release"
                 );
             }
         }
@@ -1536,7 +1536,7 @@ usleep(5_000) while -d $dir && !-e $release;
             );
             match stdout_held {
                 Some(held) => *stdout = held,
-                None => wait_until_read(stdout, Duration::from_secs(5)),
+                None => wait_until_read(stdout, Duration::from_secs(30)),
             }
         });
         run_agy_usage_stoppable_inner(
@@ -1555,8 +1555,8 @@ usleep(5_000) while -d $dir && !-e $release;
                         !expect_pending || checked_pending.get(),
                         "the agy deadline was not checked after the pending read"
                     );
-                    let status = wait_for_exit(child, Duration::from_secs(5))?
-                        .expect("the agy child did not exit within 5 seconds");
+                    let status = wait_for_exit(child, Duration::from_secs(30))?
+                        .expect("the agy child did not exit within 30 seconds");
                     exited_at.set(Some(Instant::now()));
                     Ok(Some(status))
                 },

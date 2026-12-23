@@ -3,8 +3,9 @@ use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
 static CONTRACT: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../../config/tables/app-updates.json"))
-        .expect("app update contract")
+    let table = include_str!("../../../../config/tables/app-updates.json")
+        .replace("{vibePython}", aac_providers::VIBE_PYTHON);
+    serde_json::from_str(&table).expect("app update contract")
 });
 static LEGACY: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(
@@ -149,6 +150,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
             "msix",
             "apt",
             "official-download",
+            "uv",
         ]
         .contains(manager)
     });
@@ -163,7 +165,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         "claude-code",
     ]
     .contains(&app);
-    let supports_strays = ["codex-cli", "claude-code"].contains(&app);
+    let supports_strays = ["codex-cli", "claude-code", "mistral-vibe"].contains(&app);
     let windows = host.os == "windows";
     let reopens = windows && ["codex-desktop", "claude-desktop", "zcode"].contains(&app);
     let targets: Vec<_> = array(&row["restartTargets"])
@@ -228,6 +230,9 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
             app == "muse-code" && matches!(status, "failed" | "restart_failed")
         }
         "grok_updated" => app == "grok-build" && status == "updated",
+        "vibe_updated" => app == "mistral-vibe" && status == "updated",
+        "vibe_newest_unknown" => app == "mistral-vibe" && status == "unknown",
+        "vibe_broken" => app == "mistral-vibe" && status == "failed",
         "mac_keychain_locked" | "mac_gui_unavailable" | "mac_gui_cleanup_failed" => {
             host.os == "mac"
                 && ["muse-code", "grok-build"].contains(&app)
@@ -299,11 +304,13 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         _ => base_message.to_owned(),
     };
     if let Some(note) = older_copy(label, &strays, current.or(previous)) {
-        if !words.ends_with(['.', '!', '?']) {
-            words.push('.');
-        }
-        words.push(' ');
-        words.push_str(&note);
+        let end = words.find('\n').unwrap_or(words.len());
+        let stop = if words[..end].ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        words.insert_str(end, &format!("{stop} {note}"));
     }
     let mut public = json!({
         "appId":app, "appLabel":label, "platform":host.id, "status":status,
@@ -533,7 +540,7 @@ fn owner(value: &Value) -> Option<Value> {
             owner.insert(key.into(), json!(value));
         }
     }
-    for field in ["executable", "firstOnPath"] {
+    for field in ["executable", "firstOnPath", "t3Executable"] {
         if let Some(path) = display_path(&value[field]) {
             owner.insert(field.into(), json!(path));
         }

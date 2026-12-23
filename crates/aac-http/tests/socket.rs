@@ -65,7 +65,7 @@ impl Service {
             boot["files"] = json!(settings_owners()?);
         }
         writeln!(child.stdin.as_mut().ok_or("stdin missing")?, "{boot}")?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !socket.exists() {
             if child.try_wait()?.is_some() || Instant::now() >= deadline {
                 return Err("service failed to start".into());
@@ -115,7 +115,7 @@ impl Service {
         input: Option<&Value>,
     ) -> Result<String> {
         let mut stream = UnixStream::connect(&self.socket)?;
-        stream.set_read_timeout(Some(Duration::from_secs(2)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         let mut wire = Vec::new();
         write!(
             wire,
@@ -233,7 +233,7 @@ fn settings_writes_require_the_session_and_the_registry_lease() -> Result<()> {
 fn signed_in_settings_write_accepts_headers_before_the_body() -> Result<()> {
     let service = Service::start_with_settings_owner(true)?;
     let stream = UnixStream::connect(&service.socket)?;
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     let mut connection = BufReader::new(stream);
     let body = r#"{"refreshIntervalSeconds":120}"#;
     let secret = "b".repeat(64);

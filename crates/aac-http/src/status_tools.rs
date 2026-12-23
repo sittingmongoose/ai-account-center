@@ -562,10 +562,11 @@ async fn local_mem_gb() -> Option<f64> {
     if cfg!(target_os = "macos") {
         let result = crate::status_run::run(
             std::path::Path::new("/bin/sh"),
-            &["-c".to_owned(), "vm_stat | awk '/page size of/{p=$4} /Pages free:/{f=$3} /Pages inactive:/{i=$3} /Pages speculative:/{s=$3} END{printf \"%.1f\\n\",(f+i+s)*p/1073741824}'".to_owned()],
+            &["-c".to_owned(), VM_STAT_MEMORY_COMMAND.to_owned()],
             8_000,
             4096,
-        ).await;
+        )
+        .await;
         return result.stdout.trim().parse().ok();
     }
     let text = std::fs::read_to_string("/proc/meminfo").ok()?;
@@ -599,6 +600,7 @@ async fn local_graphics_with(
 }
 
 const GPU_READING_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+const VM_STAT_MEMORY_COMMAND: &str = r#"out=$(vm_stat) || out=; printf '%s\n' "$out" | awk '/page size of/{p=$8} /Pages free:/{f=$3} /Pages inactive:/{i=$3} /Pages speculative:/{s=$3} END{if (p ~ /^[0-9]+$/ && f != "" && i != "" && s != "") printf "%.1f\n",(f+i+s)*p/1073741824}'"#;
 
 struct GpuReading {
     taken_at: std::time::Instant,
@@ -713,12 +715,13 @@ read_registry(){ p=$1; set -- "$base"/"$p"*.json; if [ ! -e "$1" ]; then printf 
 browsers=$(read_registry "$prefix")
 if [ -n "$rprefix" ]; then records=$(read_registry "$rprefix"); else records='[]'; fi
 @read_graphics@
-if [ "$(uname -s)" = Darwin ]; then mem=$(vm_stat | awk '/page size of/{p=$4} /Pages free:/{f=$3} /Pages inactive:/{i=$3} /Pages speculative:/{s=$3} END{printf "%.1f",(f+i+s)*p/1073741824}'); display='null'
+if [ "$(uname -s)" = Darwin ]; then mem=$(@vm_stat_memory@); mem=${mem:-null}; display='null'
 else mem=$(awk '/^MemAvailable:/{printf "%.1f",$2/1048576}' /proc/meminfo); display='null'; if [ -f /etc/p1000-agent.json ] || [ -f /etc/intel-agent.json ]; then export DISPLAY=:0 XAUTHORITY="${XAUTHORITY:-$home/.Xauthority}"; if ! xset q >/dev/null 2>&1; then display=$(jq -nc --arg v "cannot open X display :0 using $XAUTHORITY" '$v'); elif ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -Eq 'window id # 0x[1-9a-f][0-9a-f]*'; then display=$(jq -nc --arg v 'no window manager on :0; the X server may be at the lightdm greeter; restore its login session in an idle window' '$v'); fi; fi
 fi
 jq -nc --argjson caps "$caps" --argjson browsers "$browsers" --argjson records "$records" --argjson graphics "$graphics" --argjson mem "$mem" --argjson display "$display" --argjson intel "$intel" --argjson p1000 "$p1000" '{caps:$caps,browsers:$browsers,records:$records,graphics:$graphics,mem_gb:$mem,display_problem:$display,intel:$intel,p1000:$p1000}'
 "#
     .replace("@read_graphics@", &unix_graphics_command())
+    .replace("@vm_stat_memory@", VM_STAT_MEMORY_COMMAND)
 }
 
 fn unix_graphics_command() -> String {
@@ -1537,6 +1540,78 @@ mod tests {
         );
         assert_eq!(present.map(|cards| cards.len()), Some(2));
         assert!(marker.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_recorded_vm_stat_answer_reads_the_mac_page_size_and_memory() {
+        let temp = tempfile::tempdir().unwrap();
+        let recorded = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                               100000.\nPages active:                             200000.\nPages inactive:                           200000.\nPages speculative:                         50000.\nPages throttled:                               0.\nPages wired down:                         100000.\n";
+        aac_test_support::write_executable(
+            temp.path().join("vm_stat"),
+            format!("#!/bin/sh\ncat <<'VM_STAT'\n{recorded}VM_STAT\n"),
+            0o755,
+        )
+        .unwrap();
+        let script = format!(
+            "PATH='{}':$PATH\n{}\n",
+            temp.path().display(),
+            VM_STAT_MEMORY_COMMAND
+        );
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let words = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(words.trim(), "5.3", "{words:?}");
+        assert!(
+            remote_browser_command(aac_status::produce::machines::HostOs::Mac)
+                .contains(VM_STAT_MEMORY_COMMAND)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_vm_stat_or_missing_page_size_reads_unknown_memory() {
+        let valid = "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free: 100000.\nPages active: 200000.\nPages inactive: 200000.\nPages speculative: 50000.\nPages wired down: 100000.\n";
+        let cases = [
+            (
+                "a failed vm_stat with a page size",
+                format!("#!/bin/sh\ncat <<'VM_STAT'\n{valid}VM_STAT\nexit 1\n"),
+            ),
+            (
+                "a vm_stat with no page size",
+                "#!/bin/sh\nprintf 'Pages free: 100000.\\nPages inactive: 200000.\\nPages speculative: 50000.\\n'\n".to_owned(),
+            ),
+        ];
+        for (label, body) in cases {
+            let temp = tempfile::tempdir().unwrap();
+            aac_test_support::write_executable(temp.path().join("vm_stat"), body, 0o755).unwrap();
+            let script = format!(
+                "PATH='{}':$PATH\n{}\n",
+                temp.path().display(),
+                VM_STAT_MEMORY_COMMAND
+            );
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(script)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{label} failed: {output:?}");
+            let words = String::from_utf8(output.stdout).unwrap();
+            assert_eq!(words.trim(), "", "{label} printed {words:?}");
+            assert!(
+                words.trim().parse::<f64>().is_err(),
+                "{label} read a number"
+            );
+        }
+        let remote = remote_browser_command(aac_status::produce::machines::HostOs::Mac);
+        assert!(
+            remote.contains("mem=${mem:-null}"),
+            "the ssh Mac reading does not turn empty memory into null: {remote}"
+        );
     }
 
     const P1000_ANSWER: &str = "Quadro P1000, 7, 4096, 3412, 44\n";
