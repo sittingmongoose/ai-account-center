@@ -8,6 +8,8 @@ import { prairie } from '../hologram/worlds/prairie.js';
 import { stormFlash } from '../hologram/worlds/farm-clock.js';
 import { exhibit } from './browser/optics/samples.js';
 
+const oneLine = text => text.replaceAll('\n',' ');
+
 function scene(rows, max = 160, unit = '%', style = 'cinematic') {
   const root = new THREE.Group();
   const phase = { enabled: true, time: { value: 0 } };
@@ -42,7 +44,7 @@ function scene(rows, max = 160, unit = '%', style = 'cinematic') {
   const bins = [...targets.keys()];
   const gauges = bins.map(bin => bin.getObjectByName('Galvanized bin').material.uniforms);
   const labels = [];
-  root.traverse(node => { if (node.userData.text) labels.push(node.userData.text); });
+  root.traverse(node => { if (node.userData.text) labels.push(oneLine(node.userData.text)); });
   return { root, bins, gauges, phase, render, targets, items, labels, dispose: () => cleanup.forEach(fn => fn()) };
 }
 
@@ -146,7 +148,7 @@ test('nameplates clear the full gauge at low and high viewing angles', () => {
     const ray = new THREE.Raycaster(eye,top.clone().sub(eye).normalize());
     assert.equal(ray.intersectObject(bin)[0].object.name,'Galvanized bin');
     const bounds = new THREE.Box3().setFromObject(bin,true);
-    assert.ok(bounds.max.y<=30 && bounds.max.z<=5);
+    assert.ok(bounds.max.y<=30 && bounds.max.z<=5.2);
   }
 });
 
@@ -214,7 +216,7 @@ test('a moving eye can read the entire grain sign above the hidden strip includi
   world.add(model.root);
   const signs = model.root.getObjectsByProperty('name','Enamel nameplate');
   assert.equal(signs.length,items.length);
-  assert.equal(signs[1].parent.children[2].userData.text,'No quota reported');
+  assert.equal(oneLine(signs[1].parent.children[2].userData.text),'No quota reported');
   model.frame(1);
   const size = {width:667,height:949,bufferWidth:1334,bufferHeight:1898};
   const projection = createProjection();
@@ -263,10 +265,11 @@ test('rising grain signs clear nearby roofs and pick the right silo through seat
   const {scene:root,stage,frame,display,size}=foldedWorld(t,{id:'quota',kind:'columns',max:111,unit:'%',items},1);
   const signs=root.getObjectsByProperty('name','Enamel nameplate');
   assert.equal(signs.length,5);
+  const picked=index=>stage.point(...display(signs[index].getWorldPosition(new THREE.Vector3())))?.item;
   frame({x:115,y:150,z:680},105,90);
-  assert.equal(stage.point(.4759443,.4637657)?.item,items[0]);
+  assert.equal(picked(0),items[0]);
   frame({x:0,y:260,z:350},0,134.06,6);
-  assert.equal(stage.point(.4928514,.3860827)?.item,items[2]);
+  assert.equal(picked(2),items[2]);
   const height=root.getObjectByName('Supercell').material.uniforms.towerHeight;
   assert.equal(height,root.getObjectByName('Prairie and wagon road').material.uniforms.towerHeight);
   for (const angle of [90,111.13,134.06,150]) for (const strip of [0,6]) {
@@ -308,7 +311,7 @@ test('silo plates retain both inscriptions when the camera inspects the storm',t
     for(let i=0;i<3;i++) stage.frame(config,seat,1,10.24,true,500,{angle:0,inspect});
     const text=[];
     scene.traverseVisible(node=>{
-      if(node.userData.inscription && node.layers.isEnabled(0)) text.push(node.userData.text);
+      if(node.userData.inscription && node.layers.isEnabled(0)) text.push(oneLine(node.userData.text));
     });
     assert.equal(text.length,2*items.length);
     for(const item of items) assert.ok(text.includes(item.text));

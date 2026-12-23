@@ -14,8 +14,14 @@ const weekly = {
 };
 const skyline = chart => ({ ...chart, kind: 'skyline' });
 
+const nearby = [
+  [chartOf('home-antigravity'), 0], [weekly, weekly.items.length - 1], [chartOf('home-claude'), 4],
+  [{ ...weekly, id: 'two-accounts', items: weekly.items.slice(0, 2) }, 1],
+];
+
 const worlds = {
   'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1]],
+  farm: nearby,
 };
 
 for (const [world, charts] of Object.entries(worlds)) for (const [position, glass] of Object.entries({ ...phonePositions, ...macWindow })) {
@@ -27,6 +33,33 @@ for (const [world, charts] of Object.entries(worlds)) for (const [position, glas
     }
   });
 }
+
+for (const [world, charts] of Object.entries({ farm: nearby })) {
+  test(`every line in the ${world} is at least 11 points high when the viewer steps closer on the half folded Duo`, t => {
+    proportionalInk(t);
+    const glass = phonePositions['half folded Duo'];
+    for (const [chart, chosen] of charts) {
+      const look = printed(t, chart, glass, chosen);
+      for (const turn of [0, -60, 60]) assertReadable(look({ turn, closeup: 1 }), { least: 11, size: glass[1], where: `${chart.id}, close, turned ${turn}` });
+    }
+  });
+}
+
+test('the farm paints names on the light half of a board and amounts on the dark half, however many rows they take', t => {
+  proportionalInk(t);
+  const rows = new Set();
+  for (const [chart, chosen] of nearby) for (const { sign, lines } of printed(t, chart, phonePositions.iPhone, chosen)()) {
+    const { position, enamel } = sign.getObjectByName('Enamel nameplate').geometry.attributes;
+    const heights = [...Array(position.count).keys()].map(i => [enamel.getY(i), position.getY(i)]).sort((a, b) => a[0] - b[0]);
+    const above = heights.findIndex(([painted]) => painted > -.27), [[, dark], [, light]] = [heights[above - 1], heights[above]];
+    const words = sign.children.find(node => node.material.map?.image.lines[0].text === lines[0].text);
+    const top = words.position.y + words.geometry.parameters.height / 2, bottom = words.position.y - words.geometry.parameters.height / 2;
+    const middle = (dark + light) / 2, name = words === sign.children[1];
+    assert.ok(name ? bottom > middle && top < heights.at(-1)[1] : top < middle && bottom > heights[0][1], `"${lines[0].text}" leaves its half`);
+    rows.add(lines.length);
+  }
+  assert.ok(rows.has(1) && Math.max(...rows) >= 3);
+});
 
 test('a sign leaves out what the title of its chart already says, and nothing else', () => {
   const named = ({ items, label }) => towerNames(items, label);
