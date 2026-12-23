@@ -17,6 +17,11 @@ enum DashboardPrompt: Identifiable {
     }
 }
 
+struct DashboardWindow: Identifiable {
+    let id = UUID()
+    let address: URL
+}
+
 @MainActor
 private final class CalibratedBrowser: WKWebView {
     var layoutChanged: (() -> Void)?
@@ -45,10 +50,14 @@ private final class CalibratedBrowser: WKWebView {
 final class Dashboard: NSObject, ObservableObject {
     static let handler = "aacHologram"
     let origin: DashboardOrigin
+    let opened: DashboardWindow?
     @Published var prompt: DashboardPrompt?
+    @Published var window: DashboardWindow?
     @Published private(set) var loading = true
     @Published private(set) var failure: String?
-    @Published private(set) var cameraOn = false
+    @Published private(set) var cameraOn = false {
+        didSet { if cameraOn != oldValue { UIApplication.shared.isIdleTimerDisabled = cameraOn } }
+    }
     @Published private(set) var sceneCovers = false
     @Published private(set) var layout = PageLayout.awaited
 
@@ -74,12 +83,13 @@ final class Dashboard: NSObject, ObservableObject {
     private var revision = 0
     private var visit = 0
     private let cameraAllowed: Binding<Bool>
-    private let change: () -> Void
+    private let whenLeft: () -> Void
 
-    init(origin: DashboardOrigin, cameraAllowed: Binding<Bool>, change: @escaping () -> Void) {
+    init(origin: DashboardOrigin, opened: DashboardWindow?, cameraAllowed: Binding<Bool>, whenLeft: @escaping () -> Void) {
         self.origin = origin
+        self.opened = opened
         self.cameraAllowed = cameraAllowed
-        self.change = change
+        self.whenLeft = whenLeft
         super.init()
         for change in [UIAccessibility.voiceOverStatusDidChangeNotification, UIAccessibility.switchControlStatusDidChangeNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(assistanceChanged), name: change, object: nil)
@@ -93,7 +103,7 @@ final class Dashboard: NSObject, ObservableObject {
     func makeBrowser() -> DashboardSurface {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = DashboardData.store(for: origin)
-        configuration.userContentController.add(self, name: Self.handler)
+        if opened == nil { configuration.userContentController.add(self, name: Self.handler) }
         let view = CalibratedBrowser(frame: .zero, configuration: configuration)
         view.layoutChanged = { [weak self] in
             guard let self, self.active, self.trusted else { return }
@@ -105,7 +115,7 @@ final class Dashboard: NSObject, ObservableObject {
         view.allowsBackForwardNavigationGestures = true
         view.scrollView.contentInsetAdjustmentBehavior = .never
         browser = view
-        let surface = DashboardSurface(browser: view)
+        let surface = DashboardSurface(browser: view, showsScenes: opened == nil)
         metal = surface.display
         surface.display.emit = { [weak self] detail in
             guard let self, self.trusted, let browser = self.browser else { return }
@@ -125,20 +135,24 @@ final class Dashboard: NSObject, ObservableObject {
             }
             self?.deliverHinge()
         })
-        view.load(URLRequest(url: origin.url))
+        load()
         return surface
+    }
+
+    private func load() {
+        browser?.load(URLRequest(url: opened?.address ?? origin.url))
     }
 
     func reload() {
         shutdown()
         failure = nil
         loading = true
-        browser?.load(URLRequest(url: origin.url))
+        load()
     }
 
-    func changeAddress() {
+    func leave() {
         shutdown()
-        change()
+        whenLeft()
     }
 
     func finishNotice() {
@@ -354,7 +368,7 @@ final class Dashboard: NSObject, ObservableObject {
 extension Dashboard: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == Self.handler, message.webView === browser, trusted, trustedFrame(message.frameInfo) else { return }
-        if PageControl(message: message.body) == .address { return changeAddress() }
+        if PageControl(message: message.body) == .address { return leave() }
         if let command = LandscapeMessage(message.body) {
             metal?.receive(command)
             return
@@ -396,17 +410,22 @@ extension Dashboard: WKScriptMessageHandler {
 extension Dashboard: WKNavigationDelegate {
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url else { return .cancel }
-        guard action.targetFrame != nil, origin.matches(url) else {
-            if trusted, trustedFrame(action.sourceFrame), prompt == nil,
-               action.targetFrame == nil || action.navigationType == .linkActivated,
-               url.scheme == "https", url.host != nil, url.user == nil, url.password == nil {
-                prompt = .external(url)
-            } else if action.targetFrame?.isMainFrame == true {
-                fail("The server opened a different address. Check the dashboard address and any redirects.")
-            }
-            return .cancel
+        if action.targetFrame != nil, origin.matches(url) { return .allow }
+        if trusted, action.targetFrame == nil || action.navigationType == .linkActivated {
+            openWindow(url, askedBy: action.sourceFrame)
+        } else if action.targetFrame?.isMainFrame == true {
+            fail("The server opened a different address. Check the dashboard address and any redirects.")
         }
-        return .allow
+        return .cancel
+    }
+
+    private func openWindow(_ url: URL, askedBy source: WKFrameInfo) {
+        guard trusted, source.isMainFrame, source.webView === browser, prompt == nil, window == nil else { return }
+        switch LinkDestination(url, from: origin) {
+        case .dashboard: window = DashboardWindow(address: url)
+        case .browser: prompt = .external(url)
+        case .nowhere: prompt = .notice("The app can’t open this link: \(url.absoluteString)")
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async -> WKNavigationResponsePolicy {
@@ -458,7 +477,7 @@ extension Dashboard: WKNavigationDelegate {
     }
 
     private func navigationFailed(_ error: Error) {
-        if (error as? URLError)?.code == .cancelled { return }
+        guard failure == nil, (error as? URLError)?.code != .cancelled else { return }
         fail(error.localizedDescription)
     }
 
@@ -470,6 +489,12 @@ extension Dashboard: WKNavigationDelegate {
 }
 
 extension Dashboard: WKUIDelegate {
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+                 for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url { openWindow(url, askedBy: action.sourceFrame) }
+        return nil
+    }
+
     func webView(_ webView: WKWebView, decideMediaCapturePermissionsFor origin: WKSecurityOrigin,
                  initiatedBy frame: WKFrameInfo, type: WKMediaCaptureType) async -> WKPermissionDecision {
         .deny

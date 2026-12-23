@@ -33,6 +33,24 @@ func checkOrigins() throws {
     }
 }
 
+func checkLinks() throws {
+    let origin = try DashboardOrigin("https://dashboard.example")
+    func leads(_ address: String, _ destination: LinkDestination) {
+        precondition(LinkDestination(URL(string: address)!, from: origin) == destination, address)
+    }
+    for own in ["https://dashboard.example/api/status/deliverable?path=share%2Fnotes.txt", "HTTPS://Dashboard.Example:443/app/home"] {
+        leads(own, .dashboard)
+    }
+    for outside in ["https://provider.example/sign-in", "http://provider.example/report", "HTTP://provider.example",
+                    "http://dashboard.example/", "https://dashboard.example:8443/"] {
+        leads(outside, .browser)
+    }
+    for closed in ["mailto:someone@provider.example", "about:blank", "javascript:alert(1)", "https:///path", "file:///notes.txt",
+                   "https://user:pass@provider.example/", "https://user@dashboard.example/"] {
+        leads(closed, .nowhere)
+    }
+}
+
 func checkDashboardData() throws {
     func data(_ address: String) throws -> UUID { try DashboardOrigin(address).dataID }
     let home = try data("https://dashboard.example")
@@ -1631,6 +1649,7 @@ checkEyeDistance()
 checkRegistration()
 checkFold()
 try checkOrigins()
+try checkLinks()
 try checkDashboardData()
 checkCommands()
 checkPageControls()

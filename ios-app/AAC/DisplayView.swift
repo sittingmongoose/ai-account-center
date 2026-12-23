@@ -13,12 +13,14 @@ final class DashboardSurface: UIView {
         await new Promise(shown => requestAnimationFrame(() => requestAnimationFrame(shown)));
         """
 
-    init(browser: WKWebView) {
+    init(browser: WKWebView, showsScenes: Bool) {
         self.browser = browser
         super.init(frame: .zero)
-        browser.isOpaque = false
-        browser.backgroundColor = .clear
-        browser.scrollView.backgroundColor = .clear
+        if showsScenes {
+            browser.isOpaque = false
+            browser.backgroundColor = .clear
+            browser.scrollView.backgroundColor = .clear
+        }
         display.isUserInteractionEnabled = false
         display.isHidden = true
         addSubview(display)
