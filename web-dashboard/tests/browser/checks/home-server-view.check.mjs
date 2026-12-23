@@ -199,17 +199,29 @@ export const tests = {
 		await t.app.signIn();
 		await t.app.stub('/api/accounts/dashboard', homeAccounts(NOW - 90_000));
 		await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
-		fail = true;
-		await t.page.route(view, handler);
+		let failedOnce = false;
+		let release;
+		const held = new Promise((resolve) => { release = resolve; });
+		const firstLoad = async (route) => {
+			if (!failedOnce) {
+				failedOnce = true;
+				await route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } });
+				return;
+			}
+			await held;
+			await route.continue();
+		};
+		await t.page.route(view, firstLoad);
 		try {
 			await t.goto('/app/home?e2e', { settleMs: 300 });
 			await t.until('a first load 503 prepares Home', () => !!document.querySelector('.route:not([hidden]) .home .page-splash'), null, { timeout: 15000, hard: true });
 			await t.check('a first load 503 has no empty Home and no refusal', await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .home .hrow, .route:not([hidden]) .home .hcard, .route:not([hidden]) .home .hstate.w-crit').length) === 0);
-			fail = false;
+			release();
 			await t.until('the first load comes back by itself', () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 15000, hard: true });
 			await t.check('the preparing state is gone', await t.page.evaluate(() => !document.querySelector('.route:not([hidden]) .home .page-splash')));
 		} finally {
-			await t.page.unroute(view, handler);
+			release();
+			await t.page.unroute(view, firstLoad);
 		}
 		await t.app.provokedRequests([/\/api\/views\/home/], 'the synthetic 503');
 		await t.noConsoleErrors('console: only the 503', { allow: [/status of 503/] });
