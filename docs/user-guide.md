@@ -90,9 +90,10 @@ browser with WebGL 2, and nothing of it loads before the first opening.
 - **Animation.** Under Settings, Always keeps rain, boats and lights moving, At the start plays only the
   opening and Off stops them. A device set to reduce motion shows still scenes.
 - **iPhone Duo.** On the half-folded display the scene stands across both halves and bends with the
-  hinge. Settings > Calibration rings shows whether the depth lines up with your eyes; its bar has the
-  camera, a slider for the view from each side and, under More, the eyes, the sides and the grid. Fine
-  tuning has every measurement, with one button back to the recommended values.
+  hinge. If the camera loses your face, a line says which way to tilt the upper half. Settings >
+  Calibration rings shows whether the depth lines up with your eyes; its bar has the camera, a slider
+  for the view from each side and, under More, the eyes, the sides and the grid. Fine tuning has every
+  measurement, with one button back to the recommended values.
 
 ## Visibility switches
 

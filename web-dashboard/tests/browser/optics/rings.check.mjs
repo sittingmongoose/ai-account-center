@@ -4,6 +4,7 @@ import { openControls } from './control-page.mjs';
 
 const screen = { width: 669, height: 951, safe: [82, 0, 34, 0] };
 const angles = [90, 112, 130, 150];
+const advice = [[112, 'Tilt the upper half back toward 130–135°'], [130, 'Look toward the upper camera'], [150, 'Bring the upper half up toward 130–135°']];
 const around = areas => areas.reduce((a, b) => ({
   left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), top: Math.min(a.top, b.top), bottom: Math.max(a.bottom, b.bottom),
 }));
@@ -53,6 +54,19 @@ async function clear(t, state, from) {
   await t.equal(`${state}: safe, big enough and whole`, await t.page.evaluate(safe => window.menus.misplaced(safe), screen.safe), []);
 }
 
+async function helps(t, angle, words) {
+  await t.page.evaluate(angle => window.menus.bend(angle), angle);
+  await t.until(`Without a face at ${angle} degrees the bar says how to find it`, words => document.querySelector('.hx[open] [data-ui=depthHelp]').textContent === words, words);
+  await t.equal('It says so for as long as no face is seen', await t.page.evaluate(async () => {
+    const said = new Set();
+    for (let frame = 0; frame < 20; frame++) {
+      await new Promise(requestAnimationFrame);
+      said.add(document.querySelector('.hx[open] [data-ui=depthHelp]').textContent);
+    }
+    return [...said];
+  }), [words]);
+}
+
 export const tests = {
   'The rings stand free at rest, whatever the angle and the seat': async t => {
     await open(t);
@@ -71,7 +85,7 @@ export const tests = {
     await clear(t, 'Camera on', 'any');
     await t.shot('rings-track', 'the calibration rings while the camera follows');
     await t.page.evaluate(() => window.scene.lose());
-    await t.until('Without a face the bar says how to find it', () => document.querySelector('.hx[open] [data-ui=depthHelp]').textContent === 'Look toward the upper camera');
+    for (const [angle, words] of advice) await helps(t, angle, words);
     await clear(t, 'No face', 'any');
     await t.page.evaluate(() => window.scene.fail('The camera stopped producing frames. Try tracking again or use manual controls.'));
     await t.until('The message of the app stands in the bar', () => document.querySelector('.hx[open] [data-ui=depthHelp]').textContent.startsWith('The camera stopped'));
