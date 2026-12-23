@@ -617,18 +617,19 @@ fn portable_rules_text(snapshot_dir: &std::path::Path) -> String {
     out
 }
 
-#[cfg(unix)]
 fn status_word_for(output: &str, marker_path: &std::path::Path) -> String {
-    let marker = marker_path.display().to_string();
+    let marker = marker_path.display().to_string().replace('\\', "/");
     output
         .lines()
         .find_map(|line| {
-            line.split_whitespace()
+            let shown = line.replace('\\', "/");
+            shown
+                .split_whitespace()
                 .next()
-                .filter(|_| line.contains(&marker))
+                .filter(|_| shown.contains(&marker))
+                .map(str::to_string)
         })
         .unwrap_or_default()
-        .to_string()
 }
 
 #[cfg(unix)]
@@ -1010,7 +1011,8 @@ fn check_gemini_delivery(mut reader: std::process::Command) {
         "{first}"
     );
     let content = std::fs::read_to_string(&rules).expect("delivered rules");
-    assert!(content.starts_with("Keep this line.\n"), "{content}");
+    assert!(content.starts_with(SECTIONS_OPEN), "{content}");
+    assert!(content.ends_with("Keep this line.\n"), "{content}");
     assert_eq!(content.matches(RULES_BEGIN).count(), 1);
     assert_eq!(content.matches(RULES_END).count(), 1);
     #[cfg(unix)]
@@ -1637,8 +1639,11 @@ fn install_rules_hard_and_symlink_delivery_layout_reports_linked_then_managed() 
         status_word_for(&portable_out, &portable_home.join(".claude-t3/c/CLAUDE.md")),
         "linked"
     );
-    std::fs::write(&portable_dest, "<!-- agent-core: layer-1\n")
-        .expect("valid offline reader fixture");
+    std::fs::write(
+        &portable_dest,
+        "<!-- agent-core: v1 -->\nCore\n<!-- agent-core: v1 end -->\n",
+    )
+    .expect("valid offline reader fixture");
     let portable_output = std::process::Command::new("python3")
         .arg("-I")
         .arg(&reader)
@@ -1677,8 +1682,11 @@ fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
         for account in ["Zeta\u{2014}O\u{2019}Brien", "alpha"] {
             let folder = home.join(".claude-t3").join(account);
             std::fs::create_dir_all(&folder).expect("valid offline reader fixture");
-            std::fs::write(folder.join("CLAUDE.md"), "<!-- agent-core: x\n")
-                .expect("valid offline reader fixture");
+            std::fs::write(
+                folder.join("CLAUDE.md"),
+                "<!-- agent-core: v1 -->\nCore\n<!-- agent-core: v1 end -->\n",
+            )
+            .expect("valid offline reader fixture");
         }
     }
     let snapshot_dir = tempfile::Builder::new()
@@ -1739,7 +1747,20 @@ fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
         );
     }
     let normalized = |text: &str, home: &std::path::Path| {
-        text.replace("\r\n", "\n")
+        let lines = text
+            .replace("\r\n", "\n")
+            .lines()
+            .map(|line| {
+                if line.starts_with("Receipt ") {
+                    "Receipt <RECEIPT>".to_string()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        lines
             .replace(&home.display().to_string(), "<home>")
             .replace('\\', "/")
     };
@@ -1906,6 +1927,6 @@ fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
     assert!(
         std::fs::read_to_string(&portable_dest)
             .expect("valid offline reader fixture")
-            .starts_with("Before\n")
+            .starts_with(SECTIONS_OPEN)
     );
 }

@@ -2029,8 +2029,7 @@ WINDOWS_LISTED_FORMS = (
     ("\\.claude\\CLAUDE.md", "\\.claude/CLAUDE.md"),
     ("\\.codex\\AGENTS.md", "\\.codex/AGENTS.md"),
     ("\\.omp\\agent\\AGENTS.md", "\\.omp/agent/AGENTS.md"),
-    ("\\.gemini\\config\\GEMINI.md", "\\.gemini/config/GEMINI.md"),
-    ("\\.zcode\\AGENTS.md", "\\.zcode/AGENTS.md"),
+    ("\\.gemini\\GEMINI.md", "\\.gemini/GEMINI.md"),
     ("\\.claude-t3\\CLAUDE.md", "\\.claude-t3/CLAUDE.md"),
     ("\\.codex-t3\\AGENTS.override.md", "\\.codex-t3/AGENTS.override.md"),
 )
