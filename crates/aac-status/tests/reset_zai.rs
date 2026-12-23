@@ -509,6 +509,8 @@ fn seen_use_needs_the_press_inside_the_old_week_and_one_pack_less_same_plan() {
     assert!(seen_use(&before, &ordinary).is_none(), "ordinary weekly reset");
     let lower = reading(AFTER, "pro", 40., OLD_RESET, 0., 0., None);
     assert!(seen_use(&before, &lower).is_none(), "lower percentage, same week");
+    let same_pct = reading(AFTER, "pro", 80., OLD_RESET, 0., 0., None);
+    assert!(seen_use(&before, &same_pct).is_none(), "same week, same percentage");
     let plan = reading(AFTER, "max", 0., NEW_RESET, 0., 0., None);
     assert!(seen_use(&before, &plan).is_none(), "plan change");
     let unchanged = reading(AFTER, "pro", 0., NEW_RESET, 1., 1., Some(EXPIRY));
@@ -569,10 +571,7 @@ fn panel_readings_alone_never_make_a_seen_use() {
     after.weekly_reset_at_ms = Some(NOW + 23_000 + 7 * 86_400_000);
     let after = capture(&mut store, NOW + 23_000, after);
     let inv = store.inventory(ROUTE, &after, NOW + 23_000, &"2".repeat(64)).unwrap();
-    assert!(
-        weekly_rows(&inv).iter().all(|g| g["lastUsedAtMs"].is_null()),
-        "{inv}"
-    );
+    assert!(weekly_rows(&inv).iter().all(|g| g["lastUsedAtMs"].is_null()), "{inv}");
     assert_eq!(store.zai_used_inventory(ROUTE).unwrap(), json!([]));
 }
 
@@ -591,7 +590,11 @@ fn used_rows_without_a_use_time_are_not_collapsed() {
     first.expires_at_ms = None;
     let mut second = first.clone();
     second.id = Some("102".into());
-    snap.grants = vec![first, second];
+    let mut ready = first.clone();
+    ready.id = Some("103".into());
+    ready.left = 1;
+    ready.usable = true;
+    snap.grants = vec![first, second, ready];
     let route = "codex:fixture";
     let (_, ticket) = store.capture_read(route, || Ok(())).unwrap();
     snap.read_ticket = Some(ticket);
@@ -603,6 +606,7 @@ fn used_rows_without_a_use_time_are_not_collapsed() {
         .filter(|grant| grant["resetsLeft"] == 0)
         .collect();
     assert_eq!(used.len(), 2, "{inv}");
+    assert_eq!(inv["grants"].as_array().unwrap().len(), 3, "{inv}");
 }
 
 fn add_attempt(root: &std::path::Path, key: &str, pack: &str, outcome: &str, later_ms: i64) {

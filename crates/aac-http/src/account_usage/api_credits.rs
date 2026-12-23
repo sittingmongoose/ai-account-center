@@ -1276,6 +1276,66 @@ mod tests {
     }
 
     #[test]
+    fn a_passed_mark_estimates_again_and_no_limit_marks_remaining_zero() {
+        let dir = tempdir().expect("tempdir");
+        let ledger_dir = dir.path().join("api-credits-ledger");
+        std::fs::create_dir_all(&ledger_dir).expect("ledger");
+        let config = json!({
+            "version": 1,
+            "accounts": [
+                {"keyName": "codex_passed", "accountId": "codex:passed", "provider": "codex",
+                 "email": "passed@example.test", "monthlyLimitUsd": 200.0,
+                 "manualRemainingUsd": 150.0, "manualAsOf": "2026-12-10T12:00:00Z",
+                 "rolloverMonths": 0, "resetDayOfMonth": 1},
+                {"keyName": "claude_marked", "accountId": "claude:marked", "provider": "claude",
+                 "email": "marked@example.test", "rolloverMonths": 0, "resetDayOfMonth": 1}
+            ]
+        });
+        std::fs::write(
+            dir.path().join("api-credits-config.json"),
+            serde_json::to_vec(&config).expect("config"),
+        )
+        .expect("write config");
+        std::fs::write(
+            ledger_dir.join("odroid.json"),
+            serde_json::to_vec(&json!({
+                "version": 1, "host": "odroid", "accounts": {},
+                "exhaustedUntil": {
+                    "codex_passed": "2026-12-09T00:00:00Z",
+                    "claude_marked": "2027-01-01T00:00:00Z"
+                },
+                "exhaustedAt": {
+                    "codex_passed": "2026-12-08T00:00:00Z",
+                    "claude_marked": "2026-12-10T04:15:00Z"
+                }
+            }))
+            .expect("ledger"),
+        )
+        .expect("write ledger");
+        let credits = load_from_dir(dir.path(), utc_ms("2026-12-10T18:00:00Z"));
+        let mut passed = row("codex:passed", "codex", "passed@example.test");
+        credits.attach_row(&mut passed);
+        let passed_win = passed["windows"]
+            .as_array()
+            .and_then(|w| w.iter().find(|w| w["key"] == API_CREDITS_KEY))
+            .expect("passed window");
+        assert_eq!(passed_win["remaining"], 150.0, "{passed_win}");
+        assert_eq!(passed_win["estimated"], true, "{passed_win}");
+        assert!(passed_win.get("exhausted").is_none(), "{passed_win}");
+        let mut marked = row("claude:marked", "claude", "marked@example.test");
+        credits.attach_row(&mut marked);
+        let marked_win = marked["windows"]
+            .as_array()
+            .and_then(|w| w.iter().find(|w| w["key"] == API_CREDITS_KEY))
+            .expect("marked window");
+        assert_eq!(marked_win["remaining"], 0.0, "{marked_win}");
+        assert_eq!(marked_win["limit"], Value::Null, "{marked_win}");
+        assert_eq!(marked_win["exhausted"], true, "{marked_win}");
+        assert_eq!(marked_win["estimated"], false, "{marked_win}");
+        assert!(marked_win["used"].is_null(), "{marked_win}");
+    }
+
+    #[test]
     fn several_running_marks_use_the_latest_time_and_one_without_a_time_is_unknown() {
         for (second_has_time, manual_as_of, want_exhausted) in [
             (true, "2026-12-10T04:45:00Z", true),
