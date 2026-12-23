@@ -7,7 +7,7 @@
 //! process group cleanly.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
-use crate::signin_session::process::{Command, Handle, Killer, ProcessEvent, SpawnFailure};
+use crate::signin_session::process::{Command, Handle, ProcessEvent, SpawnFailure};
 use aac_files::antigravity_store::{MaskedCredentialState, masked_credential_state};
 use regex::bytes::Regex;
 use std::path::PathBuf;
@@ -17,7 +17,6 @@ use tokio::sync::mpsc;
 
 const POLL_MS: u16 = 250;
 const STOP_GRACE_MS: u64 = 2_000;
-const KILL_GRACE_MS: u64 = 1_000;
 const MAX_BUFFER: usize = 524_288;
 
 /// Antigravity native PTY sign-in driver configuration.
@@ -158,35 +157,6 @@ fn token_finished(token_path: &std::path::Path) -> bool {
 }
 
 #[cfg(unix)]
-struct DriverKiller {
-    pid: u32,
-    exited: Arc<AtomicBool>,
-    stop_requested: Arc<AtomicBool>,
-}
-
-#[cfg(unix)]
-impl Killer for DriverKiller {
-    fn kill(&self) {
-        self.stop_requested.store(true, Ordering::SeqCst);
-        if self.exited.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok(raw_pid) = i32::try_from(self.pid) else {
-            return;
-        };
-        let group = nix::unistd::Pid::from_raw(raw_pid);
-        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGTERM);
-        let exited = self.exited.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(KILL_GRACE_MS));
-            if !exited.load(Ordering::SeqCst) {
-                let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
-            }
-        });
-    }
-}
-
-#[cfg(unix)]
 fn stop_child_group(child: &mut std::process::Child, pid: u32) {
     let Ok(raw_pid) = i32::try_from(pid) else {
         return;
@@ -292,10 +262,10 @@ pub fn spawn(command: &Command, driver: &DriverSpec) -> Handle {
     let pid = child.id();
     let exited = Arc::new(AtomicBool::new(false));
     let stop_requested = Arc::new(AtomicBool::new(false));
-    let killer = Arc::new(DriverKiller {
+    let killer = Arc::new(crate::signin_session::process::GroupKiller {
         pid,
         exited: exited.clone(),
-        stop_requested: stop_requested.clone(),
+        stopping: stop_requested.clone(),
     });
 
     tokio::spawn(async move {
@@ -402,6 +372,12 @@ pub fn spawn(command: &Command, driver: &DriverSpec) -> Handle {
             }
 
             let _ = child.wait();
+            if stop_requested.load(Ordering::SeqCst) {
+                crate::signin_session::process::signal_group(
+                    pid,
+                    nix::sys::signal::Signal::SIGKILL,
+                );
+            }
             exited_worker.store(true, Ordering::SeqCst);
             let code = if token_finished(&token_path) { 0 } else { 3 };
             let _ = event_tx.send(ProcessEvent::Exit(Some(code), None));

@@ -105,25 +105,14 @@ fn same_resolved_file(first: &Path, second: &Path) -> bool {
         && aac_files::hard_link_identity(&first_canon)
             == aac_files::hard_link_identity(&second_canon)
 }
-fn resolved_identity(path: &Path) -> Option<(u64, u64)> {
-    let meta = std::fs::metadata(path).ok()?;
-    if !meta.is_file() {
-        return None;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        Some((meta.dev(), meta.ino()))
-    }
-    #[cfg(windows)]
-    {
-        aac_files::hard_link_identity(path)
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = meta;
-        None
-    }
+#[cfg(unix)]
+fn same_resolved_file(first: &Path, second: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let identity = |path: &Path| {
+        let meta = std::fs::metadata(path).ok()?;
+        meta.is_file().then(|| (meta.dev(), meta.ino()))
+    };
+    identity(first).is_some_and(|first| identity(second) == Some(first))
 }
 fn read_through(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
@@ -149,18 +138,7 @@ fn pre_status(
         if is_link_path(other) || has_linked_ancestor(other, root) {
             continue;
         }
-        let same = {
-            #[cfg(windows)]
-            {
-                same_resolved_file(path, other)
-            }
-            #[cfg(not(windows))]
-            {
-                resolved_identity(path).is_some()
-                    && resolved_identity(path) == resolved_identity(other)
-            }
-        };
-        if same && check_write(other, accounted, root).is_ok() {
+        if same_resolved_file(path, other) && check_write(other, accounted, root).is_ok() {
             return Some(("linked", old));
         }
     }
@@ -302,7 +280,7 @@ pub(super) fn install_block_with_accounted(
         None,
     )
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn install_block_with_targets_for_test(
     path: &Path,
     text: &str,

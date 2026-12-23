@@ -55,7 +55,7 @@ impl Drop for Denied {
 
 #[cfg(unix)]
 #[test]
-fn a_denial_that_cannot_be_arranged_fails_loudly_and_every_denial_is_undone_on_panic() {
+fn unix_permissions_a_denial_that_cannot_be_arranged_fails_loudly_and_every_denial_is_undone_on_panic() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("usage.json");
@@ -404,7 +404,7 @@ fn a_signed_out_grok_home_has_no_usage_and_no_invented_zero_rows() {
 
 #[cfg(unix)]
 #[test]
-fn a_locked_usage_file_is_a_read_failure_not_zero_usage() {
+fn unix_permissions_a_locked_usage_file_is_a_read_failure_not_zero_usage() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let dir = host_session(
@@ -747,7 +747,7 @@ fn counters_that_cannot_make_the_vendor_total_read_partial() {
 
 #[cfg(unix)]
 #[test]
-fn a_fork_is_not_promoted_over_a_parent_that_exists_but_cannot_be_read() {
+fn unix_permissions_a_fork_is_not_promoted_over_a_parent_that_exists_but_cannot_be_read() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let grok = h.join(".grok");
@@ -1541,7 +1541,7 @@ fn a_later_orphan_waits_while_an_earlier_one_is_malformed() {
 
 #[cfg(unix)]
 #[test]
-fn a_later_orphan_waits_while_an_earlier_one_is_denied() {
+fn unix_permissions_a_later_orphan_waits_while_an_earlier_one_is_denied() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
     let early = two_orphans(&h.join(".grok"));

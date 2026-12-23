@@ -163,7 +163,6 @@ fn muse_session(input: u64) -> String {
     )
 }
 
-#[cfg(unix)]
 #[test]
 fn a_muse_session_hard_linked_or_copied_counts_once() {
     let home = tempfile::tempdir().unwrap();
@@ -270,7 +269,7 @@ fn allow(path: &Path) {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_log_folder_is_named_never_empty() {
+fn unix_permissions_an_unreadable_log_folder_is_named_never_empty() {
     assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -295,7 +294,7 @@ fn an_unreadable_log_folder_is_named_never_empty() {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_folder_inside_a_root_is_counted() {
+fn unix_permissions_an_unreadable_folder_inside_a_root_is_counted() {
     assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -478,7 +477,7 @@ fn multibyte_names_never_cut_inside_a_character() {
 
 #[cfg(unix)]
 #[test]
-fn a_fifo_settings_file_never_holds_up_the_scan() {
+fn unix_fifo_a_fifo_settings_file_never_holds_up_the_scan() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path().to_path_buf();
     let settings = h.join(".t3/userdata/settings.json");

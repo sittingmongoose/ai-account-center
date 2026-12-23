@@ -47,6 +47,11 @@ impl Entry {
     pub fn finished(&self) -> bool {
         self.finished_at.is_some()
     }
+
+    #[cfg(unix)]
+    pub(crate) fn has_relay(&self) -> bool {
+        self.relay_pid != self.cli_pid
+    }
 }
 
 fn recovery_job(job: &Value) -> Value {
@@ -352,7 +357,14 @@ fn kill_stray(entry: &Entry) {
         if let Some(pgid) = entry.relay_pid
             && group_alive(pgid)
         {
-            signal_group(pgid, nix::sys::signal::Signal::SIGKILL);
+            signal_group(
+                pgid,
+                if entry.has_relay() {
+                    nix::sys::signal::Signal::SIGTERM
+                } else {
+                    nix::sys::signal::Signal::SIGKILL
+                },
+            );
         }
         if let Some(pid) = entry.cli_pid
             && crate::signin_session::process::process_alive(pid)
@@ -370,6 +382,10 @@ fn kill_stray(entry: &Entry) {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    fn private_dir() -> tempfile::TempDir {
+        tempfile::tempdir_in(aac_test_support::temp_root_without_links()).unwrap()
+    }
 
     fn isolated(name: &str, cases: fn()) {
         const CHILD: &str = "AAC_TOOL_BATCH_JOURNAL_CHILD";
@@ -430,7 +446,7 @@ mod tests {
     }
 
     fn journal_round_trip_and_get_semantics_cases() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let journal = Journal::open(dir.path()).unwrap();
         let now = 1_763_424_000_000i64;
         let id = "job_0123456789abcdef";
@@ -465,7 +481,7 @@ mod tests {
 
     #[cfg(unix)]
     fn dead_owner_recovers_server_restarted_cases() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let journal = Journal::open(dir.path()).unwrap();
         let now = 1_763_424_000_000i64;
         let id = "job_0123456789abcdef";
@@ -487,7 +503,7 @@ mod tests {
     }
 
     fn settle_finalizes_install_pending_cases() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let journal = Journal::open(dir.path()).unwrap();
         let now = 1_763_424_000_000i64;
         let id = "job_0123456789abcdef";
@@ -521,7 +537,7 @@ mod tests {
     }
 
     fn device_code_and_settled_email_stay_in_the_live_job_only_cases() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let journal = Journal::open(dir.path()).unwrap();
         let id = "job_0123456789abcdef";
         let mut waiting = entry(id, "waiting", std::process::id(), None);
@@ -623,7 +639,7 @@ mod tests {
     }
 
     fn a_pre_fix_entry_is_scrubbed_before_pruning_can_keep_its_bytes_cases() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let journal = Journal::open(dir.path()).unwrap();
         let now = 1_763_424_000_000i64;
         let id = "job_0123456789abcdef";
@@ -666,7 +682,7 @@ mod tests {
     }
 
     fn cancel_flag_is_recorded_cases() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = private_dir();
         let journal = Journal::open(dir.path()).unwrap();
         let id = "job_0123456789abcdef";
         journal

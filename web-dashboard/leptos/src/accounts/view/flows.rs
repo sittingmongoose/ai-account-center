@@ -62,6 +62,7 @@ pub fn job_error_text(job: &Value) -> String {
         "write_failed" => "The new sign-in could not be saved safely. Nothing was changed.".into(),
         "live_login_not_updated" => "The new sign-in was saved to its profile, but the live login on that computer could not be updated. Sign in again.".into(),
         "server_restarted" => "The dashboard restarted during the sign-in. Start again.".into(),
+        "still_running" => "The sign-in tool is still running or being stopped. Nothing was saved. Try again in a moment.".into(),
         _ => {
             if text(job, "state") == "cancelled" {
                 "The sign-in was cancelled. Nothing was saved.".into()
@@ -1473,6 +1474,12 @@ mod tests {
             "The code expired before it was approved. Start again for a new code."
         );
         assert_eq!(flow.actions[0].act, "flow-retry");
+        assert_eq!(
+            job_error_text(&json!({
+                "state": "failed", "provider": "codex", "error": { "code": "still_running" }
+            })),
+            "The sign-in tool is still running or being stopped. Nothing was saved. Try again in a moment."
+        );
     }
 
     #[test]

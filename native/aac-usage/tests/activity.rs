@@ -377,7 +377,7 @@ fn an_unreadable_omp_usage_append_is_unknown_and_retained() {
 
 #[cfg(unix)]
 #[test]
-fn cursor_unread_wal_is_incomplete_and_retried() {
+fn unix_permissions_cursor_unread_wal_is_incomplete_and_retried() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = tempfile::tempdir().unwrap();
@@ -720,11 +720,16 @@ fn oversized_omp_tool_result_leaves_the_file_complete() {
     touched(&log, at2);
 
     let answer = scan(h, &["omp"], None);
-    assert!(answer["kinds"]["omp"].get("partial").is_none(), "{answer}");
-    assert_eq!(clock(&answer, "omp"), current(at2), "{answer}");
+    assert!(answer["kinds"]["omp"].is_object(), "the OMP kind answer exists");
+    assert!(
+        answer["kinds"]["omp"].get("partial").is_none(),
+        "the OMP answer is complete"
+    );
+    assert_eq!(clock(&answer, "omp"), current(at2));
     assert_eq!(omp_input_total(&answer), 200);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let print = &answer["kinds"]["omp"]["fingerprints"][&key];
+    assert!(print.is_object(), "the OMP print exists for {key}");
     assert!(print.get("usageSkipped").is_none(), "{print}");
 }
 
@@ -743,15 +748,15 @@ fn oversized_omp_assistant_line_still_flags_skipped() {
     write(&log, &content);
     touched(&log, at);
 
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let first = scan(h, &["omp"], None);
-    assert_eq!(first["kinds"]["omp"]["partial"], true, "{first}");
+    assert_eq!(first["kinds"]["omp"]["partial"], true);
     assert_eq!(clock(&first, "omp"), ("unknown".into(), Some(at), Some(at), false));
     assert_eq!(first["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true);
     assert_eq!(omp_input_total(&first), 100);
 
     let second = scan(h, &["omp"], Some(&first));
-    assert_eq!(second["kinds"]["omp"]["partial"], true, "{second}");
+    assert_eq!(second["kinds"]["omp"]["partial"], true);
     assert_eq!(second["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true);
     assert_eq!(omp_input_total(&second), 0);
 
@@ -820,7 +825,7 @@ fn unchanged_omp_file_with_old_usage_skipped_rereads_once_then_settles() {
     };
 
     let build_old_print = |path: &Path| -> (String, Value) {
-        let key = aac_usage::util::filekey("omp", path);
+        let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(path));
         let mut print = aac_usage::util::fingerprint(path).unwrap();
         print.path_key = Some(key.clone());
         print.file_identity = aac_usage::fsx::identity(path).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -846,28 +851,30 @@ fn unchanged_omp_file_with_old_usage_skipped_rereads_once_then_settles() {
     let (tool_key, tool_old_print) = build_old_print(&tool_log);
 
     let pass1 = run_with_prints(tool_home.path(), json!({ &tool_key: tool_old_print }));
-    assert_eq!(omp_input_total(&pass1), 100, "{pass1}");
-    assert!(pass1["kinds"]["omp"].get("partial").is_none(), "{pass1}");
-    assert_eq!(clock(&pass1, "omp"), current(old), "{pass1}");
+    assert!(pass1["kinds"]["omp"].is_object(), "the first OMP kind answer exists");
+    assert_eq!(omp_input_total(&pass1), 100);
     assert!(
-        pass1["kinds"]["omp"]["fingerprints"][&tool_key]
-            .get("usageSkipped")
-            .is_none(),
-        "{pass1}"
+        pass1["kinds"]["omp"].get("partial").is_none(),
+        "the first OMP answer is complete"
     );
+    assert_eq!(clock(&pass1, "omp"), current(old));
+    let pass1_print = &pass1["kinds"]["omp"]["fingerprints"][&tool_key];
+    assert!(pass1_print.is_object(), "the first OMP print exists");
+    assert!(pass1_print.get("usageSkipped").is_none(), "{pass1_print}");
 
-    assert!(aac_usage::collector::settled_print(
-        &pass1["kinds"]["omp"]["fingerprints"][&tool_key],
-        cutoff
-    ));
+    assert!(aac_usage::collector::settled_print(pass1_print, cutoff));
 
     let pass2 = run_with_prints(tool_home.path(), pass1["kinds"]["omp"]["fingerprints"].clone());
-    assert_eq!(omp_input_total(&pass2), 0, "{pass2}");
-    assert!(pass2["kinds"]["omp"].get("partial").is_none(), "{pass2}");
-    assert_eq!(clock(&pass2, "omp"), current(old), "{pass2}");
+    assert!(pass2["kinds"]["omp"].is_object(), "the second OMP kind answer exists");
+    assert_eq!(omp_input_total(&pass2), 0);
+    assert!(
+        pass2["kinds"]["omp"].get("partial").is_none(),
+        "the second OMP answer is complete"
+    );
+    assert_eq!(clock(&pass2, "omp"), current(old));
     assert_eq!(
-        pass2["kinds"]["omp"]["fingerprints"][&tool_key]["settledCheckedSlot"], slot,
-        "{pass2}"
+        pass2["kinds"]["omp"]["fingerprints"][&tool_key]["settledCheckedSlot"],
+        slot
     );
 
     let asst_home = tempfile::tempdir().unwrap();
@@ -886,18 +893,18 @@ fn unchanged_omp_file_with_old_usage_skipped_rereads_once_then_settles() {
     let (asst_key, asst_old_print) = build_old_print(&asst_log);
 
     let a1 = run_with_prints(asst_home.path(), json!({ &asst_key: asst_old_print }));
-    assert_eq!(omp_input_total(&a1), 100, "{a1}");
-    assert_eq!(a1["kinds"]["omp"]["partial"], true, "{a1}");
+    assert_eq!(omp_input_total(&a1), 100);
+    assert_eq!(a1["kinds"]["omp"]["partial"], true);
     assert_eq!(a1["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true);
 
     let a2 = run_with_prints(asst_home.path(), a1["kinds"]["omp"]["fingerprints"].clone());
-    assert_eq!(omp_input_total(&a2), 0, "{a2}");
-    assert_eq!(a2["kinds"]["omp"]["partial"], true, "{a2}");
+    assert_eq!(omp_input_total(&a2), 0);
+    assert_eq!(a2["kinds"]["omp"]["partial"], true);
     assert_eq!(a2["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true);
 
     let a3 = run_with_prints(asst_home.path(), a2["kinds"]["omp"]["fingerprints"].clone());
-    assert_eq!(omp_input_total(&a3), 0, "{a3}");
-    assert_eq!(a3["kinds"]["omp"]["partial"], true, "{a3}");
+    assert_eq!(omp_input_total(&a3), 0);
+    assert_eq!(a3["kinds"]["omp"]["partial"], true);
     assert_eq!(a3["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true);
 }
 
@@ -970,10 +977,17 @@ fn m3_oversized_torn_omp_tool_result_recovers_or_stays_partial() {
     write(&small_log, &small_content);
     touched(&small_log, at2);
     let small_ans = scan(small_home.path(), &["omp"], None);
-    assert_eq!(omp_input_total(&small_ans), 800, "{small_ans}");
-    assert_eq!(omp_output_total(&small_ans), 80, "{small_ans}");
-    assert!(small_ans["kinds"]["omp"].get("partial").is_none(), "{small_ans}");
-    assert!(clock(&small_ans, "omp").3, "{small_ans}");
+    assert_eq!(omp_input_total(&small_ans), 800);
+    assert_eq!(omp_output_total(&small_ans), 80);
+    assert!(
+        small_ans["kinds"]["omp"].is_object(),
+        "the small torn OMP kind answer exists"
+    );
+    assert!(
+        small_ans["kinds"]["omp"].get("partial").is_none(),
+        "the small torn OMP answer is complete"
+    );
+    assert!(clock(&small_ans, "omp").3);
 
     let big_home = tempfile::tempdir().unwrap();
     let big_log = big_home
@@ -985,22 +999,20 @@ fn m3_oversized_torn_omp_tool_result_recovers_or_stays_partial() {
     big_content.push_str(&appended);
     write(&big_log, &big_content);
     touched(&big_log, at2);
-    let big_key = aac_usage::util::filekey("omp", &big_log);
+    let big_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&big_log));
 
     let cold = scan(big_home.path(), &["omp"], None);
+    assert!(cold["kinds"]["omp"].is_object(), "the big torn OMP kind answer exists");
     let cold_complete = clock(&cold, "omp").3 && cold["kinds"]["omp"].get("partial").is_none();
     if cold_complete {
-        assert_eq!(omp_input_total(&cold), 800, "{cold}");
-        assert_eq!(omp_output_total(&cold), 80, "{cold}");
+        assert_eq!(omp_input_total(&cold), 800);
+        assert_eq!(omp_output_total(&cold), 80);
     } else {
-        assert_eq!(cold["kinds"]["omp"]["partial"], true, "{cold}");
-        assert_eq!(
-            cold["kinds"]["omp"]["fingerprints"][&big_key]["usageSkipped"], true,
-            "{cold}"
-        );
+        assert_eq!(cold["kinds"]["omp"]["partial"], true);
+        assert_eq!(cold["kinds"]["omp"]["fingerprints"][&big_key]["usageSkipped"], true);
     }
-    assert_eq!(omp_input_total(&cold), 800, "{cold}");
-    assert_eq!(omp_output_total(&cold), 80, "{cold}");
+    assert_eq!(omp_input_total(&cold), 800);
+    assert_eq!(omp_output_total(&cold), 80);
 
     let mut legacy_print = aac_usage::util::fingerprint(&big_log).unwrap();
     legacy_print.path_key = Some(big_key.clone());
@@ -1027,8 +1039,8 @@ fn m3_oversized_torn_omp_tool_result_recovers_or_stays_partial() {
         ("PATH".into(), String::new()),
     ]);
     let repaired = protocol::scan(&r72_req, big_home.path(), &env);
-    assert_eq!(omp_input_total(&repaired), 800, "{repaired}");
-    assert_eq!(omp_output_total(&repaired), 80, "{repaired}");
+    assert_eq!(omp_input_total(&repaired), 800);
+    assert_eq!(omp_output_total(&repaired), 80);
 
     let ambig_home = tempfile::tempdir().unwrap();
     let ambig_log = ambig_home
@@ -1041,17 +1053,14 @@ fn m3_oversized_torn_omp_tool_result_recovers_or_stays_partial() {
     ambig_content.push_str(&appended);
     write(&ambig_log, &ambig_content);
     touched(&ambig_log, at2);
-    let ambig_key = aac_usage::util::filekey("omp", &ambig_log);
+    let ambig_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&ambig_log));
     let ambig = scan(ambig_home.path(), &["omp"], None);
-    assert_eq!(ambig["kinds"]["omp"]["partial"], true, "{ambig}");
-    assert!(!clock(&ambig, "omp").3, "{ambig}");
+    assert_eq!(ambig["kinds"]["omp"]["partial"], true);
+    assert!(!clock(&ambig, "omp").3);
+    assert_eq!(ambig["kinds"]["omp"]["fingerprints"][&ambig_key]["usageSkipped"], true);
     assert_eq!(
-        ambig["kinds"]["omp"]["fingerprints"][&ambig_key]["usageSkipped"], true,
-        "{ambig}"
-    );
-    assert_eq!(
-        ambig["kinds"]["omp"]["fingerprints"][&ambig_key]["ompOversizedChecked"], true,
-        "{ambig}"
+        ambig["kinds"]["omp"]["fingerprints"][&ambig_key]["ompOversizedChecked"],
+        true
     );
 }
 
@@ -1081,8 +1090,8 @@ fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
     write(&sib1_log, &omp_usage_event(at_sib1, "a-sib1", 700, 70));
     touched(&sib1_log, at_sib1);
 
-    let legacy_key = aac_usage::util::filekey("omp", &legacy_log);
-    let sib1_key = aac_usage::util::filekey("omp", &sib1_log);
+    let legacy_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&legacy_log));
+    let sib1_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&sib1_log));
     let mut legacy_print = aac_usage::util::fingerprint(&legacy_log).unwrap();
     legacy_print.path_key = Some(legacy_key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&legacy_log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1118,73 +1127,62 @@ fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
     };
 
     let pass1 = run_budgeted(&store_prints, Some(3), 60000);
-    assert_eq!(omp_file_input_total(&pass1, &sib1_key), 700, "{pass1}");
+    assert_eq!(omp_file_input_total(&pass1, &sib1_key), 700);
     assert!(
         pass1["kinds"]["omp"]["fingerprints"].get(&sib1_key).is_some(),
-        "{pass1}"
+        "the first pass keeps the sibling OMP print"
     );
-    assert_eq!(omp_file_input_total(&pass1, &legacy_key), 0, "{pass1}");
+    assert_eq!(omp_file_input_total(&pass1, &legacy_key), 0);
     let through1 = pass1["kinds"]["omp"]["fingerprints"][&legacy_key]["readThrough"]
         .as_u64()
         .expect("pass1 should save resumable readThrough for legacy omp file");
-    assert!(through1 > 0 && through1 < legacy_print.size, "{pass1}");
-    assert_eq!(
-        pass1["kinds"]["omp"]["fingerprints"][&legacy_key]["usageSkipped"], true,
-        "{pass1}"
-    );
-    assert_eq!(pass1["kinds"]["omp"]["partial"], true, "{pass1}");
+    assert!(through1 > 0 && through1 < legacy_print.size);
+    assert_eq!(pass1["kinds"]["omp"]["fingerprints"][&legacy_key]["usageSkipped"], true);
+    assert_eq!(pass1["kinds"]["omp"]["partial"], true);
     apply_store_prints(&mut store_prints, &pass1);
 
     let sib2_log = h.join(".omp/agent/sessions/2026-11-24T00-10-00_sibling-2.jsonl");
     write(&sib2_log, &omp_usage_event(at_sib2, "a-sib2", 50, 5));
     touched(&sib2_log, at_sib2);
-    let sib2_key = aac_usage::util::filekey("omp", &sib2_log);
+    let sib2_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&sib2_log));
 
     let pass2 = run_budgeted(&store_prints, Some(2), 60000);
-    assert_eq!(omp_file_input_total(&pass2, &sib2_key), 50, "{pass2}");
+    assert_eq!(omp_file_input_total(&pass2, &sib2_key), 50);
     assert!(
         pass2["kinds"]["omp"]["fingerprints"].get(&sib2_key).is_some(),
-        "{pass2}"
+        "the second pass keeps the new sibling OMP print"
     );
-    assert_eq!(omp_file_input_total(&pass2, &legacy_key), 0, "{pass2}");
+    assert_eq!(omp_file_input_total(&pass2, &legacy_key), 0);
     let through2 = pass2["kinds"]["omp"]["fingerprints"][&legacy_key]["readThrough"]
         .as_u64()
         .expect("pass2 should advance resumable readThrough");
-    assert!(through2 > through1 && through2 < legacy_print.size, "{pass2}");
+    assert!(through2 > through1 && through2 < legacy_print.size);
     assert_eq!(
         pass2["kinds"]["omp"]["fingerprints"][&legacy_key]["readFrom"].as_u64(),
-        Some(through1),
-        "{pass2}"
+        Some(through1)
     );
     apply_store_prints(&mut store_prints, &pass2);
 
     let pass3 = run_budgeted(&store_prints, None, 60000);
-    assert_eq!(omp_file_input_total(&pass3, &legacy_key), 0, "{pass3}");
+    assert_eq!(omp_file_input_total(&pass3, &legacy_key), 0);
     assert_eq!(
         pass3["kinds"]["omp"]["fingerprints"][&legacy_key]["readFrom"].as_u64(),
-        Some(through2),
-        "{pass3}"
+        Some(through2)
     );
-    assert!(
-        pass3["kinds"]["omp"]["fingerprints"][&legacy_key]
-            .get("readThrough")
-            .is_none(),
-        "{pass3}"
-    );
-    assert!(
-        pass3["kinds"]["omp"]["fingerprints"][&legacy_key]
-            .get("usageSkipped")
-            .is_none(),
-        "{pass3}"
-    );
-    assert!(pass3["kinds"]["omp"].get("partial").is_none(), "{pass3}");
-    assert_eq!(clock(&pass3, "omp"), current(at_large), "{pass3}");
+    let pass3_print = &pass3["kinds"]["omp"]["fingerprints"][&legacy_key];
+    assert!(pass3_print.is_object(), "the third OMP print exists");
+    assert!(pass3_print.get("readThrough").is_none());
+    assert!(pass3_print.get("usageSkipped").is_none());
+    assert!(pass3["kinds"]["omp"].is_object());
+    assert!(pass3["kinds"]["omp"].get("partial").is_none());
+    assert_eq!(clock(&pass3, "omp"), current(at_large));
     apply_store_prints(&mut store_prints, &pass3);
 
     let pass4 = run_budgeted(&store_prints, None, 60000);
-    assert_eq!(omp_input_total(&pass4), 0, "{pass4}");
-    assert!(pass4["kinds"]["omp"].get("partial").is_none(), "{pass4}");
-    assert_eq!(clock(&pass4, "omp"), current(at_large), "{pass4}");
+    assert_eq!(omp_input_total(&pass4), 0);
+    assert!(pass4["kinds"]["omp"].is_object());
+    assert!(pass4["kinds"]["omp"].get("partial").is_none());
+    assert_eq!(clock(&pass4, "omp"), current(at_large));
 
     let huge_home = tempfile::tempdir().unwrap();
     let hh = huge_home.path();
@@ -1211,8 +1209,8 @@ fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
     write(&huge_sib, &omp_usage_event(at_sib1, "a-hsib", 700, 70));
     touched(&huge_sib, at_sib1);
 
-    let huge_key = aac_usage::util::filekey("omp", &huge_log);
-    let huge_sib_key = aac_usage::util::filekey("omp", &huge_sib);
+    let huge_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&huge_log));
+    let huge_sib_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&huge_sib));
     let mut huge_print = aac_usage::util::fingerprint(&huge_log).unwrap();
     huge_print.path_key = Some(huge_key.clone());
     huge_print.file_identity = aac_usage::fsx::identity(&huge_log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1240,10 +1238,10 @@ fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
         ("PATH".into(), String::new()),
     ]);
     let huge_pass1 = protocol::scan(&huge_req, hh, &huge_env);
-    assert_eq!(omp_file_input_total(&huge_pass1, &huge_sib_key), 700, "{huge_pass1}");
+    assert_eq!(omp_file_input_total(&huge_pass1, &huge_sib_key), 700);
     assert!(
         huge_pass1["kinds"]["omp"]["fingerprints"].get(&huge_sib_key).is_some(),
-        "{huge_pass1}"
+        "the bounded scan keeps the huge sibling OMP print"
     );
 }
 
@@ -1261,7 +1259,7 @@ fn l1_hours_only_append_preserves_genuine_omp_usage_skipped() {
     ));
     write(&log, &content);
     touched(&log, at1);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let size1 = fs::metadata(&log).unwrap().len();
 
     let scan_inc = |prints: serde_json::Map<String, Value>| -> Value {
@@ -1290,20 +1288,14 @@ fn l1_hours_only_append_preserves_genuine_omp_usage_skipped() {
 
     let mut store_prints = serde_json::Map::new();
     let first = scan_inc(store_prints.clone());
-    assert_eq!(omp_input_total(&first), 100, "{first}");
-    assert_eq!(first["kinds"]["omp"]["partial"], true, "{first}");
-    assert!(!clock(&first, "omp").3, "{first}");
-    assert_eq!(
-        first["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true,
-        "{first}"
-    );
-    assert_eq!(
-        first["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true,
-        "{first}"
-    );
+    assert_eq!(omp_input_total(&first), 100);
+    assert_eq!(first["kinds"]["omp"]["partial"], true);
+    assert!(!clock(&first, "omp").3);
+    assert_eq!(first["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true);
+    assert_eq!(first["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true);
     assert!(
         first["kinds"]["omp"]["fingerprints"][&key].get("appendState").is_some(),
-        "{first}"
+        "the first OMP print keeps its append state"
     );
     apply_store_prints(&mut store_prints, &first);
 
@@ -1315,36 +1307,26 @@ fn l1_hours_only_append_preserves_genuine_omp_usage_skipped() {
     touched(&log, at2);
 
     let second = scan_inc(store_prints.clone());
-    assert_eq!(omp_input_total(&second), 60, "{second}");
+    assert_eq!(omp_input_total(&second), 60);
     assert_eq!(
         second["kinds"]["omp"]["fingerprints"][&key]["readFrom"].as_u64(),
-        Some(size1),
-        "{second}"
+        Some(size1)
     );
-    assert_eq!(second["kinds"]["omp"]["partial"], true, "{second}");
-    assert!(!clock(&second, "omp").3, "{second}");
+    assert_eq!(second["kinds"]["omp"]["partial"], true);
+    assert!(!clock(&second, "omp").3);
+    assert_eq!(second["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true);
     assert_eq!(
-        second["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true,
-        "{second}"
-    );
-    assert_eq!(
-        second["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true,
-        "{second}"
+        second["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"],
+        true
     );
     apply_store_prints(&mut store_prints, &second);
 
     let third = scan_inc(store_prints.clone());
-    assert_eq!(omp_input_total(&third), 0, "{third}");
-    assert_eq!(third["kinds"]["omp"]["partial"], true, "{third}");
-    assert!(!clock(&third, "omp").3, "{third}");
-    assert_eq!(
-        third["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true,
-        "{third}"
-    );
-    assert_eq!(
-        third["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true,
-        "{third}"
-    );
+    assert_eq!(omp_input_total(&third), 0);
+    assert_eq!(third["kinds"]["omp"]["partial"], true);
+    assert!(!clock(&third, "omp").3);
+    assert_eq!(third["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true);
+    assert_eq!(third["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true);
     apply_store_prints(&mut store_prints, &third);
 
     write(
@@ -1354,19 +1336,14 @@ fn l1_hours_only_append_preserves_genuine_omp_usage_skipped() {
     touched(&log, at2 + 1000);
 
     let fourth = scan_inc(store_prints);
-    assert_eq!(omp_input_total(&fourth), 160, "{fourth}");
-    assert!(
-        fourth["kinds"]["omp"]["fingerprints"][&key].get("readFrom").is_none(),
-        "{fourth}"
-    );
-    assert!(fourth["kinds"]["omp"].get("partial").is_none(), "{fourth}");
-    assert!(clock(&fourth, "omp").3, "{fourth}");
-    assert!(
-        fourth["kinds"]["omp"]["fingerprints"][&key]
-            .get("usageSkipped")
-            .is_none(),
-        "{fourth}"
-    );
+    assert_eq!(omp_input_total(&fourth), 160);
+    let fourth_print = &fourth["kinds"]["omp"]["fingerprints"][&key];
+    assert!(fourth_print.is_object(), "the fourth OMP print exists");
+    assert!(fourth_print.get("readFrom").is_none());
+    assert!(fourth["kinds"]["omp"].is_object(), "the fourth OMP kind answer exists");
+    assert!(fourth["kinds"]["omp"].get("partial").is_none());
+    assert!(clock(&fourth, "omp").3);
+    assert!(fourth_print.get("usageSkipped").is_none());
 }
 
 #[test]
@@ -1391,7 +1368,7 @@ fn m4_resumed_legacy_omp_repair_recovers_torn_reply_and_preserves_assistant_warn
     write(&torn_log, &torn_content);
     touched(&torn_log, at2);
 
-    let torn_key = aac_usage::util::filekey("omp", &torn_log);
+    let torn_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&torn_log));
     let mut torn_print = aac_usage::util::fingerprint(&torn_log).unwrap();
     torn_print.path_key = Some(torn_key.clone());
     torn_print.file_identity = aac_usage::fsx::identity(&torn_log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1427,38 +1404,27 @@ fn m4_resumed_legacy_omp_repair_recovers_torn_reply_and_preserves_assistant_warn
     torn_store.insert(torn_key.clone(), serde_json::to_value(&torn_print).unwrap());
 
     let t1 = run_scan(th, &torn_store, Some(2));
-    assert_eq!(omp_file_input_total(&t1, &torn_key), 0, "{t1}");
+    assert_eq!(omp_file_input_total(&t1, &torn_key), 0);
     let t_through = t1["kinds"]["omp"]["fingerprints"][&torn_key]["readThrough"]
         .as_u64()
         .expect("t1 should checkpoint after torn line");
-    assert!(t_through > 0 && t_through < torn_print.size, "{t1}");
-    assert_eq!(
-        t1["kinds"]["omp"]["fingerprints"][&torn_key]["usageSkipped"], true,
-        "{t1}"
-    );
+    assert!(t_through > 0 && t_through < torn_print.size);
+    assert_eq!(t1["kinds"]["omp"]["fingerprints"][&torn_key]["usageSkipped"], true);
     apply_store_prints(&mut torn_store, &t1);
 
     let t2 = run_scan(th, &torn_store, None);
-    assert_eq!(omp_file_input_total(&t2, &torn_key), 700, "{t2}");
+    assert_eq!(omp_file_input_total(&t2, &torn_key), 700);
     assert_eq!(
         t2["kinds"]["omp"]["fingerprints"][&torn_key]["readFrom"].as_u64(),
-        Some(t_through),
-        "{t2}"
+        Some(t_through)
     );
-    assert!(
-        t2["kinds"]["omp"]["fingerprints"][&torn_key]
-            .get("readThrough")
-            .is_none(),
-        "{t2}"
-    );
-    assert!(
-        t2["kinds"]["omp"]["fingerprints"][&torn_key]
-            .get("usageSkipped")
-            .is_none(),
-        "{t2}"
-    );
-    assert!(t2["kinds"]["omp"].get("partial").is_none(), "{t2}");
-    assert_eq!(clock(&t2, "omp"), current(at2), "{t2}");
+    let t2_print = &t2["kinds"]["omp"]["fingerprints"][&torn_key];
+    assert!(t2_print.is_object(), "the resumed torn OMP print exists");
+    assert!(t2_print.get("readThrough").is_none());
+    assert!(t2_print.get("usageSkipped").is_none());
+    assert!(t2["kinds"]["omp"].is_object());
+    assert!(t2["kinds"]["omp"].get("partial").is_none());
+    assert_eq!(clock(&t2, "omp"), current(at2));
 
     let asst_home = tempfile::tempdir().unwrap();
     let ah = asst_home.path();
@@ -1475,7 +1441,7 @@ fn m4_resumed_legacy_omp_repair_recovers_torn_reply_and_preserves_assistant_warn
     write(&asst_log, &asst_content);
     touched(&asst_log, at1);
 
-    let asst_key = aac_usage::util::filekey("omp", &asst_log);
+    let asst_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&asst_log));
     let mut asst_print = aac_usage::util::fingerprint(&asst_log).unwrap();
     asst_print.path_key = Some(asst_key.clone());
     asst_print.file_identity = aac_usage::fsx::identity(&asst_log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1487,53 +1453,34 @@ fn m4_resumed_legacy_omp_repair_recovers_torn_reply_and_preserves_assistant_warn
     asst_store.insert(asst_key.clone(), serde_json::to_value(&asst_print).unwrap());
 
     let a1 = run_scan(ah, &asst_store, Some(2));
-    assert_eq!(omp_file_input_total(&a1, &asst_key), 0, "{a1}");
+    assert_eq!(omp_file_input_total(&a1, &asst_key), 0);
     let a_through = a1["kinds"]["omp"]["fingerprints"][&asst_key]["readThrough"]
         .as_u64()
         .expect("a1 should checkpoint after oversized assistant line");
-    assert_eq!(
-        a1["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true,
-        "{a1}"
-    );
-    assert!(
-        a1["kinds"]["omp"]["fingerprints"][&asst_key]
-            .get("ompOversizedChecked")
-            .is_none(),
-        "{a1}"
-    );
+    assert_eq!(a1["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true);
+    let a1_print = &a1["kinds"]["omp"]["fingerprints"][&asst_key];
+    assert!(a1_print.is_object(), "the oversized assistant OMP print exists");
+    assert!(a1_print.get("ompOversizedChecked").is_none());
     apply_store_prints(&mut asst_store, &a1);
 
     let a2 = run_scan(ah, &asst_store, None);
-    assert_eq!(omp_file_input_total(&a2, &asst_key), 0, "{a2}");
+    assert_eq!(omp_file_input_total(&a2, &asst_key), 0);
     assert_eq!(
         a2["kinds"]["omp"]["fingerprints"][&asst_key]["readFrom"].as_u64(),
-        Some(a_through),
-        "{a2}"
+        Some(a_through)
     );
-    assert!(
-        a2["kinds"]["omp"]["fingerprints"][&asst_key]
-            .get("readThrough")
-            .is_none(),
-        "{a2}"
-    );
-    assert_eq!(
-        a2["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true,
-        "{a2}"
-    );
-    assert_eq!(
-        a2["kinds"]["omp"]["fingerprints"][&asst_key]["ompOversizedChecked"], true,
-        "{a2}"
-    );
-    assert_eq!(a2["kinds"]["omp"]["partial"], true, "{a2}");
+    let a2_print = &a2["kinds"]["omp"]["fingerprints"][&asst_key];
+    assert!(a2_print.is_object(), "the resumed assistant OMP print exists");
+    assert!(a2_print.get("readThrough").is_none());
+    assert_eq!(a2_print["usageSkipped"], true);
+    assert_eq!(a2_print["ompOversizedChecked"], true);
+    assert_eq!(a2["kinds"]["omp"]["partial"], true);
     apply_store_prints(&mut asst_store, &a2);
 
     let a3 = run_scan(ah, &asst_store, None);
-    assert_eq!(omp_input_total(&a3), 0, "{a3}");
-    assert_eq!(a3["kinds"]["omp"]["partial"], true, "{a3}");
-    assert_eq!(
-        a3["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true,
-        "{a3}"
-    );
+    assert_eq!(omp_input_total(&a3), 0);
+    assert_eq!(a3["kinds"]["omp"]["partial"], true);
+    assert_eq!(a3["kinds"]["omp"]["fingerprints"][&asst_key]["usageSkipped"], true);
 }
 
 #[test]
@@ -1550,7 +1497,7 @@ fn r75_omp_single_pass_legacy_repair_emits_recovered_message_once() {
     content.push_str(&omp_usage_event(at2, "a-joined", 700, 70));
     write(&log, &content);
     touched(&log, at2);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let mut legacy_print = aac_usage::util::fingerprint(&log).unwrap();
     legacy_print.path_key = Some(key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1586,29 +1533,18 @@ fn r75_omp_single_pass_legacy_repair_emits_recovered_message_once() {
     let mut store = serde_json::Map::new();
     store.insert(key.clone(), serde_json::to_value(&legacy_print).unwrap());
     let first = run(store.clone());
-    assert_eq!(omp_input_total(&first), 800, "{first}");
+    assert_eq!(omp_input_total(&first), 800);
     let first_messages = messages_of(&first);
-    assert_eq!(
-        first_messages.len(),
-        1,
-        "first messages: {first_messages:?} from {first}"
-    );
+    assert_eq!(first_messages.len(), 1, "first messages: {first_messages:?}");
     assert_eq!(first_messages[0]["i"].as_u64(), Some(700));
-    assert!(
-        first["kinds"]["omp"]["fingerprints"][&key]
-            .get("usageSkipped")
-            .is_none(),
-        "{first}"
-    );
-    assert_eq!(
-        first["kinds"]["omp"]["fingerprints"][&key]["msgThrough"].as_u64(),
-        Some(legacy_print.size),
-        "{first}"
-    );
+    let first_print = &first["kinds"]["omp"]["fingerprints"][&key];
+    assert!(first_print.is_object(), "the single-pass OMP print exists");
+    assert!(first_print.get("usageSkipped").is_none());
+    assert_eq!(first_print["msgThrough"].as_u64(), Some(legacy_print.size));
     apply_store_prints(&mut store, &first);
     let second = run(store);
-    assert!(messages_of(&second).is_empty(), "{second}");
-    assert_eq!(omp_input_total(&second), 0, "{second}");
+    assert!(messages_of(&second).is_empty());
+    assert_eq!(omp_input_total(&second), 0);
 }
 
 #[test]
@@ -1635,7 +1571,7 @@ fn r75_omp_deferred_recovered_message_is_emitted_on_resume() {
     let rec2_at = content.find(rec2.trim_end()).unwrap() as u64;
     write(&log, &content);
     touched(&log, at3);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let mut legacy_print = aac_usage::util::fingerprint(&log).unwrap();
     legacy_print.path_key = Some(key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1675,15 +1611,15 @@ fn r75_omp_deferred_recovered_message_is_emitted_on_resume() {
         p1["kinds"]["omp"]["fingerprints"][&key]["readThrough"]
             .as_u64()
             .is_some(),
-        "{p1}"
+        "the first deferred OMP pass checkpoints"
     );
     apply_store_prints(&mut store, &p1);
     let p2 = run(&store, None);
     let p2_messages = p2["messages"].as_array().cloned().unwrap_or_default();
     let mut inputs: Vec<u64> = p2_messages.iter().map(|m| m["i"].as_u64().unwrap()).collect();
     inputs.sort_unstable();
-    assert_eq!(inputs, vec![300, 700], "{p2}");
-    assert_eq!(omp_file_input_total(&p2, &key), 1000, "{p2}");
+    assert_eq!(inputs, vec![300, 700]);
+    assert_eq!(omp_file_input_total(&p2, &key), 1000);
     apply_store_prints(&mut store, &p2);
     let deferred = store.get_mut(&key).unwrap().as_object_mut().unwrap();
     deferred.insert("msgThrough".into(), Value::from(rec2_at));
@@ -1691,7 +1627,7 @@ fn r75_omp_deferred_recovered_message_is_emitted_on_resume() {
     let p3 = run(&store, None);
     let p3_messages = p3["messages"].as_array().cloned().unwrap_or_default();
     let inputs: Vec<u64> = p3_messages.iter().map(|m| m["i"].as_u64().unwrap()).collect();
-    assert_eq!(inputs, vec![300], "{p3}");
+    assert_eq!(inputs, vec![300]);
 }
 
 #[test]
@@ -1716,7 +1652,7 @@ fn r75_omp_legacy_repair_stays_pending_when_message_cap_drops_recovered_message(
     content.push_str(&omp_usage_event(at2, "a-joined", 700, 70));
     write(&log, &content);
     touched(&log, at2);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let mut legacy_print = aac_usage::util::fingerprint(&log).unwrap();
     legacy_print.path_key = Some(key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1756,22 +1692,21 @@ fn r75_omp_legacy_repair_stays_pending_when_message_cap_drops_recovered_message(
         p1["messages"].as_array().map(Vec::len).unwrap_or(0),
         aac_usage::collector::MAX_MESSAGES
     );
-    assert_eq!(p1["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true, "{p1:?}");
+    let p1_print = &p1["kinds"]["omp"]["fingerprints"][&key];
+    assert!(p1_print.is_object(), "the capped OMP print exists");
+    assert_eq!(p1_print["usageSkipped"], true, "{p1_print}");
     assert!(
-        p1["kinds"]["omp"]["fingerprints"][&key]
-            .get("ompOversizedChecked")
-            .is_none(),
-        "repair must stay pending: {p1:?}"
+        p1_print.get("ompOversizedChecked").is_none(),
+        "repair must stay pending: {p1_print}"
     );
     apply_store_prints(&mut store, &p1);
     let p2 = run(store);
     let p2_messages = p2["messages"].as_array().cloned().unwrap_or_default();
     let inputs: Vec<u64> = p2_messages.iter().map(|m| m["i"].as_u64().unwrap()).collect();
-    assert_eq!(inputs, vec![700], "{p2:?}");
-    assert!(
-        p2["kinds"]["omp"]["fingerprints"][&key].get("usageSkipped").is_none(),
-        "{p2:?}"
-    );
+    assert_eq!(inputs, vec![700]);
+    let p2_print = &p2["kinds"]["omp"]["fingerprints"][&key];
+    assert!(p2_print.is_object(), "the resumed capped OMP print exists");
+    assert!(p2_print.get("usageSkipped").is_none());
 }
 
 #[test]
@@ -1804,7 +1739,7 @@ fn r75_omp_multipass_recovery_survives_utf8_rolling_tail_boundary() {
     ));
     write(&log, &content);
     touched(&log, at2);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let mut legacy_print = aac_usage::util::fingerprint(&log).unwrap();
     legacy_print.path_key = Some(key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1841,16 +1776,13 @@ fn r75_omp_multipass_recovery_survives_utf8_rolling_tail_boundary() {
         p1["kinds"]["omp"]["fingerprints"][&key]["readThrough"]
             .as_u64()
             .is_some(),
-        "{p1}"
+        "the multipass OMP pass checkpoints"
     );
     apply_store_prints(&mut store, &p1);
     let p2 = run(&store, None);
-    assert_eq!(omp_file_input_total(&p2, &key), 700, "{p2}");
-    assert_eq!(p2["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true, "{p2}");
-    assert_eq!(
-        p2["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true,
-        "{p2}"
-    );
+    assert_eq!(omp_file_input_total(&p2, &key), 700);
+    assert_eq!(p2["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true);
+    assert_eq!(p2["kinds"]["omp"]["fingerprints"][&key]["ompOversizedChecked"], true);
 }
 
 fn antigravity_steps(db: &Path, first: u64, count: u64, at_ms: i64) {

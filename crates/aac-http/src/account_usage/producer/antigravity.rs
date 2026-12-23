@@ -447,6 +447,7 @@ pub(super) mod tests {
         (dir, root)
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::account_usage::producer) async fn row_with_other_computers_down(
         root: &Path,
         row: Value,

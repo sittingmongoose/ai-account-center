@@ -2958,6 +2958,7 @@ fn r1_a_burst_beside_settled_confirmations_converges_under_an_old_central() {
     r1_burst_beside_settled_converges(true);
 }
 
+#[cfg(target_os = "linux")]
 const R84_CENTRAL_PEAK_KIB: u64 = 335 << 10;
 
 #[cfg(target_os = "linux")]

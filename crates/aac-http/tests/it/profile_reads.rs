@@ -3,10 +3,8 @@
 //! descriptor (503 for anything it cannot prove, a FIFO included, and never a write), the
 //! hardened part 3 file reads, and the five compositions over TS-read inputs.
 #![cfg(unix)]
-#[path = "support/socket_write.rs"]
-mod socket_write;
-#[path = "support/private_root.rs"]
-mod support;
+use crate::socket_write;
+use crate::support;
 
 use serde_json::{Value, json};
 use std::{

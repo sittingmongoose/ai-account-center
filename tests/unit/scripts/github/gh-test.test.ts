@@ -1,0 +1,329 @@
+import { afterEach, describe, expect, setDefaultTimeout, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { TEST_TIMEOUT_MS, installProcessGroupCleanup, runChecked } from './bounded-subprocess';
+import { type StandInPlan, type StandInRun, type StandInWorkflow, computersOf } from './github-stand-in';
+
+const repoRoot = path.resolve(import.meta.dir, '../../../..');
+const tool = path.join(repoRoot, 'scripts/github/gh-test');
+const standIn = path.join(import.meta.dir, 'github-stand-in.ts');
+const workflowDirectory = path.join(repoRoot, '.github/workflows');
+const pushCiSource = fs.readFileSync(path.join(workflowDirectory, 'push-ci.yml'), 'utf8');
+
+type AnyJob = Record<string, unknown> & { steps: { uses?: string; with?: Record<string, unknown> }[] };
+type AnyWorkflow = {
+  on: Record<string, null | { branches?: string[]; paths?: string[] }>;
+  jobs: Record<string, AnyJob>;
+};
+type Lab = { root: string; checkout: string; remote: string; state: string; logs: string; head: string };
+type Outcome = { status: number | null; stdout: string; stderr: string; results: string[]; run?: StandInRun };
+
+const labs: string[] = [];
+setDefaultTimeout(TEST_TIMEOUT_MS);
+installProcessGroupCleanup();
+afterEach(() => {
+  for (const root of labs.splice(0)) fs.rmSync(root, { recursive: true, force: true });
+});
+
+function git(cwd: string, ...args: string[]): string {
+  const done = spawnSync('git', args, { cwd, encoding: 'utf8' });
+  if (done.status !== 0) throw new Error(`git ${args.join(' ')}: ${done.stderr}`);
+  return done.stdout.trim();
+}
+
+function makeLab(pushCi = pushCiSource): Lab {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-gh-test-'));
+  labs.push(root);
+  const lab = {
+    root,
+    checkout: path.join(root, 'checkout'),
+    remote: path.join(root, 'remote.git'),
+    state: path.join(root, 'state'),
+    logs: path.join(root, 'logs'),
+    head: '',
+  };
+  fs.mkdirSync(path.join(lab.checkout, '.github/workflows'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'bin'));
+  fs.mkdirSync(lab.state);
+  fs.writeFileSync(path.join(root, 'bin/gh'), `#!/bin/sh\nexec '${process.execPath}' '${standIn}' "$@"\n`, {
+    mode: 0o755,
+  });
+  fs.writeFileSync(path.join(lab.checkout, '.github/workflows/push-ci.yml'), pushCi);
+  git(root, 'init', '--quiet', '--bare', lab.remote);
+  git(lab.checkout, 'init', '--quiet');
+  git(lab.checkout, 'config', 'user.name', 'lab');
+  git(lab.checkout, 'config', 'user.email', 'lab@example.test');
+  git(lab.checkout, 'add', '.');
+  git(lab.checkout, 'commit', '--quiet', '-m', 'the head under test');
+  lab.head = git(lab.checkout, 'rev-parse', 'HEAD');
+  return lab;
+}
+
+async function runTool(
+  lab: Lab,
+  what: { script: string; on?: string; keep?: string } | 'push-ci',
+  plan: StandInPlan = {},
+  env: Record<string, string> = {}
+): Promise<Outcome> {
+  const args = ['fu-lab', '--logs', lab.logs];
+  if (what === 'push-ci') {
+    args.push('--push-ci');
+  } else {
+    const file = path.join(lab.root, 'lane.sh');
+    fs.writeFileSync(file, what.script);
+    args.push('--on', what.on ?? 'linux', file);
+    if (what.keep) args.push('--keep', what.keep);
+  }
+  const done = await runChecked(tool, args, {
+    cwd: lab.checkout,
+    allowFailure: true,
+    timeoutMs: 20_000,
+    env: {
+      PATH: `${path.join(lab.root, 'bin')}:${process.env.PATH}`,
+      HOME: lab.root,
+      GH_TEST_POLL_SECONDS: '0',
+      STAND_IN_STATE: lab.state,
+      STAND_IN_REMOTE: lab.remote,
+      STAND_IN_PLAN: JSON.stringify(plan),
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: `url.${lab.remote}.insteadOf`,
+      GIT_CONFIG_VALUE_0: 'git@github.com:sittingmongoose/ai-account-center.git',
+      ...env,
+    },
+  });
+  const record = path.join(lab.state, 'run.json');
+  return {
+    status: done.status,
+    stdout: done.stdout,
+    stderr: done.stderr,
+    results: done.stdout
+      .split('\n')
+      .filter((line) => line.startsWith('RESULT '))
+      .map((line) => line.replace(/, log .*/, '')),
+    run: fs.existsSync(record) ? (JSON.parse(fs.readFileSync(record, 'utf8')) as StandInRun) : undefined,
+  };
+}
+
+const branchesOf = (lab: Lab) => git(lab.remote, 'for-each-ref', '--format=%(refname)');
+
+describe('a script on GitHub', () => {
+  test('passes on every computer: green run, exit 0, and the lane branch is gone afterwards', async () => {
+    const lab = makeLab();
+    const done = await runTool(lab, { script: 'git rev-parse HEAD^\nprintf "no newline at the end"', on: 'linux,mac' });
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: PASSED', 'RESULT macos-latest: PASSED']);
+    expect(done.status).toBe(0);
+    expect(done.run!.colour).toBe('success');
+    expect(done.run!.jobs[0].log).toContain(lab.head);
+    expect(done.run!.workflow.on).toEqual({ push: { branches: [done.run!.branch] } });
+    expect(done.run!.workflow.permissions).toEqual({ contents: 'read' });
+    expect(branchesOf(lab)).toBe('');
+    expect(git(lab.checkout, 'rev-parse', 'HEAD')).toBe(lab.head);
+    expect(git(lab.checkout, 'status', '--porcelain')).toBe('');
+  });
+
+  test('fails: the run is still green, and the tool names the exit code and ends 1', async () => {
+    const done = await runTool(makeLab(), { script: 'echo "error: planted"\nexit 7' });
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: FAILED (exit 7)']);
+    expect(done.stdout).toContain('error: planted');
+    expect(done.status).toBe(1);
+    expect(done.run!.colour).toBe('success');
+  });
+
+  test('hangs with a helper of its own: both are ended, the run is green and the tool ends 1', async () => {
+    const done = await runTool(
+      makeLab(),
+      { script: 'sleep 600 &\nsleep 600' },
+      {},
+      { GH_TEST_MINUTES: '0.03' }
+    );
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: FAILED (exit timeout)']);
+    expect(done.status).toBe(1);
+    expect(done.run!.colour).toBe('success');
+  });
+
+  test('prints a result line of its own: only the runner speaks for the script', async () => {
+    const done = await runTool(makeLab(), { script: 'echo "lane-result-00000000: 0"\nexit 3' });
+    expect(done.results, done.stderr).toEqual(['RESULT ubuntu-latest: FAILED (exit 3)']);
+    expect(done.status).toBe(1);
+  });
+
+  test('never ran because the computer stopped before it: green run and exit 2, not a failed script', async () => {
+    const done = await runTool(
+      makeLab(),
+      { script: 'true', on: 'linux,windows' },
+      { stopsBefore: 'windows-latest' }
+    );
+    expect(done.run!.jobs[1].log).toContain('lane-runner.py');
+    expect(done.results, done.stderr).toEqual([
+      'RESULT ubuntu-latest: PASSED',
+      'RESULT windows-latest: NOT CARRIED OUT',
+    ]);
+    expect(done.status).toBe(2);
+    expect(done.run!.colour).toBe('success');
+  });
+
+  test('is missing from what GitHub reports: exit 2', async () => {
+    const done = await runTool(makeLab(), { script: 'true', on: 'linux,mac' }, { forgets: 'macos-latest' });
+    expect(done.results, done.stderr).toEqual([
+      'RESULT ubuntu-latest: PASSED',
+      'RESULT NOT CARRIED OUT: GitHub reported 1 of 2 jobs',
+    ]);
+    expect(done.status).toBe(2);
+  });
+
+  test('brings a built folder back from every computer, also when the script failed', async () => {
+    const build = 'mkdir -p out/ui && echo built > out/ui/.hidden && echo page > out/ui/index.html';
+    for (const [end, status] of [
+      ['true', 0],
+      ['exit 4', 1],
+    ] as const) {
+      const lab = makeLab();
+      const done = await runTool(lab, { script: `${build}\n${end}`, on: 'linux,mac', keep: 'out/ui' });
+      expect(done.status, done.stderr).toBe(status);
+      const kept = fs.readdirSync(lab.logs).filter((name) => name.endsWith('-kept'));
+      expect(kept.sort()).toEqual(['fu-lab-4711-macos-latest-kept', 'fu-lab-4711-ubuntu-latest-kept']);
+      for (const folder of kept) {
+        expect(done.stdout).toContain(path.join(lab.logs, folder));
+        expect(fs.readFileSync(path.join(lab.logs, folder, 'index.html'), 'utf8')).toBe('page\n');
+        expect(fs.readFileSync(path.join(lab.logs, folder, '.hidden'), 'utf8')).toBe('built\n');
+      }
+    }
+  });
+
+  test('ends 2 when it passed without the folder it was asked to keep, and 1 when it failed too', async () => {
+    const passed = await runTool(makeLab(), { script: 'true', keep: 'out/ui' });
+    expect(passed.stdout).toContain('KEPT ubuntu-latest: nothing, no artifact matches');
+    expect(passed.results).toEqual(['RESULT ubuntu-latest: PASSED']);
+    expect(passed.status).toBe(2);
+    const failed = await runTool(makeLab(), { script: 'exit 4', keep: 'out/ui' });
+    expect(failed.status).toBe(1);
+    for (const keep of ['../secrets', '/etc', 'a b']) {
+      const refused = await runTool(makeLab(), { script: 'true', keep });
+      expect(refused.stderr).toContain('--keep takes a folder inside the checkout');
+      expect(refused.status, keep).toBe(2);
+      expect(refused.run).toBeUndefined();
+    }
+  });
+
+  test('is refused with exit 2 and starts nothing while the checkout has uncommitted changes', async () => {
+    const lab = makeLab();
+    fs.appendFileSync(path.join(lab.checkout, '.github/workflows/push-ci.yml'), '\n');
+    const done = await runTool(lab, { script: 'true' });
+    expect(done.stderr).toContain('commit first');
+    expect(done.status).toBe(2);
+    expect(done.run).toBeUndefined();
+    expect(branchesOf(lab)).toBe('');
+  });
+});
+
+describe('the rehearsal of Push CI', () => {
+  const official = Bun.YAML.parse(pushCiSource) as AnyWorkflow;
+  const officialJobs = Object.keys(official.jobs).filter((name) => name !== 'ci-gate');
+  const officialComputers = officialJobs.flatMap((name) =>
+    computersOf(name, official.jobs[name] as unknown as StandInWorkflow['jobs'][string]).map((computer) => computer.name)
+  );
+
+  test('holds every job of push-ci.yml unchanged on exactly the head, and drops only the gate', async () => {
+    const lab = makeLab();
+    const done = await runTool(lab, 'push-ci');
+    expect(officialJobs.length).toBeGreaterThan(5);
+    expect(done.results, done.stderr).toEqual(officialComputers.map((name) => `RESULT ${name}: PASSED`));
+    expect(done.status).toBe(0);
+    const rehearsed = structuredClone(done.run!.workflow) as unknown as AnyWorkflow;
+    expect(Object.keys(rehearsed.jobs)).toEqual(officialJobs);
+    for (const [name, job] of Object.entries(rehearsed.jobs)) {
+      expect(job['continue-on-error'], name).toBe(true);
+      delete job['continue-on-error'];
+      const checkouts = job.steps.filter((step) => step.uses?.startsWith('actions/checkout@'));
+      expect(checkouts.length, `${name} checks the head out`).toBeGreaterThan(0);
+      for (const step of checkouts) {
+        expect(step.with!.ref, name).toBe(lab.head);
+        delete step.with!.ref;
+      }
+      expect(job, name).toEqual(official.jobs[name]);
+    }
+    expect(done.run!.workflow.on).toEqual({ push: { branches: [done.run!.branch] } });
+    expect(done.run!.workflow.permissions).toEqual({ contents: 'read' });
+  });
+
+  test('a job that fails leaves the run green and ends 1; one that never ran ends 2', async () => {
+    const failed = await runTool(makeLab(), 'push-ci', { conclusions: { 'rust-tests': 'failure' } });
+    expect(failed.results.filter((line) => !line.endsWith('PASSED'))).toEqual(['RESULT rust-tests: FAILED (exit 1)']);
+    expect(failed.status).toBe(1);
+    expect(failed.run!.colour).toBe('success');
+    for (const conclusion of ['skipped', 'cancelled']) {
+      const absent = await runTool(makeLab(), 'push-ci', { conclusions: { test: conclusion } });
+      expect(absent.results.filter((line) => !line.endsWith('PASSED'))).toEqual(['RESULT test: NOT CARRIED OUT']);
+      expect(absent.status, conclusion).toBe(2);
+    }
+  });
+
+  test('one part of a job that GitHub does not report ends 2, and a matrix it cannot count is refused', async () => {
+    const named = pushCiSource.replace(
+      '\n  validate:\n',
+      '\n  validate:\n    name: validate (${{ matrix.part }})\n    strategy:\n      matrix:\n        part: [one, two]\n'
+    );
+    const whole = await runTool(makeLab(named), 'push-ci');
+    expect(whole.results.slice(0, 2), whole.stderr).toEqual(['RESULT validate (one): PASSED', 'RESULT validate (two): PASSED']);
+    expect(whole.status).toBe(0);
+    const partial = await runTool(makeLab(named), 'push-ci', { forgets: 'validate (two)' });
+    const total = officialComputers.length + 1;
+    expect(partial.results.at(-1)).toBe(`RESULT NOT CARRIED OUT: GitHub reported ${total - 1} of ${total} jobs`);
+    expect(partial.status).toBe(2);
+    const unreadable = await runTool(makeLab(named.replace('part: [one, two]', 'include: ${{ fromJSON(vars.parts) }}')), 'push-ci');
+    expect(unreadable.stderr).toContain('cannot count the matrix line');
+    expect(unreadable.status).toBe(2);
+  });
+
+  test('a job written after the gate is rehearsed too', async () => {
+    const late = `${pushCiSource.trimEnd()}\n\n${pushCiSource
+      .slice(pushCiSource.indexOf('\n  validate:\n') + 1, pushCiSource.indexOf('\n  build:\n') + 1)
+      .replaceAll('validate', 'late')}`;
+    const done = await runTool(makeLab(late), 'push-ci');
+    expect(done.results, done.stderr).toEqual([...officialComputers, 'late'].map((name) => `RESULT ${name}: PASSED`));
+  });
+
+  test('refuses a push-ci.yml whose settings it would lose', async () => {
+    const lab = makeLab(pushCiSource.replace('\njobs:\n', "\nenv:\n  CARGO_INCREMENTAL: '0'\n\njobs:\n"));
+    const done = await runTool(lab, 'push-ci');
+    expect(done.stderr).toContain('changed its shape');
+    expect(done.status).toBe(2);
+    expect(branchesOf(lab)).toBe('');
+  });
+});
+
+describe('which pushes start a workflow', () => {
+  const startedByPush = (sources: Record<string, string>) =>
+    Object.fromEntries(
+      Object.entries(sources)
+        .map(([file, source]) => [file, (Bun.YAML.parse(source) as AnyWorkflow).on] as const)
+        .filter(([, on]) => 'push' in on)
+        .map(([file, on]) => [file, on.push?.branches ?? 'every branch'])
+    );
+  const sources = Object.fromEntries(
+    fs
+      .readdirSync(workflowDirectory)
+      .filter((file) => /\.ya?ml$/.test(file))
+      .sort()
+      .map((file) => [file, fs.readFileSync(path.join(workflowDirectory, file), 'utf8')])
+  );
+  const allowed = {
+    'breaking-change-guard.yml': ['main'],
+    'ci-request.yml': ['ci/**'],
+    'docs-parity.yml': ['main'],
+    'push-ci.yml': ['main'],
+  };
+
+  test('only main and the bot request route do; a worker branch starts nothing by itself', () => {
+    expect(startedByPush(sources)).toEqual(allowed);
+  });
+
+  test('a workflow left behind by a worker is caught, one without a push trigger is not', () => {
+    const lane = "on:\n  push:\n    branches: ['lane/fu-x']\njobs: {}\n";
+    expect(startedByPush({ ...sources, 'lane-fu-x.yml': lane })).not.toEqual(allowed);
+    expect(startedByPush({ ...sources, 'any.yml': 'on:\n  push:\njobs: {}\n' })).not.toEqual(allowed);
+    expect(startedByPush({ ...sources, 'nightly.yml': 'on:\n  workflow_dispatch:\njobs: {}\n' })).toEqual(allowed);
+  });
+});
