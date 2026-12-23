@@ -701,6 +701,21 @@ describe('push ci workflow policy', () => {
     expect(jobs['rust-tests'].steps.some((candidate) => candidate.uses?.startsWith('actions/download-artifact@'))).toBe(false);
   });
 
+  test('the workspace tests leave out exactly the server tests that read the built page', () => {
+    const serverTests = fs.readFileSync(path.join(repoRoot, 'crates/aac-xtask/tests/dev_server.rs'), 'utf8');
+    const readThePage = serverTests
+      .split('#[test]')
+      .slice(1)
+      .map((text) => text.slice(0, text.indexOf('\n}')))
+      .filter((body) => body.includes('read_packaged('))
+      .map((body) => body.match(/fn (\w+)\(/)![1]);
+    const commandsOf = (job: string) => jobs[job].steps.map((candidate) => candidate.run ?? '').join('\n');
+    const leftOut = [...commandsOf('rust-tests').matchAll(/--skip (\S+)/g)].map(([, name]) => name);
+    expect(readThePage.length).toBeGreaterThan(0);
+    expect(leftOut.toSorted()).toEqual(readThePage.toSorted());
+    expect(commandsOf('rust-dist-tests')).toMatch(/cargo test -p aac-xtask --locked --test dev_server$/m);
+  });
+
   test('ships one dashboard build and no native modules', () => {
     const buildSteps = jobs.build.steps.map((candidate) => candidate.run ?? candidate.uses ?? '');
     const build = buildSteps.findIndex((entry) => entry.includes('bun run build:all'));

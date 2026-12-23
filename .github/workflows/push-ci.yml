@@ -277,6 +277,7 @@ jobs:
           cargo test --workspace --locked -- --exact
           --skip installs_the_packaged_service_worker_from_real_fixture_responses
           --skip rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent
+          --skip serves_each_packed_landscape_recording_with_its_media_type_and_exact_hash
           --skip serves_packaged_computers_byte_for_byte
           --skip serves_shells_and_media_ranges
           --skip serves_the_packaged_service_worker_and_its_import_byte_for_byte
