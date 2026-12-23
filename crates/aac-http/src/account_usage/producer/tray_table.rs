@@ -677,17 +677,14 @@ fn usage_case(name: &str, home: &Surface) -> Value {
                 .chain(limit.copied())
                 .filter(|part| !part.is_empty())
                 .collect();
-            let mut shown = json!({
+            json!({
                 "key": window_key(amount),
                 "text": text.join(" "),
                 "unlimitedBeside": beside.contains(&"Unlimited"),
                 "resetBeside": beside.iter().any(|part| part.starts_with("Resets ")),
-                "offBeside": beside.contains(&"Off")
-            });
-            if let Some(detail) = detail {
-                shown["detail"] = json!(detail);
-            }
-            shown
+                "offBeside": beside.contains(&"Off"),
+                "detail": detail.copied()
+            })
         })
         .collect();
     let mut case = json!({"name": name, "meters": meters, "amounts": amounts});
