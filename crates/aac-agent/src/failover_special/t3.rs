@@ -29,6 +29,17 @@ const PROVE_BUDGET: Duration = Duration::from_secs(9);
 const RENEW_MS: u64 = 8_000;
 const CHECKS_AT_ONCE: usize = 4;
 
+#[cfg(test)]
+thread_local! {
+    static RENEW_OBSERVED_MS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn renewal_budget(left: Duration) -> u64 {
+    u64::try_from(left.as_millis())
+        .unwrap_or(RENEW_MS)
+        .min(RENEW_MS)
+}
+
 /// Google's answer to "which account is this access token for".
 pub trait IdentityTransport: Send + Sync {
     /// The OpenID userinfo object for `access_token`, or `None` when Google gave no answer.
@@ -317,9 +328,9 @@ async fn current_access(
     let token = agy_token(&login.value)?;
     let home = home.to_path_buf();
     let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-    let renew_ms = u64::try_from(left.as_millis())
-        .unwrap_or(RENEW_MS)
-        .min(RENEW_MS);
+    let renew_ms = renewal_budget(left);
+    #[cfg(test)]
+    RENEW_OBSERVED_MS.with(|slot| slot.set(renew_ms));
     if renew_ms == 0 {
         return None;
     }
@@ -1026,6 +1037,15 @@ mod tests {
     }
 
     #[test]
+    fn renewal_budget_is_capped_by_the_remaining_budget() {
+        assert_eq!(renewal_budget(Duration::from_millis(1_000)), 1_000);
+        assert_eq!(renewal_budget(Duration::from_millis(350)), 350);
+        assert_eq!(renewal_budget(Duration::ZERO), 0);
+        assert_eq!(renewal_budget(Duration::from_secs(20)), RENEW_MS);
+        assert_eq!(renewal_budget(Duration::from_secs(100)), RENEW_MS);
+    }
+
+    #[test]
     fn renewals_never_outlast_the_confirmation_budget() {
         let budget = Duration::from_secs(1);
         let run = |agy: PathBuf, logins: usize, finished: Option<PathBuf>| {
@@ -1086,6 +1106,11 @@ mod tests {
             "stalled renewals outlasted the confirmation budget"
         );
         assert_eq!(proofs, 0);
+        let observed = RENEW_OBSERVED_MS.with(|slot| slot.get());
+        assert!(
+            (1..=1_000).contains(&observed),
+            "the renewal timeout was {observed} ms for a 1000 ms budget"
+        );
 
         let (_, proofs) = run(
             fake_agy(&tools.path().join("quick"), Some("renewed-access")),

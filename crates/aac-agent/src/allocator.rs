@@ -61,10 +61,6 @@ pub fn tune_mimalloc() {
         mi_option_set(MI_OPTION_PAGE_RECLAIM_ON_FREE, TUNED_PAGE_RECLAIM_ON_FREE);
         mi_option_set(MI_OPTION_PAGE_FULL_RETAIN, TUNED_PAGE_FULL_RETAIN);
         mi_option_set(MI_OPTION_ALLOW_THP, TUNED_ALLOW_THP);
-        #[cfg(target_os = "linux")]
-        {
-            let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
-        }
         #[cfg(all(target_os = "linux", target_env = "gnu"))]
         {
             let _ = libc::mallopt(libc::M_MMAP_THRESHOLD, TUNED_GLIBC_MMAP_THRESHOLD_BYTES);
@@ -73,6 +69,35 @@ pub fn tune_mimalloc() {
         if mi_option_is_enabled(MI_OPTION_VERBOSE) {
             mi_options_print();
         }
+    }
+}
+
+/// Scope that disables transparent huge pages on the scan worker thread and restores it on drop.
+#[cfg(target_os = "linux")]
+pub struct ScanThpGuard {
+    changed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ScanThpGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if self.changed {
+            unsafe {
+                let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0);
+            }
+        }
+    }
+}
+
+/// Disable transparent huge pages for the current scan request only.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn disable_thp_for_scan() -> ScanThpGuard {
+    unsafe {
+        let previous = libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) == 1;
+        let changed = !previous && libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0;
+        ScanThpGuard { changed }
     }
 }
 

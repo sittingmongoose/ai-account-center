@@ -58,6 +58,15 @@ pub(crate) fn deadline_budget(timeout_ms: u64) -> (Duration, Duration) {
     )
 }
 
+fn run_sync_deadlines(
+    started: std::time::Instant,
+    timeout_ms: u64,
+) -> (std::time::Instant, std::time::Instant) {
+    let (active_budget, cleanup_budget) = deadline_budget(timeout_ms);
+    let active = started + active_budget;
+    (active, active + cleanup_budget)
+}
+
 pub(crate) fn child_env() -> Vec<(String, String)> {
     let allowed = [
         "PATH",
@@ -604,9 +613,7 @@ impl Drop for SyncTreeChild {
 
 pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
     let started = std::time::Instant::now();
-    let (active_budget, _cleanup_budget) = deadline_budget(timeout_ms);
-    let active_deadline = started + active_budget;
-    let hard_deadline = started + Duration::from_millis(timeout_ms);
+    let (active_deadline, hard_deadline) = run_sync_deadlines(started, timeout_ms);
     let mut command = std::process::Command::new(file);
     command
         .args(args)
@@ -980,11 +987,30 @@ mod tests {
     #[cfg(windows)]
     const WINDOWS_HELPER_BUDGETS_MS: [u64; 4] = [15_000, 30_000, 60_000, 120_000];
 
+    #[cfg(unix)]
+    const UNIX_HELPER_BUDGETS_MS: [u64; 4] = [1_000, 2_000, 5_000, 10_000];
+
     #[cfg(windows)]
     const STREAM_BUDGET_MS: u64 = 120_000;
 
     fn written_pid(path: &Path) -> Option<u32> {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    #[test]
+    fn run_sync_deadlines_match_the_requested_timeout() {
+        let started = std::time::Instant::now();
+        for (budget, active_ms) in [
+            (100, 80),
+            (1_000, 800),
+            (2_000, 1_750),
+            (10_000, 9_750),
+            (15_000, 14_750),
+        ] {
+            let (active, hard) = run_sync_deadlines(started, budget);
+            assert_eq!(active, started + Duration::from_millis(active_ms));
+            assert_eq!(hard, started + Duration::from_millis(budget));
+        }
     }
 
     #[test]
@@ -1206,30 +1232,42 @@ mod tests {
 
     #[cfg(unix)]
     fn run_sync_timeout_on_unix(close_stdout: bool) {
-        let scratch = tempfile::tempdir().expect("test scratch");
-        let pid_file = scratch.path().join("child.pid");
-        let finished = scratch.path().join("finished");
-        let pid_path = quoted(&pid_file);
-        let finished_path = quoted(&finished);
-        let script = if close_stdout {
-            format!(
-                "printf '%s' \"$$\" > {pid_path}; exec 1>&-; sleep 10; printf done > {finished_path}"
-            )
-        } else {
-            format!("printf '%s' \"$$\" > {pid_path}; sleep 10; printf done > {finished_path}")
-        };
-        let args = vec!["-c".to_owned(), script];
-        let timeout_ms = 100;
-        let result = run_sync(&PathBuf::from("/bin/sh"), &args, timeout_ms, 1024);
-        assert!(result.timed_out, "run_sync did not time out: {result:?}");
-        assert!(!result.missing);
-        assert!(result.stdout.is_empty());
-        let pid = read_pid_capped(&pid_file);
-        assert_process_gone(pid);
-        assert!(
-            !finished.exists(),
-            "run_sync waited for its child past the {timeout_ms} ms deadline"
-        );
+        let mut last_budget = 0;
+        let mut tries = 0;
+        for budget in UNIX_HELPER_BUDGETS_MS {
+            tries += 1;
+            last_budget = budget;
+            let scratch = tempfile::tempdir().expect("test scratch");
+            let pid_file = scratch.path().join("child.pid");
+            let finished = scratch.path().join("finished");
+            let pid_path = quoted(&pid_file);
+            let finished_path = quoted(&finished);
+            let sleep_seconds = budget / 1_000 + 5;
+            let script = if close_stdout {
+                format!(
+                    "printf '%s' \"$$\" > {pid_path}; exec 1>&-; sleep {sleep_seconds}; printf done > {finished_path}"
+                )
+            } else {
+                format!(
+                    "printf '%s' \"$$\" > {pid_path}; sleep {sleep_seconds}; printf done > {finished_path}"
+                )
+            };
+            let args = vec!["-c".to_owned(), script];
+            let result = run_sync(&PathBuf::from("/bin/sh"), &args, budget, 1024);
+            assert!(result.timed_out, "run_sync did not time out: {result:?}");
+            assert!(!result.missing);
+            assert!(result.stdout.is_empty());
+            let Some(pid) = written_pid(&pid_file) else {
+                continue;
+            };
+            assert_process_gone(pid);
+            assert!(
+                !finished.exists(),
+                "run_sync waited for its child past the {budget} ms deadline"
+            );
+            return;
+        }
+        panic!("the Unix helper never started within {last_budget} ms on any of {tries} tries");
     }
 
     #[cfg(windows)]

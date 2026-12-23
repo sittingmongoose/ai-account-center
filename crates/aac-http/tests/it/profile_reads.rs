@@ -131,6 +131,20 @@ impl Service {
         self.call(path, &principal("session", "admin"), body)
     }
 
+    fn admin_decline(&self, path: &str, body: Option<&str>) -> Result<(u16, Option<String>)> {
+        let request = Self::request(path, &principal("session", "admin"), body);
+        let mut stream = UnixStream::connect(&self.socket)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        socket_write::write_once(&mut stream, &request)?;
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw)?;
+        let status: u16 = raw.get(9..12).ok_or("no status")?.parse()?;
+        let decline = raw
+            .split("\r\n")
+            .find_map(|line| line.strip_prefix("x-aac-decline: ").map(str::to_owned));
+        Ok((status, decline))
+    }
+
     fn write(&self, name: &str, text: &str, mode: u32) -> Result<()> {
         let file = self.dir().join(name);
         fs::write(&file, text)?;
@@ -236,7 +250,13 @@ fn the_desktop_manifest_is_read_through_the_capped_descriptor_only() -> Result<(
     assert_eq!(s.admin(path, None)?.0, 503, "folder");
     fs::remove_dir(&file)?;
     fifo(&file)?;
-    assert_eq!(s.admin(path, None)?.0, 503, "fifo");
+    let (status, decline) = s.admin_decline(path, None)?;
+    assert_eq!(status, 503, "fifo");
+    assert_ne!(
+        decline.as_deref(),
+        Some("deadline"),
+        "a FIFO read must fail without blocking until the route deadline"
+    );
     for bad in [
         r#"{"version":1,"profiles":[{"email":"x"}]}"#,
         "\u{feff}{}",
@@ -259,16 +279,24 @@ fn part_three_files_use_the_same_descriptor_checks() -> Result<()> {
         ("dashboard-preferences.json", "/api/accounts/preferences"),
     ] {
         fifo(&s.dir().join(name))?;
-        assert_eq!(s.admin(route, None)?.0, 503, "{name} as a FIFO");
+        let (status, decline) = s.admin_decline(route, None)?;
+        assert_eq!(status, 503, "{name} as a FIFO");
+        assert_ne!(
+            decline.as_deref(),
+            Some("deadline"),
+            "{name} as a FIFO must fail without blocking until the route deadline"
+        );
         fs::remove_file(s.dir().join(name))?;
     }
     s.write("dashboard-preferences.json", saved, 0o600)?;
     let companion = s.dir().join("dashboard-preferences-extra-sources.json");
     fifo(&companion)?;
-    assert_eq!(
-        s.admin("/api/accounts/preferences", None)?.0,
-        503,
-        "a FIFO companion"
+    let (status, decline) = s.admin_decline("/api/accounts/preferences", None)?;
+    assert_eq!(status, 503, "a FIFO companion");
+    assert_ne!(
+        decline.as_deref(),
+        Some("deadline"),
+        "a FIFO companion must fail without blocking until the route deadline"
     );
     fs::remove_file(&companion)?;
     s.write(

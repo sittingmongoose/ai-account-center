@@ -308,6 +308,26 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
     assert!(built.success(), "the slow-read shim needs a C compiler");
     let receipt = scratch.path().join("receipt");
     let gate = scratch.path().join("release-reads");
+    let events = scratch.path().join("read-events");
+    assert!(Command::new("mkfifo").arg(&events).status()?.success());
+    let mut read_events = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&events)?;
+    let routes: Value =
+        serde_json::from_str(include_str!("../../../../config/rust-service-routes.json"))?;
+    let settings_budget = routes
+        .as_array()
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| row["method"] == "GET" && row["path"] == "/api/accounts/settings")
+                .and_then(|row| row["budgetMs"].as_u64())
+        })
+        .ok_or("the settings route has no budget")?;
+    assert_eq!(
+        settings_budget, 400,
+        "the settings route owns a 400 ms budget"
+    );
     let dir = support::private_root("aac-http-")?;
     let root = fs::canonicalize(dir.path())?;
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
@@ -325,6 +345,7 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
             ("AAC_SLOW_READ_PATH", settings.display().to_string()),
             ("AAC_SLOW_READ_RECEIPT", receipt.display().to_string()),
             ("AAC_SLOW_READ_GATE", gate.display().to_string()),
+            ("AAC_SLOW_READ_EVENT", events.display().to_string()),
         ],
         vec![dir],
     )?;
@@ -334,7 +355,7 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
             let socket = socket.clone();
             std::thread::spawn(move || -> Option<(u16, String)> {
                 let mut stream = UnixStream::connect(&socket).ok()?;
-                stream.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
+                stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
                 write!(
                     stream,
                     "GET /api/accounts/settings HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {SECRET}\r\nx-aac-principal: {}\r\n\r\n",
@@ -373,21 +394,10 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
         "at most 8 blocking reads at once, saw {peak}"
     );
     fs::write(&gate, b"go")?;
-    let drain = Instant::now() + Duration::from_secs(30);
-    loop {
-        if fs::read_to_string(&receipt)?
-            .lines()
-            .any(|line| line == "leave 0")
-        {
-            break;
-        }
-        if Instant::now() >= drain {
-            return Err("the blocked reads did not end after the gate released".into());
-        }
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    let mut completed = vec![0u8; deadline];
+    read_events.read_exact(&mut completed)?;
     fs::remove_file(&gate)?;
-    let freed = Instant::now() + Duration::from_secs(30);
+    let freed = Instant::now() + Duration::from_secs(15);
     let again = loop {
         let reply = s.get("/api/accounts/settings", &admin())?;
         if reply.header("x-aac-decline") != Some("busy") || Instant::now() >= freed {

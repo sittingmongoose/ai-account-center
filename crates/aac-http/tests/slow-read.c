@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -39,6 +40,15 @@ ssize_t read(int fd, void *buf, size_t count) {
           if (f) {
             fprintf(f, "leave %d\n", left);
             fclose(f);
+          }
+        }
+        const char *event = getenv("AAC_SLOW_READ_EVENT");
+        if (event) {
+          int e = open(event, O_WRONLY);
+          if (e >= 0) {
+            char byte = 'x';
+            (void)write(e, &byte, 1);
+            close(e);
           }
         }
       }

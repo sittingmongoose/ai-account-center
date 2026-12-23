@@ -523,6 +523,10 @@ fn store_error(error: &str) -> Response {
         .into_response()
 }
 
+fn route_timeout(budget_ms: u64) -> Option<Duration> {
+    (budget_ms > 0).then(|| Duration::from_millis(budget_ms))
+}
+
 async fn endpoint(state: AppState, row: Arc<Row>, req: Request) -> Response {
     let Some(principal) = req.extensions().get::<VerifiedPrincipal>().cloned() else {
         return unauthorized();
@@ -530,16 +534,11 @@ async fn endpoint(state: AppState, row: Arc<Row>, req: Request) -> Response {
     if !row.admits(&principal) {
         return unauthorized();
     }
-    if row.budget_ms == 0 {
+    let Some(budget) = route_timeout(row.budget_ms) else {
         return handle(state, row, req).await;
-    }
+    };
     let handler = row.handler;
-    match tokio::time::timeout(
-        Duration::from_millis(row.budget_ms),
-        handle(state, row, req),
-    )
-    .await
-    {
+    match tokio::time::timeout(budget, handle(state, row, req)).await {
         Ok(response) => response,
         Err(_) => decline(handler, Decline::Deadline),
     }
@@ -2436,6 +2435,26 @@ fn analytics_snapshot(
 #[cfg(test)]
 mod dto_tests {
     use super::*;
+
+    #[test]
+    fn the_settings_read_uses_its_own_400_ms_route_budget() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let rows = crate::table::rows(crate::table::ROUTES)?;
+        let row = rows
+            .iter()
+            .find(|row| {
+                row.method == axum::http::Method::GET && row.path == "/api/accounts/settings"
+            })
+            .expect("settings read row");
+        assert_eq!(row.budget_ms, 400);
+        assert_eq!(
+            route_timeout(row.budget_ms),
+            Some(Duration::from_millis(400))
+        );
+        assert_eq!(route_timeout(0), None);
+        Ok(())
+    }
+
     #[test]
     fn store_binding_identity_is_checked_before_any_open() -> Result<(), Box<dyn std::error::Error>>
     {

@@ -302,22 +302,32 @@ fn run_probe_option(
     Ok((status, String::from_utf8_lossy(&stderr_bytes).into_owned()))
 }
 
+fn probe_deadline(deadline: Option<Instant>, now: Instant) -> Option<Instant> {
+    let limit = deadline.map_or(now + PROBE_TIMEOUT, |limit| limit.min(now + PROBE_TIMEOUT));
+    (limit > now).then_some(limit)
+}
+
 fn probe(
     file: &Path,
     path_env: &OsStr,
     deadline: Option<Instant>,
     on_downgrade: &impl Fn(&str),
 ) -> Result<Vec<String>, ()> {
+    probe_observed(file, path_env, deadline, on_downgrade, |_| {})
+}
+
+fn probe_observed(
+    file: &Path,
+    path_env: &OsStr,
+    deadline: Option<Instant>,
+    on_downgrade: &impl Fn(&str),
+    mut observed: impl FnMut(Instant),
+) -> Result<Vec<String>, ()> {
     let mut args = Vec::new();
     for option in CAPABILITY_OPTIONS {
-        let now = Instant::now();
-        let budget = match deadline {
-            Some(limit) => limit.saturating_duration_since(now).min(PROBE_TIMEOUT),
-            None => PROBE_TIMEOUT,
-        };
-        if budget.is_zero() {
+        let Some(opt_deadline) = probe_deadline(deadline, Instant::now()) else {
             return Err(());
-        }
+        };
         let mut command = Command::new(file);
         ssh_environment(&mut command, Some(path_env));
         let child = command
@@ -327,7 +337,7 @@ fn probe(
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| ())?;
-        let opt_deadline = Instant::now() + budget;
+        observed(opt_deadline);
         let (status, stderr) = run_probe_option(child, opt_deadline)?;
         if status.success() {
             args.extend(["-o".to_owned(), option.to_owned()]);
@@ -444,17 +454,37 @@ mod tests {
             0o755,
         )
         .unwrap();
-        let err = capabilities(
+        let limit = Instant::now() + Duration::from_millis(250);
+        let mut seen = None;
+        let err = probe_observed(
+            &hang_ssh,
             hang_dir.path().as_os_str(),
-            Some(Instant::now() + Duration::from_millis(250)),
-            |_| {},
+            Some(limit),
+            &|_| {},
+            |deadline| seen = Some(deadline),
         )
         .unwrap_err();
         assert_eq!(err, "ssh-unavailable");
+        assert_eq!(seen, Some(limit), "the probe must use the caller's 250 ms deadline");
         assert!(
             !hang_done.exists(),
             "a 250 ms probe deadline waited for the stalled ssh process"
         );
+    }
+
+    #[test]
+    fn probe_deadline_uses_the_caller_budget_under_probe_timeout() {
+        let now = Instant::now();
+        assert_eq!(
+            probe_deadline(Some(now + Duration::from_millis(250)), now),
+            Some(now + Duration::from_millis(250))
+        );
+        assert_eq!(
+            probe_deadline(Some(now + Duration::from_secs(5)), now),
+            Some(now + PROBE_TIMEOUT)
+        );
+        assert_eq!(probe_deadline(None, now), Some(now + PROBE_TIMEOUT));
+        assert_eq!(probe_deadline(Some(now), now), None);
     }
 
     #[test]
@@ -473,11 +503,20 @@ mod tests {
 
         let d1 = tempfile::tempdir().unwrap();
         let pid1 = d1.path().join("child.pid");
+        let release1 = d1.path().join("release.fifo");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&release1)
+                .status()
+                .unwrap()
+                .success()
+        );
         let ssh1 = d1.path().join("ssh");
         aac_test_support::write_executable(
             &ssh1,
             format!(
-                "#!/bin/sh\n/bin/sleep 30 </dev/null >/dev/null &\necho $! > '{}'\nexec /bin/sleep 30\n",
+                "#!/bin/sh\n( read _ < '{}' ) >/dev/null &\necho $! > '{}'\nexec /bin/sleep 30\n",
+                release1.display(),
                 pid1.display()
             ),
             0o755,
@@ -490,8 +529,20 @@ mod tests {
             |_| {},
         )
         .unwrap_err();
-        kill_pid(&pid1);
         assert_eq!(err1, "ssh-unavailable");
+        let pid = std::fs::read_to_string(&pid1).unwrap().trim().parse::<i32>().unwrap();
+        #[allow(unsafe_code)]
+        let alive = unsafe { libc::kill(pid, 0) == 0 };
+        assert!(
+            alive,
+            "the probe read stderr to the end instead of returning while the descendant held it"
+        );
+        {
+            use std::io::Write;
+            let mut release = std::fs::OpenOptions::new().write(true).open(&release1).unwrap();
+            release.write_all(b"x\n").unwrap();
+        }
+        kill_pid(&pid1);
 
         let d2 = tempfile::tempdir().unwrap();
         let pid2 = d2.path().join("child.pid");
