@@ -37,9 +37,23 @@ test('the Mac build runs every kit check, and the release instructions name ever
   const guide = read('docs/user-guide.md');
   const list = folder => readdirSync(new URL(folder, root), { recursive: true }).map(file => folder + file.replaceAll('\\', '/'));
   const kit = list('KitSource/Checks/').filter(file => !build.includes(file));
-  const scripts = list('macos-landscapes/checks/').filter(file => /\.z?sh$/.test(file)
+  const scripts = [...list('macos-landscapes/checks/'), ...list('ios-app/Checks/')].filter(file => /\.z?sh$/.test(file)
     && !build.includes(file.replace('macos-landscapes', '$mac')) && !guide.includes(file));
   assert.deepEqual([...kit, ...scripts], []);
+});
+
+test('the scripts of the iPhone app run every one of its checks', () => {
+  const folder = new URL('ios-app/Checks/', root);
+  const files = readdirSync(folder, { recursive: true }).map(file => file.replaceAll('\\', '/'));
+  const programs = files.filter(file => /(^|\/)main\.swift$/.test(file) || file.endsWith('.swift') && /^@main$/m.test(readFileSync(new URL(file, folder), 'utf8')));
+  const scripts = files.filter(file => file.endsWith('.zsh')).map(file => readFileSync(new URL(file, folder), 'utf8'));
+  const runs = file => scripts.some(script => {
+    const checks = script.match(/^checks=\$PWD\/ios-app\/Checks\/?(.*)$/m)?.[1];
+    return checks != null && [...script.matchAll(/"\$checks"?\/([\w*/]+\.swift)/g)]
+      .some(([, name]) => new RegExp('^' + [checks, name].filter(Boolean).join('/').replaceAll('.', '\\.').replaceAll('*', '\\w*') + '$').test(file));
+  });
+  assert.ok(programs.length > 2);
+  assert.deepEqual(programs.filter(file => !runs(file)), []);
 });
 
 test('a folded tour records the actual reserved scene area alongside each device geometry', () => {
