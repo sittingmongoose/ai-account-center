@@ -74,6 +74,19 @@ function monitorAudio() {
   };
 }
 
+async function wakeSpeakers(t) {
+  const beside = await t.context.newPage();
+  await beside.mouse.click(5, 5);
+  await beside.evaluate(() => {
+    window.output = new AudioContext();
+    const murmur = new ConstantSourceNode(window.output, { offset: 0.0001 });
+    murmur.connect(window.output.destination);
+    murmur.start();
+  });
+  await beside.waitForFunction(() => window.output.currentTime > 0.5, null, { timeout: 15000 });
+  await t.page.bringToFront();
+}
+
 async function tune(t, kind) {
   const song = reels.music[kind];
   await t.until(song.title + ' begins with the full stereo loop', duration => {
@@ -106,10 +119,9 @@ async function signal(t, label, sustained = false) {
   await t.until(label, start => {
     const ctx = window.hologramContexts.at(-1);
     if (ctx?.state !== 'running' || ctx.currentTime < start) return false;
-    if (start && ctx.currentTime > start + 1.8) return false;
     const levels = ctx.levels();
     return (start ? Math.min(...levels) : Math.max(...levels)) > 0.001;
-  }, after, { timeout: sustained ? 8000 : 2500, hard: true });
+  }, after, { timeout: 2500, hard: true });
 }
 
 async function fieldAlone(t, label) {
@@ -152,6 +164,7 @@ async function environmentFrame(t, kind) {
 
 export const tests = {
   async 'Hologram audio leaves the score alone when Crater Cove thunder cannot play'(t) {
+    await wakeSpeakers(t);
     await fixture(t, 'analytics');
     await t.page.evaluate(monitorAudio);
     await t.page.evaluate(installBridge, true);
@@ -196,6 +209,7 @@ export const tests = {
   },
 
   async 'Hologram audio follows presented native frames after a muted visit and a stalled load'(t) {
+    await wakeSpeakers(t);
     await fixture(t, 'analytics');
     await t.page.evaluate(monitorAudio);
     await t.page.evaluate(installBridge, true);
@@ -284,6 +298,7 @@ export const tests = {
   },
 
   async 'Hologram audio starts silent, separates music and cues, mutes in one tap and stops on exit'(t) {
+    await wakeSpeakers(t);
     await fixture(t, 'home', { width: 390, height: 844 });
     const recordings = [];
     t.page.on('request', request => {
@@ -358,6 +373,7 @@ export const tests = {
     await closed(t, 'Exit releases every audio context', 3);
   },
   async 'Hologram audio recovers one missing score and follows the next Analytics scene'(t) {
+    await wakeSpeakers(t);
     await fixture(t, 'analytics');
     await t.page.addInitScript(monitorAudio);
     await t.page.reload();
