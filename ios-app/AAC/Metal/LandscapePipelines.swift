@@ -38,14 +38,23 @@ extension LandscapeStyle {
 }
 
 enum LandscapeRole: String, Decodable, Hashable {
-    case chart, sign, air, light
+    case chart, sign, air, light, land, frame, glass, stain
 
-    static let chartShare: Float = 0.8
+    var mark: Float? {
+        switch self {
+        case .sign: 2
+        case .chart: 1.2
+        case .land: 0.6
+        case .air: 0
+        case .frame, .glass: -0.8
+        case .light, .stain: nil
+        }
+    }
 
     func fits(_ blend: String) -> Bool {
         switch self {
-        case .chart: blend == "opaque"
-        case .sign, .air: blend == "alpha" || blend == "premultiplied"
+        case .chart, .land, .frame: blend == "opaque"
+        case .sign, .air, .glass, .stain: blend == "alpha" || blend == "premultiplied"
         case .light: blend == "add" || blend == "premultipliedAdd"
         }
     }
@@ -202,18 +211,15 @@ final class LandscapePipelines {
     private func dress(_ color: MTL4RenderPipelineColorAttachmentDescriptor, as role: LandscapeRole) {
         color.blendingState = .enabled
         switch role {
-        case .chart:
+        case .chart, .land, .frame:
             color.sourceRGBBlendFactor = .one
             color.destinationRGBBlendFactor = .zero
             color.sourceAlphaBlendFactor = .blendAlpha
             color.destinationAlphaBlendFactor = .zero
-        case .sign:
-            color.sourceAlphaBlendFactor = .zero
+        case .sign, .air, .glass:
+            color.sourceAlphaBlendFactor = .blendAlpha
             color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
-        case .air:
-            color.sourceAlphaBlendFactor = .one
-            color.destinationAlphaBlendFactor = .one
-        case .light:
+        case .light, .stain:
             color.sourceAlphaBlendFactor = .zero
             color.destinationAlphaBlendFactor = .one
         }

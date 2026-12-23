@@ -7,6 +7,8 @@ import { survey } from '../../scripts/hologram/metal/catalog.mjs';
 import { drawStyle, programFor } from '../../ios-app/Renderer/programs.js';
 import { costumeWords } from '../../ios-app/Renderer/packet.js';
 import { metalWorld } from '../../ios-app/Renderer/world.js';
+import { tabletop } from '../../ios-app/Renderer/tabletop.js';
+import { roleOf } from '../hologram/looks.js';
 import { defaults } from '../hologram/projection.js';
 import { exhibit } from './browser/optics/samples.js';
 
@@ -55,7 +57,34 @@ for (const [position,config,panes] of [['half folded',folded,2],['unfolded',open
   });
 }
 
-for (const kind of ['skyline','columns','ribbon','ring','stack','beams','heat','deck']) {
+const worlds=['skyline','columns','ribbon','ring','stack','beams','heat','deck'];
+
+for (const kind of worlds) {
+  test('In '+kind+' whatever is drawn over the scene without a depth of its own says what a look finds there',t=>{
+    for (const config of [folded,open]) {
+      const {set,frame,uploads}=staged(t,kind,config);
+      set('sculpted','entry');
+      for (const inspect of [false,true]) for (let i=0;i<4;i++) frame(500,inspect,'lines');
+      const over=drawn(uploads).filter(({style})=>style.blend!=='opaque' && !style.writesDepth);
+      assert.ok(over.length>8,`${over.length}`);
+      assert.deepEqual(over.filter(({role})=>!role).map(({style})=>style),[]);
+    }
+  });
+}
+
+test('The glass and its frame never take a look as the solid parts of a scene do, and its front edge is no outline',()=>{
+  const glass=tabletop(), parts=[];
+  for (const top of [glass.mesh,glass.reference,...glass.overlays,...glass.foreground]) top.traverse(node=>{ if (node.material) parts.push(node); });
+  assert.ok(parts.length>8,`${parts.length}`);
+  for (const node of parts) {
+    const {name,material:{transparent,blending}}=node, role=roleOf(node);
+    if (name.startsWith('Glass shoreline')) assert.equal(role,'air',name);
+    else if (!transparent || blending===THREE.NoBlending) assert.equal(role,'frame',name);
+    else assert.ok(['glass','air','stain'].includes(role),`${name} is ${role}`);
+  }
+});
+
+for (const kind of worlds) {
   test('In '+kind+' lines and dots draw with prepared pipelines, folded and open, wide and close',t=>{
     for (const config of [folded,open]) {
       const {set,frame,uploads}=staged(t,kind,config);

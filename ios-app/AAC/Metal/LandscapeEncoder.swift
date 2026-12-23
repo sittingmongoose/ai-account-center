@@ -99,6 +99,7 @@ struct LandscapeEncoder {
     private var depth: ObjectIdentifier?
     private var winding: Bool?
     private var culling: UInt32?
+    private var mark: Float?
     private var bound = LandscapeTableShadow()
 
     private mutating func bindBuffer(_ address: UInt64, index: Int) {
@@ -126,7 +127,7 @@ struct LandscapeEncoder {
         encoder.barrier(afterQueueStages: nativeResolve ? .blit : [.blit, .fragment], beforeStages: [.vertex, .fragment],
                         visibilityOptions: .device)
         encoder.setArgumentTable(table, stages: [.vertex, .fragment])
-        if wearing { encoder.setBlendColor(red: 0, green: 0, blue: 0, alpha: LandscapeRole.chartShare) }
+        mark = nil
         return encoder
     }
 
@@ -344,6 +345,10 @@ struct LandscapeEncoder {
         if pipeline != stateIdentity {
             encoder.setRenderPipelineState(state)
             pipeline = stateIdentity
+        }
+        if wearing, let next = draw.costume?.role.mark, next != mark {
+            encoder.setBlendColor(red: 0, green: 0, blue: 0, alpha: next)
+            mark = next
         }
         let depthIdentity = ObjectIdentifier(draw.pipeline.depth)
         if depth != depthIdentity {
