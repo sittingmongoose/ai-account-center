@@ -924,7 +924,6 @@ enum RefreshChecks {
                 frame.time = 12.54 + Double(n) / 120
                 frame.tracking = true
                 frame.limit = 1.6
-                frame.cinematic = grading
                 frame.effects = grading
                 if let next {
                     guard try renderer.activate(next) else { throw LandscapeFailure.invalidFrame }

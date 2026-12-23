@@ -95,13 +95,13 @@ struct FinishChecks {
 
         func render(_ source: any MTLTexture, _ z: any MTLTexture, _ target: any MTLTexture,
                     _ regions: [Region], slot: Int = 0, enhanced: [any MTLTexture]? = nil,
-                    limit: Float = 1, cinematic: Bool = false, effects: Bool = true,
+                    limit: Float = 1, cinematic: Bool = false, tone: Float? = nil, effects: Bool = true,
                     quality: Float = 1, jitter: SIMD2<Float> = .zero, bend: simd_float4x4? = nil, joined: Bool = false,
                     volume: Bool = false, outgoing: MetalFinish.Exposure? = nil, remaining: Float = 0, defocus: Float = 0) throws {
             for texture in [source, z, target] + (enhanced ?? []) { residency.addAllocation(texture) }
             try finish.encode(commandBuffer: command, residency: residency, slot: slot, source: source,
                               depth: z, regions: regions, enhanced: enhanced, destination: target,
-                              limit: limit, cinematic: cinematic, effects: effects, quality: quality, jitter: jitter, bend: bend,
+                              limit: limit, cinematic: tone ?? (cinematic ? 1 : 0), effects: effects, quality: quality, jitter: jitter, bend: bend,
                               joined: joined, volume: volume,
                               outgoing: outgoing, remaining: remaining, defocus: defocus)
         }
@@ -198,6 +198,25 @@ struct FinishChecks {
                 }
             }
             print("The live exit met the retained light exactly without carrying sharp outgoing stripes into the next world")
+            let spectrum = color(side, side, (0..<size).map { i in
+                Pixel(Float16(i % side) / 24, Float16(i / side) / 64, 0.09, 1)
+            })
+            let toned = try [0, 0.25, 0.75, 1].map { (tone: Float) in
+                begin()
+                try render(spectrum, flat, target, full, limit: 2, tone: tone, effects: false, outgoing: film, remaining: 0.5)
+                submit()
+                return read(target)
+            }
+            var apart: Float = 0, off: Float = 0
+            for i in 0..<size {
+                for channel in 0..<3 {
+                    let values = toned.map { Float($0[i][channel]) }
+                    apart = max(apart, abs(values[3] - values[0]))
+                    off = max(off, abs(values[1] - simd_mix(values[0], values[3], 0.25)), abs(values[2] - simd_mix(values[0], values[3], 0.75)))
+                }
+            }
+            precondition(apart > 0.08 && off < 0.003, "Tone shares \(apart) \(off)")
+            print("A dissolving picture glides between the plain and the cinematic tone")
         }
         let limits: [Float] = [1, 1.4001, 4]
         begin()

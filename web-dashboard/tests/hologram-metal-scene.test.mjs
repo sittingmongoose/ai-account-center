@@ -251,7 +251,7 @@ test('a staged entrance holds hidden lighthouse maps through the reveal and rele
   const layout=JSON.stringify({size,config:{...defaults,mode:'duo',angle:134.06,tabletop:true}});
   const payload=(name,reason='exhibit')=>{
     const chart=exhibit(name);
-    return JSON.stringify({chart,selected:chart.items[0].id,finish:'cinematic',dark:true,reason,direction:-1});
+    return JSON.stringify({chart,selected:chart.items[0].id,finish:name==='columns' ? 'cinematic' : 'mechanical',dark:true,reason,direction:-1});
   };
   function open(name) {
     globalThis.__aacBind=(kind,id,text,bytes)=>{
@@ -292,7 +292,9 @@ test('a staged entrance holds hidden lighthouse maps through the reveal and rele
   draw(next,1);
   assert.ok(uploads.includes('lime-relief'));
   const staged=uploads.slice();
-  assert.equal(draw(prior,.215).dissolve,-1);
+  const leaving=draw(prior,.215);
+  assert.equal(leaving.dissolve,-1);
+  assert.equal(leaving.cinematic,1);
   assert.equal(prior.point(.5,.5),'null');
   next.restore(prior.capture(false,true));
   const choice=JSON.stringify({selected:'test-1',reason:'selection'});
@@ -305,9 +307,10 @@ test('a staged entrance holds hidden lighthouse maps through the reveal and rele
       switched=true;
       next.set(choice);
     }
-    const amount=draw(next,t).dissolve;
+    const {dissolve:amount,cinematic}=draw(next,t);
     if (t<.337) assert.ok(Math.abs(amount-(1-(t-cut)/(1-cut)/.15))<1e-7);
     else assert.equal(amount,undefined);
+    assert.ok(Math.abs(cinematic-(amount ?? 0))<1e-12,`the tone at ${t}: ${cinematic}`);
   }
   draw(next,1,500);
   assert.ok(rasters.size>2);
@@ -656,6 +659,43 @@ test('only an exhibit or style borrows light from the departing world, never a c
   assert.equal(light(.23),undefined);
   show('skyline','refresh');
   assert.equal(light(.25),undefined);
+});
+
+test('a picture keeps the tone of the scene on it until the next one dissolves in, then glides to its tone',t=>{
+  const world=metalWorld(lib.layouts,label,()=>{});
+  t.after(()=>world.dispose());
+  const eye={x:0,y:314,z:223};
+  const config={...defaults,mode:'duo',tabletop:true,angle:134.06};
+  const chart=exhibit('skyline');
+  const show=(finish,reason)=>world.set(chart,chart.items[0].id,finish,true,reason);
+  const sample=(progress,aligning)=>world.frame({size,config:{...config,instrument:aligning},eye,time:2,progress,delta:8,effects:true,control:{}});
+  for(const [from,to] of [['cinematic','sculpted'],['holographic','cinematic'],['mechanical','sculpted'],['cinematic','cinematic']]){
+    const [before,after]=[from,to].map(finish=>Number(finish==='cinematic'));
+    show(from,'refresh');
+    assert.equal(sample(1).cinematic,before,from);
+    show(to,'style');
+    for(const progress of [0,.004,.11,.219]) assert.equal(sample(progress).cinematic,before,`${from} to ${to} at ${progress}`);
+    let last=before;
+    for(let progress=.22;progress<.36;progress+=1/216){
+      const {cinematic,dissolve=0}=sample(progress);
+      assert.ok(Math.abs(cinematic-after-(before-after)*dissolve)<1e-12 && Math.abs(cinematic-last)<.041,
+        `${from} to ${to} at ${progress}: ${last} then ${cinematic}`);
+      last=cinematic;
+    }
+    assert.equal(last,after);
+  }
+  show('sculpted','refresh');
+  assert.equal(sample(1).cinematic,0);
+  assert.equal(sample(1,true).cinematic,1);
+  show('cinematic','refresh');
+  sample(1);
+  show('sculpted','style');
+  const middle=sample(.27).cinematic;
+  assert.ok(middle>.3 && middle<.9);
+  show('cinematic','style');
+  for(const progress of [0,.03,.104]) assert.equal(sample(progress).cinematic,middle);
+  assert.ok(Math.abs(sample(.105).cinematic-middle)<1e-12);
+  assert.equal(sample(1).cinematic,1);
 });
 
 test('Harbor, Alpine, Lighthouse and Cove sounds follow the same folded coordinates on both renderers',t=>{

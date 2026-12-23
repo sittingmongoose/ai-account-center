@@ -4429,7 +4429,6 @@ struct CapacityTrial {
         frame.limit = limit
         frame.effects = true
         frame.progress = 1
-        frame.cinematic = true
         var output = Data()
         var seq = 0
         func wait(_ slot: DispatchSemaphore) throws {

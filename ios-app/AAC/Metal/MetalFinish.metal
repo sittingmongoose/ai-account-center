@@ -756,7 +756,13 @@ fragment half4 finishShaded(FilmVertex fragmentIn [[stage_in]],
     if (alpha < 1.0f) {
         light /= max(0.0001f, alpha);
     }
-    float3 mapped = finishExpose(light, direct, ceiling, isCinematic, params.cinematic);
+    float3 mapped;
+    if (bindHaze && isCinematic && params.cinematic < 1.0f) {
+        mapped = mix(finishExpose(light, direct, ceiling, false, 0.0f),
+                     finishExpose(light, direct, ceiling, true, 1.0f), params.cinematic);
+    } else {
+        mapped = finishExpose(light, direct, ceiling, isCinematic, params.cinematic);
+    }
     float3 outRgb = min(mapped, ceiling);
     if (alpha < 1.0f) {
         outRgb = outRgb * alpha + params.background.rgb * (1.0f - alpha);

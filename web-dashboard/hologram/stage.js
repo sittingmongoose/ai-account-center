@@ -420,9 +420,11 @@ export function createWorld(view) {
   const inspect = inspection();
   let flight, flightTime = 0, quality = 1, gpu;
   let pose = {}, departure, pendingSea, strip, seatY, seatZ;
-  let direction = 1, start = 1, current = 0, cut = 0, dissolve = 0, defocus = 0;
+  let direction = 1, start = 1, current = 0, cut = 0, dissolve = 0, defocus = 0, partingTone = 0;
   let blendPending=false, retainField=false;
+  const toneOf = world => THREE.MathUtils.lerp(Number(!!world?.cinematic), partingTone, Math.max(0,dissolve));
   const finishExit = () => {
+    if (departure) partingTone = departure.tone;
     outgoing?.dispose();
     outgoing = departure = undefined;
   };
@@ -636,7 +638,7 @@ export function createWorld(view) {
     illuminate(projection, size, scale, viewer, control, clock, hover, visible?.dark, back);
     if(view.pair && passes.length===2) view.pair(scene,passes[0],passes[1]);
     else for (const pass of passes) view.draw(scene, pass);
-    view.present(passes, scale, !effects ? 0 : visible?.dark ? 0.64 : 0.36, quality, display, visible?.cinematic, config, visible?.veiled);
+    view.present(passes, scale, !effects ? 0 : visible?.dark ? 0.64 : 0.36, quality, display, exit ? exit.tone : toneOf(visible), config, visible?.veiled);
     view.remember?.(pickable(), passes, size.bufferHeight, visible, sky.group.material.uniforms);
     return true;
   }
@@ -652,14 +654,14 @@ export function createWorld(view) {
     get supportsExtended() { return view.supportsExtended; },
     get changing() { return Boolean(transition || flight || inspect.changing || model?.hours?.changing || model?.phase.held && model.phase.unsettled); },
     get settled() { return !!model && current===1 && !outgoing && !this.changing; },
-    get exitPose() { return outgoing && !model ? {cut,direction,current,blendPending,sea:anchoredSea(outgoing) ? departure.rawSea : undefined} : null; },
+    get exitPose() { return outgoing && !model ? {cut,direction,current,blendPending,tone:departure.tone,sea:anchoredSea(outgoing) ? departure.rawSea : undefined} : null; },
     get pagePose() { return model?.kind==='beams' && !inspect.progress && !this.changing ? this.entryPose : null; },
     get entryPose() {
       return model && !outgoing && !transition && !flight && !model.hours?.changing
-        ? {cut, direction, current, inspection: inspect.state} : null;
+        ? {cut, direction, current, tone: partingTone, inspection: inspect.state} : null;
     },
     set entryPose(pose) {
-      ({cut, direction, current, sea: pendingSea}=pose);
+      ({cut, direction, current, tone: partingTone, sea: pendingSea}=pose);
       blendPending=!!pose.blendPending;
       inspect.resume(model,pose.inspection);
       progress=undefined;
@@ -706,7 +708,7 @@ export function createWorld(view) {
         }
       } else if (exchange && model) {
         blendPending=dissolve>0 && dissolve<.99;
-        departure = { cover: dissolve, origin:0, played:0, clock:model.phase.time.value, angle: pose.angle, lift: pose.lift, spread: pose.spread,
+        departure = { cover: dissolve, tone: toneOf(model), origin:0, played:0, clock:model.phase.time.value, angle: pose.angle, lift: pose.lift, spread: pose.spread,
           turn: model.stance?.turn ?? 0, detail: inspect.progress, rawSea: inspect.rawSea, view: inspect.view,
           promote: inspect.progress === 1 };
       }
