@@ -109,11 +109,11 @@ default. `RUST_SERVICE_BINARY` names the `aac-http` binary the kit's own Rust se
 `dist/native/aac-http`, else `--set rustBinary=<path>`); a run without one refuses at setup, and `--set rustHome=0`
 leaves `GET /api/views/home` to the server under test. The page composes no Home: an answer with no view shows the
 preparing state, and one that names a reason shows the server's line. The service gets the stubbed answers through
-the front door's native path — the three Home answers become its held generations (`/internal/home-inputs`), the
-composed Claude profiles become the manifest it reads, and the page's context header plus the feed ids answer
-`GET /api/views/home` and `GET /api/views/details`. `t.app.rustHome()` counts what it built and refused for the
-check that reads it, and the run folder's `rust-home.json` counts the whole run (the last refusal's `x-aac-decline`
-word included). A check that stubs Home's answers for
+the front door's native path — one `/internal/home-inputs` request carries the three Home answers and the page's
+context, and the service answers from those captured generations; the composed Claude profiles become the
+manifest it reads. `GET /api/views/home` and `GET /api/views/details` still answer feed ids for callers that hold
+them. `t.app.rustHome()` counts what it built and refused for the check that reads it, and the run folder's
+`rust-home.json` counts the whole run (the last refusal's `x-aac-decline` word included). A check that stubs Home's answers for
 its own purposes builds the served view with `t.app.homeView({ dashboard, profiles, antigravity, contextHeader,
 platform })` and answers `GET /api/views/home` with it; the inventory envelope it passes must be the shape the
 composer proves (`{ schemaVersion: 1, hostId, profiles }`), and Home's refresh reads only that route.

@@ -1,13 +1,14 @@
-use crate::feed::{Feeds, HOME_ANTIGRAVITY, HOME_DASHBOARD, HOME_OPENS};
+use crate::feed::{Feeds, Generation, HOME_ANTIGRAVITY, HOME_DASHBOARD, HOME_OPENS};
 use aac_num::ecma::{iso_prefixed, parse_instant, to_iso_string};
 use aac_num::intl::ascii_compare;
 use aac_views::decline::Decline;
+use aac_views::home::fed as view_fed;
 use aac_views::js_json;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const FEED_CAP: usize = 4 * 1024 * 1024;
@@ -263,8 +264,43 @@ fn seen(last: &mut u64, held: &str) {
     }
 }
 
+pub(crate) struct Captured {
+    pub(crate) dashboard: Arc<Generation>,
+    pub(crate) dashboard_view: Arc<view_fed::Dashboard>,
+    pub(crate) opens: Arc<Generation>,
+    pub(crate) antigravity: Arc<Generation>,
+}
+
+struct Ensured {
+    dashboard_source: String,
+    dashboard: Arc<Generation>,
+    opens: Arc<Generation>,
+    antigravity: Arc<Generation>,
+}
+
 impl HomeProducer {
     pub(crate) fn produce(&self, feeds: &Feeds, inputs: &Inputs) -> Result<Value, Decline> {
+        let ensured = self.ensure(feeds, inputs)?;
+        Ok(serde_json::json!({
+            "dashboard": ensured.dashboard.id,
+            "opens": ensured.opens.id,
+            "antigravity": ensured.antigravity.id,
+        }))
+    }
+
+    pub(crate) fn capture(&self, feeds: &Feeds, inputs: &Inputs) -> Result<Captured, Decline> {
+        let ensured = self.ensure(feeds, inputs)?;
+        let dashboard_view =
+            feeds.dashboard_of(&ensured.dashboard_source, &ensured.dashboard, false)?;
+        Ok(Captured {
+            dashboard: ensured.dashboard,
+            dashboard_view,
+            opens: ensured.opens,
+            antigravity: ensured.antigravity,
+        })
+    }
+
+    fn ensure(&self, feeds: &Feeds, inputs: &Inputs) -> Result<Ensured, Decline> {
         if inputs.platform != "mac" && inputs.platform != "windows" {
             return Err(Decline::Shape);
         }
@@ -294,11 +330,12 @@ impl HomeProducer {
             ensure_source(&mut state, feeds, HOME_ANTIGRAVITY, inventory_key, || {
                 Ok((antigravity_envelope(&inputs.antigravity)?, b"null".to_vec()))
             })?;
-        Ok(serde_json::json!({
-            "dashboard": dashboard,
-            "opens": opens,
-            "antigravity": antigravity,
-        }))
+        Ok(Ensured {
+            dashboard_source: source,
+            dashboard,
+            opens,
+            antigravity,
+        })
     }
 }
 
@@ -308,14 +345,14 @@ fn ensure_source(
     source: &str,
     key: [u8; 32],
     build: impl FnOnce() -> Result<(Vec<u8>, Vec<u8>), Decline>,
-) -> Result<String, Decline> {
+) -> Result<Arc<Generation>, Decline> {
     if let Some(held) = state.sources.get(source)
         && held.key == key
     {
         match (&held.generation, held.refused) {
             (Some(generation), _) => {
-                if feeds.current(source, generation).is_ok() {
-                    return Ok(generation.clone());
+                if let Ok(current) = feeds.current(source, generation) {
+                    return Ok(current);
                 }
             }
             (None, Some(refused)) => return Err(refused),
@@ -343,7 +380,7 @@ fn ensure_source(
     body.extend_from_slice(br#","facts":"#);
     body.extend_from_slice(&facts);
     body.push(b'}');
-    let reply = feeds.put(source, &body)?;
+    let (reply, captured) = feeds.put_captured(source, &body)?;
     let held = reply
         .get("generation")
         .and_then(Value::as_str)
@@ -360,7 +397,7 @@ fn ensure_source(
             refused: None,
         },
     );
-    Ok(held.to_owned())
+    Ok(captured)
 }
 
 #[cfg(test)]

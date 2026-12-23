@@ -4,7 +4,7 @@ use super::{DashboardAccess, DashboardPrincipal, Reply, header, service_error, s
 use crate::account_usage::AccountUsageCache;
 use crate::claude_open::open::ClaudeOpen;
 use crate::feed::Feeds;
-use crate::home_producer::{HomeProducer, Inputs};
+use crate::home_producer::{Captured, HomeProducer, Inputs};
 use aac_views::decline::Decline;
 use aac_views::home::fed;
 use axum::{
@@ -230,10 +230,12 @@ impl Home {
             opens: self.open.open_pairs(),
             antigravity,
         };
-        let produced = self.producer.produce(&self.feeds, &inputs).ok()?;
-        let feed = feed_header(query.platform, secure, now, &updated, &produced)?;
+        let captured = self.producer.capture(&self.feeds, &inputs).ok()?;
         self.fed(
-            &feed,
+            captured,
+            query.platform,
+            now,
+            &updated,
             page,
             None,
             accept_gzip,
@@ -321,17 +323,25 @@ impl Home {
             opens: self.open.open_pairs(),
             antigravity,
         };
-        let reason = match self.producer.produce(&self.feeds, &inputs) {
+        let reason = match self.producer.capture(&self.feeds, &inputs) {
             Err(decline) => Some(decline),
-            Ok(produced) => match feed_header(platform, secure, now, &updated, &produced) {
-                None => Some(aac_views::decline::Decline::Internal),
-                Some(feed) => match self
-                    .fed(&feed, page, validators, accept_gzip, head, None, "home@3")
-                    .await
-                {
-                    Ok(answer) => return Some(answer),
-                    Err(decline) => Some(decline),
-                },
+            Ok(captured) => match self
+                .fed(
+                    captured,
+                    platform,
+                    now,
+                    &updated,
+                    page,
+                    validators,
+                    accept_gzip,
+                    head,
+                    None,
+                    "home@3",
+                )
+                .await
+            {
+                Ok(answer) => return Some(answer),
+                Err(decline) => Some(decline),
             },
         };
         let dashboard_bytes = aac_views::js_json::write(&inputs.dashboard);
@@ -369,7 +379,10 @@ impl Home {
     #[allow(clippy::too_many_arguments)]
     async fn fed(
         &self,
-        feed: &str,
+        captured: Captured,
+        platform: &str,
+        now: i64,
+        updated_at: &str,
         page: Option<&str>,
         validators: Option<&str>,
         accept_gzip: bool,
@@ -377,14 +390,22 @@ impl Home {
         details: Option<&str>,
         version: &str,
     ) -> Result<Reply, Decline> {
-        let feeds = self.feeds.clone();
         let root = self.root.clone();
-        let feed = feed.to_owned();
+        let platform = platform.to_owned();
+        let updated_at = updated_at.to_owned();
         let has_context = page.is_some();
         let page = page.map(str::to_owned);
         let details = details.map(str::to_owned);
         let answer = tokio::task::spawn_blocking(move || {
-            crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), details.as_deref())
+            crate::home_fed::answer_captured(
+                &root,
+                &captured,
+                &platform,
+                now,
+                &updated_at,
+                page.as_deref(),
+                details.as_deref(),
+            )
         })
         .await
         .map_err(|_| Decline::Internal)??;
@@ -491,24 +512,6 @@ fn offered_views(mut dashboard: Value) -> Value {
         }
     }
     dashboard
-}
-
-fn feed_header(
-    platform: &str,
-    secure: bool,
-    now: i64,
-    updated_at: &str,
-    produced: &Value,
-) -> Option<String> {
-    let mut feed = serde_json::Map::new();
-    feed.insert("platform".into(), json!(platform));
-    feed.insert("secure".into(), json!(secure));
-    feed.insert("now".into(), json!(now));
-    feed.insert("updatedAt".into(), json!(updated_at));
-    for key in ["dashboard", "opens", "antigravity"] {
-        feed.insert(key.into(), produced.get(key)?.clone());
-    }
-    String::from_utf8(aac_views::js_json::write(&Value::Object(feed))).ok()
 }
 
 fn legacy(

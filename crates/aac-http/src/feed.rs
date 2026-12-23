@@ -244,6 +244,14 @@ impl Feeds {
     }
 
     pub(crate) fn put(&self, source: &str, body: &[u8]) -> Result<serde_json::Value, Decline> {
+        Ok(self.put_captured(source, body)?.0)
+    }
+
+    pub(crate) fn put_captured(
+        &self,
+        source: &str,
+        body: &[u8],
+    ) -> Result<(serde_json::Value, Arc<Generation>), Decline> {
         if !source_word(source) {
             return Err(Decline::Unsupported);
         }
@@ -262,7 +270,7 @@ impl Feeds {
         }
         let put: Put = crate::json_object::from_slice(body, &["generation", "data", "facts"])
             .map_err(|_| Decline::Shape)?;
-        self.put_decoded(source, put, true)
+        Ok(self.put_decoded(source, put, true)?.0)
     }
 
     fn put_decoded(
@@ -270,7 +278,7 @@ impl Feeds {
         source: &str,
         put: Put,
         require_prepared: bool,
-    ) -> Result<serde_json::Value, Decline> {
+    ) -> Result<(serde_json::Value, Arc<Generation>), Decline> {
         let ordered = home_source(source) || crate::status_fed::source(source);
         if !generation_word(&put.generation)
             || (source.starts_with("home-") && !home_source(source))
@@ -291,9 +299,10 @@ impl Feeds {
                 hash_bytes(put.facts.get().as_bytes()),
             )? {
                 let current = held.get(source).ok_or(Decline::Internal)?;
-                return Ok(
+                return Ok((
                     json!({"source": source, "generation": current.id, "facts": current.has_facts()}),
-                );
+                    Arc::clone(current),
+                ));
             }
         }
         let mut candidate = None;
@@ -381,16 +390,21 @@ impl Feeds {
                 }
                 let generation = Arc::new(generation);
                 held.insert(source.to_owned(), generation.clone());
+                let inserted = Arc::clone(&generation);
                 drop(held);
                 if let Some(dashboard) = candidate {
                     self.warm_dashboard(source, &generation.id, dashboard, !require_prepared);
                 }
-                json!({"source": source, "generation": generation.id, "facts": facts})
+                (
+                    json!({"source": source, "generation": generation.id, "facts": facts}),
+                    inserted,
+                )
             } else {
                 let current = held.get(source).ok_or(Decline::Internal)?;
-                return Ok(
+                return Ok((
                     json!({"source": source, "generation": current.id, "facts": current.has_facts()}),
-                );
+                    Arc::clone(current),
+                ));
             }
         };
         if !facts && !without_facts(source) {
