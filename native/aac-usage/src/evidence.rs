@@ -673,20 +673,27 @@ impl TurnMatch<'_> {
     }
 
     fn by_instant(&mut self) {
-        let mut instants: HashMap<(u32, i64), VecDeque<usize>> = HashMap::new();
-        for (at, rec) in self.fresh.recs.iter().enumerate() {
-            if self.shows[at].is_none() {
-                instants.entry((rec.session, rec.at)).or_default().push_back(at);
+        let mut rewritten: HashMap<(u32, i64), Vec<usize>> = HashMap::new();
+        for (at, rec) in self.fresh.recs.iter().enumerate().rev() {
+            if self.shows[at].is_none() && rec.tokens != Tokens::default() {
+                rewritten.entry((rec.session, rec.at)).or_default().push(at);
             }
         }
-        self.take_missing(|turns, at| {
+        let at_its_instant = |turns: &Self, at: usize| {
             let rec = &turns.old.recs[at];
-            let again = turns
-                .fresh
-                .names
-                .known(turns.old.names.text(rec.session))
-                .and_then(|session| instants.get_mut(&(session, rec.at))?.pop_front());
-            again.map(|fresh| turns.pair(at, fresh)).is_some()
+            let session = turns.fresh.names.known(turns.old.names.text(rec.session))?;
+            rewritten.get(&(session, rec.at))
+        };
+        self.take_missing(|turns, at| {
+            let one = at_its_instant(turns, at)
+                .and_then(|held| held.iter().rev().copied().find(|&fresh| turns.shows[fresh].is_none()));
+            one.map(|fresh| turns.pair(at, fresh)).is_some()
+        });
+        self.take_missing(|turns, at| {
+            let shared = at_its_instant(turns, at)
+                .and_then(|held| held.last().copied())
+                .filter(|_| !turns.old.recs[at].kept);
+            shared.map(|fresh| turns.pair(at, fresh)).is_some()
         });
     }
 }
@@ -2041,9 +2048,17 @@ impl Evidence {
             } else {
                 0
             };
-            let old = (existing != 0 && self.held(collector, kind, &filekey))
-                .then(|| self.load(kind, &filekey))
-                .flatten();
+            let read_without_usage = existing == 0
+                && collector
+                    .prior_print(kind, &filekey)
+                    .is_some_and(|print| print.has_newest_usage_key() && print.newest_usage_ms().is_none());
+            let old = if read_without_usage {
+                Some(Records::default())
+            } else {
+                (existing != 0 && self.held(collector, kind, &filekey))
+                    .then(|| self.load(kind, &filekey))
+                    .flatten()
+            };
             let partial_read = cut
                 && crate::collector::resumable(kind)
                 && collector

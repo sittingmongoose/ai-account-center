@@ -863,6 +863,23 @@ fn codex_rollout(lab: &Lab, history: &str, turns: &[(i64, u64, u64)]) -> String 
 const SESSION_START: i64 = 0;
 
 #[test]
+fn the_first_turn_appended_to_a_file_without_usage_stays_when_it_is_removed() {
+    let lab = Lab::new();
+    lab.messages.set(false);
+    let path = omp_file(&lab);
+    let header = "{\"type\":\"session\",\"id\":\"s-1\"}\n";
+    lab.write(&path, header);
+    lab.scan(true);
+    lab.append(&path, &lab.record(12, "turn-1", 0, 0));
+    lab.scan(true);
+    assert_eq!(lab.total(), 12);
+    lab.write(&path, header);
+    let removed = lab.scan(true);
+    assert!(!lab.partial(&removed), "{removed}");
+    assert_eq!(lab.total(), 12);
+}
+
+#[test]
 fn a_codex_rollout_cut_at_a_line_end_and_put_back_counts_each_turn_once() {
     let whole = [(0, 30, 30), (1, 42, 12), (2, 49, 7)];
     let longer = [&whole[..], &[(3, 149, 100)]].concat();

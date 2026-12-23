@@ -4,8 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 const ORDERS: u64 = 240;
 const STEPS: u64 = 9;
 const INPUTS: [u64; 4] = [30, 12, 7, 12];
-const PART_LINES: [u64; 7] = [1, 2, 3, 5, 8, 20, 100];
-const MOST_PARTS: usize = 400;
+const PART_LINES: [u64; 7] = [1, 2, 3, 5, 8, 20, 50];
+const PARTS_OF_ONE_SIZE: u64 = 4;
+const LINES_OF_A_WHOLE_FILE: u64 = 60;
+const MOST_PARTS: u64 = 300;
 const SHOWN_ORDERS: usize = 6;
 const TURN_MS: i64 = 8 * 60_000;
 
@@ -344,19 +346,22 @@ impl SessionFile<'_> {
         }
     }
 
-    fn read(&self, reading: Reading) {
+    fn read(&self, reading: Reading, torn: bool) {
         self.lab.messages.set(reading.messages);
-        let mut lines = reading.lines;
-        for _ in 0..MOST_PARTS {
-            let answer = self.lab.scan_lines(true, lines);
-            if !self.lab.unfinished(&answer) {
+        let first_lines = reading.lines.unwrap_or(LINES_OF_A_WHOLE_FILE);
+        for part in 0.. {
+            let lines = first_lines + part / PARTS_OF_ONE_SIZE;
+            let whole = lines >= LINES_OF_A_WHOLE_FILE || part > 0 && self.lab.kind != "codex";
+            let answer = self.lab.scan_lines(true, (!whole).then_some(lines));
+            if !self.lab.unfinished(&answer) || whole && torn {
                 return;
             }
-            if self.lab.kind != "codex" {
-                lines = None;
-            }
+            assert!(
+                part < MOST_PARTS,
+                "{reading:?} never ends: {}",
+                answer["kinds"]
+            );
         }
-        panic!("{reading:?} never ends");
     }
 }
 
@@ -385,7 +390,7 @@ fn run(kind: &'static str, order: &[Step]) -> Totals {
             model.edit(kind, *edit);
         }
         file.write(&model);
-        file.read(step.reading);
+        file.read(step.reading, model.file.torn.is_some());
         model.read(kind);
         totals.right.push(model.expected());
         totals.counted.push(lab.total());
