@@ -8,4 +8,6 @@ pub mod jobs;
 pub mod journal;
 pub mod parser;
 pub mod process;
+#[cfg(all(test, unix))]
+mod startup_tests;
 pub mod verb;

@@ -25,8 +25,11 @@ pub const PTY_PYTHON: &str = "/usr/bin/python3";
 pub const PTY_RELAY_PROGRAM: &str = concat!(
     "import os, pty, select, signal, sys, termios\n",
     "argv = sys.argv[1:]\n",
+    "handoff = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)\n",
+    "signal.pthread_sigmask(signal.SIG_BLOCK, handoff)\n",
     "pid, fd = pty.fork()\n",
     "if pid == 0:\n",
+    "    signal.pthread_sigmask(signal.SIG_UNBLOCK, handoff)\n",
     "    try:\n",
     "        attrs = termios.tcgetattr(0)\n",
     "        attrs[3] &= ~termios.ECHO\n",
@@ -57,8 +60,9 @@ pub const PTY_RELAY_PROGRAM: &str = concat!(
     "        stopping.append(True)\n",
     "        signal.signal(signal.SIGALRM, force)\n",
     "        signal.setitimer(signal.ITIMER_REAL, 1)\n",
-    "for name in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):\n",
+    "for name in handoff:\n",
     "    signal.signal(name, stop)\n",
+    "signal.pthread_sigmask(signal.SIG_UNBLOCK, handoff)\n",
     "source = sys.stdin.fileno()\n",
     "watch = [fd, source]\n",
     "while True:\n",
@@ -238,6 +242,21 @@ pub fn spawn(command: &Command) -> Handle {
         &command.file
     });
     if command.pty {
+        #[allow(unsafe_code)]
+        unsafe {
+            build.pre_exec(|| {
+                let mut set = std::mem::zeroed::<libc::sigset_t>();
+                if libc::sigemptyset(&mut set) != 0
+                    || libc::sigaddset(&mut set, libc::SIGTERM) != 0
+                    || libc::sigaddset(&mut set, libc::SIGINT) != 0
+                    || libc::sigaddset(&mut set, libc::SIGHUP) != 0
+                    || libc::sigprocmask(libc::SIG_BLOCK, &set, std::ptr::null_mut()) != 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         build.arg("-c").arg(PTY_RELAY_PROGRAM).arg(&command.file);
     }
     build.args(&command.args);
