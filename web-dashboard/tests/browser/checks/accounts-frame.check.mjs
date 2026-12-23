@@ -867,6 +867,36 @@ export const tests = {
 		}
 	},
 
+	async 'accounts: a full run of twelve apps on seven computers fits a phone and a desktop'(t) {
+		const job = updateJob({ everyComputer: true });
+		const broken = job.results.find((r) => r.platform === 'alexis' && r.appId === 'mistral-vibe');
+		await t.equal('the run has 84 rows', job.results.length, 84);
+		for (const [width, height, phone] of [[390, 844, true], [1440, 900, false]]) {
+			const at = `${width} px`;
+			await open(t, fakeServer({ update: job }), { width, height, phone });
+			if (phone) await t.page.click('[data-probe="update-card"] .upd-head');
+			await t.until(`${at}: the Update apps table opens`, () => !!document.querySelector('[data-probe="update-card"] .upd-table'), null, { timeout: 10000, hard: true });
+			await t.until(`${at}: the card has stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
+			await t.page.evaluate(() => document.fonts.ready);
+			const m = await t.page.evaluate(measureUpdateTable, updateWords(job));
+			await t.check(`${at}: twelve apps with a state on each of seven computers`, m?.rows.length === 12 && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)), m && JSON.stringify(m.rows.map((r) => [r.app, r.cells.length])));
+			const heads = updateHeadMismatches(m, job);
+			await t.check(`${at}: every column shows its computer, and none says "no results"`, heads.length === 0, heads.slice(0, 6).join('; '));
+			const bad = updateCellMismatches(m, expectedUpdateCells(job, m?.compact !== false));
+			await t.check(`${at}: every cell says what the run reported`, bad.length === 0, bad.slice(0, 6).join('; '));
+			await t.check(`${at}: nothing is cut off, broken, spilled or overlapping`, !!m && !m.cut.length && !m.broken.length && !m.spill.length && !m.overlap && !m.sideways, m && JSON.stringify([m.cut, m.broken, m.spill, m.overlap, m.sideways]));
+			await t.page.evaluate(() => [...document.querySelectorAll('.ut-item')].find((i) => i.querySelector('.ut-app')?.textContent.trim() === 'Mistral Vibe').querySelector('button.ut-row').click());
+			await t.until(`${at}: Mistral Vibe's details give both repair commands in full`, (message) => [...document.querySelectorAll('.ut-details li')].some((li) => li.textContent.startsWith('Alexis PC') && li.textContent.includes(message)), broken.message, { timeout: 5000 });
+			await t.until(`${at}: the details have stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
+			await t.check(`${at}: the details stay inside the page`, await t.page.evaluate(() => {
+				const ul = document.querySelector('.ut-details');
+				return ul.scrollWidth <= ul.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
+			}));
+			await t.page.evaluate(() => document.querySelector('.ut-details').scrollIntoView({ block: 'end' }));
+			await t.shot(`update-apps-84-rows-${width}`, `84 rows at ${width} px with Mistral Vibe's repair commands open`);
+		}
+	},
+
 	async 'accounts: on a phone the cards stack, Update apps folds to its line, nothing runs sideways'(t) {
 		const server = fakeServer({ update: updateJob() });
 		await open(t, server, { width: 390, height: 844, phone: true });
