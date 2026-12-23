@@ -6,7 +6,7 @@ const tooLong = 1e4, anotherRow = 1e2, worthARow = .9;
 function parting(mark, before, after) {
   if (mark === ' · ') return 0;
   if (mark) return /\d$/u.test(before) || /^\d/u.test(after) ? anotherRow / 5 : .3;
-  return /\d[._-]$/u.test(before) ? anotherRow * 1.5 : .3;
+  return /(\d[._-]|@\S+)$/u.test(before) ? anotherRow * 1.5 : .3;
 }
 
 export function wrapped(words, room) {
@@ -23,9 +23,44 @@ export function wrapped(words, room) {
   return best.at(-1).rows.join('\n');
 }
 
-export function shortNames(names) {
-  const bare = names.map(name => name.replace(/(?<=\S)@[\w-]+(\.[\w-]+)+/gu, ''));
-  return names.map((name, i) => bare.some((other, j) => other === bare[i] && names[j] !== name) ? name : bare[i]);
+const between = ' · ', domain = /(?<=\S)@[\w-]+(\.[\w-]+)+/gu;
+const bare = words => words.replace(domain, '');
+const opens = (words, start) => words.toLowerCase().startsWith(start.toLowerCase());
+
+function sharing(entries) {
+  const groups = new Map();
+  for (const [key, member] of entries) {
+    const group = groups.get(key) ?? new Map();
+    if (!group.has(member)) group.set(member, group.size + 1);
+    groups.set(key, group);
+  }
+  return groups;
+}
+const shared = (groups, key) => groups.get(key).size > 1;
+const numbered = (groups, key, member) => shared(groups, key) ? groups.get(key).get(member) + between : '';
+
+function spoken({ label = '', provider, owner, series, accountId }) {
+  const words = String(label), [service = '', holder = '', ...rest] = accountId ? words.split(between) : [];
+  return { words, accountId, service: provider || service, owner: owner || holder, limits: (series || (accountId ? rest.join(between) : words)).split(between) };
+}
+
+export function signNames({ items, whole = items, label = '' }) {
+  const unsaid = words => words && !opens(label, words);
+  const readings = whole.map(spoken), account = ({ service, owner }) => service + between + owner;
+  const spellings = sharing(readings.flatMap(({ words, owner }) => [words, owner].join(between).toLowerCase().split(between).map(name => [bare(name), name])));
+  const short = words => words.split(between).map(name => shared(spellings, bare(name).toLowerCase()) ? name : bare(name)).join(between);
+  const holders = sharing(readings.map(reading => [account(reading), reading.accountId]));
+  const signs = readings.map(reading => {
+    const { words, service, owner, limits, accountId } = reading, number = numbered(holders, account(reading), accountId);
+    if (!owner) return { title: number + short(words), name: number + (unsaid(service) && !opens(words, service) ? service + between : '') + short(words), window: '' };
+    return { title: number + short(words), name: number + short(owner), window: [service !== owner && service, ...limits].filter(unsaid).join(between) };
+  });
+  const text = ({ name, window }) => name + '\n' + window, alike = sharing(signs.map((sign, i) => [text(sign), i]));
+  const chosen = new Map(whole.map((item, i) => {
+    const sign = signs[i], number = numbered(alike, text(sign), i);
+    return [item, sign.window ? { ...sign, window: number + sign.window } : { ...sign, name: number + sign.name }];
+  }));
+  return items.map(item => chosen.get(item));
 }
 
 export const rowsOf = words => words.split('\n').length;

@@ -60,7 +60,7 @@ export function pageOf(exhibit, selected) {
   const all = groups(exhibit);
   const index = all.findIndex(column => column.some(item => item.id === selected));
   const start = Math.floor(Math.max(index, 0) / capacity) * capacity;
-  return { ...exhibit, items: all.slice(start, start + capacity).flat(), start };
+  return { ...exhibit, items: all.slice(start, start + capacity).flat(), whole: exhibit.items, start };
 }
 
 export { pigment, layoutBounds } from './layout.js';

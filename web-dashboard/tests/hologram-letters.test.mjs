@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { catalogue } from '../hologram/catalog.js';
-import { rowsOf, shortNames, wrapped } from '../hologram/worlds/lettering.js';
-import { towerNames } from '../hologram/worlds/skyline.js';
+import { rowsOf, signNames, wrapped } from '../hologram/worlds/lettering.js';
+import { pageOf } from '../hologram/stage.js';
 import { crowd, homeOf } from './fixtures/account-crowd.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { assertReadable, phonePositions, printed, proportionalInk, windows } from './fixtures/hologram-letters.mjs';
@@ -38,6 +38,15 @@ const covers = catalogue('analytics', { version: 7, usage: {
 } }).find(chart => chart.id === 'info-scope');
 const coverage = [0, 5].map(start => [{ ...covers, items: covers.items.slice(start, start + 5) }, 0]);
 
+const holders = owners => homeOf(owners.map((owner, i) => ({ id: 'holder-' + i, provider: 'Claude', owner, status: 'Live', meters: [{ key: 'five_hour', label: '5-hour', fullLabel: '5-hour usage', used: 10 + i }] })));
+const limitsOf = owners => {
+  const chart = catalogue('home', holders(owners)).find(({ id }) => id === 'home-claude');
+  return { ...chart, items: chart.items.filter(({ series }) => series === '5-hour') };
+};
+const accountsOf = owners => catalogue('analytics', { version: 7, usage: {}, quota: { groups: [{ label: 'Claude', rows: owners.map((owner, i) => ({ id: 'holder-' + i, label: owner, hasValue: true, valueText: String(10 + i) })) }] } }).find(chart => chart.id === 'info-quota');
+const crowdedNames = ['lighthouse.keeper@example.com', 'ferry.office@example.com', 'tide.table@example.net', 'old.mill', 'north.pier@example.org', 'lighthouse.keeper@example.org'];
+const twins = [limitsOf(crowdedNames), accountsOf(crowdedNames)];
+
 const interval = (id, at, series, text, value) => ({ id, at, end: at + 1, value, text, series, label: `Partial · Dec ${at + 10}, 10:41 PM to 11:41 PM`, state: 'partial' });
 const trend = { id: 'trend', kind: 'ribbon', unit: 'USD', max: 100, items: [...Array(12).keys()].flatMap(at => [
   interval(`claude-${at}`, at, 'Claude · studio.main.box', '$1,245.38', 20 + 6 * at), interval(`codex-${at}`, at, 'Codex · north.office', '$98.31', 70 - 5 * at),
@@ -45,9 +54,9 @@ const trend = { id: 'trend', kind: 'ribbon', unit: 'USD', max: 100, items: [...A
 const hours = heatView => ({ ...exhibit('heat'), heatView, items: exhibit('heat').items.map(item => ({ ...item, text: '$1,245.38', state: 'partial' })) });
 
 const worlds = {
-  'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1]],
-  farm: nearby,
-  'row of lanterns': [totals, sessions, resets, pair, ...coverage],
+  'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1], [skyline(twins[0]), 0]],
+  farm: [...nearby, [twins[0], 0], [twins[0], 5]],
+  'row of lanterns': [totals, sessions, resets, pair, ...coverage, [twins[1], 0], [twins[1], 5]],
   Alps: [[trend, 0], [trend, 11], [trend, 22]],
   'lighthouse dial': [[hours('dial'), 0], [hours('dial'), 80]],
   'lighthouse day': [[hours('day'), 80]],
@@ -173,28 +182,70 @@ test('every line of a city sign ends half a letter before the edge of its glass'
   }
 });
 
+const namesOnSigns = (t, chart) => {
+  const names = {};
+  for (let first = 0; first < chart.items.length; first += pageOf(chart, chart.items[first].id).items.length) {
+    const words = new Map();
+    for (const { sign, lines } of printed(t, chart, phonePositions.iPhone, first)()) words.set(sign, [...words.get(sign) ?? [], ...lines.map(({ text }) => text)]);
+    for (const texts of words.values()) names[texts.find(text => text.endsWith('%'))] = texts.filter(text => !text.endsWith('%')).join('\n').replace(/\n@/gu, '@').split(/ · |\n/u).filter(word => word !== 'Claude' && word !== '5-hour').join(' · ');
+  }
+  return Object.values(names);
+};
+const signed = { 'the farm': limitsOf, 'the night city': owners => skyline(limitsOf(owners)), 'the row of lanterns': accountsOf };
+for (const [world, chartFor] of Object.entries(signed)) {
+  test(`an account keeps one name of its own on every page of ${world}`, t => {
+    proportionalInk(t);
+    const between = ['lee@example.com', 'kim@example.com', 'sam@example.com', 'ann@example.com'], short = ['lee', 'kim', 'sam', 'ann'];
+    const named = (first, last) => namesOnSigns(t, chartFor([first, ...between, last]));
+    assert.deepEqual(named('pat@example.com', 'pat@example.org'), ['pat@example.com', ...short, 'pat@example.org']);
+    assert.deepEqual(named('pat@example.com', 'pat@example.com'), ['1 · pat', ...short, '2 · pat']);
+    assert.deepEqual(named('pat@example.com', 'joe@example.org'), ['pat', ...short, 'joe']);
+  });
+}
+
+test('every limit of an account carries the same number, and equal limits of one account are counted instead', () => {
+  const reading = (accountId, series, provider = 'Claude') => ({ id: accountId + series, accountId, owner: 'pat@example.com', provider, series, label: 'pat@example.com · ' + series });
+  const said = items => signNames({ items, label: 'Every limit' }).map(({ name, window }) => [name, window]);
+  assert.deepEqual(said([reading('a', '5-hour'), reading('a', 'Weekly'), reading('b', 'Weekly')]), [['1 · pat', 'Claude · 5-hour'], ['1 · pat', 'Claude · Weekly'], ['2 · pat', 'Claude · Weekly']]);
+  assert.deepEqual(said([reading('a', 'Weekly'), reading('b', 'Weekly', 'Codex')]), [['pat', 'Claude · Weekly'], ['pat', 'Codex · Weekly']]);
+  assert.deepEqual(said([reading('a', 'Monthly'), reading('a', 'Monthly')]), [['pat', '1 · Claude · Monthly'], ['pat', '2 · Claude · Monthly']]);
+});
+
 test('a sign leaves out what the title of its chart already says, and nothing else', () => {
-  const named = ({ items, label }) => towerNames(items, label);
+  const named = signNames;
   assert.deepEqual(named(chartOf('home-claude')).slice(0, 3).map(sign => sign.window), ['5-hour', 'Weekly', 'Fable']);
   assert.deepEqual(named(chartOf('home-antigravity')).slice(1, 3).map(sign => sign.window), ['Gemini Models · Weekly', 'Claude and GPT models · 5-hour']);
   assert.ok(named(weekly).some(sign => sign.window === 'Antigravity · Gemini Models'));
   assert.ok(named(weekly).every(sign => !/weekly/iu.test(sign.window)));
   assert.ok(named(chartOf('home-cards')).some(sign => sign.name === 'Cursor' && sign.window === 'Included'));
-  const bare = towerNames(chartOf('home-claude').items);
+  const bare = signNames({ items: chartOf('home-claude').items });
   assert.ok(bare.every((sign, i) => sign.window === 'Claude · ' + chartOf('home-claude').items[i].series));
 });
 
+test('a reading without an account keeps its own label, behind its provider unless the chart or the label says it', () => {
+  const said = (item, label) => signNames({ items: [item], label }).map(({ name, window }) => [name, window])[0];
+  assert.deepEqual(said({ label: 'Hours billed', series: 'Numeric series' }, 'Every limit'), ['Hours billed', '']);
+  assert.deepEqual(said({ label: '5-hour', provider: 'Claude' }, 'Every limit'), ['Claude · 5-hour', '']);
+  assert.deepEqual(said({ label: '5-hour', provider: 'Claude' }, 'Claude limits'), ['5-hour', '']);
+  assert.deepEqual(said({ label: 'Claude 5-hour', provider: 'Claude' }, 'Every limit'), ['Claude 5-hour', '']);
+});
+
 test('a name loses its mail domain only while no other name reads the same', () => {
+  const titles = labels => signNames({ items: labels.map(label => ({ label })) }).map(({ title }) => title);
   const same = ['studio@example.com · 5-hour', 'studio@example.org · 5-hour', 'office@example.com · 5-hour'];
-  assert.deepEqual(shortNames(same), [same[0], same[1], 'office · 5-hour']);
-  assert.deepEqual(shortNames([same[0], same[2], 'Account 4 · 5-hour']), ['studio · 5-hour', 'office · 5-hour', 'Account 4 · 5-hour']);
-  assert.deepEqual(shortNames(['@handle', 'mail @ home', 'model@2']), ['@handle', 'mail @ home', 'model@2']);
+  assert.deepEqual(titles(same), [same[0], same[1], 'office · 5-hour']);
+  assert.deepEqual(titles([same[0], same[2], 'Account 4 · 5-hour']), ['studio · 5-hour', 'office · 5-hour', 'Account 4 · 5-hour']);
+  assert.deepEqual(titles([same[0], 'studio@example.org · Weekly', 'Studio']), [same[0], 'studio@example.org · Weekly', 'Studio']);
+  assert.deepEqual(titles(['@handle', 'mail @ home', 'model@2']), ['@handle', 'mail @ home', 'model@2']);
 });
 
 test('long words wrap into the fewest rows, at a separator first, and lose no letter', () => {
   assert.equal(wrapped('Weekly', 17), 'Weekly');
   assert.equal(wrapped('Gemini Models · Weekly', 17), 'Gemini Models\nWeekly');
   assert.equal(wrapped('studio.main.box@example.com', 17), 'studio.main.box\n@example.com');
+  assert.equal(wrapped('pat@example.com · 5-hour', 14), 'pat\n@example.com\n5-hour');
+  assert.equal(wrapped('pat@example.com · 5-hour', 17), 'pat@example.com\n5-hour');
+  assert.equal(wrapped('@workshop.example.com', 14), '@workshop.\nexample.com');
   assert.equal(wrapped('workspace.owner.12345', 17), 'workspace.\nowner.12345');
   assert.equal(wrapped('unbreakableaccountname', 17), 'unbreakableaccountname');
   assert.equal(wrapped('$1,234,567.89', 12), '$1,234,567.89');

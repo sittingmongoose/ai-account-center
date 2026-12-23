@@ -1,7 +1,7 @@
 import { keepInWindow, prepareLayout } from './scene-view.js';
 import { signFade } from './sign-fade.js';
 import { connectLeader } from './leader.js';
-import { legible, lettersOf, rowsOf, wrapped } from './lettering.js';
+import { legible, lettersOf, rowsOf, signNames, wrapped } from './lettering.js';
 import * as THREE from 'three';
 import { architecture } from './architecture.js';
 import { artwork } from './artwork.js';
@@ -21,30 +21,6 @@ import { scenicDepth } from './scenic-depth.js';
 import { reflections } from './mirror.js';
 
 const rowRoom=17, rowWidth=14.7, nameSize=.83, limitSize=.82, amountSize=.86, resting=.846;
-
-export function towerNames(items,title='') {
-  const told=words=>title.toLowerCase().startsWith(words.toLowerCase());
-  const rows=items.map(item=>{
-    const parts=item.label.split(' · ');
-    const service=item.provider || (item.accountId ? parts[0] : '');
-    const owner=item.owner || (item.accountId ? parts[1] : '') || '';
-    const window=(item.series || (item.accountId ? parts.slice(2).join(' · ') : item.label)).split(' · ');
-    return { service, owner, window };
-  });
-  const initials=rows.map(row=>row.owner.split('@')[0]);
-  const names=rows.map(({service,owner,window},i)=>{
-    const duplicate=rows.some((row,j)=>i!==j && initials[i]===initials[j] && owner!==row.owner);
-    const who=duplicate ? owner : initials[i];
-    const heading=[service,...window].filter(Boolean).join(' · ');
-    const limit=[...told(service) || service===owner ? [] : [service],...window.filter(part=>!told(part))].filter(Boolean).join(' · ');
-    return { name:who || heading, window:who ? limit : '' };
-  });
-  const repeated=names.map(({name,window})=>name+'\0'+window);
-  return names.map(({name,window},i)=>({
-    name:repeated.indexOf(repeated[i])===repeated.lastIndexOf(repeated[i]) ? name : (i+1)+' · '+name,
-    window,
-  }));
-}
 
 function placard(kit, building, item, label, centered, signs) {
   const {levelY,roofY} = building.userData;
@@ -222,7 +198,7 @@ export function skyline(kit) {
   rain(kit,shelter);
   for (const name of ['Rain garden','Arcade light pools','Boulevard shadows','Sunburst court','Boulevard mist','Distant boulevard']) kit.root.getObjectByName(name).userData.floods=true;
   for (const name of ['Boulevard','Distant boulevard','Rain garden','Sunburst court']) kit.root.getObjectByName(name).userData.beneath=true;
-  const labels = towerNames(items,kit.exhibit.label);
+  const labels = signNames(kit.exhibit);
   const signs=artwork.night.skylineSigns(architecture);
   items.forEach((item,i) => {
     placard(kit,towers[i],item,labels[i],towers[i].position.x===0,signs);
