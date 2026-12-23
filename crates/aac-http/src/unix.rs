@@ -1218,7 +1218,7 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
                             page: page.as_deref(),
                             details: details_id.as_deref(),
                         })
-                        .map_err(|reason| ("answer", reason))
+                        .map_err(|failure| ("answer", failure.decline()))
                     });
                 (details, outcome)
             })

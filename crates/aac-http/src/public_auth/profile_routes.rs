@@ -2,6 +2,7 @@ use super::{DashboardAccess, DashboardPrincipal, Reply};
 use crate::agent_transport::{Agents, Selector};
 use crate::claude_open::manifest::list_profiles;
 use crate::claude_open::open::{ClaudeOpen, OpenReply, with_open_operations};
+use crate::profile_reads::ReadFailure;
 use aac_renewal::jwt::{
     CodexActivationIdentity, decode_codex_activation_identity, decode_id_token,
     has_structurally_valid_id_token, matches_codex_activation_identity,
@@ -218,12 +219,15 @@ impl Profiles {
             crate::profile_reads::desktop_profiles(&root)
                 .map(|value| with_open_operations(value, &open, &root))
         })
-        .await
-        .ok()
-        .flatten();
+        .await;
         match value {
-            Some(value) => super::response(200, value),
-            None => super::plain(500, "Claude desktop profiles could not be read safely."),
+            Ok(Ok(value)) => super::response(200, value),
+            Ok(Err(ReadFailure::NotNow)) => {
+                super::plain(503, "Claude desktop profiles could not be read safely.")
+            }
+            Ok(Err(ReadFailure::Refused(_))) | Err(_) => {
+                super::plain(500, "Claude desktop profiles could not be read safely.")
+            }
         }
     }
 
@@ -512,12 +516,15 @@ impl Profiles {
         let root = self.root.clone();
         let value =
             tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
-                .await
-                .ok()
-                .flatten();
+                .await;
         no_store(match value {
-            Some(value) => super::response(200, value),
-            None => super::plain(500, "Antigravity accounts could not be read safely."),
+            Ok(Ok(value)) => super::response(200, value),
+            Ok(Err(ReadFailure::NotNow)) => {
+                super::plain(503, "Antigravity accounts could not be read safely.")
+            }
+            Ok(Err(ReadFailure::Refused(_))) | Err(_) => {
+                super::plain(500, "Antigravity accounts could not be read safely.")
+            }
         })
     }
 
@@ -540,12 +547,15 @@ impl Profiles {
         let value = tokio::task::spawn_blocking(move || {
             crate::profile_reads::antigravity_quotas(&root, refresh, now)
         })
-        .await
-        .ok()
-        .flatten();
+        .await;
         no_store(match value {
-            Some(value) => super::response(200, value),
-            None => super::plain(500, "Antigravity usage could not be read safely."),
+            Ok(Ok(value)) => super::response(200, value),
+            Ok(Err(ReadFailure::NotNow)) => {
+                super::plain(503, "Antigravity usage could not be read safely.")
+            }
+            Ok(Err(ReadFailure::Refused(_))) | Err(_) => {
+                super::plain(500, "Antigravity usage could not be read safely.")
+            }
         })
     }
 }

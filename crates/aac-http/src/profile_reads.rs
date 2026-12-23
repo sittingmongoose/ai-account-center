@@ -1,20 +1,55 @@
-use crate::antigravity_runtime::{RegistryRead, empty_inventory, read_registry};
+use crate::antigravity_runtime::{RegistryRead, RegistryState, empty_inventory, read_registry};
 use aac_files::read::Read;
 use aac_status::read_context::Envelope;
+use aac_views::decline::Decline;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) fn desktop_profiles(root: &Path) -> Option<Value> {
-    compose_manifest(desktop_manifest(root)?.as_deref())
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ReadFailure {
+    NotNow,
+    Refused(Decline),
 }
 
-pub(crate) fn desktop_manifest(root: &Path) -> Option<Option<Vec<u8>>> {
-    let (file, policy) = crate::registered::file(root, "claude-desktop-profiles")?;
-    match aac_files::read::read(&file, &policy) {
-        Read::Absent => Some(None),
-        Read::Bytes(bytes, _) => Some(Some(bytes)),
-        _ => None,
+impl ReadFailure {
+    pub(crate) fn decline(self) -> Decline {
+        match self {
+            Self::NotNow => Decline::Stale,
+            Self::Refused(decline) => decline,
+        }
+    }
+}
+
+impl From<Decline> for ReadFailure {
+    fn from(decline: Decline) -> Self {
+        Self::Refused(decline)
+    }
+}
+
+impl From<ReadFailure> for Decline {
+    fn from(failure: ReadFailure) -> Self {
+        failure.decline()
+    }
+}
+
+pub(crate) fn desktop_profiles(root: &Path) -> Result<Value, ReadFailure> {
+    let manifest = desktop_manifest(root)?;
+    compose_manifest(manifest.as_deref()).ok_or(ReadFailure::Refused(Decline::Unsupported))
+}
+
+pub(crate) fn desktop_manifest(root: &Path) -> Result<Option<Vec<u8>>, ReadFailure> {
+    let (file, policy) = crate::registered::file(root, "claude-desktop-profiles")
+        .ok_or(ReadFailure::Refused(Decline::Unsupported))?;
+    manifest_outcome(aac_files::read::read(&file, &policy))
+}
+
+fn manifest_outcome(outcome: Read) -> Result<Option<Vec<u8>>, ReadFailure> {
+    match outcome {
+        Read::Absent => Ok(None),
+        Read::Bytes(bytes, _) => Ok(Some(bytes)),
+        Read::Unproved | Read::Unreadable(_) | Read::ChainUnreadable(_) => Err(ReadFailure::NotNow),
+        _ => Err(ReadFailure::Refused(Decline::Unsupported)),
     }
 }
 
@@ -40,28 +75,49 @@ fn empty_quotas(at: i64) -> Value {
     crate::antigravity_quota::public_quotas(&[], at, at).unwrap_or(Value::Null)
 }
 
-pub(crate) fn antigravity_inventory(root: &Path) -> Option<Value> {
+pub(crate) fn antigravity_inventory(root: &Path) -> Result<Value, ReadFailure> {
     if !cfg!(target_os = "linux") {
-        return Some(empty_inventory());
+        return Ok(empty_inventory());
     }
-    match read_registry(root) {
-        RegistryRead::Absent => Some(empty_inventory()),
-        RegistryRead::Available(_) => antigravity_host(root)?.inventory(now_ms()),
-        RegistryRead::Unreadable => None,
+    inventory_outcome(read_registry(root), antigravity_host(root), now_ms())
+}
+
+fn inventory_outcome(
+    outcome: RegistryRead<RegistryState>,
+    host: Option<Arc<crate::antigravity_host::Host>>,
+    now: i64,
+) -> Result<Value, ReadFailure> {
+    match outcome {
+        RegistryRead::Absent => Ok(empty_inventory()),
+        RegistryRead::Available(_) => host
+            .ok_or(ReadFailure::NotNow)?
+            .inventory(now)
+            .ok_or(ReadFailure::NotNow),
+        RegistryRead::Unreadable => Err(ReadFailure::NotNow),
     }
 }
 
-pub(crate) fn antigravity_quotas(root: &Path, refresh: bool, at: i64) -> Option<Value> {
+pub(crate) fn antigravity_quotas(
+    root: &Path,
+    refresh: bool,
+    at: i64,
+) -> Result<Value, ReadFailure> {
     if !cfg!(target_os = "linux") {
-        return Some(empty_quotas(at));
+        return Ok(empty_quotas(at));
     }
     match read_registry(root) {
-        RegistryRead::Absent => Some(empty_quotas(at)),
+        RegistryRead::Absent => Ok(empty_quotas(at)),
         RegistryRead::Available(_) => {
-            let quotas = antigravity_host(root)?.quotas(refresh, at);
-            (!quotas.is_null()).then_some(quotas)
+            let quotas = antigravity_host(root)
+                .ok_or(ReadFailure::NotNow)?
+                .quotas(refresh, at);
+            if quotas.is_null() {
+                Err(ReadFailure::NotNow)
+            } else {
+                Ok(quotas)
+            }
         }
-        RegistryRead::Unreadable => None,
+        RegistryRead::Unreadable => Err(ReadFailure::NotNow),
     }
 }
 
@@ -76,7 +132,7 @@ pub(crate) fn answer(
     cache: Option<&crate::account_usage::AccountUsageCache>,
 ) -> Option<Value> {
     match path {
-        "/api/claude/desktop-profiles" if bytes.is_empty() => desktop_profiles(root),
+        "/api/claude/desktop-profiles" if bytes.is_empty() => desktop_profiles(root).ok(),
         "/api/claude/desktop-profiles/usage" => {
             let input: Value =
                 crate::json_object::from_slice(bytes, &["platform", "fetchedAt", "profiles"])
@@ -97,10 +153,10 @@ pub(crate) fn answer(
             crate::codex_quotas::answer(root, rows, at)
         }
         "/api/codex/profiles/quotas" => aac_views::codex_profiles::quotas(envelope(bytes)?).ok(),
-        "/api/antigravity/profiles" if bytes.is_empty() => antigravity_inventory(root),
+        "/api/antigravity/profiles" if bytes.is_empty() => antigravity_inventory(root).ok(),
         "/api/antigravity/profiles" => aac_views::antigravity::inventory(envelope(bytes)?).ok(),
         "/api/antigravity/profiles/quotas" if bytes.is_empty() => {
-            antigravity_quotas(root, false, now_ms())
+            antigravity_quotas(root, false, now_ms()).ok()
         }
         "/api/antigravity/profiles/quotas" => aac_views::antigravity::quotas(envelope(bytes)?).ok(),
         _ => None,
@@ -110,6 +166,67 @@ pub(crate) fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Barrier;
+
+    #[test]
+    fn a_gated_unproved_manifest_read_is_not_now_and_a_broken_manifest_is_refused() {
+        let gate = Arc::new(Barrier::new(2));
+        let waiting = Arc::clone(&gate);
+        let reader = std::thread::spawn(move || {
+            waiting.wait();
+            manifest_outcome(Read::Unproved)
+        });
+        gate.wait();
+        assert_eq!(reader.join().expect("reader"), Err(ReadFailure::NotNow));
+        let broken = tempfile::tempdir().expect("broken root");
+        std::fs::write(
+            broken.path().join("claude-desktop-profiles.json"),
+            b"not json",
+        )
+        .expect("broken manifest");
+        assert_eq!(
+            desktop_profiles(broken.path()).err(),
+            Some(ReadFailure::Refused(Decline::Unsupported))
+        );
+        let absent = tempfile::tempdir().expect("absent root");
+        assert_eq!(
+            desktop_profiles(absent.path()).expect("no app is empty"),
+            json!({"profiles": []})
+        );
+    }
+
+    #[test]
+    fn a_gated_unreadable_registry_is_not_now_and_an_absent_one_is_empty() {
+        let gate = Arc::new(Barrier::new(2));
+        let waiting = Arc::clone(&gate);
+        let reader = std::thread::spawn(move || {
+            waiting.wait();
+            inventory_outcome(RegistryRead::Unreadable, None, 0)
+        });
+        gate.wait();
+        assert_eq!(reader.join().expect("reader"), Err(ReadFailure::NotNow));
+        assert_eq!(
+            inventory_outcome(RegistryRead::Absent, None, 0).expect("no app is empty"),
+            empty_inventory()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unreadable_registry_file_is_not_now() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().expect("root");
+        let directory = root.path().join("antigravity-profiles");
+        std::fs::create_dir(&directory).expect("registry directory");
+        let file = directory.join("registry-000000000001.json");
+        std::fs::write(&file, b"not json").expect("broken registry");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+            .expect("private mode");
+        assert_eq!(
+            antigravity_inventory(root.path()).err(),
+            Some(ReadFailure::NotNow)
+        );
+    }
 
     #[test]
     fn an_adopted_generation_answers_codex_profile_quotas() {

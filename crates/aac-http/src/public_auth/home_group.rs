@@ -5,6 +5,7 @@ use crate::account_usage::AccountUsageCache;
 use crate::claude_open::open::ClaudeOpen;
 use crate::feed::Feeds;
 use crate::home_producer::{HomeProducer, Inputs};
+use crate::profile_reads::ReadFailure;
 use aac_views::decline::Decline;
 use aac_views::home::fed;
 use axum::{
@@ -239,12 +240,12 @@ impl Home {
         let now = aac_core::UtcMs::now().ok()?.get() as i64;
         let dashboard = offered_views(dashboard);
         let root = self.root.clone();
-        let antigravity =
+        let Ok(Ok(antigravity)) =
             tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
+        else {
+            return None;
+        };
         let inputs = Inputs {
             platform: query.platform.into(),
             secure,
@@ -303,7 +304,7 @@ impl Home {
             )
             .await
             .map(set_no_store)
-            .unwrap_or_else(|| set_no_store(super::plain(500, UNREADABLE)));
+            .unwrap_or_else(|| set_no_store(super::plain(503, UNREADABLE)));
         if reload {
             reply
         } else {
@@ -331,12 +332,12 @@ impl Home {
         let now = aac_core::UtcMs::now().ok()?.get() as i64;
         let dashboard = offered_views(dashboard);
         let root = self.root.clone();
-        let antigravity =
+        let Ok(Ok(antigravity)) =
             tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
                 .await
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
+        else {
+            return None;
+        };
         let inputs = Inputs {
             platform: platform.into(),
             secure,
@@ -360,7 +361,8 @@ impl Home {
             .await
         {
             Ok(answer) => return Some(answer),
-            Err(decline) => Some(decline),
+            Err(ReadFailure::NotNow) => return None,
+            Err(ReadFailure::Refused(decline)) => Some(decline),
         };
         let dashboard_bytes = aac_views::js_json::write(&inputs.dashboard);
         Some(super::json_bytes(
@@ -394,7 +396,7 @@ impl Home {
         Some((dashboard, updated))
     }
 
-    async fn fed(&self, request: FedRequest<'_>) -> Result<Reply, Decline> {
+    async fn fed(&self, request: FedRequest<'_>) -> Result<Reply, ReadFailure> {
         let FedRequest {
             inputs,
             platform,
@@ -428,7 +430,7 @@ impl Home {
             })
         })
         .await
-        .map_err(|_| Decline::Internal)??;
+        .map_err(|_| ReadFailure::Refused(Decline::Internal))??;
         if !has_context {
             let raw_len = answer.bytes.len();
             let etag = crate::compress::weak_etag_sha1(&answer.bytes);
@@ -540,7 +542,10 @@ fn legacy(
     root: &std::path::Path,
     decline: Option<Decline>,
 ) -> Option<Vec<u8>> {
-    let manifest = crate::profile_reads::desktop_manifest(root)?;
+    let manifest = match crate::profile_reads::desktop_manifest(root) {
+        Ok(manifest) => manifest,
+        Err(_) => return None,
+    };
     let composed = crate::profile_reads::compose_manifest(manifest.as_deref())?;
     let opens = match fed::prepare_opens(&aac_views::js_json::write(&inputs.opens)) {
         Ok(opens) => opens,
@@ -854,6 +859,35 @@ mod tests {
         let value: Value = serde_json::from_slice(&body).expect("JSON");
         assert_eq!(value["view"]["version"], 3, "{value}");
         assert_eq!(value["dashboard"]["accounts"][0]["id"], "claude:a");
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let directory = root.join("antigravity-profiles");
+            std::fs::create_dir(&directory).expect("registry directory");
+            let file = directory.join("registry-000000000001.json");
+            std::fs::write(&file, b"not json").expect("broken registry");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                .expect("private mode");
+            let refused = home
+                .read(
+                    &access(
+                        true,
+                        DashboardPrincipal::Browser {
+                            username: "owner".into(),
+                        },
+                    ),
+                    ReadRequest {
+                        platform: "mac",
+                        refresh: false,
+                        page: Some(&context),
+                        validators: None,
+                        accept_gzip: false,
+                        head: false,
+                    },
+                )
+                .await;
+            assert!(refused.is_none(), "an unreadable registry is not a view");
+        }
         host.stop_public().await;
     }
 }

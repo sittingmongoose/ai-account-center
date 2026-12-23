@@ -1,5 +1,6 @@
 use crate::feed::{Generation, Prepared};
 use crate::home_producer::Captured;
+use crate::profile_reads::ReadFailure;
 use aac_api::home::HomeContext;
 use aac_views::decline::Decline;
 use aac_views::home::fed;
@@ -65,7 +66,7 @@ fn profiles(
     manifest: Option<Vec<u8>>,
     opens: &Generation,
     held: &fed::Opens,
-) -> Result<Rows, Decline> {
+) -> Result<Rows, ReadFailure> {
     if let Ok(kept) = PROFILES.lock()
         && let Some(kept) = kept.as_ref()
         && kept.opens == opens.digest
@@ -77,8 +78,8 @@ fn profiles(
             digest: kept.digest,
         });
     }
-    let composed =
-        crate::profile_reads::compose_manifest(manifest.as_deref()).ok_or(Decline::Unsupported)?;
+    let composed = crate::profile_reads::compose_manifest(manifest.as_deref())
+        .ok_or(ReadFailure::Refused(Decline::Unsupported))?;
     let rows = Arc::new(fed::profiles_with_opens(&composed, held)?);
     let text = Arc::new(aac_views::js_json::write(&rows));
     let mut hash = Sha256::new();
@@ -121,7 +122,7 @@ pub(crate) struct AnswerRequest<'a> {
     pub(crate) details: Option<&'a str>,
 }
 
-pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, Decline> {
+pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, ReadFailure> {
     let AnswerRequest {
         root,
         captured,
@@ -132,17 +133,17 @@ pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, Decl
         details,
     } = request;
     if platform != "mac" && platform != "windows" {
-        return Err(Decline::Shape);
+        return Err(ReadFailure::Refused(Decline::Shape));
     }
     let (Prepared::Opens(opens), Prepared::Antigravity(antigravity)) =
         (&captured.opens.prepared, &captured.antigravity.prepared)
     else {
-        return Err(Decline::Internal);
+        return Err(ReadFailure::Refused(Decline::Internal));
     };
-    let opens = opens.as_ref().map_err(|d| *d)?;
-    let antigravity = antigravity.as_ref().map_err(|d| *d)?;
+    let opens = opens.as_ref().map_err(|d| ReadFailure::Refused(*d))?;
+    let antigravity = antigravity.as_ref().map_err(|d| ReadFailure::Refused(*d))?;
     let context = page.map(|text| context(text, platform)).transpose()?;
-    let manifest = crate::profile_reads::desktop_manifest(root).ok_or(Decline::Unsupported)?;
+    let manifest = crate::profile_reads::desktop_manifest(root)?;
     let rows = profiles(manifest, &captured.opens, opens)?;
     let manifest_digest = rows.digest;
     let request = fed::Request {
@@ -155,9 +156,8 @@ pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, Decl
         updated_at,
     };
     let bytes = match details {
-        Some(id) => {
-            serde_json::to_vec(&fed::details(request, id)?).map_err(|_| Decline::Internal)?
-        }
+        Some(id) => serde_json::to_vec(&fed::details(request, id)?)
+            .map_err(|_| ReadFailure::Refused(Decline::Internal))?,
         None => fed::respond(request)?,
     };
     let mut hash = Sha256::new();
@@ -294,7 +294,7 @@ mod tests {
                 details: None,
             })
             .err(),
-            Some(Decline::Shape)
+            Some(ReadFailure::Refused(Decline::Shape))
         );
         let damaged = producer
             .capture(
@@ -316,7 +316,7 @@ mod tests {
                 details: None,
             })
             .err(),
-            Some(Decline::Shape)
+            Some(ReadFailure::Refused(Decline::Shape))
         );
         let bad_manifest = tempfile::tempdir().expect("bad root");
         std::fs::write(
@@ -335,7 +335,7 @@ mod tests {
                 details: None,
             })
             .err(),
-            Some(Decline::Unsupported)
+            Some(ReadFailure::Refused(Decline::Unsupported))
         );
     }
 

@@ -1406,7 +1406,7 @@ impl Disk {
                 Some(("unavailable", "Account list could not be read safely.")),
             ),
         };
-        let manifest = crate::profile_reads::desktop_manifest(root).ok_or(Decline::Unsupported)?;
+        let manifest = crate::profile_reads::desktop_manifest(root)?;
         let claude = crate::profile_reads::compose_manifest(manifest.as_deref())
             .ok_or(Decline::Unsupported)?;
         let claude_private = manifest
