@@ -15,6 +15,10 @@ const MI_OPTION_EAGER_COMMIT: c_int = 3;
 const MI_OPTION_ARENA_EAGER_COMMIT: c_int = 4;
 const MI_OPTION_PURGE_DECOMMITS: c_int = 5;
 const MI_OPTION_PURGE_DELAY: c_int = 15;
+const MI_OPTION_GENERIC_COLLECT: c_int = 34;
+const MI_OPTION_PAGE_RECLAIM_ON_FREE: c_int = 35;
+const MI_OPTION_PAGE_FULL_RETAIN: c_int = 36;
+const MI_OPTION_ALLOW_THP: c_int = 43;
 
 /// Tuned `purge_delay` (ms): purge freed pages back to the OS immediately.
 pub const TUNED_PURGE_DELAY_MS: c_long = 0;
@@ -22,6 +26,20 @@ pub const TUNED_PURGE_DELAY_MS: c_long = 0;
 pub const TUNED_EAGER_COMMIT: c_long = 0;
 /// Tuned `purge_decommits`: decommit purged pages (`1`).
 pub const TUNED_PURGE_DECOMMITS: c_long = 1;
+/// Tuned `generic_collect`: collect thread heaps every `500` generic allocation calls.
+pub const TUNED_GENERIC_COLLECT: c_long = 500;
+/// Tuned `page_reclaim_on_free`: reclaim abandoned pages across thread heaps on free.
+pub const TUNED_PAGE_RECLAIM_ON_FREE: c_long = 1;
+/// Tuned `page_full_retain`: retain no full small pages per size class.
+pub const TUNED_PAGE_FULL_RETAIN: c_long = 0;
+/// Tuned `allow_thp`: disable transparent huge pages for the process.
+pub const TUNED_ALLOW_THP: c_long = 0;
+/// Tuned Linux glibc `M_MMAP_THRESHOLD` (`128 KiB`): keep large C buffers on `mmap`/`munmap`.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub const TUNED_GLIBC_MMAP_THRESHOLD_BYTES: c_int = 128 * 1024;
+/// Tuned Linux glibc `M_ARENA_MAX` (`2`): bound per-thread C allocator arenas.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub const TUNED_GLIBC_ARENA_MAX: c_int = 2;
 
 #[allow(unsafe_code)]
 unsafe extern "C" {
@@ -39,6 +57,19 @@ pub fn tune_mimalloc() {
         mi_option_set(MI_OPTION_ARENA_EAGER_COMMIT, TUNED_EAGER_COMMIT);
         mi_option_set(MI_OPTION_PURGE_DECOMMITS, TUNED_PURGE_DECOMMITS);
         mi_option_set(MI_OPTION_PURGE_DELAY, TUNED_PURGE_DELAY_MS);
+        mi_option_set(MI_OPTION_GENERIC_COLLECT, TUNED_GENERIC_COLLECT);
+        mi_option_set(MI_OPTION_PAGE_RECLAIM_ON_FREE, TUNED_PAGE_RECLAIM_ON_FREE);
+        mi_option_set(MI_OPTION_PAGE_FULL_RETAIN, TUNED_PAGE_FULL_RETAIN);
+        mi_option_set(MI_OPTION_ALLOW_THP, TUNED_ALLOW_THP);
+        #[cfg(target_os = "linux")]
+        {
+            let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0);
+        }
+        #[cfg(all(target_os = "linux", target_env = "gnu"))]
+        {
+            let _ = libc::mallopt(libc::M_MMAP_THRESHOLD, TUNED_GLIBC_MMAP_THRESHOLD_BYTES);
+            let _ = libc::mallopt(libc::M_ARENA_MAX, TUNED_GLIBC_ARENA_MAX);
+        }
         if mi_option_is_enabled(MI_OPTION_VERBOSE) {
             mi_options_print();
         }
@@ -56,6 +87,14 @@ pub struct TunedOptions {
     pub purge_decommits: c_long,
     /// Delay in milliseconds before purging freed pages (`mi_option_purge_delay`).
     pub purge_delay: c_long,
+    /// Generic allocation interval between thread-heap collections (`mi_option_generic_collect`).
+    pub generic_collect: c_long,
+    /// Cross-thread abandoned-page reclaim mode (`mi_option_page_reclaim_on_free`).
+    pub page_reclaim_on_free: c_long,
+    /// Retained full small pages per size class (`mi_option_page_full_retain`).
+    pub page_full_retain: c_long,
+    /// Whether transparent huge pages are allowed (`mi_option_allow_thp`).
+    pub allow_thp: c_long,
 }
 
 /// Read back the current runtime values of the tuned mimalloc options.
@@ -67,6 +106,10 @@ pub fn current_options() -> TunedOptions {
             arena_eager_commit: mi_option_get(MI_OPTION_ARENA_EAGER_COMMIT),
             purge_decommits: mi_option_get(MI_OPTION_PURGE_DECOMMITS),
             purge_delay: mi_option_get(MI_OPTION_PURGE_DELAY),
+            generic_collect: mi_option_get(MI_OPTION_GENERIC_COLLECT),
+            page_reclaim_on_free: mi_option_get(MI_OPTION_PAGE_RECLAIM_ON_FREE),
+            page_full_retain: mi_option_get(MI_OPTION_PAGE_FULL_RETAIN),
+            allow_thp: mi_option_get(MI_OPTION_ALLOW_THP),
         }
     }
 }

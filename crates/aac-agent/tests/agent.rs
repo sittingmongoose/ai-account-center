@@ -746,6 +746,22 @@ fn aac_agent_runs_on_tuned_mimalloc() {
         .or_else(|| options.get("eager_commit"))
         .copied();
     assert_eq!(eager, Some(0), "{stderr}");
+    assert_eq!(
+        options.get("generic_collect").copied(),
+        Some(500),
+        "{stderr}"
+    );
+    assert_eq!(
+        options.get("page_reclaim_on_free").copied(),
+        Some(1),
+        "{stderr}"
+    );
+    assert_eq!(
+        options.get("page_full_retain").copied(),
+        Some(0),
+        "{stderr}"
+    );
+    assert_eq!(options.get("allow_thp").copied(), Some(0), "{stderr}");
 }
 
 #[cfg(target_os = "linux")]
