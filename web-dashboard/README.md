@@ -26,18 +26,24 @@ builder checks both locks and the wasm-pack version before it replaces the packa
 (WebKit bug 325447 crashed iOS 27 on tail calls). The builder stages `public/` into `dist/ui/`, the runtime into
 `pkg/<buildId>/` (named after the wasm's hash, cached forever), `app/index.html` (the frame page, naming that
 runtime and its stylesheet by content), `app/app.css` and the mono font, stamps the service worker with the shell
-build id and the whole app it must download before replacing an installed copy (`aac-xtask build ui`), writes `.br` and `.gz` copies and records it all in `ui-build-manifest.json`. A machine that sets
+build id and the whole app, without the [hologram's files](#hologram-files), that it must download before replacing
+an installed copy (`aac-xtask build ui`), writes `.br` and `.gz` copies and records it all in `ui-build-manifest.json`. A machine that sets
 `AAC_NO_LOCAL_RUST_BUILD=1` (the shared VM) refuses to build; build on a build host. Use the existing AI Account
 Center server and session-cookie authentication. Do not serve the page as file:// or configure a cross-origin API
 URL.
 
 The installed worker serves its own cached app version until a complete replacement activates, and keeps that
 copy intact during ordinary network reads. The explicit no-store build probe still reads the server. Installation checks that
-all entry pages name the precached runtime and stylesheet; only a complete replacement can activate, on the next launch or when
+every entry page is this build's own, by the identity stamped into the page and the worker, and names the precached runtime
+and stylesheet; only a complete replacement can activate, on the next launch or when
 the person presses "New version · Reload" (the frame asks the waiting worker to take over, then reloads once). A failed
-update leaves the old copy usable. The entry page also recovers a retained runtime if a previously installed worker
+update leaves the old copy usable. When a page cannot start, its notice offers Reload: the worker downloads the whole copy
+again and puts it in place only once all of it is right. Until that succeeds nothing saved changes, the server answers
+first and every start tries again. The entry page also recovers a retained runtime if a previously installed worker
 saved newer HTML before its wasm arrived. Recovery loads that retained generation's controllers, module imports,
-stylesheet and font dependencies directly from its cache, so an older runtime receives matching view data. Supported `/app/<tab>/` bookmarks use their canonical cached address
+stylesheet and font dependencies directly from its cache, so an older runtime receives matching view data. That
+runtime's hologram files come from the saved copy, or else from the server, and only if they match their hash.
+Supported `/app/<tab>/` bookmarks use their canonical cached address
 offline; unknown `/app/*` paths and assets do not get that fallback.
 
 ## Data and controls
@@ -137,12 +143,52 @@ offline; unknown `/app/*` paths and assets do not get that fallback.
 
 ## Performance
 
-The frame downloads about 1.3 MB on a cold start (1 MB of it the brotli wasm) and draws Home in about half a second on
+The frame downloads about 1.5 MB on a cold start (1.3 MB of it the brotli wasm) and draws Home in about half a second on
 the kit's test server; the retired Slint app downloaded about 3.9 MB and drew after about 1.5 s (Leptos finish
 measurements, `share/ai-account-center/2026-11-14-leptos-finish/`). Each tab reads only its own data, its module loads
 on first use, and nothing loops while idle.
 
+## Hologram files
+
+The view's five modules and 17 recordings are no part of the dashboard's installation or its updates. The first
+opening downloads the four modules the scenes need, about 5.3 MB. After the first picture, `aacKeepScenes` in
+`leptos/index.html` fetches the detector and the recordings one after another, about 27.6 MB. It stops for the
+browser's data saver, for a waiting update and at the storage limit.
+
+The service worker checks each file against the hash in its address and keeps it in `aac-shell-scenes`, so the view
+also works offline. An answer from the server that does not match its address never reaches the page. A file with an
+unchanged address stays there across updates. When a new version takes over, it notes beside the files what each tab
+still open on an older version needs and removes the rest; a tab's files go at the first start after it is closed. An
+update that lacks room empties this store, and a scene that cannot be stored plays from the server.
+
+## Landscape audio
+
+Landscapes starts muted. The player can enable music, environmental sounds and interactions separately.
+Playback opens the audio context on demand and decodes only the enabled channels for the
+current scene. The speaker button closes the mixer and restores the previous channel choices on the next tap.
+
+The build uses the checked-in recordings. To change them, run these commands from the project root with
+NumPy, SciPy, curl and FFmpeg with libmp3lame available. We verified the render with Python 3.14.4,
+NumPy 2.5.5, SciPy 1.18.1 and FFmpeg 8.0.1.
+
+```sh
+python3 scripts/hologram/score/render.py --fetch
+python3 scripts/hologram/score/render.py --compare
+python3 scripts/hologram/recordings.py target/landscape-score/audio
+```
+
+The first step checks the pinned samples and field recordings. Omit `--fetch` for an offline run with
+those inputs already in `target/landscape-score`. The second renders a fresh copy for comparison.
+The last writes the MP3 files and their content addresses and clip boundaries in `hologram/recordings.js`.
+Keep them together. [The Duo scene guide](../docs/duo-scene-design.md#score-the-place-and-let-the-player-interrupt)
+describes the timing and listening checks.
+
 ## Validation
+
+Put `ffmpeg`, `glslangValidator`, `spirv-cross`, `spirv-opt`, `spirv-dis` and `spirv-val` on the test machine's PATH
+([how to install them](../CONTRIBUTING.md#source-setup)). The audio tests decode the packaged recordings to check
+their timing, channel balance, cue boundaries and loop joins. The shader tests compile the scenes' shaders, validate
+them and count their operations.
 
 ```sh
 node --test web-dashboard/tests/*.test.mjs

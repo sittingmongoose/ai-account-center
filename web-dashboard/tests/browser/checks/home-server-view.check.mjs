@@ -1,3 +1,4 @@
+import { notRun } from '../asked.mjs';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const NOW = Math.floor(Date.now() / 60_000) * 60_000;
@@ -33,7 +34,7 @@ async function homeIn(t, { width, height, mobile }, dashboard = homeAccounts(NOW
 
 export const tests = {
 	async 'home server view: real account Details opens on a phone'(t) {
-		if (t.args.homeDetails !== '1') return;
+		if (t.args.homeDetails !== '1') return notRun(t, 'homeDetails=1');
 		await t.newContext({
 			viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, serviceWorkers: 'block',
 		});

@@ -6,7 +6,7 @@
 //! or cells still converging between scans. The KPI row is the five totals over the page range: never a zero for a
 //! missing reading (a cost that is not logged says "Not logged"), and a partial cost says so on the card.
 
-use crate::analytics_stats::{TINY, Totals, TypeCosts, date_label, sum_rows, type_costs};
+use crate::analytics_stats::{Activity, TINY, Totals, TypeCosts, date_label, sum_rows, type_costs};
 use crate::analytics_time::D;
 use crate::analytics_usage::{
     ActivityData, PageRange, PageState, activity_data, page_range, provider_order, valid_provider,
@@ -273,6 +273,13 @@ pub fn rows_in(
         })
         .cloned()
         .collect()
+}
+
+pub(crate) fn activity_in(data: &ActivityData, range: &PageRange, provider: &str) -> Activity {
+    let mut activity = data.activity();
+    activity.hours = rows_in(data, range, provider);
+    activity.gap_tools = data.gap_tools(provider);
+    activity
 }
 
 pub(crate) fn money_text(value: f64) -> String {

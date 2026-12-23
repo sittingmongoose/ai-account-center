@@ -1,0 +1,165 @@
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+300000000000000000000005 = { isa = PBXNativeTarget; buildConfigurationList = 300000000000000000000008; buildPhases = (300000000000000000000009, 30000000000000000000000A, 30000000000000000000000B); buildRules=(); dependencies=(30000000000000000000000C); fileSystemSynchronizedGroups = (300000000000000000000006); name=LandscapeTests; productName=LandscapeTests; productReference=300000000000000000000007; productType="com.apple.product-type.bundle.ui-testing"; };
+300000000000000000000006 = { isa=PBXFileSystemSynchronizedRootGroup; path = Tests; sourceTree="<group>"; };
+300000000000000000000007 = { isa=PBXFileReference; explicitFileType=wrapper.cfbundle; includeInIndex=0; path=LandscapeTests.xctest; sourceTree=BUILT_PRODUCTS_DIR; };
+300000000000000000000008 = { isa=XCConfigurationList; buildConfigurations=(300000000000000000000012,300000000000000000000013); defaultConfigurationIsVisible=0; defaultConfigurationName=Release; };
+300000000000000000000009 = { isa=PBXSourcesBuildPhase; files=(); };
+30000000000000000000000A = { isa=PBXFrameworksBuildPhase; files=(); };
+30000000000000000000000B = { isa=PBXResourcesBuildPhase; files=(); };
+30000000000000000000000C = { isa=PBXTargetDependency;target=200000000000000000000005;targetProxy=30000000000000000000000D;};
+30000000000000000000000D = { isa=PBXContainerItemProxy;containerPortal=200000000000000000000001;proxyType=1;remoteGlobalIDString=200000000000000000000005;remoteInfo=AAC;};
+300000000000000000000012 = { isa=XCBuildConfiguration; buildSettings={ CURRENT_PROJECT_VERSION=1; GENERATE_INFOPLIST_FILE=YES; MARKETING_VERSION=1.0; PRODUCT_BUNDLE_IDENTIFIER=com.sittingmongoose.AACLandscapeTests; PRODUCT_NAME=LandscapeTests; SUPPORTS_MACCATALYST=NO; TARGETED_DEVICE_FAMILY="1,2"; TEST_TARGET_NAME=AAC; }; name=Debug; };
+300000000000000000000013 = { isa=XCBuildConfiguration; buildSettings={ CURRENT_PROJECT_VERSION=1; GENERATE_INFOPLIST_FILE=YES; MARKETING_VERSION=1.0; PRODUCT_BUNDLE_IDENTIFIER=com.sittingmongoose.AACLandscapeTests; PRODUCT_NAME=LandscapeTests; SUPPORTS_MACCATALYST=NO; TARGETED_DEVICE_FAMILY="1,2"; TEST_TARGET_NAME=AAC; }; name=Release; };
+
+		200000000000000000000001 = {
+			isa = PBXProject;
+			attributes = { LastUpgradeCheck = 2730; TargetAttributes = { 300000000000000000000005 = { TestTargetID = 200000000000000000000005; }; }; };
+			buildConfigurationList = 200000000000000000000002;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = 200000000000000000000003;
+			productRefGroup = 200000000000000000000004;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (200000000000000000000005, 300000000000000000000005);
+		};
+		200000000000000000000002 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (200000000000000000000010, 200000000000000000000011);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		200000000000000000000003 = {
+			isa = PBXGroup;
+			children = (300000000000000000000006, 200000000000000000000006, 200000000000000000000004, 200000000000000000000014);
+			sourceTree = "<group>";
+		};
+		200000000000000000000004 = {
+			isa = PBXGroup;
+			children = (200000000000000000000007, 300000000000000000000007);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		200000000000000000000005 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 200000000000000000000008;
+			buildPhases = (200000000000000000000015, 200000000000000000000009, 20000000000000000000000A, 20000000000000000000000B);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (200000000000000000000006);
+			name = AAC;
+			productName = AAC;
+			productReference = 200000000000000000000007;
+			productType = "com.apple.product-type.application";
+		};
+		200000000000000000000006 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = AAC;
+			sourceTree = "<group>";
+		};
+		200000000000000000000007 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			includeInIndex = 0;
+			path = AAC.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		200000000000000000000008 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (200000000000000000000012, 200000000000000000000013);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		200000000000000000000015 = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ();
+			name = "Prepare native landscapes";
+			outputPaths = (
+				"$(DERIVED_FILE_DIR)/Landscapes.metal",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AACScenes.jsbundle",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AACStyles.json",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AACScenery.bin",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/AACMaps",
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/THIRD-PARTY-NOTICES.txt",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -eu\nexport PATH=\"$HOME/.local/bin:$HOME/.bun/bin:/opt/homebrew/bin:$PATH\"\ncd \"$SRCROOT/..\"\nbun scripts/hologram/metal/pack.mjs \"$DERIVED_FILE_DIR\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n";
+		};
+		200000000000000000000016 = {
+			isa = PBXFileReference;
+			explicitFileType = sourcecode.metal;
+			path = Landscapes.metal;
+			sourceTree = DERIVED_FILE_DIR;
+		};
+		200000000000000000000017 = {
+			isa = PBXBuildFile;
+			fileRef = 200000000000000000000016;
+		};
+		200000000000000000000009 = {
+			isa = PBXSourcesBuildPhase;
+			files = (200000000000000000000017);
+		};
+		20000000000000000000000A = {
+			isa = PBXFrameworksBuildPhase;
+			files = ();
+		};
+		20000000000000000000000B = {
+			isa = PBXResourcesBuildPhase;
+			files = ();
+		};
+		200000000000000000000010 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.1;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		200000000000000000000011 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 27.1;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		200000000000000000000012 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 200000000000000000000014;
+			buildSettings = {};
+			name = Debug;
+		};
+		200000000000000000000013 = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 200000000000000000000014;
+			buildSettings = {};
+			name = Release;
+		};
+		200000000000000000000014 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xcconfig;
+			path = AAC.xcconfig;
+			sourceTree = "<group>";
+		};
+	};
+	rootObject = 200000000000000000000001;
+}

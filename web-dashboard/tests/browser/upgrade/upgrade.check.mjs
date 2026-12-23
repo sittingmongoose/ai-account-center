@@ -421,7 +421,7 @@ export const tests = {
     await t.equal('one address fails: the install fails', await installOutcome(t), 'redundant');
     const names = await t.page.evaluate(() => caches.keys());
     await t.equal('the installed copy stays and no partial copy is kept', JSON.stringify(names), JSON.stringify([OLD_CACHE]));
-    await offlineLaunch(t, origin, '/', 'after the failed update, offline');
+    await offlineLaunches(t, origin, ['/'], 'after the failed update, offline');
     await t.goto('/__upgrade/ready');
     await t.app.control({ failPath: null });
     await t.equal('the next try installs', await installOutcome(t), 'installed');

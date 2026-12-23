@@ -113,6 +113,7 @@ pub struct Activity {
     pub cost_missing: bool,
     /// `A.blend`: each provider's blended token rates.
     pub blend: Vec<(String, Blend)>,
+    pub(crate) gap_tools: Vec<String>,
 }
 
 impl Activity {
@@ -312,7 +313,12 @@ pub struct Bucket {
     pub missing: Vec<String>,
 }
 
-fn missing_in(history: Option<&History>, t: f64, t1: f64) -> (bool, Vec<String>) {
+pub(crate) fn missing_in(
+    history: Option<&History>,
+    t: f64,
+    t1: f64,
+    tools: &[String],
+) -> (bool, Vec<String>) {
     let Some(history) = history else {
         return (false, Vec::new());
     };
@@ -336,17 +342,30 @@ fn missing_in(history: Option<&History>, t: f64, t1: f64) -> (bool, Vec<String>)
                 .map(|tool| format!("{} ({})", computer.label, tool.label)),
         );
     }
-    let whole = started
+    (unread_for(Some(history), t, t1, tools), missing)
+}
+
+pub(crate) fn unread_for(history: Option<&History>, t: f64, t1: f64, tools: &[String]) -> bool {
+    let Some(history) = history else {
+        return false;
+    };
+    let covers = |gaps: &[(f64, f64)]| gaps.iter().any(|(from, to)| *from <= t && *to >= t1);
+    let mut started = history
+        .computers
         .iter()
-        .filter(|computer| {
-            computer
-                .gaps
-                .iter()
-                .any(|(from, to)| *from <= t && *to >= t1)
+        .filter(|computer| computer.oldest.is_some_and(|oldest| oldest < t1))
+        .peekable();
+    started.peek().is_some()
+        && started.all(|computer| {
+            covers(computer.gaps.as_slice())
+                || (!tools.is_empty()
+                    && tools.iter().all(|label| {
+                        computer
+                            .tool_gaps
+                            .iter()
+                            .any(|tool| tool.label == *label && covers(tool.gaps.as_slice()))
+                    }))
         })
-        .count();
-    let gap = !started.is_empty() && whole == started.len();
-    (gap, missing)
 }
 
 /// `buckets`: the series a chart draws — one bucket per calendar step over `[a2, end)`, the rows cut into them, and
@@ -380,7 +399,12 @@ pub fn buckets(
             let t1 = analytics_time::week_monday(zone, week + w)?;
             let lo = t.max(range.a2);
             let hi = t1.min(range.end);
-            let (gap, missing) = missing_in(activity.history.as_ref(), as_f64(lo), as_f64(hi));
+            let (gap, missing) = missing_in(
+                activity.history.as_ref(),
+                as_f64(lo),
+                as_f64(hi),
+                &activity.gap_tools,
+            );
             list.push(Bucket {
                 t,
                 t1,
@@ -403,7 +427,12 @@ pub fn buckets(
             let t1 = analytics_time::next_bucket(zone, t, range.step)?;
             let lo = t.max(range.a2);
             let hi = t1.min(range.end);
-            let (gap, missing) = missing_in(activity.history.as_ref(), as_f64(lo), as_f64(hi));
+            let (gap, missing) = missing_in(
+                activity.history.as_ref(),
+                as_f64(lo),
+                as_f64(hi),
+                &activity.gap_tools,
+            );
             list.push(Bucket {
                 t,
                 t1,
@@ -432,6 +461,7 @@ pub fn buckets(
             continue;
         };
         let bucket = &mut list[index];
+        bucket.gap = false;
         bucket.input += row.input;
         bucket.output += row.output;
         bucket.cache_write += row.cache_write;
@@ -453,19 +483,11 @@ pub fn buckets(
             bucket.others = true;
         }
     }
-    for bucket in &mut list {
-        if bucket.gap
-            && (bucket.input + bucket.output + bucket.cache_write + bucket.cache_read > 0.0
-                || bucket.cost > TINY)
-        {
-            bucket.gap = false;
-        }
-    }
     Some(list)
 }
 
 #[allow(clippy::cast_precision_loss)]
-fn as_f64(ms: i64) -> f64 {
+pub(crate) fn as_f64(ms: i64) -> f64 {
     ms as f64
 }
 
@@ -612,6 +634,7 @@ mod tests {
                 ),
                 ("muse".into(), Blend::default()),
             ],
+            gap_tools: Vec::new(),
         }
     }
 
@@ -839,6 +862,80 @@ mod tests {
     }
 
     #[test]
+    fn a_selected_tool_unread_on_every_computer_is_a_gap_only_for_its_whole_bucket() {
+        let zone = new_york();
+        let one = analytics_time::H;
+        let t = 1_762_063_200_000;
+        let tool_gap = |to: i64| Computer {
+            oldest: Some(1_761_955_200_000.0),
+            gaps: Vec::new(),
+            tool_gaps: vec![ToolGaps {
+                label: "Codex".into(),
+                gaps: vec![(as_f64(t), as_f64(to))],
+            }],
+            label: "probe".into(),
+        };
+        let mut codex = activity();
+        codex.hours.clear();
+        codex.history = Some(History {
+            computers: vec![tool_gap(t + one)],
+        });
+        codex.gap_tools = vec!["Codex".to_owned()];
+        let range = BlockRange {
+            a2: 1_762_056_000_000,
+            b: 1_762_070_400_000,
+            end: 1_762_070_400_000,
+            step: one,
+        };
+        let hourly =
+            buckets(&zone, &codex, range, Provider::All).expect("the zone covers the range");
+        assert_eq!(
+            hourly.iter().map(|b| b.gap).collect::<Vec<_>>(),
+            vec![false, false, true, false]
+        );
+        assert_eq!(hourly[2].missing, vec!["probe (Codex)".to_owned()]);
+        assert!(hourly[3].missing.is_empty());
+        let mut every = codex.clone();
+        every.gap_tools.clear();
+        let every =
+            buckets(&zone, &every, range, Provider::All).expect("the zone covers the range");
+        assert!(every.iter().all(|b| !b.gap));
+        assert_eq!(every[2].missing, vec!["probe (Codex)".to_owned()]);
+        let mut read = codex.clone();
+        read.hours.push(hour(t, "codex", 1.0, 2.0, 3.0, 4.0, 0.25));
+        let read = buckets(&zone, &read, range, Provider::All).expect("the zone covers the range");
+        assert!(!read[2].gap);
+        assert_eq!(read[2].cost, 0.25);
+        let mut logged_zero = codex.clone();
+        logged_zero
+            .hours
+            .push(hour(t, "codex", 0.0, 0.0, 0.0, 0.0, 0.0));
+        let zero = buckets(&zone, &logged_zero, range, Provider::All).expect("zone");
+        assert!(!zero[2].gap);
+        assert_eq!(zero[2].cost, 0.0);
+        assert_eq!(zero[2].missing, vec!["probe (Codex)".to_owned()]);
+        let mut half = codex.clone();
+        half.history = Some(History {
+            computers: vec![tool_gap(t + one / 2)],
+        });
+        let half = buckets(&zone, &half, range, Provider::All).expect("the zone covers the range");
+        assert!(!half[2].gap);
+        assert_eq!(half[2].missing, vec!["probe (Codex)".to_owned()]);
+        let days = buckets(
+            &zone,
+            &codex,
+            BlockRange {
+                step: analytics_time::D,
+                ..range
+            },
+            Provider::All,
+        )
+        .expect("the zone covers the range");
+        assert!(days.iter().all(|b| !b.gap));
+        assert_eq!(days[0].missing, vec!["probe (Codex)".to_owned()]);
+    }
+
+    #[test]
     fn outside_the_zone_there_is_no_bucket() {
         let zone = new_york();
         let activity = activity();
@@ -890,8 +987,57 @@ mod tests {
                 },
             ],
         };
-        let (whole, missing) = missing_in(Some(&history), t, t + hour);
+        let (whole, missing) = missing_in(Some(&history), t, t + hour, &[]);
         assert!(!whole);
         assert_eq!(missing, vec!["probe-nas", "probe-mac (Codex)"]);
+    }
+
+    #[test]
+    fn a_selected_tool_is_unread_only_when_every_started_computer_missed_all_of_its_hour() {
+        let hour = 3_600_000.0;
+        let t = 1_762_063_200_000.0;
+        let tool = |label: &str, gaps: Vec<(f64, f64)>| ToolGaps {
+            label: label.into(),
+            gaps,
+        };
+        let computer = |gaps: Vec<(f64, f64)>, tool_gaps: Vec<ToolGaps>| Computer {
+            oldest: Some(t - 48.0 * hour),
+            gaps,
+            tool_gaps,
+            label: "probe".into(),
+        };
+        let codex = vec!["Codex".to_owned()];
+        let solo = History {
+            computers: vec![computer(
+                Vec::new(),
+                vec![tool("Codex", vec![(t, t + hour)])],
+            )],
+        };
+        assert!(unread_for(Some(&solo), t, t + hour, &codex));
+        assert!(!unread_for(Some(&solo), t, t + hour, &[]));
+        assert!(!unread_for(
+            Some(&solo),
+            t,
+            t + hour,
+            &["Claude Code".to_owned()]
+        ));
+        assert!(!unread_for(Some(&solo), t, t + 2.0 * hour, &codex));
+        let both = vec!["Codex".to_owned(), "Codex app".to_owned()];
+        assert!(!unread_for(Some(&solo), t, t + hour, &both));
+        let pair = History {
+            computers: vec![
+                computer(Vec::new(), vec![tool("Codex", vec![(t, t + hour)])]),
+                computer(Vec::new(), Vec::new()),
+            ],
+        };
+        assert!(!unread_for(Some(&pair), t, t + hour, &codex));
+        let away = History {
+            computers: vec![
+                computer(Vec::new(), vec![tool("Codex", vec![(t, t + hour)])]),
+                computer(vec![(t - hour, t + hour)], Vec::new()),
+            ],
+        };
+        assert!(unread_for(Some(&away), t, t + hour, &codex));
+        assert!(!unread_for(None, t, t + hour, &codex));
     }
 }

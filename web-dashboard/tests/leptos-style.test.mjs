@@ -108,6 +108,14 @@ test('every font-weight also sets the wght axis (iOS WebKit ignores font-weight 
 	}
 });
 
+test('every endless sign follows the pace that an open scene sets to zero', () => {
+	const endless = [...css.matchAll(/animation[\w-]*:[^;}]*\binfinite\b[^;}]*/g)].map(([sign]) => sign);
+	assert.ok(endless.length > 0, 'the page has endless signs');
+	for (const sign of endless) {
+		assert.match(sign, /^animation: [\w-]+ calc\([\d.]+s \* var\(--pace\)\) /, `"${sign}" would turn on behind an open scene`);
+	}
+});
+
 test('the compact sizes below desktop are the approved ones', () => {
 	assert.match(css, /--fs-body: 12\.5px; --fs-small: 11\.5px; --fs-title: 14\.5px; --fs-page: 19px; --fs-tiny: 11px/);
 	assert.match(css, /--fs-body: 13\.5px; --fs-small: 12px; --fs-title: 17px; --fs-page: 28px/);

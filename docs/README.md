@@ -14,6 +14,7 @@ Do not restore retired features to satisfy outdated prose.
 | Everything a user can see and do, remote access, update and rollback | [User guide](user-guide.md) |
 | Source ownership and current inputs | [Codebase summary](codebase-summary.md) |
 | Engineering and validation | [Code standards](code-standards.md) |
+| Designing a game for the folded display, calibration and experiments | [Duo scene design notes](duo-scene-design.md) |
 | Data/credential boundaries | [System architecture](system-architecture/index.md) |
 | Exact-grant reset backend, confirmation and audit | [Reset claims](reset-claims.md) |
 | Existing provider collectors | [Provider flows](system-architecture/provider-flows.md) |

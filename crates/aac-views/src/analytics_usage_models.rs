@@ -222,7 +222,7 @@ pub fn hidden_models(data: &ActivityData, state: &PageState) -> Vec<PageModel> {
         .collect()
 }
 
-fn model_cost(m: &PageModel) -> String {
+pub(crate) fn model_cost(m: &PageModel) -> String {
     if m.none {
         if m.unk {
             NOT_LOGGED.to_owned()

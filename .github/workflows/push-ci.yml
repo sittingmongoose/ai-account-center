@@ -94,6 +94,14 @@ jobs:
       - name: Build
         run: bun run build:all
 
+      - name: Install the shader compilers and the sound decoder the dashboard tests call
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg \
+            glslang-tools=16.2.0-2 spirv-cross=2021.01.15+1.4.335.0-1 spirv-tools=2026.1-1
+          glslangValidator --version
+          spirv-opt --version
+
       - name: Validate and stage a copied dashboard build
         run: bash scripts/test-copied-dist.sh
 
@@ -231,6 +239,7 @@ jobs:
     timeout-minutes: 55
     name: rust-tests
     env:
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -240,10 +249,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
+      - name: Setup JavaScript tooling
+        uses: ./.github/actions/setup-js
 
       - name: Setup pinned Rust toolchain
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
@@ -266,9 +273,10 @@ jobs:
 
       - name: Test the Rust workspace
         run: >-
-          cargo test --workspace --locked -- --exact
+          cargo test --workspace --locked --no-fail-fast -- --exact
           --skip installs_the_packaged_service_worker_from_real_fixture_responses
           --skip rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent
+          --skip serves_each_packed_landscape_recording_with_its_media_type_and_exact_hash
           --skip serves_packaged_computers_byte_for_byte
           --skip serves_shells_and_media_ranges
           --skip serves_the_packaged_service_worker_and_its_import_byte_for_byte
