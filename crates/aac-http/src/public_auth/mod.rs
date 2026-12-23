@@ -2149,21 +2149,50 @@ mod tests {
         const ANOTHER_BOOT: &str = "a714dda9-c228-4620-9ae3-f46bd28e4546";
         const WATCHED: Duration = Duration::from_secs(44);
         const AT_ONCE: Duration = Duration::from_secs(5);
-        let this_boot = aac_files::process::boot_id().expect("this host reports a boot UUID");
-        assert_ne!(this_boot, ANOTHER_BOOT);
-        let this_boot = Some(this_boot.as_str());
-        let this_machine = ours.get("machineId");
+        let this_boot = aac_files::process::boot_id();
+        if let Some(this_boot) = &this_boot {
+            assert_ne!(this_boot, ANOTHER_BOOT);
+        }
+        let this_machine = ours.get("machineId").cloned().expect("claim machineId");
+        let this_install = ours.get("installId").cloned().expect("claim installId");
+        let this_boot_instance = ours
+            .get("bootInstance")
+            .cloned()
+            .expect("claim bootInstance");
+        let this_boot_count = aac_files::process::boot_count();
+        let other_install = json!("b".repeat(64));
+        let other_boot_instance = json!("4".repeat(64));
+        let identity = || {
+            vec![
+                ("machineId", this_machine.clone()),
+                ("installId", this_install.clone()),
+                ("bootInstance", this_boot_instance.clone()),
+            ]
+        };
+        let another_boot = || {
+            vec![
+                ("machineId", this_machine.clone()),
+                ("installId", this_install.clone()),
+                ("bootInstance", other_boot_instance.clone()),
+            ]
+        };
+        let mut legacy_fields = vec![("machineId", this_machine.clone())];
+        if let Some(boot_id) = &this_boot {
+            legacy_fields.push(("bootId", json!(boot_id)));
+        }
+        if let Some(boot_count) = this_boot_count {
+            legacy_fields.push(("bootCount", json!(boot_count)));
+        }
         let now = std::time::SystemTime::now();
         let before_this_boot = std::time::UNIX_EPOCH + Duration::from_secs((boot - 10) * 60);
         let at_once = Some(Duration::ZERO);
-        for (row, pid, hostname, boot_minute, boot_id, machine, beat, reclaimed_after) in [
+        let rows = [
             (
                 "live, no proof",
                 live,
                 host.as_str(),
                 boot,
-                None,
-                None,
+                Vec::new(),
                 now - Duration::from_secs(600),
                 None,
             ),
@@ -2172,8 +2201,7 @@ mod tests {
                 live,
                 host.as_str(),
                 boot,
-                this_boot,
-                this_machine,
+                identity(),
                 now - Duration::from_secs(600),
                 None,
             ),
@@ -2182,8 +2210,7 @@ mod tests {
                 dead,
                 host.as_str(),
                 boot,
-                this_boot,
-                this_machine,
+                identity(),
                 now,
                 at_once,
             ),
@@ -2192,8 +2219,7 @@ mod tests {
                 dead,
                 "another-host.invalid",
                 boot,
-                None,
-                None,
+                Vec::new(),
                 now - Duration::from_secs(46),
                 Some(WATCHED),
             ),
@@ -2202,8 +2228,7 @@ mod tests {
                 live,
                 host.as_str(),
                 boot - 3,
-                Some(ANOTHER_BOOT),
-                None,
+                vec![("bootId", json!(ANOTHER_BOOT))],
                 now,
                 Some(WATCHED),
             ),
@@ -2212,8 +2237,7 @@ mod tests {
                 live,
                 host.as_str(),
                 boot - A_WEEK_OF_BOOT_MINUTES,
-                Some(ANOTHER_BOOT),
-                this_machine,
+                another_boot(),
                 before_this_boot,
                 at_once,
             ),
@@ -2222,8 +2246,7 @@ mod tests {
                 dead,
                 host.as_str(),
                 boot + A_WEEK_OF_BOOT_MINUTES,
-                this_boot,
-                this_machine,
+                identity(),
                 now,
                 at_once,
             ),
@@ -2232,12 +2255,34 @@ mod tests {
                 dead,
                 host.as_str(),
                 boot + A_WEEK_OF_BOOT_MINUTES,
-                Some(ANOTHER_BOOT),
-                this_machine,
+                another_boot(),
                 now,
                 Some(WATCHED),
             ),
-        ] {
+            (
+                "dead, old dashboard claim on this machine and boot",
+                dead,
+                host.as_str(),
+                boot,
+                legacy_fields,
+                now,
+                Some(WATCHED),
+            ),
+            (
+                "dead, clone sharing machine identity and boot counter",
+                dead,
+                host.as_str(),
+                boot,
+                vec![
+                    ("machineId", this_machine.clone()),
+                    ("installId", other_install.clone()),
+                    ("bootInstance", other_boot_instance.clone()),
+                ],
+                now,
+                Some(WATCHED),
+            ),
+        ];
+        for (row, pid, hostname, boot_minute, fields, beat, reclaimed_after) in rows {
             let mut owner = std::fs::OpenOptions::new()
                 .write(true)
                 .create(true)
@@ -2245,12 +2290,25 @@ mod tests {
                 .mode(0o600)
                 .open(&marker)
                 .unwrap();
-            let mut claim = json!({"pid": pid, "host": hostname, "boot": boot_minute});
-            if let Some(boot_id) = boot_id {
-                claim["bootId"] = json!(boot_id);
+            let mut claim = ours.clone();
+            claim["pid"] = json!(pid);
+            claim["host"] = json!(hostname);
+            claim["boot"] = json!(boot_minute);
+            claim["writer"] = json!("rust");
+            claim["token"] = json!("fixture-claim");
+            if let Some(object) = claim.as_object_mut() {
+                for name in [
+                    "machineId",
+                    "installId",
+                    "bootInstance",
+                    "bootId",
+                    "bootCount",
+                ] {
+                    object.remove(name);
+                }
             }
-            if let Some(machine) = machine {
-                claim["machineId"] = machine.clone();
+            for (name, value) in &fields {
+                claim[*name] = value.clone();
             }
             let claim = claim.to_string();
             owner.write_all(claim.as_bytes()).unwrap();

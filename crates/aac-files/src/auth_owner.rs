@@ -65,9 +65,9 @@ struct ThisMachine {
     host: String,
     boot: u64,
     booted_at: Option<SystemTime>,
-    boot_id: Option<String>,
     machine_id: Option<String>,
-    boot_count: Option<u32>,
+    install_id: Option<String>,
+    boot_instance: Option<String>,
 }
 
 impl ThisMachine {
@@ -78,9 +78,9 @@ impl ThisMachine {
             host,
             boot,
             booted_at: Some(booted_at),
-            boot_id: process::boot_id(),
             machine_id: process::machine_id(),
-            boot_count: process::boot_count(),
+            install_id: process::installation_id(),
+            boot_instance: process::boot_instance(),
         })
     }
 }
@@ -167,12 +167,14 @@ struct Claim {
 impl SessionOwner {
     /// Publish a complete claim atomically, reclaiming a verified dead owner.
     /// The caller has already established the private auth directory.
-    /// A claim proven to come from this machine's current boot is judged by its process,
-    /// and one proven to come from an earlier boot of this machine, whose last beat came
-    /// before this boot began, is reclaimed at once. Any other claim, from another host or
-    /// a same-named twin, or without a machine and boot identity, is reclaimed once its
-    /// heartbeat has been watched unchanged for three beats of this host's own time; while
-    /// it keeps beating this waits and re-reads for up to that long before refusing.
+    /// A claim proven to come from this installation's current boot and pid namespace is
+    /// judged by its process, and one proven to come from an earlier boot of this
+    /// installation, whose last beat came before this boot began, is reclaimed at once.
+    /// Any other claim, from another host, installation, container or clone, from an
+    /// older dashboard without the installation and boot-instance identity, or without
+    /// a machine identity, is reclaimed once its heartbeat has been watched unchanged for
+    /// three beats of this host's own time; while it keeps beating this waits and re-reads
+    /// for up to that long before refusing.
     pub fn take(root: &Path) -> Result<Self, Failure> {
         Self::take_with(root, Patience::LIVE)
     }
@@ -216,14 +218,14 @@ impl SessionOwner {
             "writer": "rust",
             "token": token,
         });
-        if let Some(boot_id) = &this.boot_id {
-            claim["bootId"] = json!(boot_id);
-        }
         if let Some(machine_id) = &this.machine_id {
             claim["machineId"] = json!(machine_id);
         }
-        if let Some(boot_count) = this.boot_count {
-            claim["bootCount"] = json!(boot_count);
+        if let Some(install_id) = &this.install_id {
+            claim["installId"] = json!(install_id);
+        }
+        if let Some(boot_instance) = &this.boot_instance {
+            claim["bootInstance"] = json!(boot_instance);
         }
         let claim = serde_json::to_vec(&claim).map_err(|_| busy())?;
         pending.write_all(&claim)?;
@@ -352,12 +354,12 @@ impl SessionOwner {
             pid: u32,
             host: String,
             boot: u64,
-            #[serde(rename = "bootId")]
-            boot_id: Option<serde_json::Value>,
             #[serde(rename = "machineId")]
             machine_id: Option<serde_json::Value>,
-            #[serde(rename = "bootCount")]
-            boot_count: Option<serde_json::Value>,
+            #[serde(rename = "installId")]
+            install_id: Option<serde_json::Value>,
+            #[serde(rename = "bootInstance")]
+            boot_instance: Option<serde_json::Value>,
             token: Option<String>,
         }
         let Ok(owner) = serde_json::from_slice::<SavedOwner>(held) else {
@@ -375,22 +377,21 @@ impl SessionOwner {
         if this_process_wrote_it {
             return Verdict::Held;
         }
-        let saved_boot_id = owner
-            .boot_id
-            .as_ref()
-            .and_then(serde_json::Value::as_str)
-            .and_then(process::normalize_boot_id);
         let saved_machine_id = owner
             .machine_id
             .as_ref()
             .and_then(serde_json::Value::as_str)
-            .filter(|machine_id| process::is_machine_id(machine_id));
-        let saved_boot_count = owner
-            .boot_count
+            .filter(|value| process::is_machine_id(value));
+        let saved_install_id = owner
+            .install_id
             .as_ref()
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|count| u32::try_from(count).ok())
-            .filter(|count| *count > 0);
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| process::is_identity_digest(value));
+        let saved_boot_instance = owner
+            .boot_instance
+            .as_ref()
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| process::is_identity_digest(value));
         let machine = match (saved_machine_id, this.machine_id.as_deref()) {
             (Some(saved), Some(ours)) if saved == ours => Machine::This,
             (Some(_), Some(_)) => Machine::Another,
@@ -399,13 +400,20 @@ impl SessionOwner {
         if machine == Machine::Another {
             return Verdict::ForeignFresh;
         }
-        let boot_ids = saved_boot_id.as_deref().zip(this.boot_id.as_deref());
-        let boot_counts = saved_boot_count
-            .zip(this.boot_count)
-            .filter(|_| machine == Machine::This);
-        let same_boot = boot_ids.is_some_and(|(saved, ours)| saved == ours)
-            || boot_counts.is_some_and(|(saved, ours)| saved == ours);
-        if same_boot {
+        let same_install = saved_install_id
+            .zip(this.install_id.as_deref())
+            .is_some_and(|(saved, ours)| saved == ours);
+        if machine == Machine::This
+            && saved_install_id.is_some()
+            && this.install_id.is_some()
+            && !same_install
+        {
+            return Verdict::ForeignFresh;
+        }
+        let same_boot_instance = saved_boot_instance
+            .zip(this.boot_instance.as_deref())
+            .is_some_and(|(saved, ours)| saved == ours);
+        if machine == Machine::This && same_install && same_boot_instance {
             let earlier_run_of_this_pid = owner.pid == std::process::id();
             return if earlier_run_of_this_pid || process::is_dead(owner.pid) {
                 Verdict::Dead
@@ -413,7 +421,10 @@ impl SessionOwner {
                 Verdict::Held
             };
         }
-        let proven_another_boot = boot_ids.is_some() || boot_counts.is_some();
+        let proven_another_boot = machine == Machine::This
+            && same_install
+            && saved_boot_instance.is_some()
+            && this.boot_instance.is_some();
         let last_beat_before_this_boot =
             last_beat
                 .zip(this.booted_at)
@@ -421,7 +432,7 @@ impl SessionOwner {
                     beat.checked_add(HEARTBEAT)
                         .is_some_and(|quiet_since| quiet_since <= booted_at)
                 });
-        if machine == Machine::This && proven_another_boot && last_beat_before_this_boot {
+        if proven_another_boot && last_beat_before_this_boot {
             return Verdict::Dead;
         }
         let same_boot_minute = owner.boot.abs_diff(this.boot) <= 2;
@@ -934,17 +945,7 @@ mod tests {
                 our_minute = claim["boot"].as_u64().expect("claim boot minute");
                 claim["pid"] = json!(pid);
                 claim["boot"] = json!(our_minute - 30);
-                if let Some(boot_id) = claim.get("bootId").and_then(serde_json::Value::as_str) {
-                    let earlier = if boot_id == OTHER_BOOT_ID {
-                        LOCAL_BOOT_ID
-                    } else {
-                        OTHER_BOOT_ID
-                    };
-                    claim["bootId"] = json!(earlier);
-                }
-                if let Some(count) = claim.get("bootCount").and_then(serde_json::Value::as_u64) {
-                    claim["bootCount"] = json!(if count > 1 { count - 1 } else { count + 1 });
-                }
+                claim["bootInstance"] = json!(OTHER_BOOT_INSTANCE);
             });
             beat(
                 &marker,
@@ -969,8 +970,8 @@ mod tests {
             claim["pid"] = json!(dead);
             if let Some(fields) = claim.as_object_mut() {
                 fields.remove("machineId");
-                fields.remove("bootCount");
-                fields.remove("bootId");
+                fields.remove("installId");
+                fields.remove("bootInstance");
             }
         });
         let started = Instant::now();
@@ -1002,24 +1003,28 @@ mod tests {
         pid
     }
 
+    fn product_claim() -> serde_json::Value {
+        let root = fixture_root();
+        let owner = SessionOwner::take_with(root.path(), BRIEF).expect("claim template");
+        serde_json::from_slice(&owner.claim.bytes).expect("claim JSON")
+    }
+
     fn a_twin_claim_is_watched_until_its_heartbeat_goes_quiet(boot_minute: u64, pid: u32) {
         let case = format!("twin booted at minute {boot_minute} with pid {pid}");
         let root = fixture_root();
         let marker = root.path().join(SESSION_OWNER);
-        let other_boot = if process::boot_id().as_deref() == Some(OTHER_BOOT_ID) {
-            LOCAL_BOOT_ID
-        } else {
-            OTHER_BOOT_ID
-        };
-        let held = serde_json::to_vec(&json!({
-            "pid": pid,
-            "host": "owner-boot-test",
-            "boot": boot_minute,
-            "bootId": other_boot,
-            "writer": "rust",
-            "token": "same-name-twin",
-        }))
-        .expect("twin claim JSON");
+        let mut claim = product_claim();
+        assert_ne!(
+            claim["bootInstance"],
+            json!(OTHER_BOOT_INSTANCE),
+            "the twin has another boot instance"
+        );
+        claim["pid"] = json!(pid);
+        claim["host"] = json!("owner-boot-test");
+        claim["boot"] = json!(boot_minute);
+        claim["token"] = json!("same-name-twin");
+        claim["bootInstance"] = json!(OTHER_BOOT_INSTANCE);
+        let held = serde_json::to_vec(&claim).expect("twin claim JSON");
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -1079,13 +1084,11 @@ mod tests {
             a_twin_claim_is_watched_until_its_heartbeat_goes_quiet(boot_minute, pid);
         }
         #[cfg(unix)]
-        if process::boot_id().is_some() {
-            for boot_minute in [995, 1000, 1005] {
-                a_twin_claim_is_watched_until_its_heartbeat_goes_quiet(
-                    boot_minute,
-                    std::os::unix::process::parent_id(),
-                );
-            }
+        for boot_minute in [995, 1000, 1005] {
+            a_twin_claim_is_watched_until_its_heartbeat_goes_quiet(
+                boot_minute,
+                std::os::unix::process::parent_id(),
+            );
         }
     }
 
@@ -1126,7 +1129,7 @@ mod tests {
             let (held, _metadata) = SessionOwner::read_claim(root.path(), &marker)
                 .expect("claim readable")
                 .expect("claim present");
-            SessionOwner::verdict(&held, None, &judged(&second_dashboard, None))
+            SessionOwner::verdict(&held, None, &judged(&second_dashboard, None, None, None))
         };
         assert_eq!(
             verdict_for_second_dashboard(),
@@ -1199,7 +1202,7 @@ mod tests {
             .unwrap_or_default();
         assert!(age < Duration::from_secs(1), "published claim age {age:?}");
         assert_eq!(
-            SessionOwner::verdict(&held, None, &judged(&third_dashboard, None)),
+            SessionOwner::verdict(&held, None, &judged(&third_dashboard, None, None, None)),
             Verdict::ForeignFresh
         );
         owner.verify().expect("the reclaimed claim is ours");
@@ -1369,14 +1372,19 @@ mod tests {
         );
     }
 
-    fn judged(identity: &(String, u64), boot_id: Option<&str>) -> ThisMachine {
+    fn judged(
+        identity: &(String, u64),
+        machine_id: Option<&str>,
+        install_id: Option<&str>,
+        boot_instance: Option<&str>,
+    ) -> ThisMachine {
         ThisMachine {
             host: identity.0.clone(),
             boot: identity.1,
             booted_at: None,
-            boot_id: boot_id.map(str::to_owned),
-            machine_id: None,
-            boot_count: None,
+            machine_id: machine_id.map(str::to_owned),
+            install_id: install_id.map(str::to_owned),
+            boot_instance: boot_instance.map(str::to_owned),
         }
     }
 
@@ -1386,10 +1394,11 @@ mod tests {
 
     const LOCAL_BOOT_ID: &str = "c3334dcc-144b-4d34-a2c6-e92d106355c4";
 
-    const OTHER_BOOT_ID: &str = "a714dda9-c228-4620-9ae3-f46bd28e4546";
+    const OTHER_BOOT_INSTANCE: &str =
+        "4444444444444444444444444444444444444444444444444444444444444444";
 
     #[test]
-    fn only_a_matching_boot_uuid_sets_the_boot_minute_aside() {
+    fn only_a_matching_machine_install_and_boot_instance_judge_by_pid_whatever_the_minute() {
         let _source = boot_source();
         let root = fixture_root();
         let owner = SessionOwner::take_with(root.path(), BRIEF).expect("owner acquires the claim");
@@ -1398,95 +1407,171 @@ mod tests {
         claim["token"] = json!("an-earlier-run-of-this-pid");
         let host = claim["host"].as_str().expect("claim host").to_owned();
         let minute = claim["boot"].as_u64().expect("claim boot minute");
-        for (our_minute, saved, ours, expected) in [
-            (
-                minute + 3,
-                LOCAL_BOOT_ID,
-                Some(LOCAL_BOOT_ID),
-                Verdict::Dead,
-            ),
-            (minute, LOCAL_BOOT_ID, Some(LOCAL_BOOT_ID), Verdict::Dead),
-            (
-                minute - 3,
-                LOCAL_BOOT_ID,
-                Some(LOCAL_BOOT_ID),
-                Verdict::Dead,
-            ),
-            (
-                minute + 3,
-                OTHER_BOOT_ID,
-                Some(LOCAL_BOOT_ID),
-                Verdict::ForeignFresh,
-            ),
-            (
-                minute,
-                OTHER_BOOT_ID,
-                Some(LOCAL_BOOT_ID),
-                Verdict::ForeignFresh,
-            ),
-            (
-                minute - 3,
-                OTHER_BOOT_ID,
-                Some(LOCAL_BOOT_ID),
-                Verdict::ForeignFresh,
-            ),
-            (
-                minute + 3,
-                "invalid",
-                Some(LOCAL_BOOT_ID),
-                Verdict::ForeignFresh,
-            ),
-            (
-                minute,
-                "invalid",
-                Some(LOCAL_BOOT_ID),
-                Verdict::ForeignFresh,
-            ),
-            (
-                minute - 3,
-                "invalid",
-                Some(LOCAL_BOOT_ID),
-                Verdict::ForeignFresh,
-            ),
-            (minute, LOCAL_BOOT_ID, None, Verdict::ForeignFresh),
-            (minute + 3, LOCAL_BOOT_ID, None, Verdict::ForeignFresh),
-        ] {
-            claim["bootId"] = json!(saved);
-            let bytes = serde_json::to_vec(&claim).expect("claim JSON");
+        let machine = claim["machineId"]
+            .as_str()
+            .expect("claim machineId")
+            .to_owned();
+        let install = claim["installId"]
+            .as_str()
+            .expect("claim installId")
+            .to_owned();
+        let boot_instance = claim["bootInstance"]
+            .as_str()
+            .expect("claim bootInstance")
+            .to_owned();
+        let other_install = process::hash_installation_id("other-installation");
+        let verdict = |claim: &serde_json::Value,
+                       claim_minute: u64,
+                       this_machine: Option<&str>,
+                       this_install: Option<&str>,
+                       this_boot: Option<&str>| {
+            let bytes = serde_json::to_vec(claim).expect("claim JSON");
+            SessionOwner::verdict(
+                &bytes,
+                None,
+                &judged(
+                    &(host.clone(), claim_minute),
+                    this_machine,
+                    this_install,
+                    this_boot,
+                ),
+            )
+        };
+        for our_minute in [minute + 3, minute, minute.saturating_sub(3)] {
+            claim["machineId"] = json!(machine);
+            claim["installId"] = json!(install);
+            claim["bootInstance"] = json!(boot_instance);
             assert_eq!(
-                SessionOwner::verdict(&bytes, None, &judged(&(host.clone(), our_minute), ours)),
-                expected,
-                "saved {saved} judged from minute {our_minute} against {minute} with ours {ours:?}"
+                verdict(
+                    &claim,
+                    our_minute,
+                    Some(&machine),
+                    Some(&install),
+                    Some(&boot_instance)
+                ),
+                Verdict::Dead,
+                "the same installation and boot instance are judged by pid at minute {our_minute}"
             );
+            for (name, machine_id, install_id, saved_boot) in [
+                (
+                    "other boot instance",
+                    machine.clone(),
+                    install.clone(),
+                    OTHER_BOOT_INSTANCE.to_owned(),
+                ),
+                (
+                    "invalid boot instance",
+                    machine.clone(),
+                    install.clone(),
+                    "invalid".to_owned(),
+                ),
+                (
+                    "other installation",
+                    machine.clone(),
+                    other_install.clone(),
+                    boot_instance.clone(),
+                ),
+                (
+                    "invalid installation",
+                    machine.clone(),
+                    "invalid".to_owned(),
+                    boot_instance.clone(),
+                ),
+            ] {
+                claim["installId"] = json!(install_id);
+                claim["bootInstance"] = json!(saved_boot);
+                assert_eq!(
+                    verdict(
+                        &claim,
+                        our_minute,
+                        Some(&machine_id),
+                        Some(&install),
+                        Some(&boot_instance)
+                    ),
+                    Verdict::ForeignFresh,
+                    "{name} at minute {our_minute}"
+                );
+            }
+            claim["machineId"] = json!(machine);
+            claim["installId"] = json!(install);
+            claim["bootInstance"] = json!(boot_instance);
+            for (name, this_machine, this_install, this_boot) in [
+                (
+                    "without our machine",
+                    None,
+                    Some(install.as_str()),
+                    Some(boot_instance.as_str()),
+                ),
+                (
+                    "without our installation",
+                    Some(machine.as_str()),
+                    None,
+                    Some(boot_instance.as_str()),
+                ),
+                (
+                    "without our boot instance",
+                    Some(machine.as_str()),
+                    Some(install.as_str()),
+                    None,
+                ),
+            ] {
+                assert_eq!(
+                    verdict(&claim, our_minute, this_machine, this_install, this_boot),
+                    Verdict::ForeignFresh,
+                    "{name} at minute {our_minute}"
+                );
+            }
         }
         drop(owner);
     }
 
     #[test]
     #[cfg(any(unix, windows))]
-    fn a_claim_without_a_valid_boot_uuid_and_a_dead_pid_is_watched_whatever_its_minute() {
+    fn a_claim_without_a_valid_new_identity_and_a_dead_pid_is_watched_whatever_its_minute() {
         let pid = ended_pid();
+        let machine = process::hash_machine_id(process::TEST_MACHINE_ID);
+        let install = process::hash_installation_id(process::TEST_INSTALLATION_SECRET);
+        let boot = process::TEST_BOOT_INSTANCE;
+        let template = product_claim();
         for (claim_minute, our_minute) in
             [(1000, 50_000), (1000, 1000), (1000, 1002), (50_000, 1000)]
         {
             let identity = ("owner-boot-test".to_owned(), our_minute);
-            let legacy = json!({"pid": pid, "host": identity.0, "boot": claim_minute});
-            for local in [None, Some(LOCAL_BOOT_ID)] {
-                let legacy_bytes = serde_json::to_vec(&legacy).expect("legacy claim");
+            let base = |claim_minute: u64| {
+                let mut claim = template.clone();
+                claim["pid"] = json!(pid);
+                claim["host"] = json!(identity.0.clone());
+                claim["boot"] = json!(claim_minute);
+                claim["token"] = json!("older-or-damaged-identity");
+                claim
+            };
+            let mut legacy = base(claim_minute);
+            legacy["machineId"] = json!(machine);
+            if let Some(fields) = legacy.as_object_mut() {
+                fields.remove("installId");
+                fields.remove("bootInstance");
+            }
+            legacy["bootId"] = json!(LOCAL_BOOT_ID);
+            legacy["bootCount"] = json!(234);
+            let mut bad_boot = base(claim_minute);
+            bad_boot["machineId"] = json!(machine);
+            bad_boot["installId"] = json!(install);
+            bad_boot["bootInstance"] = json!("not-a-digest");
+            let mut bad_install = base(claim_minute);
+            bad_install["machineId"] = json!(machine);
+            bad_install["installId"] = json!("invalid");
+            bad_install["bootInstance"] = json!(OTHER_BOOT_INSTANCE);
+            for claim in [legacy, bad_boot, bad_install] {
+                let bytes = serde_json::to_vec(&claim).expect("claim JSON");
                 assert_eq!(
-                    SessionOwner::verdict(&legacy_bytes, None, &judged(&identity, local)),
+                    SessionOwner::verdict(
+                        &bytes,
+                        None,
+                        &judged(&identity, Some(&machine), Some(&install), Some(boot),),
+                    ),
                     Verdict::ForeignFresh,
                     "claim minute {claim_minute} judged from {our_minute}"
                 );
-                for invalid in [json!("not-a-uuid"), json!(5)] {
-                    let mut claim = legacy.clone();
-                    claim["bootId"] = invalid;
-                    let bytes = serde_json::to_vec(&claim).expect("extended claim");
-                    assert_eq!(
-                        SessionOwner::verdict(&bytes, None, &judged(&identity, local)),
-                        Verdict::ForeignFresh
-                    );
-                }
             }
         }
     }
@@ -1497,7 +1582,7 @@ mod tests {
     {
         let dead = ended_pid();
         let live = std::os::unix::process::parent_id();
-        let judged = |pid: u32, claim_boot: u64, our_boot: u64| {
+        let verdict_for = |pid: u32, claim_boot: u64, our_boot: u64| {
             let claim = serde_json::to_vec(&json!({
                 "pid": pid,
                 "host": "owner-boot-test",
@@ -1505,25 +1590,20 @@ mod tests {
             }))
             .expect("claim json");
             let identity = ("owner-boot-test".to_owned(), our_boot);
-            let fallback = SessionOwner::verdict(&claim, None, &judged(&identity, None));
-            assert_eq!(
-                SessionOwner::verdict(&claim, None, &judged(&identity, Some(LOCAL_BOOT_ID))),
-                fallback
-            );
-            let mut other_boot: serde_json::Value =
-                serde_json::from_slice(&claim).expect("claim json");
-            other_boot["bootId"] = json!(OTHER_BOOT_ID);
-            let other_boot = serde_json::to_vec(&other_boot).expect("claim json");
-            assert_eq!(
-                SessionOwner::verdict(&other_boot, None, &judged(&identity, None)),
-                fallback,
-                "without our own boot UUID a saved one proves nothing"
-            );
-            assert_eq!(
-                SessionOwner::verdict(&other_boot, None, &judged(&identity, Some(LOCAL_BOOT_ID))),
-                Verdict::ForeignFresh,
-                "a different boot UUID is never judged by a process here"
-            );
+            let fallback =
+                SessionOwner::verdict(&claim, None, &judged(&identity, None, None, None));
+            for legacy in [("bootId", json!(LOCAL_BOOT_ID)), ("bootCount", json!(234))] {
+                let mut with_legacy: serde_json::Value =
+                    serde_json::from_slice(&claim).expect("claim json");
+                with_legacy[legacy.0] = legacy.1;
+                let with_legacy = serde_json::to_vec(&with_legacy).expect("claim json");
+                assert_eq!(
+                    SessionOwner::verdict(&with_legacy, None, &judged(&identity, None, None, None),),
+                    fallback,
+                    "an old {} never adds a proof to a claim without the new identity",
+                    legacy.0
+                );
+            }
             fallback
         };
         for (pid, claim_boot, our_boot, verdict) in [
@@ -1540,7 +1620,7 @@ mod tests {
             (live, 997, 999, Verdict::Held),
         ] {
             assert_eq!(
-                judged(pid, claim_boot, our_boot),
+                verdict_for(pid, claim_boot, our_boot),
                 verdict,
                 "pid {} with claim boot {claim_boot} judged from boot {our_boot}",
                 if pid == dead { "ended" } else { "running" }
@@ -1554,38 +1634,17 @@ mod tests {
         let _restore = RestoreSource;
         process::set_test_boot_source(Some(fixed_boot));
         let root = fixture_root();
-        let marker = root.path().join(SESSION_OWNER);
-        let mut earlier = json!({
-            "pid": std::process::id(),
-            "host": "owner-boot-test",
-            "boot": 1000,
-            "writer": "rust",
-            "token": "earlier-run-of-this-container",
+        let (marker, earlier) = crash_leftover_of_our_own_claim(root.path(), |claim| {
+            assert_eq!(claim["pid"], json!(std::process::id()));
+            claim["token"] = json!("earlier-run-of-this-container");
         });
-        if let Some(boot_id) = process::boot_id() {
-            earlier["bootId"] = json!(boot_id);
-        }
-        let earlier = serde_json::to_vec(&earlier).expect("claim json");
-        fs::write(&marker, &earlier).expect("earlier claim");
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).expect("mode");
-        }
         let started = Instant::now();
         let owner =
             SessionOwner::take_with(root.path(), BRIEF).expect("the earlier run's claim is dead");
-        if process::boot_id().is_some() {
-            assert!(
-                started.elapsed() < BRIEF.foreign_quiet,
-                "a claim proven to be from this boot is judged at once"
-            );
-        } else {
-            assert!(
-                started.elapsed() >= BRIEF.foreign_quiet,
-                "without a boot identity the claim is watched first"
-            );
-        }
+        assert!(
+            started.elapsed() < BRIEF.foreign_quiet,
+            "a claim proven to be from this installation's boot is judged at once"
+        );
         assert_ne!(fs::read(&marker).expect("our claim"), earlier);
         assert_eq!(
             SessionOwner::take(root.path())
@@ -1898,6 +1957,10 @@ mod tests {
             boot_id: None,
             machine_id: Some(process::hash_machine_id(process::TEST_MACHINE_ID)),
             boot_count: Some(234),
+            install_id: Some(process::hash_installation_id(
+                process::TEST_INSTALLATION_SECRET,
+            )),
+            boot_instance: Some(process::TEST_BOOT_INSTANCE.to_owned()),
         }
     }
 
@@ -1906,6 +1969,10 @@ mod tests {
             boot_id: Some(LOCAL_BOOT_ID.to_owned()),
             machine_id: Some(process::hash_machine_id(process::TEST_MACHINE_ID)),
             boot_count: None,
+            install_id: Some(process::hash_installation_id(
+                process::TEST_INSTALLATION_SECRET,
+            )),
+            boot_instance: Some(process::TEST_BOOT_INSTANCE.to_owned()),
         }
     }
 
@@ -1935,11 +2002,8 @@ mod tests {
                 let (marker, leftover) = crash_leftover_of_our_own_claim(root.path(), |claim| {
                     our_minute = claim["boot"].as_u64().expect("boot minute");
                     claim["pid"] = json!(pid);
-                    if claim.get("bootId").is_some() {
-                        claim["bootId"] = json!(OTHER_BOOT_ID);
-                    }
-                    if claim.get("bootCount").is_some() {
-                        claim["bootCount"] = json!(233);
+                    if claim.get("bootInstance").is_some() {
+                        claim["bootInstance"] = json!(OTHER_BOOT_INSTANCE);
                     }
                 });
                 beat(
@@ -1979,20 +2043,24 @@ mod tests {
             host: "owner-boot-test".into(),
             boot: 1000,
             booted_at: Some(booted_at),
-            boot_id: shape.boot_id.clone(),
             machine_id: shape.machine_id.clone(),
-            boot_count: shape.boot_count,
+            install_id: shape.install_id.clone(),
+            boot_instance: shape.boot_instance.clone(),
         }
     }
 
     fn saved_claim(pid: u32, boot: u64, fields: &[(&str, serde_json::Value)]) -> Vec<u8> {
-        let mut claim = json!({
-            "pid": pid,
-            "host": "owner-boot-test",
-            "boot": boot,
-            "writer": "rust",
-            "token": "an-earlier-dashboard",
-        });
+        let mut claim = product_claim();
+        claim["pid"] = json!(pid);
+        claim["host"] = json!("owner-boot-test");
+        claim["boot"] = json!(boot);
+        claim["writer"] = json!("rust");
+        claim["token"] = json!("an-earlier-dashboard");
+        if let Some(object) = claim.as_object_mut() {
+            for name in ["machineId", "installId", "bootInstance"] {
+                object.remove(name);
+            }
+        }
         for (name, value) in fields {
             claim[*name] = value.clone();
         }
@@ -2001,34 +2069,50 @@ mod tests {
 
     #[test]
     #[cfg(any(unix, windows))]
-    fn a_matching_machine_identity_proves_this_boot_or_an_earlier_one_and_nothing_else_does() {
+    fn a_matching_identity_proves_this_boot_or_an_earlier_one_and_nothing_else_does() {
         let dead = ended_pid();
         let live = LiveChild::start();
         let live = live.0.id();
         let booted_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 * 60);
         let machine = json!(process::hash_machine_id(process::TEST_MACHINE_ID));
         let other_machine = json!(process::hash_machine_id(OTHER_MACHINE_ID));
+        let install = json!(process::hash_installation_id(
+            process::TEST_INSTALLATION_SECRET
+        ));
+        let other_install = json!(process::hash_installation_id("other-installation-secret"));
+        let boot_instance = json!(process::TEST_BOOT_INSTANCE);
+        let other_boot_instance = json!(OTHER_BOOT_INSTANCE);
         let long_before_boot = Some(booted_at - Duration::from_secs(3600));
         let just_before_boot = Some(booted_at - HEARTBEAT + Duration::from_secs(1));
         let after_boot = Some(booted_at + Duration::from_secs(60));
         let windows = windows_shape();
         let unix = unix_shape();
-        let windows_proof =
-            |count: u32| vec![("machineId", machine.clone()), ("bootCount", json!(count))];
-        let unix_proof =
-            |boot_id: &str| vec![("machineId", machine.clone()), ("bootId", json!(boot_id))];
+        let this_boot = || {
+            vec![
+                ("machineId", machine.clone()),
+                ("installId", install.clone()),
+                ("bootInstance", boot_instance.clone()),
+            ]
+        };
+        let earlier_boot = || {
+            vec![
+                ("machineId", machine.clone()),
+                ("installId", install.clone()),
+                ("bootInstance", other_boot_instance.clone()),
+            ]
+        };
         let mut rows = Vec::new();
-        for (shape, this_boot, earlier_boot) in [
-            (&windows, windows_proof(234), windows_proof(233)),
-            (&unix, unix_proof(LOCAL_BOOT_ID), unix_proof(OTHER_BOOT_ID)),
+        for (shape, this_proof, earlier_proof) in [
+            (&windows, this_boot(), earlier_boot()),
+            (&unix, this_boot(), earlier_boot()),
         ] {
             for minute in [1000, 1003, 997, 1000 + 10_080, 1] {
-                rows.push((shape, dead, minute, this_boot.clone(), None, Verdict::Dead));
+                rows.push((shape, dead, minute, this_proof.clone(), None, Verdict::Dead));
                 rows.push((
                     shape,
                     live,
                     minute,
-                    this_boot.clone(),
+                    this_proof.clone(),
                     after_boot,
                     Verdict::Held,
                 ));
@@ -2036,7 +2120,7 @@ mod tests {
                     shape,
                     dead,
                     minute,
-                    earlier_boot.clone(),
+                    earlier_proof.clone(),
                     long_before_boot,
                     Verdict::Dead,
                 ));
@@ -2044,7 +2128,7 @@ mod tests {
                     shape,
                     live,
                     minute,
-                    earlier_boot.clone(),
+                    earlier_proof.clone(),
                     long_before_boot,
                     Verdict::Dead,
                 ));
@@ -2053,20 +2137,20 @@ mod tests {
                         shape,
                         dead,
                         minute,
-                        earlier_boot.clone(),
+                        earlier_proof.clone(),
                         beat,
                         Verdict::ForeignFresh,
                     ));
                 }
             }
-            for proof in [this_boot.clone(), earlier_boot.clone()] {
-                let mut twin = proof.clone();
-                twin[0].1 = other_machine.clone();
+            for proof in [this_proof.clone(), earlier_proof.clone()] {
+                let mut twin_machine = proof.clone();
+                twin_machine[0].1 = other_machine.clone();
                 rows.push((
                     shape,
                     dead,
                     1000,
-                    twin.clone(),
+                    twin_machine.clone(),
                     long_before_boot,
                     Verdict::ForeignFresh,
                 ));
@@ -2074,7 +2158,25 @@ mod tests {
                     shape,
                     live,
                     1000,
-                    twin,
+                    twin_machine,
+                    long_before_boot,
+                    Verdict::ForeignFresh,
+                ));
+                let mut twin_install = proof;
+                twin_install[1].1 = other_install.clone();
+                rows.push((
+                    shape,
+                    dead,
+                    1000,
+                    twin_install.clone(),
+                    long_before_boot,
+                    Verdict::ForeignFresh,
+                ));
+                rows.push((
+                    shape,
+                    live,
+                    1000,
+                    twin_install,
                     long_before_boot,
                     Verdict::ForeignFresh,
                 ));
@@ -2094,12 +2196,14 @@ mod tests {
 
     #[test]
     #[cfg(any(unix, windows))]
-    fn a_missing_or_damaged_machine_identity_never_counts_as_this_machine() {
+    fn a_missing_or_damaged_identity_never_counts_as_this_machine() {
         let dead = ended_pid();
         let booted_at = SystemTime::UNIX_EPOCH + Duration::from_secs(1000 * 60);
         let long_before_boot = Some(booted_at - Duration::from_secs(3600));
         let machine = process::hash_machine_id(process::TEST_MACHINE_ID);
-        let damaged_machines = [
+        let install = process::hash_installation_id(process::TEST_INSTALLATION_SECRET);
+        let boot_instance = process::TEST_BOOT_INSTANCE;
+        let damaged_digests = [
             None,
             Some(json!("")),
             Some(json!(machine.to_ascii_uppercase())),
@@ -2112,92 +2216,91 @@ mod tests {
         ];
         let windows = this_machine(&windows_shape(), booted_at);
         let unix = this_machine(&unix_shape(), booted_at);
-        for (index, damaged) in damaged_machines.iter().enumerate() {
+        for (index, damaged) in damaged_digests.iter().enumerate() {
             let with = |mut fields: Vec<(&'static str, serde_json::Value)>| {
                 if let Some(damaged) = damaged {
                     fields.push(("machineId", damaged.clone()));
                 }
                 fields
             };
-            for (this, fields, beat, expected, case) in [
-                (
-                    &windows,
-                    with(vec![("bootCount", json!(234))]),
-                    None,
-                    Verdict::ForeignFresh,
-                    "same counter",
-                ),
-                (
-                    &windows,
-                    with(vec![("bootCount", json!(233))]),
-                    long_before_boot,
-                    Verdict::ForeignFresh,
-                    "earlier counter",
-                ),
-                (
-                    &unix,
-                    with(vec![("bootId", json!(OTHER_BOOT_ID))]),
-                    long_before_boot,
-                    Verdict::ForeignFresh,
-                    "earlier boot UUID",
-                ),
-                (
-                    &unix,
-                    with(vec![("bootId", json!(LOCAL_BOOT_ID))]),
-                    None,
-                    Verdict::Dead,
-                    "this boot UUID, as older builds proved it",
-                ),
-            ] {
+            for this in [&windows, &unix] {
+                for beat in [None, long_before_boot] {
+                    let fields = with(vec![
+                        ("installId", json!(install)),
+                        ("bootInstance", json!(boot_instance)),
+                        ("bootId", json!(LOCAL_BOOT_ID)),
+                        ("bootCount", json!(234)),
+                    ]);
+                    assert_eq!(
+                        SessionOwner::verdict(&saved_claim(dead, 1000, &fields), beat, this),
+                        Verdict::ForeignFresh,
+                        "damaged machine identity {index}, beat {beat:?}"
+                    );
+                }
+            }
+        }
+        let same_install_damaged = [
+            None,
+            Some(json!("")),
+            Some(json!(install.to_ascii_uppercase())),
+            Some(json!(&install[..63])),
+            Some(json!(format!("{install}0"))),
+            Some(json!(process::TEST_INSTALLATION_SECRET)),
+            Some(json!(5)),
+            Some(serde_json::Value::Null),
+            Some(json!({"id": install})),
+        ];
+        for (index, damaged) in same_install_damaged.iter().enumerate() {
+            let mut fields = vec![
+                ("machineId", json!(machine)),
+                ("bootInstance", json!(boot_instance)),
+            ];
+            if let Some(damaged) = damaged {
+                fields.push(("installId", damaged.clone()));
+            }
+            for beat in [None, long_before_boot] {
                 assert_eq!(
-                    SessionOwner::verdict(&saved_claim(dead, 1000, &fields), beat, this),
-                    expected,
-                    "damaged machine identity {index}: {case}"
+                    SessionOwner::verdict(&saved_claim(dead, 1000, &fields), beat, &unix),
+                    Verdict::ForeignFresh,
+                    "damaged installation identity {index}, beat {beat:?}"
+                );
+            }
+        }
+        for (index, damaged) in same_install_damaged.iter().enumerate() {
+            let mut fields = vec![("machineId", json!(machine)), ("installId", json!(install))];
+            if let Some(damaged) = damaged {
+                fields.push(("bootInstance", damaged.clone()));
+            }
+            for beat in [None, long_before_boot] {
+                assert_eq!(
+                    SessionOwner::verdict(&saved_claim(dead, 1000, &fields), beat, &windows),
+                    Verdict::ForeignFresh,
+                    "damaged boot instance {index}, beat {beat:?}"
                 );
             }
         }
         let mut unknown_here = this_machine(&windows_shape(), booted_at);
         unknown_here.machine_id = None;
-        for count in [234, 233] {
-            let held = saved_claim(
-                dead,
-                1000,
-                &[("machineId", json!(machine)), ("bootCount", json!(count))],
-            );
+        let held = saved_claim(
+            dead,
+            1000,
+            &[
+                ("machineId", json!(machine)),
+                ("installId", json!(install)),
+                ("bootInstance", json!(boot_instance)),
+            ],
+        );
+        for beat in [None, long_before_boot] {
             assert_eq!(
-                SessionOwner::verdict(&held, long_before_boot, &unknown_here),
+                SessionOwner::verdict(&held, beat, &unknown_here),
                 Verdict::ForeignFresh,
-                "a machine that cannot read its own identity proves nothing with counter {count}"
+                "a machine that cannot read its own identity proves nothing"
             );
-        }
-        for (index, count) in [
-            json!(0),
-            json!(-1),
-            json!("234"),
-            json!(4_294_967_530_u64),
-            json!(234.5),
-            serde_json::Value::Null,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let held = saved_claim(
-                dead,
-                1000,
-                &[("machineId", json!(machine)), ("bootCount", count)],
-            );
-            for beat in [None, long_before_boot] {
-                assert_eq!(
-                    SessionOwner::verdict(&held, beat, &windows),
-                    Verdict::ForeignFresh,
-                    "damaged boot counter {index}"
-                );
-            }
         }
     }
 
     #[test]
-    fn the_claim_keeps_every_field_older_dashboards_read_and_adds_the_machine_identity() {
+    fn the_claim_keeps_the_base_fields_and_avoids_the_old_identity_proof_fields() {
         let _source = boot_source();
         let _restore = RestoreProof;
         for (shape, proof) in [("windows", windows_shape()), ("unix", unix_shape())] {
@@ -2213,9 +2316,16 @@ mod tests {
                 .map(String::as_str)
                 .collect();
             names.sort_unstable();
-            let mut expected = vec!["boot", "host", "machineId", "pid", "token", "writer"];
-            expected.extend(proof.boot_id.as_ref().map(|_| "bootId"));
-            expected.extend(proof.boot_count.map(|_| "bootCount"));
+            let mut expected = vec![
+                "boot",
+                "bootInstance",
+                "host",
+                "installId",
+                "machineId",
+                "pid",
+                "token",
+                "writer",
+            ];
             expected.sort_unstable();
             assert_eq!(names, expected, "{shape}");
             assert!(claim["pid"].is_u64() && claim["boot"].is_u64(), "{shape}");
@@ -2223,17 +2333,20 @@ mod tests {
                 claim["host"].is_string() && claim["token"].is_string(),
                 "{shape}"
             );
+            assert_eq!(claim["writer"], json!("rust"), "{shape}");
             assert_eq!(claim["machineId"], json!(proof.machine_id), "{shape}");
-            assert_eq!(
-                claim.get("bootCount").and_then(serde_json::Value::as_u64),
-                proof.boot_count.map(u64::from),
-                "{shape}"
-            );
-            assert_eq!(
-                claim.get("bootId").and_then(serde_json::Value::as_str),
-                proof.boot_id.as_deref(),
-                "{shape}"
-            );
+            assert_eq!(claim["installId"], json!(proof.install_id), "{shape}");
+            assert_eq!(claim["bootInstance"], json!(proof.boot_instance), "{shape}");
+            for name in ["machineId", "installId", "bootInstance"] {
+                assert!(
+                    process::is_identity_digest(
+                        claim[name].as_str().expect("identity digest string")
+                    ),
+                    "{shape} {name}"
+                );
+            }
+            assert!(claim.get("bootId").is_none(), "{shape}");
+            assert!(claim.get("bootCount").is_none(), "{shape}");
             drop(owner);
         }
     }

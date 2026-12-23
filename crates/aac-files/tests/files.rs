@@ -299,6 +299,20 @@ fn dead_pid() -> u32 {
     pid
 }
 
+#[cfg(unix)]
+fn with_current_identity(mut claim: serde_json::Value) -> serde_json::Value {
+    if let Some(machine) = aac_files::process::machine_id() {
+        claim["machineId"] = serde_json::json!(machine);
+    }
+    if let Some(install) = aac_files::process::installation_id() {
+        claim["installId"] = serde_json::json!(install);
+    }
+    if let Some(boot_instance) = aac_files::process::boot_instance() {
+        claim["bootInstance"] = serde_json::json!(boot_instance);
+    }
+    claim
+}
+
 #[test]
 #[cfg(unix)]
 fn an_aged_legacy_takeover_gate_does_not_block_the_next_session_owner() {
@@ -306,10 +320,10 @@ fn an_aged_legacy_takeover_gate_does_not_block_the_next_session_owner() {
     let auth = root.join("auth");
     private_dir(&auth);
     let (host, boot) = aac_files::process::host_boot().unwrap();
-    let claim = serde_json::json!({
+    let claim = with_current_identity(serde_json::json!({
         "pid": dead_pid(), "host": host, "boot": boot, "writer": "rust", "token": "crashed",
         "bootId": aac_files::process::boot_id().expect("this host reports a boot UUID")
-    });
+    }));
     private_file(
         &auth.join("sessions.owner"),
         &serde_json::to_vec(&claim).unwrap(),
@@ -331,10 +345,10 @@ fn a_crash_released_takeover_gate_is_reclaimed_immediately() {
     let auth = root.join("auth");
     private_dir(&auth);
     let (host, boot) = aac_files::process::host_boot().unwrap();
-    let claim = serde_json::json!({
+    let claim = with_current_identity(serde_json::json!({
         "pid": dead_pid(), "host": host, "boot": boot, "writer": "rust", "token": "crashed",
         "bootId": aac_files::process::boot_id().expect("this host reports a boot UUID")
-    });
+    }));
     private_file(
         &auth.join("sessions.owner"),
         &serde_json::to_vec(&claim).unwrap(),
@@ -408,6 +422,64 @@ fn a_claim_from_this_host_with_a_live_pid_is_refused_at_once() {
         started.elapsed()
     );
     assert_eq!(std::fs::read(&marker).unwrap(), claim);
+}
+
+#[test]
+#[cfg(unix)]
+fn a_claim_with_another_installation_identity_is_watched_after_its_legacy_fields_are_ignored() {
+    let (_root_dir, root) = temp_root();
+    let auth = root.join("auth");
+    private_dir(&auth);
+    let marker = auth.join("sessions.owner");
+    let mut claim: serde_json::Value = {
+        let owner = auth_owner::SessionOwner::take(&root).expect("product claim template");
+        let claim = serde_json::from_slice(&std::fs::read(&marker).expect("product claim file"))
+            .expect("product claim JSON");
+        drop(owner);
+        claim
+    };
+    assert!(!marker.exists());
+    let (host, boot) = aac_files::process::host_boot().unwrap();
+    claim["pid"] = serde_json::json!(dead_pid());
+    claim["host"] = serde_json::json!(host);
+    claim["boot"] = serde_json::json!(boot);
+    claim["token"] = serde_json::json!("another-installation");
+    claim["installId"] = serde_json::json!("b".repeat(64));
+    claim["bootInstance"] = serde_json::json!("4".repeat(64));
+    if let Some(boot_id) = aac_files::process::boot_id() {
+        claim["bootId"] = serde_json::json!(boot_id);
+    }
+    if let Some(boot_count) = aac_files::process::boot_count() {
+        claim["bootCount"] = serde_json::json!(boot_count);
+    }
+    assert_ne!(
+        claim["installId"].as_str(),
+        aac_files::process::installation_id().as_deref()
+    );
+    assert_ne!(
+        claim["bootInstance"].as_str(),
+        aac_files::process::boot_instance().as_deref()
+    );
+    private_file(&marker, &serde_json::to_vec(&claim).unwrap());
+    let started = std::time::Instant::now();
+    let owner = auth_owner::SessionOwner::take(&root)
+        .expect("another installation's claim is reclaimed after the watch");
+    let waited = started.elapsed();
+    assert!(
+        waited >= std::time::Duration::from_secs(44),
+        "the foreign claim was reclaimed after {waited:?}, without the watch"
+    );
+    assert!(
+        waited < std::time::Duration::from_secs(55),
+        "the foreign claim was not reclaimed after the watch: {waited:?}"
+    );
+    assert_ne!(
+        std::fs::read(&marker).unwrap(),
+        serde_json::to_vec(&claim).unwrap()
+    );
+    owner.verify().unwrap();
+    drop(owner);
+    assert!(!marker.exists());
 }
 
 #[test]

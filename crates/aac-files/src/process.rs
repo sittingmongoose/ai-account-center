@@ -75,6 +75,8 @@ pub(crate) struct TestProof {
     pub(crate) boot_id: Option<String>,
     pub(crate) machine_id: Option<String>,
     pub(crate) boot_count: Option<u32>,
+    pub(crate) install_id: Option<String>,
+    pub(crate) boot_instance: Option<String>,
 }
 
 #[cfg(test)]
@@ -98,7 +100,18 @@ fn test_proof() -> Option<TestProof> {
 #[cfg(test)]
 pub(crate) const TEST_MACHINE_ID: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
 
+#[cfg(test)]
+pub(crate) const TEST_INSTALLATION_SECRET: &str = "9a8b7c6d5e4f30211203f4e5d6c7b8a9";
+
+#[cfg(test)]
+pub(crate) const TEST_BOOT_INSTANCE: &str =
+    "5c4b3a291807f6e5d4c3b2a1908f7e6d5c4b3a291807f6e5d4c3b2a1908f7e6d";
+
 const MACHINE_ID_KEY: &[u8] = b"ai-account-center/session-owner/machine-id/v1\0";
+const INSTALLATION_ID_KEY: &[u8] = b"ai-account-center/session-owner/installation-id/v1\0";
+const BOOT_INSTANCE_KEY: &[u8] = b"ai-account-center/session-owner/boot-instance/v1\0";
+const BOOT_NONCE_KEY: &[u8] = b"ai-account-center/session-owner/boot-nonce/v1\0";
+const INSTALLATION_ID_FILE: &str = "installation-id";
 
 /// This machine's lasting identity (Linux machine-id, macOS IOPlatformUUID, Windows
 /// MachineGuid), keyed and hashed so the raw identity is never written; none when unreadable.
@@ -144,11 +157,297 @@ pub(crate) fn hash_machine_id(raw: &str) -> String {
         })
 }
 
-pub(crate) fn is_machine_id(value: &str) -> bool {
+fn keyed_digest(key: &[u8], parts: &[&[u8]]) -> String {
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let mut digest = Sha256::new();
+    digest.update(key);
+    for part in parts {
+        digest.update(part);
+        digest.update([0u8]);
+    }
+    digest
+        .finalize()
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
+pub(crate) fn hash_installation_id(raw: &str) -> String {
+    keyed_digest(INSTALLATION_ID_KEY, &[raw.as_bytes()])
+}
+
+fn hash_boot_instance(platform_boot: &str, pid_namespace: Option<&str>, nonce: &str) -> String {
+    keyed_digest(
+        BOOT_INSTANCE_KEY,
+        &[
+            platform_boot.as_bytes(),
+            pid_namespace.unwrap_or_default().as_bytes(),
+            nonce.as_bytes(),
+        ],
+    )
+}
+
+fn boot_nonce_key(platform_boot: &str, pid_namespace: Option<&str>) -> String {
+    keyed_digest(
+        BOOT_NONCE_KEY,
+        &[
+            platform_boot.as_bytes(),
+            pid_namespace.unwrap_or_default().as_bytes(),
+        ],
+    )
+}
+
+pub(crate) fn is_identity_digest(value: &str) -> bool {
     value.len() == 64
         && value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+pub(crate) fn is_machine_id(value: &str) -> bool {
+    is_identity_digest(value)
+}
+
+/// This installation's lasting identity (a random per-installation secret, keyed and
+/// hashed so the raw value is never written); none when unreadable or unwritable.
+pub fn installation_id() -> Option<String> {
+    #[cfg(test)]
+    if let Some(proof) = test_proof() {
+        return proof.install_id;
+    }
+    installation_id_source().map(|raw| hash_installation_id(&raw))
+}
+
+#[cfg(test)]
+fn installation_id_source() -> Option<String> {
+    Some(TEST_INSTALLATION_SECRET.to_owned())
+}
+
+#[cfg(not(test))]
+fn installation_id_source() -> Option<String> {
+    state_identity_directory().and_then(|dir| installation_secret_at(&dir))
+}
+
+/// This boot's identity: the platform boot identity, the Linux pid namespace and a
+/// per-boot random nonce, keyed and hashed; none when any part is unavailable.
+pub fn boot_instance() -> Option<String> {
+    #[cfg(test)]
+    if let Some(proof) = test_proof() {
+        return proof.boot_instance;
+    }
+    #[cfg(test)]
+    return Some(TEST_BOOT_INSTANCE.to_owned());
+    #[cfg(not(test))]
+    boot_instance_source()
+}
+
+fn installation_secret_at(dir: &std::path::Path) -> Option<String> {
+    let path = dir.join(INSTALLATION_ID_FILE);
+    if let Some(secret) = read_hex_secret(&path, 32) {
+        return Some(secret);
+    }
+    let secret = random_hex(32)?;
+    store_secret_noclobber(dir, &path, &secret, 32)
+}
+
+#[cfg(not(test))]
+fn state_identity_directory() -> Option<std::path::PathBuf> {
+    let dir = user_state_root()?.join("ai-account-center");
+    ensure_private_directory(&dir)?;
+    Some(dir)
+}
+
+#[cfg(all(not(test), unix, not(target_os = "macos")))]
+fn user_state_root() -> Option<std::path::PathBuf> {
+    if let Some(state) = std::env::var_os("XDG_STATE_HOME").filter(|value| !value.is_empty()) {
+        return Some(std::path::PathBuf::from(state));
+    }
+    std::env::home_dir().map(|home| home.join(".local").join("state"))
+}
+
+#[cfg(all(not(test), target_os = "macos"))]
+fn user_state_root() -> Option<std::path::PathBuf> {
+    std::env::home_dir().map(|home| home.join("Library").join("Application Support"))
+}
+
+#[cfg(all(not(test), windows))]
+fn user_state_root() -> Option<std::path::PathBuf> {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
+        return Some(std::path::PathBuf::from(local));
+    }
+    std::env::home_dir().map(|home| home.join("AppData").join("Local"))
+}
+
+#[cfg(all(not(test), not(any(unix, windows))))]
+fn user_state_root() -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(all(not(test), unix))]
+fn user_runtime_directory() -> Option<std::path::PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let dir = match std::env::var_os("XDG_RUNTIME_DIR").filter(|value| !value.is_empty()) {
+        Some(root) => std::path::PathBuf::from(root).join("ai-account-center"),
+        None => std::env::temp_dir().join(format!("ai-account-center-{}", effective_uid())),
+    };
+    ensure_private_directory(&dir)?;
+    let metadata = std::fs::symlink_metadata(&dir).ok()?;
+    (metadata.is_dir() && metadata.uid() == effective_uid()).then_some(dir)
+}
+
+#[cfg(all(not(test), unix))]
+#[allow(unsafe_code)]
+fn effective_uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+#[cfg(all(not(test), windows))]
+fn user_runtime_directory() -> Option<std::path::PathBuf> {
+    let dir = std::env::temp_dir().join("ai-account-center");
+    ensure_private_directory(&dir)?;
+    Some(dir)
+}
+
+#[cfg(all(not(test), not(any(unix, windows))))]
+fn user_runtime_directory() -> Option<std::path::PathBuf> {
+    None
+}
+
+#[cfg(not(test))]
+fn ensure_private_directory(path: &std::path::Path) -> Option<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        match builder.create(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if let Err(error) = std::fs::create_dir_all(path)
+            && error.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return None;
+        }
+    }
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    #[cfg(windows)]
+    if crate::windows_reparse_point(&metadata) {
+        return None;
+    }
+    Some(())
+}
+
+fn random_hex(bytes: usize) -> Option<String> {
+    use std::fmt::Write;
+    let mut raw = vec![0u8; bytes];
+    getrandom::fill(&mut raw).ok()?;
+    let mut text = String::with_capacity(bytes * 2);
+    for byte in raw {
+        let _ = write!(text, "{byte:02x}");
+    }
+    Some(text)
+}
+
+fn read_hex_secret(path: &std::path::Path, bytes: usize) -> Option<String> {
+    let metadata = std::fs::symlink_metadata(path).ok()?;
+    if !metadata.is_file() || metadata.file_type().is_symlink() {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let text = text.trim();
+    (text.len() == bytes * 2
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        && text.bytes().any(|byte| byte != b'0'))
+    .then(|| text.to_owned())
+}
+
+fn store_secret_noclobber(
+    dir: &std::path::Path,
+    path: &std::path::Path,
+    value: &str,
+    bytes: usize,
+) -> Option<String> {
+    use std::io::Write;
+    let mut pending = tempfile::Builder::new()
+        .prefix(".aac-identity-")
+        .tempfile_in(dir)
+        .ok()?;
+    pending.write_all(value.as_bytes()).ok()?;
+    pending.write_all(b"\n").ok()?;
+    pending.as_file().sync_all().ok()?;
+    match pending.persist_noclobber(path) {
+        Ok(_) => Some(value.to_owned()),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
+            read_hex_secret(path, bytes)
+        }
+        Err(_) => None,
+    }
+}
+
+fn boot_nonce_at(dir: &std::path::Path, key: &str) -> Option<String> {
+    let path = dir.join(format!("boot-{key}.nonce"));
+    if let Some(nonce) = read_hex_secret(&path, 32) {
+        return Some(nonce);
+    }
+    let nonce = random_hex(32)?;
+    store_secret_noclobber(dir, &path, &nonce, 32)
+}
+
+#[cfg(not(test))]
+fn boot_instance_source() -> Option<String> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let platform_boot = boot_id()?;
+    #[cfg(windows)]
+    let platform_boot = boot_count()?.to_string();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    let platform_boot = None::<String>;
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    {
+        let pid_namespace = read_pid_namespace();
+        let key = boot_nonce_key(&platform_boot, pid_namespace.as_deref());
+        let dir = user_runtime_directory()?;
+        let nonce = boot_nonce_at(&dir, &key)?;
+        Some(hash_boot_instance(
+            &platform_boot,
+            pid_namespace.as_deref(),
+            &nonce,
+        ))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    None
+}
+
+#[cfg(all(not(test), target_os = "linux"))]
+fn read_pid_namespace() -> Option<String> {
+    let link = std::fs::read_link("/proc/self/ns/pid").ok()?;
+    normalize_pid_namespace(link.to_str()?)
+}
+
+#[cfg(all(not(test), not(target_os = "linux")))]
+fn read_pid_namespace() -> Option<String> {
+    None
+}
+
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn normalize_pid_namespace(value: &str) -> Option<String> {
+    let inner = value.strip_prefix("pid:[")?.strip_suffix(']')?;
+    (!inner.is_empty()
+        && inner.bytes().all(|byte| byte.is_ascii_digit())
+        && inner.bytes().any(|byte| byte != b'0'))
+    .then(|| format!("pid:[{inner}]"))
 }
 
 pub(crate) fn normalize_machine_id(value: &str) -> Option<String> {
@@ -448,12 +747,117 @@ mod tests {
     #[test]
     fn the_saved_machine_identity_is_a_keyed_hash_never_the_raw_value() {
         let hashed = hash_machine_id(TEST_MACHINE_ID);
-        assert!(is_machine_id(&hashed));
+        assert!(is_identity_digest(&hashed));
         assert!(!hashed.contains(TEST_MACHINE_ID));
         assert_eq!(hashed, hash_machine_id(TEST_MACHINE_ID));
         assert_ne!(hashed, hash_machine_id("8796a5b4c3d2e1f00f1e2d3c4b5a6978"));
-        assert!(!is_machine_id(TEST_MACHINE_ID));
-        assert!(!is_machine_id(&hashed.to_ascii_uppercase()));
+        assert!(!is_identity_digest(TEST_MACHINE_ID));
+        assert!(!is_identity_digest(&hashed.to_ascii_uppercase()));
+    }
+
+    #[test]
+    fn installation_identity_is_created_once_and_differs_between_installations() {
+        let first_dir = tempfile::tempdir().expect("first install directory");
+        let second_dir = tempfile::tempdir().expect("second install directory");
+        let first = installation_secret_at(first_dir.path()).expect("install secret");
+        let again = installation_secret_at(first_dir.path()).expect("kept install secret");
+        let second = installation_secret_at(second_dir.path()).expect("other install secret");
+        assert_eq!(first, again);
+        assert_ne!(first, second);
+        assert!(is_identity_digest(&first), "raw secret is 64 hex digits");
+        assert!(is_identity_digest(&hash_installation_id(&first)));
+        assert_ne!(hash_installation_id(&first), hash_installation_id(&second));
+        assert_ne!(hash_installation_id(&first), first);
+    }
+
+    #[test]
+    fn boot_nonce_is_shared_within_a_boot_directory_and_differs_between_installations() {
+        let first_dir = tempfile::tempdir().expect("first runtime directory");
+        let second_dir = tempfile::tempdir().expect("second runtime directory");
+        let key = boot_nonce_key("boot-one", Some("pid:[4026531836]"));
+        let first = boot_nonce_at(first_dir.path(), &key).expect("first nonce");
+        let again = boot_nonce_at(first_dir.path(), &key).expect("kept nonce");
+        let other_boot = boot_nonce_at(
+            first_dir.path(),
+            &boot_nonce_key("boot-two", Some("pid:[4026531836]")),
+        )
+        .expect("other boot nonce");
+        let other_container = boot_nonce_at(
+            first_dir.path(),
+            &boot_nonce_key("boot-one", Some("pid:[4026531837]")),
+        )
+        .expect("other namespace nonce");
+        let other_installation =
+            boot_nonce_at(second_dir.path(), &key).expect("other installation nonce");
+        assert_eq!(first, again);
+        assert_ne!(first, other_boot);
+        assert_ne!(first, other_container);
+        assert_ne!(first, other_installation);
+    }
+
+    #[test]
+    fn boot_instance_binds_the_boot_the_pid_namespace_and_the_nonce() {
+        let base = hash_boot_instance(
+            "boot-one",
+            Some("pid:[4026531836]"),
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        );
+        assert!(is_identity_digest(&base));
+        assert_eq!(
+            base,
+            hash_boot_instance(
+                "boot-one",
+                Some("pid:[4026531836]"),
+                "1111111111111111111111111111111111111111111111111111111111111111",
+            )
+        );
+        assert_ne!(
+            base,
+            hash_boot_instance(
+                "boot-one",
+                Some("pid:[4026531837]"),
+                "1111111111111111111111111111111111111111111111111111111111111111",
+            )
+        );
+        assert_ne!(
+            base,
+            hash_boot_instance(
+                "boot-two",
+                Some("pid:[4026531836]"),
+                "1111111111111111111111111111111111111111111111111111111111111111",
+            )
+        );
+        assert_ne!(
+            base,
+            hash_boot_instance(
+                "boot-one",
+                Some("pid:[4026531836]"),
+                "2222222222222222222222222222222222222222222222222222222222222222",
+            )
+        );
+        assert_ne!(
+            base,
+            hash_boot_instance(
+                "boot-one",
+                None,
+                "1111111111111111111111111111111111111111111111111111111111111111",
+            )
+        );
+    }
+
+    #[test]
+    fn pid_namespaces_normalize_to_the_kernel_namespace_handle() {
+        for (raw, expected) in [
+            ("pid:[4026531836]", Some("pid:[4026531836]")),
+            ("pid:[1]", Some("pid:[1]")),
+            ("pid:[]", None),
+            ("pid:[0]", None),
+            ("pid:[not-digits]", None),
+            ("net:[4026531836]", None),
+            ("4026531836", None),
+        ] {
+            assert_eq!(normalize_pid_namespace(raw).as_deref(), expected, "{raw:?}");
+        }
     }
 
     #[test]
