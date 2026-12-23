@@ -24,11 +24,16 @@ $rows=@(); $lineage=New-Object Text.StringBuilder; foreach($p in Get-CimInstance
  $born=0; if($p.CreationDate){$born=$p.CreationDate.ToFileTimeUtc()};
  [void]$lineage.Append([string]$p.ProcessId+','+[string]$p.ParentProcessId+','+[string]$born+';');
  $tree=[bool]($p.ExecutablePath -and $p.ExecutablePath.StartsWith($npm,[StringComparison]::OrdinalIgnoreCase));
- if($p.Name -notin @('ChatGPT.exe','Claude.exe','codex.exe','claude.exe','agy.exe','omp.exe','node.exe','muse.exe','muse-bin.exe','T3 Code (Nightly).exe','t3-resource-monitor.exe','cursorsandbox.exe','rg.exe','OpenConsole.exe','elevate.exe','ZCode.exe','muse-acp.exe') -and -not $tree){continue};
+ if($p.Name -notin @('ChatGPT.exe','Claude.exe','codex.exe','claude.exe','agy.exe','omp.exe','node.exe','muse.exe','muse-bin.exe','T3 Code (Nightly).exe','t3-resource-monitor.exe','cursorsandbox.exe','rg.exe','OpenConsole.exe','elevate.exe','ZCode.exe','muse-acp.exe',VIBE_PROGRAMS) -and -not $tree){continue};
  if(-not $p.ExecutablePath){continue};
  try{$started=[Diagnostics.Process]::GetProcessById($p.ProcessId).StartTime.ToFileTimeUtc().ToString()}catch{continue};
  $rows+=@{pid=[int]$p.ProcessId;ppid=[int]$p.ParentProcessId;exe=$p.ExecutablePath;args=$p.CommandLine;identity=$started;session=[int]$p.SessionId}
 }; ConvertTo-Json -InputObject @{rows=@($rows);tree=$lineage.ToString()} -Compress -Depth 4"#;
+
+fn script() -> String {
+    let vibe = crate::apps::vibe::PROGRAMS.map(|name| format!("'{name}.exe'"));
+    SCRIPT.replace("VIBE_PROGRAMS", &vibe.join(","))
+}
 
 struct Handle(HANDLE);
 
@@ -191,7 +196,7 @@ pub(super) async fn processes(
     let context = || UpdateFailure::new("restart_context");
     let mut command = tokio::process::Command::new(powershell);
     command
-        .args(crate::apps::ps_command(SCRIPT.to_owned()))
+        .args(crate::apps::ps_command(script()))
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)

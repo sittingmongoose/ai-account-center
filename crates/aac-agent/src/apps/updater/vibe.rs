@@ -103,7 +103,7 @@ impl AppUpdater for Vibe {
     }
 }
 
-fn runs_from(table: &ProcessTable, acp: &Path) -> bool {
+pub(super) fn runs_from(table: &ProcessTable, acp: &Path) -> bool {
     let folder = |program: &Path| {
         program
             .parent()

@@ -5,6 +5,8 @@ use super::{
     updater,
     vibe::{PYPI, PYPI_MAX, PYPI_TIMEOUT},
 };
+#[cfg(windows)]
+use super::{processes, vibe};
 use crate::apps::vibe::PROGRAMS;
 use serde_json::{Value, json};
 use std::{
@@ -606,4 +608,38 @@ async fn a_link_to_uvs_vibe_is_uvs_own_copy() {
     let owner = &ran.row["diagnostics"]["owner"];
     assert!(owner["t3Executable"].is_null(), "{owner}");
     assert!(owner["firstOnPath"].is_null(), "{owner}");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn the_windows_scan_sees_a_vibe_program_that_really_runs() {
+    use std::process::Stdio;
+    let root = tempfile::tempdir().expect("root");
+    let system = PathBuf::from(std::env::var_os("SystemRoot").expect("system root"));
+    let waits_for_input = system.join("System32").join("sort.exe");
+    let acp = root.path().join("vibe-acp.exe");
+    for name in PROGRAMS.into_iter().chain(["vibe-notes"]) {
+        let program = root.path().join(format!("{name}.exe"));
+        std::fs::copy(&waits_for_input, &program).expect("program");
+        let mut child = tokio::process::Command::new(&program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("start the program");
+        let running = processes::native_scan(Platform::Windows)
+            .await
+            .expect("scan");
+        assert!(child.try_wait().expect("state").is_none(), "{name} ended");
+        assert_eq!(
+            vibe::runs_from(&running, &acp),
+            PROGRAMS.contains(&name),
+            "{name}"
+        );
+        child.kill().await.expect("stop the program");
+        let stopped = processes::native_scan(Platform::Windows)
+            .await
+            .expect("scan");
+        assert!(!vibe::runs_from(&stopped, &acp), "{name}");
+    }
 }

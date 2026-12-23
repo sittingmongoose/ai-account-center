@@ -574,7 +574,7 @@ pub(crate) async fn run_inventory(value: &Value) -> Result<Value, Failure> {
                     "app inventory platform mismatch",
                 ));
             }
-            Ok(inventory(&host, &NativeProbe).await)
+            Ok(Box::pin(inventory(&host, &NativeProbe)).await)
         }
         _ => Err(Failure::new(Cause::Refused, "invalid apps action")),
     }
