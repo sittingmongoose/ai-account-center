@@ -66,12 +66,14 @@ function survey(kit, spacing, total, count) {
   row.depth=i=>row.z+(i%2 ? -row.swing : row.swing);
   const reference=new THREE.Vector3();
   prepareLayout(kit,eye=>{
-    const {folded,config}=kit.phase;
+    const {folded,config,captions}=kit.phase;
+    const size=captions || 1;
     const seat=folded && config?.tabletop && config.seat;
     if (seat) eye=kit.root.worldToLocal(reference.set(seat.x??0,seat.y,seat.z));
     const turn=kit.root.rotation.y;
     const extent=kit.phase.floorExtent;
-    if (row.turn===turn && row.folded===kit.phase.folded && row.extent===extent && row.eye.equals(eye)) return;
+    if (row.turn===turn && row.folded===kit.phase.folded && row.extent===extent && row.size===size && row.eye.equals(eye)) return;
+    row.size=size;
     row.extent=extent;
     row.eye ??= new THREE.Vector3();
     row.eye.copy(eye);
@@ -117,7 +119,7 @@ function survey(kit, spacing, total, count) {
       z+=c*slide;
     }
     Object.assign(row,{yaw,pitch,z,y,shift,swing,splay,offset,center});
-    row.scale=plateScale(row,eye);
+    row.scale=size*plateScale(row,eye);
   });
   return row;
 }

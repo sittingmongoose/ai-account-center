@@ -190,7 +190,7 @@ function caption(kit, point, ink) {
   }
   function orient(correct) {
     anchor.set(x,altitude,z).applyMatrix4(kit.terrain.matrix);
-    label.material.opacity = 1-THREE.MathUtils.smoothstep(kit.phase.closeup ?? 0,0,.64);
+    label.material.opacity = kit.phase.captions ?? 1;
     plate.material.uniforms.opacity.value = plate.material.opacity = .84*label.material.opacity;
     const {phase,root}=kit;
     const pass=phase.passes?.[0];

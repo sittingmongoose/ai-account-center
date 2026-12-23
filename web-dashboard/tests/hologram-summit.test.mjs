@@ -157,9 +157,10 @@ test('The enamel follows the text through off-axis chalet entry, hold and return
       const shown=stage.inspected<.08;
       assert.equal(label.layers.test(camera.layers),shown);
       assert.equal(plate.layers.test(camera.layers),shown);
+      assert.equal(label.material.opacity>0,shown);
       if (shown) check(world,items[6]);
     }
-    assert.ok(stage.inspected>=.08 && label.material.opacity>0);
+    assert.ok(stage.inspected>=.08);
     for (const x of [-50,50]) {
       eye.x=x;
       draw(world,config,eye,0,true,500);

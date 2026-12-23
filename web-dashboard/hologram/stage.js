@@ -152,7 +152,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   expanded.visible = false;
   let arrange;
   root.position.set(0, 0, 26);
-  const phase = { sweep: { value: 1 }, scale: { value: 1 }, time: { value: 0 }, watched: 0, enabled: true };
+  const phase = { sweep: { value: 1 }, scale: { value: 1 }, time: { value: 0 }, watched: 0, enabled: true, captions: 1 };
   const callbacks = [];
   const followers = [];
   const sightlines = [];

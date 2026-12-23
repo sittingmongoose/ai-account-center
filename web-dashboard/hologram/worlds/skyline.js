@@ -1,4 +1,5 @@
 import { keepInWindow, prepareLayout } from './scene-view.js';
+import { signFade } from './sign-fade.js';
 import { connectLeader } from './leader.js';
 import * as THREE from 'three';
 import { architecture } from './architecture.js';
@@ -110,14 +111,19 @@ function placard(kit, building, item, label, centered, signs) {
   line.raycast = () => {};
   line.renderOrder = 22;
   kit.root.add(line,group);
+  const turnedTo = signFade(kit.phase), reachesFront = signFade(kit.phase);
+  let seen = 1, joined = 1, shown = 0;
+  function ink() {
+    shown = group.userData.reveal*seen*(kit.phase.captions ?? 1);
+    group.visible = shown>0;
+    line.visible = shown*joined>0 && levelY != null;
+    line.material.opacity = shown*joined*.9;
+    for (const part of group.children) part.material.opacity = shown*(part===glass ? (active?.84:.67) : 1);
+    glass.material.uniforms.opacity.value = glass.material.opacity;
+  }
   kit.animate(t => {
-    const amount = THREE.MathUtils.smoothstep(t,.79,.99);
-    group.visible = amount > 0;
-    group.userData.reveal = amount;
-    line.material.opacity = amount*.9;
-    line.visible = amount>0 && levelY != null;
-    for (const ink of group.children) ink.material.opacity = amount * (ink===glass ? (active?.84:.67) : 1);
-    glass.material.uniforms.opacity.value=glass.material.opacity;
+    group.userData.reveal = THREE.MathUtils.smoothstep(t,.79,.99);
+    ink();
   });
   const view = new THREE.Vector3();
   const pack=signs.mount(group,connect,glass.position);
@@ -128,8 +134,9 @@ function placard(kit, building, item, label, centered, signs) {
     const {config,passes} = kit.phase;
     const table=!!config?.tabletop && passes?.length===2;
     const show = kit.phase.expanded !== true && (table || active || Math.abs(eye.x)<.76*Math.max(.01,Math.abs(eye.z)));
-    group.visible = show && group.userData.reveal>0;
-    line.visible = group.visible && (table || eye.z>0) && levelY != null;
+    seen = turnedTo(show).share;
+    joined = reachesFront(table || eye.z>0).share;
+    ink();
     group.position.copy(home);
     group.scale.setScalar(1);
     const lift=table ? 1-THREE.MathUtils.smoothstep(kit.phase.closeup||0,0,.78) : 0;
@@ -155,7 +162,7 @@ function placard(kit, building, item, label, centered, signs) {
     else view.copy(eye).applyMatrix4(kit.root.matrixWorld);
     const framed = keepInWindow(kit,group,glass.geometry.parameters,glass.position,1/6);
     if (!framed) group.lookAt(view);
-    glass.material.uniforms.opacity.value = framed ? .95*group.userData.reveal : glass.material.opacity;
+    if (framed) glass.material.uniforms.opacity.value = .95*shown;
     const fold = (table || config?.stripMm>0) && passes?.length===2;
     if (fold) {
       const {camera} = passes[table?0:panel];

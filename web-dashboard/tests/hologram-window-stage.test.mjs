@@ -525,27 +525,33 @@ for (const [kind,name,later] of [['beams','Harbor tug',0],['ribbon','Rescue heli
 }
 
 test('An hour mark of the lighthouse gives way while the readout stands on it, and only then',t=>{
-  const world=stand(t,play('heat'),screens[0]), seen={covered:0,clear:0};
+  const world=stand(t,play('heat'),screens[0]), seen={covered:0,clear:0,away:0};
   for (const screen of screens) {
     world.resize(screen);
-    for (const inspect of [false,true]) for (const eye of [...sitting,leaning]) {
+    for (const inspect of [false,true]) for (const eye of [...seats,leaning]) {
       const {camera}=world.look(eye,inspect), sign=world.scene.getObjectByName('Selected local hour');
       const marks=sign.parent.children.filter(node=>node.renderOrder===18), card=bounds(sign,camera);
       assert.equal(marks.length,4);
       for (const mark of marks) {
+        const ink=mark.layers.test(camera.layers) ? mark.material.opacity : 0;
+        if (inspect) {
+          seen.away++;
+          assert.equal(ink,0,`a mark stays in the close view at ${eye} on ${screen.name}`);
+          continue;
+        }
         const own=bounds(mark,camera), height=own.top-own.bottom;
         const gap=Math.max(own.left-card.right,card.left-own.right,own.bottom-card.top,card.bottom-own.top);
         if (gap<-1e-6) {
           seen.covered++;
-          assert.equal(mark.material.opacity,0,`a mark shines through the readout at ${eye} on ${screen.name}`);
+          assert.equal(ink,0,`a mark shines through the readout at ${eye} on ${screen.name}`);
         } else if (gap>height) {
           seen.clear++;
-          assert.equal(mark.material.opacity,1,`a free mark is hidden at ${eye} on ${screen.name}`);
+          assert.equal(ink,1,`a free mark is hidden at ${eye} on ${screen.name}`);
         }
       }
     }
   }
-  assert.ok(seen.covered>40 && seen.clear>300,JSON.stringify(seen));
+  assert.ok(seen.covered>40 && seen.clear>300 && seen.away>300,JSON.stringify(seen));
 });
 
 for (const [kind,name] of [['columns','Farm windpump'],['ribbon','Rescue helicopter'],['stack','Red-tailed hawk']]) {

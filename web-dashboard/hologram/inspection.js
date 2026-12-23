@@ -26,6 +26,8 @@ const windowStations = {
   heat: { turn: .23 },
 };
 
+const captionsGone=.08;
+
 const chaletTurn=-.78;
 const manualDescent=Math.atan2(defaults.eyeY,defaults.eyeZ)-Math.atan2(manualBounds.y[0],manualBounds.z[1]);
 
@@ -328,7 +330,9 @@ export function locationView(rig) {
       }
     },
     place(amount,folded,sea=0) {
-      const legible=amount<.08 || Boolean(staged.length && displayWindow(rig.phase.config) && rig.phase.config.tabletop);
+      const signed=staged.length && displayWindow(rig.phase.config) && rig.phase.config.tabletop;
+      rig.phase.captions=signed ? 1 : 1-Math.cbrt(Math.min(1,amount/captionsGone));
+      const legible=rig.phase.captions>0;
       if (showing !== legible) {
         showing=legible;
         for (const node of overlays) {

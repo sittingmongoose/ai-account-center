@@ -632,7 +632,9 @@ export function berth(kit,batch,pierBase,item,i,z) {
     const plate=layout?.name??1;
     model.position.x=layout ? start*scale-layout.gap-signWidth*Math.min(plate,room)/2
       : modelCentre+signWidth*(1-Math.min(1,room))/2;
+    const seen=kit.phase.captions??1;
     for(const sign of signs) {
+      sign.material.opacity=seen;
       const cap=sign===model?plate:price;
       const size=Math.min(cap,room);
       sign.scale.set(size,Math.min(batch.faces*cap,room),size);
@@ -652,7 +654,7 @@ export function berth(kit,batch,pierBase,item,i,z) {
         const c=Math.cos(tilt), s=Math.sin(tilt);
         const arm=signHeight*sign.scale.y/4;
         const r=transforms[masts+10]/2;
-        const height=Math.max(0,sign.position.y-pierTop-arm*c-r*Math.abs(c)*s/(1+Math.abs(c)));
+        const height=sign.material.opacity*Math.max(0,sign.position.y-pierTop-arm*c-r*Math.abs(c)*s/(1+Math.abs(c)));
         const dz=arm*s-r*c;
         if(live[p+5]!==Math.fround(height)||live[p+12]!==Math.fround(sign.position.x)||live[p+14]!==Math.fround(dz)) {
           dirty=true;
