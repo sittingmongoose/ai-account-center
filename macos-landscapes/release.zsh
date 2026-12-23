@@ -41,15 +41,16 @@ typeset -A replaced
 placed=
 proven=
 finish() {
+  trap '' HUP INT TERM
   local home
   if [[ -n $proven ]]; then
     leftovers+=($replaced)
   else
-    if [[ -n $placed ]]; then rm -rf "$placed"; fi
+    if [[ -e $placed ]]; then mv "$placed" "$slot/"; fi
     for home in ${(k)replaced}; do
       if [[ -e $replaced[$home] || -L $replaced[$home] ]]; then mv "$replaced[$home]" "$home"; fi
     done
-    if [[ -n $placed ]]; then print -u2 -r -- "$name was not installed. What was there before is back."; fi
+    if [[ -n $placed ]]; then print -u2 -r -- "$name was not installed. What was there before is back." || true; fi
   fi
   if [[ -n $mounted ]]; then diskutil eject force "$volume" > /dev/null || true; fi
   rm -rf $leftovers
