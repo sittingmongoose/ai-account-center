@@ -62,7 +62,7 @@ fn publish(
     pending: &aac_store::contract::Report,
     window: usize,
     mut before_window: impl FnMut(usize),
-) -> aac_store::error::Result<Vec<usize>> {
+) -> aac_store::error::Result<activity::Published> {
     let read = aac_store::contract::Report {
         messages: Vec::new(),
         ..pending.clone()
@@ -71,15 +71,16 @@ fn publish(
     for message in &pending.messages {
         places.place(&message.key, &message.at)?;
     }
-    let published = places.publish(engine, window, |range| {
+    places.publish(engine, window, |range| {
         before_window(range.start / window);
         Ok(pending.messages[range].to_vec())
-    })?;
-    Ok(published.entries)
+    })
 }
 
 fn publish_whole(engine: &Engine, pending: &aac_store::contract::Report) -> Vec<usize> {
-    publish(engine, pending, pending.messages.len(), |_| {}).unwrap()
+    publish(engine, pending, pending.messages.len(), |_| {})
+        .unwrap()
+        .entries
 }
 
 fn messages(engine: &Engine, from: u64, to: u64) -> Vec<Json> {
@@ -1972,7 +1973,7 @@ fn kept_tokens(engine: &Engine) -> Vec<(String, u64)> {
 #[test]
 fn every_window_size_saves_what_the_whole_list_saves() {
     let newest = [(2, 21), (3, 30), (4, 40), (5, 50), (1, 12), (8, 80)].map(|(key, tokens)| (key.to_string(), tokens));
-    for (complete_read, waiting) in [(false, vec![1, 9, 10]), (true, vec![])] {
+    for (complete_read, waiting, refused_without_usage) in [(false, vec![1, 9, 10], 1), (true, vec![], 3)] {
         let (cells, pending) = pending_revisions(complete_read);
         let len = pending.messages.len();
         let published: Vec<usize> = (0..len).filter(|index| !waiting.contains(index)).collect();
@@ -1981,7 +1982,10 @@ fn every_window_size_saves_what_the_whole_list_saves() {
             assert_eq!(ingest(&engine, vec![cells.clone()])["accepted"], 1);
             assert_eq!(
                 publish(&engine, &pending, window, |_| {}).unwrap(),
-                published,
+                activity::Published {
+                    entries: published.clone(),
+                    refused_without_usage,
+                },
                 "window {window}"
             );
             assert_eq!(kept_tokens(&engine), newest, "window {window}");
