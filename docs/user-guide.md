@@ -396,7 +396,7 @@ an undo.
 unknown. It starts a new job for only those rows, on the computers where they
 failed, through the same native agent and guards as Update apps; every
 other app and computer is left alone. The Update apps line counts the run:
-for example "77 results, 65 updated, 8 current, 3 failed, 1 unknown". A retry
+for example "84 results, 72 updated, 8 current, 3 failed, 1 unknown". A retry
 job's table lists only the computers it reruns.
 
 ## The optional second Linux computer
