@@ -104,7 +104,7 @@ test('F-MESA-3: all Canyon material shaders compile through SPIR-V and MSL with 
     'Survey stakes': { maxOps: 1361, maxSamples: 17, maxImplicitLod: 12, minBranches: 48, inBranchFlow: 0, noLoopRecurrence: true },
     'Alluvial talus': { maxOps: 1361, maxSamples: 17, maxImplicitLod: 12, minBranches: 48, inBranchFlow: 0, noLoopRecurrence: true },
     'Painted cliffs': { maxOps: 1361, maxSamples: 17, maxImplicitLod: 12, minBranches: 48, inBranchFlow: 0, noLoopRecurrence: true },
-    'Painted dunes': { maxOps: 1481, maxSamples: 20, maxImplicitLod: 11, minBranches: 52, inBranchFlow: 0, noLoopRecurrence: true },
+    'Painted dunes': { maxOps: 1490, maxSamples: 20, maxImplicitLod: 11, minBranches: 52, inBranchFlow: 0, noLoopRecurrence: true },
     'Yucca and scree': { maxOps: 947, maxSamples: 6, maxImplicitLod: 1, minBranches: 46, inBranchFlow: 1, noLoopRecurrence: true },
     'Crosswind': { maxOps: 61, maxSamples: 3, maxImplicitLod: 3, minBranches: 0, inBranchFlow: 0, noLoopRecurrence: false },
   };

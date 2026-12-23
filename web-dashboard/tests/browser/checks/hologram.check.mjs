@@ -162,11 +162,60 @@ export const tests = {
   },
 };
 
-async function videoFixture(t, bytes) {
-  await t.page.evaluate(async data => {
-    const image = new Image();
-    image.src = 'data:image/png;base64,' + data;
-    await image.decode();
+function drawFace(context) {
+  const oval = (x, y, width, height, fill, from = 0, to = 2 * Math.PI) => {
+    context.beginPath();
+    context.ellipse(x, y, width, height, 0, from, to);
+    context.fillStyle = fill;
+    context.fill();
+  };
+  const glow = (x, y, radius, inner, outer) => {
+    const shade = context.createRadialGradient(x, y, 0, x, y, radius);
+    shade.addColorStop(0, inner);
+    shade.addColorStop(1, outer);
+    return shade;
+  };
+  const line = (points, width, color) => {
+    context.beginPath();
+    context.moveTo(points[0], points[1]);
+    context.quadraticCurveTo(...points.slice(2));
+    context.lineWidth = width;
+    context.lineCap = 'round';
+    context.strokeStyle = color;
+    context.stroke();
+  };
+  oval(0, 268, 215, 118, '#38536d');
+  context.fillStyle = '#b57f62';
+  context.fillRect(-46, 92, 92, 88);
+  oval(0, 128, 62, 34, '#94614a');
+  oval(0, -34, 116, 138, '#2c1d15');
+  for (const side of [-1, 1]) oval(side * 100, 6, 14, 29, '#bd8468');
+  oval(0, 8, 98, 134, glow(-18, -26, 170, '#efc3a4', '#b9805f'));
+  oval(0, -98, 88, 44, '#2c1d15');
+  for (const side of [-1, 1]) {
+    oval(side * 52, 42, 30, 24, glow(side * 52, 42, 30, 'rgba(214, 122, 100, .35)', 'rgba(214, 122, 100, 0)'));
+    oval(side * 40, -16, 30, 20, glow(side * 40, -16, 30, 'rgba(110, 66, 48, .5)', 'rgba(110, 66, 48, 0)'));
+    oval(side * 40, -14, 19, 9, '#f6f1ea');
+    oval(side * 40, -14, 8.5, 8.5, '#4d321f');
+    oval(side * 40, -14, 4, 4, '#0d0806');
+    oval(side * 40 - 3, -17, 2, 2, '#ffffff');
+    line([side * 40 - 20, -13, side * 40, -30, side * 40 + 20, -13], 3.4, '#3a241a');
+    line([side * 40 - 18, -11, side * 40, 0, side * 40 + 18, -11], 1.6, '#8d5a45');
+    line([side * 18, -38, side * 42, -52, side * 66, -37], 7, '#33211a');
+    line([side * 9, -14, side * 11, 18, side * 17, 34], 5, 'rgba(140, 88, 66, .35)');
+    oval(side * 9, 41, 5, 3.4, '#6d3d2d');
+    line([side * 12, 45, side * 25, 44, side * 19, 30], 2.4, '#a06a51');
+  }
+  oval(0, 26, 11, 18, glow(-2, 24, 18, 'rgba(255, 226, 205, .8)', 'rgba(255, 226, 205, 0)'));
+  oval(0, 76, 33, 9, '#a9544c', Math.PI, 2 * Math.PI);
+  oval(0, 76, 31, 13, '#bd665b', 0, Math.PI);
+  line([-34, 76, 0, 80, 34, 76], 2.6, '#6a2c2a');
+  oval(0, 106, 24, 8, glow(0, 106, 24, 'rgba(120, 74, 56, .4)', 'rgba(120, 74, 56, 0)'));
+}
+
+async function videoFixture(t) {
+  await t.page.evaluate(async face => {
+    const drawFace = new Function('return ' + face)();
     const camera = document.createElement('canvas');
     camera.width = 640;
     camera.height = 480;
@@ -188,21 +237,22 @@ async function videoFixture(t, bytes) {
         context.fillStyle = 'black';
         context.fillRect(0, 0, 640, 480);
         if (!window.hideFace) {
-          context.drawImage(image, 64 + 40 * Math.sin(time), 4 + 4 * Math.cos(time),
-            320, 240, 0, 0, 640, 480);
+          context.fillStyle = '#9fb0bd';
+          context.fillRect(0, 0, 640, 480);
+          context.save();
+          context.translate(320 - 80 * Math.sin(time), 236 - 8 * Math.cos(time));
+          drawFace(context);
+          context.restore();
         }
         requestAnimationFrame(draw);
       }
       draw();
       return stream;
     };
-  }, bytes);
+  }, drawFace.toString());
 }
 
 tests['Hologram local WebGL inference, loss, dense replay and teardown'] = async t => {
-  if (!t.args.cameraFixture) return;
-  const { readFileSync } = await import('node:fs');
-  const bytes = readFileSync(t.args.cameraFixture).toString('base64');
   await fixture(t, 'analytics', { theme: 'dark' });
   await enter(t);
   await select(t, 'exhibit', 'heat');
@@ -210,7 +260,7 @@ tests['Hologram local WebGL inference, loss, dense replay and teardown'] = async
   await select(t, 'mode', 'duo');
   await click(t, 'done');
   await settled(t, 'heat');
-  await videoFixture(t, bytes);
+  await videoFixture(t);
   const tracking = () => t.until('A valid pose reached both displays', () =>
     document.querySelector('.hx [data-ui=notice]').textContent.startsWith('Tracking')
       && document.querySelector('.hx [data-ui=stats]').textContent.includes('pose age'),

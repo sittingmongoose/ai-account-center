@@ -4731,6 +4731,13 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/frames/iphone-app.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/frames/standalone.check.mjs",
       "kind": "HTTP",
       "evidence": [

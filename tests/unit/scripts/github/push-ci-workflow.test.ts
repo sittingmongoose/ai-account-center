@@ -712,6 +712,40 @@ describe('push ci workflow policy', () => {
     expect(source).not.toContain('*.node');
   });
 
+  test('installs every program the dashboard tests call before the build job validates the page', () => {
+    const validation = fs.readFileSync(path.join(repoRoot, 'crates/aac-xtask/src/ui.rs'), 'utf8');
+    const [, list] = validation.match(/const TEST_PROGRAMS[^=]*= &\[([^;]*)\];/)!;
+    const packages = Object.fromEntries(
+      [...list.matchAll(/\("([^"]+)", "([^"]+)"\)/g)].map(([, program, name]) => [program, name])
+    );
+    expect(Object.keys(packages)).toContain('glslangValidator');
+    const testSources = ['web-dashboard/tests', 'scripts/hologram/metal'].flatMap((folder) =>
+      fs
+        .readdirSync(path.join(repoRoot, folder))
+        .filter((name) => name.endsWith('.mjs'))
+        .map((name) => fs.readFileSync(path.join(repoRoot, folder, name), 'utf8'))
+    );
+    const called = Object.keys(packages).filter((program) =>
+      testSources.some((text) => text.includes(`'${program}'`))
+    );
+    expect(called).toEqual(Object.keys(packages));
+
+    const steps = jobs.build.steps.map((candidate) => candidate.run ?? '');
+    const install = steps.findIndex((entry) => entry.includes('apt-get install'));
+    const validate = steps.findIndex((entry) => entry.includes('scripts/test-copied-dist.sh'));
+    expect(install).toBeGreaterThan(-1);
+    expect(validate).toBeGreaterThan(install);
+    const installed = new Map(
+      steps[install].split(/\s+/).map((word) => word.split('=') as [string, string | undefined])
+    );
+    for (const program of called) {
+      expect([...installed.keys()], `${program} for the dashboard tests`).toContain(packages[program]);
+    }
+    for (const compiler of ['glslang-tools', 'spirv-cross', 'spirv-tools']) {
+      expect(installed.get(compiler), `${compiler} decides the counted shader operations`).toMatch(/^\d/);
+    }
+  });
+
   test('keeps the in-checkout Bun cache out of every git-listed scan', () => {
     const ignore = fs.readFileSync(path.join(repoRoot, '.gitignore'), 'utf8');
     expect(ignore).toMatch(/^\.bun\/$/m);
