@@ -273,6 +273,15 @@ fn ledger(db: &Path, op: &str, account: &str, mut input: Value) -> Result<Value>
     aac_status::reset::service_call(db, input.to_string().as_bytes()).map(reset_claims::sorted)
 }
 
+fn zai_used(db: &Path, account: &str) -> Value {
+    if !account.starts_with("zai:") {
+        return json!([]);
+    }
+    aac_status::reset::Store::open(db)
+        .and_then(|store| store.zai_used_inventory(account))
+        .unwrap_or_else(|_| json!([]))
+}
+
 const SAFE_REASONS: &[&str] = &[
     "check-again-required",
     "claim-unproven",
@@ -402,7 +411,7 @@ impl ResetRoutes {
                 match self.read(&db, &source, account, work.deadline - LEDGER_RESERVE) {
                     Ok(snapshot) => ledger(&db, "inventory", account, json!({"snapshot":snapshot})),
                     Err(error) if account.starts_with("zai:") && error != "zai-quota-unavailable" => {
-                        Ok(json!({"status":"unavailable","reason":safe_reason(error).unwrap_or("reset-inventory-unavailable"),"grants":[]}))
+                        Ok(json!({"status":"unavailable","reason":safe_reason(error).unwrap_or("reset-inventory-unavailable"),"grants":zai_used(&db, account)}))
                     }
                     Err(error) => {
                         let mut recovery = ledger(&db, "pending", account, json!({}))?;
@@ -413,7 +422,7 @@ impl ResetRoutes {
                             .to_owned();
                         recovery["status"] = json!("unavailable");
                         recovery["reason"] = json!(reason);
-                        recovery["grants"] = json!([]);
+                        recovery["grants"] = zai_used(&db, account);
                         Ok(recovery)
                     }
                 }
@@ -786,6 +795,87 @@ mod tests {
     #[test]
     fn fable_usage_refusals_keep_their_public_reason() {
         assert_eq!(safe_reason("no-fable-usage"), Some("no-fable-usage"));
+    }
+
+    #[test]
+    fn used_zai_lines_are_read_without_a_live_inventory() {
+        use aac_status::reset::{Grant, Identity, Snapshot, Store};
+        use std::collections::BTreeMap;
+        let root = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let db = root.path().join("claims.sqlite");
+        let mut store = Store::open(&db).unwrap();
+        let route = "zai:acct:00000001";
+        let now = 1_795_098_400_000_i64;
+        let snapshot = |listed: bool, weekly: f64, at: i64| Snapshot {
+            identity: Identity {
+                provider: "zai".into(),
+                account: "123".into(),
+                organization: "org-1".into(),
+                profile: "slot".into(),
+                host: "nas1".into(),
+            },
+            read_ticket: None,
+            observed_at_ms: at,
+            grants: vec![
+                Grant {
+                    id: Some("9007199254740993".into()),
+                    kind: "weekly".into(),
+                    clears: vec!["seven_day".into(), "five_hour".into()],
+                    left: u32::from(listed),
+                    expires_at_ms: Some(now + 86_400_000),
+                    usable: listed,
+                    words: None,
+                    variant: Some("GLOBAL".into()),
+                },
+                Grant {
+                    id: Some("42".into()),
+                    kind: "unknown".into(),
+                    clears: vec![],
+                    left: 0,
+                    expires_at_ms: None,
+                    usable: false,
+                    words: Some("HOUR".into()),
+                    variant: Some("GLOBAL".into()),
+                },
+            ],
+            windows: BTreeMap::from([("seven_day".into(), weekly)]),
+            executor_ready: true,
+            source_binding: "key".into(),
+            account_label: "Z.ai".into(),
+            weekly_reset_at_ms: Some(now + 700_000_000),
+        };
+        let (_, ticket) = store.capture_read(route, || Ok(())).unwrap();
+        let mut listed = snapshot(true, 100., now);
+        store
+            .bind_zai_read(route, &ticket, &listed.identity)
+            .unwrap();
+        listed.read_ticket = Some(ticket);
+        store
+            .inventory(route, &listed, now, &"1".repeat(64))
+            .unwrap();
+        let (_, ticket) = store.capture_read(route, || Ok(())).unwrap();
+        let mut gone = snapshot(false, 0., now + 23_000);
+        store.bind_zai_read(route, &ticket, &gone.identity).unwrap();
+        gone.read_ticket = Some(ticket);
+        store
+            .inventory(route, &gone, now + 23_000, &"2".repeat(64))
+            .unwrap();
+        let used = zai_used(&db, route);
+        let rows = used.as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{used}");
+        assert_eq!(rows[0]["lastUsedAtMs"], now + 23_000);
+        assert_eq!(rows[0]["lastUsedSource"], "seen");
+        assert!(
+            zai_used(&db, "claude:fixture")
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

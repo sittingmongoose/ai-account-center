@@ -378,6 +378,7 @@ fn a_claimed_zai_pack_stays_listed_as_used_with_its_recorded_claim_time() {
     assert_eq!(weekly[0]["resetsLeft"], 0);
     assert_eq!(weekly[0]["claimable"], false);
     assert_eq!(weekly[0]["lastUsedAtMs"], NOW);
+    assert_eq!(weekly[0]["lastUsedSource"], "claim");
     assert_eq!(weekly[0]["label"], "Weekly reset pack");
 
     let mut listed_used = list();
@@ -388,6 +389,7 @@ fn a_claimed_zai_pack_stays_listed_as_used_with_its_recorded_claim_time() {
     assert_eq!(weekly.len(), 1, "{inv}");
     assert_eq!(weekly[0]["resetsLeft"], 0);
     assert_eq!(weekly[0]["lastUsedAtMs"], NOW);
+    assert_eq!(weekly[0]["lastUsedSource"], "claim");
 
     let before = capture(&mut store, SENT + 63_000, before);
     let inv = store.inventory(ROUTE, &before, SENT + 63_000, &"7".repeat(64)).unwrap();
@@ -395,29 +397,128 @@ fn a_claimed_zai_pack_stays_listed_as_used_with_its_recorded_claim_time() {
 }
 
 #[test]
-fn vanished_zai_packs_without_a_confirmed_claim_get_no_last_used_line() {
-    use aac_status::reset::{Outcome, Store};
+fn a_pack_used_on_the_website_is_seen_used_at_the_first_reading_after() {
+    use aac_status::reset::Store;
     let root = private_root();
     let mut store = Store::open(&root.path().join("claims.sqlite")).unwrap();
-    let listed = capture(&mut store, NOW, snapshot(&list(), 97.));
+    let listed = capture(&mut store, NOW, snapshot(&list(), 100.));
     let inv = store.inventory(ROUTE, &listed, NOW, &"1".repeat(64)).unwrap();
     assert!(weekly_rows(&inv).iter().all(|g| g["lastUsedAtMs"].is_null()));
     let mut gone = list();
     gone["data"]["weekResets"] = json!([]);
-    gone["data"]["fiveHourResets"] = json!([]);
-    let after = capture(&mut store, NOW + 1_000, snapshot(&gone, 97.));
-    let inv = store.inventory(ROUTE, &after, NOW + 1_000, &"2".repeat(64)).unwrap();
-    assert!(inv["grants"].as_array().unwrap().is_empty(), "{inv}");
+    let after = capture(&mut store, NOW + 23_000, snapshot(&gone, 0.));
+    let inv = store.inventory(ROUTE, &after, NOW + 23_000, &"2".repeat(64)).unwrap();
+    let weekly = weekly_rows(&inv);
+    assert_eq!(weekly.len(), 1, "{inv}");
+    assert_eq!(weekly[0]["lastUsedAtMs"], NOW + 23_000);
+    assert_eq!(weekly[0]["lastUsedSource"], "seen");
+    assert_eq!(weekly[0]["claimable"], false);
+    assert_eq!(weekly[0]["resetsLeft"], 0);
 
-    let root2 = private_root();
-    let mut store = Store::open(&root2.path().join("claims.sqlite")).unwrap();
-    let (_before, _, attempt) = fixture_attempt(&mut store);
-    let early = capture(&mut store, NOW + 30_000, snapshot(&list(), 97.));
-    let result = store
-        .finish(ROUTE, &attempt, Outcome::Ambiguous, Some(&early), SENT + 61_000, None)
+    let later = capture(&mut store, NOW + 90_000, snapshot(&gone, 0.));
+    let inv = store.inventory(ROUTE, &later, NOW + 90_000, &"3".repeat(64)).unwrap();
+    assert_eq!(weekly_rows(&inv)[0]["lastUsedAtMs"], NOW + 23_000);
+
+    let read_only = store.zai_used_inventory(ROUTE).unwrap();
+    let rows = read_only.as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{read_only}");
+    assert_eq!(rows[0]["lastUsedAtMs"], NOW + 23_000);
+    assert_eq!(rows[0]["lastUsedSource"], "seen");
+}
+
+#[test]
+fn a_seen_pack_use_needs_a_close_expired_free_reading_with_a_weekly_restart() {
+    use aac_status::reset::Store;
+    let scenario = |describe: &str,
+                    listed_weekly: f64,
+                    gone_weekly: f64,
+                    gap: i64,
+                    expiry: Option<i64>,
+                    organization: &str,
+                    expected: Option<&str>| {
+        let root = private_root();
+        let mut store = Store::open(&root.path().join("claims.sqlite")).unwrap();
+        let mut before = snapshot(&list(), listed_weekly);
+        before.grants[0].expires_at_ms = expiry;
+        let listed = capture(&mut store, NOW, before);
+        store.inventory(ROUTE, &listed, NOW, &"1".repeat(64)).unwrap();
+        let mut gone = list();
+        gone["data"]["weekResets"] = json!([]);
+        gone["data"]["organizationId"] = json!(organization);
+        let at = NOW + gap;
+        let after = capture(&mut store, at, snapshot(&gone, gone_weekly));
+        let inv = store.inventory(ROUTE, &after, at, &"2".repeat(64)).unwrap();
+        let line = weekly_rows(&inv)
+            .into_iter()
+            .find(|row| !row["lastUsedAtMs"].is_null())
+            .map(|row| row["lastUsedSource"].as_str().unwrap_or("").to_owned());
+        assert_eq!(line.as_deref(), expected, "{describe}: {inv}");
+    };
+    let future = Some(NOW + 86_400_000);
+    scenario("weekly did not restart", 100., 100., 23_000, future, "org-1", None);
+    scenario("pack expired", 100., 0., 10_000, Some(NOW + 5_000), "org-1", None);
+    scenario(
+        "could not be read for a while",
+        100.,
+        0.,
+        11 * 60_000,
+        future,
+        "org-1",
+        None,
+    );
+    scenario("another identity", 100., 0., 23_000, future, "org-2", None);
+    scenario(
+        "usable to gone with weekly restart",
+        100.,
+        0.,
+        23_000,
+        future,
+        "org-1",
+        Some("seen"),
+    );
+}
+
+fn add_attempt(root: &std::path::Path, key: &str, pack: &str, outcome: &str, later_ms: i64) {
+    let db = rusqlite::Connection::open(root.join("claims.sqlite")).unwrap();
+    let n = db
+        .execute(
+            "INSERT INTO attempts SELECT ?1,account,target,before_json,json_set(grant_json,'$.id',?2),?3,0,created+?4,lock_key,0 FROM attempts ORDER BY rowid LIMIT 1",
+            rusqlite::params![key, pack, outcome, later_ms],
+        )
         .unwrap();
-    assert_eq!(result["outcome"], "claimed-unconfirmed");
-    let after = capture(&mut store, SENT + 62_000, snapshot(&gone, 0.));
-    let inv = store.inventory(ROUTE, &after, SENT + 62_000, &"3".repeat(64)).unwrap();
-    assert!(inv["grants"].as_array().unwrap().is_empty(), "{inv}");
+    assert_eq!(n, 1);
+}
+
+#[test]
+fn only_the_newest_used_line_per_kind_is_kept() {
+    let (root, mut store, _) = claimed_store();
+    for (i, outcome) in [
+        "claimed-unconfirmed",
+        "not-applied",
+        "no-credit",
+        "already-used",
+        "not-sent",
+    ]
+    .iter()
+    .enumerate()
+    {
+        add_attempt(root.path(), &format!("k{i}"), &format!("10{i}"), outcome, 1_000);
+    }
+    for i in 0..5 {
+        add_attempt(
+            root.path(),
+            &format!("ok{i}"),
+            &format!("{}", 2000 + i),
+            "claimed",
+            1_000 + i * 1_000,
+        );
+    }
+    let mut empty = list();
+    empty["data"]["weekResets"] = json!([]);
+    let after = capture(&mut store, SENT + 61_000, snapshot(&empty, 0.));
+    let inv = store.inventory(ROUTE, &after, SENT + 61_000, &"4".repeat(64)).unwrap();
+    let weekly = weekly_rows(&inv);
+    assert_eq!(weekly.len(), 1, "{inv}");
+    assert_eq!(weekly[0]["lastUsedAtMs"], NOW + 5_000);
+    assert_eq!(weekly[0]["lastUsedSource"], "claim");
 }

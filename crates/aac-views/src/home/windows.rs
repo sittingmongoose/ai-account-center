@@ -1172,7 +1172,7 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             && valid_date(w.get("expiresAt"))? == valid_date(w.get("resetAt"))?;
         sub = joined(&[
             if estimated {
-                "Estimated from ledger".into()
+                "Estimate".into()
             } else {
                 String::new()
             },
@@ -1520,7 +1520,7 @@ mod tests {
                     "limit": 200.0,
                     "unit": "USD",
                     "kind": "balance",
-                    "remaining": null,
+                    "remaining": 0.0,
                     "estimated": false,
                     "exhausted": true,
                     "expiresAt": "2027-01-01T00:00:00Z"
@@ -1548,11 +1548,7 @@ mod tests {
         assert_eq!(expiring.value, "$187.50");
         assert_eq!(expiring.unit, "of $200.00 left");
         assert!(expiring.sub.contains("$12.50 used"), "{}", expiring.sub);
-        assert!(
-            expiring.sub.contains("Estimated from ledger"),
-            "{}",
-            expiring.sub
-        );
+        assert!(expiring.sub.contains("Estimate"), "{}", expiring.sub);
         assert!(expiring.sub.contains("Resets "), "{}", expiring.sub);
         assert!(
             !expiring.sub.contains("Expires "),

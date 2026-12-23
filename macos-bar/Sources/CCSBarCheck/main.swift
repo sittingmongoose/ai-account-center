@@ -1338,6 +1338,7 @@ private struct TrayTable: Decodable {
     let text: String
     let unlimitedBeside: Bool?
     let resetBeside: Bool?
+    let estimateBeside: Bool?
   }
 
   struct UsageCase: Decodable {
@@ -1410,9 +1411,14 @@ private func checkSharedTrayTable() throws {
     same("\(entry.name) amounts", amounts.map(\.key).sorted(), entry.amounts.map(\.key).sorted())
     for expected in entry.amounts {
       guard let window = amounts.first(where: { $0.key == expected.key }) else { continue }
-      let beside = (window.amountSub(provider: account.provider) ?? "").components(separatedBy: " · ")
+      let sub = window.amountSub(provider: account.provider) ?? ""
+      let beside = sub.components(separatedBy: " · ")
       same("\(entry.name) \(expected.key)", window.amountValue(provider: account.provider), words.own(expected.text))
       same("\(entry.name) \(expected.key) Unlimited beside", beside.contains("Unlimited"), expected.unlimitedBeside ?? false)
+      same("\(entry.name) \(expected.key) Estimate beside", beside.contains("Estimate"), expected.estimateBeside ?? false)
+      if expected.key == "api_credits" {
+        print("mac tray \(entry.name) api_credits: \(window.amountValue(provider: account.provider)) || \(sub)")
+      }
       if expected.resetBeside == true {
         same("\(entry.name) \(expected.key) reset beside", beside.contains { $0.hasPrefix("Resets ") }, true)
       }
@@ -3220,6 +3226,53 @@ private func checkApiCreditsDetails() throws {
   let aSub = aWin.apiCreditsSub(now: now) ?? "" 
   try expect(!aSub.contains("used") && aSub.contains("Resets ") && !aSub.contains("No expiration"),
     "rolling sub must omit 0 used and No expiration: \(aSub)")
+
+  let estimatedWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "used": 40.26, "limit": 200.0, "remaining": 159.74, "estimated": true,
+    "resetAt": "2027-01-01T00:00:00Z",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let exhaustedWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "used": NSNull(), "limit": 200.0, "remaining": 0.0, "estimated": false, "exhausted": true,
+    "resetAt": "2027-01-01T00:00:00Z",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let unknownWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "resetAt": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let estimatedAcc = try decode("claude", [estimatedWin])
+  let exhaustedAcc = try decode("claude", [exhaustedWin])
+  let unknownAcc = try decode("claude", [unknownWin])
+  guard let eWin = estimatedAcc.visibleWindows.first(where: { $0.key == "api_credits" }),
+        let xWin = exhaustedAcc.visibleWindows.first(where: { $0.key == "api_credits" }),
+        let uWin = unknownAcc.visibleWindows.first(where: { $0.key == "api_credits" }) else {
+    try expect(false, "missing api_credits states")
+    return
+  }
+  let eSub = eWin.apiCreditsSub(now: now) ?? ""
+  let xSub = xWin.apiCreditsSub(now: now) ?? ""
+  let uSub = uWin.apiCreditsSub(now: now) ?? ""
+  try expect(eWin.apiCreditsValue == "$159.74 of $200 left" && eSub.contains("Estimate"),
+    "estimated credits: \(eWin.apiCreditsValue) || \(eSub)")
+  try expect(xWin.apiCreditsValue == "Exhausted" && !xSub.contains("$0") && !xSub.contains("Estimate"),
+    "exhausted credits: \(xWin.apiCreditsValue) || \(xSub)")
+  try expect(uWin.apiCreditsValue == "Not reported",
+    "unknown credits: \(uWin.apiCreditsValue) || \(uSub)")
+  let legacyWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "used": NSNull(), "limit": 200.0, "remaining": 0.0, "resetAt": "2027-01-01T00:00:00Z",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let legacyAcc = try decode("claude", [legacyWin])
+  let legacy = legacyAcc.visibleWindows.first(where: { $0.key == "api_credits" })
+  try expect(legacy?.apiCreditsValue == "$0 of $200 left",
+    "legacy tray form reads used up: \(legacy?.apiCreditsValue ?? "missing")")
+  print("mac api credits estimated: \(eWin.apiCreditsValue) || \(eSub)")
+  print("mac api credits exhausted: \(xWin.apiCreditsValue) || \(xSub)")
+  print("mac api credits unknown: \(uWin.apiCreditsValue) || \(uSub)")
 }
 
 private func checkDynamicClaudeWindows() throws {

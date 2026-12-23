@@ -117,6 +117,52 @@ fn public(s: &Snapshot, g: &Grant, key: &str, now: i64) -> Value {
     let words = if known { None } else { g.words.as_deref() };
     json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":label,"refillsText":text,"providerWords":words,"resetsLeft":g.left,"expiresAtMs":g.expires_at_ms,"claimable":blocked(s,g,now).is_none(),"claimBlockedReason":blocked(s,g,now)})
 }
+fn public_used(g: &Grant, key: &str, at: i64, source: &str) -> Value {
+    let kind = rules("zai").and_then(|r| r.kind(g));
+    let (label, text) = kind.unwrap_or(("Other reset", "AAC does not know what this refills yet."));
+    let known = kind.is_some();
+    let words = if known { None } else { g.words.as_deref() };
+    json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":label,"refillsText":text,"providerWords":words,"resetsLeft":0,"expiresAtMs":Value::Null,"lastUsedAtMs":at,"lastUsedSource":source,"claimable":false,"claimBlockedReason":"grant-unavailable"})
+}
+fn used_row_kind(row: &Value, now: i64) -> Option<String> {
+    if row["resetsLeft"].as_u64()? != 0 || row["expiresAtMs"].as_i64().is_some_and(|expires| expires <= now) {
+        return None;
+    }
+    let kind = row["kind"].as_str()?;
+    if kind == "unknown" {
+        let words = row["providerWords"]
+            .as_str()
+            .filter(|words| !words.is_empty())
+            .or_else(|| row["label"].as_str())
+            .unwrap_or("");
+        Some(format!("unknown:{words}"))
+    } else {
+        Some(kind.to_owned())
+    }
+}
+fn collapse_used_rows(rows: Vec<Value>, now: i64) -> Vec<Value> {
+    let mut best: std::collections::HashMap<String, (usize, i64, bool)> = std::collections::HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(kind) = used_row_kind(row, now) else {
+            continue;
+        };
+        let at = row["lastUsedAtMs"].as_i64().unwrap_or(i64::MIN);
+        let claim = row["lastUsedSource"].as_str() == Some("claim");
+        let replace = best
+            .get(&kind)
+            .is_none_or(|(_, best_at, best_claim)| (at, claim) > (*best_at, *best_claim));
+        if replace {
+            best.insert(kind, (index, at, claim));
+        }
+    }
+    rows.into_iter()
+        .enumerate()
+        .filter(|(index, row)| {
+            used_row_kind(row, now).is_none_or(|kind| best.get(&kind).is_some_and(|best| best.0 == *index))
+        })
+        .map(|(_, row)| row)
+        .collect()
+}
 fn verification_keys(g: &Grant) -> impl Iterator<Item = &str> {
     let weekly_giveback = (g.kind == "fable" && !g.clears.iter().any(|k| k == "seven_day")).then_some("seven_day");
     g.clears.iter().map(String::as_str).chain(weekly_giveback)
@@ -523,6 +569,8 @@ impl Store {
         Ok(())
     }
 
+    const ZAI_OBSERVATION_GAP_MS: i64 = 10 * 60_000;
+
     pub fn inventory(&mut self, account: &str, s: &Snapshot, now: i64, entropy: &str) -> Result<Value> {
         if !opaque(entropy) {
             return Err("entropy");
@@ -571,11 +619,32 @@ impl Store {
             "UPDATE route_capture_bindings SET account_changed=0 WHERE account=?",
             [account],
         ))?;
-        let used = if s.identity.provider == "zai" {
+        let claimed = if s.identity.provider == "zai" {
             Self::claimed_zai_grants(&tx, &canonical)?
         } else {
             Vec::new()
         };
+        let observed: Vec<(Grant, i64)> = if s.identity.provider == "zai" {
+            let mut history = Self::saved_zai_snapshots(&tx, &canonical)?;
+            history.retain(|saved| saved.observed_at_ms < s.observed_at_ms);
+            history.push(s.clone());
+            history.sort_by_key(|saved| saved.observed_at_ms);
+            Self::observed_zai_uses(&history)
+                .into_iter()
+                .filter(|(gone, at, previous_at)| {
+                    !claimed.iter().any(|(grant, claimed_at)| {
+                        claimed_at >= previous_at && claimed_at <= at && grant.id.is_some() && grant.id == gone.id
+                    })
+                })
+                .map(|(grant, at, _)| (grant, at))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let claim_used: Vec<(Grant, i64, &'static str)> =
+            claimed.into_iter().map(|(grant, at)| (grant, at, "claim")).collect();
+        let observed_used: Vec<(Grant, i64, &'static str)> =
+            observed.into_iter().map(|(grant, at)| (grant, at, "seen")).collect();
         let mut rows = vec![];
         for (i, g) in s.grants.iter().enumerate() {
             let key = hash(&format!("{entropy}:{i}"));
@@ -586,13 +655,22 @@ impl Store {
             let mut row = public(s, g, &key, now);
             if (g.left == 0 || !g.usable)
                 && let Some(id) = &g.id
-                && let Some((_, at)) = used.iter().find(|(u, _)| u.id.as_ref() == Some(id))
             {
-                row["lastUsedAtMs"] = json!(*at);
+                if let Some((_, at, source)) = claim_used.iter().find(|(grant, _, _)| grant.id.as_ref() == Some(id)) {
+                    row["lastUsedAtMs"] = json!(*at);
+                    row["lastUsedSource"] = json!(*source);
+                } else if let Some((_, at, source)) = observed_used
+                    .iter()
+                    .filter(|(grant, _, _)| grant.id.as_ref() == Some(id))
+                    .max_by_key(|(_, at, _)| *at)
+                {
+                    row["lastUsedAtMs"] = json!(*at);
+                    row["lastUsedSource"] = json!(*source);
+                }
             }
             rows.push(row);
         }
-        for (extra, (used_grant, at)) in used.iter().enumerate() {
+        for (extra, (used_grant, at, source)) in claim_used.iter().chain(observed_used.iter()).enumerate() {
             if used_grant.id.is_none() || s.grants.iter().any(|listed| listed.id == used_grant.id) {
                 continue;
             }
@@ -603,8 +681,10 @@ impl Store {
             grant.expires_at_ms = None;
             let mut row = public(s, &grant, &key, now);
             row["lastUsedAtMs"] = json!(*at);
+            row["lastUsedSource"] = json!(*source);
             rows.push(row);
         }
+        let rows = collapse_used_rows(rows, now);
         let mut response = Self::with_evidence(
             &tx,
             &canonical,
@@ -633,8 +713,103 @@ impl Store {
         }
         let mut out: Vec<(Grant, i64)> = claimed.into_values().collect();
         out.sort_by_key(|a| std::cmp::Reverse(a.1));
-        out.truncate(64);
         Ok(out)
+    }
+    fn saved_zai_snapshots(db: &Connection, canonical: &str) -> Result<Vec<Snapshot>> {
+        let mut stmt = sql(db.prepare(
+            "SELECT snapshot FROM targets WHERE account IN (SELECT account FROM aliases WHERE lock_key=?) ORDER BY rowid ASC",
+        ))?;
+        let rows = sql(stmt.query_map([canonical], |r| r.get::<_, String>(0)))?;
+        let mut by_time = std::collections::BTreeMap::<i64, Snapshot>::new();
+        for row in rows {
+            let snapshot = sql(row)?;
+            let Ok(snapshot) = serde_json::from_str::<Snapshot>(&snapshot) else {
+                continue;
+            };
+            if snapshot.identity.provider == "zai" && Self::canonical(&snapshot)? == canonical {
+                by_time.insert(snapshot.observed_at_ms, snapshot);
+            }
+        }
+        Ok(by_time.into_values().collect())
+    }
+    fn observed_zai_uses(history: &[Snapshot]) -> Vec<(Grant, i64, i64)> {
+        let mut used = Vec::new();
+        for pair in history.windows(2) {
+            let (previous, current) = (&pair[0], &pair[1]);
+            if current.observed_at_ms <= previous.observed_at_ms
+                || current.observed_at_ms - previous.observed_at_ms > Self::ZAI_OBSERVATION_GAP_MS
+                || previous.windows.keys().ne(current.windows.keys())
+            {
+                continue;
+            }
+            let (Some(before_week), Some(after_week)) = (
+                previous.windows.get("seven_day").copied(),
+                current.windows.get("seven_day").copied(),
+            ) else {
+                continue;
+            };
+            if before_week <= 0.0 || after_week >= before_week {
+                continue;
+            }
+            if let (Some(before_reset), Some(after_reset)) = (previous.weekly_reset_at_ms, current.weekly_reset_at_ms)
+                && after_reset < before_reset
+            {
+                continue;
+            }
+            for grant in &previous.grants {
+                if grant.kind != "weekly"
+                    || !grant.usable
+                    || grant.left == 0
+                    || grant
+                        .expires_at_ms
+                        .is_some_and(|expires| expires <= current.observed_at_ms)
+                {
+                    continue;
+                }
+                let still_usable = current
+                    .grants
+                    .iter()
+                    .any(|listed| listed.id.is_some() && listed.id == grant.id && listed.usable && listed.left > 0);
+                if !still_usable {
+                    used.push((grant.clone(), current.observed_at_ms, previous.observed_at_ms));
+                }
+            }
+        }
+        used
+    }
+    pub fn zai_used_inventory(&self, account: &str) -> Result<Value> {
+        let tx = sql(self.db.unchecked_transaction())?;
+        let Some(canonical) = Self::account_canonical_from(&tx, account)? else {
+            sql(tx.commit())?;
+            return Ok(json!([]));
+        };
+        let claimed = Self::claimed_zai_grants(&tx, &canonical)?;
+        let history = Self::saved_zai_snapshots(&tx, &canonical)?;
+        let observed: Vec<(Grant, i64)> = Self::observed_zai_uses(&history)
+            .into_iter()
+            .filter(|(gone, at, previous_at)| {
+                !claimed.iter().any(|(grant, claimed_at)| {
+                    claimed_at >= previous_at && claimed_at <= at && grant.id.is_some() && grant.id == gone.id
+                })
+            })
+            .map(|(grant, at, _)| (grant, at))
+            .collect();
+        let mut rows = Vec::new();
+        for (index, (grant, at, source)) in claimed
+            .iter()
+            .map(|(grant, at)| (grant, *at, "claim"))
+            .chain(observed.iter().map(|(grant, at)| (grant, *at, "seen")))
+            .enumerate()
+        {
+            if grant.id.is_none() {
+                continue;
+            }
+            let key = hash(&format!("used:{canonical}:{at}:{index}"));
+            rows.push(public_used(grant, &key, at, source));
+        }
+        let rows = collapse_used_rows(rows, i64::MAX);
+        sql(tx.commit())?;
+        Ok(json!(rows))
     }
     fn canonical(s: &Snapshot) -> Result<String> {
         Self::canonical_identity(&s.identity)

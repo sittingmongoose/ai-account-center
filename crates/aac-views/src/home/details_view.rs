@@ -709,7 +709,7 @@ mod tests {
                     "email": "owner@example.test",
                     "status": "ok",
                     "windows": [
-                        {"key": "api_credits", "label": "API credits", "usedPercent": null, "remainingPercent": null, "resetAt": "2027-01-01T00:00:00Z", "windowMinutes": null, "used": null, "limit": 200.0, "unit": "USD", "kind": "balance", "remaining": null, "estimated": false, "exhausted": true, "expiresAt": "2027-01-01T00:00:00Z"}
+                        {"key": "api_credits", "label": "API credits", "usedPercent": null, "remainingPercent": null, "resetAt": "2027-01-01T00:00:00Z", "windowMinutes": null, "used": null, "limit": 200.0, "unit": "USD", "kind": "balance", "remaining": 0.0, "estimated": false, "exhausted": true, "expiresAt": "2027-01-01T00:00:00Z"}
                     ]
                 }
             ]
@@ -732,7 +732,7 @@ mod tests {
             panic!("missing estimated api_credits balance");
         };
         assert_eq!(bal.value, "$159.74");
-        assert!(bal.sub.contains("Estimated from ledger"), "{}", bal.sub);
+        assert!(bal.sub.contains("Estimate"), "{}", bal.sub);
         let Ok(exhausted) = details(
             &cx(),
             &context(),

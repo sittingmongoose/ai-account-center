@@ -554,7 +554,7 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
             Some(round2(used_usd))
         };
         let remaining_out = if exhausted {
-            None
+            Some(0.0)
         } else {
             remaining_usd.map(round2)
         };
@@ -1026,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_reported_window_wins_and_exhaustion_leaves_remaining_unknown() {
+    fn provider_reported_window_wins_and_exhaustion_reads_used_up() {
         let dir = tempdir().ok();
         let Some(dir) = dir else {
             panic!("tempdir failed");
@@ -1119,7 +1119,7 @@ mod tests {
                 "limit": 200.0,
                 "unit": "USD",
                 "kind": "balance",
-                "remaining": null,
+                "remaining": 0.0,
                 "estimated": false,
                 "exhausted": true,
                 "expiresAt": "2027-01-01T00:00:00Z"
