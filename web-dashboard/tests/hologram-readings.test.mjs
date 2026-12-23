@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { validSpatial } from '../hologram/catalog.js';
 import { createReadings } from '../hologram/readings.js';
+import { Part, pageStandIn } from './fixtures/page-parts.mjs';
 
 const recorded = JSON.parse(readFileSync(
   new URL('../../tests/spec/views/analytics/cases.json', import.meta.url), 'utf8',
@@ -45,25 +46,25 @@ function historyChart(focus) {
   };
 }
 
-function panel(options={}) {
+function panel(t, options={}) {
+  pageStandIn(t);
   const fields = [
-    'fresh', 'range', 'provider', 'measure', 'split', 'cache', 'focus', 'compare', 'exhibit',
-    'before', 'after', 'position', 'item', 'prev', 'next', 'replay', 'empty', 'count', 'state',
-    'dot', 'value', 'fullLabel', 'fullValue', 'fullNote', 'exhibitNote', 'more', 'account',
-    'fullPage', 'inspect',
+    'fresh', 'stale', 'range', 'provider', 'measure', 'split', 'cache', 'focus', 'compare', 'before', 'after',
+    'chartOpen', 'chartName', 'chartCount', 'readingOpen', 'replay', 'empty', 'name', 'origin', 'state', 'dot', 'value',
+    'fullLabel', 'fullValue', 'fullNote', 'exhibitNote', 'note', 'account', 'inspect', 'list', 'facets', 'about',
+    'chartList', 'looks', 'look',
   ];
-  const ui = Object.fromEntries(fields.map(name => [name, {
-    parentElement: {}, style: { setProperty() {} }, setAttribute(name, value) { this[name] = value; },
-  }]));
-  ui.fresh.classList = { toggle(name, on) { this[name] = on; } };
-  ui.more.querySelector = () => ({});
+  const ui = Object.fromEntries(fields.map(name => [name, new Part()]));
+  for (const name of ['range', 'provider', 'measure']) new Part('label').append(ui[name]);
   function choose(control, value, options) {
     if (options) control.options = options;
     control.value = value;
   }
   const actions = [];
   let current;
-  const chart = createReadings('analytics', { ui, choose, amount: text => { ui.value.textContent = text; } }, {
+  const chart = createReadings('analytics', {
+    ui, choose, amount: text => { ui.value.textContent = text; }, word: (control, caption) => { control.caption = caption; },
+  }, {
     render(exhibit, id, reason, direction) {
       current = { exhibit, id, reason, direction };
     },
@@ -79,8 +80,19 @@ function panel(options={}) {
       control.value = value;
       control.onchange();
     },
+    pick(list, name) {
+      const row = rowsOf(list).find(row => row.name === name);
+      assert.ok(row, name + ' is in the list');
+      row.button.click();
+      assert.equal(rowsOf(list).find(row => row.name === name).chosen, true, name + ' is marked');
+    },
   };
 }
+
+const rowsOf = list => list.children.filter(part => part.className === 'hx-row').map(button => ({
+  button, name: button.children[1].nodes.filter(node => typeof node === 'string').join(''), value: button.children[2].textContent, chosen: button.getAttribute('aria-current') === 'true',
+}));
+const pressed = box => box.children.map(button => [button.textContent, button.getAttribute('aria-pressed') === 'true']);
 
 function lanes(id) {
   const daily = id === 'daily';
@@ -93,10 +105,10 @@ function lanes(id) {
   };
 }
 
-test('preparing live values keeps the old readout intact and accepts only the latest response',async()=>{
+test('preparing live values keeps the old readout intact and accepts only the latest response',async t=>{
   const waiting=[];
   const abort=new AbortController();
-  const {chart,ui,update,current}=panel({signal:abort.signal,prepare:()=>new Promise(resolve=>waiting.push(resolve))});
+  const {chart,ui,update,current}=panel(t,{signal:abort.signal,prepare:()=>new Promise(resolve=>waiting.push(resolve))});
   const snapshot=n=>{
     const series=lanes('daily');
     for (const row of series.items) {
@@ -140,23 +152,29 @@ test('preparing live values keeps the old readout intact and accepts only the la
   assert.equal(ui.fullValue.textContent,'42');
 });
 
-test('daily and ribbon readings distinguish series with identical times in both labels', () => {
-  const { ui, chart, update } = panel();
+test('daily and ribbon readings distinguish series with identical times in the list and in the title', t => {
+  const { ui, chart, current, update } = panel(t);
   update(numeric(initial, lanes('daily'), lanes('trend')));
   for (const id of ['daily', 'trend']) {
-    assert.equal(ui.exhibit.value, id);
-    assert.deepEqual(ui.item.options, [
-      [id + '-0', 'Claude · Nov 24'], [id + '-1', 'Codex · Nov 24'],
-    ]);
+    assert.equal(current().exhibit.id, id);
+    assert.deepEqual(pressed(ui.facets), [['Claude', true], ['Codex', false]]);
+    assert.deepEqual(rowsOf(ui.list).map(({ name, value, chosen }) => [name, value, chosen]), [['Nov 24', '1', true]]);
+    assert.equal(ui.fullLabel.textContent, 'Claude · Nov 24');
+    ui.facets.children[1].click();
+    assert.equal(current().id, id + '-1');
+    assert.deepEqual(pressed(ui.facets), [['Claude', false], ['Codex', true]]);
+    assert.deepEqual(rowsOf(ui.list).map(({ name, value, chosen }) => [name, value, chosen]), [['Nov 24', '2', true]]);
+    assert.equal(ui.fullLabel.textContent, 'Codex · Nov 24');
+    chart.step(1);
     assert.equal(ui.fullLabel.textContent, 'Claude · Nov 24');
     chart.step(1);
-    assert.equal(ui.fullLabel.textContent, 'Codex · Nov 24');
     chart.travel(1);
   }
 });
 
-test('step wraps and travel remembers stable reading IDs through reordered refreshes', () => {
-  const { chart, current, ui, update } = panel();
+test('step wraps and travel remembers stable reading IDs through reordered refreshes', t => {
+  const { chart, current, ui, update } = panel(t);
+  const marked = () => rowsOf(ui.list).filter(row => row.chosen).map(row => row.value);
   const quota = meterChart(initial);
   const daily = lanes('daily');
   update(numeric(initial, quota, daily));
@@ -170,7 +188,7 @@ test('step wraps and travel remembers stable reading IDs through reordered refre
   assert.equal(current().id, quota.items[0].id);
   const chosen = quota.items[3];
   chart.select(chosen.id);
-  assert.equal(ui.item.value, chosen.id);
+  assert.deepEqual(marked(), [chosen.text]);
   chart.travel(1);
   assert.equal(current().exhibit.id, 'quota-skyline');
   assert.equal(current().id, chosen.id);
@@ -192,20 +210,24 @@ test('step wraps and travel remembers stable reading IDs through reordered refre
   assert.equal(current().exhibit.id, 'quota');
   assert.equal(current().id, chosen.id);
   assert.equal(ui.value.textContent, '0%');
+  assert.deepEqual(marked(), ['0%']);
   chart.travel(-1);
   assert.equal(current().id, 'daily-1');
   chart.travel(-1);
-  assert.equal(ui.exhibit.value, ui.exhibit.options.at(-1)[0]);
+  const [, place, total] = ui.chartCount.textContent.match(/^(\d+) of (\d+)$/);
+  assert.equal(place, total);
+  assert.equal(rowsOf(ui.chartList).at(-1).chosen, true);
   chart.travel(1);
   assert.equal(current().id, 'daily-1');
 });
 
-test('quota detail selection follows the account when its position, label and reading change', () => {
-  const { update, current, change, ui, actions } = panel();
+test('quota detail selection follows the account when its position, label and reading change', t => {
+  const { update, current, pick, ui, actions } = panel(t);
   update(initial);
-  change(ui.exhibit, 'info-quota');
+  pick(ui.chartList, 'Quota and next reset');
   const reading = current().exhibit.items.find(item => item.accountId === account);
-  change(ui.item, reading.id);
+  pick(ui.list, reading.label.split(' · ').slice(1).join(' · '));
+  assert.equal(current().id, reading.id);
   const quota = structuredClone(initial.quota);
   quota.groups.reverse();
   const row = rows({ quota }).find(row => row.id === account);
@@ -218,8 +240,8 @@ test('quota detail selection follows the account when its position, label and re
   assert.deepEqual(actions, [['analytics-focus', account]]);
 });
 
-test('cached overage displays both states in the short and expanded reading', () => {
-  const { ui, update } = panel();
+test('cached overage displays both states in the short and expanded reading', t => {
+  const { ui, update } = panel(t);
   const quota = meterChart(initial);
   quota.max = 123;
   Object.assign(quota.items[0], { state: 'over', cached: true, value: 123, text: '123%' });
@@ -229,8 +251,8 @@ test('cached overage displays both states in the short and expanded reading', ()
   assert.equal(ui.fullNote.textContent, 'Cached · Over limit');
 });
 
-test('filters show the accepted scope through a failed request and an old response', () => {
-  const { ui, chart, actions, current, update, change } = panel();
+test('filters show the accepted scope through a failed request and an old response', t => {
+  const { ui, chart, actions, current, update, change } = panel(t);
   const data = numeric(initial, { id: 'models', label: 'Models', unit: 'USD', kind: 'stack',
     max: 1, items: [{ id: 'model', label: 'Model', value: 1, text: '$1', state: 'measured' }] });
   update(data);
@@ -251,6 +273,7 @@ test('filters show the accepted scope through a failed request and an old respon
     chart.health('', '{"error":"Range unavailable"}', '');
     assert.match(ui.fresh.textContent, /Range unavailable/);
     assert.equal(ui.fresh.classList['hx-warn'], true);
+    assert.equal(ui.stale.textContent, 'Range unavailable');
     assert.deepEqual(controls(), accepted);
   }
   change(ui.range, '24h');
@@ -262,6 +285,7 @@ test('filters show the accepted scope through a failed request and an old respon
   assert.equal(current().reason, 'filter');
   assert.deepEqual(controls(), ['24h', 'claude', 'cost']);
   assert.equal(ui.fresh.classList['hx-warn'], false);
+  assert.equal(ui.stale.textContent, '');
 });
 
 function quotaView(open) {
@@ -280,15 +304,18 @@ function quotaView(open) {
 const closed = quotaView(false);
 const focused = quotaView(true);
 
+const listed = { quota: 'Quota', 'info-quota': 'Quota and next reset' };
+
 function requestHistory(controls, data, chartId, action) {
-  const { update, change, ui, chart, current, actions } = controls;
+  const { update, pick, ui, chart, current, actions } = controls;
   update(data);
-  change(ui.exhibit, chartId);
+  pick(ui.chartList, listed[chartId]);
+  assert.equal(current().exhibit.id, chartId);
   const reading = current().exhibit.items.find(item => item.accountId === account);
   chart.select(reading.id);
   assert.equal(ui.focus.hidden, false);
   assert.equal(ui.compare.hidden, action === 'focus');
-  assert.equal(ui[action].textContent, action === 'focus' ? 'Focus account' : 'Compare');
+  assert.equal(ui[action].caption, action === 'focus' ? 'Account history' : 'Compare');
   ui[action].onclick();
   assert.deepEqual(actions, [['analytics-' + action, account]]);
   return reading.id;
@@ -298,8 +325,8 @@ for (const action of ['focus', 'compare']) {
   for (const [source, destination] of [
     ['text', 'numeric'], ['numeric', 'text'], ['text', 'text'], ['numeric', 'numeric'],
   ]) {
-    test(`${action} follows the requested account after an unrelated refresh (${source} to ${destination})`, () => {
-      const controls = panel();
+    test(`${action} follows the requested account after an unrelated refresh (${source} to ${destination})`, t => {
+      const controls = panel(t);
       const { current, update, ui } = controls;
       const pending = action === 'focus' ? closed : focused;
       const chartId = source === 'numeric' ? 'quota' : 'info-quota';
@@ -323,9 +350,9 @@ for (const action of ['focus', 'compare']) {
   }
 }
 
-test('quota details reach numeric history and fall back to stops when its ribbon is absent', () => {
+test('quota details reach numeric history and fall back to stops when its ribbon is absent', t => {
   for (const withRibbon of [true, false]) {
-    const controls = panel();
+    const controls = panel(t);
     requestHistory(controls, numeric(focused, meterChart(focused)), 'info-quota', 'compare');
     const history = historyChart(comparison);
     const charts = withRibbon ? [meterChart(opened), history] : [meterChart(opened)];
@@ -337,13 +364,13 @@ test('quota details reach numeric history and fall back to stops when its ribbon
   }
 });
 
-test('stop comparison waits for the account history without the comparison overlay', () => {
-  const { update, change, current, ui, actions, chart } = panel();
+test('stop comparison waits for the account history without the comparison overlay', t => {
+  const { update, pick, current, ui, actions, chart } = panel(t);
   update(opened);
-  change(ui.exhibit, 'info-quota');
+  pick(ui.chartList, 'Quota and next reset');
   chart.select(current().exhibit.items.find(item => item.accountId === account).id);
   assert.equal(ui.compare.hidden, false);
-  assert.equal(ui.compare.textContent, 'Stop comparison');
+  assert.equal(ui.compare.caption, 'Stop comparing');
   ui.compare.onclick();
   assert.deepEqual(actions, [['analytics-compare', account]]);
   update(opened);
@@ -354,13 +381,14 @@ test('stop comparison waits for the account history without the comparison overl
   assert.ok(!ui.value.textContent.includes(comparison.stops[0].rows[1].name));
 });
 
-test('a failed history request or manual chart change cancels a late jump', () => {
-  for (const cancel of ['error', 'travel']) {
-    const controls = panel();
+test('a failed history request or manual chart change cancels a late jump', t => {
+  for (const cancel of ['error', 'travel', 'list']) {
+    const controls = panel(t);
     const { chart, current, update } = controls;
     requestHistory(controls, closed, 'info-quota', 'focus');
     if (cancel === 'error') chart.health('', '{"error":"History failed"}', '');
-    else chart.travel(1);
+    else if (cancel === 'travel') chart.travel(1);
+    else controls.pick(controls.ui.chartList, 'Usage totals');
     const chosen = current().exhibit.id;
     update(opened);
     assert.equal(current().exhibit.id, chosen);
@@ -369,8 +397,8 @@ test('a failed history request or manual chart change cancels a late jump', () =
 });
 
 for (const action of ['focus', 'compare']) {
-  test(action + ' preserves the selected account and open history through changes in spatial availability', () => {
-    const controls = panel();
+  test(action + ' preserves the selected account and open history through changes in spatial availability', t => {
+    const controls = panel(t);
     const { current, update } = controls;
     const pending = action === 'focus' ? closed : focused;
     requestHistory(controls, numeric(pending, meterChart(pending)), 'quota', action);

@@ -347,7 +347,7 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
   await click(t, 'done');
   await click(t, 'track');
   await t.until('A trusted native pose reaches the display', () =>
-    document.querySelector('.hx [data-ui=notice]').textContent === 'ARKit · tracking', null, { timeout: 4500, hard: true });
+    document.querySelector('.hx [data-ui=notice]').textContent === 'Following your head', null, { timeout: 4500, hard: true });
   await gesture(t, 'pair', 0.5, 0.5, 0.15);
   for (let i = 0; i < 7; i++) {
     await t.page.waitForTimeout(68);

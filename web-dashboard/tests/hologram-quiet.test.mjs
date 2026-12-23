@@ -22,14 +22,14 @@ class Dialog extends EventTarget {
 
 function stage(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const dialog = new Dialog(), ui = { wake: Object.assign(new EventTarget(), { hidden: true }) }, page = new AbortController();
+  const dialog = new Dialog(), ui = { wake: Object.assign(new EventTarget(), { hidden: true }), notice: { hidden: false } }, page = new AbortController();
   const state = { allowed: true }, front = [];
   const quiet = quietControls({ dialog, ui }, () => state.allowed, () => front.push(quiet.alone ? 'scene' : 'page'), page.signal);
   const send = (type, pointerId = 1, pointerType = 'touch') =>
     dialog.dispatchEvent(Object.assign(new Event(type), { pointerId, pointerType }));
   const wait = ms => t.mock.timers.tick(ms);
   const view = () => ({ hidden: dialog.dataset.quiet === 'true', guarded: !ui.wake.hidden });
-  return { dialog, front, page, quiet, send, state, view, wait, wake: ui.wake };
+  return { dialog, front, page, quiet, send, state, view, wait, wake: ui.wake, notice: ui.notice };
 }
 
 const settled = () => new Promise(setImmediate);
@@ -45,6 +45,21 @@ test('the controls rest after the same time as in the Landscapes demo', t => {
   assert.deepEqual(view(), shown);
   wait(1);
   assert.deepEqual(view(), resting);
+});
+
+test('what was said leaves with the controls, not before, and a touch does not repeat it', async t => {
+  const { dialog, notice, quiet, send, wait } = stage(t), fade = Promise.withResolvers();
+  dialog.fades = [fade.promise];
+  quiet.update();
+  wait(rest);
+  await settled();
+  assert.equal(notice.hidden, false);
+  fade.resolve();
+  await settled();
+  assert.equal(notice.hidden, true);
+  send('pointerdown');
+  send('pointerup');
+  assert.equal(notice.hidden, true);
 });
 
 test('the touch that wakes the controls cannot reach the scene or a button, and the next one can', t => {

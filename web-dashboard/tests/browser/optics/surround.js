@@ -150,7 +150,7 @@ export function sceneProbe(kind) {
   globalThis.aacNativeHinge.nativeScale=3;
   const viewport=canvas.parentElement;
   viewport.style.position='relative';
-  viewport.insertAdjacentHTML('beforeend','<div class="hx-title" style="position:absolute;top:0;height:11.6854%"></div><div class="hx-dock" style="position:absolute;top:84.0449%;height:1px"></div>');
+  viewport.insertAdjacentHTML('beforeend','<div class="hx-top" style="position:absolute;top:0;height:11.6854%"></div><div class="hx-dock" style="position:absolute;top:84.0449%;height:1px"></div>');
   const view={...base,angle:125,bendRadius:3.1*360/(55*Math.PI),contactShading:true,paneShadows:true,closeupBase:true,gentle:true};
   let shot;
   const draw=(eye,inspect,flat=false,time=clock,delta=500)=>{

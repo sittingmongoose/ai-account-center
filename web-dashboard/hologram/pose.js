@@ -55,13 +55,13 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
       }
       return;
     }
-    if (detail.status && !tracking) onStatus('ARKit · centering');
+    if (detail.status && !tracking) onStatus('Finding the middle');
     if (typeof detail.valid !== 'boolean') return;
     const valid = detail.valid && [ageMs, sentAt, x, y, z].every(Number.isFinite) && ageMs >= 0 && age < 420;
     const now = performance.now();
     if (valid) {
       lastFace = now - age;
-      if (!tracking && lastHint !== 'tracking') onStatus('ARKit · tracking');
+      if (!tracking && lastHint !== 'tracking') onStatus('Following your head');
       lastHint = 'tracking';
       lostAt = undefined;
     } else {
@@ -101,7 +101,7 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
       lastHint = lostAt = undefined;
       lastFace = -Infinity;
       lastHand = -Infinity;
-      onStatus('ARKit · centering');
+      onStatus('Finding the middle');
       revision++;
       send('recenter', false, centerSide);
     },

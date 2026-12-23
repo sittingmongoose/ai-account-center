@@ -16,8 +16,10 @@ const controls = { ...glass, top: 147, bottom: 738 };
 function page(controlsFade) {
   const dialog = {
     dataset: { kind: 'beams' },
-    querySelector: name => name === '.hx-title' ? { getBoundingClientRect: () => ({ bottom: controls.top }) } : null,
-    querySelectorAll: () => [{ getBoundingClientRect: () => ({ top: controls.bottom, height: 205 }) }],
+    querySelector: name => ({
+      '.hx-top': { getBoundingClientRect: () => ({ bottom: controls.top }) },
+      '.hx-dock': { getBoundingClientRect: () => ({ top: controls.bottom, height: 205 }) },
+    })[name] ?? null,
   };
   return layoutBounds({ parentElement: dialog, getBoundingClientRect: () => ({ ...glass, top: 0 }) }, controlsFade);
 }

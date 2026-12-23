@@ -34,7 +34,7 @@ export function marginView(kind) {
   const {stage,gl}=page;
   const mount=gl.canvas.parentElement;
   mount.style.position='relative';
-  mount.insertAdjacentHTML('beforeend','<div class="hx-title" style="position:absolute;top:0;height:104px"></div><div class="hx-dock" style="position:absolute;top:748px;height:1px"></div>');
+  mount.insertAdjacentHTML('beforeend','<div class="hx-top" style="position:absolute;top:0;height:104px"></div><div class="hx-dock" style="position:absolute;top:748px;height:1px"></div>');
   function render(close,visible,delta=0,seat=poses[Number(close)]) {
     shown=visible;
     draws=0;

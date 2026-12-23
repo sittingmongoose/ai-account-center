@@ -1,26 +1,16 @@
-import { catalogue, historyId } from './catalog.js';
+import { aged, catalogue, historyId } from './catalog.js';
 import { pigment } from './layout.js';
-import { hourInterval, compareWindows, acceptedShares } from './guides.js';
+import { compareWindows, acceptedShares } from './guides.js';
+import { chartList, condition, inked, lettered, plate, readingList, readingTitle } from './listing.js';
 
 const join = (...parts) => parts.filter(Boolean).join(' · ');
 const decode = raw => raw ? JSON.parse(raw) : {};
-const caption = {
-  measured: '', partial: 'Partial', projected: 'Projected', cached: 'Cached',
-  over: 'Over limit', unavailable: 'Unavailable',
-};
 
-export function readingTitle(chart, item) {
-  if (!item) return chart?.label || '';
-  if (chart.kind === 'heat') return hourInterval(item);
-  if (chart.id === 'donut') return join(item.label,item.share);
-  return chart.id === 'daily' || chart.kind === 'ribbon' ? join(item.series, item.label) : item.label;
-}
-
-function tintIndex(chart, item, index) {
+function tintIndex(chart, item) {
   if (chart.id === 'daily') return item.row;
   if (chart.kind === 'heat') return 0;
   if (chart.kind === 'ribbon') return [...new Set(chart.items.map(i => i.series))].indexOf(item.series);
-  return index;
+  return chart.items.indexOf(item);
 }
 
 export function heatPeak(chart) {
@@ -51,21 +41,28 @@ function forAccount(exhibits, account) {
   return exhibits.find(e => e.id === id && e.items.length);
 }
 
-export function createReadings(page, panel, { render, action, inspect, detail, dark, prepare, signal }) {
-  const { ui, choose, amount } = panel;
+export function createReadings(page, panel, { render, action, inspect, dark, prepare, signal }) {
+  const { ui, choose, amount, word } = panel;
   const analytics = page === 'analytics';
   let exhibits = [], view = {}, chart, item, fresh, load, head, scope;
   let pendingFocus, revision=0;
   const selected = new Map();
   let first = true;
+  const tint = i => pigment(i, tintIndex(chart, i), dark(), chart.kind);
+  const lists = { charts: chartList(ui, turnTo), readings: readingList(ui, { tint, select }) };
 
   function status() {
     const title = head?.date || view.usage?.head?.date;
     const range = join(title, view.usage?.picker?.label);
     const state = load?.error || fresh?.note || (load?.loading && 'Updating') || head?.updateNote
       || (view.usage?.cached && 'Cached') || view.usage?.statusNote;
-    ui.fresh.textContent = analytics ? join(range, state) : load || join(fresh?.statusLead, fresh?.statusStrong, fresh?.statusMore);
-    ui.fresh.classList.toggle('hx-warn', Boolean(analytics ? load?.error || fresh?.stale || fresh?.failed : load));
+    const { statusLead: lead, statusStrong: age } = fresh ?? {};
+    const trouble = analytics ? load?.error || (fresh?.stale || fresh?.failed) && (fresh.note || 'Not up to date')
+      : load || lead && (lead === 'Updated' ? aged(age) : lead !== 'Refreshing') && join(lead, age);
+    const overdue = chart?.items.filter(i => i !== item && i.overdue).length;
+    ui.fresh.textContent = analytics ? join(range, state) : load || join([lead, age].filter(Boolean).join(' '), fresh?.statusMore);
+    ui.stale.textContent = trouble || (overdue ? overdue + (overdue === 1 ? ' reading is' : ' readings are') + ' not up to date' : '');
+    ui.fresh.classList.toggle('hx-warn', Boolean(trouble));
   }
 
   function filters() {
@@ -75,8 +72,9 @@ export function createReadings(page, panel, { render, action, inspect, detail, d
     ui.provider.parentElement.hidden = !ui.provider.options.length;
     const id = chart?.id;
     ui.measure.parentElement.hidden = !['heat', 'donut', 'models'].includes(id);
-    ui.measure.setAttribute('aria-label',id === 'models' ? 'Sort by' : 'Chart measure');
-    if (ui.measure.parentElement.dataset) ui.measure.parentElement.dataset.sort = String(id === 'models');
+    ui.measure.setAttribute('aria-label', id === 'models' ? 'Sort by' : 'Measure');
+    if (id === 'models') word(ui.measure.parentElement, 'Sort by', 'Which models come first');
+    else word(ui.measure.parentElement, 'Measure', 'What this chart counts');
     choose(ui.measure, id === 'models' ? state.cbmSort : state[id]);
     ui.split.hidden = ui.cache.hidden = id !== 'trend';
     ui.split.setAttribute('aria-pressed', String(!!state.split));
@@ -85,38 +83,37 @@ export function createReadings(page, panel, { render, action, inspect, detail, d
     const row = account && view.quota?.groups?.flatMap(g => g.rows ?? []).find(r => r.id === account);
     const focus = row && view.quota?.focus?.find(f => f.id === row.id);
     ui.focus.hidden = !row;
-    ui.focus.textContent = row?.open ? 'Close history' : 'Focus account';
+    if (row?.open) word(ui.focus, 'Close history', 'Back to all accounts');
+    else word(ui.focus, 'Account history', 'Opens the past usage of this account');
     ui.compare.hidden = !focus?.comparable;
-    ui.compare.textContent = focus?.compare ? 'Stop comparison' : 'Compare';
+    if (focus?.compare) word(ui.compare, 'Stop comparing', 'Back to this account alone');
+    else word(ui.compare, 'Compare', 'Adds the other accounts of this provider');
   }
 
   function refresh(reason, direction = 1) {
     if (item) selected.set(chart.sourceId || chart.id, item.id);
-    const items = chart?.items || [];
-    const index = items.indexOf(item);
-    ui.exhibit.disabled = !exhibits.length;
+    ui.chartOpen.disabled = !exhibits.length;
     ui.before.disabled = ui.after.disabled = exhibits.length < 2;
-    ui.position.hidden = exhibits.length < 2;
-    const position = Math.max(0, exhibits.indexOf(chart));
-    ui.position.style.setProperty('--charts', Math.max(1, exhibits.length));
-    ui.position.style.setProperty('--current', position);
-    ui.exhibit.setAttribute('aria-label', exhibits.length ? 'Chart ' + (position + 1) + ' of ' + exhibits.length : 'Exhibit');
-    ui.item.disabled = !items.length;
-    ui.prev.disabled = ui.next.disabled = items.length < 2;
+    ui.chartName.textContent = chart?.label || '';
+    ui.chartCount.textContent = exhibits.length > 1 ? exhibits.indexOf(chart) + 1 + ' of ' + exhibits.length : '';
+    ui.readingOpen.hidden = !item;
     ui.replay.disabled = !item;
     ui.empty.hidden = Boolean(item);
     ui.empty.textContent = item ? '' : !view.version ? 'Waiting for a reading' : 'No readings in this view';
-    ui.count.textContent = item ? (index + 1) + ' / ' + items.length : '';
-    ui.state.textContent = join(item?.cached && 'Cached', caption[item?.state], chart?.unit === 'USD' ? 'Estimated cost' : chart?.unit === 'tokens' && 'Tokens');
-    ui.dot.style.backgroundColor = item ? pigment(item, tintIndex(chart, item, index), dark(), chart.kind) : 'transparent';
-    amount(item?.text || '');
-    choose(ui.exhibit, chart?.id, exhibits.map(e => [e.id, e.label]));
-    choose(ui.item, item?.id, items.map(i => [i.id, readingTitle(chart, i)]));
+    const { name, about } = plate(chart, item);
+    ui.name.replaceChildren(...lettered(name));
     ui.fullLabel.textContent = readingTitle(chart, item);
+    ui.origin.textContent = about;
+    ui.state.textContent = condition(item);
+    ui.state.dataset.state = item?.state ?? '';
+    ui.dot.style.backgroundColor = item ? tint(item) : 'transparent';
+    amount(item?.text || '');
     ui.fullValue.textContent = item?.exact || item?.text || '';
-    ui.fullNote.textContent = join(ui.state.textContent, item?.note);
+    ui.fullNote.textContent = join(condition(item), chart?.unit === 'USD' ? 'Estimated cost' : chart?.unit === 'tokens' && 'Tokens', item?.note);
     ui.exhibitNote.textContent = chart?.note || '';
-    ui.more.querySelector('span').textContent = item?.note || chart?.note || (analytics ? 'Reading details & filters' : 'Reading details');
+    ui.note.textContent = join(item?.brief ?? item?.note, item?.lapse);
+    lists.charts.show(exhibits, chart);
+    lists.readings.show(chart, item);
     ui.account.hidden = analytics || !item?.accountId;
     if (analytics) filters();
     status();
@@ -148,20 +145,16 @@ export function createReadings(page, panel, { render, action, inspect, detail, d
     const index = (exhibits.indexOf(chart) + dir + exhibits.length) % exhibits.length;
     exhibit(exhibits[index], 'exhibit', dir);
   }
+
+  function turnTo(id) {
+    pendingFocus = undefined;
+    const next = exhibits.find(e => e.id === id);
+    if (next && next !== chart) exhibit(next, 'exhibit', exhibits.indexOf(next) > exhibits.indexOf(chart) ? 1 : -1);
+  }
   ui.before.onclick = () => travel(-1);
   ui.after.onclick = () => travel(1);
-  ui.exhibit.onchange = () => {
-    pendingFocus = undefined;
-    const next = exhibits.find(e => e.id === ui.exhibit.value);
-    if (next !== chart) exhibit(next, 'exhibit', exhibits.indexOf(next) > exhibits.indexOf(chart) ? 1 : -1);
-  };
-  ui.item.onchange = () => select(ui.item.value);
-  ui.prev.onclick = () => step(-1);
-  ui.next.onclick = () => step(1);
-  ui.more.onclick = detail;
   ui.account.onclick = () => inspect(item?.accountId);
-  ui.fullPage.onclick = () => inspect();
-  ui.inspect.onclick = analytics ? detail : () => inspect();
+  ui.inspect.onclick = () => inspect();
   function changeFilter(key, value) {
     pendingFocus = undefined;
     filters();
@@ -190,7 +183,8 @@ export function createReadings(page, panel, { render, action, inspect, detail, d
     };
   }
   return {
-    select, step, travel, refresh,
+    select, step, travel, turnTo, refresh,
+    reveal(page) { lists[page]?.open(); },
     neighbors() {
       const n = exhibits.length, i = exhibits.indexOf(chart);
       return i < 0 || n < 2 ? [] : [exhibits[(i+1)%n], exhibits[(i+n-1)%n]];
@@ -199,14 +193,15 @@ export function createReadings(page, panel, { render, action, inspect, detail, d
       const version = ++revision;
       const next = decode(raw);
       const originals = catalogue(page, next);
-      const upcoming = (analytics ? originals : compareWindows(originals)).flatMap(source => {
+      const upcoming = (analytics ? originals : compareWindows(originals)).map(inked).flatMap(source => {
         if (source.id === 'donut') return [acceptedShares(source,next.usage)];
         if (source.kind !== 'columns' || source.unit !== '%' || !source.items.length) return [source];
         const skyline = {
-          ...source, kind: 'skyline', sourceId: source.id, id: source.id + '-skyline', label: source.label + ' · Skyline',
+          ...source, kind: 'skyline', look: 'Skyline', sourceId: source.id, id: source.id + '-skyline', label: source.label + ' · Skyline',
           note: join('The lights reach the usage level. Red floors mark usage over the limit.', source.note),
         };
-        return analytics ? [source, skyline] : [skyline, source];
+        const storm = { ...source, look: 'Storm' };
+        return analytics ? [storm, skyline] : [skyline, storm];
       });
       const filter = JSON.stringify([next.state, next.usage?.head?.custom && next.usage.head.date]);
       const reason = first ? 'entry' : filter !== scope ? 'filter' : 'refresh';
