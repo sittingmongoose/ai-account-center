@@ -954,6 +954,7 @@ fn a_refusal_reason_never_quotes_the_writer_folder() {
     assert!(refused[0].get("writer").is_none());
     call(&engine, "maintain", json!({ "nowMs": T0 + 12 * DAY }));
     engine.close().unwrap();
+    drop(engine);
     assert!(store_holds(&store, b"vm.lead").is_empty());
 }
 
@@ -1111,6 +1112,7 @@ fn a_catalog_text_the_policy_refuses_is_never_stored() {
     assert_eq!(call(&engine, "runsStatus", json!({}))["catalogHash"], before);
     call(&engine, "maintain", json!({ "nowMs": T0 + 12 * DAY }));
     engine.close().unwrap();
+    drop(engine);
     assert_eq!(store_holds(&store, USERINFO.as_bytes()), Vec::<String>::new());
 }
 

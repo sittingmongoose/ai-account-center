@@ -40,6 +40,27 @@ pub fn open_private(path: &Path, create: bool) -> Result<File> {
     Ok(options.open(path)?)
 }
 
+#[cfg(windows)]
+pub fn change_time(path: &Path) -> Option<i64> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx};
+    let file = File::open(path).ok()?;
+    let mut info = std::mem::MaybeUninit::<FILE_BASIC_INFO>::uninit();
+    let read = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileBasicInfo,
+            info.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    };
+    if read == 0 {
+        return None;
+    }
+    let info = unsafe { info.assume_init() };
+    (info.ChangeTime > 0).then_some(info.ChangeTime)
+}
+
 pub fn sync_dir(path: &Path) -> Result<()> {
     #[cfg(unix)]
     {

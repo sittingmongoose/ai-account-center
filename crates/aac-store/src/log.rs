@@ -280,9 +280,10 @@ fn zst_name(start: u64, end: u64) -> String {
     format!("{}.zst", sealed_name(start, end))
 }
 
-fn file_stamp(meta: &fs::Metadata) -> Option<String> {
+fn file_stamp(path: &Path, meta: &fs::Metadata) -> Option<String> {
     #[cfg(unix)]
     {
+        let _ = path;
         use std::os::unix::fs::MetadataExt;
         Some(format!(
             "{}:{}.{}:{}.{}:{}:{}",
@@ -295,8 +296,22 @@ fn file_stamp(meta: &fs::Metadata) -> Option<String> {
             meta.ino()
         ))
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
+        let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let created = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let changed = fsx::change_time(path)?;
+        Some(format!(
+            "{}:{}:{}:{}",
+            meta.len(),
+            modified.as_nanos(),
+            created.as_nanos(),
+            changed
+        ))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
         let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
         let created = meta.created().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
         Some(format!("{}:{}:{}", meta.len(), modified.as_nanos(), created.as_nanos()))
@@ -1034,11 +1049,12 @@ impl Log {
             } else {
                 (sealed_name(s.start_seq, s.end_seq), s.raw_bytes)
             };
-            let meta = fs::symlink_metadata(self.dir.join(&name)).ok()?;
+            let path = self.dir.join(&name);
+            let meta = fs::symlink_metadata(&path).ok()?;
             if !meta.is_file() || meta.len() != bytes {
                 return None;
             }
-            stamps.push(file_stamp(&meta)?);
+            stamps.push(file_stamp(&path, &meta)?);
         }
         let named = (
             &self.manifest.log,
