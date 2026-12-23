@@ -7,6 +7,7 @@ import { caption } from '../hologram/inscription.js';
 import { createProjection, defaults, fitScale } from '../hologram/projection.js';
 import { singleSign } from '../hologram/worlds/lagoon-signs.js';
 import { assembly } from '../hologram/stage.js';
+import { exhibit } from './browser/optics/samples.js';
 import { captionKey, nativeCaption, requestCaptions, stageCaptions } from '../../ios-app/Renderer/labels.js';
 import { assets } from '../../ios-app/Renderer/assets.js';
 
@@ -694,4 +695,47 @@ test('crystal plates leave the shared native caption planes they replace undispo
   assert.ok(planes.size > 0);
   assert.equal(disposed, 0);
   for (const plane of planes) assert.ok(plane.attributes.position.count > 0);
+});
+
+test('every sign keeps a cached or partial reading whole with the longest label and amount on both renderers', t => {
+  const drawn = proportionalInk(t);
+  const model = 'claude-opus-5-6-20261104';
+  const account = 'Antigravity · a.very.long.example.name@example.invalid · Claude and GPT Models · Weekly';
+  const charts = [
+    ['columns', account, '1,210.25%'], ['skyline', account, '1,210.25%'], ['deck', account, '316.4M tokens · $4,296,350.18'],
+    ['beams', model, '$4,296,350.18'], ['stack', 'Cache writes', '$12,345.67'], ['ring', model, '316,074,274'],
+    ['ribbon', 'DEC 23, 11:45 PM', '316,074,274'], ['heat', 'Hour', '316,074,274'], ['spread', account, '316.4M tokens · $4,296,350.18'],
+  ];
+  for (const [name, label, text] of charts) for (const [state, word] of [['cached', 'Cached'], ['partial', 'Partial']]) {
+    const spread = name === 'spread';
+    const chart = exhibit(spread ? 'deck' : name);
+    chart.items = chart.items.map(item => ({ ...item, label, text, state, stackTotal: name === 'stack' ? text : undefined }));
+    const signs = [];
+    const record = (...sign) => {
+      signs.push(sign);
+      return new THREE.Mesh(new THREE.PlaneGeometry(sign[1], sign[2]), new THREE.MeshBasicMaterial());
+    };
+    if (spread) constellation({
+      root: new THREE.Group(), selected: chart.items[1].id, exhibit: chart, dark: true, label: record,
+      phase: { time: { value: 0 }, enabled: true }, color: () => '#398aff', pick() {},
+    });
+    else assembly(chart, chart.items[1].id, 'cinematic', true, record).dispose();
+    const lines = [], native = [];
+    for (const sign of signs) {
+      drawn.length = 0;
+      caption(...sign);
+      for (const line of drawn) {
+        assert.ok(line.width <= line.room && !line.text.includes('…'), `${name}: ${line.text}`);
+        lines.push(line.text);
+      }
+      const { lines: printed, secondary = '', fit } = JSON.parse(captionKey(...sign));
+      assert.ok(fit || !printed.join().includes(word), `${name}: ${printed}`);
+      native.push(...printed, secondary);
+    }
+    for (const [renderer, printed] of [['web', lines], ['native', native]]) {
+      for (const part of [word, ...text.split(' ')]) {
+        assert.ok(printed.some(line => line.split(/\s+/u).includes(part)), `${name}, ${renderer}: ${part} is broken in ${JSON.stringify(printed.slice(0, 8))}`);
+      }
+    }
+  }
 });

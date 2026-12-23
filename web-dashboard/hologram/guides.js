@@ -28,6 +28,17 @@ const change = span => {
 const moves = spans => [...new Set(spans.map(clockShift).filter(Boolean).map(Math.sign))];
 const unique = list => [...new Set(list)];
 
+export function readingState(...items) {
+  if (items.some(item => item.state === 'partial')) return 'Partial';
+  return items.some(item => item.cached || item.state === 'cached') ? 'Cached' : '';
+}
+
+export function readingText(amount, ...items) {
+  const state = readingState(...items);
+  const text = String(amount ?? '');
+  return text.split(' · ').includes(state) ? text : [state, text].filter(Boolean).join(' ');
+}
+
 export function hourSpans(item) {
   const hour = item.col;
   if (!Number.isInteger(hour) || hour < 0 || hour > 23) return [];

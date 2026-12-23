@@ -6,6 +6,7 @@ import { architecture } from './architecture.js';
 import { artwork } from './artwork.js';
 import { pedestrians } from './pedestrians.js';
 import { defaults } from '../eye.js';
+import { readingText } from '../guides.js';
 import { avenue } from './boulevard-art.js';
 import { skylineSize, tower } from './towers.js';
 import { boulevard } from './boulevard.js';
@@ -61,7 +62,7 @@ function placard(kit, building, item, label, centered, signs) {
     duration.position.y = 1.69;
     group.add(duration);
   }
-  const amount = kit.label(item.text,14,4.4,{size:.86,weight:680,shadow:true,fit:true});
+  const amount = kit.label(readingText(item.text,item),14,4.4,{size:.86,weight:680,shadow:true,fit:true});
   amount.scale.setScalar(active ? 1 : .846);
   kit.onSelection?.(id=>{
     active = id === item.id;

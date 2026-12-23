@@ -1,6 +1,6 @@
 import { faceWindow, keepInWindow } from './scene-view.js';
 import * as THREE from 'three';
-import { hourMark } from '../guides.js';
+import { hourMark, readingText } from '../guides.js';
 import { hourPosition } from './hour-glass.js';
 
 const days=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
@@ -10,9 +10,8 @@ function inscription(exhibit,item) {
   const unavailable=item.state==='unavailable'||!Number.isFinite(item.value)||item.value<0;
   const amount=unavailable ? (item.value==null && item.text || 'Unavailable') :
     item.text+(exhibit.unit==='tokens'?' tokens':'');
-  const qualifier=(item.cached || item.state==='cached'?'Cached ':'')+
-    (item.state==='partial'?'Partial ':item.state==='projected'?'Projected ':item.state==='over'?'Over ':'');
-  return time+'  ·  '+qualifier+amount;
+  const qualifier=item.state==='projected'?'Projected ':item.state==='over'?'Over ':'';
+  return time+'  ·  '+readingText(qualifier+amount,item);
 }
 
 export function dialLabel(exhibit,item) {

@@ -70,7 +70,8 @@ coast, a volcanic cove, Kyoto, a prairie with a tornado, a canyon and a snowy mo
 browser with WebGL 2, and nothing of it loads before the first opening.
 
 - **Charts and readings.** Swipe up or down for another chart and tap an object for its reading, or
-  use the arrow buttons. Close-up moves to the selected object. Full page (Home) and
+  use the arrow buttons. Every scene writes **Cached** before a reading saved earlier and **Partial**
+  before an incomplete one. Close-up moves to the selected object. Full page (Home) and
   Filters & page (Analytics) lead to the normal page; Return to 3D in the header leads back.
 - **Looking around.** Flick sideways to spin the scene. Hold, then drag to look around it.
 - **Head tracking.** Track follows your head with the front camera, or with the webcam of a computer,

@@ -4,6 +4,7 @@ import { architecture } from './architecture.js';
 import { artwork } from './artwork.js';
 import { layers } from './crossing.js';
 import { selectionLayer } from '../selection.js';
+import { readingText } from '../guides.js';
 
 const summit = 1.67;
 const summitReach = Math.SQRT2*summit;
@@ -106,7 +107,8 @@ function glow(kit,lane,ink,dominant,growth,eye) {
 
 export function alpineLabel(exhibit, item, ink) {
   const value = item.text ?? (item.value === null ? 'Unavailable' : String(item.value));
-  const text = item.series && exhibit.items.some(row => row.series !== item.series) ? item.series+' · '+value : value;
+  const reading = readingText(value,item);
+  const text = item.series && exhibit.items.some(row => row.series !== item.series) ? item.series+' · '+reading : reading;
   const secondary = item.label && item.label!==item.series && item.label!==value ? item.label : '';
   const w = THREE.MathUtils.clamp(1.73*Math.max(text.length,secondary.length)+2.2,8.6,29);
   return [text,w,secondary?6.45:3.72,{
