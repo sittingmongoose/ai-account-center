@@ -103,7 +103,7 @@ async fn wait_for_browsers(
             .browsers
             .data
             .as_deref()
-            .is_some_and(|rows| want(rows))
+            .is_some_and(&mut want)
         {
             return;
         }

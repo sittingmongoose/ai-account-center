@@ -5598,7 +5598,9 @@ mod machine_deadline_tests {
         tokio::time::timeout(Duration::from_secs(5), entered.notified())
             .await
             .expect("collect_running did not start the Simlock read");
-        vm_tx.send(Ok(browser_state(2))).unwrap();
+        vm_tx
+            .send(Ok(browser_state(2)))
+            .expect("vm browser test receiver");
         wait_for_message(
             || {
                 produce
@@ -5612,7 +5614,9 @@ mod machine_deadline_tests {
         )
         .await;
         assert!(produce.collecting.load(Ordering::Acquire));
-        mac_tx.send(Ok(browser_state(3))).unwrap();
+        mac_tx
+            .send(Ok(browser_state(3)))
+            .expect("mac browser test receiver");
         wait_for_message(
             || {
                 produce
@@ -6210,7 +6214,7 @@ mod machine_deadline_tests {
         produce.collect_machines_running().await;
         wait_watch(
             &mut share_events,
-            |event| event.requests >= requests_before + 1 && !event.running,
+            |event| event.requests > requests_before && !event.running,
             "the settled machine pass did not write its share once",
         )
         .await;
