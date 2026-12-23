@@ -215,7 +215,7 @@ fn Section(id: String, index: usize, vm: Memo<Option<DashboardView>>) -> impl In
             {move || sec.with(|s| s.foot.shown.then(|| {
                 let warn = s.foot.warn;
                 view! {
-                    <div class="plate-foot hfoot" class:warn=warn>
+                    <div class="plate-foot note hfoot" class:warn=warn>
                         {if warn { view! { <Icon name="alert"/> }.into_any() } else { view! { <Icon name="swap"/> }.into_any() }}
                         <span class="hfoot-text">{runs_view(s.foot.runs.clone())}</span>
                         {(!s.foot.when.is_empty()).then(|| view! { <span class="when tnum">{s.foot.when.clone()}</span> })}

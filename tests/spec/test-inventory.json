@@ -777,6 +777,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-files/tests/read_under_replacement.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/tests/root_identity.rs",
       "kind": "safety",
       "evidence": [
@@ -1370,6 +1376,12 @@
     },
     {
       "file": "crates/aac-http/src/key_lifecycle.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/last_readable.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3185,6 +3197,13 @@
     },
     {
       "file": "crates/aac-views/tests/analytics_usage_spec.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
+      "file": "crates/aac-views/tests/home_aged.rs",
       "kind": "table",
       "evidence": [
         "table"
