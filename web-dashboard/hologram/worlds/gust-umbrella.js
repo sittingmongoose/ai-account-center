@@ -22,14 +22,14 @@ const around=timedPath([
   [0,-6,4],[4,-4,1],[8,-1,0],[6,0,3],[4,0,2],[1,0,0],[0,0,-3],[0,0,-6],[0,0,-7],[0,0,-7],[0,0,-7],
   [0,0,-7],[0,0,-7],[0,0,-7],[0,0,-7],[0,0,-7],[0,0,-5],[2,-1,-2],[5,-4,2],[9,-6,3],[4,-6,3]]);
 const downWide=timedPath([
-  [10,68,-24,-.2],[10,65,-24,-.2],[9,60,-24,-.2],[8,55,-24,-.2],[6,49,-23,-.1],[3,43,-22,0],[0,38,-21,.2],[-3,34.5,-20.5,.35],
-  [-6,33,-20,.45],[-8,31.6,-20,.52],[-10,30.9,-19.7,.57],[-11,30.6,-19.5,.6],[-11.4,30.5,-19.5,.6],[-11.4,30.3,-19.6,.6],[-11.4,30.6,-19.5,.6],[-11.4,30.4,-19.6,.6],
-  [-11.4,30.5,-19.5,.6],[-11.3,30.7,-19.5,.6],[-10.5,33,-20,.45],[-8,38,-21.5,.1],[-4,47,-23,-.3],[0,57,-24,-.5],[3,65,-24,-.5],[5,70,-24,-.5]]);
+  [10,67.6,-25.6,-.2],[10,64.6,-25.6,-.2],[9,59.6,-25.6,-.2],[8,54.6,-25.6,-.2],[6,48.6,-24.6,-.1],[3,42.6,-23.6,0],[0,37.6,-22.6,.2],[-3,34.1,-22.1,.35],
+  [-6,32.6,-21.6,.45],[-8,31.2,-21.6,.52],[-10,30.5,-21.3,.57],[-11,30.2,-21.1,.6],[-11.4,30.1,-21.1,.6],[-11.4,29.9,-21.2,.6],[-11.4,30.2,-21.1,.6],[-11.4,30,-21.2,.6],
+  [-11.4,30.1,-21.1,.6],[-11.3,30.3,-21.1,.6],[-10.5,32.6,-21.6,.45],[-8,37.6,-23.1,.1],[-4,46.6,-24.6,-.3],[0,56.6,-25.6,-.5],[3,64.6,-25.6,-.5],[5,69.6,-25.6,-.5]]);
 const downClose=timedPath([
   [-10,66,-26,-.2],[-10,63,-26,-.2],[-11,58,-26,-.2],[-12,52,-26,-.2],[-13,47,-25,-.1],[-15,42,-24,0],[-17,38.5,-23,.1],[-19.5,36,-22,.2],
   [-21.5,34.5,-21.3,.28],[-23,33.6,-20.8,.28],[-24,33.3,-20.5,.28],[-24.5,33.2,-20.4,.28],[-24.6,33.3,-20.4,.28],[-24.6,33.1,-20.4,.28],[-24.6,33.3,-20.4,.28],[-24.6,33.1,-20.4,.28],
   [-24.6,33.2,-20.4,.28],[-24.3,33.5,-20.4,.28],[-23,35.5,-21,.2],[-20,40,-22.5,0],[-16,47,-24,-.3],[-12,56,-25,-.5],[-10,63,-26,-.5],[-9,68,-26,-.5]]);
-const top=new THREE.Vector3(0,1,0),leftward=degToRad(-12),rightward=degToRad(6),court=34,climb=1.8;
+const top=new THREE.Vector3(0,1,0),leftward=degToRad(-9),rightward=degToRad(6),court=34,climb=1.8;
 const moon=new THREE.Vector3(-.46,.62,.64).normalize();
 
 const roof=r=>-rise*(.8*r+.2*r*r);
@@ -128,29 +128,26 @@ const solid=()=>assemble([...paper(),...blossoms(),...frame(),...stem(),...drops
 
 function gustFlight(phase) {
   const alley=sceneRoute(phase,wide,close,around),since=sincePicture(phase),beside=new THREE.Vector3(),near=new THREE.Vector3();
-  let lifted=0,left=0;
+  let lifted=0;
   const angle=()=>atan2(sin(phase.swing ?? 0),cos(phase.swing ?? 0)),rack=()=>rackTurn(angle(),phase.config,phase.closeup);
-  const across=()=>smoothstep(lifted,.4,1),aside=()=>smoothstep(lifted,0,.16)*(rack()-left);
+  const across=()=>smoothstep(lifted,.4,1),beforeRack=({x,z})=>1-smoothstep(hypot(x,z),court,court+14);
   const lean=(distant,nearby,part)=>lerp(distant.at(part,3),nearby.at(part,3),phase.closeup ?? 0);
   return {ofScene:true,
-    turn:()=>lifted && aside()+left*across(),
+    turn:at=>rack()*lerp(beforeRack(at),1,across()),
     lean:part=>lerp(lean(wide,close,part),lean(downWide,downClose,part),lifted),
     along(part,out) {
       alley.along(part,out);
+      out.applyAxisAngle(top,rack()*beforeRack(out));
       if (!lifted) return out;
       const within=THREE.MathUtils.clamp(part,0,1),over=across();
-      out.applyAxisAngle(top,aside()*(1-smoothstep(hypot(out.x,out.z),court,court+14)));
       downWide.getPointAt(within,beside).y-=3*smoothstep(cos(angle()),.5,1);
       beside.lerp(downClose.getPointAt(within,near),phase.closeup ?? 0).applyAxisAngle(top,rack());
-      return out.set(lerp(out.x,beside.x,over),lerp(out.y,beside.y,smoothstep(lifted,0,.6)),lerp(out.z,beside.z,over));
+      return out.set(lerp(out.x,beside.x,over),lerp(out.y,beside.y,smoothstep(lifted,0,.4)),lerp(out.z,beside.z,over));
     },
     settle(glass,seconds) {
       const {passed,going}=since(seconds),turned=angle()<leftward || angle()>rightward;
       if (!going) lifted=turned ? 1 : 0;
-      else if (turned) {
-        if (!lifted) left=rack();
-        lifted=min(1,lifted+passed/climb);
-      }
+      else if (turned) lifted=min(1,lifted+passed/climb);
       phase.unsettled ||= turned && lifted<1;
     }};
 }
@@ -167,6 +164,6 @@ export function gustUmbrella(kit) {
       uniforms.spray.value.set(seconds/1.3,1,.75,1);
       const lean=route.lean(part)+.07*sin(.8*seconds);
       pole.set(.22*sin(.55*seconds)+.08*sin(1.3*seconds),cos(lean),sin(lean)).normalize();
-      node.quaternion.setFromUnitVectors(top,pole).multiply(spin.setFromAxisAngle(top,.42*seconds)).premultiply(spin.setFromAxisAngle(top,route.turn()));
+      node.quaternion.setFromUnitVectors(top,pole).multiply(spin.setFromAxisAngle(top,.42*seconds)).premultiply(spin.setFromAxisAngle(top,route.turn(node.position)));
     }});
 }
