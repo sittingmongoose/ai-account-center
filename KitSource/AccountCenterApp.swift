@@ -1098,12 +1098,16 @@ final class DemoController: UIViewController {
     private var controlsFaded = false
     private var menuPresented = false { didSet { scheduleControls() } }
     private var renderingError = false { didSet { scheduleControls() } }
+    private var checking: Bool { config["LANDSCAPE_TRACK"] == "1" }
+    private var endurance: Bool { config["LANDSCAPE_ENDURANCE"] == "1" }
+    private var tourFinished = false { didSet { scheduleControls() } }
+    private var instructsTheViewer: Bool { tourFinished || (!suite.isEmpty && checking && !endurance) }
     private var allowsQuiet: Bool {
-        active && !aligning && !soundOpen && !fitting && !testingDepth && !menuPresented && !touchingControls && !renderingError &&
+        active && !aligning && !soundOpen && !fitting && !testingDepth && !menuPresented && !touchingControls && !renderingError && !instructsTheViewer &&
         !UIAccessibility.isVoiceOverRunning && !UIAccessibility.isSwitchControlRunning
     }
     private func installImmersion() {
-        guard studio, suite.isEmpty, !measuring else { return }
+        guard studio, !measuring else { return }
         wakeSurface.frame = view.bounds
         wakeSurface.autoresizingMask = [.flexibleWidth,.flexibleHeight]
         wakeSurface.isMultipleTouchEnabled = true
@@ -4141,8 +4145,6 @@ final class DemoController: UIViewController {
                            primary: config["LANDSCAPE_WIDE_CAMERA"] == "primary")
             }
             defer { wideCost?.stop() }
-            let checking = config["LANDSCAPE_TRACK"] == "1"
-            let endurance = config["LANDSCAPE_ENDURANCE"] == "1"
             let leanClock = config["LANDSCAPE_LEAN_CLOCK"]
             let path = LeanPath(config, origin: EyePose.reference)
             if leanClock == "reference" {
@@ -4203,6 +4205,7 @@ final class DemoController: UIViewController {
                     try? await Task.sleep(for: .milliseconds(50))
                 }
                 guard presentCount > 0, !Task.isCancelled else { fail("Presentation timeout"); return }
+                scheduleControls()
                 if checking && aligning {
                     titleView.text = "Center your face about 40 cm from the fold"
                     try? await Task.sleep(for: .milliseconds(1200))
@@ -4294,6 +4297,7 @@ final class DemoController: UIViewController {
             finishMetrics()
             titleView.accessibilityIdentifier = "done"
             titleView.text = "Run complete · Sample data"
+            tourFinished = true
         }
     }
 }

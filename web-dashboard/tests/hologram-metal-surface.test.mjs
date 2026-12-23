@@ -2,17 +2,31 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 
-test('ios-app creates the hologram layer opaque and no path writes its opacity afterwards', () => {
-  const source = readFileSync(new URL('../../ios-app/AAC/DisplayView.swift', import.meta.url), 'utf8');
-  const opacity = source.split('\n').map(line => line.trim())
-    .filter(line => /\bisOpaque\b|Opaque\(|"opaque"/.test(line));
-  assert.deepEqual(opacity, ['browser.isOpaque = false', 'layer.isOpaque = true']);
-  const start = source.indexOf('private func open()');
-  const body = source.slice(start, source.indexOf('\n    }\n', start));
-  const created = body.indexOf('let layer = CAMetalLayer()');
-  const opaque = body.indexOf('layer.isOpaque = true');
+const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
+const lines = source => source.split('\n').map(line => line.trim());
+const opacity = source => lines(source).filter(line => /\bisOpaque\b|Opaque\(|"opaque"/.test(line));
+
+test('the system composes every hologram picture and no path writes the layer opacity afterwards', () => {
+  const view = read('ios-app/AAC/DisplayView.swift');
+  assert.deepEqual(opacity(read('ios-app/AAC/Metal/DisplaySurface.swift')), ['layer.isOpaque = false']);
+  assert.deepEqual(opacity(view), ['browser.isOpaque = false']);
+  assert.equal(view.includes('CAMetalLayer()'), false);
+  const start = view.indexOf('private func open()');
+  const body = view.slice(start, view.indexOf('\n    }\n', start));
+  const created = body.indexOf('let layer = DisplaySurface.composedByTheSystem(on: device)');
   const attached = body.indexOf('self.layer.addSublayer(layer)');
-  assert.ok(start >= 0 && created >= 0 && created < opaque && opaque < attached);
+  assert.ok(start >= 0 && created >= 0 && created < attached);
+});
+
+test('each hologram picture is opaque at every point, so composing it lets nothing through', () => {
+  const shader = read('ios-app/AAC/Metal/MetalFinish.metal');
+  const start = shader.indexOf('fragment half4 finishShaded(');
+  const body = shader.slice(start, shader.indexOf('\n}\n', start));
+  assert.ok(start >= 0);
+  assert.deepEqual(lines(body).filter(line => /\bresult = |\breturn\b/.test(line)),
+    ['half4 result = half4(half3(outRgb), 1.0h);', 'return result;']);
+  assert.match(read('ios-app/AAC/Metal/MetalFinish.swift'),
+    /clearColor = MTLClearColorMake\(Double\(backdrop\.x\), Double\(backdrop\.y\), Double\(backdrop\.z\), 1\)/);
 });
 
 test('ios-app redraws the hologram when a system trait changes the plan background it composites', () => {
@@ -30,10 +44,6 @@ test('ios-app redraws the hologram when a system trait changes the plan backgrou
   assert.ok(source.includes('backgroundColor?.resolvedColor(with: traits)'));
 });
 
-test('ios-app DisplayView keeps only the vendor reference comment', () => {
-  const source = readFileSync(new URL('../../ios-app/AAC/DisplayView.swift', import.meta.url), 'utf8');
-  const comments = source.split('\n').map(line => line.trim()).filter(line => line.startsWith('//'));
-  assert.deepEqual(comments, [
-    '// https://developer.apple.com/documentation/quartzcore/calayer/isopaque requires opaque content over the whole bounds'
-  ]);
+test('ios-app DisplayView keeps no comment', () => {
+  assert.deepEqual(lines(read('ios-app/AAC/DisplayView.swift')).filter(line => line.startsWith('//')), []);
 });
