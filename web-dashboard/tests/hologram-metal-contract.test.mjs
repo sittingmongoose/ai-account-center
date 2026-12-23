@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import * as THREE from 'three';
 import { exhibit } from './browser/optics/samples.js';
@@ -45,6 +45,18 @@ function uploader(t,bind) {
     storage.attribute(attribute);
   };
 }
+
+const hooks=(...places)=>[...new Set(places.flatMap(place=>{
+  const at=new URL('../../'+place,import.meta.url);
+  const files=place.endsWith('/') ? readdirSync(at,{recursive:true}).filter(name=>/\.(js|swift)$/.test(name)).map(name=>new URL(name.replaceAll('\\','/'),at)) : [at];
+  return files.flatMap(file=>readFileSync(file,'utf8').match(/__aac\w+/g) ?? []);
+}))].sort();
+
+test('the scene scripts and the app that runs them know the same hooks, so neither keeps a path that nobody takes',()=>{
+  const app=hooks('ios-app/AAC/','scripts/hologram/metal/pack.mjs');
+  assert.ok(app.includes('__aacKernelStep'));
+  assert.deepEqual(hooks('ios-app/Renderer/','web-dashboard/hologram/'),app);
+});
 
 test('an upload consumes the declared range so a later undeclared change sends every byte',t=>{
   const copies=flightCopies();

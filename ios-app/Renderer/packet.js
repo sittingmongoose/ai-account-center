@@ -27,7 +27,7 @@ function hasTinyPass(passes) {
 }
 
 function keepsStormSmall(passes) {
-  const small = !(globalThis.__aacFullStorm === true || hasTinyPass(passes));
+  const small = !hasTinyPass(passes);
   smallStorm.drawn = small && !passes?.some(({ width }) => width < 64);
   return small;
 }
@@ -312,7 +312,8 @@ function framePacket(layouts, label, bind) {
     },
   };
 
-  if (typeof globalThis.__aacKernelStep !== 'function' && typeof globalThis.__aacKernelFrame !== 'function') return view;
+  const step = globalThis.__aacKernelStep;
+  if (typeof step !== 'function') return view;
 
   let feed = null;
   let latestScene = null;
@@ -394,26 +395,11 @@ function framePacket(layouts, label, bind) {
 
   function runBufferedKernel(stable, frameBlob, frameBytes) {
     if (!packet) packet = new Uint32Array(65536);
-    const stepHook = globalThis.__aacKernelStep;
-    if (typeof stepHook === 'function') {
-      let n = stepHook(stable, frameBlob, frameBytes, packet);
-      let tries = 0;
-      while (n === -3 && packet.length < maxWords && tries++ < 6) {
-        packet = new Uint32Array(Math.min(maxWords, packet.length * 2));
-        n = stepHook(null, frameBlob, frameBytes, packet);
-      }
-      return n;
-    }
-    if (stable) {
-      const rc = globalThis.__aacKernelLoad(stable);
-      if (rc !== 0) return rc;
-    }
-    const viewBlob = frameBlob.byteLength === frameBytes ? frameBlob : frameBlob.subarray(0, frameBytes);
-    let n = globalThis.__aacKernelFrame(viewBlob, packet);
+    let n = step(stable, frameBlob, frameBytes, packet);
     let tries = 0;
     while (n === -3 && packet.length < maxWords && tries++ < 6) {
       packet = new Uint32Array(Math.min(maxWords, packet.length * 2));
-      n = globalThis.__aacKernelFrame(viewBlob, packet);
+      n = step(null, frameBlob, frameBytes, packet);
     }
     return n;
   }
@@ -519,9 +505,8 @@ function framePacket(layouts, label, bind) {
         fallbackSig = passSignature(passesArg, !!pendingReflect, pendingReflect?.quality ?? 0, pendingLight);
         return fallbackResult(changing);
       }
-      const stepHook = globalThis.__aacKernelStep;
-      if (globalThis.__aacDirectOutput === true && typeof stepHook === 'function') {
-        const gen = stepHook(out.stable, out.frame, out.frameBytes, null);
+      if (globalThis.__aacDirectOutput === true) {
+        const gen = step(out.stable, out.frame, out.frameBytes, null);
         if (gen > 0) {
           if (presentPending) {
             presentPending = false;

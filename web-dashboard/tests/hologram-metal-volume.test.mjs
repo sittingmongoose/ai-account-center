@@ -194,14 +194,10 @@ test('storm packet preserves the jittered mesh and isolates flat, adjacent odd a
   }
 });
 
-test('full quality, tiny panels and a reflection bypass the atlas without stale packet ranges',t=>{
+test('tiny panels and a reflection bypass the atlas without stale packet ranges',t=>{
   const {frame,draw}=fixture(t);
-  const prior=globalThis.__aacFullStorm;
-  t.after(()=>{if (prior===undefined) delete globalThis.__aacFullStorm; else globalThis.__aacFullStorm=prior;});
   const reduced=frame(401,300,[151,149]);
-  globalThis.__aacFullStorm=true;
-  const full=frame(401,300,[151,149]);
-  globalThis.__aacFullStorm=false;
+  const mirrored=frame(401,300,[151,149],true);
   const again=frame(401,300,[151,149]);
   assert.equal(again[3],1);
   for (const header of [4,reduced[11]]) {
@@ -211,7 +207,7 @@ test('full quality, tiny panels and a reflection bypass the atlas without stale 
       assert.deepEqual(draw(again,start),draw(reduced,start));
     }
   }
-  for (const words of [full,frame(31,121,[121]),frame(401,300,[280,20]),frame(401,300,[300],true)]) {
+  for (const words of [mirrored,frame(31,121,[121]),frame(401,300,[280,20]),frame(401,300,[300],true)]) {
     assert.equal(words[3],0);
     let header=4;
     for(let i=0;i<words[0];i++) {
@@ -303,15 +299,9 @@ test('the storm over the border reads the small picture at the very place where 
 
 test('the storm over the border marches at full size wherever no small picture is drawn',t=>{
   const frame=stormOverBorder(t);
-  const prior=globalThis.__aacFullStorm;
-  t.after(()=>{ if (prior===undefined) delete globalThis.__aacFullStorm; else globalThis.__aacFullStorm=prior; });
   const over=found=>found.filter(({kind,name})=>!kind && name==='Supercell over the border');
   const whole=found=>over(found).length>0 && over(found).every(({marches,source})=>marches && source===null);
   const enlarged=found=>over(found).length>0 && over(found).every(({marches,source})=>!marches && source===0);
-  assert.ok(enlarged(frame()));
-  globalThis.__aacFullStorm=true;
-  assert.ok(whole(frame()),'full quality');
-  globalThis.__aacFullStorm=false;
   assert.ok(enlarged(frame()));
   assert.ok(whole(frame(undefined,true)),'a frame with a reflection');
   assert.ok(enlarged(frame()));
@@ -319,11 +309,8 @@ test('the storm over the border marches at full size wherever no small picture i
 
 test('the storm adds its cover to the picture in the window and over the border, small and at full size, so no edge behind it is shaded through it',t=>{
   const frame=stormOverBorder(t);
-  const prior=globalThis.__aacFullStorm;
-  t.after(()=>{ if (prior===undefined) delete globalThis.__aacFullStorm; else globalThis.__aacFullStorm=prior; });
-  for (const full of [false,true]) {
-    globalThis.__aacFullStorm=full;
-    const found=frame();
+  for (const mirrored of [false,true]) {
+    const found=frame(undefined,mirrored);
     assert.deepEqual([...new Set(found.map(({name})=>name))].sort(),['Supercell','Supercell over the border']);
     for (const {name,volume} of found) assert.equal(volume,true,`${name} covers without saying so`);
   }
@@ -350,18 +337,15 @@ test('the finish is told of the storm only while a storm is drawn',t=>{
 
 test('the storm covers the eye inside the cloud once per panel and returns to exterior culling',t=>{
   const {frame,draw,storm,sightline}=fixture(t);
-  const initial=globalThis.__aacFullStorm;
-  t.after(()=>{if (initial===undefined) delete globalThis.__aacFullStorm; else globalThis.__aacFullStorm=initial;});
-  for(const full of [true,false]) {
-    globalThis.__aacFullStorm=full;
+  for(const mirrored of [true,false]) {
     for (const [x,y,z,inside] of [[0,55,140,0],[-24.698,57.006,-12.013,1],[25,6,-32,1],[0,84,-32,1],[0,55,140,0]]) {
       const eye=new THREE.Vector3(x,y,z);
       sightline(eye,2);
       assert.equal(storm.material.side,inside?THREE.BackSide:THREE.FrontSide);
-      const words=frame(401,301,[151,150]);
-      let header=4;
+      const words=frame(401,301,[151,150],mirrored);
+      let header=mirrored?words[11]:4;
       for(let pane=0;pane<2;pane++) {
-        assert.equal(words[header+4],full?1:2);
+        assert.equal(words[header+4],mirrored?1:2);
         let at=header+24;
         while(at<words[header+7]) {
           assert.equal(words[at+4],1+inside);
