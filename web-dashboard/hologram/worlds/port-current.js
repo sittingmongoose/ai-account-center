@@ -90,13 +90,13 @@ export const passage = `
 
 export const sailing = `
   uniform vec4 fleet[${fleet.length}], trails[${fleet.length}];
-  void sail(inout mat4 part){
+  mat4 sail(mat4 part){
     int slot = part[3].x<${(slipways[0][0]+slipways[1][0])/2}. ? 1 : 0;
-    vec4 ship = fleet[slot];
-    part[3].xz -= slot==1 ? vec2(${slipways[1]}) : vec2(${slipways[0]});
-    float c = cos(ship.z), s = sin(ship.z);
-    for(int i=0;i<4;i++) part[i].xyz = ship.w*vec3(c*part[i].x+s*part[i].z,part[i].y,c*part[i].z-s*part[i].x);
-    part[3].xyz += vec3(ship.x,ship.w*trails[slot].z-${sinking}*max(0.,trails[slot].w),ship.y);
+    vec4 ship = fleet[slot], trail = trails[slot];
+    vec2 slip = slot==1 ? vec2(${slipways[1]}) : vec2(${slipways[0]});
+    vec2 way = ship.w*vec2(cos(ship.z),sin(ship.z));
+    vec3 berth = vec3(ship.x-dot(way,slip),ship.w*trail.z-${sinking}*max(0.,trail.w),ship.y+way.y*slip.x-way.x*slip.y);
+    return mat4(way.x,0.,-way.y,0.,0.,ship.w,0.,0.,way.y,0.,way.x,0.,berth,1.)*part;
   }
 `;
 

@@ -93,6 +93,10 @@ const square = ({ mat }, v) => {
   return mat;
 };
 const binary = (op, a, b) => {
+  if (op === '*' && isMatrix(a) && isMatrix(b)) {
+    const side = Math.sqrt(b.mat.length);
+    return { mat: Array.from({ length: side }, (_, column) => binary('*', a, entry(b, column))).flat() };
+  }
   if (op === '*' && isMatrix(a) && Array.isArray(b)) {
     const m = square(a, b);
     return b.map((_, row) => b.reduce((sum, x, column) => f(sum + f(m[column * b.length + row] * x)), 0));
@@ -318,7 +322,7 @@ class Scope {
 }
 
 export function functionSource(shader, name) {
-  const head = new RegExp(`\\b(?:void|float|vec2|vec3|vec4|bool)\\s+${name}\\s*\\(`).exec(shader);
+  const head = new RegExp(`\\b(?:void|float|vec2|vec3|vec4|mat4|bool)\\s+${name}\\s*\\(`).exec(shader);
   if (!head) throw new Error('missing GLSL function ' + name);
   let depth = 0, at = shader.indexOf('{', head.index);
   for (let i = at; i < shader.length; i++) {

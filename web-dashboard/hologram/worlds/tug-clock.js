@@ -7,6 +7,7 @@ export const hornAt=reached(straight), homeAt=reached(half), hornPeriod=2*half/1
 
 const beam=1.6,quarter=2.3,stride=1.5;
 export const tugTops=[[-quarter,beam,1.7],[0,beam,1.7],[quarter,beam,1.7],[.4,1.5,3.2],[-.4,.5,4.7]];
+export const deckhouse=[-.9,1.3,3.2];
 export function tugLane(point,ahead) {
   return (from,to,take)=>{
     const last=tugArc(to);

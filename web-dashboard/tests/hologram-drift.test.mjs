@@ -3,6 +3,8 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { defaults, marginInset, windowOpening } from '../hologram/projection.js';
 import { exhibit } from './browser/optics/samples.js';
+import { movingThings } from './fixtures/hologram-clearance.mjs';
+import { laptop, phone, shown } from './fixtures/hologram-flights.mjs';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { functionSource, program } from './glsl-float.mjs';
 import { flung } from '../hologram/worlds/breakers-light.js';
@@ -11,7 +13,7 @@ import { leafLanes, windblownLeaves } from '../hologram/worlds/canyon-leaves.js'
 import { firstSwell, followingSwell, impactAge, wavePeriod } from '../hologram/worlds/coast-clock.js';
 import { drift } from '../hologram/worlds/drift.js';
 import { gulls } from '../hologram/worlds/port-gulls.js';
-import { channel, tugArc } from '../hologram/worlds/tug-clock.js';
+import { channel, deckhouse, half, tugArc, tugTops } from '../hologram/worlds/tug-clock.js';
 import { embers } from '../hologram/worlds/volcano-embers.js';
 
 const read = (shader,names,globals) => program(names.map(name=>functionSource(shader,name)),globals);
@@ -142,14 +144,14 @@ test('Flung drops leave the breaking wave, land on the water and never cut out i
   assert.ok(longest<wavePeriod);
 });
 
-test('Gulls trail the tug on its real course and keep clear of the decks',() => {
+test('Gulls trail the tug on its real course above the water',() => {
   const root = new THREE.Group();
   gulls({root,phase:{time:{value:0}},prepareView(){}});
   const sky = read(root.children[0].material.vertexShader,['golden','wakeAt','flight']);
   const point = new THREE.Vector2();
   for (let t=0; t<40; t+=1.7) {
     channel(point,tugArc(t));
-    const [x,y] = sky.call('wakeAt',[tugArc(t)]);
+    const [x,y] = sky.call('wakeAt',[tugArc(t),0]);
     assert.ok(Math.hypot(x-point.x,y-point.y)<1e-3);
   }
   const count = root.children[0].geometry.instanceCount;
@@ -161,4 +163,61 @@ test('Gulls trail the tug on its real course and keep clear of the decks',() => 
     channel(point,tugArc(t));
     if (y<13) assert.ok(Math.hypot(x-point.x,z-point.y)<20);
   }
+});
+
+test('A gull keeps its place in the wake while the tug begins another lap',() => {
+  const root = new THREE.Group(), point = new THREE.Vector2(), longest = 2**14, lap = 2*half;
+  gulls({root,phase:{time:{value:0}},prepareView(){}});
+  const sky = read(root.children[0].material.vertexShader,['wakeAt']);
+  let furthest = 0;
+  for (let laps=1; laps*lap<tugArc(longest); laps++) for (let step=-4; step<=4; step++) {
+    const begun = Math.fround(laps*lap), arc = Math.fround(begun+step*2**(Math.floor(Math.log2(begun))-23));
+    const [x,y] = sky.call('wakeAt',[arc,0]);
+    channel(point,arc);
+    furthest = Math.max(furthest,Math.hypot(x-point.x,y-point.y));
+  }
+  assert.ok(furthest<.01,`a gull is ${furthest.toFixed(2)} away from its place`);
+});
+
+test('The outline that the gulls keep clear of holds the whole tug',t => {
+  const {rig,show} = shown(t,{kind:'beams',config:phone});
+  show(0,0,0);
+  const tug = rig().root.getObjectByName('Harbor tug'), {position} = tug.geometry.attributes, spot = new THREE.Vector3();
+  let most = {out:0};
+  for (let i=0; i<position.count; i++) {
+    const {x,y,z} = spot.fromBufferAttribute(position,i).multiply(tug.scale).setY(spot.y+tug.position.y);
+    const out = Math.min(...[...tugTops,deckhouse].map(([along,beam,top])=>Math.hypot(Math.max(0,Math.hypot(x-along,z)-beam),Math.max(0,y-top))));
+    if (out>most.out) most = {out,at:[x,y,z].map(v=>v.toFixed(2)).join(' ')};
+  }
+  t.diagnostic(`${most.out.toFixed(2)} at ${most.at}`);
+  assert.ok(most.out<=.3,`the tug stands ${most.out.toFixed(2)} outside its outline at ${most.at}`);
+});
+
+test('No gull in the wake touches the tug or the landing',t => {
+  const followers = 10, wings = .76, seconds = 450, picture = .1;
+  const [raised,low] = [phone,laptop].map(config=>shown(t,{kind:'beams',config}));
+  for (const {show} of [raised,low]) show(0,0,0);
+  const {root} = raised.rig(), tug = root.getObjectByName('Harbor tug');
+  const sky = read(root.getObjectByName('Harbor gulls').material.vertexShader,['golden','wakeAt','flight']);
+  const flown = Array.from({length:followers},()=>[]), aboard = Array.from({length:followers},()=>[]);
+  const toTug = new THREE.Matrix4(), place = new THREE.Vector3();
+  for (let clock=0; clock<seconds; clock+=picture) {
+    raised.follow(clock,0,0);
+    toTug.copy(tug.matrixWorld).invert().multiply(root.matrixWorld);
+    for (let i=0; i<followers; i++) {
+      place.fromArray(sky.call('flight',[i,clock]));
+      flown[i].push(...place);
+      aboard[i].push(...place.applyMatrix4(toTug));
+    }
+  }
+  toTug.invert();
+  const alongside = aboard.map(own=>new THREE.BufferAttribute(Float32Array.from(own),3).applyMatrix4(toTug).array);
+  const near = [
+    ['tug',alongside,movingThings(root,['Harbor tug'])],
+    ['raised landing',flown,movingThings(root,['Harbor landing'])],
+    ['low landing',flown,movingThings(low.rig().root,['Harbor landing'])],
+  ].flatMap(([name,places,thing])=>places.map((points,i)=>[`gull ${i} and the ${name}`,thing.distance(Float32Array.from(points)).distance]));
+  const touching = near.filter(([,apart])=>apart<wings).map(([pair,apart])=>`${pair}: ${apart.toFixed(2)}`);
+  t.diagnostic(near.map(([pair,apart])=>`${pair}: ${apart.toFixed(2)}`).join(', '));
+  assert.deepEqual(touching,[],`closer than the ${wings} a wing reaches`);
 });
