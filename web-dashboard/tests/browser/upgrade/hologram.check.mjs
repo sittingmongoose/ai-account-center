@@ -88,10 +88,15 @@ async function onlyInstalledShell(names) {
     !reg.waiting && !reg.installing && (await caches.keys()).sort().join() === names;
 }
 
-const storedScenes = page => page.evaluate(async name =>
-  (await (await caches.open(name)).keys()).map(key => new URL(key.url).pathname).sort().join(), SCENES);
+const isSceneFile = path => /^\/pkg\/[a-f0-9]{12}\/[^/]+\.(?:mjs|mp3)$/.test(path);
 
-const sceneFiles = delivered => delivered.map(({ path }) => path).filter(path => /^\/pkg\/[a-f0-9]{12}\/[^/]+\.(?:mjs|mp3)$/.test(path));
+const storedScenes = async page => (await page.evaluate(async name =>
+  (await (await caches.open(name)).keys()).map(key => new URL(key.url).pathname).sort(), SCENES)).filter(isSceneFile).join();
+
+const onlyTheseStored = async ({ name, paths }) =>
+  (await (await caches.open(name)).keys()).map(key => new URL(key.url).pathname).sort().join() === paths;
+
+const sceneFiles = delivered => delivered.map(({ path }) => path).filter(isSceneFile);
 
 async function startRelease(t, uiVersion, { serviceWorkers = 'allow', prepare } = {}) {
   await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers });
@@ -393,6 +398,8 @@ export const tests = {
         deferred = null;
         await t.page.goto(home, { waitUntil: 'commit', timeout: 20000 });
         await offlineSignIn(t.page, 20000);
+        await settles(t, 'once the older tab is closed, the next start lets its scene file go', onlyTheseStored,
+          { name: SCENES, paths: current.scenes.join() });
         await emptyBrowserCache(t);
         await onlyTheseFailed(t, 'nothing failed before the damaged modules', []);
         await checkOfflineRetry(t, current.acoustics, 'aacLoadAcoustics', 'soundscape');

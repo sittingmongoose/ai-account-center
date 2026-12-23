@@ -1,6 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { checkRecordedRequestFailures, recordRequestFailures } from '../request-failures.mjs';
 import { settles } from '../settles.mjs';
-import { checkRenderedHome } from './home-checks.mjs';
+import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 
 const PAGE = '/app/home';
 const CLOCK = 62;
@@ -15,7 +17,7 @@ const HOLDERS = { browser: ['Reload'], 'iPhone app': ['Reload', 'Change dashboar
 const notice = (t) => t.page.locator('.start-message');
 const button = (t, name) => t.page.getByRole('button', { name, exact: true });
 
-async function enter(t, holder, serviceWorkers) {
+async function enter(t, holder, serviceWorkers, uiVersion = 'current') {
   await t.newContext({ viewport: { width: 402, height: 874 }, isMobile: true, hasTouch: true, serviceWorkers });
   await t.page.addInitScript(({ app, clock }) => {
     document.addEventListener('DOMContentLoaded', () => document.documentElement.style.setProperty('--safe-top', `${clock}px`), { once: true });
@@ -25,7 +27,7 @@ async function enter(t, holder, serviceWorkers) {
   }, { app: holder === 'iPhone app', clock: CLOCK });
   await t.goto('/__upgrade/ready');
   await t.app.signIn();
-  await t.app.control({ uiVersion: 'current', oldWorker: false, delayClassicMs: 0, failPath: null });
+  await t.app.control({ uiVersion, oldWorker: false, delayClassicMs: 0, failPath: null, signInPage: false });
 }
 
 const disconnected = (request, event) =>
@@ -83,65 +85,159 @@ for (const [holder, offered] of Object.entries(HOLDERS)) {
   };
 }
 
-const savedPrograms = (page) => page.evaluate(async () => {
-  const sizes = [];
+const savedCopies = (page) => page.evaluate(async () => {
+  const copies = {};
+  for (const name of await caches.keys()) {
+    const release = /^aac-shell-([a-f0-9]{12})$/.exec(name)?.[1];
+    if (!release) continue;
+    const saved = await caches.open(name);
+    const keys = await saved.keys();
+    const program = keys.find((key) => key.url.endsWith('/aac_web_bg.wasm'));
+    copies[release] = { files: keys.length, program: program ? (await (await saved.match(program)).arrayBuffer()).byteLength : 0 };
+  }
+  return copies;
+});
+
+const holdsWholeCopy = async ({ release, files, program }) => {
+  const registration = await navigator.serviceWorker.getRegistration('/');
+  if (!navigator.serviceWorker.controller || registration?.active?.state !== 'activated') return false;
+  if ((await caches.keys()).filter((name) => /^aac-shell-[a-f0-9]{12}$/.test(name)).join() !== `aac-shell-${release}`) return false;
+  const saved = await caches.open(`aac-shell-${release}`);
+  const keys = await saved.keys();
+  const kept = keys.find((key) => key.url.endsWith('/aac_web_bg.wasm'));
+  return keys.length === files && !!kept && (await (await saved.match(kept)).arrayBuffer()).byteLength === program;
+};
+
+const cutTheSavedProgramShort = (page) => page.evaluate(async () => {
   for (const name of await caches.keys()) {
     if (!name.startsWith('aac-shell-')) continue;
     const saved = await caches.open(name);
     for (const key of await saved.keys()) {
-      if (key.url.endsWith('/aac_web_bg.wasm')) sizes.push((await (await saved.match(key)).arrayBuffer()).byteLength);
+      if (key.url.endsWith('/aac_web_bg.wasm')) await saved.put(key, new Response('cut short', { headers: { 'content-type': 'application/wasm' } }));
     }
   }
-  return sizes;
 });
 
-const wholeCopy = async (whole) => {
-  const registration = await navigator.serviceWorker.getRegistration('/');
-  if (!navigator.serviceWorker.controller || registration?.active?.state !== 'activated') return false;
-  const names = (await caches.keys()).filter((name) => name.startsWith('aac-shell-'));
-  for (const name of names) {
-    const saved = await caches.open(name);
-    for (const key of await saved.keys()) {
-      if (key.url.endsWith('/aac_web_bg.wasm') && (await (await saved.match(key)).arrayBuffer()).byteLength > whole) return true;
-    }
-  }
-  return false;
-};
+function wholeCopyOf({ dir, shellBuildId, wasmPath }) {
+  const precache = /var PRECACHE = (\[[^\]]*\]);/.exec(readFileSync(join(dir, 'sw.js'), 'utf8'))[1];
+  return { release: shellBuildId, files: JSON.parse(precache).length, program: readFileSync(join(dir, wasmPath)).length };
+}
 
-tests['A saved copy that cannot start: Reload fetches it anew, and keeps it while the server is out of reach'] = async (t) => {
-  await enter(t, 'browser', 'allow');
+async function saveCopy(t, uiVersion = 'current') {
+  await enter(t, 'browser', 'allow', uiVersion);
+  const builds = await t.app.builds();
   await t.goto(PAGE);
   await checkRenderedHome(t, 'Home is shown', { timeout: 30000, hard: true });
-  await settles(t, 'the worker holds a whole copy', wholeCopy, 100000, { timeout: 45000, hard: true });
-  await t.page.evaluate(async () => {
-    for (const name of await caches.keys()) {
-      if (!name.startsWith('aac-shell-')) continue;
-      const saved = await caches.open(name);
-      for (const key of await saved.keys()) {
-        if (key.url.endsWith('/aac_web_bg.wasm')) await saved.put(key, new Response('cut short', { headers: { 'content-type': 'application/wasm' } }));
-      }
-    }
+  const whole = wholeCopyOf(builds[uiVersion]);
+  await settles(t, `the worker holds a whole copy of ${whole.files} files`, holdsWholeCopy, whole, { timeout: 45000, hard: true });
+  const damaged = JSON.stringify({ [whole.release]: { files: whole.files, program: 9 } });
+  return { builds, whole, damaged };
+}
+
+async function showsNotice(t) {
+  await t.page.reload({ waitUntil: 'load' });
+  await notice(t).waitFor({ state: 'visible', timeout: 15000 });
+}
+
+async function startsWithoutAConnection(t) {
+  await t.app.leavePage(() => t.page.goto('about:blank'));
+  await t.app.offline(async () => {
+    await t.page.goto(new URL(PAGE, t.run.baseURL).href, { waitUntil: 'commit', timeout: 20000 });
+    await offlineSignIn(t.page, 20000);
+    await t.check('without a connection the saved copy starts', true);
+    await t.app.leavePage(() => t.page.goto('about:blank'));
   });
+}
+
+tests['A saved copy that cannot start: Reload saves it anew, and keeps it while the server is out of reach'] = async (t) => {
+  const { whole, damaged } = await saveCopy(t);
+  await cutTheSavedProgramShort(t.page);
   for (const round of ['once', 'twice']) {
-    await t.page.reload({ waitUntil: 'load' });
-    await notice(t).waitFor({ state: 'visible', timeout: 15000 });
-    await t.equal(`the browser's own reload fails ${round}`, JSON.stringify(await savedPrograms(t.page)), '[9]');
+    await showsNotice(t);
+    await t.equal(`the browser's own reload fails ${round}`, JSON.stringify(await savedCopies(t.page)), damaged);
   }
   await recordRequestFailures(t, async () => {
     await t.context.setOffline(true);
     try {
       await pressReload(t);
       await notice(t).waitFor({ state: 'visible', timeout: 15000 });
-      await t.equal('without the server nothing saved is thrown away', JSON.stringify(await savedPrograms(t.page)), '[9]');
+      await t.equal('without the server nothing saved is thrown away', JSON.stringify(await savedCopies(t.page)), damaged);
     } finally {
       await t.context.setOffline(false);
     }
   }, disconnected);
   await pressReload(t);
   await checkRenderedHome(t, 'with the server Reload starts the app', { timeout: 30000 });
-  await settles(t, 'and the worker saves a whole copy again', wholeCopy, 100000, { timeout: 45000 });
+  await settles(t, 'and the worker holds a whole copy again', holdsWholeCopy, whole, { timeout: 45000 });
   await t.page.reload({ waitUntil: 'load' });
   await checkRenderedHome(t, 'the new copy starts', { timeout: 30000 });
+  await startsWithoutAConnection(t);
   await t.noConsoleErrors('only the damaged copy reached the console', { allow: [EXPECTED] });
   await checkRecordedRequestFailures(t, 'requests: only those without a line failed');
+};
+
+tests['A saved copy that cannot start, with a second tab open: Reload saves the whole copy anew'] = async (t) => {
+  const { whole } = await saveCopy(t);
+  const second = await t.context.newPage();
+  t.run.watch(second);
+  try {
+    await second.goto(t.page.url());
+    await second.waitForFunction(() => !!navigator.serviceWorker.controller && !!document.querySelector('.shell'), null, { timeout: 30000 });
+    const opened = await second.evaluate(() => performance.timeOrigin);
+    await t.page.bringToFront();
+    await cutTheSavedProgramShort(t.page);
+    await showsNotice(t);
+    await pressReload(t);
+    await checkRenderedHome(t, 'Reload starts the app', { timeout: 30000 });
+    await settles(t, `the worker holds all ${whole.files} files again`, holdsWholeCopy, whole, { timeout: 45000 });
+    await t.equal('the second tab was left alone', await second.evaluate(() => performance.timeOrigin), opened);
+  } finally {
+    await t.app.leavePage(() => second.close(), second);
+  }
+  await startsWithoutAConnection(t);
+  await t.noConsoleErrors('only the damaged copy reached the console', { allow: [EXPECTED] });
+  await t.app.cancelledReads();
+};
+
+tests["A saved copy that cannot start behind a network's sign-in page: Reload keeps it, and another app's worker too"] = async (t) => {
+  const { whole, damaged } = await saveCopy(t);
+  await t.page.evaluate(() => navigator.serviceWorker.register('/__upgrade/other-app.js', { scope: '/__upgrade/other-app/' }));
+  const scopes = () => t.page.evaluate(async () =>
+    (await navigator.serviceWorker.getRegistrations()).map(({ scope }) => new URL(scope).pathname).sort().join());
+  await cutTheSavedProgramShort(t.page);
+  await showsNotice(t);
+  await t.app.control({ signInPage: true });
+  try {
+    await pressReload(t);
+    await t.until("the network's own page is shown", () => document.title === 'Guest network', null, { timeout: 15000 });
+    await t.equal('nothing saved is thrown away', JSON.stringify(await savedCopies(t.page)), damaged);
+    await t.equal('both workers stay', await scopes(), '/,/__upgrade/other-app/');
+  } finally {
+    await t.app.control({ signInPage: false });
+  }
+  await t.page.reload({ waitUntil: 'load' });
+  await checkRenderedHome(t, 'past the sign-in the next start runs the app', { timeout: 30000 });
+  await settles(t, 'and the worker saves a whole copy', holdsWholeCopy, whole, { timeout: 45000 });
+  await t.equal("the other app's worker is still there", await scopes(), '/,/__upgrade/other-app/');
+  await t.noConsoleErrors('only the damaged copy and the foreign answers reached the console', { allow: [EXPECTED, /MIME type|SecurityError/] });
+  await t.app.cancelledReads();
+};
+
+tests["A page that cannot start under an earlier release's worker and damaged copy: one press on Reload runs this release"] = async (t) => {
+  const earlier = t.args.fix1Ui ? 'fix1' : 'older';
+  const { builds } = await saveCopy(t, earlier);
+  await cutTheSavedProgramShort(t.page);
+  const program = '/' + builds.current.wasmPath;
+  await t.app.control({ uiVersion: 'current', failPath: program });
+  try {
+    await showsNotice(t);
+  } finally {
+    await t.app.control({ failPath: null });
+  }
+  await pressReload(t);
+  await checkRenderedHome(t, 'one press starts the app', { timeout: 30000 });
+  await settles(t, "this release's whole copy is all that is saved", holdsWholeCopy, wholeCopyOf(builds.current), { timeout: 45000 });
+  await startsWithoutAConnection(t);
+  await t.noConsoleErrors('only the program that did not arrive reached the console', { allow: [EXPECTED] });
+  await t.app.cancelledReads(t, { allow: t.run.events.failedRequests.slice(t.requestStart).filter(({ url }) => new URL(url).pathname === program) });
 };

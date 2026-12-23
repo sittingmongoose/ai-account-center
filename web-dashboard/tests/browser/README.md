@@ -33,7 +33,9 @@ serving one hologram file as missing, silent or cut short, or slowing the line. 
 - `hologram.check.mjs`: a visitor who never opens the hologram downloads none of it, an opened one plays offline and
   updates fetch only its changed files, and neither a faulty hologram file nor a full storage holds up an update.
 - `start-again.check.mjs`: when the page's program does not arrive, the notice itself offers Reload and, inside the
-  iPhone app, the way to the address screen; Reload replaces a damaged installed copy, but only once the server answers.
+  iPhone app, the way to the address screen; Reload has the worker save a damaged copy anew, also beside a second tab,
+  and keeps it while the server is out of reach or a network's sign-in page answers in its place. With
+  `--set fix1Ui=/path/to/earlier-ui` its last check leaves the damaged copy of that release.
 - `captions.check.mjs`: synthetic Analytics KPI caption bounds at 382, 390 and 466 CSS pixels, including the Duo rail.
 
 ## What a run does
