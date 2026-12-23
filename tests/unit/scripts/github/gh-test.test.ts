@@ -63,7 +63,7 @@ function makeLab(pushCi = pushCiSource): Lab {
 
 async function runTool(
   lab: Lab,
-  what: { script: string; on?: string } | 'push-ci',
+  what: { script: string; on?: string; keep?: string } | 'push-ci',
   plan: StandInPlan = {},
   env: Record<string, string> = {}
 ): Promise<Outcome> {
@@ -74,6 +74,7 @@ async function runTool(
     const file = path.join(lab.root, 'lane.sh');
     fs.writeFileSync(file, what.script);
     args.push('--on', what.on ?? 'linux', file);
+    if (what.keep) args.push('--keep', what.keep);
   }
   const done = await runChecked(tool, args, {
     cwd: lab.checkout,
@@ -170,6 +171,40 @@ describe('a script on GitHub', () => {
       'RESULT NOT CARRIED OUT: GitHub reported 1 of 2 jobs',
     ]);
     expect(done.status).toBe(2);
+  });
+
+  test('brings a built folder back from every computer, also when the script failed', async () => {
+    const build = 'mkdir -p out/ui && echo built > out/ui/.hidden && echo page > out/ui/index.html';
+    for (const [end, status] of [
+      ['true', 0],
+      ['exit 4', 1],
+    ] as const) {
+      const lab = makeLab();
+      const done = await runTool(lab, { script: `${build}\n${end}`, on: 'linux,mac', keep: 'out/ui' });
+      expect(done.status, done.stderr).toBe(status);
+      const kept = fs.readdirSync(lab.logs).filter((name) => name.endsWith('-kept'));
+      expect(kept.sort()).toEqual(['fu-lab-4711-macos-latest-kept', 'fu-lab-4711-ubuntu-latest-kept']);
+      for (const folder of kept) {
+        expect(done.stdout).toContain(path.join(lab.logs, folder));
+        expect(fs.readFileSync(path.join(lab.logs, folder, 'index.html'), 'utf8')).toBe('page\n');
+        expect(fs.readFileSync(path.join(lab.logs, folder, '.hidden'), 'utf8')).toBe('built\n');
+      }
+    }
+  });
+
+  test('ends 2 when it passed without the folder it was asked to keep, and 1 when it failed too', async () => {
+    const passed = await runTool(makeLab(), { script: 'true', keep: 'out/ui' });
+    expect(passed.stdout).toContain('KEPT ubuntu-latest: nothing, no artifact matches');
+    expect(passed.results).toEqual(['RESULT ubuntu-latest: PASSED']);
+    expect(passed.status).toBe(2);
+    const failed = await runTool(makeLab(), { script: 'exit 4', keep: 'out/ui' });
+    expect(failed.status).toBe(1);
+    for (const keep of ['../secrets', '/etc', 'a b']) {
+      const refused = await runTool(makeLab(), { script: 'true', keep });
+      expect(refused.stderr).toContain('--keep takes a folder inside the checkout');
+      expect(refused.status, keep).toBe(2);
+      expect(refused.run).toBeUndefined();
+    }
   });
 
   test('is refused with exit 2 and starts nothing while the checkout has uncommitted changes', async () => {

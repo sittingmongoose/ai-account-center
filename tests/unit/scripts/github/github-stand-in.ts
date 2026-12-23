@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
-type Step = { name?: string; uses?: string; run?: string };
+type Step = { name?: string; uses?: string; run?: string; with?: Record<string, string> };
 type Job = {
   name?: string;
   'continue-on-error'?: boolean;
@@ -85,6 +85,11 @@ function carryOut(plan: StandInPlan): StandInRun {
           }
           if (done.status !== 0) conclusion = 'failure';
         }
+        for (const step of job.steps.filter((candidate) => candidate.uses?.startsWith('actions/upload-artifact@'))) {
+          const folder = path.join(checkout, step.with!.path);
+          const artifact = step.with!.name.replace('${{ matrix.os }}', os);
+          if (fs.existsSync(folder)) fs.cpSync(folder, path.join(state, 'artifacts', artifact), { recursive: true });
+        }
       }
       if (plan.forgets !== name) {
         jobs.push({ databaseId: jobs.length + 1, name, conclusion, log: `${lines.join('\n')}\n` });
@@ -116,6 +121,15 @@ if (import.meta.main) {
       console.log(JSON.stringify({ status: 'completed', conclusion: run.colour, jobs }));
     } else {
       process.stdout.write(run.jobs.find((candidate) => String(candidate.databaseId) === job)!.log);
+    }
+  } else if (words[0] === 'run' && words[1] === 'download') {
+    const artifact = words[words.indexOf('-n') + 1];
+    const kept = path.join(state, 'artifacts', artifact);
+    if (fs.existsSync(kept)) {
+      fs.cpSync(kept, words[words.indexOf('-D') + 1], { recursive: true });
+    } else {
+      console.error('no artifact matches any of the names or patterns provided');
+      process.exitCode = 1;
     }
   } else {
     console.error(`the stand-in for gh does not know: ${words.join(' ')}`);

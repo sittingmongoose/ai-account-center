@@ -71,6 +71,16 @@ jobs:
           python=$(command -v python3 || command -v python)
           "$python" .github/lane-runner.py {ticket} {minutes}
 """
+KEEP_STEP = """      - name: Keep the folder {folder}
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: {name}-${{{{ matrix.os }}}}
+          path: {folder}
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 1
+"""
 
 
 def workflow_path(branch):
@@ -171,6 +181,11 @@ def lane_result(log, ticket):
     return found[-1] if found else None
 
 
+def bring_back(run, artifact, target):
+    code, _, err = gh("run", "download", run, "-R", REPO, "-n", artifact, "-D", str(target))
+    return None if code == 0 and target.is_dir() else err.strip() or "the folder was empty or missing"
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Run a bash script on GitHub's free computers against the committed HEAD of this checkout. "
@@ -184,11 +199,16 @@ def main():
                              "Every job must be PASSED on exactly the head that is to become main")
     parser.add_argument("--on", default="linux", help="comma list of linux, windows, mac")
     parser.add_argument("--logs", required=True, help="folder for the logs")
+    parser.add_argument("--keep", metavar="FOLDER",
+                        help="bring this folder of the checkout back into --logs, also when the script failed. "
+                             "Files lose their executable bit. Ends 2 when the script passed but the folder is missing")
     args = parser.parse_args()
     if not re.fullmatch(r"fu-[a-z0-9-]+", args.name):
         refuse("the name must start with fu- and hold only small letters, digits and dashes")
     if bool(args.script) == args.push_ci:
         refuse("give either a script or --push-ci")
+    if args.keep and (args.push_ci or not re.fullmatch(r"(?!/)(?!.*\.\.)[\w./-]+", args.keep)):
+        refuse("--keep takes a folder inside the checkout, together with a script")
     runners = [RUNNERS[word] for word in args.on.split(",")]
     script = None if args.push_ci else pathlib.Path(args.script).read_text()
     if git("status", "--porcelain", "--untracked-files=no"):
@@ -202,6 +222,7 @@ def main():
     else:
         workflow, expected = WORKFLOW.format(branch=branch, runners=", ".join(runners), head=head, ticket=ticket,
                                              minutes=LANE_MINUTES, limit=int(LANE_MINUTES) + SETUP_MINUTES), len(runners)
+        workflow += KEEP_STEP.format(folder=args.keep, name=f"kept-{ticket}") if args.keep else ""
         files = {".github/lane.sh": script, ".github/lane-runner.py": LANE_RUNNER.read_text(),
                  workflow_path(branch): workflow}
     commit = push_lane(branch, head, files)
@@ -210,7 +231,7 @@ def main():
     view = wait(run)
     logs = pathlib.Path(args.logs)
     logs.mkdir(parents=True, exist_ok=True)
-    verdicts = []
+    verdicts, missing = [], []
     for job in view["jobs"]:
         code, out, err = gh("run", "view", "-R", REPO, "--job", str(job["databaseId"]), "--log")
         label = re.sub(r"[^\w.-]+", "-", job["name"])
@@ -225,6 +246,11 @@ def main():
         print(f"RESULT {job['name']}: {verdict}, log {target}")
         for line in re.findall(r"test result: .*", out):
             print("  " + line)
+        if args.keep:
+            target = logs / f"{args.name}-{run}-{label}-kept"
+            reason = bring_back(run, f"kept-{ticket}-{job['name']}", target)
+            print(f"KEPT {job['name']}: " + (f"nothing, {reason}" if reason else str(target)))
+            missing += [reason] if reason else []
         if verdict != "PASSED":
             failed = [line.split("\t")[-1] for line in out.splitlines()
                       if re.search(r"FAILED|panicked at|error(\[|:)|##\[error\]", line)]
@@ -234,7 +260,9 @@ def main():
         print(f"RESULT NOT CARRIED OUT: GitHub reported {len(verdicts)} of {expected} jobs")
     if len(verdicts) < expected or "NOT CARRIED OUT" in verdicts:
         sys.exit(2)
-    sys.exit(0 if all(verdict == "PASSED" for verdict in verdicts) else 1)
+    if "FAILED" in " ".join(verdicts):
+        sys.exit(1)
+    sys.exit(2 if missing else 0)
 
 
 main()
