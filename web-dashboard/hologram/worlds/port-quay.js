@@ -1,5 +1,6 @@
 import { Color } from 'three';
 import { wash } from './port-tide.js';
+import { channelCentre, radius, straight } from './tug-clock.js';
 
 export const quay = {
   oak:70, pile:71, fender:72, line:73, enamel:74, garage:75, nosing:76, pendant:77,
@@ -16,6 +17,7 @@ const wharves=[
 const [inner,outer]=wharves;
 const fingers=[-5.62,30.02];
 const gangway=2.04, boarding=6.42;
+export const fairway=Math.min(channelCentre[1]-inner.front,outer.back-channelCentre[1],fingers[0]-gangway*.5-channelCentre[0]-straight*.5)-radius;
 const pontoon={x:-16.5,z:27.96,width:5.02,depth:1.3,spacing:5.21,collar:-.09};
 const pad={width:1.29,height:2.6,depth:.54,inset:.12,drop:1.71};
 const mooringLight=1.54;

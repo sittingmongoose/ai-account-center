@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { scenicDepth, scenicProfile } from './scenic-depth.js';
-import { channelCentre, half, radius, straight, tugArc } from './tug-clock.js';
+import { fairway } from './port-quay.js';
+import { channelCentre, deckhouse, half, radius, straight, tugArc, tugTops } from './tug-clock.js';
 import { shaderFloat } from './motion-phase.js';
 import { frameFlight } from './frame-flight.js';
 
 const followers = 10, soaring = 7;
 const span = .76, wrist = .43;
+const berth = span+.3, bob = [.9,.4], surge = .5;
+const abaft = [...tugTops,deckhouse].map(([along,beam,top])=>`step(low,${shaderFloat(top+berth)})*${shaderFloat(beam-along+berth)}`).reduce((most,part)=>`max(${most},${part})`);
 
 const trunk = [
   [-.42,.012,.01,.026],[-.3,.006,.034,.046],[-.15,-.006,.064,.072],[.01,-.014,.082,.084],[.14,-.008,.074,.074],
@@ -58,19 +61,19 @@ function gull(count) {
 }
 
 const flight = `
-  vec2 wakeAt(float arc){
+  vec2 wakeAt(float arc,float beside){
     float travel=mod(arc,${shaderFloat(2*half)}),side=travel<${shaderFloat(half)} ? 1. : -1.;
-    float along=mod(travel,${shaderFloat(half)}),turn=max(0.,along-${shaderFloat(straight)})/${shaderFloat(radius)};
-    return vec2(${shaderFloat(channelCentre[0])}+side*(min(along,${shaderFloat(straight)})-${shaderFloat(straight/2)}+${shaderFloat(radius)}*sin(turn)),
-      ${shaderFloat(channelCentre[1])}-side*${shaderFloat(radius)}*cos(turn));
+    float along=mod(travel,${shaderFloat(half)}),turn=max(0.,along-${shaderFloat(straight)})/${shaderFloat(radius)},reach=${shaderFloat(radius)}+beside;
+    return vec2(${shaderFloat(channelCentre[0])}+side*(min(along,${shaderFloat(straight)})-${shaderFloat(straight/2)}+reach*sin(turn)),
+      ${shaderFloat(channelCentre[1])}-side*reach*cos(turn));
   }
   vec3 flight(float i,float t){
     float a=golden(i+1.),b=golden(3.*i+2.);
     if(i<${followers}.){
-      float sway=t*(.42+.2*a)+b*40.;
-      vec2 wake=wakeAt(t*${shaderFloat(tugArc(1)-tugArc(0))}+${shaderFloat(tugArc(0))}-2.2-7.5*a);
-      return vec3(wake.x+(1.2+3.6*b)*sin(sway)+.5*sin(2.7*sway),3.6+9.6*a*b+.9*sin(.83*sway+i)+.4*sin(2.1*sway),
-        wake.y+(1.4+2.7*a)*cos(.77*sway+i));
+      float sway=t*(.42+.2*a)+b*40.,reach=1.2+2.*b,level=3.6+9.6*a*b,low=level-${shaderFloat(bob[0]+bob[1])};
+      float behind=max(2.2+7.5*a,${abaft}+reach+${shaderFloat(surge)})-reach*sin(sway)-${shaderFloat(surge)}*sin(2.7*sway);
+      vec2 wake=wakeAt(t*${shaderFloat(tugArc(1)-tugArc(0))}+${shaderFloat(tugArc(0))}-behind,mix(1.4,${shaderFloat(fairway-berth)},a)*cos(.77*sway+i));
+      return vec3(wake.x,level+${shaderFloat(bob[0])}*sin(.83*sway+i)+${shaderFloat(bob[1])}*sin(2.1*sway),wake.y);
     }
     float turn=t*(.21+.07*a)*(mod(i,2.)*2.-1.)+b*20.,reach=13.+15.*a;
     return vec3(-3.+26.*sin(i*2.4)+reach*cos(turn),17.+17.*b+2.*sin(turn*1.9),42.+12.*cos(i*1.7)+.55*reach*sin(turn));
