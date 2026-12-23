@@ -2,7 +2,7 @@ import { shineOnFrame } from './frame-flight.js';
 import { prepareLayout } from './scene-view.js';
 import * as THREE from 'three';
 import { reflections } from './mirror.js';
-import { lanternYaw } from '../choreography.js';
+import { rackTurn } from '../choreography.js';
 import { displayWindow } from '../eye.js';
 import { artwork } from './artwork.js';
 import { architecture } from './architecture.js';
@@ -167,7 +167,8 @@ export function lanterns(kit) {
   const covered=i=>turn<0 ? i>0 : i<count-1;
   const facing=i=>turn-(covered(i) ? .45*Math.asin(Math.sin(turn)) : 0);
   function towardGlass({camera}) {
-    outward.set(0,0,1).applyQuaternion(camera.quaternion).transformDirection(upright.copy(kit.root.matrixWorld).invert());
+    stand.updateMatrix();
+    outward.set(0,0,1).applyQuaternion(camera.quaternion).transformDirection(upright.multiplyMatrices(kit.root.matrixWorld,stand.matrix).invert());
     return Math.atan2(outward.x,outward.z);
   }
   function elevation() {
@@ -232,10 +233,10 @@ export function lanterns(kit) {
     const split=tabletop && config.stripMm>0;
     const opening=split ? (config.angle-90)*Math.PI/180 : 0;
     const overhead=split ? THREE.MathUtils.smoothstep(slope,2.4,5.5)*Math.cos(opening) : 0;
-    stand.rotation.y=tabletop ? lanternYaw(yaw,config)-yaw : 0;
     const [pane]=kit.phase.passes ?? [];
     const windowed=pane && displayWindow(config);
-    turn=windowed ? towardGlass(pane)-stand.rotation.y : 0;
+    stand.rotation.y=windowed ? rackTurn(kit.phase.swing,config,kit.phase.closeup) : tabletop ? rackTurn(yaw,config) : 0;
+    turn=windowed ? towardGlass(pane) : 0;
     back = !tabletop && !windowed && eye.z < 0;
     tilt = tabletop ? THREE.MathUtils.clamp(.58*Math.atan(slope),.23,.69-.245*overhead)
       : THREE.MathUtils.clamp(Math.atan2(eye.y-19,Math.hypot(eye.x,eye.z)),0,.59);

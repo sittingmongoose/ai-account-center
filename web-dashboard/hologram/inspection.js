@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { lanternYaw, surveyTurn } from './choreography.js';
+import { lanternYaw, rackTurn, surveyTurn } from './choreography.js';
 import { defaults, displayWindow, foldedTravel, manualBounds, nearWindowDepth, seatBounds, viewerTravel } from './eye.js';
 import { baseLanding, glassLanding, subjectBody, subjectCentre } from './subject.js';
 import { tilts } from './projection.js';
@@ -160,7 +160,7 @@ export function locationView(rig) {
   const windowFrame={...station,centre,corners,pitch,tilt:tilts.close};
   let windowTurn=levelTurn;
   let framed=false;
-  const toWorld=new THREE.Matrix4(), candidateBounds=new THREE.Box3();
+  const toWorld=new THREE.Matrix4(), rack=new THREE.Matrix4(), candidateBounds=new THREE.Box3();
   function clearTowers(home,level) {
     return THREE.MathUtils.lerp(level,tilts.steepest,stationRise(bounds,home,level,tilts.steepest));
   }
@@ -168,8 +168,12 @@ export function locationView(rig) {
     const {root}=rig;
     rig.phase.poseSubject?.();
     bounds.makeEmpty();
+    windowFrame.swing=rig.phase.swing;
     let transform;
     if (main) {
+      const facing=rackTurn(rig.phase.swing,rig.phase.config,rig.phase.closeup);
+      transform=rack.makeRotationY(facing);
+      windowFrame.swing+=facing;
       const scale=main.scale.x;
       bounds.min.set(-10,-17,-9).multiplyScalar(scale).add(main.position);
       bounds.max.set(10,15,9).multiplyScalar(scale).add(main.position);
@@ -194,7 +198,6 @@ export function locationView(rig) {
       windowFrame.pitch=clearTowers(windowTurn,pitch);
       windowFrame.tilt=clearTowers(windowTurn,tilts.close);
     }
-    windowFrame.swing=rig.phase.swing;
     root.position.x=0;
     if (!rig.phase.fitHours) root.position.z=26;
     root.updateWorldMatrix(true,false);

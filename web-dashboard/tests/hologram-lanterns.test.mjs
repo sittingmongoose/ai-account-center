@@ -7,7 +7,7 @@ import { lanterns } from '../hologram/worlds/lanterns.js';
 import { focusTransition } from '../hologram/choreography.js';
 import { caption } from '../hologram/inscription.js';
 import { nativeCaption } from '../../ios-app/Renderer/labels.js';
-import { shown } from './fixtures/hologram-flights.mjs';
+import { fromGlass, shown } from './fixtures/hologram-flights.mjs';
 
 const values = ['13.2%', '$12,745.95 USD', '41 h 59 min', 'Unavailable', '2,508,900,010 tokens'];
 const data = values.map((text,i) => ({ id:'info-'+i, label:['Balance','Estimated cost','Time until reset','Account status','Total tokens'][i],text }));
@@ -353,6 +353,58 @@ test('In the display window every lantern shows its reading to the viewer all th
     t.diagnostic(`zoom ${zoom}: a reading looks at most ${aside.toFixed(0)} degrees past the viewer and turns at most ${swung.toFixed(1)} degrees while the world turns ${step}`);
     assert.ok(aside<=55,`a reading looks ${aside.toFixed(0)} degrees past the viewer, zoom ${zoom}`);
     assert.ok(swung<=2*step,`a lantern jumps by ${swung.toFixed(0)} degrees, zoom ${zoom}`);
+  }
+});
+
+test('In the display window the rack stays before the viewer while the town turns around it, wide and close',t=>{
+  const view=shown(t,{kind:'deck'}),{rig,show}=view,places=()=>signsIn(rig().root).map(sign=>fromGlass(view,sign.getWorldPosition(new THREE.Vector3())));
+  for(const zoom of [0,1]) {
+    show(46,zoom,0);
+    const home=places(),apart=(row,i)=>row[i+1].x-row[i].x;
+    let moved=0,closest=1;
+    for(let turn=-180;turn<180;turn+=15) {
+      show(46,zoom,turn);
+      const now=places();
+      if(zoom) moved=Math.max(moved,Math.hypot(now[0].x-home[0].x,now[0].y-home[0].y));
+      for(let i=0;i<4;i++) closest=Math.min(closest,apart(now,i)/apart(home,i));
+    }
+    t.diagnostic(`zoom ${zoom}: neighbours stay ${(100*closest).toFixed(0)} % as far apart as in the straight view${zoom ? `, the selected lantern moves by at most ${moved.toFixed(1)} mm` : ''}`);
+    assert.ok(closest>.6,`two lanterns stand ${(100*closest).toFixed(0)} % as far apart as in the straight view, zoom ${zoom}`);
+    assert.ok(moved<8,`the close view loses the selected lantern by ${moved.toFixed(0)} mm`);
+  }
+});
+
+test('In the close view no neighbour covers a digit of a number, however the town is turned',t=>{
+  const digit=.62,ray=new THREE.Raycaster(),eye=new THREE.Vector3(),at=new THREE.Vector3(),seen=new THREE.Vector3();
+  for(const chosen of [0,1,2,3,4]) {
+    const {rig,passes,show}=shown(t,{kind:'deck',chosen}),covered=[];
+    let read=0;
+    show(46,1,0);
+    for(let turn=-180;turn<180;turn+=30) {
+      show(46,1,turn);
+      const [{camera}]=passes(),lit=signsIn(rig().root).map(sign=>{
+        const number=[],solid=[];
+        sign.traverse(node=>{ if(node.isMesh) (node.userData.text===undefined ? solid : number).push(node); });
+        return {number:number.find(node=>/^\d/.test(node.userData.text)),solid};
+      });
+      eye.setFromMatrixPosition(camera.matrixWorld);
+      lit.forEach(({number},i)=>{
+        const {width,height}=number.geometry.parameters,{text}=number.userData,size=Math.min(.84*height,.95*width/(digit*text.length)),others=lit.flatMap(({solid},j)=>j===i ? [] : solid);
+        for(let k=0;k<text.length;k++) for(const edge of [.1,.5,.9]) {
+          at.set((k+edge-text.length/2)*digit*size,0,0);
+          number.localToWorld(at);
+          seen.copy(at).project(camera);
+          if(Math.max(Math.abs(seen.x),Math.abs(seen.y))>1) continue;
+          ray.set(eye,seen.copy(at).sub(eye).normalize());
+          ray.far=at.distanceTo(eye)*.9995;
+          read++;
+          if(ray.intersectObjects(others,false).length) covered.push(`${text[k]} of ${text} on lantern ${i+1} at ${turn} degrees`);
+        }
+      });
+    }
+    t.diagnostic(`lantern ${chosen+1} chosen: ${read} places on the digits looked at, ${covered.length} covered`);
+    assert.ok(read>200,`only ${read} places on the digits were on the screen`);
+    assert.deepEqual([...new Set(covered)],[],`with lantern ${chosen+1} chosen a neighbour covers`);
   }
 });
 
