@@ -8,7 +8,7 @@ const PART_LINES: [u64; 7] = [1, 2, 3, 5, 8, 20, 50];
 const PARTS_OF_ONE_SIZE: u64 = 4;
 const LINES_OF_A_WHOLE_FILE: u64 = 60;
 const MOST_PARTS: u64 = 300;
-const SHOWN_ORDERS: usize = 6;
+const SHOWN_ORDERS: usize = 4;
 const TURN_MS: i64 = 8 * 60_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -474,14 +474,18 @@ fn every_turn_ever_read_counts_once(kind: &'static str) {
         started.elapsed().as_secs_f64(),
         wrong.len()
     );
-    wrong.sort_by_key(|(_, order)| order.len());
-    let mut shown: Vec<(Vec<Step>, Totals)> = Vec::new();
-    for (_, order) in wrong.iter().take(2 * SHOWN_ORDERS).cloned() {
-        let order = shortest(kind, order);
-        if !shown.contains(&order) {
-            shown.push(order);
-        }
-    }
+    wrong.sort_by_key(|(seed, order)| (order.len(), *seed));
+    let mut shown: Vec<(Vec<Step>, Totals)> = std::thread::scope(|scope| {
+        let shrinking: Vec<_> = wrong
+            .iter()
+            .take(SHOWN_ORDERS)
+            .map(|(_, order)| scope.spawn(move || shortest(kind, order.clone())))
+            .collect();
+        shrinking
+            .into_iter()
+            .map(|order| order.join().expect("a shorter order"))
+            .collect()
+    });
     shown.sort_by_key(|(order, _)| {
         (
             order.iter().map(|step| step.edits.len()).sum::<usize>(),
@@ -490,7 +494,6 @@ fn every_turn_ever_read_counts_once(kind: &'static str) {
     });
     let shown: Vec<String> = shown
         .iter()
-        .take(SHOWN_ORDERS)
         .map(|(order, totals)| {
             let steps: Vec<String> = order
                 .iter()
