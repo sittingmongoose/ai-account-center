@@ -194,23 +194,45 @@ fn cursor_windows(unlimited_plan: bool, individual_usage: Value) -> Vec<Value> {
     }))
 }
 
-fn claude_with_extra_usage(name: &str, used: Value, flags: Value) -> Value {
-    let extra = with(
+fn extra_usage_window(fields: Value) -> Value {
+    with(
         json!({"key": "extra_usage", "label": "Extra usage", "kind": "extra_usage",
             "usedPercent": null, "remainingPercent": null, "resetAt": RESET, "expiresAt": null,
-            "windowMinutes": null, "used": used, "limit": null, "remaining": null, "unit": "USD"}),
+            "windowMinutes": null, "used": null, "limit": null, "remaining": null, "unit": "USD"}),
+        fields,
+    )
+}
+
+fn balance_window(remaining: f64, flags: Value) -> Value {
+    with(
+        json!({"key": "prepaid_balance", "label": "Prepaid balance", "kind": "balance",
+            "usedPercent": null, "remainingPercent": null, "resetAt": null, "expiresAt": RESET,
+            "windowMinutes": null, "used": null, "limit": null, "remaining": remaining, "unit": "USD"}),
         flags,
-    );
+    )
+}
+
+fn claude_with_windows(name: &str, windows: Vec<Value>) -> Value {
     rows::claude(
         &json!({"id": name, "email": format!("{name}@claude.example.test")}),
         Desktop::Mac,
         Some(
             &json!({"status": "ok", "plan": "max", "planClass": "max", "sampledAt": NOW,
-            "fetchedAt": NOW, "windows": [percent("five_hour", "5-hour usage", 21.0, 300), extra]}),
+            "fetchedAt": NOW, "windows": windows}),
         ),
         None,
     )
     .expect("claude row")
+}
+
+fn claude_with_extra_usage(name: &str, fields: Value) -> Value {
+    claude_with_windows(
+        name,
+        vec![
+            percent("five_hour", "5-hour usage", 21.0, 300),
+            extra_usage_window(fields),
+        ],
+    )
 }
 
 async fn collected() -> Vec<(&'static str, Value)> {
@@ -278,6 +300,54 @@ async fn collected() -> Vec<(&'static str, Value)> {
     ] {
         rows.push((name, antigravity(name, &replies).await));
     }
+    let live_row = rows
+        .iter()
+        .find(|(name, _)| *name == "live")
+        .map(|(_, row)| row.clone())
+        .expect("live row");
+    let older = |name: &str, windows: Vec<Value>| {
+        let mut row = live_row.clone();
+        let object = row.as_object_mut().expect("antigravity row");
+        object.remove("quotaMethod");
+        object.insert("id".into(), json!(format!("antigravity:profile:{name}")));
+        object.insert(
+            "label".into(),
+            json!(format!("{name}@antigravity.example.test")),
+        );
+        object.insert(
+            "email".into(),
+            json!(format!("{name}@antigravity.example.test")),
+        );
+        object.insert("sampledAt".into(), json!(NOW));
+        object.insert("fetchedAt".into(), json!(NOW));
+        object.insert("windows".into(), json!(windows));
+        if let Some(capabilities) = object
+            .get_mut("capabilities")
+            .and_then(Value::as_object_mut)
+        {
+            capabilities.insert("antigravityProfileId".into(), json!(name));
+            capabilities.insert("antigravityHostIds".into(), json!(["ubuntu"]));
+        }
+        row
+    };
+    rows.push((
+        "older-live-credits",
+        older("older-live-credits", Vec::new()),
+    ));
+    rows.push((
+        "older-pools",
+        older(
+            "older-pools",
+            vec![
+                json!({"key": "cli-gemini-weekly", "label": "Gemini Models · Weekly",
+                    "usedPercent": 63.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+                json!({"key": "cli-alpha-weekly", "label": "Alpha Models · Weekly",
+                    "usedPercent": 72.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+                json!({"key": "cli-beta-weekly", "label": "Beta Models · Weekly",
+                    "usedPercent": 82.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+            ],
+        ),
+    ));
 
     let limited = json!({});
     for (name, five_hour, weekly) in [
@@ -310,6 +380,12 @@ async fn collected() -> Vec<(&'static str, Value)> {
     let plan = || json!({"totalPercentUsed": 25, "autoPercentUsed": 10, "apiPercentUsed": 40});
     let spent = |flags: &Value| with(json!({"used": 1234}), flags.clone());
     let spent_of = |flags: &Value| with(json!({"used": 1234, "limit": 2000}), flags.clone());
+    let spent_with_left = |flags: &Value| {
+        with(
+            json!({"used": 1234, "limit": 2000, "remaining": 766}),
+            flags.clone(),
+        )
+    };
     for (name, unlimited_plan, usage) in [
         ("cursor-limited", false, json!({"plan": plan()})),
         ("cursor-unlimited", true, json!({"plan": plan()})),
@@ -322,6 +398,11 @@ async fn collected() -> Vec<(&'static str, Value)> {
             "cursor-on-demand-limited",
             false,
             json!({"plan": plan(), "onDemand": spent_of(&limited)}),
+        ),
+        (
+            "cursor-on-demand-limited-remaining",
+            false,
+            json!({"plan": plan(), "onDemand": spent_with_left(&limited)}),
         ),
         (
             "cursor-on-demand-unlimited",
@@ -359,6 +440,11 @@ async fn collected() -> Vec<(&'static str, Value)> {
             json!({"plan": spent_of(&limited)}),
         ),
         (
+            "cursor-spend-limited-remaining",
+            false,
+            json!({"plan": spent_with_left(&limited)}),
+        ),
+        (
             "cursor-spend-unlimited",
             false,
             json!({"plan": spent(&unlimited)}),
@@ -375,20 +461,39 @@ async fn collected() -> Vec<(&'static str, Value)> {
     }
 
     let on_and_unlimited = json!({"enabled": true, "unlimited": true});
-    for (name, used, flags) in [
-        ("claude-extra-unlimited", json!(12.34), &on_and_unlimited),
+    for (name, fields) in [
+        (
+            "claude-extra-unlimited",
+            with(json!({"used": 12.34}), &on_and_unlimited),
+        ),
         (
             "claude-extra-unlimited-without-amount",
-            Value::Null,
-            &on_and_unlimited,
+            with(json!({}), &on_and_unlimited),
         ),
         (
             "claude-extra-off-and-unlimited",
-            json!(12.34),
-            &off_and_unlimited,
+            with(json!({"used": 12.34}), &off_and_unlimited),
+        ),
+        (
+            "claude-extra-limited-remaining",
+            json!({"enabled": true, "used": 12.34, "limit": 20.0, "remaining": 7.66,
+                "usedPercent": 61.7, "remainingPercent": 38.3}),
+        ),
+        (
+            "claude-extra-percent",
+            json!({"enabled": true, "usedPercent": 40.0, "remainingPercent": 60.0}),
         ),
     ] {
-        rows.push((name, claude_with_extra_usage(name, used, flags.clone())));
+        rows.push((name, claude_with_extra_usage(name, fields)));
+    }
+    for (name, fields) in [
+        ("claude-only-balance", json!({})),
+        ("claude-balance-off", off.clone()),
+    ] {
+        rows.push((
+            name,
+            claude_with_windows(name, vec![balance_window(12.34, fields)]),
+        ));
     }
     rows
 }
@@ -564,17 +669,25 @@ fn usage_case(name: &str, home: &Surface) -> Value {
             let words = |field: &str| amount[field].as_str().expect("amount text");
             let beside: Vec<&str> = words("sub").split(" · ").collect();
             let limit = beside.iter().find(|part| part.starts_with("of "));
+            let detail = beside
+                .iter()
+                .find(|part| part.starts_with('$') || part.starts_with("Limit "));
             let text: Vec<&str> = [words("value"), words("unit")]
                 .into_iter()
                 .chain(limit.copied())
                 .filter(|part| !part.is_empty())
                 .collect();
-            json!({
+            let mut shown = json!({
                 "key": window_key(amount),
                 "text": text.join(" "),
                 "unlimitedBeside": beside.contains(&"Unlimited"),
-                "resetBeside": beside.iter().any(|part| part.starts_with("Resets "))
-            })
+                "resetBeside": beside.iter().any(|part| part.starts_with("Resets ")),
+                "offBeside": beside.contains(&"Off")
+            });
+            if let Some(detail) = detail {
+                shown["detail"] = json!(detail);
+            }
+            shown
         })
         .collect();
     let mut case = json!({"name": name, "meters": meters, "amounts": amounts});
@@ -588,6 +701,28 @@ fn usage_case(name: &str, home: &Surface) -> Value {
         case["row"] = json!(collapsed(account, &meters, &amounts));
     }
     case
+}
+
+fn money_glances(window: &Value) -> bool {
+    if window["key"] == "api_credits" {
+        return false;
+    }
+    if window["enabled"] == false || window["unlimited"] == true {
+        return true;
+    }
+    let number = |field: &str| {
+        window[field]
+            .as_f64()
+            .is_some_and(|value| value.is_finite())
+    };
+    match window["kind"].as_str() {
+        Some("balance") => number("remaining") || number("used"),
+        Some("spend") => number("used"),
+        Some("extra_usage") => {
+            number("used") || number("usedPercent") || number("remainingPercent")
+        }
+        _ => false,
+    }
 }
 
 fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value> {
@@ -616,15 +751,21 @@ fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value>
         return rates;
     }
     shown(&|window| {
-        let amount = named(amounts, window).filter(|amount| amount["unlimitedBeside"] == true)?;
+        if !money_glances(window) {
+            return None;
+        }
+        let amount = named(amounts, window)?;
         let text = amount["text"].as_str()?;
-        Some(
-            json!({"key": amount["key"], "text": if text == MISSING_AMOUNT {
+        let shown = if amount["unlimitedBeside"] == true {
+            if text == MISSING_AMOUNT {
                 "Unlimited".to_owned()
             } else {
                 format!("{text} · Unlimited")
-            }}),
-        )
+            }
+        } else {
+            text.to_owned()
+        };
+        Some(json!({"key": amount["key"], "text": shown}))
     })
 }
 
@@ -670,6 +811,11 @@ async fn made_table() -> Value {
         vec!["one-off"],
         vec!["one-off", "failed"],
         vec!["one-off-and-unlimited"],
+        vec!["older-live-credits"],
+        vec!["older-live-credits", "live"],
+        vec!["older-pools"],
+        vec!["older-pools", "live"],
+        vec!["older-pools", "failed"],
     ]);
     let mut sent = Map::new();
     let mut keep = |name: &str, shown: &Value| match sent.get(name) {
@@ -745,7 +891,8 @@ fn amounts_on_home(table: &Value) -> BTreeSet<&str> {
         .expect("usage cases")
         .iter()
         .flat_map(|case| case["amounts"].as_array().expect("amounts"))
-        .filter_map(|amount| amount["text"].as_str())
+        .flat_map(|amount| [amount["text"].as_str(), amount["detail"].as_str()])
+        .flatten()
         .collect()
 }
 

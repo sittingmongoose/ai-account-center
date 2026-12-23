@@ -7,6 +7,8 @@
         "$12.34 used of $20.00": "$12.34 of $20",
         "$12.34 of $20.00 spent": "$12.34 of $20",
         "$12.34 spent": "$12.34 used",
+        "$12.34": "$12.34 left",
+        "Limit $20.00": "Limit $20",
         "Unavailable": "Not reported"
       },
       "windows": {
@@ -15,6 +17,8 @@
         "$12.34 of $20.00 spent": "12.34 of 20 USD",
         "$12.34 used": "12.34 USD used",
         "$12.34 spent": "12.34 USD used",
+        "$12.34": "12.34 USD left",
+        "Limit $20.00": "Limit 20 USD",
         "Off": "Disabled"
       }
     },

@@ -376,11 +376,22 @@ fn is_unlimited(w: &Win) -> bool {
 
 /// view-model.mjs `isMeterWindow`.
 pub fn is_meter(w: &Win) -> bool {
-    !is_money(w) && !is_true(w.get("unlimited"))
+    !is_money(w) && !is_unlimited(w)
 }
 
 pub(super) fn tells_usage(w: &Win) -> bool {
-    !is_money(w) || is_unlimited(w)
+    if !is_money(w) {
+        return true;
+    }
+    if is_unlimited(w) || is_off(w) {
+        return true;
+    }
+    match w.text("kind") {
+        "balance" => w.num("remaining").is_some() || w.num("used").is_some(),
+        "spend" => w.num("used").is_some(),
+        "extra_usage" => w.num("used").is_some() || used_percent(w).is_some(),
+        _ => false,
+    }
 }
 
 /// view-model.mjs `usedPercent` over a bare window-shaped object (an analytics history point is read by the

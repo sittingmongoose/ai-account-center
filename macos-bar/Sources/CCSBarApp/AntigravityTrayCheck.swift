@@ -62,7 +62,11 @@ enum AntigravityTrayCheck {
       let expected = zip(names, names.map { name in sample.accounts[names.firstIndex(of: name)!] })
         .filter { $0.1.status != "needs_sign_in" }
         .flatMap { name, account in
-          zip(columns, cells[name]!).filter { !$0.1.isEmpty }.map { "meter|\(account.id)|\($0.0[0])|track" }
+          zip(columns, cells[name]!).compactMap { column, text in
+            guard !text.isEmpty else { return nil }
+            let key = account.antigravityWindow(for: column[0])?.key ?? column[0]
+            return "meter|\(account.id)|\(key)|track"
+          }
         }
       let drawn = drawnTracks(sample)
       check(drawn == Set(expected), "\(entry["name"]!): the panel draws the table's cells "
@@ -148,10 +152,10 @@ enum AntigravityTrayCheck {
     let marked = sample.accounts[1]
     let legacy = sample.accounts[0]
     let known = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
-    let keys = known + ["cli-per-widget-weekly", "seven_day_custom", "argon-weekly", "cli-legacy-first"]
+    let keys = known + ["cli-per-widget-weekly", "seven_day_custom", "argon-weekly", "cli-legacy-first", "cli-legacy-second"]
     let columns = TrayColumns.antigravity(sample.accounts)
     check(columns.map(\.key) == keys && TrayColumns.antigravity([legacy]).map(\.key)
-      == known.map { "cli-" + $0 } + ["cli-legacy-first"], "mixed sources retain the legacy column cap")
+      == known.map { "cli-" + $0 } + ["cli-legacy-first", "cli-legacy-second", "cli-per-widget-weekly", "argon-weekly"], "mixed and legacy rows keep every T3 pool column")
     check(columns.first { $0.key == "cli-per-widget-weekly" }?.label == "Widget model family · Weekly",
       "marked CLI-looking key keeps its snapshot caption even after a legacy row")
     check(columns.first { $0.key == "seven_day_custom" }?.label == "Custom model family · Weekly",
@@ -162,10 +166,12 @@ enum AntigravityTrayCheck {
       let (host, _, window) = PreviewRenderer.host(sample, options: .init(["--width=\(width)"]))
       defer { window.orderOut(nil) }
       let tracks = Set(AlignmentProbe.frames.keys.filter { $0.hasPrefix("meter|\(legacy.id)|") && $0.hasSuffix("|track") })
+      let legacyReadings = ["cli-per-widget-weekly", "argon-weekly", "cli-legacy-first", "cli-legacy-second"]
+        .map { "meter|\(legacy.id)|\($0)|track" }
       let expected = Set(known.enumerated().map { index, key in
         "meter|\(legacy.id)|\(index == 1 ? "cli-" + key : key)|track"
-      } + ["meter|\(legacy.id)|cli-legacy-first|track"])
-      check(tracks == expected, "legacy row only renders its familiar columns at \(width) pt")
+      } + legacyReadings)
+      check(tracks == expected, "legacy row renders every reading it reports at \(width) pt")
       guard let scroll = horizontalScroll(in: host), let document = scroll.documentView else {
         check(false, "extra pool captions and decimal meters can be scrolled into view at \(width) pt")
         continue

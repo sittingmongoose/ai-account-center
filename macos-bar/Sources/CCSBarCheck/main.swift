@@ -1338,6 +1338,8 @@ private struct TrayTable: Decodable {
     let text: String
     let unlimitedBeside: Bool?
     let resetBeside: Bool?
+    let detail: String?
+    let offBeside: Bool?
   }
 
   struct UsageCase: Decodable {
@@ -1415,6 +1417,12 @@ private func checkSharedTrayTable() throws {
       same("\(entry.name) \(expected.key) Unlimited beside", beside.contains("Unlimited"), expected.unlimitedBeside ?? false)
       if expected.resetBeside == true {
         same("\(entry.name) \(expected.key) reset beside", beside.contains { $0.hasPrefix("Resets ") }, true)
+      }
+      if let detail = expected.detail {
+        same("\(entry.name) \(expected.key) detail", beside.contains(words.own(detail)), true)
+      }
+      if expected.offBeside == true {
+        same("\(entry.name) \(expected.key) off beside", beside.contains(AccountQuotaWindow.offWord), true)
       }
     }
   }

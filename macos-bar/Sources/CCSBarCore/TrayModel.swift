@@ -33,7 +33,7 @@ extension AccountQuotaWindow {
     return nil
   }
 
-  public var isMeter: Bool { isRate && unlimited != true }
+  public var isMeter: Bool { isRate && !isUnlimited }
 
   public var isFable: Bool { key == "seven_day_fable" }
 
@@ -98,6 +98,20 @@ extension AccountQuotaWindow {
     if isRolledUpPacks(provider), let remaining, let limit {
       return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
     }
+    if kind == "extra_usage" || kind == "spend" {
+      if let used, let limit { return "\(quantity(used)) of \(quantity(limit))" }
+      if let used { return "\(quantity(used)) used" }
+      if kind == "extra_usage", !isUnlimited, let percent = meterUsedPercent {
+        return "\(TrayFormat.number(percent))% used"
+      }
+      if let remaining { return "\(quantity(remaining)) left" }
+      return limit.map { "Limit \(quantity($0))" }
+    }
+    if kind == "balance" {
+      if let remaining { return "\(quantity(remaining)) left" }
+      if let used { return "\(quantity(used)) used" }
+      return limit.map { "Limit \(quantity($0))" }
+    }
     if let remaining { return "\(quantity(remaining)) left" }
     if let used, let limit { return "\(quantity(used)) of \(quantity(limit))" }
     if let used { return "\(quantity(used)) used" }
@@ -106,7 +120,10 @@ extension AccountQuotaWindow {
 
   public func amountValue(provider: String) -> String {
     if isApiCredits { return apiCreditsValue }
-    if isOff { return kind == "extra_usage" || kind == "spend" ? "Off" : Self.offWord }
+    if isOff {
+      if kind == "balance" { return reportedAmount(provider) ?? "Not reported" }
+      return kind == "extra_usage" || kind == "spend" ? "Off" : Self.offWord
+    }
     if isUnlimited && !isMoney { return "Unlimited" }
     return reportedAmount(provider) ?? "Not reported"
   }
@@ -123,12 +140,34 @@ extension AccountQuotaWindow {
       }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
+    if isOff {
+      switch kind {
+      case "balance":
+        parts.append(Self.offWord)
+      case "spend":
+        if let used, used.isFinite, used >= 0 {
+          if let limit, limit.isFinite {
+            parts.append("\(quantity(used)) of \(quantity(limit))")
+          } else {
+            parts.append("\(quantity(used)) used")
+          }
+        }
+      case "extra_usage":
+        if let limit, limit.isFinite {
+          parts.append("Limit \(quantity(limit))")
+        } else if let used, used.isFinite, used >= 0, unit?.isEmpty == false {
+          parts.append("\(quantity(used)) used")
+        }
+      default:
+        break
+      }
+    }
     if key == "session_reset_allowance" {
       if !TrayFormat.nextAvailable(resetAt).isEmpty { parts.append(TrayFormat.nextAvailable(resetAt)) }
       if !clearsText.isEmpty { parts.append(clearsText) }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    if remaining != nil, let used, let limit { parts.append("\(quantity(used)) of \(quantity(limit)) used") }
+    if !isOff, remaining != nil, let used, let limit { parts.append("\(quantity(used)) of \(quantity(limit)) used") }
     if resetAt != nil { parts.append(TrayFormat.longReset(resetAt)) }
     if expiresAt != nil || (kind == "balance" && clearsText.isEmpty) { parts.append(AccountFormatting.expiration(expiresAt)) }
     if !clearsText.isEmpty { parts.append(clearsText) }
@@ -138,7 +177,20 @@ extension AccountQuotaWindow {
 
   public func glanceText(provider: String) -> String? {
     if isUnlimitedMoney { return reportedAmount(provider).map { "\($0) · Unlimited" } ?? "Unlimited" }
+    if isMoney && !isApiCredits { return amountValue(provider: provider) }
     return unlimited == true ? amountValue(provider: provider) : nil
+  }
+
+  public var showsMoneyGlance: Bool {
+    guard isMoney, !isApiCredits else { return false }
+    if isOff || isUnlimitedMoney { return true }
+    func known(_ value: Double?) -> Bool { value?.isFinite == true }
+    switch kind {
+    case "balance": return known(remaining) || known(used)
+    case "spend": return known(used)
+    case "extra_usage": return known(used) || meterUsedPercent != nil
+    default: return false
+    }
   }
 
   public static let offWord = "Disabled"
@@ -320,7 +372,8 @@ extension DashboardAccount {
 
   public var glanceWindows: [AccountQuotaWindow] {
     let rates = visibleWindows.filter(\.isRate)
-    return Array((rates.isEmpty ? visibleWindows.filter(\.isUnlimitedMoney) : rates).prefix(3))
+    let shown = rates.isEmpty ? visibleWindows.filter(\.showsMoneyGlance) : rates
+    return Array(shown.prefix(3))
   }
 
   public var creditPacks: [AccountQuotaWindow] { visibleWindows.filter { $0.key.hasPrefix("addon-pack-") } }
@@ -373,16 +426,15 @@ public enum TrayColumns {
     let keys = Set((markedMeters + legacyMeters).map(\.key))
     let hasLegacy = antigravityKeys.contains { keys.contains($0) }
     let canonical = agy ? agyKeys.filter { hasLegacy || keys.contains($0) }
-      : (keys.isEmpty || hasLegacy ? antigravityKeys : [])
+      : (hasLegacy ? antigravityKeys : [])
     var columns = canonical.map { AntigravityColumn(key: $0, label: antigravityLabel($0), legacyEligible: true) }
     var included = Set(canonical)
     if agy { included.formUnion(canonical.map { antigravityCLIPrefix + $0 }) }
     for (meters, marked) in [(markedMeters, true), (legacyMeters, false)] {
       for window in meters {
-        if !agy && columns.count == 5 { break }
         if agy && !marked && !legacyKeys.contains(window.key) { continue }
         guard included.insert(window.key).inserted else { continue }
-        let label = marked ? (window.label.isEmpty ? "Usage" : window.label) : shortLabel(provider: "antigravity", window)
+        let label = window.label.isEmpty ? "Usage" : window.label
         columns.append(AntigravityColumn(key: window.key, label: label, legacyEligible: !agy || legacyKeys.contains(window.key)))
       }
     }

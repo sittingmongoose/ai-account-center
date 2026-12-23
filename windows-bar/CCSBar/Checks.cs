@@ -1238,7 +1238,7 @@ public static partial class Checks
     }
     private sealed record AntigravityCase(string Name, string[] Rows, string[][] Columns, Dictionary<string, string[]> Cells);
     private sealed record UsageCase(string Name, string? Note, ShownWindow[]? Row, ShownWindow[] Meters, ShownWindow[] Amounts);
-    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside);
+    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, string? Detail = null, bool? OffBeside = null);
 
     private static void SharedTrayTableChecks(CheckReport report)
     {
@@ -1254,6 +1254,23 @@ public static partial class Checks
             window.UseFixtureConnection();
             foreach (var entry in table.Antigravity) AntigravityTableCase(report, window, table, entry);
             foreach (var entry in table.Usage) UsageTableCase(report, window, table, entry);
+            var cachedMoney = new DashboardAccount
+            {
+                Id = "cursor:cached-money", Provider = "cursor", Status = "ok",
+                Windows = new List<QuotaWindow>
+                {
+                    new() { Key = "onDemand", Label = "On-demand usage", Kind = "extra_usage", Used = 12.34,
+                        Unit = "USD", Unlimited = true, Enabled = true, Status = "cached", SampledAt = "2026-09-01T12:00:00Z" },
+                },
+            };
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { cachedMoney } });
+            var cachedControls = Walk(window.ContentPanel).ToArray();
+            var amountBlock = cachedControls.OfType<System.Windows.Controls.TextBlock>()
+                .FirstOrDefault(block => block.Uid == "row-money:" + cachedMoney.Id + "|onDemand");
+            var linePanel = amountBlock?.Parent as System.Windows.FrameworkElement;
+            var tipContent = (linePanel?.ToolTip as System.Windows.Controls.ToolTip)?.Content as System.Windows.Controls.TextBlock;
+            report.Checks["shared_table: cached money tooltip names its cached sample"] =
+                tipContent is not null && tipContent.Text.Contains("Cached", StringComparison.Ordinal);
         }
         finally { Formatting.Now = savedNow; window.AllowClose = true; window.Close(); }
     }
@@ -1329,6 +1346,12 @@ public static partial class Checks
             SameAsTable(report, entry.Name + " beside " + shown.Key,
                 [beside.Contains("Unlimited").ToString(), (!shown.ResetBeside || beside.Any(part => part.StartsWith("Resets ", StringComparison.Ordinal))).ToString()],
                 [shown.UnlimitedBeside.ToString(), true.ToString()]);
+            if (shown.Detail is not null)
+                SameAsTable(report, entry.Name + " detail " + shown.Key,
+                    [beside.Contains(table.TrayWords.Own(shown.Detail)).ToString()], [true.ToString()]);
+            if (shown.OffBeside == true)
+                SameAsTable(report, entry.Name + " off beside " + shown.Key,
+                    [beside.Contains("Disabled").ToString()], [true.ToString()]);
         }
     }
 
