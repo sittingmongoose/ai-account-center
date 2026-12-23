@@ -893,6 +893,24 @@ fn a_codex_rollout_cut_at_a_line_end_and_put_back_counts_each_turn_once() {
 }
 
 #[test]
+fn a_running_total_covers_the_turn_before_it_and_not_one_removed_long_ago() {
+    let start = [(0, 12, 12), (1, 42, 30)];
+    let with = |later: &[(i64, u64, u64)]| [&start[..], later].concat();
+    assert_eq!(
+        codex_totals(
+            true,
+            &[
+                &with(&[(2, 54, 12)]),
+                &start,
+                &with(&[(3, 49, 7)]),
+                &with(&[(4, 79, 30)]),
+            ]
+        ),
+        [54, 54, 61, 91, 91]
+    );
+}
+
+#[test]
 fn a_turn_with_the_counts_of_one_removed_before_an_earlier_reading_counts() {
     let session = "aaaaaaaa-0000-0000-0000-000000000001";
     let claude = |counts: u64| {

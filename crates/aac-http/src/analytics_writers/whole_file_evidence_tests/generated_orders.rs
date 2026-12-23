@@ -187,7 +187,7 @@ impl Model {
         }
     }
 
-    fn inside_totals(&self) -> BTreeSet<usize> {
+    fn inside_gaps(&self) -> BTreeSet<usize> {
         let mut inside = BTreeSet::new();
         for pair in self.file.lines.windows(2) {
             let mut before = self.turns[pair[1].turn].after;
@@ -208,28 +208,25 @@ impl Model {
             .map(|line| line.turn)
             .filter(|turn| !self.counted.contains_key(turn))
             .collect();
-        let holds_a_gap: BTreeSet<usize> = self
-            .file
-            .lines
-            .windows(2)
-            .filter(|pair| self.turns[pair[1].turn].after != Some(pair[0].turn))
-            .map(|pair| pair[1].turn)
-            .collect();
         if kind == "codex" {
-            shown.extend(self.inside_totals());
+            shown.extend(self.inside_gaps());
         }
+        let shown_as: BTreeSet<usize> = shown
+            .iter()
+            .filter_map(|turn| self.counted.get(turn).copied())
+            .collect();
         let mut removed: Vec<usize> = self
             .in_the_file
             .iter()
             .copied()
-            .filter(|turn| !shown.contains(turn))
+            .filter(|turn| !shown_as.contains(&self.counted[turn]))
             .collect();
         for turn in new {
             let input = self.turns[turn].input;
             let taken_for = removed
                 .iter()
                 .position(|gone| self.turns[*gone].input == input)
-                .filter(|_| kind == "claude" || kind == "codex" && !holds_a_gap.contains(&turn));
+                .filter(|_| kind != "omp");
             let counted_as = match taken_for {
                 Some(at) => self.counted[&removed.remove(at)],
                 None => turn,

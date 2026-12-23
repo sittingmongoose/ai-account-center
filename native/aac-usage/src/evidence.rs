@@ -51,8 +51,8 @@ pub fn kind_folder(kind: &str) -> String {
     format!("{kind}.r{}", crate::read::reader_revision(kind))
 }
 
-pub(crate) fn catch_up_id(record: u64) -> String {
-    format!("catch-up:{record:016x}")
+pub(crate) fn gap_id(record: u64) -> String {
+    format!("gap:{record:016x}")
 }
 
 pub(crate) fn is_tombstone(print: &PriorPrint) -> bool {
@@ -515,7 +515,7 @@ impl Records {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Turn {
     Shown,
-    InsideTotal,
+    InsideGap,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -585,12 +585,12 @@ impl TurnMatch<'_> {
         });
     }
 
-    fn by_counts(&mut self, totals: &HashSet<usize>, written: Written) {
+    fn by_counts(&mut self, gaps: &HashSet<usize>, written: Written) {
         let newest = self.old.recs.iter().map(|rec| rec.at).max();
         let mut again: HashMap<Tokens, VecDeque<usize>> = HashMap::new();
         for (at, rec) in self.fresh.recs.iter().enumerate() {
             let within = Some(rec.at) <= newest;
-            if self.shows[at].is_none() && !totals.contains(&at) && within == (written == Written::BeforeLastReading) {
+            if self.shows[at].is_none() && !gaps.contains(&at) && within == (written == Written::BeforeLastReading) {
                 again.entry(rec.tokens).or_default().push_back(at);
             }
         }
@@ -613,8 +613,7 @@ impl TurnMatch<'_> {
             *room -= own;
             *rest -= own;
         }
-        rec.eventless |= rec.tokens == Tokens::default();
-        self.found.insert(old, Turn::InsideTotal);
+        self.found.insert(old, Turn::InsideGap);
     }
 
     fn run_that_fills(&self, room: &Tokens) -> Option<std::ops::Range<usize>> {
@@ -637,9 +636,9 @@ impl TurnMatch<'_> {
         None
     }
 
-    fn inside_totals(&mut self, totals: &[usize]) {
+    fn inside_gaps(&mut self, gaps: &[usize]) {
         let mut rooms: VecDeque<(usize, Tokens)> = VecDeque::new();
-        for &fresh in totals {
+        for &fresh in gaps {
             let mut room = self.fresh.recs[fresh].tokens;
             if let Some(old) = self.shows[fresh] {
                 for (room, own) in room.iter_mut().zip(self.old.recs[old].tokens) {
@@ -702,13 +701,13 @@ fn match_turns(kind: &str, fresh: &mut Records, old: &Records, open: std::ops::R
     let mut missing: Vec<usize> = open.collect();
     missing.sort_by_key(|&at| (old.recs[at].kept, old.recs[at].at));
     let marks: HashSet<u64> = fresh.seen.iter().copied().collect();
-    let totals: Vec<usize> = (0..fresh.recs.len())
+    let gaps: Vec<usize> = (0..fresh.recs.len())
         .filter(|&at| {
             !marks.is_empty()
                 && fresh.recs[at]
                     .ids
                     .iter()
-                    .any(|id| marks.contains(&key_hash(&catch_up_id(*id))))
+                    .any(|id| marks.contains(&key_hash(&gap_id(*id))))
         })
         .collect();
     let mut turns = TurnMatch {
@@ -719,29 +718,23 @@ fn match_turns(kind: &str, fresh: &mut Records, old: &Records, open: std::ops::R
         found: HashMap::new(),
     };
     turns.by_id(COUNTED_EACH_TIME.contains(&kind));
-    turns.take_missing(|turns, at| {
-        let empty = turns.old.recs[at].tokens == Tokens::default();
-        if empty {
-            turns.found.insert(at, Turn::Shown);
-        }
-        empty
-    });
     if turns.missing.is_empty() {
         return turns.found;
     }
-    let (known, new): (Vec<usize>, Vec<usize>) = totals.iter().copied().partition(|&at| turns.shows[at].is_some());
-    let by_counts = MATCHED_BY_COUNTS.contains(&kind);
-    let totals: HashSet<usize> = totals.into_iter().collect();
-    turns.inside_totals(&known);
-    if by_counts {
-        turns.by_counts(&totals, Written::BeforeLastReading);
-    }
-    turns.inside_totals(&new);
-    if by_counts {
-        turns.by_counts(&totals, Written::SinceLastReading);
+    turns.inside_gaps(&gaps);
+    let gaps: HashSet<usize> = gaps.into_iter().collect();
+    if MATCHED_BY_COUNTS.contains(&kind) {
+        turns.by_counts(&gaps, Written::BeforeLastReading);
+        turns.by_counts(&gaps, Written::SinceLastReading);
     }
     turns.by_instant();
-    turns.found
+    let found = turns.found;
+    let mut at = 0;
+    fresh.recs.retain(|rec| {
+        at += 1;
+        !(gaps.contains(&(at - 1)) && rec.tokens == Tokens::default())
+    });
+    found
 }
 
 struct Elsewhere {
@@ -2101,7 +2094,7 @@ impl Evidence {
                     if rec.at < min_date_ms || shown {
                         continue;
                     }
-                    if at < decided || turn == Some(&Turn::InsideTotal) {
+                    if at < decided || turn == Some(&Turn::InsideGap) {
                         let carried = fresh.adopt(&old.names, rec, rec.kept && turn.is_none());
                         fresh.recs.push(carried);
                         continue;
