@@ -79,8 +79,8 @@ export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,c
     lead=brink*level+mean*toward;
   }
   const edges=[-1,1].map(sign=>{
-    let edge=halfWidth,broad=halfWidth+reach.rim;
-    const trail=[];
+    let edge=halfWidth,broad=halfWidth+reach.rim,crown=-Infinity;
+    const trail=[new THREE.Vector3(sign*broad,ceiling+reach.rim,0)];
     for (let j=0;j<=steps;j++) {
       const t=j/steps*1.25-.25,b=t<0 ? near+4*t*(near-top) : near+(brink-round-near)*t*t;
       const land=height(sign*edge,b),rock=bluff(sign*edge,b),stands=on(sign*edge,b,rock).z;
@@ -93,8 +93,13 @@ export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,c
       }
       trail.push(point.z>0 ? point : point.set(sign*broad,point.y*seat/(seat-point.z),0));
     }
-    const start=min(steps-1,trail.findLastIndex(({y,z})=>y*seat>=(ceiling+reach.rim)*(seat-z)));
-    evenly(trail.slice(max(0,start)),side,(j,point)=>place(sign<0 ? j : last-j,point));
+    for (const point of trail.toReversed()) {
+      const nearer=seat/(seat-point.z);
+      crown=max(crown,point.y*nearer);
+      point.y=crown/nearer;
+    }
+    const start=min(steps,trail.findLastIndex(({y,z})=>y*seat>=(ceiling+reach.rim)*(seat-z)));
+    evenly(trail.slice(start),side,(j,point)=>place(sign<0 ? j : last-j,point));
     for (let j=1;j<=corner;j++) {
       const angle=j*PI/2/corner,a=sign*(edge-round*(1-cos(angle))),b=brink-round*(1-sin(angle));
       cut(sign<0 ? side+j : last-side-j,a,b);

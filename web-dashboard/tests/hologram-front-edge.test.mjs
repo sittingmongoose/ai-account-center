@@ -30,8 +30,8 @@ function shelf(t,kind,inspect,frame='controls hidden',turn=0) {
   until(t,glass,({mesh,reference,overlays,foreground})=>{ for (const {geometry,material} of [mesh,reference,...overlays,...foreground]) { geometry.dispose(); material.dispose(); } });
   const [edge,lip]=['Glass shoreline','Glass shoreline lip'].map(sheet=>glass.overlays.find(({name})=>name===sheet)),{uniforms}=edge.material,[mirror]=glass.foreground;
   openings.set(edge,glass.overlays.find(({name})=>name==='Glass opening'));
-  return (eye=seat)=>{
-    for (let i=0;i<3;i++) assert.ok(stage.frame({...laptop,seat},eye,1,20,true,500,{inspect,angle:turn*Math.PI/180}));
+  return (eye=seat,turned=turn)=>{
+    for (let i=0;i<3;i++) assert.ok(stage.frame({...laptop,seat},eye,1,20,true,500,{inspect,angle:turned*Math.PI/180}));
     glass.update(scene,passes(),laptop,size,rig(),Number(inspect),0);
     const [pass]=passes(),camera=pass.camera.clone(),crest=[...uniforms.crest.value],matrix=uniforms.glass.value.clone();
     const spots=Array.from({length:crest.length/3},(_,i)=>new THREE.Vector3().fromArray(crest,3*i));
@@ -598,10 +598,17 @@ for (const kind of [...level,...hilly]) test(`In ${kind} the land is a solid blo
   assert.ok(filled>40,`${filled} spots`);
 });
 
-for (const kind of [...level,...hilly]) test(`In ${kind} the side of the land runs on to the top of the screen, without a level cut under it`,t=>{
+for (const kind of [...level,...hilly]) test(`In ${kind} the side of the land climbs all the way to the top of the screen, however far the scene is turned`,t=>{
   for (const inspect of [false,true]) {
-    const {spots,seen}=shelf(t,kind,inspect)();
-    for (const end of [spots[0],spots.at(-1)]) assert.ok(seen(end)[1]>=half[1],`${inspect ? 'close' : 'wide'} ends at ${seen(end)[1]} mm of ${half[1]}`);
+    const look=shelf(t,kind,inspect),{side}=spans;
+    for (let turn=-180;turn<180;turn+=5) {
+      const {spots,seen}=look(seat,turn),view=`${inspect ? 'close' : 'wide'}, turned by ${turn}`;
+      for (const [name,line] of [['left',spots.slice(0,side+1)],['right',spots.slice(-side-1).reverse()]]) {
+        const heights=line.map(spot=>seen(spot)[1]),falls=heights.map((y,i)=>i ? y-heights[i-1] : 0);
+        assert.ok(heights[0]>=half[1],`${view}, ${name}: ends at ${heights[0].toFixed(1)} mm of ${half[1]}`);
+        assert.ok(Math.max(...falls)<.05,`${view}, ${name}: ${Math.max(...falls).toFixed(1)} mm down again behind what stands nearer`);
+      }
+    }
   }
 });
 
