@@ -68,6 +68,10 @@ const stageVertex=(uniforms,bevel,place,settle,mitred='',uneven='')=>`
   }
 `;
 
+const wallFoot=(deep='')=>`float sunk=${lipDepth}.${deep};
+      vec2 seat=vec2(-panel.x*projectionMatrix[2][0],.5*(panel.y+panel.z-(panel.z-panel.y)*projectionMatrix[2][1]));
+      vec2 reach=max(vec2(0.),arc*(point-seat));
+      d=-(reach.x+reach.y)*sunk/(sunk+panel.x*projectionMatrix[0][0]);`;
 const referencePlace=`
     bool atFold=abs(position.y)<1.;
     vec4 section;
@@ -77,10 +81,7 @@ const referencePlace=`
       point.y=section.x;
     }
     if(look.y==0. && d==0.) {
-      float sunk=${lipDepth}.*(atFold ? section.z : 1.);
-      vec2 seat=vec2(-panel.x*projectionMatrix[2][0],.5*(panel.y+panel.z-(panel.z-panel.y)*projectionMatrix[2][1]));
-      vec2 reach=max(vec2(0.),arc*(point-seat));
-      d=-(reach.x+reach.y)*sunk/(sunk+panel.x*projectionMatrix[0][0]);
+      ${wallFoot('*(atFold ? section.z : 1.)')}
       point+=arc*d;
     }
     vec2 cell=arc*look.z,offset=position.xy*${dotRadius}*look.z;
@@ -399,7 +400,7 @@ export function tabletop() {
   const dusk=sheet('Glass dusk',layers.dusk,
     {transparent:true,forceSinglePass:true,depthFunc:THREE.GreaterDepth,depthWrite:false},
     {...standsAt,dusk:{value:new THREE.Vector3(footing.dusk,footing.top,footing.post)}},poles);
-  const edge=frontEdge({uniforms:{rim:{value:rim},panel:{value:panel},bounce:{value:bounce},lamps:{value:lamps}},names:lighting,frameInk}),{mesh:shoreline,lip}=edge;
+  const edge=frontEdge({uniforms:{rim:{value:rim},panel:{value:panel},bounce:{value:bounce},lamps:{value:lamps}},names:lighting,frameInk,wallFoot}),{mesh:shoreline,lip}=edge;
   const airspace=sheet('Glass airspace',layers.airspace,
     {transparent:true,forceSinglePass:true,depthFunc:THREE.LessDepth},{panel:{value:threshold},opacity:{value:0}});
   const softening=sheet('Glass fade',layers.glass,
