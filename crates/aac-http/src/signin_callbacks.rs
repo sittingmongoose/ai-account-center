@@ -564,7 +564,7 @@ mod tests {
 
     #[test]
     fn prepare_builds_the_device_auth_command() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(aac_test_support::temp_root_without_links()).unwrap();
         let root = dir.path();
         std::fs::create_dir_all(root.join("codex-instances")).unwrap();
         let shared = root.join("config.toml");
