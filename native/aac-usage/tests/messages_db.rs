@@ -3109,7 +3109,7 @@ fn r71_missing_logs_do_not_use_recovery_slots() {
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(at as u64)))
             .unwrap();
-        paths.insert(util::filekey("omp", &path), path);
+        paths.insert(util::filekey("omp", &util::realpath(&path)), path);
     }
     let mut request = json!({"kinds":["omp"], "minDateMs":at - 60_000,
         "fingerprints":{"_store":{"settledBefore":{"omp":at + 86_400_000}}}});

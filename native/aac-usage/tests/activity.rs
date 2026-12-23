@@ -723,7 +723,7 @@ fn oversized_omp_tool_result_leaves_the_file_complete() {
     assert!(answer["kinds"]["omp"].get("partial").is_none(), "{answer}");
     assert_eq!(clock(&answer, "omp"), current(at2), "{answer}");
     assert_eq!(omp_input_total(&answer), 200);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let print = &answer["kinds"]["omp"]["fingerprints"][&key];
     assert!(print.get("usageSkipped").is_none(), "{print}");
 }
@@ -743,7 +743,7 @@ fn oversized_omp_assistant_line_still_flags_skipped() {
     write(&log, &content);
     touched(&log, at);
 
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let first = scan(h, &["omp"], None);
     assert_eq!(first["kinds"]["omp"]["partial"], true, "{first}");
     assert_eq!(clock(&first, "omp"), ("unknown".into(), Some(at), Some(at), false));
@@ -820,7 +820,7 @@ fn unchanged_omp_file_with_old_usage_skipped_rereads_once_then_settles() {
     };
 
     let build_old_print = |path: &Path| -> (String, Value) {
-        let key = aac_usage::util::filekey("omp", path);
+        let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(path));
         let mut print = aac_usage::util::fingerprint(path).unwrap();
         print.path_key = Some(key.clone());
         print.file_identity = aac_usage::fsx::identity(path).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -985,7 +985,7 @@ fn m3_oversized_torn_omp_tool_result_recovers_or_stays_partial() {
     big_content.push_str(&appended);
     write(&big_log, &big_content);
     touched(&big_log, at2);
-    let big_key = aac_usage::util::filekey("omp", &big_log);
+    let big_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&big_log));
 
     let cold = scan(big_home.path(), &["omp"], None);
     let cold_complete = clock(&cold, "omp").3 && cold["kinds"]["omp"].get("partial").is_none();
@@ -1041,7 +1041,7 @@ fn m3_oversized_torn_omp_tool_result_recovers_or_stays_partial() {
     ambig_content.push_str(&appended);
     write(&ambig_log, &ambig_content);
     touched(&ambig_log, at2);
-    let ambig_key = aac_usage::util::filekey("omp", &ambig_log);
+    let ambig_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&ambig_log));
     let ambig = scan(ambig_home.path(), &["omp"], None);
     assert_eq!(ambig["kinds"]["omp"]["partial"], true, "{ambig}");
     assert!(!clock(&ambig, "omp").3, "{ambig}");
@@ -1081,8 +1081,8 @@ fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
     write(&sib1_log, &omp_usage_event(at_sib1, "a-sib1", 700, 70));
     touched(&sib1_log, at_sib1);
 
-    let legacy_key = aac_usage::util::filekey("omp", &legacy_log);
-    let sib1_key = aac_usage::util::filekey("omp", &sib1_log);
+    let legacy_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&legacy_log));
+    let sib1_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&sib1_log));
     let mut legacy_print = aac_usage::util::fingerprint(&legacy_log).unwrap();
     legacy_print.path_key = Some(legacy_key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&legacy_log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1138,7 +1138,7 @@ fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
     let sib2_log = h.join(".omp/agent/sessions/2026-11-24T00-10-00_sibling-2.jsonl");
     write(&sib2_log, &omp_usage_event(at_sib2, "a-sib2", 50, 5));
     touched(&sib2_log, at_sib2);
-    let sib2_key = aac_usage::util::filekey("omp", &sib2_log);
+    let sib2_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&sib2_log));
 
     let pass2 = run_budgeted(&store_prints, Some(2), 60000);
     assert_eq!(omp_file_input_total(&pass2, &sib2_key), 50, "{pass2}");
@@ -1211,8 +1211,8 @@ fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
     write(&huge_sib, &omp_usage_event(at_sib1, "a-hsib", 700, 70));
     touched(&huge_sib, at_sib1);
 
-    let huge_key = aac_usage::util::filekey("omp", &huge_log);
-    let huge_sib_key = aac_usage::util::filekey("omp", &huge_sib);
+    let huge_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&huge_log));
+    let huge_sib_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&huge_sib));
     let mut huge_print = aac_usage::util::fingerprint(&huge_log).unwrap();
     huge_print.path_key = Some(huge_key.clone());
     huge_print.file_identity = aac_usage::fsx::identity(&huge_log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1261,7 +1261,7 @@ fn l1_hours_only_append_preserves_genuine_omp_usage_skipped() {
     ));
     write(&log, &content);
     touched(&log, at1);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let size1 = fs::metadata(&log).unwrap().len();
 
     let scan_inc = |prints: serde_json::Map<String, Value>| -> Value {
@@ -1391,7 +1391,7 @@ fn m4_resumed_legacy_omp_repair_recovers_torn_reply_and_preserves_assistant_warn
     write(&torn_log, &torn_content);
     touched(&torn_log, at2);
 
-    let torn_key = aac_usage::util::filekey("omp", &torn_log);
+    let torn_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&torn_log));
     let mut torn_print = aac_usage::util::fingerprint(&torn_log).unwrap();
     torn_print.path_key = Some(torn_key.clone());
     torn_print.file_identity = aac_usage::fsx::identity(&torn_log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1475,7 +1475,7 @@ fn m4_resumed_legacy_omp_repair_recovers_torn_reply_and_preserves_assistant_warn
     write(&asst_log, &asst_content);
     touched(&asst_log, at1);
 
-    let asst_key = aac_usage::util::filekey("omp", &asst_log);
+    let asst_key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&asst_log));
     let mut asst_print = aac_usage::util::fingerprint(&asst_log).unwrap();
     asst_print.path_key = Some(asst_key.clone());
     asst_print.file_identity = aac_usage::fsx::identity(&asst_log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1550,7 +1550,7 @@ fn r75_omp_single_pass_legacy_repair_emits_recovered_message_once() {
     content.push_str(&omp_usage_event(at2, "a-joined", 700, 70));
     write(&log, &content);
     touched(&log, at2);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let mut legacy_print = aac_usage::util::fingerprint(&log).unwrap();
     legacy_print.path_key = Some(key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1635,7 +1635,7 @@ fn r75_omp_deferred_recovered_message_is_emitted_on_resume() {
     let rec2_at = content.find(rec2.trim_end()).unwrap() as u64;
     write(&log, &content);
     touched(&log, at3);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let mut legacy_print = aac_usage::util::fingerprint(&log).unwrap();
     legacy_print.path_key = Some(key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1716,7 +1716,7 @@ fn r75_omp_legacy_repair_stays_pending_when_message_cap_drops_recovered_message(
     content.push_str(&omp_usage_event(at2, "a-joined", 700, 70));
     write(&log, &content);
     touched(&log, at2);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let mut legacy_print = aac_usage::util::fingerprint(&log).unwrap();
     legacy_print.path_key = Some(key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&log).map(|(d, i)| format!("{d:x}:{i:x}"));
@@ -1804,7 +1804,7 @@ fn r75_omp_multipass_recovery_survives_utf8_rolling_tail_boundary() {
     ));
     write(&log, &content);
     touched(&log, at2);
-    let key = aac_usage::util::filekey("omp", &log);
+    let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let mut legacy_print = aac_usage::util::fingerprint(&log).unwrap();
     legacy_print.path_key = Some(key.clone());
     legacy_print.file_identity = aac_usage::fsx::identity(&log).map(|(d, i)| format!("{d:x}:{i:x}"));

@@ -274,7 +274,7 @@ impl Central {
     }
 
     fn key_of(&self, path: &Path) -> String {
-        let lookup = aac_usage::util::filekey(self.kind, path);
+        let lookup = aac_usage::util::filekey(self.kind, &aac_usage::util::realpath(path));
         self.prints
             .iter()
             .find(|(_, print)| print["pathKey"] == lookup.as_str())

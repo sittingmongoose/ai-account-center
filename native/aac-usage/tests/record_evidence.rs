@@ -992,7 +992,7 @@ fn copies_deleted_together(lead: usize, restored: usize) -> (u64, u64, usize, us
         fs::write(path, body).unwrap();
     }
     lab.scan();
-    let first = util::filekey("omp", &files[lead].0);
+    let first = util::filekey("omp", &util::realpath(&files[lead].0));
     assert!(lab.central.prints.contains_key(&first));
     let mut prints: Vec<(String, Value)> = std::mem::take(&mut lab.central.prints).into_iter().collect();
     prints.sort_by_key(|(key, _)| *key != first);
@@ -1008,9 +1008,12 @@ fn copies_deleted_together(lead: usize, restored: usize) -> (u64, u64, usize, us
     let sizes: Vec<u64> = files
         .iter()
         .map(|(path, _, _)| {
-            fs::metadata(lab.records().join(format!("{}.kep", util::filekey("omp", path))))
-                .unwrap()
-                .len()
+            fs::metadata(
+                lab.records()
+                    .join(format!("{}.kep", util::filekey("omp", &util::realpath(path)))),
+            )
+            .unwrap()
+            .len()
         })
         .collect();
     assert_ne!(sizes[0], sizes[1]);

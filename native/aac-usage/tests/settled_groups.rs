@@ -622,7 +622,7 @@ fn claude_candidate_closure_unsets_transitive_members_without_touching_unrelated
     let settled = scan(home.path(), "claude", Some(&first));
     assert_eq!(input(&settled), 0);
     for path in [&a, &b, &c, &d, &mirror] {
-        let key = aac_usage::util::filekey("claude", path);
+        let key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(path));
         assert_eq!(
             prints(&settled, "claude")[&key]["settledCheckedSlot"],
             NOW / SLOT_MS,
@@ -638,13 +638,13 @@ fn claude_candidate_closure_unsets_transitive_members_without_touching_unrelated
     let after = scan(home.path(), "claude", Some(&settled));
     assert_eq!(input(&after), 300);
     let fresh = prints(&after, "claude");
-    let key_a = aac_usage::util::filekey("claude", &a);
-    let key_b = aac_usage::util::filekey("claude", &b);
-    let key_c = aac_usage::util::filekey("claude", &c);
-    let key_d = aac_usage::util::filekey("claude", &d);
-    let key_m = aac_usage::util::filekey("claude", &mirror);
-    let key_un = aac_usage::util::filekey("claude", &u_name);
-    let key_ub = aac_usage::util::filekey("claude", &u_bytes);
+    let key_a = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&a));
+    let key_b = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&b));
+    let key_c = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&c));
+    let key_d = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&d));
+    let key_m = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&mirror));
+    let key_un = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&u_name));
+    let key_ub = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&u_bytes));
 
     for key in [&key_a, &key_b, &key_un, &key_d, &key_ub] {
         assert!(fresh[key]["settledCheckedSlot"].is_null(), "{key} stayed settled");

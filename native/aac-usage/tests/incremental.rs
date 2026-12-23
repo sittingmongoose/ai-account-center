@@ -1306,7 +1306,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         );
         let fp_map = pass1["kinds"][*kind]["fingerprints"].as_object().expect("fps");
         let fp = if *kind == "claude" {
-            let key = aac_usage::util::filekey("claude", path);
+            let key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(path));
             &fp_map[&key]
         } else {
             fp_map.values().next().expect("fp")
@@ -1318,7 +1318,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
             prefix.len()
         );
     }
-    let line1_key = aac_usage::util::filekey("claude", &line1_path);
+    let line1_key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&line1_path));
     assert_eq!(
         pass1["kinds"]["claude"]["fingerprints"][&line1_key]["msgThrough"].as_u64(),
         Some(0),
@@ -1364,7 +1364,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         assert_eq!(events, 2, "{kind}: hour rows must count both turns");
         let fp_map = pass2["kinds"][*kind]["fingerprints"].as_object().expect("p2 fps");
         let fp = if *kind == "claude" {
-            let key = aac_usage::util::filekey("claude", path);
+            let key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(path));
             &fp_map[&key]
         } else {
             fp_map.values().next().expect("p2 fp")

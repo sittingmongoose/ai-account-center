@@ -612,6 +612,7 @@ fn write_giant_sandwiched(path: &Path, decoded: &[u8]) {
     for _ in 0..1024 {
         file.write_all(&zeros).unwrap();
     }
+    file.sync_all().unwrap();
 }
 
 fn persistent_step(
@@ -821,8 +822,8 @@ fn a_plain_log_resumes_by_seeking() {
 
 fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_message_cursor: bool, legacy_cut: bool) {
     let home = tempfile::tempdir().unwrap();
-    let path = home
-        .path()
+    let root = aac_usage::util::realpath(home.path());
+    let path = root
         .join(".codex/sessions/2026/11/03")
         .join(NAME.trim_end_matches(".zst"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -832,12 +833,18 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
     records.insert(interior, model_turn("gpt-6.1-sol"));
     let original = records.join("\n") + "\n";
     fs::write(&path, &original).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .sync_all()
+        .unwrap();
     let mtime = fs::metadata(&path).unwrap().modified().unwrap();
     let mut ask = request();
     ask.messages = messages;
     ask.line_budget = Some(41);
-    let fixture_env = env(home.path());
-    let cut = protocol::scan(&ask, home.path(), &fixture_env);
+    let fixture_env = env(&root);
+    let cut = protocol::scan(&ask, &root, &fixture_env);
     let mut prints = cut["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
     let print = prints.values_mut().next().expect("cut checkpoint");
     let offset: usize = records[..interior].iter().map(|record| record.len() + 1).sum();
@@ -858,16 +865,14 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
     assert_eq!(original[..256], edited[..256]);
     assert_eq!(original[original.len() - 256..], edited[edited.len() - 256..]);
     fs::write(&path, &edited).unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(mtime)
-        .unwrap();
+    let edited_file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    edited_file.set_modified(mtime).unwrap();
+    edited_file.sync_all().unwrap();
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+    assert!(fs::read_to_string(&path).unwrap().contains("gpt-6.2-sol"));
 
     if current_message_cursor {
-        let message_cut = protocol::scan(&ask, home.path(), &fixture_env);
+        let message_cut = protocol::scan(&ask, &root, &fixture_env);
         let current = message_cut["kinds"]["codex"]["fingerprints"].as_object().unwrap();
         for (key, saved) in &mut prints {
             let fresh = &current[key];
@@ -879,14 +884,21 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
     }
     ask.line_budget = None;
     ask.fingerprints = json!({"codex": prints}).as_object().unwrap().clone();
-    let repaired = protocol::scan(&ask, home.path(), &fixture_env);
+    let repaired = protocol::scan(&ask, &root, &fixture_env);
     ask.fingerprints.clear();
-    let cold = protocol::scan(&ask, home.path(), &fixture_env);
+    let cold = protocol::scan(&ask, &root, &fixture_env);
     let mut repaired_totals = Totals::default();
     let mut cold_totals = Totals::default();
     add(&mut repaired_totals, &repaired);
     add(&mut cold_totals, &cold);
-    assert!(cold_totals.hours.keys().any(|(_, model)| model == "gpt-6.2-sol"));
+    let cold_models: Vec<String> = cold_totals.hours.keys().map(|(_, model)| model.clone()).collect();
+    let repaired_models: Vec<String> = repaired_totals.hours.keys().map(|(_, model)| model.clone()).collect();
+    assert!(
+        cold_models.iter().any(|model| model == "gpt-6.2-sol"),
+        "cold models {cold_models:?}, repaired models {repaired_models:?}, state {:?}, truncated {:?}",
+        cold["kinds"]["codex"]["state"],
+        cold["truncated"]
+    );
     assert_eq!(
         repaired_totals, cold_totals,
         "a same-stamp interior edit must rebuild the counted session"
