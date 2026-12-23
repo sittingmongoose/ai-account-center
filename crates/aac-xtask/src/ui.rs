@@ -7,11 +7,19 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 /// Pinned Leptos version.
 pub const LEPTOS_VERSION: &str = "0.9.0-rc1";
 const SKIP: &[&str] = &[".gitignore", ".npmignore", "package.json", "README.md"];
+const TEST_PROGRAMS: &[(&str, &str)] = &[
+    ("ffmpeg", "ffmpeg"),
+    ("glslangValidator", "glslang-tools"),
+    ("spirv-cross", "spirv-cross"),
+    ("spirv-dis", "spirv-tools"),
+    ("spirv-opt", "spirv-tools"),
+    ("spirv-val", "spirv-tools"),
+];
 /// Sorted POSIX paths, refusing symbolic links.
 pub fn list_files(root: &Path) -> Result<Vec<String>> {
     list_files_except(root, None)
@@ -1075,6 +1083,30 @@ fn dashboard_tests(root: &Path) -> Result<Vec<String>> {
     tests.sort();
     Ok(tests)
 }
+fn is_installed(program: &str) -> bool {
+    let started = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    !matches!(started, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+fn require_test_programs(installed: impl Fn(&str) -> bool) -> Result<()> {
+    let missing = TEST_PROGRAMS
+        .iter()
+        .filter(|(program, _)| !installed(program))
+        .map(|(program, package)| format!("{program} (Ubuntu package {package})"))
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "The dashboard tests call programs this machine does not have: {}",
+        missing.join(", ")
+    )
+    .into())
+}
 /// UI validation entry point using the release package verifier.
 pub fn run(root: &Path, _args: &[String]) -> Result<()> {
     validate_with(root, |dir| crate::bundle::verify(dir).map(|_| ()))
@@ -1090,6 +1122,7 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
             .arg("--check")
             .current_dir(&crate_dir),
     )?;
+    require_test_programs(is_installed)?;
     execute(
         Command::new("node")
             .arg("--test")
@@ -1108,6 +1141,26 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_test_program_is_named_with_its_package() {
+        assert!(require_test_programs(|_| true).is_ok());
+        let refused =
+            require_test_programs(|program| program != "spirv-cross" && program != "ffmpeg")
+                .expect_err("two programs are missing")
+                .to_string();
+        assert_eq!(
+            refused,
+            "The dashboard tests call programs this machine does not have: \
+             ffmpeg (Ubuntu package ffmpeg), spirv-cross (Ubuntu package spirv-cross)"
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_found_is_not_installed() {
+        assert!(is_installed("cargo"));
+        assert!(!is_installed("aac-no-such-shader-compiler"));
+    }
 
     #[test]
     fn soundtrack_package_binds_all_seventeen_independent_recordings_to_the_shell() -> Result<()> {
