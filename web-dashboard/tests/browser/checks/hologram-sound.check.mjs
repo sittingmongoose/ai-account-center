@@ -1,5 +1,5 @@
-import { fixture, enter, settled, field, click, select } from './hologram.check.mjs';
-import { installBridge, waitPlan, wake } from './hologram-native.check.mjs';
+import { fixture, enter, settled, field, click, wake, openPage, onPage, openChart, nextRow, nextReading, press } from './hologram.check.mjs';
+import { installBridge, waitPlan } from './hologram-native.check.mjs';
 import { reels } from '../../../hologram/recordings.js';
 
 export const audio = true;
@@ -23,6 +23,27 @@ function monitorAudio() {
           rms.push(Math.sqrt(energy / 4096));
         }
         return rms;
+      };
+      const span = this.meter.fftSize / this.sampleRate;
+      const history = [this.meter];
+      for (let i = 1; i < 6; i++) {
+        const delay = this.createDelay(span);
+        delay.delayTime.value = span;
+        const meter = this.createAnalyser();
+        meter.fftSize = this.meter.fftSize;
+        history.at(-1).connect(delay).connect(meter);
+        history.push(meter);
+      }
+      this.loudest = since => {
+        const now = this.currentTime;
+        let peak = 0;
+        history.forEach((meter, age) => {
+          meter.getFloatTimeDomainData(samples);
+          for (let i = 0; i < samples.length; i++) {
+            if (now - age * span - (samples.length - i) / this.sampleRate >= since) peak = Math.max(peak, Math.abs(samples[i]));
+          }
+        });
+        return peak;
       };
     }
   };
@@ -83,6 +104,12 @@ async function signal(t, label, sustained = false) {
   }, after, { timeout: 2500, hard: true });
 }
 
+async function cue(t, label, act) {
+  const since = await t.page.evaluate(() => window.hologramContexts.at(-1).currentTime);
+  await act();
+  await t.until(label, start => window.hologramContexts.at(-1).loudest(start) > 0.001, since, { timeout: 3500, hard: true });
+}
+
 async function quiet(t, label) {
   await t.until(label, start => {
     const ctx = window.hologramContexts.at(-1);
@@ -113,7 +140,7 @@ export const tests = {
     await t.page.evaluate(monitorAudio);
     await t.page.evaluate(installBridge, true);
     await enter(t);
-    await select(t, 'exhibit', 'donut');
+    await openChart(t, 'donut');
     const cove = await environmentFrame(t, 'ring');
     await t.page.evaluate(url => {
       const original = window.fetch;
@@ -142,9 +169,7 @@ export const tests = {
     await t.page.evaluate(() => window.failStorm());
     await waitPlan(t, 'The failed environment turns off its native clock', { ambience: false });
     await volume('No further presentation is needed for normal music after failure', .76);
-    await click(t, 'calibrate');
-    await t.page.locator(field('ambience')).check();
-    await click(t, 'done');
+    await onPage(t, ['settings', 'audio'], () => t.page.locator(field('ambience')).check());
     await waitPlan(t, 'Environment retries in the same scene', { ambience: true });
     await strike(13);
     await volume('The matching storm recording lowers the music during the crack', .76 * .55);
@@ -165,15 +190,10 @@ export const tests = {
     });
     await enter(t);
     await waitPlan(t, 'The first plan keeps Environment silent', { version: 1, ambience: false });
-    await select(t, 'exhibit', 'heat');
+    await openChart(t, 'heat');
     const heat = await environmentFrame(t, 'heat');
     const emit = data => t.page.evaluate(detail => window.metalTest.emit(detail), data);
-    const set = async (key, enabled) => {
-      await wake(t);
-      await click(t, 'calibrate');
-      await t.page.locator(field(key)).setChecked(enabled);
-      await click(t, 'done');
-    };
+    const set = (key, enabled) => onPage(t, ['settings', 'audio'], () => t.page.locator(field(key)).setChecked(enabled));
     const loops = () => t.page.evaluate(() => window.hologramContexts.at(-1).recordings
       .filter(voice => voice.channels === 1 && voice.duration > 1).length);
     await wake(t);
@@ -186,7 +206,7 @@ export const tests = {
     const first = await loops();
     await t.check('Shore recordings started', first > 0);
     await set('ambience', false);
-    await select(t, 'exhibit', 'trend');
+    await openChart(t, 'trend');
     const mountain = await environmentFrame(t, 'ribbon');
     await set('ambience', true);
     await waitPlan(t, 'Alpine requests sound from the next presentation', { version: mountain.version, ambience: true });
@@ -216,7 +236,7 @@ export const tests = {
       };
     }, reels.ambience.heat.url);
     try {
-      await select(t, 'exhibit', 'heat');
+      await openChart(t, 'heat');
       const next = await environmentFrame(t, 'heat');
       await emit({ ...next, soundKind: 'ribbon', audioClock: 9.2, soundTime: 8.6 });
       await signal(t, 'Sound follows the outgoing picture through the change', true);
@@ -265,7 +285,7 @@ export const tests = {
     const ambience = t.page.locator(field('ambience'));
     await t.equal('Sound starts off', await sound.getAttribute('aria-pressed'), 'false');
     await t.check('All channels default to off', !await ambience.isChecked() && !await music.isChecked() && !await sounds.isChecked());
-    await click(t, 'next');
+    await nextReading(t);
     await t.equal('Silent navigation allocates no audio', await t.page.evaluate(() => window.hologramContexts.length), 0);
     await t.equal('The muted player requests no recordings', recordings.length, 0);
 
@@ -278,35 +298,34 @@ export const tests = {
     await t.equal('Only the current scene and the interaction bank are requested', recordings.sort().join(),
       [reels.music.skyline.url, reels.ambience.skyline.url, reels.sounds.url].sort().join());
     await t.equal('Sound is on', await sound.getAttribute('aria-pressed'), 'true');
-    await click(t, 'calibrate');
+    await openPage(t, 'settings', 'audio');
     await t.check('One tap enabled all channels', await ambience.isChecked() && await music.isChecked() && await sounds.isChecked());
     await sounds.uncheck();
     await music.uncheck();
     await click(t, 'done');
     await signal(t, 'Rain plays without music and interaction cues', true);
-    await click(t, 'calibrate');
+    await openPage(t, 'settings', 'audio');
     await music.check();
     await ambience.uncheck();
     await t.check('Music stays enabled without effects', await music.isChecked());
     await click(t, 'done');
     await signal(t, 'Music sustains across the entire sample window without effects', true);
 
-    await click(t, 'calibrate');
+    await openPage(t, 'settings', 'audio');
     await sounds.check();
     await music.uncheck();
     await t.check('Effects stay enabled without music', await sounds.isChecked());
     await click(t, 'done');
     await quiet(t, 'Muting music leaves a silent interval between effects');
-    await t.page.locator(field('next')).tap();
-    await signal(t, 'Tapping the next reading produces a cue');
+    await onPage(t, ['readings'], () =>
+      cue(t, 'Tapping the next reading produces a cue', () => nextRow(t).tap()));
     await quiet(t, 'The tap cue decays to silence');
-    await click(t, 'replay');
-    await signal(t, 'Replay produces a fresh cue');
+    await cue(t, 'Replay produces a fresh cue', () => press(t, 'replay'));
     await signal(t, 'The replay sound lasts longer than a tap', true);
     await settled(t, 'skyline');
     await quiet(t, 'Replay ends without restarting music');
 
-    await click(t, 'calibrate');
+    await openPage(t, 'settings', 'audio');
     await sounds.uncheck();
     await closed(t, 'Turning off the last channel closes the shared context', 1);
     await click(t, 'done');
@@ -315,7 +334,7 @@ export const tests = {
     await sound.tap();
     await closed(t, 'One tap stops all output', 2);
     await t.equal('Master mute is reflected on the button', await sound.getAttribute('aria-pressed'), 'false');
-    await click(t, 'calibrate');
+    await openPage(t, 'settings', 'audio');
     await t.check('Master mute cleared all three channels', !await ambience.isChecked() && !await music.isChecked() && !await sounds.isChecked());
     await click(t, 'done');
     await sound.tap();
@@ -330,7 +349,7 @@ export const tests = {
     await t.page.reload();
     await t.page.locator('.holo-entry:visible').waitFor();
     await enter(t);
-    await select(t, 'exhibit', 'heat');
+    await openChart(t, 'heat');
     await settled(t, 'heat');
     let attempts = 0;
     await t.page.route(url => url.pathname === reels.music.heat.url, route => {
@@ -344,12 +363,12 @@ export const tests = {
         && item('sounds').checked && item('ambience').checked;
     }, null, { hard: true });
     await signal(t, 'The coast keeps playing without the music', true);
-    await click(t, 'calibrate');
+    await openPage(t, 'settings', 'audio');
     await t.page.locator(field('music')).check();
     await click(t, 'done');
     await tune(t, 'heat');
     await t.equal('Only an explicit retry reopens the failed recording', attempts, 2);
-    await select(t, 'exhibit', 'trend');
+    await openChart(t, 'trend');
     await settled(t, 'ribbon');
     await tune(t, 'ribbon');
     await signal(t, 'The Alpine scene sustains sound after the transition', true);

@@ -1,4 +1,4 @@
-import { fixture, enter, settled, select, click, field, canvas } from './hologram.check.mjs';
+import { fixture, enter, settled, select, click, field, canvas, openPage } from './hologram.check.mjs';
 
 function displayFixture() {
   const query = matchMedia.bind(window);
@@ -51,7 +51,7 @@ export const tests = {
     await enter(t);
     await select(t, 'fx', 'intro');
     await settled(t, 'skyline');
-    await click(t, 'calibrate');
+    await openPage(t, 'settings', 'picture');
     const control = t.page.locator(field('hdr'));
     const state = t.page.locator(field('hdrStatus'));
     await t.equal('HDR is opt-in', await control.isChecked(), false);

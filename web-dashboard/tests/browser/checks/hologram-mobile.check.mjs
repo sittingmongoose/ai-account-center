@@ -1,14 +1,15 @@
-import { fixture, enter, settled, select, field, click, canvas } from './hologram.check.mjs';
+import {
+  fixture, enter, settled, select, field, click, canvas, card, text, chosen, press, openPage, onPage, nextReading,
+} from './hologram.check.mjs';
 
 export const audio = true;
 
 const portrait = { width: 390, height: 844 };
 const tap = (t, key) => t.page.locator(field(key)).tap();
-const caption = (t, key) => t.page.locator(`.hx[open] [data-choice="${key}"] span`).innerText();
 
 async function sceneRegion(t) {
   const bounds = await t.page.locator(canvas).boundingBox();
-  const title = await t.page.locator('.hx[open] .hx-title').boundingBox();
+  const title = await t.page.locator('.hx[open] .hx-top').boundingBox();
   const dock = await t.page.locator('.hx[open] .hx-dock').boundingBox();
   const y = Math.ceil(title.y + title.height) + 24;
   return { x: bounds.x, y, width: bounds.width, height: Math.floor(dock.y) - 24 - y };
@@ -20,18 +21,25 @@ async function checkControls(t, width, height) {
     return box && Math.abs(box.width - size.width) <= 1 && Math.abs(box.height - size.height) <= 1;
   }, { width, height }, { timeout: 10000, hard: true });
   await settled(t, 'skyline');
-  const issues = await t.page.evaluate(keys => {
+  const issues = [];
+  const probe = async (page, keys) => issues.push(...await t.page.evaluate(({ page, keys }) => {
     const problems = [];
+    const room = document.querySelector('.hx[open] ' + (page ? '.hx-sheet' : '.hx-ui')).getBoundingClientRect();
+    if (page && (room.left < -1 || room.right > innerWidth + 1 || room.top < -1 || room.bottom > innerHeight - 34 + 1)) {
+      problems.push(page + ' outside safe area');
+    }
     for (const key of keys) {
-      const control = document.querySelector(`.hx[open] [data-ui="${key}"]`);
+      const control = document.querySelector(`.hx[open] [data-ui="${key}"], .hx[open] [data-page="${page}"] [data-open="${key}"]`);
       if (!control || control.disabled) {
         problems.push(key + ' unavailable');
         continue;
       }
+      if (page) control.scrollIntoView({ block: 'center' });
       const box = control.getBoundingClientRect();
       if (box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight - 34 + 1) {
         problems.push(key + ' outside safe area');
       }
+      if (box.height < 44 || box.width < 44) problems.push(`${key} is only ${box.width}x${box.height}`);
       const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
       if (!control.contains(hit)) problems.push(key + ' covered or hidden');
       if (control.matches('button') && !control.innerText.trim() && !control.querySelector('svg')?.getClientRects().length) {
@@ -39,10 +47,15 @@ async function checkControls(t, width, height) {
       }
     }
     return problems;
-  }, [
-    'tour', 'expand', 'sound', 'track', 'calibrate', 'exit', 'before', 'exhibit', 'after',
-    'prev', 'item', 'next', 'more', 'replay', 'style', 'fx', 'grid', 'inspect',
-  ]);
+  }, { page, keys }));
+  await probe('', [...card, 'closeup']);
+  for (const [pages, keys] of [
+    [['more'], ['tour', 'replay', 'expand', 'detail', 'style', 'inspect', 'done']],
+    [['more', 'style'], ['style', 'grid', 'back', 'done']],
+    [['settings'], ['center', 'fx', 'audio', 'picture', 'tuning', 'done']],
+  ]) {
+    await onPage(t, pages, () => probe(pages.at(-1), keys));
+  }
   await t.check(`${width}x${height} controls fit above the home indicator and accept taps`, !issues.length, issues.join(', '));
   await t.visible(field('sound'), 'Speaker is reachable without scrolling', { scroll: false });
 }
@@ -70,15 +83,14 @@ export const tests = {
     await enter(t);
     await checkControls(t, 844, 390);
     await select(t, 'grid', 'dots');
-    await t.equal('Grid control shows the selected background', await caption(t, 'grid'), 'Dots');
+    await t.equal('Grid control shows the selected background', await chosen(t, 'grid'), 'dots');
+    await t.equal('The scene has the selected background', await t.page.locator('.hx').getAttribute('data-grid'), 'dots');
     if (t.args.shots) await t.shot('hologram-mobile-landscape', 'Judge the horizontal toolbar and reading against the short dark scene');
-    const first = await t.page.locator(field('count')).innerText();
-    await tap(t, 'next');
-    await t.check('Next steps to another reading', await t.page.locator(field('count')).innerText() !== first);
-    await tap(t, 'calibrate');
+    await nextReading(t);
+    await openPage(t, 'settings', 'tuning');
     await t.visible(field('done'), 'Calibration can be dismissed on a short screen');
     await tap(t, 'done');
-    await t.visible(field('replay'), 'Toolbar is accessible after closing calibration');
+    await t.visible(field('moreOpen'), 'Toolbar is accessible after closing calibration');
     await tap(t, 'exit');
     await t.page.locator('.hx').waitFor({ state: 'detached' });
     await t.visible('.holo-entry:visible', 'Home is accessible again');
@@ -92,34 +104,44 @@ export const tests = {
     const scene = await sceneRegion(t);
     await t.painted(scene, 'The model is visible without the grid or toolbar', { minColors: 16 });
     await t.still(scene, 'The model has no ambient motion');
-    const reading = await caption(t, 'item');
-    await tap(t, 'expand');
-    const expand = t.page.locator(field('expand') + '[aria-pressed=true]');
-    await expand.waitFor({ timeout: 10000 });
-    await click(t, 'replay');
-    await t.page.locator(field('expand') + '[aria-pressed=false]').waitFor({ timeout: 10000 });
+    const reading = await text(t, 'fullLabel');
+    await press(t, 'expand');
+    const expanded = value => t.page.locator(field('expand') + '[aria-pressed=' + value + ']').waitFor({ state: 'attached', timeout: 10000 });
+    await expanded(true);
+    await t.visible(field('leave'), 'The card offers to close the reading');
+    await press(t, 'replay');
+    await expanded(false);
+    await t.visible(field('closeup'), 'The card is back to its usual actions');
     await t.still(scene, 'Replay leaves a stable model under reduced motion');
     await t.painted(scene, 'Replay leaves the model visible', { minColors: 16 });
-    await t.equal('Replay preserves the chosen reading', await caption(t, 'item'), reading);
+    await t.equal('Replay preserves the chosen reading', await text(t, 'fullLabel'), reading);
   },
 
   async 'Hologram mobile Tour advances and stays stopped after manual chart navigation'(t) {
     await fixture(t, 'home', portrait);
     await enter(t);
     await settled(t, 'skyline');
-    const first = await caption(t, 'exhibit');
-    const next = await t.page.locator(field('exhibit')).evaluate(el => el.options[(el.selectedIndex + 1) % el.options.length].text);
-    await tap(t, 'tour');
-    await t.until('Tour advances to the next chart without input', title =>
-      document.querySelector('.hx[open] [data-choice=exhibit] span')?.textContent === title,
-    next, { timeout: 20000, hard: true });
-    await t.equal('Tour still offers Pause after advancing', await t.page.locator(field('tour')).getAttribute('aria-label'), 'Pause tour');
+    const first = await text(t, 'chartName');
+    await tap(t, 'after');
+    const next = await text(t, 'chartName');
     await tap(t, 'before');
-    await t.equal('Manual navigation returns to the first chart', await caption(t, 'exhibit'), first);
-    await t.equal('Tour offers Play again', await t.page.locator(field('tour')).getAttribute('aria-label'), 'Play tour');
-    await t.visible(field('replay'), 'Manual navigation restores the toolbar');
+    await t.check('The charts have different names', first !== next && await text(t, 'chartName') === first, first + ' | ' + next);
+    await settled(t, 'skyline');
+    await press(t, 'tour');
+    await t.until('Tour advances to the next chart without input', title =>
+      document.querySelector('.hx[open] [data-ui=chartName]')?.textContent === title,
+    next, { timeout: 20000, hard: true });
+    await t.equal('The card still offers Stop tour after advancing', await t.page.locator(field('leave')).innerText(), 'Stop tour');
+    await tap(t, 'before');
+    await t.equal('Manual navigation returns to the first chart', await text(t, 'chartName'), first);
+    await t.equal('Tour can be started again', await t.page.locator(field('tour')).getAttribute('aria-pressed'), 'false');
+    await t.equal('Nothing is left to stop', await t.page.locator(field('leave')).isVisible(), false);
+    await t.visible(field('closeup'), 'Manual navigation restores the toolbar');
     await t.page.waitForTimeout(7000);
-    await t.equal('No automatic advance after another tour interval', await caption(t, 'exhibit'), first);
+    await t.equal('No automatic advance after another tour interval', await text(t, 'chartName'), first);
+    await press(t, 'tour');
+    await tap(t, 'leave');
+    await t.equal('Stop tour on the card ends it', await t.page.locator(field('tour')).getAttribute('aria-pressed'), 'false');
     await settled(t, 'skyline');
   },
 
