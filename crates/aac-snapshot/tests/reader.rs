@@ -1515,6 +1515,90 @@ fn install_rules_hard_and_symlink_delivery_layout_reports_linked_then_managed() 
     );
 }
 
+#[test]
+fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-ar45b-order-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let native_home = root.path().join("native-home");
+    let portable_home = root.path().join("portable-home");
+    for home in [&native_home, &portable_home] {
+        for account in ["Zeta\u{2014}O\u{2019}Brien", "alpha"] {
+            let folder = home.join(".claude-t3").join(account);
+            std::fs::create_dir_all(&folder).expect("valid offline reader fixture");
+            std::fs::write(folder.join("CLAUDE.md"), "<!-- agent-core: x\n")
+                .expect("valid offline reader fixture");
+        }
+    }
+    let snapshot_dir = tempfile::Builder::new()
+        .prefix("aac-ar45b-order-snap-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let native = std::process::Command::new(exe)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", &native_home)
+        .env("USERPROFILE", &native_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("native reader runs");
+    let native_out = String::from_utf8_lossy(&native.stdout).to_string();
+    assert!(native.status.success(), "{native_out}");
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let portable = std::process::Command::new(python)
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", &portable_home)
+        .env("USERPROFILE", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable.stdout).to_string();
+    assert!(portable.status.success(), "{portable_out}");
+    for text in [&portable_out, &native_out] {
+        let zeta_at = text
+            .lines()
+            .position(|line| line.contains("Zeta-O'Brien"))
+            .unwrap_or_else(|| panic!("mapped punctuation missing: {text}"));
+        let alpha_at = text
+            .lines()
+            .position(|line| line.contains("alpha/CLAUDE.md") || line.contains("alpha\\CLAUDE.md"))
+            .unwrap_or_else(|| panic!("second account missing: {text}"));
+        assert!(zeta_at < alpha_at, "{text}");
+        assert!(
+            text.lines()
+                .nth(zeta_at)
+                .unwrap_or_default()
+                .starts_with("managed"),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .nth(alpha_at)
+                .unwrap_or_default()
+                .starts_with("managed"),
+            "{text}"
+        );
+    }
+    let normalized = |text: &str, home: &std::path::Path| {
+        text.replace("\r\n", "\n")
+            .replace(&home.display().to_string(), "<home>")
+            .replace('\\', "/")
+    };
+    assert_eq!(
+        normalized(&native_out, &native_home),
+        normalized(&portable_out, &portable_home)
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {

@@ -907,7 +907,7 @@ def rules_targets(home):
     for base, name, kind in ((".claude-t3", "CLAUDE.md", "claude"), (".codex-t3", "AGENTS.override.md", "other")):
         folder = home / base
         if folder.is_dir():
-            for child in sorted(folder.iterdir()):
+            for child in sorted(folder.iterdir(), key=str):
                 if child.is_dir() and (child / name).is_file():
                     targets.append((base, child / name, kind, False))
     return targets
