@@ -8,7 +8,7 @@ import { crowd, homeOf, quotaOf, twice } from './fixtures/account-crowd.mjs';
 import { Part, pageStandIn } from './fixtures/page-parts.mjs';
 
 const charts = accounts => compareWindows([...catalogue('home', homeOf(accounts)), quotaOf(accounts)]);
-const crowds = { '21 accounts': crowd, '42 accounts': twice(crowd) };
+const crowds = { 'a crowd of accounts': crowd, 'twice the crowd': twice(crowd) };
 const labelled = (list, label) => list.find(chart => chart.label === label);
 const itemsOf = ({ groups }) => groups.flatMap(group => group.rows.map(row => row.item));
 
@@ -66,17 +66,17 @@ test('a provider with several accounts names each of them where it has no readin
   const [kimi] = crowd.filter(account => account.provider === 'Kimi Code');
   const status = accounts => labelled(charts(accounts), 'Account status').items.filter(item => item.accountId).map(item => item.label);
   assert.deepEqual(status([kimi]), ['Kimi Code']);
-  assert.deepEqual(status([kimi, { ...kimi, id: 'other', owner: 'second.studio' }]), ['Kimi Code', 'Kimi Code · second.studio']);
+  assert.deepEqual(status([kimi, { ...kimi, id: 'other', owner: 'old.mill' }]), ['Kimi Code', 'Kimi Code · old.mill']);
 });
 
 test('the card names the account first and says which provider and window it shows', () => {
   const all = charts(crowd);
   const gemini = labelled(all, '5-hour usage').items.find(item => item.series === 'Gemini Models · 5-hour');
-  assert.deepEqual(plate(labelled(all, '5-hour usage'), gemini), { name: 'studio.main.box@example.com', about: 'Antigravity · Gemini Models · 5-hour' });
+  assert.deepEqual(plate(labelled(all, '5-hour usage'), gemini), { name: 'lighthouse.keeper@example.com', about: 'Antigravity · Gemini Models · 5-hour' });
   const cursor = labelled(all, 'Provider meters').items.find(item => item.provider === 'Cursor');
   assert.deepEqual(plate(labelled(all, 'Provider meters'), cursor), { name: 'Cursor', about: 'Included' });
   const quota = labelled(all, 'Quota');
-  assert.deepEqual(plate(quota, quota.items[0]), { name: 'night.shift.build', about: 'Claude' });
+  assert.deepEqual(plate(quota, quota.items[0]), { name: 'harbor.light.room', about: 'Claude' });
 });
 
 test('a reading says when it is cached, old or no longer refreshed, and stays quiet while it is fresh', () => {
@@ -84,7 +84,7 @@ test('a reading says when it is cached, old or no longer refreshed, and stays qu
   for (const age of ['30m ago', '59m ago', '2h ago', '3d ago']) assert.equal(aged(age), true, age);
   const lapse = (status, age, source = 'Live') => {
     const view = homeOf([{ ...crowd[1], status }]);
-    for (const cell of view.sections[0].rows[0].cells) Object.assign(cell, { sampled: 'Dec 22, 10:01 PM · ' + age, source: 'Verified quota · Ubuntu · ' + source });
+    for (const cell of view.sections[0].rows[0].cells) Object.assign(cell, { sampled: 'Mar 4, 9:15 AM · ' + age, source: 'Verified quota · Linux · ' + source });
     const [{ items: [item] }] = catalogue('home', view);
     return [item.lapse, item.overdue];
   };
@@ -154,7 +154,7 @@ test('short lists and lists with their own switch have no provider buttons', t =
   const { facets, rows, chosen, pressed } = shelf(claude, claude.items[0]);
   assert.deepEqual(facets.children.map(button => button.textContent), ['5-hour', 'Weekly', 'Fable']);
   assert.deepEqual(pressed(), ['5-hour']);
-  assert.equal(rows().length, 5);
+  assert.equal(rows().length, crowd.filter(account => account.provider === 'Claude').length);
   facets.children[1].click();
   assert.deepEqual(chosen, [claude.items.find(item => item.series === 'Weekly' && item.owner === claude.items[0].owner).id]);
 });
