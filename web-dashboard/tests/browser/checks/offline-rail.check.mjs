@@ -35,7 +35,7 @@ for (const [name, width, height, safe, mobile] of [
 					label: fresh.getAttribute('aria-label'), title: fresh.title, words: lines.map((el) => el.innerText.trim()),
 					stacked: boxes.every((box, i) => box.height > 0 && (!i || box.top >= boxes[i - 1].bottom)),
 					fits: fresh.scrollWidth <= fresh.clientWidth && rail.scrollHeight <= rail.clientHeight + 1 &&
-						rail.scrollWidth <= rail.clientWidth && controls.length === 8 &&
+						rail.scrollWidth <= rail.clientWidth && controls.length === 9 && rail.querySelector('.holo-entry')?.checkVisibility() &&
 						bounds.top >= 0 && bounds.bottom <= innerHeight &&
 						controls.every((box) => box.width >= 38 && box.height >= 38 && (box.bottom <= bounds.top || box.top >= bounds.bottom)),
 				};
