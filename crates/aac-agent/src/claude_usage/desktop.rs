@@ -188,7 +188,7 @@ fn reparse(meta: &std::fs::Metadata) -> bool {
         false
     }
 }
-fn plain_path(p: PathBuf) -> PathBuf {
+pub(crate) fn plain_path(p: PathBuf) -> PathBuf {
     let text = p.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),

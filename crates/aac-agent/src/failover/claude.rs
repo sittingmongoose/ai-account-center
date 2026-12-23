@@ -2453,7 +2453,8 @@ mod tests {
             discovery_fixture_cache(path)
         }
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
+        let home = desktop::plain_path(dir.path().canonicalize().unwrap());
+        let home = home.as_path();
         let ccs = home.join(".ccs");
         let legacy =
             home.join("AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
