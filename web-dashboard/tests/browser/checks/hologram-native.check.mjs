@@ -64,6 +64,18 @@ export async function waitPlan(t, label, expected) {
   return t.page.evaluate(() => window.metalTest.last('plan'));
 }
 
+const signTurns = () => document.getAnimations()
+  .some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity);
+const still = { moving: '', gliding: 0 };
+const behind = t => t.page.evaluate(() => {
+  const page = new Set([...document.querySelectorAll('body *')].filter(el => !el.closest('.hx')));
+  return {
+    moving: document.getAnimations().filter(a => a.playState === 'running' && page.has(a.effect.target))
+      .map(a => a.animationName ?? a.transitionProperty).join(', '),
+    gliding: [...page].filter(el => getComputedStyle(el).transitionDuration.split(', ').some(time => parseFloat(time))).length,
+  };
+});
+
 const roomOnGlass = assistive => {
   const { size } = JSON.parse(window.metalTest.last('plan').layout);
   const rect = name => document.querySelector('.hx ' + name).getBoundingClientRect();
@@ -633,6 +645,53 @@ export const tests = {
     await presented(plan);
     await t.check('The matching presentation uncovers the new scene', await clear() && !await control(t, 'metalLoading').isVisible());
     await exit(t);
+  },
+
+  async 'Hologram native Analytics stands still behind its scene and is whole when it closes'(t) {
+    await fixture(t, 'analytics', phone);
+    await t.until('The sign for numbers still being read turns on the page', signTurns, null, { hard: true });
+    await t.page.evaluate(installBridge, false);
+    for (const metal of [1, 0]) {
+      const scene = metal ? 'the native scene' : 'the scene of the web page';
+      await t.page.evaluate(value => { window.aacNativeHinge.metal = value; }, metal);
+      const began = await t.page.evaluate(() => {
+        const entrances = document.getAnimations().filter(a => a.playState === 'finished');
+        for (const entrance of entrances) entrance.currentTime = entrance.effect.getComputedTiming().endTime / 2;
+        return { entrances: entrances.length > 0, signs: document.getAnimations()
+          .filter(a => a.effect.getTiming().iterations === Infinity).map(a => a.startTime) };
+      });
+      await t.check('Entrances of the page are half way when ' + scene + ' opens', began.entrances);
+      await enter(t);
+      await t.equal('Nothing moves or glides behind ' + scene, await behind(t), still);
+      await openPage(t, 'more');
+      await t.equal('Nothing moves or glides behind a menu of ' + scene, await behind(t), still);
+      await tap(t, 'done');
+      await tap(t, 'exit');
+      await t.page.locator('.hx').waitFor({ state: 'detached' });
+      await t.equal('The page is whole and its signs kept their rhythm once ' + scene + ' is closed', await t.page.evaluate(() => {
+        const signs = document.getAnimations().filter(a => a.effect.getTiming().iterations === Infinity);
+        return {
+          unfinished: document.getAnimations().filter(a => a.playState !== 'finished' && !signs.includes(a)).map(a => a.animationName),
+          signs: signs.filter(a => a.playState === 'running').map(a => a.startTime),
+        };
+      }), { unfinished: [], signs: began.signs });
+    }
+  },
+
+  async 'Hologram native Home holds its refresh sign behind the scene under reduced motion'(t) {
+    await fixture(t, 'home', { ...phone, reducedMotion: 'reduce' });
+    let answer;
+    const held = new Promise(resolve => { answer = resolve; });
+    await t.page.route(url => url.pathname === '/api/views/home', route => held.then(() => route.fallback()));
+    await t.page.locator('.refresh-btn:visible').tap();
+    await t.until('The refresh sign pulses while Home waits for its answer', signTurns, null, { hard: true });
+    await t.page.evaluate(installBridge, false);
+    await enter(t);
+    await t.equal('Nothing moves or glides behind the native scene under reduced motion', await behind(t), still);
+    await tap(t, 'exit');
+    await t.page.locator('.hx').waitFor({ state: 'detached' });
+    await t.until('The refresh sign pulses again once the scene is closed', signTurns, null, { hard: true });
+    answer();
   },
 
   async 'Hologram native error restores Home and an old failure cannot close the next session'(t) {
