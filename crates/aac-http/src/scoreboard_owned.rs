@@ -5295,6 +5295,11 @@ mod tests {
         let owner = owner(root.path().to_path_buf(), None);
         owner.seed().await;
         owner.catalog_pass(now);
+        assert!(
+            owner.run_share_scan(now).await,
+            "the real-size share scan must complete"
+        );
+        owner.share_held_at.store(super::now_ms(), Ordering::SeqCst);
         let inputs = owner.inputs().await.expect("inputs");
         let inputs_len = serde_json::to_vec(&inputs).expect("inputs bytes").len();
         assert!(
