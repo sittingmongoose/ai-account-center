@@ -4,7 +4,7 @@ use crate::discover::{self, Env, T3Instance};
 use crate::evidence::{Clock, Record};
 use crate::fsx::{self, skipped};
 use crate::util::{self, abspath, path_text};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -1018,6 +1018,13 @@ pub(super) fn parse_recovered_record(
     parse_record(record, collector, kind, filekey, line_box);
 }
 
+fn turn_identity(message: &Value, model: &str, tokens: &crate::collector::Tokens) -> Option<String> {
+    let started = message.get("timestamp").filter(|started| started.is_number())?;
+    let provider = message.get("provider").and_then(Value::as_str).unwrap_or("");
+    let turn = json!([started, provider, model, tokens]).to_string();
+    Some(util::sha256_hex(turn.as_bytes())[..32].to_string())
+}
+
 fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: &str, line_box: &mut LineBox) {
     if record.get("type").and_then(Value::as_str) != Some("message") {
         return;
@@ -1076,6 +1083,16 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
             return;
         }
     };
+    let id = match record.get("id").and_then(Value::as_str) {
+        Some(id) => format!("{id}@{epoch_ms}"),
+        None => util::record_tuple(None, epoch_ms, &model, &tokens),
+    };
+    let turn = turn_identity(message, &model, &tokens);
+    if turn.is_some() && turn == line_box.omp_last_turn {
+        collector.saw_records(kind, filekey, &[id.as_str()]);
+        return;
+    }
+    line_box.omp_last_turn = turn;
     if epoch_ms < collector.min_date_ms {
         return;
     }
@@ -1088,10 +1105,6 @@ fn parse_record(record: &Value, collector: &mut Collector, kind: &str, filekey: 
     }
     let session = line_box.session.clone();
     let session_key = util::session_key(kind, session.as_deref());
-    let id = match record.get("id").and_then(Value::as_str) {
-        Some(id) => format!("{id}@{epoch_ms}"),
-        None => util::record_tuple(None, epoch_ms, &model, &tokens),
-    };
     collector.usage(&Record {
         kind,
         filekey,

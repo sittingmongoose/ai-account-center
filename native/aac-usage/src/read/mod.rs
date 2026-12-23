@@ -62,6 +62,7 @@ pub struct LineBox {
     pub claude_checkpoint: Option<String>,
     pub claude_previous: Option<String>,
     pub claude_retry: bool,
+    pub omp_last_turn: Option<String>,
     pub omp_legacy_resume: bool,
     pub omp_track_recovered: bool,
     pub omp_recovered_offsets: Vec<u64>,
@@ -1006,6 +1007,8 @@ fn append_checkpoint<'a>(
     Some((prior_map, prior, size))
 }
 
+const OMP_LAST_TURN: &str = "ompLast";
+
 fn append_from(collector: &Collector, kind: &str, path: &Path, key: &str, line: &mut LineBox) -> u64 {
     if kind == "codex" || collector.messages_wanted || path_text(path).ends_with(".zst") {
         return 0;
@@ -1022,8 +1025,12 @@ fn append_from(collector: &Collector, kind: &str, path: &Path, key: &str, line: 
     let Some(parser) = prior_map.append_state_parser_value(prior) else {
         return 0;
     };
+    if kind == "omp" && parser.get(OMP_LAST_TURN).is_none() {
+        return 0;
+    }
     line.restore_codex(&parser);
     line.claude_previous = parser["claudeLast"].as_str().map(str::to_owned);
+    line.omp_last_turn = parser[OMP_LAST_TURN].as_str().map(str::to_owned);
     line.through = size;
     size
 }
@@ -1081,6 +1088,9 @@ fn save_append(collector: &mut Collector, kind: &str, path: &Path, key: &str, li
             let mut parser = line.checkpoint_state(codex::is_plain(kind, path));
             if let Some(key) = &line.claude_checkpoint {
                 parser["claudeLast"] = json!(key);
+            }
+            if kind == "omp" {
+                parser[OMP_LAST_TURN] = json!(line.omp_last_turn);
             }
             Some(json!({
                 "head": head, "tail": tail, "parser": parser,

@@ -1248,6 +1248,68 @@ fn m4_slow_legacy_omp_reread_resumes_and_does_not_starve_sibling() {
 }
 
 #[test]
+fn an_appended_copy_of_the_last_omp_turn_adds_nothing_and_a_mark_of_an_older_version_is_read_whole() {
+    let turn = |id: &str, at: i64, started: i64, input: u64| {
+        json!({"type": "message", "id": id, "timestamp": at,
+            "message": {"role": "assistant", "model": "fixture-model", "provider": "fixture-provider",
+                "timestamp": started,
+                "usage": {"input": input, "output": 1, "cacheRead": 0, "cacheWrite": 0}}})
+        .to_string()
+            + "\n"
+    };
+    for older in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let h = home.path();
+        let at = (now_ms() - 3 * HOUR) / 1000 * 1000;
+        let log = h.join(".omp/agent/sessions/2026-11-24T00-40-00_copied.jsonl");
+        write(
+            &log,
+            &(turn("a1", at, at - 5_000, 100) + &turn("a2", at + 9_000, at + 1, 60)),
+        );
+        let size = fs::metadata(&log).unwrap().len();
+        let scan = |prints: &serde_json::Map<String, Value>| {
+            let req = protocol::parse_request(
+                json!({"kinds": ["omp"], "minDateMs": 0, "deadlineMs": 60000, "presence": false, "messages": false,
+                    "fingerprints": {"_store": {"incremental": true}, "omp": prints}})
+                .to_string()
+                .as_bytes(),
+            )
+            .unwrap();
+            let env = Env::from([
+                ("HOME".into(), h.to_string_lossy().into_owned()),
+                ("PATH".into(), String::new()),
+            ]);
+            protocol::scan(&req, h, &env)
+        };
+        let mut prints = serde_json::Map::new();
+        let first = scan(&prints);
+        assert_eq!(omp_input_total(&first), 160, "{first}");
+        apply_store_prints(&mut prints, &first);
+        let key = prints.keys().next().expect("the session file").clone();
+        if older {
+            let parser = prints[&key]["appendState"]["parser"].as_object_mut().expect("parser");
+            assert!(parser.remove("ompLast").is_some());
+        }
+        use std::io::Write;
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&log)
+            .unwrap()
+            .write_all(
+                (turn("a2-copy", at + 60_000, at + 1, 60) + &turn("a3", at + 90_000, at + 70_000, 60)).as_bytes(),
+            )
+            .unwrap();
+        let second = scan(&prints);
+        let from = second["kinds"]["omp"]["fingerprints"][&key]["readFrom"].as_u64();
+        if older {
+            assert_eq!((from, omp_input_total(&second)), (None, 220), "{second}");
+        } else {
+            assert_eq!((from, omp_input_total(&second)), (Some(size), 60), "{second}");
+        }
+    }
+}
+
+#[test]
 fn l1_hours_only_append_preserves_genuine_omp_usage_skipped() {
     let home = tempfile::tempdir().unwrap();
     let h = home.path();

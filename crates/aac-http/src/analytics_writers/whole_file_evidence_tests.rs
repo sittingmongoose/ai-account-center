@@ -617,6 +617,10 @@ fn total_after(
     totals
 }
 
+fn sent_messages(answer: &Value) -> usize {
+    answer["messages"].as_array().map_or(0, Vec::len)
+}
+
 fn omp_file(lab: &Lab) -> PathBuf {
     lab.sessions("project")
         .join("2026-12-17T10-00-00_live.jsonl")
@@ -628,6 +632,143 @@ fn discarded_turn(lab: &Lab, input: u64, hours_later: i64) -> String {
         "usage": {"input": input, "output": 1, "cacheRead": 0, "cacheWrite": 0}})
     .to_string()
         + "\n"
+}
+
+#[derive(Clone)]
+struct OmpTurn {
+    input: u64,
+    started: i64,
+    content: Value,
+}
+
+impl OmpTurn {
+    fn new(lab: &Lab, input: u64, started_hours_later: i64) -> OmpTurn {
+        OmpTurn {
+            input,
+            started: lab.at + started_hours_later * HOUR - 4_321,
+            content: json!([
+                {"type": "thinking", "thinking": "plan", "thinkingSignature": "signed"},
+                {"type": "toolCall", "id": "call-read", "name": "read", "arguments": {"path": "a"}},
+                {"type": "toolCall", "id": "call-rewind", "name": "rewind", "arguments": {"report": "r"}},
+            ]),
+        }
+    }
+
+    fn entry(&self, id: &str, minutes_later: i64) -> String {
+        json!({"type": "message", "id": id, "parentId": "p",
+            "timestamp": aac_num::ecma::to_iso_string(self.started + 4_321 + minutes_later * 60_000)
+                .expect("iso"),
+            "message": {"role": "assistant", "content": self.content, "api": "openai-responses",
+                "provider": "openai", "model": "test-model", "stopReason": "toolUse",
+                "timestamp": self.started,
+                "usage": {"input": self.input, "output": 1, "cacheRead": 0, "cacheWrite": 0,
+                    "totalTokens": self.input + 1,
+                    "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}}}})
+        .to_string()
+            + "\n"
+    }
+
+    fn with_only_the_side_calls(&self) -> OmpTurn {
+        OmpTurn {
+            content: json!([self.content[1]]),
+            ..*self
+        }
+    }
+}
+
+fn omp_tool_result(lab: &Lab, id: &str, call: &str, hours_later: i64) -> String {
+    json!({"type": "message", "id": id, "parentId": "p", "timestamp": lab.iso(hours_later),
+        "message": {"role": "toolResult", "toolCallId": call, "toolName": "read",
+            "content": [{"type": "text", "text": "done"}], "isError": false,
+            "timestamp": lab.at + hours_later * HOUR}})
+    .to_string()
+        + "\n"
+}
+
+fn omp_branch_summary(lab: &Lab, hours_later: i64) -> String {
+    json!({"type": "branch_summary", "id": "branch", "parentId": "p", "fromId": "p",
+        "timestamp": lab.iso(hours_later), "summary": "report"})
+    .to_string()
+        + "\n"
+}
+
+#[test]
+fn an_omp_turn_put_back_after_a_failed_recovery_counts_once() {
+    for messages in [true, false] {
+        let lab = Lab::new();
+        lab.messages.set(messages);
+        let path = omp_file(&lab);
+        let (one, two, three) = (
+            OmpTurn::new(&lab, 30, 0),
+            OmpTurn::new(&lab, 12, 1),
+            OmpTurn::new(&lab, 7, 2),
+        );
+        lab.write(&path, &(one.entry("turn-1", 0) + &two.entry("turn-2", 0)));
+        let first = lab.scan(true);
+        assert_eq!(lab.total(), 42);
+        let mut sent = vec![sent_messages(&first)];
+        for (added, total) in [
+            (two.entry("turn-2-copy", 3), 42),
+            (two.entry("turn-2-copy-again", 5), 42),
+            (three.entry("turn-3", 0), 49),
+        ] {
+            lab.append(&path, &added);
+            let answer = lab.scan(true);
+            assert!(!lab.partial(&answer), "{answer}");
+            assert_eq!(lab.total(), total, "messages {messages}: {added}");
+            sent.push(sent_messages(&answer));
+        }
+        assert_eq!(sent, if messages { [2, 0, 0, 1] } else { [0; 4] });
+        std::fs::remove_file(&path).expect("delete");
+        lab.scan(true);
+        assert_eq!(lab.total(), 49, "messages {messages}: the file is deleted");
+    }
+}
+
+#[test]
+fn an_omp_turn_whose_side_calls_a_rewind_copies_counts_once() {
+    let totals = total_after("omp", omp_file, |lab| {
+        let turn = OmpTurn::new(lab, 30, 0);
+        let before = turn.entry("turn-1", 0)
+            + &omp_tool_result(lab, "result-1", "call-read", 0)
+            + &omp_tool_result(lab, "result-2", "call-rewind", 0);
+        let after = before.clone()
+            + &omp_branch_summary(lab, 0)
+            + &turn.with_only_the_side_calls().entry("turn-1-side", 1)
+            + &omp_tool_result(lab, "result-3", "call-read", 0);
+        vec![
+            before,
+            after.clone(),
+            after + &OmpTurn::new(lab, 12, 1).entry("turn-2", 0),
+        ]
+    });
+    assert_eq!(totals, [30, 30, 42, 42]);
+}
+
+#[test]
+fn a_second_omp_turn_with_equal_usage_and_text_counts() {
+    let totals = total_after("omp", omp_file, |lab| {
+        let one = OmpTurn::new(lab, 12, 0);
+        let a_moment_later = OmpTurn {
+            started: one.started + 1,
+            ..one.clone()
+        };
+        vec![one.entry("turn-1", 0) + &a_moment_later.entry("turn-2", 0)]
+    });
+    assert_eq!(totals, [24, 24]);
+}
+
+#[test]
+fn an_omp_copy_counted_before_leaves_when_its_file_is_read_again() {
+    let totals = total_after("omp", omp_file, |lab| {
+        let turn = OmpTurn::new(lab, 12, 0);
+        let copy = turn.entry("turn-1-copy", 3);
+        let unmarked = copy.replacen(&format!(",\"timestamp\":{}", turn.started), "", 1);
+        assert_ne!(copy, unmarked);
+        let one = turn.entry("turn-1", 0);
+        vec![one.clone() + &unmarked, one + &copy]
+    });
+    assert_eq!(totals, [24, 12, 12]);
 }
 
 #[test]
