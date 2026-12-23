@@ -244,11 +244,17 @@ mod windows_job {
                     return None;
                 }
                 #[cfg(test)]
-                assert_eq!(
-                    ProcessJob::threads_are_suspended(pid),
-                    Some(true),
-                    "the child resumed before joining the job"
-                );
+                {
+                    assert_eq!(
+                        ProcessJob::threads_are_suspended(pid),
+                        Some(true),
+                        "the child resumed before joining the job"
+                    );
+                    assert!(
+                        job.holds(process),
+                        "the child must be in the job before it resumes"
+                    );
+                }
                 if !resume_process(pid) {
                     return None;
                 }
@@ -327,6 +333,14 @@ mod windows_job {
 
         pub(super) fn wait_empty_for(&self, duration: Duration) -> bool {
             self.wait_empty_until(std::time::Instant::now() + duration)
+        }
+
+        #[cfg(test)]
+        fn holds(&self, process: usize) -> bool {
+            use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+            let mut inside = 0;
+            let answered = unsafe { IsProcessInJob(process as HANDLE, self.handle(), &mut inside) };
+            answered != 0 && inside != 0
         }
 
         #[cfg(test)]

@@ -3457,6 +3457,9 @@ mod flicker_tests {
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
         const BUDGET_MARGIN: Duration = Duration::from_millis(500);
+        let first_pass = Duration::from_millis(budget / 2);
+        produce.publish_delay_ms.store(budget / 2, Ordering::SeqCst);
+        let asked = tokio::time::Instant::now();
         let read = tokio::time::timeout(
             Duration::from_millis(budget) + BUDGET_MARGIN,
             produce.view_async(Some(&limits), now, "Etc/UTC", &zone),
@@ -3464,7 +3467,12 @@ mod flicker_tests {
         .await
         .expect("the read must wait for the first pass within the route budget and its 500 ms timer margin")
         .expect("the first pass must answer the read");
+        let waited = asked.elapsed();
         assert!(!read.0.is_empty());
+        assert!(
+            waited >= first_pass,
+            "the read answered after {waited:?}, before the first pass was published"
+        );
         produce.publish_delay_ms.store(0, Ordering::SeqCst);
     }
 
@@ -5562,6 +5570,7 @@ mod pins_tests {
             collected: true,
         }));
 
+        produce.jobs_tick_ms.store(3_600_000, Ordering::SeqCst);
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
