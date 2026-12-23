@@ -95,6 +95,21 @@ def gh(*words):
     return done.returncode, done.stdout, done.stderr
 
 
+def computers_of(job):
+    matrix = re.search(r"^      matrix:\n((?:        .*\n)+)", job, re.M)
+    if not matrix:
+        if re.search(r"^    strategy:", job, re.M):
+            refuse("push-ci.yml changed its shape: a job has a strategy without a readable matrix")
+        return 1
+    count = 1
+    for line in matrix.group(1).splitlines():
+        values = re.fullmatch(r"        [\w-]+: \[([^\[\]]+)\]", line)
+        if not values:
+            refuse(f"push-ci.yml changed its shape: cannot count the matrix line {line.strip()}")
+        count *= len(values.group(1).split(","))
+    return count
+
+
 def rehearsal(head, branch):
     text = git("show", f"{head}:.github/workflows/push-ci.yml") + "\n"
     sections = set(re.findall(r"^([\w-]+):", text, re.M))
@@ -103,13 +118,14 @@ def rehearsal(head, branch):
     text = text[text.index("\njobs:\n") + 1:]
     text, gates = re.subn(r"^  ci-gate:\n(?:(?:    .*)?\n)*", "", text, flags=re.M)
     names = re.findall(r"^  ([\w-]+):$", text, re.M)
+    computers = sum(computers_of(job) for job in re.split(r"^  (?=[\w-]+:$)", text, flags=re.M)[1:])
     text, marked = re.subn(r"^    runs-on: .*$", r"\g<0>\n    continue-on-error: true", text, flags=re.M)
     text, pinned = re.subn(r"^( +)persist-credentials: false$", rf"\g<0>\n\1ref: {head}", text, flags=re.M)
     if gates != 1 or not names or marked != len(names) or pinned < len(names):
         refuse(f"push-ci.yml changed its shape: {gates} gates, {len(names)} other jobs, "
                  f"{marked} runners, {pinned} checkouts")
     return (f"name: {branch}\n\non:\n  push:\n    branches: ['{branch}']\n\n"
-            f"permissions:\n  contents: read\n\n{text}"), len(names)
+            f"permissions:\n  contents: read\n\n{text}"), computers
 
 
 def push_lane(branch, head, files):

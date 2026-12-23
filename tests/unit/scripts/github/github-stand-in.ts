@@ -6,7 +6,7 @@ type Step = { name?: string; uses?: string; run?: string };
 type Job = {
   name?: string;
   'continue-on-error'?: boolean;
-  strategy?: { matrix?: { os?: string[] } };
+  strategy?: { matrix?: Record<string, string[]> };
   steps: Step[];
 };
 export type StandInWorkflow = {
@@ -43,6 +43,17 @@ function logLine(job: string, step: string, text: string): string {
   return `${job}\t${step}\t2026-12-23T15:00:00.0000000Z ${text}`;
 }
 
+export function computersOf(key: string, job: Job): { name: string; os?: string }[] {
+  let picks: Record<string, string>[] = [{}];
+  for (const [axis, values] of Object.entries(job.strategy?.matrix ?? {})) {
+    picks = picks.flatMap((pick) => values.map((value) => ({ ...pick, [axis]: value })));
+  }
+  return picks.map((pick) => ({
+    name: (job.name ?? key).replace(/\$\{\{ matrix\.([\w-]+) \}\}/g, (_, axis: string) => pick[axis]),
+    os: pick.os,
+  }));
+}
+
 function carryOut(plan: StandInPlan): StandInRun {
   const branch = git('-C', bare, 'for-each-ref', '--format=%(refname:short)', 'refs/heads/lane');
   const commit = git('-C', bare, 'rev-parse', `refs/heads/${branch}`);
@@ -52,8 +63,7 @@ function carryOut(plan: StandInPlan): StandInRun {
   const workflow = Bun.YAML.parse(fs.readFileSync(file, 'utf8')) as StandInWorkflow;
   const jobs: StandInRun['jobs'] = [];
   for (const [key, job] of Object.entries(workflow.jobs)) {
-    for (const os of job.strategy?.matrix?.os ?? [undefined]) {
-      const name = os ?? job.name ?? key;
+    for (const { name, os } of computersOf(key, job)) {
       const planned = plan.conclusions?.[key];
       const lines: string[] = [];
       let conclusion = planned ?? 'success';
@@ -81,15 +91,13 @@ function carryOut(plan: StandInPlan): StandInRun {
       }
     }
   }
-  const red = Object.entries(workflow.jobs).some(
-    ([key, job]) =>
+  const red = Object.entries(workflow.jobs).some(([key, job]) => {
+    const names = computersOf(key, job).map((computer) => computer.name);
+    return (
       job['continue-on-error'] !== true &&
-      jobs.some(
-        (done) =>
-          (done.name === (job.name ?? key) || job.strategy?.matrix?.os?.includes(done.name)) &&
-          !['success', 'skipped'].includes(done.conclusion)
-      )
-  );
+      jobs.some((done) => names.includes(done.name) && !['success', 'skipped'].includes(done.conclusion))
+    );
+  });
   return { colour: red ? 'failure' : 'success', branch, commit, workflow, jobs };
 }
 

@@ -4,7 +4,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { TEST_TIMEOUT_MS, installProcessGroupCleanup, runChecked } from './bounded-subprocess';
-import type { StandInPlan, StandInRun } from './github-stand-in';
+import { type StandInPlan, type StandInRun, type StandInWorkflow, computersOf } from './github-stand-in';
 
 const repoRoot = path.resolve(import.meta.dir, '../../../..');
 const tool = path.join(repoRoot, 'scripts/github/gh-test');
@@ -186,12 +186,15 @@ describe('a script on GitHub', () => {
 describe('the rehearsal of Push CI', () => {
   const official = Bun.YAML.parse(pushCiSource) as AnyWorkflow;
   const officialJobs = Object.keys(official.jobs).filter((name) => name !== 'ci-gate');
+  const officialComputers = officialJobs.flatMap((name) =>
+    computersOf(name, official.jobs[name] as unknown as StandInWorkflow['jobs'][string]).map((computer) => computer.name)
+  );
 
   test('holds every job of push-ci.yml unchanged on exactly the head, and drops only the gate', async () => {
     const lab = makeLab();
     const done = await runTool(lab, 'push-ci');
     expect(officialJobs.length).toBeGreaterThan(5);
-    expect(done.results, done.stderr).toEqual(officialJobs.map((name) => `RESULT ${name}: PASSED`));
+    expect(done.results, done.stderr).toEqual(officialComputers.map((name) => `RESULT ${name}: PASSED`));
     expect(done.status).toBe(0);
     const rehearsed = structuredClone(done.run!.workflow) as unknown as AnyWorkflow;
     expect(Object.keys(rehearsed.jobs)).toEqual(officialJobs);
@@ -222,12 +225,29 @@ describe('the rehearsal of Push CI', () => {
     }
   });
 
+  test('one part of a job that GitHub does not report ends 2, and a matrix it cannot count is refused', async () => {
+    const named = pushCiSource.replace(
+      '\n  validate:\n',
+      '\n  validate:\n    name: validate (${{ matrix.part }})\n    strategy:\n      matrix:\n        part: [one, two]\n'
+    );
+    const whole = await runTool(makeLab(named), 'push-ci');
+    expect(whole.results.slice(0, 2), whole.stderr).toEqual(['RESULT validate (one): PASSED', 'RESULT validate (two): PASSED']);
+    expect(whole.status).toBe(0);
+    const partial = await runTool(makeLab(named), 'push-ci', { forgets: 'validate (two)' });
+    const total = officialComputers.length + 1;
+    expect(partial.results.at(-1)).toBe(`RESULT NOT CARRIED OUT: GitHub reported ${total - 1} of ${total} jobs`);
+    expect(partial.status).toBe(2);
+    const unreadable = await runTool(makeLab(named.replace('part: [one, two]', 'include: ${{ fromJSON(vars.parts) }}')), 'push-ci');
+    expect(unreadable.stderr).toContain('cannot count the matrix line');
+    expect(unreadable.status).toBe(2);
+  });
+
   test('a job written after the gate is rehearsed too', async () => {
     const late = `${pushCiSource.trimEnd()}\n\n${pushCiSource
       .slice(pushCiSource.indexOf('\n  validate:\n') + 1, pushCiSource.indexOf('\n  build:\n') + 1)
       .replaceAll('validate', 'late')}`;
     const done = await runTool(makeLab(late), 'push-ci');
-    expect(done.results, done.stderr).toEqual([...officialJobs, 'late'].map((name) => `RESULT ${name}: PASSED`));
+    expect(done.results, done.stderr).toEqual([...officialComputers, 'late'].map((name) => `RESULT ${name}: PASSED`));
   });
 
   test('refuses a push-ci.yml whose settings it would lose', async () => {
