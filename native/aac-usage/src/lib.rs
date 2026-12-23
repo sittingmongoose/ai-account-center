@@ -26,6 +26,11 @@ pub fn advance_fixture_clock(by: std::time::Duration) {
     clock::advance(by);
 }
 
+#[cfg(feature = "fixture-clock")]
+pub fn set_fixture_unix_ns(unix_ns: i128) {
+    clock::set_unix_ns(unix_ns);
+}
+
 pub fn home_dir(env: &discover::Env) -> Option<PathBuf> {
     if cfg!(windows) {
         if let Some(profile) = env.get("USERPROFILE").filter(|v| !v.is_empty()) {

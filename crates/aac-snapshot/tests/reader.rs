@@ -1376,6 +1376,21 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
     assert!(!elsewhere_omp.join("agent").exists(), "{text}");
     assert!(!elsewhere_gemini.join("config").exists(), "{text}");
     assert!(!elsewhere_gemini.join("GEMINI.md").exists(), "{text}");
+    for (target, elsewhere) in [
+        (".omp/agent/AGENTS.md", &elsewhere_omp),
+        (".gemini/GEMINI.md", &elsewhere_gemini),
+    ] {
+        let error = aac_snapshot::reader::rules::install_block(
+            &home.path().join(target),
+            "new rules\n",
+            Some(home.path()),
+        )
+        .expect_err("linked folder with a missing middle is refused");
+        assert!(error.contains("is a link"), "{target}: {error}");
+        assert!(!elsewhere.join("agent").exists(), "{target}: {error}");
+        assert!(!elsewhere.join("config").exists(), "{target}: {error}");
+        assert!(!elsewhere.join("GEMINI.md").exists(), "{target}: {error}");
+    }
     let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/agent-usage/aac-usage");
     let portable_home = home.path().join("portable-home");
@@ -1422,6 +1437,35 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
         !portable_elsewhere_gemini.join("GEMINI.md").exists(),
         "{portable_out}"
     );
+    let direct_script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\ntry:\n print(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3],None,mod.Path(sys.argv[4])))\nexcept ValueError as e:\n print('error:'+str(e))\n";
+    for (target, elsewhere) in [
+        (".omp/agent/AGENTS.md", &portable_elsewhere_omp),
+        (".gemini/GEMINI.md", &portable_elsewhere_gemini),
+    ] {
+        let direct_output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg("-c")
+            .arg(direct_script)
+            .arg(&reader)
+            .arg(portable_home.join(target))
+            .arg("new rules\n")
+            .arg(&portable_home)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let direct_out = String::from_utf8_lossy(&direct_output.stdout)
+            .trim()
+            .to_string();
+        assert!(direct_output.status.success(), "{direct_out}");
+        assert!(direct_out.starts_with("error:"), "{target}: {direct_out}");
+        assert!(direct_out.contains("is a link"), "{target}: {direct_out}");
+        assert!(!elsewhere.join("agent").exists(), "{target}: {direct_out}");
+        assert!(!elsewhere.join("config").exists(), "{target}: {direct_out}");
+        assert!(
+            !elsewhere.join("GEMINI.md").exists(),
+            "{target}: {direct_out}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -1513,6 +1557,184 @@ fn install_rules_hard_and_symlink_delivery_layout_reports_linked_then_managed() 
         status_word_for(&portable_out, &portable_home.join(".claude-t3/c/CLAUDE.md")),
         "linked"
     );
+    std::fs::write(&portable_dest, "<!-- agent-core: layer-1\n")
+        .expect("valid offline reader fixture");
+    let portable_output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
+    assert!(portable_output.status.success(), "{portable_out}");
+    assert!(!portable_out.contains("error"), "{portable_out}");
+    for account in [
+        ".claude-t3/CLAUDE.md",
+        ".claude-t3/p/CLAUDE.md",
+        ".claude-t3/c/CLAUDE.md",
+    ] {
+        assert_eq!(
+            status_word_for(&portable_out, &portable_home.join(account)),
+            "managed",
+            "{portable_out}"
+        );
+    }
+}
+
+#[test]
+fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-ar45b-order-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let native_home = root.path().join("native-home");
+    let portable_home = root.path().join("portable-home");
+    for home in [&native_home, &portable_home] {
+        for account in ["Zeta\u{2014}O\u{2019}Brien", "alpha"] {
+            let folder = home.join(".claude-t3").join(account);
+            std::fs::create_dir_all(&folder).expect("valid offline reader fixture");
+            std::fs::write(folder.join("CLAUDE.md"), "<!-- agent-core: x\n")
+                .expect("valid offline reader fixture");
+        }
+    }
+    let snapshot_dir = tempfile::Builder::new()
+        .prefix("aac-ar45b-order-snap-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let native = std::process::Command::new(exe)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", &native_home)
+        .env("USERPROFILE", &native_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("native reader runs");
+    let native_out = String::from_utf8_lossy(&native.stdout).to_string();
+    assert!(native.status.success(), "{native_out}");
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let python = if cfg!(windows) { "python" } else { "python3" };
+    let portable = std::process::Command::new(python)
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", &portable_home)
+        .env("USERPROFILE", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable.stdout).to_string();
+    assert!(portable.status.success(), "{portable_out}");
+    for text in [&portable_out, &native_out] {
+        let zeta_at = text
+            .lines()
+            .position(|line| line.contains("Zeta-O'Brien"))
+            .unwrap_or_else(|| panic!("mapped punctuation missing: {text}"));
+        let alpha_at = text
+            .lines()
+            .position(|line| line.contains("alpha/CLAUDE.md") || line.contains("alpha\\CLAUDE.md"))
+            .unwrap_or_else(|| panic!("second account missing: {text}"));
+        assert!(zeta_at < alpha_at, "{text}");
+        assert!(
+            text.lines()
+                .nth(zeta_at)
+                .unwrap_or_default()
+                .starts_with("managed"),
+            "{text}"
+        );
+        assert!(
+            text.lines()
+                .nth(alpha_at)
+                .unwrap_or_default()
+                .starts_with("managed"),
+            "{text}"
+        );
+    }
+    let normalized = |text: &str, home: &std::path::Path| {
+        text.replace("\r\n", "\n")
+            .replace(&home.display().to_string(), "<home>")
+            .replace('\\', "/")
+    };
+    assert_eq!(
+        normalized(&native_out, &native_home),
+        normalized(&portable_out, &portable_home)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn rootless_install_block_refuses_linked_folder_above_missing_middle() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-ar43-rootless-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let base = std::fs::canonicalize(root.path()).expect("valid offline reader fixture");
+    let native_elsewhere = base.join("native-elsewhere");
+    std::fs::create_dir_all(&native_elsewhere).expect("valid offline reader fixture");
+    let native_linked = base.join("native-linked");
+    std::os::unix::fs::symlink(&native_elsewhere, &native_linked)
+        .expect("valid offline reader fixture");
+    let error = aac_snapshot::reader::rules::install_block(
+        &native_linked.join("missing/rules.md"),
+        "new rules\n",
+        None,
+    )
+    .expect_err("linked folder above a missing middle is refused without a root");
+    assert!(error.contains("is a link"), "{error}");
+    assert!(!native_elsewhere.join("missing").exists(), "{error}");
+    let native_plain = base.join("native-plain/missing/rules.md");
+    assert_eq!(
+        aac_snapshot::reader::rules::install_block(&native_plain, "new rules\n", None)
+            .expect("valid rootless path updates"),
+        "updated"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&native_plain).expect("valid offline reader fixture"),
+        format!("{RULES_BEGIN}\nnew rules\n{RULES_END}\n")
+    );
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let portable_elsewhere = base.join("portable-elsewhere");
+    std::fs::create_dir_all(&portable_elsewhere).expect("valid offline reader fixture");
+    let portable_linked = base.join("portable-linked");
+    std::os::unix::fs::symlink(&portable_elsewhere, &portable_linked)
+        .expect("valid offline reader fixture");
+    let script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\ntry:\n print(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3],None,None))\nexcept ValueError as e:\n print('error:'+str(e))\n";
+    let run = |path: &std::path::Path| {
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg("-c")
+            .arg(script)
+            .arg(&reader)
+            .arg(path)
+            .arg("new rules\n")
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let portable_out = run(&portable_linked.join("missing/rules.md"));
+    assert!(portable_out.starts_with("error:"), "{portable_out}");
+    assert!(portable_out.contains("is a link"), "{portable_out}");
+    assert!(
+        !portable_elsewhere.join("missing").exists(),
+        "{portable_out}"
+    );
+    let portable_plain = base.join("portable-plain/missing/rules.md");
+    assert_eq!(run(&portable_plain), "updated");
+    assert_eq!(
+        std::fs::read_to_string(&portable_plain).expect("valid offline reader fixture"),
+        format!("{RULES_BEGIN}\nnew rules\n{RULES_END}\n")
+    );
 }
 
 #[cfg(windows)]
@@ -1567,6 +1789,7 @@ fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
         .expect("native reader runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "{text}");
+    assert!(!text.contains("error"), "{text}");
     assert!(
         text.lines()
             .any(|line| line.starts_with("linked") && line.ends_with("CLAUDE.md")),
@@ -1579,6 +1802,69 @@ fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
     );
     assert!(
         std::fs::read_to_string(&dest)
+            .expect("valid offline reader fixture")
+            .starts_with("Before\n")
+    );
+    let portable_home = home.path().join("portable-home");
+    std::fs::create_dir_all(portable_home.join(".claude-t3/a"))
+        .expect("valid offline reader fixture");
+    let portable_dest = portable_home.join(".claude-t3/CLAUDE.md");
+    std::fs::write(&portable_dest, "Before\n").expect("valid offline reader fixture");
+    let portable_link = portable_home.join(".claude-t3/a/CLAUDE.md");
+    std::os::windows::fs::symlink_file(&portable_dest, &portable_link)
+        .expect("file symlink needs no elevation on this host");
+    std::fs::create_dir_all(portable_home.join(".codex-t3")).expect("valid offline reader fixture");
+    let portable_codex_dest = portable_home.join(".codex-t3/AGENTS.override.md");
+    std::fs::write(&portable_codex_dest, "Before\n").expect("valid offline reader fixture");
+    let portable_junction = portable_home.join(".codex-t3/j");
+    let portable_link_out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "New-Item -ItemType Junction -Path '{}' -Target '{}'",
+                portable_junction.display(),
+                portable_home.join(".codex-t3").display()
+            ),
+        ])
+        .output()
+        .expect("powershell runs");
+    assert!(
+        portable_link_out.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&portable_link_out.stdout),
+        String::from_utf8_lossy(&portable_link_out.stderr)
+    );
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let portable_output = std::process::Command::new("python")
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("USERPROFILE", &portable_home)
+        .env("HOME", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
+    assert!(portable_output.status.success(), "{portable_out}");
+    assert!(!portable_out.contains("error"), "{portable_out}");
+    assert!(
+        portable_out
+            .lines()
+            .any(|line| line.starts_with("linked") && line.ends_with("CLAUDE.md")),
+        "{portable_out}"
+    );
+    assert!(
+        portable_out
+            .lines()
+            .any(|line| line.starts_with("linked") && line.ends_with("AGENTS.override.md")),
+        "{portable_out}"
+    );
+    assert!(
+        std::fs::read_to_string(&portable_dest)
             .expect("valid offline reader fixture")
             .starts_with("Before\n")
     );

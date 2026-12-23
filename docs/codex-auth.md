@@ -94,7 +94,9 @@ login that is missing everywhere or a plan the provider refused stays
 unavailable. Step-3 candidate discovery queries the primary T3 Codex host first
 and refuses with `502 inventory_failed` when the primary host fails or returns an
 incomplete inventory, rather than presenting fallback hosts alone as a complete
-list. Dashboard pinning is allowed over any authenticated dashboard
+list. If a fallback computer cannot answer or returns an incomplete list, **Add
+account** names the computers it could not check. When a pin or remove rollback
+fails, the dashboard names the state the files were left in. Dashboard pinning is allowed over any authenticated dashboard
 session (without requiring the trusted-transport gate used by legacy Codex Add)
 because the browser submits only a profile name and an identity digest, never a
 token or sign-in code, while session, origin, and CSRF admission still run. Both

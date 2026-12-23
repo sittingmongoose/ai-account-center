@@ -1155,8 +1155,9 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .ut-hstate.running::after, .ut-hst.running::after { content: ''; }
 @keyframes ac-run { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .ut-bar, .ut-hstate.running::after, .ut-hst.running::after { animation: none; } }
-.ut-details { padding: 0 12px 8px 28px; display: grid; gap: 3px; color: var(--ink-2); font-size: var(--fs-small); line-height: 1.45; }
+.ut-details { padding: 0 12px 8px 28px; display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; gap: 3px; color: var(--ink-2); font-size: var(--fs-small); line-height: 1.45; }
 .ut-details b { color: var(--ink); font-weight: 600; font-variation-settings: 'wght' 600; }
+.ut-cmd { display: block; width: fit-content; max-width: 100%; margin-top: 3px; padding: 3px 7px; border: 1px solid var(--rule-2); border-radius: 5px; color: var(--ink); font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; -webkit-user-select: all; user-select: all; }
 .upd-note { padding: 6px 12px 9px; font-size: 11.5px; border-top: 1px solid var(--rule-2); }
 .upd-note span { display: none; }
 :root[data-chrome='desk'] .upd-note .by-header, :root[data-chrome='none'] .upd-note .by-header, :root[data-chrome='band'] .upd-note .by-header { display: inline; }

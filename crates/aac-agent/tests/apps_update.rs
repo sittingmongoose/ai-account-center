@@ -800,7 +800,7 @@ async fn killed_worker_recovers_rows_and_cleans_its_partial_without_replaying() 
         .iter()
         .filter_map(|event| event.get("result"))
         .collect::<Vec<_>>();
-    assert_eq!(preserved.len(), 10);
+    assert_eq!(preserved.len(), 11);
     for old in preserved {
         assert!(rows.contains(old));
     }
@@ -860,7 +860,7 @@ async fn all_app_fixtures_respect_parallel_installer_gates() {
             match app {
                 "codex-desktop" => assert!(finished.contains("codex-cli")),
                 "t3-acp-adapters" => assert!(finished.contains("zcode")),
-                "t3-code" => assert!(finished.len() >= if platform == "ubuntu" { 10 } else { 9 }),
+                "t3-code" => assert!(finished.len() >= if platform == "ubuntu" { 11 } else { 10 }),
                 _ => {}
             }
             for group in [

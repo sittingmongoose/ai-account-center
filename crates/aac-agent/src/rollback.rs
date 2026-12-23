@@ -2218,6 +2218,23 @@ where
             return 1;
         }
     };
+    let _manifest_store = match aac_files::registry::claim_as_agent(
+        rollback::MANIFEST_ROW,
+        &places.ccs,
+        None,
+    ) {
+        Ok(store) => store,
+        Err(failure) => {
+            say(
+                out,
+                &format!(
+                    "Refused: could not lock disabled-rollback/manifest.json ({}). Nothing changed.",
+                    failure.detail.as_str()
+                ),
+            );
+            return 1;
+        }
+    };
     let switch_store =
         match aac_files::registry::claim_as_agent(rollback::SWITCH_ROW, &places.ccs, None) {
             Ok(store) => store,
@@ -4410,5 +4427,71 @@ agentTransportSsh:
                 .unwrap()
                 .contains_key("fresh")
         );
+    }
+
+    #[test]
+    fn pin_codex_cli_holds_manifest_lease_against_restore_before_registry_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (places, _) = setup_step3_pin_fixture(&root, &[]);
+        let auth_path = places.ccs.join("codex-instances/fresh/auth.json");
+        std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+        std::fs::write(&auth_path, b"{\"tokens\":\"old-fresh-login\"}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        rollback::quarantine(
+            &places,
+            &[Planned {
+                kind: Kind::CodexSaved,
+                profile: "fresh".into(),
+            }],
+            None,
+            "2026-12-14T19:00:00Z",
+            "aac-agent --logins-restore",
+        )
+        .unwrap();
+        let manifest_path = places.ccs.join("disabled-rollback/manifest.json");
+        let manifest_bytes = std::fs::read(&manifest_path).unwrap();
+        std::fs::remove_file(&manifest_path).unwrap();
+        std::fs::remove_dir(auth_path.parent().unwrap()).unwrap();
+        let inv = single_t3_inventory(&"b".repeat(64), "fresh@example.test");
+        let mut restore_refused = false;
+        let mut out = Vec::new();
+        let rc = pin_codex_with_inventory_ops(
+            &places,
+            &PinCodexRequest {
+                name: "fresh".into(),
+                email: None,
+                data_root: None,
+                dry_run: false,
+            },
+            &inv,
+            "ubuntu",
+            "2026-12-14T19:00:00Z",
+            &mut out,
+            |metadata, ccs, bytes| {
+                std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(
+                        &manifest_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    )
+                    .unwrap();
+                }
+                restore_refused = rollback::restore(&places).is_err();
+                metadata.writer().codex_metadata(ccs, bytes)
+            },
+            rollback::pin_codex_with,
+            rollback::unpin_codex_with,
+        );
+        assert_eq!(rc, 0, "{}", String::from_utf8_lossy(&out));
+        assert!(restore_refused);
+        assert!(!auth_path.exists());
+        assert!(places.ccs.join("disabled-rollback/0001.moved").exists());
     }
 }
