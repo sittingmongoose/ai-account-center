@@ -913,14 +913,33 @@ fn codex(home: &Path) -> Option<Value> {
 }
 
 fn desktop_unreadable_rows(home: &Path, ccs: &Path, platform: &str) -> Vec<Value> {
-    desktop_unreadable_rows_with(
-        home,
-        ccs,
-        platform,
-        crate::failover::unreadable_desktop_profiles,
-    )
+    if platform != "win32" {
+        return vec![];
+    }
+    crate::failover::unreadable_desktop_profiles(home, ccs)
+        .into_iter()
+        .map(|(id, email)| {
+            let name = if id == "default" {
+                "Claude Desktop".to_owned()
+            } else {
+                format!("Claude Desktop {id}")
+            };
+            json!({
+                "name": name,
+                "provider": "claude",
+                "email": email,
+                "accessExpiresAt": null,
+                "refreshExpiresAt": null,
+                "loggedOutAt": null,
+                "state": "unavailable",
+                "fixCommand": "",
+                "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+            })
+        })
+        .collect()
 }
 
+#[cfg(test)]
 fn desktop_unreadable_rows_with(
     home: &Path,
     ccs: &Path,

@@ -392,7 +392,7 @@ enum AntigravityTrayCheck {
       let account = sample.accounts.first { $0.provider == "antigravity" }!
       let text = try panelText(sample)
       let columns = TrayColumns.antigravity([account])
-      let expected = status == "ok" || status == "cached"
+      let expected = (status == "ok" || status == "cached")
         ? columns.isEmpty
         : columns.map(\.key) == TrayColumns.agyKeys
       check(!text.contains("No Antigravity quota") && expected
