@@ -241,7 +241,7 @@ export function finishMaterial(kit,edition,extra={}) {
         color*=clamp(1.+wear*(grainSample.r*1.35+patina*.86),.49,1.35);
         #endif
         float ao=finishData.z/255.;
-        float nv=max(0.,dot(N,V));
+        float nv=clamp(dot(N,V),0.,1.);
         float fresnel=pow(1.-nv,4.);
         vec3 R=reflect(-V,N);
         #ifdef STREET

@@ -346,7 +346,7 @@ function instrumentBody() {
         vec3 R=reflect(-V,N);
         vec3 L=keyLight;
         float key=max(0.,dot(N,L));
-        float edge=pow(1.-max(0.,dot(N,V)),3.);
+        float edge=pow(1.-clamp(dot(N,V),0.,1.),3.);
         float spec=pow(max(0.,dot(L,R)),68.);
         float panel=smoothstep(.876,.906,dot(R,normalize(vec3(.65,.58,-.7))))*.72;
         panel+=smoothstep(.94,.957,dot(R,normalize(vec3(-.82,.3,.4))));
@@ -413,7 +413,7 @@ function instrumentBody() {
         if(paint>3.08) {
           vec3 sun=normalize(vec3(-.42,.71,.56));
           float lit=smoothstep(-.38,.57,dot(N,sun));
-          float corona=pow(1.-max(0.,dot(N,V)),2.);
+          float corona=pow(1.-clamp(dot(N,V),0.,1.),2.);
           float lat=dot(globeNormal,normalize(vec3(-.37,1.,.4)));
           float swirl=lat+.047*sin(lat*15.+globeNormal.x*4.)+.029*sin(globeNormal.z*11.+lat*6.);
           float crust=.45+.26*sin(11.*swirl)+.17*cos(31.*swirl)+.11*cos(45.*swirl);

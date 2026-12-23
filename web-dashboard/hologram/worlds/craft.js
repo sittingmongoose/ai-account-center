@@ -123,7 +123,7 @@ const fragmentShader=`
     vec3 n=normalize(norm),eye=normalize(sight);
     float facing=dot(n,eye);
     n*=facing<0. ? -1. : 1.;
-    float rim=1.-abs(facing);
+    float rim=max(0.,1.-abs(facing));
     float dome=.5+.5*dot(n,zenith),shine=pow(max(0.,dot(n,normalize(sun+eye))),34.);
     vec3 rgb=paint.rgb*(key*max(0.,dot(n,sun))+mix(ground,sky,dome));
     rgb+=sky*(.55*dome*pow(rim,3.))+key*(.22*shine);
