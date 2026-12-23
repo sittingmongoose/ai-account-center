@@ -296,17 +296,40 @@ else:
         .unwrap();
     let dashboard = format!("{base}/api/accounts/dashboard?platform=windows");
     let get = || client.get(&dashboard).header(header::COOKIE, cookie);
-    let current = tokio::time::timeout(Duration::from_secs(5), async {
+    let read_mac = async || {
+        client
+            .get(format!("{base}/api/accounts/dashboard?platform=mac"))
+            .header(header::COOKIE, cookie)
+            .send()
+            .await
+            .unwrap()
+    };
+    let mac_profile = |dashboard: &Value| {
+        dashboard["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "claude:fixture-mac")
+            .unwrap()
+            .clone()
+    };
+    tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let response = get().send().await.unwrap();
+            let response = read_mac().await;
             if response.status() != StatusCode::SERVICE_UNAVAILABLE {
-                break response;
+                let profile = mac_profile(&json_reply(response, StatusCode::OK, true).await);
+                if profile["status"] == "needs_sign_in" {
+                    return;
+                }
+                assert_eq!(profile["status"], "unavailable", "before the first read");
+                assert_eq!(profile["windows"], json!([]), "before the first read");
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     })
     .await
-    .unwrap();
+    .expect("the first live read says that the Mac needs a sign-in");
+    let current = get().send().await.unwrap();
     let tag = current.headers()[header::ETAG].clone();
     let accounts = json_reply(current, StatusCode::OK, true).await;
     let row = accounts["accounts"]
@@ -333,19 +356,7 @@ else:
             .unwrap();
         assert_eq!(reload.status(), StatusCode::OK);
     }
-    let mac = client
-        .get(format!("{base}/api/accounts/dashboard?platform=mac"))
-        .header(header::COOKIE, cookie)
-        .send()
-        .await
-        .unwrap();
-    let mac = json_reply(mac, StatusCode::OK, true).await;
-    let profile = mac["accounts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["id"] == "claude:fixture-mac")
-        .unwrap();
+    let profile = mac_profile(&json_reply(read_mac().await, StatusCode::OK, true).await);
     if agent_on {
         assert_eq!(
             profile["signInNeeded"],

@@ -167,10 +167,15 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
         cache.clone(),
         producer,
     ));
-    let dashboards = tokio::time::timeout(Duration::from_secs(5), reports.recv())
-        .await
-        .unwrap()
-        .unwrap();
+    let mut report = async || {
+        tokio::time::timeout(Duration::from_secs(5), reports.recv())
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let saved = report().await;
+    assert_eq!(saved[0]["accounts"][1]["windows"][0]["usedPercent"], 25);
+    let dashboards = report().await;
     assert_eq!(dashboards.len(), 2);
     assert_eq!(dashboards[0], dashboards[1]);
     let dashboard = &dashboards[0];

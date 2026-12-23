@@ -50,7 +50,10 @@ impl Producer {
             }
         }
         let reply = self.probe_mac_session(alias, launcher).await;
-        let signed_out = reply.as_ref().and_then(value_for_signed_in)?;
+        let Some(signed_out) = reply.as_ref().and_then(value_for_signed_in) else {
+            return self.last_mac_answer(&key).await;
+        };
+        self.keep_mac_answer(&key, signed_out, now).await;
         let entry = Answer {
             at: now,
             ttl: if reply.is_some_and(|value| value.get("signedIn").is_none()) {
@@ -68,7 +71,31 @@ impl Producer {
         }
         Some(signed_out)
     }
+
+    async fn last_mac_answer(&self, key: &str) -> Option<bool> {
+        let record = self.saved_observation(&answer_key(key)).await?;
+        record["saved"]["signedOut"].as_bool()
+    }
+
+    async fn keep_mac_answer(&self, key: &str, signed_out: bool, now: f64) {
+        if self.last_mac_answer(key).await == Some(signed_out) {
+            return;
+        }
+        let key = answer_key(key);
+        let record = json!({
+            "version":1,"key":key,
+            "identity":{"kind":"claude-mac-session","key":key},
+            "primary":null,
+            "saved":{"signedOut":signed_out,"at":now as i64},
+            "nextAttempt":0
+        });
+        self.keep_observation(key, record).await;
+    }
+
     async fn probe_mac_session(&self, alias: &str, launcher: Value) -> Option<Value> {
+        if self.saved_only {
+            return None;
+        }
         #[cfg(test)]
         if let Some(probe) = self.mac_session_fixture {
             return Some(probe(alias, &launcher));
@@ -82,6 +109,13 @@ impl Producer {
         )
         .await
     }
+}
+
+fn answer_key(key: &str) -> String {
+    aac_core::sha256_hex(aac_views::js_json::write(&json!([
+        "claude-mac-session",
+        key
+    ])))
 }
 
 fn value_for_signed_in(value: &Value) -> Option<bool> {

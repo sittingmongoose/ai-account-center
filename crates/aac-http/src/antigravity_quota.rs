@@ -665,11 +665,7 @@ impl QuotaService {
             .collect()
     }
 
-    #[allow(
-        dead_code,
-        reason = "the synchronous tray seam; wired with the runtime cache"
-    )]
-    fn cached_accounts(&self, read: &Read<'_>) -> Vec<Value> {
+    pub(crate) fn cached_accounts(&self, read: &Read<'_>) -> Vec<Value> {
         self.profiles(read)
             .iter()
             .map(|profile| {

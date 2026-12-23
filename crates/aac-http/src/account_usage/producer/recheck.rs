@@ -807,6 +807,7 @@ mod tests {
             let owners = super::super::tests::collection_owners();
             let deps = std::sync::Arc::new(ThreeStoredKeys {
                 now: std::sync::atomic::AtomicI64::new(1_795_280_400_000),
+                refused: std::sync::atomic::AtomicBool::new(false),
                 unreadable: std::sync::atomic::AtomicBool::new(true),
                 collected: std::sync::Mutex::default(),
             });
@@ -878,6 +879,7 @@ mod tests {
     struct ThreeStoredKeys {
         now: std::sync::atomic::AtomicI64,
         unreadable: std::sync::atomic::AtomicBool,
+        refused: std::sync::atomic::AtomicBool,
         collected: std::sync::Mutex<Vec<String>>,
     }
 
@@ -919,6 +921,12 @@ mod tests {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(key.clone());
+                if self.refused.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(json!({
+                        "version":1,"action":"collect","candidate":request["candidate"],
+                        "failureCode":"needs_sign_in","sample":null
+                    }));
+                }
                 let used = match key.as_str() {
                     "a" => 11,
                     "b" => 22,
@@ -952,6 +960,109 @@ mod tests {
         fn now(&self) -> f64 {
             self.now.load(std::sync::atomic::Ordering::Relaxed) as f64
         }
+    }
+
+    #[tokio::test]
+    async fn each_opencode_go_key_keeps_its_saved_reading_after_a_dashboard_restart() {
+        const START: i64 = 1_795_280_400_000;
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = fs::canonicalize(dir.path()).expect("canonical root");
+        set_mode(&root, 0o700);
+        let started = |unreadable: bool, now: i64| {
+            let owners = super::super::tests::collection_owners();
+            let deps = std::sync::Arc::new(ThreeStoredKeys {
+                now: std::sync::atomic::AtomicI64::new(now),
+                refused: std::sync::atomic::AtomicBool::new(false),
+                unreadable: std::sync::atomic::AtomicBool::new(unreadable),
+                collected: std::sync::Mutex::default(),
+            });
+            let mut producer = Producer::new(root.clone(), owners.clone());
+            producer.failover = std::sync::Arc::new(
+                crate::account_usage::coordinator::FailoverCoordinator::new(deps.clone(), owners),
+            );
+            (producer, deps)
+        };
+        let shown =
+            async |producer: Producer, now: i64| -> Vec<(String, String, Option<f64>, Value)> {
+                let disk = super::super::Disk::load(&root).expect("load disk");
+                let sources = disk
+                    .sources
+                    .into_iter()
+                    .filter(|source| source.provider == "opencode-go")
+                    .collect();
+                producer
+                    .additional(sources, disk.legacy, disk.source_problem, false, now, false)
+                    .await
+                    .into_iter()
+                    .map(|row| {
+                        (
+                            row["id"].as_str().unwrap_or("").to_owned(),
+                            row["status"].as_str().unwrap_or("").to_owned(),
+                            row["windows"][0]["usedPercent"].as_f64(),
+                            row["sampledAt"].clone(),
+                        )
+                    })
+                    .collect()
+            };
+        let expected = |status: &str| {
+            let at = json!(aac_num::ecma::to_iso_string(START).expect("fixture time"));
+            [("aaaaaaaa", 11.0), ("bbbbbbbb", 22.0), ("cccccccc", 33.0)].map(|(key, used)| {
+                (
+                    format!("opencode-go:usage:{key}"),
+                    status.to_owned(),
+                    Some(used),
+                    at.clone(),
+                )
+            })
+        };
+
+        let (never_read, _) = started(true, START);
+        let bare = shown(never_read, START).await;
+        assert_eq!(bare.len(), 1, "{bare:?}");
+        assert_eq!(bare[0].0, "opencode-go:usage");
+        assert_eq!(bare[0].1, "unavailable");
+        assert_eq!(bare[0].2, None);
+
+        let (first, _) = started(false, START);
+        assert_eq!(shown(first, START).await, expected("ok"));
+
+        let later = START + 3_600_000;
+        let (restarted, _) = started(true, later);
+        assert_eq!(shown(restarted, later).await, expected("cached"));
+
+        let due_again = later + 3_600_000;
+        let (restarted, deps) = started(false, due_again);
+        assert_eq!(
+            shown(restarted.saved_view(), due_again).await,
+            expected("cached"),
+            "the saved view shows each key"
+        );
+        assert!(
+            deps.collected
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty(),
+            "the saved view reads no key"
+        );
+
+        let (refusing, deps) = started(false, due_again);
+        deps.refused
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        for row in shown(refusing, due_again).await {
+            assert_eq!(row.1, "needs_sign_in", "{row:?}");
+        }
+        let (restarted, _) = started(false, due_again);
+        for row in shown(restarted.saved_view(), due_again).await {
+            assert_eq!(
+                row.1, "needs_sign_in",
+                "a refused key still says so: {row:?}"
+            );
+            assert_eq!(row.2, None, "its reading does not come back: {row:?}");
+        }
+
+        registry(&root, json!([]));
+        let (restarted, _) = started(false, due_again);
+        assert_eq!(shown(restarted.saved_view(), due_again).await, []);
     }
 
     #[tokio::test]
@@ -995,6 +1106,7 @@ mod tests {
             let owners = super::super::tests::collection_owners();
             let deps = std::sync::Arc::new(ThreeStoredKeys {
                 now: std::sync::atomic::AtomicI64::new(1_795_280_400_000),
+                refused: std::sync::atomic::AtomicBool::new(false),
                 unreadable: std::sync::atomic::AtomicBool::new(false),
                 collected: std::sync::Mutex::default(),
             });
@@ -1202,6 +1314,7 @@ mod tests {
         let owners = Owners::defaults(aac_files::registry::rows().expect("bundled private files"));
         let deps = std::sync::Arc::new(ThreeStoredKeys {
             now: std::sync::atomic::AtomicI64::new(1_795_280_400_000),
+            refused: std::sync::atomic::AtomicBool::new(false),
             unreadable: std::sync::atomic::AtomicBool::new(false),
             collected: std::sync::Mutex::default(),
         });

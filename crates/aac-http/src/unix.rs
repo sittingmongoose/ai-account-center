@@ -2328,19 +2328,20 @@ async fn serve_inner(
                 .run(
                     cache,
                     stop,
-                    |refresh| {
+                    |asking| {
                         let facts = (native.companions)();
                         let owner = lifecycle_owner.clone();
                         async move {
                             match owner {
-                                Some(owner) => owner.private_companions(facts, refresh).await,
+                                Some(owner) => owner.private_companions(facts, asking).await,
                                 None => facts,
                             }
                         }
                     },
-                    |cache| {
+                    |cache, showing| {
                         (native.published)(&cache);
-                        if let Some(produce) = &status_produce
+                        if showing == crate::account_usage::sampler::Showing::Live
+                            && let Some(produce) = &status_produce
                             && let Some(usage) = samples
                                 .lock()
                                 .unwrap_or_else(|poison| poison.into_inner())

@@ -324,14 +324,18 @@ impl Producer {
             let failover = self.failover();
             let memory = discovery_memory_key(&failover.key(&target));
             let started = super::now_at_least(0);
-            let (found, hosts) = match failover
-                .discovered_identities_with_hosts(
-                    &target,
-                    &bound_selectors(&sources, source),
-                    &bound_hosts(&sources, source),
-                )
-                .await
-            {
+            let discovered = if self.saved_only {
+                None
+            } else {
+                failover
+                    .discovered_identities_with_hosts(
+                        &target,
+                        &bound_selectors(&sources, source),
+                        &bound_hosts(&sources, source),
+                    )
+                    .await
+            };
+            let (found, hosts) = match discovered {
                 None => {
                     let configured = self.configured_usage_hosts(&target).await;
                     let manual: Vec<Option<UsageIdentity>> = sources
@@ -441,27 +445,12 @@ impl Producer {
             return row;
         }
         if source.provider == "qwen"
-            && let Some(row) = super::web_sessions::collect_qwen(
-                &self.root,
-                &self.web_sessions,
-                source,
-                now,
-                force,
-            )
-            .await
+            && let Some(row) = self.qwen_session(source, now, force).await
         {
             return row;
         }
         if source.provider == "muse"
-            && let Some(row) = super::web_sessions::collect_muse(
-                &self.root,
-                self.home.as_deref(),
-                &self.web_sessions,
-                source,
-                now,
-                force,
-            )
-            .await
+            && let Some(row) = self.muse_session(source, now, force).await
         {
             return row;
         }
@@ -477,16 +466,9 @@ impl Producer {
         }
         let mut target = super::failover::additional_target(&self.root, source, legacy);
         target.expected_identity = pin.cloned();
-        let mut row = self.failover().collect(&target, &template()).await;
+        let mut row = self.account_row(&target, &template()).await;
         if source.provider == "opencode-go" {
-            let wallet = super::web_sessions::collect_wallet(
-                &self.root,
-                &self.web_sessions,
-                source,
-                now,
-                force,
-            )
-            .await;
+            let wallet = self.wallet_session(source, now, force).await;
             super::web_sessions::attach_wallet(&mut row, wallet);
         }
         row
@@ -531,6 +513,20 @@ impl Producer {
             cached["id"] = row["id"].clone();
             cached["label"] = row["label"].clone();
             return Some(cached);
+        }
+        if self.saved_only {
+            let Some(previous) = previous else {
+                row["message"] = json!("Cursor quota could not be read.");
+                return Some(row);
+            };
+            let mut saved = previous["account"].clone();
+            if matches!(saved["status"].as_str(), Some("ok" | "cached")) {
+                saved["status"] = json!("cached");
+                saved["message"] = json!(super::reading::STILL_READING);
+            }
+            saved["id"] = row["id"].clone();
+            saved["label"] = row["label"].clone();
+            return Some(saved);
         }
         let at = aac_num::ecma::to_iso_string(now)?;
         let answer = if fingerprint.is_some() {

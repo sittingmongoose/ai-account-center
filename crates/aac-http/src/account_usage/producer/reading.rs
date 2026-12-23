@@ -25,6 +25,9 @@ const PASSING_FAILURES: &[&str] = &[
 
 const REFUSALS: &[&str] = &["needs_sign_in", "no_quota"];
 
+pub(super) const STILL_READING: &str =
+    "The first usage read after the start is still running; showing the last saved reading.";
+
 const FUTURE_SLACK_MS: i64 = 5 * 60_000;
 
 pub(super) fn moment(value: &Value) -> Option<i64> {

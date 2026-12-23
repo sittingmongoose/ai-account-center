@@ -47,6 +47,17 @@ pub struct CompanionInputs {
     pub server: Option<Value>,
 }
 
+/// Whom one collection pass may ask for new readings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asking {
+    /// Everyone whose reading is due.
+    Due,
+    /// Everyone, because a person asked for a refresh.
+    Forced,
+    /// Nobody: show only what is already saved.
+    Nobody,
+}
+
 /// The standalone collection, using the same L5 computer pool as the private service.
 #[derive(Clone)]
 pub struct Producer {
@@ -66,6 +77,7 @@ pub struct Producer {
     api_credits: super::api_credits::Loader,
     observations: Arc<observations::Observations>,
     holds: Arc<holds::Holds>,
+    saved_only: bool,
     #[cfg(test)]
     mac_session_fixture: Option<signin_state::SessionFixture>,
     #[cfg(test)]
@@ -192,6 +204,7 @@ impl Producer {
             api_credits,
             observations: Arc::default(),
             holds: Arc::default(),
+            saved_only: false,
             #[cfg(test)]
             mac_session_fixture: None,
             #[cfg(test)]
@@ -232,6 +245,34 @@ impl Producer {
         crate::dashboard_host::this_computer()
     }
 
+    fn saved_view(&self) -> Self {
+        Self {
+            saved_only: true,
+            cursor: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    fn asking(&self, force: bool) -> Asking {
+        match (self.saved_only, force) {
+            (true, _) => Asking::Nobody,
+            (false, true) => Asking::Forced,
+            (false, false) => Asking::Due,
+        }
+    }
+
+    async fn account_row(
+        &self,
+        target: &super::coordinator::UsageFailoverTarget,
+        template: &Value,
+    ) -> Value {
+        if self.saved_only {
+            self.failover.peek(target, template)
+        } else {
+            self.failover.collect(target, template).await
+        }
+    }
+
     async fn ask(
         &self,
         platform: &str,
@@ -239,6 +280,9 @@ impl Producer {
         verb: &str,
         args: &Value,
     ) -> Result<Value, &'static str> {
+        if self.saved_only {
+            return Err("only saved readings are shown");
+        }
         #[cfg(test)]
         if let Some(fixture) = &self.ask_fixture {
             return fixture(platform, alias, verb, args);
@@ -358,12 +402,12 @@ impl Producer {
         &self,
         cache: AccountUsageCache,
         cancel: CancellationToken,
-        mut companions: C,
+        companions: C,
         published: P,
     ) where
-        C: FnMut(bool) -> Inputs,
+        C: Fn(Asking) -> Inputs,
         Inputs: std::future::Future<Output = CompanionInputs>,
-        P: FnMut(AccountUsageCache) -> Publish,
+        P: FnMut(AccountUsageCache, sampler::Showing) -> Publish,
         Publish: std::future::Future<Output = ()>,
     {
         let root = self.root.clone();
@@ -398,12 +442,16 @@ impl Producer {
             interval,
             cancel,
             |force| {
-                let inputs = companions(force);
+                let inputs = companions(self.asking(force));
                 async move {
                     self.collect_with_refresh(inputs.await, force)
                         .await
                         .unwrap_or_default()
                 }
+            },
+            async {
+                let inputs = companions(Asking::Nobody).await;
+                self.saved_view().collect(inputs).await.unwrap_or_default()
             },
             published,
         );
@@ -2852,6 +2900,40 @@ mod tests {
         assert_eq!(rows[0]["host"], "1070ti");
     }
 
+    fn saved_files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fs::read_dir(root.join("account-usage-failover"))
+            .into_iter()
+            .flatten()
+            .map(|entry| {
+                let entry = entry.expect("saved entry");
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    fs::read(entry.path()).expect("saved bytes"),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn step3_codex_saved_view_after_a_restart_asks_nobody_and_saves_nothing() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        seed_codex_reading(dir.path()).await;
+        let before = saved_files(dir.path());
+        assert!(!before.is_empty());
+
+        let mut restarted = codex_fallback_producer(dir.path()).saved_view();
+        let pins = [("work", 'a'), ("other", 'b')];
+        let (rows, calls) = outage_pass(&mut restarted, &pins, |host, verb, _| {
+            panic!("the saved view asked {host} for {verb}")
+        })
+        .await;
+        assert_seeded_reading(&rows[0]);
+        assert_eq!(rows[1]["status"], "unavailable", "{}", rows[1]);
+        assert_eq!(rows[1]["windows"], json!([]), "{}", rows[1]);
+        assert!(calls.is_empty(), "{calls:?}");
+        assert_eq!(saved_files(dir.path()), before);
+    }
+
     async fn seed_codex_reading(root: &Path) {
         let (rows, _) = outage_rows(root, &[("work", 'a')], |host, verb, args| {
             match (host, verb) {
@@ -3231,6 +3313,12 @@ mod tests {
             row["status"], "unavailable",
             "the refused login's old reading is not shown: {row}"
         );
+        let mut restarted = codex_fallback_producer(dir.path()).saved_view();
+        let (rows, _) = outage_pass(&mut restarted, &[("work", 'a')], |host, verb, _| {
+            panic!("the saved view asked {host} for {verb}")
+        })
+        .await;
+        assert_eq!(rows[0]["windows"], json!([]), "{}", rows[0]);
 
         let dir = tempfile::tempdir().expect("fixture root");
         seed_codex_reading(dir.path()).await;

@@ -1,3 +1,4 @@
+use super::{Asking, Producer, reading};
 use crate::account_usage::{rows, sources::Source};
 use aac_agent::web_session::{
     ReqwestTransport, host_platform, iso_seconds,
@@ -15,6 +16,132 @@ struct SurfaceCache {
     checked_at_ms: i64,
     cooldown_until_ms: i64,
     last_good: Option<Value>,
+    unsaved: Option<Unsaved>,
+}
+
+#[derive(Clone, Copy)]
+enum Unsaved {
+    Reading,
+    Refusal,
+}
+
+const READING_KIND: &str = "web-session";
+
+fn reading_key(surface: Surface, account: Option<&str>) -> String {
+    aac_core::sha256_hex(aac_views::js_json::write(&json!([
+        "web-session-reading",
+        surface.as_str(),
+        account
+    ])))
+}
+
+fn session_binding(session: &web_session::StoredSession) -> String {
+    let meta = &session.meta;
+    aac_core::sha256_hex(aac_views::js_json::write(&json!([
+        meta.fingerprint,
+        meta.region,
+        meta.workspace_id,
+        meta.team_id,
+        meta.email,
+        meta.plan,
+        meta.user_hash
+    ])))
+}
+
+fn saved_reading(last_good: &Value) -> Value {
+    let windows = match last_good.get("windows") {
+        Some(windows) => windows.clone(),
+        None => json!([last_good]),
+    };
+    json!({
+        "status": "ok",
+        "sampledAt": last_good["sampledAt"],
+        "fetchedAt": last_good["fetchedAt"],
+        "windows": windows
+    })
+}
+
+impl Producer {
+    pub(super) async fn qwen_session(
+        &self,
+        source: &Source,
+        now: i64,
+        force: bool,
+    ) -> Option<Value> {
+        self.recall_session(Surface::Qwen, None, now).await;
+        let asking = self.asking(force);
+        let row = collect_qwen(&self.root, &self.web_sessions, source, now, asking).await;
+        self.keep_session(Surface::Qwen, None, now).await;
+        row
+    }
+
+    pub(super) async fn muse_session(
+        &self,
+        source: &Source,
+        now: i64,
+        force: bool,
+    ) -> Option<Value> {
+        self.recall_session(Surface::Muse, None, now).await;
+        let (home, asking) = (self.home.as_deref(), self.asking(force));
+        let row = collect_muse(&self.root, home, &self.web_sessions, source, now, asking).await;
+        self.keep_session(Surface::Muse, None, now).await;
+        row
+    }
+
+    pub(super) async fn wallet_session(
+        &self,
+        source: &Source,
+        now: i64,
+        force: bool,
+    ) -> Option<Option<Value>> {
+        let account = Some(source.id.as_str());
+        self.recall_session(Surface::OpencodeWallet, account, now)
+            .await;
+        let asking = self.asking(force);
+        let wallet = collect_wallet(&self.root, &self.web_sessions, source, now, asking).await;
+        self.keep_session(Surface::OpencodeWallet, account, now)
+            .await;
+        wallet
+    }
+
+    async fn recall_session(&self, surface: Surface, account: Option<&str>, now: i64) {
+        if self.web_sessions.holds(surface, account) {
+            return;
+        }
+        let key = reading_key(surface, account);
+        let record = self.saved_observation(&key).await;
+        let Some(binding) = record
+            .as_ref()
+            .and_then(|record| record["identity"]["key"].as_str())
+            .map(str::to_owned)
+        else {
+            return;
+        };
+        let identity = json!({"kind": READING_KIND, "key": binding});
+        if let Some(saved) = reading::saved(record, &key, &identity, now) {
+            self.web_sessions
+                .recall(surface, account, binding, saved.shown);
+        }
+    }
+
+    async fn keep_session(&self, surface: Surface, account: Option<&str>, now: i64) {
+        let Some((binding, last_good)) = self.web_sessions.take_unsaved(surface, account) else {
+            return;
+        };
+        let key = reading_key(surface, account);
+        let identity = json!({"kind": READING_KIND, "key": binding});
+        match last_good {
+            Some(last_good) => {
+                let reading = saved_reading(&last_good);
+                let record = reading::saved_record(&key, &identity, &reading, last_good, None);
+                self.keep_observation(key, record).await;
+            }
+            None => {
+                self.forget_observation(key, &identity, now, Value::is_null)
+                    .await;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -32,6 +159,61 @@ impl WebSessionState {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.remove(&(surface, account.map(str::to_owned)));
+    }
+
+    fn holds(&self, surface: Surface, account: Option<&str>) -> bool {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(&(surface, account.map(str::to_owned)))
+    }
+
+    fn recall(
+        &self,
+        surface: Surface,
+        account: Option<&str>,
+        fingerprint: String,
+        last_good: Value,
+    ) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry((surface, account.map(str::to_owned)))
+            .or_insert(SurfaceCache {
+                fingerprint,
+                last_good: Some(last_good),
+                ..Default::default()
+            });
+    }
+
+    fn take_unsaved(
+        &self,
+        surface: Surface,
+        account: Option<&str>,
+    ) -> Option<(String, Option<Value>)> {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let entry = guard.get_mut(&(surface, account.map(str::to_owned)))?;
+        let reading = match entry.unsaved.take()? {
+            Unsaved::Reading => Some(entry.last_good.clone()?),
+            Unsaved::Refusal => None,
+        };
+        Some((entry.fingerprint.clone(), reading))
+    }
+
+    fn record_refusal(&self, surface: Surface, account: Option<&str>, fingerprint: &str) {
+        let mut guard = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(entry) = guard
+            .get_mut(&(surface, account.map(str::to_owned)))
+            .filter(|entry| entry.fingerprint == fingerprint)
+        {
+            entry.unsaved = Some(Unsaved::Refusal);
+        }
     }
 
     #[cfg(test)]
@@ -85,6 +267,7 @@ impl WebSessionState {
                 checked_at_ms: now_ms,
                 cooldown_until_ms: 0,
                 last_good: Some(row),
+                unsaved: Some(Unsaved::Reading),
             },
         );
     }
@@ -131,12 +314,12 @@ fn apply_source_identity(mut row: Value, source: &Source) -> Value {
     row
 }
 
-pub(super) async fn collect_qwen(
+async fn collect_qwen(
     root: &Path,
     state: &WebSessionState,
     source: &Source,
     now_ms: i64,
-    force: bool,
+    asking: Asking,
 ) -> Option<Value> {
     let now_iso = iso_seconds(now_ms);
     let platform = host_platform();
@@ -157,10 +340,26 @@ pub(super) async fn collect_qwen(
             ));
         }
     };
-    let fp = stored.meta.fingerprint.clone();
+    let fp = session_binding(&stored);
     let cached = state.snapshot(Surface::Qwen, None, &fp);
 
-    if !force && now_ms < cached.cooldown_until_ms {
+    if asking == Asking::Nobody {
+        return Some(match cached.last_good {
+            Some(prev) => apply_source_identity(
+                with_cached_status(prev, "cached", &now_iso, reading::STILL_READING),
+                source,
+            ),
+            None => qwen_error_row(
+                source,
+                platform,
+                "unavailable",
+                "Qwen usage has not been read yet.",
+                &now_iso,
+            ),
+        });
+    }
+
+    if asking != Asking::Forced && now_ms < cached.cooldown_until_ms {
         if let Some(prev) = cached.last_good {
             return Some(apply_source_identity(
                 with_cached_status(
@@ -209,13 +408,16 @@ pub(super) async fn collect_qwen(
             state.record_ok(Surface::Qwen, None, &fp, now_ms, row.clone());
             Some(row)
         }
-        Err(QwenError::NeedsSignIn(message)) => Some(match cached.last_good {
-            Some(prev) => apply_source_identity(
-                with_cached_status(prev, "needs_sign_in", &now_iso, &message),
-                source,
-            ),
-            None => qwen_error_row(source, platform, "needs_sign_in", &message, &now_iso),
-        }),
+        Err(QwenError::NeedsSignIn(message)) => {
+            state.record_refusal(Surface::Qwen, None, &fp);
+            Some(match cached.last_good {
+                Some(prev) => apply_source_identity(
+                    with_cached_status(prev, "needs_sign_in", &now_iso, &message),
+                    source,
+                ),
+                None => qwen_error_row(source, platform, "needs_sign_in", &message, &now_iso),
+            })
+        }
         Err(QwenError::RateLimited {
             retry_after_seconds,
             message,
@@ -279,24 +481,24 @@ fn qwen_error_row(
 }
 
 #[cfg(test)]
-pub(super) async fn collect_wallet_window(
+async fn collect_wallet_window(
     root: &Path,
     state: &WebSessionState,
     source: &Source,
     now_ms: i64,
-    force: bool,
+    asking: Asking,
 ) -> Option<Value> {
-    collect_wallet(root, state, source, now_ms, force)
+    collect_wallet(root, state, source, now_ms, asking)
         .await
         .flatten()
 }
 
-pub(super) async fn collect_wallet(
+async fn collect_wallet(
     root: &Path,
     state: &WebSessionState,
     source: &Source,
     now_ms: i64,
-    force: bool,
+    asking: Asking,
 ) -> Option<Option<Value>> {
     let account = source.id.as_str();
     let root_buf = root.to_path_buf();
@@ -309,7 +511,7 @@ pub(super) async fn collect_wallet(
         Ok(Ok(Some(stored))) => stored,
         _ => return None,
     };
-    Some(read_wallet(stored, state, account, now_ms, force).await)
+    Some(read_wallet(stored, state, account, now_ms, asking).await)
 }
 
 pub(super) fn attach_wallet(row: &mut Value, wallet: Option<Option<Value>>) {
@@ -339,7 +541,7 @@ async fn read_wallet(
     state: &WebSessionState,
     account: &str,
     now_ms: i64,
-    force: bool,
+    asking: Asking,
 ) -> Option<Value> {
     let workspace = stored.meta.workspace_id.clone();
     let Some(workspace) = workspace else {
@@ -350,10 +552,17 @@ async fn read_wallet(
         return None;
     };
     let cookies = stored.secret.cookies()?.to_vec();
-    let fp = stored.meta.fingerprint.clone();
+    let fp = session_binding(&stored);
     let cached = state.snapshot(Surface::OpencodeWallet, Some(account), &fp);
 
+    if asking == Asking::Nobody {
+        return cached
+            .last_good
+            .and_then(|window| wallet_window(window, true));
+    }
+
     let missing = |reason: &str| -> Option<Value> {
+        state.record_refusal(Surface::OpencodeWallet, Some(account), &fp);
         tracing::warn!(account, reason);
         None
     };
@@ -368,7 +577,7 @@ async fn read_wallet(
             })
     };
 
-    if !force && now_ms < cached.cooldown_until_ms {
+    if asking != Asking::Forced && now_ms < cached.cooldown_until_ms {
         return failed("OpenCode console rate limited the wallet check");
     }
 
@@ -399,6 +608,7 @@ async fn read_wallet(
             wallet_window(stored_window, false)
         }
         Err(OpenCodeError::NeedsSignIn) => {
+            state.record_refusal(Surface::OpencodeWallet, Some(account), &fp);
             failed("The pasted OpenCode console session has expired; paste a fresh one")
         }
         Err(OpenCodeError::RateLimited {
@@ -452,13 +662,13 @@ fn wallet_window(window: Value, stale: bool) -> Option<Value> {
     rows::windows(&json!([window]), 1).pop()
 }
 
-pub(super) async fn collect_muse(
+async fn collect_muse(
     root: &Path,
     home: Option<&Path>,
     state: &WebSessionState,
     source: &Source,
     now_ms: i64,
-    force: bool,
+    asking: Asking,
 ) -> Option<Value> {
     let now_iso = iso_seconds(now_ms);
     let platform = host_platform();
@@ -482,10 +692,28 @@ pub(super) async fn collect_muse(
         }
     };
     let cookies = stored.secret.cookies()?.to_vec();
-    let fp = stored.meta.fingerprint.clone();
+    let fp = session_binding(&stored);
     let cached = state.snapshot(Surface::Muse, None, &fp);
 
-    if !force && now_ms < cached.cooldown_until_ms {
+    if asking == Asking::Nobody {
+        return Some(match cached.last_good {
+            Some(prev) => apply_source_identity(
+                with_cached_status(prev, "cached", &now_iso, reading::STILL_READING),
+                source,
+            ),
+            None => muse_error_row(
+                source,
+                stored.meta.email.as_deref(),
+                stored.meta.plan.as_deref(),
+                platform,
+                "unavailable",
+                "Muse Code usage has not been read yet.",
+                &now_iso,
+            ),
+        });
+    }
+
+    if asking != Asking::Forced && now_ms < cached.cooldown_until_ms {
         return Some(match cached.last_good {
             Some(prev) => apply_source_identity(
                 with_cached_status(
@@ -509,7 +737,7 @@ pub(super) async fn collect_muse(
     }
 
     let refresh_budget_ms = (muse::REFRESH_SECONDS as i64).saturating_mul(1000);
-    if !force
+    if asking != Asking::Forced
         && let Some(prev) = cached.last_good.as_ref()
         && now_ms.saturating_sub(cached.checked_at_ms) < refresh_budget_ms
     {
@@ -561,6 +789,7 @@ pub(super) async fn collect_muse(
             Some(row)
         }
         Err(MuseError::NeedsSignIn) => {
+            state.record_refusal(Surface::Muse, None, &fp);
             let msg = "The pasted Muse Code portal session has expired. Paste a fresh session.";
             Some(match cached.last_good {
                 Some(prev) => apply_source_identity(
@@ -585,6 +814,7 @@ pub(super) async fn collect_muse(
             | MuseError::ChooseTeam(_)
             | MuseError::IdentityUnavailable,
         ) => {
+            state.record_refusal(Surface::Muse, None, &fp);
             let msg = "The pasted Muse Code session no longer matches the bound account or team. Paste a fresh session.";
             Some(match cached.last_good {
                 Some(prev) => apply_source_identity(
@@ -790,7 +1020,7 @@ mod tests {
         let source = dummy_source("qwen");
         let t0 = 1_795_608_000_000_i64;
 
-        let ok = collect_qwen(dir.path(), &state, &source, t0, false)
+        let ok = collect_qwen(dir.path(), &state, &source, t0, Asking::Due)
             .await
             .unwrap();
         assert_eq!(ok["status"], "ok");
@@ -798,14 +1028,14 @@ mod tests {
         assert_eq!(ok["source"], "Pasted Qwen console session");
 
         mode.store(1, Ordering::SeqCst);
-        let limited = collect_qwen(dir.path(), &state, &source, t0 + 10_000, true)
+        let limited = collect_qwen(dir.path(), &state, &source, t0 + 10_000, Asking::Forced)
             .await
             .unwrap();
         assert_eq!(limited["status"], "cached");
         assert_eq!(limited["windows"][0]["usedPercent"], 42.0);
 
         mode.store(2, Ordering::SeqCst);
-        let expired = collect_qwen(dir.path(), &state, &source, t0 + 200_000, true)
+        let expired = collect_qwen(dir.path(), &state, &source, t0 + 200_000, Asking::Forced)
             .await
             .unwrap();
         assert_eq!(expired["status"], "needs_sign_in");
@@ -888,15 +1118,16 @@ mod tests {
                 &state,
                 &source_a("opencode-go:acct:52f3251b"),
                 t0,
-                false
+                Asking::Due
             )
             .await
             .is_none()
         );
 
-        let window = collect_wallet_window(dir.path(), &state, &source_a(&account_a), t0, false)
-            .await
-            .unwrap();
+        let window =
+            collect_wallet_window(dir.path(), &state, &source_a(&account_a), t0, Asking::Due)
+                .await
+                .unwrap();
         assert_eq!(window["key"], "zen-balance");
         assert_eq!(window["label"], "Wallet");
         assert_eq!(window["kind"], "balance");
@@ -909,16 +1140,22 @@ mod tests {
             "opencode-go:acct:52f3251b",
         );
         mode.store(1, Ordering::SeqCst);
-        let window_b = collect_wallet_window(dir.path(), &state, &source_a(&account_b), t0, false)
-            .await
-            .unwrap();
+        let window_b =
+            collect_wallet_window(dir.path(), &state, &source_a(&account_b), t0, Asking::Due)
+                .await
+                .unwrap();
         assert_eq!(window_b["remaining"], 3.25);
 
         mode.store(2, Ordering::SeqCst);
-        let zero =
-            collect_wallet_window(dir.path(), &state, &source_a(&account_a), t0 + 30_000, true)
-                .await
-                .unwrap();
+        let zero = collect_wallet_window(
+            dir.path(),
+            &state,
+            &source_a(&account_a),
+            t0 + 30_000,
+            Asking::Forced,
+        )
+        .await
+        .unwrap();
         assert_eq!(zero["remaining"], 0.0);
         let mut zero_row = json!({"windows":[],"capabilities":{}});
         attach_wallet(&mut zero_row, Some(Some(zero.clone())));
@@ -935,12 +1172,24 @@ mod tests {
 
         mode.store(3, Ordering::SeqCst);
         assert!(
-            collect_wallet_window(dir.path(), &state, &source_a(&account_a), t0 + 60_000, true)
-                .await
-                .is_none()
+            collect_wallet_window(
+                dir.path(),
+                &state,
+                &source_a(&account_a),
+                t0 + 60_000,
+                Asking::Forced
+            )
+            .await
+            .is_none()
         );
-        let wallet =
-            collect_wallet(dir.path(), &state, &source_a(&account_a), t0 + 60_000, true).await;
+        let wallet = collect_wallet(
+            dir.path(),
+            &state,
+            &source_a(&account_a),
+            t0 + 60_000,
+            Asking::Forced,
+        )
+        .await;
         assert_eq!(wallet, Some(None));
         let mut row = json!({"windows":[],"capabilities":{"codexProfile":null}});
         attach_wallet(&mut row, wallet);
@@ -951,7 +1200,7 @@ mod tests {
             &state,
             &source_a("opencode-go:acct:0000aaaa"),
             t0 + 60_000,
-            true,
+            Asking::Forced,
         )
         .await;
         assert_eq!(none, None);
@@ -968,7 +1217,7 @@ mod tests {
             &state,
             &source_a(&account_a),
             t0 + 120_000,
-            true,
+            Asking::Forced,
         )
         .await
         .unwrap();
@@ -979,7 +1228,7 @@ mod tests {
             &state,
             &source_a(&account_a),
             t0 + 180_000,
-            true,
+            Asking::Forced,
         )
         .await
         .unwrap();
@@ -1039,7 +1288,7 @@ mod tests {
             let state = WebSessionState::default();
             state.set_endpoint(Some(endpoint.clone()));
             mode.store(m, Ordering::SeqCst);
-            let window = collect_wallet_window(dir.path(), &state, &source, t0, true)
+            let window = collect_wallet_window(dir.path(), &state, &source, t0, Asking::Forced)
                 .await
                 .unwrap_or_else(|| panic!("{label}: the card keeps a Wallet line"));
             assert_eq!(window["key"], "zen-balance", "{label}");
@@ -1068,7 +1317,7 @@ mod tests {
         state.set_endpoint(Some(endpoint));
         mode.store(3, Ordering::SeqCst);
         assert!(
-            collect_wallet_window(dir.path(), &state, &source, t0, true)
+            collect_wallet_window(dir.path(), &state, &source, t0, Asking::Forced)
                 .await
                 .is_none()
         );
@@ -1127,23 +1376,30 @@ mod tests {
         let source = dummy_source("muse");
         let t0 = 1_795_608_000_000_i64;
 
-        let ok = collect_muse(dir.path(), None, &state, &source, t0, false)
+        let ok = collect_muse(dir.path(), None, &state, &source, t0, Asking::Due)
             .await
             .unwrap();
         assert_eq!(ok["status"], "ok");
         assert_eq!(ok["windows"][0]["usedPercent"], 25.0);
         assert_eq!(hits.load(Ordering::SeqCst), 3);
 
-        let budgeted = collect_muse(dir.path(), None, &state, &source, t0 + 120_000, false)
+        let budgeted = collect_muse(dir.path(), None, &state, &source, t0 + 120_000, Asking::Due)
             .await
             .unwrap();
         assert_eq!(budgeted["status"], "ok");
         assert_eq!(hits.load(Ordering::SeqCst), 3);
 
         mode.store(1, Ordering::SeqCst);
-        let expired = collect_muse(dir.path(), None, &state, &source, t0 + 130_000, true)
-            .await
-            .unwrap();
+        let expired = collect_muse(
+            dir.path(),
+            None,
+            &state,
+            &source,
+            t0 + 130_000,
+            Asking::Forced,
+        )
+        .await
+        .unwrap();
         assert_eq!(expired["status"], "needs_sign_in");
         assert_eq!(expired["windows"][0]["usedPercent"], 25.0);
 
@@ -1156,22 +1412,230 @@ mod tests {
         let state = WebSessionState::default();
         let now = 1_795_608_000_000_i64;
 
-        let qwen = collect_qwen(dir.path(), &state, &dummy_source("qwen"), now, false)
+        let qwen = collect_qwen(dir.path(), &state, &dummy_source("qwen"), now, Asking::Due)
             .await
             .expect("Qwen must not fall back to the retired bridge");
         assert_eq!(qwen["status"], "needs_sign_in");
         assert_eq!(qwen["windows"], json!([]));
 
         assert!(
-            collect_wallet_window(dir.path(), &state, &dummy_source("opencode-go"), now, false)
-                .await
-                .is_none()
+            collect_wallet_window(
+                dir.path(),
+                &state,
+                &dummy_source("opencode-go"),
+                now,
+                Asking::Due
+            )
+            .await
+            .is_none()
         );
 
-        let muse = collect_muse(dir.path(), None, &state, &dummy_source("muse"), now, false)
-            .await
-            .expect("Muse must not fall back to the retired bridge");
+        let muse = collect_muse(
+            dir.path(),
+            None,
+            &state,
+            &dummy_source("muse"),
+            now,
+            Asking::Due,
+        )
+        .await
+        .expect("Muse must not fall back to the retired bridge");
         assert_eq!(muse["status"], "needs_sign_in");
         assert_eq!(muse["windows"], json!([]));
+    }
+
+    const START: i64 = 1_795_608_000_000;
+
+    fn started(root: &Path, endpoint: &str) -> Producer {
+        let producer = Producer::new(root.to_path_buf(), super::super::tests::collection_owners())
+            .with_home(None);
+        producer
+            .web_sessions
+            .set_endpoint(Some(endpoint.to_owned()));
+        producer
+    }
+
+    async fn read(producer: &Producer, surface: Surface, now: i64) -> Option<Value> {
+        match surface {
+            Surface::Qwen => {
+                producer
+                    .qwen_session(&dummy_source("qwen"), now, true)
+                    .await
+            }
+            Surface::Muse => {
+                producer
+                    .muse_session(&dummy_source("muse"), now, true)
+                    .await
+            }
+            Surface::OpencodeWallet => producer
+                .wallet_session(&dummy_source("opencode-go"), now, true)
+                .await
+                .flatten(),
+        }
+    }
+
+    fn paste(root: &Path, surface: Surface, person: &str) {
+        let (cookie, region, workspace_id) = match surface {
+            Surface::Qwen => (
+                format!("login_aliyunid_ticket={person}; login_aliyunid_csrf=csrf%2B1"),
+                Some("intl".to_owned()),
+                None,
+            ),
+            Surface::Muse => (format!("llama_dev_sess={person}"), None, None),
+            Surface::OpencodeWallet => (
+                format!("auth={person}"),
+                None,
+                Some("wrk_fixture123".to_owned()),
+            ),
+        };
+        let mut parsed = parse_pasted(
+            surface,
+            &cookie,
+            &PasteOptions {
+                region,
+                workspace_id: workspace_id.clone(),
+                ..Default::default()
+            },
+            "2026-11-26T12:00:00Z",
+        )
+        .unwrap();
+        match surface {
+            Surface::Qwen => {}
+            Surface::Muse => {
+                parsed.meta.email = Some("dev@example.test".into());
+                parsed.meta.plan = Some("Pro".into());
+                parsed.meta.team_id = Some("42".into());
+                parsed.meta.user_hash = Some(aac_core::sha256_hex("muse-user:1001"));
+            }
+            Surface::OpencodeWallet => {
+                parsed.meta.workspace_id = workspace_id;
+                parsed.meta.account_id = Some("opencode-go:usage".to_owned());
+            }
+        }
+        save_as_agent(root, surface, &parsed).unwrap();
+    }
+
+    fn measured(surface: Surface, shown: &Value) -> Option<f64> {
+        match surface {
+            Surface::OpencodeWallet => shown["remaining"].as_f64(),
+            Surface::Qwen | Surface::Muse => shown["windows"][0]["usedPercent"].as_f64(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_pasted_sessions_last_reading_survives_a_dashboard_restart() {
+        const WORKING: usize = 200;
+        let provider = Arc::new(AtomicUsize::new(WORKING));
+        let hits = Arc::new(AtomicUsize::new(0));
+        let (answer, counted) = (provider.clone(), hits.clone());
+        let (endpoint, server) = spawn_fixture(move |url, _| {
+            counted.fetch_add(1, Ordering::SeqCst);
+            let status = answer.load(Ordering::SeqCst);
+            if status != WORKING {
+                return (status as u16, vec![], String::new());
+            }
+            let body = if url.contains("info.json") {
+                r#"{"data":{"secToken":"sec-tok"}}"#
+            } else if url.ends_with("/auth/me") {
+                r#"{"email":"dev@example.test","userId":"1001"}"#
+            } else if url.ends_with("/portal/teams") {
+                r#"{"teams":[{"team_id":"42","team_name":"Main"}]}"#
+            } else if url.ends_with("/orgs") {
+                r#"[{"id":"wrk_fixture123","name":"Main"}]"#
+            } else if url.ends_with("/billing/status") {
+                r#"{"mode":"pay-as-you-go","billingMode":"prepaid","balanceMicroCents":"1250000000"}"#
+            } else if !url.contains("meta.ai") {
+                r#"{"Data":{"per5HourPercentage":0.42,"per5HourResetTime":1795651200}}"#
+            } else {
+                r#"{"subscription_quota":{"tier":"Pro","as_of":1795607990,"window_weighted_used":25,"window_weighted_limit":100,"window_duration_secs":18000,"weekly_weighted_used":10,"weekly_weighted_limit":200}}"#
+            };
+            (
+                200,
+                vec![("content-type", "application/json")],
+                body.to_owned(),
+            )
+        })
+        .await;
+
+        for (surface, value, sampled) in [
+            (Surface::Qwen, 42.0, START),
+            (Surface::Muse, 25.0, 1_795_607_990_000),
+            (Surface::OpencodeWallet, 12.5, START),
+        ] {
+            let name = surface.as_str();
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            paste(root, surface, "fixture-first");
+
+            let unread = read(&started(root, &endpoint).saved_view(), surface, START).await;
+            assert!(
+                unread
+                    .as_ref()
+                    .is_none_or(|row| row["status"] == "unavailable"
+                        && row["sampledAt"].is_null()
+                        && row["windows"] == json!([])),
+                "{name}: nothing is invented: {unread:?}"
+            );
+            assert_eq!(hits.load(Ordering::SeqCst), 0, "{name}");
+
+            let live = read(&started(root, &endpoint), surface, START)
+                .await
+                .unwrap();
+            assert_eq!(measured(surface, &live), Some(value), "{name}: {live}");
+
+            provider.store(503, Ordering::SeqCst);
+            let later = START + 3_600_000;
+            hits.store(0, Ordering::SeqCst);
+            let saved = read(&started(root, &endpoint).saved_view(), surface, later)
+                .await
+                .unwrap_or_else(|| panic!("{name}: the saved reading is shown"));
+            assert_eq!(saved["status"], "cached", "{name}: {saved}");
+            assert_eq!(measured(surface, &saved), Some(value), "{name}: {saved}");
+            assert_eq!(
+                reading::moment(&saved["sampledAt"]),
+                Some(sampled),
+                "{name}: {saved}"
+            );
+            assert_eq!(hits.load(Ordering::SeqCst), 0, "{name}: nobody is asked");
+
+            let failing = read(&started(root, &endpoint), surface, later)
+                .await
+                .unwrap_or_else(|| panic!("{name}: a failed read keeps the saved reading"));
+            assert_eq!(failing["status"], "cached", "{name}: {failing}");
+            assert_eq!(
+                measured(surface, &failing),
+                Some(value),
+                "{name}: {failing}"
+            );
+            assert_eq!(
+                reading::moment(&failing["sampledAt"]),
+                Some(sampled),
+                "{name}: {failing}"
+            );
+            assert!(hits.load(Ordering::SeqCst) > 0, "{name}: it is asked again");
+
+            paste(root, surface, "fixture-second");
+            let other = read(&started(root, &endpoint).saved_view(), surface, later).await;
+            assert!(
+                other
+                    .as_ref()
+                    .is_none_or(|row| measured(surface, row).is_none()),
+                "{name}: another session's reading is never shown: {other:?}"
+            );
+
+            paste(root, surface, "fixture-first");
+            provider.store(401, Ordering::SeqCst);
+            read(&started(root, &endpoint), surface, later).await;
+            let refused = read(&started(root, &endpoint).saved_view(), surface, later).await;
+            assert!(
+                refused
+                    .as_ref()
+                    .is_none_or(|row| measured(surface, row).is_none()),
+                "{name}: a refused session's reading never comes back: {refused:?}"
+            );
+            provider.store(WORKING, Ordering::SeqCst);
+            hits.store(0, Ordering::SeqCst);
+        }
+        server.abort();
     }
 }

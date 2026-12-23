@@ -722,6 +722,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_saved_view_shows_the_last_reading_while_a_read_is_in_progress() {
+        let (_dir, root) = fixture_root();
+        let credential = b"fixture-credential";
+        let fingerprint = aac_core::sha256_hex(credential);
+        let registry = root.join("antigravity-profiles/registry-000000000001.json");
+        let text = std::fs::read_to_string(&registry).expect("test fixture");
+        std::fs::write(&registry, text.replace(&"f".repeat(64), &fingerprint))
+            .expect("test fixture");
+        let mut folder = root.clone();
+        for part in ["antigravity-instances", PROFILE, "ubuntu"] {
+            folder.push(part);
+            std::fs::create_dir(&folder).expect("test fixture");
+            private(&folder, 0o700);
+        }
+        let file = folder.join(format!("credential-{fingerprint}.bin"));
+        std::fs::write(&file, credential).expect("test fixture");
+        private(&file, 0o600);
+
+        let host = crate::antigravity_host::Host::native(&root, &root);
+        let _reading = host.read_in_progress();
+        let saved_view = async || {
+            let rows = host.saved_accounts(now_ms()).expect("saved profiles");
+            let restarted = Computers::new(&root, signed_in(identity_key(EMAIL, SUBJECT), 0, 0.0));
+            let shown = restarted
+                .producer
+                .saved_view()
+                .antigravity_rows(&rows, now_ms())
+                .await;
+            assert!(restarted.calls().is_empty(), "the saved view asks nobody");
+            assert_eq!(shown.len(), 1, "{shown:?}");
+            shown[0].clone()
+        };
+
+        let unread = saved_view().await;
+        assert_eq!(unread["status"], "unavailable", "{unread}");
+        assert_eq!(unread["windows"], json!([]), "{unread}");
+
+        let at = iso(now_ms() - 3_600_000);
+        Computers::new(&root, down())
+            .shown(quota_row("ok", Some(&at), 12.0))
+            .await;
+        let saved = saved_view().await;
+        assert_eq!(saved["status"], "cached", "{saved}");
+        assert_eq!(saved["windows"][0]["usedPercent"], 12.0, "{saved}");
+        assert_eq!(saved["sampledAt"], json!(at), "{saved}");
+    }
+
+    #[tokio::test]
     async fn a_refusal_forgets_the_readings_it_makes_untrue() {
         let (_dir, root) = fixture_root();
         let earlier = now_ms() - 120_000;

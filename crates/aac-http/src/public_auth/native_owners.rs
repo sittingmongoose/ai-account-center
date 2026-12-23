@@ -4,7 +4,8 @@ use super::{
 use crate::{
     account_usage::{
         AccountUsageCache,
-        producer::{CompanionInputs, Producer},
+        producer::{Asking, CompanionInputs, Producer},
+        sampler::Showing,
     },
     agent_transport::Agents,
     collection::Collection,
@@ -712,14 +713,14 @@ impl NativeOwners {
     pub(crate) async fn private_companions(
         &self,
         mut facts: CompanionInputs,
-        refresh: bool,
+        asking: Asking,
     ) -> CompanionInputs {
         if let Some(usage) = &self.usage {
             let usage_bg = usage.clone();
             let (codex_step3, codex_registered_count, antigravity) =
                 tokio::task::spawn_blocking(move || {
                     let (step3, count) = usage_bg.codex_step3_facts();
-                    let antigravity = usage_bg.antigravity_accounts(refresh);
+                    let antigravity = usage_bg.antigravity_accounts(asking);
                     (step3, count, antigravity)
                 })
                 .await
@@ -978,10 +979,15 @@ impl Usage {
         }
     }
 
-    fn antigravity_accounts(&self, refresh: bool) -> Option<Vec<Value>> {
+    fn antigravity_accounts(&self, asking: Asking) -> Option<Vec<Value>> {
         self.antigravity.as_ref().and_then(|host| {
             crate::antigravity_runtime::has_profiles(&self.root)
-                .then(|| host.accounts(refresh, super::now()))
+                .then(|| match asking {
+                    Asking::Nobody => host.saved_accounts(super::now()),
+                    Asking::Due | Asking::Forced => {
+                        host.accounts(asking == Asking::Forced, super::now())
+                    }
+                })
                 .flatten()
         })
     }
@@ -989,7 +995,7 @@ impl Usage {
     async fn collect_companions(
         self: Arc<Self>,
         sampling: Arc<PublicSampling>,
-        refresh: bool,
+        asking: Asking,
     ) -> CompanionInputs {
         let usage = self.clone();
         let server = sampling.server.clone();
@@ -1000,7 +1006,7 @@ impl Usage {
                 lifecycle: usage.lifecycle(step3, count),
                 server: Some(server),
                 signins: sampling.signins.read().map(|report| report.to_json()),
-                antigravity: usage.antigravity_accounts(refresh),
+                antigravity: usage.antigravity_accounts(asking),
             }
         })
         .await
@@ -1031,12 +1037,15 @@ impl Usage {
             .run(
                 self.cache.clone(),
                 cancel,
-                |refresh| self.clone().collect_companions(sampling.clone(), refresh),
-                |cache| {
+                |asking| self.clone().collect_companions(sampling.clone(), asking),
+                |cache, showing| {
                     let owner = self.clone();
                     let sampling = sampling.clone();
                     async move {
                         owner.publish();
+                        if showing == Showing::Saved {
+                            return;
+                        }
                         if let Some(host) = sampling.status.upgrade() {
                             host.record_status_sample(&cache).await;
                             #[cfg(unix)]

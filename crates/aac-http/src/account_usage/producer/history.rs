@@ -59,6 +59,9 @@ impl Producer {
     }
 
     async fn read_history(&self, alias: &str, path: &str) -> Option<Option<String>> {
+        if self.saved_only {
+            return None;
+        }
         let options = CallOptions::new(Duration::from_secs(15), CAP);
         let selector = Selector::usage("mac", Some(alias));
         let _permit = self.agents.permit()?;

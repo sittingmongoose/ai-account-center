@@ -109,8 +109,7 @@ impl Host {
                 return Some(cached.identity.clone());
             }
         }
-        let (credential, _) = self.read_native_credential()?;
-        let identity = self.validate_credential(&credential)?;
+        let identity = self.proven_identity()?;
         if file_identity(&self.home)? != key {
             return None;
         }
@@ -121,6 +120,16 @@ impl Host {
             expires: now + 2000,
         });
         Some(identity)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn read_in_progress(&self) -> impl Drop + '_ {
+        self.state.lock().expect("a read in progress")
+    }
+
+    fn proven_identity(&self) -> Option<LiveIdentity> {
+        let (credential, _) = self.read_native_credential()?;
+        self.validate_credential(&credential)
     }
 
     pub(crate) fn read_native_credential(&self) -> Option<(Vec<u8>, String)> {
@@ -183,6 +192,23 @@ impl Host {
             return Value::Null;
         };
         public_quotas(&accounts, now, now).unwrap_or(Value::Null)
+    }
+
+    pub(crate) fn saved_accounts(&self, now: i64) -> Option<Vec<Value>> {
+        let state = match read_registry(&self.ccs) {
+            RegistryRead::Absent => return Some(Vec::new()),
+            RegistryRead::Available(state) => state,
+            RegistryRead::Unreadable => return None,
+        };
+        let live = self.proven_identity();
+        Some(
+            QuotaService::default().cached_accounts(&crate::antigravity_quota::Read {
+                ccs: &self.ccs,
+                state: &state,
+                live: live.as_ref(),
+                now,
+            }),
+        )
     }
 
     pub(crate) fn accounts(&self, refresh: bool, now: i64) -> Option<Vec<Value>> {

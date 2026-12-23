@@ -79,7 +79,7 @@ impl Producer {
             let Some(template) = rows::claude(display, desktop, None, history) else {
                 continue;
             };
-            let row = self.failover().collect(&target, &template).await;
+            let row = self.account_row(&target, &template).await;
             let covered = row.get("claudeDesktopSignedOut").is_some()
                 || (mac_signed_out && self.failover().claude_login_covers(&target));
             out[index] = Some(super::signin_state::with_mac_sign_in(
@@ -290,6 +290,55 @@ mod tests {
                 json!(["mac", "windows"])
             );
             assert!(!row.to_string().contains("fixture-"));
+        }
+
+        let restarted =
+            Producer::new(root.clone(), super::super::tests::collection_owners()).with_home(None);
+        assert!(restarted.mac_session_fixture.is_none());
+        let saved = restarted
+            .saved_view()
+            .collect(Default::default())
+            .await
+            .unwrap();
+        for (before, after) in samples.iter().zip(&saved) {
+            let shown = |sample: &crate::account_usage::sampler::DashboardSample| {
+                let row = sample.dashboard["accounts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|row| row["id"] == "claude:livia")
+                    .unwrap()
+                    .clone();
+                (
+                    row["windows"][0]["usedPercent"].clone(),
+                    row["sampledAt"].clone(),
+                    row["signInNeeded"].clone(),
+                    row["claudeDesktopSignedOut"].clone(),
+                )
+            };
+            assert_eq!(
+                shown(after),
+                shown(before),
+                "a signed-out Mac still says so right after a restart"
+            );
+        }
+
+        fixture_file(&root, "removed.json", json!({"version":1,"profiles":[]}));
+        std::fs::rename(
+            root.join("removed.json"),
+            root.join("claude-desktop-profiles.json"),
+        )
+        .unwrap();
+        for sample in restarted
+            .saved_view()
+            .collect(Default::default())
+            .await
+            .unwrap()
+        {
+            assert!(
+                !sample.dashboard.to_string().contains("claude:livia"),
+                "a removed account never comes back"
+            );
         }
     }
 }
