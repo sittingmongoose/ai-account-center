@@ -230,10 +230,12 @@ const codes = {
 
 export function wardrobe() {
   const worn = new Map();
-  function putBack() {
-    for (const [skin, state] of worn) Object.assign(skin, state);
-    worn.clear();
+  function takeOff(skin) {
+    skin.removeEventListener('dispose', thrownAway);
+    Object.assign(skin, worn.get(skin));
+    worn.delete(skin);
   }
+  function thrownAway({ target }) { takeOff(target); }
   function wear(node) {
     const { material: skin } = node;
     if (!skin || worn.has(skin)) return;
@@ -241,6 +243,7 @@ export function wardrobe() {
     if (!code) return;
     const { blending, blendSrc, blendDst, blendSrcAlpha, blendDstAlpha, blendAlpha } = skin;
     worn.set(skin, { blending, blendSrc, blendDst, blendSrcAlpha, blendDstAlpha, blendAlpha });
+    skin.addEventListener('dispose', thrownAway);
     Object.assign(skin, {
       blending: THREE.CustomBlending,
       blendSrc: role === 'chart' || skin.premultipliedAlpha ? THREE.OneFactor : THREE.SrcAlphaFactor,
@@ -249,7 +252,7 @@ export function wardrobe() {
     });
   }
   return {
-    putBack,
+    putBack() { for (const skin of worn.keys()) takeOff(skin); },
     dress({ root, expanded }) {
       root.traverseVisible(wear);
       expanded.traverseVisible(wear);
