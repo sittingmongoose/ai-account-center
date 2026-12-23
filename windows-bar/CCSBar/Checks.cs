@@ -1419,7 +1419,7 @@ public static partial class Checks
                 var detailText = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text).ToArray();
                 window.ToggleDetailsForCheck(account.Id);
                 var legacyOnly = legacy
-                    && MainWindow.Columns("antigravity", [account]).Length == 0
+                    && MainWindow.Columns("antigravity", [account]).Count == 0
                     && !controls.OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == cli)
                     && meters.Length == 0 && details.Length == 0 && detailText.Contains("Unavailable");
                 report.Checks["antigravity_" + scenario] = !window.IsStale
