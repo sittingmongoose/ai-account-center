@@ -6,7 +6,25 @@ export const audio = true;
 
 function monitorAudio() {
   const contexts = window.hologramContexts = [];
-  window.readyRecordings = 0;
+  const journeys = window.recordingJourneys = [];
+  const carried = new WeakMap();
+  for (const type of ['click', 'change', 'aac-metal']) addEventListener(type, event => { window.soundAsked = event.timeStamp; }, true);
+  const fetched = window.fetch;
+  window.fetch = async function (input, options) {
+    const url = String(input?.url ?? input);
+    if (!url.endsWith('.mp3')) return fetched.call(this, input, options);
+    const journey = { url, asked: window.soundAsked, requested: performance.now() };
+    journeys.push(journey);
+    const response = await fetched.call(this, input, options);
+    const read = response.arrayBuffer.bind(response);
+    response.arrayBuffer = async () => {
+      const bytes = await read();
+      journey.arrived = performance.now();
+      carried.set(bytes, journey);
+      return bytes;
+    };
+    return response;
+  };
   window.AudioContext = class extends AudioContext {
     constructor(...args) {
       super(...args);
@@ -47,9 +65,12 @@ function monitorAudio() {
         return peak;
       };
     }
-    async decodeAudioData(...args) {
-      const buffer = await super.decodeAudioData(...args);
-      window.readyRecordings++;
+    async decodeAudioData(bytes, ...rest) {
+      const journey = carried.get(bytes) ?? {};
+      journey.decoding = performance.now();
+      const buffer = await super.decodeAudioData(bytes, ...rest);
+      journey.decoded = performance.now();
+      carried.set(buffer, journey);
       return buffer;
     }
   };
@@ -58,6 +79,8 @@ function monitorAudio() {
   AudioBufferSourceNode.prototype.start = function (...args) {
     const result = start.apply(this, args);
     if (this.context.recordings && this.buffer) {
+      const journey = carried.get(this.buffer);
+      if (journey) journey.started ??= performance.now() + Math.max(0, (args[0] ?? 0) - this.context.currentTime) * 1000;
       if (this.loop && this.buffer.numberOfChannels === 2) this.context.songGain = destinations.get(this)?.gain;
       this.context.recordings.push({
         channels: this.buffer.numberOfChannels,
@@ -107,16 +130,37 @@ async function tune(t, kind) {
     leads.length > 0 && leads.every(seconds => seconds <= .25));
 }
 
-async function load(t, label, act) {
-  const before = await t.page.evaluate(() => window.readyRecordings);
-  await act();
-  await t.until(label, count => window.readyRecordings > count, before, { timeout: 8000, hard: true });
+const maySkipConfirming = ({ url, asked, decoded }) => url.endsWith(reels.sounds.url) && decoded - asked > 1400;
+
+function ownTime({ asked, requested, arrived, decoding, decoded, started }) {
+  return requested - asked + decoding - arrived + (started ?? decoded) - decoded;
 }
 
-function fieldJoins(t, label, known = 0) {
-  return t.until(label, count =>
+async function answers(t, label, from, count) {
+  const journeys = await t.page.evaluate(since => window.recordingJourneys.slice(since).filter(journey => journey.decoded), from);
+  const shares = journeys.map(journey => {
+    const own = ownTime(journey);
+    return Math.round(own) + ' ms app, ' + Math.round((journey.started ?? journey.decoded) - journey.asked - own) + ' ms download and decoding' + (journey.started === undefined ? ', not played' : '');
+  });
+  console.log(label + ': ' + shares.join('; '));
+  await t.check(label + ' within one second of the app\'s own time', journeys.length >= count
+    && journeys.every(journey => ownTime(journey) <= 1000 && (journey.started !== undefined || maySkipConfirming(journey))), shares.join('; '));
+}
+
+async function load(t, label, act, count = 1) {
+  const from = await t.page.evaluate(() => window.recordingJourneys.length);
+  await act();
+  await t.until(label, ({ from, count }) => window.recordingJourneys.slice(from).filter(journey => journey.decoded).length >= count,
+    { from, count }, { timeout: 8000, hard: true });
+  await answers(t, label, from, count);
+}
+
+async function fieldJoins(t, label, known = 0) {
+  await t.until(label, count =>
     window.hologramContexts.at(-1).recordings.filter(voice => voice.channels === 1 && voice.duration > 1).length > count,
   known, { timeout: 8000, hard: true });
+  const latest = await t.page.evaluate(() => window.recordingJourneys.findLastIndex(({ url, started }) => url.includes('/field-') && started !== undefined));
+  await answers(t, label, latest, 1);
 }
 
 function nextWindow(t) {
@@ -222,10 +266,11 @@ export const tests = {
     await volume('No further presentation is needed for normal music after failure', .76);
     await onPage(t, ['settings', 'audio'], () => t.page.locator(field('ambience')).check());
     await waitPlan(t, 'Environment retries in the same scene', { ambience: true });
-    await strike(13);
+    await load(t, 'The storm recording is ready after the retry', () => strike(13));
     await volume('The matching storm recording lowers the music during the crack', .76 * .55);
     await t.equal('One song plays through failure and retry', await t.page.evaluate(() => window.hologramContexts.at(-1)
       .recordings.filter(voice => voice.channels === 2 && voice.duration > 1).length), 1);
+    await wake(t);
     await click(t, 'exit');
     await closed(t, 'Crater Cove closes the shared audio graph', 1);
   },
@@ -350,7 +395,8 @@ export const tests = {
     await signal(t, 'First tap produces audio');
     await tune(t, 'skyline');
     await fieldJoins(t, 'Rain and touch recordings join the piano');
-    await t.until('All three recordings are ready', () => window.readyRecordings === 3, null, { timeout: 8000, hard: true });
+    await t.until('All three recordings are ready', () => window.recordingJourneys.filter(journey => journey.decoded).length === 3, null, { timeout: 8000, hard: true });
+    await answers(t, 'Every channel answers the first tap', 0, 3);
     await t.equal('Only the current scene and the interaction bank are requested', recordings.sort().join(),
       [reels.music.skyline.url, reels.ambience.skyline.url, reels.sounds.url].sort().join());
     await t.equal('Sound is on', await sound.getAttribute('aria-pressed'), 'true');
