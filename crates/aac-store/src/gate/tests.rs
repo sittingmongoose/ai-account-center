@@ -56,15 +56,6 @@ const WRITERS: &[Writer] = &[
         },
     },
     Writer {
-        name: "activity::ingest_scanner_messages",
-        prepare: ingest_cells,
-        write: |engine, _| {
-            activity::ingest_scanner_messages(engine, &usage_report("codex", None, true))?;
-            assert_eq!(activity::dump_messages(engine)?.len(), 1);
-            Ok(())
-        },
-    },
-    Writer {
         name: "activity::ingest_scanner_reports",
         prepare: nothing,
         write: |engine, _| {
@@ -79,6 +70,18 @@ const WRITERS: &[Writer] = &[
         write: |engine, _| {
             let pruned = activity::prune(engine, READ_AT + 400 * DAY, Some(90))?;
             assert_ne!(pruned["removedRows"], 0, "{pruned}");
+            Ok(())
+        },
+    },
+    Writer {
+        name: "activity::publish",
+        prepare: ingest_cells,
+        write: |engine, _| {
+            let mut read = usage_report("codex", None, true);
+            let bodies = std::mem::take(&mut read.messages);
+            let mut pending = activity::PendingMessages::new(&read)?;
+            pending.place(&bodies[0].key, &bodies[0].at)?;
+            assert_eq!(pending.publish(engine, 1, |window| Ok(bodies[window].to_vec()))?, [0]);
             Ok(())
         },
     },
