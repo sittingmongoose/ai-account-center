@@ -2,4 +2,3 @@
 inherits = "release"
 lto = "off"
 codegen-units = 16
-incremental = true

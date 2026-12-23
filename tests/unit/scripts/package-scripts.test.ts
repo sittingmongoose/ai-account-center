@@ -23,7 +23,15 @@ describe('package scripts', () => {
     };
     expect(Number(releaseCheck['codegen-units'])).toBeGreaterThan(Number(original.release['codegen-units']));
     const checkProfile = `--profile release-check --config ../../${cargoConfig}`;
-    for (const setting of ['opt-level', 'debug-assertions', 'overflow-checks', 'panic', 'package', 'build-override']) {
+    for (const setting of [
+      'opt-level',
+      'debug-assertions',
+      'overflow-checks',
+      'panic',
+      'package',
+      'build-override',
+      'incremental',
+    ]) {
       expect(releaseCheck).not.toHaveProperty(setting);
     }
     for (const [name, crate] of [
