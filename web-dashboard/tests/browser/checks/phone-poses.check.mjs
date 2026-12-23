@@ -14,6 +14,7 @@ const POSE = {
 	duoFolded: { name: 'duo-folded', w: 466, h: 678, safe: '0,84,34,0', duo: true },
 	duoFoldedSafari: { name: 'duo-folded-safari', w: 382, h: 580, safe: '0,0,0,0', duo: true },
 	duoFoldedTurned: { name: 'duo-folded-turned', w: 678, h: 466, safe: '0,84,34,0', duo: true },
+	duoFoldedTurnedLeft: { name: 'duo-folded-turned-left', w: 678, h: 466, safe: '0,0,34,84', duo: true },
 	duoOpenUpright: { name: 'duo-open-upright', w: 669, h: 869, safe: '0,0,34,0', duo: true },
 	duoOpenLandscape: { name: 'duo-open-landscape', w: 951, h: 669, safe: '0,84,34,0', duo: true },
 	iphoneShortLandscape: { name: 'iphone-short-landscape', w: 812, h: 375, safe: '0,50,21,50', duo: false },
@@ -822,12 +823,51 @@ export const tests = {
 		await t.shot('accounts-card-details', 'Accounts: a card tap opens Details');
 	},
 
+	async 'phone poses: no rail control lies in the corner iOS keeps for the camera of the folded Duo'(t) {
+		const reserved = [
+			{ p: POSE.duoFoldedTurned, corner: { x: 594, y: 384, r: 678, b: 466 }, otherEnd: (f) => f.first.y === 12 },
+			{ p: POSE.duoFoldedTurnedLeft, corner: { x: 0, y: 0, r: 84, b: 82 }, otherEnd: (f) => f.last.b === f.h - 34 },
+		];
+		const pages = ['home', 'analytics', 'accounts', 'status', 'scoreboard'];
+		for (const { p, corner, otherEnd } of reserved) for (const page of pages) {
+			await t.step(`${p.name} ${page}`, async () => {
+				const tag = `${p.name} ${page}`;
+				await poseContext(t, p);
+				await t.app.stub('/api/accounts/dashboard', homeAccounts());
+				await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+				await t.app.open({ page, query: `safe=${p.safe}` });
+				await t.until(`${tag}: the rail and its freshness line are drawn`, () => ['a', '.rail-fresh', 'button[aria-label="Account"]']
+					.every((sel) => document.querySelector(`.rail ${sel}`)?.getClientRects().length), null, { timeout: 45000, hard: true });
+				const f = await t.page.evaluate((corner) => {
+					const rail = document.querySelector('.rail');
+					const parts = [...rail.querySelectorAll('a, button, .rail-fresh')].filter((el) => el.getClientRects().length).map((el) => {
+						const r = el.getBoundingClientRect();
+						return { name: el.getAttribute('aria-label') ?? el.textContent.trim(), control: !el.matches('.rail-fresh'), x: r.left, y: r.top, r: r.right, b: r.bottom, w: r.width, h: r.height };
+					});
+					const controls = parts.filter((c) => c.control);
+					return {
+						h: innerHeight, side: document.documentElement.dataset.railSide, first: controls[0], last: controls.at(-1), count: controls.length,
+						onTheCamera: parts.filter((c) => c.x < corner.r && c.r > corner.x && c.y < corner.b && c.b > corner.y).map((c) => c.name),
+						smallest: Math.min(...controls.map((c) => Math.min(c.w, c.h))),
+						fits: rail.scrollHeight <= rail.clientHeight + 1,
+					};
+				}, corner);
+				const facts = JSON.stringify(f);
+				await t.equal(`${tag}: nothing of the rail lies in the camera's corner`, f.onTheCamera.join(', '), '');
+				await t.check(`${tag}: the five pages and the four buttons fit without scrolling`, f.count === 9 && f.fits, facts);
+				await t.check(`${tag}: every control keeps 38 pt or more`, f.smallest >= 38, facts);
+				await t.check(`${tag}: the rail still uses its free end`, otherEnd(f), facts);
+				if (page === 'home') await t.crop(`rail-camera-${p.name}`, '.rail', `${tag}: the rail beside the camera's corner`);
+			});
+		}
+	},
+
 	async 'phone poses: the rail shows the header freshness'(t) {
 		const states = [
 			{ name: 'live', data: () => homeAccounts(), header: /Updated/ },
 			{ name: 'unavailable', data: () => ({ ...homeAccounts(), updatedAt: 'unknown' }), header: /Account data unavailable/ },
 		];
-		const poses = [POSE.duoFolded, POSE.duoFoldedSafari, POSE.duoFoldedTurned, POSE.duoOpenLandscape, POSE.iphoneLandscape, POSE.iphoneShortLandscape, POSE.iphoneToolbarLandscape];
+		const poses = [POSE.duoFolded, POSE.duoFoldedSafari, POSE.duoFoldedTurned, POSE.duoFoldedTurnedLeft, POSE.duoOpenLandscape, POSE.iphoneLandscape, POSE.iphoneShortLandscape, POSE.iphoneToolbarLandscape];
 		for (const st of states) for (const p of poses) {
 			await t.step(`${p.name} ${st.name}`, async () => {
 				const tag = `${p.name} ${st.name}`;
