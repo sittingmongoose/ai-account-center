@@ -488,14 +488,7 @@ impl DirectoryClaim {
 
     /// Verify that this handle still names `directory` and remains its only delete-capable claim.
     pub fn check(&self, directory: &Path) -> io::Result<()> {
-        let private = open_dir(directory)?;
-        if let Err(error) = admit_owner_only(&private) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                format!("{error:?}"),
-            ));
-        }
-        drop(private);
+        drop(open_dir(directory)?);
         let observed = Self::acquire_handle(directory, false)?;
         if Self::identity(&self.0)? != Self::identity(&observed)? {
             return Err(io::Error::other("Writer directory changed"));
