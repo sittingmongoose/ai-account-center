@@ -5753,6 +5753,7 @@ mod machine_deadline_tests {
             })
         });
         set_probe(&produce, probe);
+        produce.machine_probe_concurrency.store(8, Ordering::SeqCst);
         let write_starts = Arc::new(AtomicU64::new(0));
         let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
         let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
@@ -5783,7 +5784,7 @@ mod machine_deadline_tests {
                 }
             }),
         );
-        let mut share_events = produce.machine_share_events.subscribe();
+        let share_events = produce.machine_share_events.subscribe();
         let pass = {
             let produce = Arc::clone(&produce);
             tokio::spawn(async move { produce.collect_machines_running().await })
@@ -6624,6 +6625,28 @@ mod pins_tests {
             .store(started + COLLECT_EVERY_MS, Ordering::SeqCst);
         produce.collect().await;
         assert_eq!(produce.background_collects.load(Ordering::SeqCst), 4);
+    }
+
+    async fn wait_for_message(mut cond: impl FnMut() -> bool, message: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while !cond() {
+            assert!(tokio::time::Instant::now() < deadline, "{message}");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn wait_for_share_writer(produce: &Arc<Produce>) {
+        wait_for_message(
+            || {
+                !produce
+                    .machine_share_queue
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .running
+            },
+            "the machine share writer did not finish",
+        )
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
