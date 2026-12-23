@@ -15,21 +15,23 @@ fn iso(at: u64) -> String {
     aac_store::usage::iso(at as i64)
 }
 
+const MODEL: &str = "gpt-5";
+
 fn cell(at: u64, session: &str, input: u64, events: u64) -> Value {
-    json!({"hour": iso(at / HOUR * HOUR), "sessionKey": session, "route": "", "modelRaw": "gpt-6",
+    json!({"hour": iso(at / HOUR * HOUR), "sessionKey": session, "route": "", "modelRaw": MODEL,
         "inputTokens": input, "outputTokens": events, "cacheCreationTokens": 0, "cacheReadTokens": 0,
         "events": events})
 }
 
 fn message(at: u64, key: u64, session: &str, input: u64) -> Value {
     json!({"at": iso(at), "key": format!("{key:016x}"), "sessionKey": session, "route": "",
-        "modelRaw": "gpt-6", "inputTokens": input, "outputTokens": 1, "cacheCreationTokens": 0,
+        "modelRaw": MODEL, "inputTokens": input, "outputTokens": 1, "cacheCreationTokens": 0,
         "cacheReadTokens": 0})
 }
 
 fn session(key: &str, first: u64, input: u64, events: u64) -> Value {
     json!({"sessionKey": key, "first": iso(first), "last": iso(AT + 10), "parts": [
-        {"route": "", "modelRaw": "gpt-6", "inputTokens": input, "outputTokens": events,
+        {"route": "", "modelRaw": MODEL, "inputTokens": input, "outputTokens": events,
          "cacheCreationTokens": 0, "cacheReadTokens": 0}]})
 }
 
@@ -43,7 +45,22 @@ fn records() -> Vec<Value> {
 }
 
 fn list(cells_of_the_day: &[Value], copies: &[Value]) -> (bool, Vec<Value>, Vec<Value>, String) {
+    list_with_prices(MODEL, None, cells_of_the_day, copies)
+}
+
+fn list_with_prices(
+    model: &str,
+    price_cache: Option<Value>,
+    cells_of_the_day: &[Value],
+    copies: &[Value],
+) -> (bool, Vec<Value>, Vec<Value>, String) {
     let home = tempfile::tempdir().expect("home");
+    if let Some(prices) = price_cache {
+        let path = home
+            .path()
+            .join(aac_views::pricing::models_dev::CACHE_FILE_NAME);
+        std::fs::write(path, prices.to_string()).expect("a price cache");
+    }
     let store = home.path().join("store");
     let engine = aac_store::ops::open_engine(store.to_str().expect("utf8"), None, None)
         .expect("open the store");
@@ -56,7 +73,9 @@ fn list(cells_of_the_day: &[Value], copies: &[Value]) -> (bool, Vec<Value>, Vec<
     let answer = aac_store::ops::call(
         &engine,
         "activityIngest",
-        &json!({"reports": [report]}).to_string(),
+        &json!({"reports": [report]})
+            .to_string()
+            .replace(MODEL, model),
     )
     .expect("ingest");
     assert_eq!(answer["accepted"], 1, "{answer}");
@@ -111,6 +130,27 @@ fn totals_that_equal_their_records_leave_an_empty_list() {
         summary.contains("Days 2025-08-01 to 2025-08-01"),
         "{summary}"
     );
+    assert!(
+        summary.contains("Models priced from the price cache: 0, from the built-in list: 1"),
+        "{summary}"
+    );
+}
+
+#[test]
+fn a_model_without_a_price_is_named_until_the_price_cache_lists_it() {
+    let model = "quite-unlisted-9";
+    let stand_in = format!("Model without a price, at the stand-in: {model}");
+    let cells = [cell(AT, FIRST, 73_346, 3)];
+    let (_, _, _, summary) = list_with_prices(model, None, &cells, &[]);
+    assert!(summary.contains(&stand_in), "{summary}");
+    let cache = json!({"version": 1, "fetchedAt": AT, "providers": {"openai": {"models": {
+        model: {"cost": {"input": 2, "output": 10, "cache_read": 0.1, "cache_write": 2.5}}}}}});
+    let (_, _, _, summary) = list_with_prices(model, Some(cache), &cells, &[]);
+    assert!(!summary.contains("at the stand-in"), "{summary}");
+    assert!(
+        summary.contains("Models priced from the price cache: 1, from the built-in list: 0"),
+        "{summary}"
+    );
 }
 
 #[test]
@@ -150,7 +190,10 @@ fn a_difference_without_a_cause_comes_first_and_ends_the_list_with_an_error() {
     assert!(!ended_well, "{summary}");
     assert_eq!(differences.len(), 2, "{differences:?}");
     assert_eq!(differences[0]["session"], unknown);
-    assert_eq!(causes(&differences[0])[0], "NO CAUSE FOUND");
+    assert_eq!(
+        causes(&differences[0])[0],
+        "NO CAUSE FOUND: the sum holds requests without a record"
+    );
     assert!(
         summary.contains("Differences without a cause: 1"),
         "{summary}"

@@ -3,9 +3,10 @@ mod causes;
 use crate::reimport::Pricer;
 use aac_store::activity::totals::{self, RecordNames, SourceDay};
 use aac_store::activity::{CellEv, MsgEv};
-use aac_store::collect::{self, Pricing as _, Rates};
+use aac_store::collect::{self, Pricing as _, PricingResolution, Rates};
 use aac_store::engine::{Engine, LogId, civil_from_days};
 use aac_store::{contract, ops};
+use aac_views::pricing::Source;
 use causes::{Amount, Cause, Counts, Explained, Group, Place, Request};
 use serde_json::{Value, json};
 use std::cmp::Reverse;
@@ -85,18 +86,32 @@ fn signed(value: u64) -> i64 {
 
 struct Prices<'a> {
     pricer: &'a Pricer,
-    known: HashMap<(String, String), Rates>,
+    known: BTreeMap<(String, String), PricingResolution>,
 }
 
 impl Prices<'_> {
-    fn rates(&mut self, route: &str, model: &str) -> Rates {
-        *self
-            .known
+    fn of(&mut self, route: &str, model: &str) -> &PricingResolution {
+        self.known
             .entry((route.to_owned(), model.to_owned()))
             .or_insert_with(|| {
                 let route = Some(route).filter(|route| !route.is_empty());
-                self.pricer.resolve(model, route).rates
+                self.pricer.resolve(model, route)
             })
+    }
+
+    fn rates(&mut self, route: &str, model: &str) -> Rates {
+        self.of(route, model).rates
+    }
+
+    fn sources(&self) -> BTreeMap<String, BTreeSet<String>> {
+        let mut sources: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for ((_, model), price) in &self.known {
+            sources
+                .entry(price.source.clone())
+                .or_default()
+                .insert(model.clone());
+        }
+        sources
     }
 }
 
@@ -210,6 +225,7 @@ struct Report {
     twins: BTreeMap<String, usize>,
     readings: BTreeMap<String, LaterReadings>,
     marked_rows: BTreeMap<String, usize>,
+    prices: BTreeMap<String, BTreeSet<String>>,
 }
 
 struct Comparison<'a> {
@@ -404,7 +420,7 @@ fn compare_days(
         refusals: &refusals,
         prices: Prices {
             pricer,
-            known: HashMap::new(),
+            known: BTreeMap::new(),
         },
         report: Report::default(),
     };
@@ -441,6 +457,7 @@ fn compare_days(
             .sum();
         comparison.session(&tool, &session.k).listed = signed(tokens);
     }
+    comparison.report.prices = comparison.prices.sources();
     Ok(comparison.report)
 }
 
@@ -523,6 +540,16 @@ impl Report {
         }
         let without = self.lines.values().filter(|line| line.stops()).count();
         writeln!(text, "Differences without a cause: {without}")?;
+        let priced = |source: Source| self.prices.get(source.as_str());
+        writeln!(
+            text,
+            "Models priced from the price cache: {}, from the built-in list: {}",
+            priced(Source::ModelsDev).map_or(0, BTreeSet::len),
+            priced(Source::Builtin).map_or(0, BTreeSet::len),
+        )?;
+        for model in priced(Source::Fallback).into_iter().flatten() {
+            writeln!(text, "Model without a price, at the stand-in: {model}")?;
+        }
         for (tool, line) in &tools {
             writeln!(
                 text,
