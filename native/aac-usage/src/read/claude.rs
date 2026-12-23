@@ -794,6 +794,7 @@ pub fn collect(
         parse_line,
         Some(flush),
         &others,
+        None,
     );
     "ok"
 }

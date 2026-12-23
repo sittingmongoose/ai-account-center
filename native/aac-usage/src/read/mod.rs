@@ -1911,6 +1911,7 @@ pub fn scan_kind_files(
     parse: Parse,
     flush: Option<Flush>,
     other_dirs: &[PathBuf],
+    codex_cache: Option<&mut crate::scan_index::CodexLogs>,
 ) -> bool {
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut cap = collector::FileCap::default();
@@ -1948,7 +1949,7 @@ pub fn scan_kind_files(
         return claude::scan_groups(collector, paths, parse, flush);
     }
     if kind == "codex" {
-        return scan_codex_groups(collector, &paths, parse, flush);
+        return scan_codex_groups_cached(collector, &paths, parse, flush, codex_cache);
     }
     let mut seen: HashSet<Option<(u64, String, String)>> = HashSet::new();
     let mut distinct = Vec::new();
@@ -2361,8 +2362,44 @@ fn rank_codex_groups(
 }
 
 fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
+    scan_codex_groups_cached(collector, paths, parse, flush, None)
+}
+
+fn scan_codex_groups_cached(
+    collector: &mut Collector,
+    paths: &[PathBuf],
+    parse: Parse,
+    flush: Option<Flush>,
+    cache: Option<&mut crate::scan_index::CodexLogs>,
+) -> bool {
     let deadline = collector.deadline();
-    let peek = |path: &Path| codex::grouping_header(path, Some(deadline));
+    let cache = std::cell::RefCell::new(cache);
+    let peek = |path: &Path| -> codex::GroupingPeek {
+        let hit = {
+            let guard = cache.borrow();
+            guard.as_deref().and_then(|logs| logs.lookup(path))
+        };
+        if let Some(hit) = hit {
+            return (
+                codex::SessionPeek::Found(hit.session),
+                Some(codex::HeaderBinding {
+                    identity: hit.identity,
+                    size: hit.size,
+                    change_stamp: Some(hit.changed),
+                    settled_change_stamp: Some(hit.changed),
+                }),
+            );
+        }
+        let result = codex::grouping_header(path, Some(deadline));
+        if let (codex::SessionPeek::Found(session), Some(binding)) = &result
+            && let Some(changed) = binding.change_stamp
+            && let Ok(mut guard) = cache.try_borrow_mut()
+            && let Some(logs) = guard.as_deref_mut()
+        {
+            logs.record(path, binding.identity, binding.size, changed, session);
+        }
+        result
+    };
     scan_codex_groups_with(collector, paths, parse, flush, &peek, &content_length)
 }
 

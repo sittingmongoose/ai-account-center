@@ -46,6 +46,8 @@ pub enum SessionPeek {
 
 pub(super) struct HeaderBinding {
     pub identity: (u64, u64),
+    pub size: u64,
+    pub change_stamp: Option<i128>,
     pub settled_change_stamp: Option<i128>,
 }
 
@@ -197,11 +199,14 @@ pub(super) fn grouping_header(path: &Path, deadline: Option<Instant>) -> Groupin
     };
     let binding = file.metadata().ok().and_then(|meta| {
         let identity = fsx::opened_identity(&file, &meta)?;
-        let settled_change_stamp = fsx::opened_change_time_ns(&file, &meta).filter(|stamp| {
+        let change_stamp = fsx::opened_change_time_ns(&file, &meta);
+        let settled_change_stamp = change_stamp.filter(|stamp| {
             crate::clock::now_unix_ns().is_some_and(|now| now.saturating_sub(*stamp) >= BIND_SETTLE_NS)
         });
         Some(HeaderBinding {
             identity,
+            size: meta.len(),
+            change_stamp,
             settled_change_stamp,
         })
     });
@@ -949,6 +954,7 @@ pub fn collect(
     extra: &[PathBuf],
     experiments: &[PathBuf],
     instances: &[T3Instance],
+    index: Option<&Path>,
 ) -> &'static str {
     let mut plan = discover::codex_roots(home, env, extra, instances, collector.deadline());
     if let Some((read, total)) = plan.limit {
@@ -975,6 +981,17 @@ pub fn collect(
     }
     let accept =
         |name: &str| name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"));
-    super::scan_kind_files(collector, "codex", &dirs, &accept, parse_line, None, &others);
+    let mut logs = crate::scan_index::CodexLogs::load(index, home);
+    super::scan_kind_files(
+        collector,
+        "codex",
+        &dirs,
+        &accept,
+        parse_line,
+        None,
+        &others,
+        Some(&mut logs),
+    );
+    logs.save();
     "ok"
 }

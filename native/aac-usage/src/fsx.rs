@@ -242,6 +242,34 @@ pub fn windows_change_time(file: &std::fs::File) -> Option<i64> {
     }
 }
 
+#[cfg(windows)]
+pub fn directory_identity_and_change(path: &Path) -> Option<((u64, u64), i128)> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_NO_RECALL, FILE_READ_ATTRIBUTES,
+    };
+    if avoided(path) {
+        return None;
+    }
+    let file = std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_NO_RECALL)
+        .open(path)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    let identity = opened_identity(&file, &meta)?;
+    let ticks = windows_change_time(&file)?;
+    if ticks <= 0 {
+        return None;
+    }
+    Some((identity, i128::from(ticks) * 100 - 11_644_473_600_000_000_000))
+}
+
+#[cfg(not(any(unix, windows)))]
+pub fn directory_identity_and_change(_path: &Path) -> Option<((u64, u64), i128)> {
+    None
+}
+
 pub fn read_regular(path: &Path, limit: u64) -> Option<Vec<u8>> {
     use std::io::Read;
     let file = open_regular(path).ok()?;
