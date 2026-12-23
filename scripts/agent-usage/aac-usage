@@ -761,8 +761,6 @@ def _link_walk(path, root=None):
         if root is not None and parent == root:
             return
         current = parent
-        if root is None and not current.exists() and not current.is_symlink():
-            return
 
 
 def _check_link_path(path, root=None):

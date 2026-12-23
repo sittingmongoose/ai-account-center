@@ -1669,6 +1669,73 @@ fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn rootless_install_block_refuses_linked_folder_above_missing_middle() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-ar43-rootless-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let native_elsewhere = root.path().join("native-elsewhere");
+    std::fs::create_dir_all(&native_elsewhere).expect("valid offline reader fixture");
+    let native_linked = root.path().join("native-linked");
+    std::os::unix::fs::symlink(&native_elsewhere, &native_linked)
+        .expect("valid offline reader fixture");
+    let error = aac_snapshot::reader::rules::install_block(
+        &native_linked.join("missing/rules.md"),
+        "new rules\n",
+        None,
+    )
+    .expect_err("linked folder above a missing middle is refused without a root");
+    assert!(error.contains("is a link"), "{error}");
+    assert!(!native_elsewhere.join("missing").exists(), "{error}");
+    let native_plain = root.path().join("native-plain/missing/rules.md");
+    assert_eq!(
+        aac_snapshot::reader::rules::install_block(&native_plain, "new rules\n", None)
+            .expect("valid rootless path updates"),
+        "updated"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&native_plain).expect("valid offline reader fixture"),
+        format!("{RULES_BEGIN}\nnew rules\n{RULES_END}\n")
+    );
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let portable_elsewhere = root.path().join("portable-elsewhere");
+    std::fs::create_dir_all(&portable_elsewhere).expect("valid offline reader fixture");
+    let portable_linked = root.path().join("portable-linked");
+    std::os::unix::fs::symlink(&portable_elsewhere, &portable_linked)
+        .expect("valid offline reader fixture");
+    let script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\ntry:\n print(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3],None,None))\nexcept ValueError as e:\n print('error:'+str(e))\n";
+    let run = |path: &std::path::Path| {
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg("-c")
+            .arg(script)
+            .arg(&reader)
+            .arg(path)
+            .arg("new rules\n")
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    let portable_out = run(&portable_linked.join("missing/rules.md"));
+    assert!(portable_out.starts_with("error:"), "{portable_out}");
+    assert!(portable_out.contains("is a link"), "{portable_out}");
+    assert!(
+        !portable_elsewhere.join("missing").exists(),
+        "{portable_out}"
+    );
+    let portable_plain = root.path().join("portable-plain/missing/rules.md");
+    assert_eq!(run(&portable_plain), "updated");
+    assert_eq!(
+        std::fs::read_to_string(&portable_plain).expect("valid offline reader fixture"),
+        format!("{RULES_BEGIN}\nnew rules\n{RULES_END}\n")
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
