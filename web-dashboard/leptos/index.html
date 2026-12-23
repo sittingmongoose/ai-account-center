@@ -139,11 +139,7 @@
         await saved?.body.cancel();
         return !!saved;
       };
-      const keepScenes = async (modules, opened) => {
-        const workers = navigator.serviceWorker;
-        if (!workers) return;
-        if (opened) localStorage.setItem('aac-keeps-scenes', '1');
-        if (!localStorage.getItem('aac-keeps-scenes')) return;
+      const storeScenes = async (modules, workers) => {
         const registration = await workers.ready;
         if (!workers.controller) await new Promise(ready => workers.addEventListener('controllerchange', ready, { once: true }));
         const recordings = JSON.parse(document.querySelector('meta[name="aac-landscape-recordings"]').content);
@@ -155,6 +151,15 @@
           await response.arrayBuffer();
           if (!await isStored(path)) return localStorage.removeItem('aac-keeps-scenes');
         }
+      };
+      let storing = null;
+      const keepScenes = async (modules, opened) => {
+        const workers = navigator.serviceWorker;
+        if (!workers) return;
+        if (opened) localStorage.setItem('aac-keeps-scenes', '1');
+        if (!localStorage.getItem('aac-keeps-scenes')) return;
+        storing ??= storeScenes(modules, workers).finally(() => { storing = null; });
+        await storing;
       };
       const cachedModules = cache => {
         const ready = new Map(), building = new Set();
@@ -207,13 +212,13 @@
         return load;
       };
       const sceneFile = async address => {
-        const served = await fetch(address).catch(() => null);
-        if (served?.ok) return served;
-        const saved = await caches.match(address);
-        if (!saved) return;
-        const digest = await crypto.subtle.digest('SHA-256', await saved.clone().arrayBuffer());
-        const hash = Array.from(new Uint8Array(digest, 0, 6), byte => byte.toString(16).padStart(2, '0')).join('');
-        if (address.includes(`/pkg/${hash}/`)) return saved;
+        for (const source of [() => caches.match(address), () => fetch(address)]) {
+          const bytes = await source().then(file => file?.ok ? file.arrayBuffer() : null).catch(() => null);
+          if (!bytes) continue;
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes), 0, 6);
+          const hash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+          if (address.includes(`/pkg/${hash}/`)) return new Response(bytes);
+        }
       };
       const retainedStyle = async (cache, address) => {
         const response = await cache.match(address);
@@ -246,12 +251,13 @@
             const js = await cache.match(pkg + '/aac_web.js');
             const wasm = await cache.match(url.href);
             if (!js?.ok || !wasm?.ok || /text\/html/i.test(js.headers.get('content-type') ?? '')) continue;
-            let css, assets = [], required = [];
+            let css, release = '', assets = [], required = [];
             for (const key of keys) {
               const page = await cache.match(key);
               if (!/text\/html/i.test(page?.headers.get('content-type') ?? '')) continue;
               const html = await page.text();
               if (!html.includes(pkg + '/aac_web.js')) continue;
+              release = html;
               required = html.includes('aacLoadLandscapes') ? ['hologram', 'detector', 'landscapes', 'scenery', 'acoustics']
                 : html.includes('aacLoadHologram') ? ['hologram', 'detector'] : [];
               const href = /href=["'](\/app\/app\.css\?v=[a-f0-9]{12})["']/.exec(html)?.[1];
@@ -262,7 +268,9 @@
               }
             }
             css ??= paths.find(path => path.origin === location.origin && path.pathname === '/app/app.css' && /^\?v=[a-f0-9]{12}$/.test(path.search))?.href;
-            if (!css || (!assets.length && pkg === current) || assets.length !== required.length) continue;
+            const complete = assets.length === required.length &&
+              required.every(name => assets.some(path => path.endsWith(`/${name}.mjs`)));
+            if (!css || (!assets.length && pkg === current) || !complete) continue;
             try {
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
               const modules = cachedModules({ match: address =>
@@ -274,7 +282,10 @@
                 retained.add(address);
               }
               const preload = document.querySelector('link[rel="modulepreload"]');
-              if (preload) preload.href = pkg + '/aac_web.js';
+              preload.href = pkg + '/aac_web.js';
+              preload.dataset.aacPage = /data-aac-page="([a-f0-9]{12})"/.exec(release)?.[1] ?? '';
+              document.querySelector('meta[name="aac-landscape-recordings"]').content =
+                /name="aac-landscape-recordings" content='([^']*)'/.exec(release)?.[1] ?? '[]';
               const runtime = await modules(pkg + '/aac_web.js');
               const { default: init } = runtime;
               glue = runtime;
