@@ -56,9 +56,7 @@ struct LandscapeEncoder {
     private let body: UnsafeBufferPointer<UInt32>
     private var planar: LandscapeTextureBinding?
     private var offset = 4
-    private let passFences = LandscapeK5.launch.passFences
     private var nativeResolve = false
-    private(set) var dependencies: LandscapeFences?
     private var antialias = false
     #if LANDSCAPE_LAB
     private static let resolveReflection = ProcessInfo.processInfo.environment["LANDSCAPE_MIRROR_AA"] != "0"
@@ -122,11 +120,8 @@ struct LandscapeEncoder {
         culling = nil
         bound = LandscapeTableShadow()
         encoder.label = label
-        var waits: MTLStages = nativeResolve ? [] : .fragment
-        if !passFences || flight.awaitsTransfers { waits.insert(.blit) }
-        if !waits.isEmpty {
-            encoder.barrier(afterQueueStages: waits, beforeStages: [.vertex, .fragment], visibilityOptions: .device)
-        }
+        encoder.barrier(afterQueueStages: nativeResolve ? .blit : [.blit, .fragment], beforeStages: [.vertex, .fragment],
+                        visibilityOptions: .device)
         encoder.setArgumentTable(table, stages: [.vertex, .fragment])
         return encoder
     }
@@ -134,7 +129,6 @@ struct LandscapeEncoder {
     mutating func encode(_ input: LandscapeFrame, preserveDepth: Bool,
                          timestamps: (any MTL4CounterHeap)?) throws -> LandscapeSurface {
         nativeResolve = input.resolve == .native
-        dependencies = nativeResolve && passFences ? slot.fences : nil
         let target = try slot.target(flight, width: input.width, height: input.height, pass: .scene, preserveDepth: preserveDepth)
         try data.attach(to: flight)
         flight.residency.addAllocation(packet)
@@ -182,9 +176,6 @@ struct LandscapeEncoder {
             let reflection = try begin(image, label: "Water reflections", antialias: input.antialias)
             #endif
             defer { reflection.endEncoding() }
-            if let dependencies, includesLight {
-                reflection.waitForFence(dependencies.auxiliary, beforeEncoderStages: .fragment)
-            }
             try pass(reflection, region: SIMD4(0, Int32(image.height), 0, 0), width: image.width, kind: 1)
             endAuxiliary(reflection)
             planar = LandscapeTextureBinding(texture: image.color, sampler: mirrorSampler)
@@ -213,9 +204,6 @@ struct LandscapeEncoder {
                 let trialEncoder = try begin(target, label: "Measure scene", preserveDepth: preserveDepth)
                 do {
                     defer { trialEncoder.endEncoding() }
-                    if let dependencies, includesLight || includesMirror || stormPass {
-                        trialEncoder.waitForFence(dependencies.auxiliary, beforeEncoderStages: .fragment)
-                    }
                     for region in input.regions {
                         try pass(trialEncoder, region: region, width: input.width, kind: 0)
                     }
@@ -235,19 +223,12 @@ struct LandscapeEncoder {
         #endif
         let encoder = try begin(target, label: "Calibrated landscape", antialias: input.antialias, preserveDepth: preserveDepth)
         defer { encoder.endEncoding() }
-        if let dependencies, includesLight || includesMirror || stormPass {
-            encoder.waitForFence(dependencies.auxiliary, beforeEncoderStages: .fragment)
-        }
         for region in input.regions {
             try pass(encoder, region: region, width: input.width, kind: 0)
         }
         guard offset == body.count else { throw LandscapeFailure.command }
-        if let dependencies {
-            encoder.updateFence(dependencies.main, afterEncoderStages: .fragment)
-        } else {
-            encoder.barrier(afterStages: .fragment, beforeQueueStages: nativeResolve ? [.fragment, .dispatch] : .all,
-                            visibilityOptions: .device)
-        }
+        encoder.barrier(afterStages: .fragment, beforeQueueStages: nativeResolve ? [.fragment, .dispatch] : .all,
+                        visibilityOptions: .device)
         return target
     }
 
@@ -282,11 +263,7 @@ struct LandscapeEncoder {
     }
 
     private func endAuxiliary(_ encoder: any MTL4RenderCommandEncoder) {
-        if let dependencies {
-            encoder.updateFence(dependencies.auxiliary, afterEncoderStages: .fragment)
-        } else {
-            encoder.barrier(afterStages: .fragment, beforeQueueStages: .fragment, visibilityOptions: .device)
-        }
+        encoder.barrier(afterStages: .fragment, beforeQueueStages: .fragment, visibilityOptions: .device)
     }
 
     private func validate(_ region: SIMD4<Int32>, width: Int, kind: UInt32) throws {

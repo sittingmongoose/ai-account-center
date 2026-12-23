@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
+import {readdirSync, readFileSync} from 'node:fs';
 import { paneContactTaps } from '../hologram/pane-shadows.js';
 
 const metal=name=>readFileSync(new URL('../../ios-app/AAC/Metal/Landscape'+name+'.swift',import.meta.url),'utf8');
@@ -9,7 +9,7 @@ const begin=encoder.slice(encoder.indexOf('func begin('),encoder.indexOf('func e
 const water=encoder.slice(encoder.indexOf('if includesMirror {'),encoder.indexOf('} else if stormPass'));
 const scene=encoder.slice(encoder.indexOf('if let timestamps'),encoder.indexOf('private mutating func storm'));
 const storm=encoder.slice(encoder.indexOf('private mutating func storm'),encoder.indexOf('private func validate'));
-const attachments=frame.slice(frame.indexOf('func pass(antialias'),frame.indexOf('struct LandscapeFences'));
+const attachments=frame.slice(frame.indexOf('func pass(antialias'),frame.indexOf('final class LandscapeSlot {'));
 
 test('Reflected geometry can use the renderer sample count on a memoryless auxiliary surface',()=>{
   const guard=frame.match(/if ([^\n]+) \{\s*descriptor.textureType = \.type2DMultisample/)[1];
@@ -42,7 +42,7 @@ test('Water and storm targets request distinct sample counts even when dimension
 });
 
 test('Depth stays in tile memory unless a pass preserves it, and the stored depth is made once and resident only when used',()=>{
-  const surface=frame.slice(frame.indexOf('final class LandscapeSurface'),frame.indexOf('struct LandscapeFences'));
+  const surface=frame.slice(frame.indexOf('final class LandscapeSurface'),frame.indexOf('final class LandscapeSlot {'));
   const target=frame.slice(frame.indexOf('func target('),frame.length);
   const renderer=metal('Renderer');
   assert.match(surface,/descriptor\.pixelFormat = \.depth32Float\s*descriptor\.usage = \.renderTarget\s*descriptor\.storageMode = \.memoryless\s*guard let depth = device\.makeTexture/);
@@ -56,34 +56,24 @@ test('Depth stays in tile memory unless a pass preserves it, and the stored dept
   assert.doesNotMatch(renderer,/depth: surface\.depth[,)]/);
 });
 
-test('Pass fences always exist and only the opted-in trial narrows queue transfer waits to the transfer window',()=>{
-  const flights=readFileSync(new URL('../../ios-app/AAC/Metal/MetalFlights.swift',import.meta.url),'utf8');
-  const maps=readFileSync(new URL('../../ios-app/AAC/Metal/MetalMaps.swift',import.meta.url),'utf8');
-  const data=metal('Data');
-  assert.match(frame,/let fences: LandscapeFences\n/);
-  assert.match(frame,/guard let fences = LandscapeFences\(device: device\) else \{ throw LandscapeFailure\.command \}\s*self\.fences = fences/);
-  assert.doesNotMatch(frame,/LANDSCAPE_PASS_FENCES/);
-  assert.match(encoder,/private let passFences = LandscapeK5\.launch\.passFences/);
+test('Barriers alone order the passes, and every drawing pass waits for the uploads before it',()=>{
+  const folder=new URL('../../ios-app/AAC/Metal/',import.meta.url);
+  for(const name of readdirSync(folder).filter(name=>name.endsWith('.swift'))){
+    assert.doesNotMatch(readFileSync(new URL(name,folder),'utf8'),/MTLFence|waitForFence|updateFence/,name);
+  }
   assert.match(frame,/protocol LandscapeTarget:[^}]+\}[\s\S]*?func pass\(antialias: Bool, preserveDepth: Bool\) throws -> MTL4RenderPassDescriptor\n\}/);
-  assert.match(begin,/var waits: MTLStages = nativeResolve \? \[\] : \.fragment\s*if !passFences \|\| flight\.awaitsTransfers \{ waits\.insert\(\.blit\) \}\s*if !waits\.isEmpty \{\s*encoder\.barrier\(afterQueueStages: waits, beforeStages: \[\.vertex, \.fragment\], visibilityOptions: \.device\)\s*\}/);
+  assert.match(begin,/encoder\.barrier\(afterQueueStages: nativeResolve \? \.blit : \[\.blit, \.fragment\], beforeStages: \[\.vertex, \.fragment\],\s*visibilityOptions: \.device\)/);
   assert.equal(encoder.split('afterQueueStages:').length,2);
-  assert.match(flights,/var awaitsTransfers: Bool \{ transfers \|\| followsTransfers \}/);
-  assert.match(flights,/let recording = slots\.contains \{ \$0\.recording != nil \}[\s\S]*followsTransfers: transferFlights > 0 \|\| recording\)/);
-  assert.match(flights,/if flight\.transfers \{\s*transferFlights = Self\.capacity - 1\s*\} else if flight\.followsTransfers, transferFlights > 0 \{\s*transferFlights -= 1\s*\}/);
-  const abort=flights.slice(flights.indexOf('func abort(_ flight: MetalFlight)'),flights.indexOf('func submit('));
-  assert.doesNotMatch(abort,/transferFlights/);
-  assert.match(data,/if try maps\.generate\(commandBuffer: flight\.commandBuffer, residency: flight\.residency, retain: flight\.keep\) \{\s*flight\.recordTransfers\(\)\s*\}/);
-  assert.match(maps,/guard !pending\.isEmpty else \{ return false \}[\s\S]*pending\.removeAll\(keepingCapacity: true\)\s*return !items\.isEmpty/);
 });
 
 test('Scene depth preservation and the fragment dependency remain independent of water',()=>{
   assert.match(scene,/preserveDepth: preserveDepth/);
   assert.match(scene,/input\.antialias/);
   const post=encoder.slice(encoder.indexOf('private func endAuxiliary'),encoder.indexOf('private func validate'));
-  assert.match(encoder,/nativeResolve = input\.resolve == \.native\s+dependencies = nativeResolve && passFences \? slot\.fences : nil/);
+  assert.match(encoder,/nativeResolve = input\.resolve == \.native\n/);
   assert.match(water,/try pass\(reflection,[^\n]+kind: 1\)\s+endAuxiliary\(reflection\)\s+planar = LandscapeTextureBinding\(texture: image\.color, sampler: mirrorSampler\)/);
-  assert.match(post,/if let dependencies \{\s*encoder\.updateFence\(dependencies\.auxiliary, afterEncoderStages: \.fragment\)\s*\} else \{\s*encoder\.barrier\(afterStages: \.fragment, beforeQueueStages: \.fragment, visibilityOptions: \.device\)\s*\}/);
-  assert.match(scene,/if let dependencies, includesLight \|\| includesMirror \|\| stormPass \{\s*encoder\.waitForFence\(dependencies\.auxiliary, beforeEncoderStages: \.fragment\)\s*\}\s*for region in input\.regions/);
+  assert.match(post,/\{\s*encoder\.barrier\(afterStages: \.fragment, beforeQueueStages: \.fragment, visibilityOptions: \.device\)\s*\}/);
+  assert.match(scene,/for region in input\.regions \{[^}]+kind: 0\)\s*\}\s*guard offset == body\.count[^\n]+\s*encoder\.barrier\(afterStages: \.fragment, beforeQueueStages: nativeResolve \? \[\.fragment, \.dispatch\] : \.all,\s*visibilityOptions: \.device\)/);
   assert.match(storm,/endAuxiliary\(encoder\)\s+planar = LandscapeTextureBinding\(texture: image\.color, sampler: mirrorSampler\)/);
   assert.match(water,/planar = LandscapeTextureBinding\(texture: image\.color/);
   assert.doesNotMatch(water,/preserveDepth: true/);

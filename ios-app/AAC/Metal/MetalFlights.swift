@@ -238,28 +238,18 @@ nonisolated final class MetalFlight {
     let slot: Int
     let commandBuffer: any MTL4CommandBuffer
     let residency: any MTLResidencySet
-    fileprivate let followsTransfers: Bool
-    fileprivate private(set) var transfers = false
     fileprivate var retained: [Any] = []
 
-    var awaitsTransfers: Bool { transfers || followsTransfers }
-
-    fileprivate init(began: Double, slot: Int, commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet,
-                     followsTransfers: Bool) {
+    fileprivate init(began: Double, slot: Int, commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet) {
         self.began = began
         serial = Self.serials.wrappingAdd(1, ordering: .relaxed).newValue
         self.slot = slot
         self.commandBuffer = commandBuffer
         self.residency = residency
-        self.followsTransfers = followsTransfers
     }
 
     func keep(_ object: Any) {
         retained.append(object)
-    }
-
-    func recordTransfers() {
-        transfers = true
     }
 }
 
@@ -297,7 +287,6 @@ nonisolated final class MetalFlights {
     private let handover: DrawableHandover
     private var layerResidency: (any MTLResidencySet)?
     private var slots: [Slot]
-    private var transferFlights = 0
     let metrics: MetalFlightMetrics
 
     convenience init(device: any MTLDevice, metrics: MetalFlightMetrics? = nil) throws {
@@ -341,12 +330,10 @@ nonisolated final class MetalFlights {
             slots[index].commandBuffer = buffer
             slots[index].stale = false
         }
-        let recording = slots.contains { $0.recording != nil }
         let slot = slots[index]
         slot.allocator.reset()
         slot.commandBuffer.beginCommandBuffer(allocator: slot.allocator)
-        let flight = MetalFlight(began: start, slot: index, commandBuffer: slot.commandBuffer, residency: slot.residency,
-                                 followsTransfers: transferFlights > 0 || recording)
+        let flight = MetalFlight(began: start, slot: index, commandBuffer: slot.commandBuffer, residency: slot.residency)
         slots[index].recording = flight
         return flight
     }
@@ -393,11 +380,6 @@ nonisolated final class MetalFlights {
         flight.commandBuffer.useResidencySet(flight.residency)
         flight.commandBuffer.endCommandBuffer()
         slots[index].recording = nil
-        if flight.transfers {
-            transferFlights = Self.capacity - 1
-        } else if flight.followsTransfers, transferFlights > 0 {
-            transferFlights -= 1
-        }
         let lifetime = Lifetime(queue: queue, slot: slots[index], retained: flight.retained)
         flight.retained = []
         let options = MTL4CommitOptions()

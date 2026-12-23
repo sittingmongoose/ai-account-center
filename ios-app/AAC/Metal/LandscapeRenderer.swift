@@ -445,7 +445,7 @@ final class LandscapeRenderer {
                               cinematic: cinematic, effects: input.effects, quality: input.quality, brightness: brightness, contact: contact,
                               jitter: history ? jitter ?? .zero : .zero, bend: encoder.bend, joined: input.joined, volume: encoder.volume,
                               outgoing: outgoing, remaining: remaining, defocus: defocus.isFinite ? defocus : 0,
-                              dependencies: encoder.dependencies, paneShadow: paneShadow)
+                              paneShadow: paneShadow)
             mixedSlot = remaining > 0 && outgoing != nil ? flight.slot : nil
             if remaining < 0 {
                 outgoing = MetalFinish.Exposure(image: surface.color, regions: input.regions, outputHeight: input.outputHeight)

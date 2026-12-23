@@ -223,23 +223,7 @@ final class LandscapeShadowMap: LandscapeTarget {
     }
 }
 
-struct LandscapeFences {
-    let auxiliary: any MTLFence
-    let main: any MTLFence
-    let finish: any MTLFence
-
-    init?(device: any MTLDevice) {
-        guard let auxiliary = device.makeFence(), let main = device.makeFence(), let finish = device.makeFence() else {
-            return nil
-        }
-        self.auxiliary = auxiliary
-        self.main = main
-        self.finish = finish
-    }
-}
-
 final class LandscapeSlot {
-    let fences: LandscapeFences
     let table: any MTL4ArgumentTable
     private let device: any MTLDevice
     private var constants: (any MTLBuffer)?
@@ -254,8 +238,6 @@ final class LandscapeSlot {
     init(device: any MTLDevice, samples: Int = 1) throws {
         self.samples = samples
         self.device = device
-        guard let fences = LandscapeFences(device: device) else { throw LandscapeFailure.command }
-        self.fences = fences
         let descriptor = MTL4ArgumentTableDescriptor()
         descriptor.maxBufferBindCount = Self.bufferBindings
         descriptor.maxTextureBindCount = Self.textureBindings

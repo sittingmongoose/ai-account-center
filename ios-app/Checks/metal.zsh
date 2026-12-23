@@ -50,7 +50,7 @@ prepare_scenery() {
 }
 
 build_engine() {
-  local engine=("$src"/Metal/*.swift "$src"/LandscapeK5.swift(N) "$src/Tracking.swift")
+  local engine=("$src"/Metal/*.swift "$src/Tracking.swift")
   xcrun -sdk macosx clang++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -target "$target" \
     -c "$src/Metal/aac_kernel.cpp" -o "$work/aac_kernel.o"
   "$swift[@]" -enable-testing -module-name LandscapeEngine -emit-module -emit-module-path "$work/LandscapeEngine.swiftmodule" \
