@@ -177,7 +177,8 @@ async function videoFixture(t, bytes) {
     const output = document.querySelector('.hx [data-ui="stats"]');
     new MutationObserver(() => window.fixtureStats.push(output.textContent)).observe(output, { childList: true });
     navigator.mediaDevices.getUserMedia = async options => {
-      if (options.video?.facingMode?.exact !== 'user' || options.audio) throw new Error('Unexpected camera options');
+      if (!options.video || options.audio) throw new Error('Unexpected camera options');
+      if (options.video.facingMode?.exact) throw new OverconstrainedError('facingMode', '');
       const stream = camera.captureStream(20);
       const [track] = stream.getTracks();
       window.fixtureTracks.push(track);

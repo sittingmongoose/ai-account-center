@@ -233,7 +233,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		if (signal.aborted) return;
 		const camera = await navigator.mediaDevices.getUserMedia({
 			audio: false,
-			video: { facingMode: { exact: 'user' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
+			video: { facingMode: { ideal: 'user' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
 		});
 		if (signal.aborted) {
 			camera.getTracks().forEach(item => item.stop());

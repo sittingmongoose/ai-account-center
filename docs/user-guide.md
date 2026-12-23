@@ -73,10 +73,10 @@ browser with WebGL 2, and nothing of it loads before the first opening.
   use the arrow buttons. Close-up moves to the selected object. Full page (Home) and
   Filters & page (Analytics) lead to the normal page; Return to 3D in the header leads back.
 - **Looking around.** Flick sideways to spin the scene. Hold, then drag to look around it.
-- **Head tracking.** Track follows your head with the front camera, so the scene keeps its place
-  behind the glass while you move. It needs HTTPS or localhost, and your permission. The pictures
-  stay on the device. On a computer, first enter the width of the view and your distance to it under
-  Recalibrate > Flat screen webcam calibration.
+- **Head tracking.** Track follows your head with the front camera, or with the webcam of a computer,
+  so the scene keeps its place behind the glass while you move. It needs HTTPS or localhost, and your
+  permission. The pictures stay on the device. On a computer, first enter the width of the view and
+  your distance to it under Recalibrate > Flat screen webcam calibration.
 - **Sound** starts muted. Recalibrate > Sound has separate switches for music, environment and
   interactions.
 - **Motion.** Live FX keeps the scene moving, Intro FX plays only the opening and FX off stops the

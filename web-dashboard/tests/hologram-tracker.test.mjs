@@ -108,7 +108,13 @@ function face({ x = 0, y = 0, z = 0, yaw = 0, roll = 0, distance = 380 } = {}) {
 	return [{ keypoints }];
 }
 
-function rig(t, distanceMm) {
+function chosenFacing(cameras, { exact, ideal }) {
+	const allowed = cameras.filter(facing => exact === undefined || facing === exact);
+	if (!allowed.length) throw Object.assign(new Error(), { name: 'OverconstrainedError', constraint: 'facingMode' });
+	return allowed.find(facing => facing === ideal) ?? allowed[0];
+}
+
+function rig(t, distanceMm, cameras = ['user']) {
 	const poses = [];
 	const errors = [];
 	const statuses = [];
@@ -116,6 +122,8 @@ function rig(t, distanceMm) {
 	let now = 0;
 	let pending;
 	let result;
+	let facing;
+	let opened = 0;
 	let stopped = 0;
 	let disposed = 0;
 	const timers = new Map();
@@ -134,7 +142,7 @@ function rig(t, distanceMm) {
 		}
 	}
 	const track = Object.assign(new EventTarget(), {
-		readyState: 'live', getSettings: () => ({ facingMode: 'user' }), stop: () => stopped++,
+		readyState: 'live', getSettings: () => facing ? { facingMode: facing } : {}, stop: () => stopped++,
 	});
 	const stream = { getTracks: () => [track], getVideoTracks: () => [track] };
 	const detector = {
@@ -167,7 +175,12 @@ function rig(t, distanceMm) {
 	});
 	replace(t, 'navigator', {
 		userActivation: { isActive: true },
-		mediaDevices: { getUserMedia: async constraints => { requests.push(constraints); return stream; } },
+		mediaDevices: { getUserMedia: async constraints => {
+			requests.push(constraints);
+			facing = chosenFacing(cameras, constraints.video.facingMode);
+			opened++;
+			return stream;
+		} },
 	});
 	replace(t, 'document', { createElement: tag => { assert.equal(tag, 'video'); return video; } });
 	const tracker = createTracker({
@@ -192,6 +205,8 @@ function rig(t, distanceMm) {
 	return {
 		track, stream, video, module, detector, tracker, requests, poses, errors, statuses, advance, frame, settle,
 		get scheduled() { return !!pending; },
+		get facing() { return facing; },
+		get opened() { return opened; },
 		get stops() { return stopped; },
 		get disposals() { return disposed; },
 		get timers() { return timers.size; },
@@ -203,7 +218,6 @@ test('front camera opens only on a gesture in a secure context, once, with no au
 	assert.equal(r.requests.length, 0);
 	await Promise.all([r.tracker.start(), r.tracker.start()]);
 	assert.equal(r.requests.length, 1);
-	assert.deepEqual(r.requests[0].video.facingMode, { exact: 'user' });
 	assert.equal(r.requests[0].audio, false);
 	assert.ok(r.video.muted && r.video.playsInline);
 	assert.equal(r.video.srcObject, r.stream);
@@ -217,18 +231,32 @@ test('front camera opens only on a gesture in a secure context, once, with no au
 	assert.deepEqual(r.errors, []);
 });
 
+for (const [device, cameras, facing] of [
+	['a computer webcam that reports no facing', [undefined], undefined],
+	['the front one of the cameras of a phone', ['environment', 'user'], 'user'],
+]) {
+	test('head tracking opens ' + device, async t => {
+		const r = rig(t, undefined, cameras);
+		await r.tracker.start();
+		assert.deepEqual(r.errors, []);
+		assert.equal(r.opened, 1);
+		assert.equal(r.facing, facing);
+		assert.equal(r.statuses.at(-1), 'Looking for a face');
+		assert.ok((await r.settle()).valid);
+	});
+}
+
 for (const reason of ['insecure', 'no gesture', 'permission denied', 'rear camera']) {
 	test('rejects ' + reason + ' and cleans up', async t => {
-		const r = rig(t);
+		const r = rig(t, undefined, reason === 'rear camera' ? ['environment'] : undefined);
 		if (reason === 'insecure') window.isSecureContext = false;
 		if (reason === 'no gesture') navigator.userActivation.isActive = false;
 		if (reason === 'permission denied') navigator.mediaDevices.getUserMedia = async () => { throw new Error('Denied'); };
-		if (reason === 'rear camera') r.track.getSettings = () => ({ facingMode: 'environment' });
 		await r.tracker.start();
 		assert.equal(r.errors.length, 1);
 		assert.ok(r.errors[0] instanceof Error);
 		assert.equal(r.requests.length, reason === 'rear camera' ? 1 : 0);
-		assert.equal(r.stops, reason === 'rear camera' ? 1 : 0);
+		assert.equal(r.stops, r.opened);
 		assert.equal(r.scheduled, false);
 	});
 }
