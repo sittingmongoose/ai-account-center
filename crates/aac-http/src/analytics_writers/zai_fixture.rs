@@ -157,7 +157,7 @@ mod fixture {
 
     pub(crate) fn feed(ccs: &Path, rows: &[Value]) {
         for row in rows {
-            super::detect_zai_uses(std::slice::from_ref(row), ccs);
+            crate::analytics_writers::detect_zai_uses(std::slice::from_ref(row), ccs);
         }
     }
 
