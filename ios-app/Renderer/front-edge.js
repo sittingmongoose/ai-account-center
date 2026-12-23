@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import { layers } from '../../web-dashboard/hologram/worlds/crossing.js';
 
-const { cos, max, min, sin, PI } = Math;
-const { smoothstep } = THREE.MathUtils;
-const reach={side:8,front:5.2,lead:36,soft:.6,rim:.5,round:14,ledge:18};
+const { abs, atan2, ceil, cos, floor, hypot, max, min, sin, PI } = Math;
+const { clamp, lerp, smoothstep } = THREE.MathUtils;
+const reach={side:8,front:5.2,lead:36,soft:.6,rim:.5,round:14,ledge:18,merge:60,emerge:12,slip:8};
 export const spans={side:16,corner:5,front:28};
 const crests=2*(spans.side+spans.corner)+spans.front+1;
 const steps=60;
@@ -25,37 +25,63 @@ const cuts={
   ribbon:{...soil,colors:[0xf1f7ff,0x7fb0e8,0x1c3560,0xcfe6ff],depth:6,cap:2.2,beds:.5,stones:.12},
 };
 
-function evenly(trail,count,put) {
+function evenly(trail,gone,count,put) {
   const lengths=[0];
-  trail.forEach((point,i)=>i && lengths.push(lengths[i-1]+point.distanceTo(trail[i-1])));
+  let skipped=0;
+  for (let i=1;i<trail.length;i++) {
+    const length=trail[i].distanceTo(trail[i-1]);
+    lengths.push(lengths[i-1]+length);
+    skipped+=length*gone(i);
+  }
   for (let j=0,k=1;j<=count;j++) {
-    const at=lengths.at(-1)*j/count;
+    const at=lerp(skipped,lengths.at(-1),j/count);
     while (k<trail.length-1 && lengths[k]<at) k++;
     put(j,trail[k-1].clone().lerp(trail[k],max(0,at-lengths[k-1])/max(1e-6,lengths[k]-lengths[k-1])));
   }
 }
 
-const cell=3,tall=8;
-const cellAt=(x,z)=>4096*Math.round(x/cell)+Math.round(z/cell);
-function bluffs(root) {
-  const tops=new Map(),spot=new THREE.Vector3(),place=new THREE.Matrix4(),inverse=root.matrixWorld.clone().invert();
-  root.traverse(node=>{
-    if (!node.isMesh || !node.userData.bluff) return;
-    const {position}=node.geometry.attributes;
-    place.multiplyMatrices(inverse,node.matrixWorld);
-    for (let i=0;i<position.count;i++) {
-      const {x,y,z}=spot.fromBufferAttribute(position,i).applyMatrix4(place),key=cellAt(x,z);
-      if (!(tops.get(key)>=y)) tops.set(key,y);
+const unlike=[5,12],brow=5.4,around=[];
+for (let v=-floor(brow);v<=brow;v++) for (let u=-floor(brow);u<=brow;u++) if (hypot(u,v)<=brow) around.push([u,v]);
+function landform(node,root) {
+  const {index,attributes:{position}}=node.geometry,place=root.matrixWorld.clone().invert().multiply(node.matrixWorld).setPosition(0,0,0);
+  place.premultiply(new THREE.Matrix4().makeRotationY(atan2(place.elements[2],place.elements[0])));
+  const {array:spots}=position.clone().applyMatrix4(place),{min:low,max:high}=new THREE.Box3().setFromArray(spots);
+  const left=floor(low.x)-1,back=floor(low.z)-1,wide=ceil(high.x)-left+2,deep=ceil(high.z)-back+2,tops=new Float32Array(wide*deep).fill(-Infinity);
+  const corner=index ? k=>3*index.getX(k) : k=>3*k;
+  for (let i=0;i<(index ?? position).count;i+=3) {
+    const a=corner(i),b=corner(i+1),c=corner(i+2),x=spots[a]-left,z=spots[a+2]-back;
+    const ux=spots[b]-spots[a],uz=spots[b+2]-spots[a+2],vx=spots[c]-spots[a],vz=spots[c+2]-spots[a+2],area=ux*vz-vx*uz;
+    if (!area) continue;
+    for (let j=ceil(z+min(0,uz,vz));j<=z+max(0,uz,vz);j++) for (let k=ceil(x+min(0,ux,vx));k<=x+max(0,ux,vx);k++) {
+      const u=((k-x)*vz-(j-z)*vx)/area,v=((j-z)*ux-(k-x)*uz)/area,at=j*wide+k;
+      if (min(u,v,1-u-v)>-1e-6) tops[at]=max(tops[at],spots[a+1]+u*(spots[b+1]-spots[a+1])+v*(spots[c+1]-spots[a+1]));
     }
-  });
-  return tops.size && ((x,z)=>{
+  }
+  const brows=new Float32Array(tops.length).fill(NaN),known=k=>tops[k],highest=k=>{
+    if (brows[k]===brows[k]) return brows[k];
+    const i=k%wide,j=floor(k/wide);
     let top=-Infinity;
-    for (const u of [-cell,0,cell]) for (const v of [-cell,0,cell]) top=max(top,tops.get(cellAt(x+u,z+v)) ?? -Infinity);
-    return top;
-  });
+    for (const [u,v] of around) if (i+u>=0 && i+u<wide && j+v>=0 && j+v<deep) top=max(top,tops[k+v*wide+u]);
+    return brows[k]=top;
+  };
+  const toLand=new THREE.Matrix4(),spot=new THREE.Vector3();
+  let rise;
+  return {node,
+    face(glass,up) {
+      const {elements}=toLand.copy(node.matrixWorld).invert().premultiply(place).multiply(glass);
+      rise=elements[5]*up.y+elements[9]*up.z;
+    },
+    heights(a,y,z) {
+      spot.set(a,y,z).applyMatrix4(toLand);
+      const u=clamp(spot.x-left,0,wide-1.001),v=clamp(spot.z-back,0,deep-1.001),i=floor(u),j=floor(v),k=j*wide+i;
+      return [known,highest].map(of=>{
+        const high=lerp(lerp(of(k),of(k+1),u-i),lerp(of(k+wide),of(k+wide+1),u-i),v-j);
+        return high>=low.y ? (high-spot.y)/rise : -Infinity;
+      });
+    }};
 }
 
-export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,ceiling,height,bluff=()=>-Infinity},out=new Float32Array(3*crests)) {
+export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,ceiling,ground,height},out=new Float32Array(3*crests)) {
   const {side,corner,front}=spans,last=crests-1,{round}=reach,heights=[];
   const advance=(y,h)=>{
     const s=(shore*level+h-seat*toward)/(y*level-seat*toward);
@@ -73,40 +99,48 @@ export function landCrest({rise:[level,toward],shore,seat,halfWidth,halfHeight,c
   };
   for (let pass=0;pass<4;pass++) {
     let sum=0;
-    for (let i=0;i<=front;i++) sum+=heights[i]=height(half(lead)*(2*i/front-1),brink);
+    for (let i=0;i<=front;i++) sum+=heights[i]=ground(half(lead)*(2*i/front-1),brink);
     mean=sum/(front+1);
     brink=advance(foot,max(mean,max(...heights)-reach.ledge));
     lead=brink*level+mean*toward;
   }
+  const stand=(a,b)=>{
+    const high=height(a,b,brink-round-b),low=min(high,ground(a,b));
+    return on(a,b,low+(high-low)*clamp(on(a,b,high).z/reach.emerge,0,1));
+  };
   const edges=[-1,1].map(sign=>{
     let edge=halfWidth,broad=halfWidth+reach.rim,crown=-Infinity;
     const trail=[new THREE.Vector3(sign*broad,ceiling+reach.rim,0)];
     for (let j=0;j<=steps;j++) {
       const t=j/steps*1.25-.25,b=t<0 ? near+4*t*(near-top) : near+(brink-round-near)*t*t;
-      const land=height(sign*edge,b),rock=bluff(sign*edge,b),stands=on(sign*edge,b,rock).z;
-      if (stands>0) broad=max(broad,halfWidth+reach.side*smoothstep(stands,0,reach.lead));
-      let point=on(sign*edge,b,max(land,stands>0 ? rock : land));
+      let point=stand(sign*edge,b);
       if (point.z>0) {
         broad=max(broad,halfWidth+reach.side*smoothstep(point.z,0,reach.lead));
         edge=broad*(seat-point.z)/seat;
-        point=on(sign*edge,b,max(height(sign*edge,b),stands>0 ? rock : -Infinity));
+        point=stand(sign*edge,b);
       }
       trail.push(point.z>0 ? point : point.set(sign*broad,point.y*seat/(seat-point.z),0));
     }
-    for (const point of trail.toReversed()) {
-      const nearer=seat/(seat-point.z);
+    const under=[],raised=[];
+    for (let i=trail.length-1;i>=0;i--) {
+      const point=trail[i],nearer=seat/(seat-point.z);
       crown=max(crown,point.y*nearer);
+      raised[i]=crown-point.y*nearer;
+      under[i]=ceiling+reach.rim-crown;
       point.y=crown/nearer;
     }
-    const start=min(steps,trail.findLastIndex(({y,z})=>y*seat>=(ceiling+reach.rim)*(seat-z)));
-    evenly(trail.slice(start),side,(j,point)=>place(sign<0 ? j : last-j,point));
+    const gone=i=>1-clamp(under[i]/max(1e-9,.2*(under[i]-under[i-1]),min(reach.slip,raised[i-1])),0,1);
+    evenly(trail,gone,side,(j,point)=>{
+      if (!j) point.y=max(point.y,(ceiling+reach.rim)*(seat-point.z)/seat);
+      place(sign<0 ? j : last-j,point);
+    });
     for (let j=1;j<=corner;j++) {
       const angle=j*PI/2/corner,a=sign*(edge-round*(1-cos(angle))),b=brink-round*(1-sin(angle));
       cut(sign<0 ? side+j : last-side-j,a,b);
     }
     return sign*(edge-round);
   });
-  for (let i=1;i<front;i++) cut(side+corner+i,THREE.MathUtils.lerp(...edges,i/front),brink);
+  for (let i=1;i<front;i++) cut(side+corner+i,lerp(...edges,i/front),brink);
   return {crest:out,mean,lowest,front:{y:shore-brink*toward+mean*level,z:brink*level+mean*toward}};
 }
 
@@ -287,7 +321,7 @@ export function frontEdge({uniforms:shared,names,frameInk}) {
   mesh.add(gate('Glass shoreline released',layers.released,0),gate('Glass shoreline held again',layers.heldAgain,hold),
     strip('Glass shoreline in the scene',layers.foreland,cut,looks));
   const up=new THREE.Vector3(),turn=new THREE.Quaternion(),spot=new THREE.Vector3(),traced=[];
-  let front,rocks,owner;
+  let front,lands,owner;
   function update(pass,glass,rig) {
     const {depth,cap,wave,beds,stones,course,wet,vault,colors}=cuts[rig.kind] ?? cuts.columns,{relief}=rig.phase ?? {};
     up.set(0,1,0).applyQuaternion(turn.copy(pass.camera.quaternion).invert());
@@ -296,22 +330,29 @@ export function frontEdge({uniforms:shared,names,frameInk}) {
     uniforms.time.value=rig.phase?.time?.value ?? 0;
     uniforms.depthShift.value=rig.phase?.depthShift ?? 0;
     const {x:halfWidth,z:halfHeight}=shared.rim.value,{shore}=pass,seat=(pass.seatDepth ?? pass.glassDistance)/pass.unitsPerMm;
-    const state=[rig,relief,up.y,up.z,shore,seat,halfWidth,halfHeight,...grain.elements];
+    if (owner!==rig) {
+      owner=rig;
+      lands=[];
+      rig.root.traverse(node=>{ if (node.isMesh && node.userData.bluff) lands.push(landform(node,rig.root)); });
+    }
+    const state=[rig,relief,up.y,up.z,shore,seat,halfWidth,halfHeight,...[grain,...lands.map(({node})=>node.matrixWorld)].flatMap(({elements})=>elements)];
     if (state.every((value,i)=>value===traced[i])) return front;
     traced.splice(0,traced.length,...state);
     const scale=spot.setFromMatrixColumn(grain,0).length();
-    if (owner!==rig) { owner=rig; rocks=bluffs(rig.root); }
-    const bluff=rocks && ((a,b)=>{
-      const {x,y,z}=spot.set(a,shore-b*up.z,b*up.y).applyMatrix4(grain);
-      const top=rocks(x,z);
-      return top>(relief?.(x,z) ?? 0)+tall ? (top-y)/scale : -Infinity;
-    });
-    const height=(a,b)=>{
+    for (const land of lands) land.face(glass,up);
+    const at=(a,b)=>[a,shore-b*up.z,b*up.y],counts=apart=>smoothstep(apart*scale,...unlike);
+    const ground=(a,b)=>{
       if (!relief) return 0;
-      const {x,y,z}=spot.set(a,shore-b*up.z,b*up.y).applyMatrix4(grain);
+      const {x,y,z}=spot.set(...at(a,b)).applyMatrix4(grain);
       return (relief(x,z)-y)/scale;
     };
-    const {mean,lowest,front:stands}=landCrest({rise:[up.y,up.z],shore,seat,halfWidth,halfHeight,ceiling:pass.farMm,height,...rocks && {bluff}},crest);
+    const height=(a,b,inland=0)=>{
+      const known=ground(a,b),found=lands.map(land=>land.heights(...at(a,b)));
+      const top=max(relief ? -Infinity : known,...found.map(([own])=>own)),crown=max(...found.map(([,wide])=>wide));
+      const own=top>-Infinity ? lerp(known,top,counts(abs(top-known))) : known;
+      return own+max(0,crown-own)*counts(crown-known)*smoothstep(inland,0,reach.merge);
+    };
+    const {mean,lowest,front:stands}=landCrest({rise:[up.y,up.z],shore,seat,halfWidth,halfHeight,ceiling:pass.farMm,ground,height},crest);
     uniforms.slope.value.set(up.y,up.z,shore*up.y+min(mean-depth,lowest-.4*depth),seat);
     uniforms.form.value.set(depth,cap,wave,vault);
     uniforms.bed.value.set(beds,stones,course,wet);
