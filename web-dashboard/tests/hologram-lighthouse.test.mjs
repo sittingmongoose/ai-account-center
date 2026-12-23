@@ -112,31 +112,75 @@ function scene(t, heatView, selected = week[99], items = week, max = 100, style 
   return { rig, root, hours, chart, field, light, labels, camera, read, pick, select, overhead };
 }
 
-test('even the shortest readings stay clear of the headland, its plants, seawall and rocks on the clock', t => {
-  const items=week.map(item=>({...item,value:0,text:'$0',state:'measured'}));
-  const {root,camera,rig}=scene(t,'dial',items[44],items);
-  rig.frame(1);
-  rig.prepareView(camera.position);
-  root.updateMatrixWorld(true);
-  const occluders=['Weathered headland','Sea grass','Keeper trail','Basalt seawall','Hour vents','Reef'];
-  const ray=new THREE.Raycaster();
-  for(const name of occluders) {
+const shoreworks = {
+  dial: ['Basalt seawall','Hour vents','Reef'], day: ['Basalt seawall','Hour vents','Breakwater boulders'], map: [], city: [],
+};
+
+function shore(t,mode) {
+  const items=week.map((item,i)=>i%2 ? {...item,value:null,text:'Unavailable',state:'unavailable'} : {...item,value:0,text:'$0',state:'measured'});
+  const set=scene(t,mode,items[44],items);
+  set.rig.frame(1);
+  set.rig.prepareView(set.camera.position);
+  set.root.updateMatrixWorld(true);
+  return set;
+}
+
+for(const [mode,works] of Object.entries(shoreworks)) {
+test('every zero and missing hour stays clear of the headland, its plants and stairs and the rocks in the '+mode+' view', t => {
+  const {root,camera,field}=shore(t,mode);
+  assert.equal(field.count,singleDay(mode) ? 24 : 168);
+  const ray=new THREE.Raycaster(), matrix=new THREE.Matrix4();
+  for(const name of ['Weathered headland','Sea grass','Keeper trail',...works]) {
     const mesh=root.getObjectByName(name);
-    for(const item of items.slice(24,48)) {
-      const [x,z]=center('dial',item);
-      const cap=new THREE.Vector3(x,1.535,z+26);
-      const hits=[];
-      ray.set(camera.position,cap.clone().sub(camera.position).normalize());
-      ray.far=camera.position.distanceTo(cap);
-      THREE.Mesh.prototype.raycast.call(mesh,ray,hits);
-      assert.equal(hits.length,0,name+' obscures hour '+item.col);
+    const covered=field.userData.cells.filter((item,i)=>{
+      field.getMatrixAt(i,matrix);
+      return [[0,0],[-.45,-.45],[.45,-.45],[-.45,.45],[.45,.45]].some(([x,z])=>{
+        const cap=new THREE.Vector3(x,1,z).applyMatrix4(matrix).applyMatrix4(field.matrixWorld);
+        const hits=[];
+        ray.set(camera.position,cap.clone().sub(camera.position).normalize());
+        ray.far=camera.position.distanceTo(cap);
+        THREE.Mesh.prototype.raycast.call(mesh,ray,hits);
+        return hits.length>0;
+      });
+    });
+    assert.deepEqual(covered.map(({row,col})=>row+':'+col),[],name+' covers hours');
+  }
+});
+
+test('the surf breaks at the foot of the rock and the stairs in the '+mode+' view', t => {
+  const {root}=shore(t,mode);
+  const {vertexShader,uniforms}=root.getObjectByName('Atlantic swell').material;
+  const [line]=vertexShader.match(/float bay=[^]*?coast=min\(coast,length\([^;]*;/);
+  const script=line.replace(/p\.xz-vec2\(([^,]+),([^)]+)\)/g,'vec2(p.x-($1),p.z-($2))').replace(/\bfloat /g,'let ');
+  const surf=new Function('p','dialMode','fieldMode','smoothstep','length','vec2','min',script+'return coast;');
+  const distance=p=>surf(p,uniforms.dialMode.value,uniforms.fieldMode.value,
+    (a,b,x)=>THREE.MathUtils.smoothstep(x,a,b),([x,z])=>Math.hypot(x,z),(x,z)=>[x,z],Math.min);
+  const foot=new Map();
+  for(const name of ['Weathered headland','Keeper trail']) {
+    const mesh=root.getObjectByName(name);
+    const {attributes:{position},index}=mesh.geometry;
+    const corners=Array.from({length:position.count},(_,i)=>root.worldToLocal(mesh.localToWorld(new THREE.Vector3().fromBufferAttribute(position,i))));
+    for(let i=0;i<index.count;i++) {
+      const a=corners[index.getX(i)], b=corners[index.getX(i%3===2 ? i-2 : i+1)];
+      if(a.y*b.y>=0) continue;
+      const p=a.clone().lerp(b,a.y/(a.y-b.y)), column=2*Math.round(p.x/2);
+      if(p.z>(foot.get(column)?.z??-Infinity)) foot.set(column,p);
     }
   }
+  for(let x=-36;x<=2;x+=2) {
+    const gap=distance(foot.get(x));
+    assert.ok(Math.abs(gap)<1.8,'the surf is '+gap.toFixed(2)+' away from the rock at '+x);
+  }
+});
+}
+
+test('the coast behind the clock keeps its high ledges', t => {
+  const {root}=shore(t,'dial');
   const coast=root.getObjectByName('Weathered headland');
+  const ray=new THREE.Raycaster();
   for (const [x,z,min] of [[-6.81,-1.6,3.8],[-10.18,-1.33,6.5]]) {
     const origin=coast.localToWorld(new THREE.Vector3(x,25,z));
     ray.set(origin,new THREE.Vector3(0,-1,0));
-    ray.far=Infinity;
     const hits=[];
     THREE.Mesh.prototype.raycast.call(coast,ray,hits);
     assert.ok(hits.some(hit=>coast.worldToLocal(hit.point).y>min));

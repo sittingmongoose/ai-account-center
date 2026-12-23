@@ -96,10 +96,10 @@ const vertex=web=>`
       ripRot*(p.xz+.375*current.xy)*.078125,
       fetch*(p.xz+.125*current.xy)*.28125+seconds*vec2(.21875,-.0625)
     );
-    float bay=dialMode>0.?dialMode*smoothstep(-23.,-14.,p.x)*(1.-smoothstep(1.,10.,p.x))*smoothstep(-6.,0.,p.z):0.;
-    float coast=length(vec2(.58*(p.x+10.),p.z+10.+5.2*bay))-14.85;
+    float bay=(dialMode*5.2*smoothstep(-23.,-14.,p.x)+fieldMode*2.8)*(1.-smoothstep(1.,10.,p.x))*smoothstep(-6.,0.,p.z);
+    float coast=length(vec2(.58*(p.x+10.),p.z+10.+bay))-14.85;
     coast-=smoothstep(-10.,0.,p.z)*(1.+.98*smoothstep(0.,11.,p.x));
-    coast=min(coast,length(p.xz-vec2(-29.,-4.))-8.7);
+    coast=min(coast,length(vec2(p.x+29.,p.z+4.+fieldMode*bay))-8.7);
     vec4 world=modelMatrix*vec4(p,1.);
     vec2 soundings=p.xz;
     if(horizon>.2&&world.z<-28.){

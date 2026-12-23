@@ -3,14 +3,16 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { headland } from '../hologram/worlds/headland.js';
 
-function build() {
+const coasts={'the open coast':'day','the coast behind the clock':'dial','the coast behind the week':'map'};
+
+function build(heatView) {
   const root=new THREE.Group(), cleanup=[];
   const phase={time:{value:0}};
   const light={
     daylight:{value:0}, twilight:{value:0}, sweepAngle:{value:0},
     sun:{value:new THREE.Vector3(0,1,0)}, grain:{value:new THREE.Texture()},
   };
-  headland({root,phase,release:fn=>cleanup.push(fn)},light);
+  headland({root,phase,release:fn=>cleanup.push(fn),exhibit:{heatView}},light);
   return {
     root, cleanup, light, phase,
     island:root.getObjectByName('Weathered headland'),
@@ -56,8 +58,9 @@ test('headland stays inside its shore, draw and triangle limits and never interc
   assert.ok(triangles<=34000,String(triangles));
 });
 
-test('both buildings have level ground, with high crags behind the house and boulders at the wave impact',()=>{
-  const {island,grass,trail}=build();
+for (const [coast,heatView] of Object.entries(coasts)) {
+test('both buildings have level ground, with high crags behind the house and boulders at the wave impact on '+coast,()=>{
+  const {island,grass,trail}=build(heatView);
   function landing(x,z) {
     assert.ok(Math.abs(top(island,x,z)-7)<1e-5,`ground at ${x}, ${z}`);
     assert.ok(top(grass,x,z)<7);
@@ -84,6 +87,7 @@ test('both buildings have level ground, with high crags behind the house and bou
   assert.ok(top(island,10.5,-6)>1.4);
   assert.ok(Math.abs(top(trail,-20.008,-4.128)-7)<.06);
 });
+}
 
 test('broken ridges rise left of the cottage and descend in shelves to the impact rocks',()=>{
   const {island,grass}=build();
@@ -111,8 +115,9 @@ test('the shadow map includes the shrub canopy, descending steps and spray ledge
   }
 });
 
-test('descending stone treads stay clear of the rocks and sea grass on both sides of the bend',()=>{
-  const {trail,island,grass}=build();
+for (const [coast,heatView] of Object.entries(coasts)) {
+test('descending stone treads stay clear of the rocks and sea grass on both sides of the bend on '+coast,()=>{
+  const {trail,island,grass}=build(heatView);
   const {attributes:{position,finish},index}=trail.geometry;
   const treads=new Map(), visible=new Set();
   const direction=new THREE.Vector3(.22,.21,1).normalize();
@@ -148,6 +153,7 @@ test('descending stone treads stay clear of the rocks and sea grass on both side
   const xs=[...treads.values()].flat().map(p=>p.x);
   assert.ok(Math.min(...xs)<-25 && xs.at(-1)>-21);
 });
+}
 
 test('lanterns sit on the trail and the material shares the sky clock and releases its maps',()=>{
   const {root,trail,light,phase,cleanup}=build();
