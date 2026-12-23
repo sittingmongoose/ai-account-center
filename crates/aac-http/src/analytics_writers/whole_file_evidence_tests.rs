@@ -697,11 +697,53 @@ fn a_claude_message_removed_inside_its_file_keeps_its_usage() {
     assert_eq!(totals, [42, 42, 49, 49, 49]);
 }
 
+#[test]
+fn a_claude_message_written_again_with_a_new_time_or_id_counts_once() {
+    let session = "aaaaaaaa-0000-0000-0000-000000000001";
+    for (name, id, later) in [
+        ("a new time", "msg-2", 3),
+        ("a new id", "msg-2-again", 1),
+        ("a new id and time", "msg-2-again", 3),
+    ] {
+        let totals = total_after(
+            "claude",
+            |lab| {
+                lab.dir(".claude/projects/-home-u-proj")
+                    .join(format!("{session}.jsonl"))
+            },
+            |lab| {
+                let one = lab.claude(session, "msg-1", 30, 0);
+                let again = one.clone() + &lab.claude(session, id, 12, later);
+                vec![
+                    one + &lab.claude(session, "msg-2", 12, 1),
+                    again.clone(),
+                    again + &lab.claude(session, "msg-3", 12, 4),
+                ]
+            },
+        );
+        assert_eq!(totals, [42, 42, 54, 54], "{name}");
+    }
+}
+
+#[test]
+fn an_omp_turn_that_fails_twice_with_equal_usage_counts_both() {
+    let totals = total_after("omp", omp_file, |lab| {
+        let one = lab.record(30, "turn-1", 0, 0);
+        vec![
+            one.clone() + &lab.record(12, "turn-2", 0, 1),
+            one + &discarded_turn(lab, 12, 1) + &lab.record(12, "turn-3", 0, 2),
+        ]
+    });
+    assert_eq!(totals, [42, 54, 54]);
+}
+
 const CODEX_SESSION: &str = "cccccccc-0000-0000-0000-000000000004";
 
 fn codex_token_line(lab: &Lab, hours_later: i64, total: u64, last: Option<u64>) -> String {
-    let usage =
-        |input: u64| json!({"input_tokens": input, "cached_input_tokens": 0, "output_tokens": 0});
+    let usage = |input: u64| {
+        json!({"input_tokens": input, "cached_input_tokens": 0, "cache_write_input_tokens": 0,
+            "output_tokens": 0, "reasoning_output_tokens": 0, "total_tokens": input.max(4_000)})
+    };
     let mut info = json!({"total_token_usage": usage(total)});
     if let Some(last) = last {
         info["last_token_usage"] = usage(last);
@@ -783,6 +825,200 @@ fn a_rolled_back_codex_turn_that_a_later_total_still_holds_counts_once() {
             [323, 330, 330],
             "a later turn first read together with the removal, per-turn usage {lasts}"
         );
+    }
+}
+
+fn codex_meta(lab: &Lab, session: &str, folder: &str, history: &str) -> String {
+    json!({"timestamp": lab.iso(0), "type": "session_meta", "payload": {"id": session,
+        "model_provider": "openai", "cwd": folder, "history_mode": history}})
+    .to_string()
+        + "\n"
+}
+
+fn codex_context(lab: &Lab, hours_later: i64) -> String {
+    json!({"timestamp": lab.iso(hours_later), "type": "turn_context",
+        "payload": {"model": "gpt-6.1-sol"}})
+    .to_string()
+        + "\n"
+}
+
+fn codex_compacted(lab: &Lab, hours_later: i64) -> String {
+    json!({"timestamp": lab.iso(hours_later), "type": "compacted",
+        "payload": {"message": "", "replacement_history": [], "window_number": 1}})
+    .to_string()
+        + "\n"
+}
+
+fn codex_rollout(lab: &Lab, history: &str, turns: &[(i64, u64, u64)]) -> String {
+    turns.iter().fold(
+        codex_meta(lab, CODEX_SESSION, "/home/u/p", history),
+        |text, (later, total, last)| {
+            text + &codex_context(lab, *later) + &codex_token_line(lab, *later, *total, Some(*last))
+        },
+    )
+}
+
+const SESSION_START: i64 = 0;
+
+fn migrated_totals(before: &[(i64, u64, u64)], after: &[(i64, u64, u64)]) -> Vec<u64> {
+    total_after(
+        "codex",
+        |lab| lab.codex_path(CODEX_SESSION),
+        |lab| {
+            let migrated = codex_rollout(lab, "paginated", after);
+            vec![
+                codex_rollout(lab, "legacy", before),
+                migrated.clone(),
+                migrated.replacen("/home/u/p", "/home/u/moved", 1),
+            ]
+        },
+    )
+}
+
+#[test]
+fn a_codex_migration_that_gives_kept_turns_the_time_of_the_session_counts_them_once() {
+    let before = [(1, 300, 300), (2, 323, 23), (3, 330, 7)];
+    let start = SESSION_START;
+    for (name, after) in [
+        ("times kept", before.to_vec()),
+        (
+            "every turn has the new time",
+            vec![(start, 300, 300), (start, 323, 23), (start, 330, 7)],
+        ),
+        (
+            "the first turn is left out",
+            vec![(start, 323, 23), (start, 330, 7)],
+        ),
+        (
+            "the last turn is left out",
+            vec![(start, 300, 300), (start, 323, 23)],
+        ),
+    ] {
+        assert_eq!(migrated_totals(&before, &after), [330; 4], "{name}");
+    }
+    assert_eq!(
+        migrated_totals(&before, &[(start, 323, 23), (start, 330, 7), (4, 341, 11)]),
+        [330, 341, 341, 341],
+        "a new turn in the same reading"
+    );
+}
+
+#[test]
+fn a_codex_migration_that_keeps_one_of_two_equal_turns_counts_both() {
+    let before = [(1, 23, 23), (2, 46, 23), (3, 53, 7)];
+    let start = SESSION_START;
+    assert_eq!(
+        migrated_totals(&before, &[(start, 46, 23), (start, 53, 7)]),
+        [53; 4],
+        "the first of them is left out"
+    );
+    assert_eq!(
+        migrated_totals(&before, &[(start, 23, 23), (start, 46, 23), (start, 53, 7)]),
+        [53; 4],
+        "both are written again"
+    );
+}
+
+#[test]
+fn a_codex_migration_that_starts_at_the_total_after_a_compaction_counts_once() {
+    let totals = total_after(
+        "codex",
+        |lab| lab.codex_path(CODEX_SESSION),
+        |lab| {
+            let tail = |compacted, last| {
+                codex_compacted(lab, compacted)
+                    + &codex_token_line(lab, compacted, 323, Some(0))
+                    + &codex_context(lab, last)
+                    + &codex_token_line(lab, last, 330, Some(7))
+            };
+            let head = codex_meta(lab, CODEX_SESSION, "/home/u/p", "paginated");
+            vec![
+                codex_rollout(lab, "legacy", &[(1, 300, 300), (2, 323, 23)]) + &tail(3, 4),
+                head.clone() + &tail(SESSION_START, SESSION_START),
+                head + &tail(SESSION_START, SESSION_START)
+                    + &codex_context(lab, 4)
+                    + &codex_token_line(lab, 4, 341, Some(11)),
+            ]
+        },
+    );
+    assert_eq!(totals, [330, 330, 341, 341]);
+}
+
+#[test]
+fn a_codex_migration_that_drops_the_header_copied_from_the_parent_counts_once() {
+    let totals = total_after(
+        "codex",
+        |lab| lab.codex_path(CODEX_SESSION),
+        |lab| {
+            let own = codex_rollout(lab, "legacy", &[(1, 300, 300), (2, 323, 23)]);
+            let (meta, turns) = own.split_once('\n').expect("a header");
+            let parent = codex_meta(
+                lab,
+                "cccccccc-0000-0000-0000-000000000005",
+                "/home/u/p",
+                "legacy",
+            );
+            vec![
+                format!("{meta}\n{parent}{turns}"),
+                codex_rollout(lab, "paginated", &[(1, 300, 300), (2, 323, 23)]),
+            ]
+        },
+    );
+    assert_eq!(totals, [323; 3]);
+}
+
+#[test]
+fn a_codex_migration_read_in_parts_counts_each_turn_once() {
+    let mut whole = 0;
+    let turns: Vec<(i64, u64, u64)> = (1..=12)
+        .map(|turn| {
+            let own = 100 + turn;
+            whole += own;
+            (turn as i64 - 13, whole, own)
+        })
+        .collect();
+    let restamped: Vec<_> = turns
+        .iter()
+        .map(|(_, total, own)| (-13, *total, *own))
+        .collect();
+    for (name, after) in [
+        ("times kept", turns.clone()),
+        ("new times", restamped.clone()),
+        ("new times without the first", restamped[1..].to_vec()),
+        ("without the third", [&turns[..2], &turns[3..]].concat()),
+        ("without the last", turns[..11].to_vec()),
+    ] {
+        for (lines, parts) in [(6, 1), (6, 2), (6, 12), (15, 1), (15, 2), (15, 12)] {
+            let lab = Lab::of("codex");
+            let path = lab.codex_path(CODEX_SESSION);
+            lab.write(&path, &codex_rollout(&lab, "legacy", &turns));
+            lab.scan(true);
+            assert_eq!(lab.total(), whole, "{name}");
+            lab.write(&path, &codex_rollout(&lab, "paginated", &after));
+            let mut seen = Vec::new();
+            for _ in 0..parts {
+                let answer = lab.scan_lines(true, Some(lines));
+                seen.push((lab.total(), lab.unfinished(&answer)));
+            }
+            assert!(
+                seen[0].1,
+                "{name}, {lines} lines: the first part ends early"
+            );
+            if parts == 12 {
+                assert_eq!(
+                    seen.last(),
+                    Some(&(whole, false)),
+                    "{name}, {lines} lines, read to the end: {seen:?}"
+                );
+            }
+            std::fs::remove_file(&path).expect("delete");
+            lab.scan(true);
+            assert_eq!(
+                lab.total(),
+                whole,
+                "{name}, {lines} lines, deleted after {parts} parts: {seen:?}"
+            );
+        }
     }
 }
 

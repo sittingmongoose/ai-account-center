@@ -34,8 +34,10 @@ const KINDS: [&str; 9] = [
 ];
 const SESSION_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vibe"];
 const PRUNED_KINDS: [&str; 3] = ["claude", "codex", "omp"];
+const MATCHED_BY_COUNTS: [&str; 2] = ["claude", "codex"];
 const TOMBSTONE_KINDS: [&str; 8] = ["claude", "codex", "cursor", "devin", "grok", "muse", "omp", "vibe"];
 pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
+const UNDECIDED_NAME: &str = "aac-undecided-v1:";
 const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
 const SPILL_RECORD_BUDGET: usize = 16_384;
 const FRESH_MEM_BUDGET: usize = 512 * 1024;
@@ -82,24 +84,6 @@ impl Mode {
             1 => Some(Self::Extend),
             2 => Some(Self::Exact),
             _ => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Reconcile {
-    KeepFresh,
-    CarryOld { fail_if_missing: bool },
-    RecoverMissing,
-}
-
-impl Reconcile {
-    fn of(mode: Mode, partial_read: bool) -> Self {
-        match (mode, partial_read) {
-            (Mode::Extend, _) => Self::CarryOld { fail_if_missing: true },
-            (_, true) => Self::CarryOld { fail_if_missing: false },
-            (Mode::Whole, false) => Self::RecoverMissing,
-            (Mode::Exact, false) => Self::KeepFresh,
         }
     }
 }
@@ -274,6 +258,7 @@ struct Records {
     recs: Vec<Rec>,
     seen: Vec<u64>,
     sessions: Option<HashSet<String>>,
+    undecided: usize,
 }
 
 impl Records {
@@ -329,6 +314,10 @@ impl Records {
         self.sessions
             .as_ref()
             .is_none_or(|sessions| session.is_none_or(|session| sessions.contains(session)))
+    }
+
+    fn decided(&self) -> usize {
+        self.recs.len() - self.undecided
     }
 
     fn ids(&self) -> impl Iterator<Item = u64> + '_ {
@@ -419,8 +408,9 @@ impl Records {
         out.str(kind);
         out.str(filekey);
         out.u32(u32::from(revision));
-        out.u32(self.names.list.len() as u32);
-        for name in &self.names.list {
+        let undecided = (self.undecided > 0).then(|| format!("{UNDECIDED_NAME}{}", self.undecided));
+        out.u32((self.names.list.len() + usize::from(undecided.is_some())) as u32);
+        for name in self.names.list.iter().map(|name| &**name).chain(undecided.as_deref()) {
             out.str(name);
         }
         out.u32(self.recs.len() as u32);
@@ -458,8 +448,16 @@ impl Records {
             return None;
         }
         let mut records = Records::default();
-        for _ in 0..input.count(4)? {
+        let mut names = input.count(4)?;
+        while names > 0 {
+            names -= 1;
             let name = input.str()?;
+            if names == 0
+                && let Some(undecided) = name.strip_prefix(UNDECIDED_NAME)
+            {
+                records.undecided = undecided.parse().ok()?;
+                break;
+            }
             if records.names.find(name).is_some() {
                 return None;
             }
@@ -509,66 +507,68 @@ impl Records {
             });
         }
         records.recs = recs;
-        (input.at == end).then_some(records)
+        (input.at == end && records.undecided <= records.recs.len()).then_some(records)
     }
 }
 
-struct Reread {
-    session: u32,
-    at: i64,
-    new: bool,
-    catches_up: bool,
-}
-
-struct Rereads(Vec<Reread>);
-
-impl Rereads {
-    fn of(fresh: &Records, old: &Records) -> Self {
-        let known: HashSet<u64> = old.ids().collect();
-        let seen: HashSet<u64> = fresh.seen.iter().copied().collect();
-        let mut reads: Vec<Reread> = fresh
-            .recs
-            .iter()
-            .map(|rec| {
-                let new = !rec.ids.iter().any(|id| known.contains(id));
-                Reread {
-                    session: rec.session,
-                    at: rec.at,
-                    new,
-                    catches_up: new && seen.contains(&key_hash(&catch_up_id(rec.at))),
-                }
-            })
-            .collect();
-        reads.sort_unstable_by_key(|read| (read.session, read.at));
-        Rereads(reads)
-    }
-
-    fn at_instant(&self, from: usize) -> &[Reread] {
-        let rest = &self.0[from..];
-        let same = rest
-            .iter()
-            .take_while(|read| (read.session, read.at) == (rest[0].session, rest[0].at))
-            .count();
-        &rest[..same]
-    }
-
-    fn hold(&self, session: Option<u32>, at: i64) -> bool {
-        let Some(session) = session else {
-            return false;
-        };
-        let from = self.0.partition_point(|read| (read.session, read.at) < (session, at));
-        let mut next = self.at_instant(from);
-        if next
-            .first()
-            .is_some_and(|read| (read.session, read.at) == (session, at))
-        {
-            if next.iter().any(|read| read.new) {
-                return true;
-            }
-            next = self.at_instant(from + next.len());
+fn replaced_records(
+    kind: &str,
+    fresh: &Records,
+    old: &Records,
+    open: std::ops::Range<usize>,
+    present: &HashSet<u64>,
+) -> HashSet<usize> {
+    let known: HashSet<u64> = old.ids().collect();
+    let mut running = [0u64; 4];
+    let mut added: HashMap<Tokens, Vec<(u32, i64)>> = HashMap::new();
+    let mut instants: HashSet<(u32, i64)> = HashSet::new();
+    for rec in &fresh.recs {
+        if rec.ids.iter().any(|id| known.contains(id)) {
+            continue;
         }
-        next.iter().any(|read| read.session == session && read.catches_up)
+        if present.contains(&key_hash(&catch_up_id(rec.at))) {
+            for (room, tokens) in running.iter_mut().zip(rec.tokens) {
+                *room = room.saturating_add(tokens);
+            }
+            instants.insert((rec.session, rec.at));
+        } else {
+            added.entry(rec.tokens).or_default().push((rec.session, rec.at));
+        }
     }
+    let mut missing: Vec<usize> = open
+        .filter(|&at| !old.recs[at].ids.iter().any(|id| present.contains(id)))
+        .collect();
+    missing.sort_by_key(|&at| (old.recs[at].kept, old.recs[at].at));
+    let mut replaced = HashSet::new();
+    if MATCHED_BY_COUNTS.contains(&kind) {
+        missing.retain(|&at| {
+            let again = added.get_mut(&old.recs[at].tokens).and_then(Vec::pop).is_some();
+            if again {
+                replaced.insert(at);
+            }
+            !again
+        });
+        missing.retain(|&at| {
+            let tokens = old.recs[at].tokens;
+            let held = running.iter().zip(tokens).all(|(room, tokens)| *room >= tokens);
+            if held {
+                for (room, tokens) in running.iter_mut().zip(tokens) {
+                    *room -= tokens;
+                }
+                replaced.insert(at);
+            }
+            !held
+        });
+    }
+    instants.extend(added.into_values().flatten());
+    replaced.extend(missing.into_iter().filter(|&at| {
+        let rec = &old.recs[at];
+        fresh
+            .names
+            .known(old.names.text(rec.session))
+            .is_some_and(|session| instants.contains(&(session, rec.at)))
+    }));
+    replaced
 }
 
 struct Elsewhere {
@@ -1881,120 +1881,107 @@ impl Evidence {
                     .get(kind)
                     .and_then(|prints| prints.get(&filekey))
                     .is_some_and(|print| print.progress.as_ref().is_some_and(|p| p.through.is_some()));
-            match Reconcile::of(mode, partial_read) {
-                Reconcile::KeepFresh => {}
-                Reconcile::CarryOld { fail_if_missing } => match old {
-                    Some(old) => {
-                        let present: HashSet<u64> = fresh.ids().collect();
-                        for rec in &old.recs {
-                            if rec.at >= min_date_ms && !rec.ids.iter().any(|id| present.contains(id)) {
-                                let carried = fresh.adopt(&old.names, rec, rec.kept);
-                                fresh.recs.push(carried);
+            let extends = mode == Mode::Extend;
+            if extends && old.is_none() {
+                self.uncovered.insert((kind.to_string(), filekey.clone()));
+                let _ = self.staged.push(&mut self.dirs, kind, &filekey, None, existing);
+                return;
+            }
+            if let Some(old) = old.filter(|_| mode != Mode::Exact || partial_read) {
+                let present: HashSet<u64> = fresh.ids().collect();
+                let whole_files = SESSION_KINDS.contains(&kind);
+                let pruned = PRUNED_KINDS.contains(&kind);
+                let decided = if extends { old.decided() } else { 0 };
+                let replaced = if pruned && decided < old.recs.len() {
+                    replaced_records(kind, &fresh, &old, decided..old.recs.len(), &present)
+                } else {
+                    HashSet::new()
+                };
+                let mut held_for_reread = false;
+                for (at, rec) in old.recs.iter().enumerate() {
+                    let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
+                    if rec.at < min_date_ms || found(&present) || replaced.contains(&at) {
+                        continue;
+                    }
+                    if at < decided || partial_read {
+                        let carried = fresh.adopt(&old.names, rec, rec.kept);
+                        fresh.recs.push(carried);
+                        fresh.undecided += usize::from(at >= decided);
+                        continue;
+                    }
+                    let session = old.names.text(rec.session);
+                    let in_place = whole_files && !rec.kept && fresh.has_session(session);
+                    if in_place && !pruned {
+                        continue;
+                    }
+                    if read_ids.is_none() {
+                        match kind_fresh_ref.collect_ids(&home, kind) {
+                            Some(ids) => read_ids = Some(ids),
+                            None => {
+                                corrupt = true;
+                                return;
                             }
                         }
                     }
-                    None if fail_if_missing => {
-                        self.uncovered.insert((kind.to_string(), filekey.clone()));
-                        let _ = self.staged.push(&mut self.dirs, kind, &filekey, None, existing);
-                        return;
+                    if read_ids
+                        .as_ref()
+                        .is_some_and(|ids| rec.ids.iter().any(|id| ids.contains(id)))
+                    {
+                        continue;
                     }
-                    None => {}
-                },
-                Reconcile::RecoverMissing => {
-                    if let Some(old) = old {
-                        let present: HashSet<u64> = fresh.ids().collect();
-                        let whole_files = SESSION_KINDS.contains(&kind);
-                        let pruned = PRUNED_KINDS.contains(&kind);
-                        let mut rereads: Option<Rereads> = None;
-                        let mut held_for_reread = false;
-                        for rec in &old.recs {
-                            let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
-                            if rec.at < min_date_ms || found(&present) {
-                                continue;
-                            }
-                            let session = old.names.text(rec.session);
-                            let in_place = whole_files && !rec.kept && fresh.has_session(session);
-                            let replaced = if pruned {
-                                rereads
-                                    .get_or_insert_with(|| Rereads::of(&fresh, &old))
-                                    .hold(fresh.names.known(session), rec.at)
-                            } else {
-                                in_place
-                            };
-                            if replaced {
-                                continue;
-                            }
-                            if read_ids.is_none() {
-                                match kind_fresh_ref.collect_ids(&home, kind) {
-                                    Some(ids) => read_ids = Some(ids),
-                                    None => {
-                                        corrupt = true;
-                                        return;
-                                    }
-                                }
-                            }
-                            if read_ids
-                                .as_ref()
-                                .is_some_and(|ids| rec.ids.iter().any(|id| ids.contains(id)))
-                            {
-                                continue;
-                            }
-                            if delivered_hashes.is_none() {
-                                match kind_fresh_ref.collect_delivered_hashes(collector, &home, kind) {
-                                    Some(delivered) => delivered_hashes = Some(delivered),
-                                    None => {
-                                        corrupt = true;
-                                        return;
-                                    }
-                                }
-                            }
-                            let delivered = delivered_hashes.as_ref();
-                            let others = elsewhere.get_or_insert_with(|| {
-                                let is_delivered = |k: &str| delivered.is_some_and(|set| set.contains(&key_hash(k)));
-                                let (ids, damaged) =
-                                    self.scan_other_ids(kind, |k| !is_delivered(k) && self.held(collector, kind, k));
-                                if pruned {
-                                    for key in &damaged {
-                                        self.dirs.remove_entries(kind, key, None, EXISTING_BOTH);
-                                    }
-                                }
-                                let unsure = pruned
-                                    && (!damaged.is_empty()
-                                        || self.leaves_uncovered(collector, kind, &mut None, |hash| {
-                                            hash.with_str(is_delivered)
-                                        }));
-                                Elsewhere { ids, unsure }
-                            });
-                            if found(&others.ids) {
-                                continue;
-                            }
-                            if in_place && others.unsure {
-                                let carried = fresh.adopt(&old.names, rec, false);
-                                fresh.recs.push(carried);
-                                held_for_reread = true;
-                                continue;
-                            }
-                            let Some(hour) = crate::util::hour_label(rec.at, now_ms) else {
-                                continue;
-                            };
-                            let usage = rec.as_record(kind, &filekey, &old.names, &hour);
-                            if collector.usage_rows(&usage) {
-                                let kept = fresh.adopt(&old.names, rec, true);
-                                fresh.recs.push(kept);
-                                if cut {
-                                    held_for_reread = true;
-                                }
-                            } else if cut {
-                                let carried = fresh.adopt(&old.names, rec, rec.kept);
-                                fresh.recs.push(carried);
-                                held_for_reread = true;
+                    if delivered_hashes.is_none() {
+                        match kind_fresh_ref.collect_delivered_hashes(collector, &home, kind) {
+                            Some(delivered) => delivered_hashes = Some(delivered),
+                            None => {
+                                corrupt = true;
+                                return;
                             }
                         }
-                        if held_for_reread {
-                            self.reread_next.insert((kind.to_string(), filekey.clone()));
-                            collector.usage_partial.insert(kind.to_string());
-                        }
                     }
+                    let delivered = delivered_hashes.as_ref();
+                    let others = elsewhere.get_or_insert_with(|| {
+                        let is_delivered = |k: &str| delivered.is_some_and(|set| set.contains(&key_hash(k)));
+                        let (ids, damaged) =
+                            self.scan_other_ids(kind, |k| !is_delivered(k) && self.held(collector, kind, k));
+                        if pruned {
+                            for key in &damaged {
+                                self.dirs.remove_entries(kind, key, None, EXISTING_BOTH);
+                            }
+                        }
+                        let unsure = pruned
+                            && (!damaged.is_empty()
+                                || self
+                                    .leaves_uncovered(collector, kind, &mut None, |hash| hash.with_str(is_delivered)));
+                        Elsewhere { ids, unsure }
+                    });
+                    if found(&others.ids) {
+                        continue;
+                    }
+                    if in_place && others.unsure {
+                        let carried = fresh.adopt(&old.names, rec, false);
+                        fresh.recs.push(carried);
+                        held_for_reread = true;
+                        continue;
+                    }
+                    let Some(hour) = crate::util::hour_label(rec.at, now_ms) else {
+                        continue;
+                    };
+                    let usage = rec.as_record(kind, &filekey, &old.names, &hour);
+                    if collector.usage_rows(&usage) {
+                        let kept = fresh.adopt(&old.names, rec, true);
+                        fresh.recs.push(kept);
+                        if cut {
+                            held_for_reread = true;
+                        }
+                    } else if cut {
+                        let carried = fresh.adopt(&old.names, rec, rec.kept);
+                        fresh.recs.push(carried);
+                        held_for_reread = true;
+                    }
+                }
+                if held_for_reread {
+                    self.reread_next.insert((kind.to_string(), filekey.clone()));
+                    collector.usage_partial.insert(kind.to_string());
                 }
             }
             let bytes = (!fresh.recs.is_empty())
@@ -2547,6 +2534,42 @@ mod tests {
         assert_eq!(found[0].2.encode("h", "omp", "f", 1), kept.encode("h", "omp", "f", 1));
         fs::write(&spool.path, b"damaged").expect("damage the spool");
         assert!(!spool.for_each("h", "omp", |_, _, _| {}));
+    }
+
+    #[test]
+    fn an_entry_says_how_many_of_its_last_records_are_undecided() {
+        let mut records = Records::default();
+        for (at, id) in [(10, "a"), (11, "b"), (12, "c")] {
+            records.note(&Record {
+                kind: "codex",
+                filekey: "f",
+                ids: &[id],
+                at,
+                hour: "",
+                model: "m",
+                provider: None,
+                session: Some("s"),
+                tokens: [1, 2, 3, 4],
+                cost: 0.0,
+                clock: Clock::Verified,
+                stamped: true,
+                events: 1,
+            });
+        }
+        let settled = records.encode("h", "codex", "f", 1);
+        for undecided in 0..=3 {
+            records.undecided = undecided;
+            let bytes = records.encode("h", "codex", "f", 1);
+            assert_eq!(bytes == settled, undecided == 0);
+            let read = Records::decode(&bytes, "h", "codex", "f", 1).expect("an entry");
+            assert_eq!(read.undecided, undecided);
+            assert_eq!(read.recs.len(), 3);
+            assert_eq!(read.names.list, records.names.list);
+            assert_eq!(read.encode("h", "codex", "f", 1), bytes);
+        }
+        records.undecided = 4;
+        let bytes = records.encode("h", "codex", "f", 1);
+        assert!(Records::decode(&bytes, "h", "codex", "f", 1).is_none());
     }
 
     #[test]
