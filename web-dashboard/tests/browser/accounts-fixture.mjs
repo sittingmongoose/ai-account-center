@@ -67,6 +67,7 @@ export function updateJob({ restartFailed = false, contract = false, everyComput
 			if (everyComputer && host === 'alexis' && appId === 'mistral-vibe') { status = 'failed'; version = ''; message = BROKEN_VIBE; }
 			if (contract && CONTRACT[`${host}|${appId}`]) ({ status, previousVersion, version, message } = CONTRACT[`${host}|${appId}`]);
 			let diagnostics;
+			if (everyComputer && host === 'odroid' && appId === 'mistral-vibe') diagnostics = { cause: 'none', tool: 'uv', owner: { manager: 'uv', executable: `/srv/${'averylongfoldername'.repeat(5)}/vibe` } };
 			if (appId === 'antigravity-cli' && host === 'nas1') {
 				status = 'failed'; message = 'The download stopped: connection reset.';
 				diagnostics = { cause: 'installer_failed', tool: 'agy', command: 'agy update', exitCode: 1, phases: { checking: 900, updating: 4200 }, tail: 'Error: connection reset by peer' };

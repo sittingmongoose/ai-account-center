@@ -217,16 +217,19 @@ fn left_broken(cx: &Context, uv: &Path, tool: &Path) -> Installed {
     install
 }
 
-async fn leftovers(cx: &Context, uv: &Path) -> Option<PathBuf> {
-    let tool = tool_folder(cx, uv).await.ok()?;
-    let mut files = std::fs::read_dir(&tool).ok()?;
-    files.next().map(|_| tool)
+fn holds_files(folder: &Path) -> bool {
+    std::fs::read_dir(folder).is_ok_and(|mut files| files.next().is_some())
 }
 
-async fn works_outside(cx: &Context, uv: &Path, tool: &Path) -> Option<PathBuf> {
-    let bin = run_uv(cx, uv, &vibe::BIN_DIR, PROBE).await.ok();
+async fn works_outside(
+    cx: &Context,
+    uv: &Path,
+    tool: &Path,
+) -> Result<Option<PathBuf>, UpdateFailure> {
+    let bin = run_uv(cx, uv, &vibe::BIN_DIR, PROBE)
+        .await
+        .and_then(|output| vibe::told_folder(&output.stdout).ok_or_else(UpdateFailure::failed));
     let uvs: Vec<PathBuf> = bin
-        .and_then(|output| vibe::told_folder(&output.stdout))
         .iter()
         .map(PathBuf::as_path)
         .chain([tool])
@@ -238,19 +241,23 @@ async fn works_outside(cx: &Context, uv: &Path, tool: &Path) -> Option<PathBuf> 
                 .await
                 .is_some()
         {
-            return Some(copy);
+            return bin.map(|_| Some(copy));
         }
     }
-    None
+    Ok(None)
 }
 
 async fn unlisted(cx: &Context, uv: &Path) -> Option<Installed> {
-    let Some(tool) = leftovers(cx, uv).await else {
-        return any_copy(cx);
+    let unknown = |error| unread(cx, uv, unanswered(&error), "uv_tool_dir_failed");
+    let tool = match tool_folder(cx, uv).await {
+        Ok(tool) if holds_files(&tool) => tool,
+        Ok(_) => return any_copy(cx),
+        Err(error) => return any_copy(cx).map(|_| unknown(error)),
     };
     Some(match works_outside(cx, uv, &tool).await {
-        Some(copy) => elsewhere(cx, copy),
-        None => left_broken(cx, uv, &tool),
+        Ok(Some(copy)) => elsewhere(cx, copy),
+        Ok(None) => left_broken(cx, uv, &tool),
+        Err(error) => unknown(error),
     })
 }
 

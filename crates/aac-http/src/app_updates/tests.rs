@@ -383,6 +383,21 @@ fn mistral_vibe_rows_normalize_and_restore() {
         );
         assert_eq!(rows::restore(host, "mistral-vibe", &row), row);
     }
+    let mut shadowed = vibe_row(host, "vibe_broken", "failed", "3.2.4", "3.2.4");
+    shadowed["version"] = Value::Null;
+    shadowed["strays"] = json!([{"location": "homebrew", "version": "3.2.0", "shadows": true}]);
+    let row = rows::normalize(host, "mistral-vibe", &shadowed).expect("shadowed broken row");
+    let message = row["message"].as_str().expect("message");
+    let (sentences, commands) = message.split_once('\n').expect("commands");
+    assert!(
+        sentences.contains("one after the other. An older Mistral Vibe copy (3.2.0)"),
+        "{message}"
+    );
+    assert_eq!(
+        commands,
+        "uv python install cpython-3.14\nuv tool install --python cpython-3.14+gil --force mistral-vibe"
+    );
+    assert_eq!(rows::restore(host, "mistral-vibe", &row), row);
     let in_use = vibe_row(host, "in_use", "action_required", "3.2.4", "3.2.4");
     let row = rows::normalize(host, "mistral-vibe", &in_use).expect("in use row");
     assert_eq!(

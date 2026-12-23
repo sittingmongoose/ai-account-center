@@ -636,15 +636,61 @@ async fn a_vibe_uv_lost_is_called_broken_in_that_run_and_the_next() {
         let ran = rig.run().await;
         ran.is("failed", "update_failed", Some(OLD), Some(OLD));
 
-        for no_tools_folder in [None, Some(UpdateFailure::failed())] {
+        let mut rig = Rig::new(platform, OLD);
+        rig.list = Ok(LOST);
+        std::fs::remove_dir_all(rig.home().join("uv-tools")).expect("no uv tools");
+        let ran = rig.run().await;
+        ran.is("failed", "unsupported", None, None);
+        ran.untouched();
+    }
+}
+
+#[tokio::test]
+async fn a_copy_uv_cannot_place_is_not_called_one_from_elsewhere() {
+    let hidden: [(Break, bool, &str, &str); 5] = [
+        (|_| (), true, "failed", "vibe_broken"),
+        (
+            |rig| rig.bin_dir = Some(UpdateFailure::failed()),
+            true,
+            "unknown",
+            "readiness_unknown",
+        ),
+        (
+            |rig| rig.bin_dir = Some(UpdateFailure::failed()),
+            false,
+            "failed",
+            "vibe_broken",
+        ),
+        (
+            |rig| rig.tools_dir = Some(UpdateFailure::failed()),
+            true,
+            "unknown",
+            "readiness_unknown",
+        ),
+        (
+            |rig| {
+                rig.tools_dir = Some(UpdateFailure::failed());
+                std::fs::remove_dir_all(rig.home().join("uv-bin")).expect("no launchers");
+            },
+            false,
+            "not_installed",
+            "not_installed",
+        ),
+    ];
+    for platform in [Platform::Windows, Platform::Ubuntu] {
+        for (hide, starts, status, code) in &hidden {
             let mut rig = Rig::new(platform, OLD);
             rig.list = Ok(LOST);
-            if no_tools_folder.is_none() {
-                std::fs::remove_dir_all(rig.home().join("uv-tools")).expect("no uv tools");
+            if *starts {
+                rig.versions.insert(rig.bin("vibe"), OLD);
             }
-            rig.tools_dir = no_tools_folder;
+            hide(&mut rig);
             let ran = rig.run().await;
-            ran.is("failed", "unsupported", None, None);
+            ran.is(status, code, None, None);
+            if *status == "unknown" {
+                assert_eq!(ran.row["diagnostics"]["reason"], "uv_tool_dir_failed");
+                assert_eq!(ran.row["diagnostics"]["owner"]["manager"], "uv");
+            }
             ran.untouched();
         }
     }
@@ -671,17 +717,6 @@ async fn a_working_vibe_outside_uvs_folders_is_not_called_broken() {
             ran.is("failed", code, None, None);
             assert_eq!(ran.row["diagnostics"]["owner"]["executable"], named);
             ran.untouched();
-        }
-
-        for no_bin_dir in [None, Some(UpdateFailure::failed())] {
-            let mut rig = Rig::new(platform, OLD);
-            rig.list = Ok(LOST);
-            if no_bin_dir.is_none() {
-                rig.versions.insert(rig.bin("vibe"), OLD);
-            }
-            rig.bin_dir = no_bin_dir;
-            let ran = rig.run().await;
-            ran.is("failed", "vibe_broken", None, None);
         }
 
         for (left, code) in [(&["uv-bin"][..], "not_installed"), (&[][..], "failed")] {

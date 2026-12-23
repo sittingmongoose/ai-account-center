@@ -304,11 +304,13 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         _ => base_message.to_owned(),
     };
     if let Some(note) = older_copy(label, &strays, current.or(previous)) {
-        if !words.ends_with(['.', '!', '?']) {
-            words.push('.');
-        }
-        words.push(' ');
-        words.push_str(&note);
+        let end = words.find('\n').unwrap_or(words.len());
+        let stop = if words[..end].ends_with(['.', '!', '?']) {
+            ""
+        } else {
+            "."
+        };
+        words.insert_str(end, &format!("{stop} {note}"));
     }
     let mut public = json!({
         "appId":app, "appLabel":label, "platform":host.id, "status":status,

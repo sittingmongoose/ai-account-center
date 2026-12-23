@@ -465,6 +465,13 @@ fn full_words(item: &UpdItem) -> String {
         .join(" · ")
 }
 
+fn hover_words(item: &UpdItem) -> String {
+    std::iter::once(full_words(item))
+        .chain(item.commands.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn tone_class(tone: &str) -> &'static str {
     match tone {
         "good" => "w-good",
@@ -595,7 +602,7 @@ pub fn UpdateCard(page: Page) -> impl IntoView {
                                             let (r1, r2) = (c.result.clone(), c.result.clone());
                                             view! {
                                                 <span class=format!("ut-cell {}", tone_class(&c.tone)) class:running=c.running role="cell"
-                                                    title=full_words(&c) aria-label=(!c.result.is_empty()).then(|| c.result.clone())>
+                                                    title=hover_words(&c) aria-label=(!c.result.is_empty()).then(|| c.result.clone())>
                                                     <span class="ut-w">{move || cell_words(&r1, columns.get().0, columns.get().1).0}</span>
                                                     {tiny_lead(&c.result).map(|lead| view! { <span class="ut-l" aria-hidden="true">{lead}</span> })}
                                                     <span class="ut-t" aria-hidden="true">{move || cell_words(&r2, columns.get().0, columns.get().1).1}</span>
@@ -831,6 +838,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(full_words(&item), "Failed · The download stopped.");
+        assert_eq!(hover_words(&item), "Failed · The download stopped.");
+        let broken = UpdItem {
+            commands: vec!["uv one".into(), "uv two".into()],
+            ..item
+        };
+        assert_eq!(
+            hover_words(&broken),
+            "Failed · The download stopped.\nuv one\nuv two"
+        );
     }
 
     #[test]

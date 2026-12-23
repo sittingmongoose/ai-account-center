@@ -871,6 +871,7 @@ export const tests = {
 		const job = updateJob({ everyComputer: true });
 		const broken = job.results.find((r) => r.platform === 'alexis' && r.appId === 'mistral-vibe');
 		const [words, ...commands] = broken.message.split('\n');
+		const longPath = job.results.find((r) => r.platform === 'odroid' && r.appId === 'mistral-vibe').diagnostics.owner.executable;
 		await t.equal('the run has 84 rows', job.results.length, 84);
 		await t.equal('the broken row names two commands', commands.length, 2);
 		for (const [width, height, phone] of [[390, 844, true], [1440, 900, false]]) {
@@ -890,6 +891,12 @@ export const tests = {
 			await t.page.evaluate(() => [...document.querySelectorAll('.ut-item')].find((i) => i.querySelector('.ut-app')?.textContent.trim() === 'Mistral Vibe').querySelector('button.ut-row').click());
 			await t.until(`${at}: Mistral Vibe's details say it is broken and give both repair commands on their own lines`, ({ words, commands }) => [...document.querySelectorAll('.ut-details li')].some((li) => li.textContent.startsWith('Alexis PC') && li.textContent.includes(words) && [...li.querySelectorAll('.ut-cmd')].map((c) => c.textContent).join('|') === commands.join('|')), { words, commands }, { timeout: 5000 });
 			await t.until(`${at}: the details have stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
+			await t.check(`${at}: resting on the broken row's cell names both commands`, await t.page.evaluate((commands) => [...document.querySelectorAll('.ut-cell')].some((c) => commands.every((command) => c.title.split('\n').includes(command))), commands));
+			await t.check(`${at}: a neighbour with a long path is shown in full and pushes no command out`, await t.page.evaluate((path) => {
+				const card = document.querySelector('[data-probe="update-card"]').getBoundingClientRect();
+				const li = [...document.querySelectorAll('.ut-details li')];
+				return li.some((l) => l.textContent.includes(path)) && [...li, ...document.querySelectorAll('.ut-cmd')].every((el) => el.getBoundingClientRect().right <= card.right && el.scrollWidth <= el.clientWidth + 1);
+			}, longPath));
 			await t.check(`${at}: the details stay inside the page`, await t.page.evaluate(() => {
 				const ul = document.querySelector('.ut-details');
 				return ul.scrollWidth <= ul.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
