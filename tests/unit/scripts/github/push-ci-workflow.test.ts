@@ -268,6 +268,8 @@ const source = fs.readFileSync(path.join(workflowDirectory, 'push-ci.yml'), 'utf
 const workflow = Bun.YAML.parse(source) as Workflow;
 const jobs = workflow.jobs;
 const sourceJobs = Object.entries(jobs).filter(([name]) => name !== 'ci-gate');
+const preLandJob = 'mac-signin-tests';
+const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
 function commandsOf(job: Job): string {
   return job.steps.map((step) => step.run ?? '').join('\n');
@@ -279,14 +281,15 @@ function step(jobName: string, stepName: string): Step {
   return found;
 }
 
-async function runGate(trusted: boolean, results: Record<string, string>) {
+async function runGate(trusted: boolean, results: Record<string, string>, eventName: string) {
   const gate = step('ci-gate', 'Verify every applicable job succeeded');
   const resultList = String(gate.env!.RESULTS).replace(
     /\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}/g,
     (_, name: string) => results[name] ?? 'missing'
   );
+  const event = evalActionsTemplate(String(gate.env!.EVENT_NAME ?? ''), { 'github.event_name': eventName });
   return runChecked('bash', ['-c', gate.run!], {
-    env: { PATH: process.env.PATH ?? '', TRUSTED: String(trusted), RESULTS: resultList },
+    env: { PATH: process.env.PATH ?? '', TRUSTED: String(trusted), RESULTS: resultList, EVENT_NAME: String(event) },
     allowFailure: true,
     label: 'bash -c <ci-gate>',
   });
@@ -586,9 +589,11 @@ describe('push ci workflow policy', () => {
   });
 
   test('pull requests run source only for trusted authors, and checkouts keep no credentials', () => {
-    for (const [name, job] of sourceJobs) {
+    for (const [name, job] of everyEventJobs) {
       expect(job.if, `${name} must gate source execution`).toContain(trustedAuthorGate);
       expect(job.if, `${name} must still run on pushes`).toContain("github.event_name != 'pull_request'");
+    }
+    for (const [name, job] of sourceJobs) {
       for (const checkout of job.steps.filter((candidate) => candidate.uses?.startsWith('actions/checkout@'))) {
         expect(checkout.with?.['persist-credentials'], `${name} checkout`).toBe(false);
       }
@@ -602,20 +607,20 @@ describe('push ci workflow policy', () => {
     expect([...jobs['ci-gate'].needs!].sort()).toEqual(names);
 
     const allSuccess = Object.fromEntries(names.map((name) => [name, 'success']));
-    const pass = await runGate(true, allSuccess);
-    expect(pass.status, pass.detail).toBe(0);
-    for (const name of names) {
-      const result = await runGate(true, { ...allSuccess, [name]: 'failure' });
-      expect(result.status, `a trusted run with ${name} failure: ${result.detail}`).toBe(1);
-      expect(result.stdout).toContain(name);
-    }
-    for (const outcome of ['skipped', 'cancelled']) {
-      const result = await runGate(true, { ...allSuccess, [names[0]]: outcome });
-      expect(result.status, `a trusted run with ${names[0]} ${outcome}: ${result.detail}`).toBe(1);
-      expect(result.stdout).toContain(names[0]);
+    for (const eventName of ['workflow_dispatch', 'push', 'pull_request']) {
+      const pass = await runGate(true, allSuccess, eventName);
+      expect(pass.status, pass.detail).toBe(0);
+      for (const name of names) {
+        for (const outcome of ['failure', 'cancelled', 'skipped']) {
+          const allowed = name === preLandJob && outcome === 'skipped' && eventName !== 'workflow_dispatch';
+          const result = await runGate(true, { ...allSuccess, [name]: outcome }, eventName);
+          expect(result.status, `${eventName} with ${name} ${outcome}: ${result.detail}`).toBe(allowed ? 0 : 1);
+          expect(result.stdout).toContain(`${name} did not ${allowed ? 'run' : 'succeed'}`);
+        }
+      }
     }
     const allSkipped = Object.fromEntries(names.map((name) => [name, 'skipped']));
-    const fork = await runGate(false, allSkipped);
+    const fork = await runGate(false, allSkipped, 'pull_request');
     expect(fork.status, `a reviewed-fork pull request: ${fork.detail}`).toBe(0);
   });
 
@@ -1255,6 +1260,24 @@ describe('push ci workflow coverage', () => {
     ]);
   });
 
+  test('the Mac job runs in the land check and its rehearsal, never on main or a pull request', () => {
+    const runsOn = (eventName: string, ref: string, author = '') =>
+      truthy(
+        evalActionsExpr(String(jobs[preLandJob].if), {
+          'github.event_name': eventName,
+          'github.ref': ref,
+          'github.event.pull_request.author_association': author,
+        })
+      );
+    expect(runsOn('workflow_dispatch', 'refs/heads/ci/any-name'), 'the land check').toBe(true);
+    expect(runsOn('workflow_dispatch', 'refs/heads/main'), 'a dispatch on main').toBe(true);
+    expect(runsOn('push', 'refs/heads/lane/fu-any-name-0a1b2c3d'), 'the rehearsal').toBe(true);
+    expect(runsOn('push', 'refs/heads/main'), 'the push to main').toBe(false);
+    for (const author of ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'NONE']) {
+      expect(runsOn('pull_request', 'refs/pull/42/merge', author), `a pull request by ${author}`).toBe(false);
+    }
+  });
+
   test('the Windows scanner and Store jobs pin their commands and shards', () => {
     expect(commandsOf(jobs['windows-store-tests'])).toContain(
       'cargo test --locked -p aac-store --no-fail-fast'
@@ -1759,7 +1782,7 @@ describe('required check names', () => {
   });
 
   test('the gate and docs names, docs condition, source conditions, and gate trust agree for every association and event', () => {
-    const sourceConditions = sourceJobs.map(
+    const sourceConditions = everyEventJobs.map(
       ([name, job]) => [`push-ci:${name}`, String(job.if)] as const
     );
     expect(sourceConditions.length).toBeGreaterThan(0);
@@ -1800,7 +1823,7 @@ describe('required check names', () => {
       ['docs-parity:docs-parity name', String(docsParityJob.name)],
       ['docs-parity:docs-parity if', String(docsParityJob.if)],
       ['push-ci:ci-gate TRUSTED', gateTrustedExpression],
-      ...sourceJobs.map(([name, job]) => [`push-ci:${name} if`, String(job.if)] as [string, string]),
+      ...everyEventJobs.map(([name, job]) => [`push-ci:${name} if`, String(job.if)] as [string, string]),
     ];
     const expected = [...trustedAssociations].sort();
     for (const [label, expression] of expressions) {

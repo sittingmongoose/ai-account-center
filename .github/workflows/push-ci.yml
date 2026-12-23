@@ -700,8 +700,8 @@ jobs:
 
   mac-signin-tests:
     if: >-
-      github.event_name != 'pull_request' ||
-      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && github.ref != 'refs/heads/main')
     runs-on: macos-latest
     name: mac-signin-tests
     timeout-minutes: 45
@@ -743,6 +743,7 @@ jobs:
       - name: Verify every applicable job succeeded
         env:
           TRUSTED: ${{ github.event_name != 'pull_request' || contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) }}
+          EVENT_NAME: ${{ github.event_name }}
           RESULTS: >-
             validate=${{ needs.validate.result }}
             build=${{ needs.build.result }}
@@ -764,6 +765,10 @@ jobs:
           fi
           missing=0
           for pair in $RESULTS; do
+            if [ "$pair" = "mac-signin-tests=skipped" ] && [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+              echo "[i] mac-signin-tests did not run on $EVENT_NAME: the land check before main requires it"
+              continue
+            fi
             if [ "${pair#*=}" != "success" ]; then
               echo "[X] ${pair%%=*} did not succeed (result: ${pair#*=})"
               missing=1
@@ -772,7 +777,7 @@ jobs:
           if [ "$missing" -ne 0 ]; then
             exit 1
           fi
-          echo "[OK] CI gate satisfied: every job succeeded"
+          echo "[OK] CI gate satisfied: every applicable job succeeded"
 
       - name: Record the land gate on this commit
         if: ${{ github.event_name == 'workflow_dispatch' }}

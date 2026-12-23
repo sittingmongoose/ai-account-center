@@ -86,6 +86,11 @@ Trusted-PR checks and read-only token restrictions remain;
 build/unit jobs use GitHub-hosted Ubuntu runners, the Windows jobs use
 `windows-latest`, the sign-in tests also run on `macos-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
 no workflow needs a self-hosted machine.
+The Mac sign-in job runs before `main` only: in the rehearsal and in the dispatched
+Push CI, whose CI Gate writes no status unless that job succeeded. It is skipped on
+the push to `main` and on pull requests, so a shortage of GitHub's Macs cannot turn
+`main` red. If the dispatched run finds no Mac, push the same SHA to a fresh
+`ci/<name>` ref (within the bound above).
 Linux runs source/unit checks,
 while dashboard browser verification is scoped to Mac and Windows.
 Cache inputs are root `bun.lock`, the root and Leptos `Cargo.lock` files and the pinned toolchain.
