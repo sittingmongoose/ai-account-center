@@ -298,7 +298,8 @@ fn create_fake_proc(root: &Path, entries: &[ProcEntry<'_>]) -> PathBuf {
         let task = proc.join(pid).join("task").join(pid);
         std::fs::create_dir_all(&task).expect("task");
         if let Some(exe) = exe {
-            std::os::unix::fs::symlink(exe, proc.join(pid).join("exe")).expect("exe");
+            let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+            std::os::unix::fs::symlink(target, proc.join(pid).join("exe")).expect("exe");
         }
         let mut cmdline = Vec::new();
         for item in *argv {
@@ -318,6 +319,7 @@ fn runtime_layout(home: &Path, numbers: &[u32], active: u32) -> PathBuf {
     for &number in numbers {
         create_runtime(home, &named(number));
     }
+    let versions = versions.canonicalize().expect("versions");
     common::write_private_json(
         &home.join(".t3/runtime/service-state.json"),
         &json!({"protocol": 3, "activeVersion": named(active)}),
@@ -399,7 +401,8 @@ async fn absent_installations_never_probe() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn runtime_detection_uses_launcher_rejects_unselected_versions_and_propagates_timeout() {
+async fn unix_symlink_runtime_detection_uses_launcher_rejects_unselected_versions_and_propagates_timeout()
+ {
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let old_bin = create_runtime(&home, OLD);
@@ -684,7 +687,7 @@ async fn ubuntu_runtime_update_schedules_detached_worker_and_reloads_stale_unit(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn pending_restart_probe_timeout_retry_and_clear_on_matching_server() {
+async fn unix_proc_pending_restart_probe_timeout_retry_and_clear_on_matching_server() {
     let root = tempfile::tempdir().expect("root");
     let sys = Arc::new(
         MockSystem::new()
@@ -771,7 +774,7 @@ async fn pending_restart_probe_timeout_retry_and_clear_on_matching_server() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn running_runtime_version_reads_launcher_serve_child_only() {
+async fn unix_proc_running_runtime_version_reads_launcher_serve_child_only() {
     let root = tempfile::tempdir().expect("root");
     let sys = Arc::new(MockSystem::new().on_run(|_| {
         Ok(CommandOutput {
@@ -842,7 +845,7 @@ async fn running_runtime_version_reads_launcher_serve_child_only() {
 
 #[cfg(unix)]
 #[test]
-fn prune_runtimes_keeps_active_rollback_running_cmdline_symlinks_and_caps_at_20() {
+fn unix_proc_prune_runtimes_keeps_active_rollback_running_cmdline_symlinks_and_caps_at_20() {
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let versions = runtime_layout(&home, &[2600, 2735, 2752, 2774, 2833, 2849], 2849);
@@ -1116,7 +1119,7 @@ fn a_different_journal_predating_the_pending_marker_cannot_restart_t3() {
 
 #[cfg(unix)]
 #[test]
-fn restart_lock_owner_alive_and_claim_recover_dead_markers() {
+fn unix_proc_restart_lock_owner_alive_and_claim_recover_dead_markers() {
     let root = tempfile::tempdir().expect("root");
     let path = root.path().join("t3-restart.lock");
     common::write_private_json(&path, &json!({"pid": true})).expect("bool pid");
@@ -1140,13 +1143,13 @@ fn restart_lock_owner_alive_and_claim_recover_dead_markers() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn the_restart_helper_restarts_t3_after_the_dashboards_twelve_app_agent_job() {
+async fn unix_proc_the_restart_helper_restarts_t3_after_the_dashboards_twelve_app_agent_job() {
     dashboard_restart(None).await;
 }
 
 #[cfg(unix)]
 #[tokio::test]
-async fn the_restart_helper_waits_for_a_quick_retry_then_restarts_once() {
+async fn unix_proc_the_restart_helper_waits_for_a_quick_retry_then_restarts_once() {
     for finishes_at in [10, 14] {
         dashboard_restart(Some(finishes_at)).await;
     }
@@ -1257,7 +1260,7 @@ async fn dashboard_restart(retry_finishes_at: Option<usize>) {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn deferred_restart_waits_for_grace_reloads_restarts_and_handles_failures() {
+async fn unix_proc_deferred_restart_waits_for_grace_reloads_restarts_and_handles_failures() {
     let root = tempfile::tempdir().expect("root");
     let state = root.path().join("state");
     std::fs::create_dir_all(&state).expect("state");
@@ -1393,21 +1396,26 @@ async fn deferred_restart_waits_for_grace_reloads_restarts_and_handles_failures(
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "the Linux restart worker takes POSIX state folders")]
 fn worker_arguments_validates_fields() {
     let args = |words: &[&str]| words.iter().map(OsString::from).collect::<Vec<_>>();
+    let state = if cfg!(windows) {
+        r"C:\tmp\aac-state"
+    } else {
+        "/tmp/aac-state"
+    };
+    let short = if cfg!(windows) { r"C:\tmp" } else { "/tmp" };
     let ok = WorkerArguments::parse(&args(&[
         "--restart-service",
         "4242",
         "--state-dir",
-        "/tmp/aac-state",
+        state,
         "--dashboard-job",
     ]))
     .expect("valid");
     assert_eq!(ok.parent, 4242);
     assert!(ok.dashboard);
     assert!(
-        WorkerArguments::parse(&args(&["--restart-service", "1", "--state-dir", "/tmp"])).is_none()
+        WorkerArguments::parse(&args(&["--restart-service", "1", "--state-dir", short])).is_none()
     );
     assert!(
         WorkerArguments::parse(&args(&[
@@ -1423,7 +1431,7 @@ fn worker_arguments_validates_fields() {
             "--restart-service",
             "42",
             "--state-dir",
-            "/tmp",
+            short,
             "--agent-job",
             "not-hex"
         ]))
@@ -2527,7 +2535,6 @@ fn ws_effect_chunks_acks_ping_fragmentation_and_error_classification() {
     }
 }
 
-#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn desktop_rpc_over_real_local_ws_reports_handoff_and_settle_timeout() {
     use futures_util::{SinkExt as _, StreamExt as _};
@@ -3029,7 +3036,7 @@ impl crate::apps::Probe for VersionProbe {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn staged_download_with_script_launcher_and_v4_state_triggers_update() {
+async fn unix_script_launcher_staged_download_with_script_launcher_and_v4_state_triggers_update() {
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let old_bin = create_runtime(&home, STAGED_OLD);
@@ -3202,7 +3209,7 @@ fn staged_mock_system(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn t3_runtime_neighbors_agree_between_dashboard_and_updater() {
+async fn unix_t3_runtime_neighbors_agree_between_dashboard_and_updater() {
     {
         let root = tempfile::tempdir().expect("root");
         let home = root.path().join("home");
@@ -3391,7 +3398,7 @@ async fn t3_runtime_neighbors_agree_between_dashboard_and_updater() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn unreadable_t3_state_or_launcher_reports_unknown_without_guessing() {
+async fn unix_symlink_unreadable_t3_state_or_launcher_reports_unknown_without_guessing() {
     for case in [
         "corrupt-state",
         "missing-active",
@@ -3470,7 +3477,7 @@ async fn unreadable_t3_state_or_launcher_reports_unknown_without_guessing() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn pending_restart_finishes_on_second_update_all_and_clears_once_running_new() {
+async fn unix_proc_pending_restart_finishes_on_second_update_all_and_clears_once_running_new() {
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let old_bin = create_runtime(&home, STAGED_OLD);
@@ -3670,7 +3677,8 @@ async fn mac_runtime_updates_staged_launcher_and_ignores_unlinked_versions_besid
 
 #[cfg(unix)]
 #[test]
-fn prune_runtimes_keeps_script_launcher_target_and_never_deletes_downloaded_newer_build() {
+fn unix_script_launcher_prune_runtimes_keeps_script_launcher_target_and_never_deletes_downloaded_newer_build()
+ {
     let root = tempfile::tempdir().expect("root");
     let home = root.path().join("home");
     let older = create_runtime(&home, &named(2600));
