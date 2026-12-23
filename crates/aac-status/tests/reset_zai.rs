@@ -397,7 +397,7 @@ fn a_claimed_zai_pack_stays_listed_as_used_with_its_recorded_claim_time() {
 }
 
 const PRESS: i64 = 1_764_963_010_000;
-const OLD_RESET: i64 = 1_765_720_966_000;
+const OLD_RESET: i64 = 1_765_375_366_000;
 const NEW_RESET: i64 = 1_765_567_810_000;
 const BEFORE: i64 = PRESS - 37_000;
 const AFTER: i64 = PRESS + 23_000;
