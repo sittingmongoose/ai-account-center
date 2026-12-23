@@ -79,11 +79,9 @@ pub struct LiveReadings<'a> {
     cache: &'a AccountUsageCache,
 }
 
-/// One Analytics snapshot of live dashboards.
 pub(crate) struct LiveSnapshot(Value);
 
 impl LiveSnapshot {
-    /// The private feed only carries what `LiveReadings::snapshot` produced.
     pub(crate) fn from_feed(snapshot: Value) -> Self {
         Self(snapshot)
     }
@@ -175,8 +173,6 @@ impl AccountUsageCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The dashboard a page was given with this `updatedAt`: the one shown now or the one it
-    /// replaced, so a page opened just before a publication can still read its details.
     pub(crate) fn dashboard_at(
         &self,
         desktop: Desktop,
@@ -326,6 +322,66 @@ impl AccountUsageCache {
         label: Option<Option<&str>>,
         owner_email: Option<Option<&str>>,
     ) -> Result<bool, Decline> {
+        self.patch_rows(desktop, secure, |accounts| {
+            let Some(row) = accounts
+                .iter_mut()
+                .find(|row| row["id"] == id)
+                .filter(|row| row.is_object())
+            else {
+                return false;
+            };
+            if let Some(label) = label {
+                let name = label
+                    .map(str::to_owned)
+                    .or_else(|| {
+                        row["email"]
+                            .as_str()
+                            .filter(|email| !email.is_empty())
+                            .map(str::to_owned)
+                    })
+                    .or_else(|| row["providerLabel"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| id.to_owned());
+                row["label"] = json!(name);
+            }
+            match owner_email {
+                Some(Some(email)) if row["email"].as_str().is_none_or(str::is_empty) => {
+                    row["ownerEmail"] = json!(email);
+                }
+                Some(_) => {
+                    row.as_object_mut().map(|row| row.remove("ownerEmail"));
+                }
+                None => {}
+            }
+            true
+        })
+    }
+
+    pub(crate) fn first_read_failed(&self) -> bool {
+        let mut patched = false;
+        for desktop in [Desktop::Mac, Desktop::Windows] {
+            for secure in [false, true] {
+                patched |= self
+                    .patch_rows(desktop, secure, |accounts| {
+                        accounts
+                            .iter_mut()
+                            .filter_map(|row| {
+                                producer::reading::first_read_failed(row).then_some(())
+                            })
+                            .count()
+                            > 0
+                    })
+                    .unwrap_or(false);
+            }
+        }
+        patched
+    }
+
+    fn patch_rows(
+        &self,
+        desktop: Desktop,
+        secure: bool,
+        patch: impl FnOnce(&mut Vec<Value>) -> bool,
+    ) -> Result<bool, Decline> {
         let held = match self.feeds.latest(&source(desktop.word(), secure)) {
             Ok(held) => held,
             Err(Decline::Stale) => return Ok(false),
@@ -334,36 +390,8 @@ impl AccountUsageCache {
         let payload = held.payload_text().ok_or(Decline::Shape)?;
         let mut dashboard: Value = serde_json::from_str(&payload).map_err(|_| Decline::Shape)?;
         let accounts = dashboard["accounts"].as_array_mut().ok_or(Decline::Shape)?;
-        let Some(row) = accounts.iter_mut().find(|row| row["id"] == id) else {
+        if !patch(accounts) {
             return Ok(false);
-        };
-        if !row.is_object() {
-            return Ok(false);
-        }
-        if let Some(label) = label {
-            let name = label
-                .map(str::to_owned)
-                .or_else(|| {
-                    row["email"]
-                        .as_str()
-                        .filter(|email| !email.is_empty())
-                        .map(str::to_owned)
-                })
-                .or_else(|| row["providerLabel"].as_str().map(str::to_owned))
-                .unwrap_or_else(|| id.to_owned());
-            row["label"] = json!(name);
-        }
-        if let Some(email) = owner_email {
-            match email {
-                Some(email) if row["email"].as_str().is_none_or(str::is_empty) => {
-                    row["ownerEmail"] = json!(email);
-                }
-                _ => {
-                    row.as_object_mut()
-                        .ok_or(Decline::Shape)?
-                        .remove("ownerEmail");
-                }
-            }
         }
         let accounts = dashboard["accounts"].as_array().ok_or(Decline::Shape)?;
         let signins = dashboard.get("claudeSignIns");
@@ -436,7 +464,6 @@ impl AccountUsageCache {
             .collect()
     }
 
-    /// The dashboards shown now, named by platform, for the Analytics page.
     pub(crate) fn snapshot(&self, updated_at: &str, now: i64) -> Option<Value> {
         labeled(self.rendered(updated_at, now, |_| true))
     }
@@ -501,7 +528,6 @@ impl LiveReadings<'_> {
             .rendered(updated_at, now, |source| live.contains(source))
     }
 
-    /// The Analytics input that the quota sampler records.
     pub(crate) fn snapshot(&self, updated_at: &str, now: i64) -> Option<LiveSnapshot> {
         labeled(self.rendered(updated_at, now)).map(LiveSnapshot)
     }
@@ -532,7 +558,6 @@ pub(crate) fn source(platform: &str, secure: bool) -> String {
     format!("{HOME_DASHBOARD}{platform}-{}", u8::from(secure))
 }
 
-/// The `updatedAt` a dashboard generation is shown with.
 pub(crate) fn updated(generation: &Generation) -> Option<String> {
     aac_num::ecma::to_iso_string(generation.id.parse::<i64>().ok()? / 1000)
 }

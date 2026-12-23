@@ -1,8 +1,3 @@
-//! An account whose last reading is on disk before a dashboard starts.
-//!
-//! A start shows it as cached until the first collection has ended, and as ok from then on,
-//! so its row also tells which of the two a fixture's answer shows.
-
 use serde_json::{Value, json};
 use std::{fs, os::unix::fs::PermissionsExt, path::Path};
 
@@ -11,7 +6,6 @@ fn private(path: &Path, value: &Value) -> std::io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(0o600))
 }
 
-/// The registered account the reading belongs to.
 pub fn source() -> Value {
     json!({
         "id":"zai:usage","provider":"zai","platform":"ubuntu","label":"Measured fixture",
@@ -19,7 +13,6 @@ pub fn source() -> Value {
     })
 }
 
-/// Save a reading of 25% taken at `sampled_at` under the canonical `root`.
 pub fn save(root: &Path, sampled_at: &str, now: i64) -> std::io::Result<()> {
     let binding = json!(["zai:usage", "zai", "ubuntu", null, source()["credential"]]).to_string();
     let key = aac_core::sha256_hex(aac_views::js_json::write(&json!([

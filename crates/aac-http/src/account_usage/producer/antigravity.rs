@@ -1,5 +1,5 @@
 use super::codex_instances::Computers;
-use super::observations::{Ending, Login};
+use super::observations::{Asked, Ending, Login};
 use super::reading::{self, Grade};
 use super::{FallbackComputer, Producer, identity_key, rows, valid_candidate};
 use crate::antigravity_runtime::{RegistryRead, read_registry};
@@ -165,11 +165,12 @@ struct Found<'a> {
     sample: Option<Value>,
     grade: Grade,
     limited: bool,
+    asked: Asked,
 }
 
 enum Search<'a> {
     Reading(Found<'a>),
-    NoQuota(&'a FallbackComputer),
+    NoQuota(&'a FallbackComputer, Asked),
 }
 
 fn better<'a>(best: Option<Found<'a>>, found: Found<'a>) -> Found<'a> {
@@ -182,6 +183,7 @@ fn better<'a>(best: Option<Found<'a>>, found: Found<'a>) -> Found<'a> {
 impl Producer {
     pub(super) async fn antigravity_rows(&self, shown: &[Value], now: i64) -> Vec<Value> {
         use futures_util::{StreamExt, stream};
+        let shown_at = self.asked();
         if shown.is_empty() {
             return Vec::new();
         }
@@ -204,7 +206,7 @@ impl Producer {
         let (accounts, computers, fallbacks) = (&accounts, &computers, fallbacks.as_deref());
         stream::iter(shown.iter().cloned())
             .map(|row| async move {
-                self.antigravity_row(row, accounts, computers, fallbacks, now)
+                self.antigravity_row(row, shown_at, accounts, computers, fallbacks, now)
                     .await
             })
             .buffered(2)
@@ -225,9 +227,9 @@ impl Producer {
         .unwrap_or(true)
     }
 
-    async fn end_account(&self, account: &Account, key: &str, ending: Ending<'_>, now: i64) {
-        let at = super::now_at_least(now);
-        self.end_reading(key, &account.identity, ending, at).await;
+    async fn end_account(&self, account: &Account, key: &str, ending: Ending<'_>, asked: Asked) {
+        self.end_reading(key, &account.identity, ending, asked)
+            .await;
     }
 
     async fn antigravity_search<'a>(
@@ -243,23 +245,24 @@ impl Producer {
                 computer: Some(&computer.id),
                 own: false,
             };
-            let inventory = self.fallback_inventory(computer, "antigravity").await;
+            let (listed, inventory) = self.fallback_inventory(computer, "antigravity").await;
             let Some(login) = login(inventory, account) else {
                 if super::inventory_whole(inventory) {
-                    self.end_account(account, key, Ending::SignedOut(there), now)
+                    self.end_account(account, key, Ending::SignedOut(there), *listed)
                         .await;
                 }
                 continue;
             };
+            let asked = self.asked();
             let (sample, failure) = self
                 .read_primary_reply("ubuntu", Some(&computer.id), "antigravity", login, now)
                 .await;
             if failure.as_deref() == Some("inactive_subscription") {
-                return Some(Search::NoQuota(computer));
+                return Some(Search::NoQuota(computer, asked));
             }
             let grade = reading::grade(sample.as_ref(), failure.as_deref());
             if reading::login_refused(sample.as_ref(), failure.as_deref()) {
-                self.end_account(account, key, Ending::Refused(there), now)
+                self.end_account(account, key, Ending::Refused(there), asked)
                     .await;
             }
             let limited = failure.as_deref() == Some("rate_limited");
@@ -268,6 +271,7 @@ impl Producer {
                 sample: sample.filter(|_| grade >= Grade::Stale),
                 grade,
                 limited,
+                asked,
             };
             if grade == Grade::Fresh {
                 return Some(Search::Reading(found));
@@ -283,6 +287,7 @@ impl Producer {
     async fn antigravity_row(
         &self,
         row: Value,
+        shown_at: Asked,
         accounts: &BTreeMap<String, Account>,
         computers: &Computers,
         fallbacks: Option<&[FallbackComputer]>,
@@ -309,17 +314,17 @@ impl Producer {
                     json!({"email": account.email}),
                     None,
                 );
-                self.keep_observation(key, record).await;
+                self.keep_observation(key, record, shown_at).await;
                 return row;
             }
             Grade::Refused if row["status"] == "no_quota" => {
                 let seen = reading::moment(&row["sampledAt"]);
-                self.end_account(account, &key, Ending::NoQuota { seen }, now)
+                self.end_account(account, &key, Ending::NoQuota { seen }, shown_at)
                     .await;
                 return row;
             }
             Grade::Refused => {
-                self.end_account(account, &key, Ending::Refused(Login::OWN), now)
+                self.end_account(account, &key, Ending::Refused(Login::OWN), shown_at)
                     .await;
                 return row;
             }
@@ -333,9 +338,9 @@ impl Producer {
         };
         let mut recovered = None;
         match search {
-            Some(Search::NoQuota(computer)) => {
+            Some(Search::NoQuota(computer, asked)) => {
                 let seen = reading::moment(&row["sampledAt"]);
-                self.end_account(account, &key, Ending::NoQuota { seen }, now)
+                self.end_account(account, &key, Ending::NoQuota { seen }, asked)
                     .await;
                 return no_quota_row(&row, Some(computer));
             }
@@ -349,7 +354,8 @@ impl Producer {
                         json!({"email": account.email}),
                         Some((&found.computer.id, &found.computer.label)),
                     );
-                    self.keep_observation(key.clone(), record).await;
+                    self.keep_observation(key.clone(), record, found.asked)
+                        .await;
                 }
             }
             None => {}
@@ -376,6 +382,7 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use crate::account_usage::producer::Producer;
+    use crate::account_usage::producer::tests::{State, others};
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
@@ -969,13 +976,201 @@ mod tests {
         assert_reading_stays_away(&root, "refused on the VM").await;
 
         read_on_the_1070ti(&root).await;
-        let saved = Computers::new(&root, down())
+        let saved = saved_row(&root).await;
+        assert_eq!(
+            saved["status"], "cached",
+            "a question asked after the refusal counts, whatever time its answer carries: {saved}"
+        );
+        assert_eq!(saved["windows"][0]["usedPercent"], 37.0, "{saved}");
+    }
+
+    async fn saved_row(root: &Path) -> Value {
+        Computers::new(root, down())
             .producer
             .saved_view()
             .antigravity_rows(&[quota_row("unavailable", None, 0.0)], now_ms())
             .await[0]
-            .clone();
-        assert_eq!(saved["status"], "cached", "a newer answer counts: {saved}");
+            .clone()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reading_asked_before_the_vms_refusal_is_not_shown_after_a_restart() {
+        for (refused_first, why) in [(false, "asked before"), (true, "asked after")] {
+            let (_dir, root) = fixture_root();
+            let quiet = Computers::new(&root, down());
+            let mut asking = quiet.producer.clone();
+            let refusing = quiet.producer.clone();
+            let refuse = move || {
+                tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(
+                        refusing
+                            .antigravity_rows(&[quota_row("needs_sign_in", None, 0.0)], now_ms()),
+                    )
+                });
+            };
+            if refused_first {
+                refuse();
+            }
+            let reply = replying(move |args| {
+                if !refused_first {
+                    refuse();
+                }
+                Ok(json!({
+                    "version":1,"action":"collect","candidate":args["candidate"],
+                    "failureCode":null,"sample":sample_at(now_ms() + 3_000, 37.0)
+                }))
+            });
+            asking.ask_fixture = Some(Arc::new(move |_, alias, verb, args| {
+                reply(alias.expect("another computer"), verb, args)
+            }));
+            let row = asking
+                .antigravity_rows(&[quota_row("error", None, 0.0)], now_ms())
+                .await[0]
+                .clone();
+            assert_eq!(row["status"], "ok", "{why}: {row}");
+            let saved = saved_row(&root).await;
+            assert_eq!(saved["status"] == "cached", refused_first, "{why}: {saved}");
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Quota {
+        None,
+        Of(State),
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn the_rule_holds_through_every_two_passes_and_restarts() {
+        use futures_util::{StreamExt, stream};
+        let quiet = [Quota::Of(State::Unreachable); 2];
+        let mut searched: Vec<[Quota; 2]> = others()
+            .into_iter()
+            .map(|others| others.map(Quota::Of))
+            .collect();
+        searched.push([Quota::None, Quota::Of(State::Unreachable)]);
+        for first in [State::Refuses, State::SignedOut, State::Unreachable] {
+            searched.push([Quota::Of(first), Quota::None]);
+        }
+        let mut worlds = vec![
+            (Quota::Of(State::Reads { clock: 0 }), quiet),
+            (Quota::Of(State::Refuses), quiet),
+            (Quota::None, quiet),
+        ];
+        worlds.extend(
+            searched
+                .into_iter()
+                .map(|others| (Quota::Of(State::Unreachable), others)),
+        );
+        let mut walks = Vec::new();
+        for first in &worlds {
+            for second in &worlds {
+                for restart in [false, true] {
+                    walks.push(([*first, *second], restart));
+                }
+            }
+        }
+        assert_eq!(walks.len(), 1_152);
+        stream::iter(walks)
+            .map(|(passes, restart)| tokio::spawn(two_passes(passes, restart)))
+            .buffer_unordered(8)
+            .for_each(|done| async { done.expect("one walk") })
+            .await;
+    }
+
+    async fn two_passes(passes: [(Quota, [Quota; 2]); 2], restart: bool) {
+        use crate::account_usage::producer::observations::tests::{Answer, Model, OWN};
+        let (_dir, root) = fixture_root();
+        let mut producer = Computers::new(&root, down()).producer;
+        let mut model = Model::default();
+        let mut asked = 0;
+        for (pass, (own, others)) in passes.into_iter().enumerate() {
+            if restart && pass == 1 {
+                producer = Computers::new(&root, down()).producer;
+            }
+            let now = now_ms();
+            let used = move |host: &str| match host {
+                OWN => 10 * pass as u32 + 11,
+                "nas1" => 10 * pass as u32 + 12,
+                _ => 10 * pass as u32 + 13,
+            };
+            let state = move |host: &str| match host {
+                OWN => own,
+                "nas1" => others[0],
+                "1070ti" => others[1],
+                _ => Quota::Of(State::SignedOut),
+            };
+            producer.ask_fixture = Some(Arc::new(move |_, alias, verb, args| {
+                let host = alias.expect("another computer");
+                let failure = match state(host) {
+                    Quota::Of(State::Unreachable) => return Err("transport fixture unavailable"),
+                    Quota::Of(State::SignedOut) => {
+                        return Ok(json!({"version":1,"action":"inventory","candidates":[]}));
+                    }
+                    Quota::Of(State::Refuses) => Some("needs_sign_in"),
+                    Quota::Of(State::Reads { .. }) => None,
+                    Quota::None => Some("inactive_subscription"),
+                };
+                if verb == "failover-inventory" {
+                    return Ok(json!({
+                        "version":1,"action":"inventory","candidates":[{
+                            "locator":"1".repeat(64),"selectors":["t3"],"revision":"2".repeat(64),
+                            "identity":{"kind":"antigravity-subject",
+                                "key":identity_key(EMAIL, SUBJECT)},
+                            "email":EMAIL
+                        }]
+                    }));
+                }
+                let sample = match state(host) {
+                    Quota::Of(State::Reads { clock }) => {
+                        sample_at(now + clock, f64::from(used(host)))
+                    }
+                    _ => Value::Null,
+                };
+                Ok(
+                    json!({"version":1,"action":"collect","candidate":args["candidate"],
+                    "failureCode":failure,"sample":sample}),
+                )
+            }));
+            let at = iso(now);
+            let row = match own {
+                Quota::Of(State::Reads { .. }) => quota_row("ok", Some(&at), f64::from(used(OWN))),
+                Quota::Of(State::Refuses) => quota_row("needs_sign_in", None, 0.0),
+                Quota::None => quota_row("no_quota", None, 0.0),
+                Quota::Of(_) => quota_row("error", None, 0.0),
+            };
+            producer.antigravity_rows(&[row], now).await;
+            for login in [OWN, "nas1", "1070ti"] {
+                asked += 1;
+                let answer = match state(login) {
+                    Quota::Of(State::Unreachable) => continue,
+                    Quota::Of(State::SignedOut) => Answer::SignedOut,
+                    Quota::Of(State::Refuses) => Answer::Refused,
+                    Quota::Of(State::Reads { .. }) => Answer::Reading { used: used(login) },
+                    Quota::None => Answer::NoQuota,
+                };
+                model.hear(login, answer, asked);
+                if login == OWN || matches!(answer, Answer::Reading { .. } | Answer::NoQuota) {
+                    break;
+                }
+            }
+        }
+        for at in 1..=2 {
+            let saved = saved_row(&root).await;
+            let shown = (
+                saved["windows"][0]["usedPercent"].as_f64(),
+                saved["status"] == "no_quota",
+            );
+            let expected = (
+                model
+                    .before_anyone_is_asked()
+                    .map(|kept| f64::from(kept.used)),
+                model.no_quota,
+            );
+            assert_eq!(
+                shown, expected,
+                "restart {at} after {passes:?} {restart}: {saved}"
+            );
+        }
     }
 
     #[tokio::test]

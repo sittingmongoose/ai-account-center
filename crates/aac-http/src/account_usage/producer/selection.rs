@@ -7,6 +7,67 @@ use crate::account_usage::{
     sources::{self, Credential, Source},
 };
 use serde_json::{Value, json};
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::Poll,
+    time::Duration,
+};
+
+const KEY_PROOF_WAIT: Duration = Duration::from_secs(3);
+
+enum KeyStatus {
+    Asking(Pin<Box<dyn Future<Output = Value> + Send>>),
+    Known(Value),
+}
+
+#[derive(Clone)]
+pub(super) struct KeyProof {
+    status: Arc<Mutex<KeyStatus>>,
+    left_out: Arc<AtomicBool>,
+}
+
+impl KeyProof {
+    pub(super) fn new(status: impl Future<Output = Value> + Send + 'static) -> Self {
+        Self {
+            status: Arc::new(Mutex::new(KeyStatus::Asking(Box::pin(status)))),
+            left_out: Arc::default(),
+        }
+    }
+
+    fn known(&self) -> impl Future<Output = Value> + '_ {
+        std::future::poll_fn(|context| {
+            let mut status = self
+                .status
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let value = match &mut *status {
+                KeyStatus::Asking(answer) => std::task::ready!(answer.as_mut().poll(context)),
+                KeyStatus::Known(value) => return Poll::Ready(value.clone()),
+            };
+            *status = KeyStatus::Known(value.clone());
+            Poll::Ready(value)
+        })
+    }
+
+    async fn within(&self, wait: Duration) -> Option<Value> {
+        let status = tokio::time::timeout(wait, self.known()).await.ok();
+        self.left_out.store(status.is_none(), Ordering::Relaxed);
+        status
+    }
+
+    pub(super) async fn late(self) {
+        if self.left_out.load(Ordering::Relaxed) {
+            self.known().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    }
+}
 
 struct Keyed {
     provider: String,
@@ -324,7 +385,8 @@ impl Producer {
             let failover = self.failover();
             let memory = discovery_memory_key(&failover.key(&target));
             let started = super::now_at_least(0);
-            let discovered = if self.saved_only {
+            let asked = self.asked();
+            let discovered = if self.saved_only.is_some() {
                 None
             } else {
                 failover
@@ -381,7 +443,7 @@ impl Producer {
                     match settle_unread(discovered, known) {
                         Some(found) => {
                             let record = discovery_record(&memory, &found, &hosts, started);
-                            self.keep_observation(memory, record).await;
+                            self.keep_observation(memory, record, asked).await;
                             (Some(found), hosts)
                         }
                         None => continue,
@@ -475,11 +537,18 @@ impl Producer {
     }
 
     async fn cursor_quota(&self, now: i64, mut row: Value, force: bool) -> Option<Value> {
-        let status = self
-            .cursor
-            .command(Command::KeyStatus, self.root.clone())
-            .await
-            .unwrap_or_default();
+        let status = if let Some(cursor_key) = &self.saved_only {
+            let Some(status) = cursor_key.within(KEY_PROOF_WAIT).await else {
+                row["message"] = json!("The Cursor key is still being checked.");
+                return Some(row);
+            };
+            status
+        } else {
+            self.cursor
+                .command(Command::KeyStatus, self.root.clone())
+                .await
+                .unwrap_or_default()
+        };
         if status["present"] == false && status["error"].is_null() {
             let _ = crate::collection_cache::write(
                 &self.owners,
@@ -509,14 +578,14 @@ impl Producer {
                 .is_some_and(|checked| (0..600_000).contains(&now.saturating_sub(checked)))
         };
         if let Some(previous) = &previous
-            && (self.saved_only || (!force && recent(previous)))
+            && (self.saved_only.is_some() || (!force && recent(previous)))
         {
             let mut cached = previous["account"].clone();
             cached["id"] = row["id"].clone();
             cached["label"] = row["label"].clone();
             return Some(cached);
         }
-        if self.saved_only {
+        if self.saved_only.is_some() {
             row["message"] = json!("Cursor quota could not be read.");
             return Some(row);
         }

@@ -59,7 +59,7 @@ impl Producer {
     }
 
     async fn read_history(&self, alias: &str, path: &str) -> Option<Option<String>> {
-        if self.saved_only {
+        if self.saved_only.is_some() {
             return None;
         }
         let options = CallOptions::new(Duration::from_secs(15), CAP);

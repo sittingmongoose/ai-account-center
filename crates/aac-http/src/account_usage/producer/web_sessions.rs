@@ -1,6 +1,6 @@
 use super::{
     Asking, Producer,
-    observations::{Ending, Login},
+    observations::{Asked, Ending, Login},
     reading,
 };
 use crate::account_usage::{rows, sources::Source};
@@ -118,12 +118,12 @@ impl Producer {
         let record = self.saved_observation(&key).await;
         let last_good =
             reading::saved(record, &key, &reading_identity(binding), now).map(|saved| saved.shown);
-        let asked = self.web_sessions.snapshot(surface, account, binding);
+        let held = self.web_sessions.snapshot(surface, account, binding);
         Known {
             last_good,
-            refused: asked.refused,
-            checked_at_ms: asked.checked_at_ms,
-            cooldown_until_ms: asked.cooldown_until_ms,
+            refused: held.refused,
+            checked_at_ms: held.checked_at_ms,
+            cooldown_until_ms: held.cooldown_until_ms,
         }
     }
 
@@ -133,6 +133,7 @@ impl Producer {
         account: Option<&str>,
         binding: &str,
         now: i64,
+        asked: Asked,
         last_good: Value,
     ) {
         self.web_sessions.record_ok(surface, account, binding, now);
@@ -140,7 +141,7 @@ impl Producer {
         let reading = saved_reading(&last_good);
         let identity = reading_identity(binding);
         let record = reading::saved_record(&key, &identity, &reading, last_good, None);
-        self.keep_observation(key, record).await;
+        self.keep_observation(key, record, asked).await;
     }
 
     async fn session_refused(
@@ -148,7 +149,7 @@ impl Producer {
         surface: Surface,
         account: Option<&str>,
         binding: &str,
-        now: i64,
+        asked: Asked,
         shown: Option<Value>,
     ) {
         self.web_sessions
@@ -157,23 +158,19 @@ impl Producer {
             &reading_key(surface, account),
             &reading_identity(binding),
             Ending::Refused(Login::OWN),
-            now,
+            asked,
         )
         .await;
     }
 
     pub(crate) async fn forget_web_session(&self, surface: Surface, account: Option<&str>) {
+        let asked = self.asked();
         self.web_sessions.clear(surface, account);
         let key = reading_key(surface, account);
-        if let Some(record) = self.saved_observation(&key).await {
-            self.end_reading(
-                &key,
-                &record["identity"],
-                Ending::SignedOut(Login::OWN),
-                super::now_at_least(0),
-            )
+        let record = self.saved_observation(&key).await.unwrap_or_default();
+        let ending = Ending::SignedOut(Login::OWN);
+        self.end_reading(&key, &record["identity"], ending, asked)
             .await;
-        }
     }
 }
 
@@ -316,6 +313,7 @@ impl Producer {
         now_ms: i64,
         force: bool,
     ) -> Option<Value> {
+        let asked = self.asked();
         let asking = self.asking(force);
         let now_iso = iso_seconds(now_ms);
         let platform = host_platform();
@@ -368,7 +366,7 @@ impl Producer {
             Ok(reading) => {
                 let row = qwen::to_account_row(&reading, platform, "Pasted Qwen console session");
                 let row = apply_source_identity(row, source);
-                self.session_read(Surface::Qwen, None, &fp, now_ms, row.clone())
+                self.session_read(Surface::Qwen, None, &fp, now_ms, asked, row.clone())
                     .await;
                 Some(row)
             }
@@ -376,7 +374,7 @@ impl Producer {
                 let row = known.refused(source, &now_iso, &message, || {
                     unread("needs_sign_in", &message)
                 });
-                self.session_refused(Surface::Qwen, None, &fp, now_ms, Some(row.clone()))
+                self.session_refused(Surface::Qwen, None, &fp, asked, Some(row.clone()))
                     .await;
                 Some(row)
             }
@@ -454,6 +452,7 @@ impl Producer {
         now_ms: i64,
         force: bool,
     ) -> Option<Option<Value>> {
+        let asked = self.asked();
         let account = source.id.as_str();
         let root_buf = self.root.clone();
         let account_buf = account.to_owned();
@@ -465,7 +464,10 @@ impl Producer {
             Ok(Ok(Some(stored))) => stored,
             _ => return None,
         };
-        Some(self.read_wallet(stored, account, now_ms, force).await)
+        Some(
+            self.read_wallet(stored, account, now_ms, asked, force)
+                .await,
+        )
     }
 
     async fn read_wallet(
@@ -473,6 +475,7 @@ impl Producer {
         stored: web_session::StoredSession,
         account: &str,
         now_ms: i64,
+        asked: Asked,
         force: bool,
     ) -> Option<Value> {
         let asking = self.asking(force);
@@ -527,7 +530,7 @@ impl Producer {
                         account,
                         "OpenCode console reading carries no wallet balance"
                     );
-                    self.session_refused(Surface::OpencodeWallet, Some(account), &fp, now_ms, None)
+                    self.session_refused(Surface::OpencodeWallet, Some(account), &fp, asked, None)
                         .await;
                     return None;
                 };
@@ -538,6 +541,7 @@ impl Producer {
                     Some(account),
                     &fp,
                     now_ms,
+                    asked,
                     window.clone(),
                 )
                 .await;
@@ -567,7 +571,7 @@ impl Producer {
                     Surface::OpencodeWallet,
                     Some(account),
                     &fp,
-                    now_ms,
+                    asked,
                     shown.clone(),
                 )
                 .await;
@@ -581,7 +585,7 @@ impl Producer {
             }
         };
         tracing::warn!(account, reason);
-        self.session_refused(Surface::OpencodeWallet, Some(account), &fp, now_ms, None)
+        self.session_refused(Surface::OpencodeWallet, Some(account), &fp, asked, None)
             .await;
         None
     }
@@ -619,6 +623,7 @@ impl Producer {
         now_ms: i64,
         force: bool,
     ) -> Option<Value> {
+        let asked = self.asked();
         let asking = self.asking(force);
         let now_iso = iso_seconds(now_ms);
         let platform = host_platform();
@@ -710,7 +715,7 @@ impl Producer {
                 Ok(reading) => {
                     let row = muse::to_account_row(&reading, platform);
                     let row = apply_source_identity(row, source);
-                    self.session_read(Surface::Muse, None, &fp, now_ms, row.clone())
+                    self.session_read(Surface::Muse, None, &fp, now_ms, asked, row.clone())
                         .await;
                     return Some(row);
                 }
@@ -738,11 +743,17 @@ impl Producer {
                         "Muse Code portal quota could not be read.",
                     );
                 }
+                Err(MuseError::IdentityUnavailable) => {
+                    return failed(
+                        expected_email,
+                        "Muse Code named no account email; showing the last cached reading.",
+                        "Muse Code named no account email; try again later.",
+                    );
+                }
                 Err(MuseError::NeedsSignIn) => (
                     true,
                     "The pasted Muse Code portal session has expired. Paste a fresh session.",
                 ),
-                Err(MuseError::IdentityUnavailable) => (true, NO_MATCH),
                 Err(
                     MuseError::AccountMismatch
                     | MuseError::PlanMismatch
@@ -756,7 +767,7 @@ impl Producer {
         } else {
             bare()
         };
-        self.session_refused(Surface::Muse, None, &fp, now_ms, Some(row.clone()))
+        self.session_refused(Surface::Muse, None, &fp, asked, Some(row.clone()))
             .await;
         Some(row)
     }
@@ -1352,10 +1363,12 @@ mod tests {
     const WORKING: usize = 200;
     const OTHER_WORKSPACE: usize = 1;
     const NOT_PREPAID: usize = 2;
+    const NO_EMAIL: usize = 3;
 
     struct Site {
         answer: Arc<AtomicUsize>,
         hits: Arc<AtomicUsize>,
+        asked: Arc<tokio::sync::Notify>,
         endpoint: String,
         server: tokio::task::JoinHandle<()>,
     }
@@ -1363,15 +1376,19 @@ mod tests {
     async fn site() -> Site {
         let answer = Arc::new(AtomicUsize::new(WORKING));
         let hits = Arc::new(AtomicUsize::new(0));
-        let (status, counted) = (answer.clone(), hits.clone());
+        let asked = Arc::new(tokio::sync::Notify::new());
+        let (status, counted, heard) = (answer.clone(), hits.clone(), asked.clone());
         let (endpoint, server) = spawn_fixture(move |url, _| {
             counted.fetch_add(1, Ordering::SeqCst);
+            heard.notify_one();
             let status = status.load(Ordering::SeqCst);
-            if ![WORKING, OTHER_WORKSPACE, NOT_PREPAID].contains(&status) {
+            if ![WORKING, OTHER_WORKSPACE, NOT_PREPAID, NO_EMAIL].contains(&status) {
                 return (status as u16, vec![], String::new());
             }
             let body = if url.contains("info.json") {
                 r#"{"data":{"secToken":"sec-tok"}}"#
+            } else if url.ends_with("/auth/me") && status == NO_EMAIL {
+                "{}"
             } else if url.ends_with("/auth/me") {
                 r#"{"email":"dev@example.test","userId":"1001"}"#
             } else if url.ends_with("/portal/teams") && status == OTHER_WORKSPACE {
@@ -1401,6 +1418,7 @@ mod tests {
         Site {
             answer,
             hits,
+            asked,
             endpoint,
             server,
         }
@@ -1423,18 +1441,16 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn the_saved_view_shows_a_session_as_cached_with_its_own_times() {
-        use crate::account_usage::producer::CompanionInputs;
-        let site = site().await;
-        let dir = tempfile::tempdir().unwrap();
-        let root = std::fs::canonicalize(dir.path()).unwrap();
+    fn list_accounts(root: &Path, providers: &[&str]) {
         let registry = root.join("account-usage-accounts.json");
-        let source = |provider: &str| {
-            json!({"id":format!("{provider}:usage"),"provider":provider,"platform":"ubuntu",
-                "label":"Fixture","credential":{"kind":"discover"}})
-        };
-        let text = json!({"version":2,"accounts":[source("qwen"), source("muse")]}).to_string();
+        let accounts: Vec<Value> = providers
+            .iter()
+            .map(|provider| {
+                json!({"id":format!("{provider}:usage"),"provider":provider,"platform":"ubuntu",
+                    "label":"Fixture","credential":{"kind":"discover"}})
+            })
+            .collect();
+        let text = json!({"version":2,"accounts":accounts}).to_string();
         std::fs::write(&registry, text).unwrap();
         #[cfg(unix)]
         {
@@ -1442,9 +1458,169 @@ mod tests {
             let private = |path: &Path, mode| {
                 std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
             };
-            private(&root, 0o700);
+            private(root, 0o700);
             private(&registry, 0o600);
         }
+    }
+
+    fn save_cursor_quota(root: &Path, digest: &str, used: f64) {
+        use crate::account_usage::provider_caches::CURSOR_QUOTA;
+        let at = "2026-11-25T12:00:00.000Z";
+        let record = json!({
+            "version":1,"fingerprint":format!("sha256:{digest}"),"checkedAt":at,
+            "account":{
+                "id":"cursor:usage","provider":"cursor","providerLabel":"Cursor","label":"Cursor",
+                "email":null,"plan":null,"platform":"ubuntu","source":"Cursor API key",
+                "status":"ok","message":null,"fetchedAt":at,"sampledAt":at,"isActive":true,
+                "windows":[{"key":"plan-reported","label":"Included usage","usedPercent":used,
+                    "remainingPercent":100.0-used,"resetAt":null,"windowMinutes":null,
+                    "used":null,"limit":null,"unit":null}],
+                "capabilities":{"codexProfile":null,"claudeProfileId":null,"claudePlatforms":[]}
+            }
+        });
+        crate::collection_cache::write(
+            &super::super::tests::collection_owners(),
+            root,
+            CURSOR_QUOTA,
+            digest,
+            record.to_string().as_bytes(),
+        )
+        .unwrap();
+    }
+
+    fn published(cache: &crate::account_usage::AccountUsageCache, provider: &str) -> Value {
+        cache.hub_dashboards("fixture", START)[0]["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["provider"] == provider)
+            .unwrap()
+            .clone()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_cursor_key_helper_holds_back_no_other_account() {
+        use super::super::{Asking, CompanionInputs, selection::KeyProof};
+        let site = site().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        list_accounts(&root, &["qwen", "cursor"]);
+        paste(&root, Surface::Qwen, "fixture-first");
+        read(&started(&root, &site.endpoint), Surface::Qwen, START)
+            .await
+            .unwrap();
+        let digest = "d".repeat(16);
+        save_cursor_quota(&root, &digest, 12.0);
+
+        let producer = started(&root, &site.endpoint);
+        let (prove, proven) = tokio::sync::oneshot::channel::<Value>();
+        let (sent, mut reports) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let running = producer.run_from(
+            KeyProof::new(async move { proven.await.unwrap() }),
+            crate::account_usage::AccountUsageCache::default(),
+            cancel.clone(),
+            |asking| async move {
+                if asking != Asking::Nobody {
+                    std::future::pending::<()>().await;
+                }
+                CompanionInputs::default()
+            },
+            move |cache| {
+                sent.send(["qwen", "cursor"].map(|provider| published(&cache, provider)))
+                    .unwrap();
+                async {}
+            },
+        );
+        let watching = async {
+            let [qwen, cursor] = reports.recv().await.unwrap();
+            assert_eq!(qwen["status"], "cached", "{qwen}");
+            assert_eq!(measured(Surface::Qwen, &qwen), Some(42.0), "{qwen}");
+            assert_eq!(cursor["status"], "unavailable", "{cursor}");
+            assert_eq!(cursor["windows"], json!([]), "{cursor}");
+            let key = json!({"present":true,"fingerprint":format!("sha256:{digest}")});
+            prove.send(key).unwrap();
+            let [qwen, cursor] = reports.recv().await.unwrap();
+            assert_eq!(qwen["status"], "cached", "{qwen}");
+            assert_eq!(cursor["status"], "cached", "{cursor}");
+            assert_eq!(cursor["windows"][0]["usedPercent"], 12.0, "{cursor}");
+            cancel.cancel();
+        };
+        tokio::join!(running, watching);
+        site.server.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_first_pass_ends_the_word_that_it_is_running() {
+        use super::super::{Asking, CompanionInputs, selection::KeyProof};
+        let site = site().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        list_accounts(&root, &["qwen"]);
+        paste(&root, Surface::Qwen, "fixture-first");
+        read(&started(&root, &site.endpoint), Surface::Qwen, START)
+            .await
+            .unwrap();
+        let codex_list = root.join("codex-profiles.yaml");
+
+        let producer = started(&root, &site.endpoint);
+        let (sent, mut reports) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let passes = AtomicUsize::new(0);
+        let running = producer.run_from(
+            KeyProof::new(async { json!({"present":false}) }),
+            crate::account_usage::AccountUsageCache::default(),
+            cancel.clone(),
+            |asking| {
+                if asking != Asking::Nobody {
+                    match passes.fetch_add(1, Ordering::SeqCst) {
+                        0 | 1 => std::fs::write(&codex_list, "not a list").unwrap(),
+                        _ => std::fs::remove_file(&codex_list).unwrap(),
+                    }
+                }
+                async { CompanionInputs::default() }
+            },
+            move |cache| {
+                let live = cache.live().is_some();
+                sent.send((live, published(&cache, "qwen"))).unwrap();
+                async {}
+            },
+        );
+        let watching = async {
+            let mut shown = Vec::new();
+            for (live, status, reason) in [
+                (false, "cached", json!("refresh_pending")),
+                (false, "cached", json!("read_failed")),
+                (true, "ok", Value::Null),
+            ] {
+                let (is_live, row) = reports.recv().await.unwrap();
+                assert_eq!(is_live, live, "{row}");
+                assert_eq!(row["status"], status, "{row}");
+                assert_eq!(row["cacheReason"], reason, "{row}");
+                shown.push(row);
+            }
+            assert_ne!(shown[0]["message"], shown[1]["message"]);
+            for same in ["sampledAt", "fetchedAt", "windows"] {
+                assert_eq!(shown[0][same], shown[1][same]);
+            }
+            cancel.cancel();
+        };
+        tokio::join!(running, watching);
+        assert_eq!(
+            passes.into_inner(),
+            3,
+            "the second failure says nothing new"
+        );
+        site.server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_saved_view_shows_a_session_as_cached_with_its_own_times() {
+        use crate::account_usage::producer::CompanionInputs;
+        let site = site().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        list_accounts(&root, &["qwen", "muse"]);
         for surface in [Surface::Qwen, Surface::Muse] {
             paste(&root, surface, "fixture-first");
             let now = a_while_ago();
@@ -1782,7 +1958,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_session_that_works_again_is_kept_again() {
-        for surface in PASTED {
+        let soon_and_later = PASTED
+            .into_iter()
+            .flat_map(|surface| [0, 60_000].map(|gap| (surface, gap)));
+        for (surface, gap) in soon_and_later {
             let name = surface.as_str();
             let site = site().await;
             let dir = tempfile::tempdir().unwrap();
@@ -1792,21 +1971,94 @@ mod tests {
             let producer = started(root, &site.endpoint);
             read(&producer, surface, now).await.unwrap();
             site.answer.store(401, Ordering::SeqCst);
-            read(&producer, surface, now + 1_000).await;
+            read(&producer, surface, now + 400).await;
             site.answer.store(WORKING, Ordering::SeqCst);
-            let live = read(&producer, surface, now + 60_000).await.unwrap();
+            let live = read(&producer, surface, now + gap + 600).await.unwrap();
             let value = measured(surface, &live);
             assert!(value.is_some(), "{name}: {live}");
             site.answer.store(503, Ordering::SeqCst);
-            let failing = read(&producer, surface, now + 61_000).await.unwrap();
+            let failing = read(&producer, surface, now + gap + 1_000).await.unwrap();
             assert_eq!(failing["status"], "cached", "{name}: {failing}");
             assert_eq!(measured(surface, &failing), value, "{name}: {failing}");
             let restarted = started(root, &site.endpoint).saved_view();
-            let saved = read(&restarted, surface, now + 62_000).await.unwrap();
+            let saved = read(&restarted, surface, now + gap + 2_000).await.unwrap();
             assert_eq!(measured(surface, &saved), value, "{name}: {saved}");
-            let at = Some(read_at(surface, now + 60_000));
+            let at = Some(read_at(surface, now + gap));
             assert_eq!(sampled(&saved), at, "{name}: {saved}");
             assert_eq!(saved["fetchedAt"], live["fetchedAt"], "{name}: {saved}");
+            site.server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_asked_before_the_session_was_removed_is_not_kept() {
+        for (surface, had_a_reading) in PASTED
+            .into_iter()
+            .flat_map(|surface| [false, true].map(|had| (surface, had)))
+        {
+            let name = surface.as_str();
+            let site = site().await;
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            paste(root, surface, "fixture-first");
+            let now = a_while_ago();
+            let producer = started(root, &site.endpoint);
+            if had_a_reading {
+                read(&producer, surface, now).await.unwrap();
+                site.asked.notified().await;
+            }
+            let account = (surface == Surface::OpencodeWallet).then_some("opencode-go:usage");
+            {
+                let mut outstanding = std::pin::pin!(read(&producer, surface, now + 1_000));
+                tokio::select! {
+                    biased;
+                    () = site.asked.notified() => {}
+                    early = &mut outstanding => panic!("{name}: answered first: {early:?}"),
+                }
+                producer.forget_web_session(surface, account).await;
+                outstanding.await;
+            }
+            let restarted = started(root, &site.endpoint).saved_view();
+            let saved = read(&restarted, surface, now + 2_000).await;
+            assert!(holds_no_reading(&saved), "{name}: {saved:?}");
+
+            let live = read(&producer, surface, now + 3_000).await.unwrap();
+            let restarted = started(root, &site.endpoint).saved_view();
+            let saved = read(&restarted, surface, now + 4_000).await.unwrap();
+            assert!(measured(surface, &saved).is_some(), "{name}: {saved}");
+            assert_eq!(
+                measured(surface, &saved),
+                measured(surface, &live),
+                "{name}: {saved}"
+            );
+            site.server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_answer_without_an_email_leaves_the_muse_reading() {
+        for (answer, stays) in [(NO_EMAIL, true), (401, false)] {
+            let site = site().await;
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            paste(root, Surface::Muse, "fixture-first");
+            let now = a_while_ago();
+            let producer = started(root, &site.endpoint);
+            let live = read(&producer, Surface::Muse, now).await.unwrap();
+            site.answer.store(answer, Ordering::SeqCst);
+            let failing = read(&producer, Surface::Muse, now + 1_000).await.unwrap();
+            assert_eq!(failing["status"] == "cached", stays, "{failing}");
+            let restarted = started(root, &site.endpoint).saved_view();
+            let saved = read(&restarted, Surface::Muse, now + 2_000).await;
+            if stays {
+                let saved = saved.expect("the reading stays");
+                let value = measured(Surface::Muse, &live);
+                assert!(value.is_some(), "{live}");
+                assert_eq!(measured(Surface::Muse, &saved), value, "{saved}");
+                assert_eq!(sampled(&saved), sampled(&live), "{saved}");
+            } else {
+                assert!(holds_no_reading(&saved), "{saved:?}");
+            }
             site.server.abort();
         }
     }
@@ -1843,6 +2095,7 @@ mod tests {
             hits,
             endpoint,
             server,
+            ..
         } = site().await;
 
         for (surface, value, sampled) in [

@@ -34,8 +34,10 @@ const ENDINGS: &[&str] = &[
     "inactive_subscription",
 ];
 
-pub(super) const STILL_READING: &str =
+const STILL_READING: &str =
     "The first usage read after the start is still running; showing the last saved reading.";
+const FIRST_READ_FAILED: &str =
+    "The first usage read after the start failed; showing the last saved reading.";
 
 const FUTURE_SLACK_MS: i64 = 5 * 60_000;
 
@@ -74,6 +76,15 @@ pub(super) fn not_asked_yet(row: &mut Value) {
         row["cacheReason"] = json!("refresh_pending");
         row["message"] = json!(STILL_READING);
     }
+}
+
+pub(in crate::account_usage) fn first_read_failed(row: &mut Value) -> bool {
+    let waiting = row["message"] == STILL_READING;
+    if waiting {
+        row["cacheReason"] = json!("read_failed");
+        row["message"] = json!(FIRST_READ_FAILED);
+    }
+    waiting
 }
 
 pub(super) fn screened(

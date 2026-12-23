@@ -1,4 +1,4 @@
-use super::Producer;
+use super::{Producer, observations::Asked};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio::sync::Mutex;
@@ -49,11 +49,12 @@ impl Producer {
                 }
             }
         }
+        let asked = self.asked();
         let reply = self.probe_mac_session(alias, launcher).await;
         let Some(signed_out) = reply.as_ref().and_then(value_for_signed_in) else {
             return self.last_mac_answer(&key).await;
         };
-        self.keep_mac_answer(&key, signed_out, now).await;
+        self.keep_mac_answer(&key, signed_out, now, asked).await;
         let entry = Answer {
             at: now,
             ttl: if reply.is_some_and(|value| value.get("signedIn").is_none()) {
@@ -77,7 +78,7 @@ impl Producer {
         record["saved"]["signedOut"].as_bool()
     }
 
-    async fn keep_mac_answer(&self, key: &str, signed_out: bool, now: f64) {
+    async fn keep_mac_answer(&self, key: &str, signed_out: bool, now: f64, asked: Asked) {
         if self.last_mac_answer(key).await == Some(signed_out) {
             return;
         }
@@ -89,11 +90,11 @@ impl Producer {
             "saved":{"signedOut":signed_out,"at":now as i64},
             "nextAttempt":0
         });
-        self.keep_observation(key, record).await;
+        self.keep_observation(key, record, asked).await;
     }
 
     async fn probe_mac_session(&self, alias: &str, launcher: Value) -> Option<Value> {
-        if self.saved_only {
+        if self.saved_only.is_some() {
             return None;
         }
         #[cfg(test)]
