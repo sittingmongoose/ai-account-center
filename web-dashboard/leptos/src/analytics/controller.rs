@@ -1348,7 +1348,8 @@ impl Analytics {
             .answer
             .as_ref()
             .and_then(|a| a["facts"]["key"].as_str().map(str::to_string));
-        if retrying || held.as_deref() != Some(key.as_str()) {
+        let reading = self.0.st.borrow().out != Out::Nothing;
+        if retrying || reading || held.as_deref() != Some(key.as_str()) {
             self.refresh(
                 false,
                 "morph",

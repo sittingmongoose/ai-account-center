@@ -1412,6 +1412,27 @@ fn a_pressed_refresh_that_a_filter_overtook_still_brings_its_readings() {
 }
 
 #[test]
+fn a_range_chosen_back_while_another_is_read_stays() {
+    for back in [true, false] {
+        let (w, c) = on_the_page();
+        c.act("analytics-range", "30d", None);
+        w.settle();
+        if back {
+            c.act("analytics-range", "7d", None);
+            w.settle();
+        }
+        w.answer_nth(VIEW, 1, ok(answer("30d", T0, &["month"])));
+        if back {
+            w.answer_nth(VIEW, 2, ok(answer("7d", T0, &["week"])));
+        }
+        let rows = if back { "week" } else { "month" };
+        assert_eq!(w.last("analytics").unwrap()["rows"], json!([rows]));
+        assert_eq!(w.asked().len(), if back { 3 } else { 2 });
+        c.stop();
+    }
+}
+
+#[test]
 fn a_scene_opened_while_the_page_still_reads_its_accounts_shares_that_read() {
     let (w, c) = seeded();
     c.show();
