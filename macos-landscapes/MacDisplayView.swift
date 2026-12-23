@@ -177,7 +177,7 @@ final class MacDisplayView: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
         }
         guard command.id == ticket, engine != nil else { return }
         switch command.action {
-        case .open: return
+        case .open, .cover: return
         case .stop: stop(); return
         case .pause:
             paused = true
