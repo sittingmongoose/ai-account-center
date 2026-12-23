@@ -5,7 +5,7 @@ MARKETING_VERSION = 1.0
 TARGETED_DEVICE_FAMILY = 1,2
 SUPPORTED_PLATFORMS = iphoneos iphonesimulator
 SUPPORTS_MACCATALYST = NO
-EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*] = DisplayEngine.swift DisplayScaler.swift LandscapeBuilder.swift LandscapeData.swift LandscapeEncoder.swift LandscapeFrame.swift LandscapePipelines.swift LandscapeRenderer.swift LandscapeScene.swift LandscapeShadows.swift Metal*.swift TemporalGlass.swift
+EXCLUDED_SOURCE_FILE_NAMES[sdk=iphonesimulator*] = DisplayEngine.swift DisplayScaler.swift DrawableHandover.swift LandscapeBuilder.swift LandscapeData.swift LandscapeEncoder.swift LandscapeFrame.swift LandscapePipelines.swift LandscapeRenderer.swift LandscapeScene.swift LandscapeShadows.swift Metal*.swift TemporalGlass.swift
 ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_KEY_CFBundleDisplayName = AI Account Center
