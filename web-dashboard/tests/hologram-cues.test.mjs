@@ -23,7 +23,7 @@ const lengths = {
   on: [0.4, 0.8],
 };
 
-function interactive(t, unlock) {
+function interactive(t, unlock, open = openFixture) {
   const prior = globalThis.AudioContext;
   t.after(() => {
     if (prior === undefined) delete globalThis.AudioContext;
@@ -37,7 +37,7 @@ function interactive(t, unlock) {
     currentTime: 0,
   });
   globalThis.AudioContext = class { constructor() { return context; } };
-  const mixer = soundscape(controls, () => true, () => {}, openFixture);
+  const mixer = soundscape(controls, () => true, () => {}, open);
   mixer.place('skyline');
   ui.sounds.checked = true;
   ui.sounds.onchange();
@@ -140,6 +140,28 @@ test('only the newest fresh navigation cue survives delayed audio unlock', async
     playCue(reference.context, {}, fixtureBank(reels.sounds), expected, .008, 1, 'beams');
     const times = nodes => nodes.map(src => [src.when,src.offset,src.stopTime]);
     assert.deepEqual(times(context.sources),times(reference.buffers));
+    mixer.stop();
+  }
+});
+
+test('the sound that confirms turning on waits 1.5 seconds for its recording, and taps sound either way', async t => {
+  let now = 100;
+  t.mock.method(performance, 'now', () => now);
+  for (const [delay, confirmations] of [[1500, 1], [1501, 0]]) {
+    let arrive;
+    const recording = new Promise(resolve => { arrive = resolve; });
+    const { mixer, context } = interactive(t, undefined, (...request) => recording.then(() => openFixture(...request)));
+    now += delay;
+    assert.equal(context.sources.length, 0);
+    arrive();
+    await recording;
+    await tick();
+    const reference = studio();
+    playCue(reference.context, {}, fixtureBank(reels.sounds), 'on', .008);
+    assert.deepEqual(context.sources.map(voice => voice.offset),
+      reference.buffers.slice(0, confirmations).map(voice => voice.offset), delay + ' ms');
+    mixer.cue('tap');
+    assert.ok(context.sources.length > confirmations, delay + ' ms');
     mixer.stop();
   }
 });
