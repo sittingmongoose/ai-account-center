@@ -3492,12 +3492,19 @@ private func checkReviewR2() async throws {
   let refused = try refusedCommand(app, arguments: ["--check-tray-cards"], timeout: 10)
   try expect(refused.finished && refused.status != 0 && refused.message.contains("--check-tray-cards"),
     "An unknown flag must print its name and exit non-zero before the app starts (finished: \(refused.finished), status: \(refused.status), message: \(refused.message))")
+}
+
+private func checkNativeViews() throws {
   let process = Process()
-  process.executableURL = app
+  process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("CCSBar")
   process.arguments = ["--check-review-r2"]
+  let pipe = Pipe()
+  process.standardOutput = pipe
   try process.run()
+  let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
   process.waitUntilExit()
-  try expect(process.terminationStatus == 0, "Native view and view-model regression checks")
+  try expect(process.terminationReason == .exit && process.terminationStatus == 0,
+    "Native view and view-model regression checks:\n" + output)
 }
 
 private func checkAntigravityCLIOnly() throws {
@@ -3700,96 +3707,111 @@ private func checkNoTrayCards() throws {
 if CommandLine.arguments.contains("--check-live") {
   await checkLive()
 } else {
-do {
-  try checkNoTrayCards()
-  print("PASS tray menu has no cards section or status cards read")
-  try checkTrayCommandLine()
-  print("PASS tray command line accepts Cocoa default pairs and refuses unknown flags")
-  try await checkReviewR2()
-  print("PASS review R2 transport, sign-out and native views")
-  try await checkSessionAndQueries()
-  print("PASS session sharing and Mac dashboard queries")
-  try await checkWrites()
-  print("PASS Origin, JSON, and Claude launch contract")
-  try await checkRejectedProfileIdentifiers()
-  print("PASS rejected profile identifiers and Claude allowlist")
-  try await checkExpiredSession()
-  print("PASS bounded expired-session retry")
-  try await checkLoginBackoffAndBadPayload()
-  print("PASS failed-login backoff and malformed payload handling")
-  try await checkSafeHTTPFailures()
-  print("PASS 29 private-error canary cases and local action isolation")
-  try checkUnknownQuotaAndExactReset()
-  print("PASS unknown quota and exact reset timestamps")
-  try checkUsageMetadata()
-  print("PASS optional usage metadata, balances, and independent expiration")
-  try checkCachedWindowProvenance()
-  print("PASS retained optional-window Cached labels and original sample timestamps")
-  try checkProviderGrouping()
-  print("PASS provider grouping preserves accounts, actual active quota, and all detail windows")
-  try checkVisibleUsageWindows()
-  print("PASS provider-scoped visible windows, real zero quota, reset packs, and distinct Go accounts")
-  try await checkPrivateConnectionFile()
-  print("PASS private connection file and origin validation")
-  try checkCodexCompactFullDashboardDTO()
-  print("PASS complete Codex dashboard DTO, exact compact cores, no aliases, raw Details, and provider isolation")
-  try checkDashboardAdditions()
-  try checkClaudeSignInNeeded()
-  print("PASS Claude Sign-in needed per computer before Open, read loosely")
-  print("PASS retired switching fields ignored, tray order, and tray-hidden providers and accounts")
-  try checkTrayPresentation()
-  print("PASS Fable plan labels, exact Codex cells, menu-bar reading, two-decimal numbers, and no-overshoot motion")
-  try checkAccountHeading()
-  print("PASS account rows head with the Label and carry the email on their second line")
-  try checkAntigravityColumns()
-  print("PASS Antigravity four-column order, muted missing cells, and pool labels")
-  try checkSharedTrayRows()
-  print("PASS shared producer rows and unlimited amounts across Antigravity, Muse and Cursor")
-  try checkAntigravityHasNoPlanDisplay()
-  print("PASS Antigravity rows show no plan, credits or project line; other providers keep their plan")
-  try checkAntigravityCLIOnly()
-  print("PASS Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard read Unavailable, never summed")
-  try checkMenuBarSelection()
-  print("PASS menu-bar provider, account, window and value selection with pending hiding the number")
-  try await checkConnectionChange()
-  print("PASS sign-in and Change verify before saving: wrong address, wrong login, cancel, timeout, success, first run")
-  try checkResetPending()
-  print("PASS readings from before their reset show as new reading pending, never 0%")
-  try checkStatusItemToggle()
-  print("PASS status-item presses toggle instead of dismissing; presses elsewhere still dismiss")
-  try await checkClaudeOpenProgress()
-  print("PASS Claude Open progress: 200, 202 polling with counts, failed, blocked_uncertain, 409, deadline, one POST")
-  try checkClaudeOpenPartialCopy()
-  print("PASS Claude Open that ends with part of the history copied says how much")
-  try await checkConnectionVersions()
-  print("PASS connection file versions 1 and 2 and signed out: one shape, 0600 in 0700, never a password next to a key")
-  try await checkBearerClient()
-  print("PASS device key as Bearer on every tray route, no login, 401 device codes as sign-outs with who and when, 503 kept")
-  try checkLocalNetwork()
-  print("PASS local-network check: private, loopback and fc00::/7 local; public, CGNAT, link-local and unknown refused")
-  try await checkAddressStates()
-  print("PASS address check states: not local (tray and dashboard), pairing off, setup code, sign-in off, unreachable, wrong address, numeric address for plain HTTP")
-  try await checkPairingFlow()
-  print("PASS pairing: wrong password with tries, refusals, verify before saving, Re-pair under a new install id (unconfirmed, unsaved, cancelled), one install id per session, rate limit, password fallback")
-  try await checkSetupFlow()
-  print("PASS first-run setup code, form checks and strength meter, then pairing")
-  try await checkMigrationFlow()
-  print("PASS migration from a stored password: rollback copy until the first 200, restore on a device code, 24-hour rollback limit, hourly retry after a refusal")
-  try await checkSignOutAndDisconnect()
-  print("PASS sign-out keeps the address and username without the key; Disconnect revokes on the dashboard, then forgets it")
-  try await checkRotation()
-  print("PASS rotation after rotateAfter: saved before first use, refusals keep the key and wait, revocation surfaces")
-  try checkResetPassedField()
-  print("PASS dashboard resetPassed mark honoured with the tray's own F6 rule")
-  try checkPlanClassGate()
-  print("PASS plan class gate: Max-class Ultra shows Fable, Pro class beats a Max name, absent class falls back to the name, malformed class degrades")
-  try checkDynamicClaudeWindows()
-  print("PASS dynamic Claude windows: exact Fable vs surface, no scoped substitution, clears refill text, session allowance amount")
-  try checkApiCreditsDetails()
-  print("PASS API credits detail rows: visible for Claude/Codex/Antigravity/Muse, hidden from compact rows, clean USD formatting")
+let steps: [(name: String, run: () async throws -> Void)] = [
+  ("tray menu has no cards section or status cards read",
+    checkNoTrayCards),
+  ("tray command line accepts Cocoa default pairs and refuses unknown flags",
+    checkTrayCommandLine),
+  ("review R2 transport, sign-out and native views",
+    checkReviewR2),
+  ("native review rows, tooltips, sign-out and Antigravity views",
+    checkNativeViews),
+  ("session sharing and Mac dashboard queries",
+    checkSessionAndQueries),
+  ("Origin, JSON, and Claude launch contract",
+    checkWrites),
+  ("rejected profile identifiers and Claude allowlist",
+    checkRejectedProfileIdentifiers),
+  ("bounded expired-session retry",
+    checkExpiredSession),
+  ("failed-login backoff and malformed payload handling",
+    checkLoginBackoffAndBadPayload),
+  ("29 private-error canary cases and local action isolation",
+    checkSafeHTTPFailures),
+  ("unknown quota and exact reset timestamps",
+    checkUnknownQuotaAndExactReset),
+  ("optional usage metadata, balances, and independent expiration",
+    checkUsageMetadata),
+  ("retained optional-window Cached labels and original sample timestamps",
+    checkCachedWindowProvenance),
+  ("provider grouping preserves accounts, actual active quota, and all detail windows",
+    checkProviderGrouping),
+  ("provider-scoped visible windows, real zero quota, reset packs, and distinct Go accounts",
+    checkVisibleUsageWindows),
+  ("private connection file and origin validation",
+    checkPrivateConnectionFile),
+  ("complete Codex dashboard DTO, exact compact cores, no aliases, raw Details, and provider isolation",
+    checkCodexCompactFullDashboardDTO),
+  ("Claude Sign-in needed per computer before Open, read loosely",
+    checkClaudeSignInNeeded),
+  ("retired switching fields ignored, tray order, and tray-hidden providers and accounts",
+    checkDashboardAdditions),
+  ("Fable plan labels, exact Codex cells, menu-bar reading, two-decimal numbers, and no-overshoot motion",
+    checkTrayPresentation),
+  ("account rows head with the Label and carry the email on their second line",
+    checkAccountHeading),
+  ("Antigravity four-column order, muted missing cells, and pool labels",
+    checkAntigravityColumns),
+  ("shared producer rows and unlimited amounts across Antigravity, Muse and Cursor",
+    checkSharedTrayRows),
+  ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
+    checkAntigravityHasNoPlanDisplay),
+  ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard read Unavailable, never summed",
+    checkAntigravityCLIOnly),
+  ("menu-bar provider, account, window and value selection with pending hiding the number",
+    checkMenuBarSelection),
+  ("sign-in and Change verify before saving: wrong address, wrong login, cancel, timeout, success, first run",
+    checkConnectionChange),
+  ("readings from before their reset show as new reading pending, never 0%",
+    checkResetPending),
+  ("status-item presses toggle instead of dismissing; presses elsewhere still dismiss",
+    checkStatusItemToggle),
+  ("Claude Open progress: 200, 202 polling with counts, failed, blocked_uncertain, 409, deadline, one POST",
+    checkClaudeOpenProgress),
+  ("Claude Open that ends with part of the history copied says how much",
+    checkClaudeOpenPartialCopy),
+  ("connection file versions 1 and 2 and signed out: one shape, 0600 in 0700, never a password next to a key",
+    checkConnectionVersions),
+  ("device key as Bearer on every tray route, no login, 401 device codes as sign-outs with who and when, 503 kept",
+    checkBearerClient),
+  ("local-network check: private, loopback and fc00::/7 local; public, CGNAT, link-local and unknown refused",
+    checkLocalNetwork),
+  ("address check states: not local (tray and dashboard), pairing off, setup code, sign-in off, unreachable, wrong address, numeric address for plain HTTP",
+    checkAddressStates),
+  ("pairing: wrong password with tries, refusals, verify before saving, Re-pair under a new install id (unconfirmed, unsaved, cancelled), one install id per session, rate limit, password fallback",
+    checkPairingFlow),
+  ("first-run setup code, form checks and strength meter, then pairing",
+    checkSetupFlow),
+  ("migration from a stored password: rollback copy until the first 200, restore on a device code, 24-hour rollback limit, hourly retry after a refusal",
+    checkMigrationFlow),
+  ("sign-out keeps the address and username without the key; Disconnect revokes on the dashboard, then forgets it",
+    checkSignOutAndDisconnect),
+  ("rotation after rotateAfter: saved before first use, refusals keep the key and wait, revocation surfaces",
+    checkRotation),
+  ("dashboard resetPassed mark honoured with the tray's own F6 rule",
+    checkResetPassedField),
+  ("plan class gate: Max-class Ultra shows Fable, Pro class beats a Max name, absent class falls back to the name, malformed class degrades",
+    checkPlanClassGate),
+  ("dynamic Claude windows: exact Fable vs surface, no scoped substitution, clears refill text, session allowance amount",
+    checkDynamicClaudeWindows),
+  ("API credits detail rows: visible for Claude/Codex/Antigravity/Muse, hidden from compact rows, clean USD formatting",
+    checkApiCreditsDetails),
+]
+var failures: [String] = []
+for step in steps {
+  do {
+    try await step.run()
+    print("PASS \(step.name)")
+  } catch {
+    print("FAIL \(step.name)")
+    failures.append("\(step.name): \(error)")
+  }
+}
+if failures.isEmpty {
   print("AI Account Center core checks passed (offline; no real credentials or network)")
-} catch {
-  fputs("AI Account Center core check failed: \(error)\n", stderr)
+} else {
+  fputs("AI Account Center core check failed in \(failures.count) of \(steps.count) checks:\n"
+    + failures.joined(separator: "\n") + "\n", stderr)
   exit(1)
 }
 }
