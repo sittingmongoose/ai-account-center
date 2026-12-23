@@ -2704,6 +2704,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-store/src/gate/tests.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
       "file": "crates/aac-store/src/logins.rs",
       "kind": "internal",
       "evidence": [],
@@ -2711,6 +2718,12 @@
     },
     {
       "file": "crates/aac-store/src/msgpack.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-store/src/ops.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
