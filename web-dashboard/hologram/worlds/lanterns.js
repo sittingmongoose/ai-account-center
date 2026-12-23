@@ -235,7 +235,7 @@ export function lanterns(kit) {
     const overhead=split ? THREE.MathUtils.smoothstep(slope,2.4,5.5)*Math.cos(opening) : 0;
     const [pane]=kit.phase.passes ?? [];
     const windowed=pane && displayWindow(config);
-    stand.rotation.y=rackTurn(tabletop ? yaw : windowed ? kit.phase.swing : 0,config);
+    stand.rotation.y=windowed ? rackTurn(kit.phase.swing,config,kit.phase.closeup) : tabletop ? rackTurn(yaw,config) : 0;
     turn=windowed ? towardGlass(pane) : 0;
     back = !tabletop && !windowed && eye.z < 0;
     tilt = tabletop ? THREE.MathUtils.clamp(.58*Math.atan(slope),.23,.69-.245*overhead)

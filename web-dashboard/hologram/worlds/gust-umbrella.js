@@ -129,7 +129,7 @@ const solid=()=>assemble([...paper(),...blossoms(),...frame(),...stem(),...drops
 function gustFlight(phase) {
   const alley=sceneRoute(phase,wide,close,around),since=sincePicture(phase),beside=new THREE.Vector3(),near=new THREE.Vector3();
   let lifted=0,left=0;
-  const angle=()=>atan2(sin(phase.swing ?? 0),cos(phase.swing ?? 0)),rack=()=>rackTurn(angle(),phase.config);
+  const angle=()=>atan2(sin(phase.swing ?? 0),cos(phase.swing ?? 0)),rack=()=>rackTurn(angle(),phase.config,phase.closeup);
   const across=()=>smoothstep(lifted,.4,1),aside=()=>smoothstep(lifted,0,.16)*(rack()-left);
   const lean=(distant,nearby,part)=>lerp(distant.at(part,3),nearby.at(part,3),phase.closeup ?? 0);
   return {ofScene:true,

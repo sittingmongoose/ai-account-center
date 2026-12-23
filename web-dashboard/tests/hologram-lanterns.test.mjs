@@ -374,6 +374,40 @@ test('In the display window the rack stays before the viewer while the town turn
   }
 });
 
+test('In the close view no neighbour covers a digit of a number, however the town is turned',t=>{
+  const digit=.62,ray=new THREE.Raycaster(),eye=new THREE.Vector3(),at=new THREE.Vector3(),seen=new THREE.Vector3();
+  for(const chosen of [0,1,2,3,4]) {
+    const {rig,passes,show}=shown(t,{kind:'deck',chosen}),covered=[];
+    let read=0;
+    show(46,1,0);
+    for(let turn=-180;turn<180;turn+=30) {
+      show(46,1,turn);
+      const [{camera}]=passes(),lit=signsIn(rig().root).map(sign=>{
+        const number=[],solid=[];
+        sign.traverse(node=>{ if(node.isMesh) (node.userData.text===undefined ? solid : number).push(node); });
+        return {number:number.find(node=>/^\d/.test(node.userData.text)),solid};
+      });
+      eye.setFromMatrixPosition(camera.matrixWorld);
+      lit.forEach(({number},i)=>{
+        const {width,height}=number.geometry.parameters,{text}=number.userData,size=Math.min(.84*height,.95*width/(digit*text.length)),others=lit.flatMap(({solid},j)=>j===i ? [] : solid);
+        for(let k=0;k<text.length;k++) for(const edge of [.1,.5,.9]) {
+          at.set((k+edge-text.length/2)*digit*size,0,0);
+          number.localToWorld(at);
+          seen.copy(at).project(camera);
+          if(Math.max(Math.abs(seen.x),Math.abs(seen.y))>1) continue;
+          ray.set(eye,seen.copy(at).sub(eye).normalize());
+          ray.far=at.distanceTo(eye)*.9995;
+          read++;
+          if(ray.intersectObjects(others,false).length) covered.push(`${text[k]} of ${text} on lantern ${i+1} at ${turn} degrees`);
+        }
+      });
+    }
+    t.diagnostic(`lantern ${chosen+1} chosen: ${read} places on the digits looked at, ${covered.length} covered`);
+    assert.ok(read>200,`only ${read} places on the digits were on the screen`);
+    assert.deepEqual([...new Set(covered)],[],`with lantern ${chosen+1} chosen a neighbour covers`);
+  }
+});
+
 test('In the display window a lantern swings on its rope from behind as it does from the front',t=>{
   const {rig,show,follow}=shown(t,{kind:'deck'}),rope=new THREE.Matrix4(),upright=new THREE.Vector3(),hangs=new THREE.Vector3(),lean=({x,y})=>degrees(Math.atan2(x,y));
   const [front,behind]=[0,180].map(turn=>{

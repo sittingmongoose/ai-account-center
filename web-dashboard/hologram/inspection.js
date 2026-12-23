@@ -171,8 +171,9 @@ export function locationView(rig) {
     windowFrame.swing=rig.phase.swing;
     let transform;
     if (main) {
-      transform=rack.makeRotationY(rackTurn(rig.phase.swing,rig.phase.config));
-      windowFrame.swing=lanternYaw(rig.phase.swing,rig.phase.config);
+      const facing=rackTurn(rig.phase.swing,rig.phase.config,rig.phase.closeup);
+      transform=rack.makeRotationY(facing);
+      windowFrame.swing+=facing;
       const scale=main.scale.x;
       bounds.min.set(-10,-17,-9).multiplyScalar(scale).add(main.position);
       bounds.max.set(10,15,9).multiplyScalar(scale).add(main.position);
