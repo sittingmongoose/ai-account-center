@@ -39,7 +39,7 @@ export async function startRustBuilder(binary, _repo) {
 		if (child.exitCode !== null || waited > 5000) throw new Error('the harness\'s aac-http did not start');
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
-	const stats = { built: 0, refused: 0, noContext: 0, failed: 0, details: 0, views: 0, viewsRefused: 0, viewsFailed: 0 };
+	const stats = { built: 0, refused: 0, noContext: 0, failed: 0, details: 0, views: 0, viewsRefused: 0, viewsFailed: 0, detailsDecline: '' };
 	const call = (target, { method = 'GET', principal = ADMIN, headers = {}, body = null } = {}) =>
 		new Promise((resolve) => {
 			const request = http.request(
@@ -109,6 +109,15 @@ export async function startRustBuilder(binary, _repo) {
 				return out;
 			}),
 	});
+	const profilesFile = path.join(root, 'claude-desktop-profiles.json');
+	let profilesWritten = null;
+	const writeProfiles = (text) => {
+		if (text === profilesWritten) return;
+		const next = `${profilesFile}.next`;
+		fs.writeFileSync(next, text, { mode: 0o600 });
+		fs.renameSync(next, profilesFile);
+		profilesWritten = text;
+	};
 	const contextNow = (header) => {
 		try {
 			const ctx = JSON.parse(decodeURIComponent(header ?? ''));
@@ -120,7 +129,7 @@ export async function startRustBuilder(binary, _repo) {
 	const fed = async ({ dashboard, profiles, antigravity, contextHeader, platform }) => {
 		const now = contextNow(contextHeader) ?? Date.now();
 		const updatedAt = typeof dashboard?.updatedAt === 'string' && dashboard.updatedAt ? dashboard.updatedAt : new Date(now).toISOString();
-		fs.writeFileSync(path.join(root, 'claude-desktop-profiles.json'), JSON.stringify(manifest(profiles)), { mode: 0o600 });
+		writeProfiles(JSON.stringify(manifest(profiles)));
 		const opens = (Array.isArray(profiles) ? profiles : [])
 			.filter((row) => row && typeof row.id === 'string' && row.openOperation && typeof row.openOperation === 'object')
 			.map((row) => [row.id, row.openOperation]);
@@ -191,9 +200,11 @@ export async function startRustBuilder(binary, _repo) {
 			});
 			if (answer.status !== 200 || !answer.json || answer.json.id !== id) {
 				stats.refused++;
+				stats.detailsDecline = answer.headers?.['x-aac-decline'] || `status ${answer.status}`;
 				return null;
 			}
 			stats.details++;
+			stats.detailsDecline = '';
 			return answer.json;
 		},
 		stop() {
