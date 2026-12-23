@@ -63,7 +63,7 @@ impl MostRecent {
                 .then_with(|| compare(&a.0, &b.0))
         });
         let first = dated.iter().filter(|(_, first, _)| *first).count();
-        dated.truncate(limit.max(first));
+        dated.truncate(limit + first);
         let kept: Vec<String> = dated.into_iter().map(|(name, _, _)| name).collect();
         self.kept = kept.iter().map(|name| name.as_str().into()).collect();
         kept
@@ -96,14 +96,21 @@ fn note_card_folder(with_cards: &mut HashSet<Box<str>>, fs: &dyn ShareFs, dir: &
 }
 
 impl WriterFolders {
-    pub fn select(&mut self, names: Vec<String>, limit: usize, fs: &dyn ShareFs, dir: &Path) -> Vec<String> {
+    pub fn select(
+        &mut self,
+        names: Vec<String>,
+        limit: usize,
+        fs: &dyn ShareFs,
+        dir: &Path,
+        asking: &HashSet<&str>,
+    ) -> Vec<String> {
         let listed: HashSet<&str> = names.iter().map(String::as_str).collect();
         self.with_cards.retain(|name| listed.contains(name.as_ref()));
         let with_cards = &mut self.with_cards;
         self.recent.select(
             names,
             limit,
-            |_| false,
+            |name| asking.contains(name),
             |name, held| {
                 let at = fs.stat(&dir.join(name)).map(|stat| stat.mtime_ms).unwrap_or(0.0);
                 if held != Some(at) {
@@ -137,41 +144,50 @@ impl WriterFolders {
     }
 }
 
-#[derive(Default)]
-pub struct CardFiles {
+pub struct CardFiles<Stamp> {
     recent: MostRecent,
-    judged: HashSet<Box<str>>,
+    closed: HashMap<Box<str>, Stamp>,
 }
 
-impl CardFiles {
-    pub fn select(
-        &mut self,
-        files: Vec<String>,
-        limit: usize,
-        fs: &dyn ShareFs,
-        dir: &Path,
-        is_open: impl Fn(&str) -> bool,
-    ) -> Vec<String> {
+impl<Stamp> Default for CardFiles<Stamp> {
+    fn default() -> Self {
+        Self {
+            recent: MostRecent::default(),
+            closed: HashMap::new(),
+        }
+    }
+}
+
+impl<Stamp: PartialEq> CardFiles<Stamp> {
+    pub fn select(&mut self, files: Vec<String>, limit: usize, fs: &dyn ShareFs, dir: &Path) -> Vec<String> {
         let listed: HashSet<&str> = files.iter().map(String::as_str).collect();
-        self.judged.retain(|file| listed.contains(file.as_ref()));
-        let judged = &self.judged;
+        self.closed.retain(|file, _| listed.contains(file.as_ref()));
+        let closed = &self.closed;
         self.recent.select(
             files,
             limit,
-            |file| !judged.contains(file) || is_open(file),
+            |file| !closed.contains_key(file),
             |file, _| fs.stat(&dir.join(file)).map(|stat| stat.mtime_ms).unwrap_or(0.0),
         )
     }
 
-    pub fn visited(&mut self, fs: &dyn ShareFs, dir: &Path, file: &str, changed: bool, judged: bool) {
-        if judged {
-            self.judged.insert(file.into());
-        } else {
-            self.judged.remove(file);
+    pub fn is_closed(&self, file: &str, stamp: &Stamp) -> bool {
+        self.closed.get(file) == Some(stamp)
+    }
+
+    pub fn judge(&mut self, file: &str, closed: Option<Stamp>) {
+        match closed {
+            Some(stamp) => {
+                self.closed.insert(file.into(), stamp);
+            }
+            None => {
+                self.closed.remove(file);
+            }
         }
-        if changed {
-            self.recent
-                .redate(file, |_| fs.stat(&dir.join(file)).ok().map(|stat| stat.mtime_ms));
-        }
+    }
+
+    pub fn redate(&mut self, fs: &dyn ShareFs, dir: &Path, file: &str) {
+        self.recent
+            .redate(file, |_| fs.stat(&dir.join(file)).ok().map(|stat| stat.mtime_ms));
     }
 }

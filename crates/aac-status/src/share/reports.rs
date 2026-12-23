@@ -78,7 +78,7 @@ pub struct AgentReportsReader {
     misses: TransientMisses,
     listing_misses: TransientMisses,
     writers: WriterFolders,
-    card_files: CardFiles,
+    card_files: CardFiles<String>,
 }
 
 impl AgentReportsReader {
@@ -245,15 +245,17 @@ impl AgentReportsReader {
             seen.insert(rel.to_string());
             return self.set_problem(rel, kind, writer, "is not a regular file", "", now);
         }
-        if stat.size <= cap as u64 {
-            if self.scan_bytes + stat.size > self.limits.bytes {
-                self.over_bytes += 1;
-                return false;
-            }
+        let key = stat_key(&stat);
+        let within_cap = stat.size <= cap as u64;
+        let past_budget = within_cap && self.scan_bytes + stat.size > self.limits.bytes;
+        if past_budget && (kind != "card" || self.card_files.is_closed(rel, &key)) {
+            self.over_bytes += 1;
+            return false;
+        }
+        if within_cap && !past_budget {
             self.scan_bytes += stat.size;
         }
         seen.insert(rel.to_string());
-        let key = stat_key(&stat);
         if let Some(entry) = self.entries.get(rel)
             && entry.stat_key == key
         {
@@ -294,7 +296,17 @@ impl AgentReportsReader {
         self.misses.clear(rel);
         match super::report::parse_report_file(kind, &bytes, writer, card_id) {
             Err(reason) => self.set_problem(rel, kind, writer, &reason, &key, now),
-            Ok((doc, sha256)) => self.accept(rel, kind, writer, doc, sha256, &key, now),
+            Ok((doc, sha256)) => {
+                if past_budget && doc["state"] != "open" {
+                    seen.remove(rel);
+                    self.over_bytes += 1;
+                    self.card_files.judge(rel, Some(key.clone()));
+                    if !self.entries.contains_key(rel) {
+                        return false;
+                    }
+                }
+                self.accept(rel, kind, writer, doc, sha256, &key, now)
+            }
         }
     }
 
@@ -402,9 +414,15 @@ impl AgentReportsReader {
             }
             names.push(name.clone());
         }
+        let asking: HashSet<&str> = self
+            .entries
+            .values()
+            .filter(|entry| entry.kind == "card" && entry.good.as_ref().is_some_and(|good| is_open_card(good)))
+            .map(|entry| entry.writer.as_str())
+            .collect();
         let kept = self
             .writers
-            .select(names.clone(), self.limits.writers, fs, &writers_dir);
+            .select(names.clone(), self.limits.writers, fs, &writers_dir, &asking);
         if kept.len() < names.len() {
             self.scan_partial = true;
             put_folder_problem(
@@ -516,23 +534,24 @@ impl AgentReportsReader {
         }
         let reports_dir = self.root.join("v1");
         let listed_cards = card_files.len();
-        let entries = &self.entries;
-        let is_open = |rel: &str| {
-            entries
-                .get(rel)
-                .and_then(|entry| entry.good.as_ref())
-                .is_some_and(|good| good.doc["state"] == "open")
-        };
-        let read_cards = self
-            .card_files
-            .select(card_files, self.limits.cards, fs, &reports_dir, is_open);
+        let read_cards = self.card_files.select(card_files, self.limits.cards, fs, &reports_dir);
         let cards_over = listed_cards - read_cards.len();
         for rel in read_cards {
             let Some((name, id)) = card_of_file(&rel) else { continue };
             let card_changed = self.visit(fs, &reports_dir.join(&rel), &rel, "card", name, id, &mut seen, now);
             changed |= card_changed;
-            let judged = self.entries.get(rel.as_str()).is_some_and(|entry| entry.good.is_some());
-            self.card_files.visited(fs, &reports_dir, &rel, card_changed, judged);
+            if card_changed {
+                self.card_files.redate(fs, &reports_dir, &rel);
+            }
+            if seen.contains(&rel) {
+                let closed = self
+                    .entries
+                    .get(rel.as_str())
+                    .filter(|entry| entry.problem.is_none())
+                    .filter(|entry| entry.good.as_ref().is_some_and(|good| !is_open_card(good)))
+                    .map(|entry| entry.stat_key.clone());
+                self.card_files.judge(&rel, closed);
+            }
         }
         if cards_over > 0 {
             self.scan_partial = true;
@@ -728,6 +747,10 @@ impl AgentReportsReader {
 pub fn card_of_file(rel: &str) -> Option<(&str, &str)> {
     let (writer, card) = rel.strip_prefix("writers/")?.split_once("/cards/")?;
     Some((writer, card.strip_suffix(".json")?))
+}
+
+fn is_open_card(row: &SeenReport) -> bool {
+    row.doc["state"] == "open"
 }
 
 fn same_problems(before: &IndexMap<String, Problem>, after: &IndexMap<String, Problem>) -> bool {

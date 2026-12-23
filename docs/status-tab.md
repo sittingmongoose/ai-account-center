@@ -65,9 +65,9 @@ higher one; a card in that state has `answerable: false`, because an answer to i
 A writer name cannot contain `--` (a card id is split on the first one); such a folder is named as a problem.
 
 **Scan limits.** One scan reads the thread and tasks files of at most 1000 writer folders (over that, the most recently
-changed), the cards of every writer, and 64 MB in total. Every card is read once; after that an open card is always kept,
-and of the closed ones the most recently changed, up to 10000 cards together. A card written again past that limit is read
-within six scans. A file over its own size cap is never read, so it takes nothing from the 64 MB. Anything past a limit is not read and is named in the Source (`limits/writers`, `limits/cards`,
+changed) and of every writer with an open card, the cards of every writer, and 64 MB in total. Every card is read once;
+after that an open or damaged card is always kept, past every limit, and of the closed ones the 10000 most recently
+changed. A card written again past that limit is read within six scans. A file over its own size cap is never read, so it takes nothing from the 64 MB. Anything past a limit is not read and is named in the Source (`limits/writers`, `limits/cards`,
 `limits/bytes`), never dropped silently. The Scoreboard has its own limits (`docs/scoreboard.md`, Reading runs).
 
 **Collectors.** Agent reports: rescanned every 10 s (stat every file, read only changed ones; the share has no change
