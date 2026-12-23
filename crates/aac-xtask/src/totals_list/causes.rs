@@ -368,14 +368,22 @@ impl Group {
 }
 
 fn holds_run_worth(requests: &[&Request], wanted: Counts) -> bool {
-    let mut sums: std::collections::HashSet<Counts> =
-        std::collections::HashSet::from([Counts::default()]);
-    let mut sum = Counts::default();
-    requests.iter().any(|request| {
-        sum = sum.plus(request.amount.counts, 1);
-        let found = sums.contains(&sum.plus(wanted, -1));
-        sums.insert(sum);
-        found
+    let Some(length) = usize::try_from(wanted.requests).ok().filter(|n| *n > 0) else {
+        return false;
+    };
+    if requests.len() < length {
+        return false;
+    }
+    let (first, rest) = requests.split_at(length);
+    let mut run = Group::sum(first.iter().copied()).counts;
+    if run == wanted {
+        return true;
+    }
+    requests.iter().zip(rest).any(|(leaves, enters)| {
+        run = run
+            .plus(leaves.amount.counts, -1)
+            .plus(enters.amount.counts, 1);
+        run == wanted
     })
 }
 

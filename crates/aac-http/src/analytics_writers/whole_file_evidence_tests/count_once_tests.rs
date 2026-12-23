@@ -613,13 +613,11 @@ fn records(lab: &Lab) -> View {
     let filed = lab.store.with_db(|db| {
         for day in days(lab) {
             for record in totals::day_records(&**db, day, "ubuntu", lab.kind)? {
-                let at = names.first_at("ubuntu", lab.kind, &record) as i64;
-                let session = names.first_session("ubuntu", lab.kind, &record);
-                *view.hours.entry(at.div_euclid(HOUR) * HOUR).or_default() += record.i;
-                *view
-                    .sessions
-                    .entry(session.unwrap_or_default())
-                    .or_default() += record.i;
+                let filed = names.filed("ubuntu", lab.kind, &record);
+                let hour = (filed.at as i64).div_euclid(HOUR) * HOUR;
+                *view.hours.entry(hour).or_default() += record.i;
+                let session = filed.session.unwrap_or_default();
+                *view.sessions.entry(session).or_default() += record.i;
                 view.requests += 1;
             }
         }

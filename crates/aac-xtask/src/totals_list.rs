@@ -197,11 +197,18 @@ struct SessionLine {
 }
 
 #[derive(Default)]
+struct LaterReadings {
+    recounted: usize,
+    lowered: usize,
+    moved: usize,
+}
+
+#[derive(Default)]
 struct Report {
     lines: BTreeMap<LineName, Line>,
     sessions: BTreeMap<(String, String), SessionLine>,
     twins: BTreeMap<String, usize>,
-    moved: BTreeMap<String, usize>,
+    readings: BTreeMap<String, LaterReadings>,
     marked_rows: BTreeMap<String, usize>,
 }
 
@@ -290,22 +297,20 @@ impl Comparison<'_> {
                     record.e.clone(),
                     record.a.clone(),
                 );
-                if self.names.first_at(computer, tool, &record) / contract::HOUR_MS
-                    != record.at / contract::HOUR_MS
-                {
-                    *self.report.moved.entry(tool.clone()).or_default() += 1;
-                }
                 let rates = self.prices.rates(&record.r, &record.m);
+                let filed = self.names.filed(computer, tool, &record);
+                let readings = self.report.readings.entry(tool.clone()).or_default();
+                readings.moved +=
+                    usize::from(filed.at / contract::HOUR_MS != record.at / contract::HOUR_MS);
+                readings.recounted += usize::from(filed.recounted);
+                readings.lowered += usize::from(filed.lowered);
                 groups.entry(name).or_default().requests.push(Request {
                     place: Place {
                         computer: computer.clone(),
-                        session: self
-                            .names
-                            .first_session(computer, tool, &record)
-                            .unwrap_or_default(),
+                        session: filed.session.unwrap_or_default(),
                     },
-                    later_sessions: self.names.later_sessions(computer, tool, &record),
-                    recounted: self.names.recounted(computer, tool, &record),
+                    later_sessions: filed.later_sessions,
+                    recounted: filed.recounted,
                     at: record.at,
                     amount: recorded_amount(&record, rates),
                     key: record.k,
@@ -539,10 +544,11 @@ impl Report {
                     "  records alike in time and counts under two ids: {twins}"
                 )?;
             }
-            if let Some(moved) = self.moved.get(*tool) {
+            if let Some(readings) = self.readings.get(*tool) {
                 writeln!(
                     text,
-                    "  records a later reading moved to another hour: {moved}"
+                    "  records a later reading gave other counts: {}, smaller ones: {}, another hour: {}",
+                    readings.recounted, readings.lowered, readings.moved
                 )?;
             }
             if let Some(marked) = self.marked_rows.get(*tool) {

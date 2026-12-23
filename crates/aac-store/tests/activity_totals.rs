@@ -148,11 +148,8 @@ fn the_first_session_of_a_record_is_read_from_the_ledger_after_it_was_renamed() 
     let told: Vec<_> = records
         .iter()
         .map(|record| {
-            (
-                names.first_session("ubuntu", "claude", record).unwrap(),
-                names.later_sessions("ubuntu", "claude", record),
-                names.recounted("ubuntu", "claude", record),
-            )
+            let filed = names.filed("ubuntu", "claude", record);
+            (filed.session.unwrap(), filed.later_sessions, filed.recounted)
         })
         .collect();
     assert_eq!(
@@ -162,6 +159,40 @@ fn the_first_session_of_a_record_is_read_from_the_ledger_after_it_was_renamed() 
             (FIRST.to_owned(), Vec::new(), false)
         ]
     );
+}
+
+#[test]
+fn a_later_smaller_reading_is_told_apart_from_a_growing_one() {
+    let engine = open("totals-later-readings");
+    let at = MIDNIGHT + 5 * HOUR;
+    for (pass, second, third) in [(0, 200, 200), (1, 250, 150), (2, 260, 150)] {
+        ingest(
+            &engine,
+            "claude",
+            at + (2 + pass) * HOUR,
+            vec![cell(at, FIRST, "gpt-6", 100 + second + third, 3)],
+            vec![
+                message(at + 1, "aaaaaaaaaaaaaaa1", FIRST, "gpt-6", 100),
+                message(at + 2, "aaaaaaaaaaaaaaa2", FIRST, "gpt-6", second),
+                message(at + 3, "aaaaaaaaaaaaaaa3", FIRST, "gpt-6", third),
+            ],
+        );
+    }
+    let names = {
+        let mut logs = engine.lock_logs().unwrap();
+        RecordNames::read(&[logs.get(LogId::Ledger)]).unwrap()
+    };
+    let records = engine
+        .with_db(|db| totals::day_records(&**db, day(at), "ubuntu", "claude"))
+        .unwrap();
+    let told: Vec<_> = records
+        .iter()
+        .map(|record| {
+            let filed = names.filed("ubuntu", "claude", record);
+            (record.i, filed.recounted, filed.lowered)
+        })
+        .collect();
+    assert_eq!(told, [(100, false, false), (260, true, false), (150, true, true)]);
 }
 
 #[test]

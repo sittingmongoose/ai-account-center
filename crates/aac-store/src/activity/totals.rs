@@ -98,11 +98,22 @@ pub struct RecordNames {
 
 struct RecordName {
     observed_at: u64,
-    first_at: u64,
-    first_session: [u8; 8],
+    at: u64,
+    session: [u8; 8],
     later_sessions: Vec<[u8; 8]>,
-    counts: [u64; 4],
+    last_observed_at: u64,
+    last_counts: [u64; 4],
     recounted: bool,
+    lowered: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Filed {
+    pub at: u64,
+    pub session: Option<String>,
+    pub later_sessions: Vec<String>,
+    pub recounted: bool,
+    pub lowered: bool,
 }
 
 impl RecordNames {
@@ -137,29 +148,16 @@ impl RecordNames {
             Entry::Vacant(slot) => {
                 slot.insert(RecordName {
                     observed_at,
-                    first_at: record.at,
-                    first_session: session,
+                    at: record.at,
+                    session,
                     later_sessions: Vec::new(),
-                    counts,
+                    last_observed_at: observed_at,
+                    last_counts: counts,
                     recounted: false,
+                    lowered: false,
                 });
             }
-            Entry::Occupied(mut slot) => {
-                let held = slot.get_mut();
-                held.recounted |= held.counts != counts;
-                let other = if observed_at < held.observed_at {
-                    held.observed_at = observed_at;
-                    held.first_at = record.at;
-                    std::mem::replace(&mut held.first_session, session)
-                } else {
-                    session
-                };
-                let first = held.first_session;
-                held.later_sessions.retain(|known| *known != first);
-                if other != first && !held.later_sessions.contains(&other) {
-                    held.later_sessions.push(other);
-                }
-            }
+            Entry::Occupied(mut slot) => slot.get_mut().read_again(observed_at, record.at, session, counts),
         }
     }
 
@@ -168,27 +166,49 @@ impl RecordNames {
         self.records.get(&(*source, *key))
     }
 
-    pub fn first_session(&self, computer: &str, tool: &str, record: &MsgEv) -> Option<String> {
+    pub fn filed(&self, computer: &str, tool: &str, record: &MsgEv) -> Filed {
         match self.record(computer, tool, &session_bytes(Some(&record.k))) {
-            Some(name) => session_hex(&name.first_session),
-            None => record.s.clone(),
+            Some(name) => Filed {
+                at: name.at,
+                session: session_hex(&name.session),
+                later_sessions: name.later_sessions.iter().filter_map(session_hex).collect(),
+                recounted: name.recounted,
+                lowered: name.lowered,
+            },
+            None => Filed {
+                at: record.at,
+                session: record.s.clone(),
+                later_sessions: Vec::new(),
+                recounted: false,
+                lowered: false,
+            },
         }
     }
+}
 
-    pub fn first_at(&self, computer: &str, tool: &str, record: &MsgEv) -> u64 {
-        self.record(computer, tool, &session_bytes(Some(&record.k)))
-            .map_or(record.at, |name| name.first_at)
-    }
-
-    pub fn later_sessions(&self, computer: &str, tool: &str, record: &MsgEv) -> Vec<String> {
-        self.record(computer, tool, &session_bytes(Some(&record.k)))
-            .map(|name| name.later_sessions.iter().filter_map(session_hex).collect())
-            .unwrap_or_default()
-    }
-
-    pub fn recounted(&self, computer: &str, tool: &str, record: &MsgEv) -> bool {
-        self.record(computer, tool, &session_bytes(Some(&record.k)))
-            .is_some_and(|name| name.recounted)
+impl RecordName {
+    fn read_again(&mut self, observed_at: u64, at: u64, session: [u8; 8], counts: [u64; 4]) {
+        let held = (self.last_observed_at, self.last_counts);
+        let read = (observed_at, counts);
+        let (earlier, later) = if observed_at < self.last_observed_at {
+            (read, held)
+        } else {
+            (held, read)
+        };
+        self.recounted |= earlier.1 != later.1;
+        self.lowered |= later.1.iter().sum::<u64>() < earlier.1.iter().sum::<u64>();
+        (self.last_observed_at, self.last_counts) = later;
+        let other = if observed_at < self.observed_at {
+            self.observed_at = observed_at;
+            self.at = at;
+            std::mem::replace(&mut self.session, session)
+        } else {
+            session
+        };
+        self.later_sessions.retain(|known| *known != self.session);
+        if other != self.session && !self.later_sessions.contains(&other) {
+            self.later_sessions.push(other);
+        }
     }
 }
 
@@ -331,7 +351,7 @@ pub fn each_source_day(
                 if let Some(renamed) = renamed {
                     for record in &mut records {
                         if let Some(name) = renamed.record(&computer, &tool, &record.key) {
-                            record.session = name.first_session;
+                            record.session = name.session;
                         }
                     }
                 }
