@@ -86,6 +86,17 @@ test('the farm paints names on the light half of a board and amounts on the dark
   assert.ok(rows.has(1) && Math.max(...rows) >= 3);
 });
 
+test('every line of a city sign ends half a letter before the edge of its glass', t => {
+  proportionalInk(t);
+  for (const [chart, chosen] of worlds['night city']) for (const { sign } of printed(t, chart, phonePositions['half folded Duo'], chosen)()) {
+    const edge = sign.getObjectByName('Rain glass').geometry.parameters.width / 2;
+    for (const { geometry, material: { map } } of sign.children.filter(node => node.material.map?.image.lines)) {
+      const unit = geometry.parameters.width / map.image.width;
+      for (const { text, width, pixels } of map.image.lines) assert.ok(edge - width * unit / 2 > .28 * pixels * unit, `"${text}" touches the edge`);
+    }
+  }
+});
+
 test('a sign leaves out what the title of its chart already says, and nothing else', () => {
   const named = ({ items, label }) => towerNames(items, label);
   assert.deepEqual(named(chartOf('home-claude')).slice(0, 3).map(sign => sign.window), ['5-hour', 'Weekly', 'Fable']);
