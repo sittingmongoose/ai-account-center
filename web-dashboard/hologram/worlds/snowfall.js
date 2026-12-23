@@ -590,6 +590,7 @@ export function snowfall(kit) {
   add('Outer range',range);
   range.layers.set(floorLayer);
   range.visible=false;
+  field.userData.beneath=range.userData.beneath=true;
   kit.root.add(group);
   kit.root.add(flight.plane);
   kit.tick(seconds=>{

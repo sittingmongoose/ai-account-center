@@ -216,6 +216,7 @@ export function skyline(kit) {
   plaza(kit,towers,traffic.uniforms,shelter);
   rain(kit,shelter);
   for (const name of ['Rain garden','Arcade light pools','Boulevard shadows','Sunburst court','Boulevard mist','Distant boulevard']) kit.root.getObjectByName(name).userData.floods=true;
+  for (const name of ['Boulevard','Distant boulevard','Rain garden','Sunburst court']) kit.root.getObjectByName(name).userData.beneath=true;
   const labels = towerNames(items);
   const signs=artwork.night.skylineSigns(architecture);
   items.forEach((item,i) => {

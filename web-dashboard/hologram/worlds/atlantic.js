@@ -28,7 +28,7 @@ export function atlantic(kit,light,wakes,skerryScale={value:1}) {
   });
   const water=new THREE.Mesh(geometry,material);
   water.name='Atlantic swell';
-  water.userData.light=water.userData.floods=true;
+  water.userData.light=water.userData.floods=water.userData.beneath=true;
   water.raycast=()=>{};
   kit.root.add(water);
 }

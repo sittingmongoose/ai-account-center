@@ -12,7 +12,7 @@ import { kinds } from '../hologram/worlds/figure-forms.js';
 import { functionSource, program } from './glsl-float.mjs';
 
 const margin={...defaults,mode:'duo',auto:true,tabletop:true,widthMm:110.93,heightMm:157.72,angle:125,bendRadius:3.1*360/(55*Math.PI),
-  grid:'dots',reference:'margin'};
+  grid:'off',reference:'margin'};
 const seats=[{x:0,y:260,z:350},{x:-55,y:290,z:320},{x:55,y:200,z:360},{x:0,y:190,z:255}];
 const worlds={
   skyline:{over:['West Hall platforms','Last train commuters'],

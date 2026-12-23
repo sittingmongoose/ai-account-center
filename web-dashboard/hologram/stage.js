@@ -29,6 +29,7 @@ import { anchoredSea, inspection, lighthouseScale, seaRate } from './inspection.
 import { subjectBody } from './subject.js';
 import { lanterns } from './worlds/lanterns.js';
 import { recess } from './recess.js';
+import { depthGrid } from './depth-grid.js';
 import { viewSpace } from './worlds/scene-view.js';
 import { pathPace } from './window-eye.js';
 import { sceneClock } from './scene-clock.js';
@@ -418,7 +419,7 @@ export function createWorld(view) {
   const { textures, label, timer } = view;
   const sky = firmament(textures);
   scene.add(sky.group);
-  const room = recess();
+  const room = recess(), lines = depthGrid();
   const inspect = inspection();
   let flight, flightTime = 0, quality = 1, gpu;
   let pose = {}, departure, pendingSea, strip, seatY, seatZ;
@@ -439,6 +440,7 @@ export function createWorld(view) {
     model?.dispose();
     sky.restore();
     room.dispose();
+    lines.dispose();
     destroy(scene);
     textures.dispose();
     timer?.dispose();
@@ -645,7 +647,8 @@ export function createWorld(view) {
     }
     sky.anchor(visible);
     room.update(scene,passes,config);
-    view.surround?.(scene,passes,config,size,visible,detail,spread);
+    view.surround?.(scene,passes,config,size,visible,detail,spread,lines.putBack);
+    lines.update(scene,visible,config);
     view.startDrawing?.();
     if (visible?.mirror) view.reflect(scene, visible, viewer, quality, passes[0].camera);
     const hover = control.pointer && point(control.pointer.x, control.pointer.y);

@@ -275,7 +275,7 @@ function flagstones(kit,{add,uniforms,depth,finish,perspective,bend},lamps) {
   const plane=new THREE.PlaneGeometry(3200,3200,1,2).rotateX(-Math.PI/2);
   plane.attributes.position.setZ(2,-bend).setZ(3,-bend);
   const street=add('Rain polished flagstones',new THREE.Mesh(plane,surface));
-  street.renderOrder=-10;
+  street.renderOrder=-24;
 }
 
 const lampCatch=`

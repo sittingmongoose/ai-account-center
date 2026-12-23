@@ -6,6 +6,7 @@ import { frontEdge } from './front-edge.js';
 import { nearAir } from './near-air.js';
 import { smallStorm, smallStormOver } from './volume.js';
 import { addsCover } from '../../web-dashboard/hologram/worlds/squall-volume.js';
+import { ruled } from '../../web-dashboard/hologram/depth-grid.js';
 
 const divisions=14;
 const sections=4;
@@ -404,7 +405,7 @@ export function tabletop() {
     {vertexShader:fadeVertex,fragmentShader:fadeFragment,transparent:true,forceSinglePass:true,depthTest:false,depthWrite:false},{ends:{value:ends},softness:{value:fade.folded}},rimFade());
   const overlays=[gate,wall,dusk,shoreline,lip,airspace,softening],air=nearAir(apron);
   const raised=new Map(),copies=[];
-  let raisedRoot=null,raisedCount=0,raisedUpright=false,covered=false,flowing=false,bufferHeight=0;
+  let raisedRoot=null,raisedCount=0,raisedUpright=false,raisedGridded=false,covered=false,flowing=false,bufferHeight=0;
   let upper,topWidth,floorWidth,back,floor,gap,front;
   let curved=false,columns=0,rows=0,height=crown,opening=sill,standing=sill,whole=false,shownRig=null;
   function outline(curve,count,lines) {
@@ -428,12 +429,14 @@ export function tabletop() {
     return lowest;
   }
   const solid=({material,renderOrder})=>!!material?.depthWrite && !(material.transparent && renderOrder>=layers.opening);
-  function raise(root,upright) {
+  function raise(root,upright,gridded,settle) {
     const count=root?.children.length??0;
-    if (root===raisedRoot && count===raisedCount && upright===raisedUpright) return;
+    if (root===raisedRoot && count===raisedCount && upright===raisedUpright && gridded===raisedGridded) return;
     raisedRoot=root;
     raisedCount=count;
     raisedUpright=upright;
+    raisedGridded=gridded;
+    settle?.();
     for (const [owner,state] of raised) Object.assign(owner,state);
     raised.clear();
     for (const copy of copies.splice(0)) {
@@ -444,8 +447,8 @@ export function tabletop() {
     covered=flowing=false;
     const pierced=[];
     root?.traverse(node=>{
-      const {material,renderOrder,userData:{crosses,covers,floods,pierces,wades,roams,billows}}=node,level=upright && roams ? (roams==='air' ? layers.roaming : layers.passing) : layers.crossing;
-      if (!crosses && material?.transparent && material.depthTest && renderOrder<layers.opening && (billows || renderOrder>=film)) {
+      const {material,renderOrder,userData:{crosses,covers,floods,pierces,wades,roams,billows,beneath}}=node,level=upright && roams ? (roams==='air' ? layers.roaming : layers.passing) : layers.crossing;
+      if (!crosses && !(gridded && beneath) && material?.transparent && material.depthTest && renderOrder<layers.opening && (billows || renderOrder>=film)) {
         flowing||=upright;
         raised.set(node,{renderOrder});
         node.renderOrder=layers.growth+renderOrder*stacking;
@@ -455,7 +458,7 @@ export function tabletop() {
       const runsOut=upright && (covers || floods);
       if (runsOut) {
         flowing=true;
-        copyOver(node,material.transparent ? layers.growth : layers.ground);
+        copyOver(node,material.transparent ? layers.growth+renderOrder*stacking : layers.ground);
       } else if (upright && !crosses && solid(node)) copyOver(node,roams || material.transparent ? level : layers.standing);
       if (pierces) pierced.push(node);
       if (!crosses || runsOut) return;
@@ -613,7 +616,7 @@ export function tabletop() {
     return glass.compose(a,camera.quaternion,b.setScalar(unitsPerMm));
   }
   const day=new THREE.Vector4(.75,.87,.97,0),charge=new THREE.Vector4(.63,.87,1.5,0);
-  function update(scene,passes,config,size,rig,detail,spread) {
+  function update(scene,passes,config,size,rig,detail,spread,settle) {
     ({bufferHeight}=size);
     const look=looks.get(config.reference);
     const leave=Math.max(detail,spread);
@@ -624,7 +627,7 @@ export function tabletop() {
     for (const node of overlays) node.visible=reference.visible&&!look.brass;
     for (const node of air.meshes) node.visible=false;
     shownRig=rig;
-    raise(gate.visible?rig.root:null,!!pane);
+    raise(gate.visible?rig.root:null,!!pane,ruled(config),settle);
     wall.visible&&=covered;
     dusk.visible&&=covered;
     lip.visible=shoreline.visible&&=flowing;

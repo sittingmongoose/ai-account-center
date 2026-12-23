@@ -2,6 +2,7 @@ import { calibrationModel } from '../../../ios-app/Renderer/instrument.js';
 import { tabletop } from '../../../ios-app/Renderer/tabletop.js';
 import { paneCasts } from '../../../ios-app/Renderer/pane-casts.js';
 import { recess } from '../../../web-dashboard/hologram/recess.js';
+import { depthGrid } from '../../../web-dashboard/hologram/depth-grid.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import * as THREE from 'three';
@@ -62,6 +63,7 @@ export function survey(collect) {
   }
   for (const overlay of [...frame.overlays,...frame.foreground]) overlay.traverse(node=>collect(node));
   collect(recess().mesh);
+  collect(depthGrid().mesh);
   const casts = paneCasts(), shape = new THREE.BoxGeometry(), plain = new THREE.MeshBasicMaterial();
   collect(casts.proxy(new THREE.Mesh(shape, plain)));
   collect(casts.proxy(new THREE.InstancedMesh(shape, plain, 1)));

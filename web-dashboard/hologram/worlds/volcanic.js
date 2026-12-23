@@ -353,6 +353,7 @@ export function volcanic(kit) {
   for (const name of ['Cove shallows','Cove surface','Cove coral gardens','Cove reef fish','Spotted eagle ray','Stratovolcano and lava deltas'])
     bay.getObjectByName(name).userData.floods=true;
   bay.getObjectByName('Stratovolcano and lava deltas').userData.bluff=true;
+  bay.getObjectByName('Cove shallows').userData.beneath=true;
   islandSunset(kit,{...light,...backcloth.uniforms});
   const distant=-86,foot=39;
   function place() {

@@ -11,7 +11,7 @@ export function until(t,thing,end) {
   return thing;
 }
 
-export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={}) {
+export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={},around=()=>{}) {
   const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:104,bottom:748};
   let scene,passes,bounds,rig,presented;
   const stage=createWorld({
@@ -24,7 +24,11 @@ export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={}) {
       return mesh;
     },
     begin(_,views){passes=views;},
-    surround(_,views,config,size,visible){rig=visible;bounds=visible?.points;},
+    surround(...asked){
+      rig=asked[4];
+      bounds=rig?.points;
+      around(...asked);
+    },
     draw(){},reflect(){},present(...asked){presented=asked;},dispose(){},
   });
   until(t,stage,made=>made.dispose());

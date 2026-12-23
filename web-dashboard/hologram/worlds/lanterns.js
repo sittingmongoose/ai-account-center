@@ -127,6 +127,7 @@ export function lanterns(kit) {
   kit.root.getObjectByName('Festival bridge garden').userData.crosses=true;
   kit.root.getObjectByName('Rain polished flagstones').userData.floods=true;
   artwork.neighborhood(architecture,kit,{...street,scenery:architecture.scenery});
+  for (const name of ['Rain polished flagstones','Mist over Higashiyama']) kit.root.getObjectByName(name).userData.beneath=true;
   pedestrians(kit,false,{...street,illumination});
   gustUmbrella(kit);
   if (!count) return;

@@ -29,6 +29,7 @@ export function prairie(kit) {
   phase.relief=groundHeight;
   for (const name of ['Prairie and wagon road','Winter wheat']) kit.root.getObjectByName(name).userData.covers=true;
   kit.root.getObjectByName('Harvest and twin ruts').userData.floods=true;
+  for (const name of ['Prairie and wagon road','Winter wheat','Harvest and twin ruts']) kit.root.getObjectByName(name).userData.beneath=true;
   const bins=granary(kit,centers,grain);
   windpump(kit);
   stormTractor(kit);

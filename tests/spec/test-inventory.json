@@ -4783,6 +4783,14 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/optics/depth-grid.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP",
+        "helper"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/optics/far-water.check.mjs",
       "kind": "HTTP",
       "evidence": [
@@ -5375,6 +5383,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-culled-surfaces.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-depth-grid.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

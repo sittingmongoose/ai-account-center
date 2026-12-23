@@ -916,6 +916,7 @@ export function desert(kit,grain,mesas,radius,draw,site,row,sandGrain) {
   arid.uniforms.sandGrain = {value:sandGrain};
   decor(kit,'Painted dunes',sand,arid).userData.covers=true;
   kit.phase.relief=dunes;
+  kit.root.getObjectByName('Painted dunes').userData.beneath=true;
   decor(kit,'Yucca and scree',get('brush'),new THREE.ShaderMaterial({
     uniforms:{...shadows,aerostats,overflight},side:THREE.DoubleSide,vertexShader:brushVertex,
     fragmentShader:light+balloonShade+artwork.raptorShadow+brushFragment,
