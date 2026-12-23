@@ -198,6 +198,7 @@ async fn a_migrated_grok_build_on_ubuntu_is_found_inside_its_own_folder() {
         !probed.is_empty(),
         "the version came from the vendor's own command"
     );
+    let download = std::fs::canonicalize(download).expect("download");
     assert!(probed.iter().all(|path| *path == download));
 }
 

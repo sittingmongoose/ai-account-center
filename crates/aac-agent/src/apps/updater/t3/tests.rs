@@ -298,7 +298,8 @@ fn create_fake_proc(root: &Path, entries: &[ProcEntry<'_>]) -> PathBuf {
         let task = proc.join(pid).join("task").join(pid);
         std::fs::create_dir_all(&task).expect("task");
         if let Some(exe) = exe {
-            std::os::unix::fs::symlink(exe, proc.join(pid).join("exe")).expect("exe");
+            let target = exe.canonicalize().unwrap_or_else(|_| exe.to_path_buf());
+            std::os::unix::fs::symlink(target, proc.join(pid).join("exe")).expect("exe");
         }
         let mut cmdline = Vec::new();
         for item in *argv {
@@ -318,6 +319,7 @@ fn runtime_layout(home: &Path, numbers: &[u32], active: u32) -> PathBuf {
     for &number in numbers {
         create_runtime(home, &named(number));
     }
+    let versions = versions.canonicalize().expect("versions");
     common::write_private_json(
         &home.join(".t3/runtime/service-state.json"),
         &json!({"protocol": 3, "activeVersion": named(active)}),

@@ -1030,7 +1030,7 @@ mod tests {
     #[tokio::test]
     async fn a_retired_cursor_cli_row_comes_from_the_host_job_beside_a_stale_stage() {
         let dir = tempfile::tempdir().expect("root");
-        let root = dir.path().to_path_buf();
+        let root = std::fs::canonicalize(dir.path()).expect("canonical root");
         let stage = root.join("agent-staging/cursor-cli");
         std::fs::create_dir_all(&stage).expect("stale markerless stage");
         std::fs::write(stage.join("keep"), b"x").expect("stage file");
