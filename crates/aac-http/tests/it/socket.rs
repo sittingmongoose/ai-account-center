@@ -1,7 +1,6 @@
 //! Real child-process checks of the private boundary; all data is temporary.
 #![cfg(unix)]
-#[path = "support/private_root.rs"]
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use std::{
@@ -364,7 +363,7 @@ fn settings_table_matches_proven_ts_values_or_falls_back_without_writes() -> Res
     let s = Service::start()?;
     let file = s.root.path().join("account-refresh-settings.json");
     let rows: Vec<Value> = serde_json::from_str(include_str!(
-        "../../../tests/spec/settings-numeric-forms.json"
+        "../../../../tests/spec/settings-numeric-forms.json"
     ))?;
     let expect_fallback = || -> Result<()> {
         let reply = s.request(
@@ -487,8 +486,9 @@ fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
     let fixture = tempfile::tempdir()?;
     let reports = fixture.path().join("reports");
     let hostile = fixture.path().join("hostile");
-    let table: Value =
-        serde_json::from_str(include_str!("../../../web-dashboard/public/computers.json"))?;
+    let table: Value = serde_json::from_str(include_str!(
+        "../../../../web-dashboard/public/computers.json"
+    ))?;
     let machine = table
         .as_object()
         .and_then(|rows| rows.values().find_map(|row| row["machineId"].as_str()))
@@ -543,7 +543,7 @@ fn status_file_reads_are_confined_to_the_services_own_roots() -> Result<()> {
 
 fn home_case(name: &str) -> Result<(Value, Value)> {
     let table: Value =
-        serde_json::from_str(include_str!("../../../tests/spec/views/home/cases.json"))?;
+        serde_json::from_str(include_str!("../../../../tests/spec/views/home/cases.json"))?;
     let case = table["cases"]
         .as_array()
         .ok_or("no cases")?
