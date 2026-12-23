@@ -6,6 +6,7 @@ export const audio = true;
 
 function monitorAudio() {
   const contexts = window.hologramContexts = [];
+  window.readyRecordings = 0;
   window.AudioContext = class extends AudioContext {
     constructor(...args) {
       super(...args);
@@ -46,6 +47,11 @@ function monitorAudio() {
         return peak;
       };
     }
+    async decodeAudioData(...args) {
+      const buffer = await super.decodeAudioData(...args);
+      window.readyRecordings++;
+      return buffer;
+    }
   };
   const destinations = new WeakMap();
   const start = AudioBufferSourceNode.prototype.start;
@@ -74,6 +80,19 @@ function monitorAudio() {
   };
 }
 
+async function wakeSpeakers(t) {
+  const beside = await t.context.newPage();
+  await beside.mouse.click(5, 5);
+  await beside.evaluate(() => {
+    window.output = new AudioContext();
+    const murmur = new ConstantSourceNode(window.output, { offset: 0.0001 });
+    murmur.connect(window.output.destination);
+    murmur.start();
+  });
+  await beside.waitForFunction(() => window.output.currentTime > 0.5, null, { timeout: 15000 });
+  await t.page.bringToFront();
+}
+
 async function tune(t, kind) {
   const song = reels.music[kind];
   await t.until(song.title + ' begins with the full stereo loop', duration => {
@@ -88,10 +107,16 @@ async function tune(t, kind) {
     leads.length > 0 && leads.every(seconds => seconds <= .25));
 }
 
-function fieldJoins(t, label) {
-  return t.until(label, () =>
-    window.hologramContexts.at(-1).recordings.some(voice => voice.channels === 1 && voice.duration > 1),
-  null, { timeout: 8000, hard: true });
+async function load(t, label, act) {
+  const before = await t.page.evaluate(() => window.readyRecordings);
+  await act();
+  await t.until(label, count => window.readyRecordings > count, before, { timeout: 8000, hard: true });
+}
+
+function fieldJoins(t, label, known = 0) {
+  return t.until(label, count =>
+    window.hologramContexts.at(-1).recordings.filter(voice => voice.channels === 1 && voice.duration > 1).length > count,
+  known, { timeout: 8000, hard: true });
 }
 
 function nextWindow(t) {
@@ -106,17 +131,20 @@ async function signal(t, label, sustained = false) {
   await t.until(label, start => {
     const ctx = window.hologramContexts.at(-1);
     if (ctx?.state !== 'running' || ctx.currentTime < start) return false;
-    if (start && ctx.currentTime > start + 1.8) return false;
     const levels = ctx.levels();
     return (start ? Math.min(...levels) : Math.max(...levels)) > 0.001;
-  }, after, { timeout: sustained ? 8000 : 2500, hard: true });
+  }, after, { timeout: 2500, hard: true });
 }
 
-async function fieldAlone(t, label) {
-  await t.until('No cue sounds any more', () => {
+function cuesEnd(t) {
+  return t.until('No cue sounds any more', () => {
     const ctx = window.hologramContexts.at(-1);
     return ctx.recordings.every(voice => voice.ends === Infinity || voice.ends < ctx.currentTime);
   }, null, { timeout: 8000, hard: true });
+}
+
+async function fieldAlone(t, label) {
+  await cuesEnd(t);
   await signal(t, label, true);
 }
 
@@ -124,6 +152,12 @@ async function cue(t, label, act) {
   const since = await t.page.evaluate(() => window.hologramContexts.at(-1).currentTime);
   await act();
   await t.until(label, start => window.hologramContexts.at(-1).loudest(start) > 0.001, since, { timeout: 2500, hard: true });
+}
+
+async function resumes(t, label) {
+  await load(t, 'The touch recording is ready again', () => t.page.locator(field('sound')).tap());
+  await cuesEnd(t);
+  await onPage(t, ['readings'], () => cue(t, label, () => nextRow(t).tap()));
 }
 
 async function quiet(t, label) {
@@ -152,6 +186,7 @@ async function environmentFrame(t, kind) {
 
 export const tests = {
   async 'Hologram audio leaves the score alone when Crater Cove thunder cannot play'(t) {
+    await wakeSpeakers(t);
     await fixture(t, 'analytics');
     await t.page.evaluate(monitorAudio);
     await t.page.evaluate(installBridge, true);
@@ -196,6 +231,7 @@ export const tests = {
   },
 
   async 'Hologram audio follows presented native frames after a muted visit and a stalled load'(t) {
+    await wakeSpeakers(t);
     await fixture(t, 'analytics');
     await t.page.evaluate(monitorAudio);
     await t.page.evaluate(installBridge, true);
@@ -217,6 +253,7 @@ export const tests = {
     await waitPlan(t, 'Environment listens for the first presented clock', { ambience: true });
     await emit(heat);
     await tune(t, 'heat');
+    await fieldJoins(t, 'The recording of the coast joins the music');
     await set('music', false);
     await signal(t, 'Atlantic Light plays its coast without music', true);
     const first = await loops();
@@ -235,6 +272,7 @@ export const tests = {
     await t.equal('A departing field must already be playing to keep receiving clocks', requests.join(), reels.ambience.heat.url);
     await t.equal('No outgoing field started on re-enable', await loops(), first);
     await emit({ ...mountain, audioClock: 8.4 });
+    await fieldJoins(t, 'The recording of the mountains joins', first);
     await signal(t, 'The matching Alpine clock starts its mountain bed', true);
     await t.check('Only the new field started', requests.join() === [reels.ambience.heat.url, reels.ambience.ribbon.url].join() && await loops() > first);
     await t.page.evaluate(url => {
@@ -266,9 +304,11 @@ export const tests = {
           && item('sounds').checked && window.hologramContexts.at(-1).state === 'running';
       }, null, { hard: true, timeout: 18000 });
       await t.check('The field read was canceled at its deadline', await t.page.evaluate(() => window.coastRequest.aborted));
+      const stalled = await loops();
       await set('ambience', true);
       await waitPlan(t, 'Retry listens for the current presentation', { ambience: true });
       await emit({ ...next, audioClock: 24.7 });
+      await fieldJoins(t, 'The recording of the coast joins again', stalled);
       await signal(t, 'The coast recovers in the same graph', true);
       const restarted = await loops();
       await emit({ ...next, soundKind: 'ribbon', audioClock: 25, soundTime: 9 });
@@ -284,6 +324,7 @@ export const tests = {
   },
 
   async 'Hologram audio starts silent, separates music and cues, mutes in one tap and stops on exit'(t) {
+    await wakeSpeakers(t);
     await fixture(t, 'home', { width: 390, height: 844 });
     const recordings = [];
     t.page.on('request', request => {
@@ -305,10 +346,11 @@ export const tests = {
     await t.equal('Silent navigation allocates no audio', await t.page.evaluate(() => window.hologramContexts.length), 0);
     await t.equal('The muted player requests no recordings', recordings.length, 0);
 
-    await sound.tap();
+    await load(t, 'The first recording is ready', () => sound.tap());
     await signal(t, 'First tap produces audio');
     await tune(t, 'skyline');
     await fieldJoins(t, 'Rain and touch recordings join the piano');
+    await t.until('All three recordings are ready', () => window.readyRecordings === 3, null, { timeout: 8000, hard: true });
     await t.equal('Only the current scene and the interaction bank are requested', recordings.sort().join(),
       [reels.music.skyline.url, reels.ambience.skyline.url, reels.sounds.url].sort().join());
     await t.equal('Sound is on', await sound.getAttribute('aria-pressed'), 'true');
@@ -319,14 +361,14 @@ export const tests = {
     await click(t, 'done');
     await signal(t, 'Rain plays without music and interaction cues', true);
     await openPage(t, 'settings', 'audio');
-    await music.check();
+    await load(t, 'The music is ready again', () => music.check());
     await ambience.uncheck();
     await t.check('Music stays enabled without effects', await music.isChecked());
     await click(t, 'done');
     await signal(t, 'Music sustains across the entire sample window without effects', true);
 
     await openPage(t, 'settings', 'audio');
-    await sounds.check();
+    await load(t, 'The effects are ready again', () => sounds.check());
     await music.uncheck();
     await t.check('Effects stay enabled without music', await sounds.isChecked());
     await click(t, 'done');
@@ -343,21 +385,20 @@ export const tests = {
     await sounds.uncheck();
     await closed(t, 'Turning off the last channel closes the shared context', 1);
     await click(t, 'done');
-    await sound.tap();
-    await signal(t, 'Sound resumes after all channels were disabled');
+    await resumes(t, 'Sound resumes after all channels were disabled');
     await sound.tap();
     await closed(t, 'One tap stops all output', 2);
     await t.equal('Master mute is reflected on the button', await sound.getAttribute('aria-pressed'), 'false');
     await openPage(t, 'settings', 'audio');
     await t.check('Master mute cleared all three channels', !await ambience.isChecked() && !await music.isChecked() && !await sounds.isChecked());
     await click(t, 'done');
-    await sound.tap();
-    await signal(t, 'Live audio is playing before exit');
+    await resumes(t, 'Live audio is playing before exit');
     await click(t, 'exit');
     await t.page.locator('.hx').waitFor({ state: 'detached' });
     await closed(t, 'Exit releases every audio context', 3);
   },
   async 'Hologram audio recovers one missing score and follows the next Analytics scene'(t) {
+    await wakeSpeakers(t);
     await fixture(t, 'analytics');
     await t.page.addInitScript(monitorAudio);
     await t.page.reload();
