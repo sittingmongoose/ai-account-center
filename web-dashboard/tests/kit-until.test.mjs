@@ -133,7 +133,7 @@ function problemsIn(source, shared = new Set()) {
 
 function importedAsyncNames(file, source) {
 	const names = new Set();
-	for (const [, list, from] of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*'(\.[^']+)'/g)) {
+	for (const [, list, from] of source.matchAll(/^import\s*\{([^}]*)\}\s*from\s*'(\.[^']+)'/gm)) {
 		const exported = asyncNames(fs.readFileSync(path.resolve(path.dirname(file), from), 'utf8'));
 		for (const entry of list.split(',')) {
 			const [name, local = name] = entry.trim().split(/\s+as\s+/);

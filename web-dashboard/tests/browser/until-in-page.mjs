@@ -1,5 +1,5 @@
-export async function untilInPage(t, name, predicate, arg, { timeout = 10000, hard = false, ...opts } = {}) {
-  const outcome = await t.root.evaluate(
+export async function untilInPage(t, name, predicate, arg, { timeout = 10000, hard = false, root = t.root, ...opts } = {}) {
+  const outcome = await root.evaluate(
     async ({ source, value, limit }) => {
       const condition = new Function(`return (${source})`)();
       const met = (seen) => (seen !== null && typeof seen === 'object' ? seen.met === true : !!seen);
