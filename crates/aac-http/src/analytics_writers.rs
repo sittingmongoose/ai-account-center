@@ -4093,6 +4093,20 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                 "{host}'s newest message must be stored: {read:?}"
             );
         }
+        let now = aac_store::engine::now_ms() as i64;
+        let sources = aac_store::ops::call(
+            &engine,
+            "activitySources",
+            &json!({"fromMs": now - DAY, "toMs": now}).to_string(),
+        )
+        .expect("stored sources");
+        let ahead: Vec<&Value> = sources["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .filter(|source| source["tool"] == "codex" && !source["futureDated"].is_null())
+            .collect();
+        assert!(ahead.is_empty(), "no clock runs ahead here: {ahead:?}");
     }
 
     fn grok_session(home: &Path, id: &str, turns: Vec<Value>) -> PathBuf {
