@@ -1521,6 +1521,8 @@ fn refusal_reason(provider: &Value, reason: &str) -> bool {
                 reason,
                 "identity-changed"
                     | "grant-unavailable"
+                    | "no-weekly-usage"
+                    | "no-fable-usage"
                     | "reset-ineligible-surface"
                     | "reset-ineligible-cli-version"
                     | "reset-ineligible-config-off"
