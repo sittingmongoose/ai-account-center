@@ -526,9 +526,9 @@ mod tests {
             .with_max_level(tracing::Level::WARN)
             .finish();
         tracing::subscriber::with_default(subscriber, || {
-            feed(&lab.ccs, &[before.clone()]);
+            feed(&lab.ccs, std::slice::from_ref(&before));
             feed(&lab.ccs, &[after]);
-            feed(&lab.ccs, &[before]);
+            feed(&lab.ccs, std::slice::from_ref(&before));
         });
         let text = String::from_utf8(bytes.lock().expect("zai test").clone()).expect("zai test");
         assert_eq!(

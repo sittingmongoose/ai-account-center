@@ -1,3 +1,5 @@
+pub(crate) use fixture::*;
+
 #[cfg(test)]
 mod fixture {
     use aac_agent::failover_additional::{
@@ -187,5 +189,3 @@ mod fixture {
         )
     }
 }
-
-pub(crate) use fixture::*;
