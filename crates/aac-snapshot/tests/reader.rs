@@ -1721,6 +1721,7 @@ fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
         .expect("native reader runs");
     let text = String::from_utf8_lossy(&out.stdout).to_string();
     assert!(out.status.success(), "{text}");
+    assert!(!text.contains("error"), "{text}");
     assert!(
         text.lines()
             .any(|line| line.starts_with("linked") && line.ends_with("CLAUDE.md")),
@@ -1733,6 +1734,69 @@ fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
     );
     assert!(
         std::fs::read_to_string(&dest)
+            .expect("valid offline reader fixture")
+            .starts_with("Before\n")
+    );
+    let portable_home = home.path().join("portable-home");
+    std::fs::create_dir_all(portable_home.join(".claude-t3/a"))
+        .expect("valid offline reader fixture");
+    let portable_dest = portable_home.join(".claude-t3/CLAUDE.md");
+    std::fs::write(&portable_dest, "Before\n").expect("valid offline reader fixture");
+    let portable_link = portable_home.join(".claude-t3/a/CLAUDE.md");
+    std::os::windows::fs::symlink_file(&portable_dest, &portable_link)
+        .expect("file symlink needs no elevation on this host");
+    std::fs::create_dir_all(portable_home.join(".codex-t3")).expect("valid offline reader fixture");
+    let portable_codex_dest = portable_home.join(".codex-t3/AGENTS.override.md");
+    std::fs::write(&portable_codex_dest, "Before\n").expect("valid offline reader fixture");
+    let portable_junction = portable_home.join(".codex-t3/j");
+    let portable_link_out = std::process::Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-Command",
+            &format!(
+                "New-Item -ItemType Junction -Path '{}' -Target '{}'",
+                portable_junction.display(),
+                portable_home.join(".codex-t3").display()
+            ),
+        ])
+        .output()
+        .expect("powershell runs");
+    assert!(
+        portable_link_out.status.success(),
+        "{} {}",
+        String::from_utf8_lossy(&portable_link_out.stdout),
+        String::from_utf8_lossy(&portable_link_out.stderr)
+    );
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let portable_output = std::process::Command::new("python")
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("USERPROFILE", &portable_home)
+        .env("HOME", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
+    assert!(portable_output.status.success(), "{portable_out}");
+    assert!(!portable_out.contains("error"), "{portable_out}");
+    assert!(
+        portable_out
+            .lines()
+            .any(|line| line.starts_with("linked") && line.ends_with("CLAUDE.md")),
+        "{portable_out}"
+    );
+    assert!(
+        portable_out
+            .lines()
+            .any(|line| line.starts_with("linked") && line.ends_with("AGENTS.override.md")),
+        "{portable_out}"
+    );
+    assert!(
+        std::fs::read_to_string(&portable_dest)
             .expect("valid offline reader fixture")
             .starts_with("Before\n")
     );
