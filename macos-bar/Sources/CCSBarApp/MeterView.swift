@@ -85,6 +85,11 @@ struct MeterView: View {
   @Environment(\.trayStaticRender) private var staticRender
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+  private var missingText: String {
+    if pendingReset != nil { return "Pending" }
+    return window?.isOff == true ? AccountQuotaWindow.offWord : unavailableText
+  }
+
   private var target: Double? { pendingReset == nil ? window?.meterUsedPercent : nil }
 
   var body: some View {
@@ -142,7 +147,7 @@ struct MeterView: View {
       CountingPercent(value: shown ?? target, decimals: TrayFormat.decimals(target), size: size)
         .foregroundStyle(palette.valueText(severity))
     } else {
-      Text(pendingReset == nil ? unavailableText : "Pending").font(.system(size: 12, weight: .medium)).foregroundStyle(palette.label3).lineLimit(1)
+      Text(missingText).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.label3).lineLimit(1)
         .minimumScaleFactor(0.8)
     }
   }
@@ -190,7 +195,7 @@ struct MeterView: View {
       if target > 100 { used += " · +\(TrayFormat.number(target - 100))% over" }
       parts.append(used)
     } else {
-      parts.append(unavailableHelp)
+      parts.append(window.isOff ? AccountQuotaWindow.offWord : unavailableHelp)
     }
     parts.append(window.resetAt == nil ? "No reset reported" : TrayFormat.longReset(window.resetAt))
     return parts.joined(separator: " · ")

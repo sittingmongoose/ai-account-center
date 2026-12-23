@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { settles } from '../settles.mjs';
+import { untilInPage } from '../until-in-page.mjs';
 import { checkRenderedHome, offlineSignIn, renderedHome } from './home-checks.mjs';
 
 export const SCENES = 'aac-shell-scenes';
@@ -109,7 +109,7 @@ async function startRelease(t, uiVersion, { serviceWorkers = 'allow', prepare } 
   await t.goto('/app/home');
   await checkRenderedHome(t, `${uiVersion} renders Home`, { timeout: 30000, hard: true });
   if (serviceWorkers === 'allow') {
-    await settles(t, `the ${uiVersion} worker holds its whole dashboard`, onlyInstalledShell, `aac-shell-${builds[uiVersion].shellBuildId}`,
+    await untilInPage(t, `the ${uiVersion} worker holds its whole dashboard`, onlyInstalledShell, `aac-shell-${builds[uiVersion].shellBuildId}`,
       { timeout: 45000, hard: true });
   }
   return { ...builds, prior: rendererBuild(builds.priorRenderer), next: rendererBuild(builds.current) };
@@ -128,7 +128,7 @@ export async function closeScene(t) {
 }
 
 export async function keepsScenes(t, label, build) {
-  await settles(t, `${label}: every scene file is stored`, async ({ name, scenes }) => {
+  await untilInPage(t, `${label}: every scene file is stored`, async ({ name, scenes }) => {
     const keys = await (await caches.open(name)).keys();
     return scenes.every(path => keys.some(key => new URL(key.url).pathname === path));
   }, { name: SCENES, scenes: build.scenes }, { timeout: 45000, hard: true });
@@ -240,7 +240,7 @@ async function checkOfflineRetry(t, path, loader, entry) {
 }
 
 async function checkDeferredTab(t, tab, opened, prior, current) {
-  await settles(t, 'the other tab sees the finished takeover', onlyInstalledShell, [current.cache, SCENES].join(), { page: tab, hard: true });
+  await untilInPage(t, 'the other tab sees the finished takeover', onlyInstalledShell, [current.cache, SCENES].join(), { root: tab, timeout: 15000, hard: true });
   await t.equal('Later preserves the other document through takeover', await tab.evaluate(() => performance.timeOrigin), opened);
   const state = await tab.evaluate(async ({ renderer, detector, landscapes, scenery, acoustics, recordings, cache }) => {
     const extra = [landscapes, scenery, acoustics];
@@ -316,7 +316,7 @@ export const tests = {
     await t.check('the first visit downloads the dashboard', visit.delivered.some(({ path }) => path === prior.runtime));
     await t.equal('the first visit downloads no Hologram file', sceneFiles(visit.delivered).join(), '');
     await takeUpdate(t, next);
-    await settles(t, 'the updated dashboard is all that is stored', onlyInstalledShell, next.cache, { hard: true });
+    await untilInPage(t, 'the updated dashboard is all that is stored', onlyInstalledShell, next.cache, { timeout: 15000, hard: true });
     await t.page.evaluate(() => window.aacKeepScenes());
     const update = await t.app.control({});
     await t.check('the update downloads its own page', update.delivered.some(({ path }) => path === '/app/home'));
@@ -384,8 +384,8 @@ export const tests = {
       await checkRenderer(t, 'Before accepting the waiting update', prior, true);
       await takeUpdate(t, current);
       await checkRenderer(t, 'After Reload', current, false);
-      await settles(t, 'only the updated worker, its shell and the scenes remain', onlyInstalledShell,
-        [current.cache, SCENES].join(), { hard: true });
+      await untilInPage(t, 'only the updated worker, its shell and the scenes remain', onlyInstalledShell,
+        [current.cache, SCENES].join(), { timeout: 15000, hard: true });
       await openScene(t, 'After the update');
       await keepsScenes(t, 'After the update', current);
       await closeScene(t);
@@ -402,8 +402,8 @@ export const tests = {
         deferred = null;
         await t.page.goto(home, { waitUntil: 'commit', timeout: 20000 });
         await offlineSignIn(t.page, 20000);
-        await settles(t, 'once the older tab is closed, the next start lets its scene file go', onlyTheseStored,
-          { name: SCENES, paths: current.scenes.join() });
+        await untilInPage(t, 'once the older tab is closed, the next start lets its scene file go', onlyTheseStored,
+          { name: SCENES, paths: current.scenes.join() }, { timeout: 15000 });
         await emptyBrowserCache(t);
         await onlyTheseFailed(t, 'nothing failed before the damaged modules', []);
         await checkOfflineRetry(t, current.acoustics, 'aacLoadAcoustics', 'soundscape');
@@ -543,7 +543,7 @@ for (const kind of ['missing', 'silent', 'short']) {
       await t.app.control({ uiVersion: 'current' });
       const { reload } = await takeUpdate(t, next);
       await t.check('Reload takes over at once instead of waiting ten seconds for the file', reload < 10000, `${reload} ms`);
-      await settles(t, 'the updated dashboard is whole', onlyInstalledShell, [next.cache, SCENES].join(), { hard: true });
+      await untilInPage(t, 'the updated dashboard is whole', onlyInstalledShell, [next.cache, SCENES].join(), { timeout: 15000, hard: true });
       await t.app.control({ sceneFault: null });
       await openScene(t, 'Once the file is served');
       await closeScene(t);

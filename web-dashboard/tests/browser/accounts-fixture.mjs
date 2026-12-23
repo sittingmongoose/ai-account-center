@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 
 const NOW = Date.now();
+const COMPUTERS = Object.keys(JSON.parse(readFileSync(new URL('../../public/computers.json', import.meta.url), 'utf8')));
 export const at = (minutes) => new Date(NOW + minutes * 60_000).toISOString();
 const quota = (key, label, used, minutes, reset) => ({ key, label, usedPercent: used, remainingPercent: 100 - used, resetAt: at(reset), windowMinutes: minutes });
 const account = (id, provider, email, plan, windows, extra = {}) => ({
@@ -41,8 +43,9 @@ export function dashboard({ rich = false, loginsStep3 = false } = {}) {
 	};
 }
 
-const APPS = [['claude-code', 'Claude Code'], ['claude-desktop', 'Claude Desktop'], ['codex-cli', 'Codex CLI'], ['codex-desktop', 'Codex Desktop'], ['antigravity-cli', 'Antigravity CLI'], ['muse-code', 'Muse Code'], ['omp', 'OMP'], ['zcode', 'ZCode'], ['t3-code', 'T3 Code'], ['t3-acp-adapters', 'T3 ACP adapters'], ['grok-build', 'Grok Build']];
+const APPS = [['claude-code', 'Claude Code'], ['claude-desktop', 'Claude Desktop'], ['codex-cli', 'Codex CLI'], ['codex-desktop', 'Codex Desktop'], ['antigravity-cli', 'Antigravity CLI'], ['muse-code', 'Muse Code'], ['omp', 'OMP'], ['zcode', 'ZCode'], ['t3-code', 'T3 Code'], ['t3-acp-adapters', 'T3 ACP adapters'], ['grok-build', 'Grok Build'], ['mistral-vibe', 'Mistral Vibe']];
 const CATALOG = 'The new models are not registered yet. Open Muse once on this computer, then run Update apps again.';
+const BROKEN_VIBE = 'Mistral Vibe is broken: uv lost it during an update. Close Vibe, then run these two commands, one after the other.\nuv python install cpython-3.14\nuv tool install --python cpython-3.14+gil --force mistral-vibe';
 const CONTRACT = {
 	'windows|codex-desktop': { status: 'updated', previousVersion: '26.1101.9.0', version: '26.1113.36452.0', message: 'Updated: it closed, installed the update and reopened.' },
 	'nas1|t3-code': { status: 'updated', previousVersion: '', version: '0.1.10-nightly.20261113.4616', message: 'Updated; the T3 server restart is scheduled about 30 seconds after this update job finishes.' },
@@ -51,18 +54,20 @@ const CONTRACT = {
 	'mac|muse-code': { status: 'failed', previousVersion: '1.2.3', version: '1.2.3', message: CATALOG },
 };
 
-export function updateJob({ restartFailed = false, contract = false } = {}) {
+export function updateJob({ restartFailed = false, contract = false, everyComputer = false } = {}) {
 	const results = [];
-	for (const host of ['mac', 'windows', 'ubuntu', 'nas1']) {
+	for (const host of everyComputer ? COMPUTERS : ['mac', 'windows', 'ubuntu', 'nas1']) {
 		for (const [appId, appLabel] of APPS) {
-			if (host === 'nas1' && appId.includes('desktop')) continue;
+			if (!everyComputer && host === 'nas1' && appId.includes('desktop')) continue;
 			let status = 'current', version = '1.4.2', previousVersion = '', message = '';
 			if (appId === 'claude-code' && host !== 'windows') { status = 'updated'; previousVersion = '2.1.0'; version = '2.1.3'; }
 			if (appId === 'codex-desktop' && host === 'mac') { status = 'action_required'; message = 'Quit Codex Desktop to finish the update.'; }
 			if (appId === 'zcode' && host === 'windows') { status = 'not_installed'; version = ''; }
 			if (restartFailed && appId === (contract ? 'claude-desktop' : 'codex-desktop') && host === 'windows') { status = 'restart_failed'; previousVersion = '1.4.1'; message = `Updated, but ${appLabel} did not open again.`; }
+			if (everyComputer && host === 'alexis' && appId === 'mistral-vibe') { status = 'failed'; version = ''; message = BROKEN_VIBE; }
 			if (contract && CONTRACT[`${host}|${appId}`]) ({ status, previousVersion, version, message } = CONTRACT[`${host}|${appId}`]);
 			let diagnostics;
+			if (everyComputer && host === 'odroid' && appId === 'mistral-vibe') diagnostics = { cause: 'none', tool: 'uv', owner: { manager: 'uv', executable: `/srv/${'averylongfoldername'.repeat(5)}/vibe` } };
 			if (appId === 'antigravity-cli' && host === 'nas1') {
 				status = 'failed'; message = 'The download stopped: connection reset.';
 				diagnostics = { cause: 'installer_failed', tool: 'agy', command: 'agy update', exitCode: 1, phases: { checking: 900, updating: 4200 }, tail: 'Error: connection reset by peer' };
@@ -81,7 +86,7 @@ export function runJob() {
 		finishedAt: null,
 		activePlatform: 'mac',
 		cancelRequested: false,
-		expectedResults: 38,
+		expectedResults: 46,
 		hosts: {
 			mac: { state: 'running', currentApp: 'claude-code', phase: 'updating' },
 			windows: { state: 'waiting', currentApp: null, phase: null },

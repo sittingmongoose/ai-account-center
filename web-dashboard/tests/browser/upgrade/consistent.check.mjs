@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { settles } from '../settles.mjs';
+import { untilInPage } from '../until-in-page.mjs';
 import { checkRenderedHome, offlineSignIn, renderedHome } from './home-checks.mjs';
 import { harnessRequest } from './harness-request.mjs';
 import { handsOverByItself, handsOverOnReload } from './reload.check.mjs';
@@ -320,7 +320,10 @@ tests['a replacement script missing its MIME leaves Home usable after repair and
 
   const wronglyWaiting = await activateWaiting(t.page);
   if (wronglyWaiting) {
-    await settles(t, 'the faulty replacement removed the old cache', async (name) => !(await caches.keys()).includes(name), retained);
+    await untilInPage(t, 'the faulty replacement drops the old cache it replaced', async (name) => {
+      const names = await caches.keys();
+      return { met: !names.includes(name), names, replaced: name };
+    }, retained, { timeout: 15000, hard: true });
   }
   await t.equal('no faulty replacement can be activated', wronglyWaiting, false);
 

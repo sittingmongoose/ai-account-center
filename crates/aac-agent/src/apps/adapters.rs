@@ -152,20 +152,7 @@ fn configured_consumers(
     default: &Path,
 ) -> [Vec<PathBuf>; 2] {
     let mut owners = [Vec::new(), Vec::new()];
-    let Some(settings) = read_json(
-        &host.home.join(".t3/userdata/settings.json"),
-        4 * 1024 * 1024,
-    ) else {
-        return owners;
-    };
-    let Some(instances) = settings["providerInstances"].as_object() else {
-        return owners;
-    };
-    for instance in instances
-        .values()
-        .filter(|instance| instance["enabled"] != false)
-    {
-        let config = &instance["config"];
+    for config in t3_provider_configs(host) {
         let command = config["commandPath"].as_str();
         if let Some(cmd) = command.filter(|cmd| !cmd.contains(['/', '\\']))
             && let Some(stem) = Path::new(cmd).file_stem().and_then(OsStr::to_str)

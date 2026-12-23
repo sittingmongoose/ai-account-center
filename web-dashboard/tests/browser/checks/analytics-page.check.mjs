@@ -413,6 +413,20 @@ export const tests = {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
 		await stubData(t);
+		const cdp = await t.context.newCDPSession(t.page);
+		await cdp.send('Network.enable');
+		const hintsOpen = new Promise((resolve, reject) => {
+			const sockets = new Set();
+			cdp.on('Network.webSocketCreated', ({ requestId, url }) => {
+				if (new URL(url).pathname === '/ws') sockets.add(requestId);
+			});
+			cdp.on('Network.webSocketHandshakeResponseReceived', ({ requestId, response }) => {
+				if (!sockets.has(requestId)) return;
+				if (response.status === 101) resolve();
+				else reject(new Error(`the first session hints socket handshake answered ${response.status}`));
+			});
+		});
+		hintsOpen.catch(() => {});
 		let release;
 		const gate = new Promise((resolve) => { release = resolve; });
 		await t.page.route(isView, async (route) => {
@@ -424,6 +438,14 @@ export const tests = {
 				t.page.waitForRequest((request) => isView(request.url()), { timeout: 30000 }),
 				t.goto('/app/analytics?e2e', { settleMs: 0 }),
 			]);
+			await new Promise((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error('the first session hints socket did not open within 30 s')), 30000);
+				hintsOpen.then(
+					() => { clearTimeout(timer); resolve(); },
+					(error) => { clearTimeout(timer); reject(error); }
+				);
+			});
+			await cdp.detach();
 			await t.noFailedRequests('no requests failed before sign-out');
 			const [canceled] = await recordRequestFailures(t, () => Promise.all([
 				t.page.waitForEvent('requestfailed', { predicate: (request) => request === firstRead, timeout: 15000 }),
@@ -434,6 +456,7 @@ export const tests = {
 			await checkRecordedRequestFailures(t, 'sign-out only canceled the first-session view read');
 		} finally {
 			release();
+			await cdp.detach().catch(() => {});
 		}
 		await t.app.signIn();
 		await t.page.evaluate(() => window.aacFrameSession.recheck());
@@ -446,7 +469,7 @@ export const tests = {
 			return !!on && /30D/.test(on.textContent.trim()) && document.querySelectorAll('.ax-page .kpi').length === 5;
 		}, null, { timeout: 10000, hard: true });
 		await t.noFailedRequests('no requests failed in the next session');
-		await t.noConsoleErrors('console: only the hints socket retrying while signed out', { allow: [/WebSocket connection to 'ws:\/\/127\.0\.0\.1:\d+\/ws' failed: HTTP Authentication failed/] });
+		await t.noConsoleErrors('no console errors across sign-out and re-entry');
 	},
 
 	async 'analytics: every block is drawn from the view, and the controls come back drawn'(t) {

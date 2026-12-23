@@ -9,7 +9,7 @@ browser-check run web-dashboard/tests/browser/checks --set home=/tmp/fixture-hom
 browser-check run web-dashboard/tests/browser/upgrade                 # service-worker upgrade against native aac-http (below)
 ```
 
-`settles` in `settles.mjs` waits for an asynchronous condition; `t.until` takes any promise as met.
+`untilInPage` in `until-in-page.mjs` waits for an asynchronous condition; `t.until` takes any promise as met.
 
 **Upgrade kit** (`upgrade/`): runs against the native Rust dashboard server (`dist/native/ai-account-center` and
 `dist/native/aac-http`, serving the built Leptos UI from `dist/ui` via Rust `StaticUi`) on an isolated temporary
@@ -40,6 +40,15 @@ serving one hologram file as missing, silent or cut short, or slowing the line. 
   iPhone app, the way to the address screen; Reload has the worker save a damaged copy anew, also beside a second tab,
   and keeps it while the server is out of reach or a network's sign-in page answers in its place. With
   `--set fix1Ui=/path/to/earlier-ui` its last two checks leave the damaged or lost copy of that release.
+- The live release pages as the normal older version: pass `--set liveUi=<packaged live dist/ui>@<release commit>`
+  (the unmodified `dist/ui` download of the release running now, and its commit; `--set liveCommit=<commit>` is also
+  accepted; the commit and every file `ui-build-manifest.json` lists must match it). The harness prints the
+  release commit it accepted and serves those real pages and their own service worker as the installed app, then
+  switches to this checkout's `dist/ui` (or `--set uiDir=<candidate dist/ui>`): same-shell candidates verify the live
+  pages run unchanged and launch offline; wasm changes verify the notice, one hand-over, only the new cache and
+  offline launches; shell-only changes verify the update found and installed, the candidate cache and next launch,
+  only the new cache left, and offline launches on the candidate's own pages. Without `liveUi` the summary reports
+  the live-release test as not run. This mode needs no `previousUi`/`fix1Ui` historical fixtures.
 - `captions.check.mjs`: synthetic Analytics KPI caption bounds at 382, 390 and 466 CSS pixels, including the Duo rail.
 
 ## What a run does

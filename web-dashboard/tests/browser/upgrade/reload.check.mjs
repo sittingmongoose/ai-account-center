@@ -1,4 +1,4 @@
-import { settles } from '../settles.mjs';
+import { untilInPage } from '../until-in-page.mjs';
 import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 import { SCENES, closeScene, keepsScenes, openScene, rendererBuild } from './hologram.check.mjs';
 
@@ -50,13 +50,23 @@ async function startOn(t, version, { homeFixture, scene }) {
   const { builds } = await t.app.control({ uiVersion: version, oldWorker: false, delayClassicMs: 0, failPath: null, homeFixture });
   await t.goto('/app/home');
   await checkRenderedHome(t, `the ${version} build renders Home`, { timeout: 30000, hard: true });
-  await settles(
+  await untilInPage(
     t,
     `${version} build service worker is registered and controlling the page`,
     async () => {
       const reg = await navigator.serviceWorker.getRegistration('/');
       const names = await caches.keys();
-      return !!navigator.serviceWorker.controller && reg?.active?.state === 'activated' && !reg?.installing && !reg?.waiting && names.length > 0;
+      const state = {
+        controlled: !!navigator.serviceWorker.controller,
+        active: reg?.active?.state ?? null,
+        installing: reg?.installing?.state ?? null,
+        waiting: reg?.waiting?.state ?? null,
+        names,
+      };
+      return {
+        met: state.controlled && state.active === 'activated' && !state.installing && !state.waiting && names.length > 0,
+        ...state,
+      };
     },
     null,
     { timeout: 30000, hard: true }

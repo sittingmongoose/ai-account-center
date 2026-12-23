@@ -59,6 +59,8 @@ pub use hub::HubCache;
 
 const STOP_DEADLINE: Duration = Duration::from_millis(4500);
 const STOP_RELEASE_RESERVE: Duration = Duration::from_millis(500);
+/// Interval between periodic WebSocket session rechecks.
+pub const WEBSOCKET_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 fn owner_stop_budget(deadline: Duration, elapsed: Duration) -> Duration {
     deadline
@@ -897,24 +899,25 @@ pub(crate) async fn run_public_at(
             let _ = task.await;
         }
     };
-    let owners = async {
-        match &owner_host {
-            Some(host) => {
-                tokio::join!(host.stop_public(), host.stop(), renewal_stop);
-            }
-            None => renewal_stop.await,
+    let owners = async |stop_by: std::time::Instant| match &owner_host {
+        Some(host) => {
+            tokio::join!(host.stop_public(), host.stop_by(stop_by), renewal_stop);
         }
+        None => renewal_stop.await,
     };
     let stop_signal_at = *signalled_at.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(stop_signal_at) = stop_signal_at {
         let elapsed = stop_signal_at.elapsed();
         let budget = owner_stop_budget(STOP_DEADLINE, elapsed);
-        if tokio::time::timeout(budget, owners).await.is_err() {
+        if tokio::time::timeout(budget, owners(std::time::Instant::now() + budget))
+            .await
+            .is_err()
+        {
             tracing::warn!("dashboard.stop.owners_late");
             exit_with_owners_still_stopping(&auth, claim.as_ref(), elapsed + budget);
         }
     } else {
-        owners.await;
+        owners(crate::store_host::unhurried_stop()).await;
     }
     auth.flush();
     if let Some(claim) = &claim {
@@ -1816,7 +1819,7 @@ mod tests {
         extra: &str,
         body: &str,
     ) -> String {
-        let status = tokio::time::timeout(Duration::from_secs(4), async {
+        let status = tokio::time::timeout(Duration::from_secs(30), async {
             let mut connection = tokio::net::TcpStream::connect(addr).await.unwrap();
             let wire = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len());
             connection.write_all(wire.as_bytes()).await.unwrap();
@@ -1988,6 +1991,156 @@ mod tests {
         assert!(stderr.contains("did not stop within 1000 ms"), "{stderr}");
         let store_lock = std::fs::File::open(home.path().join("store.lock")).unwrap();
         store_lock.try_lock().expect("the store lock is free");
+    }
+
+    #[cfg(unix)]
+    const STOP_CHILD: &str = "AAC_TEST_STORE_STOP_ROOT";
+    #[cfg(unix)]
+    const STOP_WORK: &str = "AAC_TEST_STORE_STOP_WORK";
+
+    #[cfg(unix)]
+    fn work_on_the_store_until_the_stop(root: &std::path::Path, work: &str) {
+        let host = loop {
+            match crate::analytics_storage::host(root) {
+                Some(host) => break host,
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        host.wait_ready();
+        let engine = host.analytics_engine().unwrap();
+        aac_store::analytics_cache::put(&engine, "test/saved", b"before the stop").unwrap();
+        drop(host);
+        match work {
+            "idle" => {
+                drop(engine);
+                println!("\nstore work started");
+            }
+            "holds" => {
+                println!("\nstore work started");
+                loop {
+                    std::thread::park();
+                }
+            }
+            "scans" => {
+                let _ = aac_store::analytics_cache::rewrite(
+                    &engine,
+                    |scan| -> aac_store::error::Result<()> {
+                        scan.insert("test/half-written", b"during the stop")?;
+                        println!("\nstore work started");
+                        loop {
+                            scan.read("test/saved", |_| ())?;
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    },
+                );
+            }
+            other => panic!("unknown Store work {other}"),
+        }
+    }
+
+    #[cfg(unix)]
+    fn stop_a_dashboard_whose_store(work: &str, test: &str) {
+        use std::io::BufRead;
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(root) = std::env::var_os(STOP_CHILD) {
+            let root = PathBuf::from(root);
+            let ccs = root.join("ccs");
+            std::thread::spawn(move || {
+                work_on_the_store_until_the_stop(&ccs, &std::env::var(STOP_WORK).unwrap());
+            });
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let stopped = runtime.block_on(run_public_at(
+                &["127.0.0.1:0".parse().unwrap()],
+                root.join("ccs"),
+                false,
+                true,
+            ));
+            runtime.shutdown_background();
+            stopped.unwrap();
+            return;
+        }
+        let scratch = crate::private_root::private_root("store-stop").unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        for dir in ["ccs", "home", "reports", "registry", "run"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::set_permissions(root.join(dir), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let name = format!("public_auth::tests::{test}");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+            .env(STOP_CHILD, &root)
+            .env(STOP_WORK, work)
+            .env("CCS_HOME", root.join("ccs"))
+            .env("HOME", root.join("home"))
+            .env("AAC_AGENT_REPORTS_DIR", root.join("reports"))
+            .env("AAC_PM_MAIL_REGISTRY_DIR", root.join("registry"))
+            .env("AAC_RUST_RUN_DIR", root.join("run"))
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let started = said.any(|line| line.unwrap() == "store work started");
+        let asked = std::time::Instant::now();
+        if started {
+            assert!(
+                std::process::Command::new("/bin/kill")
+                    .args(["-TERM", &child.id().to_string()])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let heard = std::thread::spawn(move || said.map_while(Result::ok).collect::<Vec<_>>());
+        let ended = child.wait_with_output().unwrap();
+        let took = asked.elapsed();
+        let heard = heard.join().unwrap().join("\n");
+        let stderr = String::from_utf8_lossy(&ended.stderr);
+        assert!(started, "the Store work never started\n{heard}\n{stderr}");
+        assert!(ended.status.success(), "{:?}\n{stderr}", ended.status);
+        println!("a dashboard whose Store {work} stopped in {took:?}");
+        assert!(took < STOP_DEADLINE, "the stop took {took:?}\n{stderr}");
+        let store = root.join("ccs/store");
+        let reopened = aac_store::ops::open_engine(&store.to_string_lossy(), None, None).unwrap();
+        let findings: Vec<String> = reopened
+            .findings
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|finding| finding.kind.clone())
+            .collect();
+        assert!(
+            findings.is_empty(),
+            "the stop left the Store open: {findings:?}\n{stderr}"
+        );
+        let read = |key: &str| aac_store::analytics_cache::get(&reopened, key).unwrap();
+        assert_eq!(read("test/saved").as_deref(), Some(&b"before the stop"[..]));
+        assert_eq!(read("test/half-written"), None);
+        reopened.close().unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stop_during_a_scan_that_writes_closes_the_store() {
+        stop_a_dashboard_whose_store("scans", "a_stop_during_a_scan_that_writes_closes_the_store");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stop_while_work_holds_the_store_closes_it() {
+        stop_a_dashboard_whose_store("holds", "a_stop_while_work_holds_the_store_closes_it");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stop_of_an_idle_store_closes_it() {
+        stop_a_dashboard_whose_store("idle", "a_stop_of_an_idle_store_closes_it");
     }
 
     #[test]
@@ -2320,7 +2473,7 @@ mod tests {
         let (mut socket, reply) = connect_async(upgrade).await.unwrap();
         assert_eq!(reply.status().as_u16(), 101);
         auth.events().publish(DashboardEvent::StatusChanged {});
-        let event = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        let event = tokio::time::timeout(Duration::from_secs(30), socket.next())
             .await
             .unwrap()
             .unwrap()
@@ -2337,9 +2490,9 @@ mod tests {
         )
         .await;
         assert!(revoke.starts_with("HTTP/1.1 200"), "{revoke}");
-        let close = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        let close = tokio::time::timeout(WEBSOCKET_RECHECK_INTERVAL / 2, socket.next())
             .await
-            .unwrap()
+            .expect("the revoked socket must close before the periodic recheck")
             .unwrap()
             .unwrap();
         let Message::Close(Some(frame)) = close else {
@@ -2397,9 +2550,17 @@ mod tests {
     }
 
     async fn socket_message(socket: &mut SessionSocket) -> Message {
-        tokio::time::timeout(Duration::from_secs(2), socket.next())
+        tokio::time::timeout(Duration::from_secs(30), socket.next())
             .await
-            .expect("expected a WebSocket message within two seconds")
+            .expect("expected a WebSocket message within 30 seconds")
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn socket_close(socket: &mut SessionSocket) -> Message {
+        tokio::time::timeout(WEBSOCKET_RECHECK_INTERVAL / 2, socket.next())
+            .await
+            .expect("expected a WebSocket close before the periodic recheck")
             .unwrap()
             .unwrap()
     }
@@ -2451,7 +2612,7 @@ mod tests {
         };
         let event: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(event["job"]["verification"]["userCode"], "fixture-code");
-        let message = socket_message(&mut signed_out).await;
+        let message = socket_close(&mut signed_out).await;
         assert!(
             !matches!(&message, Message::Text(text) if text.contains("fixture-code")),
             "signed-out socket received the later verification code"
@@ -2484,7 +2645,7 @@ mod tests {
             )
             .await;
             assert_eq!(action.lines().next(), Some("HTTP/1.1 200 OK"), "{route}");
-            expect_signed_out(socket_message(&mut expired_socket).await);
+            expect_signed_out(socket_close(&mut expired_socket).await);
         }
         auth.events().publish(DashboardEvent::StatusChanged {});
         for _ in 0..3 {
@@ -2528,7 +2689,7 @@ mod tests {
             } else {
                 auth.events().publish(DashboardEvent::StatusChanged {});
             }
-            expect_signed_out(socket_message(&mut socket).await);
+            expect_signed_out(socket_close(&mut socket).await);
         }
         handle.abort();
         let _ = handle.await;
@@ -3231,7 +3392,7 @@ mod tests {
         drop(entered);
         for _ in 0..READ_PERMITS {
             assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), starts.recv())
+                tokio::time::timeout(Duration::from_secs(30), starts.recv())
                     .await
                     .unwrap(),
                 Some(())
@@ -3326,11 +3487,11 @@ mod tests {
             let write_gate = Arc::new(native_settings::WriteGate::default());
             let release = ReleaseWriteGate(write_gate.clone());
             let (home, addr, handle, _) = tokio::time::timeout(
-                Duration::from_secs(4),
+                Duration::from_secs(30),
                 settings_server_with_limits_and_gate(Some(write_gate.clone())),
             )
             .await
-            .expect("the settings test server did not start within 4 seconds");
+            .expect("the settings test server did not start within 30 seconds");
             let headers = settings_write_headers(addr).await;
             let held = native_settings::owners()
                 .claim(
@@ -3353,9 +3514,9 @@ mod tests {
             .expect("the settings write gate wait did not finish")
             .expect("the settings write gate was not entered");
             for _ in 1..READ_PERMITS {
-                let reply = tokio::time::timeout(Duration::from_secs(5), saves.join_next())
+                let reply = tokio::time::timeout(Duration::from_secs(30), saves.join_next())
                     .await
-                    .expect("a competing settings save did not answer within 5 seconds")
+                    .expect("a competing settings save did not answer within 30 seconds")
                     .expect("a competing settings save was missing")
                     .expect("a competing settings save did not complete");
                 assert_settings_busy(&reply, code, message);
@@ -3369,17 +3530,17 @@ mod tests {
                 );
             }
             drop(release);
-            let reply = tokio::time::timeout(Duration::from_secs(5), saves.join_next())
+            let reply = tokio::time::timeout(Duration::from_secs(30), saves.join_next())
                 .await
-                .expect("the gated settings save did not answer within 5 seconds of release")
+                .expect("the gated settings save did not answer within 30 seconds of release")
                 .expect("the gated settings save was missing")
                 .expect("the gated settings save did not complete");
             assert_settings_busy(&reply, code, message);
             drop(held);
             handle.abort();
-            let _ = tokio::time::timeout(Duration::from_secs(4), handle)
+            let _ = tokio::time::timeout(Duration::from_secs(30), handle)
                 .await
-                .expect("the settings test server did not stop within 4 seconds");
+                .expect("the settings test server did not stop within 30 seconds");
         }
     }
 

@@ -52,6 +52,8 @@ pub struct Host {
     agents: Arc<crate::agent_transport::Agents>,
     collection: Arc<crate::collection::Collection>,
     state: Mutex<State>,
+    #[cfg(test)]
+    panic_reads: std::sync::atomic::AtomicBool,
 }
 
 impl Host {
@@ -67,7 +69,15 @@ impl Host {
                 service: QuotaService::default(),
                 cooldowns: Cooldowns::default(),
             }),
+            #[cfg(test)]
+            panic_reads: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panic_on_reads_for_test(&self) {
+        self.panic_reads
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The long-lived host for this CCS root: Accounts and Profiles share one quota owner.
@@ -186,6 +196,10 @@ impl Host {
     }
 
     pub(crate) fn accounts(&self, refresh: bool, now: i64) -> Option<Vec<Value>> {
+        #[cfg(test)]
+        if self.panic_reads.load(std::sync::atomic::Ordering::SeqCst) {
+            panic!("fixture antigravity read panic");
+        }
         let state = match read_registry(&self.ccs) {
             RegistryRead::Absent => return Some(Vec::new()),
             RegistryRead::Available(state) => state,
@@ -411,6 +425,7 @@ mod tests {
                 service: QuotaService::default(),
                 cooldowns: Cooldowns::default(),
             }),
+            panic_reads: std::sync::atomic::AtomicBool::new(false),
         };
         let ask = crate::antigravity_agy::ProfileAsk {
             profile_id: "fixture",

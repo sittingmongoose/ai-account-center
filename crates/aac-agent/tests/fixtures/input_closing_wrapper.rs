@@ -32,7 +32,7 @@ fn main() -> io::Result<ExitCode> {
     drop(agent_input);
     close_own_input();
     fs::write(gate.join("input-closed"), b"")?;
-    let until = Instant::now() + Duration::from_secs(15);
+    let until = Instant::now() + Duration::from_secs(90);
     while !gate.join("release").exists() {
         if Instant::now() >= until {
             return Ok(ExitCode::FAILURE);

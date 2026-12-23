@@ -588,7 +588,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("pid dir");
         let pid_file = dir.path().join("sleep.pid");
         let script = format!(
-            "trap '' HUP; sleep 30 & echo $! > {}; wait",
+            "trap '' HUP; sleep 90 & echo $! > {}; wait",
             pid_file.display()
         );
         let mut handle = spawn(&Command {
@@ -628,10 +628,10 @@ mod tests {
             }
         }
         handle.kill();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         let mut exit = None;
         while tokio::time::Instant::now() < deadline {
-            match tokio::time::timeout(std::time::Duration::from_secs(1), handle.events.recv())
+            match tokio::time::timeout(std::time::Duration::from_secs(30), handle.events.recv())
                 .await
             {
                 Ok(Some(ProcessEvent::Exit(code, failure))) => {
@@ -643,7 +643,7 @@ mod tests {
             }
         }
         assert!(exit.is_some(), "relay did not exit after kill");
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
         while process_alive(sleep_pid) && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }

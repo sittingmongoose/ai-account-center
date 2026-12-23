@@ -442,10 +442,12 @@ fn ledger_revision_survives_both_day_closes_with_or_without_readings() {
                     .unwrap();
             }
             if retire {
-                let mut logs = engine.lock_logs();
+                let mut logs = engine.lock_logs().unwrap();
                 logs.readings.seal().unwrap();
                 let start = logs.readings.manifest().segments.last().unwrap().start_seq;
-                assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+                let retirement = logs.readings.retirement(start, &|| Ok(())).unwrap();
+                assert!(!retirement.gone.is_empty());
+                logs.readings.retire(retirement).unwrap();
             }
             engine.close().unwrap();
         }
@@ -651,10 +653,12 @@ fn a_legacy_day_close_and_readings_retirement_preserve_ledgered_messages() {
         let closed = activity::close_days(&old, read + 80 * H).unwrap();
         assert_eq!(closed["closed"].as_array().unwrap().len(), 1);
         if retire {
-            let mut logs = old.lock_logs();
+            let mut logs = old.lock_logs().unwrap();
             logs.readings.seal().unwrap();
             let start = logs.readings.manifest().segments.last().unwrap().start_seq;
-            assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+            let retirement = logs.readings.retirement(start, &|| Ok(())).unwrap();
+            assert!(!retirement.gone.is_empty());
+            logs.readings.retire(retirement).unwrap();
         }
         old.close().unwrap();
         drop(old);
@@ -1569,10 +1573,12 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
         let old = Engine::open(&dir, Config::default(), vec![Box::new(HoursOnly)]).unwrap();
         let closed = activity::close_days(&old, read + 80 * H).unwrap();
         assert_eq!(closed["closed"].as_array().unwrap().len(), 1);
-        let mut logs = old.lock_logs();
+        let mut logs = old.lock_logs().unwrap();
         logs.readings.seal().unwrap();
         let start = logs.readings.manifest().segments.last().unwrap().start_seq;
-        assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+        let retirement = logs.readings.retirement(start, &|| Ok(())).unwrap();
+        assert!(!retirement.gone.is_empty());
+        logs.readings.retire(retirement).unwrap();
         drop(logs);
         old.close().unwrap();
     }

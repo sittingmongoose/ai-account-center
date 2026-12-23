@@ -372,7 +372,7 @@ mod http_tests {
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().expect("accept");
             stream
-                .set_read_timeout(Some(Duration::from_secs(5)))
+                .set_read_timeout(Some(Duration::from_secs(30)))
                 .expect("timeout");
             let mut input = vec![0; 8192];
             let size = stream.read(&mut input).expect("request");

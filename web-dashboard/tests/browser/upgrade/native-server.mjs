@@ -7,6 +7,7 @@ import { Transform } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homeSubstitutes } from './home-recovery.mjs';
 import { stampPriorRenderer } from './renderer-fixture.mjs';
+import { readLivePages } from './live-pages.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.argv[2]);
@@ -21,6 +22,9 @@ const httpBin = path.join(repo, 'dist', 'native', `aac-http${ext}`);
 const uiDir = process.env.AAC_UPGRADE_UI_DIR
   ? path.resolve(process.env.AAC_UPGRADE_UI_DIR)
   : path.join(repo, 'dist', 'ui');
+const liveUiDir = process.env.AAC_UPGRADE_LIVE_UI
+  ? path.resolve(process.env.AAC_UPGRADE_LIVE_UI)
+  : '';
 const OLD = path.join(__dirname, 'fixtures', 'previous');
 const OLD_STAMP = 'f52e1a7c6000';
 
@@ -221,9 +225,11 @@ const olderUiDir = process.env.AAC_UPGRADE_OLDER_UI
 const olderManifest = process.env.AAC_UPGRADE_OLDER_UI
   ? readManifest(olderUiDir)
   : buildOlderUi(uiDir, olderUiDir);
+const liveManifest = liveUiDir ? readLivePages(liveUiDir, process.env.AAC_UPGRADE_LIVE_COMMIT).manifest : null;
 
 const buildSummary = (dir, m) => ({
   dir,
+  commit: m.commit ?? null,
   buildId: m.buildId,
   shellBuildId: m.shellBuildId,
   wasmPath: m.wasm?.path ?? `pkg/${m.buildId}/aac_web_bg.wasm`,
@@ -234,6 +240,7 @@ const builds = {
   older: buildSummary(olderUiDir, olderManifest),
 };
 builds.second = builds.older;
+if (liveUiDir) builds.live = buildSummary(liveUiDir, liveManifest);
 
 if (currentManifest.files?.some(file => file.path.endsWith('/hologram.mjs')) &&
     fs.readFileSync(path.join(uiDir, 'app/index.html'), 'utf8').includes('data-aac-page=')) {
@@ -276,6 +283,7 @@ const started = [
 ];
 backends.second = backends.older;
 if (builds.priorRenderer) started.push(await startStaticBackend('priorRenderer', builds.priorRenderer.dir));
+if (liveUiDir) started.push(await startStaticBackend('live', liveUiDir));
 
 for (const [name, envKey] of [
   ['previous', 'AAC_UPGRADE_PREVIOUS_UI'],

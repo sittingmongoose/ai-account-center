@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkRecordedRequestFailures, recordRequestFailures } from '../request-failures.mjs';
-import { settles } from '../settles.mjs';
+import { untilInPage } from '../until-in-page.mjs';
 import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 
 const PAGE = '/app/home';
@@ -129,7 +129,7 @@ async function saveCopy(t, uiVersion = 'current') {
   await t.goto(PAGE);
   await checkRenderedHome(t, 'Home is shown', { timeout: 30000, hard: true });
   const whole = wholeCopyOf(builds[uiVersion]);
-  await settles(t, `the worker holds a whole copy of ${whole.files} files`, holdsWholeCopy, whole, { timeout: 45000, hard: true });
+  await untilInPage(t, `the worker holds a whole copy of ${whole.files} files`, holdsWholeCopy, whole, { timeout: 45000, hard: true });
   const damaged = JSON.stringify({ [whole.release]: { files: whole.files, program: 9 } });
   return { builds, whole, damaged };
 }
@@ -168,7 +168,7 @@ tests['A saved copy that cannot start: Reload saves it anew, and keeps it while 
   }, disconnected);
   await pressReload(t);
   await checkRenderedHome(t, 'with the server Reload starts the app', { timeout: 30000 });
-  await settles(t, 'and the worker holds a whole copy again', holdsWholeCopy, whole, { timeout: 45000 });
+  await untilInPage(t, 'and the worker holds a whole copy again', holdsWholeCopy, whole, { timeout: 45000 });
   await t.page.reload({ waitUntil: 'load' });
   await checkRenderedHome(t, 'the new copy starts', { timeout: 30000 });
   await startsWithoutAConnection(t);
@@ -189,7 +189,7 @@ tests['A saved copy that cannot start, with a second tab open: Reload saves the 
     await showsNotice(t);
     await pressReload(t);
     await checkRenderedHome(t, 'Reload starts the app', { timeout: 30000 });
-    await settles(t, `the worker holds all ${whole.files} files again`, holdsWholeCopy, whole, { timeout: 45000 });
+    await untilInPage(t, `the worker holds all ${whole.files} files again`, holdsWholeCopy, whole, { timeout: 45000 });
     await t.equal('the second tab was left alone', await second.evaluate(() => performance.timeOrigin), opened);
   } finally {
     await t.app.leavePage(() => second.close(), second);
@@ -217,7 +217,7 @@ tests["A saved copy that cannot start behind a network's sign-in page: Reload ke
   }
   await t.page.reload({ waitUntil: 'load' });
   await checkRenderedHome(t, 'past the sign-in the next start runs the app', { timeout: 30000 });
-  await settles(t, 'and the worker saves a whole copy', holdsWholeCopy, whole, { timeout: 45000 });
+  await untilInPage(t, 'and the worker saves a whole copy', holdsWholeCopy, whole, { timeout: 45000 });
   await t.equal("the other app's worker is still there", await scopes(), '/,/__upgrade/other-app/');
   await t.noConsoleErrors('only the damaged copy and the foreign answers reached the console', { allow: [EXPECTED, /MIME type|SecurityError/] });
   await t.app.cancelledReads();
@@ -249,7 +249,7 @@ async function cannotLoadWithoutACopy(t, earlier, current) {
 }
 
 async function launchAgain(t) {
-  await settles(t, 'the browser itself has installed this release', async () =>
+  await untilInPage(t, 'the browser itself has installed this release', async () =>
     !!(await navigator.serviceWorker.getRegistration('/')).waiting, null, { timeout: 45000, hard: true });
   const script = new URL('/sw.js', t.run.baseURL).href;
   const installed = t.context.serviceWorkers().findLast((worker) => worker.url() === script);
@@ -277,7 +277,7 @@ for (const [name, [release, fails, goOn]] of Object.entries(EARLIER_COPIES)) {
     await fails(t, builds[earlier], builds.current);
     await goOn(t);
     await checkRenderedHome(t, 'this release starts', { timeout: 30000 });
-    await settles(t, "this release's whole copy is all that is saved", holdsWholeCopy, wholeCopyOf(builds.current), { timeout: 45000 });
+    await untilInPage(t, "this release's whole copy is all that is saved", holdsWholeCopy, wholeCopyOf(builds.current), { timeout: 45000 });
     await startsWithoutAConnection(t);
     await t.noConsoleErrors('only the missing program reached the console', { allow: [EXPECTED, /The runtime download failed\./] });
     await t.app.cancelledReads(t, 'requests: only the missing program failed', {

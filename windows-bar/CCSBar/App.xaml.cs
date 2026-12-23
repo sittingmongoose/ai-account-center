@@ -36,6 +36,12 @@ public partial class App : System.Windows.Application
     protected override async void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
+        if (StartupArguments.Validate(e.Args) is { } argumentError)
+        {
+            Refuse(argumentError);
+            Shutdown(1);
+            return;
+        }
         try
         {
             var args = e.Args;
@@ -204,6 +210,17 @@ public partial class App : System.Windows.Application
         base.OnExit(e);
     }
 
+    private static void Refuse(string message)
+    {
+        try
+        {
+            if (!Console.IsErrorRedirected) AttachConsole(-1);
+            Console.Error.WriteLine(message);
+        }
+        catch { }
+    }
+
+    [DllImport("kernel32.dll")] private static extern bool AttachConsole(int processId);
     [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
     [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
@@ -229,5 +246,45 @@ public partial class App : System.Windows.Application
         try { using var owner = System.Diagnostics.Process.GetProcessById((int)processId); process = owner.ProcessName; }
         catch { process = "process " + processId; }
         return process + "/" + name;
+    }
+}
+
+internal static class StartupArguments
+{
+    private static string Extra(string[] args, int allowed)
+    {
+        var extra = args[allowed];
+        return extra.StartsWith("--", StringComparison.Ordinal) ? "Unknown option: " + extra : "Unexpected argument: " + extra;
+    }
+
+    internal static string? Validate(string[] args)
+    {
+        if (args.Length == 0) return null;
+        switch (args[0])
+        {
+            case "--background":
+                return args.Length == 1 ? null : Extra(args, 1);
+            case "--configure-stdin":
+                return args.Length == 1 ? null : Extra(args, 1);
+            case "--e2e":
+                if (args.Length < 3) return "Usage: AI Account Center --e2e <step> <dir>";
+                return args.Length == 3 ? null : Extra(args, 3);
+            case "--check":
+            case "--check-live":
+                if (args.Length < 2) return "Usage: AI Account Center " + args[0] + " <report>";
+                return args.Length == 2 ? null : Extra(args, 2);
+            case "--render-fixture":
+                if (args.Length < 2) return "Usage: AI Account Center --render-fixture <dir> [light|dark]";
+                if (args.Length > 3) return Extra(args, 3);
+                if (args.Length == 3 && !args[2].Equals("light", StringComparison.OrdinalIgnoreCase)
+                    && !args[2].Equals("dark", StringComparison.OrdinalIgnoreCase))
+                    return "Unknown option: " + args[2];
+                return null;
+            case "--render-proof":
+                if (args.Length < 2) return "Usage: AI Account Center --render-proof <png>";
+                return args.Length == 2 ? null : Extra(args, 2);
+            default:
+                return "Unknown option: " + args[0];
+        }
     }
 }

@@ -32,5 +32,6 @@
     <!-- Sanitized example.com fixture for the offline render checks (the render-fixture mode). -->
     <EmbeddedResource Include="Fixtures/dashboard.json" LogicalName="CCSBar.Fixtures.dashboard.json" />
     <EmbeddedResource Include="Fixtures/agy-extra-pools.json" LogicalName="CCSBar.Fixtures.agy-extra-pools.json" />
+    <EmbeddedResource Include="..\..\tests\fixtures\tray-shared-rows.json" LogicalName="CCSBar.Fixtures.tray-shared-rows.json" />
   </ItemGroup>
 </Project>

@@ -33,3 +33,4 @@ aac-num.workspace = true
 
 [dev-dependencies]
 aac-store = { path = ".", features = ["trim-oracle"] }
+tempfile.workspace = true
