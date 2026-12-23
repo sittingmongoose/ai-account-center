@@ -70,9 +70,6 @@ fn link_walk(path: &Path, root: Option<&Path>) -> Vec<PathBuf> {
             break;
         }
         current = parent;
-        if root.is_none() && !current.exists() && std::fs::symlink_metadata(&current).is_err() {
-            break;
-        }
     }
     parts
 }
