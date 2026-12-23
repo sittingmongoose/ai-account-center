@@ -75,6 +75,54 @@ for (const [position, glass] of Object.entries({ ...phonePositions, ...windows }
   });
 }
 
+const models = ['workshop-pro-88', 'account-5-pro', 'studio-41-max', 'north-3-pro-preview', 'north-3.1-pro-preview-ui', 'studio-5-mini', 'workshop-lite-4', 'harbor-small2', 'harbor-k2-thinking-2', 'account-5.2-high', 'workshop-4-6', 'north-3-flash'];
+const spend = ['$12,745.95', '$9,310.44', '$7,204.18', '$4,981.07', '$3,146.52', '$1,704.33', '$786.41', '$262.09', '$52.48', '$22.95', '$9.44', '$0.42'];
+const fleet = (priced, [reading] = exhibit('beams').items) => ({ ...exhibit('beams'), items: models.map((label, i) => i < priced
+  ? { ...reading, id: `model-${i}`, label, state: 'partial', text: spend[i], value: Number(spend[i].replace(/[$,]/gu, '')) / 130 }
+  : { ...reading, id: `model-${i}`, label, state: 'unavailable', text: 'Not priced', value: null }) });
+for (const [position, glass] of Object.entries({ ...phonePositions, ...windows })) {
+  test(`every name and amount in the harbour is at least 9 points high on the ${position}`, t => {
+    proportionalInk(t);
+    const turns = glass[0].window && glass[0].tabletop ? [0, -30, 30] : [0];
+    for (const priced of [models.length, 6]) for (const chosen of [0, 10]) {
+      const look = printed(t, fleet(priced), glass, chosen);
+      for (const turn of turns) {
+        const signs = look({ turn });
+        assert.equal(signs.length, chosen ? 6 : 18);
+        assertReadable(signs, { least: 9, size: glass[1], top: glass[1].top, bottom: glass[1].bottom, where: `${priced} models with a price, ${models[chosen]} chosen, turned ${turn}` });
+      }
+    }
+  });
+}
+
+test('half folded, a long name in the harbour and the small amounts on its page share the room evenly', t => {
+  proportionalInk(t);
+  const page = fourth => {
+    const chart = fleet(models.length), names = models.toSorted((a, b) => a.length - b.length).slice(0, 9).with(3, fourth);
+    return { ...chart, items: [...chart.items.slice(0, 9), ...names.map((label, i) => ({ ...chart.items[0], id: `small-${i}`, label, text: `$0.0${9 - i}`, value: (9 - i) / 1e4 }))] };
+  };
+  const smallest = fourth => {
+    const lines = printed(t, page(fourth), phonePositions['half folded Duo'], 10)().flatMap(sign => sign.lines);
+    return [false, true].map(amounts => Math.min(...lines.filter(({ text }) => text.startsWith('Partial') === amounts).map(({ points }) => points)));
+  };
+  const [name, amount] = smallest('north-3.1-pro-preview-ui'), [, undisturbed] = smallest('north-3-flash');
+  assert.ok(Math.abs(name - amount) < .1, `the long name has ${name.toFixed(1)} points, the smallest amount ${amount.toFixed(1)}`);
+  assert.ok(Math.min(name, amount) > 7.8, `both are down to ${amount.toFixed(1)} points`);
+  assert.ok(undisturbed > 8.9, `beside short names the amounts have ${undisturbed.toFixed(1)} points`);
+});
+
+test('the date on a canyon sign of three rows keeps clear of the metal rim', t => {
+  proportionalInk(t);
+  const [{ sign }] = printed(t, days('$1,245.38', 'partial'), phonePositions['half folded Duo'], 13)(), rim = .026;
+  const boards = sign.children.filter(node => node.name === 'Survey label').map(node => node.material.map.image);
+  assert.equal(boards.length, 9);
+  for (const { height, lines } of boards) {
+    const [{ text, y, pixels }] = lines, capital = .72 * pixels;
+    assert.equal(lines.length, 3);
+    assert.ok(y - capital / 2 - rim * height > .27 * capital, `"${text}" touches the rim`);
+  }
+});
+
 const chosenLantern = ({ parent }) => parent.scale.x === Math.max(...parent.parent.children.filter(node => node.userData.motionId).map(node => node.scale.x));
 for (const [world, charts, whole] of [['farm', nearby], ['row of lanterns', [totals, sessions, resets, pair], chosenLantern]]) {
   test(`every line in the ${world} is at least 11 points high when the viewer steps closer on the half folded Duo`, t => {
