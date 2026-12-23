@@ -61,10 +61,7 @@ const sceneQuestions = (t) => {
 	return asked;
 };
 
-const sceneCharts = () => {
-	const dialog = document.querySelector('.hx[open]');
-	return !!dialog?.querySelector('[data-ui="value"]')?.textContent && [...dialog.querySelectorAll('[data-ui="exhibit"] option')].some((o) => o.value === 'trend');
-};
+const sceneCharts = () => !!document.querySelector('.hx[open][data-kind="ribbon"] [data-ui="value"]')?.textContent;
 
 async function stubData(t, { keptDays = 120, gapAll = false } = {}) {
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
