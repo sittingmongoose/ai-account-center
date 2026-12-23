@@ -257,8 +257,8 @@ fn drop_accounted_desktop_rows(
 #[cfg(test)]
 #[test]
 fn a_successful_account_reading_drops_only_its_own_desktop_sign_in_row() {
-    let machines: Map<String, Value> = Map::from([(
-        "windows".into(),
+    let machines: Map<String, Value> = [(
+        "windows".to_owned(),
         json!([{
             "name": "Claude Desktop work",
             "provider": "claude",
@@ -268,7 +268,9 @@ fn a_successful_account_reading_drops_only_its_own_desktop_sign_in_row() {
             "state": "unavailable",
             "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
         }]),
-    )]);
+    )]
+    .into_iter()
+    .collect();
     let fresh = |host: &str, status: &str, email: &str| {
         vec![json!({
             "provider": "claude",
