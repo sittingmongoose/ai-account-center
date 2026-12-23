@@ -56,8 +56,9 @@ function meterItem(meter, column, accountId, owner, status, note, provider) {
   };
 }
 
-function home(view) {
+function home(view, kept) {
   const exhibits = [];
+  const balance = kept && 'cached';
   const meters = [];
   const amounts = [];
   const status = [];
@@ -75,7 +76,7 @@ function home(view) {
       const note = detail(row.subEmail, row.meta, row.plan, row.platform, row.status, row.note);
       const account = detail(label, owner);
       if (amount) {
-        amounts.push({ ...card(row.id, account, amount, detail(note, summary)), ...link(row.id) });
+        amounts.push({ ...card(row.id, account, amount, detail(note, summary), balance), ...link(row.id) });
       }
       const start = items.length;
       const cells = list(row.cells);
@@ -111,7 +112,7 @@ function home(view) {
       const text = [amount.value, amount.unit].filter(Boolean).join(' ');
       amounts.push({
         ...card(amount.key || id, detail(account, amount.label), text,
-          detail(amount.sub, amount.spent && 'Spent', note)),
+          detail(amount.sub, amount.spent && 'Spent', note), balance),
         ...link(id),
       });
     }
@@ -243,7 +244,7 @@ export function historyId(item) {
   return item.id.startsWith('quota-') ? 'focus-' + item.id.slice(6) + '-0' : 'info-focus-' + item.accountId;
 }
 
-function analytics(view) {
+function analytics(view, kept) {
   const groups = list(view.quota?.groups);
   const accounts = new Map(groups.flatMap(group => list(group.rows).map(r => [r.id, r])));
   const spatial = validSpatial(view.spatial, accounts) ? view.spatial : undefined;
@@ -251,7 +252,7 @@ function analytics(view) {
   const exhibits = spatial ? spatial.exhibits.map(e => e.id !== 'quota' ? e
     : { ...e, items: e.items.map(i => upcoming(i) ? { ...i, brief: upcoming(i) } : i) }) : [];
   const numeric = new Set(exhibits.filter(e => e.items.length).map(e => e.id));
-  const usage = view.usage || {};
+  const usage = { ...view.usage, ...kept && { cached: true } };
   usageDetails(exhibits, usage, spatial?.recentKeys);
   const meters = new Map(exhibits.find(e => e.id === 'quota')?.items.map(item => [item.accountId, item]));
   const quota = groups.flatMap(group => list(group.rows).map(r => {
@@ -276,16 +277,19 @@ function analytics(view) {
     const name = detail(focus.compare ? 'Compare quota' : 'Quota history', row.label);
     const stops = list(focus.stops).map(stop => card([stop.time, stop.proj], stop.time,
       detail(...list(stop.rows).map(r => detail(r.name, r.value, r.cached && 'Cached'))), focus.foot,
-      stop.proj ? 'projected' : list(stop.rows).some(r => r.cached) ? 'cached' : undefined));
+      stop.proj ? 'projected' : kept || list(stop.rows).some(r => r.cached) ? 'cached' : undefined));
     add(exhibits, meter ? historyId(meter) : 'info-focus-' + row.id, name, stops, focus.foot);
   }
   return exhibits;
 }
 
-export function catalogue(page, view) {
-  if (page === 'home' && view?.version === 3) return home(view);
-  if (page === 'analytics' && view?.version === 7) return analytics(view);
-  return [];
+const saved = item => item.state === 'measured' ? { ...item, state: 'cached' }
+  : item.state === 'over' ? { ...item, cached: true } : item;
+
+export function catalogue(page, view, kept = false) {
+  const exhibits = page === 'home' && view?.version === 3 ? home(view, kept)
+    : page === 'analytics' && view?.version === 7 ? analytics(view, kept) : [];
+  return kept ? exhibits.map(chart => ({ ...chart, items: chart.items.map(saved) })) : exhibits;
 }
 
 const charts = new Map([

@@ -152,7 +152,7 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
       notice('Screen changed. Set the fold again under Settings, Fine tuning.');
     }
     refresh();
-    recenter();
+    recenter(false, false, true);
   }
 
   ui.privacy.textContent = nativeBridge()
@@ -219,7 +219,7 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
     native = e.detail;
     nativeAngle = native?.angleDegrees;
     refresh();
-    if (previous !== config.mode) recenter();
+    if (previous !== config.mode) recenter(false, false, true);
   }, { signal });
   refresh();
   return {

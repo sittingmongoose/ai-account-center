@@ -3,7 +3,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { validSpatial } from '../hologram/catalog.js';
+import { readingText } from '../hologram/guides.js';
 import { createReadings } from '../hologram/readings.js';
+import { crowd, homeOf } from './fixtures/account-crowd.mjs';
 import { Part, pageStandIn } from './fixtures/page-parts.mjs';
 
 const recorded = JSON.parse(readFileSync(
@@ -46,7 +48,7 @@ function historyChart(focus) {
   };
 }
 
-function panel(t, options={}) {
+function panel(t, { page = 'analytics', ...options } = {}) {
   pageStandIn(t);
   const fields = [
     'fresh', 'stale', 'range', 'provider', 'measure', 'split', 'cache', 'focus', 'compare', 'before', 'after',
@@ -62,7 +64,7 @@ function panel(t, options={}) {
   }
   const actions = [];
   let current;
-  const chart = createReadings('analytics', {
+  const chart = createReadings(page, {
     ui, choose, amount: text => { ui.value.textContent = text; }, word: (control, caption) => { control.caption = caption; },
   }, {
     render(exhibit, id, reason, direction) {
@@ -257,6 +259,87 @@ test('a new reading is spoken once, unchanged numbers and freshness stay silent'
   Object.assign(daily.items[1], { value: 3, text: '3' });
   assert.deepEqual(listen(() => update(numeric(initial, daily, lanes('trend')))), ['Codex · Nov 24, 3']);
   assert.deepEqual(listen(() => chart.travel(1)), ['trend', 'Claude · Nov 24, 1']);
+});
+
+const offline = {
+  analytics: { stale: true, note: 'Offline · data from 1m ago' },
+  home: { statusLead: 'Offline', statusStrong: '1m ago', statusMore: 'cached readings' },
+};
+const asking = {
+  analytics: { stale: true, updating: true, note: 'Updating · data from 1m ago' },
+  home: { statusLead: 'Refreshing', statusStrong: '5 accounts' },
+};
+const told = ({ ui, chart, current }, ids) => ids.map(id => {
+  chart.select(id);
+  const item = current().exhibit.items.find(item => item.id === id);
+  const [, name] = ui.list.querySelector('[aria-current=true]').children;
+  return [readingText(item.text, item), ui.state.textContent, name.children.at(-1)?.textContent ?? '', ui.spokenReading.textContent.split(', ').at(-1)];
+});
+
+test('offline, every kept reading says Cached on its sign, on the card, in the list and aloud, and stays what else it is', t => {
+  const stage = panel(t), { chart, update, current } = stage;
+  const quota = meterChart(initial), ids = quota.items.slice(0, 5).map(item => item.id);
+  quota.max = 123;
+  [{}, { state: 'partial' }, { state: 'over', value: 123, text: '123%' }, { state: 'unavailable', value: null, text: 'No reading' }, { state: 'cached' }]
+    .forEach((change, i) => Object.assign(quota.items[i], change));
+  update(numeric(initial, quota));
+  const online = told(stage, ids);
+  assert.deepEqual(online, [
+    ['93%', '', '', '93%'], ['Partial 21%', 'Partial', 'Partial', 'Partial 21%'], ['123%', 'Over limit', 'Over limit', '123%'],
+    ['No reading', '', '', 'No reading'], ['Cached 31%', 'Cached', 'Cached', 'Cached 31%'],
+  ]);
+  const saved = [
+    ['Cached 93%', 'Cached', 'Cached', 'Cached 93%'], online[1], ['Cached 123%', 'Cached · Over limit', 'Cached · Over limit', 'Cached 123%'],
+    online[3], online[4],
+  ];
+  const reading = { updating: true, note: 'Updating · 2 of 5 tools' }, failed = { stale: true, failed: true, note: "Couldn't update · data from 1m ago" };
+  for (const [fresh, words] of [[asking.analytics, online], [offline.analytics, saved], [asking.analytics, saved], [reading, online], [failed, saved], [{}, online]]) {
+    chart.health(JSON.stringify(fresh), '{}', '{}');
+    assert.deepEqual(told(stage, ids), words, fresh.note ?? 'online');
+  }
+  chart.select(ids[0]);
+  chart.health(JSON.stringify(offline.analytics), '{}', '{}');
+  assert.deepEqual([current().id, current().reason], [ids[0], 'refresh']);
+});
+
+test('offline, the meters and balances of Home say Cached, a gap and an account in trouble stay as they are', t => {
+  const { chart, update, current } = panel(t, { page: 'home' });
+  const shown = () => Object.fromEntries(['home-codex', 'home-cards', 'home-amounts', 'home-status'].map(id => {
+    chart.turnTo(id);
+    return [id, current().exhibit.items.map(item => [readingText(item.text, item), item.lapse ?? ''].join('|'))];
+  }));
+  update(homeOf([crowd[6], { ...crowd[7], status: 'Sign-in needed' }, crowd[12], crowd[13], crowd[15]]));
+  const online = {
+    'home-codex': ['Not reported|', '64%|', '31%|Sign-in needed, 3m ago', '100%|Sign-in needed, 3m ago'],
+    'home-cards': ['Cached 22%|Cached, 3m ago', 'Cached 68.5%|Cached, 3m ago', '0%|', '4.2%|'],
+    'home-amounts': ['12 credits · 3 banked|', '12 credits · 3 banked|'],
+    'home-status': ['Unavailable|', 'Unavailable|', 'Usage unavailable|'],
+  };
+  const saved = {
+    ...online,
+    'home-codex': ['Not reported|', 'Cached 64%|', 'Cached 31%|Sign-in needed, 3m ago', 'Cached 100%|Sign-in needed, 3m ago'],
+    'home-cards': [...online['home-cards'].slice(0, 2), 'Cached 0%|', 'Cached 4.2%|'],
+    'home-amounts': ['Cached 12 credits · 3 banked|', 'Cached 12 credits · 3 banked|'],
+  };
+  const updated = { statusLead: 'Updated', statusStrong: 'just now', statusMore: 'live' };
+  for (const [fresh, words] of [[updated, online], [asking.home, online], [offline.home, saved], [asking.home, saved], [offline.home, saved], [updated, online]]) {
+    chart.health(JSON.stringify(fresh), '', '');
+    assert.deepEqual(shown(), words, fresh.statusLead);
+  }
+});
+
+test('newer numbers on their way in survive going offline', async t => {
+  const waiting = [];
+  const { chart, ui, update } = panel(t, { prepare: () => new Promise(resolve => waiting.push(resolve)) });
+  const daily = lanes('daily');
+  update(numeric(initial, daily));
+  Object.assign(daily, { max: 5 });
+  Object.assign(daily.items[0], { value: 3, text: '3' });
+  update(numeric(initial, daily));
+  chart.health(JSON.stringify(offline.analytics), '{}', '{}');
+  for (const ready of waiting) ready();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([ui.value.textContent, ui.state.textContent], ['3', 'Cached']);
 });
 
 test('cached overage displays both states in the short and expanded reading', t => {

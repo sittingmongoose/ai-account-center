@@ -276,6 +276,10 @@ export const tests = {
     const place = await keyboard(t);
     await renew(t, { without: ['Codex'] });
     await t.equal('A provider button when another provider leaves', await keyboard(t), place);
+    await hold(t, '[data-ui=list] [aria-current=true]');
+    await t.page.evaluate(() => window.scene.empty());
+    await t.equal('A list that has emptied hands it to the next button', await keyboard(t), 'done');
+    await renew(t, { without: ['Codex'] });
     await press(t, '[data-ui=done]');
     await press(t, '[data-ui=chartOpen]');
     await hold(t, '[data-ui=chartList] .hx-row:nth-of-type(3)');
@@ -290,12 +294,11 @@ export const tests = {
       await act();
       return t.page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => resolve(window.said.splice(0)))));
     };
-    const words = async () => `${await read(t, 'fullLabel')}, ${await read(t, 'value')}`;
-    const step = await heard(() => t.page.keyboard.press('ArrowRight'));
-    await t.equal('The next reading', step, [await words()]);
+    const says = async (name, act, amount) => t.equal(name, await heard(act), [`${await read(t, 'fullLabel')}, ${amount}`]);
+    await says('A saved reading', () => t.page.keyboard.press('ArrowRight'), 'Cached 22%');
+    await says('A fresh one', () => t.page.keyboard.press('ArrowLeft'), '38.4%');
     await t.equal('The same numbers', await heard(() => renew(t)), []);
-    const more = await heard(() => renew(t, { more: 1 }));
-    await t.equal('New numbers for this reading', more, [await words()]);
+    await says('New numbers for this reading', () => renew(t, { more: 1 }), '39.4%');
     const turn = await heard(() => t.page.keyboard.press('ArrowDown'));
     await t.equal('The same reading in the next chart', turn, [await read(t, 'chartName')]);
     await press(t, '[data-ui=readingOpen]');
@@ -332,6 +335,72 @@ export const tests = {
     await t.equal('Without a reading', await actions(t), ['More']);
     await renew(t);
     await t.equal('With readings again', await actions(t), ['Close-up', 'More']);
+  },
+  'Offline, a reading kept from before says Cached on the card, in the list, on its sign and aloud': async t => {
+    const told = () => t.page.evaluate(() => {
+      const words = selector => document.querySelector('.hx[open] ' + selector)?.textContent ?? '';
+      return [words('[data-ui=value]'), words('[data-ui=state]'), words('[data-ui=list] [aria-current=true] small'), window.scene.sign(), words('[data-ui=stale]')];
+    });
+    const fits = async part => t.equal(part + ' still fits', await t.page.evaluate(safe => window.menus.faults(safe), poses['half-folded Duo'].safe), []);
+    for (const [page, age] of [['home', 'Offline · 1m ago'], ['analytics', 'Offline · data from 1m ago']]) {
+      await open(t, 'half-folded Duo', { page });
+      const online = await told(), [value, , row] = online;
+      await t.equal(`${page}: a fresh reading`, online, [value, '', row, value, '']);
+      const said = await t.page.evaluateHandle(() => window.menus.listen());
+      await t.page.evaluate(() => window.scene.offline());
+      const offline = await told();
+      await t.equal(`${page}: offline`, offline, [value, 'Cached', [row, 'Cached'].filter(Boolean).join(' · '), 'Cached ' + value, age]);
+      await t.page.evaluate(() => window.scene.ask());
+      await t.equal(`${page}: while the page asks again`, (await told()).slice(0, 4), offline.slice(0, 4));
+      await t.page.evaluate(() => window.scene.offline());
+      await t.equal(`${page}: said once`, (await said.jsonValue()).map(words => words.split(', ').at(-1)), ['Cached ' + value]);
+      await fits(`${page}: the card`);
+      await press(t, '[data-ui=readingOpen]');
+      await fits(`${page}: the list`);
+      await t.page.evaluate(() => window.scene.online());
+      await t.equal(`${page}: online again`, await told(), online);
+    }
+  },
+  'Folding or turning the phone in the middle of a gesture ends the whole gesture': async t => {
+    const { mouse } = t.page, from = [330, 480];
+    const state = () => t.page.evaluate(async () => {
+      for (let frame = 0; frame < 8; frame++) await new Promise(requestAnimationFrame);
+      return { chart: document.querySelector('.hx[open] [data-ui=chartName]').textContent, ...window.scene.view() };
+    });
+    const bend = angle => t.page.evaluate(angle => window.menus.bend(angle), angle);
+    async function gesture([x, y, rest = 0], midway) {
+      const to = way => mouse.move(from[0] + way * x, from[1] + way * y);
+      await to(0);
+      await mouse.down();
+      if (rest) await t.page.waitForTimeout(rest);
+      await to(1);
+      const then = await midway?.();
+      await to(2);
+      await to(3);
+      await mouse.up();
+      return then;
+    }
+    async function ends(name, way, part, reshape) {
+      const then = await gesture(way, async () => {
+        await reshape();
+        return state();
+      });
+      const changed = async () => {
+        const now = await state();
+        return Object.keys(now).filter(key => now[key] !== then[key]);
+      };
+      await t.equal(name + ' on the way: nothing more comes of it', await changed(), []);
+      await gesture(way);
+      await t.equal(name + ' before: it works', await changed(), [part]);
+    }
+    const swipe = [0, -70];
+    await open(t, 'open Duo');
+    await ends('A swipe, turned sideways', swipe, 'chart', () => t.page.setViewportSize({ width: 951, height: 669 }));
+    await open(t, 'open Duo');
+    for (const [name, way, part] of [['A swipe', swipe, 'chart'], ['A look around', [30, 0, 320], 'side'], ['A turn', [50, 0], 'angle']]) {
+      await bend(180);
+      await ends(name + ', folded', way, part, () => bend(112));
+    }
   },
   'The paper lines follow the grid from the first moment on': async t => {
     const lines = () => t.page.evaluate(() => {

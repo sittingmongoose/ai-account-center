@@ -1,4 +1,5 @@
 import { cases } from '../../../../tests/spec/views/analytics/cases.json';
+import { readingText } from '../../../hologram/guides.js';
 import { open, prepare } from '../../../hologram/index.js';
 import { crowd, homeOf, quotaOf, twice } from '../../fixtures/account-crowd.mjs';
 
@@ -61,10 +62,13 @@ export async function openScene({ page = 'home', crowds = 1, safe = [0, 0, 0, 0]
   const scene = open(page, idle);
   const send = accounts => scene.update(JSON.stringify(page === 'home' ? homeOf(accounts) : analytics(accounts)));
   send(people);
-  scene.health(JSON.stringify(page === 'home' ? { statusLead: 'Updated', statusStrong: 'just now', statusMore: 'cached readings' } : {}), page === 'home' ? '' : '{}', '{}');
+  const health = fresh => scene.health(JSON.stringify(fresh), page === 'home' ? '' : '{}', '{}');
+  const online = () => health(page === 'home' ? { statusLead: 'Updated', statusStrong: 'just now', statusMore: 'cached readings' } : {});
+  online();
   await document.fonts.ready;
   scene.show();
-  const plan = () => JSON.parse(sent.findLast(message => message.operation === 'plan').payload);
+  const last = name => JSON.parse(sent.findLast(({ operation, payload }) => operation === name && payload)?.payload ?? 'null');
+  const plan = () => last('plan');
   const answer = detail => {
     const { generation } = sent.findLast(message => message.operation === 'open'), { version, epoch, replay } = plan();
     window.dispatchEvent(new CustomEvent('aac-metal', { detail: { generation, version, epoch, replay, ...detail } }));
@@ -84,7 +88,16 @@ export async function openScene({ page = 'home', crowds = 1, safe = [0, 0, 0, 0]
     answer({ presented: true });
   }
   return {
-    plan, heard, close: scene.dispose, empty: () => scene.update(''),
+    plan, heard, online, close: scene.dispose, empty: () => scene.update(''),
+    offline: () => health(page === 'home' ? { statusLead: 'Offline', statusStrong: '1m ago', statusMore: 'cached readings' }
+      : { shown: true, stale: true, updating: false, note: 'Offline · data from 1m ago' }),
+    ask: () => health(page === 'home' ? { statusLead: 'Refreshing', statusStrong: '27 accounts' }
+      : { shown: true, stale: true, updating: true, note: 'Updating · data from 1m ago' }),
+    sign() {
+      const { chart, selected } = last('set'), item = chart.items.find(({ id }) => id === selected);
+      return readingText(item.text, item);
+    },
+    view: () => ({ angle: last('control')?.angle ?? 0, side: JSON.parse(plan().layout).config.eyeX }),
     renew({ more = 0, without = [] } = {}) {
       send(people.filter(({ provider }) => !without.includes(provider)).map(account => ({
         ...account, meters: account.meters.map(meter => ({ ...meter, used: meter.used + more })),

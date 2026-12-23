@@ -145,8 +145,9 @@ export function open(page, action) {
   }, hand);
   const quiet = metal && quietControls(controls, () => active() && aligned() && !checking && !awaitingAlignment
     && ui.metalLoading.hidden && ui.sheet.hidden && ui.empty.hidden && controlsFade(), coverGlass, signal);
-  const calibration = calibrate(controls, signal, invalidate, (centerSide, viewpointOnly) => {
-    if (centerSide) direct.straighten();
+  const calibration = calibrate(controls, signal, invalidate, (centerSide, viewpointOnly, reshaped) => {
+    if (reshaped) clearInput(true);
+    else if (centerSide) direct.straighten();
     else direct.cancel(true);
     motion.recenter(centerSide, viewpointOnly, calibration.view(true));
   }, say);
