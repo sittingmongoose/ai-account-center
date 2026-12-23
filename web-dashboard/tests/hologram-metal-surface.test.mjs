@@ -29,6 +29,27 @@ test('each hologram picture is opaque at every point, so composing it lets nothi
     /clearColor = MTLClearColorMake\(Double\(backdrop\.x\), Double\(backdrop\.y\), Double\(backdrop\.z\), 1\)/);
 });
 
+function namedCases(source, opening) {
+  const start = source.indexOf(opening);
+  assert.ok(start >= 0, opening);
+  const indent = source.slice(source.lastIndexOf('\n', start) + 1, start).match(/^ */)[0];
+  const block = source.slice(start, source.indexOf('\n' + indent + '}\n', start));
+  const step = opening.startsWith('enum') ? indent + '    ' : indent;
+  return block.split('\n').filter(line => line.startsWith(step + 'case '))
+    .flatMap(line => line.slice(step.length + 5).split(':')[0].split(','))
+    .map(name => name.trim().replace('.', '')).sort();
+}
+
+test('the phone and the Mac display decide by name about every message the page sends', () => {
+  const known = namedCases(read('ios-app/AAC/Metal/DisplayPlan.swift'), 'enum Action: String {');
+  const page = read('web-dashboard/hologram/swift.js');
+  const sent = [...page.matchAll(/\bpost\('(\w+)'|\boperation: ?'(\w+)'/g)].map(([, posted, direct]) => posted ?? direct);
+  assert.deepEqual([...new Set(sent)].sort(), known);
+  for (const view of ['ios-app/AAC/DisplayView.swift', 'macos-landscapes/MacDisplayView.swift']) {
+    assert.deepEqual(namedCases(read(view), 'switch command.action {'), known, view);
+  }
+});
+
 test('ios-app redraws the hologram when a system trait changes the plan background it composites', () => {
   const source = readFileSync(new URL('../../ios-app/AAC/DisplayView.swift', import.meta.url), 'utf8');
   const start = source.indexOf('override init(frame: CGRect) {');
