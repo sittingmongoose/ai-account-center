@@ -6,7 +6,8 @@ import { focusTransition, manipulate, poseModel } from '../hologram/choreography
 import { constellationFlight } from '../hologram/constellation.js';
 import { coastInset, createProjection, defaults, fitScale, landscapeScale } from '../hologram/projection.js';
 import { acceptedShares } from '../hologram/guides.js';
-import { chooseItem, readingTitle } from '../hologram/readings.js';
+import { readingTitle } from '../hologram/listing.js';
+import { chooseItem } from '../hologram/readings.js';
 import { assembly, createWorld } from '../hologram/stage.js';
 
 const styles = ['sculpted', 'mechanical', 'holographic', 'cinematic'];

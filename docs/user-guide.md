@@ -71,20 +71,28 @@ browser with WebGL 2, and nothing of it loads before the first opening.
 
 - **Charts and readings.** Swipe up or down for another chart and tap an object for its reading, or
   use the arrow buttons. Every scene writes **Cached** before a reading saved earlier and **Partial**
-  before an incomplete one. Close-up moves to the selected object. Full page (Home) and
-  Filters & page (Analytics) lead to the normal page; Return to 3D in the header leads back.
+  before an incomplete one. The card at the bottom shows the chart and the selected reading: tap its
+  title for the list of all charts, or the reading for the list of all accounts. Close-up moves to the
+  selected object.
+- **More** holds the tour, the opening, the reading in front, its details and the style, on Analytics
+  also the filters. Full page leads to the normal page; Return to 3D in the header leads back.
+- **Style** has four looks for the same scene: Cinematic with real light and real materials, Sculpted as
+  a matte clay model, Mechanical in steel and brass, Holographic in glowing blue lines. The grid below
+  them draws lines or dots that make depth easier to see.
 - **Looking around.** Flick sideways to spin the scene. Hold, then drag to look around it.
 - **Head tracking.** Track follows your head with the front camera, or with the webcam of a computer,
   so the scene keeps its place behind the glass while you move. It needs HTTPS or localhost, and your
   permission. The pictures stay on the device. On a computer, first enter the width of the view and
-  your distance to it under Recalibrate > Flat screen webcam calibration. A computer that finds your
+  your distance to it under Settings > Fine tuning > Webcam on a flat screen. A computer that finds your
   face too late or too rarely leaves the view still and says that tracking is too slow.
-- **Sound** starts muted. Recalibrate > Sound has separate switches for music, environment and
-  interactions.
-- **Motion.** Live FX keeps the scene moving, Intro FX plays only the opening and FX off stops the
-  effects. A device set to reduce motion shows still scenes.
-- **iPhone Duo.** On the half-folded display the scene stands across both halves. Recalibrate aligns
-  it with the crease.
+- **Sound** starts muted. Settings > Sound has separate switches for music, surroundings and touch
+  sounds.
+- **Animation.** Under Settings, Always keeps rain, boats and lights moving, At the start plays only the
+  opening and Off stops them. A device set to reduce motion shows still scenes.
+- **iPhone Duo.** On the half-folded display the scene stands across both halves and bends with the
+  hinge. Settings > Calibration rings shows whether the depth lines up with your eyes; its bar has the
+  camera, a slider for the view from each side and, under More, the eyes, the sides and the grid. Fine
+  tuning has every measurement, with one button back to the recommended values.
 
 ## Visibility switches
 
@@ -337,7 +345,7 @@ with HTTPS.
 2. Open **Hologram** on Home or Analytics. The scene covers the whole display. Its controls fade
    after a few seconds; tap to bring them back.
 3. **Track** asks for the camera once for each saved address. Hand gestures stay off until you turn
-   them on under Recalibrate.
+   them on under Settings > Fine tuning > Hands.
 
 The pages use the whole display and arrange themselves as in the installed web app, also on a folding
 iPhone in each of its positions. To open another dashboard, choose **Change address** in the account

@@ -1,11 +1,12 @@
 import { measuredEye, measuredSide } from './eye.js';
 import { panel } from './panel.js';
-import { hourInterval, hourStart, legend } from './guides.js';
+import { hourStart, weekdays } from './guides.js';
 import { calibrate } from './calibration.js';
 import { createMotion, nativeBridge } from './pose.js';
 import { createReadings, heatPeak } from './readings.js';
 import { displayRate, frameMeter } from './cadence.js';
 import { manipulation } from './direct.js';
+import { createMenus } from './menus.js';
 import { frameBudget } from './budget.js';
 import { displayHighlights } from './highlights.js';
 import { controlsFade, quietControls } from './quiet.js';
@@ -20,25 +21,37 @@ function nativeRenderer() {
 const foldedView = { reference: 'margin' };
 const foldedFollow = { viewResponse: 'window', gentle: true, headShare: 0.55 };
 const usualIntensity = '80';
+const grids = ['lines', 'dots', 'off'];
+const misaligned = 'Go back to the recommended values in Fine tuning to align both displays.';
+const leaning = 'Lean left and right. The base should stay still while the rings move.';
+const preview = 'Open to about 130° and tap Track, or move the slider.';
 
 export function frameLayout(config, ui, motion, metal, checking, depthAdjusted, raiseCount) {
   const measured = metal && config.mode === 'duo' && measuredEye(config);
   if (checking) return {
-    ...config, ...measured && { viewResponse: 'window' }, instrument: true, grid: ui.grid.value, raise: ui.depthRaise.hidden ? 0 : raiseCount,
+    ...config, ...measured && { viewResponse: 'window' }, instrument: true, grid: ui.depthGrid.value, raise: ui.depthRaise.hidden ? 0 : raiseCount,
     manualSide: !motion.running && (depthAdjusted || motion.manualCenter),
     eyeX: motion.running ? config.eyeX : Number(ui.depthSide.value),
   };
-  if (!metal) return config;
-  const chart = motion.manualCenter ? { ...config, manualSide: true } : config;
+  if (!metal) return { ...config, grid: ui.grid.value };
+  const chart = { ...config, grid: ui.grid.value, ...motion.manualCenter && { manualSide: true } };
   if (config.mode !== 'duo' || !ui.tabletop.checked) return chart;
   return {
-    ...chart, ...foldedView, tabletop: true, grid: ui.grid.value,
+    ...chart, ...foldedView, tabletop: true,
     ...measured && foldedFollow,
   };
 }
 
 export function openOutput(ui, metal, invalidate) {
-  ui.brilliance.value = usualIntensity;
+  const { brilliance } = ui;
+  const mark = () => brilliance.toggleAttribute('data-changed', brilliance.value !== usualIntensity);
+  brilliance.value = usualIntensity;
+  brilliance.restore = () => {
+    brilliance.value = usualIntensity;
+    brilliance.oninput();
+    mark();
+  };
+  brilliance.addEventListener('input', mark);
   return metal ? metalOutput(ui, invalidate) : displayHighlights(ui, invalidate);
 }
 
@@ -74,7 +87,7 @@ export function open(page, action) {
   const events = new AbortController();
   const { signal } = events;
   const dark = () => ui.style.value === 'cinematic' || getComputedStyle(document.documentElement).colorScheme === 'dark';
-  let inspecting=false, checking=false, raiseCount=0;
+  let inspecting=false, checking=false, followed=false, raiseCount=0;
   let stage, animation, idleTimer, lastTime, pointer, signature, chart, selected, failed;
   let elapsed = 0, duration = 1600;
   let status = '', target, suspended = false;
@@ -90,9 +103,7 @@ export function open(page, action) {
   const meter = frameMeter();
   const budget = frameBudget();
   let gpuMs = 0, gpuSamples = 0;
-  const showLegend = legend(ui, id => readings.select(id));
   let heatView = 'dial';
-  const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
   function resetMeter() {
     meter.reset();
     stage?.resetTiming();
@@ -103,7 +114,12 @@ export function open(page, action) {
   const aligned = () => (!metal && dialog.dataset.mode !== 'duo') || !magnified();
   const zoomMessage = metal ? 'Return to 100% zoom to align the 3D view.' : 'Return to 100% zoom to align the fold.';
   const on = (element, key, fn) => element?.addEventListener(key, fn, { signal });
-  const say = message => { ui.notice.textContent = aligned() ? message : zoomMessage; };
+  const say = message => {
+    const text = aligned() ? message : zoomMessage;
+    if (ui.notice.textContent !== text) ui.notice.hidden = false;
+    ui.notice.textContent = text;
+    if (checking) guide();
+  };
   const scoreFor = show => show?.id === 'models' && show.kind === 'stack' ? 'beams' : show?.kind;
   const sound = soundscape(controls, active, invalidate);
   const direct = manipulation({
@@ -187,7 +203,6 @@ export function open(page, action) {
       if (canvas.hasPointerCapture(id)) canvas.releasePointerCapture(id);
     }
     fingers.clear();
-    ui.position.style.transform = '';
     wheelAt = switchedAt = -Infinity;
     wheelDelta = 0;
     cameraManipulating = inMotion = false;
@@ -236,14 +251,14 @@ export function open(page, action) {
       if (dialog.dataset.aligned !== 'false') {
         dialog.dataset.aligned = 'false';
         halt();
-        ui.track.disabled = true;
+        ui.track.disabled = ui.depthTrack.disabled = true;
         say(zoomMessage);
       }
       return;
     }
     if (dialog.dataset.aligned === 'false') {
       dialog.dataset.aligned = 'true';
-      ui.track.disabled = false;
+      ui.track.disabled = ui.depthTrack.disabled = false;
       say('');
       stage?.resize();
       output.resume(stage?.supportsExtended);
@@ -267,21 +282,23 @@ export function open(page, action) {
 
   let depthAdjusted = false;
   function depthMode(on) {
-    if (on === checking || on && (!metal || !aligned() || config.mode !== 'duo')) return;
-    if (on) sheet();
+    if (on === checking || on && (calibration.obstacle() || !aligned())) return;
+    if (on) menus.close();
     stopTour();
     clearInput(false);
     checking = on;
     if (on) ++raiseCount;
     dialog.dataset.depth = String(on);
     ui.depth.hidden = !on;
+    further(false);
+    if (on && !motion.running) say('');
     ui.depthSide.value = String(config.eyeX);
     depthAdjusted = false;
     if (on) sound.pause();
     trackingButton();
     stage?.resize();
     invalidate();
-    (on ? ui.depthReturn : ui.calibrate).focus({preventScroll:true});
+    (on ? ui.depthReturn : ui.settingsOpen).focus({preventScroll:true});
   }
 
   function trackingButton() {
@@ -290,17 +307,27 @@ export function open(page, action) {
       ui.depthTrace.hidden = !motion.running;
       ui.depthMirror.disabled = !motion.running;
       ui.depthMirror.setAttribute('aria-pressed', String(config.mirror));
-      const help = motion.running
-        ? 'Sit at your usual height and lean slowly. The base should stay still as the globe passes the stars.'
-        : 'Open the Duo to about 130° and tap Track, or use the slider to preview each side.';
-      if (ui.depthHelp.textContent !== help) ui.depthHelp.textContent = help;
+      guide();
     }
     const label = motion.running ? 'Stop' : 'Track';
     const flipped = ui.track.getAttribute('aria-label') !== label;
-    ui.track.querySelector('span').textContent = label;
-    ui.track.setAttribute('aria-label', label);
-    ui.track.setAttribute('aria-pressed', String(motion.running));
+    for (const button of [ui.track, ui.depthTrack]) {
+      button.querySelector('span').textContent = label;
+      button.setAttribute('aria-label', label);
+      button.setAttribute('aria-pressed', String(motion.running));
+    }
     if (quiet && flipped) quiet.update();
+  }
+
+  function guide() {
+    const { textContent: notice } = ui.notice;
+    const help = !motion.running ? notice || preview : followed && !awaitingAlignment ? leaning : notice;
+    if (ui.depthHelp.textContent !== help) ui.depthHelp.textContent = help;
+  }
+
+  function further(on) {
+    ui.depthMain.hidden = on;
+    ui.depthTools.hidden = !on;
   }
 
   let awaitingAlignment = false;
@@ -308,8 +335,8 @@ export function open(page, action) {
     animation = null;
     if (!active() || !stage) return;
     if (!aligned()) return invalidate();
-    if (checking && config.mode !== 'duo') depthMode(false);
-    const live = !checking && !!chart && ui.fx.value === 'live' && !noMotion() && ui.sheet.hidden;
+    if (checking && calibration.obstacle()) depthMode(false);
+    const live = !checking && !!chart && ui.fx.value === 'live' && !noMotion();
     const ambientFast = live && (ui.sustain.checked || now - lastAction < 3200);
     const responsive = motion.running || !!pointer || stage.changing || ambientFast;
     const fast = responsive || inMotion || elapsed < duration;
@@ -323,8 +350,10 @@ export function open(page, action) {
     if (!metal && (live || (ui.fx.value === 'intro' && elapsed < duration))) clock += Math.min(delta, 65) / 1000;
     const view = calibration.view(motion.running);
     const reading = motion.sample(begin, delta || 16, view);
+    followed = motion.running && reading.valid;
+    if (checking) guide();
     if (checking && motion.running) {
-      ui.headDot.hidden = !reading.valid;
+      ui.headDot.hidden = !followed;
       if (reading.valid) ui.depthSide.value = String(reading.eye.x);
       const position = 50 + reading.eye.x * 50 / (config.auto ? measuredSide : 70);
       ui.headDot.style.left = `clamp(7px, ${position}%, 100% - 7px)`;
@@ -351,7 +380,7 @@ export function open(page, action) {
         output.suspend();
         rate.release();
         awaitingAlignment = true;
-        say('Recalibrate to align both displays.');
+        say(misaligned);
         if (quiet) quiet.check();
         return;
       }
@@ -362,7 +391,7 @@ export function open(page, action) {
     if (awaitingAlignment) {
       awaitingAlignment = false;
       output.resume(stage.supportsExtended);
-      if (ui.notice.textContent === 'Recalibrate to align both displays.') say('');
+      if (ui.notice.textContent === misaligned) say('');
     }
     if (!metal) sound.frame(stage.soundTime ?? clock, live || (!noMotion() && ui.fx.value === 'intro' && elapsed < duration), inspecting, soundAngle, stage.soundPan, stage.soundLevels, stage.soundKind);
     const moving = elapsed < duration;
@@ -429,39 +458,17 @@ export function open(page, action) {
   }
 
   function heatBar(next, item) {
-    ui.hourSummary.hidden = ui.heatBar.hidden = next?.kind !== 'heat';
-    if (ui.heatBar.hidden) {
-      ui.weekStrip.hidden=true;
-      dialog.dataset.hourDetails='false';
-      ui.hourSummary.setAttribute('aria-expanded','false');
-      return next;
-    }
-    const peak = heatPeak(next);
+    ui.heatBar.hidden = next?.kind !== 'heat';
+    if (ui.heatBar.hidden) return next;
     const hour = next.items.find(i => i.id === item);
-    for (const key of ['day', 'dial', 'map', 'city']) ui[key].setAttribute('aria-pressed', String(key === heatView));
-    ui.weekday.parentElement.hidden = heatView === 'map';
-    ui.hour.parentElement.hidden = heatView === 'map';
-    ui.heatBar.dataset.view = heatView;
-    const amount = hour.value == null ? hour.text : hour.text + (next.unit === 'tokens' ? ' tokens' : '') + ' total';
-    ui.hourInterval.textContent=hourInterval(hour);
-    ui.hourCost.textContent=hour.text;
-    ui.hourMetric.textContent=(next.unit==='tokens'?'Total tokens':'Estimated cost')+
-      (hour.state==='partial'?' · partial':hour.cached||hour.state==='cached'?' · cached':'');
-    ui.hourSummary.title=hourInterval(hour)+' · '+amount;
-    ui.hourSummary.setAttribute('aria-label',ui.hourSummary.title+' · Reading details');
-    dialog.dataset.hourView=heatView;
-    ui.weekStrip.hidden = heatView === 'map';
-    for (const day of ui.weekStrip.children) {
-      const row = Number(day.dataset.row);
-      day.disabled = !next.items.some(i => i.row === row);
-      day.setAttribute('aria-pressed',String(hour.row === row));
-    }
+    for (const choice of [ui.weekday, ui.hour]) choice.parentElement.hidden = heatView === 'map';
+    controls.choose(ui.heatView, heatView);
     controls.choose(ui.hour, hour.id, next.items.filter(i => i.row === hour.row)
       .sort((a,b) => a.col - b.col).map(i => [i.id, hourStart(i)]));
     controls.choose(ui.weekday, String(hour.row), weekdays.flatMap((day, row) =>
       next.items.some(i => i.row === row) ? [[String(row), day]] : []));
+    const peak = heatPeak(next);
     ui.peak.disabled = !peak;
-    ui.peak.querySelector('span').textContent = peak ? 'Peak ' + peak.text : 'No readings';
     ui.peak.title = peak ? 'Highest weekday and hour total in this range · ' + peak.label + ' · ' + peak.text : 'No recorded hours';
     ui.peak.setAttribute('aria-label', ui.peak.title);
     return { ...next, heatView };
@@ -469,7 +476,7 @@ export function open(page, action) {
 
   function renderKey(next, item) {
     return JSON.stringify([ui.style.value, dark(), next?.id, next?.max, next?.unit, next?.kind, next?.heatView, item,
-      next?.items.map(i => [i.id, i.value, i.text, i.label, i.state, i.cached, i.owner, i.provider, i.share, i.at, i.end, i.series, i.row, i.col, i.color, i.stackTotal, i.exact])]);
+      next?.items.map(i => [i.id, i.value, i.text, i.label, i.state, i.cached, i.owner, i.provider, i.share, i.at, i.end, i.series, i.row, i.col, i.color, i.ink, i.stackTotal, i.exact])]);
   }
 
   function prepare(next, item) {
@@ -495,7 +502,6 @@ export function open(page, action) {
       sound.cue('tap', direction);
     } else if (reason === 'exhibit' || reason === 'filter') sound.cue('chart', direction);
     else if (reason === 'style') sound.cue('style');
-    showLegend(next, item, dark());
     chart = heatBar(next, item);
     selected = item;
     const key = renderKey(chart, item);
@@ -511,41 +517,39 @@ export function open(page, action) {
     }
     dialog.dataset.kind = chart?.kind || 'empty';
     if (['entry', 'exhibit', 'style', 'filter'].includes(reason)) {
-      if (!ui.detail.hidden) ui.heading.textContent = chart?.label || 'Details';
+      menus.refresh();
       replay(reason === 'filter' ? 920 : reason === 'entry' ? 2150 : 1800);
     }
     else invalidate();
   }
 
-  function sheet(kind) {
-    const visible = !!kind;
-    if (visible) {
-      stopTour();
-      clearInput(false);
-    } else if (dialog.dataset.sheet === 'settings' && ui.notice.textContent.startsWith('Screen changed.')) say('');
-    ui.sheet.hidden = ui.curtain.hidden = !visible;
-    ui.sheet.scrollTop = 0;
-    ui.settings.hidden = kind !== 'settings';
-    ui.detail.hidden = kind !== 'detail';
-    ui.heading.textContent = kind === 'settings' ? 'Calibration' : chart?.label || 'Details';
-    dialog.dataset.sheet = kind || '';
-    invalidate();
-    dialog.querySelector('.hx-ui').inert = visible;
-    if (visible) {
-      target = document.activeElement;
-      ui.done.focus({ preventScroll: true });
-    } else {
-      target?.focus({ preventScroll: true });
-      target = null;
-    }
+  const switched = key => ui[key].checked;
+  function summarize() {
+    ui.styleSummary.textContent = ui.style.value.replace(/^./, letter => letter.toUpperCase());
+    ui.audioSummary.textContent = ['music', 'ambience', 'sounds'].some(switched) ? 'On' : 'Off';
+    ui.tuningSummary.textContent = calibration.changed ? 'Changed' : '';
   }
 
+  const menus = createMenus(controls, {
+    signal,
+    title: page => page === 'readings' && chart?.label,
+    changed(page) {
+      if (page) {
+        stopTour();
+        clearInput(false);
+        summarize();
+        readings.reveal(page);
+      } else if (ui.notice.textContent.startsWith('Screen changed.')) say('');
+      invalidate();
+    },
+  });
+
   function coverGlass() {
-    stage?.cover?.(dialog.open && (quiet?.alone ? 'alone' : true));
+    stage?.cover?.(dialog.open && (quiet?.alone && !ui.diagnostics.checked ? 'alone' : true));
   }
 
   function inspect(account) {
-    sheet();
+    menus.close();
     halt();
     dialog.close();
     if (quiet) quiet.update();
@@ -554,11 +558,12 @@ export function open(page, action) {
   }
 
   const readings = createReadings(page, controls, {
-    render, action: dispatch, inspect, detail: () => sheet('detail'), dark, prepare, signal,
+    render, action: dispatch, inspect, dark, prepare, signal,
   });
   function show() {
     if (signal.aborted || dialog.open) return;
     try {
+      dialog.dataset.keys = String(!!document.activeElement?.matches(':focus-visible'));
       if (!dialog.isConnected) document.body.append(dialog);
       dialog.showModal();
       if (!stage) {
@@ -567,13 +572,13 @@ export function open(page, action) {
           if (Number.isFinite(data.audioClock)) {
             if (data.audioClock < clock || !active()) return;
             clock = data.audioClock;
-            sound.frame(Number.isFinite(data.soundTime) ? data.soundTime : clock, !checking && data.playing === true && !noMotion() && ui.sheet.hidden, inspecting, soundAngle, data.soundPan, data.soundLevels, data.soundKind);
+            sound.frame(Number.isFinite(data.soundTime) ? data.soundTime : clock, !checking && data.playing === true && !noMotion(), inspecting, soundAngle, data.soundPan, data.soundLevels, data.soundKind);
             return;
           }
           if (Number.isFinite(data.progress)) elapsed = Math.max(elapsed, data.progress * duration);
         }) : createStage(canvas, invalidate, fail);
         observer.observe(canvas);
-        for (const el of dialog.querySelectorAll('.hx-title, .hx-notice, .hx-heat, .hx-week, .hx-keys, .hx-dock')) observer.observe(el);
+        for (const el of dialog.querySelectorAll('.hx-notice, .hx-dock')) observer.observe(el);
       }
       coverGlass();
       readings.refresh('resume');
@@ -620,7 +625,7 @@ export function open(page, action) {
     if (checking) depthMode(false);
     else if (ui.sheet.hidden && inspecting) setCloseup(false);
     else if (ui.sheet.hidden) dispatch('exit');
-    else sheet();
+    else menus.close();
   });
   on(dialog, 'keydown', e => {
     if (checking || !ui.sheet.hidden || e.target.tagName === 'SELECT') return;
@@ -688,11 +693,9 @@ export function open(page, action) {
     }
     if (pointer.drag === 'spin') direct.accept('pinch', fingers.get(e.pointerId), true);
     if (pointer.drag === 'look') calibration.drag(pointer.eyeX + dx * 210 / canvas.clientWidth, pointer.eyeY - dy * 280 / canvas.clientHeight);
-    if (pointer.drag === 'slide') ui.position.style.transform = 'translateY(' + Math.tanh(dy / 90) * 6 + 'px)';
   });
   on(canvas, 'pointerup', e => {
     if (!fingers.delete(e.pointerId)) return;
-    ui.position.style.transform = '';
     if (pointer?.drag === 'pair') {
       direct.release(performance.now());
       pointer = null;
@@ -711,17 +714,16 @@ export function open(page, action) {
       direct.release(performance.now(), true);
       pointer = null;
     }
-    ui.position.style.transform = '';
   });
 
-  ui.handOptions.hidden = !nativeBridge();
+  ui.handOptions.hidden = ui.handHelp.hidden = !nativeBridge();
   ui.gestures.onchange = () => {
     ui.handError.hidden = true;
     config.gestures = ui.gestures.checked;
     direct.cancel();
     motion.hands();
   };
-  ui.track.onclick = () => {
+  ui.track.onclick = ui.depthTrack.onclick = () => {
     if (!active() || !aligned()) return;
     if (motion.running) {
       depthAdjusted = false;
@@ -739,6 +741,14 @@ export function open(page, action) {
   ui.depthRaise.onclick = () => { ++raiseCount; invalidate(); };
   ui.tabletop.onchange = invalidate;
   ui.depthReturn.onclick = () => depthMode(false);
+  ui.depthMore.onclick = () => {
+    further(true);
+    ui.depthTools.querySelector('button:not([hidden])').focus({preventScroll:true});
+  };
+  ui.depthLess.onclick = () => {
+    further(false);
+    ui.depthMore.focus({preventScroll:true});
+  };
   ui.depthCenter.onclick = () => {
     depthAdjusted = true;
     ui.depthSide.value = '0';
@@ -750,34 +760,37 @@ export function open(page, action) {
     trackingButton();
   };
   ui.depthSide.oninput = () => { depthAdjusted = true; invalidate(); };
-  ui.calibrate.onclick = () => {
-    depthMode(false);
-    sheet('settings');
+  ui.depthGrid.onclick = () => {
+    const { depthGrid } = ui;
+    depthGrid.value = grids[(grids.indexOf(depthGrid.value) + 1) % grids.length];
+    depthGrid.textContent = 'Grid: ' + depthGrid.value;
+    invalidate();
   };
-  ui.done.onclick = ui.curtain.onclick = () => sheet();
+  ui.settingsOpen.onclick = () => {
+    depthMode(false);
+    menus.open('settings');
+  };
+  ui.chartOpen.onclick = () => menus.open('charts');
+  ui.readingOpen.onclick = () => menus.open('readings');
+  ui.moreOpen.onclick = () => menus.open('more');
   function setCloseup(on) {
     if (on===inspecting) return;
     inspecting=on;
     sound.focus(on);
-    ui.closeup.setAttribute('aria-pressed',String(on));
-    ui.closeup.title=on ? 'Return to overview' : 'Close-up';
-    ui.closeup.setAttribute('aria-label',ui.closeup.title);
-    ui.closeup.querySelector('span').textContent=on?'Overview':'Close-up';
-    ui.closeup.querySelector('path').setAttribute('d',on
-      ? 'M17 10A7 7 0 1 1 3 10A7 7 0 0 1 17 10M15 15L21 21 M7 10H13'
-      : 'M17 10A7 7 0 1 1 3 10A7 7 0 0 1 17 10M15 15L21 21 M7 10H13 M10 7V13');
-    dialog.dataset.inspect=String(on);
+    controls.toggle('closeup', on);
     dialog.dataset.motion='moving';
     lastAction=performance.now();
     invalidate();
   }
   ui.closeup.onclick=()=>{
+    menus.close();
     stopTour();
     direct.cancel(true);
     setCloseup(!inspecting);
     sound.cue('tap');
   };
   function restart() {
+    menus.close();
     setCloseup(false);
     if (!aligned()) return;
     sound.cue('replay');
@@ -788,6 +801,7 @@ export function open(page, action) {
   }
   ui.replay.onclick = restart;
   ui.expand.onclick = () => {
+    menus.close();
     setCloseup(false);
     stopTour();
     direct.expand(!direct.expanded);
@@ -799,9 +813,9 @@ export function open(page, action) {
     playTour();
   };
   ui.style.onchange = () => readings.refresh('style');
-  for (const view of ['day', 'dial', 'map', 'city']) ui[view].onclick = () => {
-    if (heatView === view || chart?.kind !== 'heat') return;
-    heatView = view;
+  ui.heatView.onchange = () => {
+    if (chart?.kind !== 'heat') return;
+    heatView = ui.heatView.value;
     direct.straighten();
     readings.refresh('style');
   };
@@ -811,19 +825,6 @@ export function open(page, action) {
   };
 
   ui.hour.onchange = () => { if (chart?.kind === 'heat') readings.select(ui.hour.value); };
-  ui.hourSummary.onclick=()=>{
-    const expanded=dialog.dataset.hourDetails!=='true';
-    dialog.dataset.hourDetails=String(expanded);
-    ui.hourSummary.setAttribute('aria-expanded',String(expanded));
-    stage?.resize();
-    invalidate();
-  };
-  ui.weekStrip.onclick = event => {
-    const choice=event.target.closest('[data-row]');
-    if (!choice || choice.disabled) return;
-    ui.weekday.value = choice.dataset.row;
-    ui.weekday.onchange();
-  };
   ui.weekday.onchange = () => {
     if (chart?.kind !== 'heat') return;
     const options = chart.items.filter(i => i.row === Number(ui.weekday.value));
@@ -834,10 +835,13 @@ export function open(page, action) {
   ui.fx.onchange = invalidate;
   ui.sustain.onchange = invalidate;
   ui.diagnostics.onchange = () => {
-    ui.cadence.hidden = !ui.diagnostics.checked;
+    ui.cadence.hidden = ui.stats.hidden = !ui.diagnostics.checked;
+    coverGlass();
     invalidate();
   };
-  ui.grid.onchange = () => { dialog.dataset.grid = ui.grid.value; invalidate(); };
-  dialog.dataset.grid = 'lines';
+  ui.grid.onchange = () => {
+    dialog.dataset.grid = ui.grid.value;
+    invalidate();
+  };
   return { update: readings.update, health: readings.health, show, dispose };
 }

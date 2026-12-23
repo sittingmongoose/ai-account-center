@@ -1,11 +1,9 @@
-import { pigment } from './layout.js';
 import { clockShift, hourSpan } from './catalog.js';
 
 const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
-const windows = [
-  ['five', '5-hour usage', new Set(['five','5h','five_hour','cli-gemini-5h','cli-3p-5h'])],
-  ['weekly', 'Weekly usage', new Set(['weekly','seven_day','cli-gemini-weekly','cli-3p-weekly'])],
-];
+export const weekdays = days.map(day => day.slice(0, 3));
+const windows = [['five', '5-hour usage', '5-hour'], ['weekly', 'Weekly usage', 'Weekly']];
+const span = item => item.series?.split(' · ').at(-1);
 
 const dayMinutes = 24 * 60;
 const wall = minute => ((minute % dayMinutes) + dayMinutes) % dayMinutes;
@@ -67,26 +65,30 @@ export function hourTick(items, col) {
   return [...starts].sort((a,b) => a-b).map(start => clock(start) + ' ' + period(start)).join('\n');
 }
 
-export function hourInterval(item) {
+export function hourRange(item) {
   const spans = hourSpans(item);
   if (!days[item.row] || !spans.length) return item.label;
   const next = days[(item.row+1) % 7];
   const previous = days[(item.row+6) % 7];
-  return days[item.row] + 's, ' + spans.map(([from, to]) => {
+  return spans.map(([from, to]) => {
     const boundary = period(from) === period(to) && to <= dayMinutes && to >= 0 ? '' : ' '+period(from);
     const day = to > dayMinutes ? ' ' + next : to < 0 ? ' ' + previous : '';
     return clock(from) + boundary + '–' + clock(to) + ' ' + period(to) + day + change([from, to]);
   }).join(' and ');
 }
 
+export function hourInterval(item) {
+  return days[item.row] && hourSpans(item).length ? days[item.row] + 's, ' + hourRange(item) : item.label;
+}
+
 export function compareWindows(sources) {
   const comparisons = [];
-  for (const [key, label, allowed] of windows) {
+  for (const [key, label, name] of windows) {
     const byProvider = new Map();
     for (const source of sources) {
       if (source.kind !== 'columns') continue;
       for (const item of source.items) {
-        if (!item.provider || !allowed.has(item.windowKey)) continue;
+        if (!item.provider || span(item) !== name) continue;
         if (!byProvider.has(item.provider)) byProvider.set(item.provider,[]);
         byProvider.get(item.provider).push(item);
       }
@@ -117,53 +119,4 @@ export function acceptedShares(source, usage) {
     ...item, share:slices[i].share+'%',
     exact:typeof slices[i].valueTip === 'string' && slices[i].valueTip || item.text,
   })) };
-}
-
-export function legend(ui, select) {
-  let previous = null;
-  return (chart, selected, dark) => {
-    const visible = chart?.id === 'donut';
-    ui.keyBar.hidden = ui.keyList.hidden = !visible;
-    if (!visible) {
-      previous = null;
-      return;
-    }
-    let active;
-    if (previous !== chart) {
-      previous = chart;
-      ui.keyBar.replaceChildren();
-      ui.keyList.replaceChildren();
-      for (const [index,item] of chart.items.entries()) {
-        const color = pigment(item,index,dark);
-        for (const box of [ui.keyBar,ui.keyList]) {
-          const option = document.createElement('button');
-          const label = document.createElement('span');
-          label.textContent = item.label;
-          const amount = document.createElement('b');
-          amount.textContent = item.share || item.text;
-          const exact = document.createElement('small');
-          exact.textContent = box === ui.keyList ? item.exact || item.text : item.text;
-          option.append(label,amount,exact);
-          option.style.setProperty('--sector',color);
-          option.id = (box === ui.keyList ? 'hx-key-' : 'hx-tab-')+index;
-          option.title = [item.label,item.share,item.exact || item.text].filter(Boolean).join(' · ');
-          option.setAttribute('aria-label',option.title);
-          option.onclick = () => select(item.id);
-          box.append(option);
-        }
-      }
-    }
-    for (const [index,item] of chart.items.entries()) {
-      for (const box of [ui.keyBar,ui.keyList]) {
-        const option = box.children[index];
-        option.setAttribute('aria-pressed',String(item.id === selected));
-        if (box === ui.keyBar && item.id === selected) active = option;
-      }
-    }
-    if (active) {
-      const row = ui.keyBar.getBoundingClientRect();
-      const card = active.getBoundingClientRect();
-      if (card.left < row.left || card.right > row.right) ui.keyBar.scrollLeft += card.left - row.left - (row.width-card.width)/2;
-    }
-  };
 }

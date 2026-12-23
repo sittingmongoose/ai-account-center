@@ -115,12 +115,12 @@ test('native eyes are already in lower-panel coordinates and age includes the br
   const r = bridge(t);
   assert.equal(r.messages[0].cameraMm, 70);
   r.emit({ status: 'tracking', valid: undefined });
-  assert.doesNotMatch(r.statuses.at(-1), /tracking/i);
+  assert.doesNotMatch(r.statuses.at(-1), /following/i);
   r.emit({ ageMs: 270, sentAt: Date.now() - 220 });
   assert.ok(!r.sample().valid);
   r.emit({ ageMs: 210, sentAt: Date.now() - 90 });
   const pose = r.sample();
-  assert.match(r.statuses.at(-1), /tracking/i);
+  assert.match(r.statuses.at(-1), /following/i);
   assert.ok(pose.valid && pose.age >= 300);
   assert.equal(pose.inferenceMs, undefined);
   assert.ok(Math.abs((pose.eye.y - 260) * 2 - (pose.eye.z - 350)) < 1e-5);
@@ -143,12 +143,12 @@ test('a lost face guides the folded lens back to the seat without opening advice
   absent();
   assert.match(r.statuses.at(-1),/upper camera/);
   r.emit({});
-  assert.match(r.statuses.at(-1),/tracking/);
+  assert.match(r.statuses.at(-1),/^Following your head$/);
   const stable=r.statuses.length;
   absent();
   r.advance(200);
   r.emit({});
-  assert.deepEqual(r.statuses.slice(stable),['Looking for a face','ARKit · tracking']);
+  assert.deepEqual(r.statuses.slice(stable),['Looking for a face','Following your head']);
   r.config.angle=146;
   absent();
   r.advance(460);
@@ -159,7 +159,7 @@ test('a lost face guides the folded lens back to the seat without opening advice
   assert.equal(r.statuses.at(-1),'Looking for a face');
   r.motion.recenter();
   r.emit({});
-  assert.match(r.statuses.at(-1),/tracking/);
+  assert.match(r.statuses.at(-1),/^Following your head$/);
 });
 
 test('late poses cannot undo native recentering or restart a stopped session', t => {
@@ -169,7 +169,7 @@ test('late poses cannot undo native recentering or restart a stopped session', t
   const held = r.sample().eye;
   assert.ok(held.x > 0);
   r.motion.recenter();
-  assert.match(r.statuses.at(-1), /centering/);
+  assert.match(r.statuses.at(-1), /^Finding the middle$/);
   assert.equal(r.messages.at(-1).revision, original.revision + 1);
   r.emit({ ...original, x: 70, y: -60, z: 110 });
   assert.deepEqual(r.sample().eye, {...held,x:0});
@@ -426,10 +426,10 @@ test('loss and hinge recalibration discard velocity and ignore old revisions', t
   assert.equal(r.messages.at(-1).angle, 133);
   r.emit({ ...old, x: 32, ageMs: 16 });
   assert.equal(r.sample().age, null);
-  assert.match(r.statuses.at(-1), /centering/);
+  assert.match(r.statuses.at(-1), /^Finding the middle$/);
   r.emit({ x: 0, y: 0, z: 0, ageMs: 16 });
   assert.deepEqual(r.sample().eye, defaultEye(r.config));
-  assert.match(r.statuses.at(-1), /tracking/);
+  assert.match(r.statuses.at(-1), /^Following your head$/);
 });
 
 test('the Recenter button resets the lateral offset and keeps calibrated height and distance until Reset', t => {
@@ -442,7 +442,7 @@ test('the Recenter button resets the lateral offset and keeps calibrated height 
   Object.defineProperty(globalThis,'screen',{configurable:true,value:{orientation:{angle:0}}});
   Object.assign(window,{innerWidth:626,innerHeight:890,
     aacNativeHinge:{angleDegrees:126,heightFraction:1,crease:.5,aspect:626/890}});
-  const ui=new Proxy({}, {get:(target,k)=>target[k]??={parentElement:{},nextElementSibling:{}}});
+  const ui=new Proxy({}, {get:(target,k)=>target[k]??={parentElement:{},nextElementSibling:{},toggleAttribute(name,on){ this[name]=on; }}});
   const dialog={dataset:{},style:{setProperty(){}}};
   let calibration;
   const recenter=(centerSide,viewpointOnly)=>{
@@ -500,16 +500,20 @@ test('the Recenter button resets the lateral offset and keeps calibrated height 
   hinge(detail);
   assert.equal(calibration.config.halfBendMm,3.1);
   assert.equal(calibration.config.angle,111.13);
-  assert.match(ui.hingeHint.textContent,/112\.8°.*111\.1°/);
+  assert.equal(ui.hingeHint.textContent,'The hinge is open 111°.');
+  assert.match(ui.measureHint.textContent,/112\.8°.*111\.1°/);
   ui.trim.value='1.4';
   ui.trim.oninput();
   assert.equal(r.messages.at(-1).angle,111.13+1.4);
-  assert.match(ui.hingeHint.textContent,/112\.8°.*112\.5°/);
-  ui.auto.type='checkbox';
-  ui.auto.checked=false;
-  ui.auto.onchange();
+  assert.match(ui.measureHint.textContent,/112\.8°.*112\.5°/);
+  assert.equal(ui.trim['data-changed'],true);
+  ui.mode.value='duo';
+  ui.mode.onchange();
+  assert.equal(calibration.config.auto,false);
   assert.equal(calibration.config.halfBendMm,0);
   ui.reset.onclick();
+  assert.equal(calibration.config.auto,true);
+  assert.equal(ui.trim['data-changed'],false);
   assert.equal(calibration.config.angle,111.13);
   assert.equal(calibration.config.halfBendMm,3.1);
   hinge({...detail,metal:0});

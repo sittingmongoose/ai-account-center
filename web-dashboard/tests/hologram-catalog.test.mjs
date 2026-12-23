@@ -127,6 +127,7 @@ const quotaRows = view => view.quota.groups.flatMap(group => group.rows);
 const accountsFor = view => new Map(quotaRows(view).map(row => [row.id, row]));
 const defaultView = analytics.get('7d-default');
 const accounts = accountsFor(defaultView);
+const soon = quota => ({ ...quota, items: quota.items.map(i => ({ ...i, brief: 'In 2h 40m' })) });
 const quotaChart = fields => chart('quota', 'columns', '%', { accountId: 'claude-1', ...fields });
 
 test('Analytics preserves the full numeric extension and adds the server-formatted details', () => {
@@ -145,7 +146,7 @@ test('Analytics preserves the full numeric extension and adds the server-formatt
   const before = structuredClone(block);
   const view = defaultView;
   const result = catalogue('analytics', { ...view, spatial: block });
-  assert.deepEqual(result.slice(0, block.exhibits.length), before.exhibits);
+  assert.deepEqual(result.slice(0, block.exhibits.length), before.exhibits.map(e => e.id === 'quota' ? soon(e) : e));
   assert.deepEqual(block, before);
   const { usage, quota, agenda } = view;
   const deck = key => byId(result, `info-${key}`).items;
@@ -361,7 +362,7 @@ test('cached overage retains both flags only on over-limit readings', () => {
   quota.max = 125;
   const block = spatial(quota);
   assert.equal(validSpatial(block, accounts), true);
-  assert.deepEqual(byId(catalogue('analytics', { ...defaultView, spatial: block }), 'quota'), quota);
+  assert.deepEqual(byId(catalogue('analytics', { ...defaultView, spatial: block }), 'quota'), soon(quota));
   quota.items[0].cached = false;
   assert.equal(validSpatial(block, accounts), false);
   const measured = quotaChart();

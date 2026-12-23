@@ -25,6 +25,10 @@ function add(exhibits, id, label, items, note, kind = 'deck') {
   exhibits.push({ id, label, kind, unit: columns ? '%' : '', max, ...(note && { note }), items });
 }
 
+const sentence = text => text ? text[0].toUpperCase() + text.slice(1) : '';
+const healthy = new Set(['Live', 'Selected', 'Saved login']);
+export const aged = age => !/^(|just now|[0-2]?\dm ago)$/.test(age);
+
 function meterItem(meter, column, accountId, owner, status, note, provider) {
   const series = column?.label || meter.label || meter.fullLabel || 'Usage';
   const value = meter.hasValue === true && Number.isFinite(meter.value) && meter.value >= 0
@@ -33,11 +37,16 @@ function meterItem(meter, column, accountId, owner, status, note, provider) {
   const cached = status === 'Cached' || provenance === 'Cached window' || provenance === 'Cached';
   const state = value === null ? 'unavailable' : value > 100 ? 'over'
     : cached ? 'cached' : 'measured';
+  const age = value !== null && meter.sampled?.split(' · ').at(-1) || '';
+  const standing = status?.split(' · ').at(-1);
+  const trouble = cached ? 'Cached' : standing && !healthy.has(standing) ? standing : aged(age) ? 'Old reading' : '';
+  const brief = sentence(value === null ? meter.naSub : meter.reset);
   return {
     id: [accountId, column?.key || meter.key || series],
     label: detail(owner, series),
     text: value === null ? meter.naText || 'Unavailable' : percent(meter.valueText || String(value)),
-    value, state, series, owner, provider, windowKey: column?.key ?? meter.key?.split('|').at(-1), ...link(accountId), ...(cached && state === 'over' && { cached: true }),
+    value, state, series, owner, provider, ...link(accountId), ...(cached && state === 'over' && { cached: true }),
+    ...(brief && { brief }), ...(trouble && { lapse: [trouble, age].filter(Boolean).join(', '), overdue: trouble !== 'Cached' || aged(age) }),
     note: detail(
       meter.fullLabel !== series && meter.fullLabel, meter.naSub,
       value !== null && meter.overText && `${meter.overText}% over`,
@@ -87,9 +96,11 @@ function home(view) {
     }
     add(exhibits, `home-${section.id}`, label, items, detail(summary, freshness), 'columns');
   }
+  const titled = provider => provider.label || provider.provider;
   for (const provider of list(view.cards)) {
     const id = provider.accountId || provider.id;
-    const label = provider.label || provider.provider;
+    const label = titled(provider);
+    const account = view.cards.filter(other => titled(other) === label).length > 1 ? detail(label, provider.identity) : label;
     const note = detail(provider.identity, provider.identitySub, provider.plan, provider.planNote,
       provider.flag, provider.status, provider.note, provider.source, provider.sampled,
       provider.platform, provider.packsNote);
@@ -99,14 +110,14 @@ function home(view) {
     for (const amount of list(provider.amounts)) {
       const text = [amount.value, amount.unit].filter(Boolean).join(' ');
       amounts.push({
-        ...card(amount.key || id, detail(label, amount.label), text,
+        ...card(amount.key || id, detail(account, amount.label), text,
           detail(amount.sub, amount.spent && 'Spent', note)),
         ...link(id),
       });
     }
     if (!provider.meters?.length && !provider.amounts?.length) {
       status.push({
-        ...card(id, label, provider.note || provider.flag || provider.status, note, 'unavailable'),
+        ...card(id, account, provider.note || provider.flag || provider.status, note, 'unavailable'),
         ...link(id),
       });
     }
@@ -220,7 +231,9 @@ function analytics(view) {
   const groups = list(view.quota?.groups);
   const accounts = new Map(groups.flatMap(group => list(group.rows).map(r => [r.id, r])));
   const spatial = validSpatial(view.spatial, accounts) ? view.spatial : undefined;
-  const exhibits = spatial ? [...spatial.exhibits] : [];
+  const upcoming = i => sentence(accounts.get(i.accountId)?.next);
+  const exhibits = spatial ? spatial.exhibits.map(e => e.id !== 'quota' ? e
+    : { ...e, items: e.items.map(i => upcoming(i) ? { ...i, brief: upcoming(i) } : i) }) : [];
   const numeric = new Set(exhibits.filter(e => e.items.length).map(e => e.id));
   const usage = view.usage || {};
   usageDetails(exhibits, usage, spatial?.recentKeys);
@@ -231,6 +244,7 @@ function analytics(view) {
     return {
       ...card(r.id, detail(group.label, r.label), meter?.text ?? (r.hasValue ? percent(r.valueText) : r.na),
         detail(group.meta, r.plan, r.win, r.next, r.nextTip, meter?.note), state),
+      ...(r.next && { brief: sentence(r.next) }),
       ...link(r.id), ...(meter?.cached && { cached: true }),
     };
   }));

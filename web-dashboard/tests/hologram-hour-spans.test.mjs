@@ -4,7 +4,7 @@ import { caption } from '../hologram/inscription.js';
 import { captionKey } from '../../ios-app/Renderer/labels.js';
 import { validSpatial } from '../hologram/catalog.js';
 import { hourInterval, hourMark, hourStart, hourTick } from '../hologram/guides.js';
-import { readingTitle } from '../hologram/readings.js';
+import { readingTitle } from '../hologram/listing.js';
 import { dialLabel } from '../hologram/worlds/mariner.js';
 
 const hour = (row, col, spans) => ({

@@ -3,7 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { captionKey } from '../../ios-app/Renderer/labels.js';
 import { createProjection, defaults } from '../hologram/projection.js';
-import { readingTitle } from '../hologram/readings.js';
+import { readingTitle } from '../hologram/listing.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { afloat } from './fixtures/hologram-cutters.mjs';
 import { routes } from '../hologram/worlds/coast-clock.js';

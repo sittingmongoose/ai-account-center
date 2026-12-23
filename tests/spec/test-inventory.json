@@ -4823,6 +4823,12 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/optics/menus.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/browser/optics/optics.check.mjs",
       "kind": "HTTP",
       "evidence": [
@@ -4839,11 +4845,9 @@
     },
     {
       "file": "web-dashboard/tests/browser/optics/reading-panel.check.mjs",
-      "kind": "HTTP",
-      "evidence": [
-        "HTTP",
-        "helper"
-      ]
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "web-dashboard/tests/browser/optics/returning/returning.check.mjs",
@@ -4852,6 +4856,12 @@
         "HTTP",
         "helper"
       ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/optics/rings.check.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "web-dashboard/tests/browser/optics/soundtrack.check.mjs",
@@ -5878,6 +5888,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-lists.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-mac-webcam.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -5903,6 +5919,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-measured-stop.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-menus.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -6243,6 +6265,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-reversal-braking.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-rings.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

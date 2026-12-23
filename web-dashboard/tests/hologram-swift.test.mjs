@@ -16,12 +16,14 @@ function session(t) {
   const previous = globalThis.window;
   const dialog = {
     dataset: {},
-    querySelector: name => name === '.hx-title' ? { getBoundingClientRect: () => ({ bottom: controls.top }) } : null,
-    querySelectorAll: () => [{ getBoundingClientRect: () => ({ top: controls.bottom, height: 150 }) }],
+    querySelector: name => ({
+      '.hx-top': { getBoundingClientRect: () => ({ bottom: controls.top }) },
+      '.hx-dock': { getBoundingClientRect: () => ({ top: controls.bottom, height: 150 }) },
+    })[name] ?? null,
   };
   const ui = {
     canvas: { parentElement: dialog, getBoundingClientRect: () => ({ ...glass, top: 0 }) },
-    style: { value: 'cinematic' }, resolve: { value: 'auto', options: ['auto','native','temporal','spatial','adaptiveTemporal'].map(value => ({value})) }, brilliance: { nextElementSibling: {} },
+    style: { value: 'cinematic' }, resolve: { value: 'auto', options: ['auto','native','temporal','spatial','adaptiveTemporal'].map(value => ({value})) }, brilliance: { nextElementSibling: {}, toggleAttribute() {}, addEventListener() {} },
     hdr: {}, hdrOptions: {}, hdrStatus: {}, nativeOptions: {}, nativeStatus: {}, metalLoading: {}, cadence: {}, stats: {},
   };
   const messages = [], reports = [], failures = [];

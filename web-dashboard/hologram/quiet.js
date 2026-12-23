@@ -10,6 +10,7 @@ export function quietControls({ dialog, ui }, allowed, restacked, signal) {
   function stack(sceneAlone) {
     if (alone === sceneAlone) return;
     alone = sceneAlone;
+    if (alone) ui.notice.hidden = true;
     restacked();
   }
 

@@ -21,7 +21,7 @@ export function openDevice(kind,device,scale,observe,controls) {
   });
   const {stage,gl}=page,mount=gl.canvas.parentElement;
   mount.style.position='relative';
-  mount.insertAdjacentHTML('beforeend',`<div class="hx-title" style="position:absolute;top:0;height:${top*scale}px"></div><div class="hx-dock" style="position:absolute;top:${bottom*scale}px;height:1px"></div>`);
+  mount.insertAdjacentHTML('beforeend',`<div class="hx-top" style="position:absolute;top:0;height:${top*scale}px"></div><div class="hx-dock" style="position:absolute;top:${bottom*scale}px;height:1px"></div>`);
   return {page,config,seat,
     show(clock,{t=1,delta=0,inspect=false}={}) {
       if (!stage.frame(config,seat,t,clock,true,delta,{inspect,angle:0})) throw Error('No view');

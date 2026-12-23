@@ -814,7 +814,7 @@ test('only a measured, unchanged flat canvas uses webcam window geometry', t => 
 		matchMedia: () => resolution,
 	}));
 	const ui = new Proxy({ canvas: { clientWidth: 1440, clientHeight: 900 } }, {
-		get: (target, k) => target[k] ??= { parentElement: {}, nextElementSibling: {}, value: '' },
+		get: (target, k) => target[k] ??= { parentElement: {}, nextElementSibling: {}, value: '', toggleAttribute(name, on) { this[name] = on; } },
 	});
 	const dialog = { dataset: {}, style: { setProperty() {} } };
 	const calibration = calibrate({dialog, ui, choose() {}}, new AbortController().signal, () => {}, () => {}, () => {});
@@ -892,7 +892,7 @@ test('Home and Analytics open with the highlight intensity of the Landscapes dem
 	assert.equal(intensities.length, 1);
 	for (const metal of [true, false]) {
 		const shown = {};
-		const brilliance = { nextElementSibling: shown };
+		const brilliance = { nextElementSibling: shown, toggleAttribute(name, on) { this[name] = on; }, addEventListener(type, heard) { this[type] = heard; } };
 		const canvas = { parentElement: { append() {} } };
 		const ui = { canvas, brilliance, hdr: {}, hdrOptions: {}, hdrStatus: {}, resolve: {}, nativeOptions: {} };
 		const output = openOutput(ui, metal, () => {});
@@ -902,21 +902,28 @@ test('Home and Analytics open with the highlight intensity of the Landscapes dem
 		assert.equal(shown.textContent, brilliance.value + '%');
 		brilliance.value = '35';
 		brilliance.oninput();
+		brilliance.input();
 		assert.equal(brilliance.value, '35');
 		assert.equal(shown.textContent, '35%');
+		assert.equal(brilliance['data-changed'], true);
+		brilliance.restore();
+		assert.equal(Number(brilliance.value) / 100, intensities[0]);
+		assert.equal(shown.textContent, brilliance.value + '%');
+		assert.equal(brilliance['data-changed'], false);
 	}
 });
 
 test('only automatic Metal tabletop and its depth check use the measured response, and the check keeps the full lean', () => {
 	const duo = { ...defaults, mode: 'duo', auto: true };
-	const ui = { grid: {value: 'lines'}, tabletop: {checked: true}, depthRaise: {}, depthSide: {value: '27'} };
+	const ui = { grid: {value: 'dots'}, depthGrid: {value: 'lines'}, tabletop: {checked: true}, depthRaise: {}, depthSide: {value: '27'} };
 	const motion = { running: true };
 	const layout = (config = duo, metal = true, check = false) => frameLayout(config, ui, motion, metal, check, false, 2);
-	assert.deepEqual(layout(), { ...duo, reference: 'margin', tabletop: true, grid: 'lines', viewResponse: 'window', gentle: true, headShare: 0.55 });
-	assert.equal(layout(duo, false), duo);
-	assert.equal(layout(defaults), defaults);
+	assert.deepEqual(layout(), { ...duo, reference: 'margin', tabletop: true, grid: 'dots', viewResponse: 'window', gentle: true, headShare: 0.55 });
+	assert.deepEqual(layout(duo, false), { ...duo, grid: 'dots' });
+	assert.deepEqual(layout(defaults, false), { ...defaults, grid: 'dots' });
+	assert.deepEqual(layout(defaults), { ...defaults, grid: 'dots' });
 	for (const change of [{auto: false}, {eyeZ: 420}, {eyeY: 315}]) {
-		assert.deepEqual(layout({...duo, ...change}), {...duo, ...change, reference: 'margin', tabletop: true, grid: 'lines'});
+		assert.deepEqual(layout({...duo, ...change}), {...duo, ...change, reference: 'margin', tabletop: true, grid: 'dots'});
 	}
 	motion.running = false;
 	motion.manualCenter = true;
@@ -924,5 +931,5 @@ test('only automatic Metal tabletop and its depth check use the measured respons
 	assert.deepEqual(layout(duo, true, true), { ...duo, ...check, viewResponse: 'window' });
 	assert.deepEqual(layout({...duo, eyeZ: 420}, true, true), { ...duo, ...check, eyeZ: 420 });
 	ui.tabletop.checked = false;
-	assert.deepEqual(layout(), { ...duo, manualSide: true });
+	assert.deepEqual(layout(), { ...duo, grid: 'dots', manualSide: true });
 });

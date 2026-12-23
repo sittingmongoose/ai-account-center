@@ -386,7 +386,7 @@ export const tests = {
       const detail = { generation, revision, valid: true, ageMs: 5, sentAt: Date.now(), x: 1, y: 2, z: 0 };
       window.dispatchEvent(new CustomEvent('aac-native-pose', { detail }));
     });
-    await t.equal('The controls acknowledge a native pose', await control(t, 'notice').textContent(), 'ARKit · tracking');
+    await t.equal('The controls acknowledge a native pose', await control(t, 'notice').textContent(), 'Following your head');
     await t.page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide')));
     await t.check('Leaving the page pauses Metal and releases tracking', await t.page.evaluate(() =>
       window.metalTest.messages('pause').length === 1 && window.metalTest.calls.at(-1).action === 'stop'));
