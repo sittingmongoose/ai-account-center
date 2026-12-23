@@ -2194,7 +2194,7 @@ impl WriterGuard {
             }
         };
         let lock = root.join(RULE_LOCK);
-        let mut guard = Self {
+        let guard = Self {
             root: root.to_path_buf(),
             lock,
             stage,
@@ -2204,6 +2204,8 @@ impl WriterGuard {
             retired: false,
         };
         if let Err(error) = guard.move_directory(&guard.stage.clone(), &guard.lock.clone(), true) {
+            #[cfg(windows)]
+            let mut guard = guard;
             #[cfg(windows)]
             guard.owner.release_lease();
             let cleanup = guard.discard_owned_stage();

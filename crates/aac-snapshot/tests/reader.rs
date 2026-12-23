@@ -574,9 +574,7 @@ fn projection_markdown_and_readers_show_allowlisted_reset_ineligible_reason() {
     }
 }
 
-#[cfg(unix)]
 const RULES_BEGIN: &str = "<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->";
-#[cfg(unix)]
 const RULES_END: &str = "<!-- aac-usage rules: end -->";
 const SECTIONS_OPEN: &str = "<!-- agent-sections: v1 start -->";
 
