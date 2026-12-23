@@ -782,6 +782,11 @@ mod tests {
                     "updatedAt": "2026-01-01T00:00:00.000Z",
                     "accounts": [{
                         "id": "claude:a", "provider": "claude", "label": "A",
+                        "email": "a@example.invalid", "plan": "pro", "message": null,
+                        "source": "fixture", "platform": "mac", "host": "mac",
+                        "sampledAt": "2026-01-01T00:00:00.000Z",
+                        "fetchedAt": "2026-01-01T00:00:00.000Z",
+                        "providerLabel": "Claude", "capabilities": {},
                         "status": "ok", "windows": []
                     }]
                 }),
@@ -838,7 +843,7 @@ mod tests {
             .await
             .expect("body");
         let value: Value = serde_json::from_slice(&body).expect("JSON");
-        assert_eq!(value["view"]["version"], 3);
+        assert_eq!(value["view"]["version"], 3, "{value}");
         assert_eq!(value["dashboard"]["accounts"][0]["id"], "claude:a");
         host.stop_public().await;
     }
