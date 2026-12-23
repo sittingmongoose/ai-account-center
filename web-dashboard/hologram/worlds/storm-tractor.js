@@ -255,7 +255,7 @@ export function stormTractor(kit) {
     farm=kit.root.getObjectByName('Wind damage');
     whole=farm.geometry;
     yard=emptied(whole);
-    kit.release?.(()=>yard.dispose());
+    kit.release?.(()=>{ whole.dispose(); yard.dispose(); });
     shade=groundShade();
     kit.root.add(shade.mesh);
     machine=craft('Tractor in the storm',scenery('prairie/tractor',solid),light,{clear:true,depthWrite:true,inSmoke:true});
