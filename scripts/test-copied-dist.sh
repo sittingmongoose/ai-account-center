@@ -21,7 +21,7 @@ case "${CARGO_TARGET_DIR:-target}" in
 esac
 
 status=0
-cargo run --locked -p aac-xtask -- ui-validate || status=1
+cargo run --locked -p aac-xtask -- ui-validate "$@" || status=1
 cargo run --locked -p aac-xtask -- release stage "$scratch/stage" || status=1
 if (( status != 0 )); then
   exit "$status"
