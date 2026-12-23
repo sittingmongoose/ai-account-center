@@ -284,7 +284,12 @@ fn a_successful_account_reading_drops_only_its_own_desktop_sign_in_row() {
         machines.clone(),
         &fresh("windows", "ok", "work@example.test"),
     );
-    assert!(dropped["windows"].as_array().unwrap().is_empty());
+    assert!(
+        dropped["windows"]
+            .as_array()
+            .expect("windows rows")
+            .is_empty()
+    );
     for accounts in [
         fresh("mac", "ok", "work@example.test"),
         fresh("windows", "cached", "work@example.test"),
