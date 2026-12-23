@@ -599,7 +599,7 @@ jobs:
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: windows-latest
     name: windows-store-tests
-    timeout-minutes: 75
+    timeout-minutes: 59
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -637,7 +637,7 @@ jobs:
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: windows-latest
     name: windows-native-tests (${{ matrix.shard }})
-    timeout-minutes: 75
+    timeout-minutes: 59
     strategy:
       fail-fast: false
       matrix:
