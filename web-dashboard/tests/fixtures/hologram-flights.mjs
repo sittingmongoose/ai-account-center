@@ -164,6 +164,7 @@ const courses=turns=>({
   turning:turns.flatMap(from=>[turning(0,from),turning(1,from)]),
   zooming:[zooming(1.36,part=>part),zooming(.94,part=>1-part)],
 });
+const watched=.5;
 export function keepCalm(guests) {
   for (const {name,guest=name,starts,spots=centre,jolt,surface=hull,least=0,turns=[-67],...world} of guests) test(`${guest} never jumps${least ? ' and stays clear' : ''} while the world is turned or zoomed`,t=>{
     const now=shown(t,world),{passes,rig,show,follow}=now;
@@ -178,17 +179,24 @@ export function keepCalm(guests) {
       return body ? nearest(now,body,[scenery]).millimetres : Infinity;
     }
     const worst=Object.fromEntries(Object.entries(courses(turns)).map(([course,runs])=>{
-      const most={step:0,jolt:0,gap:Infinity};
+      const most={step:0,jolt:0,gap:Infinity,seen:1};
       for (const start of starts) for (const {frames,view} of runs) {
         show(start-1,...view(0));
         const track=[];
+        let steps=0,looks=0,gaps=0;
         for (let i=0;i<=frames;i++) {
           follow(start+i/second,...view(i));
           const {places,scale}=seen(),sizes=[1,scale];
           track.push(places);
-          if (least && i%10===0) most.gap=Math.min(most.gap,gap());
+          if (least && i%10===0) {
+            const now=gap();
+            looks++;
+            if (now<Infinity) gaps++;
+            most.gap=Math.min(most.gap,now);
+          }
           const [first,middle,last]=track.slice(-3);
-          if (!last || first.length!==last.length || middle.length!==last.length) continue;
+          if (!last?.length || first.length!==last.length || middle.length!==last.length) continue;
+          steps++;
           last.forEach((now,k)=>{
             const step=Math.min(...now.map((at,space)=>sizes[space]*at.distanceTo(middle[k][space])));
             const change=Math.min(...now.map((at,space)=>sizes[space]*at.clone().add(first[k][space]).addScaledVector(middle[k][space],-2).length()));
@@ -196,11 +204,14 @@ export function keepCalm(guests) {
             if (change>most.jolt) Object.assign(most,{jolt:change,start,i,view:view(i)});
           });
         }
+        const share=Math.min(steps/(frames-1),looks ? gaps/looks : 1);
+        if (share<most.seen) Object.assign(most,{seen:share,missed:start});
       }
       return [course,most];
     }));
     t.diagnostic(`${guest}: ${Object.entries(worst).map(([course,most])=>`${course} ${most.step.toFixed(1)} mm a frame, jolt ${most.jolt.toFixed(2)} at ${most.start} s + ${most.i} ${most.view?.map(v=>v.toFixed(2))}${least ? `, gap ${most.gap.toFixed(1)}` : ''}`).join('; ')}`);
     for (const [course,most] of Object.entries(worst)) {
+      assert.ok(most.seen>=watched,`${guest} is drawn in ${(100*most.seen).toFixed(0)} % of the pictures from ${most.missed} s while ${course}`);
       assert.ok(most.jolt<=jolt,`${guest} jolts by ${most.jolt.toFixed(2)} mm in one frame while ${course}, from ${most.start} s`);
       assert.ok(most.gap>=least,`${guest} comes within ${most.gap.toFixed(1)} mm of the scenery while ${course}`);
     }
@@ -213,6 +224,7 @@ export function keepClearWhenStopped(guests) {
     const view=shown(t,world),{passes,rig,show,follow,restless}=view;
     let furthest=0,longest=0,closest={millimetres:Infinity};
     for (const stop of stops) {
+      let rests=0,drawn=0;
       show(stop-1,0,0);
       for (const clock of strides(stop-1,stop,10)) follow(clock,0,0);
       const {root}=rig(),node=()=>root.getObjectByName(name),things=[solidScenery(root,[name,...meets],level),movingThings(root,others)];
@@ -230,6 +242,8 @@ export function keepClearWhenStopped(guests) {
         do draw(...pose); while (restless() && ++pictures<patience);
         longest=Math.max(longest,pictures);
         const whole=surface(root,node(),passes()[0]),body=whole && above(level,whole),now=body ? nearest(view,body,things,closest) : closest;
+        rests++;
+        if (body) drawn++;
         if (now!==closest) closest={...now,stop,pose};
       }
       function turn(progress) {
@@ -245,6 +259,7 @@ export function keepClearWhenStopped(guests) {
       for (const progress of strides(1,0,.94*second)) draw(progress,360);
       letGo();
       turn(0);
+      assert.ok(drawn>=watched*rests,`${guest} is drawn in ${drawn} of ${rests} views at ${stop} s`);
     }
     const {millimetres,from,stop,pose}=closest;
     t.diagnostic(`${guest}: ${millimetres.toFixed(1)} mm to ${from} at ${stop} s, ${pose}; at most ${furthest.toFixed(1)} mm in one picture; still after ${longest} pictures`);
