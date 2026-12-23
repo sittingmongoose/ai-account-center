@@ -504,39 +504,64 @@ impl DirectoryClaim {
     /// Rename the claimed directory from `source` to `destination` without replacing `destination`.
     pub fn rename(&self, source: &Path, destination: &Path) -> io::Result<()> {
         self.check(source)?;
-        let wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
-        if wide.is_empty() || wide.contains(&0) {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
-        }
-        let byte_len = wide.len().saturating_mul(2);
-        let allocation = size_of::<FILE_RENAME_INFO>().saturating_add(byte_len);
-        let units = allocation.div_ceil(size_of::<usize>());
-        let mut raw = vec![0usize; units];
-        let mut info = FILE_RENAME_INFO::default();
-        info.Anonymous.Flags = 0;
-        info.RootDirectory = null_mut();
-        info.FileNameLength = u32::try_from(byte_len).map_err(|_| io::ErrorKind::InvalidInput)?;
-        let base = raw.as_mut_ptr().cast::<u8>();
-        unsafe {
-            std::ptr::write(base.cast::<FILE_RENAME_INFO>(), info);
-            let name = base.add(std::mem::offset_of!(FILE_RENAME_INFO, FileName));
-            for (index, unit) in wide.iter().enumerate() {
-                let bytes = unit.to_le_bytes();
-                *name.add(index * 2) = bytes[0];
-                *name.add(index * 2 + 1) = bytes[1];
-            }
-            if SetFileInformationByHandle(
-                self.0.as_raw_handle(),
-                FileRenameInfo,
-                base.cast(),
-                u32::try_from(allocation).map_err(|_| io::ErrorKind::InvalidInput)?,
-            ) == 0
-            {
-                return Err(io::Error::last_os_error());
-            }
-        }
+        rename_handle(&self.0, destination)?;
         self.check(destination)
     }
+}
+
+fn rename_handle(handle: &File, destination: &Path) -> io::Result<()> {
+    let wide: Vec<u16> = destination.as_os_str().encode_wide().collect();
+    if wide.is_empty() || wide.contains(&0) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let byte_len = wide.len().saturating_mul(2);
+    let allocation = size_of::<FILE_RENAME_INFO>().saturating_add(byte_len);
+    let units = allocation.div_ceil(size_of::<usize>());
+    let mut raw = vec![0usize; units];
+    let mut info = FILE_RENAME_INFO::default();
+    info.Anonymous.Flags = 0;
+    info.RootDirectory = null_mut();
+    info.FileNameLength = u32::try_from(byte_len).map_err(|_| io::ErrorKind::InvalidInput)?;
+    let base = raw.as_mut_ptr().cast::<u8>();
+    unsafe {
+        std::ptr::write(base.cast::<FILE_RENAME_INFO>(), info);
+        let name = base.add(std::mem::offset_of!(FILE_RENAME_INFO, FileName));
+        for (index, unit) in wide.iter().enumerate() {
+            let bytes = unit.to_le_bytes();
+            *name.add(index * 2) = bytes[0];
+            *name.add(index * 2 + 1) = bytes[1];
+        }
+        if SetFileInformationByHandle(
+            handle.as_raw_handle(),
+            FileRenameInfo,
+            base.cast(),
+            u32::try_from(allocation).map_err(|_| io::ErrorKind::InvalidInput)?,
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
+    let wide = encode_path(source)?;
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            DELETE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null_mut(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    let handle = unsafe { File::from_raw_handle(handle) };
+    rename_handle(&handle, destination)
 }
 
 pub(crate) fn mark_delete_on_close(file: &File) -> io::Result<()> {

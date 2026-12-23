@@ -1495,7 +1495,7 @@ pub fn rename_no_replace(source: &Path, destination: &Path) -> io::Result<()> {
     }
     #[cfg(windows)]
     {
-        fs::rename(source, destination)
+        windows_acl::rename_no_replace(source, destination)
     }
     #[cfg(not(any(unix, windows)))]
     {
