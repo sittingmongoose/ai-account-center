@@ -159,7 +159,7 @@ fn bit_flips_in_a_sealed_segment_lose_only_the_hit_frame() {
         bytes[at] ^= 0x40;
         fs::write(&sealed, &bytes).unwrap();
         let (mut log, _) = Log::open(&dir, "readings", "r").unwrap();
-        let findings = log.verify_sealed().unwrap();
+        let findings = log.verify_sealed(&|| Ok(())).unwrap();
         assert!(findings.iter().any(|f| f.kind == "segment_degraded"), "flip at {at}");
         let seen: Vec<u64> = read_all(&log).into_iter().map(|(s, _)| s).collect();
         let expected: Vec<u64> = written.iter().copied().filter(|s| *s != target.seq).collect();
@@ -209,7 +209,7 @@ fn compression_round_trips_and_survives_crashes_between_steps() {
     assert!(log.manifest().segments[0].compressed);
     assert!(log.manifest().segments[0].zst_bytes < log.manifest().segments[0].raw_bytes);
     assert_eq!(read_all(&log).iter().map(|x| x.0).collect::<Vec<_>>(), written);
-    assert!(log.verify_sealed().unwrap().is_empty());
+    assert!(log.verify_sealed(&|| Ok(())).unwrap().is_empty());
     fs::remove_dir_all(&dir).unwrap();
 }
 

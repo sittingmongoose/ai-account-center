@@ -143,18 +143,18 @@ pub struct Rewrite<'t> {
 
 impl Rewrite<'_> {
     pub fn read<T>(&self, key: &str, read: impl FnOnce(&[u8]) -> T) -> Result<Option<T>> {
-        self.engine.admit_work()?;
+        self.engine.gate.ask()?;
         Ok(self.table.get(key)?.map(|value| read(value.value())))
     }
 
     pub fn insert(&mut self, key: &str, bytes: &[u8]) -> Result<()> {
-        self.engine.admit_work()?;
+        self.engine.gate.ask()?;
         self.table.insert(key, bytes)?;
         Ok(())
     }
 
     pub fn insert_json(&mut self, key: &str, len: usize, value: &(impl serde::Serialize + ?Sized)) -> Result<()> {
-        self.engine.admit_work()?;
+        self.engine.gate.ask()?;
         let mut storage = self.table.insert_reserve(key, len)?;
         let mut bytes: &mut [u8] = storage.as_mut();
         serde_json::to_writer(&mut bytes, value)?;
@@ -168,7 +168,7 @@ impl Rewrite<'_> {
     }
 
     pub fn remove(&mut self, key: &str) -> Result<()> {
-        self.engine.admit_work()?;
+        self.engine.gate.ask()?;
         self.table.remove(key)?;
         Ok(())
     }
@@ -215,6 +215,7 @@ pub fn rewrite_prefixed(
                     if !key.value().starts_with(prefix) {
                         break;
                     }
+                    db.ask()?;
                     if let Some(new) = change(key.value(), bytes.value())? {
                         writes.push((key.value().to_owned(), new));
                     }
@@ -248,6 +249,7 @@ pub fn archive(engine: &Engine, files: &[(String, Vec<u8>)]) -> Result<()> {
         {
             let mut table = txn.open_table(TABLE)?;
             for (path, bytes) in files {
+                db.ask()?;
                 let digest = aac_core::sha256_hex(bytes);
                 let blob = format!("blob/{path}/{digest}");
                 if table.get(blob.as_str())?.is_none() {
@@ -305,6 +307,7 @@ pub fn clear_remote_folders(engine: &Engine) -> Result<u64> {
             let mut table = txn.open_table(TABLE)?;
             let mut scrubbed = Vec::new();
             for item in table.range(PREFIX.."blob/legacy/cache/analytics-remote-v10")? {
+                db.ask()?;
                 let (key, bytes) = item?;
                 let Ok(mut value) = serde_json::from_slice::<Value>(bytes.value()) else {
                     continue;

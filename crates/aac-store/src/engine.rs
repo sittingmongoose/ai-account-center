@@ -3,12 +3,15 @@ use crate::error::{Error, Result};
 use crate::event::Event;
 use crate::fail;
 use crate::fsx;
+use crate::gate::{Ask, Gate, begin_alone};
 use crate::log::{BufferedEvent, EncodedEvent, Finding, Log};
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, WriteTransaction};
+use redb::{Database, ReadableDatabase, ReadableTable, WriteTransaction};
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, MutexGuard};
+
+pub use crate::gate::{Db, begin};
 
 pub const PROJECTOR_BATCH: usize = 4096;
 static NEXT_INCARNATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -172,7 +175,7 @@ pub trait Projector: Send + Sync {
     }
     fn before_replay(
         &self,
-        _db: &Database,
+        _db: &Db<'_>,
         _log: LogId,
         _event: &Event,
         _flush: &mut dyn FnMut() -> Result<()>,
@@ -180,7 +183,7 @@ pub trait Projector: Send + Sync {
         Ok(())
     }
 
-    fn finish_replay(&self, _db: &Database) -> Result<()> {
+    fn finish_replay(&self, _db: &Db<'_>) -> Result<()> {
         Ok(())
     }
     fn reset(&self, txn: &WriteTransaction) -> Result<()>;
@@ -212,8 +215,7 @@ impl Logs {
 pub struct Engine {
     pub dir: PathBuf,
     pub config: Config,
-    pub logs: Mutex<Logs>,
-    pub db: RwLock<Option<Database>>,
+    pub(crate) gate: Gate,
     pub projectors: Vec<Box<dyn Projector>>,
     pub findings: Mutex<Vec<Finding>>,
     pub instance_id: String,
@@ -228,7 +230,6 @@ pub struct Engine {
     has_test_hooks: std::sync::atomic::AtomicBool,
     after_sb_begin_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     before_query_meta_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    refusing_work: std::sync::atomic::AtomicBool,
     _lock: fsx::StoreLock,
 }
 
@@ -362,7 +363,7 @@ fn create_database(dir: &Path, config: &Config) -> Result<()> {
         let database = builder
             .create(&making)
             .map_err(|e| Error::new("db_unavailable", e.to_string()))?;
-        let txn = begin(&database)?;
+        let txn = begin_alone(&database)?;
         db::create_tables(&txn)?;
         txn.commit()?;
     }
@@ -378,13 +379,6 @@ fn remove_unfinished_redb(dir: &Path) -> Result<()> {
         }
     }
     Ok(())
-}
-
-pub fn begin(db: &Database) -> Result<WriteTransaction> {
-    let mut txn = db.begin_write()?;
-    txn.set_durability(Durability::Immediate)?;
-    txn.set_quick_repair(true);
-    Ok(txn)
 }
 
 impl Engine {
@@ -452,7 +446,7 @@ impl Engine {
         let instance_id;
         let verified: Option<Json>;
         {
-            let txn = begin(&database)?;
+            let txn = begin_alone(&database)?;
             db::create_tables(&txn)?;
             let version: u64 = db::get_meta(&txn, "store_schema_version")?
                 .and_then(|v| v.parse().ok())
@@ -507,8 +501,7 @@ impl Engine {
         let engine = Engine {
             dir: dir.to_path_buf(),
             config,
-            logs: Mutex::new(Logs { readings, ledger }),
-            db: RwLock::new(Some(database)),
+            gate: Gate::new(Logs { readings, ledger }, database),
             projectors,
             findings: Mutex::new(Vec::new()),
             instance_id,
@@ -523,7 +516,6 @@ impl Engine {
             has_test_hooks: std::sync::atomic::AtomicBool::new(false),
             after_sb_begin_read_hook: Mutex::new(None),
             before_query_meta_read_hook: Mutex::new(None),
-            refusing_work: std::sync::atomic::AtomicBool::new(false),
             _lock: lock,
         };
         if let Some(text) = engine.get_meta(STATS_META)?
@@ -535,7 +527,7 @@ impl Engine {
         let initial_file_rev = crate::runs::read_file_rev(&engine)?;
         engine.note_runs_file_rev(initial_file_rev);
         merge_findings(&mut findings, replay_findings);
-        let kept = engine.with_db(kept_findings)?;
+        let kept = engine.with_db(|db| kept_findings(db))?;
         let ledgered: Vec<String> = kept.iter().filter(|(_, l)| *l).map(|(f, _)| finding_key(f)).collect();
         merge_findings(&mut findings, kept.into_iter().map(|(f, _)| f));
         let loss: Vec<_> = findings
@@ -570,24 +562,12 @@ impl Engine {
         Ok(engine)
     }
 
-    pub fn lock_logs(&self) -> MutexGuard<'_, Logs> {
-        self.logs.lock().unwrap_or_else(|p| p.into_inner())
+    pub fn lock_logs(&self) -> Result<MutexGuard<'_, Logs>> {
+        self.gate.logs()
     }
 
-    pub(crate) fn admit_work(&self) -> Result<()> {
-        if self.refusing_work.load(std::sync::atomic::Ordering::Acquire) {
-            fail!("closed", "the store is closing");
-        }
-        Ok(())
-    }
-
-    pub fn with_db<T>(&self, f: impl FnOnce(&Database) -> Result<T>) -> Result<T> {
-        self.admit_work()?;
-        let guard = self.db.read().unwrap_or_else(|p| p.into_inner());
-        match guard.as_ref() {
-            Some(db) => f(db),
-            None => fail!("closed", "the store is closed"),
-        }
+    pub fn with_db<T>(&self, f: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
+        self.gate.with_db(f)
     }
 
     fn checkpoint_name(projector: &dyn Projector, log: LogId) -> String {
@@ -731,7 +711,7 @@ impl Engine {
     }
 
     fn replay(&self, open_findings: &[Finding], verified: Option<&Json>) -> Result<Vec<Finding>> {
-        let mut logs = self.lock_logs();
+        let mut logs = self.lock_logs()?;
         self.with_db(|db| {
             let (lost, mut findings) = self.check_checkpoints(&mut logs, db, open_findings, verified)?;
             let readings = if findings
@@ -852,7 +832,7 @@ impl Engine {
     }
 
     pub fn commit<T>(&self, log_id: LogId, build: impl FnOnce(&mut Batch<'_>) -> Result<T>) -> Result<T> {
-        let mut logs = self.lock_logs();
+        let mut logs = self.lock_logs()?;
         self.commit_locked(&mut logs, log_id, build)
     }
 
@@ -929,7 +909,7 @@ impl Engine {
     }
 
     pub fn status(&self) -> Result<Json> {
-        let logs = self.lock_logs();
+        let logs = self.lock_logs()?;
         let log_info = json!({ "readings": logs.readings.info(), "ledger": logs.ledger.info() });
         let persisted_loss = [&logs.readings, &logs.ledger]
             .iter()
@@ -1052,7 +1032,7 @@ impl Engine {
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<()> {
-        let _logs = self.lock_logs();
+        let _logs = self.lock_logs()?;
         self.with_db(|db| {
             let txn = begin(db)?;
             db::set_meta(&txn, key, value)?;
@@ -1083,10 +1063,11 @@ impl Engine {
     }
 
     pub fn seal_and_compress(&self, now: u64) -> Result<Json> {
+        let _job = self.gate.job()?;
         let mut candidates = Vec::new();
         let mut noted = Vec::new();
         {
-            let mut logs = self.lock_logs();
+            let mut logs = self.lock_logs()?;
             for id in LogId::ALL {
                 let log = logs.get(id);
                 if let Some(active) = &log.manifest().active
@@ -1105,9 +1086,12 @@ impl Engine {
         merge_findings(&mut self.findings.lock().unwrap(), noted);
         let mut compressed = 0;
         for (id, (start, raw, sha)) in candidates {
+            self.gate.ask()?;
             match Log::compress_file(&raw, &sha) {
                 Ok((temp, bytes)) => {
-                    let mut logs = self.lock_logs();
+                    let mut logs = self.lock_logs().inspect_err(|_| {
+                        let _ = fs::remove_file(&temp);
+                    })?;
                     logs.get(id).finish_compress(start, &temp, bytes)?;
                     compressed += 1;
                 }
@@ -1124,9 +1108,9 @@ impl Engine {
     pub fn verify(&self) -> Result<Json> {
         let mut found = Vec::new();
         {
-            let mut logs = self.lock_logs();
+            let mut logs = self.lock_logs()?;
             for id in LogId::ALL {
-                found.append(&mut logs.get(id).verify_sealed()?);
+                found.append(&mut logs.get(id).verify_sealed(&|| self.gate.ask())?);
             }
         }
         let known: Vec<String> = self
@@ -1166,13 +1150,13 @@ impl Engine {
     }
 
     pub fn compact(&self) -> Result<bool> {
-        let _logs = self.lock_logs();
-        let mut guard = self.db.write().unwrap_or_else(|p| p.into_inner());
+        let _logs = self.lock_logs()?;
+        let mut guard = self.gate.database_alone()?;
         let Some(db) = guard.as_mut() else {
             fail!("closed", "the store is closed")
         };
         let used = {
-            let txn = db.begin_write()?;
+            let txn = begin_alone(db)?;
             let stats = txn.stats()?;
             let bytes = stats.allocated_pages() * stats.page_size() as u64;
             txn.abort()?;
@@ -1183,6 +1167,7 @@ impl Engine {
         }
         let mut done = false;
         for _ in 0..16 {
+            self.gate.ask()?;
             if !db.compact().map_err(|e| Error::new("io", e.to_string()))? {
                 break;
             }
@@ -1198,12 +1183,13 @@ impl Engine {
     }
 
     pub fn close_refusing_work(&self) -> Result<()> {
-        self.refusing_work.store(true, std::sync::atomic::Ordering::Release);
+        self.gate.refuse();
         self.close()
     }
 
     pub fn close(&self) -> Result<()> {
-        let mut logs = self.lock_logs();
+        let mut closing = self.gate.close();
+        let logs = &mut closing.logs;
         logs.readings.seal()?;
         logs.ledger.seal()?;
         let mut noted = logs.readings.length_loss_findings();
@@ -1211,14 +1197,13 @@ impl Engine {
         #[cfg(feature = "parity-fixtures")]
         self.drill_checkpoint("maintain-sealed");
         merge_findings(&mut self.findings.lock().unwrap(), noted);
-        let mut guard = self.db.write().unwrap_or_else(|p| p.into_inner());
-        if let Some(db) = guard.as_ref() {
-            let txn = begin(db)?;
+        if let Some(db) = closing.database() {
+            let txn = begin_alone(db)?;
             db::set_meta(&txn, "clean_shutdown", "true")?;
             let checkpoints = checkpoint_digest(&txn.open_table(db::CHECKPOINT)?)?;
             let mut recorded = serde_json::Map::new();
             for id in LogId::ALL {
-                if let Some(fingerprint) = logs.peek(id).verified_fingerprint() {
+                if let Some(fingerprint) = closing.logs.peek(id).verified_fingerprint() {
                     recorded.insert(id.name().to_string(), Json::String(fingerprint));
                 }
             }
@@ -1226,7 +1211,7 @@ impl Engine {
             db::set_meta(&txn, VERIFIED_GENERATION_META, &record.to_string())?;
             txn.commit()?;
         }
-        *guard = None;
+        closing.finish();
         self.runs_history.lock().unwrap_or_else(|p| p.into_inner()).clear();
         Ok(())
     }
@@ -1235,16 +1220,16 @@ impl Engine {
         let Some(primary) = roots.first() else {
             fail!("invalid", "no backup root")
         };
+        let _job = self.gate.job()?;
         let id = format!("{}-{}", iso_compact(now_ms()), fsx::random_hex(2));
         fsx::private_dir(&primary.join("sets"))?;
-        let target = primary.join("sets").join(&id);
-        let staging = primary.join("sets").join(format!(".{id}.partial"));
-        fsx::private_dir(&staging)?;
+        let staging = Staging::new(primary, &id)?;
+        let ask = || self.gate.ask();
         let mut files: Vec<Json> = Vec::new();
         let mut logs_json = serde_json::Map::new();
         let readings_sealed_through;
         {
-            let logs = self.lock_logs();
+            let logs = self.lock_logs()?;
             readings_sealed_through = logs
                 .readings
                 .manifest()
@@ -1258,7 +1243,7 @@ impl Engine {
                 let pool = primary.join("pool").join(log_id.name());
                 fsx::private_dir(&pool)?;
                 for entry in &log.manifest().segments {
-                    self.admit_work()?;
+                    ask()?;
                     if entry.state == "missing" {
                         fail!("backup_unverified", "live segment is missing");
                     }
@@ -1272,7 +1257,7 @@ impl Engine {
                 let (sealed, active) = log.backup_files();
                 let mut segments = Vec::new();
                 for (name, path, _raw_sha, _) in sealed {
-                    self.admit_work()?;
+                    ask()?;
                     let dest = pool.join(&name);
                     let (source_sha, bytes) = fsx::sha256_file(&path)?;
                     if dest.exists() {
@@ -1305,17 +1290,17 @@ impl Engine {
                 logs_json.insert(log_id.name().into(), json!({ "manifest": manifest_name, "segments": segments, "active": active_json, "lastSequence": log.last_seq() }));
             }
             if with_redb {
-                let mut guard = self.db.write().unwrap_or_else(|p| p.into_inner());
+                let mut guard = self.gate.database_alone()?;
                 let db = guard.take();
                 drop(db);
                 #[cfg(feature = "parity-fixtures")]
                 self.drill_checkpoint("backup-db-closed");
-                let result = fsx::copy_atomic(&self.dir.join(REDB_FILE), &staging.join(REDB_FILE));
+                let result = fsx::copy_atomic_while(&self.dir.join(REDB_FILE), &staging.join(REDB_FILE), &ask);
                 let reopened = open_database(&self.dir.join(REDB_FILE), &self.config)
                     .map_err(|e| Error::new("db_unavailable", e.to_string()))?;
                 *guard = Some(reopened);
                 result?;
-                let (sha, bytes) = fsx::sha256_file(&staging.join(REDB_FILE))?;
+                let (sha, bytes) = fsx::sha256_file_while(&staging.join(REDB_FILE), &ask)?;
                 files.push(json!({ "path": format!("sets/{id}/{REDB_FILE}"), "sha256": sha, "bytes": bytes }));
             }
         }
@@ -1337,7 +1322,7 @@ impl Engine {
             } else {
                 primary.join(rel)
             };
-            let (sha, _) = fsx::sha256_file(&path)?;
+            let (sha, _) = fsx::sha256_file_while(&path, &ask)?;
             if Some(sha.as_str()) != file["sha256"].as_str() {
                 fail!("backup_unverified", "{rel} does not match its hash");
             }
@@ -1346,18 +1331,18 @@ impl Engine {
             &staging.join("backup.json"),
             serde_json::to_string_pretty(&manifest)?.as_bytes(),
         )?;
-        fs::rename(&staging, &target)?;
-        fsx::sync_dir(&primary.join("sets"))?;
-        prune_backups(primary, keep_daily, keep_with_redb)?;
+        staging.publish(primary, &id)?;
+        prune_backups(primary, keep_daily, keep_with_redb, &ask)?;
 
         let mut mirrors = Vec::new();
         for root in &roots[1..] {
-            match mirror_backup(primary, root, &id, &manifest) {
+            match mirror_backup(primary, root, &id, &manifest, &ask) {
                 Ok(()) => {
-                    prune_backups(root, keep_daily, keep_with_redb)?;
+                    prune_backups(root, keep_daily, keep_with_redb, &ask)?;
                     mirrors.push(json!({ "root": root.display().to_string(), "ok": true }));
                 }
                 Err(e) => {
+                    ask()?;
                     mirrors.push(json!({ "root": root.display().to_string(), "ok": false, "error": e.to_string() }))
                 }
             }
@@ -1405,7 +1390,7 @@ impl Batch<'_> {
     }
 
     fn push_event(&mut self, mut event: Event, compact: bool) -> Result<u64> {
-        self.engine.admit_work()?;
+        self.engine.gate.ask()?;
         if self.events.len() >= PROJECTOR_BATCH {
             fail!("too_large", "a batch holds at most {PROJECTOR_BATCH} events");
         }
@@ -1586,10 +1571,34 @@ pub fn civil_from_days(z: i64) -> (i64, u32, u32) {
     (if m <= 2 { y + 1 } else { y }, m, d)
 }
 
-fn mirror_backup(primary: &Path, root: &Path, id: &str, manifest: &Json) -> Result<()> {
-    fsx::private_dir(&root.join("sets"))?;
-    let staging = root.join("sets").join(format!(".{id}.partial"));
-    fsx::private_dir(&staging)?;
+struct Staging(PathBuf);
+
+impl Staging {
+    fn new(root: &Path, id: &str) -> Result<Self> {
+        fsx::private_dir(&root.join("sets"))?;
+        let staging = Self(root.join("sets").join(format!(".{id}.partial")));
+        fsx::private_dir(&staging.0)?;
+        Ok(staging)
+    }
+
+    fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn publish(self, root: &Path, id: &str) -> Result<()> {
+        fs::rename(&self.0, root.join("sets").join(id))?;
+        fsx::sync_dir(&root.join("sets"))
+    }
+}
+
+impl Drop for Staging {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn mirror_backup(primary: &Path, root: &Path, id: &str, manifest: &Json, ask: Ask<'_>) -> Result<()> {
+    let staging = Staging::new(root, id)?;
     for file in manifest["files"].as_array().unwrap() {
         let rel = file["path"].as_str().unwrap();
         let sha = file["sha256"].as_str().unwrap();
@@ -1604,7 +1613,15 @@ fn mirror_backup(primary: &Path, root: &Path, id: &str, manifest: &Json) -> Resu
         if let Some(parent) = dest.parent() {
             fsx::private_dir(parent)?;
         }
-        let present = dest.exists() && fsx::sha256_file(&dest).map(|(s, _)| s == sha).unwrap_or(false);
+        ask()?;
+        let present = dest.exists()
+            && match fsx::sha256_file_while(&dest, ask) {
+                Ok((held, _)) => held == sha,
+                Err(_) => {
+                    ask()?;
+                    false
+                }
+            };
         if !present {
             if dest.exists() {
                 fail!(
@@ -1612,8 +1629,8 @@ fn mirror_backup(primary: &Path, root: &Path, id: &str, manifest: &Json) -> Resu
                     "mirror segment differs; existing backup left intact"
                 );
             }
-            fsx::copy_atomic(&source, &dest)?;
-            if fsx::sha256_file(&dest)?.0 != sha {
+            fsx::copy_atomic_while(&source, &dest, ask)?;
+            if fsx::sha256_file_while(&dest, ask)?.0 != sha {
                 fail!("backup_unverified", "mirror copy of {rel} does not match");
             }
         }
@@ -1622,15 +1639,16 @@ fn mirror_backup(primary: &Path, root: &Path, id: &str, manifest: &Json) -> Resu
         &primary.join("sets").join(id).join("backup.json"),
         &staging.join("backup.json"),
     )?;
-    fs::rename(&staging, root.join("sets").join(id))?;
-    fsx::sync_dir(&root.join("sets"))
+    ask()?;
+    staging.publish(root, id)
 }
 
-pub fn prune_backups(root: &Path, keep_daily: usize, keep_with_redb: usize) -> Result<()> {
+fn prune_backups(root: &Path, keep_daily: usize, keep_with_redb: usize, ask: Ask<'_>) -> Result<()> {
     let dir = root.join("sets");
     let mut backups: Vec<(String, Json)> = Vec::new();
     for entry in fs::read_dir(&dir)?.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
+        ask()?;
         if name.starts_with('.') {
             if name.ends_with(".partial") {
                 let _ = fs::remove_dir_all(entry.path());
@@ -1664,6 +1682,7 @@ pub fn prune_backups(root: &Path, keep_daily: usize, keep_with_redb: usize) -> R
                 }
             }
         } else {
+            ask()?;
             fs::remove_dir_all(dir.join(name))?;
         }
     }
@@ -1673,6 +1692,7 @@ pub fn prune_backups(root: &Path, keep_daily: usize, keep_with_redb: usize) -> R
             for entry in entries.flatten() {
                 let rel = format!("pool/{log}/{}", entry.file_name().to_string_lossy());
                 if !referenced.contains(&rel) {
+                    ask()?;
                     let _ = fs::remove_file(entry.path());
                 }
             }

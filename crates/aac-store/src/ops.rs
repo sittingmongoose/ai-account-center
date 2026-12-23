@@ -44,6 +44,11 @@ impl Slot {
         self.held().take()
     }
 
+    pub fn take_once_opened(&self) -> Option<Arc<Engine>> {
+        let _opener = self.one_opener();
+        self.take()
+    }
+
     pub fn retire(&self) {
         self.retired.store(true, Ordering::Release);
     }
@@ -149,6 +154,7 @@ pub fn open_slot(slot: &Slot, args: &str) -> Result<Arc<Engine>> {
     let _opener = slot.one_opener();
     slot.admit_opener()?;
     if let Some(engine) = slot.engine() {
+        fsx::real_dir_exists(Path::new(&a.dir))?;
         if !fsx::same_dir(&engine.dir, Path::new(&a.dir)) {
             fail!("already_open", "another store is already open");
         }
@@ -166,8 +172,7 @@ pub fn dispatch(slot: &Slot, method: &str, args: &str) -> Result<String> {
     let answer = match method {
         "open" => open_slot(slot, args)?.status()?,
         "close" => {
-            let _opener = slot.one_opener();
-            if let Some(engine) = slot.take() {
+            if let Some(engine) = slot.take_once_opened() {
                 engine.close()?;
             }
             json!({ "closed": true })
@@ -415,7 +420,11 @@ mod tests {
 
     #[test]
     fn a_retired_slot_closes_the_store_an_opener_brings_late() {
-        let home = std::env::temp_dir().join(format!("aac-store-retired-slot-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!(
+            "aac-store-retired-slot-{}-{}",
+            std::process::id(),
+            fsx::random_hex(8)
+        ));
         let args = json!({ "dir": home }).to_string();
         let slot = Slot::default();
         let opening = slot.one_opener();
@@ -433,5 +442,42 @@ mod tests {
         next.close().expect("close");
         drop(next);
         std::fs::remove_dir_all(home).expect("remove the store home");
+    }
+
+    #[test]
+    fn a_close_call_takes_the_store_an_opener_is_still_bringing() {
+        let home = tempfile::tempdir().expect("store home");
+        let slot = Slot::default();
+        let opening = slot.one_opener();
+        let (closed, answer) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let slot = &slot;
+            scope.spawn(move || closed.send(dispatch(slot, "close", "{}")).expect("answer"));
+            assert!(
+                answer.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+                "the close answered before the opener was done"
+            );
+            let dir = home.path().join("store");
+            let engine = slot
+                .keep(Arc::new(open_engine(&dir.to_string_lossy(), None, None).expect("open")))
+                .expect("kept");
+            drop(opening);
+            answer.recv().expect("close answered").expect("closed");
+            assert_eq!(engine.set_meta("late", "x").err().map(|e| e.code), Some("closed"));
+            assert!(slot.engine().is_none());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_open_store_is_refused() {
+        let home = tempfile::tempdir().expect("store home");
+        let (dir, link) = (home.path().join("store"), home.path().join("link"));
+        let slot = Slot::default();
+        open_slot(&slot, &json!({ "dir": dir }).to_string()).expect("open");
+        std::os::unix::fs::symlink(&dir, &link).expect("link");
+        let refused = open_slot(&slot, &json!({ "dir": link }).to_string());
+        assert_eq!(refused.err().map(|e| e.code), Some("unsafe_path"));
+        open_slot(&slot, &json!({ "dir": dir }).to_string()).expect("the folder itself");
     }
 }
