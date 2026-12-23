@@ -611,6 +611,13 @@ impl Drop for SyncTreeChild {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static RUN_SYNC_DEADLINES: std::cell::Cell<
+        Option<(std::time::Instant, std::time::Instant, std::time::Instant)>,
+    > = const { std::cell::Cell::new(None) };
+}
+
 pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
     let started = std::time::Instant::now();
     let (active_deadline, hard_deadline) = run_sync_deadlines(started, timeout_ms);
@@ -652,6 +659,8 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
     let mut code = None;
     let mut timed_out = false;
     let mut failed = false;
+    #[cfg(test)]
+    RUN_SYNC_DEADLINES.with(|slot| slot.set(Some((started, active_deadline, hard_deadline))));
     'run: loop {
         if !exited {
             match tree.child.try_wait() {
@@ -997,6 +1006,23 @@ mod tests {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
+    fn assert_run_sync_deadlines(budget: u64) {
+        let (started, active, hard) = RUN_SYNC_DEADLINES
+            .with(std::cell::Cell::get)
+            .expect("run_sync recorded its deadlines");
+        let (active_budget, _) = deadline_budget(budget);
+        assert_eq!(
+            active.duration_since(started),
+            active_budget,
+            "run_sync active deadline for {budget} ms"
+        );
+        assert_eq!(
+            hard.duration_since(started),
+            Duration::from_millis(budget),
+            "run_sync hard deadline for {budget} ms"
+        );
+    }
+
     #[test]
     fn run_sync_deadlines_match_the_requested_timeout() {
         let started = std::time::Instant::now();
@@ -1257,6 +1283,7 @@ mod tests {
             assert!(result.timed_out, "run_sync did not time out: {result:?}");
             assert!(!result.missing);
             assert!(result.stdout.is_empty());
+            assert_run_sync_deadlines(budget);
             let Some(pid) = written_pid(&pid_file) else {
                 continue;
             };
@@ -1302,6 +1329,7 @@ mod tests {
             assert!(result.timed_out, "run_sync did not time out: {result:?}");
             assert!(!result.missing);
             assert!(result.stdout.is_empty());
+            assert_run_sync_deadlines(budget);
             let Some(pid) = written_pid(&pid_file) else {
                 continue;
             };

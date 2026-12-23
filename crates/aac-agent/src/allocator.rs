@@ -138,3 +138,25 @@ pub fn current_options() -> TunedOptions {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn thp_enabled() -> u8 {
+        std::fs::read_to_string("/proc/self/status")
+            .unwrap()
+            .lines()
+            .find_map(|line| line.strip_prefix("THP_enabled:")?.trim().parse().ok())
+            .unwrap()
+    }
+
+    #[test]
+    fn scan_thp_guard_disables_and_restores() {
+        let before = thp_enabled();
+        let guard = disable_thp_for_scan();
+        assert_eq!(thp_enabled(), 0);
+        drop(guard);
+        assert_eq!(thp_enabled(), before);
+    }
+}

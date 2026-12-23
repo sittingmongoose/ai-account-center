@@ -523,8 +523,12 @@ fn store_error(error: &str) -> Response {
         .into_response()
 }
 
-fn route_timeout(budget_ms: u64) -> Option<Duration> {
-    (budget_ms > 0).then(|| Duration::from_millis(budget_ms))
+fn route_timeout(row: &Row) -> Option<Duration> {
+    if row.budget_ms == 0 {
+        None
+    } else {
+        Some(Duration::from_millis(row.budget_ms))
+    }
 }
 
 async fn endpoint(state: AppState, row: Arc<Row>, req: Request) -> Response {
@@ -534,7 +538,7 @@ async fn endpoint(state: AppState, row: Arc<Row>, req: Request) -> Response {
     if !row.admits(&principal) {
         return unauthorized();
     }
-    let Some(budget) = route_timeout(row.budget_ms) else {
+    let Some(budget) = route_timeout(&row) else {
         return handle(state, row, req).await;
     };
     let handler = row.handler;
@@ -2447,11 +2451,12 @@ mod dto_tests {
             })
             .expect("settings read row");
         assert_eq!(row.budget_ms, 400);
-        assert_eq!(
-            route_timeout(row.budget_ms),
-            Some(Duration::from_millis(400))
-        );
-        assert_eq!(route_timeout(0), None);
+        assert_eq!(route_timeout(row), Some(Duration::from_millis(400)));
+        let zero = rows
+            .iter()
+            .find(|row| row.budget_ms == 0)
+            .expect("zero-budget row");
+        assert_eq!(route_timeout(zero), None);
         Ok(())
     }
 

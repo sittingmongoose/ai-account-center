@@ -307,15 +307,6 @@ fn probe_deadline(deadline: Option<Instant>, now: Instant) -> Option<Instant> {
     (limit > now).then_some(limit)
 }
 
-fn probe(
-    file: &Path,
-    path_env: &OsStr,
-    deadline: Option<Instant>,
-    on_downgrade: &impl Fn(&str),
-) -> Result<Vec<String>, ()> {
-    probe_observed(file, path_env, deadline, on_downgrade, |_| {})
-}
-
 fn probe_observed(
     file: &Path,
     path_env: &OsStr,
@@ -370,7 +361,7 @@ pub fn capabilities(
             entry.identity != identity || (entry.result.is_err() && entry.at.elapsed() >= PROBE_FAILURE_TTL)
         });
         if stale {
-            let result = probe(&file, path_env, deadline, &on_downgrade);
+            let result = probe_observed(&file, path_env, deadline, &on_downgrade, |_| {});
             probes.insert(
                 file.clone(),
                 Probe {
