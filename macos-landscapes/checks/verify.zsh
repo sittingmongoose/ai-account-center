@@ -7,6 +7,22 @@ bun "$mac/checks/credits.mjs" "$res"
 /usr/bin/time -l "$work/checks" "$res"
 "$swift[@]" "$src/ReferenceLeanClock.swift" KitSource/Checks/LeanClockChecks.swift -o "$work/lean-clock"
 /usr/bin/time -l "$work/lean-clock"
+{
+  print 'import simd'
+  awk '
+    /^(enum StudioMenuAccessory|struct StudioMenuItem|struct StudioMenuSection) / { copying=1; if (last == "@MainActor") print last }
+    copying { print; if ($0 == "}") copying=0 }
+    { last=$0 }
+  ' "$src/AccountCenterApp.swift"
+  print 'extension DemoController {'
+  awk '
+    /^    (enum HeadTravel|func (setTravel|setGlassLook|toggleDepthLook|resetLegacy|legacy))/ { copying=1 }
+    copying { print; if ($0 == "    }") copying=0 }
+  ' "$src/AccountCenterApp.swift"
+  print '}'
+} > "$work/Legacy.swift"
+"$swift[@]" "$work/Legacy.swift" "$src/LandscapeLooks.swift" "$src/Tracking.swift" KitSource/Checks/LegacyChecks.swift -o "$work/legacy"
+"$work/legacy"
 "$swift[@]" -O -wmo -num-threads 1 "$src"/Metal/{MetalFlights,DrawableHandover}.swift "$mac/MacPace.swift" "$mac/checks/pace/Trace.swift" -o "$work/pace"
 /usr/bin/time -l "$work/pace" "$work/pace.jsonl"
 python3 -B "$mac/checks/pace/test_pace.py"

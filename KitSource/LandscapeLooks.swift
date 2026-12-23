@@ -25,7 +25,6 @@ struct LandscapeLooks {
     ]
     static let allGlassLookKeys = Set((everydayGlassLooks + legacyGlassLooks).map(\.key))
     static let allDepthLookKeys = Set((workingDepthLooks + legacyDepthLooks).map(\.key))
-    static let legacyDepthLookKeys = Set(legacyDepthLooks.map(\.key))
 
     static let foldedGlass = "margin"
     static let standardKey = "standard"
