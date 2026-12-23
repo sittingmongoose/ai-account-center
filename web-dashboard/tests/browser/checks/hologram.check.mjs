@@ -442,6 +442,30 @@ async function gesture(t, name, x = 0.5, y = 0.47, span, extra) {
   await t.page.evaluate(sample => window.handSample(sample), { gesture: name, x, y, span, ...extra });
 }
 
+function changedShare(before, after) {
+  let changed = 0;
+  for (let at = 0; at < before.data.length; at += 4) {
+    if ([0, 1, 2].some(channel => Math.abs(before.data[at + channel] - after.data[at + channel]) > 8)) changed += 4;
+  }
+  return changed / before.data.length;
+}
+
+async function stillWhileFollowed(t) {
+  const resolution = () => t.page.locator(canvas).evaluate(async picture => {
+    const size = picture.width + ' x ' + picture.height;
+    await new Promise(shown => requestAnimationFrame(() => requestAnimationFrame(shown)));
+    return size;
+  });
+  const steps = [await resolution()];
+  let share;
+  do {
+    const frames = await t.frames(canvas);
+    steps.push(await resolution());
+    share = steps.at(-1) === steps.at(-2) ? Math.max(...frames.slice(1).map((frame, i) => changedShare(frames[i], frame))) : undefined;
+  } while (share === undefined && steps.length < 16);
+  await t.check('The followed picture stands still at one resolution', share <= .0002, (share * 100).toFixed(3) + '% of its pixels changed; ' + steps.join(', '));
+}
+
 tests['Hologram direct manipulation, air tap, two-hand expansion, spin and native shutdown'] = async t => {
   await fixture(t, 'home', { theme: 'dark' });
   await handFixture(t);
@@ -487,7 +511,7 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
   await t.equal('Closing both hands restores the exhibit', await t.page.locator(field('expand')).getAttribute('aria-pressed'), 'false');
   await select(t, 'fx', 'off');
   await settled(t, 'skyline');
-  await t.still(canvas);
+  await stillWhileFollowed(t);
   const selected = await item();
   for (const x of [0.3,0.43,0.58]) {
     await gesture(t, 'point', x);
