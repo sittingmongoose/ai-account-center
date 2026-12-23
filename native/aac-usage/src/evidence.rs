@@ -35,6 +35,7 @@ const KINDS: [&str; 9] = [
 const SESSION_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vibe"];
 const TOMBSTONE_KINDS: [&str; 8] = ["claude", "codex", "cursor", "devin", "grok", "muse", "omp", "vibe"];
 pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
+const GONE_NAMED_PER_ANSWER: usize = 1_000;
 const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
 const SPILL_RECORD_BUDGET: usize = 16_384;
 const FRESH_MEM_BUDGET: usize = 512 * 1024;
@@ -1998,19 +1999,19 @@ impl Evidence {
         TOMBSTONE_KINDS.contains(&kind) && (kind != "cursor" || collector.cursor_tombstones)
     }
 
-    pub fn tombstones(collector: &mut Collector, kind: &str, complete: bool) -> bool {
+    pub fn tombstones(collector: &mut Collector, kind: &str, complete: bool) -> Burial {
         if !Self::buries(collector, kind) {
-            return true;
+            return Burial::default();
         }
         let Some(mut evidence) = collector.evidence.take() else {
-            return true;
+            return Burial::default();
         };
-        let whole = evidence.bury(collector, kind, complete);
+        let burial = evidence.bury(collector, kind, complete);
         collector.evidence = Some(evidence);
-        whole
+        burial
     }
 
-    fn bury(&mut self, collector: &mut Collector, kind: &str, complete: bool) -> bool {
+    fn bury(&mut self, collector: &mut Collector, kind: &str, complete: bool) -> Burial {
         let kind_fresh = self.kind_fresh.remove(kind);
         let mut stored: Option<HashSet<u64>> = None;
         let min_date_ms = collector.min_date_ms;
@@ -2124,10 +2125,14 @@ impl Evidence {
             IdSet::default()
         };
         let mut released: Vec<String> = Vec::new();
+        let mut without_note: BTreeSet<String> = BTreeSet::new();
         for Grave { key, head, resume } in graves {
             let Some(old) = self.load(kind, &key) else {
                 if withheld.contains(&key) {
                     whole = false;
+                    if complete && self.dirs.existing_mask(kind, &key) == 0 {
+                        without_note.insert(key);
+                    }
                 } else {
                     released.push(key);
                 }
@@ -2166,6 +2171,9 @@ impl Evidence {
                     let Some(old) = self.load(kind, key) else {
                         if withheld.contains(key) {
                             whole = false;
+                            if complete && self.dirs.existing_mask(kind, key) == 0 {
+                                without_note.insert(key.clone());
+                            }
                         } else {
                             released.push(key.clone());
                         }
@@ -2195,10 +2203,13 @@ impl Evidence {
             }
         }
         if let Some(unheld) = self.unheld.get_mut(kind) {
-            unheld.extend(released);
+            unheld.extend(released.into_iter().filter(|key| !withheld.contains(key)));
         }
         self.mark_recorded(collector, kind, &mut stored);
-        whole
+        Burial {
+            incomplete: !whole,
+            without_note: without_note.into_iter().take(GONE_NAMED_PER_ANSWER).collect(),
+        }
     }
 
     fn mark_recorded(&mut self, collector: &mut Collector, kind: &str, stored: &mut Option<HashSet<u64>>) {
@@ -2300,6 +2311,12 @@ fn grave_digest(old: &Records, kept: &[&Rec]) -> String {
         .collect();
     lines.sort();
     crate::util::sha256_hex(lines.join("\n").as_bytes())[..32].to_string()
+}
+
+#[derive(Default)]
+pub struct Burial {
+    pub incomplete: bool,
+    pub without_note: Vec<String>,
 }
 
 struct Grave {
@@ -2826,7 +2843,7 @@ mod tests {
             key_present.clone(),
             crate::util::Print::plain(100, at, "h".to_string(), "t".to_string()),
         );
-        assert!(ev.bury(&mut collector, "omp", true));
+        assert!(!ev.bury(&mut collector, "omp", true).incomplete);
         let grave = collector.fresh["omp"]
             .get(&key_absent)
             .expect("absent unrecorded print with stored entry must raise grave");
@@ -2845,7 +2862,7 @@ mod tests {
             key_present.clone(),
             crate::util::Print::plain(100, at, "h".to_string(), "t".to_string()),
         );
-        assert!(ev_clean.bury(&mut collector_clean, "omp", true));
+        assert!(!ev_clean.bury(&mut collector_clean, "omp", true).incomplete);
         assert_eq!(collector_clean.fresh["omp"].len(), 1);
         assert!(!is_fresh_tombstone(&collector_clean.fresh["omp"][&key_present]));
         assert!(collector_clean.fresh["omp"][&key_present].recorded);

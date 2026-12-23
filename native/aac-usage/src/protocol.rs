@@ -841,6 +841,7 @@ struct KindAnswer {
     unreadable_folders: Option<usize>,
     optional_search_limited: bool,
     unconfirmed_files: Option<usize>,
+    gone_without_note: Vec<String>,
     search_limit: Option<(usize, Option<usize>)>,
     unreadable: bool,
     ledger: Option<LedgerWire>,
@@ -998,6 +999,9 @@ impl Serialize for KindAnswer {
         }
         if let Some(count) = self.unconfirmed_files {
             map.serialize_entry("unconfirmedFiles", &count)?;
+        }
+        if !self.gone_without_note.is_empty() {
+            map.serialize_entry("goneWithoutNote", &self.gone_without_note)?;
         }
         if let Some((read, seen)) = self.search_limit {
             map.serialize_entry("searchLimit", &json!({"read": read, "found": seen}))?;
@@ -1526,6 +1530,7 @@ impl KindAnswer {
             unreadable_folders: None,
             optional_search_limited: false,
             unconfirmed_files: None,
+            gone_without_note: Vec::new(),
             search_limit: None,
             unreadable: false,
             ledger: None,
@@ -3472,9 +3477,12 @@ fn finalize_kind(
         None
     };
 
-    if ran && !crate::evidence::Evidence::tombstones(collector, kind, enumerated) {
-        partial = true;
-    }
+    let burial = if ran {
+        crate::evidence::Evidence::tombstones(collector, kind, enumerated)
+    } else {
+        crate::evidence::Burial::default()
+    };
+    partial |= burial.incomplete;
     if state == "not_installed"
         && collector
             .fresh
@@ -3674,6 +3682,7 @@ fn finalize_kind(
         unreadable_folders,
         optional_search_limited,
         unconfirmed_files,
+        gone_without_note: burial.without_note,
         search_limit,
         unreadable,
         ledger: None,
@@ -4808,6 +4817,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         unreadable_folders: None,
         optional_search_limited: false,
         unconfirmed_files: None,
+        gone_without_note: Vec::new(),
         search_limit: None,
         unreadable: false,
         ledger: None,
@@ -4984,6 +4994,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     unreadable_folders: None,
                     optional_search_limited: false,
                     unconfirmed_files: None,
+                    gone_without_note: Vec::new(),
                     search_limit: None,
                     unreadable: false,
                     ledger: None,
@@ -5469,6 +5480,7 @@ mod r75_paging_tests {
             unreadable_folders: None,
             optional_search_limited: false,
             unconfirmed_files: None,
+            gone_without_note: Vec::new(),
             search_limit: None,
             unreadable: false,
             ledger: None,
@@ -6164,6 +6176,7 @@ mod r76_scanner_tests {
             unreadable_folders: None,
             optional_search_limited: false,
             unconfirmed_files: None,
+            gone_without_note: Vec::new(),
             search_limit: None,
             unreadable: false,
             ledger: None,

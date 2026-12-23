@@ -415,6 +415,119 @@ fn a_removed_settled_file_whose_records_live_in_other_files_is_named_gone() {
     assert!(!central.prints.contains_key(&key));
 }
 
+fn note_path(home: &Path, kind: &str, key: &str) -> Option<PathBuf> {
+    let root = home.join(".ccs/analytics-records-v1");
+    fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .filter(|folder| folder.file_name().to_string_lossy().starts_with(&format!("{kind}.")))
+        .flat_map(|folder| fs::read_dir(folder.path()).unwrap().flatten())
+        .map(|entry| entry.path())
+        .find(|path| path.file_stem().is_some_and(|stem| stem.to_string_lossy() == key))
+}
+
+#[test]
+fn a_removed_file_whose_one_answer_was_lost_reads_complete_on_the_next_pass() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    assert!(note_path(home.path(), kind, &key).is_some());
+    fs::remove_file(&files[7]).unwrap();
+    let before = (central.prints.clone(), central.ack.clone());
+    central.scan(home.path());
+    (central.prints, central.ack) = before;
+    let marks: Vec<bool> = (0..3)
+        .map(|_| {
+            let reading = central.scan(home.path()).0["kinds"][kind].clone();
+            assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
+            reading["partial"] == true
+        })
+        .collect();
+    assert_eq!(marks, [false; 3], "partial marks of the passes after the lost answer");
+    assert!(!central.prints.contains_key(&key));
+}
+
+#[test]
+fn a_moved_file_whose_one_answer_was_lost_reads_complete_on_the_next_pass() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    let moved = home.path().join(".omp/agent/sessions/moved/session.jsonl");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&files[7], &moved).unwrap();
+    let before = (central.prints.clone(), central.ack.clone());
+    central.scan(home.path());
+    (central.prints, central.ack) = before;
+    let marks: Vec<bool> = (0..3)
+        .map(|_| central.scan(home.path()).0["kinds"][kind]["partial"] == true)
+        .collect();
+    assert_eq!(marks, [false; 3], "partial marks of the passes after the lost answer");
+    assert!(!central.prints.contains_key(&key));
+    assert_eq!(central.prints.len(), FILES, "the file counts at its new place");
+}
+
+#[test]
+fn the_note_of_a_removed_file_goes_one_pass_after_the_dashboard_let_go() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    fs::remove_file(&files[7]).unwrap();
+    central.scan(home.path());
+    assert!(!central.prints.contains_key(&key), "the dashboard let go");
+    assert!(
+        note_path(home.path(), kind, &key).is_some(),
+        "the note stays while the answer may still get lost"
+    );
+    central.scan(home.path());
+    assert!(note_path(home.path(), kind, &key).is_none(), "the next pass removes it");
+    assert!(note_path(home.path(), kind, &central.key_of(&files[8])).is_some());
+}
+
+#[test]
+fn a_removed_file_without_a_note_is_named_until_the_dashboard_lets_go() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    fs::remove_file(note_path(home.path(), kind, &key).unwrap()).unwrap();
+    fs::remove_file(&files[7]).unwrap();
+    for scan in 0..2 {
+        let reading = central.scan(home.path()).0["kinds"][kind].clone();
+        assert_eq!(reading["partial"], true, "scan {scan}: {reading}");
+        assert_eq!(reading["goneWithoutNote"], json!([key]), "scan {scan}: {reading}");
+    }
+    central.prints.remove(&key);
+    let reading = central.scan(home.path()).0["kinds"][kind].clone();
+    assert!(reading.get("partial").is_none(), "{reading}");
+    assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
+}
+
+#[test]
+fn a_removed_file_whose_note_cannot_be_read_is_not_named_as_having_none() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    fs::write(note_path(home.path(), kind, &key).unwrap(), b"damaged").unwrap();
+    fs::remove_file(&files[7]).unwrap();
+    let reading = central.scan(home.path()).0["kinds"][kind].clone();
+    assert_eq!(reading["partial"], true, "{reading}");
+    assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
+}
+
 #[test]
 fn a_removed_settled_file_without_the_record_index_is_named_gone() {
     for tool in [CODEX, OMP] {
