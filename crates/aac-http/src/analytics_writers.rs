@@ -6759,7 +6759,11 @@ mod tests {
             .expect("mac ssh alias")
             .to_owned();
         let script = format!(
-            r#"#!/usr/bin/python3
+            r#"#!/bin/sh
+""":"
+case " $* " in *" -G "*) exit 0 ;; esac
+exec /usr/bin/python3 "$0" "$@"
+":"""
 import json, re, shlex, sys
 from pathlib import Path
 MAC = {mac_alias:?}
@@ -6935,7 +6939,11 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .expect("handshake version")
             .to_owned();
         let script = format!(
-            r#"#!/usr/bin/python3
+            r#"#!/bin/sh
+""":"
+case " $* " in *" -G "*) exit 0 ;; esac
+exec /usr/bin/python3 "$0" "$@"
+":"""
 import json, os, re, shlex, sys
 from pathlib import Path
 REAL = {real:?}
@@ -7484,7 +7492,11 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .format("%Y-%m-%d %H:00")
             .to_string();
         let script = format!(
-            r#"#!/usr/bin/python3
+            r#"#!/bin/sh
+""":"
+case " $* " in *" -G "*) exit 0 ;; esac
+exec /usr/bin/python3 "$0" "$@"
+":"""
 import json, os, re, shlex, sys
 from pathlib import Path
 KNOWN = {known}

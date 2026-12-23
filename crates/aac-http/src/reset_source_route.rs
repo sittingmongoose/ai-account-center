@@ -2043,7 +2043,9 @@ mod tests {
     fn write_fake_ssh(bin_dir: &Path, body: &str) {
         aac_test_support::write_executable(
             bin_dir.join("ssh"),
-            format!("#!/usr/bin/python3\n{body}\n"),
+            format!(
+                "#!/bin/sh\n\"\"\":\"\ncase \" $* \" in *\" -G \"*) exit 0 ;; esac\nexec /usr/bin/python3 \"$0\" \"$@\"\n\":\"\"\"\n{body}\n"
+            ),
             0o755,
         )
         .unwrap();
