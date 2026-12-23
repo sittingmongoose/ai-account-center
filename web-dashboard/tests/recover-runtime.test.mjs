@@ -23,12 +23,12 @@ const response = (body, type = 'text/javascript') => ({
   arrayBuffer: async () => new TextEncoder().encode(body).buffer,
 });
 
-function generation(id, { glue = LEGACY_GLUE, modules = [], hologram = [] } = {}) {
+function generation(id, { glue = LEGACY_GLUE, modules = [], hologram = [], stamp = '', recordings } = {}) {
   const pkg = `/pkg/${id}`;
   const files = new Map([
     [`${pkg}/aac_web_bg.wasm`, response(id, 'application/wasm')],
     [`${pkg}/aac_web.js`, response(glue)],
-    ['/app/index.html', response(`${hologram.length ? 'aacLoadHologram' : ''}${hologram.length > 2 ? ' aacLoadLandscapes' : ''}${JSON.stringify(hologram)}<link rel="stylesheet" href="/app/app.css?v=${id}"><script src="${pkg}/aac_web.js">`, 'text/html')],
+    ['/app/index.html', response(`${hologram.length ? 'aacLoadHologram' : ''}${hologram.length > 2 ? ' aacLoadLandscapes' : ''}${JSON.stringify(hologram)}${recordings ? `<meta name="aac-landscape-recordings" content='${JSON.stringify(recordings)}' />` : ''}<link rel="stylesheet" href="/app/app.css?v=${id}"><script src="${pkg}/aac_web.js"${stamp && ` data-aac-page="${stamp}"`}>`, 'text/html')],
     [`/app/app.css?v=${id}`, response('body{}', 'text/css')],
   ]);
   for (const name of modules) files.set(name, response('export const page = 1;\n'));
@@ -43,6 +43,9 @@ function generation(id, { glue = LEGACY_GLUE, modules = [], hologram = [] } = {}
 async function recover(generations, { stored = new Map(), server = async () => ({ ok: false }) } = {}) {
   const started = [];
   let installed = null, load = null;
+  const preload = { href: '/pkg/ffffffffffff/aac_web.js', dataset: { aacPage: 'eeeeeeeeeeee' } };
+  const recordings = { content: '["/pkg/dddddddddddd/touch.mp3"]' };
+  const elements = { 'link[rel="modulepreload"]': preload, 'meta[name="aac-landscape-recordings"]': recordings };
   const caches = {
     keys: async () => generations.map((g) => `aac-shell-${g.id}`),
     open: async (name) => generations.find((g) => `aac-shell-${g.id}` === name),
@@ -69,11 +72,11 @@ async function recover(generations, { stored = new Map(), server = async () => (
     { caches }, caches, { origin: ORIGIN, search: '', hash: '' },
     { compile: async (bytes) => 'wasm:' + new TextDecoder().decode(bytes) },
     cachedModules, async () => {}, async (modules, retained) => { load = modules; installed = [...(retained ?? [])].sort(); },
-    'analytics', { state: null, replaceState() {} }, { querySelector: () => null, getElementById: () => null },
+    'analytics', { state: null, replaceState() {} }, { querySelector: (selector) => elements[selector] ?? null, getElementById: () => null },
     { resolve() {} }, { warn() {} }, (address) => server(new URL(address).pathname),
   );
   const ok = await recoverRuntime();
-  return { ok, started, installed, load };
+  return { ok, started, installed, load, names: { href: preload.href, page: preload.dataset.aacPage, recordings: JSON.parse(recordings.content) } };
 }
 
 test('an older runtime missing frame-analytics.mjs is passed over for the next complete generation', async () => {
@@ -117,7 +120,7 @@ const sceneNames = ['hologram', 'detector', 'landscapes', 'scenery', 'acoustics'
 const code = (name) => `export const scene = '${name}';`;
 const hologram = sceneNames.map((name) => `/pkg/${createHash('sha256').update(code(name)).digest('hex').slice(0, 12)}/${name}.mjs`);
 
-test('a saved app starts without its scene files and opens each from the server, else from an intact saved copy', async () => {
+test('a saved app starts without its scene files and opens each from an intact copy: the saved one, else the one of the server', async () => {
   const saved = generation('cccccccccccc', { glue: SELF_CONTAINED_GLUE, hologram });
   const [controller, detector, landscapes, scenery, acoustics] = hologram;
   const asked = [];
@@ -127,7 +130,7 @@ test('a saved app starts without its scene files and opens each from the server,
     ]),
     server: async (path) => {
       asked.push(path);
-      if (path === landscapes) throw new TypeError('offline');
+      if (path === scenery) throw new TypeError('offline');
       const name = { [controller]: 'hologram', [detector]: 'detector' }[path];
       return name ? new Response(code(name)) : new Response('Not found', { status: 404 });
     },
@@ -140,14 +143,40 @@ test('a saved app starts without its scene files and opens each from the server,
   assert.equal((await result.load(landscapes)).source, code('landscapes'));
   await assert.rejects(result.load(scenery), /A retained dependency is missing/);
   await assert.rejects(result.load(acoustics), /A retained dependency is missing/);
-  assert.deepEqual(asked, hologram);
+  assert.deepEqual(asked, hologram.filter((path) => path !== landscapes), 'an intact saved file needs no server');
 });
 
-test('a saved page that names only some of its scene modules is passed over', async () => {
+test("another release's file under a scene address never runs, whether or not the right one is saved", async () => {
+  const [controller, detector] = hologram;
+  const result = await recover([generation('cccccccccccc', { glue: SELF_CONTAINED_GLUE, hologram })], {
+    stored: new Map([[controller, new Response(code('hologram'))]]),
+    server: async () => new Response("export const scene = 'of another release';"),
+  });
+  assert.equal((await result.load(controller)).source, code('hologram'));
+  await assert.rejects(result.load(detector), /A retained dependency is missing/);
+});
+
+test('the page takes the names of the release it recovers: its runtime, its identity and its recordings', async () => {
+  const recordings = ['/pkg/0a0a0a0a0a0a/touch.mp3'];
+  const own = await recover([generation('cccccccccccc', { glue: SELF_CONTAINED_GLUE, hologram, stamp: 'abcabcabcabc', recordings })]);
+  assert.deepEqual(own.names, { href: '/pkg/cccccccccccc/aac_web.js', page: 'abcabcabcabc', recordings });
+  const older = await recover([generation('cccccccccccc', { glue: SELF_CONTAINED_GLUE })]);
+  assert.deepEqual(older.names, { href: '/pkg/cccccccccccc/aac_web.js', page: '', recordings: [] }, 'a release from before the names');
+  const none = await recover([generation('aaaaaaaaaaaa')]);
+  assert.deepEqual(none.names, { href: '/pkg/ffffffffffff/aac_web.js', page: 'eeeeeeeeeeee', recordings: ['/pkg/dddddddddddd/touch.mp3'] });
+});
+
+test('a saved page that does not name each of its scene modules once is passed over', async () => {
   const saved = { glue: SELF_CONTAINED_GLUE };
-  const partial = generation('aaaaaaaaaaaa', { ...saved, hologram: hologram.slice(0, 4) });
-  const result = await recover([partial, generation('bbbbbbbbbbbb', { ...saved, hologram })]);
-  assert.deepEqual(result.started, ['wasm:bbbbbbbbbbbb']);
+  for (const [label, names] of [
+    ['one is missing', hologram.slice(0, 4)],
+    ['one stands twice, another nowhere', [...hologram.slice(0, 4), '/pkg/0b0b0b0b0b0b/hologram.mjs']],
+    ['one too many', [...hologram, '/pkg/0b0b0b0b0b0b/hologram.mjs']],
+  ]) {
+    const partial = generation('aaaaaaaaaaaa', { ...saved, hologram: names });
+    const result = await recover([partial, generation('bbbbbbbbbbbb', { ...saved, hologram })]);
+    assert.deepEqual(result.started, ['wasm:bbbbbbbbbbbb'], label);
+  }
 });
 
 test('fresh and saved hologram loaders defer both imports and share the local detector for model requests', async () => {

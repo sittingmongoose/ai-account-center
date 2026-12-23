@@ -164,9 +164,15 @@ fn the_new_sw_js_differs_from_the_wasm_stamped_bytes_installed_clients_already_r
 #[test]
 fn the_shipped_sw_js_only_loads_the_rust_worker() {
     let source = fs::read_to_string(repo().join("web-dashboard/public/sw.js")).expect("sw.js");
-    let stamped = ui::stamped_sw(&source, "0123456789ab", Some(&["/".to_string()])).expect("stamp");
+    let stamped = ui::stamped_sw(
+        &source,
+        "0123456789ab",
+        Some((&["/".to_string()], "ba9876543210")),
+    )
+    .expect("stamp");
     assert!(stamped.contains("var BUILD_ID = '0123456789ab';"));
     assert!(stamped.contains("var PRECACHE = [\"/\"];"));
+    assert!(stamped.contains("var PAGE_ID = 'ba9876543210';"));
     let code: Vec<&str> = source
         .lines()
         .map(str::trim)
@@ -177,12 +183,13 @@ fn the_shipped_sw_js_only_loads_the_rust_worker() {
         [
             "var BUILD_ID = '__AAC_BUILD_ID__';",
             "var PRECACHE = [/*__AAC_PRECACHE__*/];",
+            "var PAGE_ID = '__AAC_PAGE_ID__';",
             &format!("importScripts('./{}');", ui::SW_RUNTIME),
             &format!(
                 "wasm_bindgen.initSync({{ module: {}() }});",
                 ui::SW_MODULE_FN
             ),
-            "wasm_bindgen.start(BUILD_ID, PRECACHE);",
+            "wasm_bindgen.start(BUILD_ID, PRECACHE, PAGE_ID);",
         ]
     );
 }

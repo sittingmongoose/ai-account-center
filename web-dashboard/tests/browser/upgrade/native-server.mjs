@@ -293,6 +293,7 @@ await Promise.all(started.map(({ name, child, port: p }) => waitForHealth(name, 
 const homeReads = homeSubstitutes(JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/home-view.json'), 'utf8')));
 const state = {
   oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, sceneFault: null, bytesPerSecond: 0, homeFixture: false,
+  signInPage: false,
 };
 let delivered = [];
 let lineFree = 0;
@@ -418,6 +419,11 @@ const server = http.createServer(async (req, res) => {
     res.end('fixture only');
     return;
   }
+  if (req.method === 'GET' && pathname === '/__upgrade/other-app.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('');
+    return;
+  }
   if (pathname === '/__upgrade/control') {
     if (req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -431,6 +437,7 @@ const server = http.createServer(async (req, res) => {
         if (body.sceneFault === null || typeof body.sceneFault?.path === 'string') state.sceneFault = body.sceneFault;
         if (typeof body.bytesPerSecond === 'number' && body.bytesPerSecond >= 0) state.bytesPerSecond = body.bytesPerSecond;
         if (typeof body.homeFixture === 'boolean') state.homeFixture = body.homeFixture;
+        if (typeof body.signInPage === 'boolean') state.signInPage = body.signInPage;
         if (typeof body.uiVersion === 'string') state.uiVersion = body.uiVersion;
         if (typeof body.delayClassicMs === 'number' && Number.isFinite(body.delayClassicMs) && body.delayClassicMs >= 0) {
           state.delayClassicMs = body.delayClassicMs;
@@ -448,6 +455,12 @@ const server = http.createServer(async (req, res) => {
       }
       return;
     }
+  }
+
+  if (state.signInPage) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    res.end('<!doctype html><title>Guest network</title><h1>Sign in to this network</h1>');
+    return;
   }
 
   if (req.method === 'GET' && pathname === state.sceneFault?.path) {

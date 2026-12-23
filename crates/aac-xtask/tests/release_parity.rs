@@ -481,8 +481,9 @@ fn modes(dir: &Path) {
         }
     }
 }
+const PAGE_ID: &str = "aaaaaaaaaaaa";
 fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
-    let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html>/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-runtime.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
+    let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html data-aac-page=\"{PAGE_ID}\">/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-runtime.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
     for (f, b) in assets {
         let p = dir.join(f);
         fs::create_dir_all(p.parent().expect("fixture")).expect("fixture");
@@ -497,7 +498,7 @@ fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
     fs::write(
         dir.join("sw.js"),
         format!(
-            "var BUILD_ID = '{shell}';\nvar PRECACHE = {};",
+            "var BUILD_ID = '{shell}';\nvar PRECACHE = {};\nvar PAGE_ID = '{PAGE_ID}';",
             serde_json::to_string(&list).expect("fixture")
         ),
     )
@@ -566,7 +567,7 @@ fn stamped_dashboard(root: &Path, dir: &Path) -> Value {
     fs::write(
         dir.join("sw.js"),
         format!(
-            "var BUILD_ID = '{shell_id}';\nvar PRECACHE = {};",
+            "var BUILD_ID = '{shell_id}';\nvar PRECACHE = {};\nvar PAGE_ID = '{PAGE_ID}';",
             serde_json::to_string(&list).expect("precache")
         ),
     )
@@ -684,7 +685,7 @@ fn bundle_complete_fixture_oracle() {
     fs::write(
         dir.join("sw.js"),
         format!(
-            "var BUILD_ID = '{shell}';\nvar PRECACHE = {};",
+            "var BUILD_ID = '{shell}';\nvar PRECACHE = {};\nvar PAGE_ID = '{PAGE_ID}';",
             serde_json::to_string(&oversized_list).expect("fixture")
         ),
     )

@@ -19,8 +19,11 @@ export function stampPriorRenderer(dir) {
   const read = path => readFileSync(join(dir, path), 'utf8');
   const manifest = JSON.parse(read('ui-build-manifest.json'));
   const worker = read('sw.js');
+  const html = read('app/index.html');
+  const pageId = /data-aac-page="([a-f0-9]{12})"/.exec(html)?.[1];
   const precache = /var PRECACHE = (\[[^\]]*\]);/.exec(worker)?.[1];
-  const template = worker.replace(manifest.shellBuildId, '__AAC_BUILD_ID__').replace(precache, '[/*__AAC_PRECACHE__*/]');
+  const template = worker.replace(manifest.shellBuildId, '__AAC_BUILD_ID__').replace(precache, '[/*__AAC_PRECACHE__*/]')
+    .replace(`PAGE_ID = '${pageId}'`, "PAGE_ID = '__AAC_PAGE_ID__'");
   if (!precache || shellDigest(dir, manifest, template) !== manifest.shell.sha256) {
     throw new Error('Cannot reproduce the packaged dashboard shell fingerprint');
   }
@@ -28,8 +31,6 @@ export function stampPriorRenderer(dir) {
   const original = renderer.path;
   const source = read(original) + '\nexport const aacPriorRenderer = true;\n';
   const prior = `pkg/${stamp(source)}/hologram.mjs`;
-  const html = read('app/index.html');
-  const pageId = /data-aac-page="([a-f0-9]{12})"/.exec(html)?.[1];
   const page = html.replace(`data-aac-page="${pageId}"`, 'data-aac-page="{{PAGE_ID}}"');
   if (stamp(page) !== pageId || !page.includes(original) || precache.includes(original)) {
     throw new Error('Expected a content-stamped page that alone names the Hologram renderer');
@@ -43,12 +44,14 @@ export function stampPriorRenderer(dir) {
   writeFileSync(join(dir, prior), source);
   unlinkSync(join(dir, original));
   renderer.path = prior;
-  writeFileSync(join(dir, 'app/index.html'), changed.replace('{{PAGE_ID}}', stamp(changed)));
+  const priorPageId = stamp(changed);
+  writeFileSync(join(dir, 'app/index.html'), changed.replace('{{PAGE_ID}}', priorPageId));
   manifest.shell.sha256 = shellDigest(dir, manifest, template);
   manifest.shellBuildId = manifest.shell.sha256.slice(0, 12);
   writeFileSync(join(dir, 'sw.js'), template
     .replace('__AAC_BUILD_ID__', manifest.shellBuildId)
-    .replace('[/*__AAC_PRECACHE__*/]', precache));
+    .replace('[/*__AAC_PRECACHE__*/]', precache)
+    .replace('__AAC_PAGE_ID__', priorPageId));
   for (const file of manifest.files) {
     if (![prior, 'app/index.html', 'sw.js'].includes(file.path)) continue;
     const bytes = readFileSync(join(dir, file.path));

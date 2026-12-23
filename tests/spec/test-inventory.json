@@ -6921,6 +6921,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/start-again.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/status-real-pins-guard.test.mjs",
       "kind": "safety",
       "evidence": [

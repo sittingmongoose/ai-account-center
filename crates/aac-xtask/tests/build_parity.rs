@@ -442,12 +442,14 @@ fn small_compression_fixture_matches_legacy_node_bytes() {
 
 #[test]
 fn sw_stamp_and_wasm_name_strip_preserve_legacy_bytes() {
-    let worker = "var BUILD = '__AAC_BUILD_ID__'; var PRECACHE = [/*__AAC_PRECACHE__*/];";
+    let worker = "var BUILD = '__AAC_BUILD_ID__'; var PRECACHE = [/*__AAC_PRECACHE__*/]; var PAGE = '__AAC_PAGE_ID__';";
     let assets = vec!["/".into(), "/a$&".into()];
     assert_eq!(
-        ui::stamped_sw(worker, "abcd", Some(&assets)).expect("stamp"),
-        "var BUILD = 'abcd'; var PRECACHE = [\"/\",\"/a$&\"];"
+        ui::stamped_sw(worker, "abcd", Some((&assets, "ef01"))).expect("stamp"),
+        "var BUILD = 'abcd'; var PRECACHE = [\"/\",\"/a$&\"]; var PAGE = 'ef01';"
     );
+    let unnamed = worker.replace("__AAC_PAGE_ID__", "");
+    assert!(ui::stamped_sw(&unnamed, "abcd", Some((&assets, "ef01"))).is_err());
     assert!(ui::stamped_sw("__AAC_BUILD_ID____AAC_BUILD_ID__", "abcd", None).is_err());
     let wasm = [
         0, 97, 115, 109, 1, 0, 0, 0, 0, 5, 4, b'n', b'a', b'm', b'e', 0, 2, 1, b'x',

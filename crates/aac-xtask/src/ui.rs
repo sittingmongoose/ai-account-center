@@ -1,6 +1,6 @@
 //! Deterministic Leptos packaging and source validation.
 use crate::build::{Result, execute, mode, read_json, sha, write_json};
-use aac_sw::policy::is_scene_file;
+use aac_sw::policy::{is_scene_file, page_identity};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -369,20 +369,20 @@ pub fn precache_list(files: &[String], css: &[u8]) -> Vec<String> {
     }));
     out
 }
-/// Require unique placeholders before stamping.
-pub fn stamped_sw(source: &str, id: &str, precache: Option<&[String]>) -> Result<String> {
-    if source.matches("__AAC_BUILD_ID__").count() != 1 {
-        return Err("sw.js must name the __AAC_BUILD_ID__ placeholder exactly once.".into());
+/// Require unique placeholders before stamping. `copy` is what the worker installs: its precache list and the identity
+/// of the one page behind the list's page addresses.
+pub fn stamped_sw(source: &str, id: &str, copy: Option<(&[String], &str)>) -> Result<String> {
+    let mut stamps = vec![("__AAC_BUILD_ID__", id.to_owned())];
+    if let Some((precache, page)) = copy {
+        stamps.push(("[/*__AAC_PRECACHE__*/]", serde_json::to_string(precache)?));
+        stamps.push(("__AAC_PAGE_ID__", page.to_owned()));
     }
-    let mut out = source.replace("__AAC_BUILD_ID__", id);
-    if let Some(list) = precache {
-        let token = "[/*__AAC_PRECACHE__*/]";
+    let mut out = source.to_owned();
+    for (token, stamp) in stamps {
         if out.matches(token).count() != 1 {
-            return Err(
-                "sw.js must name the [/*__AAC_PRECACHE__*/] placeholder exactly once.".into(),
-            );
+            return Err(format!("sw.js must name the {token} placeholder exactly once.").into());
         }
-        out = out.replace(token, &serde_json::to_string(list)?)
+        out = out.replace(token, &stamp);
     }
     Ok(out)
 }
@@ -881,10 +881,15 @@ pub fn package_ui(root: &Path) -> Result<Value> {
         staged.get("app/app.css").ok_or("Missing stylesheet")?,
     );
     let sw = if public.join("sw.js").exists() {
+        let page = staged
+            .get("app/index.html")
+            .ok_or("Missing dashboard page")?;
+        let page = page_identity(std::str::from_utf8(page)?)
+            .ok_or("The dashboard page must carry its identity in data-aac-page.")?;
         Some(stamped_sw(
             &fs::read_to_string(public.join("sw.js"))?,
             &shell_hash[..12],
-            Some(&precache),
+            Some((&precache, page)),
         )?)
     } else {
         None
