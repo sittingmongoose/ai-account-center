@@ -1,6 +1,7 @@
 pub mod catalog;
 pub mod check;
 pub mod quota;
+pub mod recent;
 pub mod registry;
 pub mod report;
 pub mod reports;
