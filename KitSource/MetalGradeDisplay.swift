@@ -9,17 +9,15 @@ struct GradeHost: UIViewControllerRepresentable {
 }
 
 private extension MetalFinish.Meter {
-    func save(in directory: URL, id: Int) throws {
-        func write(_ buffer: any MTLBuffer, count: Int, name: String) throws {
+    func files(id: Int) throws -> [(name: String, bytes: Data)] {
+        func bytes(_ buffer: any MTLBuffer, count: Int) throws -> Data {
             guard count <= buffer.length else { throw GradeFailure.invalid("capture size") }
-            try withExtendedLifetime(buffer) {
-                let bytes = Data(bytesNoCopy: buffer.contents(), count: count, deallocator: .none)
-                try bytes.write(to: directory.appendingPathComponent(name), options: .atomic)
-            }
+            return Data(bytesNoCopy: buffer.contents(), count: count,
+                        deallocator: .custom { _, _ in withExtendedLifetime(buffer) {} })
         }
         let points = columns * rows * 2
-        try write(curve, count: 16 + 48 * points, name: "\(id).curve")
-        try write(output, count: 8 * (full ? width * height : points), name: "\(id).rgba16f")
+        return [("\(id).curve", try bytes(curve, count: 16 + 48 * points)),
+                ("\(id).rgba16f", try bytes(output, count: 8 * (full ? width * height : points)))]
     }
 
     func readings(_ patches: [GradePatch]) -> [[String: Any]] {
@@ -323,10 +321,15 @@ final class GradeController: UIViewController, @preconcurrency CAMetalDisplayLin
             row["output"] = "\(id).rgba16f"
             row["patches"] = ticket.patches.map(\.fields)
             row["readings"] = meter.readings(ticket.patches)
+            let files = try meter.files(id: id)
             nextSample += 1
             Task { [weak self, directory] in
                 do {
-                    try await Task.detached(priority: .utility) { try meter.save(in: directory, id: id) }.value
+                    try await Task.detached(priority: .utility) {
+                        for file in files {
+                            try file.bytes.write(to: directory.appendingPathComponent(file.name), options: .atomic)
+                        }
+                    }.value
                     guard let self, !self.closed else { return }
                     try self.append(row)
                     self.saving = false

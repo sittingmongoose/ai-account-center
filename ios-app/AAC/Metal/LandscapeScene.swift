@@ -184,22 +184,15 @@ final class LandscapeScene {
     private(set) var pages: LandscapePages?
     private let context: JSContext
     private let world: JSValue
-    private let kernel: DrawingKernel?
+    private let kernel = DrawingKernel()
     let data: LandscapeData
 
-    init(device: any MTLDevice, pipelines: LandscapePipelines, resources: URL,
-         enablePacketKernel: Bool = ProcessInfo.processInfo.environment["LANDSCAPE_PACKED"] != "0") throws {
+    init(device: any MTLDevice, pipelines: LandscapePipelines, resources: URL) throws {
         guard let context = JSContext() else { throw LandscapeFailure.unavailable }
         self.context = context
         let data = try LandscapeData(device: device, pipelines: pipelines, resources: resources)
         self.data = data
-        if enablePacketKernel && aac_abi_version() == 2 {
-            let nativeKernel = DrawingKernel()
-            nativeKernel.install(in: context)
-            kernel = nativeKernel
-        } else {
-            kernel = nil
-        }
+        kernel.install(in: context)
         let clock: @convention(block) (Int32) -> Void = { [cost] edge in cost.mark(edge) }
         context.setObject(clock, forKeyedSubscript: "__aacClock" as NSString)
         MetalTypography.install(in: context)
@@ -325,14 +318,14 @@ final class LandscapeScene {
     }
 
     func takeDirectPacket(from commands: JSValue) -> (any MTLBuffer, Int)? {
-        kernel?.takeDirect(from: commands)
+        kernel.takeDirect(from: commands)
     }
 
     func frame(_ input: LandscapeFrame, jitter: SIMD2<Float>, slot: Int,
                target: LandscapeSlot? = nil, frameID: Int = 0) throws -> JSValue {
         data.slot = slot
-        kernel?.beginDirect(slot: target, in: context)
-        defer { kernel?.clearDirect() }
+        kernel.beginDirect(slot: target, in: context)
+        defer { kernel.clearDirect() }
         let result = try call("frame", [
             input.width, input.height, input.outputWidth, input.outputHeight, input.quality,
             jitter.x, jitter.y, input.progress, input.time, input.effects, input.delta, input.now, input.tracking, frameID

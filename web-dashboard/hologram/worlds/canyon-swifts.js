@@ -115,9 +115,8 @@ const fragmentShader=`
   }
 `;
 
-let surfaceNormals, surfacePose, flightBuilder;
-export function installFlightNormals(compute,pose,build){
-  flightBuilder=build;
+let surfaceNormals, surfacePose;
+export function installFlightNormals(compute,pose){
   surfacePose=pose;
   surfaceNormals=compute;
 }
@@ -246,8 +245,6 @@ export function flock(THREE,kit) {
     frames[o+18]=tailPivot;
   }
   const faceNormals=flightNormals(THREE,geometry);
-  const applyFlight=flightBuilder?.(bind,geometry.index.array,fields,count);
-  const normal=geometry.attributes.normal;
   function add(name,material){
     const mesh=new THREE.Mesh(geometry,material);
     mesh.name=name;
@@ -265,7 +262,7 @@ export function flock(THREE,kit) {
   shadows.renderOrder=layers.held;
   shadows.matrixAutoUpdate=false;
   shadows.matrix.set(1,.86/.46,0,0, 0,.0001,0,-.019, 0,.55/.46,1,0, 0,0,0,1);
-  const posArr=position.array, normArr=normal.array;
+  const posArr=position.array;
   const flutterSpan=.97-.01;
   kit.tick(t=>{
     for(let i=0;i<count;i++){
@@ -292,11 +289,6 @@ export function flock(THREE,kit) {
       const fan=.89+.21*side*side+.119*cos(a*6+i);
       const bend=.101-.097*cos(beat-.91),tilt=.075*flutter*sin(beat-.13)+.103*sin(3*a+i);
       skeleton(frames,i*fields,x,y,z,forward,side,up,lean,c,s,cw,sw,flutter*bend,fan,tilt);
-    }
-    if(applyFlight?.(frames,posArr,normArr)){
-      position.needsUpdate=true;
-      normal.needsUpdate=true;
-      return;
     }
     transform(bind,frames,fields,posArr);
     position.needsUpdate=true;

@@ -27,8 +27,7 @@ final class LandscapeTests: XCTestCase {
         sample.launchEnvironment["LANDSCAPE_PROBE"] = settings["LANDSCAPE_PROBE"] ?? "0"
         for key in ["LANDSCAPE_MIX", "LANDSCAPE_AUDIO_RATE", "LANDSCAPE_AUDIO_BUFFER_MS",
                     "LANDSCAPE_AUDIO", "LANDSCAPE_AUDIO_MIX", "LANDSCAPE_AUDIO_TRACE", "LANDSCAPE_AUDIO_HINT",
-                    "LANDSCAPE_PCM_MB", "LANDSCAPE_RELEASE_AT", "LANDSCAPE_REUSE", "LANDSCAPE_BRIGHTNESS",
-                    "LANDSCAPE_ROUTE", "LANDSCAPE_VISION", "LANDSCAPE_PROCESS_COUNTERS",
+                    "LANDSCAPE_BRIGHTNESS", "LANDSCAPE_VISION", "LANDSCAPE_PROCESS_COUNTERS",
                     "LANDSCAPE_LEAN", "LANDSCAPE_LEAN_CLOCK", "LANDSCAPE_SENSOR", "LANDSCAPE_ARMS"] {
             sample.launchEnvironment[key] = settings[key]
         }

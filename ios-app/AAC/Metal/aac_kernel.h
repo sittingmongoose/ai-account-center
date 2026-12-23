@@ -4,7 +4,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-uint32_t aac_abi_version(void);
 void aac_struct_sizes(uint32_t *out);
 void *aac_create(void);
 void aac_destroy(void *state);

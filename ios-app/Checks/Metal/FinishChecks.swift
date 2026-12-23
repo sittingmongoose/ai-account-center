@@ -369,27 +369,22 @@ struct FinishChecks {
             let deep = depth(width, width, Array(repeating: 0.98, count: count))
             let seen = color(width, width)
             let whole = [Region(0, Int32(width), Int32(width), Int32(width))]
-            defer { finish.experiment = 0 }
             for quality in [1, 0.6] as [Float] {
                 let divisor = MetalFinish.needsDepth(effects: true, quality: quality) ? 3 : 4
-                for trial in [0, 2] {
-                    finish.experiment = trial
-                    let spills = try (0..<36).map { place -> Float in
-                        let left = 168 + place % 6 * divisor, top = 168 + place / 6 * divisor, lamp = 2 * divisor
-                        func covers(_ i: Int) -> Bool {
-                            (left..<(left + lamp)).contains(i % width) && (top..<(top + lamp)).contains(i / width)
-                        }
-                        let picture = color(width, width, (0..<count).map { covers($0) ? Pixel(5, 2, 1, 1) : opaqueBlack })
-                        begin()
-                        try render(picture, deep, seen, whole, limit: 3, quality: quality)
-                        submit()
-                        precondition(finish.trialUsed == trial)
-                        return read(seen).enumerated().reduce(Float(0)) { covers($1.offset) ? $0 : $0 + Float($1.element.x) }
+                let spills = try (0..<36).map { place -> Float in
+                    let left = 168 + place % 6 * divisor, top = 168 + place / 6 * divisor, lamp = 2 * divisor
+                    func covers(_ i: Int) -> Bool {
+                        (left..<(left + lamp)).contains(i % width) && (top..<(top + lamp)).contains(i / width)
                     }
-                    let least = spills.min()!, most = spills.max()!
-                    print("A small lamp spills between \(least) and \(most) as it crosses one wide-glow pixel, trial \(trial) quality \(quality)")
-                    precondition(least > 0 && most < least * 1.1, "a small lamp's glow pulses \(most / least) times as it moves")
+                    let picture = color(width, width, (0..<count).map { covers($0) ? Pixel(5, 2, 1, 1) : opaqueBlack })
+                    begin()
+                    try render(picture, deep, seen, whole, limit: 3, quality: quality)
+                    submit()
+                    return read(seen).enumerated().reduce(Float(0)) { covers($1.offset) ? $0 : $0 + Float($1.element.x) }
                 }
+                let least = spills.min()!, most = spills.max()!
+                print("A small lamp spills between \(least) and \(most) as it crosses one wide-glow pixel, quality \(quality)")
+                precondition(least > 0 && most < least * 1.1, "a small lamp's glow pulses \(most / least) times as it moves")
             }
         }
 
@@ -593,13 +588,11 @@ struct FinishChecks {
             ]
             precondition(abs(poses[0].columns[1] - poses[0].columns[0]) > 30 && abs(poses[1].columns[1] - poses[1].columns[0]) < 0.01)
             let dark = color(width, 2 * rows, Array(repeating: opaqueBlack, count: count))
-            let modes: [(effects: Bool, defocus: Float, quality: Float, experiment: Int, dissolve: Bool)] = [
-                (true, 0, 1, 0, false), (true, 0, 0.6, 0, false), (true, 0, 1, 2, false), (false, 1, 1, 0, false), (false, 0, 1, 0, true)
+            let modes: [(effects: Bool, defocus: Float, quality: Float, dissolve: Bool)] = [
+                (true, 0, 1, false), (true, 0, 0.6, false), (false, 1, 1, false), (false, 0, 1, true)
             ]
             for pose in poses {
                 for mode in modes {
-                    finish.experiment = mode.experiment
-                    defer { finish.experiment = 0 }
                     for pane in 0..<2 {
                         func lit(_ owner: Int) -> any MTLTexture {
                             color(width, 2 * rows, (0..<count).map { i in
@@ -1088,20 +1081,6 @@ struct FinishChecks {
             }
         }
         print("Uncovered and partly covered finish pixels show the plan background at alpha 1 in light and dark; covered pixels ignore it")
-        finish.experiment = 1
-        precondition(finish.experiment == 0)
-        begin()
-        try render(solid, flat, target, full)
-        submit()
-        precondition(finish.trialUsed == 0)
-        finish.experiment = 3
-        precondition(finish.experiment == 2)
-        begin()
-        try render(solid, flat, target, full)
-        submit()
-        precondition(finish.trialUsed == 2)
-        finish.experiment = 0
-        print("LANDSCAPE_GLOW bit 1 is retired: experiment keeps only the reduce trial, which still records trialUsed 2")
         do {
             let rows = 160, count = 192 * 2 * rows
             let banded = color(192, 2 * rows, (0..<count).map { i in
@@ -1115,42 +1094,28 @@ struct FinishChecks {
             let deep = depth(192, 2 * rows, Array(repeating: 0.98, count: count))
             let tall = color(192, 2 * rows)
             let stacked = [Region(0, Int32(rows), 192, Int32(rows)), Region(Int32(rows), Int32(rows), 192, Int32(rows))]
-            defer { finish.experiment = 0 }
             for quality in [1, 0.6] as [Float] {
-                let shown = try [0, 2].map { trial in
-                    try [false, true].map { joined -> [Pixel] in
-                        finish.experiment = trial
-                        begin()
-                        try render(banded, deep, tall, stacked, quality: quality, joined: joined)
-                        submit()
-                        precondition(finish.trialUsed == trial)
-                        return read(tall)
-                    }
+                let shown = try [false, true].map { joined -> [Pixel] in
+                    begin()
+                    try render(banded, deep, tall, stacked, quality: quality, joined: joined)
+                    submit()
+                    return read(tall)
                 }
                 let divisor = MetalFinish.needsDepth(effects: true, quality: quality) ? 3 : 4
                 let reach = glowReach * divisor, visible = visibleGlowReach * divisor
                 let far = Array(0..<((rows - reach) * 192)) + Array(((rows + reach) * 192)..<count)
                 let faint = Array(0..<((rows - visible) * 192)) + Array(((rows + visible) * 192)..<count)
-                for i in shown[1][1].indices {
-                    for channel in 0..<4 {
-                        precondition(abs(Float(shown[1][1][i][channel]) - Float(shown[0][1][i][channel])) < 0.005,
-                                     "reduce \(shown[1][1][i]) spread \(shown[0][1][i]) at \(i / 192) \(i % 192) quality \(quality)")
-                    }
+                for column in [0, 96, 191] {
+                    let i = (rows - 1) * 192 + column
+                    precondition(Float(shown[1][i].x) > Float(shown[0][i].x) + 0.15,
+                                 "gain \(shown[1][i]) apart \(shown[0][i]) column \(column) quality \(quality)")
                 }
-                for (trial, images) in zip([0, 2], shown) {
-                    for column in [0, 96, 191] {
-                        let i = (rows - 1) * 192 + column
-                        precondition(Float(images[1][i].x) > Float(images[0][i].x) + 0.15,
-                                     "gain \(images[1][i]) apart \(images[0][i]) column \(column) trial \(trial) quality \(quality)")
-                    }
-                    precondition(far.allSatisfy { images[1][$0] == images[0][$0] }, "far field trial \(trial) quality \(quality)")
-                    precondition(faint.allSatisfy { abs(Float(images[1][$0].x) - Float(images[0][$0].x)) < 0.001 },
-                                 "faint field trial \(trial) quality \(quality)")
-                }
+                precondition(far.allSatisfy { shown[1][$0] == shown[0][$0] }, "far field quality \(quality)")
+                precondition(faint.allSatisfy { abs(Float(shown[1][$0].x) - Float(shown[0][$0].x)) < 0.001 },
+                             "faint field quality \(quality)")
             }
         }
-        print("A joined fold's reduce trial matches the full glare spread, carries glare across the crease",
-              "and equals independent panes bit for bit beyond the crease reach")
+        print("A joined fold carries glare across the crease and equals independent panes bit for bit beyond the crease reach")
 
         do {
             let width = 384, rows = 96, count = width * 2 * rows
@@ -1207,33 +1172,6 @@ struct FinishChecks {
                                  "veil crossing \(shared.center) own \(anchor.center) unmapped \(unmapped) pane \(pane) dissolve \(dissolve)")
                 }
             }
-
-            defer { finish.experiment = 0 }
-            let bumps = color(width, 2 * rows, (0..<count).map { i in
-                let row = i / width, column = Float(i % width) + 0.5
-                let offset = (column - columns[row < rows ? 0 : 1]) / 16
-                let level = Float16(8 * exp(-offset * offset))
-                return Pixel(level, level * 0.8, level * 0.6, 1)
-            })
-            var worst: Float = 0
-            for quality in [1, 0.6] as [Float] {
-                let shown = try [0, 2].map { trial -> [Pixel] in
-                    finish.experiment = trial
-                    begin()
-                    try render(bumps, deep, screen, regions, quality: quality, bend: lean.bend, joined: true)
-                    submit()
-                    precondition(finish.trialUsed == trial)
-                    return read(screen)
-                }
-                for i in shown[1].indices {
-                    for channel in 0..<3 {
-                        let gap = abs(Float(shown[1][i][channel]) - Float(shown[0][i][channel]))
-                        worst = max(worst, gap)
-                        precondition(gap < 0.01, "lean reduce \(shown[1][i]) spread \(shown[0][i]) at \(i / width) \(i % width) quality \(quality)")
-                    }
-                }
-            }
-            print("A joined fold seen from a leaning eye: its reduce trial matches the full glare spread within \(worst)")
         }
         print("A joined fold's first defocus field takes the other pane's edge row at its own column for the same crease point,",
               "also from a dissolving old picture")

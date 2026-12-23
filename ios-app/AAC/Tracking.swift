@@ -70,7 +70,11 @@ struct DisplayCadence {
 enum FaceCaptureRate: Int {
     case matched = 30
     case live = 60
+    #if LANDSCAPE_LAB
     static let configured = preferred(ProcessInfo.processInfo.environment["LANDSCAPE_SENSOR"])
+    #else
+    static let configured = Self.matched
+    #endif
 
     static func preferred(_ value: String?) -> Self { requested(value) ?? .matched }
 
@@ -85,6 +89,7 @@ enum FaceCaptureRate: Int {
     }
 }
 
+#if LANDSCAPE_LAB
 enum FaceCaptureSize {
     static let configured = requested(ProcessInfo.processInfo.environment["LANDSCAPE_SENSOR_SIZE"])
 
@@ -93,6 +98,7 @@ enum FaceCaptureSize {
         return sides.count == 2 && sides.allSatisfy { $0 > 0 } ? CGSize(width: sides[0], height: sides[1]) : nil
     }
 }
+#endif
 
 struct CaptureCadence {
     private var previous: TimeInterval?

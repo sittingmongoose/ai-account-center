@@ -349,10 +349,6 @@ static float2 finishMap(float2 across, float width, texture2d<half> own, texture
     return float2(across.x * others / float(own.get_width()), across.y / width * others);
 }
 
-static float2 finishBack(float2 map) {
-    return float2(1.0f / map.x, -map.y / map.x);
-}
-
 template <bool joined>
 static half4 finishTexel(texture2d<half> image, texture2d<half> other, float side, float2 map, float2 p) {
     return joined ? finishShared(image, other, p, side, map) : image.sample(finishPixels, p);
@@ -441,74 +437,6 @@ kernel void finishSpreadJoined(texture2d<half> image [[texture(0)]],
     if (finishReaches(image, params.seamSide, scale, gid)) glow = finishCarry<true>(image, other, params.seamSide, map, scale, p);
     target.write(glow, gid);
 }
-
-template <bool joined>
-kernel void finishJointed(texture2d<half> source [[texture(0)]],
-                          texture2d<half, access::write> local [[texture(2)]],
-                          texture2d<half, access::write> air [[texture(4)]],
-                          texture2d<half> other [[texture(6)]],
-                          constant FinishParameters &params [[buffer(0)]],
-                          uint2 tile [[threadgroup_position_in_grid]],
-                          uint2 lane [[thread_position_in_threadgroup]],
-                          uint id [[thread_index_in_threadgroup]]) {
-    threadgroup half4 medium[56 * 32];
-    uint2 footprint = uint2(16, 8);
-    uint2 start = tile * footprint;
-    uint2 stop = start + footprint;
-    uint2 size = uint2(local.get_width(), local.get_height());
-    uint2 outer = uint2(air.get_width(), air.get_height());
-    float2 firstScale = float2(source.get_width(), source.get_height()) / float2(size);
-    float2 scale = float2(size) / float2(outer);
-    int2 first = int2(start * size / outer);
-    int2 last = int2(min(stop, outer) * size / outer);
-    int2 origin = first - 3;
-    uint2 extent = uint2(last - first + 7);
-    float2 map = joined ? finishMap(params.across, params.inputSize.x, source, other) : float2(1.0f, 0.0f);
-    for (uint k = id; k < extent.x * extent.y; k += 128) {
-        uint2 pos = uint2(k % extent.x, k / extent.x);
-        int2 coord = int2(pos) + origin;
-        uint2 point = uint2(clamp(coord, int2(0), int2(size) - 1));
-        float2 p = (float2(point) + 0.5f) * firstScale;
-        half4 value = finishCarry<false>(source, other, 0.0f, map, firstScale, p);
-        if (joined) {
-            float side = params.seamSide;
-            int rows = int(size.y), others = int(other.get_height() + 1) / 2;
-            int beyond = side > 0.0f ? coord.y - rows : side < 0.0f ? -1 - coord.y : -1;
-            if (beyond >= 0) {
-                float2 otherScale = float2(other.get_width(), other.get_height()) / float2(size.x, others);
-                float row = float(clamp(side > 0.0f ? beyond : others - 1 - beyond, 0, others - 1));
-                float2 center = float2(p.x * map.x + map.y, (row + 0.5f) * otherScale.y);
-                value = finishCarry<true>(other, source, -side, finishBack(map), otherScale, center);
-            } else if (finishReaches(source, side, firstScale, point)) {
-                value = finishCarry<true>(source, other, side, map, firstScale, p);
-            }
-        }
-        medium[pos.y * 56 + pos.x] = value;
-        if (all(coord >= first) && all(coord < last)) local.write(value, point);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    uint2 gid = start + lane;
-    if (any(gid >= outer)) return;
-    float2 p = (float2(gid) + 0.5f) * scale;
-    float2 breadth = ceil(scale);
-    int2 low = int2(floor(p - breadth - 0.5f)) + 1;
-    int2 high = int2(ceil(p + breadth - 0.5f)) - 1;
-    float4 glow = 0.0f;
-    for (int y = low.y; y <= high.y; y++) {
-        for (int x = low.x; x <= high.x; x++) {
-            float2 share = finishBell<finishTent>((float2(x, y) + 0.5f - p) / breadth) / breadth;
-            glow += float4(medium[(y - origin.y) * 56 + x - origin.x]) * (share.x * share.y);
-        }
-    }
-    air.write(half4(glow), gid);
-}
-
-template [[host_name("finishJoint")]] kernel void finishJointed<false>(
-    texture2d<half>, texture2d<half, access::write>, texture2d<half, access::write>, texture2d<half>,
-    constant FinishParameters &, uint2, uint2, uint);
-template [[host_name("finishJointJoined")]] kernel void finishJointed<true>(
-    texture2d<half>, texture2d<half, access::write>, texture2d<half, access::write>, texture2d<half>,
-    constant FinishParameters &, uint2, uint2, uint);
 
 template <bool joined>
 kernel void finishBlooming(texture2d<half> local [[texture(0)]],

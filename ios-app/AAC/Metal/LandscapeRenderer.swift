@@ -26,8 +26,6 @@ final class LandscapeRenderer {
     private var historyPrograms = [Int: [String]]()
     private let sampled = ProcessInfo.processInfo.environment["LANDSCAPE_TIMESTAMPS"] == "1"
     private var counter = 0
-    private let glowStudy = Int(ProcessInfo.processInfo.environment["LANDSCAPE_GLOW"] ?? "0") ?? 0
-    private let batchSize = max(1, Int(ProcessInfo.processInfo.environment["LANDSCAPE_BATCH"] ?? "1") ?? 1)
     private var recorded = [Int: (any MTL4CounterHeap, Double, Float)]()
     private func gate(_ slot: Int, _ device: any MTLDevice, _ began: Double, _ quality: Float) -> (any MTL4CounterHeap)? {
         guard sampled else { return nil }
@@ -49,7 +47,7 @@ final class LandscapeRenderer {
             }
         }
         counter += 1
-        guard diagnostic || glowStudy != 0 || counter % 13 == 5 else { return nil }
+        guard diagnostic || counter % 13 == 5 else { return nil }
         let descriptor = MTL4CounterHeapDescriptor()
         descriptor.count = size
         descriptor.type = .timestamp
@@ -433,11 +431,6 @@ final class LandscapeRenderer {
             if let timestamps { command.writeTimestamp(counterHeap: timestamps, index: 3) }
             let reconstruction: LandscapeResolve = history ? .temporal : enhanced != nil ? .spatial : .native
             if drawable == nil { residency.addAllocation(texture) }
-            #if LANDSCAPE_LAB
-            let sample = max(0, counter - 1) / batchSize
-            let alternate = !(sample & 7).nonzeroBitCount.isMultiple(of: 2)
-            finish.experiment = glowStudy < 0 ? -glowStudy : alternate ? glowStudy : 0
-            #endif
             finish.backdrop = input.backdrop
             try finish.encode(commandBuffer: command, residency: residency, slot: flight.slot,
                               source: surface.color, depth: surface.depth(preserving: preserveDepth), regions: input.regions,
@@ -453,11 +446,6 @@ final class LandscapeRenderer {
                 flight.keep(surface)
             }
             if let timestamps { command.writeTimestamp(counterHeap: timestamps, index: 4) }
-            #if LANDSCAPE_LAB
-            if glowStudy != 0 {
-                historyPrograms[flight.slot] = [String(counter), String(finish.experiment), String(finish.trialUsed)]
-            }
-            #endif
             flight.keep(frame)
             flight.keep(scene.data)
             flight.keep(mirrorSampler)
