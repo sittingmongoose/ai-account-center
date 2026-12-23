@@ -650,6 +650,41 @@ mod tests {
     }
 
     #[test]
+    fn a_part_of_a_session_is_found_between_the_requests_of_others_and_one_with_a_hole_is_not() {
+        let told = |computer: &str, counted: [usize; 2]| {
+            let mut requests = vec![
+                request("first", 1, 1_000),
+                request("second", 2, 5_003),
+                request("first", 3, 2_345),
+                request("second", 4, 811),
+                request("first", 5, 70_001),
+            ];
+            for request in &mut requests {
+                request.place.computer = computer.into();
+            }
+            let mut before: BTreeMap<Place, Amount> = BTreeMap::new();
+            for request in &requests {
+                before
+                    .entry(request.place.clone())
+                    .or_default()
+                    .add(request.amount);
+            }
+            let again = counted.map(|at| &requests[at]);
+            before.insert(place("copy"), Group::sum(again));
+            let mut group = Group {
+                before,
+                requests,
+                nano_per_token: [3.0, 15.0, 0.0, 0.0],
+            };
+            group.explain(&mut BTreeMap::new())[&place("copy")].parts[0].0
+        };
+        assert_eq!(told("one", [0, 2]), Cause::Copied);
+        assert_eq!(told("two", [0, 2]), Cause::OtherComputer);
+        assert_eq!(told("one", [0, 4]), Cause::NoRecord);
+        assert_eq!(told("two", [0, 4]), Cause::NoRecord);
+    }
+
+    #[test]
     fn a_session_counted_twice_is_named_and_one_counted_once_has_no_cause() {
         let all = Group::sum(&three());
         let mut twice = all;
