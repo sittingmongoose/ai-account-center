@@ -55,7 +55,9 @@ final class Dashboard: NSObject, ObservableObject {
     @Published var window: DashboardWindow?
     @Published private(set) var loading = true
     @Published private(set) var failure: String?
-    @Published private(set) var cameraOn = false
+    @Published private(set) var cameraOn = false {
+        didSet { if cameraOn != oldValue { UIApplication.shared.isIdleTimerDisabled = cameraOn } }
+    }
     @Published private(set) var sceneCovers = false
     @Published private(set) var layout = PageLayout.awaited
 

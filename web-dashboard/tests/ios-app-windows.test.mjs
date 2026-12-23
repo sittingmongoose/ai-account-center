@@ -43,3 +43,13 @@ test('the reason the app gives for a refused address stays on the screen', () =>
   assert.match(body('func webView(_ webView: WKWebView, didStartProvisionalNavigation'), /failure = nil/);
   assert.match(body('func reload()'), /failure = nil/);
 });
+
+test('the screen stays awake exactly as long as the camera steers the scene', () => {
+  const awake = lines(dashboard).filter(line => line.includes('isIdleTimerDisabled'));
+  assert.match(dashboard, /@Published private\(set\) var cameraOn = false \{\n +didSet \{/, 'nothing keeps the screen awake');
+  assert.deepEqual(awake, ['didSet { if cameraOn != oldValue { UIApplication.shared.isIdleTimerDisabled = cameraOn } }'],
+    'a file window that closes lets the screen sleep while the page tracks');
+  assert.deepEqual(lines(dashboard).filter(line => /\bcameraOn = (true|false)$/.test(line)), ['cameraOn = false', 'cameraOn = true']);
+  assert.match(body('private func startIfReady('), /cameraOn = true/);
+  assert.match(body('private func end('), /cameraOn = false/);
+});
