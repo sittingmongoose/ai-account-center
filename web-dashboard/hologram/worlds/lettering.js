@@ -2,10 +2,15 @@ import { Vector3 } from 'three';
 
 const breaks = / · | |(?=@)|(?<=[._-])(?=\p{L})/gu;
 const tooLong = 1e4, anotherRow = 1e2;
+function parting(mark, before, after) {
+  if (mark === ' · ') return 0;
+  if (mark) return /\d$/u.test(before) || /^\d/u.test(after) ? anotherRow / 5 : .3;
+  return /\d[._-]$/u.test(before) ? anotherRow * 1.5 : .3;
+}
 
 export function wrapped(words, room) {
   if (words.length <= room) return words;
-  const stops = [...words.matchAll(breaks)].map(({ index, 0: mark }) => ({ end: index, next: index + mark.length, price: mark === ' · ' ? 0 : .3 }));
+  const stops = [...words.matchAll(breaks)].map(({ index, 0: mark }) => ({ end: index, next: index + mark.length, price: parting(mark, words.slice(0, index), words.slice(index + mark.length)) }));
   const best = [{ price: 0, next: 0, rows: [] }];
   for (const { end, next, price } of [...stops, { end: words.length, next: words.length, price: 0 }]) {
     best.push(best.reduce((least, before) => {
@@ -19,8 +24,15 @@ export function wrapped(words, room) {
 
 export const rowsOf = words => words.split('\n').length;
 export const letterWidth = .56;
-export const lettersOf = (words, width, height, size) =>
-  Math.min(size * height / rowsOf(words), ...words.split('\n').map(row => width / (letterWidth * row.length)));
+const advances = [[/[MW]/u, 1.01], [/[mw@]/u, .9], [/[\p{Lu}%]/u, .72], [/[iljtfr]/u, .36], [/[\s.,:;·'|]/u, .28]];
+const advance = letter => advances.find(([kind]) => kind.test(letter))?.[1] ?? .6;
+const inkWidth = row => Array.from(row).reduce((sum, letter) => sum + advance(letter), 0);
+const widestRow = words => Math.max(advance(''), ...words.split('\n').map(inkWidth));
+const margins = { bare: 4 / 144, shadow: 12 / 144 };
+export function lettersOf(words, width, height, size, look = 'bare') {
+  const row = height / rowsOf(words);
+  return Math.min(size * row, (width - margins[look] * row) / widestRow(words));
+}
 
 const smallest = { wide: 9, closeup: 11 }, farEdge = 1.01;
 const spot = new Vector3(), size = new Vector3();

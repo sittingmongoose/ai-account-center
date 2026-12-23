@@ -20,7 +20,7 @@ import { streetProjection } from './city-depth.js';
 import { scenicDepth } from './scenic-depth.js';
 import { reflections } from './mirror.js';
 
-const rowRoom=17, nameSize=.83, limitSize=.82;
+const rowRoom=17, nameSize=.83, limitSize=.82, amountSize=.86, resting=.846;
 
 export function towerNames(items,title='') {
   const told=words=>title.toLowerCase().startsWith(words.toLowerCase());
@@ -55,18 +55,20 @@ function placard(kit, building, item, label, centered, signs) {
   const name = wrapped(label.name,rowRoom), limit = wrapped(label.window,rowRoom);
   const nameHeight = 2.3*rowsOf(name), limitHeight = label.window ? 2.1*rowsOf(limit) : 0;
   const added = nameHeight-2.3+(label.window ? limitHeight-2.1 : 0), plate = (label.window ? 9.05 : 7.05)+added;
-  const letters = Math.min(lettersOf(name,15.6,nameHeight,nameSize),label.window ? lettersOf(limit,15.6,limitHeight,limitSize) : Infinity);
+  const reading = readingText(item.text,item);
+  const letters = Math.min(lettersOf(name,15.6,nameHeight,nameSize,'shadow'),resting*lettersOf(reading,14,4.4,amountSize,'shadow'),
+    label.window ? lettersOf(limit,15.6,limitHeight,limitSize,'shadow') : Infinity);
   const legend = kit.label(name,15.6,nameHeight,{size:nameSize,weight:660,shadow:true,fit:true});
   if (label.window) {
     const duration = kit.label(limit,15.6,limitHeight,{size:limitSize,weight:630,color:'#c3e2ff',shadow:true,fit:true});
     duration.position.y = .64+limitHeight/2;
     group.add(duration);
   }
-  const amount = kit.label(readingText(item.text,item),14,4.4,{size:.86,weight:680,shadow:true,fit:true});
-  amount.scale.setScalar(active ? 1 : .846);
+  const amount = kit.label(reading,14,4.4,{size:amountSize,weight:680,shadow:true,fit:true});
+  amount.scale.setScalar(active ? 1 : resting);
   kit.onSelection?.(id=>{
     active = id === item.id;
-    amount.scale.setScalar(active ? 1 : .846);
+    amount.scale.setScalar(active ? 1 : resting);
   });
   legend.position.y = (label.window ? .68+limitHeight : .71)+nameHeight/2;
   amount.position.y = -1.36;

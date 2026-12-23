@@ -19,8 +19,10 @@ const nearby = [
   [{ ...weekly, id: 'two-accounts', items: weekly.items.slice(0, 2) }, 1],
 ];
 
+const wide = { ...weekly, id: 'wide-letters', items: weekly.items.slice(0, 3).map((item, i) => ({ ...item, text: ['18,204 of 20,000 credits', '$1,245,310.88', '97%'][i], owner: ['WAREHOUSE.WORKSHOP', 'studio.main.box', 'MMWMMWMMW'][i] })) };
+
 const worlds = {
-  'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1]],
+  'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1]],
   farm: nearby,
 };
 
@@ -80,6 +82,8 @@ test('long words wrap into the fewest rows, at a separator first, and lose no le
   assert.equal(wrapped('unbreakableaccountname', 17), 'unbreakableaccountname');
   assert.equal(wrapped('$1,234,567.89', 12), '$1,234,567.89');
   assert.equal(wrapped('Partial $1,234,567.89', 12), 'Partial\n$1,234,567.89');
+  assert.equal(wrapped('Account 4 · 5-hour limit resets', 14), 'Account 4\n5-hour limit\nresets');
+  assert.equal(wrapped('Today · Tue, Dec 22 · 10:41 PM', 17), 'Today · Tue,\nDec 22 · 10:41 PM');
   const long = 'Antigravity · Claude and GPT models · 5-hour';
   assert.equal(rowsOf(wrapped(long, 17)), 3);
   assert.equal(wrapped(long, 17).replace(/[\s·]/gu, ''), long.replace(/[\s·]/gu, ''));

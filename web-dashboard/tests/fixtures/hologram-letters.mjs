@@ -5,7 +5,7 @@ import { controlsHidden, laptop, phone } from './hologram-flights.mjs';
 import { caption } from '../../hologram/inscription.js';
 import { defaults } from '../../hologram/projection.js';
 
-const advance = ch => /[MW]/u.test(ch) ? .87 : /[.,:·' ]/u.test(ch) ? .28 : /\p{L}/u.test(ch) ? .56 : .62;
+const advance = ch => /[MW]/u.test(ch) ? .99 : /[mw@]/u.test(ch) ? .88 : /[\p{Lu}%]/u.test(ch) ? .7 : /[iljtfr]/u.test(ch) ? .34 : /[.,:·' ]/u.test(ch) ? .26 : .59;
 
 export function proportionalInk(t) {
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
