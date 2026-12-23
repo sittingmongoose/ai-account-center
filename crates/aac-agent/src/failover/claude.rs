@@ -507,15 +507,14 @@ pub(crate) fn unreadable_desktop_profiles(home: &Path, ccs: &Path) -> Vec<(Strin
 }
 
 #[cfg(test)]
+pub(crate) type TestDesktopDecrypt =
+    fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
+
+#[cfg(test)]
 pub(crate) fn unreadable_desktop_profiles_with(
     home: &Path,
     ccs: &Path,
-    decrypt: fn(
-        &Path,
-    ) -> Result<
-        (String, serde_json::Map<String, Value>),
-        crate::claude_usage::Unavailable,
-    >,
+    decrypt: TestDesktopDecrypt,
 ) -> Vec<(String, String)> {
     let mut ids = proof::scope_opt(|| desktop_candidates_with(home, ccs, None, decrypt).unreadable)
         .unwrap_or_default();
