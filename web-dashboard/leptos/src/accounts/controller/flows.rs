@@ -1879,6 +1879,7 @@ impl Controller {
                             "busy": false,
                             "host": Value::Null,
                             "candidates": [],
+                            "partialHosts": [],
                             "error": Value::Null,
                         }),
                     );
@@ -1934,6 +1935,7 @@ impl Controller {
                             "busy": false,
                             "host": host,
                             "candidates": candidates,
+                            "partialHosts": partial_hosts,
                             "identity": identity,
                             "email": email,
                             "plan": plan,
@@ -1968,6 +1970,9 @@ impl Controller {
                     json!({
                         "step": "empty",
                         "busy": false,
+                        "host": Value::Null,
+                        "candidates": [],
+                        "partialHosts": [],
                         "error": { "title": refusal.title, "body": refusal.body },
                     }),
                 )

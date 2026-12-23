@@ -1101,19 +1101,19 @@ fn codex_pin_rollback_failed_copy_follows_the_servers_rollback_state() {
     for (state, expected) in [
         (
             "unpinned",
-            "The change failed and the pin was rolled back, but codex-profiles.yaml could not be restored. Reload to check the Codex accounts.",
+            "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
         ),
         (
             "stillPinned",
-            "The change failed and the account remains pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts.",
+            "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
         ),
         (
             "restored",
-            "The change failed and the account stayed pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts.",
+            "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
         ),
         (
             "unknown",
-            "The change failed and logins-step3.json could not be checked afterwards. Reload to check the Codex accounts.",
+            "The change failed and AAC could not check whether the account is pinned. Reload to check the Codex accounts.",
         ),
         (
             "",
@@ -1158,4 +1158,113 @@ fn codex_pin_rollback_failed_copy_follows_the_servers_rollback_state() {
         assert_eq!(error["title"], json!("Saved partially"), "state={state}");
         assert_eq!(error["body"], json!(expected), "state={state}");
     }
+}
+
+#[test]
+fn codex_remove_rollback_failed_copy_follows_the_servers_rollback_state() {
+    for (state, expected) in [
+        (
+            "unpinned",
+            "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
+        ),
+        (
+            "restored",
+            "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
+        ),
+        (
+            "unknown",
+            "The change failed and AAC could not check whether the account is pinned. Reload to check the Codex accounts.",
+        ),
+        (
+            "",
+            "The profile list could not be restored after the change failed. Reload to check the Codex accounts.",
+        ),
+    ] {
+        let mut payload = json!({ "code": "rollback_failed" });
+        if !state.is_empty() {
+            payload["rollbackState"] = json!(state);
+        }
+        let mut server = Server::new(vec![(
+            "POST /api/accounts/codex%3Aother/remove",
+            vec![
+                Answer::Ok(json!({ "confirmation": { "token": "t-1", "effects": ["data"] } })),
+                Answer::Refused {
+                    status: 500,
+                    payload,
+                },
+            ],
+        )]);
+        let mut ctl = controller(dashboard(
+            json!([{ "id": "codex:other", "provider": "codex", "label": "Other" }]),
+            json!({}),
+        ));
+        act(&mut ctl, &mut server, "remove", "codex:other");
+        assert_eq!(ctl.state.lines["codex:other"]["kind"], json!("confirm"));
+        act(&mut ctl, &mut server, "remove-commit", "codex:other");
+        assert!(ctl.state.lines.get("codex:other").is_none());
+        assert_eq!(server.last_toast().1, "Saved partially", "state={state}");
+        assert_eq!(server.last_toast().2, expected, "state={state}");
+    }
+}
+
+#[test]
+fn a_failed_codex_pin_refresh_clears_earlier_partial_hosts() {
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/codex-candidates",
+        vec![
+            Answer::Ok(json!({
+                "step3": true,
+                "host": "ubuntu",
+                "candidates": [],
+                "partialHosts": ["Nas lab"]
+            })),
+            Answer::Refused {
+                status: 502,
+                payload: json!({
+                    "code": "inventory_failed",
+                    "error": "T3 Codex logins could not be listed right now."
+                }),
+            },
+        ],
+    )]);
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!(["Nas lab"]));
+    act(&mut ctl, &mut server, "codex-pin-refresh", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("empty"));
+    assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!([]));
+    assert_eq!(
+        ctl.state.flows["codex"]["error"]["title"],
+        json!("Could not check T3 Codex sign-ins")
+    );
+}
+
+#[test]
+fn a_single_codex_pin_candidate_keeps_partial_hosts_for_the_name_step() {
+    let id1 = "a".repeat(64);
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/codex-candidates",
+        vec![Answer::Ok(json!({
+            "step3": true,
+            "host": "ubuntu",
+            "candidates": [{
+                "identity": id1,
+                "email": "fresh@example.test",
+                "plan": "pro",
+                "host": "ubuntu",
+                "hostLabel": "Ubuntu VM"
+            }],
+            "partialHosts": ["Nas lab"]
+        }))],
+    )]);
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+    assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!(["Nas lab"]));
 }

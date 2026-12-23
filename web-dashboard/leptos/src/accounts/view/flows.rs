@@ -31,13 +31,7 @@ fn partial_hosts_note(f: &Value) -> String {
     let hosts: Vec<&str> = f
         .get("partialHosts")
         .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|host| !host.is_empty())
-                .collect()
-        })
+        .map(|items| items.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     if hosts.is_empty() {
         String::new()
@@ -230,16 +224,17 @@ pub fn flow_view(
             let plan = text(f, "plan");
             let pinned_name = text(f, "pinnedName");
             let is_repair = !pinned_name.is_empty();
+            let partial_note = partial_hosts_note(f);
             if is_repair {
                 v.steps = steps(&["Find T3 login", "Repair profile", "Repaired"]);
                 v.title = format!("Repair Codex profile {pinned_name}");
                 v.body = if plan.is_empty() {
                     format!(
-                        "Restore {email} to the profile list under its existing step-3 pin {pinned_name}."
+                        "Restore {email} to the profile list under its existing step-3 pin {pinned_name}.{partial_note}"
                     )
                 } else {
                     format!(
-                        "Restore {email} ({plan}) to the profile list under its existing step-3 pin {pinned_name}."
+                        "Restore {email} ({plan}) to the profile list under its existing step-3 pin {pinned_name}.{partial_note}"
                     )
                 };
                 v.input_kind = "name".into();
@@ -250,9 +245,9 @@ pub fn flow_view(
             } else {
                 v.title = "Name the Codex profile".into();
                 v.body = if plan.is_empty() {
-                    format!("Pin {email} from its T3 Codex sign-in.")
+                    format!("Pin {email} from its T3 Codex sign-in.{partial_note}")
                 } else {
-                    format!("Pin {email} ({plan}) from its T3 Codex sign-in.")
+                    format!("Pin {email} ({plan}) from its T3 Codex sign-in.{partial_note}")
                 };
                 v.input_kind = "name".into();
                 v.input_label = "Profile name".into();
@@ -1754,6 +1749,59 @@ mod tests {
         assert_eq!(
             choose_view.body,
             "Pick the unpinned Codex account you want the dashboard to read from T3. Could not check these computers for T3 Codex sign-ins: Nas lab."
+        );
+    }
+
+    #[test]
+    fn codex_pin_name_step_names_hosts_that_could_not_be_checked() {
+        let name = json!({
+            "type": "codex-pin",
+            "step": "name",
+            "serial": 3,
+            "busy": false,
+            "identity": "a".repeat(64),
+            "email": "fresh@example.test",
+            "plan": "pro",
+            "name": "fresh",
+            "pinnedName": "",
+            "partialHosts": ["Nas lab"]
+        });
+        let name_view = flow_view(
+            "codex",
+            Some(&name),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        );
+        assert_eq!(
+            name_view.body,
+            "Pin fresh@example.test (pro) from its T3 Codex sign-in. Could not check these computers for T3 Codex sign-ins: Nas lab."
+        );
+
+        let repair = json!({
+            "type": "codex-pin",
+            "step": "name",
+            "serial": 4,
+            "busy": false,
+            "identity": "a".repeat(64),
+            "email": "fresh@example.test",
+            "plan": "pro",
+            "name": "fresh",
+            "pinnedName": "fresh",
+            "partialHosts": ["Nas lab", "Lab (lab-b)"]
+        });
+        let repair_view = flow_view(
+            "codex",
+            Some(&repair),
+            &ctx(),
+            &clock(1_763_121_600_000.0),
+            "",
+            &Value::Null,
+        );
+        assert_eq!(
+            repair_view.body,
+            "Restore fresh@example.test (pro) to the profile list under its existing step-3 pin fresh. Could not check these computers for T3 Codex sign-ins: Nas lab, Lab (lab-b)."
         );
     }
 }

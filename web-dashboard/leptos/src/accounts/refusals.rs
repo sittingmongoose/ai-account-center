@@ -143,19 +143,19 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
         "rollback_failed" => match field(payload, "rollbackState") {
             "unpinned" => plain(
                 "Saved partially",
-                "The change failed and the pin was rolled back, but codex-profiles.yaml could not be restored. Reload to check the Codex accounts.",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
             ),
             "stillPinned" => plain(
                 "Saved partially",
-                "The change failed and the account remains pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts.",
+                "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
             ),
             "restored" => plain(
                 "Saved partially",
-                "The change failed and the account stayed pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts.",
+                "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
             ),
             "unknown" => plain(
                 "Saved partially",
-                "The change failed and logins-step3.json could not be checked afterwards. Reload to check the Codex accounts.",
+                "The change failed and AAC could not check whether the account is pinned. Reload to check the Codex accounts.",
             ),
             _ => plain(
                 "Saved partially",
@@ -1073,19 +1073,19 @@ mod tests {
         for (state, expected) in [
             (
                 Some("unpinned"),
-                "The change failed and the pin was rolled back, but codex-profiles.yaml could not be restored. Reload to check the Codex accounts.",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
             ),
             (
                 Some("stillPinned"),
-                "The change failed and the account remains pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts.",
+                "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
             ),
             (
                 Some("restored"),
-                "The change failed and the account stayed pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts.",
+                "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
             ),
             (
                 Some("unknown"),
-                "The change failed and logins-step3.json could not be checked afterwards. Reload to check the Codex accounts.",
+                "The change failed and AAC could not check whether the account is pinned. Reload to check the Codex accounts.",
             ),
             (
                 None,
@@ -1096,16 +1096,21 @@ mod tests {
             if let Some(state) = state {
                 body["rollbackState"] = json!(state);
             }
-            let refusal = error_text(
-                Failure::answered(500.0, &body),
-                Ctx {
-                    provider: "codex",
-                    what: "add",
-                    ..Ctx::default()
-                },
-            );
-            assert_eq!(refusal.title, "Saved partially", "state={state:?}");
-            assert_eq!(refusal.body, expected, "state={state:?}");
+            for what in ["add", "remove"] {
+                let refusal = error_text(
+                    Failure::answered(500.0, &body),
+                    Ctx {
+                        provider: "codex",
+                        what,
+                        ..Ctx::default()
+                    },
+                );
+                assert_eq!(
+                    refusal.title, "Saved partially",
+                    "what={what} state={state:?}"
+                );
+                assert_eq!(refusal.body, expected, "what={what} state={state:?}");
+            }
         }
     }
 }

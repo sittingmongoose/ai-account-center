@@ -384,13 +384,13 @@ fn approve(native: &NativeOwners, review: Review<'_>) -> Option<Reply> {
 fn remove_rollback_failed_message(state: codex::RemoveRollbackState) -> &'static str {
     match state {
         codex::RemoveRollbackState::Unpinned => {
-            "The account was unpinned, and codex-profiles.yaml could not be updated. Reload to check the Codex accounts."
+            "The removal failed and the account is still in the list without a pin. Reload to check the Codex accounts."
         }
         codex::RemoveRollbackState::Restored => {
-            "The removal failed, and the account stayed pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts."
+            "The removal failed and the account stayed in the list and pinned. Reload to check the Codex accounts."
         }
         codex::RemoveRollbackState::Unknown => {
-            "The removal failed and logins-step3.json could not be verified afterwards. Reload to check the Codex accounts."
+            "The removal failed and whether the account is pinned could not be checked afterwards. Reload to check the Codex accounts."
         }
     }
 }
@@ -858,15 +858,15 @@ mod tests {
     fn remove_rollback_failed_messages_match_reread_state() {
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unpinned)
-                .contains("was unpinned")
+                .contains("still in the list without a pin")
         );
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Restored)
-                .contains("stayed pinned")
+                .contains("stayed in the list and pinned")
         );
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unknown)
-                .contains("could not be verified")
+                .contains("could not be checked afterwards")
         );
     }
 

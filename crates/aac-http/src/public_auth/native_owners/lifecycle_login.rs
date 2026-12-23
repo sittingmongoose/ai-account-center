@@ -464,15 +464,19 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
 fn pin_rollback_failed_message(name: &str, state: codex::PinRollbackState) -> String {
     match state {
         codex::PinRollbackState::Unpinned => format!(
-            "The Codex pin failed and codex-profiles.yaml could not be restored; {name} is still listed in codex-profiles.yaml without a pin."
+            "The Codex pin failed and the profile list could not be restored; {name} is still in the list without a pin. Reload to check the Codex accounts."
         ),
         codex::PinRollbackState::StillPinned => format!(
-            "The Codex pin reported an error after logins-step3.json was updated and rollback failed; {name} remains pinned in both logins-step3.json and codex-profiles.yaml."
+            "The Codex pin reported an error after the pin was saved and rollback failed; {name} remains in the list and pinned. Reload to check the Codex accounts."
         ),
         codex::PinRollbackState::Unknown => format!(
-            "The Codex pin failed and logins-step3.json could not be verified afterwards; codex-profiles.yaml still lists {name}. Reload to check."
+            "The Codex pin failed and whether {name} is pinned could not be checked afterwards. Reload to check the Codex accounts."
         ),
     }
+}
+
+fn pin_rollback_failed_reply(name: &str, state: codex::PinRollbackState) -> Reply {
+    super::rollback_failed(state.word(), &pin_rollback_failed_message(name, state))
 }
 
 pub(super) async fn add_codex(
@@ -653,7 +657,7 @@ pub(super) async fn add_codex(
                     "disabled-rollback/manifest.json cannot be read safely on the dashboard computer.",
                 ),
                 Ok(Err(codex::Step3PinError::RollbackFailed(state))) => {
-                    super::rollback_failed(state.word(), &pin_rollback_failed_message(name, state))
+                    pin_rollback_failed_reply(name, state)
                 }
                 Ok(Err(codex::Step3PinError::WriteFailed)) | Err(_) => {
                     error(500, "write_failed", "The change could not be saved safely.")
@@ -1289,13 +1293,33 @@ mod step3_http_tests {
         );
         assert!(
             pin_rollback_failed_message("team", codex::PinRollbackState::StillPinned)
-                .contains("remains pinned in both")
+                .contains("remains in the list and pinned")
         );
         assert!(
             pin_rollback_failed_message("team", codex::PinRollbackState::Unknown)
-                .contains("could not be verified")
+                .contains("could not be checked afterwards")
         );
 
         jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn add_rollback_failed_replies_carry_each_state_word() {
+        for (state, word) in [
+            (codex::PinRollbackState::Unpinned, "unpinned"),
+            (codex::PinRollbackState::StillPinned, "stillPinned"),
+            (codex::PinRollbackState::Unknown, "unknown"),
+        ] {
+            let (status, cache, body) = read_reply(pin_rollback_failed_reply("team", state)).await;
+            assert_eq!(status, 500);
+            assert_eq!(cache.as_deref(), Some("no-store"));
+            assert_eq!(body["code"], "rollback_failed");
+            assert_eq!(body["rollbackState"], word);
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+        }
     }
 }
