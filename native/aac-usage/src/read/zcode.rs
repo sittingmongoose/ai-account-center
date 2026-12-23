@@ -206,7 +206,7 @@ fn scan_db(collector: &mut Collector, db: &Path, immutable: bool) -> &'static st
         };
         let tokens = [sums[0].saturating_sub(sums[2]), sums[1], sums[2], sums[3]];
         if let Some(raw) = raw.as_deref() {
-            collector.note_session("zcode", raw, None);
+            collector.note_session("zcode", Some(&filekey), raw, None);
         }
         if collector.srow_list.len() >= MAX_SROWS {
             collector.truncated = true;

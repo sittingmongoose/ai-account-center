@@ -15,6 +15,11 @@ impl Console {
     }
 }
 impl Adapter for Console {
+    async fn prepare(&mut self, c: &Context) {
+        if c.claude_profile.is_none() && crate::failover_special::handles(&c.provider) {
+            self.special.prepare_for(&c.provider, &c.home).await;
+        }
+    }
     fn inventory(&mut self, c: &Context) -> Result<Value, ()> {
         if c.claude_profile.is_some() {
             return Err(());

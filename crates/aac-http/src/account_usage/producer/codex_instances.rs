@@ -1,4 +1,4 @@
-use super::{inventory_complete, rows, valid_candidate};
+use super::{inventory_complete, reading, rows, valid_candidate};
 use aac_files::login_rollback::{CodexPin, Switch};
 use serde_json::{Value, json};
 use std::{borrow::Cow, collections::BTreeMap};
@@ -25,8 +25,10 @@ pub(super) enum Unavailable {
     PinOnly,
     NotListed,
     NoLogin,
+    Held,
     FallbackListUnreadable,
     FallbackComputersUnreadable(Vec<String>),
+    NotListedThen(Box<Unavailable>),
     RouteRefused(aac_status::computers::RouteRefusal),
 }
 
@@ -46,6 +48,9 @@ impl Unavailable {
             Unavailable::NoLogin => {
                 "No T3 Codex instance on this computer is signed in to this account."
             }
+            Unavailable::Held => {
+                "This Codex account is rate limited, so AAC waits before looking for it on other computers."
+            }
             Unavailable::FallbackListUnreadable => {
                 "The list of fallback computers for Codex could not be read."
             }
@@ -56,10 +61,120 @@ impl Unavailable {
                 )
                 .into();
             }
+            Unavailable::NotListedThen(then) => {
+                return format!("{} {}", Unavailable::NotListed.message(), then.message()).into();
+            }
             Unavailable::RouteRefused(reason) => reason.message(),
         };
         message.into()
     }
+
+    pub(super) fn after_unlisted_primary(self) -> Unavailable {
+        match self {
+            Unavailable::NoLogin => Unavailable::NotListed,
+            then => Unavailable::NotListedThen(Box::new(then)),
+        }
+    }
+
+    pub(super) fn may_show_last_good(&self) -> bool {
+        matches!(
+            self,
+            Unavailable::NotListed
+                | Unavailable::NotListedThen(_)
+                | Unavailable::Held
+                | Unavailable::FallbackListUnreadable
+                | Unavailable::FallbackComputersUnreadable(_)
+        )
+    }
+}
+
+pub(super) struct LastGood {
+    reading: Value,
+    shown: Value,
+    host: (String, String),
+}
+
+pub(super) struct Computers {
+    pub(super) configured: Option<Vec<(String, String)>>,
+}
+
+impl Computers {
+    pub(super) fn new(configured: Option<Vec<(String, String)>>) -> Self {
+        Self {
+            configured: configured.map(display_labels),
+        }
+    }
+
+    pub(super) fn named(&self, id: &str) -> (String, String) {
+        let label = self
+            .label(id)
+            .unwrap_or_else(|| aac_status::computers::machine_label(id).to_owned());
+        (id.to_owned(), label)
+    }
+
+    pub(super) fn label(&self, id: &str) -> Option<String> {
+        match &self.configured {
+            Some(computers) => computers
+                .iter()
+                .find(|(known, _)| known == id)
+                .map(|(_, label)| label.clone()),
+            None => aac_status::computers::computer(id)
+                .map(|_| aac_status::computers::machine_label(id).to_owned()),
+        }
+    }
+}
+
+pub(super) fn identity(pin: &CodexPin) -> Value {
+    json!({"kind":"codex-principal-v1","key":pin.identity})
+}
+
+pub(super) fn last_good_record(
+    key: &str,
+    pin: &CodexPin,
+    login: &Value,
+    reading: &Value,
+    host: (&str, &str),
+) -> Value {
+    reading::saved_record(
+        key,
+        &identity(pin),
+        reading,
+        json!({"email":login["email"],"plan":login["plan"]}),
+        Some(host),
+    )
+}
+
+pub(super) fn last_good(
+    record: Option<Value>,
+    key: &str,
+    pin: &CodexPin,
+    now: i64,
+    computers: &Computers,
+    primary: (&str, &str),
+) -> Option<LastGood> {
+    let saved = reading::saved(record, key, &identity(pin), now)?;
+    let host = match saved.host {
+        None => (primary.0.to_owned(), primary.1.to_owned()),
+        Some((id, _)) if id == primary.0 => (id, primary.1.to_owned()),
+        Some((id, _)) => {
+            let label = computers.label(&id)?;
+            (id, label)
+        }
+    };
+    let email = rows::email(&saved.shown["email"])
+        .filter(|email| email.eq_ignore_ascii_case(&pin.email))
+        .unwrap_or_else(|| pin.email.clone());
+    Some(LastGood {
+        shown: json!({"email":email,"plan":saved.shown["plan"]}),
+        reading: saved.reading,
+        host,
+    })
+}
+
+pub(super) fn from_computer(row: &mut Value, id: &str, label: &str) {
+    row["source"] = json!(format!("Codex T3 login on {label}"));
+    row["host"] = json!(id);
+    row["hostLabel"] = json!(label);
 }
 
 fn selectors(row: &Value) -> impl Iterator<Item = &str> {
@@ -152,6 +267,25 @@ pub(super) fn unavailable_row(
     let mut row = rows::codex(name, false, false, Some(&shown), None, None, display);
     row["source"] = json!(SOURCE);
     row["message"] = json!(why.message());
+    row
+}
+
+pub(super) fn last_good_row(
+    name: &str,
+    active: bool,
+    cached: &LastGood,
+    display: Option<&str>,
+) -> Value {
+    let mut row = rows::codex(
+        name,
+        active,
+        false,
+        Some(&cached.shown),
+        Some(&cached.reading),
+        None,
+        display,
+    );
+    from_computer(&mut row, &cached.host.0, &cached.host.1);
     row
 }
 

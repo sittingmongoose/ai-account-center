@@ -2,6 +2,7 @@ pub mod answered;
 pub mod answers_feed;
 pub mod browsers;
 pub mod facts;
+pub mod graphics;
 pub mod machines;
 pub mod pinned_input;
 pub mod simlock;

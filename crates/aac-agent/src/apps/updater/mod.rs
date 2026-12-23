@@ -24,6 +24,7 @@ mod tests;
 pub(crate) use common::{CommandOutput, CommandSpec, Diagnostics, Downloaded, Fingerprint};
 pub(crate) use grok::version_output as grok_version_line;
 pub(crate) use processes::{Process, ProcessTable};
+pub(in crate::apps) use t3::{exact_version as t3_exact_version, t3_runtime_in_use};
 
 use super::{Host, Platform};
 use serde_json::{Value, json};

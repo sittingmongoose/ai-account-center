@@ -1928,7 +1928,7 @@ fn an_antigravity_home_past_the_database_cap_reports_its_search_limit() {
     assert_eq!(read["partial"], true, "{read}");
     assert_eq!(
         read["searchLimit"],
-        json!({"read": DATABASE_CAP, "found": null}),
+        json!({"read": DATABASE_CAP, "found": DATABASE_CAP + 1}),
         "{read}"
     );
 }
@@ -2041,7 +2041,7 @@ fn an_antigravity_home_past_the_database_cap_holds_its_print_and_rows_until_it_d
     let over = scan(home.path(), &["antigravity"], Some(&first));
     let read = &over["kinds"]["antigravity"];
     assert_eq!(read["partial"], true, "{read}");
-    assert_eq!(read["searchLimit"], json!({"read": 2_000, "found": null}), "{read}");
+    assert_eq!(read["searchLimit"], json!({"read": 2_000, "found": 2_001}), "{read}");
     assert_eq!(read["fingerprints"], json!({}), "{read}");
     assert_eq!(antigravity_input(&over), 0, "{over}");
 

@@ -526,3 +526,67 @@ fn agy_home_excludes_key_only_and_typed_non_meters() -> Result<(), String> {
     assert_eq!(section.rows[0].cells.len(), 1);
     Ok(())
 }
+
+#[test]
+fn a_reading_from_a_t3_sign_in_on_another_computer_fills_its_home_row() -> Result<(), String> {
+    let windows =
+        |prefix: &str, used: [i32; 4]| {
+            let names = [
+                ("gemini-5h", "Gemini Models · 5-hour", 300),
+                ("gemini-weekly", "Gemini Models · Weekly", 10080),
+                ("3p-5h", "Claude and GPT models · 5-hour", 300),
+                ("3p-weekly", "Claude and GPT models · Weekly", 10080),
+            ];
+            json!(names.iter().zip(used).map(|((key, label, minutes), used)| json!({
+            "key": format!("{prefix}{key}"), "label": label, "kind": "rate_limit",
+            "usedPercent": used, "remainingPercent": 100 - used, "windowMinutes": minutes,
+            "resetAt": null
+        })).collect::<Vec<_>>())
+        };
+    let vm = json!({"id":"antigravity:profile:vm", "provider":"antigravity", "status":"ok",
+        "quotaMethod":"agy-usage", "windows": windows("", [11, 12, 13, 14])});
+    let fallback = json!({"id":"antigravity:profile:t3", "provider":"antigravity", "status":"ok",
+        "quotaMethod":"agy-usage", "source":"Verified quota on 1070ti (fallback)",
+        "windows": windows("cli-", [21, 22, 23, 24])});
+    for accounts in [json!([vm, fallback]), json!([fallback])] {
+        let section = agy_home_accounts(accounts.clone())?;
+        assert_eq!(
+            section
+                .columns
+                .iter()
+                .map(|column| column.key.as_str())
+                .collect::<Vec<_>>(),
+            ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"],
+            "{accounts}"
+        );
+        let row = section
+            .rows
+            .iter()
+            .find(|row| row.id == "antigravity:profile:t3")
+            .ok_or("the fallback row")?;
+        assert_eq!(
+            row.cells
+                .iter()
+                .map(|cell| cell.value_text.as_str())
+                .collect::<Vec<_>>(),
+            ["21", "22", "23", "24"],
+            "{accounts}"
+        );
+    }
+    let mut unmarked = fallback;
+    unmarked
+        .as_object_mut()
+        .ok_or("fallback account")?
+        .remove("quotaMethod");
+    let section = agy_home_accounts(json!([unmarked]))?;
+    assert_eq!(
+        section.rows[0]
+            .cells
+            .iter()
+            .filter(|cell| cell.has_value)
+            .count(),
+        4,
+        "a reading that lost its method still shows by its cli- names"
+    );
+    Ok(())
+}

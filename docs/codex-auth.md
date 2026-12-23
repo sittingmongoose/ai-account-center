@@ -85,10 +85,16 @@ dashboard (which discovers unpinned T3 Codex logins and pins the selected
 identity into `codex-profiles.yaml` and `logins-step3.json`) or run
 `aac-agent --logins-pin-codex <profile-name> [--email <email>] [--data-root <path>] [--dry-run]`.
 
-Step-3 candidate discovery queries the primary T3 Codex host first and refuses
-with `502 inventory_failed` when the primary host fails or returns an incomplete
-inventory (matching usage reads), rather than presenting fallback hosts alone as
-a complete list. Dashboard pinning is allowed over any authenticated dashboard
+Usage reads try the primary T3 Codex host first. When it has no login for the
+account, cannot be listed, or its read fails, the same account's own T3 login is
+read on the other Linux computers in configured order; a login that needs sign-in
+on the primary host is shown as such and not replaced. When no computer answers,
+the row shows the last successful reading as **cached** with its real time; a
+login that is missing everywhere or a plan the provider refused stays
+unavailable. Step-3 candidate discovery queries the primary T3 Codex host first
+and refuses with `502 inventory_failed` when the primary host fails or returns an
+incomplete inventory, rather than presenting fallback hosts alone as a complete
+list. Dashboard pinning is allowed over any authenticated dashboard
 session (without requiring the trusted-transport gate used by legacy Codex Add)
 because the browser submits only a profile name and an identity digest, never a
 token or sign-in code, while session, origin, and CSRF admission still run. Both

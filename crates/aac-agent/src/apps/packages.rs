@@ -96,42 +96,11 @@ async fn bundle_version(
         .flatten()
 }
 
-static T3_VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+-nightly\.[0-9]{8}\.[0-9]+\z")
-        .expect("T3 release pattern")
-});
 static ZCODE_VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+\z").expect("ZCode release pattern")
 });
 
-fn digits_key(text: &str) -> Vec<u64> {
-    text.split(|ch: char| !ch.is_ascii_digit())
-        .filter_map(|part| part.parse().ok())
-        .collect()
-}
-
-fn t3_runtime(host: &Host) -> Option<PathBuf> {
-    let versions = host.home.join(".t3/runtime/versions");
-    let launcher = host.home.join(".local/bin/t3");
-    if launcher.is_file()
-        && real(&launcher).parent().and_then(Path::parent) == Some(real(&versions).as_path())
-    {
-        return Some(launcher);
-    }
-    read::entries(&versions, 4096)
-        .ok()?
-        .filter_map(Result::ok)
-        .filter_map(|entry| {
-            let name = entry.file_name().into_string().ok()?;
-            let path = entry.path().join("t3");
-            (checked_version(Some(&name), &T3_VERSION, 64).is_some() && path.is_file())
-                .then(|| (digits_key(&name), path))
-        })
-        .max_by(|(a, _), (b, _)| a.cmp(b))
-        .map(|(_, path)| path)
-}
-
-pub(super) async fn t3(host: &Host, probe: &impl Probe) -> Option<Install> {
+pub(super) async fn t3_at(host: &Host, probe: &impl Probe, proc: &Path) -> Option<Install> {
     if host.platform == Platform::Windows {
         let location = host.local.join("Programs/t3code");
         if !location.join("T3 Code (Nightly).exe").is_file() {
@@ -142,7 +111,12 @@ pub(super) async fn t3(host: &Host, probe: &impl Probe) -> Option<Install> {
             "official-download",
             package
                 .filter(|info| info["name"] == "t3code")
-                .and_then(|info| checked_version(info["version"].as_str(), &T3_VERSION, 64)),
+                .and_then(|info| {
+                    info["version"]
+                        .as_str()
+                        .and_then(updater::t3_exact_version)
+                        .map(str::to_owned)
+                }),
         ));
     }
     if host.platform == Platform::Mac {
@@ -151,16 +125,19 @@ pub(super) async fn t3(host: &Host, probe: &impl Probe) -> Option<Install> {
             let release = bundle_version(host, probe, &bundle, "com.t3tools.t3code").await;
             return Some(Install::new(
                 "official-download",
-                checked_version(release.as_deref(), &T3_VERSION, 64),
+                release
+                    .as_deref()
+                    .and_then(updater::t3_exact_version)
+                    .map(str::to_owned),
             ));
         }
     }
-    let path = t3_runtime(host)?;
-    let release = probe.version(&path).await;
-    Some(Install::new(
-        "native",
-        checked_version(release.as_deref(), &T3_VERSION, 64),
-    ))
+    let runtime = updater::t3_runtime_in_use(host, probe, proc).await?;
+    Some(Install::new("native", runtime.version))
+}
+
+pub(super) async fn t3(host: &Host, probe: &impl Probe) -> Option<Install> {
+    t3_at(host, probe, Path::new("/proc")).await
 }
 
 pub(super) async fn zcode(host: &Host, probe: &impl Probe) -> Option<Install> {

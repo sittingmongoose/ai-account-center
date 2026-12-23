@@ -460,6 +460,7 @@ pub struct Print {
     pub append_state: Option<Value>,
     pub optional_root: Option<bool>,
     pub session_rebound: bool,
+    pub recorded: bool,
     pub msg_ids: Option<Value>,
     pub msg_copies: Option<bool>,
     pub msg_future_after: Option<i64>,
@@ -467,6 +468,10 @@ pub struct Print {
     pub(crate) grok_turns: Option<std::sync::Arc<str>>,
     pub grok_recheck: bool,
     pub grok_messages_left: bool,
+    pub reader_revision: u16,
+    pub(crate) evidence_only: bool,
+    pub(crate) saw_in_window_evidence: bool,
+    pub(crate) read_evidence: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -476,6 +481,10 @@ pub struct ReadProgress {
     pub state: Option<Value>,
     pub name: Option<String>,
     pub decoded: Option<u64>,
+}
+
+pub fn record_tuple(session: Option<&str>, epoch_ms: i64, model: &str, tokens: &crate::collector::Tokens) -> String {
+    format!("t:{}|{}|{}|{:?}", session.unwrap_or(""), epoch_ms, model, tokens)
 }
 
 pub fn display_name(path: &Path) -> String {
@@ -566,6 +575,7 @@ impl Print {
             append_state: None,
             optional_root: None,
             session_rebound: false,
+            recorded: false,
             msg_ids: None,
             msg_copies: None,
             msg_future_after: None,
@@ -573,6 +583,10 @@ impl Print {
             grok_turns: None,
             grok_recheck: false,
             grok_messages_left: false,
+            reader_revision: 0,
+            evidence_only: false,
+            saw_in_window_evidence: false,
+            read_evidence: false,
         }
     }
 
@@ -715,6 +729,9 @@ impl Print {
         if self.session_rebound {
             map.insert("sessionRebound".into(), Value::Bool(true));
         }
+        if self.recorded {
+            map.insert("recorded".into(), Value::Bool(true));
+        }
         if let Some(unread) = self.unread_usage {
             map.insert("unreadUsage".into(), Value::from(unread));
         }
@@ -738,25 +755,33 @@ impl Print {
                 map.insert("decodedSize".into(), Value::from(decoded));
             }
         }
+        if self.reader_revision > 0 {
+            map.insert("readerRevision".into(), Value::from(self.reader_revision));
+        }
         Value::Object(map)
     }
 }
 
-pub fn fingerprint(path: &Path) -> Option<Print> {
+pub(crate) fn fingerprint_raw(path: &Path) -> Option<(u64, i64, [u8; 32], [u8; 32])> {
     let mut handle = crate::fsx::open_regular(path).ok()?;
     let meta = handle.metadata().ok()?;
-    let mut buffer = vec![0u8; 256];
+    let mut buffer = [0u8; 256];
     let read = read_up_to(&mut handle, &mut buffer).ok()?;
-    let head = sha256_hex(&buffer[..read]);
+    let head: [u8; 32] = Sha256::digest(&buffer[..read]).into();
     let size = meta.len();
-    let tail = if size > 256 {
+    let tail: [u8; 32] = if size > 256 {
         handle.seek(SeekFrom::Start(size.saturating_sub(256))).ok()?;
         let read = read_up_to(&mut handle, &mut buffer).ok()?;
-        sha256_hex(&buffer[..read])
+        Sha256::digest(&buffer[..read]).into()
     } else {
-        head.clone()
+        head
     };
-    Some(Print::plain(size, mtime_ms(&meta), head, tail))
+    Some((size, mtime_ms(&meta), head, tail))
+}
+
+pub fn fingerprint(path: &Path) -> Option<Print> {
+    let (size, mtime, head, tail) = fingerprint_raw(path)?;
+    Some(Print::plain(size, mtime, digest_hex(&head), digest_hex(&tail)))
 }
 
 fn read_up_to(handle: &mut fs::File, buffer: &mut [u8]) -> std::io::Result<usize> {
@@ -893,6 +918,9 @@ impl serde::Serialize for Print {
         if self.session_rebound {
             map.serialize_entry("sessionRebound", &true)?;
         }
+        if self.recorded {
+            map.serialize_entry("recorded", &true)?;
+        }
         if let Some(unread) = self.unread_usage {
             map.serialize_entry("unreadUsage", &unread)?;
         }
@@ -915,6 +943,9 @@ impl serde::Serialize for Print {
             if let Some(decoded) = progress.decoded {
                 map.serialize_entry("decodedSize", &decoded)?;
             }
+        }
+        if self.reader_revision > 0 {
+            map.serialize_entry("readerRevision", &self.reader_revision)?;
         }
         map.end()
     }

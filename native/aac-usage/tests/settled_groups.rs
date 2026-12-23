@@ -51,6 +51,12 @@ fn capped_scan(home: &Path, kind: &str, previous: &Value, cap: usize) -> (Value,
     (serde_json::from_slice(&bytes).unwrap(), bytes.len())
 }
 
+fn index_records(home: &Path, kind: &str, delivered: &Value) -> Value {
+    let indexed = protocol::scan_persistent(&request_with(kind, Some(delivered), json!({})), home, &Env::default());
+    assert_eq!(indexed["kinds"][kind]["state"], "ok", "{indexed}");
+    indexed
+}
+
 fn scan(home: &Path, kind: &str, previous: Option<&Value>) -> Value {
     scan_with(home, kind, previous, json!({}))
 }
@@ -357,6 +363,7 @@ fn recent_omp_home() -> (tempfile::TempDir, Value) {
     }
     let first = scan(home.path(), "omp", None);
     assert_eq!(prints(&first, "omp").len(), RECENT_OMP_SESSIONS);
+    let first = index_records(home.path(), "omp", &first);
     (home, first)
 }
 
@@ -418,6 +425,7 @@ fn unchanged_omp_home(mtime_ms: i64) -> (tempfile::TempDir, Value) {
     );
     let first = scan(home.path(), "omp", None);
     assert_eq!(prints(&first, "omp").len(), UNCHANGED_OMP_SESSIONS);
+    let first = index_records(home.path(), "omp", &first);
     (home, first)
 }
 
@@ -428,7 +436,11 @@ fn settled_omp_sessions_confirm_compactly_when_an_unpacked_answer_overflows() {
         ("settled", OLD, UNCHANGED_OMP_SESSIONS),
     ] {
         let (home, first) = unchanged_omp_home(mtime);
-        let whole = scan(home.path(), "omp", Some(&first));
+        let whole = protocol::scan_persistent(
+            &request_with("omp", Some(&first), json!({})),
+            home.path(),
+            &Env::default(),
+        );
         let whole_bytes = serde_json::to_vec(&whole).unwrap().len();
 
         let (under, _) = capped_scan(home.path(), "omp", &first, whole_bytes);
@@ -459,5 +471,279 @@ fn settled_omp_sessions_confirm_compactly_when_an_unpacked_answer_overflows() {
             settled,
             "{label}: {over}"
         );
+    }
+}
+
+fn merged_prints(held: &Value, answer: &Value, kind: &str) -> Value {
+    let mut merged = held.clone();
+    merged["kinds"][kind]["fingerprints"] = held["kinds"][kind]["fingerprints"].clone();
+    let saved = merged["kinds"][kind]["fingerprints"].as_object_mut().unwrap();
+    for (key, print) in prints(answer, kind) {
+        if print["settledConfirmed"] == true {
+            if let Some(slot) = print.get("settledCheckedSlot")
+                && let Some(old) = saved.get_mut(key)
+            {
+                old["settledCheckedSlot"] = slot.clone();
+            }
+        } else {
+            saved.insert(key.clone(), print.clone());
+        }
+    }
+    merged
+}
+
+fn many_settled_rollouts(home: &Path, count: usize) {
+    for index in 0..count {
+        let session = format!("{index:08x}-1111-4111-8111-000000000083");
+        write_old(
+            &codex_path(home, &format!("rollout-2026-11-14T12-00-00-{session}.jsonl")),
+            &codex_lines(&session, &[10]),
+        );
+    }
+}
+
+fn packed_codex_scan(home: &Path, held: &Value) -> Value {
+    let prints = held["kinds"]["codex"]["fingerprints"].as_object().unwrap();
+    let mut store = json!({"settledBefore": {"codex": CUTOFF}, "settledSlot": NOW / SLOT_MS});
+    if !prints.is_empty() {
+        store["settledPacked"] = json!({"codex": protocol::pack_settled(prints).unwrap()});
+    }
+    let input = json!({"kinds":["codex"],"minDateMs":0,"fingerprints":{"_store": store, "codex": {}},"cwd":false});
+    let request = protocol::parse_request(input.to_string().as_bytes()).unwrap();
+    protocol::scan(&request, home, &Env::default())
+}
+
+fn passes_until_complete(home: &Path, limit: usize) -> Vec<(usize, bool, bool, u64)> {
+    let mut held = json!({"kinds": {"codex": {"fingerprints": {}}}});
+    let mut passes = Vec::new();
+    for _ in 0..limit {
+        let answer = packed_codex_scan(home, &held);
+        held = merged_prints(&held, &answer, "codex");
+        let complete = answer["truncated"] != true && answer["kinds"]["codex"]["partial"] != true;
+        passes.push((
+            held["kinds"]["codex"]["fingerprints"].as_object().unwrap().len(),
+            answer["truncated"] == true,
+            answer["kinds"]["codex"]["partial"] == true,
+            input(&answer),
+        ));
+        if complete {
+            break;
+        }
+    }
+    passes
+}
+
+#[test]
+fn settled_codex_rollouts_past_the_file_cap_let_the_scan_complete() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES + 500;
+    many_settled_rollouts(home.path(), count);
+    let passes = passes_until_complete(home.path(), 4);
+    let last = passes.last().unwrap();
+    assert!(!last.1 && !last.2, "the source stays partial: {passes:?}");
+    assert_eq!(last.0, count, "{passes:?}");
+    let delivered: u64 = passes.iter().map(|pass| pass.3).sum();
+    assert_eq!(delivered, count as u64 * 10, "{passes:?}");
+}
+
+#[test]
+fn settled_codex_rollouts_under_the_file_cap_complete_in_one_pass() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES / 4;
+    many_settled_rollouts(home.path(), count);
+    let passes = passes_until_complete(home.path(), 2);
+    assert_eq!(passes.len(), 1, "{passes:?}");
+    assert_eq!(passes[0].0, count);
+    assert_eq!(passes[0].3, count as u64 * 10);
+}
+
+fn other_root_rollouts(home: &Path) -> usize {
+    let roots = [
+        home.join(".codex-t3/work/sessions/2026/11/14"),
+        home.join(".ccs/codex-instances/alt/sessions/2026/11/14"),
+    ];
+    let mut written = 0;
+    for (root_index, root) in roots.iter().enumerate() {
+        for index in 0..3 {
+            let session = format!("{:08x}-2222-4222-8222-000000000083", root_index * 16 + index);
+            write_old(
+                &root.join(format!("rollout-2026-11-14T12-00-00-{session}.jsonl")),
+                &codex_lines(&session, &[10]),
+            );
+            written += 1;
+        }
+    }
+    written
+}
+
+#[test]
+fn settled_codex_rollouts_past_the_file_cap_complete_beside_t3_and_instance_roots() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES + 500;
+    many_settled_rollouts(home.path(), count);
+    let others = other_root_rollouts(home.path());
+    let passes = passes_until_complete(home.path(), 4);
+    let last = passes.last().unwrap();
+    assert!(!last.1 && !last.2, "the source stays partial: {passes:?}");
+    assert_eq!(last.0, count + others, "{passes:?}");
+    let delivered: u64 = passes.iter().map(|pass| pass.3).sum();
+    assert_eq!(delivered, (count + others) as u64 * 10, "{passes:?}");
+}
+
+#[test]
+fn settled_codex_rollouts_under_the_file_cap_complete_beside_t3_and_instance_roots_in_one_pass() {
+    let home = tempfile::tempdir().unwrap();
+    let count = collector::MAX_FILES / 4;
+    many_settled_rollouts(home.path(), count);
+    let others = other_root_rollouts(home.path());
+    let passes = passes_until_complete(home.path(), 2);
+    assert_eq!(passes.len(), 1, "{passes:?}");
+    assert_eq!(passes[0].0, count + others);
+    assert_eq!(passes[0].3, (count + others) as u64 * 10);
+}
+
+#[test]
+fn claude_candidate_closure_unsets_transitive_members_without_touching_unrelated_or_mirror_settled() {
+    let home = tempfile::tempdir().unwrap();
+    let projects = home.path().join(".claude/projects");
+    let a = projects.join("-home-u-a/alpha.jsonl");
+    let b = projects.join("-home-u-b/beta.jsonl");
+    let c = projects.join("-home-u-c/gamma.jsonl");
+    let d = projects.join("-home-u-d/delta.jsonl");
+    let mirror = projects.join("ssh-0123456789abcdef0123456789abcdef0123/alpha.jsonl");
+    write_old(&a, &[claude_line("m1"), claude_line("m2")]);
+    write_old(&b, &[claude_line("m1"), claude_line("m2")]);
+    write_old(&c, &[claude_line("m9")]);
+    write_old(&d, &[claude_line("m4")]);
+    write_old(&mirror, &[claude_line("m8")]);
+
+    let first = scan(home.path(), "claude", None);
+    assert_eq!(input(&first), 500);
+    let settled = scan(home.path(), "claude", Some(&first));
+    assert_eq!(input(&settled), 0);
+    for path in [&a, &b, &c, &d, &mirror] {
+        let key = aac_usage::util::filekey("claude", path);
+        assert_eq!(
+            prints(&settled, "claude")[&key]["settledCheckedSlot"],
+            NOW / SLOT_MS,
+            "{path:?} did not settle"
+        );
+    }
+
+    let u_name = projects.join("-home-u-new1/alpha.jsonl");
+    let u_bytes = projects.join("-home-u-new2/epsilon.jsonl");
+    write_old(&u_name, &[claude_line("m1")]);
+    write_old(&u_bytes, &[claude_line("m4")]);
+
+    let after = scan(home.path(), "claude", Some(&settled));
+    assert_eq!(input(&after), 300);
+    let fresh = prints(&after, "claude");
+    let key_a = aac_usage::util::filekey("claude", &a);
+    let key_b = aac_usage::util::filekey("claude", &b);
+    let key_c = aac_usage::util::filekey("claude", &c);
+    let key_d = aac_usage::util::filekey("claude", &d);
+    let key_m = aac_usage::util::filekey("claude", &mirror);
+    let key_un = aac_usage::util::filekey("claude", &u_name);
+    let key_ub = aac_usage::util::filekey("claude", &u_bytes);
+
+    for key in [&key_a, &key_b, &key_un, &key_d, &key_ub] {
+        assert!(fresh[key]["settledCheckedSlot"].is_null(), "{key} stayed settled");
+    }
+    assert_eq!(fresh[&key_a]["claudeGroup"], fresh[&key_b]["claudeGroup"]);
+    assert_eq!(fresh[&key_a]["claudeGroup"], fresh[&key_un]["claudeGroup"]);
+    assert_eq!(fresh[&key_d]["claudeGroup"], fresh[&key_ub]["claudeGroup"]);
+    assert_ne!(fresh[&key_a]["claudeGroup"], fresh[&key_d]["claudeGroup"]);
+    assert_eq!(fresh[&key_c]["settledCheckedSlot"], NOW / SLOT_MS);
+    assert_eq!(fresh[&key_m]["settledCheckedSlot"], NOW / SLOT_MS);
+}
+
+#[test]
+fn unchanged_omp_sessions_whose_record_answer_was_lost_reread_once_and_then_confirm_compactly() {
+    let home = tempfile::tempdir().unwrap();
+    let sessions = omp_sessions(home.path());
+    for n in 0..RECENT_OMP_SESSIONS {
+        let path = sessions.join(format!("2026-11-14T{:02}-{:02}-00_recent.jsonl", 12 + n / 60, n % 60));
+        write_at(&path, &[omp_line(n % 2 == 0)], CUTOFF + 60_000);
+    }
+    let first = scan(home.path(), "omp", None);
+    let initial_input = input(&first);
+    assert_eq!(initial_input, (RECENT_OMP_SESSIONS as u64 / 2) * 100);
+    let _lost_answer = index_records(home.path(), "omp", &first);
+    let rec_dir = home
+        .path()
+        .join(".ccs/analytics-records-v1")
+        .join(aac_usage::kind_folder("omp"));
+    let before_recs: Vec<PathBuf> = fs::read_dir(&rec_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().and_then(|ext| ext.to_str()) == Some("rec"))
+        .collect();
+    assert_eq!(before_recs.len(), RECENT_OMP_SESSIONS / 2);
+    for path in &before_recs {
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_millis(OLD as u64))
+            .unwrap();
+    }
+
+    let whole_bytes = serde_json::to_vec(&scan(home.path(), "omp", Some(&first)))
+        .unwrap()
+        .len();
+    let frame_cap = whole_bytes * 2;
+    let (reread, reread_bytes) = capped_scan(home.path(), "omp", &first, frame_cap);
+    assert!(reread_bytes <= frame_cap);
+    assert_ne!(reread["kinds"]["omp"]["partial"], true, "{reread}");
+    assert_eq!(reread["truncated"], false);
+    assert_eq!(
+        input(&reread),
+        0,
+        "evidence-only re-read keeps central totals unchanged"
+    );
+    assert_eq!(prints(&reread, "omp").len(), RECENT_OMP_SESSIONS);
+    assert_eq!(
+        prints(&reread, "omp")
+            .values()
+            .filter(|print| print["recorded"] == true)
+            .count(),
+        RECENT_OMP_SESSIONS / 2
+    );
+    let rewritten = before_recs
+        .iter()
+        .filter(|path| {
+            fs::metadata(path)
+                .unwrap()
+                .modified()
+                .unwrap()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as i64
+                > OLD
+        })
+        .count();
+    assert_eq!(
+        rewritten,
+        RECENT_OMP_SESSIONS / 2,
+        "every unconfirmed file was re-read once"
+    );
+
+    let synced = merged_prints(&first, &reread, "omp");
+    let mut steady_req = request_with("omp", Some(&synced), json!({}));
+    steady_req.line_budget = Some(1);
+    let steady_bytes =
+        protocol::scan_persistent_bounded_bytes(steady_req, home.path(), &Env::default(), whole_bytes / 2);
+    assert!(steady_bytes.len() <= whole_bytes / 2);
+    let steady: Value = serde_json::from_slice(&steady_bytes).unwrap();
+    assert_ne!(steady["kinds"]["omp"]["partial"], true, "{steady}");
+    assert_eq!(
+        steady["truncated"], false,
+        "pass after recovery reads 0 files: {steady}"
+    );
+    assert_eq!(input(&steady), 0);
+    let confirmed = prints(&steady, "omp");
+    assert_eq!(confirmed.len(), RECENT_OMP_SESSIONS);
+    for (file, print) in confirmed {
+        assert_eq!(print, &json!({"settledConfirmed": true}), "{file}");
     }
 }

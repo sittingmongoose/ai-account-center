@@ -1117,3 +1117,130 @@ fn preflight_rejects_holds_and_pending_before_source_io() {
     assert_eq!(s.gate("route-account", &key, NOW, false).unwrap_err(), "cooldown");
     assert!(s.gate("route-account", &key, NOW + 60_001, true).is_ok());
 }
+
+fn private_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    dir
+}
+
+fn sqlite_file_change_counter(path: &std::path::Path) -> u32 {
+    let bytes = std::fs::read(path).unwrap();
+    u32::from_be_bytes(bytes[24..28].try_into().unwrap())
+}
+
+#[test]
+fn cold_open_initializes_the_schema_in_one_atomic_transaction() {
+    let dir = private_dir();
+    let path = dir.path().join("reset.sqlite");
+    let store = Store::open(&path).unwrap();
+    assert_eq!(sqlite_file_change_counter(&path), 1);
+    let pending = store.pending("offline-fixture", NOW).unwrap();
+    assert_eq!(pending["attemptKey"], serde_json::Value::Null);
+    drop(store);
+
+    let reopened = Store::open(&path).unwrap();
+    assert_eq!(sqlite_file_change_counter(&path), 1);
+    drop(reopened);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let triggers: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='trigger' AND name IN ('history_no_delete','history_no_update')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(triggers, 2);
+}
+
+#[test]
+fn legacy_schema_without_binding_revision_migrates_in_one_transaction() {
+    let dir = private_dir();
+    let path = dir.path().join("reset.sqlite");
+    let snap = snapshot("claude");
+    let snap_json = serde_json::to_string(&snap).unwrap();
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE aliases(account TEXT PRIMARY KEY, lock_key TEXT NOT NULL);
+         CREATE TABLE targets(key TEXT PRIMARY KEY, account TEXT NOT NULL, snapshot TEXT NOT NULL, grant_json TEXT NOT NULL);
+         CREATE TABLE confirmations(token TEXT PRIMARY KEY, caller TEXT NOT NULL, account TEXT NOT NULL, target TEXT NOT NULL, fingerprint TEXT NOT NULL, expires INTEGER NOT NULL);
+         CREATE TABLE attempts(key TEXT PRIMARY KEY, account TEXT NOT NULL, target TEXT NOT NULL, before_json TEXT NOT NULL, grant_json TEXT NOT NULL, outcome TEXT NOT NULL, pending INTEGER NOT NULL, created INTEGER NOT NULL, lock_key TEXT NOT NULL, provider_success INTEGER NOT NULL DEFAULT 0);
+         CREATE TABLE holds(account TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
+         CREATE TABLE history(seq INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, account_hash TEXT NOT NULL, event TEXT NOT NULL, target_hash TEXT NOT NULL, outcome TEXT NOT NULL, details TEXT NOT NULL DEFAULT '{}');
+         CREATE TABLE budgets(account TEXT NOT NULL, at_ms INTEGER NOT NULL);
+         CREATE TABLE route_sources(account TEXT PRIMARY KEY, source TEXT NOT NULL);",
+    )
+    .unwrap();
+    db.execute("INSERT INTO aliases VALUES('route-account', 'legacy-lock')", [])
+        .unwrap();
+    db.execute(
+        "INSERT INTO targets VALUES('k1', 'route-account', ?, '{}')",
+        [&snap_json],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO confirmations VALUES('tok1', 'caller', 'route-account', 'k1', 'fp', ?)",
+        [NOW + 60_000],
+    )
+    .unwrap();
+    drop(db);
+
+    let before = sqlite_file_change_counter(&path);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(sqlite_file_change_counter(&path), before + 1);
+    drop(store);
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let binding_rev: i64 = db
+        .query_row(
+            "SELECT binding_revision FROM aliases WHERE account='route-account'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(binding_rev, 0);
+    let legacy_table: i64 = db
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='route_sources'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(legacy_table, 0);
+    let backfilled: i64 = db
+        .query_row("SELECT COUNT(*) FROM claim_tokens WHERE token='tok1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(backfilled, 1);
+}
+
+#[test]
+fn concurrent_cold_openers_converge_to_one_schema_without_error() {
+    for _ in 0..8 {
+        let dir = private_dir();
+        let path = std::sync::Arc::new(dir.path().join("reset.sqlite"));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let path = std::sync::Arc::clone(&path);
+            let barrier = std::sync::Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                let store = Store::open(&path).unwrap();
+                let pending = store.pending("offline-fixture", NOW).unwrap();
+                assert_eq!(pending["attemptKey"], serde_json::Value::Null);
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(sqlite_file_change_counter(&path), 1);
+        let mut store = Store::open(&path).unwrap();
+        let key = inventory(&mut store, &snapshot("claude"));
+        assert!(!key.is_empty());
+    }
+}

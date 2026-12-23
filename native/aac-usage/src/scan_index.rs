@@ -394,8 +394,9 @@ pub(crate) fn walk(home: &Path, cache: &Path, budget: Duration, cap: usize) -> d
             builder.mode(0o700);
         }
         builder.create(cache)?;
-        let lock = private_open(&cache.join("index.lock"))?;
-        lock.try_lock().map_err(|_| std::io::ErrorKind::WouldBlock)?;
+        let _lock = crate::fsx::private_files::lock_file(&cache.join("index.lock"))
+            .held()
+            .ok_or(std::io::ErrorKind::WouldBlock)?;
         let saved = cache.join("index.json");
         let mut bytes = Vec::new();
         private_open(&saved)?.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;

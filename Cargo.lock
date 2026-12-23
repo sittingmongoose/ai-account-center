@@ -290,6 +290,7 @@ dependencies = [
  "aac-api",
  "aac-core",
  "aac-num",
+ "aac-store",
  "crc32fast",
  "redb",
  "regex",

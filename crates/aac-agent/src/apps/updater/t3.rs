@@ -43,6 +43,7 @@ const COMPONENT_KEYS: [&str; 5] = [
 ];
 const UBUNTU_READY_SECONDS: u64 = 45 * 60;
 const SERVICE: &str = "t3code.service";
+const MAC_SERVICE_PLIST: &str = "Library/LaunchAgents/com.t3tools.t3code.service.plist";
 const HEALTH_URL: &str = "http://127.0.0.1:3773/";
 const PENDING_MARKER: &str = "t3-code-pending-restart.json";
 const COMPONENTS_RECORD: &str = "t3-components.json";
@@ -56,7 +57,7 @@ static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
 static AGENT_JOB: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\A[0-9a-f]{32}\z").expect("agent job id"));
 
-pub(super) fn exact_version(value: &str) -> Option<&str> {
+pub(in crate::apps) fn exact_version(value: &str) -> Option<&str> {
     (value.len() <= 64 && VERSION.is_match(value)).then_some(value)
 }
 
@@ -190,37 +191,208 @@ fn pid_exists(pid: u32) -> bool {
     pid_alive(pid).unwrap_or(false)
 }
 
-fn runtime_install(home: &Path) -> Option<PathBuf> {
+pub(in crate::apps) struct RuntimeInstall {
+    pub(in crate::apps) path: PathBuf,
+    pub(in crate::apps) version: Option<String>,
+    pub(in crate::apps) timed_out: bool,
+}
+
+impl crate::apps::Probe for &Context {
+    async fn run(
+        &self,
+        program: &Path,
+        args: &[OsString],
+        seconds: u64,
+    ) -> crate::apps::ProbeResult {
+        let mut argv = vec![program.as_os_str().to_owned()];
+        argv.extend_from_slice(args);
+        let mut spec = CommandSpec::new(argv)
+            .timeout(Duration::from_secs(seconds))
+            .capture()
+            .quiet();
+        spec.capture_limit = 65_536;
+        match Context::run(self, &spec).await {
+            Ok(output) => crate::apps::ProbeResult::Output(output.stdout),
+            Err(failure) if failure.code == "timeout" => crate::apps::ProbeResult::Timeout,
+            Err(_) => crate::apps::ProbeResult::Failed,
+        }
+    }
+}
+
+enum Launcher {
+    Absent,
+    Resolved { path: PathBuf, version: String },
+    Unreadable,
+}
+
+fn version_under_runtimes(path: &Path, versions: &Path) -> Option<(PathBuf, String)> {
+    if !path.is_file() {
+        return None;
+    }
+    let resolved = crate::apps::real(path);
+    let real_versions = crate::apps::real(versions);
+    if resolved.file_name()?.to_str()? != "t3" {
+        return None;
+    }
+    let folder = resolved.parent()?;
+    if folder.parent()? != real_versions.as_path() {
+        return None;
+    }
+    let version = exact_version(folder.file_name()?.to_str()?)?.to_owned();
+    Some((resolved, version))
+}
+
+fn parse_launcher_script(launcher: &Path, versions: &Path) -> Option<(PathBuf, String)> {
+    let text = crate::apps::read_text(launcher, 4096)?;
+    let lines: Vec<&str> = text
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() != 2 || lines[0] != "#!/bin/sh" {
+        return None;
+    }
+    let words = rpc::shell_split(lines[1])?;
+    if words.len() != 3 || words[0] != "exec" || words[2] != "$@" {
+        return None;
+    }
+    let target = PathBuf::from(&words[1]);
+    if !target.is_absolute() {
+        return None;
+    }
+    version_under_runtimes(&target, versions)
+}
+
+fn has_runtime_versions(versions: &Path) -> bool {
+    std::fs::read_dir(versions).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            entry.file_name().to_str().and_then(exact_version).is_some()
+                && entry.path().join("t3").is_file()
+        })
+    })
+}
+
+fn launcher_runtime(home: &Path) -> Launcher {
     let versions = home.join(".t3/runtime/versions");
     let launcher = home.join(".local/bin/t3");
-    if launcher.is_file()
-        && crate::apps::real(&launcher).parent().and_then(Path::parent)
-            == Some(crate::apps::real(&versions).as_path())
-    {
-        return Some(launcher);
+    let meta = match std::fs::symlink_metadata(&launcher) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Launcher::Absent,
+        Err(_) => return Launcher::Unreadable,
+    };
+    let resolved = if meta.file_type().is_symlink() {
+        version_under_runtimes(&launcher, &versions).map(|(_, version)| (launcher, version))
+    } else if meta.is_file() {
+        parse_launcher_script(&launcher, &versions)
+    } else {
+        None
+    };
+    if let Some((path, version)) = resolved {
+        return Launcher::Resolved { path, version };
     }
-    let candidates: Vec<PathBuf> = std::fs::read_dir(&versions)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .and_then(exact_version)
-                .is_some()
-                && path.join("t3").is_file()
-        })
-        .map(|path| path.join("t3"))
-        .collect();
-    first_max(&candidates, |path| {
-        version_key(
-            path.parent()
-                .and_then(Path::file_name)
-                .and_then(|name| name.to_str())
-                .unwrap_or_default(),
-        )
-    })
-    .cloned()
+    if has_runtime_versions(&versions) {
+        Launcher::Unreadable
+    } else {
+        Launcher::Absent
+    }
+}
+
+fn has_background_service(host: &crate::apps::Host) -> bool {
+    let state = host.home.join(".t3/runtime/service-state.json");
+    if std::fs::symlink_metadata(&state).is_ok() {
+        return true;
+    }
+    match host.platform {
+        Platform::Ubuntu => {
+            std::fs::symlink_metadata(host.home.join(".config/systemd/user").join(SERVICE)).is_ok()
+        }
+        Platform::Mac => std::fs::symlink_metadata(host.home.join(MAC_SERVICE_PLIST)).is_ok(),
+        Platform::Windows => false,
+    }
+}
+
+async fn probe_runtime_version(
+    probe: &impl crate::apps::Probe,
+    path: &Path,
+    expected: &str,
+) -> (Option<String>, bool) {
+    match probe.run(path, &["--version".into()], 20).await {
+        crate::apps::ProbeResult::Output(text) => (
+            crate::apps::version(Some(&text))
+                .filter(|found| exact_version(found) == Some(expected)),
+            false,
+        ),
+        crate::apps::ProbeResult::Timeout => (None, true),
+        crate::apps::ProbeResult::Failed => (None, false),
+    }
+}
+
+pub(in crate::apps) async fn t3_runtime_in_use(
+    host: &crate::apps::Host,
+    probe: &impl crate::apps::Probe,
+    proc: &Path,
+) -> Option<RuntimeInstall> {
+    if host.platform == Platform::Windows {
+        return None;
+    }
+    let versions = host.home.join(".t3/runtime/versions");
+    if has_background_service(host) {
+        let running = if host.platform == Platform::Ubuntu {
+            running_runtime_version_with(host, probe, proc).await
+        } else {
+            None
+        };
+        let selected = running.or_else(|| active_runtime_version(&host.home));
+        let Some(expected) = selected else {
+            return Some(RuntimeInstall {
+                path: host.home.join(".t3/runtime/service-state.json"),
+                version: None,
+                timed_out: false,
+            });
+        };
+        let binary = versions.join(&expected).join("t3");
+        if !binary.is_file() {
+            return Some(RuntimeInstall {
+                path: binary,
+                version: None,
+                timed_out: false,
+            });
+        }
+        let launcher = host.home.join(".local/bin/t3");
+        let path = if std::fs::symlink_metadata(&launcher)
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+            && version_under_runtimes(&launcher, &versions).is_some_and(|(_, ver)| ver == expected)
+        {
+            launcher
+        } else {
+            binary
+        };
+        let (version, timed_out) = probe_runtime_version(probe, &path, &expected).await;
+        return Some(RuntimeInstall {
+            path,
+            version,
+            timed_out,
+        });
+    }
+    match launcher_runtime(&host.home) {
+        Launcher::Absent => None,
+        Launcher::Unreadable => Some(RuntimeInstall {
+            path: host.home.join(".local/bin/t3"),
+            version: None,
+            timed_out: false,
+        }),
+        Launcher::Resolved {
+            path,
+            version: expected,
+        } => {
+            let (version, timed_out) = probe_runtime_version(probe, &path, &expected).await;
+            Some(RuntimeInstall {
+                path,
+                version,
+                timed_out,
+            })
+        }
+    }
 }
 
 fn windows_bundle_version(executable: &Path) -> Option<String> {
@@ -393,38 +565,13 @@ async fn mac_bundle_version(cx: &Context, bundle: &Path) -> Option<String> {
         .flatten()
 }
 
-fn probe_version(probe: &shared::Probed) -> Option<String> {
-    match probe {
-        shared::Probed::Version(text) => text.as_deref().and_then(exact_version).map(str::to_owned),
-        _ => None,
-    }
-}
-
-fn probe_state(probe: &shared::Probed) -> Probe {
-    match probe {
-        shared::Probed::Timeout => Probe::Timeout,
-        _ => Probe::Ok,
-    }
-}
-
-async fn detect_t3(cx: &Context) -> Option<Installed> {
-    let runtime = if cx.platform == Platform::Windows {
-        None
+async fn detect_t3_at(cx: &Context, proc: &Path) -> Option<Installed> {
+    let runtime = t3_runtime_in_use(&cx.host, &cx, proc).await;
+    let probe = if runtime.as_ref().is_some_and(|rt| rt.timed_out) {
+        Probe::Timeout
     } else {
-        runtime_install(&cx.host.home)
+        Probe::Ok
     };
-    let probed = match &runtime {
-        Some(runtime) => Some((
-            shared::cli_probe(cx, runtime, &["--version"]).await,
-            runtime.clone(),
-        )),
-        None => None,
-    };
-    let runtime_version = probed.as_ref().and_then(|(probe, _)| probe_version(probe));
-    let probe = probed
-        .as_ref()
-        .map(|(probe, _)| probe_state(probe))
-        .unwrap_or(Probe::Ok);
     let desktop = match cx.platform {
         Platform::Mac => {
             let bundle = cx.host.system(processes::T3_MAC_BUNDLE);
@@ -472,10 +619,20 @@ async fn detect_t3(cx: &Context) -> Option<Installed> {
         install.probe = probe;
         return Some(install);
     }
-    let (_, runtime) = probed?;
-    let mut install = Installed::new("t3-code", cx.platform, runtime, runtime_version, "native");
+    let runtime = runtime?;
+    let mut install = Installed::new(
+        "t3-code",
+        cx.platform,
+        runtime.path,
+        runtime.version,
+        "native",
+    );
     install.probe = probe;
     Some(install)
+}
+
+async fn detect_t3(cx: &Context) -> Option<Installed> {
+    detect_t3_at(cx, Path::new("/proc")).await
 }
 
 async fn latest_release(cx: &Context) -> Result<String, UpdateFailure> {
@@ -1158,12 +1315,10 @@ where
     let (runtime, runtime_version) = if !desktop {
         (Some(install.path.clone()), Some(before.clone()))
     } else if install.platform == Platform::Mac {
-        let rt = runtime_install(&cx.host.home);
-        let rt_version = match &rt {
-            Some(path) => probe_version(&shared::cli_probe(cx, path, &["--version"]).await),
-            None => None,
-        };
-        (rt, rt_version)
+        match t3_runtime_in_use(&cx.host, &cx, proc).await {
+            Some(rt) => (Some(rt.path), rt.version),
+            None => (None, None),
+        }
     } else {
         (None, None)
     };
@@ -1553,23 +1708,23 @@ fn child_pids(pid: &str, proc: &Path) -> Vec<String> {
     children
 }
 
-async fn running_runtime_version_at(cx: &Context, proc: &Path) -> Option<String> {
-    let spec = CommandSpec::new([
-        cx.host.system("/usr/bin/systemctl").into_os_string(),
-        "--user".into(),
-        "show".into(),
-        "--property=MainPID".into(),
-        "--value".into(),
-        SERVICE.into(),
-    ])
-    .timeout(Duration::from_secs(10))
-    .capture();
-    let output = cx.run(&spec).await.ok()?;
-    let pid = output.stdout.trim().to_owned();
+async fn running_runtime_version_with(
+    host: &crate::apps::Host,
+    probe: &impl crate::apps::Probe,
+    proc: &Path,
+) -> Option<String> {
+    let output = probe
+        .run(
+            &host.system("/usr/bin/systemctl"),
+            &crate::apps::args(&["--user", "show", "--property=MainPID", "--value", SERVICE]),
+            10,
+        )
+        .await;
+    let pid = output.output()?.trim().to_owned();
     if !is_pid_name(&pid) || pid.parse::<u64>().ok()? <= 1 {
         return None;
     }
-    let versions = crate::apps::real(&cx.host.home.join(".t3/runtime/versions"));
+    let versions = crate::apps::real(&host.home.join(".t3/runtime/versions"));
     let (version, argv) = runtime_of(&pid, &versions, proc)?;
     if second(&argv) != Some("__service-launcher") {
         return exact_version(&version).map(str::to_owned);
@@ -1581,6 +1736,10 @@ async fn running_runtime_version_at(cx: &Context, proc: &Path) -> Option<String>
         .map(|(version, _)| version)
         .collect();
     (servers.len() == 1).then(|| servers.into_iter().next().unwrap_or_default())
+}
+
+async fn running_runtime_version_at(cx: &Context, proc: &Path) -> Option<String> {
+    running_runtime_version_with(&cx.host, &cx, proc).await
 }
 
 fn running_runtime_versions(versions: &Path, proc: &Path) -> Option<HashSet<String>> {
@@ -1616,7 +1775,8 @@ fn running_runtime_versions(versions: &Path, proc: &Path) -> Option<HashSet<Stri
 
 fn active_runtime_version(home: &Path) -> Option<String> {
     let state = crate::apps::read_json(&home.join(".t3/runtime/service-state.json"), 64 * 1024)?;
-    version_of(state.get("activeVersion")?).map(str::to_owned)
+    let fields = state.as_object()?;
+    version_of(fields.get("activeVersion")?).map(str::to_owned)
 }
 
 fn real_directory(path: &Path) -> bool {
@@ -1633,10 +1793,9 @@ fn prune_runtimes(home: &Path, proc: &Path) -> Vec<String> {
     };
     let mut keep: HashSet<String> = running;
     keep.insert(active.clone());
-    keep.extend(runtime_under(
-        &crate::apps::real(&home.join(".local/bin/t3")),
-        &versions,
-    ));
+    if let Launcher::Resolved { version, .. } = launcher_runtime(home) {
+        keep.insert(version);
+    }
     let mut older: Vec<String> = std::fs::read_dir(&versions)
         .map(|entries| {
             entries

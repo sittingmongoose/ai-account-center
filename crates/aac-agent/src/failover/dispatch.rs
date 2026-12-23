@@ -436,6 +436,7 @@ pub(crate) struct Context {
     pub claude_profile: Option<Value>,
 }
 pub(crate) trait Adapter {
+    async fn prepare(&mut self, _context: &Context) {}
     fn inventory(&mut self, context: &Context) -> Result<Value, ()>;
     async fn collect(&mut self, candidate: &Value, context: &Context) -> Value;
 }
@@ -519,6 +520,7 @@ fn login_presence(public: &Value, private: &Value, provider: &str, now: i64) -> 
             Some("OMP") => "omp",
             _ => "antigravity-cli",
         },
+        "antigravity" if selectors.iter().any(|s| s == "t3") => "t3-home",
         "antigravity" => "saved-copy",
         "muse" if storage == Some("OMP") => "omp",
         "muse" => "muse",
@@ -655,6 +657,7 @@ pub(crate) async fn execute(request: &Value, adapter: &mut impl Adapter, now: i6
         ccs,
         claude_profile,
     };
+    adapter.prepare(&context).await;
     let Ok(before) = adapter.inventory(&context) else {
         return error();
     };

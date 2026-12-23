@@ -1,5 +1,6 @@
+use super::graphics::GraphicsCard;
 use super::{ReadProblem, next_problem};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use std::collections::{HashMap, HashSet};
 
@@ -37,6 +38,8 @@ pub struct BrowserMachine {
     pub browsers: Counts,
     pub recordings: Counts,
     pub gpu_pct: Option<i64>,
+    #[serde(skip)]
+    pub graphics: Option<Vec<GraphicsCard>>,
     pub mem_gb: Option<f64>,
     pub sessions: Vec<Session>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -197,6 +200,7 @@ pub fn parse_slots_with_workers(raw: &Json, workers: Option<&[&str]>) -> Result<
                     max: None,
                 },
                 gpu_pct: None,
+                graphics: None,
                 mem_gb: None,
                 sessions: Vec::new(),
                 phones: None,
@@ -245,6 +249,9 @@ pub fn parse_slots_with_workers(raw: &Json, workers: Option<&[&str]>) -> Result<
                 max: int(caps.get("max_recordings")),
             },
             gpu_pct: int(state.get("gpu_util")),
+            graphics: state
+                .get("graphics")
+                .and_then(|cards| Vec::<GraphicsCard>::deserialize(cards).ok()),
             mem_gb: mem,
             sessions: sessions
                 .into_iter()
