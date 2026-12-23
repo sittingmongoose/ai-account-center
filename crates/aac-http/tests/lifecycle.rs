@@ -653,7 +653,7 @@ fn home_is_answered_from_the_captured_inputs_with_its_etag() -> Result<()> {
         dashboard,
         serde_json::from_str::<Value>(FED_OPENS)?,
     );
-    let now = 1_794_650_400_500_i64;
+    let now = 1_794_657_600_500_i64;
     let updated = "2026-11-14T12:00:00.500Z";
     let context = home_context("mac", now, true);
     let reply = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
@@ -682,9 +682,9 @@ fn home_is_answered_from_the_captured_inputs_with_its_etag() -> Result<()> {
         &s,
         &inputs,
         Some("home"),
-        1_794_650_399_999,
+        1_794_657_599_999,
         updated,
-        &home_context("mac", 1_794_650_399_999, true),
+        &home_context("mac", 1_794_657_599_999, true),
         None,
     )?;
     assert!(!early.body.contains("resetPassed"), "{}", early.body);
