@@ -1,4 +1,4 @@
-import { openBank, decodedReels } from './landscape-samples.js';
+import { openBank } from './landscape-samples.js';
 import { score, scoreChange } from './score.js';
 import { playCue } from './cues.js';
 import { landscapeMix } from './landscape-audio.js';
@@ -35,7 +35,7 @@ function silence(track) {
 }
 
 export function soundscape({ ui, toggle }, active, invalidate = () => {}, open = openBank,
-                           createContext = () => new AudioContext({ latencyHint: 'interactive' }), budget) {
+                           createContext = () => new AudioContext({ latencyHint: 'interactive' })) {
   let current, kind, scene, close=false, previous = { music:true, ambience:true, sounds:true };
   const waiting = new Map();
   const gestures = new Set();
@@ -75,7 +75,6 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     if (!session) return;
     for (const job of session.jobs.values()) job.controller.abort();
     session.jobs.clear();
-    session.recordings?.clear();
     for (const timer of Object.values(session.deadlines)) clearTimeout(timer);
     clearTimeout(session.timeout);
     const { context } = session;
@@ -218,7 +217,6 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
       session.jobs.delete(key);
     }
     if (!requested) {
-      session.recordings?.clear(key);
       if (key === 'sounds') session.transition = undefined;
       if (!track && !(key === 'ambience' && session.leaving)) return;
       if (key === 'ambience') session.leaving = undefined;
@@ -249,7 +247,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
       if (signal.aborted) return;
       try {
         const bank = await Promise.race([
-          session.recordings?.open(key, place, signal, open) ?? open(session.context,key,place,signal),
+          open(session.context,key,place,signal),
           new Promise((_, reject) => {
             session.deadlines[key] = setTimeout(() => reject(new Error('Recording timed out')), 15_000);
           }),
@@ -350,7 +348,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     try {
       if (!current) {
         const context = createContext();
-        const session = current = { context, recordings: budget ? decodedReels(context, budget) : undefined, tracks: new Set(), jobs: new Map(), pendingReads: {}, deadlines: {}, positions: new Map(), failures: new Set() };
+        const session = current = { context, tracks: new Set(), jobs: new Map(), pendingReads: {}, deadlines: {}, positions: new Map(), failures: new Set() };
         session.mix = soundtrackOutput(context);
         context.onstatechange = () => {
           if (current === session && context.state !== 'running' && session.started) unavailable();
@@ -392,5 +390,5 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
   }
   ui.sound.onclick = () => current ? stop() : listen(previous);
   sync();
-  return { cue, cancelGestures, place, frame, focus, pause, stop, pcm:()=>current?.recordings?.bytes ?? 0 };
+  return { cue, cancelGestures, place, frame, focus, pause, stop };
 }

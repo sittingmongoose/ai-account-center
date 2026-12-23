@@ -136,15 +136,15 @@ test('events on the device clock stay separate from sampled HDR availability, po
   assert.equal(r.byThermal[2].camera60.hz, 30);
 });
 
-test('process peaks survive sparse samples and stay separate from native PCM and web cache bytes', t => {
+test('process peaks survive sparse samples and stay separate from native PCM bytes', t => {
   const r = capture(t, [
     sample(60, { now: 1, physicalFootprint: 500, peakPhysicalFootprint: 700, residentBytes: 400, peakResidentBytes: 550,
       processCPU: 2, h34: { native: { pcmBytes: 50, peakPCMBytes: 80 } } }),
     sample(60, { now: 1.7, taskInfoError: 5 }),
     sample(60, { now: 2.5, physicalFootprint: 480, peakPhysicalFootprint: 730, residentBytes: 600, peakResidentBytes: 640,
-      processCPU: 2.75, h34: { webBridge: { replies: 1, outputClock: { retained: 95 } } } }),
+      processCPU: 2.75 }),
     { now: 3, paused: true }, { now: 30, resumed: true },
-    sample(60, { now: 31, processCPU: 5, h34: { webBridge: { replies: 0, outputClock: { retained: 95 } } } }),
+    sample(60, { now: 31, processCPU: 5 }),
     sample(60, { now: 33, processCPU: 5.125 }),
   ]);
   assert.equal(r.whole.physicalBytes.n, 2);
@@ -152,8 +152,6 @@ test('process peaks survive sparse samples and stay separate from native PCM and
   assert.equal(r.whole.residentBytes.max, 600);
   assert.equal(r.whole.nativePCMBytes.max, 50);
   assert.equal(r.whole.nativePeakPCMBytes.max, 80);
-  assert.equal(r.whole.webCacheBytes.max, 95);
-  assert.equal(r.whole.webCacheBytes.n, 1);
   assert.deepEqual(r.legs[0].appProcess, {
     peakPhysicalBytes: 730, peakResidentBytes: 640, taskInfoFailures: 1,
     cpuSeconds: .875, measuredSeconds: 3.5, cpuMsPerSecond: 250,
@@ -161,7 +159,6 @@ test('process peaks survive sparse samples and stay separate from native PCM and
   const old = capture(t, [sample(60, { phys_footprint: 500, h34: { native: { peakPCMBytes: 80 } } })]);
   assert.equal(old.legs[0].appProcess.peakPhysicalBytes, null);
   assert.equal(old.legs[0].appProcess.cpuMsPerSecond, null);
-  assert.equal(old.whole.webCacheBytes.n, 0);
 });
 
 test('impossible process and audio counter readings cannot look like valid memory proof', t => {
@@ -170,7 +167,6 @@ test('impossible process and audio counter readings cannot look like valid memor
     ['peakResidentBytes', { residentBytes: 101, peakResidentBytes: 100 }],
     ['residentBytes', { residentBytes: -1 }],
     ['peakPCMBytes', { h34: { native: { peakPCMBytes: 7, pcmBytes: 8 } } }],
-    ['retained', { h34: { webBridge: { outputClock: { retained: '90' } } } }],
   ]) assert.throws(() => capture(t, [sample(60, readings)]), new RegExp(field));
   for (const key of ['peakPhysicalFootprint', 'peakResidentBytes', 'processCPU']) {
     assert.throws(() => capture(t, [sample(60, { now: 1, [key]: 10 }), sample(60, { now: 2, [key]: 9 })]),

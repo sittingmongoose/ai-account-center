@@ -118,9 +118,7 @@ function normalize(r, where) {
   if (r.peakResidentBytes != null && r.peakResidentBytes < r.residentBytes) invalid('peakResidentBytes');
   if (r.processCPU != null && !number(r.processCPU)) invalid('processCPU');
   const native = r.h34?.native;
-  const bridge = r.h34?.webBridge;
-  for (const [key, value] of Object.entries({ pcmBytes: native?.pcmBytes, peakPCMBytes: native?.peakPCMBytes,
-    retained: bridge?.outputClock?.retained })) {
+  for (const [key, value] of Object.entries({ pcmBytes: native?.pcmBytes, peakPCMBytes: native?.peakPCMBytes })) {
     if (value != null && !count(value)) invalid(key);
   }
   if (native?.peakPCMBytes != null && native.peakPCMBytes < native.pcmBytes) invalid('peakPCMBytes');
@@ -244,7 +242,7 @@ function summarize(rows) {
     atOneXSeconds: hdr.length ? seconds(hdr.filter(r => r.headroom <= 1)) : null,
     brightness: stats('brightness'), batteryLevel: stats('batteryLevel'), physicalBytes: stats('physicalFootprint'),
     residentBytes: stats('residentBytes'), nativePCMBytes: stats('nativePCMBytes'),
-    nativePeakPCMBytes: stats('nativePeakPCMBytes'), webCacheBytes: stats('webCacheBytes'),
+    nativePeakPCMBytes: stats('nativePeakPCMBytes'),
     batterySeconds: Object.fromEntries(Object.entries(Object.groupBy(rows, r => r.batteryState ?? 'unknown'))
       .map(([state, group]) => [state, seconds(group)])),
   };
@@ -1097,10 +1095,9 @@ function readLeg({ file, tag, build, camera, order, scale, condition, ok }) {
     const attribution = visit(r, view, phase, point, gap);
     interrupted = completedVisit = false;
     const hz = r.sampleMs && count(r.cameraFrames) ? 1000 * r.cameraFrames / r.sampleMs : null;
-    const bridge = r.h34?.webBridge;
     const sample = { index: rows.length, point, attribution, breakBefore, gap, view, phase, cameraHz: hz,
       captureTiming: capture, nativePCMBytes: r.h34?.native?.pcmBytes,
-      nativePeakPCMBytes: r.h34?.native?.peakPCMBytes, webCacheBytes: bridge?.replies > 0 ? bridge.outputClock?.retained : null };
+      nativePeakPCMBytes: r.h34?.native?.peakPCMBytes };
     for (const key of ['name', 'run', 'now', 'sampledAt', 'processCPU', 'cpuTrace', 'peak', 'displayHz', 'targetWork', 'ratio',
       'method', 'handPolicy', 'headTravel', 'lowPower', 'pixels', 'layout', 'policy',
       'thermal', 'sampleMs', 'since', 'fps', 'gpuTrace', 'presentTrace', 'gpu', 'headroom',
@@ -1319,7 +1316,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         'GPU trace p95 is nearest rank. Window fields summarize native aggregates. Null means unavailable.',
         'App process CPU and memory exclude separate WebKit processes. CPU uses timed intervals between readings across active samples.',
         'App peaks are lifetime kernel counters through the latest reading. Physical and resident distributions use sampled bytes.',
-        'Native PCM includes the player peak. Web cache reports retained bytes on bridge replies. Neither is process memory.',
+        'Native PCM includes the player peak. It is not process memory.',
         'ABBA reports descriptive B minus A deltas. Use equal scale and a matching condition string in each',
         'provenance.json or ledger spec to attest the same device, environment, power, workload and initial state.',
         'ABBA steady floorPercent takes the smaller reduction across both orders and both per-sample and per-second work.',

@@ -91,7 +91,7 @@ function createContext() {
 window.duoTiming=()=>{
   const context=trackedContext;
   if (!trial.trace || !context || context.state!=='running') return {};
-  const info={currentTime:context.currentTime,now:performance.now(),retained:web.pcm()};
+  const info={currentTime:context.currentTime,now:performance.now()};
   if (context.getOutputTimestamp) {
     const {contextTime,performanceTime}=context.getOutputTimestamp();
     if (Number.isFinite(contextTime) && Number.isFinite(performanceTime)) Object.assign(info,{contextTime,performanceTime});

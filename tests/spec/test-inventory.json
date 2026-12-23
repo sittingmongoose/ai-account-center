@@ -5148,12 +5148,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/hologram-audio-cache.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/hologram-boats-at-sea.test.mjs",
       "kind": "internal",
       "evidence": [],
