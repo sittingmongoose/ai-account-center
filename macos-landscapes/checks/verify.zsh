@@ -7,7 +7,7 @@ bun "$mac/checks/credits.mjs" "$res"
 /usr/bin/time -l "$work/checks" "$res"
 "$swift[@]" "$src/ReferenceLeanClock.swift" KitSource/Checks/LeanClockChecks.swift -o "$work/lean-clock"
 /usr/bin/time -l "$work/lean-clock"
-"$swift[@]" -O -wmo -num-threads 1 "$src/Metal/MetalFlights.swift" "$mac/MacPace.swift" "$mac/checks/pace/Trace.swift" -o "$work/pace"
+"$swift[@]" -O -wmo -num-threads 1 "$src"/Metal/{MetalFlights,DrawableHandover}.swift "$mac/MacPace.swift" "$mac/checks/pace/Trace.swift" -o "$work/pace"
 /usr/bin/time -l "$work/pace" "$work/pace.jsonl"
 python3 -B "$mac/checks/pace/test_pace.py"
 if [[ ${AAC_MAC_TAKE_LAB:-0} == 1 ]]; then
