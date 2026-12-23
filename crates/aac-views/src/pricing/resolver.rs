@@ -26,6 +26,19 @@ pub struct Rates {
     pub cache_read_per_million: f64,
 }
 
+impl Rates {
+    fn all_zero(&self) -> bool {
+        [
+            self.input_per_million,
+            self.output_per_million,
+            self.cache_creation_per_million,
+            self.cache_read_per_million,
+        ]
+        .iter()
+        .all(|rate| *rate == 0.0)
+    }
+}
+
 /// `ModelPricing`: rates plus the optional per-service-tier overrides.
 #[derive(Clone, Debug)]
 pub struct Pricing {
@@ -408,7 +421,10 @@ impl Resolver {
                     source: Source::Builtin,
                 };
             }
-            if let Some(found) = self.resolve_models_dev(model, provider) {
+            if let Some(found) = self.resolve_models_dev(model, provider)
+                && (!found.rates.all_zero()
+                    || ccs_static_pricing(table, model).is_none_or(|maker| maker.rates.all_zero()))
+            {
                 return Resolution {
                     pricing: Pricing {
                         rates: found.rates,
@@ -655,7 +671,7 @@ mod tests {
         assert_eq!(strip_effort_suffix("claude-opus-5-max:"), "claude-opus-5:");
     }
 
-    const RECORDED_MODELS: [(&str, Option<&str>, [f64; 4]); 19] = [
+    const PRICED_MODELS: [(&str, Option<&str>, [f64; 4]); 26] = [
         ("gemini-4-neon", None, [3.0, 15.0, 0.0, 0.15]),
         ("gemini-4-hydrogen", None, [1.5, 7.5, 0.0, 0.075]),
         ("gemini-4-argon-a", None, [4.0, 20.0, 0.0, 0.2]),
@@ -687,6 +703,13 @@ mod tests {
             [1.5, 4.5, 1.875, 0.075],
         ),
         ("muse-wonder-1.0", None, [4.0, 20.0, 0.0, 0.2]),
+        ("gpt-6-astra", None, [10.0, 50.0, 12.5, 1.0]),
+        ("gpt-6.2-astra", None, [8.0, 40.0, 10.0, 0.4]),
+        ("gpt-6.1-sol", None, [2.0, 10.0, 2.5, 0.1]),
+        ("gpt-6.2-sol", None, [2.0, 10.0, 2.5, 0.1]),
+        ("gpt-6.1-terra", None, [1.0, 5.0, 1.25, 0.05]),
+        ("gpt-6-luna", None, [0.1, 0.5, 0.125, 0.01]),
+        ("deepseek-v4.1-flash", None, [0.15, 0.6, 0.0, 0.003]),
     ];
 
     fn wrong_prices(
@@ -711,55 +734,111 @@ mod tests {
     }
 
     #[test]
-    fn every_recorded_model_gets_its_makers_price() {
+    fn every_listed_model_gets_its_makers_price() {
         assert_eq!(
-            wrong_prices(&mut cacheless(), &RECORDED_MODELS),
+            wrong_prices(&mut cacheless(), &PRICED_MODELS),
+            Vec::<String>::new()
+        );
+    }
+
+    fn over_listed_rows(rows: &[(&str, &[&str], f64)]) -> (tempfile::TempDir, Resolver) {
+        let providers: Map<String, Value> = rows
+            .iter()
+            .map(|(provider, ids, price)| {
+                let models: Map<String, Value> = ids
+                    .iter()
+                    .map(|id| {
+                        let id = id.to_lowercase();
+                        let cost = serde_json::json!({ "input": price, "output": price });
+                        let model = serde_json::json!({ "id": id, "cost": cost });
+                        (id, model)
+                    })
+                    .collect();
+                (
+                    (*provider).to_owned(),
+                    serde_json::json!({ "models": models }),
+                )
+            })
+            .collect();
+        let root = tempfile::tempdir().expect("tempdir");
+        let file = root.path().join("cache.json");
+        RegistryCache::new(file.clone()).write(&providers, 0.0);
+        (root, Resolver::over(file))
+    }
+
+    #[test]
+    fn resellers_and_free_plan_rows_do_not_displace_the_makers_price() {
+        let ids: Vec<&str> = PRICED_MODELS.iter().map(|(model, ..)| *model).collect();
+        let (_root, mut resolver) = over_listed_rows(&[
+            ("reseller-one", &ids, 11.0),
+            ("reseller-two", &ids, 13.0),
+            (
+                "alibaba-token-plan",
+                &["qwen4-max", "qwen4-max-preview"],
+                0.0,
+            ),
+            ("zai-coding-plan", &["glm-5.4"], 0.0),
+        ]);
+        assert_eq!(
+            wrong_prices(&mut resolver, &PRICED_MODELS),
             Vec::<String>::new()
         );
     }
 
     #[test]
-    fn resellers_and_free_plan_rows_do_not_displace_the_makers_price() {
-        let listed = |ids: &[&str], price: f64| {
-            let models: Map<String, Value> = ids
-                .iter()
-                .map(|id| {
-                    let cost = serde_json::json!({ "input": price, "output": price });
-                    (
-                        (*id).to_owned(),
-                        serde_json::json!({ "id": id, "cost": cost }),
-                    )
-                })
-                .collect();
-            serde_json::json!({ "models": models })
-        };
-        let ids: Vec<&str> = RECORDED_MODELS.iter().map(|(model, ..)| *model).collect();
-        let lower: Vec<String> = ids.iter().map(|id| id.to_lowercase()).collect();
-        let lower: Vec<&str> = lower.iter().map(String::as_str).collect();
-        let providers: Map<String, Value> = [
-            ("reseller-one", listed(&lower, 11.0)),
-            ("reseller-two", listed(&lower, 13.0)),
+    fn a_plan_row_at_zero_gives_way_to_the_makers_price() {
+        let (_root, mut resolver) = over_listed_rows(&[
             (
                 "alibaba-token-plan",
-                listed(&["qwen4-max", "qwen4-max-preview"], 0.0),
+                &["qwen4-max", "deepseek-v4.1-flash"],
+                0.0,
             ),
-            ("zai-coding-plan", listed(&["glm-5.4"], 0.0)),
-        ]
-        .into_iter()
-        .map(|(name, provider)| (name.to_owned(), provider))
-        .collect();
-        let root = tempfile::tempdir().expect("tempdir");
-        let file = root.path().join("cache.json");
-        RegistryCache::new(file.clone()).write(&providers, 0.0);
-        let mut resolver = Resolver::over(file);
-        assert_eq!(
-            wrong_prices(&mut resolver, &RECORDED_MODELS),
-            Vec::<String>::new()
-        );
+            ("zai-coding-plan", &["glm-5.3", "glm-5.4"], 0.0),
+        ]);
         assert_eq!(
             wrong_prices(
                 &mut resolver,
-                &[("glm-5.4", Some("zai-coding-plan"), [1.4, 4.4, 0.0, 0.26])]
+                &[
+                    ("glm-5.3", Some("zai-coding-plan"), [1.4, 4.4, 0.0, 0.26]),
+                    ("glm-5.4", Some("zai-coding-plan"), [1.4, 4.4, 0.0, 0.26]),
+                    (
+                        "qwen4-max",
+                        Some("alibaba-token-plan"),
+                        [1.5, 4.5, 1.875, 0.075]
+                    ),
+                    (
+                        "alibaba-token-plan/deepseek-v4.1-flash",
+                        None,
+                        [0.15, 0.6, 0.0, 0.003]
+                    ),
+                ]
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_free_row_stays_free_when_no_makers_price_is_known() {
+        let (_root, mut resolver) = over_listed_rows(&[(
+            "zai-coding-plan",
+            &["a-free-model-nobody-sells", "union-alpha"],
+            0.0,
+        )]);
+        for model in ["a-free-model-nobody-sells", "union-alpha"] {
+            let found =
+                resolver.get_model_pricing_with_source(model, Some("zai-coding-plan"), None);
+            assert!(found.pricing.rates.all_zero(), "{model}: {found:?}");
+            assert_eq!(found.source, Source::ModelsDev, "{model}");
+        }
+    }
+
+    #[test]
+    fn a_plan_provider_with_a_price_of_its_own_keeps_it() {
+        let (_root, mut resolver) = over_listed_rows(&[("zai-coding-plan", &["glm-5.3"], 0.5)]);
+        assert_eq!(
+            wrong_prices(
+                &mut resolver,
+                &[("glm-5.3", Some("zai-coding-plan"), [0.5, 0.5, 0.0, 0.0])]
             ),
             Vec::<String>::new()
         );
