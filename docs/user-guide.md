@@ -76,7 +76,8 @@ browser with WebGL 2, and nothing of it loads before the first opening.
 - **Head tracking.** Track follows your head with the front camera, or with the webcam of a computer,
   so the scene keeps its place behind the glass while you move. It needs HTTPS or localhost, and your
   permission. The pictures stay on the device. On a computer, first enter the width of the view and
-  your distance to it under Recalibrate > Flat screen webcam calibration.
+  your distance to it under Recalibrate > Flat screen webcam calibration. A computer that finds your
+  face too late or too rarely leaves the view still and says that tracking is too slow.
 - **Sound** starts muted. Recalibrate > Sound has separate switches for music, environment and
   interactions.
 - **Motion.** Live FX keeps the scene moving, Intro FX plays only the opening and FX off stops the

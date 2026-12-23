@@ -488,7 +488,8 @@ async function webcam(t, config) {
 		ready.resolve();
 		return id;
 	};
-	const motion = createMotion(() => {}, () => {});
+	let status;
+	const motion = createMotion(() => {}, text => { status = text; });
 	t.after(() => motion.stop(false));
 	motion.start(config);
 	await ready.promise;
@@ -499,7 +500,21 @@ async function webcam(t, config) {
 	}
 	await step();
 	const origin = await step();
-	return { origin, motion, sample, step, frame: r.frame, advance: r.advance, video: r.video, requests: r.requests };
+	const text = reading => reading.notice ?? status;
+	async function play(seconds, rate, latency, faceAt) {
+		const interval = 1000 / 60, shown = [];
+		let next = 0;
+		for (let time = 0; time < seconds * 1000; time += interval) {
+			if (time >= next) {
+				next += 1000 / rate;
+				await r.frame(faceAt(time - latency), interval - 8, { captureTime: performance.now() + interval - latency });
+			} else r.advance(interval);
+			const reading = motion.sample(performance.now(), interval, config);
+			shown.push({ x: reading.eye.x, text: text(reading) });
+		}
+		return shown;
+	}
+	return { origin, motion, sample, step, play, frame: r.frame, advance: r.advance, video: r.video, requests: r.requests };
 }
 
 const display = { ...defaults, window: true, auto: true, gentle: true, widthMm: 480, heightMm: 300, eyeY: 0, eyeZ: 600 };
@@ -591,6 +606,42 @@ test('a missing face leaves a still measured view in place, a longer absence rep
 	r.motion.stop();
 	assert.equal(r.video.srcObject, null);
 	assert.deepEqual(r.motion.sample(performance.now(), 16, defaults).eye, { x: 0, y: 260, z: 350 });
+});
+
+const swaying = time => face({ distance: display.eyeZ, x: 60 * Math.sin(Math.max(0, time) * Math.PI / 1000) });
+
+for (const [view, config, paces] of [
+	['measured view', display, { follows: [[30, 60], [30, 205], [10, 100], [7.5, 100]],
+		stands: [[30, 240], [30, 425], [30, 440], [10, 240], [6.5, 100], [5, 100], [2, 100]] }],
+	['preview', defaults, { follows: [[30, 60], [30, 240], [5, 100]], stands: [[30, 425], [30, 440], [2, 100]] }],
+]) {
+	for (const [rate, latency] of paces.follows) {
+		test(`a ${view} fed ${rate} pictures a second, ${latency} ms old, moves and says that it is tracking`, async t => {
+			const r = await webcam(t, config);
+			const shown = (await r.play(5, rate, latency, swaying)).slice(150);
+			assert.ok(Math.max(...shown.map(frame => frame.x)) - Math.min(...shown.map(frame => frame.x)) > 20);
+			for (const { text } of shown) assert.match(text, /^Tracking · 640×480/);
+		});
+	}
+	for (const [rate, latency] of paces.stands) {
+		test(`a ${view} fed ${rate} pictures a second, ${latency} ms old, stands still and says that tracking is too slow`, async t => {
+			const r = await webcam(t, config);
+			const shown = (await r.play(5, rate, latency, swaying)).slice(150);
+			assert.ok(Math.max(...shown.map(frame => frame.x)) - Math.min(...shown.map(frame => frame.x)) < .1);
+			for (const { text } of shown) assert.match(text, /too slow/);
+		});
+	}
+}
+
+test('a face that leaves and returns, or a short pause between pictures, is never called slow', async t => {
+	const r = await webcam(t, display);
+	const texts = async (...options) => new Set((await r.play(...options)).map(frame => frame.text));
+	const tracking = new Set(['Tracking · 640×480 · WebGL']);
+	assert.deepEqual(await texts(1, 30, 60, swaying), tracking);
+	assert.deepEqual(await texts(3, 30, 60, () => []), new Set(['Looking for a face']));
+	assert.deepEqual(await texts(1, 30, 60, swaying), tracking);
+	r.advance(700);
+	assert.deepEqual(await texts(2, 30, 60, swaying), tracking);
 });
 
 test('only a measured, unchanged flat canvas uses webcam window geometry', t => {
