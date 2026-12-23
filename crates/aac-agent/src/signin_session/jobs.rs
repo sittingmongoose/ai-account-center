@@ -277,7 +277,7 @@ async fn run(
     emit(&job, &events);
 
     macro_rules! finish {
-        (exited, $state:expr, $code:expr) => {{
+        (ended: $ended:expr, $state:expr, $code:expr) => {{
             finish_session(
                 &mut job,
                 &mut process_handle,
@@ -285,7 +285,7 @@ async fn run(
                 $code,
                 Finish {
                     stopped,
-                    exited: true,
+                    exited: $ended,
                 },
                 &clock,
                 &events,
@@ -385,16 +385,21 @@ async fn run(
                         }
                     }
                     ProcessEvent::Exit(code, failure) => {
+                        let ended = code.is_some() || failure.is_some();
                         if let Some(request) = external_stop.as_ref().and_then(|f| f()) {
                             stopped = request.0 == State::Cancelled;
-                            finish!(exited, request.0, request.1);
+                            finish!(ended: ended, request.0, request.1);
+                        }
+                        let relay_had_started = spec.command.pty || job.state != State::Starting;
+                        if !ended && relay_had_started {
+                            finish!(ended: false, State::Failed, Some(ErrorCode::StillRunning));
                         }
                         if let Some(failure) = failure {
                             let code = match failure {
                                 SpawnFailure::Missing => ErrorCode::ToolMissing,
                                 SpawnFailure::Failed => ErrorCode::WriteFailed,
                             };
-                            finish!(exited, State::Failed, Some(code));
+                            finish!(ended: true, State::Failed, Some(code));
                         }
                         if job.state == State::Starting {
                             if parser.end() == ParserState::Ready {
@@ -405,11 +410,11 @@ async fn run(
                                 } else {
                                     ErrorCode::UnexpectedOutput
                                 };
-                                finish!(exited, State::Failed, Some(code));
+                                finish!(ended: true, State::Failed, Some(code));
                             }
                         }
                         if code != Some(0) {
-                            finish!(exited, State::Failed, Some(ErrorCode::ProviderDenied));
+                            finish!(ended: true, State::Failed, Some(ErrorCode::ProviderDenied));
                         }
                         job.state = State::Verifying;
                         job.updated_at = iso(clock());

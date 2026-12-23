@@ -88,7 +88,50 @@ async fn a_stop_before_the_cli_has_its_session_reaches_the_cli_pid() {
     }
     assert_eq!(
         exited,
-        Some(256 - nix::sys::signal::Signal::SIGHUP as i32),
+        Some(128 + nix::sys::signal::Signal::SIGHUP as i32),
         "the CLI was not ended by the first signal of the stop"
     );
+}
+
+#[tokio::test]
+async fn a_cli_that_has_been_reaped_is_no_longer_signalled_by_its_number() {
+    let dir = tempfile::tempdir().expect("relay fixture");
+    let calls = dir.path().join("calls");
+    std::fs::write(
+        dir.path().join("sitecustomize.py"),
+        concat!(
+            "import os\n",
+            "_calls = open(os.path.join(os.path.dirname(__file__), 'calls'), 'a', buffering=1)\n",
+            "def _watched(name):\n",
+            "    original = getattr(os, name)\n",
+            "    def call(*args):\n",
+            "        result = original(*args) if name == 'waitpid' else None\n",
+            "        if result is None or result[0]:\n",
+            "            _calls.write(name + '\\n')\n",
+            "        return result or original(*args)\n",
+            "    setattr(os, name, call)\n",
+            "for name in ('kill', 'killpg', 'waitpid'):\n",
+            "    _watched(name)\n",
+        ),
+    )
+    .expect("relay fixture module");
+    let env = BTreeMap::from([
+        ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+        ("PYTHONPATH".into(), dir.path().display().to_string()),
+    ]);
+    let mut handle = spawn(&Command {
+        file: "/bin/sh".into(),
+        args: vec!["-c".into(), "echo ready; exec sleep 30".into()],
+        env,
+        pty: true,
+        antigravity_driver: None,
+    });
+    let ready = handle.events.recv().await;
+    assert!(matches!(ready, Some(ProcessEvent::Data(_))), "{ready:?}");
+    assert!(handle.stop().await, "the end was not seen");
+    let calls = std::fs::read_to_string(calls).expect("relay calls");
+    let (_, after_the_reap) = calls
+        .split_once("waitpid\n")
+        .expect("the relay reaped the CLI");
+    assert_eq!(after_the_reap, "killpg\n", "{calls}");
 }

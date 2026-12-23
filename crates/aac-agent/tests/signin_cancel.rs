@@ -1,16 +1,20 @@
 //! The real agent, relay and Antigravity driver against fake CLIs in temporary folders.
 //!
-//! Every process a case starts inherits the write end of one pipe: the fake CLIs report their
-//! pids on it, and its end of file is the moment the last of them is gone.
+//! Every process a case starts holds the write end of one pipe: the fake CLIs report their
+//! pids on it, and its end of file is the moment the last of them is gone. A CLI on another
+//! computer runs behind a real SSH client and server on 127.0.0.1 and opens that pipe by name.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use aac_agent::signin_session::jobs::{self, Kind, SessionEvent, Spec};
+use aac_agent::signin_session::process::{self, relay_argv};
+use nix::sys::signal::Signal::{self, SIGKILL};
 use nix::sys::time::{TimeVal, TimeValLike};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -25,6 +29,7 @@ const CODE_PAGE: &str = "printf 'Open this link\\n   https://auth.openai.com/cod
 const RUN_FOREVER: &str =
     "echo cli $$ > /dev/fd/200\nsleep 100000 &\necho child $! > /dev/fd/200\nwait\n";
 const HELPER_ON_THE_TERMINAL: &str = "import os, sys, time; os.setsid(); os.write(200, b\"helper %d\\n\" % os.getpid()); os.write(1, sys.argv[1].encode() + b\"\\n\"); time.sleep(100000)";
+const HOLD_THE_NAMED_PIPE: &str = "import os, sys; os.dup2(os.open(sys.argv[1], os.O_WRONLY), 200); os.execv(sys.argv[2], sys.argv[2:])";
 const RELAY_HELD_AFTER_THE_FORK: &str = "import os, pty, time\n_fork = pty.fork\ndef fork():\n    pid, fd = _fork()\n    if pid:\n        time.sleep(float(os.environ['FIXTURE_HOLD']))\n    return pid, fd\npty.fork = fork\n";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -32,9 +37,10 @@ enum Shape {
     #[default]
     Relay,
     Antigravity,
-    Pipes,
+    Far,
+    Away,
 }
-use Shape::{Antigravity, Pipes, Relay};
+use Shape::{Antigravity, Away, Far, Relay};
 
 struct Fixture<'a> {
     script: &'a str,
@@ -58,13 +64,236 @@ impl Default for Fixture<'_> {
     }
 }
 
-struct Case {
+struct Stage {
     dir: tempfile::TempDir,
+    sshd: Option<Child>,
+    command: Value,
+    writer: Option<std::io::PipeWriter>,
+    family: Receiver<String>,
+    pids: Vec<(String, i32)>,
+}
+
+struct Case {
+    stage: Stage,
     agent: Child,
     input: Option<ChildStdin>,
     events: Receiver<Value>,
-    family: Receiver<String>,
-    pids: Vec<(String, i32)>,
+}
+
+impl std::ops::Deref for Case {
+    type Target = Stage;
+
+    fn deref(&self) -> &Stage {
+        &self.stage
+    }
+}
+
+impl std::ops::DerefMut for Case {
+    fn deref_mut(&mut self) -> &mut Stage {
+        &mut self.stage
+    }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+fn ssh_server(root: &Path) -> (Child, u16) {
+    for name in ["host", "key"] {
+        let made = Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(root.join(name))
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    loop {
+        let port = free_port();
+        let at = root.display();
+        std::fs::write(
+            root.join("sshd_config"),
+            format!(
+                "Port {port}\nListenAddress 127.0.0.1\nHostKey {at}/host\nAuthorizedKeysFile {at}/key.pub\nStrictModes no\nUsePAM no\nPidFile none\nPasswordAuthentication no\n"
+            ),
+        )
+        .unwrap();
+        let mut server = Command::new("/usr/sbin/sshd")
+            .args(["-D", "-e", "-f"])
+            .arg(root.join("sshd_config"))
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let log = lines(server.stderr.take().unwrap(), str::to_owned);
+        while let Ok(line) = log.recv_timeout(HANG) {
+            if line.contains("Server listening") {
+                thread::spawn(move || log.iter().count());
+                return (server, port);
+            }
+        }
+        let _ = server.kill();
+        let _ = server.wait();
+    }
+}
+
+fn ssh_command(root: &Path, port: u16, cli: Vec<String>) -> (PathBuf, Vec<String>) {
+    let far = cli
+        .iter()
+        .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let key = root.join("key").display().to_string();
+    let port = port.to_string();
+    let args = [
+        "-T",
+        "-F",
+        "none",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-i",
+        &key,
+        "-p",
+        &port,
+        "127.0.0.1",
+        &far,
+    ];
+    ("/usr/bin/ssh".into(), args.map(str::to_owned).to_vec())
+}
+
+impl Stage {
+    fn set(fixture: &Fixture) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let script = root.join("fake-cli");
+        aac_test_support::write_executable(
+            &script,
+            format!("#!/bin/sh\n{}", fixture.script),
+            0o700,
+        )
+        .unwrap();
+        if fixture.hold > 0.0 {
+            std::fs::write(root.join("sitecustomize.py"), RELAY_HELD_AFTER_THE_FORK).unwrap();
+        }
+        let mut file = fixture.file.map_or(script.clone(), PathBuf::from);
+        let mut args = Vec::new();
+        let mut sshd = None;
+        let mut writer = None;
+        let family = if matches!(fixture.shape, Far | Away) {
+            let pipe = root.join("family");
+            nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+            let cli = if let Some(file) = fixture.file {
+                file.to_owned()
+            } else {
+                format!(
+                    "exec /usr/bin/python3 -c '{HOLD_THE_NAMED_PIPE}' '{}' '{}'",
+                    pipe.display(),
+                    script.display()
+                )
+            };
+            let cli = vec!["/bin/sh".to_owned(), "-c".to_owned(), cli];
+            let cli = relay_argv(false, cli);
+            let port = if fixture.shape == Far {
+                let (server, port) = ssh_server(&root);
+                sshd = Some(server);
+                port
+            } else {
+                free_port()
+            };
+            (file, args) = ssh_command(&root, port, cli);
+            if fixture.shape == Away || fixture.file.is_some() {
+                mpsc::channel().1
+            } else {
+                named_lines(pipe)
+            }
+        } else {
+            let (family, end) = std::io::pipe().unwrap();
+            writer = Some(end);
+            lines(family, str::to_owned)
+        };
+        let command = json!({
+            "file": file,
+            "args": args,
+            "env": {
+                "PATH": std::env::var("PATH").unwrap(),
+                "PYTHONPATH": root,
+                "FIXTURE_HOLD": fixture.hold.to_string(),
+            },
+            "pty": fixture.shape == Relay,
+        });
+        Self {
+            dir,
+            sshd,
+            command,
+            writer,
+            family,
+            pids: Vec::new(),
+        }
+    }
+
+    fn note(&mut self, line: &str) {
+        let (name, pid) = line.split_once(' ').unwrap();
+        self.pids.push((name.to_owned(), pid.parse().unwrap()));
+    }
+
+    fn pid(&mut self, name: &str) -> i32 {
+        loop {
+            if let Some((_, pid)) = self.pids.iter().find(|(known, _)| known == name) {
+                return *pid;
+            }
+            let line = self.family.recv_timeout(HANG).expect(name);
+            self.note(&line);
+        }
+    }
+
+    fn all_end(&mut self) -> Result<(), String> {
+        loop {
+            match self.family.recv_timeout(HANG) {
+                Ok(line) => self.note(&line),
+                Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(RecvTimeoutError::Timeout) => {
+                    let left: Vec<_> = self.pids.iter().filter(|(_, pid)| running(*pid)).collect();
+                    return Err(format!("still running: {left:?}"));
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Stage {
+    fn drop(&mut self) {
+        while let Ok(line) = self.family.try_recv() {
+            self.note(&line);
+        }
+        for (_, pid) in &self.pids {
+            for target in [-*pid, *pid] {
+                signal(target, SIGKILL);
+            }
+        }
+        if let Some(server) = &mut self.sshd {
+            let _ = server.kill();
+            let _ = server.wait();
+        }
+    }
+}
+
+fn named_lines(pipe: PathBuf) -> Receiver<String> {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        let pipe = std::fs::File::open(pipe).unwrap();
+        for line in BufReader::new(pipe).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                return;
+            }
+        }
+    });
+    receiver
 }
 
 fn lines<T: Send + 'static>(
@@ -104,28 +333,9 @@ fn request(args: Value) -> String {
 
 impl Case {
     fn start(fixture: &Fixture) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        let script = root.join("fake-cli");
-        aac_test_support::write_executable(
-            &script,
-            format!("#!/bin/sh\n{}", fixture.script),
-            0o700,
-        )
-        .unwrap();
-        if fixture.hold > 0.0 {
-            std::fs::write(root.join("sitecustomize.py"), RELAY_HELD_AFTER_THE_FORK).unwrap();
-        }
-        let mut command = json!({
-            "file": fixture.file.map_or_else(|| json!(script), |file| json!(file)),
-            "args": [],
-            "env": {
-                "PATH": std::env::var("PATH").unwrap(),
-                "PYTHONPATH": root,
-                "FIXTURE_HOLD": fixture.hold.to_string(),
-            },
-            "pty": fixture.shape == Relay,
-        });
+        let mut stage = Stage::set(fixture);
+        let root = stage.dir.path().canonicalize().unwrap();
+        let mut command = stage.command.clone();
         let (provider, origin) = if fixture.shape == Antigravity {
             ("antigravity", "https://accounts.google.com")
         } else {
@@ -140,13 +350,15 @@ impl Case {
         } else {
             "device-code"
         };
-        let (family, writer) = std::io::pipe().unwrap();
-        let writer_fd = writer.as_raw_fd();
+        let writer = stage.writer.take();
+        let writer_fd = writer.as_ref().map(AsRawFd::as_raw_fd);
         let mut agent = agent_command(&root);
         #[allow(unsafe_code)]
         unsafe {
             agent.pre_exec(move || {
-                if libc::dup2(writer_fd, FAMILY_FD) == -1 {
+                if let Some(fd) = writer_fd
+                    && libc::dup2(fd, FAMILY_FD) == -1
+                {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
@@ -170,27 +382,10 @@ impl Case {
             serde_json::from_str(line).unwrap()
         });
         Self {
-            dir,
+            stage,
             agent,
             input: Some(input),
             events,
-            family: lines(family, str::to_owned),
-            pids: Vec::new(),
-        }
-    }
-
-    fn note(&mut self, line: &str) {
-        let (name, pid) = line.split_once(' ').unwrap();
-        self.pids.push((name.to_owned(), pid.parse().unwrap()));
-    }
-
-    fn pid(&mut self, name: &str) -> i32 {
-        loop {
-            if let Some((_, pid)) = self.pids.iter().find(|(known, _)| known == name) {
-                return *pid;
-            }
-            let line = self.family.recv_timeout(HANG).expect(name);
-            self.note(&line);
         }
     }
 
@@ -211,21 +406,14 @@ impl Case {
         self.events.recv_timeout(HANG).expect("agent event")
     }
 
-    fn reaches_before_expiry(&mut self, state: &str) -> bool {
+    fn wait_for(&mut self, state: &str) {
         loop {
             let event = self.event();
-            if event["value"]["job"]["state"] == "expired" {
-                return false;
-            }
             assert_eq!(event["type"], "progress", "before {state}: {event}");
             if event["data"]["job"]["state"] == state {
-                return true;
+                return;
             }
         }
-    }
-
-    fn wait_for(&mut self, state: &str) {
-        assert!(self.reaches_before_expiry(state), "expired before {state}");
     }
 
     fn answer(&mut self) -> String {
@@ -258,14 +446,17 @@ impl Case {
         }
     }
 
-    fn wait_until_the_journal_names_the_process(&self) {
+    fn process_in_the_journal(&self) -> i32 {
         let journal = self.dir.path().join(format!("signin-jobs/{JOB_ID}.json"));
         let deadline = Instant::now() + HANG;
-        while !std::fs::read(&journal)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|entry| entry["relayPid"].is_u64())
-        {
+        loop {
+            let named = std::fs::read(&journal)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|entry| entry["relayPid"].as_i64());
+            if let Some(pid) = named {
+                return i32::try_from(pid).unwrap();
+            }
             assert!(Instant::now() < deadline, "the journal names no process");
             thread::sleep(Duration::from_millis(10));
         }
@@ -283,49 +474,25 @@ impl Case {
             .unwrap();
         assert!(agent.wait().unwrap().success(), "{action}");
     }
-
-    fn all_end(&mut self) -> Result<(), String> {
-        loop {
-            match self.family.recv_timeout(HANG) {
-                Ok(line) => self.note(&line),
-                Err(RecvTimeoutError::Disconnected) => return Ok(()),
-                Err(RecvTimeoutError::Timeout) => {
-                    let left: Vec<_> = self.pids.iter().filter(|(_, pid)| running(*pid)).collect();
-                    return Err(format!("still running: {left:?}"));
-                }
-            }
-        }
-    }
 }
 
 impl Drop for Case {
     fn drop(&mut self) {
         let _ = self.agent.kill();
         let _ = self.agent.wait();
-        while let Ok(line) = self.family.try_recv() {
-            self.note(&line);
-        }
-        for (_, pid) in &self.pids {
-            for target in [-*pid, *pid] {
-                let _ = nix::sys::signal::kill(
-                    nix::unistd::Pid::from_raw(target),
-                    nix::sys::signal::Signal::SIGKILL,
-                );
-            }
-        }
     }
+}
+
+fn signal(pid: i32, signal: Signal) {
+    let _ = nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), signal);
 }
 
 fn running(pid: i32) -> bool {
     nix::sys::signal::kill(nix::unistd::Pid::from_raw(pid), None).is_ok()
 }
 
-fn stop(case: &mut Case) {
-    nix::sys::signal::kill(
-        nix::unistd::Pid::from_raw(i32::try_from(case.agent.id()).unwrap()),
-        nix::sys::signal::Signal::SIGKILL,
-    )
-    .unwrap();
+fn stop(case: &Case) {
+    signal(i32::try_from(case.agent.id()).unwrap(), SIGKILL);
 }
 
 fn together<T: Sync>(cases: &[T], check: impl Fn(&T) -> Result<(), String> + Sync) {
@@ -348,7 +515,7 @@ fn a_cancel_leaves_no_cli_and_claims_only_a_seen_end() {
     let mut cases = Vec::new();
     for ignored in ["HUP", "HUP TERM"] {
         cases.push((ignored, Antigravity, 0.0));
-        cases.push((ignored, Pipes, 0.0));
+        cases.push((ignored, Far, 0.0));
         for hold in [0.0, 0.3, 0.6, 1.0, 2.0, 3.0] {
             cases.push((ignored, Relay, hold));
         }
@@ -402,7 +569,7 @@ fn the_relay_ends_the_cli_when_its_agent_is_gone() {
             case.cancel();
             thread::sleep(Duration::from_millis(*ms));
         }
-        stop(&mut case);
+        stop(&case);
         case.all_end().map_err(|left| format!("{name}: {left}"))
     });
 }
@@ -424,9 +591,9 @@ fn a_second_call_never_takes_the_relay_from_a_running_cli() {
             ..Default::default()
         });
         case.pid("cli");
-        case.wait_until_the_journal_names_the_process();
+        case.process_in_the_journal();
         if *agent_dies {
-            stop(&mut case);
+            stop(&case);
             let _ = case.agent.wait();
         }
         case.second_call(action);
@@ -439,19 +606,13 @@ fn a_second_call_never_takes_the_relay_from_a_running_cli() {
 fn a_helper_on_the_terminal_does_not_delay_the_end() {
     let page = CODE_PAGE.trim_end();
     let cases = [
-        ("cancel", Relay, "wait\n", 900_000, "cancelled"),
-        ("cancel", Pipes, "wait\n", 900_000, "cancelled"),
-        ("expiry", Relay, "wait\n", 4_000, "expired/timeout"),
-        ("exit 0", Relay, "exit 0\n", 900_000, "verifying/-/install"),
-        (
-            "exit 1",
-            Relay,
-            "exit 1\n",
-            900_000,
-            "failed/provider_denied",
-        ),
+        ("cancel", Relay, "wait\n", "cancelled"),
+        ("cancel", Far, "wait\n", "cancelled"),
+        ("exit 0", Relay, "exit 0\n", "verifying/-/install"),
+        ("exit 0", Far, "exit 0\n", "verifying/-/install"),
+        ("exit 1", Relay, "exit 1\n", "failed/provider_denied"),
     ];
-    together(&cases, |(name, shape, end, timeout_ms, expected)| {
+    together(&cases, |(name, shape, end, expected)| {
         let gate = tempfile::tempdir().unwrap();
         let release = gate.path().join("release");
         nix::unistd::mkfifo(&release, nix::sys::stat::Mode::S_IRWXU).unwrap();
@@ -459,19 +620,12 @@ fn a_helper_on_the_terminal_does_not_delay_the_end() {
             "echo cli $$ > /dev/fd/200\npage=$({page})\n/usr/bin/python3 -c '{HELPER_ON_THE_TERMINAL}' \"$page\" &\nread line < '{}'\n{end}",
             release.display()
         );
-        let mut timeout_ms = *timeout_ms;
-        let mut case = loop {
-            let mut case = Case::start(&Fixture {
-                script: &script,
-                shape: *shape,
-                timeout_ms,
-                ..Default::default()
-            });
-            if case.reaches_before_expiry("waiting") {
-                break case;
-            }
-            timeout_ms *= 2;
-        };
+        let mut case = Case::start(&Fixture {
+            script: &script,
+            shape: *shape,
+            ..Default::default()
+        });
+        case.wait_for("waiting");
         let helper = case.pid("helper");
         std::fs::write(&release, "go\n").unwrap();
         if *name == "cancel" {
@@ -483,11 +637,7 @@ fn a_helper_on_the_terminal_does_not_delay_the_end() {
                 "{name}: the helper ended, so the case proves nothing"
             ));
         }
-        nix::sys::signal::kill(
-            nix::unistd::Pid::from_raw(helper),
-            nix::sys::signal::Signal::SIGKILL,
-        )
-        .unwrap();
+        signal(helper, SIGKILL);
         if answer != *expected {
             return Err(format!(
                 "{name}, {shape:?}: answered {answer}, expected {expected}"
@@ -534,6 +684,10 @@ fn every_other_ending_keeps_its_answer() {
         script: Box::leak(script.into_boxed_str()),
         ..Default::default()
     };
+    let far = |script: String| Fixture {
+        shape: Far,
+        ..plain(script)
+    };
     let cases = [
         (plain(page("exit 0\n")), "verifying/-/install"),
         (plain(page("exit 1\n")), "failed/provider_denied"),
@@ -553,6 +707,23 @@ fn every_other_ending_keeps_its_answer() {
                 ..Default::default()
             },
             "failed/tool_missing",
+        ),
+        (far(page("exit 0\n")), "verifying/-/install"),
+        (far(page("exit 1\n")), "failed/provider_denied"),
+        (
+            Fixture {
+                file: Some("/nonexistent/fake-cli"),
+                shape: Far,
+                ..Default::default()
+            },
+            "failed/tool_missing",
+        ),
+        (
+            Fixture {
+                shape: Away,
+                ..Default::default()
+            },
+            "failed/unexpected_output",
         ),
         (
             plain("echo https://elsewhere.example/x\nsleep 100000\n".into()),
@@ -597,6 +768,188 @@ fn every_other_ending_keeps_its_answer() {
         }
         case.all_end()
             .map_err(|left| format!("{:?}: {left}", fixture.script))
+    });
+}
+
+#[test]
+fn a_cli_on_another_computer_ends_with_its_sign_in() {
+    let endings = ["cancel", "cut", "agent killed", "second call"];
+    together(&endings, |ending| {
+        let folder = tempfile::tempdir().unwrap();
+        let login = folder.path().join("login");
+        let script = format!(
+            "trap '' HUP TERM\necho cli $$ > /dev/fd/200\n{CODE_PAGE}sleep 5\necho saved > '{}'\n",
+            login.display()
+        );
+        let mut case = Case::start(&Fixture {
+            script: &script,
+            shape: Far,
+            ..Default::default()
+        });
+        let cli = case.pid("cli");
+        case.wait_for("waiting");
+        let client = case.process_in_the_journal();
+        match *ending {
+            "cancel" => case.cancel(),
+            "cut" => signal(client, SIGKILL),
+            "agent killed" => stop(&case),
+            _ => case.second_call("cancel"),
+        }
+        if *ending != "agent killed" {
+            let answer = case.answer();
+            let seen = answer == "cancelled" && !running(cli);
+            if answer != "failed/still_running" && !(seen && *ending != "cut") {
+                return Err(format!("{ending}: answered {answer}"));
+            }
+        }
+        case.all_end().map_err(|left| format!("{ending}: {left}"))?;
+        if login.exists() {
+            return Err(format!("{ending}: the CLI saved its login afterwards"));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn an_expiry_after_the_page_ends_the_cli_and_stays_an_expiry() {
+    let stubborn =
+        format!("trap '' HUP TERM\necho cli $$ > /dev/fd/200\n{CODE_PAGE}sleep 100000\n");
+    let page = CODE_PAGE.trim_end();
+    let helper = format!(
+        "echo cli $$ > /dev/fd/200\npage=$({page})\n/usr/bin/python3 -c '{HELPER_ON_THE_TERMINAL}' \"$page\" &\nwait\n"
+    );
+    let cases = [
+        (Relay, &stubborn, false),
+        (Relay, &helper, true),
+        (Far, &stubborn, false),
+    ];
+    together(&cases, |(shape, script, helped)| {
+        let mut stage = Stage::set(&Fixture {
+            script,
+            shape: *shape,
+            ..Default::default()
+        });
+        let mut command = process::Command {
+            file: stage.command["file"].as_str().unwrap().to_owned(),
+            args: serde_json::from_value(stage.command["args"].clone()).unwrap(),
+            env: serde_json::from_value(stage.command["env"].clone()).unwrap(),
+            pty: *shape == Relay,
+            antigravity_driver: None,
+        };
+        if *shape == Relay {
+            let pipe = stage.dir.path().join("family");
+            nix::unistd::mkfifo(&pipe, nix::sys::stat::Mode::S_IRWXU).unwrap();
+            command.args = vec![
+                "-c".into(),
+                HOLD_THE_NAMED_PIPE.into(),
+                pipe.display().to_string(),
+                command.file,
+            ];
+            command.file = "/usr/bin/python3".into();
+            stage.writer = None;
+            stage.family = named_lines(pipe);
+        }
+        let expiry = Duration::from_secs(900);
+        let spec = Spec {
+            provider: "codex".into(),
+            kind: Kind::DeviceCode,
+            mode: "add".into(),
+            account_id: None,
+            profile_name: Some("fixture".into()),
+            platform: "ubuntu".into(),
+            allowed_origins: vec!["https://auth.openai.com".into()],
+            timeout_ms: u64::try_from(expiry.as_millis()).unwrap(),
+            first_output_timeout_ms: jobs::FIRST_OUTPUT_TIMEOUT_MS,
+            command,
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let answer = runtime.block_on(async {
+            let spawner: jobs::Spawner = std::sync::Arc::new(process::spawn);
+            let (_control, mut events) =
+                jobs::start(JOB_ID.into(), spec, jobs::system_clock(), spawner, None);
+            loop {
+                match events.recv().await.unwrap() {
+                    SessionEvent::Job(job) if job["state"] == "waiting" => {
+                        tokio::time::pause();
+                        tokio::time::advance(expiry).await;
+                        tokio::time::resume();
+                    }
+                    SessionEvent::Job(_) => {}
+                    SessionEvent::Result(value) => {
+                        let job = &value["job"];
+                        return format!("{}/{}", job["state"], job["error"]["code"]);
+                    }
+                    SessionEvent::Stopped => return "stopped".to_owned(),
+                }
+            }
+        });
+        if *helped {
+            signal(stage.pid("helper"), SIGKILL);
+        }
+        if answer != r#""expired"/"timeout""# {
+            return Err(format!("{shape:?}: answered {answer}"));
+        }
+        stage.all_end().map_err(|left| format!("{shape:?}: {left}"))
+    });
+}
+
+#[test]
+fn a_relay_that_others_end_is_not_a_seen_end() {
+    let script = format!(
+        "trap '' HUP TERM\nsleep 100000 &\necho child $! > /dev/fd/200\necho cli $$ > /dev/fd/200\ntrap 'kill -9 $PPID' TERM\n{CODE_PAGE}while :; do wait; done\n"
+    );
+    together(&[true, false], |cancelled| {
+        let mut case = Case::start(&Fixture {
+            script: &script,
+            ..Default::default()
+        });
+        let cli = case.pid("cli");
+        case.wait_for("waiting");
+        if *cancelled {
+            case.cancel();
+        } else {
+            signal(case.process_in_the_journal(), SIGKILL);
+        }
+        let answer = case.answer();
+        if answer != "failed/still_running" || !running(cli) {
+            return Err(format!(
+                "cancelled: {cancelled}: answered {answer}, the CLI runs: {}",
+                running(cli)
+            ));
+        }
+        Ok(())
+    });
+}
+
+#[test]
+fn a_child_that_still_saves_after_a_successful_end_keeps_its_chance() {
+    let mut shapes = vec![Far];
+    if cfg!(target_os = "linux") {
+        shapes.push(Relay);
+    }
+    together(&shapes, |shape| {
+        let folder = tempfile::tempdir().unwrap();
+        let login = folder.path().join("login");
+        let script = format!(
+            "trap '' HUP\n{CODE_PAGE}(sleep 0.2; echo saved > '{}') &\nexit 0\n",
+            login.display()
+        );
+        let mut case = Case::start(&Fixture {
+            script: &script,
+            shape: *shape,
+            ..Default::default()
+        });
+        let answer = case.answer();
+        if answer != "verifying/-/install" || !login.exists() {
+            return Err(format!(
+                "{shape:?}: answered {answer}, saved by then: {}",
+                login.exists()
+            ));
+        }
+        case.all_end().map_err(|left| format!("{shape:?}: {left}"))
     });
 }
 

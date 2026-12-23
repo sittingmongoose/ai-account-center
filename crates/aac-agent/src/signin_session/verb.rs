@@ -22,6 +22,8 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
 /// The longest sign-in window: the CLI's own 15 minutes (`ANTIGRAVITY_SIGNIN_TIMEOUT_MS`).
 pub const MAX_SESSION_TIMEOUT_MS: u64 = 900_000;
 
+const MAX_ARGUMENT_BYTES: usize = 16_384;
+
 /// One parsed verb action.
 pub enum Action {
     /// Run one interactive session.
@@ -172,7 +174,15 @@ fn parse_command(value: &Value) -> Result<Command, Failure> {
     }
     let mut argv = Vec::new();
     for arg in args {
-        argv.push(ascii_text(arg, 4096).ok_or_else(|| refused("invalid sign-in argv"))?);
+        let text = arg
+            .as_str()
+            .filter(|text| !text.is_empty() && text.len() <= MAX_ARGUMENT_BYTES)
+            .filter(|text| {
+                text.bytes()
+                    .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b))
+            })
+            .ok_or_else(|| refused("invalid sign-in argv"))?;
+        argv.push(text.to_owned());
     }
     let env = value["env"]
         .as_object()

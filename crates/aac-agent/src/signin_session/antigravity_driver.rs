@@ -263,11 +263,9 @@ pub fn spawn(command: &Command, driver: &DriverSpec) -> Handle {
     let exited = Arc::new(AtomicBool::new(false));
     let stop_requested = Arc::new(AtomicBool::new(false));
     let killer = Arc::new(crate::signin_session::process::GroupKiller {
-        pid: Some(pid),
-        relay: false,
+        pid,
         exited: exited.clone(),
         stopping: stop_requested.clone(),
-        readers: Vec::new(),
     });
 
     tokio::spawn(async move {

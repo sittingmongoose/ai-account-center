@@ -586,6 +586,41 @@ fn a_supervised_sign_in_polls_its_job_and_asks_for_the_code_it_needs() {
 }
 
 #[test]
+fn a_cancel_shows_what_the_dashboard_answers() {
+    let job = |state: &str, error: Value| json!({ "id": "j1", "state": state, "provider": "codex", "error": error });
+    for (answer, left_open, toast) in [
+        (
+            job("cancelled", Value::Null),
+            Value::Null,
+            Some("Sign-in cancelled"),
+        ),
+        (
+            job("failed", json!({ "code": "still_running" })),
+            json!("failed"),
+            None,
+        ),
+    ] {
+        let mut server = Server::new(vec![
+            (
+                "POST /api/accounts/add",
+                vec![Answer::Ok(json!({ "job": job("waiting", Value::Null) }))],
+            ),
+            (
+                "POST /api/accounts/signin-jobs/j1/cancel",
+                vec![Answer::Ok(answer)],
+            ),
+        ]);
+        let mut ctl = controller(dashboard(json!([]), json!({})));
+        act(&mut ctl, &mut server, "add", "codex");
+        act(&mut ctl, &mut server, "flow-submit", "codex\nwork\n");
+        act(&mut ctl, &mut server, "flow-cancel", "codex");
+        let flow = ctl.state.flows.get("codex").cloned().unwrap_or_default();
+        assert_eq!(flow["job"]["state"], left_open);
+        assert_eq!(server.toasts.last().map(|said| said.1.as_str()), toast);
+    }
+}
+
+#[test]
 fn a_registry_read_adopts_a_running_job_and_never_revives_a_dismissed_one() {
     let mut server = Server::new(vec![(
         "GET /api/accounts/registry",

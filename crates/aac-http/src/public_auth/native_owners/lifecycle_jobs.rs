@@ -6,6 +6,7 @@ use crate::{
         lifecycle, now, response, storage,
     },
 };
+use aac_agent::signin_session::process::STOP_ANSWER;
 use aac_core::signin::{ErrorCode, restarted_placeholder, valid_code, valid_job_id};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
@@ -50,6 +51,7 @@ struct Record {
 pub(super) struct Jobs(
     Mutex<IndexMap<String, Option<Record>>>,
     Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    tokio::sync::Notify,
 );
 
 impl Jobs {
@@ -119,6 +121,7 @@ impl Jobs {
         while jobs.len() > ISSUED_LIMIT {
             jobs.shift_remove_index(0);
         }
+        self.2.notify_waiters();
     }
 
     fn live(&self, id: &str) -> Option<Option<DashboardSignInJob>> {
@@ -193,7 +196,7 @@ impl Jobs {
                 if body.is_none_or(|body| !body.is_empty()) {
                     return lifecycle::invalid_action_body();
                 }
-                self.cancel(native, id, secure)
+                self.cancel(native, id, secure).await
             }
             Action::Code => {
                 if !secure {
@@ -215,36 +218,64 @@ impl Jobs {
         }
     }
 
-    fn cancel(&self, native: &NativeOwners, id: String, secure: bool) -> Reply {
-        let Ok(mut jobs) = self.0.lock() else {
-            return unknown();
-        };
-        let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
-            return unknown();
-        };
-        if finished(&record.job.state) {
-            return answer(record.job.clone(), secure);
-        }
-        record.stop_requested = true;
-        if record.installing {
-            return answer(record.job.clone(), secure);
-        }
-        let agents = native.agents.clone();
-        tokio::spawn(async move {
-            if !control(&agents, &id, json!({"cancel":true}), "cancelled").await {
-                let _ = journal(&agents, json!({"action":"cancel","jobId":id})).await;
+    async fn cancel(&self, native: &NativeOwners, id: String, secure: bool) -> Reply {
+        let first = {
+            let Ok(mut jobs) = self.0.lock() else {
+                return unknown();
+            };
+            let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
+                return unknown();
+            };
+            if finished(&record.job.state) {
+                return answer(record.job.clone(), secure);
             }
-        });
-        record.job.state = "cancelled".into();
-        record.job.verification = None;
-        record.finished_at = Some(now());
-        if let Some(at) = storage::iso(now()) {
-            record.job.updated_at = at;
+            let first = !std::mem::replace(&mut record.stop_requested, true);
+            if record.installing {
+                return answer(record.job.clone(), secure);
+            }
+            first
+        };
+        if first {
+            let agents = native.agents.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                if !control(&agents, &id, json!({"cancel":true}), "cancelled").await {
+                    let _ = journal(&agents, json!({"action":"cancel","jobId":id})).await;
+                }
+            });
         }
-        native.events.publish(DashboardEvent::SigninJob {
-            job: Box::new(record.job.clone()),
-        });
-        answer(record.job.clone(), secure)
+        let ended = tokio::time::timeout(STOP_ANSWER, self.end_of(&id)).await;
+        match ended.unwrap_or_else(|_| self.unconfirmed(native, &id)) {
+            Some(job) => answer(job, secure),
+            None => unknown(),
+        }
+    }
+
+    async fn end_of(&self, id: &str) -> Option<DashboardSignInJob> {
+        loop {
+            let published = self.2.notified();
+            let job = self.live(id).flatten()?;
+            if finished(&job.state) {
+                return Some(job);
+            }
+            published.await;
+        }
+    }
+
+    fn unconfirmed(&self, native: &NativeOwners, id: &str) -> Option<DashboardSignInJob> {
+        let mut jobs = self.0.lock().ok()?;
+        let record = jobs.get_mut(id)?.as_mut()?;
+        if !finished(&record.job.state) {
+            record.job = failure(record.job.clone(), ErrorCode::StillRunning);
+            record.finished_at = Some(now());
+            if let Some(at) = storage::iso(now()) {
+                record.job.updated_at = at;
+            }
+            native.events.publish(DashboardEvent::SigninJob {
+                job: Box::new(record.job.clone()),
+            });
+        }
+        Some(record.job.clone())
     }
 
     fn code(self: Arc<Self>, native: &NativeOwners, id: String, code: String) -> Reply {
@@ -593,15 +624,18 @@ impl Jobs {
                     }
                     break;
                 }
-                Some("fallback")
-                    if frame["reason"] == "transport" && self.cancel_requested(&initial.id) =>
-                {
-                    return (failure(initial, ErrorCode::StillRunning), false);
+                Some("failure") if frame["failure"]["cause"] == "cancelled" => {
+                    return (failure(initial, ErrorCode::WriteFailed), false);
                 }
                 _ => break,
             }
         }
-        (failure(initial, ErrorCode::WriteFailed), false)
+        let code = if self.cancel_requested(&initial.id) {
+            ErrorCode::StillRunning
+        } else {
+            ErrorCode::WriteFailed
+        };
+        (failure(initial, code), false)
     }
 }
 
@@ -721,6 +755,9 @@ fi
 echo $$ > "$here/running"
 printf '{"type":"progress","protocol":1,"id":"%s","data":%s}\n' "$id" "$(job waiting null)"
 IFS= read -r control
+if [ -f "$here/silent" ]; then
+  exec sleep 100000
+fi
 if [ -f "$here/unconfirmed" ]; then
   result "$(job failed '{"code":"still_running","message":"fixture"}')"
   exit
@@ -811,9 +848,14 @@ exit 1
                     .to_owned()
             }
 
-            fn cancel(&self, id: &str) {
-                let reply = self.jobs.cancel(&self.native, id.to_owned(), true);
+            async fn cancel(&self, id: &str) -> (String, Option<String>) {
+                let reply = self.jobs.cancel(&self.native, id.to_owned(), true).await;
                 assert_eq!(reply.status(), 200);
+                let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                let job: DashboardSignInJob = serde_json::from_slice(&bytes).unwrap();
+                (job.state, job.error.map(|error| error.code))
             }
 
             async fn next(&mut self, id: &str) -> (String, Option<String>) {
@@ -832,39 +874,42 @@ exit 1
             }
         }
 
+        const STILL_RUNNING: (&str, Option<&str>) = ("failed", Some("still_running"));
+        const CANCELLED: (&str, Option<&str>) = ("cancelled", None);
+
+        fn state(job: &(String, Option<String>)) -> (&str, Option<&str>) {
+            (&job.0, job.1.as_deref())
+        }
+
         #[tokio::test(flavor = "multi_thread")]
         async fn a_sign_in_started_right_after_a_cancel_waits_for_the_first_end() {
             let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("silent"), "").unwrap();
             let first = door.start().await;
             assert_eq!(door.next(&first).await, ("waiting".into(), None));
-            door.cancel(&first);
+            assert_eq!(state(&door.cancel(&first).await), STILL_RUNNING);
+            std::fs::remove_file(door.package.path().join("silent")).unwrap();
             let second = door.start().await;
             assert_eq!(door.next(&second).await, ("waiting".into(), None));
-            door.cancel(&second);
+            door.cancel(&second).await;
         }
 
         #[tokio::test(flavor = "multi_thread")]
-        async fn an_unconfirmed_stop_is_not_reported_as_cancelled() {
-            let mut door = FrontDoor::open();
-            std::fs::write(door.package.path().join("unconfirmed"), "").unwrap();
-            let id = door.start().await;
-            assert_eq!(door.next(&id).await, ("waiting".into(), None));
-            door.cancel(&id);
-            assert_eq!(door.next(&id).await, ("cancelled".into(), None));
-            assert_eq!(
-                door.next(&id).await,
-                ("failed".into(), Some("still_running".into()))
-            );
-        }
-
-        #[tokio::test(flavor = "multi_thread")]
-        async fn a_confirmed_stop_stays_cancelled() {
-            let mut door = FrontDoor::open();
-            let id = door.start().await;
-            assert_eq!(door.next(&id).await, ("waiting".into(), None));
-            door.cancel(&id);
-            assert_eq!(door.next(&id).await, ("cancelled".into(), None));
-            assert_eq!(door.next(&id).await, ("cancelled".into(), None));
+        async fn a_cancel_answers_what_the_stop_has_shown() {
+            for (tool, expected) in [
+                ("confirmed", CANCELLED),
+                ("unconfirmed", STILL_RUNNING),
+                ("silent", STILL_RUNNING),
+            ] {
+                let mut door = FrontDoor::open();
+                std::fs::write(door.package.path().join(tool), "").unwrap();
+                let id = door.start().await;
+                assert_eq!(door.next(&id).await, ("waiting".into(), None));
+                let (one, two) = tokio::join!(door.cancel(&id), door.cancel(&id));
+                assert_eq!(state(&one), expected, "{tool}");
+                assert_eq!(state(&two), expected, "{tool}, a second cancel");
+                assert_eq!(state(&door.next(&id).await), expected, "{tool}, the event");
+            }
         }
 
         #[tokio::test(flavor = "multi_thread")]

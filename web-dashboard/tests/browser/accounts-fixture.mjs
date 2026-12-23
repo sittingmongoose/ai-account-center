@@ -130,6 +130,7 @@ export function fakeServer(over = {}) {
 		rich: false,
 		loginsStep3: false,
 		update: null,
+		cancelAnswer: { state: 'cancelled' },
 		...over,
 	};
 	const registry = () => ({
@@ -212,7 +213,7 @@ export function fakeServer(over = {}) {
 			s.jobs.set(m[1], [job]);
 			return json(200, job);
 		}],
-		['POST', /^\/api\/accounts\/signin-jobs\/([^/]+)\/cancel$/, (_b, m) => json(200, { ...((s.jobs.get(m[1]) || [])[0] || {}), state: 'cancelled' })],
+		['POST', /^\/api\/accounts\/signin-jobs\/([^/]+)\/cancel$/, (_b, m) => json(200, { ...((s.jobs.get(m[1]) || [])[0] || {}), ...s.cancelAnswer })],
 		['POST', /^\/api\/accounts\/([^/]+)\/remove$/, (body, m) => {
 			const id = decodeURIComponent(m[1]);
 			if (!body.confirmationToken) return json(200, { confirmation: { token: `tok-remove-${id}`, effects: ['Its saved Codex login is deleted.'] } });
