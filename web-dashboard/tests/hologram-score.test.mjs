@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { reels } from '../hologram/recordings.js';
-import { decodedReels,openBank,recordingBank } from '../hologram/landscape-samples.js';
+import { openBank,recordingBank } from '../hologram/landscape-samples.js';
 import { allPlaces, studio } from './sound-fixture.mjs';
 import { decodePCM, packed } from './sound-recordings.mjs';
 
@@ -160,7 +160,7 @@ test('network and cached startup both verify the exact signed-in page recording 
   assert.equal(reads.length,2);
 });
 
-test('all seventeen recordings survive a broken cache upgrade, eviction and offline return with identical PCM', async t => {
+test('all seventeen recordings survive a broken cache upgrade and an offline return with identical PCM', async t => {
   const entries = [['sounds', allPlaces[0], reels.sounds]];
   for (const place of allPlaces) {
     for (const channel of ['music', 'ambience']) entries.push([channel, place, reels[channel][place]]);
@@ -195,19 +195,13 @@ test('all seventeen recordings survive a broken cache upgrade, eviction and offl
       return decodePCM(requested, input);
     },
   };
-  const limit = 180 * 1024 * 1024;
-  const cache = decodedReels(context, limit);
   const signal = new AbortController().signal;
   const original = new Map();
   for (const returning of [false, true]) {
     offline = returning;
-    cache.clear();
-    assert.equal(cache.bytes, 0);
     for (const [channel, place, reel] of entries) {
-      const bank = await cache.open(channel, place, signal, openBank);
+      const bank = await openBank(context, channel, place, signal);
       assert.equal(bank.bytes, reel.frames * reel.channels * 4);
-      assert.ok(cache.bytes >= bank.bytes && cache.bytes <= limit);
-      assert.equal(await cache.open(channel, place, signal, openBank), bank);
       assert.equal(bank.clips.size, Object.keys(reel.clips).length);
       const hash = createHash('sha256');
       for (const [name, [offset, length, loop]] of Object.entries(reel.clips)) {

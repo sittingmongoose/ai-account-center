@@ -20,7 +20,9 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
     private let session = ARSession()
     private weak var view: UIView?
     private let collectDiagnostics: Bool
+    #if LANDSCAPE_LAB
     private let exerciseVision = ProcessInfo.processInfo.environment["LANDSCAPE_VISION"] == "1"
+    #endif
     var frameAge = [Double]()
     var readout = [Double]()
     var unpacedFrames = false
@@ -41,7 +43,6 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
         didSet { if !hands.keptValid { kept = nil } }
     }
     private var vision: HandVision?
-    private var handRouteKey = ""
     private var aspectRatio: Int?
     private var aspectOrientation: UInt32 = 0
     private var aspectKey = ""
@@ -85,7 +86,11 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
         configuration.maximumNumberOfTrackedFaces = 1
         configuration.isLightEstimationEnabled = false
         let current = configuration.videoFormat
+        #if LANDSCAPE_LAB
         let size = FaceCaptureSize.configured ?? current.imageResolution
+        #else
+        let size = current.imageResolution
+        #endif
         if let rate = preferredRate, current.framesPerSecond != rate.rawValue || current.imageResolution != size,
            let format = rate.format(in: ARFaceTrackingConfiguration.supportedVideoFormats,
                                     matching: size,
@@ -146,10 +151,7 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
 
     func configureHands(_ enabled: Bool) {
         hands.configure(enabled)
-        if !enabled {
-            vision = nil
-            handRouteKey = ""
-        }
+        if !enabled { vision = nil }
         handTask?.cancel()
     }
 
@@ -196,9 +198,13 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
         }
         guard onTime, normalTracking, let face = observed, face.isTracked,
               let angle = viewAngle() else {
-            let bridging = !exerciseVision && onTime && normalTracking &&
-                hands.bridgesLostFace(at: frame.timestamp, lastFace: lastFacePose)
-            if (exerciseVision || bridging), onTime, let angle = viewAngle() {
+            let bridging = onTime && normalTracking && hands.bridgesLostFace(at: frame.timestamp, lastFace: lastFacePose)
+            #if LANDSCAPE_LAB
+            let followsHand = bridging || exerciseVision && onTime
+            #else
+            let followsHand = bridging
+            #endif
+            if followsHand, let angle = viewAngle() {
                 if bridging, collectDiagnostics { diagnostics["handFaceBridge", default: 0] += 1 }
                 trackHand(frame, angle: angle)
             } else {
@@ -280,13 +286,8 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
         let search = hands.searching ? timestamp : nil
         let reset = hands.consumeReset()
         let collect = collectDiagnostics
-        let routeKey: String
         let aspect: String
         if collect {
-            if handRouteKey.isEmpty {
-                handRouteKey = "hand" + detector.route
-            }
-            routeKey = handRouteKey
             let ratio = Int(image.heightOverWidth * 100)
             let mapped = image.orientation.rawValue
             if aspectRatio != ratio || aspectOrientation != mapped {
@@ -296,7 +297,6 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
             }
             aspect = aspectKey
         } else {
-            routeKey = ""
             aspect = ""
         }
         let earlier = kept
@@ -332,7 +332,6 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
                 case .sweep: self?.diagnostics["partialPalm",default:0] += 1
                 case nil: break
                 }
-                self?.diagnostics[routeKey, default: 0] += 1
                 self?.diagnostics[aspect, default: 0] += 1
                 self?.diagnostics[HandTracking.fresh(timestamp, at: finished) ? "handFresh":"handLate",default:0] += 1
             }

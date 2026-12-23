@@ -6,7 +6,7 @@ final class MetalFinish {
         case invalidFrame, allocation, encoding
     }
 
-    final class Meter: @unchecked Sendable {
+    final class Meter {
         let width, height, step, columns, rows: Int
         let full: Bool
         let curve, output: any MTLBuffer
@@ -203,18 +203,13 @@ final class MetalFinish {
     private var shadedFilms: [Look: Film] = [:]
     private var shadedMeasuredFilm: (any MTLRenderPipelineState)?
     private let gather, colorGather: any MTLComputePipelineState
-    private let spread, joint, bloom, bloomJoined: any MTLComputePipelineState
+    private let spread, bloom, bloomJoined: any MTLComputePipelineState
     private let restore, restoreCavity: Film
-    private static let reduceTrial = 2
-    var experiment = 0 {
-        didSet { experiment &= Self.reduceTrial }
-    }
     var backdrop = SIMD3<Float>.zero
-    private(set) var trialUsed = 0
     private let aperture: any MTLComputePipelineState
     private let film, foldedGlow, foldedRestore, foldedRestoreCavity, foldedDirect: Film
     private let measuredFilm: (any MTLRenderPipelineState)?
-    private let spreadJoined, jointJoined: any MTLComputePipelineState
+    private let spreadJoined: any MTLComputePipelineState
     private(set) var joinedUsed = false
 
     private static func function(_ library: any MTLLibrary, _ name: String) -> MTL4LibraryFunctionDescriptor {
@@ -335,9 +330,7 @@ final class MetalFinish {
         gather = try gatherPipeline(true)
         colorGather = try gatherPipeline(false)
         spread = try compute("finishSpread")
-        joint = try compute("finishJoint")
         spreadJoined = try compute("finishSpreadJoined")
-        jointJoined = try compute("finishJointJoined")
         bloom = try compute("finishBloom")
         bloomJoined = try compute("finishBloomJoined")
         aperture = try compute("finishDefocus")
@@ -420,10 +413,7 @@ final class MetalFinish {
             }
         }
         guard (0...1).contains(defocus) else { throw Failure.invalidFrame }
-        trialUsed = 0
         let focus = outgoing != nil && remaining > 0 || defocus > 0
-        let reduce = experiment & Self.reduceTrial != 0 && effects
-        if reduce { trialUsed |= Self.reduceTrial }
         let frame = frames[slot]
         let pairs = Self.cavityPairs(effects: effects, quality: quality, contact: contact)
         let cavity = pairs > 0
@@ -504,7 +494,7 @@ final class MetalFinish {
             if focus && outgoing?.fields.isEmpty != false {
                 frame.table.setTexture((outgoing?.image ?? source).gpuResourceID, index: 5)
             }
-            for level in 0..<(pyramid && !reduce ? 3 : 2) {
+            for level in 0..<(pyramid ? 3 : 2) {
                 if level > 0 {
                     encoder.barrier(afterEncoderStages: .dispatch, beforeEncoderStages: .dispatch, visibilityOptions: .device)
                 }
@@ -529,9 +519,8 @@ final class MetalFinish {
                     }
                 }
                 if !pyramid { continue }
-                if level == 0 || (level == 1 && (reduce || !focus)) {
-                    encoder.setComputePipelineState(level == 0 ? (cavity ? gather : colorGather) :
-                                                    reduce ? (joined ? jointJoined : joint) : joined ? spreadJoined : spread)
+                if level == 0 || (level == 1 && !focus) {
+                    encoder.setComputePipelineState(level == 0 ? (cavity ? gather : colorGather) : joined ? spreadJoined : spread)
                 }
                 for index in regions.indices {
                     let light = frame.light[index]
@@ -543,14 +532,6 @@ final class MetalFinish {
                     }
                     frame.table.setTexture(input.gpuResourceID, index: 0)
                     frame.table.setTexture(output.gpuResourceID, index: 2)
-                    if reduce && level == 1 {
-                        let air = light[2]
-                        frame.table.setTexture(air.gpuResourceID, index: 4)
-                        let groups = MTLSize(width: (air.width + 15) / 16, height: (air.height + 7) / 8, depth: 1)
-                        encoder.dispatchThreadgroups(threadgroupsPerGrid: groups,
-                                                     threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
-                        continue
-                    }
                     encoder.dispatchThreads(threadsPerGrid: MTLSize(width: output.width, height: output.height, depth: 1),
                                             threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
                 }

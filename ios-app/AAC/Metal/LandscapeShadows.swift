@@ -116,41 +116,7 @@ enum LandscapeShadows {
         return faces
     }
 
-    private static func bindFlight(in context: JSContext) {
-        let mode = ProcessInfo.processInfo.environment["LANDSCAPE_FLIGHT"] ?? "0"
-        if mode == "0" { return }
-        context.setObject(mode == "check", forKeyedSubscript: "__aacFlightCheck" as NSString)
-        let prepare: @convention(block) (JSValue, JSValue, Int, Int) -> JSValue? = { source, index, stride, batches in
-            guard let points = binding(source), stride == 19, batches > 0, batches <= (1 << 21) / stride,
-                  let js = source.context else { return nil }
-            let count = points.count / 4 * batches
-            guard count <= (1 << 21) / 3, let faces = topology(index, count: count) else { return nil }
-            let length = count * 3
-            var normals = [Float](repeating: 0, count: length)
-            let deform: @convention(block) (JSValue, JSValue, JSValue) -> Bool = { palette, output, normal in
-                guard let poses: [Double] = copy(palette, kJSTypedArrayTypeFloat64Array, stride * batches),
-                      poses.allSatisfy(\.isFinite) else { return false }
-                let written: Bool? = unsafe withBuffer(output, kJSTypedArrayTypeFloat32Array, length) {
-                    (p: UnsafeMutableBufferPointer<Float>) in
-                    unsafe applyPose(points, poses, stride, p)
-                    guard unsafe p.allSatisfy({ abs($0) <= 1024 }) else { return false }
-                    unsafe GlacierSurface.updateNormals(p, faces, into: &normals)
-                    return true
-                }
-                guard written == true else { return false }
-                return unsafe withBuffer(normal, kJSTypedArrayTypeFloat32Array, length) {
-                    (n: UnsafeMutableBufferPointer<Float>) in
-                    for i in normals.indices { unsafe n[i] = normals[i] }
-                    return true
-                } ?? false
-            }
-            return JSValue(object: deform, in: js)
-        }
-        context.setObject(prepare, forKeyedSubscript: "__aacPrepareFlight" as NSString)
-    }
-
     static func installPose(in context: JSContext) {
-        bindFlight(in: context)
         let project: @convention(block) (JSValue, JSValue, Int, JSValue) -> Bool = { source, palette, stride, output in
             guard stride == 19, let poses: [Double] = copy(palette, kJSTypedArrayTypeFloat64Array),
                   !poses.isEmpty, poses.count.isMultiple(of: stride), poses.allSatisfy(\.isFinite),

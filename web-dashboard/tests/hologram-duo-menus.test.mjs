@@ -24,7 +24,7 @@ test('folded Mac benchmarks and phone menus render the same selected glass and d
     assert.match(source, /LandscapeLooks\.keys\(config\)/);
     assert.match(source, /looks\.apply\(to: &config, share:/);
   }
-  for (const file of ['KitSource/stage.mjs', 'macos-landscapes/build.zsh', 'macos-landscapes/checks/metal.zsh']) {
+  for (const file of ['macos-landscapes/build.zsh', 'macos-landscapes/checks/metal.zsh']) {
     assert.ok(read(file).includes('LandscapeLooks.swift'), file);
   }
 });

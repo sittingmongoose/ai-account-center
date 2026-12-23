@@ -78,7 +78,7 @@ function describe(context) {
 async function observeBank(context, key, kind, signal, read) {
   const before = performance.now();
   const bank = await openBank(context, key, kind, signal, read);
-  if (bank && !signal.aborted) notify({webSound:{...describe(context), key, kind, readMS:performance.now()-before, bytes:bank.bytes, limit:trial.limit}});
+  if (bank && !signal.aborted) notify({webSound:{...describe(context), key, kind, readMS:performance.now()-before, bytes:bank.bytes}});
   return bank;
 }
 function createContext() {
@@ -91,14 +91,14 @@ function createContext() {
 window.duoTiming=()=>{
   const context=trackedContext;
   if (!trial.trace || !context || context.state!=='running') return {};
-  const info={currentTime:context.currentTime,now:performance.now(),retained:web.pcm()};
+  const info={currentTime:context.currentTime,now:performance.now()};
   if (context.getOutputTimestamp) {
     const {contextTime,performanceTime}=context.getOutputTimestamp();
     if (Number.isFinite(contextTime) && Number.isFinite(performanceTime)) Object.assign(info,{contextTime,performanceTime});
   }
   return info;
 };
-const web=soundscape({ui,toggle},()=>active,report,observeBank,createContext,trial.limit);
+const web=soundscape({ui,toggle},()=>active,report,observeBank,createContext);
 sound=web;
 const webClick=ui.sound.onclick, webChange=ui.music.onchange;
 function closeIdle() {

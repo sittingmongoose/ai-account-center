@@ -484,8 +484,6 @@ inline void ApplyViewOp(uint8_t op, uint32_t * __restrict dst,
 
 }
 
-uint32_t aac_abi_version(void) { return kVersion; }
-
 void aac_struct_sizes(uint32_t *out) {
   out[0] = sizeof(Record);
   out[1] = sizeof(Layout);

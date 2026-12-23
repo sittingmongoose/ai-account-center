@@ -10,7 +10,6 @@ final class StudioAudio {
     private let backend: String
     private let preset: String
     private let tracing: Bool
-    private let cacheBudget: Int
     private let hint: String
     private var current: String
     private var player: NativeSound?
@@ -34,14 +33,13 @@ final class StudioAudio {
         backend = ["native", "reopen"].contains(choice) ? choice : "web"
         current = backend
         tracing = owner.config["LANDSCAPE_AUDIO_TRACE"] == "1"
-        cacheBudget = max(0, min(180, Int(owner.config["LANDSCAPE_PCM_MB"] ?? "") ?? 0)) * 1024 * 1024
         let latency = owner.config["LANDSCAPE_AUDIO_HINT"] ?? "interactive"
         hint = ["balanced", "playback"].contains(latency) ? latency : "interactive"
         preset = ["suspended", "idle", "music", "ambience", "sounds", "full"].contains(mix) ? mix : "full"
     }
 
     func configure(_ configuration: WKWebViewConfiguration) {
-        let script = "window.duoTrial={backend:'\(backend)',mix:'\(preset)',hint:'\(hint)',trace:\(tracing),limit:\(cacheBudget)};"
+        let script = "window.duoTrial={backend:'\(backend)',mix:'\(preset)',hint:'\(hint)',trace:\(tracing)};"
         configuration.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
                                                                        forMainFrameOnly: true))
     }

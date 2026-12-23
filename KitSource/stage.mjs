@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -65,7 +65,7 @@ async function prepare(stage, config) {
   const app = join(stage, 'AAC');
   const shared = join(ios, 'AAC');
   cpSync(shared, app, { recursive: true, filter: path => path !== join(shared, 'AccountCenterApp.swift') });
-  for (const file of ['AccountCenterApp.swift', 'FoldSurveyGrid.swift', 'ReferenceLeanClock.swift', 'StudioAudio.swift', 'LandscapeLooks.swift', 'LabProcessCounters.swift']) copyFileSync(join(kit, file), join(app, file));
+  for (const file of readdirSync(kit).filter(name => name.endsWith('.swift'))) copyFileSync(join(kit, file), join(app, file));
   for (const file of ['Info.plist', 'DebugLoopback.plist']) copyFileSync(join(ios, file), join(stage, file));
   for (const file of ['Tests', 'AAC.xcodeproj/project.pbxproj', 'AAC.xcodeproj/xcshareddata/xcschemes']) {
     cpSync(join(kit, file), join(stage, file), { recursive: true });

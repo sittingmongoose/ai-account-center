@@ -54,7 +54,7 @@ build_engine() {
   xcrun -sdk macosx clang++ -std=c++17 -O3 -ffp-contract=off -fno-fast-math -target "$target" \
     -c "$src/Metal/aac_kernel.cpp" -o "$work/aac_kernel.o"
   "$swift[@]" -enable-testing -module-name LandscapeEngine -emit-module -emit-module-path "$work/LandscapeEngine.swiftmodule" \
-    -emit-library -static -o "$work/libLandscapeEngine.a" ${engine:#*/MetalGradeDisplay.swift}
+    -emit-library -static -o "$work/libLandscapeEngine.a" $engine
 }
 
 build() {

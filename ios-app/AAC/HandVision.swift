@@ -1,7 +1,6 @@
 import CoreImage
 import CoreVideo
 import Vision
-import CoreML
 
 struct EmptyFrameSearch {
     static let columns = 96, rows = 72
@@ -188,31 +187,11 @@ actor HandVision {
     private let request: VNDetectHumanHandPoseRequest
     private let audit: InferenceAudit?
 
-    let route: String
     init(audit: InferenceAudit? = nil) {
         let detect = VNDetectHumanHandPoseRequest()
         detect.maximumHandCount = 2
-        let routeChoice = ProcessInfo.processInfo.environment["LANDSCAPE_ROUTE"] ?? "default"
-        var selected = ""
-        if let choices = try? detect.supportedComputeStageDevices[.main] {
-            for choice in choices {
-                let key: String
-                switch choice {
-                case .cpu: key = "cpu"
-                case .neuralEngine: key = "ane"
-                case .gpu: key = "gpu"
-                @unknown default: key = "unknown"
-                }
-                selected += "." + key
-                if routeChoice == key {
-                    detect.setComputeDevice(choice, for: .main)
-                    selected += "On"
-                }
-            }
-        }
         request = detect
         self.audit = audit
-        route = selected
     }
 
     func observe(_ captured: CIImage, image: FrontImage, search: TimeInterval? = nil,

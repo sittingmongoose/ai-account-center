@@ -232,10 +232,6 @@ enum GlacierSurface {
         return result
     }
 
-    static func updateNormals(_ points: UnsafeMutableBufferPointer<Float>, _ faces: [UInt32], into normals: inout [Float]) {
-        unsafe accumulate(points, faces, into: &normals)
-    }
-
     static func normals(_ rest: [Float], _ indices: [UInt32], into output: UnsafeMutableBufferPointer<Float>) {
         precondition(output.count == rest.count)
         var result = unsafe output

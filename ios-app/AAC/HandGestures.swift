@@ -545,7 +545,6 @@ struct HandTracking {
     private var idleVisionDue = -TimeInterval.infinity
     private var lastKept: TimeInterval?
     private var resetNeeded = false
-    private let frequent = ProcessInfo.processInfo.environment["LANDSCAPE_FREQUENT"] == "1"
 
     mutating func configure(_ enabled: Bool) {
         if enabled != self.enabled { gestures = HandGestures() }
@@ -589,7 +588,7 @@ struct HandTracking {
 
     var searching: Bool {
         guard let lastStart, let absentSince else { return false }
-        return !frequent && lastStart.frame - absentSince >= 0.6
+        return lastStart.frame - absentSince >= 0.6
     }
 
     mutating func consumeReset() -> Bool {

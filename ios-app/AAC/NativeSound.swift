@@ -136,8 +136,6 @@ final class NativeSound {
     private var active = false
     private var suspended = false
     private var generation = 0
-    private let reuse = ProcessInfo.processInfo.environment["LANDSCAPE_REUSE"] == "1"
-    private let memoryTrial = Int(ProcessInfo.processInfo.environment["LANDSCAPE_RELEASE_AT"] ?? "")
     private var conserveMemory = false
     private var cacheHits = 0
     private var reads = 0
@@ -368,7 +366,6 @@ final class NativeSound {
         for id in recent where requested & (1 << id) == 0 {
             if !conserveMemory && id == 0 { continue }
             if !conserveMemory && bytes + reserve <= limit {
-                if reuse { return true }
                 let group = channel(id)
                 let same = recent.filter { channel($0) == group }.count
                 if same + (next.map { channel($0) == group } == true ? 1 : 0) <= 2 { continue }
@@ -418,9 +415,6 @@ final class NativeSound {
     }
 
     func metrics() -> Message {
-        if let limit = memoryTrial, active, !conserveMemory, reads >= limit, reading == nil {
-            releaseIdleAudio()
-        }
         if active {
             _ = trim()
             pump()
@@ -457,7 +451,7 @@ final class NativeSound {
             "sampleDiscontinuities": total.discontinuities, "lostMarkers": total.lostMarkers,
             "queueHighWater": total.highWater, "markers": starts, "presentation": lastPresentation, "sceneTime": lastClock,
             "calls": sends, "commands": commands, "presentations": frames, "bridgeMS": bridgeMS, "longestMS": longestMS,
-            "conserve": conserveMemory, "reuse": reuse, "reads": reads, "cacheHits": cacheHits, "cached": recent, "pcmBytes": bytes, "peakPCMBytes": peakBytes,
+            "conserve": conserveMemory, "reads": reads, "cacheHits": cacheHits, "cached": recent, "pcmBytes": bytes, "peakPCMBytes": peakBytes,
             "requested": requested, "available": available, "running": engine.isRunning,
             "suspended": suspended, "generation": generation
         ]

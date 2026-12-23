@@ -415,6 +415,7 @@ test('both swift meshes share the native normals and recover on a declined frame
   globalThis.__aacNormals=(points,indices,out)=>{
     assert.equal(points,position.array);
     assert.equal(indices,bird.index.array);
+    assert.ok(indices.length>0 && indices.every(v=>v<points.length/3));
     assert.equal(out,normal.array);
     reference.computeVertexNormals();
     expected=reference.attributes.normal.array;
@@ -458,6 +459,7 @@ test('the folded renderer receives one whole flock and a declined pose is recomp
   globalThis.__aacPose=(points,poses,stride,out)=>{
     assert.ok(points instanceof Float64Array);
     assert.ok(poses instanceof Float64Array);
+    assert.equal(stride,19);
     assert.equal(poses.length,stride*7);
     assert.equal(points.length*3*7,position.count*4*3);
     assert.equal(out,position.array);
