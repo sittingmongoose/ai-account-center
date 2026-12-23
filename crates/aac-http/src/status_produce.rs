@@ -129,6 +129,17 @@ type MachineProbeOverride = Arc<
 #[cfg(test)]
 type MachineShareWriteHook = Arc<dyn Fn() + Send + Sync>;
 
+#[cfg(test)]
+type BrowserStateReader = Arc<
+    dyn Fn(
+            String,
+            bool,
+        )
+            -> futures_util::future::BoxFuture<'static, Result<status_tools::BrowserState, String>>
+        + Send
+        + Sync,
+>;
+
 struct MachineReadings {
     samples: BTreeMap<String, Collected<Sample>>,
     graphics: BTreeMap<String, GraphicsReading>,
@@ -491,6 +502,10 @@ pub(crate) struct Produce {
     #[cfg(test)]
     machine_probe_override: Mutex<Option<MachineProbeOverride>>,
     #[cfg(test)]
+    browser_fleet_override: Mutex<Option<Json>>,
+    #[cfg(test)]
+    browser_state_override: Mutex<Option<BrowserStateReader>>,
+    #[cfg(test)]
     machine_share_write_hook: Mutex<Option<MachineShareWriteHook>>,
     #[cfg(test)]
     machine_pass_deadline_ms: AtomicU64,
@@ -582,6 +597,10 @@ impl Produce {
             background_collects: AtomicU64::new(0),
             #[cfg(test)]
             machine_probe_override: Mutex::new(None),
+            #[cfg(test)]
+            browser_fleet_override: Mutex::new(None),
+            #[cfg(test)]
+            browser_state_override: Mutex::new(None),
             #[cfg(test)]
             machine_share_write_hook: Mutex::new(None),
             #[cfg(test)]
@@ -1026,6 +1045,21 @@ impl Produce {
         self.trigger_publish();
     }
 
+    fn apply_browsers_progress(
+        self: &Arc<Self>,
+        rows: Vec<BrowserMachine>,
+        problems: Vec<ReadProblem>,
+        now: i64,
+    ) {
+        {
+            let mut state = self.state();
+            state.browsers = Collected::succeeded(rows, now).with_problems(problems);
+            state.sources_dirty = true;
+            state.sources_gen = state.sources_gen.wrapping_add(1);
+        }
+        self.trigger_publish();
+    }
+
     fn load_saved_pins(&self, now: u64) {
         let rows = computers_rows();
         let Some(mut saved) = load_saved_pins_cache(&self.ccs_dir, &rows, now) else {
@@ -1325,53 +1359,85 @@ impl Produce {
         let local = local_machine();
         let now = now_ms();
         let cached_workers = self.state().simlock_workers.clone();
+        let now_i64 = clamp_i64(now);
         let browser_local = local.clone();
-        let simlock_and_browsers_fut = async move {
-            #[cfg(test)]
-            let mut held = false;
-            #[cfg(test)]
-            while self.hold_side_reads.load(Ordering::Acquire) {
-                held = true;
-                tokio::time::sleep(Duration::from_millis(5)).await;
+        let workers_for_browsers = cached_workers.clone();
+        let simlock_fut = {
+            let owner = Arc::clone(self);
+            async move {
+                #[cfg(test)]
+                {
+                    let mut held = false;
+                    while owner.hold_side_reads.load(Ordering::Acquire) {
+                        held = true;
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    if held {
+                        return Err(("The Simlock route is held by the test.".to_owned(), false));
+                    }
+                }
+                read_simlock().await
             }
-            #[cfg(test)]
-            if held {
-                return (
-                    Err(("The Simlock route is held by the test.".to_owned(), false)),
-                    Err(("The browser route is held by the test.".to_owned(), false)),
-                );
+        };
+        let browsers_fut = {
+            let owner = Arc::clone(self);
+            async move {
+                #[cfg(test)]
+                {
+                    let mut held = false;
+                    while owner.hold_side_reads.load(Ordering::Acquire) {
+                        held = true;
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    if held {
+                        return Err(("The browser route is held by the test.".to_owned(), false));
+                    }
+                }
+                read_browsers_streaming(
+                    &owner,
+                    &browser_local,
+                    workers_for_browsers.as_deref(),
+                    None,
+                    now_i64,
+                )
+                .await
             }
-            let simlock_result = read_simlock().await;
-            let fresh_workers = simlock_result
-                .as_ref()
-                .ok()
-                .and_then(|reading| reading.workers.clone());
-            let workers = fresh_workers.or(cached_workers);
-            let browsers_result = read_browsers(
-                &browser_local,
-                workers.as_deref(),
-                simlock_result.as_ref().ok().map(|reading| &reading.raw),
-            )
-            .await;
-            (simlock_result, browsers_result)
         };
         let pins_fut = self.collect_pins_locked(&rows, &local, now);
-        let ((simlock_result, browsers_result), ()) =
-            tokio::join!(simlock_and_browsers_fut, pins_fut);
-        let now_i64 = clamp_i64(now);
+        let (simlock_result, browsers_result, ()) =
+            tokio::join!(simlock_fut, browsers_fut, pins_fut);
+        let browser_failure = match browsers_result {
+            Ok(Some((fleet, states))) => {
+                if let Ok(reading) = &simlock_result {
+                    let fresh_workers = reading.workers.clone();
+                    let workers = fresh_workers.or(cached_workers);
+                    if let Err((reason, missing)) = finish_browser_rows_with_simlock(
+                        self,
+                        &fleet,
+                        states,
+                        &local,
+                        workers.as_deref(),
+                        Some(&reading.raw),
+                        now_i64,
+                    )
+                    .await
+                    {
+                        Some((reason, missing))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            }
+            Ok(None) => None,
+            Err(failure) => Some(failure),
+        };
         {
             let mut state = self.state();
-            match browsers_result {
-                Ok(rows) => {
-                    let merged =
-                        browsers::merge_rows(state.browsers.data.as_deref(), rows, now_i64);
-                    let problems = browsers::problems(&merged);
-                    state.browsers = Collected::succeeded(merged, now_i64).with_problems(problems);
-                }
-                Err((reason, missing)) => {
-                    let before = state.browsers.clone();
-                    state.browsers = before.failed(&reason, now_i64, missing);
-                }
+            if let Some((reason, missing)) = browser_failure {
+                let before = state.browsers.clone();
+                state.browsers = before.failed(&reason, now_i64, missing);
             }
             match simlock_result {
                 Ok(reading) => {
@@ -2646,67 +2712,204 @@ fn apply_machine(
     }
 }
 
-async fn read_browsers(
+type BrowserStateFuture =
+    futures_util::future::BoxFuture<'static, (String, Result<status_tools::BrowserState, String>)>;
+
+fn browser_rows_for_one(
+    machine: &Json,
+    computer: &str,
+    outcome: Result<status_tools::BrowserState, String>,
     local: &str,
     workers: Option<&[&str]>,
     simlock: Option<&Json>,
-) -> Result<Vec<BrowserMachine>, (String, bool)> {
-    let (fleet, fleet_error) = match status_tools::read_browser_fleet() {
-        Ok(fleet) => (fleet, None),
-        Err(reason) => (status_tools::fallback_browser_fleet(), Some(reason)),
+    now_secs: f64,
+) -> Result<Vec<BrowserMachine>, &'static str> {
+    let fleet = json!({"machines": [machine.clone()]});
+    let states: BTreeMap<String, Result<status_tools::BrowserState, String>> =
+        [(computer.to_owned(), outcome)].into_iter().collect();
+    let raw = status_tools::browser_slots_json(&fleet, local, states, simlock, now_secs);
+    browsers::parse_slots_with_workers(&raw, workers)
+}
+
+fn merge_browser_rows(all: &mut Vec<BrowserMachine>, rows: Vec<BrowserMachine>, now: i64) {
+    let merged = browsers::merge_rows(Some(all.as_slice()), rows, now);
+    for row in merged {
+        if let Some(existing) = all.iter_mut().find(|held| held.machine == row.machine) {
+            *existing = row;
+        } else {
+            all.push(row);
+        }
+    }
+    let order = aac_status::computers::machine_ids();
+    all.sort_by_key(|row| {
+        order
+            .iter()
+            .position(|id| *id == row.machine)
+            .unwrap_or(usize::MAX)
+    });
+}
+
+async fn read_browsers_streaming(
+    produce: &Arc<Produce>,
+    local: &str,
+    workers: Option<&[&str]>,
+    simlock: Option<&Json>,
+    now_i64: i64,
+) -> Result<
+    Option<(
+        Json,
+        BTreeMap<String, Result<status_tools::BrowserState, String>>,
+    )>,
+    (String, bool),
+> {
+    #[cfg(test)]
+    let overridden_fleet = produce
+        .browser_fleet_override
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .clone();
+    #[cfg(not(test))]
+    let overridden_fleet: Option<Json> = None;
+    let (fleet, fleet_error) = match overridden_fleet {
+        Some(fleet) => (fleet, None),
+        None => match status_tools::read_browser_fleet() {
+            Ok(fleet) => (fleet, None),
+            Err(reason) => (status_tools::fallback_browser_fleet(), Some(reason)),
+        },
     };
+    let now_secs = now_ms() as f64 / 1000.0;
     let machines = fleet["machines"].as_array().cloned().unwrap_or_default();
-    let rows = computers_rows();
-    let mut pending: Vec<
-        futures_util::future::BoxFuture<
-            'static,
-            (String, Result<status_tools::BrowserState, String>),
-        >,
-    > = Vec::new();
-    for machine in machines {
-        let Some(computer) = status_tools::fleet_computer(&machine) else {
-            continue;
-        };
-        if let Some(reason) = fleet_error.clone() {
-            pending.push(Box::pin(async move {
-                (
+    if let Some(reason) = fleet_error {
+        let mut states = BTreeMap::new();
+        for machine in &machines {
+            if let Some(computer) = status_tools::fleet_computer(machine) {
+                states.insert(
                     computer.to_owned(),
                     Err(format!("browser-check state is unavailable: {reason}")),
-                )
-            }));
-            continue;
+                );
+            }
         }
-        if computer == local {
-            pending.push(Box::pin(async move {
-                (
-                    computer.to_owned(),
-                    status_tools::read_local_browser_state(&machine).await,
-                )
-            }));
-            continue;
-        }
-        let Some((_, os, alias)) = rows.iter().find(|(id, _, _)| id == computer) else {
+        let raw = status_tools::browser_slots_json(&fleet, local, states, simlock, now_secs);
+        let rows = browsers::parse_slots_with_workers(&raw, workers)
+            .map_err(|reason| (reason.to_owned(), false))?;
+        let mut all = produce.state().browsers.data.clone().unwrap_or_default();
+        merge_browser_rows(&mut all, rows, now_i64);
+        let problems = browsers::problems(&all);
+        produce.apply_browsers_progress(all, problems, now_i64);
+        return Ok(None);
+    }
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+    let rows = computers_rows();
+    let mut by_computer: HashMap<String, Json> = HashMap::new();
+    let mut pending_labels: Vec<(String, String)> = Vec::new();
+    let mut pending: FuturesUnordered<BrowserStateFuture> = FuturesUnordered::new();
+    for machine in &machines {
+        let Some(computer) = status_tools::fleet_computer(machine) else {
             continue;
         };
-        let alias = alias.clone();
-        let (Some(host), Some(alias)) = (HostOs::of(os), alias) else {
+        let computer = computer.to_owned();
+        let label =
+            browsers::short_text(machine.get("label"), 80).unwrap_or_else(|| computer.clone());
+        by_computer.insert(computer.clone(), machine.clone());
+        pending_labels.push((computer.clone(), label));
+        let is_local = computer == local;
+        #[cfg(test)]
+        {
+            let reader = produce
+                .browser_state_override
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone();
+            if let Some(reader) = reader {
+                let computer_copy = computer.clone();
+                pending.push(Box::pin(async move {
+                    let state = reader(computer_copy.clone(), is_local).await;
+                    (computer_copy, state)
+                }));
+                continue;
+            }
+        }
+        if is_local {
+            let machine_copy = machine.clone();
+            pending.push(Box::pin(async move {
+                (
+                    computer,
+                    status_tools::read_local_browser_state(&machine_copy).await,
+                )
+            }));
+            continue;
+        }
+        let route = rows
+            .iter()
+            .find(|(id, _, _)| id == &computer)
+            .and_then(|(_, os, alias)| HostOs::of(os).zip(alias.clone()));
+        let Some((host, alias)) = route else {
+            pending.push(Box::pin(async move {
+                (
+                    computer,
+                    Err("browser-check state was not read for this machine.".to_owned()),
+                )
+            }));
             continue;
         };
         pending.push(Box::pin(async move {
             (
-                computer.to_owned(),
+                computer,
                 status_tools::read_remote_browser_state(host, &alias).await,
             )
         }));
     }
-    let states: BTreeMap<String, Result<status_tools::BrowserState, String>> =
-        futures_util::future::join_all(pending)
-            .await
-            .into_iter()
-            .collect();
+    let mut states: BTreeMap<String, Result<status_tools::BrowserState, String>> = BTreeMap::new();
+    let mut applied = false;
+    while let Some((computer, outcome)) = pending.next().await {
+        pending_labels.retain(|(id, _)| id != &computer);
+        states.insert(computer.clone(), outcome.clone());
+        let Some(machine) = by_computer.get(&computer) else {
+            continue;
+        };
+        let rows = browser_rows_for_one(
+            machine, &computer, outcome, local, workers, simlock, now_secs,
+        )
+        .map_err(|reason| (reason.to_owned(), false))?;
+        let mut all = produce.state().browsers.data.clone().unwrap_or_default();
+        merge_browser_rows(&mut all, rows, now_i64);
+        let mut problems = browsers::problems(&all);
+        for (_, label) in &pending_labels {
+            problems.push(ReadProblem {
+                item: label.clone(),
+                reason: "browser-check state has not answered yet.".to_owned(),
+                since: now_i64,
+            });
+        }
+        produce.apply_browsers_progress(all, problems, now_i64);
+        applied = true;
+    }
+    if !applied {
+        let all = produce.state().browsers.data.clone().unwrap_or_default();
+        let problems = browsers::problems(&all);
+        produce.apply_browsers_progress(all, problems, now_i64);
+    }
+    Ok(Some((fleet, states)))
+}
+
+async fn finish_browser_rows_with_simlock(
+    produce: &Arc<Produce>,
+    fleet: &Json,
+    states: BTreeMap<String, Result<status_tools::BrowserState, String>>,
+    local: &str,
+    workers: Option<&[&str]>,
+    simlock: Option<&Json>,
+    now_i64: i64,
+) -> Result<(), (String, bool)> {
     let raw =
-        status_tools::browser_slots_json(&fleet, local, states, simlock, now_ms() as f64 / 1000.0);
-    browsers::parse_slots_with_workers(&raw, workers).map_err(|reason| (reason.to_owned(), false))
+        status_tools::browser_slots_json(fleet, local, states, simlock, now_ms() as f64 / 1000.0);
+    let rows = browsers::parse_slots_with_workers(&raw, workers)
+        .map_err(|reason| (reason.to_owned(), false))?;
+    let mut all = produce.state().browsers.data.clone().unwrap_or_default();
+    merge_browser_rows(&mut all, rows, now_i64);
+    let problems = browsers::problems(&all);
+    produce.apply_browsers_progress(all, problems, now_i64);
+    Ok(())
 }
 
 struct SimlockReading {
@@ -5960,3 +6163,6 @@ mod status_pin_stream_tests;
 
 #[cfg(test)]
 mod status_machine_stream_tests;
+
+#[cfg(test)]
+mod status_browser_stream_tests;
