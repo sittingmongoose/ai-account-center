@@ -223,21 +223,65 @@ tests["A saved copy that cannot start behind a network's sign-in page: Reload ke
   await t.app.cancelledReads();
 };
 
-tests["A page that cannot start under an earlier release's worker and damaged copy: one press on Reload runs this release"] = async (t) => {
-  const earlier = t.args.fix1Ui ? 'fix1' : 'older';
-  const { builds } = await saveCopy(t, earlier);
+async function showsTheNoticeOf(t, { wasmPath }) {
+  await showsNotice(t);
+  const program = await t.page.evaluate(() => document.querySelector('link[rel="modulepreload"]').getAttribute('href'));
+  await t.equal('the page that cannot start', program, '/' + wasmPath.replace('_bg.wasm', '.js'));
+}
+
+async function cannotStartItsDamagedCopy(t, earlier) {
   await cutTheSavedProgramShort(t.page);
-  const program = '/' + builds.current.wasmPath;
-  await t.app.control({ uiVersion: 'current', failPath: program });
+  await t.app.control({ uiVersion: 'current' });
+  await showsTheNoticeOf(t, earlier);
+}
+
+async function cannotLoadWithoutACopy(t, earlier, current) {
+  await t.page.evaluate(async (name) => {
+    const saved = await caches.open(name);
+    for (const key of await saved.keys()) await saved.delete(key);
+  }, 'aac-shell-' + earlier.shellBuildId);
+  await t.app.control({ uiVersion: 'current', failPath: '/' + current.wasmPath });
   try {
-    await showsNotice(t);
+    await showsTheNoticeOf(t, current);
   } finally {
     await t.app.control({ failPath: null });
   }
-  await pressReload(t);
-  await checkRenderedHome(t, 'one press starts the app', { timeout: 30000 });
-  await settles(t, "this release's whole copy is all that is saved", holdsWholeCopy, wholeCopyOf(builds.current), { timeout: 45000 });
-  await startsWithoutAConnection(t);
-  await t.noConsoleErrors('only the program that did not arrive reached the console', { allow: [EXPECTED] });
-  await t.app.cancelledReads(t, { allow: t.run.events.failedRequests.slice(t.requestStart).filter(({ url }) => new URL(url).pathname === program) });
+}
+
+async function launchAgain(t) {
+  await settles(t, 'the browser itself has installed this release', async () =>
+    !!(await navigator.serviceWorker.getRegistration('/')).waiting, null, { timeout: 45000, hard: true });
+  const script = new URL('/sw.js', t.run.baseURL).href;
+  const installed = t.context.serviceWorkers().findLast((worker) => worker.url() === script);
+  await t.app.leavePage(() => t.page.goto('about:blank'));
+  await installed.evaluate(() => new Promise((takenOver) => {
+    const look = () => { if (self.serviceWorker.state === 'activated') takenOver(); };
+    self.serviceWorker.addEventListener('statechange', look);
+    look();
+  }));
+  await t.goto(PAGE);
+}
+
+const older = () => 'older';
+const realOrOlder = (t) => (t.args.fix1Ui ? 'fix1' : 'older');
+const EARLIER_COPIES = {
+  "An earlier release that cannot start its damaged copy: one press on Reload runs this release": [older, cannotStartItsDamagedCopy, pressReload],
+  "An earlier release that cannot start its damaged copy: the next launch runs this release": [realOrOlder, cannotStartItsDamagedCopy, launchAgain],
+  "This release's page under an earlier worker whose copy is gone: one press on Reload runs it": [realOrOlder, cannotLoadWithoutACopy, pressReload],
 };
+
+for (const [name, [release, fails, goOn]] of Object.entries(EARLIER_COPIES)) {
+  tests[name] = async (t) => {
+    const earlier = release(t);
+    const { builds } = await saveCopy(t, earlier);
+    await fails(t, builds[earlier], builds.current);
+    await goOn(t);
+    await checkRenderedHome(t, 'this release starts', { timeout: 30000 });
+    await settles(t, "this release's whole copy is all that is saved", holdsWholeCopy, wholeCopyOf(builds.current), { timeout: 45000 });
+    await startsWithoutAConnection(t);
+    await t.noConsoleErrors('only the missing program reached the console', { allow: [EXPECTED, /The runtime download failed\./] });
+    await t.app.cancelledReads(t, 'requests: only the missing program failed', {
+      allow: t.run.events.failedRequests.slice(t.requestStart).filter(({ url }) => new URL(url).pathname === '/' + builds.current.wasmPath),
+    });
+  };
+}
