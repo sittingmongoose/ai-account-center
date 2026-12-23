@@ -1,6 +1,6 @@
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
-import { ACCOUNTS, DASHBOARD, serveView } from './analytics-page.check.mjs';
+import { ACCOUNTS, DASHBOARD, composedForItsBoxes, serveView } from './analytics-page.check.mjs';
 import { gallery } from '../hologram-gallery.mjs';
 
 const entry = '.holo-entry:visible';
@@ -45,6 +45,7 @@ async function fixture(t, page, { width = 669, height = 869, theme = 'light', re
   }
   await t.goto('/app/' + page + '?e2e&motion&safe=' + (t.args.insets || '0,0,34,0'), { settleMs: 300 });
   await t.page.locator(page === 'home' ? '.home .hrow' : '.ax-page .kpi').first().waitFor({ timeout: 30000 });
+  if (page === 'analytics') await composedForItsBoxes(t);
   return answers;
 }
 

@@ -60,6 +60,13 @@ async function stubData(t, { keptDays = 120, gapAll = false } = {}) {
 	});
 }
 
+export async function composedForItsBoxes(t) {
+	await t.until('the view is composed for the boxes the page reported', () => {
+		const s = window.aacFrameAnalytics?.state?.();
+		return !!s && s.hasPayload && !!s.composedSizes && JSON.stringify(s.composedSizes) === JSON.stringify(s.sizes);
+	}, null, { timeout: 30000, hard: true });
+}
+
 async function openAnalytics(t, safe = '') {
 	await t.goto(`/app/analytics?e2e${safe ? `&safe=${safe}` : ''}`, { settleMs: 300 });
 	await t.until('the frame is drawn, signed in', () => !!document.querySelector('.shell') && !document.querySelector('.signin-page') && !document.querySelector('.boot-splash'), null, { timeout: 30000, hard: true });
@@ -67,10 +74,7 @@ async function openAnalytics(t, safe = '') {
 		const page = document.querySelector('.ax-page');
 		return !!page && page.querySelectorAll('.kpi').length === 5 && !!page.querySelector('.trend-svg path[d^="M"]') && page.querySelectorAll('.qh-group').length > 0;
 	}, null, { timeout: 60000, hard: true });
-	await t.until('the view is composed for the boxes the page reported', () => {
-		const s = window.aacFrameAnalytics?.state?.();
-		return !!s && s.hasPayload && !!s.composedSizes && JSON.stringify(s.composedSizes) === JSON.stringify(s.sizes);
-	}, null, { timeout: 30000, hard: true });
+	await composedForItsBoxes(t);
 }
 
 async function overlaps(t) {
