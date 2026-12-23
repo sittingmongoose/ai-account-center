@@ -51,6 +51,21 @@ export async function serveView(t, payloadFor) {
 	});
 }
 
+const isView = (url) => new URL(url).pathname === '/api/views/analytics';
+
+const sceneQuestions = (t) => {
+	const asked = [];
+	t.page.on('request', (request) => {
+		if (isView(request.url())) asked.push(analyticsSceneAsked(request.headers()));
+	});
+	return asked;
+};
+
+const sceneCharts = () => {
+	const dialog = document.querySelector('.hx[open]');
+	return !!dialog?.querySelector('[data-ui="value"]')?.textContent && [...dialog.querySelectorAll('[data-ui="exhibit"] option')].some((o) => o.value === 'trend');
+};
+
 async function stubData(t, { keptDays = 120, gapAll = false } = {}) {
 	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
 	await serveView(t, (url) => {
@@ -269,35 +284,51 @@ export const tests = {
 		await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
 		await stubData(t);
 		await t.app.signIn();
-		const asked = [];
-		t.page.on('request', (request) => {
-			if (new URL(request.url()).pathname === '/api/views/analytics') asked.push(analyticsSceneAsked(request.headers()));
-		});
-		const chart = () => {
-			const dialog = document.querySelector('.hx[open]');
-			return !!dialog?.querySelector('[data-ui="value"]')?.textContent && [...dialog.querySelectorAll('[data-ui="exhibit"] option')].some((o) => o.value === 'trend');
-		};
+		const asked = sceneQuestions(t);
 		const plain = () => window.__aacLastAnalytics?.version === 7 && !window.__aacLastAnalytics.spatial;
 		const close = async () => {
 			await t.page.locator('.hx[open] [data-ui="exit"]').click();
 			await t.page.locator('.hx').waitFor({ state: 'detached' });
 		};
 		await openAnalytics(t);
-		await t.check('the page alone asks for no scene numbers', asked.length > 0 && !asked.includes(true) && await t.page.evaluate(plain), JSON.stringify(asked));
+		await t.equal('the page\'s first read asks for no scene numbers', asked[0], false);
+		const askedBefore = asked.filter(Boolean).length;
 		await t.page.locator('.holo-entry:visible').click();
-		await t.until('the opened scene draws its charts', chart, null, { timeout: 15000, hard: true });
-		await t.equal('its one read asked for the numbers', asked.filter(Boolean).length, 1);
+		await t.until('the opened scene draws its charts', sceneCharts, null, { timeout: 15000, hard: true });
+		await t.equal('its one read asked for the numbers', asked.filter(Boolean).length - askedBefore, 1);
 		await close();
 		await t.page.getByRole('button', { name: 'Refresh', exact: true }).click();
 		await t.until('the next refresh leaves the scene numbers out', plain, null, { timeout: 15000, hard: true });
 		await t.equal('and did not ask for them', asked.at(-1), false);
-		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
 		await t.page.route(isView, (route) => route.abort('internetdisconnected'));
 		await recordRequestFailures(t, async () => {
 			await t.page.locator('.holo-entry:visible').click();
-			await t.until('a scene opened offline draws the kept charts', chart, null, { timeout: 15000, hard: true });
+			await t.until('a scene opened offline draws the kept charts', sceneCharts, null, { timeout: 15000, hard: true });
 			await close();
 			await t.check('the page has its newer numbers back', await t.page.evaluate(plain));
+		}, (request, event) => event.error === 'net::ERR_INTERNET_DISCONNECTED' && isView(request.url()));
+		await checkRecordedRequestFailures(t, 'only the reads tried while offline failed');
+		await t.noConsoleErrors('console: only the reads tried while offline', { allow: [/ERR_INTERNET_DISCONNECTED/] });
+	},
+
+	async 'analytics: a page that never opened a scene draws the scene\'s charts offline'(t) {
+		await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+		await stubData(t);
+		await t.app.signIn();
+		const asked = sceneQuestions(t);
+		await openAnalytics(t);
+		await t.equal('the page\'s first read asks for no scene numbers', asked[0], false);
+		await t.until('the saved copy holds the scene\'s numbers', () => {
+			const kept = JSON.parse(localStorage.getItem('aac.analytics.saved.v1') ?? '{}');
+			return !!kept.views?.['7d']?.view?.spatial;
+		}, null, { timeout: 20000, hard: true });
+		await t.equal('one read brought them', asked.filter(Boolean).length, 1);
+		await t.page.route(isView, (route) => route.abort('internetdisconnected'));
+		await recordRequestFailures(t, async () => {
+			await t.goto('/app/analytics?e2e', { settleMs: 0 });
+			await t.page.locator('.ax-page .kpi').first().waitFor({ timeout: 30000 });
+			await t.page.locator('.holo-entry:visible').click();
+			await t.until('the scene draws its charts offline', sceneCharts, null, { timeout: 15000, hard: true });
 		}, (request, event) => event.error === 'net::ERR_INTERNET_DISCONNECTED' && isView(request.url()));
 		await checkRecordedRequestFailures(t, 'only the reads tried while offline failed');
 		await t.noConsoleErrors('console: only the reads tried while offline', { allow: [/ERR_INTERNET_DISCONNECTED/] });
@@ -363,7 +394,6 @@ export const tests = {
 		await stubData(t);
 		let release;
 		const gate = new Promise((resolve) => { release = resolve; });
-		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
 		await t.page.route(isView, async (route) => {
 			await gate;
 			await route.fallback();
