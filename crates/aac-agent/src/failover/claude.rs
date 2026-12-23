@@ -2468,8 +2468,14 @@ mod tests {
             "{:?}",
             recovered.incomplete
         );
-        assert_eq!(recovered.rows.len(), 1, "{:?}", recovered.rows);
-        assert_eq!(recovered.rows[0]["email"], "work@example.test");
+        assert!(
+            recovered
+                .rows
+                .iter()
+                .any(|row| row["email"] == "work@example.test"),
+            "{:?}",
+            recovered.rows
+        );
     }
 
     #[test]

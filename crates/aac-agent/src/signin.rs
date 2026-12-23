@@ -1292,21 +1292,54 @@ mod tests {
             aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
         );
         assert!(desktop_unreadable_rows(&home, &ccs, "linux").is_empty());
+    }
 
-        write_desktop(&root, b"{\"lastKnownAccountUuid\": ");
+    #[test]
+    fn a_signed_out_or_half_written_desktop_cache_adds_no_health_row() {
+        const ACCOUNT: &str = "11111111-1111-1111-1111-111111111111";
+        const TOKEN_CACHE: &str = "djEwAQIDBAUGBwgJCgsMAAECAwQFBgcICQoLDA0ODw==";
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let ccs = home.join(".ccs");
+        let root = home.join("AppData/Roaming/Claude-work");
+        std::fs::create_dir_all(&ccs).unwrap();
+        let write_desktop = |config: &[u8]| {
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("config.json"), config).unwrap();
+            std::fs::write(
+                root.join("Local State"),
+                serde_json::to_vec(&json!({"os_crypt": {"encrypted_key": "RFBBUElBQUFB"}}))
+                    .unwrap(),
+            )
+            .unwrap();
+        };
+        std::fs::write(
+            ccs.join("claude-desktop-profiles.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "profiles": [{
+                    "id": "work",
+                    "email": "work@example.test",
+                    "windows": {"isDefault": false}
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let valid_config = serde_json::to_vec(&json!({
+            "lastKnownAccountUuid": ACCOUNT,
+            "oauth:tokenCacheV2": TOKEN_CACHE
+        }))
+        .unwrap();
+
+        write_desktop(b"{\"lastKnownAccountUuid\": ");
         assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
-        write_desktop(&root, &valid_config);
+        write_desktop(&valid_config);
         std::fs::write(root.join("Local State"), b"{\"os_crypt\": ").unwrap();
         assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
-        write_desktop(
-            &root,
-            &serde_json::to_vec(&json!({"lastKnownAccountUuid": ACCOUNT})).unwrap(),
-        );
+        write_desktop(&serde_json::to_vec(&json!({"lastKnownAccountUuid": ACCOUNT})).unwrap());
         assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
-        write_desktop(
-            &root,
-            &serde_json::to_vec(&json!({"oauth:tokenCacheV2": TOKEN_CACHE})).unwrap(),
-        );
+        write_desktop(&serde_json::to_vec(&json!({"oauth:tokenCacheV2": TOKEN_CACHE})).unwrap());
         assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
     }
 }
