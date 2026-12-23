@@ -109,3 +109,30 @@ test('The dial tolerates an off-center touch on each side of the bend without ch
     assert.deepEqual(touch(y),latest);
   }
 });
+
+test('Around the bend a finger reads the crystal under it, else the nearest one it nearly touches, and nothing beyond three millimeters',t=>{
+  bridge(t);
+  const {world,pick}=viewer('heat/dial');
+  t.after(()=>world.dispose());
+  const taps=[];
+  for(let row=-18;row<=18;row+=3) for(let col=-96;col<=96;col+=3) {
+    const x=.5+col/size.width, y=.5+row/size.height;
+    taps.push({col,row,under:pick(x,y,104)?.id,read:JSON.parse(world.point(x,y,104,true))?.id});
+  }
+  const crystals=taps.filter(({under})=>under);
+  assert.ok(new Set(crystals.map(({under})=>under)).size>5);
+  const away=(tap,among)=>Math.min(...among.map(({col,row})=>Math.hypot(col-tap.col,row-tap.row)*seat.widthMm/size.width));
+  for(const tap of taps) {
+    const {under,read}=tap;
+    if(under) assert.equal(read,under);
+    else if(read) {
+      const own=away(tap,crystals.filter(crystal=>crystal.under===read));
+      const other=away(tap,crystals.filter(crystal=>crystal.under!==read));
+      assert.ok(own<=3,`A finger reads ${read} from ${own.toFixed(2)} mm away.`);
+      assert.ok(own-other<.5,`A finger reads ${read} although another crystal is ${(own-other).toFixed(2)} mm nearer.`);
+    } else {
+      const missed=away(tap,crystals);
+      assert.ok(missed>1,`A finger ${missed.toFixed(2)} mm beside a crystal reads nothing.`);
+    }
+  }
+});

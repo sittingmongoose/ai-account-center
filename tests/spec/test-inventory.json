@@ -6052,12 +6052,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/hologram-near.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/hologram-occlusion.test.mjs",
       "kind": "internal",
       "evidence": [],
