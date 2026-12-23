@@ -753,9 +753,14 @@ mod tests {
             root.clone(),
             true,
         ));
-        let mut groups = crate::public_auth::native_owners::Groups::default();
-        groups.collection = true;
-        groups.home = true;
+        let groups = crate::public_auth::native_owners::Groups::from_config(&json!({
+            "rustService": {
+                "store": "off",
+                "groups": {
+                    "collection": "on", "home": "on", "writes": "off", "renewal": "off"
+                }
+            }
+        }));
         host.start_public(
             groups,
             crate::public_auth::HubCache::default(),
@@ -770,7 +775,7 @@ mod tests {
         cache
             .publish(
                 crate::account_usage::Desktop::Mac,
-                false,
+                true,
                 1,
                 json!({
                     "schemaVersion": 1,
