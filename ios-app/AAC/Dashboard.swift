@@ -475,7 +475,7 @@ extension Dashboard: WKNavigationDelegate {
     }
 
     private func navigationFailed(_ error: Error) {
-        if (error as? URLError)?.code == .cancelled { return }
+        guard failure == nil, (error as? URLError)?.code != .cancelled else { return }
         fail(error.localizedDescription)
     }
 

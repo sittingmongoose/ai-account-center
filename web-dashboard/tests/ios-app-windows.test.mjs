@@ -35,3 +35,11 @@ test('an unencrypted link is offered to the browser like any other', () => {
   assert.match(read('DashboardOrigin.swift'), /let isWeb = \["https", "http"\]\.contains\(url\.scheme\?\.lowercased\(\)\)/, 'an http link is refused');
   assert.match(windows, /case \.nowhere: prompt = \.notice\(/);
 });
+
+test('the reason the app gives for a refused address stays on the screen', () => {
+  const failed = body('private func navigationFailed(');
+  assert.ok(failed.indexOf('guard failure == nil') >= 0, 'WebKit\'s "Frame load interrupted" replaces the reason');
+  assert.ok(failed.indexOf('guard failure == nil') < failed.indexOf('fail(error.localizedDescription)'));
+  assert.match(body('func webView(_ webView: WKWebView, didStartProvisionalNavigation'), /failure = nil/);
+  assert.match(body('func reload()'), /failure = nil/);
+});
