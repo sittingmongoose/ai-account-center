@@ -45,7 +45,7 @@ export const phonePositions = {
   'open Duo on its side': [flat, glass(951, 669)],
   iPhone: [flat, glass(402, 874)],
 };
-export const macWindow = { 'Mac window': [laptop, controlsHidden] };
+export const windows = { 'Mac window': [laptop, controlsHidden], 'measured browser window': [{ ...laptop, tabletop: false }, controlsHidden] };
 
 const apart = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const seen = node => !node || node.visible && seen(node.parent);
@@ -93,16 +93,15 @@ export function printed(t, chart, [config, pane], chosen = 0) {
   };
 }
 
-export function assertReadable(signs, { least, where, size, top = 0, bottom = size.height }) {
+export function assertReadable(signs, { least, where, size, top = 0, bottom = size.height, whole = () => true }) {
   assert.ok(signs.length > 0, `${where}: no sign is shown`);
   const lines = signs.flatMap(({ sign, lines }) => lines.map(line => ({ sign, ...line })));
-  for (const { text, points, across, down } of lines) {
+  for (const { sign, text, points, across, down } of lines) {
     assert.ok(points >= least - .05, `${where}: "${text}" is ${points.toFixed(1)} points high`);
     assert.ok(!text.endsWith('…'), `${where}: "${text}" is cut off`);
-    assert.ok(across[0] >= 0 && across[1] <= size.width && down[0] >= top && down[1] <= bottom, `${where}: "${text}" leaves the glass`);
+    assert.ok(!whole(sign) || across[0] >= 0 && across[1] <= size.width && down[0] >= top && down[1] <= bottom, `${where}: "${text}" leaves the glass`);
   }
   lines.forEach((line, i) => lines.slice(i + 1).forEach(other => {
-    if (line.sign === other.sign) return;
     assert.ok(!cover(line.corners, other.corners, .5), `${where}: "${line.text}" lies on "${other.text}"`);
   }));
 }

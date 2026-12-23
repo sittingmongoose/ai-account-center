@@ -2,6 +2,7 @@ import { faceWindow, keepInWindow } from './scene-view.js';
 import * as THREE from 'three';
 import { hourMark, readingText } from '../guides.js';
 import { hourPosition } from './hour-glass.js';
+import { legible, lettersOf } from './lettering.js';
 
 const days=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 
@@ -119,7 +120,7 @@ export function mariner(kit,light,first,ticks=[]) {
   const point=new THREE.Vector3(0,1.06,30.9);
   const pose=new THREE.Matrix4();
   const up=new THREE.Vector3(0,1,0);
-  let sign,selected,progress=1;
+  let sign,selected,letters,progress=1;
   let range;
   function pointHand() {
     const [x,z]=hourPosition('dial',light.hour.value*24-.5);
@@ -140,7 +141,9 @@ export function mariner(kit,light,first,ticks=[]) {
       sign=undefined;
     }
     if (typeof item.text==='string' && item.text) {
-      sign=kit.label(...dialLabel(kit.exhibit,item));
+      const [words,width,height,look]=dialLabel(kit.exhibit,item);
+      letters=lettersOf(words,width,height,look.size,'plate');
+      sign=kit.label(words,width,height,look);
       sign.userData.light=true;
       sign.name='Selected local hour';
       sign.renderOrder=19;
@@ -159,7 +162,7 @@ export function mariner(kit,light,first,ticks=[]) {
       sign.material.opacity=seen;
       kit.readout?.(point,up);
       sign.position.copy(point);
-      sign.scale.setScalar(kit.phase.folded ? 1.45 : 1);
+      sign.scale.setScalar(Math.max(kit.phase.folded ? 1.45 : 1,legible(kit,point,letters)));
       if (!keepInWindow(kit,sign,sign.geometry.parameters) && !faceWindow(kit,sign)) sign.quaternion.setFromRotationMatrix(pose.lookAt(eye,point,up));
     }
     for (const tick of ticks) {

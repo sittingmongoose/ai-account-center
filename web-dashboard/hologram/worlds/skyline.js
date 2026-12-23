@@ -20,7 +20,7 @@ import { streetProjection } from './city-depth.js';
 import { scenicDepth } from './scenic-depth.js';
 import { reflections } from './mirror.js';
 
-const rowRoom=17, nameSize=.83, limitSize=.82, amountSize=.86, resting=.846;
+const rowRoom=17, rowWidth=14.7, nameSize=.83, limitSize=.82, amountSize=.86, resting=.846;
 
 export function towerNames(items,title='') {
   const told=words=>title.toLowerCase().startsWith(words.toLowerCase());
@@ -56,11 +56,11 @@ function placard(kit, building, item, label, centered, signs) {
   const nameHeight = 2.3*rowsOf(name), limitHeight = label.window ? 2.1*rowsOf(limit) : 0;
   const added = nameHeight-2.3+(label.window ? limitHeight-2.1 : 0), plate = (label.window ? 9.05 : 7.05)+added;
   const reading = readingText(item.text,item);
-  const letters = Math.min(lettersOf(name,15.6,nameHeight,nameSize,'shadow'),resting*lettersOf(reading,14,4.4,amountSize,'shadow'),
-    label.window ? lettersOf(limit,15.6,limitHeight,limitSize,'shadow') : Infinity);
-  const legend = kit.label(name,15.6,nameHeight,{size:nameSize,weight:660,shadow:true,fit:true});
+  const letters = Math.min(lettersOf(name,rowWidth,nameHeight,nameSize,'shadow'),resting*lettersOf(reading,14,4.4,amountSize,'shadow'),
+    label.window ? lettersOf(limit,rowWidth,limitHeight,limitSize,'shadow') : Infinity);
+  const legend = kit.label(name,rowWidth,nameHeight,{size:nameSize,weight:660,shadow:true,fit:true});
   if (label.window) {
-    const duration = kit.label(limit,15.6,limitHeight,{size:limitSize,weight:630,color:'#c3e2ff',shadow:true,fit:true});
+    const duration = kit.label(limit,rowWidth,limitHeight,{size:limitSize,weight:630,color:'#c3e2ff',shadow:true,fit:true});
     duration.position.y = .64+limitHeight/2;
     group.add(duration);
   }
