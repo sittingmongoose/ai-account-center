@@ -12,11 +12,12 @@ export function pigment(item, index, dark, kind) {
   return inks[index % inks.length];
 }
 
-export function layoutBounds(canvas) {
+export function layoutBounds(canvas, controlsFade = false) {
   const { width, height, top: y } = canvas.getBoundingClientRect();
   if (width < 1 || height < 1) {
     return null;
   }
+  if (controlsFade) return { width, height };
   const dialog = canvas.parentElement;
   const after = name => (dialog.querySelector(name)?.getBoundingClientRect().bottom ?? y) - y;
   const panoramic = dialog.dataset.kind==='heat' && width>=790 && height>480;

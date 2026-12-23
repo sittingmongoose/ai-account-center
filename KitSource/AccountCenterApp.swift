@@ -3597,7 +3597,7 @@ final class DemoController: UIViewController {
         let bounds = surface.bounds
         let landscape = bounds.width > bounds.height
         let crease = DuoGlass(in: surface).map { $0.crease / max(bounds.height, 1) } ?? 0.5
-        let size: Message = ["width": bounds.width, "height": bounds.height, "top": stats.frame.maxY, "bottom": bar.frame.minY]
+        let size: Message = ["width": bounds.width, "height": bounds.height]
         measureGlass(size)
         let sight = lens.count >= 3 ? lens : [manualEye,260,350]
         var config: Message = ["mode": stage, "widthMm": landscape ? 157.72 : 110.93, "heightMm": landscape ? 110.93 : 157.72,

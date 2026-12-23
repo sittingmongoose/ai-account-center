@@ -19,6 +19,9 @@ if (typeof globalThis.atob !== 'function') {
   };
 }
 
+const approvedMargins = { top: 64, bottom: 90 };
+const withRoom = size => ({ top: approvedMargins.top, bottom: size.height - approvedMargins.bottom, ...size });
+
 globalThis.__aacOpen = (layouts,scenery) => {
   installScenery(scenery,globalThis.__aacScenery);
   const model = metalWorld(layouts, nativeCaption, globalThis.__aacBind);
@@ -80,7 +83,7 @@ globalThis.__aacOpen = (layouts,scenery) => {
       if (config.auto && config.halfBendMm>0 && config.angle>=90 && config.angle<=150) {
         config.bendRadius=config.halfBendMm*360/(Math.PI*(180-config.angle));
       }
-      size=settings.size;
+      size=withRoom(settings.size);
     },
     control(json) { direct=JSON.parse(json); },
     pose(time,x,y,z,valid,now) {

@@ -63,6 +63,16 @@ export async function waitPlan(t, label, expected) {
   return t.page.evaluate(() => window.metalTest.last('plan'));
 }
 
+const roomOnGlass = assistive => {
+  const { size } = JSON.parse(window.metalTest.last('plan').layout);
+  const rect = name => document.querySelector('.hx ' + name).getBoundingClientRect();
+  const canvas = rect('canvas');
+  if (size.width !== canvas.width || size.height !== canvas.height) return false;
+  return assistive
+    ? size.top >= rect('.hx-title').bottom - canvas.top && size.bottom <= rect('.hx-dock').top - canvas.top
+    : size.top === undefined && size.bottom === undefined;
+};
+
 async function openScene(t, folded = false) {
   await fixture(t, 'home', folded ? { width: 669, height: 869 } : phone);
   await t.page.evaluate(installBridge, folded);
@@ -75,11 +85,8 @@ async function openScene(t, folded = false) {
     await t.page.evaluate(() => window.__THREE__ === undefined && !performance.getEntriesByType('resource')
       .some(r => r.initiatorType === 'script' && /\/(landscapes|scenery)\.mjs$/.test(new URL(r.name).pathname))));
   const { config, size } = JSON.parse(plan.layout);
-  await t.check('The first plan measures the canvas between the title and dock', await t.page.evaluate(bounds => {
-    const rect = document.querySelector('.hx canvas').getBoundingClientRect();
-    return bounds.width === rect.width && bounds.height === rect.height
-      && bounds.top > 0 && bounds.bottom > bounds.top && bounds.bottom < rect.height;
-  }, size), JSON.stringify(size));
+  await t.check('The first plan leaves the room to the renderer, because the controls fade',
+    await t.page.evaluate(roomOnGlass, false), JSON.stringify(size));
   await t.equal('Only a calibrated hinge starts folded', config.mode, folded ? 'duo' : 'flat');
   await t.check('The modal and backdrop expose Metal while the dashboard is hidden', await t.page.evaluate(() => {
     const modal = document.querySelector('dialog.hx[open][data-metal=true]');
@@ -467,10 +474,12 @@ export const tests = {
     await assist(true);
     await back(t, 'VoiceOver or Switch Control brings the controls back');
     await inFront(t, 'The assistance finds the page in front', 'true,alone,true,alone,true');
+    await t.until('The scene keeps clear of controls that stay', roomOnGlass, true);
     await t.page.waitForTimeout(5200);
     await t.equal('They stay as long as the assistance runs', await t.page.locator('.hx').getAttribute('data-quiet'), 'false');
     await assist(false);
     await faded(t, 'They rest again afterwards');
+    await t.until('The renderer decides about the room again', roomOnGlass, false);
     await t.page.touchscreen.tap(201, 420);
     await back(t, 'The controls can be used again');
     await exit(t);

@@ -9,17 +9,18 @@ const config = { ...defaults, mode: 'duo', stripMm: 2 };
 const timeline = {
   duration: 1800, replay: 2, fast: true, live: true, intro: false, reduced: false, tracking: false, dark: true,
 };
-const size = { width: 669, height: 869, top: 115, bottom: 650 };
+const controls = { top: 115, bottom: 650 };
+const glass = { width: 669, height: 951 };
 
 function session(t) {
   const previous = globalThis.window;
   const dialog = {
     dataset: {},
-    querySelector: name => name === '.hx-title' ? { getBoundingClientRect: () => ({ bottom: size.top }) } : null,
-    querySelectorAll: () => [{ getBoundingClientRect: () => ({ top: size.bottom, height: 150 }) }],
+    querySelector: name => name === '.hx-title' ? { getBoundingClientRect: () => ({ bottom: controls.top }) } : null,
+    querySelectorAll: () => [{ getBoundingClientRect: () => ({ top: controls.bottom, height: 150 }) }],
   };
   const ui = {
-    canvas: { parentElement: dialog, getBoundingClientRect: () => ({ ...size, top: 0 }) },
+    canvas: { parentElement: dialog, getBoundingClientRect: () => ({ ...glass, top: 0 }) },
     style: { value: 'cinematic' }, resolve: { value: 'auto', options: ['auto','native','temporal','spatial','adaptiveTemporal'].map(value => ({value})) }, brilliance: { nextElementSibling: {} },
     hdr: {}, hdrOptions: {}, hdrStatus: {}, nativeOptions: {}, nativeStatus: {}, metalLoading: {}, cadence: {}, stats: {},
   };
@@ -94,7 +95,7 @@ test('Metal sends one versioned layout per change, independent of manipulation a
   frame();
   assert.deepEqual(operations(), ['open', 'set', 'control', 'plan']);
   const plan = payload();
-  assert.deepEqual(JSON.parse(plan.layout), { config, size });
+  assert.deepEqual(JSON.parse(plan.layout), { config, size: glass });
   assert.deepEqual(plan, {
     ...timeline, layout: plan.layout, version: 1, epoch: 0, resolution: 'auto', cinematic: true, hdr: true, intensity: 0.8, effects: true,
   });
@@ -109,7 +110,7 @@ test('Metal sends one versioned layout per change, independent of manipulation a
   ui.brilliance.value = '38';
   frame(adjusted, input);
   assert.deepEqual(operations().slice(5), ['plan']);
-  assert.deepEqual(JSON.parse(payload().layout), { config: adjusted, size });
+  assert.deepEqual(JSON.parse(payload().layout), { config: adjusted, size: glass });
   assert.deepEqual(payload(), { ...plan, layout: payload().layout, resolution: 'temporal', intensity: 0.38 });
   stage.set(chart, 'two', 'cinematic', true, 'selection');
   frame(adjusted, input);
@@ -423,6 +424,30 @@ test('a pending filter survives an empty chart, navigation and a style change un
   assert.equal(dialog.dataset.filtering, undefined);
   stage.set(chart, 'one', 'glass', true, 'exhibit');
   assert.equal(payload().reason, 'exhibit');
+});
+
+test('controls that fade name no room of their own, controls that stay keep theirs', t => {
+  const { messages, frame } = session(t);
+  const room = () => JSON.parse(JSON.parse(messages.findLast(m => m.operation === 'plan').payload).layout).size;
+  const assist = assistive => {
+    window.aacNativeHinge = { assistive };
+    frame();
+  };
+  frame();
+  assert.deepEqual(room(), glass);
+  assist(true);
+  assert.deepEqual(room(), { ...glass, ...controls });
+  assist(false);
+  assert.deepEqual(room(), glass);
+});
+
+test('a scene opened with VoiceOver or Switch Control keeps clear of the controls from its first picture on', t => {
+  const { messages, frame } = session(t);
+  window.aacNativeHinge = { assistive: true };
+  frame();
+  const plans = messages.filter(m => m.operation === 'plan');
+  assert.equal(plans.length, 1);
+  assert.deepEqual(JSON.parse(JSON.parse(plans[0].payload).layout).size, { ...glass, ...controls });
 });
 
 test('resizes and changed crease geometry invalidate queued native picks without disturbing a stable layout',async t=>{

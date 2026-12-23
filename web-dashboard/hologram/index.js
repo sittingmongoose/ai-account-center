@@ -8,7 +8,7 @@ import { displayRate, frameMeter } from './cadence.js';
 import { manipulation } from './direct.js';
 import { frameBudget } from './budget.js';
 import { displayHighlights } from './highlights.js';
-import { quietControls } from './quiet.js';
+import { controlsFade, quietControls } from './quiet.js';
 import { metalOutput, nativeStage } from './swift.js';
 import { publishWebK5 } from './k5.js';
 
@@ -131,7 +131,7 @@ export function open(page, action) {
     if (metal) trackingButton();
   }, hand);
   const quiet = metal && quietControls(controls, () => active() && aligned() && !checking && !awaitingAlignment
-    && ui.metalLoading.hidden && ui.sheet.hidden && ui.empty.hidden && window.aacNativeHinge?.assistive !== true, coverGlass, signal);
+    && ui.metalLoading.hidden && ui.sheet.hidden && ui.empty.hidden && controlsFade(), coverGlass, signal);
   const calibration = calibrate(controls, signal, invalidate, (centerSide, viewpointOnly) => {
     if (centerSide) direct.straighten();
     else direct.cancel(true);

@@ -1,5 +1,6 @@
 import { sameReadings } from './selection.js';
 import { layoutBounds } from './layout.js';
+import { controlsFade } from './quiet.js';
 
 let generation = 0;
 
@@ -50,7 +51,7 @@ function telemetry(ui, detail) {
 
 export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
   const id = ++generation;
-  let disposed = false, lastPlan, lastInput, lastLayout, bounds, busy = false;
+  let disposed = false, lastPlan, lastInput, lastLayout, bounds, fading, busy = false;
   let version = 0, chart, ticket = 0, suspended = false, pending, timeout;
   let accepted, signature, replay, epoch = 0;
   let canPrepare = false, preparing, serial = 0, press;
@@ -222,7 +223,12 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
       post('restart');
     },
     frame(config, eye, progress, clock, enabled, delta, control, output, options) {
-      bounds ??= layoutBounds(ui.canvas);
+      const fade = controlsFade();
+      if (fading !== fade) {
+        fading = fade;
+        bounds = null;
+      }
+      bounds ??= layoutBounds(ui.canvas, fading);
       if (!bounds) return false;
       const folded = config.mode === 'duo';
       const gap = folded ? config.stripMm / config.heightMm : 0;
