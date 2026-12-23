@@ -49,7 +49,7 @@ const fragmentShader = `
   }
 `;
 
-export function depthGrid() {
+export function depthGrid(undress) {
   const cleanup = [];
   const depth = sceneDepth({ release: fn => cleanup.push(fn) });
   const geometry = new THREE.BufferGeometry();
@@ -71,6 +71,7 @@ export function depthGrid() {
   mesh.onBeforeRender = (_, scene, camera) => sight.copy(shown.root.matrixWorld).invert().multiply(camera.matrixWorld);
   const skins = new Map(), nodes = new Map();
   function putBack() {
+    undress?.();
     for (const [skin, state] of skins) Object.assign(skin, state);
     for (const [node, renderOrder] of nodes) if (node.renderOrder === order.standing) node.renderOrder = renderOrder;
     skins.clear();
@@ -88,8 +89,9 @@ export function depthGrid() {
     node.renderOrder = order.standing;
   }
   function update(scene, visible, config) {
-    mesh.visible = !!visible && ruled(config);
-    if (!mesh.visible || visible !== shown) putBack();
+    const asked = !!visible && ruled(config);
+    if (asked !== mesh.visible || visible !== shown) putBack();
+    mesh.visible = asked;
     shown = visible;
     if (!mesh.visible) return;
     if (!mesh.parent) scene.add(mesh);

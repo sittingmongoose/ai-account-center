@@ -426,8 +426,7 @@ export function createWorld(view) {
   const { textures, label, timer } = view;
   const sky = firmament(textures);
   scene.add(sky.group);
-  const room = recess(), lines = depthGrid();
-  const settle = () => { lines.putBack(); view.undress?.(); };
+  const room = recess(), lines = depthGrid(view.undress);
   const inspect = inspection();
   let flight, flightTime = 0, quality = 1, gpu;
   let pose = {}, departure, pendingSea, strip, seatY, seatZ;
@@ -460,7 +459,6 @@ export function createWorld(view) {
     sky.restore();
     room.dispose();
     lines.dispose();
-    view.undress?.();
     destroy(scene);
     textures.dispose();
     timer?.dispose();
@@ -669,7 +667,7 @@ export function createWorld(view) {
     }
     sky.anchor(visible);
     room.update(scene,passes,config);
-    view.surround?.(scene,passes,config,size,visible,detail,spread,settle);
+    view.surround?.(scene,passes,config,size,visible,detail,spread,lines.putBack);
     lines.update(scene,visible,config);
     if (exit) wear.look.copy(exit.look);
     else lookNow(visible);

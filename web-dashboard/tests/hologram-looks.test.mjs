@@ -125,7 +125,28 @@ function pageWorld(t,chart,style) {
   const clothes=looks.wardrobe();
   const {stage,frame,presented}=foldedWorld(t,chart,0,style,{},undefined,label,
     {surround:undefined,dress:clothes.dress,undress:clothes.putBack});
-  return {stage,model:()=>presented()[5].model,frame(spread=0) { frame(eye,0,134.06,0,eye,10,true,spread); }};
+  return {stage,model:()=>presented()[5].model,frame(spread=0,grid='off') {
+    if (presented()) presented()[6].grid=grid;
+    frame(eye,0,134.06,0,eye,10,true,spread);
+  }};
+}
+
+for (const kind of worlds) {
+  test('On the page in '+kind+' a look and the grid go on and come off in any order',t=>{
+    const chart=exhibit(kind), {stage,frame,model}=pageWorld(t,chart,'cinematic'), found={};
+    frame();
+    const steps=[['cinematic','off'],['sculpted','off'],['sculpted','lines'],['cinematic','lines'],['mechanical','lines'],['mechanical','off'],
+      ['holographic','dots'],['holographic','lines'],['cinematic','off'],['cinematic','dots'],['sculpted','off'],['cinematic','off']];
+    for (const [style,grid] of steps) {
+      stage.set(chart,chart.items[0].id,style,true,'style');
+      do frame(0,grid); while (stage.changing);
+      const worn=style!=='cinematic', states=[...skins(model()).values()].map(({version,...state})=>state);
+      assert.deepEqual(states,found[worn+(grid==='off' ? '' : ' grid')]??=states,`${style}, grid ${grid}`);
+    }
+    const marked=states=>states.filter((_,at)=>found.true[at].blending===THREE.CustomBlending).map(({transparent,...mark})=>mark);
+    assert.deepEqual(marked(found['true grid']),marked(found.true));
+    for (const other of ['true','false grid','false']) assert.notDeepEqual(found['true grid'],found[other],other);
+  });
 }
 
 function partsOf({root,expanded}) {
