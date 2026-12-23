@@ -2,6 +2,13 @@ import AppKit
 import SwiftUI
 import CCSBarCore
 
+private func nativeToolTips(in view: NSView) -> [String] {
+  var tips: [String] = []
+  if let tip = view.toolTip, !tip.isEmpty { tips.append(tip) }
+  for child in view.subviews { tips.append(contentsOf: nativeToolTips(in: child)) }
+  return tips
+}
+
 @MainActor
 enum ReviewR2Check {
   static func run() -> Never {
@@ -72,21 +79,18 @@ enum ReviewR2Check {
       check(MeterView(key: "pending", window: undated, sampledAt: sample.updatedAt, pendingReset: Date()).helpText.contains("Sample time unavailable"), "reset-pending cached tooltip keeps unknown window sample")
       var cachedMoney = account("cached-money", provider: "cursor")
       cachedMoney["status"] = "ok"
-      cachedMoney["windows"] = [["key": "onDemand", "label": "On-demand usage", "kind": "extra_usage",
+      let cachedMoneyWindowJSON: [String: Any] = [
+        "key": "onDemand", "label": "On-demand usage", "kind": "extra_usage",
         "used": 12.34, "unit": "USD", "unlimited": true, "enabled": true,
-        "status": "cached", "sampledAt": "2026-09-01T12:00:00Z"]]
+        "status": "cached", "sampledAt": "2026-09-01T12:00:00Z",
+      ]
+      cachedMoney["windows"] = [cachedMoneyWindowJSON]
       let cachedMoneySample = try dashboard([cachedMoney])
       AlignmentProbe.frames = [:]
       let (cachedMoneyHost, _, cachedMoneyWindow) = PreviewRenderer.host(cachedMoneySample, options: PreviewRenderer.Options([]))
       defer { cachedMoneyWindow.orderOut(nil) }
       let cachedMark = AccountFormatting.cachedSample(status: "cached", sampledAt: "2026-09-01T12:00:00Z")!
-      func toolTips(in view: NSView) -> [String] {
-        var tips: [String] = []
-        if let tip = view.toolTip, !tip.isEmpty { tips.append(tip) }
-        for child in view.subviews { tips.append(contentsOf: toolTips(in: child)) }
-        return tips
-      }
-      let tips = toolTips(in: cachedMoneyHost)
+      let tips = nativeToolTips(in: cachedMoneyHost)
       check(tips.contains { $0.contains(cachedMark) }, "collapsed money tooltip names its cached sample: \(tips)")
 
       let prefs = TrayPreferences(defaults: UserDefaults(suiteName: "aac-review-r2")!, persist: false)

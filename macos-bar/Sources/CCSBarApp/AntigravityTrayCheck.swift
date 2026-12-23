@@ -166,8 +166,9 @@ enum AntigravityTrayCheck {
       let (host, _, window) = PreviewRenderer.host(sample, options: .init(["--width=\(width)"]))
       defer { window.orderOut(nil) }
       let tracks = Set(AlignmentProbe.frames.keys.filter { $0.hasPrefix("meter|\(legacy.id)|") && $0.hasSuffix("|track") })
-      let legacyReadings = ["cli-per-widget-weekly", "argon-weekly", "cli-legacy-first", "cli-legacy-second"]
-        .map { "meter|\(legacy.id)|\($0)|track" }
+      let legacyReadings = ["cli-per-widget-weekly", "argon-weekly", "cli-legacy-first", "cli-legacy-second"].map {
+        "meter|\(legacy.id)|\($0)|track"
+      }
       let expected = Set(known.enumerated().map { index, key in
         "meter|\(legacy.id)|\(index == 1 ? "cli-" + key : key)|track"
       } + legacyReadings)
