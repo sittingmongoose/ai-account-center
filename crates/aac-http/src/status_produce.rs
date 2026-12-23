@@ -1160,6 +1160,7 @@ impl Produce {
         }
     }
 
+    #[cfg(test)]
     async fn read_machine_results(
         &self,
         reads: Vec<MachineRead>,
@@ -1362,22 +1363,19 @@ impl Produce {
         let now_i64 = clamp_i64(now);
         let browser_local = local.clone();
         let workers_for_browsers = cached_workers.clone();
-        let simlock_fut = {
-            let owner = Arc::clone(self);
-            async move {
-                #[cfg(test)]
-                {
-                    let mut held = false;
-                    while owner.hold_side_reads.load(Ordering::Acquire) {
-                        held = true;
-                        tokio::time::sleep(Duration::from_millis(5)).await;
-                    }
-                    if held {
-                        return Err(("The Simlock route is held by the test.".to_owned(), false));
-                    }
+        let simlock_fut = async {
+            #[cfg(test)]
+            {
+                let mut held = false;
+                while self.hold_side_reads.load(Ordering::Acquire) {
+                    held = true;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
                 }
-                read_simlock().await
+                if held {
+                    return Err(("The Simlock route is held by the test.".to_owned(), false));
+                }
             }
+            read_simlock().await
         };
         let browsers_fut = {
             let owner = Arc::clone(self);
@@ -3715,6 +3713,10 @@ mod flicker_tests {
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
+        produce
+            .last_machines_collect
+            .store(u64::MAX, Ordering::Relaxed);
+        produce.last_collect.store(u64::MAX, Ordering::Relaxed);
 
         produce.after_scan(scan_with_thread("vm.sf", now)).await;
         produce
@@ -6156,13 +6158,17 @@ mod pins_tests {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod status_first_load_tests;
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod status_pin_stream_tests;
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod status_machine_stream_tests;
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod status_browser_stream_tests;
