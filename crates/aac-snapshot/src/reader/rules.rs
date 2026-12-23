@@ -280,7 +280,7 @@ pub(super) fn install_block_with_accounted(
         None,
     )
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn install_block_with_targets_for_test(
     path: &Path,
     text: &str,
