@@ -239,6 +239,7 @@ jobs:
     timeout-minutes: 55
     name: rust-tests
     env:
+      BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_PROFILE_TEST_DEBUG: '0'
@@ -248,10 +249,8 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup Node.js
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
-        with:
-          node-version: '26'
+      - name: Setup JavaScript tooling
+        uses: ./.github/actions/setup-js
 
       - name: Setup pinned Rust toolchain
         uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
@@ -274,7 +273,7 @@ jobs:
 
       - name: Test the Rust workspace
         run: >-
-          cargo test --workspace --locked -- --exact
+          cargo test --workspace --locked --no-fail-fast -- --exact
           --skip installs_the_packaged_service_worker_from_real_fixture_responses
           --skip rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent
           --skip serves_each_packed_landscape_recording_with_its_media_type_and_exact_hash

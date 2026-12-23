@@ -716,6 +716,16 @@ describe('push ci workflow policy', () => {
     expect(commandsOf('rust-dist-tests')).toMatch(/cargo test -p aac-xtask --locked --test dev_server$/m);
   });
 
+  test('the workspace tests can bundle the scenes of the page they stage', () => {
+    const stager = fs.readFileSync(path.join(repoRoot, 'crates/aac-xtask/src/ui.rs'), 'utf8');
+    const steps = jobs['rust-tests'].steps;
+    const tooling = steps.findIndex((candidate) => candidate.uses === './.github/actions/setup-js');
+    const workspaceTests = steps.findIndex((candidate) => candidate.run?.includes('cargo test --workspace'));
+    expect(stager).toContain('Command::new("bun")');
+    expect(tooling).toBeGreaterThanOrEqual(0);
+    expect(workspaceTests).toBeGreaterThan(tooling);
+  });
+
   test('ships one dashboard build and no native modules', () => {
     const buildSteps = jobs.build.steps.map((candidate) => candidate.run ?? candidate.uses ?? '');
     const build = buildSteps.findIndex((entry) => entry.includes('bun run build:all'));
