@@ -287,7 +287,6 @@ impl AnswersOwned {
         &self,
         cards: &[Arc<crate::compact_share::reports::CompactSeenReport>],
     ) -> AnswersFeed {
-        use crate::compact_share::reports::CardState;
         let mut engine = lock(&self.engine);
         let history = engine.list().map(|entries| entries.to_vec());
         let sends = engine.send_list();
@@ -299,16 +298,7 @@ impl AnswersOwned {
             .iter()
             .filter_map(|row| {
                 let card = row.card()?;
-                let doc = if card.state == CardState::Open {
-                    card.to_json()
-                } else {
-                    json!({
-                        "id": card.id.as_ref(),
-                        "seq": card.seq,
-                        "state": card.state.as_str(),
-                    })
-                };
-                Some((doc, row.sha256.to_hex_string()))
+                Some((card.body_while_open(), row.sha256.to_hex_string()))
             })
             .collect();
         let versions: Vec<(&Json, &str)> = owned_versions

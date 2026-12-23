@@ -2,8 +2,9 @@ use super::primitives::{
     CompactProblem, CompactSha, CompactTransientMisses, StatStamp, proto_named_str, wire_order,
 };
 use aac_status::read_context::proto_named;
+use aac_status::share::recent::{CardFiles, WriterFolders};
 use aac_status::share::report::{CARD_CAP, TASKS_CAP, THREAD_CAP, parse_report_file};
-use aac_status::share::reports::{AgentReportsState, Limits, SeenReport};
+use aac_status::share::reports::{AgentReportsState, Limits, SeenReport, card_of_file};
 use aac_status::share::{
     MISSING_GRACE_MS, PERSISTENT_LISTING_ERROR, PERSISTENT_SHARE_ERROR, ReadError, SEQ_WENT_BACK,
     ShareFs, compare, folder_row_problem, is_missing, is_transient, js_text, share_local_path,
@@ -16,8 +17,6 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-const REDATE_PASSES: usize = 6;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReportKind {
@@ -877,6 +876,18 @@ impl CompactCardDoc {
     pub(crate) fn to_json(&self) -> Json {
         serde_json::from_slice(&self.doc_json).unwrap_or(Json::Null)
     }
+
+    pub(crate) fn body_while_open(&self) -> Json {
+        if self.state == CardState::Open {
+            return self.to_json();
+        }
+        json!({
+            "id": self.id.as_ref(),
+            "label": self.label.as_deref(),
+            "seq": self.seq,
+            "state": self.state.as_str(),
+        })
+    }
 }
 
 pub(crate) struct CompactResolvedWaits {
@@ -1074,11 +1085,14 @@ impl CompactSeenReport {
         self.doc_valid_wire && self.problem.as_deref().is_none_or(|p| !p.proto_unsafe())
     }
 
-    pub(crate) fn to_seen_report(&self) -> SeenReport {
+    pub(crate) fn to_pinned_row(&self) -> SeenReport {
         SeenReport {
             file: self.file.to_string(),
             writer: self.writer.to_string(),
-            doc: Arc::new(self.doc.to_json()),
+            doc: Arc::new(match &self.doc {
+                CompactReportDoc::Card(card) => card.body_while_open(),
+                doc => doc.to_json(),
+            }),
             sha256: self.sha256.to_hex_string(),
             first_seen_at: self.first_seen_at,
             written_at_ms: self.written_at_ms,
@@ -1324,7 +1338,7 @@ impl CompactAgentReportsState {
         Json::Object(out)
     }
 
-    pub(crate) fn to_agent_reports_state(&self) -> AgentReportsState {
+    pub(crate) fn to_pinned_reports(&self) -> AgentReportsState {
         let mut boards = Map::new();
         for (k, v) in &self.boards {
             boards.insert(k.to_string(), v.map(Json::from).unwrap_or(Json::Null));
@@ -1337,17 +1351,17 @@ impl CompactAgentReportsState {
             threads: self
                 .threads
                 .iter()
-                .map(|r| Arc::new(r.to_seen_report()))
+                .map(|r| Arc::new(r.to_pinned_row()))
                 .collect(),
             tasks: self
                 .tasks
                 .iter()
-                .map(|r| Arc::new(r.to_seen_report()))
+                .map(|r| Arc::new(r.to_pinned_row()))
                 .collect(),
             cards: self
                 .cards
                 .iter()
-                .map(|r| Arc::new(r.to_seen_report()))
+                .map(|r| Arc::new(r.to_pinned_row()))
                 .collect(),
             problems: self
                 .problems
@@ -1384,9 +1398,8 @@ pub(crate) struct CompactAgentReportsReader {
     over_bytes: u64,
     misses: CompactTransientMisses,
     listing_misses: CompactTransientMisses,
-    folder_dates: HashMap<Box<str>, f64>,
-    kept_writers: HashSet<Box<str>>,
-    date_cursor: usize,
+    writers: WriterFolders,
+    card_files: CardFiles,
 }
 
 impl CompactAgentReportsReader {
@@ -1406,9 +1419,8 @@ impl CompactAgentReportsReader {
             over_bytes: 0,
             misses: CompactTransientMisses::default(),
             listing_misses: CompactTransientMisses::default(),
-            folder_dates: HashMap::new(),
-            kept_writers: HashSet::new(),
-            date_cursor: 0,
+            writers: WriterFolders::default(),
+            card_files: CardFiles::default(),
         }
     }
 
@@ -1418,73 +1430,6 @@ impl CompactAgentReportsReader {
 
     pub(crate) fn complete(&self) -> bool {
         self.complete
-    }
-
-    fn select_writers(&mut self, names: Vec<String>, fs: &dyn ShareFs, dir: &Path) -> Vec<String> {
-        let listed: HashSet<&str> = names.iter().map(String::as_str).collect();
-        self.folder_dates
-            .retain(|name, _| listed.contains(name.as_ref()));
-        self.kept_writers
-            .retain(|name| listed.contains(name.as_ref()));
-        if names.len() <= self.limits.writers {
-            self.kept_writers = names.iter().map(|n| n.as_str().into()).collect();
-            return names;
-        }
-        let mut fresh: HashSet<&str> = HashSet::new();
-        for name in &names {
-            if !self.folder_dates.contains_key(name.as_str()) {
-                let mtime = fs
-                    .stat(&dir.join(name))
-                    .map(|stat| stat.mtime_ms)
-                    .unwrap_or(0.0);
-                self.folder_dates.insert(name.as_str().into(), mtime);
-                fresh.insert(name.as_str());
-            }
-        }
-        let mut unkept: Vec<&String> = names
-            .iter()
-            .filter(|name| {
-                !self.kept_writers.contains(name.as_str()) && !fresh.contains(name.as_str())
-            })
-            .collect();
-        unkept.sort_by(|a, b| compare(a, b));
-        if !unkept.is_empty() {
-            let slice = unkept.len().div_ceil(REDATE_PASSES).max(1);
-            let start = self.date_cursor % unkept.len();
-            for step in 0..slice {
-                let name = unkept[(start + step) % unkept.len()];
-                let mtime = fs
-                    .stat(&dir.join(name))
-                    .map(|stat| stat.mtime_ms)
-                    .unwrap_or(0.0);
-                self.folder_dates.insert(name.as_str().into(), mtime);
-            }
-            self.date_cursor = (start + slice) % unkept.len();
-        }
-        let mut dated: Vec<(String, f64)> = names
-            .into_iter()
-            .map(|name| {
-                let mtime = self.folder_dates.get(name.as_str()).copied().unwrap_or(0.0);
-                (name, mtime)
-            })
-            .collect();
-        dated.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| compare(&a.0, &b.0))
-        });
-        dated.truncate(self.limits.writers);
-        let kept: Vec<String> = dated.into_iter().map(|(name, _)| name).collect();
-        self.kept_writers = kept.iter().map(|n| n.as_str().into()).collect();
-        kept
-    }
-
-    fn redate(&mut self, fs: &dyn ShareFs, dir: &Path, name: &str) {
-        if self.folder_dates.contains_key(name)
-            && let Ok(stat) = fs.stat(&dir.join(name))
-        {
-            self.folder_dates.insert(name.into(), stat.mtime_ms);
-        }
     }
 
     fn set_problem(
@@ -1789,7 +1734,9 @@ impl CompactAgentReportsReader {
             }
             names.push(name.clone());
         }
-        let kept = self.select_writers(names.clone(), fs, &writers_dir);
+        let kept = self
+            .writers
+            .select(names.clone(), self.limits.writers, fs, &writers_dir);
         if kept.len() < names.len() {
             self.scan_partial = true;
             put_folder_problem(
@@ -1797,56 +1744,62 @@ impl CompactAgentReportsReader {
                 &before,
                 "limits/writers",
                 &format!(
-                    "{} active writers past the limit of {} were not read; the most recently changed are kept",
+                    "{} active writers past the limit of {} were not read, apart from their cards; the most recently changed are kept",
                     names.len() - kept.len(),
                     self.limits.writers
                 ),
                 now,
             );
         }
-        let mut cards_visited = 0usize;
-        let mut cards_over = 0usize;
+        let past = self.writers.past_the_limit_with_cards();
+        let mut card_files: Vec<String> = Vec::new();
         let mut previous: Option<(&String, bool)> = None;
-        for name in &kept {
+        for (name, reads_reports) in kept
+            .iter()
+            .map(|name| (name, true))
+            .chain(past.iter().map(|name| (name, false)))
+        {
             if let Some((done, was)) = previous.take()
                 && changed != was
             {
-                self.redate(fs, &writers_dir, done);
+                self.writers.redate(fs, &writers_dir, done);
             }
             previous = Some((name, changed));
             let base = writers_dir.join(name);
-            let listed: HashSet<String> = match fs.list(&base) {
-                Ok(entries) => entries.into_iter().map(|entry| entry.name).collect(),
-                Err(error) => {
-                    if self.listing_failed(
-                        name,
-                        "",
-                        &error,
-                        &mut seen,
-                        &mut failed_listings,
-                        now,
-                        &mut folder_problems,
-                        &before,
-                    ) {
+            if reads_reports {
+                let listed: HashSet<String> = match fs.list(&base) {
+                    Ok(entries) => entries.into_iter().map(|entry| entry.name).collect(),
+                    Err(error) => {
+                        if self.listing_failed(
+                            name,
+                            "",
+                            &error,
+                            &mut seen,
+                            &mut failed_listings,
+                            now,
+                            &mut folder_problems,
+                            &before,
+                        ) {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                };
+                for (file, kind) in [
+                    ("thread.json", ReportKind::Thread),
+                    ("tasks.json", ReportKind::Tasks),
+                ] {
+                    if !listed.contains(file) {
+                        continue;
+                    }
+                    let rel = format!("writers/{name}/{file}");
+                    if self.visit(fs, &base.join(file), &rel, kind, name, "", &mut seen, now) {
                         changed = true;
                     }
+                }
+                if !listed.contains("cards") {
                     continue;
                 }
-            };
-            for (file, kind) in [
-                ("thread.json", ReportKind::Thread),
-                ("tasks.json", ReportKind::Tasks),
-            ] {
-                if !listed.contains(file) {
-                    continue;
-                }
-                let rel = format!("writers/{name}/{file}");
-                if self.visit(fs, &base.join(file), &rel, kind, name, "", &mut seen, now) {
-                    changed = true;
-                }
-            }
-            if !listed.contains("cards") {
-                continue;
             }
             let mut cards = match fs.list(&base.join("cards")) {
                 Ok(cards) => cards,
@@ -1871,7 +1824,6 @@ impl CompactAgentReportsReader {
                 if card.name.starts_with('.') || !card.name.ends_with(".json") {
                     continue;
                 }
-                let id = &card.name[..card.name.len() - ".json".len()];
                 let rel = format!("writers/{name}/cards/{}", card.name);
                 if !showable(&card.name) {
                     continue;
@@ -1902,29 +1854,48 @@ impl CompactAgentReportsReader {
                     }
                     continue;
                 }
-                if cards_visited >= self.limits.cards {
-                    cards_over += 1;
-                    continue;
-                }
-                cards_visited += 1;
-                if self.visit(
-                    fs,
-                    &base.join("cards").join(&card.name),
-                    &rel,
-                    ReportKind::Card,
-                    name,
-                    id,
-                    &mut seen,
-                    now,
-                ) {
-                    changed = true;
-                }
+                card_files.push(rel);
             }
         }
         if let Some((done, was)) = previous.take()
             && changed != was
         {
-            self.redate(fs, &writers_dir, done);
+            self.writers.redate(fs, &writers_dir, done);
+        }
+        let reports_dir = self.root.join("v1");
+        let listed_cards = card_files.len();
+        let entries = &self.entries;
+        let is_open = |rel: &str| {
+            entries
+                .get(rel)
+                .and_then(|entry| entry.good.as_ref()?.card())
+                .is_some_and(|card| card.state == CardState::Open)
+        };
+        let read_cards =
+            self.card_files
+                .select(card_files, self.limits.cards, fs, &reports_dir, is_open);
+        let cards_over = listed_cards - read_cards.len();
+        for rel in read_cards {
+            let Some((name, id)) = card_of_file(&rel) else {
+                continue;
+            };
+            let card_changed = self.visit(
+                fs,
+                &reports_dir.join(&rel),
+                &rel,
+                ReportKind::Card,
+                name,
+                id,
+                &mut seen,
+                now,
+            );
+            changed |= card_changed;
+            let judged = self
+                .entries
+                .get(rel.as_str())
+                .is_some_and(|entry| entry.good.is_some());
+            self.card_files
+                .visited(fs, &reports_dir, &rel, card_changed, judged);
         }
         if cards_over > 0 {
             self.scan_partial = true;
@@ -1933,7 +1904,7 @@ impl CompactAgentReportsReader {
                 &before,
                 "limits/cards",
                 &format!(
-                    "{cards_over} card files past the limit of {} were not read",
+                    "{cards_over} closed card files past the limit of {} were not read; open and recently changed ones are kept",
                     self.limits.cards
                 ),
                 now,

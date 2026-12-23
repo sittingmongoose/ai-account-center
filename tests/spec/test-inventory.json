@@ -1307,6 +1307,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/compact_share/card_limit_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/compact_share/parity_tests.rs",
       "kind": "table",
       "evidence": [
@@ -2636,6 +2642,12 @@
     },
     {
       "file": "crates/aac-status/tests/secret_filter.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-status/tests/share_card_limit.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
