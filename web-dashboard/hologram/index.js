@@ -569,6 +569,8 @@ export function open(page, action) {
     try {
       dialog.dataset.keys = String(!!document.activeElement?.matches(':focus-visible'));
       if (!dialog.isConnected) document.body.append(dialog);
+      const root = document.documentElement;
+      root.style.setProperty('--hx-scrollbar', innerWidth - root.clientWidth + 'px');
       dialog.showModal();
       if (!stage) {
         stage = metal ? nativeStage(controls, metal, invalidate, fail, data => {

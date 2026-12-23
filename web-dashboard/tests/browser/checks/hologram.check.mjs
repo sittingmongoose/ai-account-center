@@ -82,8 +82,8 @@ function eveningWorkload(ms, rand) {
   return (.085 + .47 * morning + 1.34 * evening) * (.79 + .39 * rand());
 }
 
-async function fixture(t, page, { width = 669, height = 869, theme = 'light', reducedMotion = 'no-preference', timezoneId, scale = 1 } = {}) {
-  await t.newContext({ viewport: { width, height }, serviceWorkers: 'block', isMobile: true, hasTouch: true, deviceScaleFactor: scale, reducedMotion, timezoneId });
+async function fixture(t, page, { width = 669, height = 869, theme = 'light', reducedMotion = 'no-preference', timezoneId, scale = 1, phone = true } = {}) {
+  await t.newContext({ viewport: { width, height }, serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: scale, reducedMotion, timezoneId });
   if (t.args.gallery) await gallery(t.page);
   await t.page.addInitScript(value => localStorage.setItem('aac-theme', value), theme);
   await t.app.signIn();
@@ -110,7 +110,7 @@ async function fixture(t, page, { width = 669, height = 869, theme = 'light', re
       hourlyPattern: t.args.coastalWeek ? eveningWorkload : undefined }));
   }
   await t.goto('/app/' + page + '?e2e&motion&safe=' + (t.args.insets || '0,0,34,0'), { settleMs: 300 });
-  await t.page.locator(page === 'home' ? '.home .hrow' : '.ax-page .kpi').first().waitFor({ timeout: 30000 });
+  await t.page.locator(page === 'home' ? '.home :is(.hrow, .hcard)' : '.ax-page .kpi').first().waitFor({ timeout: 30000 });
   if (page === 'analytics') await composedForItsBoxes(t);
   return answers;
 }
@@ -208,6 +208,33 @@ export const tests = {
     await enter(t);
     await click(t, 'exit');
     await t.page.locator('.hx').waitFor({ state: 'detached' });
+  },
+
+  async 'The page behind a scene keeps its width and its place, free or locked by Details'(t) {
+    await fixture(t, 'home', { width: 1280, height: 360, phone: false, reducedMotion: 'reduce' });
+    await t.page.addStyleTag({ content: 'html::-webkit-scrollbar { width: 15px }' });
+    const place = () => t.page.evaluate(() => {
+      const { left, top, width } = document.querySelector('.home').getBoundingClientRect();
+      return { bar: innerWidth - document.documentElement.clientWidth, scrolled: scrollY, box: [left, top, width].join(' ') };
+    });
+    await t.page.evaluate(() => scrollTo({ top: 30, behavior: 'instant' }));
+    const start = await place();
+    await t.check('The page is scrolled and its scrollbar takes room', start.bar === 15 && start.scrolled === 30, JSON.stringify(start), { hard: true });
+    for (const state of ['free', 'locked']) {
+      if (state === 'locked') {
+        await t.page.locator('.home :is(.hrow, .hcard)').first().evaluate(card => card.click());
+        await t.page.locator('.details').waitFor();
+        await t.equal('Details has locked the page', (await place()).bar, 0);
+      }
+      const { box } = await place();
+      await t.page.locator(entry).evaluate(button => button.click());
+      await t.until('A scene opens over the ' + state + ' page', () => !!document.querySelector('.hx[open] [data-ui="value"]')?.textContent, null, { timeout: 10000, hard: true });
+      await t.equal('The ' + state + ' page stands still behind it', (await place()).box, box);
+      await click(t, 'exit');
+      await t.page.locator('.hx').waitFor({ state: 'detached' });
+      await t.page.locator('.details').waitFor({ state: 'detached' });
+      await t.equal('The page has its width and its place back, ' + state + ' before', JSON.stringify(await place()), JSON.stringify(start));
+    }
   },
 
   async 'Hologram Analytics renders real Rust exhibits with dark theme and screen controls'(t) {
