@@ -175,6 +175,46 @@ export const tests = {
 		await t.check('home server view refusal flow: the Rust builder refused no Home read and missed no context', stats.refused === 0 && stats.noContext === 0 && stats.failed === 0, JSON.stringify(stats));
 	},
 
+	async 'home server view: a 503 keeps the drawn Home and a first load prepares'(t) {
+		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
+		await homeIn(t, { width: 1440, height: 900, mobile: false });
+		const view = (u) => new URL(u).pathname === '/api/views/home';
+		let fail = true;
+		const handler = (route) => fail
+			? route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } })
+			: route.continue();
+		await t.page.route(view, handler);
+		try {
+			const answered = t.page.waitForResponse((r) => view(r.url()) && r.status() === 503);
+			await Promise.all([answered, pressRefresh(t, 1440)]);
+			await t.until('the drawn Home stays after a 503', () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 15000, hard: true });
+			await t.check('a 503 keeps the drawn rows and shows no refusal', await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8 && !document.querySelector('.route:not([hidden]) .home .hstate.w-crit')));
+			fail = false;
+			await pressRefresh(t, 1440);
+			await t.until('the next reading fills the drawn Home', () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 15000, hard: true });
+		} finally {
+			await t.page.unroute(view, handler);
+		}
+		await t.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+		await t.app.signIn();
+		await t.app.stub('/api/accounts/dashboard', homeAccounts(NOW - 90_000));
+		await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+		fail = true;
+		await t.page.route(view, handler);
+		try {
+			await t.goto('/app/home?e2e', { settleMs: 300 });
+			await t.until('a first load 503 prepares Home', () => !!document.querySelector('.route:not([hidden]) .home .page-splash'), null, { timeout: 15000, hard: true });
+			await t.check('a first load 503 has no empty Home and no refusal', await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .home .hrow, .route:not([hidden]) .home .hcard, .route:not([hidden]) .home .hstate.w-crit').length) === 0);
+			fail = false;
+			await t.until('the first load comes back by itself', () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 15000, hard: true });
+			await t.check('the preparing state is gone', await t.page.evaluate(() => !document.querySelector('.route:not([hidden]) .home .page-splash')));
+		} finally {
+			await t.page.unroute(view, handler);
+		}
+		await t.app.provokedRequests([/\/api\/views\/home/], 'the synthetic 503');
+		await t.noConsoleErrors('console: only the 503', { allow: [/status of 503/] });
+	},
+
 	async 'home stub: a context closed mid-stub-fetch is let go and the kit goes on'(t) {
 		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
 		for (const [label, inputs] of [
