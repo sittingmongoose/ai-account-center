@@ -1,0 +1,584 @@
+name: Vibe native
+
+on:
+  push:
+    branches: [ci/aac-vibe-native]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vibe-native
+  cancel-in-progress: true
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            python: python
+            code: branch
+          - os: macos-latest
+            python: python3
+            code: branch
+          - os: ubuntu-latest
+            python: python3
+            code: branch
+    name: ${{ matrix.os }} ${{ matrix.code }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      PYTHONIOENCODING: utf-8
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.ref }}
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Restore Rust test cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target
+          key: ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-tests-v2-
+
+      - name: Build the agent
+        run: cargo build --locked -p aac-agent
+
+      - name: Write the real update script
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/vibe_native.py" <<'SCRIPT'
+          import base64, json, os, pathlib, re, secrets, shutil, subprocess, sys, tempfile, time, urllib.request
+
+          WINDOWS = sys.platform == "win32"
+          PLATFORM = {"win32": "windows", "darwin": "mac"}.get(sys.platform, "ubuntu")
+          EXE = ".exe" if WINDOWS else ""
+          AGENT = pathlib.Path("target/debug/aac-agent" + EXE).resolve()
+          OLD = "3.2.4"
+          BEFORE = sys.argv[1] == "before"
+          protocol = pathlib.Path("crates/aac-protocol/src/lib.rs").read_text(encoding="utf-8")
+          cap = re.search(r"const APP_UPDATE_DEADLINE_MS: u64 = ([0-9_]+)(?: \* ([0-9_]+))?;", protocol)
+          AGENT_CAP = int(cap[1].replace("_", "")) * int((cap[2] or "1").replace("_", ""))
+          env = {key: value for key, value in os.environ.items() if key.upper() != "PSMODULEPATH"}
+          if WINDOWS:
+              home = pathlib.Path(env["USERPROFILE"])
+          else:
+              home = pathlib.Path(tempfile.mkdtemp(prefix="vibe-home-")).resolve()
+              env["HOME"] = str(home)
+          bin_dir = home / ".local" / "bin"
+          uv = bin_dir / ("uv" + EXE)
+          failures = []
+
+          def say(text):
+              print("PROOF " + text, flush=True)
+
+          def check(name, passed, detail=""):
+              say(("pass " if passed else "FAIL ") + name + (f": {detail}" if detail != "" else ""))
+              if not passed:
+                  failures.append(name)
+
+          def run(*words, cap=600, extra=None):
+              done = subprocess.run([str(word) for word in words], env={**env, **(extra or {})}, capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=cap, stdin=subprocess.DEVNULL)
+              return done.returncode, done.stdout + done.stderr
+
+          def must(*words, cap=600, extra=None):
+              code, text = run(*words, cap=cap, extra=extra)
+              if code:
+                  raise SystemExit(f"{words} ended {code}: {text}")
+              return text
+
+          def ask(args):
+              request_id = args.get("jobId", secrets.token_hex(16)) + "-" + PLATFORM
+              budget = AGENT_CAP if "jobId" in args else 60_000
+              request = {"protocol": 1, "verb": "apps", "id": request_id, "deadlineMs": budget, "args": args}
+              agent = subprocess.Popen([str(AGENT)], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+              def send(value):
+                  agent.stdin.write((json.dumps(value, separators=(",", ":")) + "\n").encode())
+                  agent.stdin.flush()
+              send(request)
+              for line in agent.stdout:
+                  event = json.loads(line)
+                  if event["type"] == "progress":
+                      if event["data"].get("event") == "admission":
+                          send({"admit": True})
+                      continue
+                  agent.stdin.close()
+                  agent.wait(timeout=60)
+                  if event["type"] != "result":
+                      raise SystemExit(f"the agent refused: {line.decode()}")
+                  return event["value"]
+              raise SystemExit("the agent ended without an answer")
+
+          def through_dashboard_request():
+              return ask({"action": "prepare-update", "platform": PLATFORM, "jobId": secrets.token_hex(16),
+                          "apps": ["mistral-vibe"]})["results"]
+
+          def through_task_body():
+              state = home / ".ccs" / "app-updates"
+              state.mkdir(parents=True, exist_ok=True)
+              nonce = secrets.token_hex(16)
+              (state / "windows-task-request.json").write_text(
+                  json.dumps({"nonce": nonce, "appId": "mistral-vibe", "workerSeconds": 1800}))
+              must(AGENT, "--app-update-task", cap=1200)
+              answer = json.loads((state / "windows-task-result.json").read_text(encoding="utf-8"))
+              if answer["nonce"] != nonce:
+                  raise SystemExit("the task body left no answer")
+              return answer["results"]
+
+          def scheduler_works():
+              marker = home / "scheduler-probe.txt"
+              script = (
+                  "$ErrorActionPreference='Stop'; "
+                  f"$a=New-ScheduledTaskAction -Execute \"$env:SystemRoot\\System32\\cmd.exe\" -Argument '/c echo ran>\"{marker}\"'; "
+                  "$p=New-ScheduledTaskPrincipal -UserId ([Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Limited; "
+                  "Register-ScheduledTask -TaskName 'vibe probe' -Action $a -Principal $p -Force | Out-Null; "
+                  "Start-ScheduledTask -TaskName 'vibe probe'")
+              must("powershell", "-NoProfile", "-Command", script)
+              until = time.monotonic() + 45
+              while time.monotonic() < until and not marker.exists():
+                  time.sleep(1)
+              must("powershell", "-NoProfile", "-Command", "Unregister-ScheduledTask -TaskName 'vibe probe' -Confirm:$false")
+              return marker.exists()
+
+          def update(name):
+              started = time.monotonic()
+              rows = update_through()
+              say(f"{name}: {time.monotonic() - started:.1f} s, row {json.dumps(rows)}")
+              if len(rows) != 1 or rows[0]["appId"] != "mistral-vibe":
+                  raise SystemExit("expected the one Vibe row")
+              return rows[0]
+
+          def is_row(name, row, status, code, before, after):
+              seen = (row["status"], row.get("messageCode"), row.get("previousVersion"), row.get("version"))
+              check(name, seen == (status, code, before, after), seen)
+
+          def listed():
+              text = must(uv, "--color", "never", "tool", "list")
+              return next((line.split()[1].lstrip("v") for line in text.splitlines()
+                           if line.split()[:1] == ["mistral-vibe"]), None)
+
+          def installed_in_inventory():
+              try:
+                  apps = ask({"action": "inventory", "platform": PLATFORM})["apps"]
+              except SystemExit as problem:
+                  return {"inventory": str(problem)}
+              return next(app for app in apps if app["appId"] == "mistral-vibe")
+
+          def tool_folder():
+              return pathlib.Path(must(uv, "--color", "never", "tool", "dir").strip())
+
+          def start(*words):
+              program = subprocess.Popen([str(word) for word in words], env=env, stdin=subprocess.PIPE,
+                                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+              try:
+                  raise SystemExit(f"{words} ended by itself with {program.wait(timeout=15)}")
+              except subprocess.TimeoutExpired:
+                  return program
+
+          def tool_program(name):
+              return tool_folder() / "mistral-vibe" / ("Scripts" if WINDOWS else "bin") / (name + EXE)
+
+          def older_vibe():
+              must(uv, "tool", "install", "--force", "--python", "cpython-3.14+gil", "mistral-vibe")
+              must(uv, "pip", "install", "--python", tool_program("python"), f"mistral-vibe=={OLD}")
+              if listed() != OLD:
+                  raise SystemExit(f"the older Vibe is not there: {listed()}")
+
+          STARTS = {
+              "vibe-acp in uv's bin folder": lambda: start(bin_dir / ("vibe-acp" + EXE)),
+              "python -m in the tool folder": lambda: start(tool_program("python"), "-m", "vibe.acp.entrypoint"),
+              "vibe-acp in the tool folder": lambda: start(tool_program("vibe-acp")),
+              "python -m through a junction": lambda: start(junction() / "Scripts" / "python.exe", "-m", "vibe.acp.entrypoint"),
+              "python -m by its short name": lambda: start(short(tool_program("python")), "-m", "vibe.acp.entrypoint"),
+          }
+
+          def junction():
+              link = home / "vibe-junction"
+              if not link.exists():
+                  must("cmd", "/c", "mklink", "/J", link, tool_folder() / "mistral-vibe")
+              return link
+
+          def short(path):
+              import ctypes
+              text = ctypes.create_unicode_buffer(1024)
+              ctypes.windll.kernel32.GetShortPathNameW(str(path), text, 1024)
+              check("the short name differs from the long one", text.value.lower() != str(path).lower(), text.value)
+              return text.value
+
+          def scan_cost():
+              vibe = pathlib.Path("crates/aac-agent/src/apps/updater/vibe.rs").read_text(encoding="utf-8")
+              every = re.sub(r"\\\n\s*", "", re.search(r'const RUNNING: &str = "(.*?)";\n', vibe, re.S)[1])
+              apps = re.search(r'const SCRIPT: &str = r#"(.*?)"#;', pathlib.Path("crates/aac-agent/src/apps/updater/os_windows.rs").read_text(encoding="utf-8"), re.S)[1]
+              for name, script in (("Vibe's scan", every), ("the other apps' scan", apps)):
+                  text = "[Console]::OutputEncoding=(New-Object System.Text.UTF8Encoding $false); " + script
+                  words = base64.b64encode(text.encode("utf-16-le")).decode()
+                  took, out = [], ""
+                  for _ in range(5):
+                      began = time.monotonic()
+                      done = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-EncodedCommand", words], env=env, capture_output=True, stdin=subprocess.DEVNULL)
+                      took.append(round(time.monotonic() - began, 2))
+                      out = done.stdout
+                      if done.returncode:
+                          raise SystemExit(done.stderr.decode(errors="replace"))
+                  say(f"{name}: {took} s, {len(out)} bytes, {len(out.splitlines())} lines, a command line in it: {b'svchost.exe -k' in out or b'CommandLine' in out}")
+              count = must("powershell", "-NoProfile", "-Command", "(Get-CimInstance Win32_Process).Count").strip()
+              say(f"{count} processes on this machine")
+
+          def end(program):
+              if WINDOWS:
+                  must("taskkill", "/T", "/F", "/PID", program.pid)
+              else:
+                  program.terminate()
+              program.wait(timeout=30)
+
+          with urllib.request.urlopen("https://pypi.org/pypi/mistral-vibe/json", timeout=30) as answer:
+              newest = json.load(answer)["info"]["version"]
+          say(f"PyPI says the newest is {newest}")
+          update_through = through_dashboard_request
+          if WINDOWS and not scheduler_works():
+              say("this machine never runs a scheduled task for its own user; running the task's own command instead")
+              update_through = through_task_body
+          say(f"updates run {update_through.__name__}, home {home}")
+
+          quiet = {"UV_INSTALL_DIR": str(bin_dir), "UV_NO_MODIFY_PATH": "1"}
+          if WINDOWS:
+              must("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
+                   "irm https://astral.sh/uv/0.11.26/install.ps1 | iex", extra=quiet)
+          else:
+              must("sh", "-c", "curl -LsSf https://astral.sh/uv/0.11.26/install.sh | sh", extra=quiet)
+          say(must(uv, "--version").strip())
+
+          row = update("uv without Vibe")
+          is_row("without Vibe the row is not_installed", row, "not_installed", "not_installed", None, None)
+          check("nothing was installed", listed() is None and not (bin_dir / ("vibe-acp" + EXE)).exists())
+
+          must(uv, "tool", "install", "--python", "cpython-3.14+gil", f"mistral-vibe=={OLD}")
+          bins = must(uv, "--color", "never", "tool", "dir", "--bin").strip()
+          check("uv uses the expected folder", pathlib.Path(bins).resolve() == bin_dir.resolve(), bins)
+          found = installed_in_inventory()
+          check("the check finds the old Vibe", OLD in json.dumps(found) and listed() == OLD, json.dumps(found))
+
+          row = update("Vibe pinned to the old version")
+          is_row("a Vibe uv keeps at its pin is not called updated", row, "failed", "update_failed", OLD, OLD)
+          check("the pinned version stayed", listed() == OLD, listed())
+
+          older_vibe()
+          check("uv lists the old version, unpinned", listed() == OLD, listed())
+
+          if BEFORE:
+              for name, begin in STARTS.items():
+                  program = begin()
+                  row = update(f"older Vibe, running {name}")
+                  say(f"after it: uv lists {listed()}, the tool folder is {'there' if (tool_folder() / 'mistral-vibe').is_dir() else 'gone'}")
+                  end(program)
+                  update(f"the next run after {name}")
+                  older_vibe()
+              sys.exit(0)
+
+          if WINDOWS:
+              for name, begin in STARTS.items():
+                  program = begin()
+                  row = update(f"older Vibe, running {name}")
+                  is_row(f"in_use while running {name}", row, "action_required", "in_use", OLD, OLD)
+                  check("the installed version stayed", listed() == OLD, listed())
+                  check("the program still runs", program.poll() is None)
+                  end(program)
+              must(uv, "tool", "install", "pycowsay")
+              other = start(tool_folder() / "pycowsay" / "Scripts" / "python.exe", "-c", "import sys; sys.stdin.read()")
+              row = update("older Vibe, only another uv tool's python running")
+              check("the other tool still runs", other.poll() is None)
+              end(other)
+          else:
+              program = start(bin_dir / "vibe-acp")
+              row = update("older Vibe with vibe-acp running")
+              check("the program still runs", program.poll() is None)
+              end(program)
+          is_row("the older Vibe was updated", row, "updated", "vibe_updated", OLD, newest)
+          check("uv lists the newest", listed() == newest, listed())
+          version = must(bin_dir / ("vibe" + EXE), "--version").strip()
+          check("vibe --version says the newest", newest in version, version)
+
+          row = update("newest Vibe")
+          is_row("a second run says current", row, "current", "current", newest, newest)
+          check("the second run changed nothing", row.get("updateAttempted") is False)
+
+          PYTHON = re.search(r'VIBE_PYTHON: &str = "([^"]+)"', pathlib.Path("crates/aac-providers/src/lib.rs").read_text(encoding="utf-8"))[1]
+          words = json.loads(pathlib.Path("config/tables/app-updates.json").read_text(encoding="utf-8"))["messages"]["vibe_broken"]
+          named = words.replace("{vibePython}", PYTHON).split("\n")[1:]
+          say(f"the row names these commands: {named}")
+          check("both are uv commands", len(named) == 2 and all(command.startswith("uv ") for command in named))
+
+          def lose():
+              (tool_folder() / "mistral-vibe" / "uv-receipt.toml").unlink()
+              check("uv no longer lists Vibe", listed() is None, listed())
+
+          def one(command, extra):
+              code, text = run(uv, *command.split()[1:], extra=extra)
+              say(f"{command}: exit {code} {text.strip().splitlines()[-1:] if code else ''}")
+              return code
+
+          def repaired(state, extra=None):
+              check(f"{state}: both commands end well", all(one(command, extra) == 0 for command in named))
+              version = must(bin_dir / ("vibe" + EXE), "--version").strip()
+              python = must(tool_program("python"), "-c", "import sys, sysconfig; print(sys.version.split()[0], sysconfig.get_config_var('Py_GIL_DISABLED'))").strip()
+              check(f"{state}: Vibe is back", listed() == newest and newest in version, version)
+              check(f"{state}: on the normal Python 3.14", python.startswith("3.14.") and not python.endswith(" 1"), python)
+              row = update(f"Vibe after the repair, {state}")
+              is_row(f"{state}: the row is current", row, "current", "current", newest, newest)
+
+          if WINDOWS:
+              scan_cost()
+              older_vibe()
+              held = [open(tool_program("vibe-acp"), "rb")]
+              row = update(f"older Vibe, {len(held)} of its launchers held open by another program")
+              is_row("a Vibe uv lost is called broken", row, "failed", "vibe_broken", OLD, None)
+              for file in held:
+                  file.close()
+              check("uv no longer lists Vibe", listed() is None, listed())
+          else:
+              lose()
+          row = update("the run after Vibe was lost")
+          is_row("the next run says broken too", row, "failed", "vibe_broken", None, None)
+          check("the next run changed nothing", row.get("updateAttempted") is False)
+
+          if not WINDOWS:
+              other = home / "other"
+              must(uv, "venv", "--python", "cpython-3.14+gil", other)
+              must(uv, "pip", "install", "--python", other / "bin" / "python", "mistral-vibe")
+              path = env["PATH"]
+              env["PATH"] = f"{other / 'bin'}{os.pathsep}{path}"
+              row = update("uv lost Vibe, a working Vibe elsewhere")
+              is_row("the working copy is named instead", row, "failed", "unsupported", None, None)
+              check("the row names that copy", row["diagnostics"]["owner"]["executable"].endswith("other/bin/vibe"), row["diagnostics"]["owner"])
+              (other / "bin" / "python").unlink()
+              row = update("uv lost Vibe, the Vibe elsewhere does not start")
+              is_row("a copy that does not start changes nothing", row, "failed", "vibe_broken", None, None)
+              env["PATH"] = path
+
+          repaired("Python as it is")
+          for state, first in (("only Python 3.14t", "cpython-3.14t"), ("no Python 3.14", None)):
+              lose()
+              extra = {"UV_PYTHON_INSTALL_DIR": str(home / ("py-" + state.replace(" ", "-"))), "UV_PYTHON_INSTALL_BIN": "0"}
+              if first:
+                  must(uv, "python", "install", first, extra=extra)
+              managed = {**extra, "UV_PYTHON_PREFERENCE": "only-managed"}
+              check(f"{state}: the second command alone does not end well", one(named[1], managed) != 0)
+              if first:
+                  check(f"{state}: the command of the reviewed head does not end well", one("uv tool install --force mistral-vibe", managed) != 0)
+              repaired(state, managed)
+
+          must(uv, "tool", "uninstall", "mistral-vibe")
+          row = update("Vibe removed")
+          is_row("a removed Vibe is not_installed", row, "not_installed", "not_installed", None, None)
+          check("nothing was installed again", listed() is None and not (bin_dir / ("vibe-acp" + EXE)).exists())
+          (tool_folder() / "mistral-vibe").mkdir(parents=True)
+          row = update("Vibe removed, an empty folder left")
+          is_row("an empty folder is not a broken Vibe", row, "not_installed", "not_installed", None, None)
+          say(f"{len(failures)} failed: {failures}")
+          sys.exit(1 if failures else 0)
+          SCRIPT
+
+      - name: Update a real Vibe through the agent
+        run: ${{ matrix.python }} "${{ runner.temp }}/vibe_native.py" ${{ matrix.code }}
+
+      - name: Leave out the Unix-only failover tests that never compiled on Windows
+        if: ${{ !cancelled() && matrix.code == 'branch' && runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          python - <<'SCRIPT'
+          import pathlib
+          path = pathlib.Path("crates/aac-agent/src/failover.rs")
+          text = path.read_bytes().decode()
+          old = "#[cfg(test)]\nmod table_tests {"
+          assert text.count(old) == 1
+          path.write_bytes(text.replace(old, "#[cfg(all(test, unix))]\nmod table_tests {").encode())
+          SCRIPT
+
+      - name: Agent app tests
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: 'cargo test --locked -p aac-agent --lib --no-fail-fast apps::'
+
+      - name: Agent app wire tests
+        if: ${{ !cancelled() && runner.os != 'Linux' }}
+        run: cargo test --locked -p aac-agent --features parity-fixtures --test apps_update --no-fail-fast
+
+      - name: Red for the Windows scan
+        if: ${{ !cancelled() && matrix.code == 'branch' && runner.os == 'Windows' }}
+        shell: bash
+        run: |
+          python - <<'SCRIPT'
+          import pathlib, subprocess
+          VIBE = "crates/aac-agent/src/apps/updater/vibe.rs"
+          cases = [
+              ("only the raw path is compared", "spellings(program).iter().any(", "[program.to_path_buf()].iter().any("),
+              ("the scan reads command lines", ".ExecutablePath | Where-Object", ".CommandLine | Where-Object"),
+          ]
+          wrong = []
+          for name, old, new in cases:
+              path = pathlib.Path(VIBE)
+              text = path.read_bytes().decode()
+              assert text.count(old) == 1, (name, text.count(old))
+              broken = text.replace(old, new)
+              if "command" in name:
+                  broken = broken.replace("-Property ExecutablePath", "-Property ExecutablePath,CommandLine")
+              path.write_bytes(broken.encode())
+              done = subprocess.run(["cargo", "test", "--locked", "-p", "aac-agent", "--lib", "a_real_windows_program"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+              path.write_bytes(text.encode())
+              said = done.stdout + done.stderr
+              failed = done.returncode != 0 and "test result: FAILED" in said
+              print(f"RED {name}: {'the test failed' if failed else 'WRONG ' + said[-1500:]}", flush=True)
+              for line in said.splitlines():
+                  if "panicked at" in line or line.strip().startswith(("left:", "right:")) or "is not in" in line:
+                      print("RED    " + line[:300], flush=True)
+              if not failed:
+                  wrong.append(name)
+          raise SystemExit(1 if wrong else 0)
+          SCRIPT
+
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+
+      - name: Restore Rust test cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target
+          key: ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-tests-v2-
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Agent app tests
+        if: ${{ !cancelled() }}
+        run: 'cargo test --locked -p aac-agent --lib --no-fail-fast apps::'
+
+      - name: Agent app wire tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-agent --features parity-fixtures --test apps_update --no-fail-fast
+
+      - name: Dashboard app tests
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-http --lib --no-fail-fast app_updates
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p aac-agent -p aac-http --all-targets -- -D warnings
+
+  red:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+
+      - name: Restore Rust test cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target
+          key: ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ runner.os }}-rust-tests-v2-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}-
+            ${{ runner.os }}-rust-tests-v2-
+
+      - name: Red for each new decision
+        if: ${{ !cancelled() }}
+        run: |
+          python3 - <<'SCRIPT'
+          import pathlib, subprocess
+          VIBE = "crates/aac-agent/src/apps/updater/vibe.rs"
+          PLACE = "a_program_from_the_files"
+          LOST = "a_working_vibe_outside"
+          cases = [
+              ("the tool folder is not a place", VIBE, "    places.push(tool);\n", "    let _ = tool;\n", "aac-agent", PLACE),
+              ("the launchers are not places", VIBE, "let mut places = launchers(cx, acp);", "let _ = acp; let mut places = Vec::new();", "aac-agent", PLACE),
+              ("every uv tool is a place", VIBE, "    places.push(tool);\n", "    places.push(tool.parent().expect(\"tools\").to_path_buf());\n", "aac-agent", PLACE),
+              ("the whole bin folder is a place", VIBE, "    places.push(tool);\n", "    places.push(tool);\n    places.push(acp.parent().expect(\"bin\").to_path_buf());\n", "aac-agent", PLACE),
+              ("only the raw path is compared", VIBE, "spellings(program).iter().any(", "[program.to_path_buf()].iter().any(", "aac-agent", "a_program_started_through_a_link"),
+              ("a lost Vibe keeps the old words", VIBE, "    if lost {", "    if false && lost {", "aac-agent", "a_vibe_uv_lost"),
+              ("a working copy elsewhere is ignored", VIBE, "match works_outside(cx, uv, &tool).await {", "match works_outside(cx, uv, &tool).await.filter(|_| false) {", "aac-agent", LOST),
+              ("a copy that does not start counts", VIBE, "                .is_some()\n        {", "                .is_none_or(|_| true)\n        {", "aac-agent", LOST),
+              ("uv's own launcher counts as elsewhere", VIBE, "if !lies_in(&copy, &uvs, cx.platform)", "if !uvs.is_empty()", "aac-agent", LOST),
+              ("an empty folder counts as broken", VIBE, "files.next().map(|_| tool)", "files.next().map_or(Some(tool.clone()), |_| Some(tool))", "aac-agent", LOST),
+              ("a version is named without its program", VIBE, "version(after).filter(|_| install.path.is_file())", "version(after)", "aac-agent", "a_listed_version_without"),
+              ("the list is asked again after a failure", VIBE, "std::future::ready(None)", "async { version(listed(cx, &uv).await) }", "aac-agent", "a_listed_version_without"),
+              ("PyPI is asked again for the update", VIBE, "    let newest = install.newest.as_deref();\n    if newest", "    let again = newest(cx).await;\n    let newest = again.as_deref();\n    if newest", "aac-agent", "an_older_vibe_updates"),
+              ("older views keep this release's number", "crates/aac-http/src/app_updates/storage.rs", "job.expected_results.map(|count| count.min(own))", "job.expected_results.map(|count| count.max(own))", "aac-http", "a_full_job_tells_each"),
+              ("the one Python is another one", "crates/aac-providers/src/lib.rs", 'VIBE_PYTHON: &str = "cpython-3.14"', 'VIBE_PYTHON: &str = "cpython-3.15"', "aac-http", "mistral_vibe"),
+              ("the commands stay in the row's words", "web-dashboard/leptos/src/accounts/view/results.rs", "                                message.to_string(),\n", "                                text(row, \"message\").to_string(),\n", None, "a_broken_vibe_row_keeps"),
+          ]
+          wrong = []
+          for name, file, old, new, package, test in cases:
+              path = pathlib.Path(file)
+              text = path.read_text()
+              assert text.count(old) == 1, (name, text.count(old))
+              path.write_text(text.replace(old, new))
+              done = subprocess.run(["cargo", "test", "--locked", *(["-p", package] if package else ["--manifest-path", "web-dashboard/leptos/Cargo.toml"]), "--lib", test], capture_output=True, text=True)
+              path.write_text(text)
+              said = done.stdout + done.stderr
+              failed = done.returncode != 0 and "test result: FAILED" in said
+              print(f"RED {name}: {'the test failed' if failed else 'WRONG ' + said[-1500:]}", flush=True)
+              for line in said.splitlines():
+                  if "panicked at" in line or line.strip().startswith(("left:", "right:")) or "FAILED" in line:
+                      print("RED    " + line[:400], flush=True)
+              if not failed:
+                  wrong.append(name)
+          raise SystemExit(1 if wrong else 0)
+          SCRIPT
