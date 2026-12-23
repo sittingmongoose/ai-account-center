@@ -3566,7 +3566,7 @@ mod tests {
     fn a_withdrawn_cards_long_reason_is_kept_by_the_reader_and_stays_out_of_the_status_json() {
         const NOW: i64 = 1_700_000_000_000;
         let writer = "vm.lead";
-        let reason = format!("Jared via Grok: {}", "words ".repeat(664));
+        let reason = format!("Owner via Grok: {}", "words ".repeat(664));
         let card_bytes = |local: &str, state: &str, reason: Option<&str>| {
             let mut doc = json!({
                 "schema": "agent-reports/card@1",
