@@ -47,7 +47,7 @@ private extension MetalFinish.Meter {
 }
 
 @MainActor
-final class GradeController: UIViewController, @preconcurrency CAMetalDisplayLinkDelegate {
+final class GradeController: UIViewController, @MainActor CAMetalDisplayLinkDelegate {
     private struct Ticket {
         var row: [String: Any]
         let patches: [GradePatch]

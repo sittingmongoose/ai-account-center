@@ -5,6 +5,13 @@ bun "$mac/checks/credits.mjs" "$res"
   "$mac/lab/MacTakeDurations.swift" "$mac"/checks/*.swift \
   "$work/aac_kernel.o" -lc++ -o "$work/checks"
 /usr/bin/time -l "$work/checks" "$res"
+mkdir "$work/feed"
+"$swift[@]" -swift-version 5 -sanitize=thread -module-name AVFoundation -emit-module -emit-module-path "$work/feed/AVFoundation.swiftmodule" \
+  -emit-library -static -o "$work/feed/libStandIn.a" "$mac/checks/feed/AVFoundation.swift"
+"$swift[@]" -O -g -sanitize=thread -D LANDSCAPE_LAB -I "$work/feed" -L "$work/feed" -lStandIn \
+  "$mac"/{MacCameraFeed,MacCameraFormat,MacFrameProcessor,MacInput,MacMotion}.swift "$src"/{Tracking,Metal/DisplayPlan}.swift \
+  "$mac/checks/feed/Feed.swift" -o "$work/feed/check"
+"$work/feed/check"
 "$swift[@]" "$src/ReferenceLeanClock.swift" KitSource/Checks/LeanClockChecks.swift -o "$work/lean-clock"
 /usr/bin/time -l "$work/lean-clock"
 "$swift[@]" -D LANDSCAPE_LAB "$src/LabProcessCounters.swift" KitSource/Checks/CounterChecks.swift -o "$work/counters"

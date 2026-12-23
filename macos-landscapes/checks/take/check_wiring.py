@@ -22,7 +22,7 @@ def branch(source, enabled):
 
 mac = Path(sys.argv[1]) / "macos-landscapes"
 hosts = "\n".join((mac / (name + ".swift")).read_text() for name in (
-    "MacFaceTracker", "MacFrameProcessor", "MacTour", "MacMain", "MacBenchmark", "MacInteraction"))
+    "MacFaceTracker", "MacCameraFeed", "MacFrameProcessor", "MacTour", "MacMain", "MacBenchmark", "MacInteraction"))
 build = (mac / "build.zsh").read_text()
 lab = "\n".join(path.read_text() for path in sorted((mac / "lab").glob("*.swift")))
 replay = branch(hosts, True) + "\n" + lab

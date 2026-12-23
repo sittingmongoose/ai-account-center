@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreVideo
 import Foundation
 import QuartzCore
 
@@ -27,8 +28,9 @@ struct MacTakeReport: Sendable {
     let motionFrames: Int
 }
 
-final class MacTakeSource: @unchecked Sendable {
+actor MacTakeSource {
     private let processor = MacFrameProcessor()
+    nonisolated var unownedExecutor: UnownedSerialExecutor { processor.unownedExecutor }
     private var reader: AVAssetReader?
     private var output: AVAssetReaderTrackOutput?
     private var durations = MacTakeDurations()
@@ -36,7 +38,7 @@ final class MacTakeSource: @unchecked Sendable {
     private var startPTS = CMTime.invalid
     private var size = CGSize.zero
     private var nominalHz = 0.0
-    private var buffers = [CVPixelBuffer]()
+    private var pictures = [CVReadOnlyPixelBuffer]()
     private var clock = MacTakeClock()
     private var sourceCadence = CaptureCadence()
     private var pacedCadence = CaptureCadence()
@@ -48,26 +50,34 @@ final class MacTakeSource: @unchecked Sendable {
     private var finished: (@MainActor @Sendable (MacTakeReport) -> Void)?
     private var failed: (@MainActor @Sendable (String) -> Void)?
 
-    func start(receive: @escaping @MainActor @Sendable (MacCameraFrame) -> Void,
-               finished: @escaping @MainActor @Sendable (MacTakeReport) -> Void,
-               failed: @escaping @MainActor @Sendable (String) -> Void) {
+    nonisolated func start(receive: @escaping @MainActor @Sendable (MacCameraFrame) -> Void,
+                           finished: @escaping @MainActor @Sendable (MacTakeReport) -> Void,
+                           failed: @escaping @MainActor @Sendable (String) -> Void) {
         processor.queue.async { [self] in
-            self.receive = receive
-            self.finished = finished
-            self.failed = failed
-            do {
-                try open(ProcessInfo.processInfo.environment)
-                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: processor.queue)
-                timer.setEventHandler { [weak self] in self?.advance() }
-                self.timer = timer
-                timer.activate()
-                advance()
-            } catch { abort(error) }
+            assumeIsolated { $0.begin(receive: receive, finished: finished, failed: failed) }
         }
     }
 
-    func stop() {
-        processor.queue.async { [self] in close() }
+    private func begin(receive: @escaping @MainActor @Sendable (MacCameraFrame) -> Void,
+                       finished: @escaping @MainActor @Sendable (MacTakeReport) -> Void,
+                       failed: @escaping @MainActor @Sendable (String) -> Void) {
+        self.receive = receive
+        self.finished = finished
+        self.failed = failed
+        do {
+            try open(ProcessInfo.processInfo.environment)
+            let timer = DispatchSource.makeTimerSource(flags: .strict, queue: processor.queue)
+            timer.setEventHandler { [weak self] in self?.assumeIsolated { $0.advance() } }
+            self.timer = timer
+            timer.activate()
+            advance()
+        } catch { abort(error) }
+    }
+
+    nonisolated func stop() {
+        processor.queue.async { [self] in
+            assumeIsolated { $0.close() }
+        }
     }
 
     private func close() {
@@ -77,7 +87,7 @@ final class MacTakeSource: @unchecked Sendable {
         reader = nil
         output = nil
         durations = MacTakeDurations()
-        buffers.removeAll()
+        pictures.removeAll()
         receive = nil
         finished = nil
         failed = nil
@@ -146,14 +156,13 @@ final class MacTakeSource: @unchecked Sendable {
             try MacTakeDurations.read(asset: reader.asset, track: output.track)
         }
         guard CMSampleBufferDataIsReady(sample), CMSampleBufferGetNumSamples(sample) == 1,
-              let image = CMSampleBufferGetImageBuffer(sample),
-              CGFloat(CVPixelBufferGetWidth(image)) == size.width,
-              CGFloat(CVPixelBufferGetHeight(image)) == size.height,
-              CVPixelBufferGetPixelFormatType(image) == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+              let picture = CVReadOnlyPixelBuffer(of: sample),
+              CGFloat(picture.size.width) == size.width, CGFloat(picture.size.height) == size.height,
+              picture.pixelFormatType.rawValue == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
               time.isNumeric, duration.isNumeric,
               MacTakeAppend(&clock, time.seconds, duration.seconds) else { throw TakeError.sample }
         sourceCadence.receive(time.seconds)
-        buffers.append(image)
+        pictures.append(picture)
     }
 
     private func advance() {
@@ -170,35 +179,44 @@ final class MacTakeSource: @unchecked Sendable {
                 } else if action.finish {
                     timer.cancel()
                     processor.drain { [self] detections in
-                        guard self.timer != nil else { return }
-                        let report = MacTakeReport(clock: clock, elapsed: now - clock.origin,
-                            size: [Int(size.width), Int(size.height)], nominalHz: nominalHz,
-                            sourceCadence: sourceCadence.take(), pacedCadence: pacedCadence.take(),
-                            processing: processing.sorted(), decode: decode.sorted(), lateness: lateness.sorted(),
-                            detections: detections, motionFrames: motionFrames)
-                        close()
-                        DispatchQueue.main.async { finished(report) }
+                        assumeIsolated { $0.report(detections, at: now, to: finished) }
                     }
                     return
                 } else {
-                    guard action.skip || action.pace, !buffers.isEmpty else { throw TakeError.clock }
-                    let buffer = buffers.removeFirst()
+                    guard action.skip || action.pace, !pictures.isEmpty else { throw TakeError.clock }
+                    let picture = pictures.removeFirst()
                     if action.skip { continue }
                     pacedCadence.receive(now)
                     lateness.append((now - action.due) * 1000)
-                    processor.submit(buffer, at: action.due, fieldOfView: MacFace.assumedFieldOfView) { [weak self] frame in
-                        guard let self, self.timer != nil else { return }
-                        self.processing.append(frame.trackingMs)
-                        if frame.flow != nil { self.motionFrames += 1 }
-                        DispatchQueue.main.async { receive(frame) }
+                    processor.submit(picture, at: action.due, fieldOfView: MacFace.assumedFieldOfView) { [weak self] frame in
+                        self?.assumeIsolated { $0.pass(frame, to: receive) }
                     }
                     DispatchQueue.main.async { [weak self] in
-                        self?.processor.queue.async { [weak self] in self?.advance() }
+                        self?.processor.queue.async { [weak self] in self?.assumeIsolated { $0.advance() } }
                     }
                     if !clock.eof { try autoreleasepool { try read() } }
                     return
                 }
             }
         } catch { abort(error) }
+    }
+
+    private func pass(_ frame: MacCameraFrame, to receive: @escaping @MainActor @Sendable (MacCameraFrame) -> Void) {
+        guard timer != nil else { return }
+        processing.append(frame.trackingMs)
+        if frame.flow != nil { motionFrames += 1 }
+        DispatchQueue.main.async { receive(frame) }
+    }
+
+    private func report(_ detections: MacTakeDetections, at now: Double,
+                        to finished: @escaping @MainActor @Sendable (MacTakeReport) -> Void) {
+        guard timer != nil else { return }
+        let report = MacTakeReport(clock: clock, elapsed: now - clock.origin,
+                                   size: [Int(size.width), Int(size.height)], nominalHz: nominalHz,
+                                   sourceCadence: sourceCadence.take(), pacedCadence: pacedCadence.take(),
+                                   processing: processing.sorted(), decode: decode.sorted(), lateness: lateness.sorted(),
+                                   detections: detections, motionFrames: motionFrames)
+        close()
+        DispatchQueue.main.async { finished(report) }
     }
 }

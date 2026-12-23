@@ -81,7 +81,7 @@ done
   awk '
     /^    private func trackHand\(/ { count++; copying=1 }
     /^    private func finishHand\(/ { count++; copying=1 }
-    copying { sub(/_ frame: ARFrame,/, "_ frame: MacCameraFrame,"); print; if ($0 == "    }") copying=0 }
+    copying { sub(/_ frame: ARFrame,/, "_ frame: MacHandFrame,"); print; if ($0 == "    }") copying=0 }
     END {if (copying || count != 2) exit 1}
   ' "$src/FaceTracker.swift"
   print '}'

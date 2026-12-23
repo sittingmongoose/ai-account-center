@@ -2,11 +2,21 @@ import AppKit
 import IOKit
 import Darwin
 
-struct MacRow: @unchecked Sendable {
-    let fields: [String: Any]
+struct MacRow: Sendable {
+    let utc, now: Double
+    let thermal: Int
+    let lowPower: Bool
+    let headroom, potential, reference: Double
+    let event: String?
+
+    var fields: [String: Any] {
+        ["utc": utc, "now": now, "thermal": thermal, "lowPower": lowPower,
+         "headroom": headroom, "potential": potential, "reference": reference, "event": event ?? NSNull()]
+    }
 }
 
-final class MacTimeline: @unchecked Sendable {
+@MainActor
+final class MacTimeline {
     private let panel: MacPanel
     private let handle: FileHandle?
     private let queue = DispatchQueue(label: "aac.mac.timeline", qos: .utility)
@@ -25,7 +35,6 @@ final class MacTimeline: @unchecked Sendable {
         if battery != 0 { IOObjectRelease(battery) }
     }
 
-    @MainActor
     static func describe(_ panel: MacPanel) -> [String: Any] {
         let screen = panel.screen
         var info: [String: Any] = [
@@ -54,7 +63,6 @@ final class MacTimeline: @unchecked Sendable {
         return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
-    @MainActor
     func start() {
         observer = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.sample(event: "thermalChange") }
@@ -68,7 +76,6 @@ final class MacTimeline: @unchecked Sendable {
         sample(event: "start")
     }
 
-    @MainActor
     func stop() {
         timer?.invalidate()
         timer = nil
@@ -76,7 +83,7 @@ final class MacTimeline: @unchecked Sendable {
         queue.sync { try? handle?.synchronize() }
     }
 
-    private func telemetry() -> [String: Any]? {
+    private nonisolated func telemetry() -> [String: Any]? {
         guard battery != 0,
               let value = IORegistryEntryCreateCFProperty(battery, "PowerTelemetryData" as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? [String: Any] else { return nil }
         var fields = value
@@ -88,7 +95,7 @@ final class MacTimeline: @unchecked Sendable {
         return fields
     }
 
-    private func usage() -> [String: Any] {
+    private nonisolated func usage() -> [String: Any] {
         var self_ = rusage()
         getrusage(RUSAGE_SELF, &self_)
         let cpu = Double(self_.ru_utime.tv_sec) + Double(self_.ru_utime.tv_usec) / 1e6 + Double(self_.ru_stime.tv_sec) + Double(self_.ru_stime.tv_usec) / 1e6
@@ -102,19 +109,17 @@ final class MacTimeline: @unchecked Sendable {
         return fields
     }
 
-    @MainActor
     private func sample(event: String?) {
-        let row: [String: Any] = ["utc": Date().timeIntervalSince1970, "now": CACurrentMediaTime(),
-                                  "thermal": ProcessInfo.processInfo.thermalState.rawValue,
-                                  "lowPower": ProcessInfo.processInfo.isLowPowerModeEnabled,
-                                  "headroom": panel.headroom, "potential": panel.potential, "reference": panel.reference,
-                                  "event": event ?? NSNull()]
-        let carried = MacRow(fields: row)
-        queue.async { [weak self] in self?.write(carried) }
+        let sampled = MacRow(utc: Date().timeIntervalSince1970, now: CACurrentMediaTime(),
+                             thermal: ProcessInfo.processInfo.thermalState.rawValue,
+                             lowPower: ProcessInfo.processInfo.isLowPowerModeEnabled,
+                             headroom: panel.headroom, potential: panel.potential, reference: panel.reference,
+                             event: event)
+        queue.async { [weak self] in self?.write(sampled) }
     }
 
-    private func write(_ carried: MacRow) {
-        var row = carried.fields
+    private nonisolated func write(_ sampled: MacRow) {
+        var row = sampled.fields
         if let power = telemetry() { row["power"] = power }
         row.merge(usage()) { _, new in new }
         guard JSONSerialization.isValidJSONObject(row),

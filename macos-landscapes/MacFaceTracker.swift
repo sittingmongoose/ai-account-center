@@ -1,172 +1,6 @@
 import AppKit
-import AVFoundation
 import CoreImage
-import Vision
 import simd
-
-#if !MAC_TAKE_LAB
-final class MacCameraFeed: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
-    let session = AVCaptureSession()
-    private let processor = MacFrameProcessor()
-    private var queue: DispatchQueue { processor.queue }
-    private let lock = NSLock()
-    private var losses = MacCaptureLoss()
-    private var cadence = MacFeedCadence()
-    private let measuresCadence: Bool
-    private var receiver: (@Sendable (MacCameraFrame) -> Void)?
-    private(set) var formatInfo: [String: Any] = [:]
-    private var device: AVCaptureDevice?
-    private var format: AVCaptureDevice.Format?
-    private var duration = CMTime.invalid
-    private var fieldOfView = MacFace.assumedFieldOfView
-
-    init(measuresCadence: Bool) {
-        self.measuresCadence = measuresCadence
-        super.init()
-    }
-
-    private static func formats(_ camera: AVCaptureDevice, maximumRate: Int) -> [MacCameraFormat] {
-        camera.formats.enumerated().flatMap { index, format in
-            let d = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-            let size = CGSize(width: Int(d.width), height: Int(d.height))
-            return format.videoSupportedFrameRateRanges.compactMap {
-                MacCameraFormat(index: index, size: size, shortest: $0.minFrameDuration,
-                                longest: $0.maxFrameDuration, maximumRate: maximumRate)
-            }
-        }
-    }
-
-    func configure(maximumRate: Int) throws {
-        guard let camera = MacWebcam.device() else { throw LandscapeFailure.unavailable }
-        let candidates = Self.formats(camera, maximumRate: maximumRate)
-        guard let choice = MacCameraFormat.best(in: candidates) else { throw LandscapeFailure.unavailable }
-        let chosen = camera.formats[choice.index]
-        let input = try AVCaptureDeviceInput(device: camera)
-        let output = AVCaptureVideoDataOutput()
-        output.alwaysDiscardsLateVideoFrames = true
-        output.setSampleBufferDelegate(self, queue: queue)
-        session.beginConfiguration()
-        defer { session.commitConfiguration() }
-        guard session.canAddInput(input) else { throw LandscapeFailure.unavailable }
-        session.addInput(input)
-        guard session.canAddOutput(output) else {
-            session.removeInput(input)
-            throw LandscapeFailure.unavailable
-        }
-        session.addOutput(output)
-        guard let pixelFormat = MacCameraFormat.output(from: output.availableVideoPixelFormatTypes) else {
-            session.removeOutput(output)
-            session.removeInput(input)
-            throw LandscapeFailure.unavailable
-        }
-        output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
-        if let link = output.connection(with: .video), link.isVideoMirroringSupported {
-            link.automaticallyAdjustsVideoMirroring = false
-            link.isVideoMirrored = false
-        }
-        let listed = candidates.map { format in
-            "\(Int(format.size.width))x\(Int(format.size.height))@\(String(format: "%.2f", format.rate))"
-        }
-        let d = choice.size
-        let reference = MacCameraFormat.reference
-        let field = CMFormatDescriptionGetExtension(chosen.formatDescription,
-            extensionKey: kCMFormatDescriptionExtension_HorizontalFieldOfView) as? NSNumber
-        let advertised = MacCameraFormat.horizontalField(millidegrees: field?.floatValue)
-        fieldOfView = advertised ?? MacFace.assumedFieldOfView
-        device = camera
-        format = chosen
-        duration = choice.duration
-        formatInfo = ["camera": camera.localizedName, "width": Int(d.width), "height": Int(d.height), "rate": choice.rate,
-                      "formats": Array(Set(listed)).sorted(), "duoSensor": [Int(reference.width), Int(reference.height)],
-                      "coversDuoSensor": choice.coversReference, "assumedFieldOfView": Double(MacFace.assumedFieldOfView),
-                      "fieldOfView": Double(fieldOfView), "calibratedField": advertised != nil,
-                      "interPupilMeters": Double(MacFace.interPupilMeters)]
-    }
-
-    private func startCapture() throws {
-        guard let device, let format else { throw LandscapeFailure.unavailable }
-        try device.lockForConfiguration()
-        defer { device.unlockForConfiguration() }
-        session.beginConfiguration()
-        device.activeFormat = format
-        device.activeVideoMinFrameDuration = duration
-        device.activeVideoMaxFrameDuration = duration
-        session.commitConfiguration()
-        session.startRunning()
-        guard session.isRunning, device.activeFormat == format, device.activeVideoMinFrameDuration == duration,
-              device.activeVideoMaxFrameDuration == duration else { throw LandscapeFailure.unavailable }
-    }
-
-    func start(_ receiver: @escaping @Sendable (MacCameraFrame) -> Void,
-               failed: @escaping @Sendable () -> Void) {
-        lock.lock()
-        losses = MacCaptureLoss()
-        cadence = MacFeedCadence()
-        self.receiver = receiver
-        lock.unlock()
-        queue.async { [self] in
-            do {
-                try startCapture()
-            } catch {
-                session.stopRunning()
-                failed()
-            }
-        }
-    }
-
-    func stop() {
-        lock.lock()
-        receiver = nil
-        lock.unlock()
-        queue.async { [self] in
-            session.stopRunning()
-            processor.reset()
-        }
-    }
-
-    func takeMetrics() -> [String: Double] {
-        lock.lock()
-        defer { lock.unlock() }
-        var metrics = losses.take()
-        if measuresCadence {
-            for (name, value) in cadence.take() { metrics[name] = value }
-        }
-        return metrics
-    }
-
-    private func reject(_ reason: MacCaptureLoss.Reason) {
-        lock.lock()
-        defer { lock.unlock() }
-        if receiver != nil { losses.rejected(reason) }
-    }
-
-    func captureOutput(_ output: AVCaptureOutput, didDrop sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        let reason = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason, attachmentModeOut: nil)
-        lock.lock()
-        defer { lock.unlock() }
-        if receiver != nil { losses.dropped(reason) }
-    }
-
-    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
-        lock.lock()
-        let receiver = self.receiver
-        if measuresCadence, receiver != nil {
-            cadence.receive(CMTimeGetSeconds(pts), arrivalTime: CACurrentMediaTime())
-        }
-        lock.unlock()
-        guard let receiver else { return }
-        guard let format, let buffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return reject(.unconfigured) }
-        let size = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        guard CVPixelBufferGetWidth(buffer) == size.width, CVPixelBufferGetHeight(buffer) == size.height else { return reject(.geometry) }
-        let clock = session.synchronizationClock ?? CMClockGetHostTimeClock()
-        let host = CMSyncConvertTime(pts, from: clock, to: CMClockGetHostTimeClock())
-        let timestamp = CMTimeGetSeconds(host)
-        guard timestamp.isFinite else { return reject(.clock) }
-        processor.submit(buffer, at: timestamp, fieldOfView: fieldOfView, receive: receiver)
-    }
-}
-#endif
 
 @MainActor
 final class MacFaceTracker {
@@ -179,6 +13,7 @@ final class MacFaceTracker {
     }
     #else
     private let feed: MacCameraFeed
+    private var camera: [String: any Sendable]?
     #endif
     private weak var view: NSView?
     private let collectDiagnostics: Bool
@@ -209,7 +44,6 @@ final class MacFaceTracker {
     private var centeredAfter: TimeInterval = 0
     private var lastFrame: TimeInterval = 0
     private var watchdog: (any DispatchSourceTimer)?
-    private var configured = false
     private var faceTimes = [Double]()
     private var motionTimes = [Double]()
     private var trackedCounts = [Int]()
@@ -237,15 +71,17 @@ final class MacFaceTracker {
         feed.start(receive: { [weak self] frame in self?.receive(frame) }, finished: takeFinished,
                    failed: { [weak self] reason in self?.failure?(reason) })
         #else
-        if !configured {
-            do { try feed.configure(maximumRate: FaceCaptureRate.configured.rawValue) } catch {
+        if camera == nil {
+            do {
+                let selected = try feed.configure(maximumRate: FaceCaptureRate.configured.rawValue)
+                camera = selected
+                DemoController.instance?.log(["macCamera": selected])
+            } catch {
                 failed("The built-in camera couldn’t open. Enable Follow to try again.")
                 return
             }
-            configured = true
-            DemoController.instance?.log(["macCamera": feed.formatInfo])
         }
-        if collectDiagnostics { diagnostics["sensor"] = Int((feed.formatInfo["rate"] as? Double ?? 0).rounded()) }
+        if collectDiagnostics { diagnostics["sensor"] = Int((camera?["rate"] as? Double ?? 0).rounded()) }
         feed.start({ [weak self] frame in
             Task { @MainActor in self?.receive(frame) }
         }, failed: { [weak self] in
@@ -301,7 +137,7 @@ final class MacFaceTracker {
         var result = timing
         for (name, value) in feed.takeMetrics() { result[name] = value }
         result["requestedHz"] = Double(FaceCaptureRate.configured.rawValue)
-        result["selectedHz"] = feed.formatInfo["rate"] as? Double
+        result["selectedHz"] = camera?["rate"] as? Double
         return result
         #endif
     }
@@ -361,13 +197,13 @@ final class MacFaceTracker {
             trackedCounts.append(flow.inliers)
             residuals.append(flow.residual)
         }
-        frameSize = [CVPixelBufferGetWidth(frame.capturedImage), CVPixelBufferGetHeight(frame.capturedImage)]
+        let size = frame.picture.size
+        frameSize = [size.width, size.height]
         let delay = max(0, (CACurrentMediaTime() - frame.timestamp) * 1000)
         let onTime = delay <= 420
-        let width = CVPixelBufferGetWidth(frame.capturedImage), height = CVPixelBufferGetHeight(frame.capturedImage)
         if collectDiagnostics {
             frameAge.append(delay)
-            if readout.isEmpty { readout = [Double(width), Double(height)] }
+            if readout.isEmpty { readout = [Double(size.width), Double(size.height)] }
             if onTime { diagnostics["onTime", default: 0] += 1 }
             diagnostics["normal", default: 0] += 1
             if (frame.detection?.faces ?? 0) > 0 { diagnostics["anchor", default: 0] += 1 }
@@ -405,4 +241,9 @@ final class MacFaceTracker {
         trackHand(frame, angle: 0)
     }
 
+    private func trackHand(_ frame: MacCameraFrame, angle: CGFloat) {
+        frame.picture.withUnsafeBuffer {
+            trackHand(MacHandFrame(capturedImage: $0, timestamp: frame.timestamp), angle: angle)
+        }
+    }
 }
