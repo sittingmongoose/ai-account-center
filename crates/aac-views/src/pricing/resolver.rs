@@ -654,4 +654,136 @@ mod tests {
         );
         assert_eq!(strip_effort_suffix("claude-opus-5-max:"), "claude-opus-5:");
     }
+
+    const RECORDED_MODELS: [(&str, Option<&str>, [f64; 4]); 19] = [
+        ("gemini-4-neon", None, [3.0, 15.0, 0.0, 0.15]),
+        ("gemini-4-hydrogen", None, [1.5, 7.5, 0.0, 0.075]),
+        ("gemini-4-argon-a", None, [4.0, 20.0, 0.0, 0.2]),
+        ("gemini-4-argon-high", None, [4.0, 20.0, 0.0, 0.2]),
+        ("gemini-4-argon-trial", None, [4.0, 20.0, 0.0, 0.2]),
+        ("gemini-3.8-flash-n", None, [0.75, 3.75, 0.0, 0.075]),
+        ("muse-spark-1.3", None, [1.25, 4.25, 0.0, 0.15]),
+        ("muse-ember-1.1", None, [0.07, 0.35, 0.0, 0.002]),
+        (
+            "qwen4-max-preview",
+            Some("alibaba-token-plan"),
+            [1.5, 4.5, 1.875, 0.075],
+        ),
+        ("swe-2-1-max", None, [0.5, 2.5, 0.0, 0.05]),
+        ("swe-2-1-high", None, [0.5, 2.5, 0.0, 0.05]),
+        (
+            "GLM-5.4",
+            Some("account:zai-individual-coding-plan"),
+            [1.4, 4.4, 0.0, 0.26],
+        ),
+        ("grok-4.7", None, [2.0, 6.0, 0.0, 0.5]),
+        ("grok-4.6", None, [2.0, 6.0, 0.0, 0.5]),
+        ("mistral-large-4-0", Some("mistral"), [0.7, 2.1, 0.0, 0.07]),
+        ("gpt-6.3-astra", None, [8.0, 40.0, 10.0, 0.4]),
+        ("gemini-4-argon", None, [4.0, 20.0, 0.0, 0.2]),
+        (
+            "qwen4-max",
+            Some("alibaba-token-plan"),
+            [1.5, 4.5, 1.875, 0.075],
+        ),
+        ("muse-wonder-1.0", None, [4.0, 20.0, 0.0, 0.2]),
+    ];
+
+    fn wrong_prices(
+        resolver: &mut Resolver,
+        cases: &[(&str, Option<&str>, [f64; 4])],
+    ) -> Vec<String> {
+        cases
+            .iter()
+            .filter_map(|(model, route, expected)| {
+                let found = resolver.get_model_pricing_with_source(model, *route, None);
+                let rates = found.pricing.rates;
+                let got = [
+                    rates.input_per_million,
+                    rates.output_per_million,
+                    rates.cache_creation_per_million,
+                    rates.cache_read_per_million,
+                ];
+                (got != *expected)
+                    .then(|| format!("{model} {route:?}: {got:?} from {:?}", found.source))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn every_recorded_model_gets_its_makers_price() {
+        assert_eq!(
+            wrong_prices(&mut cacheless(), &RECORDED_MODELS),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn resellers_and_free_plan_rows_do_not_displace_the_makers_price() {
+        let listed = |ids: &[&str], price: f64| {
+            let models: Map<String, Value> = ids
+                .iter()
+                .map(|id| {
+                    let cost = serde_json::json!({ "input": price, "output": price });
+                    (
+                        (*id).to_owned(),
+                        serde_json::json!({ "id": id, "cost": cost }),
+                    )
+                })
+                .collect();
+            serde_json::json!({ "models": models })
+        };
+        let ids: Vec<&str> = RECORDED_MODELS.iter().map(|(model, ..)| *model).collect();
+        let lower: Vec<String> = ids.iter().map(|id| id.to_lowercase()).collect();
+        let lower: Vec<&str> = lower.iter().map(String::as_str).collect();
+        let providers: Map<String, Value> = [
+            ("reseller-one", listed(&lower, 11.0)),
+            ("reseller-two", listed(&lower, 13.0)),
+            (
+                "alibaba-token-plan",
+                listed(&["qwen4-max", "qwen4-max-preview"], 0.0),
+            ),
+            ("zai-coding-plan", listed(&["glm-5.4"], 0.0)),
+        ]
+        .into_iter()
+        .map(|(name, provider)| (name.to_owned(), provider))
+        .collect();
+        let root = tempfile::tempdir().expect("tempdir");
+        let file = root.path().join("cache.json");
+        RegistryCache::new(file.clone()).write(&providers, 0.0);
+        let mut resolver = Resolver::over(file);
+        assert_eq!(
+            wrong_prices(&mut resolver, &RECORDED_MODELS),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            wrong_prices(
+                &mut resolver,
+                &[("glm-5.4", Some("zai-coding-plan"), [1.4, 4.4, 0.0, 0.26])]
+            ),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn a_model_without_a_published_price_keeps_the_stand_in() {
+        let mut resolver = cacheless();
+        for model in [
+            "muse-wonder-full-1.0",
+            "gemini-4-neon-2",
+            "swe-2-1-lightning",
+            "grok-4.8",
+            "a-model-nobody-lists",
+        ] {
+            let found = resolver.get_model_pricing_with_source(model, None, None);
+            assert_eq!(found.source, Source::Fallback, "{model}");
+        }
+        assert_eq!(
+            wrong_prices(
+                &mut resolver,
+                &[("muse-spark-1.3-contributor", None, [0.1, 0.2, 0.0, 0.002])]
+            ),
+            Vec::<String>::new()
+        );
+    }
 }

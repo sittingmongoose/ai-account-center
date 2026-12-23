@@ -280,6 +280,26 @@ mod tests {
     }
 
     #[test]
+    fn the_page_names_the_makers_rate_for_recorded_spellings() {
+        for (model, rates) in [
+            ("gemini-4-neon", [3.0, 15.0, 0.0, 0.15]),
+            ("GLM-5.4", [1.4, 4.4, 0.0, 0.26]),
+            ("qwen4-max-preview", [1.5, 4.5, 1.875, 0.075]),
+            ("swe-2-1-max", [0.5, 2.5, 0.0, 0.05]),
+            ("gemini-4-argon-trial", [4.0, 20.0, 0.0, 0.2]),
+        ] {
+            let got = model_rates(model);
+            assert_eq!(
+                [got.input, got.output, got.cache_write, got.cache_read],
+                rates,
+                "modelRates({model:?}) rates"
+            );
+            assert_eq!(got.source, "builtin", "modelRates({model:?}).source");
+        }
+        assert_eq!(model_rates("muse-wonder-full-1.0").source, "fallback");
+    }
+
+    #[test]
     fn the_date_and_effort_suffixes_price_at_the_model() {
         assert_eq!(model_rates("claude-opus-4-7-20260101").source, "builtin");
         assert_eq!(

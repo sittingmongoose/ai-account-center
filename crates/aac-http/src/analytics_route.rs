@@ -549,9 +549,9 @@ mod tests {
                 "readAt": aac_store::usage::iso(now), "state": "ok", "complete": true,
                 "coverFrom": aac_store::usage::iso(now - 30 * day),
                 "cells": [
-                    unpriced_cell(now - 2 * day, "swe-2-1-max", 1_200_000, 30_000, 4.05),
-                    unpriced_cell(now - 2 * day + 5 * hour, "swe-2-1-high", 400_000, 10_000, 1.35),
-                    unpriced_cell(now - day + 3 * hour, "swe-2-1-max", 800_000, 20_000, 2.7),
+                    unpriced_cell(now - 2 * day, "swe-9-9-max", 1_200_000, 30_000, 4.05),
+                    unpriced_cell(now - 2 * day + 5 * hour, "swe-9-9-high", 400_000, 10_000, 1.35),
+                    unpriced_cell(now - day + 3 * hour, "swe-9-9-max", 800_000, 20_000, 2.7),
                 ],
             }]})
             .to_string(),
@@ -585,7 +585,7 @@ mod tests {
                 .find(|row| row["model"] == name)
                 .unwrap_or_else(|| panic!("{name} listed in {models:?}"))
         };
-        for (name, input) in [("swe-2-1-max", 2_000_000), ("swe-2-1-high", 400_000)] {
+        for (name, input) in [("swe-9-9-max", 2_000_000), ("swe-9-9-high", 400_000)] {
             let row = model(name);
             assert_eq!(row["provider"], "other", "{name}");
             assert_eq!(row["tools"], json!(["devin"]), "{name}");
