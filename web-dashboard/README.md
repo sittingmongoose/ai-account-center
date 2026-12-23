@@ -167,8 +167,10 @@ describes the timing and listening checks.
 
 ## Validation
 
-Put `ffmpeg` on the test machine's PATH. The audio tests decode the packaged recordings to check
-their timing, channel balance, cue boundaries and loop joins.
+Put `ffmpeg`, `glslangValidator`, `spirv-cross`, `spirv-opt`, `spirv-dis` and `spirv-val` on the test machine's PATH
+([how to install them](../CONTRIBUTING.md#source-setup)). The audio tests decode the packaged recordings to check
+their timing, channel balance, cue boundaries and loop joins. The shader tests compile the scenes' shaders, validate
+them and count their operations.
 
 ```sh
 node --test web-dashboard/tests/*.test.mjs
