@@ -3897,8 +3897,8 @@ mod tests {
         fixture.advance();
         fixture.inventory("alexis-windows", &[], &[selector]);
         let moved = coordinator.collect(&target, &template).await;
-        assert_eq!(moved["status"], "cached", "{moved}");
-        assert_eq!(moved["windows"][0]["usedPercent"], 35.0);
+        assert_eq!(moved["status"], "unavailable", "{moved}");
+        assert_eq!(moved["windows"], json!([]));
 
         fixture.advance();
         fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);

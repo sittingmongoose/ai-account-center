@@ -100,6 +100,14 @@ struct Desktop {
     incomplete: Vec<String>,
     unreadable: Vec<(String, String)>,
 }
+
+struct DesktopRoot {
+    path: PathBuf,
+    selectors: Vec<String>,
+    address: Option<String>,
+    id: String,
+    listed: bool,
+}
 fn path_key(p: &Path) -> String {
     let text = files::lexical(p).to_string_lossy().replace('/', "\\");
     if cfg!(windows) {
@@ -194,11 +202,10 @@ fn desktop_candidates_with(
         profiles.retain(|p| p.get("id") != Some(&selected["id"]));
         profiles.insert(0, entry);
     }
-    let mut roots: Vec<(PathBuf, Vec<String>, Option<String>, String, bool)> = vec![];
-    let put = |roots: &mut Vec<(PathBuf, Vec<String>, Option<String>, String, bool)>,
-               entry: (PathBuf, Vec<String>, Option<String>, String, bool)| {
-        let key = path_key(&entry.0);
-        if let Some(index) = roots.iter().position(|r| path_key(&r.0) == key) {
+    let mut roots: Vec<DesktopRoot> = vec![];
+    let put = |roots: &mut Vec<DesktopRoot>, entry: DesktopRoot| {
+        let key = path_key(&entry.path);
+        if let Some(index) = roots.iter().position(|r| path_key(&r.path) == key) {
             roots[index] = entry;
             index
         } else {
@@ -220,7 +227,13 @@ fn desktop_candidates_with(
     ] {
         put(
             &mut roots,
-            (root, defaults.clone(), None, "default".into(), false),
+            DesktopRoot {
+                path: root,
+                selectors: defaults.clone(),
+                address: None,
+                id: "default".into(),
+                listed: false,
+            },
         );
     }
     let roaming = match proof::scope_opt(|| {
@@ -245,7 +258,13 @@ fn desktop_candidates_with(
             let id = id.to_owned();
             put(
                 &mut roots,
-                (root, desktop_selectors(&id).to_vec(), None, id, false),
+                DesktopRoot {
+                    path: root,
+                    selectors: desktop_selectors(&id).to_vec(),
+                    address: None,
+                    id,
+                    listed: false,
+                },
             );
         }
     }
@@ -312,8 +331,8 @@ fn desktop_candidates_with(
         }
         let native = roots
             .iter()
-            .find(|r| path_key(&r.0) == key)
-            .map(|r| r.1.clone());
+            .find(|r| path_key(&r.path) == key)
+            .map(|r| r.selectors.clone());
         let mut selectors = native.unwrap_or_default();
         selectors.extend(desktop_selectors(id));
         if is_default || named_default(&root) {
@@ -324,7 +343,13 @@ fn desktop_candidates_with(
         let listed = listed_ids.iter().any(|listed| listed == id);
         let index = put(
             &mut roots,
-            (root, selectors, Some(address), id.to_owned(), listed),
+            DesktopRoot {
+                path: root,
+                selectors,
+                address: Some(address),
+                id: id.to_owned(),
+                listed,
+            },
         );
         if profile_index == 0 && claude_profile.is_some() {
             roots[..=index].rotate_right(1);
@@ -332,18 +357,18 @@ fn desktop_candidates_with(
         }
     }
     if roots.len() > MAX_SOURCES {
-        for (_, selectors, _, _, _) in roots.drain(MAX_SOURCES..) {
-            out.incomplete.extend(selectors);
+        for root in roots.drain(MAX_SOURCES..) {
+            out.incomplete.extend(root.selectors);
         }
     }
-    for (index, (root, selectors, address, id, listed)) in roots.iter().enumerate() {
+    for (index, root) in roots.iter().enumerate() {
         desktop_root(
             home,
-            root,
-            selectors,
-            address.as_deref(),
-            id,
-            *listed,
+            &root.path,
+            &root.selectors,
+            root.address.as_deref(),
+            &root.id,
+            root.listed,
             &configured,
             decrypt,
             &mut out,
@@ -352,9 +377,11 @@ fn desktop_candidates_with(
             out.selected_rows = std::mem::take(&mut out.rows);
         }
     }
-    for (root, selectors, _, _, _) in &roots {
-        if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
-            let key = path_key(root);
+    for root in &roots {
+        if path_key(&desktop::resolve_windows_profile_root(&root.path, home))
+            != path_key(&root.path)
+        {
+            let key = path_key(&root.path);
             for rows in [&mut out.selected_rows, &mut out.rows] {
                 rows.retain(|r| {
                     r["_profile_root"]
@@ -362,8 +389,9 @@ fn desktop_candidates_with(
                         .is_none_or(|p| path_key(Path::new(p)) != key)
                 });
             }
-            out.sign_in_needed.retain(|s| !selectors.contains(s));
-            out.incomplete.extend(selectors.iter().cloned());
+            out.sign_in_needed
+                .retain(|selector| !root.selectors.contains(selector));
+            out.incomplete.extend(root.selectors.iter().cloned());
         }
     }
     out
