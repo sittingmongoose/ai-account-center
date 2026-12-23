@@ -454,7 +454,7 @@ function berths(root, exhibit, scale) {
 	for (const [i, row] of rows.entries()) {
 		const item = exhibit.items[i];
 		const cost = nodes(row.parent, isLabel)[1];
-		near(center(cost).x / scale, -15 + 40 * (item.value ?? 0) / exhibit.max + 6.03);
+		near(center(cost).x / scale, -15 + 40 * (item.value ?? 0) / exhibit.max + 1.32 + cost.geometry.parameters.width / 2);
 		const box = new THREE.Box3().setFromObject(row);
 		assert.ok(box.min.y < 0 && box.max.y > 0);
 	}
