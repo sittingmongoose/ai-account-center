@@ -590,3 +590,84 @@ fn a_reading_from_a_t3_sign_in_on_another_computer_fills_its_home_row() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn an_unlimited_pool_is_not_a_home_meter_column() -> Result<(), String> {
+    let accounts = |unlimited: bool| {
+        json!([{
+            "id": "marked", "provider": "antigravity", "status": "ok",
+            "quotaMethod": "agy-usage", "windows": [
+                {"key": "gemini-5h", "label": "Gemini Models · 5-hour",
+                 "usedPercent": 21, "windowMinutes": 300, "unlimited": unlimited},
+                {"key": "gemini-weekly", "label": "Gemini Models · Weekly",
+                 "usedPercent": 32, "windowMinutes": 10080}
+            ]
+        }])
+    };
+    let hidden = agy_home_accounts(accounts(true))?;
+    assert_eq!(
+        hidden
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-weekly"]
+    );
+    assert_eq!(hidden.rows[0].cells.len(), 1);
+    assert_eq!(hidden.rows[0].cells[0].value_text, "32");
+    let shown = agy_home_accounts(accounts(false))?;
+    assert_eq!(
+        shown
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-5h", "gemini-weekly"]
+    );
+    assert_eq!(shown.rows[0].cells[0].value_text, "21");
+    Ok(())
+}
+
+#[test]
+fn only_a_pool_reading_decides_the_columns_beside_failed_and_signed_out_rows() -> Result<(), String>
+{
+    let row = |id: &str, status: &str, windows: Value| json!({"id": id, "provider": "antigravity", "status": status, "windows": windows});
+    let balance = || {
+        json!([{"key": "api_credits", "label": "API credits", "kind": "balance",
+            "remaining": 50, "limit": 50, "unit": "USD"}])
+    };
+    let keys = |section: &aac_api::home::SectionView| -> Vec<String> {
+        section.columns.iter().map(|c| c.key.clone()).collect()
+    };
+    let four = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
+    for status in ["error", "unavailable"] {
+        for windows in [json!([]), balance()] {
+            let section = agy_home_accounts(json!([row("a", status, windows)]))?;
+            assert_eq!(keys(&section), four, "{status}");
+            assert!(
+                section.rows[0]
+                    .cells
+                    .iter()
+                    .all(|cell| !cell.has_value && cell.na_text == "Unavailable"),
+                "{status}"
+            );
+        }
+    }
+    for status in ["no_quota", "needs_sign_in"] {
+        for windows in [json!([]), balance()] {
+            let section = agy_home_accounts(json!([row("a", status, windows)]))?;
+            assert!(section.columns.is_empty(), "{status}");
+        }
+    }
+    let mut live = row(
+        "live",
+        "ok",
+        json!([{"key": "agy-extra", "label": "Extra pool", "usedPercent": 21}]),
+    );
+    live["quotaMethod"] = json!("agy-usage");
+    let beside = agy_home_accounts(json!([live, row("failed", "unavailable", balance())]))?;
+    assert_eq!(keys(&beside), ["agy-extra"]);
+    assert_eq!(beside.rows[0].cells[0].value_text, "21");
+    assert_eq!(beside.rows[1].cells[0].na_text, "Unavailable");
+    Ok(())
+}

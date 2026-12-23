@@ -11,6 +11,8 @@ mod reading;
 pub mod recheck;
 mod selection;
 mod signin_state;
+#[cfg(all(test, target_os = "linux"))]
+mod tray_table;
 mod web_sessions;
 
 use super::coordinator::FailoverCoordinator;
