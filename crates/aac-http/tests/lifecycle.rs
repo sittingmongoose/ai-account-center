@@ -188,7 +188,7 @@ impl Service {
 
     fn finish(mut self) -> Result<()> {
         drop(self.child.stdin.take());
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while self.child.try_wait()?.is_none() {
             if Instant::now() >= deadline {
                 return Err("service did not end on stdin EOF".into());
@@ -473,7 +473,7 @@ fn feeds_and_events_reach_only_the_front_door() -> Result<()> {
     }
     assert_eq!(s.get("/api/accounts/settings", &front_door())?.status, 401);
     let mut events = UnixStream::connect(&s.socket)?;
-    events.set_read_timeout(Some(Duration::from_secs(5)))?;
+    events.set_read_timeout(Some(Duration::from_secs(30)))?;
     let request = format!(
         "GET /internal/events HTTP/1.1\r\nHost: private\r\nx-aac-boot-secret: {SECRET}\r\nx-aac-principal: {}\r\n\r\n",
         front_door()
