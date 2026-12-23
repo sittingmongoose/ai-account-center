@@ -245,6 +245,8 @@ test('A pixel and its depth lead back to the place in the scene, on both rendere
 const metalOf=glsl=>glsl
   .replace(/\b(out|inout) (\w+) (\w+)/g,'thread $2 &$3')
   .replace(/sampler2D depths/g,'Depths depths')
+  .replace(/sampler2D scene/g,'depth2d<float> scene')
+  .replace(/sampler2D carved/g,'texture2d<half> carved')
   .replace(/Pane pane/g,'constant FinishPane &pane')
   .replace(/\bvec([234])\b/g,'float$1').replace(/\bivec([234])\b/g,'int$1').replace(/\bbvec([234])\b/g,'bool$1')
   .replace(/\binversesqrt\b/g,'rsqrt')

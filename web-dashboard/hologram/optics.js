@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { encodeHighlights } from './highlight-codes.js';
 import { paneContact, paneContactTaps, paneShadow, panePlane } from './pane-shadows.js';
-import { dressed, dressing, measure, pattern } from './looks.js';
+import { dressed, dressing, glowing, measure, pattern } from './looks.js';
 
 const vertex = `
   varying vec2 point;
@@ -22,6 +22,10 @@ const prefilter = `
   uniform vec2 texel, divide;
   uniform mat4 topWorld, bottomWorld;
   uniform float softness, radius, veiled;
+#ifdef DRESSED
+  uniform vec3 looks[2];
+  ${glowing}
+#endif
   vec3 positionAt(vec2 p) {
     float d = texture2D(depths, p).x;
     mat4 frame = p.y < divide.x ? bottomWorld : topWorld;
@@ -126,6 +130,9 @@ const prefilter = `
     shade = clear * min(0.56, shade * 0.17);
     float peak = max(rgb.r, max(rgb.g, rgb.b));
     vec3 bloom = min(rgb, vec3(8.0)) * smoothstep(0.45,1.7,peak) * (0.4 + 0.6 * smoothstep(0.17,0.89, dot(rgb,vec3(0.24,0.68,0.08))));
+#ifdef DRESSED
+    bloom = dressGlow(looks[int(point.y < divide.x)], bloom);
+#endif
 #ifdef PANE_SHADOWS
     gl_FragColor = vec4(bloom, (1.0 - shade) * (1. - shadowStrength * paneShadow(point)));
 #else
@@ -230,6 +237,32 @@ const scatter = `
   }
 `;
 
+const costume = `
+  struct Pane { mat4 frame; mat3 facing; vec3 eye, look; float ground, recede, front, focal, stride; };
+  uniform Pane panes[2];
+  uniform sampler2D depths;
+  float nearness(Pane pane, float depth);
+  float nearAt(sampler2D depths, Pane pane, ivec2 pixel) { return nearness(pane,texelFetch(depths,pixel,0).x); }
+  vec4 blended(sampler2D carved, vec2 uv) { return texture(carved,uv); }
+  vec4 single(sampler2D carved, ivec2 pixel) { return texelFetch(carved,pixel,0); }
+  ivec2 sizeOf(sampler2D carved) { return textureSize(carved,0); }
+  ${dressing}
+  ivec4 rimOf(int side) {
+    ivec2 size = textureSize(depths,0);
+    return side == 1 ? ivec4(0,0,size.x-1,int(divide.x/texel.y+.5)-1) : ivec4(0,int(divide.y/texel.y+.5),size-1);
+  }
+`;
+
+const carving = `
+  varying vec2 point;
+  uniform vec2 divide, texel;
+  ${costume}
+  void main() {
+    int side = int(point.y < divide.x);
+    gl_FragColor = relief(depths,panes[side],point/texel,rimOf(side));
+  }
+`;
+
 const film = `
   varying vec2 point;
   uniform vec2 divide;
@@ -240,12 +273,8 @@ const film = `
   ${encodeHighlights}
   uniform vec2 texel;
 #ifdef DRESSED
-  struct Pane { mat4 frame; mat3 facing; vec3 eye, look; float ground, recede, front, focal, stride; };
-  uniform Pane panes[2];
-  uniform sampler2D depths;
-  float nearness(Pane pane, float depth);
-  float nearAt(sampler2D depths, Pane pane, ivec2 pixel) { return nearness(pane,texelFetch(depths,pixel,0).x); }
-  ${dressing}
+  uniform sampler2D carved;
+  ${costume}
 #endif
   vec4 restoreDetail(vec2 p) {
     vec2 center=floor(p/texel-.5)+.5;
@@ -305,9 +334,7 @@ const film = `
     vec3 direct = max(vec3(0.),src.rgb) * shade;
 #ifdef DRESSED
     int side = int(point.y < divide.x);
-    ivec2 size = textureSize(depths,0);
-    ivec4 rim = side == 1 ? ivec4(0,0,size.x-1,int(divide.x/texel.y+.5)-1) : ivec4(0,int(divide.y/texel.y+.5),size-1);
-    direct = dress(depths,panes[side],point/texel,rim,direct,src.a,smoothstep(.74,.95,broad.a),shade);
+    direct = dress(depths,carved,panes[side],point/texel,point,rimOf(side),direct,src.a,smoothstep(.74,.95,broad.a),shade);
     src.a = 1.;
 #endif
     if (dissolve>0. || defocus>0.) {
@@ -325,9 +352,6 @@ const film = `
       glare*=1.-level;
       src.a=mix(clamp(src.a,0.,1.),veil.a,level);
     }
-#ifdef DRESSED
-    glare = dressGlow(panes[side].look,glare);
-#endif
     vec3 rgb = direct + glare;
     float alpha = clamp(src.a + max(glare.r,max(glare.g,glare.b)) * 1.3,0.,1.);
     float weight = max(rgb.r,max(rgb.g,rgb.b));
@@ -373,6 +397,7 @@ export function optics(renderer) {
   const local = new THREE.WebGLRenderTarget(1, 1, hdr);
   const air = new THREE.WebGLRenderTarget(1, 1, hdr);
   const bloom = new THREE.WebGLRenderTarget(1, 1, hdr);
+  const carved = new THREE.WebGLRenderTarget(1, 1, hdr);
   const topWorld = new THREE.Matrix4();
   const bottomWorld = new THREE.Matrix4();
   const divide = new THREE.Vector2();
@@ -391,10 +416,10 @@ export function optics(renderer) {
       depthTest: false, depthWrite: false, blending: THREE.NoBlending,
     });
   }
-  const floorPlane = new THREE.Vector4(), wallPlane = new THREE.Vector4();
+  const floorPlane = new THREE.Vector4(), wallPlane = new THREE.Vector4(), panes = [pattern(), pattern()];
   const first = pass(prefilter, { image: negative.texture, depths: negative.depthTexture, texel, topWorld, bottomWorld, divide, softness: 1, radius: 1, veiled: 0,
     shadowDepth: null, shadowMatrix: new THREE.Matrix4(), shadowBias: new THREE.Vector2(), floorPlane, wallPlane, eye: new THREE.Vector3(),
-    contactShape: new THREE.Vector4(), glassFall: 0, shadowStrength: paneShadow.strength });
+    contactShape: new THREE.Vector4(), glassFall: 0, shadowStrength: paneShadow.strength, looks: panes.map(pane => pane.look) });
   const spread = pass(diffusion, { image: null, texel: new THREE.Vector2(), breadth: new THREE.Vector2(), reach: cubic });
   const gathered = pass(swell, { localLight: local.texture, airLight: air.texture, texel: new THREE.Vector2() });
   const grid = new THREE.Vector3();
@@ -402,17 +427,19 @@ export function optics(renderer) {
   const haze = new THREE.WebGLRenderTarget(1,1,hdr);
   const blurField = pass(soften,{image:null, outgoing:null, captured:false, grid, divide, oldDivide:new THREE.Vector2(), oldPixel:0, pixel:0, dissolve:0});
   const scatterField = pass(scatter,{image:frost.texture, grid});
-  const final = pass(film, { image: negative.texture, micro: micro.texture, bloomLight: bloom.texture,
+  const carver = pass(carving, { depths: negative.depthTexture, divide, texel, panes });
+  const final = pass(film, { image: negative.texture, micro: micro.texture, bloomLight: bloom.texture, carved: carved.texture,
     haze: haze.texture, grid, defocus:0, dissolve:0,
-    divide, texel, reconstruction: 0, intensity: 1, contrast: 1, limit: 0, depths: negative.depthTexture, panes: [pattern(), pattern()] });
+    divide, texel, reconstruction: 0, intensity: 1, contrast: 1, limit: 0, depths: negative.depthTexture, panes });
   function dress(wear, passes) {
     const worn = !!wear?.model && dressed(wear.look);
-    if (!!final.defines.DRESSED !== worn) {
-      if (worn) final.defines.DRESSED = 1;
-      else delete final.defines.DRESSED;
-      final.needsUpdate = true;
+    for (const shown of [first, final]) {
+      if (!!shown.defines.DRESSED === worn) continue;
+      if (worn) shown.defines.DRESSED = 1;
+      else delete shown.defines.DRESSED;
+      shown.needsUpdate = true;
     }
-    if (worn) for (const [i, pass] of passes.entries()) measure(final.uniforms.panes.value[i], wear, pass, negative.height);
+    if (worn) for (const [i, pass] of passes.entries()) measure(panes[i], wear, pass, negative.height);
     return worn;
   }
   function render(target, material) {
@@ -448,7 +475,7 @@ export function optics(renderer) {
         previous=negative;
         negative=exposure();
         first.uniforms.image.value=final.uniforms.image.value=negative.texture;
-        first.uniforms.depths.value=final.uniforms.depths.value=negative.depthTexture;
+        first.uniforms.depths.value=carver.uniforms.depths.value=final.uniforms.depths.value=negative.depthTexture;
         parameters.oldDivide.value.copy(divide);
         parameters.oldPixel.value=.5/previous.height;
       }
@@ -514,7 +541,8 @@ export function optics(renderer) {
       }
       first.uniforms.softness.value = pairs ? division * 0.76 : 0;
       first.uniforms.radius.value = 1 / (scale * scale * 42.25);
-      first.uniforms.veiled.value = Number(dress(wear, passes) || veiled);
+      const worn = dress(wear, passes);
+      first.uniforms.veiled.value = Number(worn || veiled);
       final.uniforms.intensity.value = brightness * .68;
       final.uniforms.contrast.value = pairs || shaded ? 1 : 0;
       final.uniforms.limit.value = limit;
@@ -532,6 +560,10 @@ export function optics(renderer) {
         render(frost,blurField);
         render(haze,scatterField);
       }
+      if (worn) {
+        carved.setSize(micro.width,micro.height);
+        render(carved, carver);
+      }
       render(micro, first);
       blur(micro, local, cubic);
       blur(local, air, tent);
@@ -546,7 +578,7 @@ export function optics(renderer) {
     },
     dispose() {
       previous?.dispose();
-      for (const resource of [first, spread, gathered, final, geometry, negative, micro, local, air, bloom, blurField, scatterField, frost, haze]) resource.dispose();
+      for (const resource of [first, spread, gathered, carver, final, geometry, negative, micro, local, air, bloom, carved, blurField, scatterField, frost, haze]) resource.dispose();
     },
   };
 }
