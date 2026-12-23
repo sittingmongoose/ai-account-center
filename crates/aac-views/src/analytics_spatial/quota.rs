@@ -2,7 +2,7 @@ use super::{Account, Ctx, Exhibit, HashSet, Item, MAX_EXHIBITS, Value, Zone, int
 use crate::analytics_accounts::{self, QuotaWindow};
 use crate::analytics_focus::{SeriesRef, focus_series};
 use crate::analytics_quota::{self, Sample};
-use crate::analytics_quota_view::{current, window_shape};
+use crate::analytics_quota_view::window_shape;
 use crate::analytics_time::{D, H};
 use crate::analytics_usage::provider_label;
 use crate::{analytics_view, js};
@@ -38,7 +38,6 @@ impl Focus<'_> {
         account: &Account,
         window: &QuotaWindow,
         name: &str,
-        ctx: &Ctx,
     ) -> Option<()> {
         let id = key(&format!("{}\0{}", account.id, window.key));
         let readings = analytics_quota::readings(
@@ -56,11 +55,14 @@ impl Focus<'_> {
             .map(|(p, _)| *p)
             .filter(|p| allowed(p.t))
             .collect();
-        let (used, cached, sampled) = current(account, window, ctx);
-        let mut shape = window_shape(window);
-        shape.used = used;
-        let projection =
-            analytics_quota::project(&shape, self.now, &history, self.zone, self.style);
+        let (used, cached, sampled) = (window.used, window.kept, window.sampled_at);
+        let projection = analytics_quota::project(
+            &window_shape(window),
+            self.now,
+            &history,
+            self.zone,
+            self.style,
+        );
         let mut add = |suffix: String, at: i64, value: Option<f64>, state, cached, note: &str| {
             let label = analytics_view::time_txt(self.zone, self.style, at)?;
             let text = percent(value);
@@ -199,7 +201,9 @@ pub(super) fn append(
     let mut quota = Exhibit::new("quota", "Quota used by account", "columns", "%");
     for account in accounts {
         let window = account.main();
-        let (used, cached, sampled) = window.map(|w| current(account, w, ctx)).unwrap_or_default();
+        let (used, cached, sampled) = window
+            .map(|w| (w.used, w.kept, w.sampled_at))
+            .unwrap_or_default();
         let name = format!("{} · {}", provider_label(&account.provider), account.email);
         let label = match window {
             Some(w) => format!("{name} · {}", w.short),
@@ -256,7 +260,7 @@ pub(super) fn append(
             for lane in lanes {
                 let peer = &accounts[lane.account];
                 let name = lane_name(lane, &mut names);
-                focus.lane(&mut exhibit, peer, &peer.windows[lane.window], &name, ctx)?;
+                focus.lane(&mut exhibit, peer, &peer.windows[lane.window], &name)?;
             }
             total += exhibit.items.len();
             if total > super::MAX_TOTAL {

@@ -51,33 +51,6 @@ pub fn window_shape(w: &QuotaWindow) -> Window {
     }
 }
 
-pub(crate) fn current(
-    account: &Account,
-    window: &QuotaWindow,
-    ctx: &Ctx,
-) -> (Option<f64>, bool, Option<i64>) {
-    let source = ctx
-        .dashboard
-        .and_then(|d| d["accounts"].as_array())
-        .and_then(|rows| rows.iter().find(|a| a["id"] == account.id))
-        .or(account.analytics.as_ref());
-    let status = source
-        .and_then(|a| a["status"].as_str())
-        .unwrap_or_default();
-    let window_status = window.raw["status"].as_str().unwrap_or_default();
-    let valid = !account.no_quota
-        && matches!(window_status, "" | "ok" | "cached")
-        && !matches!(status, "unavailable" | "error" | "needs_sign_in");
-    (
-        window.used.filter(|_| valid),
-        status == "cached" || window_status == "cached",
-        window.raw["sampledAt"]
-            .as_str()
-            .or_else(|| source.and_then(|s| s["sampledAt"].as_str()))
-            .and_then(|at| js::parse_date(at).ok().flatten()),
-    )
-}
-
 fn common_short(rows: &[Option<&QuotaWindow>]) -> String {
     let wins: Vec<&str> = rows
         .iter()
@@ -108,9 +81,7 @@ fn row_json(
 ) -> R<Value> {
     let now = ctx.now;
     let w = account.main();
-    let (used, cached, _) = w
-        .map(|window| current(account, window, ctx))
-        .unwrap_or_default();
+    let used = w.and_then(|w| w.used);
     let next = account
         .meters()
         .filter(|w| w.reset_at.is_some_and(|at| at > now))
@@ -118,11 +89,7 @@ fn row_json(
     let series = analytics_accounts::series(account.analytics.as_ref());
     let spark = analytics_spark::spark_runs(
         provider,
-        w.map(|window| Window {
-            used,
-            ..window_shape(window)
-        })
-        .as_ref(),
+        w.map(window_shape).as_ref(),
         &series,
         axis_t0,
         now,
@@ -174,7 +141,7 @@ fn row_json(
             spark.na
         },
     });
-    if cached && used.is_some() {
+    if used.is_some() && w.is_some_and(|w| w.kept) {
         row["cached"] = Value::Bool(true);
     }
     Ok(row)
@@ -266,6 +233,8 @@ mod tests {
                 fable: false,
                 scoped: false,
                 used: None,
+                kept: false,
+                sampled_at: None,
                 meter: true,
                 reset_at: None,
                 expires_at: None,
@@ -283,6 +252,8 @@ mod tests {
                 fable: false,
                 scoped: false,
                 used: None,
+                kept: false,
+                sampled_at: None,
                 meter: true,
                 reset_at: None,
                 expires_at: None,
@@ -300,6 +271,8 @@ mod tests {
                 fable: false,
                 scoped: false,
                 used: None,
+                kept: false,
+                sampled_at: None,
                 meter: true,
                 reset_at: None,
                 expires_at: None,
@@ -313,5 +286,63 @@ mod tests {
         let refs: Vec<Option<&QuotaWindow>> =
             vec![Some(&windows[0]), Some(&windows[1]), Some(&windows[2])];
         assert_eq!(common_short(&refs), "Weekly");
+    }
+
+    #[test]
+    fn analytics_shows_a_reading_exactly_when_home_does_and_marks_the_kept_ones() {
+        use crate::home::{self, windows};
+        let now = aac_num::ecma::parse_instant("2026-11-30T00:00:00Z").expect("clock");
+        let day = crate::analytics_time::D;
+        let zone = Zone::proven(now - 60 * day, now + 60 * day, &[[now - 60 * day, 0]])
+            .expect("a UTC window");
+        let style = intl::STYLES[0];
+        let page = home::Ctx {
+            fmt: js::Fmt::fed(Default::default(), style, zone.clone(), now),
+            computers: Vec::new(),
+            updated_at: None,
+            memo: None,
+            partial_quota_numbers: false,
+        };
+        let empty = HashSet::new();
+        let mut kept = 0;
+        for status in ["ok", "cached", "error", "unavailable"] {
+            for window in ["", "ok", "cached", "error", "unavailable"] {
+                for reset in ["2026-12-02T00:00:00Z", "2026-11-29T23:00:00Z"] {
+                    let mut account = json!({"id":"one", "provider":"claude", "status":status,
+                        "sampledAt":"2026-11-29T20:00:00Z",
+                        "windows":[{"key":"seven_day", "kind":"rate_limit",
+                            "windowMinutes":10080, "usedPercent":75, "resetAt":reset}]});
+                    if !window.is_empty() {
+                        account["windows"][0]["status"] = json!(window);
+                    }
+                    let shown = account.as_object().expect("account");
+                    let meters = windows::visible(Some("claude"), shown).expect("windows");
+                    let home =
+                        windows::meter_view(&page, shown, meters.first(), Default::default())
+                            .expect("Home meter");
+                    let dashboard = json!({"accounts":[account.clone()]});
+                    let ctx = Ctx {
+                        now,
+                        dashboard: Some(&dashboard),
+                        hidden: None,
+                        open: &empty,
+                        collapsed: &empty,
+                        focus_width: None,
+                        focus_height: None,
+                        compare: &empty,
+                    };
+                    let payload = json!({"accounts":[]});
+                    let quota = quota_view(&payload, &ctx, &zone, style).expect("quota");
+                    let row = &quota["groups"][0]["rows"][0];
+                    let case = format!("{status}/{window}/{reset}");
+                    assert_eq!(row["hasValue"], home.has_value, "{case}");
+                    assert_eq!(row["valueText"], home.value_text, "{case}");
+                    let old = status != "ok" || window == "cached";
+                    assert_eq!(row["cached"] == true, home.has_value && old, "{case}");
+                    kept += usize::from(home.has_value && old);
+                }
+            }
+        }
+        assert_eq!(kept, 10);
     }
 }

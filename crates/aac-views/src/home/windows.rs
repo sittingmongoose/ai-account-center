@@ -379,6 +379,26 @@ pub fn used_percent_map(m: &Map<String, Value>) -> Option<f64> {
     }
 }
 
+/// Whether the window's own read failed: its number describes nothing and is not shown.
+pub fn read_failed(w: &Win) -> bool {
+    w.get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| !matches!(status, "ok" | "cached"))
+}
+
+/// Whether the window's number is the last one kept from an earlier read, not one the account just answered with.
+pub fn kept_reading(account: Acc, w: &Win) -> bool {
+    is_str(w.get("status"), "cached") || !is_str(account.get("status"), "ok")
+}
+
+/// When the window was read: its own instant, else its account's.
+pub fn sampled_at(account: Acc, w: Option<&Win>) -> R<Option<i64>> {
+    Ok(match valid_date(w.and_then(|w| w.get("sampledAt")))? {
+        Some(at) => Some(at),
+        None => valid_date(account.get("sampledAt"))?,
+    })
+}
+
 fn reports_used_percent(w: &Win) -> bool {
     w.num("usedPercent").is_some_and(|used| used >= 0.0)
 }
@@ -591,11 +611,7 @@ pub fn pending_reset_at(account: Acc, w: &Win, now: i64) -> R<bool> {
     if reset > now {
         return Ok(false);
     }
-    let at = match valid_date(w.get("sampledAt"))? {
-        Some(t) => Some(t),
-        None => valid_date(account.get("sampledAt"))?,
-    };
-    Ok(at.is_none_or(|t| t < reset))
+    Ok(sampled_at(account, Some(w))?.is_none_or(|t| t < reset))
 }
 
 /// view-model.mjs `pendingReset`.
@@ -666,11 +682,7 @@ fn compact_amount(x: f64) -> R<String> {
 }
 
 fn sampled_text(cx: &Ctx, account: Acc, w: Option<&Win>) -> R<String> {
-    let at = match valid_date(w.and_then(|w| w.get("sampledAt")))? {
-        Some(t) => Some(t),
-        None => valid_date(account.get("sampledAt"))?,
-    };
-    Ok(match at {
+    Ok(match sampled_at(account, w)? {
         Some(t) => format!("{} · {}", cx.date_time(t)?, cx.relative_ms(t)),
         None => String::new(),
     })
@@ -714,7 +726,7 @@ impl Default for MeterOpts<'_> {
 pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R<MeterView> {
     let provider = str_field(account.get("provider"))?;
     let window_status = w.and_then(|w| w.get("status")).and_then(Value::as_str);
-    let failed = window_status.is_some_and(|status| !matches!(status, "ok" | "cached"));
+    let failed = w.is_some_and(read_failed);
     let pending = !failed && pending_reset(cx, account, w)?;
     let reported = w.and_then(used_percent);
     let value = if failed || pending {
@@ -926,11 +938,7 @@ pub fn cache_provenance(cx: &Ctx, account: Acc, w: &Win) -> R<String> {
     if !is_str(w.get("status"), "cached") {
         return Ok(String::new());
     }
-    let at = match valid_date(w.get("sampledAt"))? {
-        Some(t) => Some(t),
-        None => valid_date(account.get("sampledAt"))?,
-    };
-    Ok(match at {
+    Ok(match sampled_at(account, Some(w))? {
         Some(t) => format!("cached, sampled {}", cx.relative_ms(t)),
         None => "cached".into(),
     })

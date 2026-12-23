@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { analyticsFixture } from './analytics-fixture.mjs';
+import { analyticsSceneAsked } from '../rust-home-builder.mjs';
 
 const [listen = '18860', target = '18861'] = process.argv.slice(2);
 const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos/fixtures');
@@ -180,7 +181,7 @@ const server = http.createServer((req, res) => {
 				res.end();
 				return;
 			}
-			const answer = await rustHome.analytics(analytics(url), context);
+			const answer = await rustHome.analytics(analytics(url), context, analyticsSceneAsked(req.headers));
 			res.writeHead(answer ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store', ...(answer ? {} : { 'retry-after': '1' }) });
 			res.end(answer ? JSON.stringify(answer) : '{"error":"the fixture composer refused this answer","code":"analytics_view_unavailable"}');
 		})();

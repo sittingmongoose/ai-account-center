@@ -114,6 +114,10 @@ async fn load() -> Option<JsValue> {
 }
 
 fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
+    if let Some(feed) = feed {
+        feed.open_scene(true);
+        on_cleanup(move || feed.open_scene(false));
+    }
     let handle = StoredValue::new_local(None::<Renderer>);
     let ready = RwSignal::new(false);
     let active = move || {
@@ -163,10 +167,10 @@ fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
             instance,
             _action: action,
         }));
-        mode.loading.set(false);
         ready.set(true);
     });
 
+    let drawable = move || ready.get() && feed.is_none_or(|feed| feed.scene_drawn());
     let send = move |name: &str, args: &[JsValue]| {
         if active() {
             let instance = handle.with_value(|h| h.as_ref().map(|r| r.instance.clone()));
@@ -178,7 +182,7 @@ fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
         }
     };
     Effect::new(move |_| {
-        if ready.get() {
+        if drawable() {
             if let Some(feed) = feed {
                 feed.analytics.with(|json| {
                     if view::parse(json).is_some() || json.is_empty() {
@@ -220,7 +224,8 @@ fn attach(ctx: FrameCtx, mode: Mode, page: Page, feed: Option<Feed>) {
         }
     });
     Effect::new(move |_| {
-        if ready.get() && !mode.reading.get() {
+        if drawable() && !mode.reading.get() {
+            mode.loading.set(false);
             send("show", &[]);
         }
     });
