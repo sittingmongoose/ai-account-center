@@ -17,6 +17,7 @@ import { reflections } from './mirror.js';
 import { atlantic } from './atlantic.js';
 import { mariner } from './mariner.js';
 import { dayChart,hourGlass,hourPosition } from './hour-glass.js';
+import { legible,lettersOf } from './lettering.js';
 
 const fallback=defaultEye();
 const week=['Mo','Tu','We','Th','Fr','Sa','Su'];
@@ -30,8 +31,8 @@ function subtitles(kit,mode,field) {
   const up=new THREE.Vector3(0,1,0);
   const viewUp=new THREE.Vector3();
   const readingSeat=new THREE.Vector3();
-  function text(word,w,h,x,y,z,rows=1,col) {
-    const height=rows>1?h*1.6:h;
+  function text(word,w,h,x,y,z,room,rows=1,col) {
+    const height=rows>1?h*1.6:h, letters=lettersOf(word,w,height,.84,mode==='dial' ? 'plate' : 'readout');
     const mesh=kit.label(word,w,height,{color:'#f5fdff',background:mode==='dial'?'rgba(5,17,26,.7)':undefined,weight:710,size:.84,shadow:true,readout:true,fit:true});
     mesh.userData.light=true;
     if ((mode==='dial'||mode==='day') && col!=null) {
@@ -53,10 +54,10 @@ function subtitles(kit,mode,field) {
     mesh.renderOrder=18;
     if(mesh.material) mesh.material.depthTest=false;
     kit.root.add(mesh);
-    frames.push({mesh,anchor:mesh.position.clone(),h});
+    frames.push({mesh,anchor:mesh.position.clone(),h,letters,room});
   }
   if(mode==='map'||mode==='city') {
-    week.forEach((word,i)=>text(word,3.94,2.48,-33.1,.9,hourPosition(mode,0,i)[1]));
+    week.forEach((word,i)=>text(word,3.94,2.48,-33.1,.9,hourPosition(mode,0,i)[1],1/.84));
   }
   for (let i=0;i<4;i++) {
     const col=i*6;
@@ -69,7 +70,7 @@ function subtitles(kit,mode,field) {
     const aspect=dial ? [2.52,2.4,3.51,2.4][i] : 3.51;
     const lines=word.split('\n');
     const width=dial ? aspect : Math.max(aspect,...lines.map(line=>line.length*.48));
-    text(word,height*width,height,...anchor,lines.length,col);
+    text(word,height*width,height,...anchor,Infinity,lines.length,col);
   }
   kit.prepareView(eye=>{
     viewUp.setFromMatrixColumn(orientation.lookAt(eye,center,up),1);
@@ -78,11 +79,11 @@ function subtitles(kit,mode,field) {
     if(day) {
       kit.root.worldToLocal(readingSeat.copy(c.seat??fallback));
     }
-    for(const {mesh,anchor,h} of frames) {
+    for(const {mesh,anchor,h,letters,room} of frames) {
       const scale=kit.phase.folded && mode==='dial' ? 1.27 : 1;
       mesh.position.copy(anchor);
       if(day) mesh.position.z=row.markerDepth(readingSeat,anchor.y);
-      mesh.scale.setScalar(kit.period?.(mesh.position,viewUp,h)??scale);
+      mesh.scale.setScalar(kit.period?.(mesh.position,viewUp,h)??Math.max(scale,Math.min(room,legible(kit,mesh.position,letters))));
       if (mesh.material) mesh.material.opacity=kit.phase.captions??1;
       if (!faceWindow(kit,mesh)) mesh.quaternion.setFromRotationMatrix(orientation.lookAt(eye,mesh.position,viewUp));
     }

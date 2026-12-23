@@ -34,7 +34,7 @@ const advances = [[/[MW]/u, 1.01], [/[mw@]/u, .9], [/[\p{Lu}%]/u, .72], [/[iljtf
 const advance = letter => advances.find(([kind]) => kind.test(letter))?.[1] ?? .6;
 const inkWidth = row => Array.from(row).reduce((sum, letter) => sum + advance(letter), 0);
 const widestRow = words => Math.max(advance(''), ...words.split('\n').map(inkWidth));
-const margins = { bare: 4 / 144, shadow: 12 / 144, plate: .44 }, underline = .85;
+const margins = { bare: 4 / 144, shadow: 12 / 144, readout: 22 / 144, plate: .44 }, underline = .85;
 export function lettersOf(words, width, height, size, look = 'bare', secondary = '') {
   const row = height / (rowsOf(words) + (secondary ? 1 : 0)), fits = line => (width - margins[look] * row) / widestRow(line);
   return Math.min(size * row, fits(words), secondary ? Math.min(underline * row, fits(secondary)) : Infinity);

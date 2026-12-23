@@ -4,6 +4,7 @@ import { catalogue } from '../hologram/catalog.js';
 import { rowsOf, shortNames, wrapped } from '../hologram/worlds/lettering.js';
 import { towerNames } from '../hologram/worlds/skyline.js';
 import { crowd, homeOf } from './fixtures/account-crowd.mjs';
+import { exhibit } from './browser/optics/samples.js';
 import { assertReadable, phonePositions, printed, proportionalInk, windows } from './fixtures/hologram-letters.mjs';
 
 const usage = catalogue('home', homeOf(crowd)).filter(chart => chart.kind === 'columns');
@@ -35,12 +36,15 @@ const interval = (id, at, series, text, value) => ({ id, at, end: at + 1, value,
 const trend = { id: 'trend', kind: 'ribbon', unit: 'USD', max: 100, items: [...Array(12).keys()].flatMap(at => [
   interval(`claude-${at}`, at, 'Claude · studio.main.box', '$1,245.38', 20 + 6 * at), interval(`codex-${at}`, at, 'Codex · north.office', '$98.31', 70 - 5 * at),
 ]) };
+const hours = heatView => ({ ...exhibit('heat'), heatView, items: exhibit('heat').items.map(item => ({ ...item, text: '$1,245.38', state: 'partial' })) });
 
 const worlds = {
   'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1]],
   farm: nearby,
   'row of lanterns': [totals, sessions, resets, pair],
   Alps: [[trend, 0], [trend, 11], [trend, 22]],
+  'lighthouse dial': [[hours('dial'), 0], [hours('dial'), 80]],
+  'lighthouse day': [[hours('day'), 80]],
 };
 
 for (const [world, charts] of Object.entries(worlds)) for (const [position, glass] of Object.entries({ ...phonePositions, ...windows })) {
