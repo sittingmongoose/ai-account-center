@@ -762,7 +762,6 @@ if [ -f "$here/unconfirmed" ]; then
   result "$(job failed '{"code":"still_running","message":"fixture"}')"
   exit
 fi
-sleep 1
 printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"cancelled","reason":null,"detail":"fixture","retry":{"kind":"never"},"at":null}}\n' "$id"
 exit 1
 "#;

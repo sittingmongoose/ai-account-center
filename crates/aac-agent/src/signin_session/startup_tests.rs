@@ -1,3 +1,4 @@
+#![cfg(test)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use crate::signin_session::process::{Command, ProcessEvent, spawn};
 use std::collections::BTreeMap;
