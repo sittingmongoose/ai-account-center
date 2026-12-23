@@ -3,7 +3,7 @@ import { clamp, nativeBridge } from './pose.js';
 
 const hingeMeasures = ['angle', 'hinge', 'heightMm'];
 const ringsReachMm = 63.42;
-const lensSide = { 90: 'below', 270: 'above', [-90]: 'above' };
+const lensSide = { 'landscape-primary': 'below', 'landscape-secondary': 'above' };
 const sliders = ['angle', 'hinge', 'stripMm', 'widthMm', 'heightMm', 'cameraMm', 'trim', 'rangeScale', 'eyeX', 'eyeY', 'eyeZ'];
 const fromScreen = () => ({
   width: window.innerWidth, height: window.innerHeight,
@@ -94,7 +94,7 @@ export function calibrate({ dialog, ui, choose }, signal, invalidate, recenter, 
     config.halfBendMm = folded && config.auto && native?.metal === 1 && native.halfBendMm > 0 && native.halfBendMm <= 4
       ? native.halfBendMm : 0;
     dialog.dataset.mode = config.mode;
-    dialog.dataset.lens = nativeAngle >= 90 && screenSize.width > screenSize.height && lensSide[screenSize.angle] || '';
+    dialog.dataset.lens = nativeAngle >= 90 && lensSide[screen.orientation?.type] || '';
     dialog.style.setProperty('--hx-hinge', config.hinge * 100 + '%');
     dialog.style.setProperty('--hx-strip', config.stripMm / config.heightMm * 100 + '%');
     dialog.style.setProperty('--hx-rings', (config.hinge + ringsReachMm / config.heightMm) * 100 + '%');

@@ -158,18 +158,18 @@ test('the chosen grid reaches the scene in every position and in a browser, the 
 });
 
 for (const [place, options, side] of [
-  ['an open phone turned left', { size: sideways, hinge: 180, turn: 90 }, 'below'],
-  ['an open phone turned right', { size: sideways, hinge: 180, turn: 270 }, 'above'],
-  ['an open phone turned right in an older browser', { size: sideways, hinge: 180, turn: -90 }, 'above'],
-  ['an open phone held upright', { size: upright, hinge: 180, turn: 0 }, ''],
-  ['a closed phone on its side', { size: { width: 678, height: 466 }, hinge: 0, turn: 90 }, ''],
-  ['a phone without a hinge on its side', { size: { width: 874, height: 402 }, turn: 90 }, ''],
-  ['a browser', { size: { width: 1440, height: 900 }, app: false, turn: 90 }, ''],
+  ['an open phone turned left', { size: sideways, hinge: 180, lying: 'landscape-primary' }, 'below'],
+  ['an open phone turned right', { size: sideways, hinge: 180, lying: 'landscape-secondary' }, 'above'],
+  ['an open phone that does not say how it lies', { size: sideways, hinge: 180, lying: null }, ''],
+  ['an open phone held upright', { size: upright, hinge: 180 }, ''],
+  ['a closed phone on its side', { size: { width: 678, height: 466 }, hinge: 0, lying: 'landscape-primary' }, ''],
+  ['a phone without a hinge on its side', { size: { width: 874, height: 402 }, lying: 'landscape-primary' }, ''],
+  ['a browser', { size: { width: 1440, height: 900 }, app: false, lying: 'landscape-primary' }, ''],
 ]) test(`${place} ${side ? `keeps the lens ${side} the scene free` : 'has no lens in the scene'}`, t => assert.equal(measures(t, options).dialog.dataset.lens, side));
 
 test('the free place for the lens follows a half turn that keeps the size of the page', t => {
-  const { dialog, calibration } = measures(t, { size: sideways, hinge: 180, turn: 90 });
-  screen.orientation.angle = 270;
+  const { dialog, calibration } = measures(t, { size: sideways, hinge: 180, lying: 'landscape-primary' });
+  screen.orientation = { angle: screen.orientation.angle + 180, type: 'landscape-secondary' };
   calibration.sizeChanged();
   assert.equal(dialog.dataset.lens, 'above');
 });

@@ -115,7 +115,7 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
 export function createMotion(changed, message, gesture = () => {}) {
   let session, tracker, calibration, centered = false;
   const filter = eyeFilter();
-  let observer, inferenceMs, waiting = null;
+  let observer, inferenceMs, faceSeen, waiting = null;
 
   function configure(config) {
     calibration = config;
@@ -126,7 +126,7 @@ export function createMotion(changed, message, gesture = () => {}) {
   function notice(reading, now) {
     const follows = reading.fresh ?? reading.valid;
     waiting = tracker?.due && !follows ? waiting ?? now : null;
-    if (waiting === null) return reading.valid || reading.age == null ? null : 'Looking for a face';
+    if (waiting === null) return faceSeen && reading.age != null && !reading.valid ? 'Looking for a face' : null;
     return now - waiting < patienceMs ? null : 'Tracking is too slow to follow you. Try manual view.';
   }
 
@@ -155,6 +155,7 @@ export function createMotion(changed, message, gesture = () => {}) {
       onPose(sample) {
         if (token !== session) return;
         const now = performance.now();
+        faceSeen = sample.valid;
         if (observer) {
           observer.receive(sample, now, calibration);
           inferenceMs = sample.inferenceMs;

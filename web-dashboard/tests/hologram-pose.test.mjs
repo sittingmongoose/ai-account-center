@@ -33,7 +33,8 @@ function bridge(t) {
     window.dispatchEvent(Object.assign(new Event('aac-native-pose'), { detail }));
   }
   const sample = (delta = 60) => motion.sample(clock, delta, config);
-  return { emit, sample, motion, messages, config, statuses, gestures, advance(ms) { clock += ms; } };
+  const text = () => sample().notice ?? statuses.at(-1);
+  return { emit, sample, text, motion, messages, config, statuses, gestures, advance(ms) { clock += ms; } };
 }
 
 test('hand controls and their errors preserve a stationary tracked eye and fence obsolete hand replies', t => {
@@ -160,6 +161,35 @@ test('a lost face guides the folded lens back to the seat without opening advice
   r.motion.recenter();
   r.emit({});
   assert.match(r.statuses.at(-1),/^Following your head$/);
+});
+
+test('the advice for a lost face stays over the view until the face is back', t => {
+  const r = bridge(t);
+  r.config.angle = 131;
+  r.emit({});
+  const shown = [r.text()];
+  for (let picture = 0; picture < 12; picture++) {
+    r.advance(50);
+    r.emit({ valid: false });
+    shown.push(r.text(), r.text());
+  }
+  r.emit({});
+  shown.push(r.text());
+  assert.deepEqual(shown.filter((text, i) => text !== shown[i - 1]),
+    ['Following your head', 'Looking for a face', 'Look toward the upper camera', 'Following your head']);
+});
+
+test('a phone whose poses stop arriving is not said to follow the head', t => {
+  const r = bridge(t);
+  r.emit({});
+  r.advance(400);
+  assert.equal(r.text(), 'Following your head');
+  r.advance(30);
+  assert.equal(r.text(), 'Looking for a face');
+  r.motion.recenter();
+  assert.equal(r.text(), 'Finding the middle');
+  r.emit({});
+  assert.equal(r.text(), 'Following your head');
 });
 
 test('late poses cannot undo native recentering or restart a stopped session', t => {
