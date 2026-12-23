@@ -71,6 +71,8 @@ browser with WebGL 2, and nothing of it loads before the first opening. That ope
 5 MB for the scenes. The browser then fetches the music and the face detector in the background, about
 28 MB more, and keeps everything, so the view and its sound also work without a connection. With the
 browser's data saver on, it fetches only what you use. An update downloads only the files that changed.
+Offline, a scene may only have the numbers of another provider choice; its status
+line then names that choice, such as **data for All providers**.
 
 - **Charts and readings.** Swipe up or down for another chart and tap an object for its reading, or
   use the arrow buttons. Every scene writes **Cached** before a reading saved earlier and **Partial**

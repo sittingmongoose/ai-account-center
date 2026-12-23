@@ -1210,7 +1210,16 @@ fn scene_answer(key: &str, as_of: f64, snapshot: &str) -> Value {
     answer
 }
 
+fn for_codex(mut answer: Value) -> Value {
+    answer["view"]["state"]["prov"] = json!("codex");
+    answer["view"]["usage"]["picker"]["label"] = json!("Codex");
+    answer
+}
+
 impl World {
+    fn note(&self) -> Value {
+        self.last("analytics-fresh").unwrap()["note"].clone()
+    }
     fn kept_scene(&self) -> Value {
         let kept: Value = serde_json::from_str(&self.load_kept()).unwrap();
         let entry = &kept["views"]["7d"];
@@ -1465,6 +1474,59 @@ fn a_scene_opened_offline_draws_its_last_numbers_and_gives_the_page_back() {
     c.scene(false);
     assert_eq!(w.last("analytics").unwrap()["rows"], json!(["later"]));
     c.stop();
+}
+
+#[test]
+fn a_scene_drawn_from_another_selection_says_which_one_it_is() {
+    for (offline, page, note) in [
+        (
+            true,
+            "codex",
+            "Offline · data for All providers from 1m ago",
+        ),
+        (
+            false,
+            "codex",
+            "Updating · data for All providers from 1m ago",
+        ),
+        (true, "all", "Offline · data from 1m ago"),
+        (false, "all", "Updating · data from 1m ago"),
+    ] {
+        let (w, c) = saved_scene_then_a_plain_answer();
+        let on_page = |rows: &str| {
+            let plain = answer("7d", w.now.get(), &[rows]);
+            if page == "codex" {
+                for_codex(plain)
+            } else {
+                plain
+            }
+        };
+        c.act("analytics-provider", page, None);
+        c.act("analytics-split", "true", None);
+        w.settle();
+        w.answer_nth(VIEW, w.asked().len() - 1, ok(on_page("page")));
+        assert_eq!(w.note(), "", "{page}");
+        if offline {
+            w.offline();
+        }
+        c.scene(true);
+        w.run(SCENE_WAIT_MS);
+        assert_eq!(w.drawn(), Some(json!(true)));
+        assert_eq!(w.snapshot(), "kept", "the saved charts stay");
+        assert_eq!(w.note(), note);
+        if !offline {
+            let mut own = on_page("scene");
+            own["view"]["spatial"] = json!({"version": 1, "snapshot": "own", "exhibits": []});
+            w.answer_nth(VIEW, w.asked().len() - 1, ok(own));
+            assert_eq!(w.snapshot(), "own");
+            assert_eq!(w.note(), "");
+        }
+        c.scene(false);
+        let rows = if offline { "page" } else { "scene" };
+        assert_eq!(w.last("analytics").unwrap()["rows"], json!([rows]));
+        assert!(!w.note().as_str().unwrap().contains("All providers"));
+        c.stop();
+    }
 }
 
 #[test]

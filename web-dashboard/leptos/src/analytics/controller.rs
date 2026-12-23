@@ -121,6 +121,10 @@ fn draws_scene(answer: &Value) -> bool {
     answer["view"].get("spatial").is_some()
 }
 
+fn selection_of(answer: &Value) -> Option<&str> {
+    answer["view"]["state"]["prov"].as_str()
+}
+
 fn holds_scene(entry: &Value) -> bool {
     draws_scene(entry) || entry.get(SCENE_COPY).is_some_and(draws_scene)
 }
@@ -558,9 +562,17 @@ impl Analytics {
             if s.stopped {
                 return;
             }
+            let other_selection = selection_of(answer)
+                .filter(|selection| *selection != s.page.prov)
+                .map(|id| {
+                    answer["view"]["usage"]["picker"]["label"]
+                        .as_str()
+                        .unwrap_or(id)
+                });
             fresh(&FreshInputs {
                 answer,
                 now: self.now(),
+                other_selection,
                 restored: s.restored,
                 fetching: s.out != Out::Nothing,
                 range_read: s.range_read,
