@@ -114,6 +114,18 @@ for (const [position, glass] of Object.entries(phonePositions).filter(([, [confi
   });
 }
 
+for (const [position, glass] of Object.entries(windows)) {
+  test(`turned in the ${position}, no rock stands in front of a date or total of the canyon`, t => {
+    proportionalInk(t);
+    const look = printed(t, calendars[0][0], glass, calendars[0][1]);
+    for (const turn of [-75, -60, -45, -30, 0, 30, 45, 60, 75]) {
+      const signs = look({ turn, behind: 'Navajo sandstone' });
+      assert.equal(signs.length, 9);
+      for (const { text, hidden } of signs.flatMap(({ lines }) => lines)) assert.ok(!hidden, `turned ${turn}: a rock stands in front of "${text}"`);
+    }
+  });
+}
+
 const models = ['workshop-pro-88', 'account-5-pro', 'studio-41-max', 'north-3-pro-preview', 'north-3.1-pro-preview-ui', 'studio-5-mini', 'workshop-lite-4', 'harbor-small2', 'harbor-k2-thinking-2', 'account-5.2-high', 'workshop-4-6', 'north-3-flash'];
 const spend = ['$12,745.95', '$9,310.44', '$7,204.18', '$4,981.07', '$3,146.52', '$1,704.33', '$786.41', '$262.09', '$52.48', '$22.95', '$9.44', '$0.42'];
 const fleet = (priced, [reading] = exhibit('beams').items) => ({ ...exhibit('beams'), items: models.map((label, i) => i < priced
