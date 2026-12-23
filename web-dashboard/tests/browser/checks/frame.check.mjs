@@ -266,6 +266,35 @@ export const tests = {
 		}
 	},
 
+	async 'frame: open upright, the clock and signal stand on dark glass and no word reaches them'(t) {
+		const f = FORMATS.find((format) => format.chrome === 'band');
+		const iosShadeFromTheRight = 130;
+		const openUpright = () => t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, colorScheme: 'light', serviceWorkers: 'block' });
+		await t.step('the pages', async () => {
+			await openUpright();
+			await t.app.signIn();
+			for (const page of ['home', 'status', 'accounts']) {
+				await openFrame(t, page, f.safe);
+				const words = await t.page.evaluate(() => {
+					const info = document.querySelector('.band-info');
+					return innerWidth - info.getBoundingClientRect().right + parseFloat(getComputedStyle(info).paddingRight);
+				});
+				await t.check(`${page}: the words of the band end before the glass of the clock`, words > iosShadeFromTheRight, `they may reach ${words} px from the right edge, iOS uses ${iosShadeFromTheRight} px`);
+			}
+		});
+		await t.step('the sign-in page', async () => {
+			await openUpright();
+			await t.app.open(t, { signIn: false, query: `safe=${f.safe}` });
+			await t.until('the page took the open upright layout', (chrome) => document.documentElement.dataset.chrome === chrome, f.chrome, { timeout: 10000, hard: true });
+			const row = await t.pixels({ x: 0, y: 47, width: f.width, height: 1 }, { scroll: false });
+			const dark = (x) => row.data[x * 4] + row.data[x * 4 + 1] + row.data[x * 4 + 2] < 150;
+			let start = f.width;
+			while (start > 0 && dark(start - 1)) start--;
+			await t.check('the page beside the corner is light', start > 0 && !dark(20), `dark from x ${start}`);
+			await t.check('the dark corner holds all the glass of the clock', f.width - start > iosShadeFromTheRight, `it starts ${f.width - start} px from the right edge, iOS uses ${iosShadeFromTheRight} px`);
+		});
+	},
+
 	async 'frame: / serves the frame, and every classic address and a stored classic choice land on it'(t) {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
