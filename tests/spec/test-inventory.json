@@ -5908,6 +5908,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-long-show.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-mac-webcam.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -6058,12 +6064,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/hologram-near.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/hologram-occlusion.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -6077,6 +6077,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-opal.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-optics-kit.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -6369,6 +6375,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-selection.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-shader-archive.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

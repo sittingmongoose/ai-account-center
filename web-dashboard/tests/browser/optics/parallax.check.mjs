@@ -1,7 +1,9 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { askedBy } from './asked.mjs';
 
 const scenes = ['skyline', 'columns', 'ribbon', 'ring', 'stack', 'deck', 'beams', 'heat'];
+const asked = askedBy('scenes', scenes, 'all');
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const build = "import { bundle } from './scripts/bundle-hologram.mjs';process.stdout.write(await bundle('web-dashboard/hologram','../tests/browser/optics/parallax.js'));";
 let script;
@@ -291,7 +293,7 @@ for (const tabletop of [false, true]) for (const kind of scenes) {
     const view = inspect ? 'closeup' : 'overview';
     const display = tabletop ? 'Laptop tabletop' : 'Desktop calibrated';
     tests[display + ' head-tracked optics in ' + kind + ' ' + view] = async t => {
-      if (t.args.scenes && t.args.scenes !== 'all' && !String(t.args.scenes).split(',').includes(kind)) return;
+      if (!await asked(t, kind)) return;
       await open(t);
       try {
         const share = tabletop || String(t.args.laptop) === '1' ? macShare : undefined;

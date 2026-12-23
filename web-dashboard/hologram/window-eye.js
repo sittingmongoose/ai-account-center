@@ -25,7 +25,7 @@ const rejoinTimes = [90,240];
 const rejoinPerHold = 1.5;
 const missedCadences = 2.25;
 const turning = .25;
-const pathPace = .1;
+export const pathPace = .1;
 const fastestTurn = .007;
 
 function departure(point, prior, before) {
