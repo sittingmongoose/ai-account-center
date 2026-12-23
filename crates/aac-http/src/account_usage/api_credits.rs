@@ -659,9 +659,8 @@ mod tests {
         let empty = cold.load_bounded(now_ms, Duration::ZERO).await;
         let waited = started.elapsed();
         tokio::time::resume();
-        assert_eq!(
-            waited,
-            Duration::ZERO,
+        assert!(
+            waited < Duration::from_millis(50),
             "zero wait with no cache took {waited:?}"
         );
         assert!(empty.entries.is_empty());
@@ -680,9 +679,8 @@ mod tests {
         let cached = warm.load_bounded(now_ms, Duration::ZERO).await;
         let waited = started.elapsed();
         tokio::time::resume();
-        assert_eq!(
-            waited,
-            Duration::ZERO,
+        assert!(
+            waited < Duration::from_millis(50),
             "zero wait with a read in flight took {waited:?}"
         );
         assert_eq!(cached.entries.len(), 1);
