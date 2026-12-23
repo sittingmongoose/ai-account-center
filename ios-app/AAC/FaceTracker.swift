@@ -16,7 +16,7 @@ extension DuoGlass {
 }
 
 @MainActor
-final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
+final class FaceTracker: NSObject, @MainActor ARSessionDelegate {
     private let session = ARSession()
     private weak var view: UIView?
     private let collectDiagnostics: Bool

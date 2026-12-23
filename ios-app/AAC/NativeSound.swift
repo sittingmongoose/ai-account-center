@@ -19,7 +19,7 @@ private struct DuoReel: Decodable, Sendable {
     let clips: [[Int]]
 }
 
-private final class DuoSamples: @unchecked Sendable {
+private final class DuoSamples {
     let pcm: AVAudioPCMBuffer
     let delay: Int
     let verificationMS: Double
@@ -67,13 +67,13 @@ private final class DuoSamples: @unchecked Sendable {
 private actor DuoDecoder {
     static let shared = DuoDecoder()
 
-    func read(_ reel: DuoReel) throws -> DuoSamples {
+    func read(_ reel: DuoReel) throws -> sending DuoSamples {
         try Task.checkCancellation()
         return try autoreleasepool { try DuoSamples(reel) }
     }
 }
 
-private final class DuoOutput: @unchecked Sendable {
+private final class DuoOutput {
     let mixer: OpaquePointer
     @MainActor private(set) var buffers = [Int: DuoSamples]()
 
