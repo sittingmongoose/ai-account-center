@@ -1175,9 +1175,10 @@ struct FinishChecks {
             })
             let paint = color(side, side, Array(repeating: Pixel(0.1, 0.3, 0.6, 1), count: size))
             let plainLook = SIMD3<Float>.zero, looks: [SIMD3<Float>] = [SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)]
-            func shot(_ regions: [Region], _ wear: [SIMD3<Float>]?) throws -> [Pixel] {
+            func shot(_ regions: [Region], _ wear: [SIMD3<Float>]?, of scene: (any MTLTexture, any MTLTexture)? = nil,
+                      effects: Bool = false) throws -> [Pixel] {
                 begin()
-                try render(paint, box, target, regions, cinematic: true, effects: false,
+                try render(scene?.0 ?? paint, scene?.1 ?? box, target, regions, cinematic: true, effects: effects,
                            costumes: wear.map { zip($0, regions).map(costume) })
                 submit()
                 return read(target)
@@ -1203,6 +1204,23 @@ struct FinishChecks {
             }
             let rim = metal[48 * side + 32], face = metal[48 * side + 40]
             precondition(rim.y > face.y * 1.15, "The outline of the box is missing: \(rim) against \(face)")
+            let dusk = (color(side, side, Array(repeating: Pixel(1, 0.4, 0.1, 1), count: size)),
+                        depth(side, side, Array(repeating: 1, count: size)))
+            let sky = try shot(full, [looks[1]], of: dusk)
+            precondition(apart(sky[4 * side + 48], sky[91 * side + 48]) < 0.004, "The sky below eye level is another metal than above")
+            let lamp = (color(side, side, (0..<size).map { i in
+                (44..<52).contains(i % side) && (44..<52).contains(i / side) ? Pixel(6, 0.4, 0.1, 1) : Pixel(0.01, 0.01, 0.01, 1)
+            }), depth(side, side, Array(repeating: buffered(10), count: size)))
+            let shine = try ([plainLook] + looks).map { try shot(full, [$0], of: lamp, effects: true)[48 * side + 56] }
+            precondition(shine[0].y < 0.35 * shine[0].x && shine[2].y > 0.4 * shine[2].x && shine[3].z > 1.5 * shine[3].x,
+                         "The light around a lamp keeps its own colour: \(shine)")
+            let ridge = (paint, depth(side, side, (0..<size).map { i in
+                let across = (Float(i % side) + 0.5) / Float(side) - 0.5
+                return buffered(10 / (1 - 0.3 * abs(across)))
+            }))
+            let roof = try shot(full, [looks[0]], of: ridge)[(48 * side)..<(49 * side)].map { Float($0.y) }
+            let slopes = abs(roof[84] - roof[12]), steepest = zip(roof, roof.dropFirst()).map { abs($0 - $1) }.max()!
+            precondition(slopes > 0.05 && steepest < 0.2 * slopes, "A gentle ridge shows as a hard line: \(steepest) of \(slopes)")
             let panes = [Region(0, 48, 96, 48), Region(48, 48, 96, 48)]
             let halves = try shot(panes, nil), upper = try shot(panes, [looks[1], plainLook]), lower = try shot(panes, [plainLook, looks[1]])
             for i in 0..<size {
@@ -1216,7 +1234,8 @@ struct FinishChecks {
                 return (try? words.withUnsafeBufferPointer { try MetalFinish.costumes($0) }) != nil
             }
             precondition(accepted(1) && accepted(2) && !accepted(3) && !accepted(0), "A look reaches past its tile")
-            print("A look dresses each pane on its own, draws the outline of a solid and shows no border between its groups")
+            print("A look dresses each pane on its own, colours the light around a lamp, draws the outline of a solid, rounds a gentle ridge,",
+                  "keeps the sky in one metal and shows no border between its groups")
         }
         print(device.name, "Metal finish GPU checks passed")
 
