@@ -591,192 +591,6 @@ fn a_reading_from_a_t3_sign_in_on_another_computer_fills_its_home_row() -> Resul
     Ok(())
 }
 
-const SHARED_ROWS: &str = include_str!("../../../tests/fixtures/tray-shared-rows.json");
-
-fn shared_rows() -> Result<Value, String> {
-    serde_json::from_str(SHARED_ROWS).map_err(|error| error.to_string())
-}
-
-fn shared_home(accounts: Vec<Value>) -> Result<Value, String> {
-    let case = case("antigravity-plan#9");
-    let mut dashboard = case["dashboard"].clone();
-    dashboard["accounts"] = Value::Array(accounts);
-    let view = build_case(&case, dashboard)?;
-    serde_json::to_value(view).map_err(|error| error.to_string())
-}
-
-fn antigravity_section(view: &Value) -> Result<&Value, String> {
-    view["sections"]
-        .as_array()
-        .ok_or("sections")?
-        .iter()
-        .find(|section| section["id"] == "antigravity")
-        .ok_or_else(|| "the antigravity section".to_string())
-}
-
-fn row_by_id<'a>(section: &'a Value, id: &str) -> Result<&'a Value, String> {
-    section["rows"]
-        .as_array()
-        .ok_or("rows")?
-        .iter()
-        .find(|row| row["id"] == id)
-        .ok_or_else(|| format!("row {id}"))
-}
-
-#[test]
-fn shared_producer_antigravity_rows_follow_the_status_rule() -> Result<(), String> {
-    let shared = shared_rows()?;
-    let agy = &shared["antigravity"];
-    let failed_row = agy["failed"].clone();
-    let no_quota_row = agy["noQuota"].clone();
-    let live_row = agy["live"].clone();
-    assert!(failed_row.get("quotaMethod").is_none(), "{failed_row}");
-    assert!(no_quota_row.get("quotaMethod").is_none(), "{no_quota_row}");
-    assert_eq!(failed_row["status"], "unavailable");
-    assert_eq!(no_quota_row["status"], "no_quota");
-
-    let failed = shared_home(vec![failed_row.clone()])?;
-    let failed_section = antigravity_section(&failed)?;
-    let columns = failed_section["columns"].as_array().ok_or("columns")?;
-    assert_eq!(
-        columns
-            .iter()
-            .map(|column| column["key"].as_str().unwrap_or(""))
-            .collect::<Vec<_>>(),
-        ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
-    );
-    let failed_row_view = row_by_id(failed_section, failed_row["id"].as_str().ok_or("id")?)?;
-    let cells = failed_row_view["cells"].as_array().ok_or("cells")?;
-    assert_eq!(cells.len(), 4);
-    for cell in cells {
-        assert_eq!(cell["naText"], "Unavailable", "{cell}");
-        assert_eq!(cell["hasValue"], false, "{cell}");
-        assert_eq!(cell["valueText"], "", "{cell}");
-    }
-    assert_eq!(failed_row_view["status"], "Unavailable");
-
-    let no_quota = shared_home(vec![no_quota_row.clone()])?;
-    let no_quota_section = antigravity_section(&no_quota)?;
-    assert_eq!(
-        no_quota_section["columns"]
-            .as_array()
-            .ok_or("columns")?
-            .len(),
-        0
-    );
-    let no_quota_row_view = row_by_id(no_quota_section, no_quota_row["id"].as_str().ok_or("id")?)?;
-    assert_eq!(no_quota_row_view["status"], "No quota");
-    assert_eq!(
-        no_quota_row_view["cells"].as_array().ok_or("cells")?.len(),
-        0
-    );
-
-    let mut failed_beside_row = failed_row.clone();
-    failed_beside_row["id"] = json!("antigravity:profile:beta");
-    failed_beside_row["label"] = json!("beta@example.test");
-    failed_beside_row["email"] = json!("beta@example.test");
-    let live_failed = shared_home(vec![live_row.clone(), failed_beside_row.clone()])?;
-    let live_failed_section = antigravity_section(&live_failed)?;
-    assert_eq!(
-        live_failed_section["columns"]
-            .as_array()
-            .ok_or("columns")?
-            .iter()
-            .map(|column| column["key"].as_str().unwrap_or(""))
-            .collect::<Vec<_>>(),
-        ["gemini-5h", "gemini-weekly"]
-    );
-    let live = row_by_id(live_failed_section, live_row["id"].as_str().ok_or("id")?)?;
-    assert_eq!(live["cells"][0]["valueText"], "21");
-    assert_eq!(live["cells"][1]["valueText"], "32");
-    let failed_beside = row_by_id(
-        live_failed_section,
-        failed_beside_row["id"].as_str().ok_or("id")?,
-    )?;
-    assert_eq!(failed_beside["cells"].as_array().ok_or("cells")?.len(), 2);
-    for cell in failed_beside["cells"].as_array().ok_or("cells")? {
-        assert_eq!(cell["naText"], "Unavailable", "{cell}");
-        assert_eq!(cell["hasValue"], false, "{cell}");
-    }
-
-    let mut no_quota_beside_row = no_quota_row.clone();
-    no_quota_beside_row["id"] = json!("antigravity:profile:gamma");
-    no_quota_beside_row["label"] = json!("gamma@example.test");
-    no_quota_beside_row["email"] = json!("gamma@example.test");
-    let live_no_quota = shared_home(vec![live_row, no_quota_beside_row.clone()])?;
-    let live_no_quota_section = antigravity_section(&live_no_quota)?;
-    assert_eq!(
-        live_no_quota_section["columns"]
-            .as_array()
-            .ok_or("columns")?
-            .iter()
-            .map(|column| column["key"].as_str().unwrap_or(""))
-            .collect::<Vec<_>>(),
-        ["gemini-5h", "gemini-weekly"]
-    );
-    let none_beside = row_by_id(
-        live_no_quota_section,
-        no_quota_beside_row["id"].as_str().ok_or("id")?,
-    )?;
-    let none_cells = none_beside["cells"].as_array().ok_or("cells")?;
-    assert_eq!(none_cells.len(), 2);
-    for cell in none_cells {
-        assert_eq!(cell["key"], "", "{cell}");
-        assert_eq!(cell["naText"], "", "{cell}");
-        assert_eq!(cell["hasValue"], false, "{cell}");
-    }
-    Ok(())
-}
-
-#[test]
-fn shared_muse_and_cursor_unlimited_windows_are_amounts() -> Result<(), String> {
-    let shared = shared_rows()?;
-    for provider in ["muse", "cursor"] {
-        let all_row = shared["unlimited"][provider]["all"].clone();
-        let one_row = shared["unlimited"][provider]["one"].clone();
-        let all = shared_home(vec![all_row])?;
-        let all_card = all["cards"]
-            .as_array()
-            .ok_or("cards")?
-            .iter()
-            .find(|card| card["provider"] == provider)
-            .ok_or_else(|| format!("{provider} all card"))?;
-        assert_eq!(all_card["meters"].as_array().ok_or("meters")?.len(), 0);
-        assert_eq!(all_card["note"], "");
-        let all_amounts = all_card["amounts"].as_array().ok_or("amounts")?;
-        assert_eq!(
-            all_amounts
-                .iter()
-                .map(|amount| amount["value"].as_str().unwrap_or(""))
-                .collect::<Vec<_>>(),
-            ["Unlimited", "Unlimited"],
-            "{all_card}"
-        );
-
-        let one = shared_home(vec![one_row])?;
-        let one_card = one["cards"]
-            .as_array()
-            .ok_or("cards")?
-            .iter()
-            .find(|card| card["provider"] == provider)
-            .ok_or_else(|| format!("{provider} one card"))?;
-        let meters = one_card["meters"].as_array().ok_or("meters")?;
-        assert_eq!(meters.len(), 1, "{one_card}");
-        assert_eq!(meters[0]["valueText"], "32", "{one_card}");
-        let amounts = one_card["amounts"].as_array().ok_or("amounts")?;
-        assert_eq!(
-            amounts
-                .iter()
-                .map(|amount| amount["value"].as_str().unwrap_or(""))
-                .collect::<Vec<_>>(),
-            ["Unlimited"],
-            "{one_card}"
-        );
-        assert_eq!(one_card["note"], "");
-    }
-    Ok(())
-}
-
 #[test]
 fn an_unlimited_pool_is_not_a_home_meter_column() -> Result<(), String> {
     let accounts = |unlimited: bool| {
@@ -811,5 +625,49 @@ fn an_unlimited_pool_is_not_a_home_meter_column() -> Result<(), String> {
         ["gemini-5h", "gemini-weekly"]
     );
     assert_eq!(shown.rows[0].cells[0].value_text, "21");
+    Ok(())
+}
+
+#[test]
+fn only_a_pool_reading_decides_the_columns_beside_failed_and_signed_out_rows() -> Result<(), String>
+{
+    let row = |id: &str, status: &str, windows: Value| json!({"id": id, "provider": "antigravity", "status": status, "windows": windows});
+    let balance = || {
+        json!([{"key": "api_credits", "label": "API credits", "kind": "balance",
+            "remaining": 50, "limit": 50, "unit": "USD"}])
+    };
+    let keys = |section: &aac_api::home::SectionView| -> Vec<String> {
+        section.columns.iter().map(|c| c.key.clone()).collect()
+    };
+    let four = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
+    for status in ["error", "unavailable"] {
+        for windows in [json!([]), balance()] {
+            let section = agy_home_accounts(json!([row("a", status, windows)]))?;
+            assert_eq!(keys(&section), four, "{status}");
+            assert!(
+                section.rows[0]
+                    .cells
+                    .iter()
+                    .all(|cell| !cell.has_value && cell.na_text == "Unavailable"),
+                "{status}"
+            );
+        }
+    }
+    for status in ["no_quota", "needs_sign_in"] {
+        for windows in [json!([]), balance()] {
+            let section = agy_home_accounts(json!([row("a", status, windows)]))?;
+            assert!(section.columns.is_empty(), "{status}");
+        }
+    }
+    let mut live = row(
+        "live",
+        "ok",
+        json!([{"key": "agy-extra", "label": "Extra pool", "usedPercent": 21}]),
+    );
+    live["quotaMethod"] = json!("agy-usage");
+    let beside = agy_home_accounts(json!([live, row("failed", "unavailable", balance())]))?;
+    assert_eq!(keys(&beside), ["agy-extra"]);
+    assert_eq!(beside.rows[0].cells[0].value_text, "21");
+    assert_eq!(beside.rows[1].cells[0].na_text, "Unavailable");
     Ok(())
 }

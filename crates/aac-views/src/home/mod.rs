@@ -824,7 +824,6 @@ fn antigravity_section(
     inventory: &Value,
 ) -> R<SectionView> {
     let native = antigravity::native(cx, every, Some(inventory))?;
-    let agy = accounts.iter().copied().any(antigravity::uses_agy);
     let meters: Vec<Vec<Win>> = accounts
         .iter()
         .map(|a| {
@@ -838,32 +837,35 @@ fn antigravity_section(
                 .collect())
         })
         .collect::<R<_>>()?;
+    let rated: Vec<(Acc, &Vec<Win>)> = accounts
+        .iter()
+        .copied()
+        .zip(&meters)
+        .filter(|(account, _)| antigravity::brings_columns(account))
+        .collect();
+    let agy = rated.iter().any(|(a, _)| antigravity::uses_agy(a));
     let mut legacy = Vec::new();
     let mut marked = Vec::new();
-    for (account, own) in accounts.iter().zip(&meters) {
+    for (account, own) in &rated {
         let target = if antigravity::uses_agy(account) {
             &mut marked
         } else {
             &mut legacy
         };
-        for window in own {
+        for window in *own {
             let key = window.key().ok_or(Decline("shape"))?;
             target.push((antigravity::column_key(key, agy), window));
         }
     }
     let legacy_keys: HashSet<&str> = legacy.iter().map(|(key, _)| *key).collect();
-    let canonical = meters
+    let canonical = rated
         .iter()
-        .flatten()
+        .flat_map(|(_, own)| own.iter())
         .any(|w| w.key().is_some_and(windows::antigravity_canonical));
-    let failed_without_meters = meters.iter().flatten().next().is_none()
-        && accounts.iter().copied().any(|account| {
-            (is_str(account.get("status"), "error") || is_str(account.get("status"), "unavailable"))
-                && account
-                    .get("windows")
-                    .and_then(Value::as_array)
-                    .is_none_or(Vec::is_empty)
-        });
+    let failed_without_meters = rated.iter().all(|(_, own)| own.is_empty())
+        && rated
+            .iter()
+            .any(|(account, _)| antigravity::failed(account));
     let mut columns = Vec::new();
     if agy || failed_without_meters {
         columns.extend(
@@ -922,7 +924,8 @@ fn antigravity_section(
         for col in &columns {
             let canonical =
                 antigravity::is_agy_key(Some(&col.key)) || windows::antigravity_canonical(&col.key);
-            if !uses_agy && !canonical && !legacy_keys.contains(col.key.as_str()) {
+            if normal(account) && !uses_agy && !canonical && !legacy_keys.contains(col.key.as_str())
+            {
                 cells.push(MeterView::default());
                 continue;
             }
@@ -1158,8 +1161,7 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
             packs_note,
             note: if !message.is_empty() {
                 message.into()
-            } else if meters.is_empty() && !amounts.iter().any(|amount| amount.value == "Unlimited")
-            {
+            } else if meters.is_empty() && !amount_windows.iter().any(windows::tells_usage) {
                 "Usage unavailable".into()
             } else {
                 String::new()
