@@ -366,7 +366,9 @@ enum AntigravityTrayCheck {
 
     let old = try dashboard { $0.filter { $0["provider"] as? String != "antigravity" || $0["id"] as? String == "antigravity:app-only" } }
     let oldPanel = try panelText(old)
-    check(noAppNumber(oldPanel) && count(oldPanel, "Unavailable") >= 4, "an app-only dashboard reads Unavailable, never the app's numbers")
+    let oldColumns = TrayColumns.antigravity(old.accounts.filter { $0.provider == "antigravity" })
+    check(noAppNumber(oldPanel) && oldColumns.isEmpty && !oldPanel.contains("T3") && count(oldPanel, "Unavailable") == 0,
+      "an app-only dashboard shows no invented T3 columns and no app numbers")
     let oldDetails = try detailsText(old, "antigravity:app-only")
     check(noAppNumber(oldDetails) && oldDetails.contains("does not report"), "Details says an older dashboard does not report T3's quota")
 
@@ -386,9 +388,16 @@ enum AntigravityTrayCheck {
       }
     }
     for status in ["ok", "cached", "error", "unavailable"] {
-      let text = try panelText(oldPlanKeys(status))
-      check(!text.contains("No Antigravity quota") && count(text, "Unavailable") >= 4,
-        "a \(status) read with an old plan key reads Unavailable, never a plan line (read \(text))")
+      let sample = try oldPlanKeys(status)
+      let account = sample.accounts.first { $0.provider == "antigravity" }!
+      let text = try panelText(sample)
+      let columns = TrayColumns.antigravity([account])
+      let expected = status == "ok" || status == "cached"
+        ? columns.isEmpty
+        : columns.map(\.key) == TrayColumns.agyKeys
+      check(!text.contains("No Antigravity quota") && expected
+        && (status == "ok" || status == "cached" ? count(text, "Unavailable") == 0 : count(text, "Unavailable") >= 4),
+        "a \(status) read with an old plan key draws no plan line or invented columns (read \(text))")
     }
 
     let none = try dashboard { $0.map { account in var account = account; account["isActive"] = false; return account } }

@@ -1211,8 +1211,8 @@ private func checkAntigravityColumns() throws {
     "Like Home, an extra-only T3 reading has no canonical columns")
   let appOnlyPool = [window("gemini-flash-8h", "Flash 8h", ["usedPercent": 1, "windowMinutes": 480])]
   let unknownApp = try account("agy-unknown-app", windows: appOnlyPool, status: "ok")
-  try expect(TrayColumns.antigravity([unknownApp]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
-    "A pool outside T3's service is never a tray column")
+  try expect(TrayColumns.antigravity([unknownApp]).isEmpty,
+    "A pool outside T3's service brings no tray column")
   let failedUnknownApp = try account("agy-unknown-app", windows: appOnlyPool, status: "unavailable")
   try expect(TrayColumns.antigravity([failedUnknownApp]).map(\.key) == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"],
     "A failed row whose windows hold no pool reading brings the same four columns as one without windows")
@@ -1233,8 +1233,8 @@ private func checkAntigravityColumns() throws {
   try expect(extraWindow != nil && extraWindow?.meterUsedPercent == nil && extraWindow?.resetAt == nil,
     "An agy usage extra pool without a reading stays unavailable, never zero and with no invented reset")
   let unmarkedExtra = try account("agy-extra-pools", windows: agyExtraWindows, status: "ok")
-  try expect(TrayColumns.antigravity([unmarkedExtra]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
-    "The same pools without the agy marker keep the legacy four columns")
+  try expect(TrayColumns.antigravity([unmarkedExtra]).isEmpty,
+    "A row with no T3 pool reading brings no invented T3 columns")
 
   try expect(TrayColumns.detailsMeterOrder(provider: "antigravity", scrambled.visibleWindows).map(\.key)
     == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
@@ -3646,9 +3646,10 @@ private func checkAntigravityCLIOnly() throws {
   scenario("app-only older dashboard") {
     let (oldDashboard, old) = try only("antigravity:app-only")
     let oldColumns = TrayColumns.antigravity([old])
-    try expect(oldColumns.map(\.key) == cliKeys, "An app-only dashboard still shows T3's four columns")
-    try expect(oldColumns.allSatisfy { shown(old, $0.key) == nil && old.antigravityMissingCell($0.key) == .unavailable },
-      "Each of them reads Unavailable")
+    try expect(oldColumns.isEmpty, "An app-only dashboard with no T3 pool reading brings no columns")
+    try expect(old.antigravityMissingCell("cli-gemini-5h") == .unavailable
+      && old.antigravityMissingCell("cli-3p-weekly") == .unavailable,
+      "T3's missing pools still read Unavailable")
     try expect(trayNumbers(old, oldColumns).isEmpty && old.antigravityHeadlineWindow == nil && old.fiveHourWindow == nil
       && MenuBarReading.make(dashboard: oldDashboard, provider: "antigravity", mode: .remaining) == nil,
       "No app number reaches the row, Details or the menu bar")
@@ -3822,7 +3823,7 @@ let steps: [(name: String, run: () async throws -> Void)] = [
     checkSharedTrayTable),
   ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
     checkAntigravityHasNoPlanDisplay),
-  ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard read Unavailable, never summed",
+  ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard keep no invented columns or app numbers",
     checkAntigravityCLIOnly),
   ("menu-bar provider, account, window and value selection with pending hiding the number",
     checkMenuBarSelection),

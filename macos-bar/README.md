@@ -46,8 +46,7 @@ its threshold notch) was removed on 2026-11-14: the tray reads usage and opens C
   nowhere in the tray, Details and the menu bar included; they are in the dashboard's Details. The two services are
   never added together. A T3 service that failed this read (its pools arrive `unavailable` with no numbers) reads
   Unavailable, never 0 and never the app's number, and Details says T3's quota could not be read. An older dashboard
-  that sends only the app's pools reads Unavailable in all four columns, and Details says it does not report T3's
-  quota.
+  that sends only the app's pools brings no T3 columns, and Details says it does not report T3's quota.
 - **Antigravity columns.** When any canonical pool is reported, its four columns use Home's order and captions:
   T3 Gemini 5hr, T3 Gemini wk, T3 Claude GPT 5hr, T3 Claude GPT wk. Extra T3 pools follow in reported order.
   A reading with only extra pools shows those pools alone. "Not reported" for an extra pool

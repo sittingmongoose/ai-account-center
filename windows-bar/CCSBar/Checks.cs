@@ -1418,16 +1418,20 @@ public static partial class Checks
                 var details = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Detail).ToArray();
                 var detailText = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text).ToArray();
                 window.ToggleDetailsForCheck(account.Id);
+                var legacyOnly = legacy
+                    && MainWindow.Columns("antigravity", [account]).Length == 0
+                    && !controls.OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == cli)
+                    && meters.Length == 0 && details.Length == 0 && detailText.Contains("Unavailable");
                 report.Checks["antigravity_" + scenario] = !window.IsStale
-                    && controls.OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == cli)
                     && !detailText.Any(label => label.Contains("In the Antigravity app", StringComparison.Ordinal))
-                    && meters.Select(meter => meter.Key).SequenceEqual(cliKeys.Select(key => "fixture|" + key))
-                    && meters.All(meter => !meter.ValueClipped)
-                    && (legacy ? details.Length == 0 && detailText.Contains("Unavailable")
-                        : details.Select(meter => meter.Key).SequenceEqual(cliKeys.Select(key => "detail:fixture|" + key)))
-                    && (legacy || unavailable
-                        ? meters.Concat(details).All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" })
-                        : meters.Select(meter => meter.Target).SequenceEqual(new double?[] { 20, 21, 22, 23 }));
+                    && (legacy ? legacyOnly
+                        : controls.OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == cli)
+                            && meters.Select(meter => meter.Key).SequenceEqual(cliKeys.Select(key => "fixture|" + key))
+                            && meters.All(meter => !meter.ValueClipped)
+                            && details.Select(meter => meter.Key).SequenceEqual(cliKeys.Select(key => "detail:fixture|" + key))
+                            && (unavailable
+                                ? meters.Concat(details).All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" })
+                                : meters.Select(meter => meter.Target).SequenceEqual(new double?[] { 20, 21, 22, 23 })));
             }
 
             var agy = JsonSerializer.Deserialize<AccountDashboard>("""
@@ -1463,7 +1467,7 @@ public static partial class Checks
             report.Checks["antigravity_agy_extra_pool_columns_follow_snapshot"] =
                 markedColumns.Select(column => column.Key).SequenceEqual(keys.Append(extraKey))
                 && markedColumns.Last().Caption == "Gemini 4 Argon · Weekly"
-                && unmarkedColumns.Select(column => column.Key).SequenceEqual(cliKeys);
+                && unmarkedColumns.Count == 0;
             report.Checks["antigravity_agy_extra_pool_unknown_reading_stays_unavailable"] =
                 extraMeter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable", ResetShown: "" };
             var failedMarked = new DashboardAccount { Id = "agy-failed-extra", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
@@ -1479,13 +1483,14 @@ public static partial class Checks
             window.ApplyDashboardSample(mixedExtras);
             var mixedColumns = MainWindow.Columns("antigravity", mixedExtras.Accounts.ToArray());
             var mixedMeters = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact).ToArray();
-            report.Checks["antigravity_mixed_legacy_row_keeps_its_own_cli_columns_and_cap"] =
+            report.Checks["antigravity_mixed_legacy_row_keeps_its_own_cli_columns_without_a_cap"] =
                 mixedColumns.Select(column => column.Key).SequenceEqual(keys.Concat(
-                    new[] { extraKey, "cli-per-widget-weekly", "seven_day_custom", "cli-legacy-first" }))
+                    new[] { extraKey, "cli-per-widget-weekly", "seven_day_custom", "cli-legacy-first", "cli-legacy-second" }))
                 && mixedMeters.Where(meter => meter.Key.StartsWith(legacyWithExtras.Id + "|", StringComparison.Ordinal))
-                    .Select(meter => meter.Key).SequenceEqual(keys.Concat(new[] { "cli-legacy-first" }).Select(key => legacyWithExtras.Id + "|" + key))
+                    .Select(meter => meter.Key).SequenceEqual(keys.Concat(new[] { "cli-per-widget-weekly", "cli-legacy-first", "cli-legacy-second" })
+                        .Select(key => legacyWithExtras.Id + "|" + key))
                 && MainWindow.Columns("antigravity", [legacyWithExtras]).Select(column => column.Key)
-                    .SequenceEqual(cliKeys.Append("cli-legacy-first"));
+                    .SequenceEqual(cliKeys.Concat(new[] { "cli-legacy-first", "cli-legacy-second", "cli-per-widget-weekly" }));
             report.Checks["antigravity_mixed_marked_caption_and_reading_win_over_legacy_sample"] =
                 mixedColumns.FirstOrDefault(column => column.Key == "cli-per-widget-weekly")?.Caption == "Widget model family · Weekly"
                 && mixedMeters.SingleOrDefault(meter => meter.Key == markedWithExtras.Id + "|cli-per-widget-weekly") is { Target: 92.75 }
