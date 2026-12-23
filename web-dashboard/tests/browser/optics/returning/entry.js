@@ -87,8 +87,13 @@ function snapshot(root,{root:world,expanded}) {
   for (const part of [world,expanded]) part.traverse(node=>own.add(node));
   root.traverse(node=>{
     const trail=[];
-    for (let at=node;at!==root;at=at.parent) trail.unshift((at.name || at.type)+'#'+at.parent.children.indexOf(at));
-    for (const [part,value] of Object.entries(described(node,own.has(node)))) found.push([trail.join(' / ')+' '+part,JSON.stringify(value ?? null)]);
+    let shown=true;
+    for (let at=node;at!==root;at=at.parent) {
+      trail.unshift((at.name || at.type)+'#'+at.parent.children.indexOf(at));
+      shown&&=at.visible;
+    }
+    const parts=described(node,own.has(node)),unusedByThisWorld=!shown && !own.has(node);
+    for (const [part,value] of Object.entries(unusedByThisWorld ? {node:parts.node} : parts)) found.push([trail.join(' / ')+' '+part,JSON.stringify(value ?? null)]);
   });
   return Object.fromEntries(found);
 }
