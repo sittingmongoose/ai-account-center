@@ -1807,6 +1807,36 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/status_produce/status_browser_stream_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/status_produce/status_first_load_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/status_produce/status_hint_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/status_produce/status_machine_stream_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/status_produce/status_pin_stream_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/status_run.rs",
       "kind": "internal",
       "evidence": [],
@@ -2381,6 +2411,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-status/src/produce/pin_lists.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-status/src/produce/pinned_input.rs",
       "kind": "internal",
       "evidence": [],
@@ -2430,6 +2466,18 @@
     },
     {
       "file": "crates/aac-status/src/read_status_trace.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-status/src/read_status_waiting.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-status/src/report_scan.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4270,6 +4318,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/leptos/src/pin_lists.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/leptos/src/question_index.rs",
       "kind": "internal",
       "evidence": [],
@@ -4726,6 +4780,13 @@
       "evidence": [
         "HTTP",
         "table"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/status-start.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
       ]
     },
     {

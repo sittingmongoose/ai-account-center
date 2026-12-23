@@ -178,6 +178,7 @@ pub enum Word {
     Blocked,
     Done,
     Quiet,
+    NotRead,
     NotReporting,
 }
 
@@ -190,6 +191,7 @@ impl Word {
             Word::Blocked => "Blocked",
             Word::Done => "Done",
             Word::Quiet => "Quiet",
+            Word::NotRead => "Report not read",
             Word::NotReporting => "Not reporting",
         }
     }
@@ -197,7 +199,7 @@ impl Word {
         match self {
             Word::WaitingOnYou | Word::Blocked => Some("warn"),
             Word::Done => Some("good"),
-            Word::Quiet | Word::NotReporting => Some("mute"),
+            Word::Quiet | Word::NotRead | Word::NotReporting => Some("mute"),
             _ => None,
         }
     }
@@ -209,6 +211,7 @@ impl Word {
             Word::Blocked => "Blocked",
             Word::Done => "Done",
             Word::Quiet => "Quiet",
+            Word::NotRead => "Report not read",
             Word::NotReporting => "Not reporting",
         }
     }
@@ -232,6 +235,7 @@ pub fn state_word(u: &PinnedUpdate, r: &Reported, cards: usize) -> Word {
         Some("working") => return Word::Working,
         Some("done") => return Word::Done,
         Some("quiet") => return Word::Quiet,
+        Some("notRead") => return Word::NotRead,
         Some("notReporting") => return Word::NotReporting,
         _ => {}
     }
@@ -239,6 +243,7 @@ pub fn state_word(u: &PinnedUpdate, r: &Reported, cards: usize) -> Word {
         return Word::WaitingOnYou;
     }
     match (u.report_state.as_str(), r.state.as_deref()) {
+        ("notRead", _) => Word::NotRead,
         ("none", _) => Word::NotReporting,
         ("stale", _) => Word::Quiet,
         (_, Some("waiting" | "paused")) => Word::Waiting,
@@ -1125,6 +1130,11 @@ mod tests {
             let u = update(json!({ "state": s }));
             assert_eq!(state_word(&u, &reported(&u), 0), w);
         }
+        let mut unread = update(json!({}));
+        unread.report_state = "notRead".into();
+        assert_eq!(state_word(&unread, &reported(&unread), 0), Word::NotRead);
+        unread.display_state = Some("notRead".into());
+        assert_eq!(state_word(&unread, &reported(&unread), 0), Word::NotRead);
         let mut stale = update(json!({}));
         stale.report_state = "stale".into();
         assert_eq!(state_word(&stale, &reported(&stale), 3), Word::WaitingOnYou);

@@ -94,6 +94,104 @@ export const tests = {
 		await t.equal('back online reads once', status.reads, base + 2);
 	},
 
+	async 'status: a hint during a read leads to one follow-up read'(t) {
+		await t.newContext({ ...DESKTOP, serviceWorkers: 'block' });
+		await t.page.addInitScript(fakeSocket);
+		await t.app.signIn();
+		const view = structuredClone(DESIGN);
+		view.refresh.pollSeconds = 600;
+		const state = { reads: 0 };
+		let holding = false;
+		let enteredResolve = null;
+		let releaseResolve = null;
+		const entered = new Promise((resolve) => { enteredResolve = resolve; });
+		const release = new Promise((resolve) => { releaseResolve = resolve; });
+		await t.page.route((u) => new URL(u).pathname === '/api/status', async (route) => {
+			state.reads++;
+			if (holding) {
+				holding = false;
+				enteredResolve();
+				await release;
+			}
+			return route.fulfill({ json: view });
+		});
+		await t.goto('/app/status?e2e', { settleMs: 300 });
+		await t.until('Status is drawn', () => !!document.querySelector('.status-grid') && !document.querySelector('.boot-splash'), null, { timeout: 60000, hard: true });
+		await t.until('the page opened its hint socket', () => window.__hints.sockets.length > 0, null, { timeout: 15000, hard: true });
+		await t.page.evaluate(() => window.__hints.open());
+		await t.page.waitForTimeout(500);
+		const base = state.reads;
+		holding = true;
+		await send(t, JSON.stringify({ type: 'status-changed' }));
+		await entered;
+		await send(t, JSON.stringify({ type: 'status-changed' }));
+		await send(t, JSON.stringify({ type: 'status-changed' }));
+		releaseResolve();
+		await readsReach(t, state, base + 2);
+		await t.page.waitForTimeout(600);
+		await t.equal('two hints during a read add exactly one follow-up read', state.reads, base + 2);
+	},
+
+	async 'status: streamed rows appear without a refresh and keep scroll and focus'(t) {
+		await t.newContext({ ...DESKTOP, viewport: { width: 1440, height: 600 }, serviceWorkers: 'block' });
+		await t.page.addInitScript(fakeSocket);
+		await t.app.signIn();
+		const initial = structuredClone(DESIGN);
+		initial.refresh.pollSeconds = 600;
+		initial.pinned = {
+			...initial.pinned,
+			head: '1 pinned in T3',
+			counts: { ...initial.pinned.counts, pinned: 1 },
+			updates: initial.pinned.updates.slice(0, 1),
+		};
+		const full = structuredClone(DESIGN);
+		full.refresh.pollSeconds = 600;
+		let changed = false;
+		const state = { reads: 0 };
+		await t.page.route((u) => new URL(u).pathname === '/api/status', (route) => {
+			state.reads++;
+			return route.fulfill({ json: changed ? full : initial });
+		});
+		await t.goto('/app/status?e2e', { settleMs: 300 });
+		await t.until('Status is drawn', () => !!document.querySelector('.status-grid') && !document.querySelector('.boot-splash'), null, { timeout: 60000, hard: true });
+		await t.until('the initial pinned row is drawn', () => document.querySelectorAll('#pinned .c2-rows .c2-item').length === 1, null, { timeout: 15000, hard: true });
+		await t.until('the page opened its hint socket', () => window.__hints.sockets.length > 0, null, { timeout: 15000, hard: true });
+		await t.page.evaluate(() => window.__hints.open());
+		await t.page.waitForTimeout(500);
+		await t.page.evaluate(() => {
+			const page = document.querySelector('.route:not([hidden]) .page');
+			let box = page;
+			while (box && !(box.scrollHeight > box.clientHeight + 20 && /auto|scroll/.test(getComputedStyle(box).overflowY))) box = box.parentElement;
+			box ||= document.scrollingElement;
+			box.scrollTop = 180;
+			const target = document.querySelector('#pinned .c2-row');
+			target.focus({ preventScroll: true });
+			window.__statusCheck = {
+				scrollBox: box,
+				scrollBefore: box.scrollTop,
+				focus: target,
+				docs: performance.getEntriesByType('navigation').length,
+			};
+		});
+		const base = state.reads;
+		changed = true;
+		await send(t, JSON.stringify({ type: 'status-changed' }));
+		await t.until('the streamed pinned rows appeared', () => document.querySelectorAll('#pinned .c2-rows .c2-item').length === 5, null, { timeout: 5000, hard: true });
+		await t.check('the page read the new answer once', state.reads >= base + 1, `reads ${base} -> ${state.reads}`);
+		const result = await t.page.evaluate(() => ({
+			scrollBefore: window.__statusCheck.scrollBefore,
+			scrollAfter: window.__statusCheck.scrollBox.scrollTop,
+			scrollable: window.__statusCheck.scrollBefore > 0,
+			sameFocus: window.__statusCheck.focus === document.activeElement && window.__statusCheck.focus.isConnected,
+			focusTag: document.activeElement?.className || document.activeElement?.tagName,
+			docs: performance.getEntriesByType('navigation').length,
+		}));
+		await t.check('the page stayed on the same document', result.docs === 1, JSON.stringify(result));
+		await t.equal('the scroll place stayed', result.scrollAfter, result.scrollBefore);
+		await t.check('the scroll box was actually scrolled', result.scrollable, JSON.stringify(result));
+		await t.check('the focused row kept focus', result.sameFocus, JSON.stringify(result));
+	},
+
 	async 'status: a refusal stops every automatic re-read; the header Refresh still asks'(t) {
 		await t.newContext({ ...DESKTOP, serviceWorkers: 'block' });
 		await t.page.addInitScript(fakeSocket);

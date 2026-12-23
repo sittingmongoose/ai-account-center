@@ -92,7 +92,7 @@ pub(super) fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
         let bs = array(&i.data["browsers"]["data"]);
         let browser = bs.iter().find(|b| b["machine"] == id);
         let b = browser.unwrap_or(&V::Null);
-        rows.push(json!({"id":id,"label":i.data["machineLabels"][id],"state":state,"asOf":i.iso(at),"ageSeconds":age,"detail":detail,"cpu":if sample.is_object(){json!({"cores":sample["cores"],"load1":round1(&sample["load1"]),"busyPct":sample["busyPct"]})}else{V::Null},"memory":if sample.is_object(){json!({"availableGb":gb(&sample["memAvailableBytes"]),"totalGb":gb(&sample["memTotalBytes"])})}else{V::Null},"disk":if sample["disk"].is_object(){json!([{"mount":sample["disk"]["mount"],"freeGb":number(&gb(&sample["disk"]["freeBytes"])).unwrap_or(0.0),"totalGb":number(&gb(&sample["disk"]["totalBytes"])).unwrap_or(0.0)}])}else{json!([])},"browsers":b["browsers"],"recordings":b["recordings"],"gpuPct":b["gpuPct"],"sessions":b.get("sessions").cloned().unwrap_or(json!([])),"slotsSource":part_ref(i,browsers,&i.data["browsers"],browser,"browser-check has no row for this machine.")?,"warnings":warnings(sample)?}));
+        rows.push(json!({"id":id,"label":i.data["machineLabels"][id],"state":state,"asOf":i.iso(at),"ageSeconds":age,"detail":detail,"cpu":if sample.is_object(){json!({"cores":sample["cores"],"load1":round1(&sample["load1"]),"busyPct":sample["busyPct"]})}else{V::Null},"memory":if sample.is_object(){json!({"availableGb":gb(&sample["memAvailableBytes"]),"totalGb":gb(&sample["memTotalBytes"])})}else{V::Null},"disk":if sample["disk"].is_object(){json!([{"mount":sample["disk"]["mount"],"freeGb":number(&gb(&sample["disk"]["freeBytes"])).unwrap_or(0.0),"totalGb":number(&gb(&sample["disk"]["totalBytes"])).unwrap_or(0.0)}])}else{json!([])},"browsers":b["browsers"],"recordings":b["recordings"],"gpuPct":b["gpuPct"],"sessions":b.get("sessions").cloned().unwrap_or(json!([])),"slotsSource":if awaits(&i.data["browsers"],id){waiting_ref(browsers)}else{part_ref(i,browsers,&i.data["browsers"],browser,"browser-check has no row for this machine.")?},"warnings":warnings(sample)?}));
     }
     Some(rows)
 }
@@ -107,25 +107,7 @@ pub(super) fn machines_source(i: &Inputs, rows: &[V]) -> Option<V> {
     let (state, detail) = if at.is_none() && rows.iter().all(|r| r["state"] != "unreachable") {
         ("missing", "Waiting for the first reading.".into())
     } else {
-        let off: Vec<_> = rows.iter().filter(|r| r["state"] != "ok").collect();
-        if off.is_empty() {
-            (
-                "ok",
-                format!("All {} machines read by {}.", rows.len(), i.clock_or_now(at)),
-            )
-        } else {
-            (
-                "stale",
-                off.iter()
-                    .map(|r| {
-                        format!("{} {}: {}", s(&r["label"]), s(&r["state"]), s(&r["detail"]))
-                            .trim_matches(js_whitespace)
-                            .to_owned()
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            )
-        }
+        machines_reading(rows, &i.clock_or_now(at))
     };
     out["state"] = json!(state);
     out["detail"] = json!(detail);
