@@ -55,6 +55,68 @@ const runningBuild = (page) =>
       null
   );
 
+const workerState = (page) =>
+  page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    return {
+      controlled: !!navigator.serviceWorker.controller,
+      waiting: reg?.waiting?.state ?? null,
+      installing: reg?.installing?.state ?? null,
+      active: reg?.active?.state ?? null,
+      names: await caches.keys(),
+    };
+  });
+
+const APP_PAGES = ['/', '/app/home', '/app/analytics', '/app/accounts', '/app/status', '/app/scoreboard'];
+
+const typeInto = (page) =>
+  page.evaluate(() => {
+    let box = document.getElementById('kit-reload-note');
+    if (!box) {
+      box = document.createElement('textarea');
+      box.id = 'kit-reload-note';
+      box.style.cssText = 'position:fixed;left:0;bottom:0;width:40px;height:20px;z-index:1';
+      document.body.appendChild(box);
+    }
+    box.focus();
+  });
+
+const resume = (page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+
+const LIVE_UPGRADE_TEST = 'the live release pages are the installed app, then this build takes over and launches offline';
+
+const waitForCachedPages = (t, name, label, paths = APP_PAGES) =>
+  t.until(label, async ({ cacheName, pages }) => {
+    const cache = await caches.open(cacheName);
+    const held = new Set((await cache.keys()).map((key) => new URL(key.url).pathname));
+    return pages.every((path) => held.has(path));
+  }, { cacheName: name, pages: paths }, { timeout: 30000, hard: true });
+
+async function startOnLive(t) {
+  await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
+  await t.goto('/__upgrade/ready');
+  await t.app.signIn();
+  const { builds } = await t.app.control({ uiVersion: 'live', oldWorker: false, delayClassicMs: 0, failPath: null });
+  const liveCache = `aac-shell-${builds.live.shellBuildId}`;
+  await t.goto('/app/home');
+  await checkRenderedHome(t, 'the live release renders Home', { timeout: 30000, hard: true });
+  await t.until(
+    'the live release service worker is registered and controlling the page',
+    async (cacheName) => {
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      const names = await caches.keys();
+      return !!navigator.serviceWorker.controller && reg?.active?.state === 'activated' && !reg?.installing && !reg?.waiting && names.includes(cacheName);
+    },
+    liveCache,
+    { timeout: 30000, hard: true }
+  );
+  await t.equal('the live release is running', await runningBuild(t.page), builds.live.buildId);
+  const state = await workerState(t.page);
+  await t.equal('only the live release cache is installed', JSON.stringify(state.names), JSON.stringify([liveCache]));
+  await waitForCachedPages(t, liveCache, 'the live release cache holds every app page');
+  return builds;
+}
+
 const installOutcome = (t) =>
   t.page.evaluate(async () => {
     const reg = await navigator.serviceWorker.getRegistration('/');
@@ -96,23 +158,31 @@ async function nextLaunch(t, build) {
   return null;
 }
 
+async function offlineVisit(t, origin, address, label, expectedBuildId = null) {
+  await t.goto(new URL(address, origin).href, { settleMs: 0 });
+  await offlineSignIn(t.page);
+  const result = await t.page.evaluate(() => ({
+    frame: window.__aacFrame === true,
+    path: location.pathname,
+    buildId:
+      /\/pkg\/([a-f0-9]{12})\//.exec(document.querySelector('link[rel="modulepreload"]')?.getAttribute('href') || '')?.[1] ??
+      null,
+    text: document.body.innerText.slice(0, 160),
+  }));
+  await t.check(`${label}: ${address} opens the offline Sign in page`, result.frame, JSON.stringify(result));
+  if (expectedBuildId) {
+    await t.equal(`${label}: ${address} runs the expected build (no stale shell)`, result.buildId, expectedBuildId);
+  }
+  return result;
+}
+
 async function offlineLaunch(t, origin, address, label, expectedBuildId = null) {
+  return t.app.offline(() => offlineVisit(t, origin, address, label, expectedBuildId));
+}
+
+async function offlineLaunches(t, origin, addresses, label, expectedBuildId = null) {
   return t.app.offline(async () => {
-    await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
-    await offlineSignIn(t.page, 20000);
-    const result = await t.page.evaluate(() => ({
-      frame: window.__aacFrame === true,
-      path: location.pathname,
-      buildId:
-        /\/pkg\/([a-f0-9]{12})\//.exec(document.querySelector('link[rel="modulepreload"]')?.getAttribute('href') || '')?.[1] ??
-        null,
-      text: document.body.innerText.slice(0, 160),
-    }));
-    await t.check(`${label}: ${address} opens the offline Sign in page`, result.frame, JSON.stringify(result));
-    if (expectedBuildId) {
-      await t.equal(`${label}: ${address} runs the expected build (no stale shell)`, result.buildId, expectedBuildId);
-    }
-    return result;
+    for (const address of addresses) await offlineVisit(t, origin, address, label, expectedBuildId);
   });
 }
 
@@ -154,7 +224,7 @@ export const tests = {
     const precache = stampedPrecache(fs.readFileSync(path.join(builds.current.dir, 'sw.js'), 'utf8')) ?? [];
     await t.goto('/');
     await checkRenderedHome(t, 'the previous worker renders Home before the update', { timeout: 20000 });
-    await t.page.waitForTimeout(6000);
+    await waitForCachedPages(t, OLD_CACHE, 'the previous worker kept every app page before the update');
     await t.goto('/__upgrade/ready');
     await t.app.control({ oldWorker: false });
     await t.equal('the new worker downloads the whole app and waits', await installOutcome(t), 'installed');
@@ -171,9 +241,7 @@ export const tests = {
     const active = await nextLaunch(t, builds.current.shellBuildId);
     await t.check('the next launch activates it', !!active, JSON.stringify(active));
     await t.equal('with its own copy whole, the older copy goes', JSON.stringify(active?.names ?? []), JSON.stringify([newCache]));
-    for (const address of ['/', '/app/accounts', '/analytics']) {
-      await offlineLaunch(t, origin, address, 'next launch, offline', builds.current.buildId);
-    }
+    await offlineLaunches(t, origin, ['/', '/app/accounts', '/analytics'], 'next launch, offline', builds.current.buildId);
     await t.shot('upgrade-offline-next-launch', 'The first launch after the update, offline: the frame from the new copy (offline sign-in card).');
   },
 
@@ -319,12 +387,9 @@ export const tests = {
         'the replaced tab is told a new version is ready',
         await first.evaluate(() => document.querySelector('.new-build')?.textContent.includes('New version') ?? false)
       );
+      const loaded = first.waitForEvent('load', { timeout: 30000 });
       await first.evaluate(() => document.querySelector('.new-build .btn.primary')?.click());
-      await first.waitForFunction(
-        (buildId) => /\/pkg\/([a-f0-9]{12})\//.exec(document.querySelector('link[rel="modulepreload"]')?.getAttribute('href') || '')?.[1] === buildId,
-        builds.current.buildId,
-        { timeout: 30000 }
-      );
+      await loaded;
       await t.equal('after Reload the tab runs the new build', await runningBuild(first), builds.current.buildId);
     } finally {
       await t.app.leavePage(() => second.close(), second);
@@ -336,7 +401,7 @@ export const tests = {
     const origin = new URL(t.page.url()).origin;
     await t.goto('/');
     await checkRenderedHome(t, 'the previous worker renders Home before the refused update', { timeout: 20000 });
-    await t.page.waitForTimeout(6000);
+    await waitForCachedPages(t, OLD_CACHE, 'the previous worker kept every app page before the refused update');
     await t.goto('/__upgrade/ready');
     await t.app.control({ oldWorker: false, failPath: '/bridge.js' });
     await t.equal('one address fails: the install fails', await installOutcome(t), 'redundant');
@@ -348,4 +413,45 @@ export const tests = {
     await t.equal('the next try installs', await installOutcome(t), 'installed');
     await t.noConsoleErrors('only the refused asset and offline probes may fail', { allow: [/status of 503/] });
   },
+
+  async [LIVE_UPGRADE_TEST](t) {
+    const builds = await startOnLive(t);
+    const origin = new URL(t.page.url()).origin;
+    await t.app.control({ uiVersion: 'current' });
+    if (builds.live.buildId === builds.current.buildId) {
+      await t.equal('the live build keeps running', await runningBuild(t.page), builds.live.buildId);
+      const state = await workerState(t.page);
+      await t.check(
+        'the live worker keeps the only copy',
+        state.controlled && state.active === 'activated' && !state.waiting && !state.installing &&
+          JSON.stringify(state.names) === JSON.stringify([`aac-shell-${builds.live.shellBuildId}`]),
+        JSON.stringify(state)
+      );
+      await offlineLaunches(t, origin, ['/', '/app/accounts', '/analytics'], 'live pages, offline', builds.live.buildId);
+      return;
+    }
+    await typeInto(t.page);
+    await resume(t.page);
+    await t.until('the frame offers the newer version once its worker installed', () => !!document.querySelector('.new-build'), null, { timeout: 45000 });
+    const offered = await workerState(t.page);
+    await t.equal('a complete newer worker waits behind the notice', offered.waiting, 'installed', JSON.stringify(offered));
+    const loaded = t.page.waitForEvent('load', { timeout: 30000 });
+    await t.page.evaluate(() => document.querySelector('.new-build .btn.primary')?.click());
+    await loaded;
+    await checkRenderedHome(t, 'manual hand-over renders Home from this build', { timeout: 20000 });
+    await t.equal('after Reload the tab runs this build', await runningBuild(t.page), builds.current.buildId);
+    const currentCache = `aac-shell-${builds.current.shellBuildId}`;
+    await t.until('the newer worker is in charge with only its own copy', async (cacheName) => {
+      const reg = await navigator.serviceWorker.getRegistration('/');
+      const names = await caches.keys();
+      return !!navigator.serviceWorker.controller && reg?.active?.state === 'activated' && !reg?.installing && !reg?.waiting && names.length === 1 && names[0] === cacheName;
+    }, currentCache, { timeout: 30000, hard: true });
+    await offlineLaunches(t, origin, ['/', '/app/accounts', '/analytics'], 'next launch, offline', builds.current.buildId);
+  },
 };
+
+export function configureLiveTests(args, reportSkip) {
+  if (args.liveUi) return;
+  delete tests[LIVE_UPGRADE_TEST];
+  reportSkip(LIVE_UPGRADE_TEST);
+}

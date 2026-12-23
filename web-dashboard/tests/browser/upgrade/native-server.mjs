@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
@@ -19,6 +20,9 @@ const httpBin = path.join(repo, 'dist', 'native', `aac-http${ext}`);
 const uiDir = process.env.AAC_UPGRADE_UI_DIR
   ? path.resolve(process.env.AAC_UPGRADE_UI_DIR)
   : path.join(repo, 'dist', 'ui');
+const liveUiDir = process.env.AAC_UPGRADE_LIVE_UI
+  ? path.resolve(process.env.AAC_UPGRADE_LIVE_UI)
+  : '';
 const OLD = path.join(__dirname, 'fixtures', 'previous');
 const OLD_STAMP = 'f52e1a7c6000';
 
@@ -215,6 +219,15 @@ const olderUiDir = process.env.AAC_UPGRADE_OLDER_UI
 const olderManifest = process.env.AAC_UPGRADE_OLDER_UI
   ? readManifest(olderUiDir)
   : buildOlderUi(uiDir, olderUiDir);
+let liveManifest = null;
+if (liveUiDir) {
+  liveManifest = readManifest(liveUiDir);
+  const wasmPath = path.join(liveUiDir, liveManifest.wasm?.path ?? '');
+  const sha = createHash('sha256').update(fs.readFileSync(wasmPath)).digest('hex');
+  if (!liveManifest.wasm?.sha256 || sha !== liveManifest.wasm.sha256) {
+    throw new Error(`liveUi: the wasm at ${wasmPath} does not match its release UI manifest.`);
+  }
+}
 
 const buildSummary = (dir, m) => ({
   dir,
@@ -228,6 +241,7 @@ const builds = {
   older: buildSummary(olderUiDir, olderManifest),
 };
 builds.second = builds.older;
+if (liveUiDir) builds.live = buildSummary(liveUiDir, liveManifest);
 
 const backends = {};
 
@@ -262,6 +276,7 @@ const started = [
   await startStaticBackend('older', olderUiDir),
 ];
 backends.second = backends.older;
+if (liveUiDir) started.push(await startStaticBackend('live', liveUiDir));
 
 for (const [name, envKey] of [
   ['previous', 'AAC_UPGRADE_PREVIOUS_UI'],
