@@ -252,6 +252,7 @@ impl Model {
 struct SessionFile<'a> {
     lab: &'a Lab,
     path: PathBuf,
+    text: String,
 }
 
 const CLAUDE_SESSIONS: [&str; 2] = [
@@ -268,7 +269,11 @@ impl SessionFile<'_> {
                 .join(format!("{}.jsonl", CLAUDE_SESSIONS[0])),
             _ => omp_file(lab),
         };
-        SessionFile { lab, path }
+        SessionFile {
+            lab,
+            path,
+            text: String::new(),
+        }
     }
 
     fn header(&self, second_session: bool) -> String {
@@ -323,12 +328,13 @@ impl SessionFile<'_> {
         text.replace(&lab.iso(0), &aac_num::ecma::to_iso_string(at).expect("iso"))
     }
 
-    fn write(&self, model: &Model) {
+    fn write(&mut self, model: &Model) {
         let file = &model.file;
         if file.deleted {
             if self.path.exists() {
                 std::fs::remove_file(&self.path).expect("delete");
             }
+            self.text.clear();
             return;
         }
         let mut text = self.header(file.second_session);
@@ -339,11 +345,11 @@ impl SessionFile<'_> {
             let line = self.line(model, torn, file.second_session);
             text += &line[..line.len() - 20];
         }
-        let before = std::fs::read_to_string(&self.path).unwrap_or_default();
-        match text.strip_prefix(&before) {
-            Some(rest) if !before.is_empty() => self.lab.append(&self.path, rest),
+        match text.strip_prefix(&self.text) {
+            Some(rest) if !self.text.is_empty() => self.lab.append(&self.path, rest),
             _ => self.lab.write(&self.path, &text),
         }
+        self.text = text;
     }
 
     fn read(&self, reading: Reading, torn: bool) {
@@ -379,7 +385,7 @@ impl Totals {
 
 fn run(kind: &'static str, order: &[Step]) -> Totals {
     let lab = Lab::of(kind);
-    let file = SessionFile::new(&lab);
+    let mut file = SessionFile::new(&lab);
     let mut model = Model::default();
     let mut totals = Totals {
         right: Vec::new(),
