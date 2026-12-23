@@ -38,8 +38,12 @@ pub struct QuotaWindow {
     pub fable: bool,
     /// `isWeeklyScoped(w)`.
     pub scoped: bool,
-    /// `currentUsedPercent(account, w, now)`: `None` when the window reports no current reading.
+    /// `currentUsedPercent(account, w, now)`: `None` when the window reports no reading Home would show.
     pub used: Option<f64>,
+    /// Whether that reading is the last one kept from an earlier read ([`windows::kept_reading`]).
+    pub kept: bool,
+    /// When that reading was taken ([`windows::sampled_at`]).
+    pub sampled_at: Option<i64>,
     /// `isMeterWindow(w)`.
     pub meter: bool,
     /// `Date.parse(w.resetAt)`, when it is a valid date.
@@ -125,7 +129,7 @@ pub fn hidden_providers(dashboard: Option<&Value>) -> HashSet<String> {
 fn window_of(account: &Map<String, Value>, w: &Win, provider: &str, now: i64) -> R<QuotaWindow> {
     let meter = windows::is_meter(w);
     let used = if meter && !is_true(w.get("unlimited")) {
-        if windows::pending_reset_at(account, w, now)? {
+        if windows::read_failed(w) || windows::pending_reset_at(account, w, now)? {
             None
         } else {
             windows::used_percent(w)
@@ -145,6 +149,8 @@ fn window_of(account: &Map<String, Value>, w: &Win, provider: &str, now: i64) ->
         fable: windows::is_fable(w),
         scoped: windows::is_weekly_scoped(w),
         used,
+        kept: windows::kept_reading(account, w),
+        sampled_at: windows::sampled_at(account, Some(w)).ok().flatten(),
         meter,
         reset_at: valid_date(w.get("resetAt"))?,
         expires_at: valid_date(w.get("expiresAt"))?,
@@ -265,10 +271,14 @@ pub fn accounts(
         for w in &reported {
             windows.push(window_of(a, w, provider, now)?);
         }
-        if text(a.get("status")) == "needs_sign_in" {
+        let status = text(a.get("status"));
+        let no_quota = status == "no_quota";
+        if no_quota || status == "needs_sign_in" {
             for w in &mut windows {
                 w.used = None;
-                w.reset_at = None;
+                if !no_quota {
+                    w.reset_at = None;
+                }
             }
         }
         let (email, _) = crate::home::account_name(a, "Identity unavailable");
@@ -280,7 +290,7 @@ pub fn accounts(
             plan: text(a.get("plan")).to_owned(),
             windows,
             analytics,
-            no_quota: text(a.get("status")) == "no_quota",
+            no_quota,
         });
     }
     Ok(out)

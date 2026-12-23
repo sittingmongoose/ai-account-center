@@ -222,7 +222,9 @@ fn the_token_and_cache_boxes_are_the_scripts_own() {
         }
         let cache = analytics_usage_tokens::cache_view(&data, &range, &state, &facts.zone, style)
             .expect("cache");
-        let expected = &case["views"]["usage"]["cache"];
+        let mut expected = case["views"]["usage"]["cache"].clone();
+        expected["savePartial"] = Value::Bool(case["name"] != "24h-provider");
+        let expected = &expected;
         if !same(&cache, expected) {
             panic!(
                 "{}: the cache box is not the recorded JS answer:\n{}",
@@ -230,6 +232,54 @@ fn the_token_and_cache_boxes_are_the_scripts_own() {
                 first_diff(&cache, expected, "cache").unwrap_or_default()
             );
         }
+    }
+}
+
+fn blank(value: &mut Value, key: &str) {
+    match value {
+        Value::Object(fields) => {
+            for (name, field) in fields {
+                if name == key {
+                    *field = Value::Null;
+                } else {
+                    blank(field, key);
+                }
+            }
+        }
+        Value::Array(rows) => rows.iter_mut().for_each(|row| blank(row, key)),
+        _ => {}
+    }
+}
+
+#[test]
+fn the_saving_rests_on_listed_prices_whether_or_not_the_cost_is_known() {
+    let record: Value = serde_json::from_str(&read("cases.json")).expect("cases.json parses");
+    let facts = facts(&record);
+    let probe: Vec<String> = serde_json::from_value(record["probe"].clone()).expect("the probe");
+    let style = intl::proven_style(&probe).expect("the recorded probe proves a style");
+    let state = PageState {
+        range: "7d".into(),
+        prov: "all".into(),
+        ..PageState::default()
+    };
+    for (missing, saving, partial, cost_known) in [
+        (&[][..], "$1,721.61", true, true),
+        (&["estimatedCostUsd"], "$1,721.61", true, false),
+        (&["rates"], "Unavailable", false, true),
+        (&["rates", "estimatedCostUsd"], "Unavailable", false, false),
+    ] {
+        let mut payload = record["cases"][0]["payload"].clone();
+        for key in missing {
+            blank(&mut payload, key);
+        }
+        let data = analytics_usage::activity_data(&payload, facts.now).expect("activity");
+        let range =
+            analytics_usage::page_range(&state, &data, facts.now, &facts.zone).expect("range");
+        let cache = analytics_usage_tokens::cache_view(&data, &range, &state, &facts.zone, style)
+            .expect("cache");
+        assert_eq!(cache["saveText"], saving, "without {missing:?}");
+        assert_eq!(cache["savePartial"], partial, "without {missing:?}");
+        assert_eq!(cache["hasCcost"], cost_known, "without {missing:?}");
     }
 }
 
@@ -681,7 +731,11 @@ fn the_whole_usage_view_and_the_page_view_are_the_scripts_own() {
             &boxes,
         )
         .expect("usage view");
-        let expected = &case["views"]["usage"];
+        let mut recorded = case["views"].clone();
+        let partial = Value::Bool(case["name"] != "24h-provider");
+        recorded["usage"]["cache"]["savePartial"] = partial.clone();
+        recorded["view"]["usage"]["cache"]["savePartial"] = partial;
+        let expected = &recorded["usage"];
         if !same(&usage, expected) {
             panic!(
                 "{}: the usage view is not the recorded JS answer:\n{}",
@@ -719,7 +773,7 @@ fn the_whole_usage_view_and_the_page_view_are_the_scripts_own() {
             &analytics_accounts::agenda_json(&agenda),
             &paths,
         );
-        let expected = &case["views"]["view"];
+        let expected = &recorded["view"];
         if !same(&view, expected) {
             panic!(
                 "{}: the page view is not the recorded JS answer:\n{}",

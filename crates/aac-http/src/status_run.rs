@@ -407,6 +407,124 @@ mod windows_job {
             let _ = unsafe { CloseHandle(self.handle()) };
         }
     }
+
+    #[cfg(test)]
+    pub(super) mod processes {
+        use std::time::Duration;
+        use windows_sys::Win32::Foundation::{
+            CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, GetLastError, HANDLE,
+            INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        };
+        use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+        use windows_sys::Win32::System::Threading::{
+            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+            PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        };
+
+        struct Process(HANDLE);
+
+        impl Process {
+            fn open(pid: u32) -> Result<Self, u32> {
+                let rights =
+                    PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+                let handle = unsafe { OpenProcess(rights, 0, pid) };
+                if handle.is_null() {
+                    return Err(unsafe { GetLastError() });
+                }
+                Ok(Self(handle))
+            }
+
+            fn started(&self) -> u64 {
+                let [mut started, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+                let answered = unsafe {
+                    GetProcessTimes(self.0, &mut started, &mut ended, &mut kernel, &mut user)
+                };
+                assert_ne!(answered, 0, "Windows did not tell when a process started");
+                ticks(started)
+            }
+        }
+
+        impl Drop for Process {
+            fn drop(&mut self) {
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+
+        fn ticks(time: FILETIME) -> u64 {
+            (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime)
+        }
+
+        fn unless_gone(pid: u32) -> Option<Process> {
+            match Process::open(pid) {
+                Ok(process) => Some(process),
+                Err(ERROR_INVALID_PARAMETER) => None,
+                Err(code) => panic!("process {pid} could not be opened: Windows error {code}"),
+            }
+        }
+
+        pub(in crate::status_run) fn now() -> u64 {
+            let mut time = FILETIME::default();
+            unsafe { GetSystemTimeAsFileTime(&mut time) };
+            ticks(time)
+        }
+
+        pub(in crate::status_run) fn started_at(pid: u32) -> Option<u64> {
+            unless_gone(pid).map(|process| process.started())
+        }
+
+        pub(in crate::status_run) fn ended_within(pid: u32, limit: Duration) -> bool {
+            let Some(process) = unless_gone(pid) else {
+                return true;
+            };
+            let limit = u32::try_from(limit.as_millis()).expect("a limit Windows can wait for");
+            match unsafe { WaitForSingleObject(process.0, limit) } {
+                WAIT_OBJECT_0 => true,
+                WAIT_TIMEOUT => false,
+                answer => panic!("waiting for process {pid} failed: Windows answered {answer}"),
+            }
+        }
+
+        pub(in crate::status_run) fn children_since(parent: u32, since: u64) -> Vec<u32> {
+            let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+            assert!(
+                !snapshot.is_null() && snapshot != INVALID_HANDLE_VALUE,
+                "Windows did not list its processes"
+            );
+            let mut entry = PROCESSENTRY32W {
+                dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+                ..Default::default()
+            };
+            let mut children = Vec::new();
+            let mut more = unsafe { Process32FirstW(snapshot, &mut entry) } != 0;
+            assert!(more, "Windows listed no process at all");
+            while more {
+                if entry.th32ParentProcessID == parent
+                    && Process::open(entry.th32ProcessID)
+                        .is_ok_and(|process| process.started() >= since)
+                {
+                    children.push(entry.th32ProcessID);
+                }
+                more = unsafe { Process32NextW(snapshot, &mut entry) } != 0;
+            }
+            let _ = unsafe { CloseHandle(snapshot) };
+            children
+        }
+
+        pub(in crate::status_run) fn end_tree(pid: u32) {
+            let Some(process) = unless_gone(pid) else {
+                return;
+            };
+            let children = children_since(pid, process.started());
+            let _ = unsafe { TerminateProcess(process.0, 1) };
+            for child in children {
+                end_tree(child);
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -991,7 +1109,12 @@ pub(crate) fn ssh_argv(host: &str, command: &str, keepalive: Option<(u64, u64)>)
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
+    use super::windows_job::processes;
     use super::*;
+
+    #[cfg(windows)]
+    const PROCESS_END_LIMIT: Duration = Duration::from_secs(30);
 
     #[cfg(windows)]
     const WINDOWS_HELPER_BUDGETS_MS: [u64; 4] = [15_000, 30_000, 60_000, 120_000];
@@ -1096,6 +1219,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn poll_child_capped(
         child: &mut std::process::Child,
         timeout: Duration,
@@ -1111,80 +1235,28 @@ mod tests {
         panic!("{message}");
     }
 
-    fn command_status_capped_after(
-        command: &mut std::process::Command,
-        timeout: Duration,
-        message: &str,
-    ) -> bool {
+    #[cfg(unix)]
+    fn command_status_capped(command: &mut std::process::Command, message: &str) -> bool {
         let Ok(mut child) = command.spawn() else {
             return false;
         };
-        poll_child_capped(&mut child, timeout, message).success()
-    }
-
-    fn command_status_capped(command: &mut std::process::Command, message: &str) -> bool {
-        command_status_capped_after(command, Duration::from_secs(30), message)
+        poll_child_capped(&mut child, Duration::from_secs(30), message).success()
     }
 
     #[cfg(windows)]
-    fn command_stdout_capped(
-        command: &mut std::process::Command,
-        message: &str,
-    ) -> Option<Vec<u8>> {
-        use std::io::Read;
-        let mut child = command.stdout(Stdio::piped()).spawn().ok()?;
-        let status = poll_child_capped(&mut child, Duration::from_secs(10), message);
-        let mut stdout = Vec::new();
-        child
-            .stdout
-            .take()
-            .expect("the capped test command lost its stdout pipe")
-            .read_to_end(&mut stdout)
-            .expect("the capped test command stdout could not be read");
-        status.success().then_some(stdout)
+    fn running_children_since(parent: u32, since: u64) -> Vec<u32> {
+        processes::children_since(parent, since)
+            .into_iter()
+            .filter(|child| !processes::ended_within(*child, PROCESS_END_LIMIT))
+            .collect()
     }
 
     #[cfg(windows)]
-    fn child_pids(parent: u32, since: &str) -> Result<Vec<u32>, String> {
-        let script = format!(
-            "$cutoff = [datetime]::Parse('{since}', [System.Globalization.CultureInfo]::InvariantCulture); Get-CimInstance Win32_Process -Filter \"ParentProcessId = {parent}\" | Where-Object {{ $created = if ($_.CreationDate -is [datetime]) {{ $_.CreationDate }} else {{ [datetime]$_.CreationDate }}; $created -ge $cutoff }} | Select-Object -ExpandProperty ProcessId"
-        );
-        let mut command = std::process::Command::new("powershell.exe");
-        command
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(script)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null());
-        let out = command_stdout_capped(
-            &mut command,
-            "the abandoned-descendant probe did not finish within 10 seconds",
-        )
-        .ok_or_else(|| {
-            "the abandoned-descendant probe could not be spawned or exited non-zero".to_owned()
-        })?;
-        Ok(String::from_utf8_lossy(&out)
-            .lines()
-            .filter_map(|line| line.trim().parse().ok())
-            .collect())
-    }
-
-    #[cfg(windows)]
-    fn kill_abandoned_descendants(parent: u32, since: &str, children: &[u32]) {
+    fn kill_abandoned_descendants(parent: u32, since: u64, children: &[u32]) {
         for child in children {
-            let pid_text = child.to_string();
-            let mut command = std::process::Command::new("taskkill");
-            command
-                .args(["/PID", pid_text.as_str(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            let _ = command_status_capped_after(
-                &mut command,
-                Duration::from_secs(10),
-                "the abandoned-descendant kill did not finish within 10 seconds",
-            );
+            processes::end_tree(*child);
         }
-        let left = child_pids(parent, since).unwrap_or_else(|error| panic!("{error}"));
+        let left = running_children_since(parent, since);
         assert!(
             left.is_empty(),
             "abandoned descendant(s) still alive after cleanup: {left:?}"
@@ -1222,25 +1294,19 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
+    fn still_running(pid: u32) -> bool {
+        process_exists(pid)
+    }
+
     #[cfg(windows)]
-    fn process_exists(pid: u32) -> bool {
-        let wanted = format!("\"{pid}\"");
-        let mut command = std::process::Command::new("tasklist");
-        command
-            .args(["/FO", "CSV", "/FI"])
-            .arg(format!("PID eq {pid}"))
-            .stdin(Stdio::null())
-            .stderr(Stdio::null());
-        command_stdout_capped(
-            &mut command,
-            "the tasklist liveness probe did not finish within 10 seconds",
-        )
-        .is_some_and(|stdout| String::from_utf8_lossy(&stdout).contains(&wanted))
+    fn still_running(pid: u32) -> bool {
+        !processes::ended_within(pid, PROCESS_END_LIMIT)
     }
 
     fn assert_process_gone(pid: u32) {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        while process_exists(pid) {
+        while still_running(pid) {
             assert!(
                 std::time::Instant::now() < deadline,
                 "the helper child was still alive 30 seconds after the timeout"
@@ -1397,7 +1463,7 @@ mod tests {
 
     fn assert_large_stream_cut(result: Run, pid: u32, marker_file: &Path, caller: &str) {
         let fixture = FixtureProcess(pid);
-        let child_alive = process_exists(pid);
+        let child_alive = still_running(pid);
         let stream_finished = marker_file.is_file();
         drop(fixture);
         assert!(
@@ -1473,19 +1539,7 @@ mod tests {
 
     #[cfg(windows)]
     fn kill_fixture_process(pid: u32) {
-        let mut command = std::process::Command::new("taskkill");
-        command
-            .arg("/PID")
-            .arg(pid.to_string())
-            .args(["/T", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let _ = command_status_capped_after(
-            &mut command,
-            Duration::from_secs(10),
-            "the fixture taskkill did not finish within 10 seconds",
-        );
+        processes::end_tree(pid);
     }
 
     struct FixtureProcess(u32);
@@ -1572,68 +1626,39 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn the_abandoned_descendant_probe_skips_children_older_than_the_try() {
-        let scratch = tempfile::tempdir().expect("test scratch");
-        let parent_file = scratch.path().join("probe-parent.pid");
-        let child_file = scratch.path().join("probe-child.pid");
-        let staged = scratch.path().join("probe-child.pid.tmp");
-        let parent_path = parent_file.to_string_lossy().replace('\'', "''");
-        let child_path = child_file.to_string_lossy().replace('\'', "''");
-        let staged_path = staged.to_string_lossy().replace('\'', "''");
-        let script = format!(
-            "[System.IO.File]::WriteAllText('{parent_path}', $PID); $p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 120' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{staged_path}', $p.Id); Move-Item -Force '{staged_path}' '{child_path}'; Wait-Process -Id $p.Id"
-        );
-        let mut helper = std::process::Command::new("powershell.exe");
-        helper
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(script)
-            .stdin(Stdio::null())
+        let before = processes::now();
+        let mut child = std::process::Command::new("cmd")
+            .args(["/c", "pause"])
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let mut helper = helper.spawn().expect("spawn the probe helper");
-        let deadline = std::time::Instant::now() + Duration::from_secs(30);
-        let (parent, child) = loop {
-            if let (Some(parent), Some(child)) =
-                (written_pid(&parent_file), written_pid(&child_file))
-            {
-                break (parent, child);
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the probe helper did not publish its parent and child within 30 seconds"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        };
-        let _child_fixture = FixtureProcess(child);
-        let _parent_fixture = FixtureProcess(parent);
-        let script = format!(
-            "(Get-CimInstance Win32_Process -Filter \"ProcessId = {child}\").CreationDate.AddSeconds(1).ToString('o')"
-        );
-        let mut command = std::process::Command::new("powershell.exe");
-        command
-            .args(["-NoProfile", "-NonInteractive", "-Command"])
-            .arg(&script)
-            .stdin(Stdio::null())
-            .stderr(Stdio::null());
-        let after = command_stdout_capped(
-            &mut command,
-            "the child creation time probe did not finish within 10 seconds",
-        )
-        .expect("the child creation time probe failed");
-        let after = String::from_utf8_lossy(&after).trim().to_owned();
-        let unscoped = child_pids(parent, "2000-01-01T00:00:00")
-            .expect("the unscoped probe should find the child");
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn a child that waits for a key");
+        let pid = child.id();
+        let parent = std::process::id();
+        let started = processes::started_at(pid).expect("the waiting child has a start time");
         assert!(
-            unscoped.contains(&child),
-            "the probe did not find a child created after the cutoff: {unscoped:?}"
+            before <= started,
+            "a cutoff taken before the child started would hide it"
         );
-        let scoped =
-            child_pids(parent, &after).expect("the scoped probe should complete without children");
         assert!(
-            !scoped.contains(&child),
-            "the probe matched a child created before the cutoff: {scoped:?}"
+            processes::children_since(parent, started).contains(&pid),
+            "the probe did not find a child created at the cutoff"
         );
-        let _ = helper.kill();
-        let _ = helper.wait();
+        assert!(
+            !processes::children_since(parent, started + 1).contains(&pid),
+            "the probe matched a child created before the cutoff"
+        );
+        assert!(
+            !processes::ended_within(pid, Duration::ZERO),
+            "the probe called a waiting child ended"
+        );
+        processes::end_tree(pid);
+        assert!(
+            processes::ended_within(pid, PROCESS_END_LIMIT),
+            "the probe did not end the child"
+        );
+        child.wait().expect("reap the ended child");
     }
 
     #[cfg(windows)]
@@ -1661,15 +1686,12 @@ mod tests {
                 "-Command".to_owned(),
                 script,
             ];
-            let since = chrono::Local::now()
-                .format("%Y-%m-%dT%H:%M:%S%.6f%:z")
-                .to_string();
+            let since = processes::now();
             let result = run_sync(Path::new("powershell.exe"), &args, budget, 1024);
             let Some(pid) = written_pid(&pid_file) else {
                 if let Some(parent) = written_pid(&parent_file) {
-                    let children =
-                        child_pids(parent, &since).unwrap_or_else(|error| panic!("{error}"));
-                    kill_abandoned_descendants(parent, &since, &children);
+                    let children = running_children_since(parent, since);
+                    kill_abandoned_descendants(parent, since, &children);
                     assert!(
                         children.is_empty(),
                         "run_sync returned while a child of its helper was still alive: {children:?}"
@@ -1687,11 +1709,11 @@ mod tests {
                 result.timed_out,
                 "run_sync did not time out behind the descendant: {result:?}"
             );
-            let descendant_alive = process_exists(pid);
+            let descendant_alive = still_running(pid);
             drop(fixture);
             assert!(
                 !descendant_alive,
-                "the descendant was still alive when run_sync returned"
+                "the descendant was still alive after run_sync returned"
             );
             return;
         }

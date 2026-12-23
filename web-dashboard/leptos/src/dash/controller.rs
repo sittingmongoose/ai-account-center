@@ -1266,10 +1266,7 @@ impl Dashboard {
             .display_mode
             .as_ref()
             .is_some_and(|(q, _)| q.matches())
-            || js_sys::Reflect::get(navigator.as_ref(), &"standalone".into())
-                .ok()
-                .and_then(|v| v.as_bool())
-                == Some(true);
+            || crate::ui::device::installed() == Some(true);
         let deferred = js_sys::Reflect::get(window().as_ref(), &"__aacInstallPrompt".into())
             .is_ok_and(|v| v.is_object());
         install_row(standalone, deferred, &agent, navigator.max_touch_points())

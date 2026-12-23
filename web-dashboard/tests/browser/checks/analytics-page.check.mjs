@@ -1,5 +1,5 @@
 import { checkRecordedRequestFailures, recordRequestFailures } from '../request-failures.mjs';
-import { analyticsRequestContext } from '../rust-home-builder.mjs';
+import { analyticsRequestContext, analyticsSceneAsked } from '../rust-home-builder.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 import { dashboard as richDashboard } from '../accounts-fixture.mjs';
 
@@ -42,7 +42,7 @@ export async function serveView(t, payloadFor) {
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const request = r.request();
 		const payload = await payloadFor(new URL(request.url()), request);
-		const answer = await t.app.rustAnalytics(payload, analyticsRequestContext(request));
+		const answer = await t.app.rustAnalytics(payload, analyticsRequestContext(request), analyticsSceneAsked(request.headers()));
 		if (!answer) {
 			await r.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { error: 'the kit\'s composer refused this answer', code: 'analytics_view_unavailable' } });
 			return;
@@ -51,13 +51,40 @@ export async function serveView(t, payloadFor) {
 	});
 }
 
-async function stubData(t, { keptDays = 120, gapAll = false } = {}) {
-	await t.app.stub('/api/accounts/dashboard', DASHBOARD);
+const isView = (url) => new URL(url).pathname === '/api/views/analytics';
+
+const viewReads = (t) => {
+	const reads = [];
+	t.page.on('request', (request) => {
+		if (!isView(request.url())) return;
+		const wants = analyticsSceneAsked(request.headers()) ? 'scene' : 'page';
+		reads.push(new URL(request.url()).searchParams.get('refresh') === 'true' ? `${wants}, refreshed` : wants);
+	});
+	return reads;
+};
+
+const sceneNumbersKept = (t) =>
+	t.until('the saved copy holds the scene\'s numbers', () => {
+		const kept = JSON.parse(localStorage.getItem('aac.analytics.saved.v1') ?? '{}');
+		return !!kept.views?.['7d']?.view?.spatial;
+	}, null, { timeout: 20000, hard: true });
+
+const sceneCharts = () => !!document.querySelector('.hx[open][data-kind="ribbon"] [data-ui="value"]')?.textContent;
+
+async function stubData(t, { keptDays = 120, gapAll = false, refreshIntervalSeconds = DASHBOARD.settings.refreshIntervalSeconds } = {}) {
+	await t.app.stub('/api/accounts/dashboard', { ...DASHBOARD, settings: { ...DASHBOARD.settings, refreshIntervalSeconds } });
 	await serveView(t, (url) => {
 		const range = url.searchParams.get('range') || '7d';
 		const days = url.searchParams.get('from') ? { from: url.searchParams.get('from'), to: url.searchParams.get('to') } : null;
 		return analyticsFixture({ range, days, accounts: ACCOUNTS, keptDays, gapAll });
 	});
+}
+
+export async function composedForItsBoxes(t) {
+	await t.until('the view is composed for the boxes the page reported', () => {
+		const s = window.aacFrameAnalytics?.state?.();
+		return !!s && s.hasPayload && !!s.composedSizes && JSON.stringify(s.composedSizes) === JSON.stringify(s.sizes);
+	}, null, { timeout: 30000, hard: true });
 }
 
 async function openAnalytics(t, safe = '') {
@@ -67,10 +94,7 @@ async function openAnalytics(t, safe = '') {
 		const page = document.querySelector('.ax-page');
 		return !!page && page.querySelectorAll('.kpi').length === 5 && !!page.querySelector('.trend-svg path[d^="M"]') && page.querySelectorAll('.qh-group').length > 0;
 	}, null, { timeout: 60000, hard: true });
-	await t.until('the view is composed for the boxes the page reported', () => {
-		const s = window.aacFrameAnalytics?.state?.();
-		return !!s && s.hasPayload && !!s.composedSizes && JSON.stringify(s.composedSizes) === JSON.stringify(s.sizes);
-	}, null, { timeout: 30000, hard: true });
+	await composedForItsBoxes(t);
 }
 
 async function overlaps(t) {
@@ -103,7 +127,7 @@ async function overlaps(t) {
 
 const viewState = (t) => t.page.evaluate(() => window.__aacLastAnalytics?.state ?? null);
 
-const scanningEverywhere = (range) => {
+export const scanningEverywhere = (range) => {
 	const answer = analyticsFixture({ range, accounts: ACCOUNTS });
 	(answer.activity.sources || []).forEach((source, i) => { if (source.tool !== 'cursor' && i % 2 === 0) source.state = 'scanning'; });
 	answer.activity.refreshing = true;
@@ -261,6 +285,76 @@ export const tests = {
 		await t.check('its scope list remains visible', await t.page.locator('.ax-page .scope-lines').isVisible());
 	},
 
+	async 'analytics: the scenes\' numbers are asked for only while a scene is open, and kept for one opened offline'(t) {
+		await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+		await stubData(t, { refreshIntervalSeconds: 3600 });
+		await t.app.signIn();
+		const reads = viewReads(t);
+		const plain = () => window.__aacLastAnalytics?.version === 7 && !window.__aacLastAnalytics.spatial;
+		const close = async () => {
+			await t.page.locator('.hx[open] [data-ui="exit"]').click();
+			await t.page.locator('.hx').waitFor({ state: 'detached' });
+		};
+		await openAnalytics(t);
+		await t.equal('the page\'s first read asks for no scene numbers', reads[0], 'page');
+		await sceneNumbersKept(t);
+		for (const [when, wanted] of [['right after the quiet read', []], ['on plain numbers', ['scene']]]) {
+			reads.length = 0;
+			await t.page.locator('.holo-entry:visible').click();
+			await t.until(`a scene opened ${when} draws its charts`, sceneCharts, null, { timeout: 15000, hard: true });
+			await close();
+			await t.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+			await t.until('the next refresh leaves the scene numbers out', plain, null, { timeout: 15000, hard: true });
+			await t.equal(`all reads of a scene opened ${when}, closed and refreshed`, reads.join(' / '), [...wanted, 'page, refreshed'].join(' / '));
+		}
+		await t.page.route(isView, (route) => route.abort('internetdisconnected'));
+		await recordRequestFailures(t, async () => {
+			await t.page.locator('.holo-entry:visible').click();
+			await t.until('a scene opened offline draws the kept charts', sceneCharts, null, { timeout: 15000, hard: true });
+			await close();
+			await t.check('the page has its newer numbers back', await t.page.evaluate(plain));
+		}, (request, event) => event.error === 'net::ERR_INTERNET_DISCONNECTED' && isView(request.url()));
+		await checkRecordedRequestFailures(t, 'only the reads tried while offline failed');
+		await t.noConsoleErrors('console: only the reads tried while offline', { allow: [/ERR_INTERNET_DISCONNECTED/] });
+	},
+
+	async 'analytics: a page that never opened a scene draws the scene\'s charts offline'(t) {
+		await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+		await stubData(t, { refreshIntervalSeconds: 3600 });
+		await t.app.signIn();
+		const reads = viewReads(t);
+		await openAnalytics(t);
+		await t.equal('the page\'s first read asks for no scene numbers', reads[0], 'page');
+		await sceneNumbersKept(t);
+		await t.equal('one read brought them', reads.filter((read) => read === 'scene').length, 1);
+		reads.length = 0;
+		await openAnalytics(t);
+		await composedForItsBoxes(t);
+		await t.page.waitForTimeout(6500);
+		await t.equal('a second visit reads for the page alone', reads.filter((read) => read !== 'page').join(), '');
+		await t.page.click('.prov-btn');
+		await t.page.click('.pick-row:has-text("Codex")');
+		await t.until('Codex picked', () => document.querySelector('.prov-btn')?.textContent.includes('Codex'), null, { timeout: 15000, hard: true });
+		await t.page.route(isView, (route) => route.abort('internetdisconnected'));
+		await recordRequestFailures(t, async () => {
+			await t.page.locator('.holo-entry:visible').click();
+			await t.until('the scene draws its charts offline', sceneCharts, null, { timeout: 15000, hard: true });
+			await t.until('and says that they are for all providers', () =>
+				/^Offline · data for All providers from /.test(document.querySelector('.hx[open] [data-ui="stale"]')?.textContent ?? ''), null, { timeout: 5000 });
+			await t.page.locator('.hx[open] [data-ui="exit"]').click();
+			await t.page.locator('.hx').waitFor({ state: 'detached' });
+			await t.check('the page is back on Codex', await t.page.evaluate(() => document.querySelector('.prov-btn').textContent.includes('Codex')));
+			await t.goto('/app/analytics?e2e', { settleMs: 0 });
+			await t.page.locator('.ax-page .kpi').first().waitFor({ timeout: 30000 });
+			await t.page.locator('.holo-entry:visible').click();
+			await t.until('a page loaded offline draws the scene\'s charts too', sceneCharts, null, { timeout: 15000, hard: true });
+			await t.until('and names no other choice', () =>
+				/^Offline · data from /.test(document.querySelector('.hx[open] [data-ui="stale"]')?.textContent ?? ''), null, { timeout: 5000 });
+		}, (request, event) => event.error === 'net::ERR_INTERNET_DISCONNECTED' && isView(request.url()));
+		await checkRecordedRequestFailures(t, 'only the reads tried while offline failed');
+		await t.noConsoleErrors('console: only the reads tried while offline', { allow: [/ERR_INTERNET_DISCONNECTED/] });
+	},
+
 	async 'analytics: a second open shows the kept numbers before any data read answers, says so, then shows current ones'(t) {
 		await t.newContext({ viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' });
 		await t.app.signIn();
@@ -335,7 +429,6 @@ export const tests = {
 		hintsOpen.catch(() => {});
 		let release;
 		const gate = new Promise((resolve) => { release = resolve; });
-		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
 		await t.page.route(isView, async (route) => {
 			await gate;
 			await route.fallback();

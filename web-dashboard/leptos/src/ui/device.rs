@@ -1,3 +1,4 @@
+use super::iphone_app;
 use leptos::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -8,7 +9,7 @@ use wasm_bindgen::prelude::Closure;
 type ChromeChoice = Option<(f64, &'static str, &'static str)>;
 
 thread_local! {
-    static LAST: RefCell<(Insets, &'static str, bool, f64)> = RefCell::new((Insets::default(), "", false, 0.0));
+    static LAST: RefCell<(Insets, &'static str, bool, RailEnds)> = RefCell::new((Insets::default(), "", false, RailEnds::default()));
     static LOG: RefCell<VecDeque<String>> = const { RefCell::new(VecDeque::new()) };
 }
 
@@ -57,11 +58,14 @@ pub fn device_report() -> String {
     }
     let nav = w.navigator();
     let standalone = get(&nav, "standalone").and_then(|v| v.as_bool());
-    out += &format!("standalone {standalone:?}\n");
+    out += &format!(
+        "standalone {standalone:?}  iPhone app {}\n",
+        iphone_app::holds_this_page()
+    );
     LAST.with(|l| {
-        let (i, chrome, duo, reserve) = *l.borrow();
+        let (i, chrome, duo, RailEnds { start, end }) = *l.borrow();
         out += &format!(
-            "safe t{} r{} b{} l{}\nchrome {chrome}{}  duo {duo}  reserve {reserve}\n",
+            "safe t{} r{} b{} l{}\nchrome {chrome}{}  duo {duo}  reserve {start} end {end}\n",
             i.top,
             i.right,
             i.bottom,
@@ -89,15 +93,15 @@ fn remember(
     insets: Insets,
     chrome: &'static str,
     duo: bool,
-    reserve: f64,
+    ends: RailEnds,
     width: f64,
     height: f64,
     trigger: &str,
 ) {
-    LAST.with(|l| *l.borrow_mut() = (insets, chrome, duo, reserve));
+    LAST.with(|l| *l.borrow_mut() = (insets, chrome, duo, ends));
     let d = js_sys::Date::new_0();
     let line = format!(
-        "{:02}:{:02}:{:02} {:.0}x{:.0} safe {:.0}/{:.0}/{:.0}/{:.0} -> {chrome} reserve {reserve} [{trigger}]",
+        "{:02}:{:02}:{:02} {:.0}x{:.0} safe {:.0}/{:.0}/{:.0}/{:.0} -> {chrome} reserve {} end {} [{trigger}]",
         d.get_hours(),
         d.get_minutes(),
         d.get_seconds(),
@@ -106,7 +110,9 @@ fn remember(
         insets.top,
         insets.right,
         insets.bottom,
-        insets.left
+        insets.left,
+        ends.start,
+        ends.end
     );
     LOG.with(|log| {
         let mut log = log.borrow_mut();
@@ -127,14 +133,59 @@ pub struct Insets {
     pub left: f64,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RailEnds {
+    pub start: f64,
+    pub end: f64,
+}
+
+struct Glass {
+    short: f64,
+    long: f64,
+    corner: f64,
+}
+
+const OUTER_GLASS: Glass = Glass {
+    short: 466.0,
+    long: 678.0,
+    corner: 59.0,
+};
+const INNER_GLASS: Glass = Glass {
+    short: 669.0,
+    long: 951.0,
+    corner: 55.0,
+};
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 2.0
+}
+
 pub fn is_duo(screen_width: f64, screen_height: f64) -> bool {
     let (short, long) = if screen_width < screen_height {
         (screen_width, screen_height)
     } else {
         (screen_height, screen_width)
     };
-    let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
-    (near(short, 466.0) && near(long, 678.0)) || (near(short, 669.0) && near(long, 951.0))
+    [OUTER_GLASS, INNER_GLASS]
+        .iter()
+        .any(|glass| near(short, glass.short) && near(long, glass.long))
+}
+
+pub fn upper_glass_corner(duo: bool, height: f64, insets: Insets) -> f64 {
+    let open = near(height, INNER_GLASS.long) || near(height, INNER_GLASS.short);
+    let hinge_side_down = near(height, OUTER_GLASS.short) && rail_side(insets) == "left";
+    let corner = if open {
+        INNER_GLASS.corner
+    } else if hinge_side_down {
+        OUTER_GLASS.corner
+    } else {
+        0.0
+    };
+    if duo && insets.top < corner {
+        corner
+    } else {
+        0.0
+    }
 }
 
 pub fn chrome_for(embed: bool, duo: bool, width: f64, height: f64, insets: Insets) -> &'static str {
@@ -180,6 +231,10 @@ pub fn rail_reserve(width: f64, height: f64, _insets: Insets) -> f64 {
     }
 }
 
+pub fn band_reserve(chrome: &str) -> f64 {
+    if chrome == "band" { 132.0 } else { 0.0 }
+}
+
 pub fn browser_owns_strip(screen_width: f64, screen_height: f64, width: f64, height: f64) -> bool {
     let folded_short_side = 466.0;
     let strip_width = 44.0;
@@ -189,8 +244,23 @@ pub fn browser_owns_strip(screen_width: f64, screen_height: f64, width: f64, hei
         && screen_short - width >= strip_width
 }
 
-pub fn browser_tab_holds_the_status_bar(standalone: Option<bool>, width: f64, height: f64) -> bool {
-    standalone == Some(false) && width >= 760.0 && width > height
+fn app_of_its_own(in_the_iphone_app: bool, standalone: Option<bool>) -> Option<bool> {
+    if in_the_iphone_app {
+        Some(true)
+    } else {
+        standalone
+    }
+}
+
+pub fn installed() -> Option<bool> {
+    let standalone = js_sys::Reflect::get(window().navigator().as_ref(), &"standalone".into())
+        .ok()
+        .and_then(|v| v.as_bool());
+    app_of_its_own(iphone_app::holds_this_page(), standalone)
+}
+
+pub fn browser_tab_holds_the_status_bar(installed: Option<bool>, width: f64, height: f64) -> bool {
+    installed == Some(false) && width >= 760.0 && width > height
 }
 
 pub fn rail_start(duo: bool, browser_strip: bool, width: f64, height: f64, insets: Insets) -> f64 {
@@ -198,6 +268,32 @@ pub fn rail_start(duo: bool, browser_strip: bool, width: f64, height: f64, inset
         rail_reserve(width, height, insets)
     } else {
         12.0
+    }
+}
+
+pub fn camera_corner(
+    duo: bool,
+    installed: Option<bool>,
+    width: f64,
+    height: f64,
+    insets: Insets,
+) -> RailEnds {
+    let folded_on_its_side = duo && width > height && width < 760.0;
+    let page_lies_under_the_strip = strip(insets) >= 44.0 || installed != Some(false);
+    if !folded_on_its_side || !page_lies_under_the_strip {
+        return RailEnds::default();
+    }
+    let corner = rail_width(insets, duo) + 8.0;
+    if rail_side(insets) == "left" {
+        RailEnds {
+            start: corner,
+            end: 0.0,
+        }
+    } else {
+        RailEnds {
+            start: 0.0,
+            end: corner,
+        }
     }
 }
 
@@ -263,6 +359,12 @@ pub fn typing() -> bool {
         .flatten()
         .is_some();
     busy_for_reload(field_typing, iframe_focused, dialog_open)
+}
+
+pub(crate) fn scene_open() -> bool {
+    document()
+        .query_selector(".hx[open]")
+        .is_ok_and(|scene| scene.is_some())
 }
 
 fn parse_override(search: &str) -> Option<Insets> {
@@ -342,9 +444,7 @@ pub fn start(embed: bool) {
     };
     let (start_width, start_height) = screen_size();
     let duo = is_duo(start_width, start_height);
-    let standalone = js_sys::Reflect::get(window().navigator().as_ref(), &"standalone".into())
-        .ok()
-        .and_then(|v| v.as_bool());
+    let installed = installed();
     let last: Rc<Cell<ChromeChoice>> = Rc::new(Cell::new(None));
     let seen: std::rc::Rc<std::cell::Cell<Option<(f64, Insets)>>> =
         std::rc::Rc::new(std::cell::Cell::new(None));
@@ -408,14 +508,19 @@ pub fn start(embed: bool) {
             let _ = style.set_property("--safe-left", &px(insets.left));
             let (screen_width, screen_height) = screen_size();
             let browser_strip = duo
-                && (browser_tab_holds_the_status_bar(standalone, width, height)
+                && (browser_tab_holds_the_status_bar(installed, width, height)
                     || browser_owns_strip(screen_width, screen_height, width, height));
-            let reserve = if chrome == "rail" {
-                rail_start(duo, browser_strip, width, height, insets)
+            let ends = if chrome == "rail" {
+                let camera = camera_corner(duo, installed, width, height, insets);
+                RailEnds {
+                    start: rail_start(duo, browser_strip, width, height, insets).max(camera.start),
+                    end: camera.end,
+                }
             } else {
-                0.0
+                RailEnds::default()
             };
-            let _ = style.set_property("--rail-reserve", &px(reserve));
+            let _ = style.set_property("--rail-reserve", &px(ends.start));
+            let _ = style.set_property("--rail-end", &px(ends.end));
             let _ = style.set_property(
                 "--rail-tools-top",
                 if chrome == "rail" && browser_strip {
@@ -424,7 +529,7 @@ pub fn start(embed: bool) {
                     "auto"
                 },
             );
-            remember(insets, chrome, duo, reserve, width, height, trigger);
+            remember(insets, chrome, duo, ends, width, height, trigger);
             let _ = style.set_property(
                 "--rail-w",
                 &px(if chrome == "rail" {
@@ -441,9 +546,10 @@ pub fn start(embed: bool) {
                     0.0
                 }),
             );
+            let _ = style.set_property("--band-reserve", &px(band_reserve(chrome)));
             let _ = style.set_property(
-                "--band-reserve",
-                &px(if chrome == "band" { 112.0 } else { 0.0 }),
+                "--glass-corner",
+                &px(upper_glass_corner(duo, height, insets)),
             );
             let current = (width, height, insets, chrome, side);
             if geometry.replace(Some(current)) != Some(current)
@@ -652,6 +758,26 @@ mod tests {
     }
 
     #[test]
+    fn the_iphone_app_clears_the_clock_although_webkit_calls_its_page_a_browser_tab() {
+        let strip_start = |in_the_iphone_app: bool, standalone: Option<bool>| {
+            let (width, height) = (951.0, 669.0);
+            let installed = app_of_its_own(in_the_iphone_app, standalone);
+            let browser_strip = browser_tab_holds_the_status_bar(installed, width, height);
+            rail_start(
+                true,
+                browser_strip,
+                width,
+                height,
+                insets(0.0, 84.0, 34.0, 0.0),
+            )
+        };
+        assert_eq!(strip_start(true, Some(false)), 216.0, "the iPhone app");
+        assert_eq!(strip_start(false, Some(true)), 216.0, "the web app");
+        assert_eq!(strip_start(false, None), 216.0, "another browser");
+        assert_eq!(strip_start(false, Some(false)), 12.0, "a Safari tab");
+    }
+
+    #[test]
     fn landscape_reserve_survives_transient_zero_insets() {
         for height in [669.0, 587.0] {
             for i in [
@@ -740,6 +866,36 @@ mod tests {
     }
 
     #[test]
+    fn the_upper_glass_corner_counts_only_where_no_safe_edge_covers_it() {
+        let scene = insets(0.0, 0.0, 34.0, 0.0);
+        let strip_right = insets(0.0, 84.0, 34.0, 0.0);
+        let strip_left = insets(0.0, 0.0, 34.0, 84.0);
+        for (pose, height, insets, corner) in [
+            ("open upright in a scene", 951.0, scene, 55.0),
+            ("open on its side in a scene", 669.0, scene, 55.0),
+            ("open beside the strip", 669.0, strip_right, 55.0),
+            (
+                "open below the clock",
+                951.0,
+                insets(82.0, 0.0, 34.0, 0.0),
+                0.0,
+            ),
+            ("folded with the hinge side down", 466.0, strip_left, 59.0),
+            ("folded with the hinge side up", 466.0, strip_right, 0.0),
+            ("folded upright", 678.0, strip_right, 0.0),
+            ("a Safari tab, open upright", 867.0, scene, 0.0),
+            ("a Safari tab, open on its side", 587.0, scene, 0.0),
+        ] {
+            assert_eq!(upper_glass_corner(true, height, insets), corner, "{pose}");
+        }
+        assert_eq!(
+            upper_glass_corner(false, 669.0, Insets::default()),
+            0.0,
+            "a window of the same height on another device"
+        );
+    }
+
+    #[test]
     fn a_window_without_insets_gets_bars_when_it_is_narrow() {
         assert_eq!(
             chrome_for(false, false, 669.0, 951.0, Insets::default()),
@@ -821,6 +977,87 @@ mod tests {
         );
         assert_eq!(rail_reserve(678.0, 466.0, right), 12.0);
         assert_eq!(rail_reserve(678.0, 466.0, left), 12.0);
+    }
+
+    #[test]
+    fn open_upright_the_corner_holds_all_the_glass_ios_wants_dark_for_its_clock() {
+        let ios_shade_from_the_right_edge = 130.0;
+        let reserve = band_reserve("band");
+        assert!(
+            reserve > ios_shade_from_the_right_edge,
+            "{reserve} leaves light glass under the shade iOS lays behind its clock"
+        );
+        for elsewhere in ["rail", "phone", "desk", "none"] {
+            assert_eq!(band_reserve(elsewhere), 0.0, "{elsewhere}");
+        }
+    }
+
+    #[test]
+    fn the_rail_keeps_out_of_the_corner_ios_reserves_for_the_camera() {
+        let on_its_side = |insets: Insets| {
+            let (width, height) = (678.0, 466.0);
+            let camera = camera_corner(true, Some(true), width, height, insets);
+            let start = rail_start(true, false, width, height, insets).max(camera.start);
+            (start, height - camera.end.max(insets.bottom))
+        };
+        let strip_right = insets(0.0, 84.0, 34.0, 0.0);
+        let strip_left = insets(0.0, 0.0, 34.0, 84.0);
+        let ios_reserves_right = (384.0, 466.0);
+        let ios_reserves_left = (0.0, 82.0);
+
+        let (start, end) = on_its_side(strip_right);
+        assert!(end + 8.0 <= ios_reserves_right.0, "the rail ends at {end}");
+        assert_eq!(start, 12.0, "nothing is in the way at the other end");
+
+        let (start, end) = on_its_side(strip_left);
+        assert!(
+            start >= ios_reserves_left.1 + 8.0,
+            "the rail starts at {start}"
+        );
+        assert_eq!(end, 432.0, "nothing is in the way at the other end");
+    }
+
+    #[test]
+    fn only_a_page_under_the_folded_strip_gives_way_to_the_camera() {
+        let none = RailEnds::default();
+        let strip_right = insets(0.0, 84.0, 34.0, 0.0);
+        let clear = |duo: bool, installed: Option<bool>, size: (f64, f64), insets: Insets| {
+            camera_corner(duo, installed, size.0, size.1, insets)
+        };
+        assert_eq!(
+            clear(true, Some(true), (466.0, 678.0), strip_right),
+            none,
+            "upright the clock's reserve already covers the camera"
+        );
+        assert_eq!(clear(true, Some(true), (951.0, 669.0), strip_right), none);
+        assert_eq!(
+            clear(
+                true,
+                Some(true),
+                (669.0, 951.0),
+                insets(82.0, 0.0, 34.0, 0.0)
+            ),
+            none
+        );
+        assert_eq!(
+            clear(true, Some(false), (594.0, 368.0), Insets::default()),
+            none,
+            "a Safari tab ends beside the strip"
+        );
+        assert_eq!(
+            clear(
+                false,
+                Some(true),
+                (874.0, 402.0),
+                insets(0.0, 62.0, 21.0, 62.0)
+            ),
+            none
+        );
+        assert_eq!(
+            clear(true, Some(true), (678.0, 466.0), Insets::default()),
+            clear(true, Some(true), (678.0, 466.0), strip_right),
+            "the corner stays free while iOS has not reported the strip yet"
+        );
     }
 
     #[test]

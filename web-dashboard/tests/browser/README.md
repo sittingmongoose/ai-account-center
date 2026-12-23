@@ -9,12 +9,15 @@ browser-check run web-dashboard/tests/browser/checks --set home=/tmp/fixture-hom
 browser-check run web-dashboard/tests/browser/upgrade                 # service-worker upgrade against native aac-http (below)
 ```
 
+`untilInPage` in `until-in-page.mjs` waits for an asynchronous condition; `t.until` takes any promise as met.
+
 **Upgrade kit** (`upgrade/`): runs against the native Rust dashboard server (`dist/native/ai-account-center` and
 `dist/native/aac-http`, serving the built Leptos UI from `dist/ui` via Rust `StaticUi`) on an isolated temporary
 `CCS_HOME` with real loopback test login (never real account data), with service workers allowed. `native-server.mjs`
 (Node standard library only) sits on one origin so a browser keeps one service-worker scope and session cookie while
 switching between an older build and the newer build (`dist/ui`), replaying the frozen previous release's worker and
-cached classic page (`upgrade/fixtures/previous`, never edited), delaying classic routes, or failing one asset path.
+cached classic page (`upgrade/fixtures/previous`, never edited), delaying classic routes, failing one asset path,
+serving one hologram file as missing, silent or cut short, or slowing the line. It reports what it delivered.
 
 - `reload.check.mjs`: installs an older built Leptos app (a derived copy of `dist/ui` with flipped runtime and shell
   build ids served by `aac-http --public`), lets the app register `/sw.js`, switches the server to the newer `dist/ui`
@@ -26,7 +29,17 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
   failed download leaving the installed copy in charge.
 - `consistent.check.mjs`: opt-in cross-version regressions taking retained, genuine packaged UIs served unmodified by
   `aac-http --public` (their wasm SHA-256 is verified against their manifest):
-  `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`.
+  `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`,
+  including the way back: with `fix1Ui` set to the `dist/ui` of the release that would return, the newer app with a
+  saved scene hands over to it once, on Reload and by itself, and only that release's copy remains,
+  beside the saved scene when that release keeps one.
+- `hologram.check.mjs`: a visitor who never opens the hologram downloads none of it, an opened one plays offline and
+  updates fetch only its changed files, neither a faulty hologram file nor a full storage holds up an update, and a
+  return to an open scene waits with the update until it is closed.
+- `start-again.check.mjs`: when the page's program does not arrive, the notice itself offers Reload and, inside the
+  iPhone app, the way to the address screen; Reload has the worker save a damaged copy anew, also beside a second tab,
+  and keeps it while the server is out of reach or a network's sign-in page answers in its place. With
+  `--set fix1Ui=/path/to/earlier-ui` its last two checks leave the damaged or lost copy of that release.
 - The live release pages as the normal older version: pass `--set liveUi=<packaged live dist/ui>@<release commit>`
   (the unmodified `dist/ui` download of the release running now, and its commit; `--set liveCommit=<commit>` is also
   accepted; the commit and every file `ui-build-manifest.json` lists must match it). The harness prints the
@@ -133,8 +146,9 @@ launcher and the default Home fixtures.
 The kit seeds an unavailable Cursor account in its isolated home and opens Details through the public Rust route.
 
 **Analytics served by Rust.** The page reads `POST /api/views/analytics` with a JSON body; the kit's Rust
-service answers that route for made-up data through its private fixture read, `t.app.rustAnalytics(payload, context)`
-(the same process that serves Home; `t.app.rustAnalyticsStats()` counts it). Without the binary those checks cannot compose a view; the page falls back to the server's own
+service answers that route for made-up data through its private fixture read, `t.app.rustAnalytics(payload, context, scene)`
+(the same process that serves Home; `t.app.rustAnalyticsStats()` counts it). `scene` says whether the request asked for
+the scenes' numbers (`analyticsSceneAsked(headers)`). Without the binary those checks cannot compose a view; the page falls back to the server's own
 (empty) answer.
 The large-account check forwards the request to the real public Rust route with a header limit matching the observed public failure.
 
@@ -247,6 +261,15 @@ one colour from the top edge to the bottom edge. Under an open sheet's scrim the
 White status glyphs keep 7:1 on the rail's top. Open upright (band), every text line in the band clears the 55 pt
 rounded top corners by 12 pt on every page, including an owner-length Status summary. A one-line summary keeps
 the band at 82 pt, and the account menu and toasts start below a taller band.
+An open scene hides the clock in the iPhone app, so no safe edge covers the round upper corners there. In every folded
+and open position the scene's buttons, sheets and card stay 8 pt inside Apple's own outline of the glass (half of each
+corner as two cubic curves, in points, mirrored along its diagonal), and Exit and Settings keep the usual margin of at
+most 11 pt.
+
+`frames/iphone-app.check.mjs` (`--grep 'iPhone app'`) opens every page as the iPhone app does, with its message
+handler and `navigator.standalone` false. In each folded and open Duo position every bar and button must sit exactly
+where the installed web app has it, below the clock. The account menu and the sign-in page post one address message
+to the app, and a browser shows neither entry.
 
 `frames/duo-portals.check.mjs` also has the max round 6 cases:
 - A switch approval made busy with the real `activation-confirmation.mjs` controller, then Back, then the request

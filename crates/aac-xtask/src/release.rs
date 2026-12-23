@@ -317,9 +317,10 @@ pub fn verify_package(root: &Path) -> Result<()> {
     check((|| {
         let v = bundle::verify(&root.join("dist/ui"))?;
         println!(
-            "[OK] Leptos {} bundle: {:.1}KB gzipped.",
+            "[OK] Leptos {} bundle: {:.1}KB gzipped, {:.1}KB per install.",
             v["manifest"]["version"].as_str().unwrap_or(""),
-            v["totalSize"].as_f64().unwrap_or(0.0) / 1024.0
+            v["totalSize"].as_f64().unwrap_or(0.0) / 1024.0,
+            v["installSize"].as_f64().unwrap_or(0.0) / 1024.0
         );
         Ok(())
     })());

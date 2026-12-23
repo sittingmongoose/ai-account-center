@@ -91,9 +91,12 @@ fn QuotaRow(r: QRow, quota: Memo<Quota>) -> impl IntoView {
                     }.into_any()
                 }}
             </span>
-            <span class="qh-used r tnum">
+            <span class="qh-used r tnum" class:qh-cached=r.cached>
                 {if r.has_value {
-                    view! { <b class=value_class>{r.value_text.clone()}</b><span class="q3">"%"</span> }.into_any()
+                    view! {
+                        <span><b class=value_class>{r.value_text.clone()}</b><span class="q3">"%"</span></span>
+                        {r.cached.then(|| view! { <span class="q3">"Cached"</span> })}
+                    }.into_any()
                 } else {
                     view! { <span class="q3">"Unavailable"</span> }.into_any()
                 }}
@@ -304,7 +307,7 @@ fn FocusPanel(f: Focus) -> impl IntoView {
                         <div class="ro-card" style=if left { format!("left:{:.0}px;top:6px", x + 14.0) } else { format!("right:{:.0}px;top:6px", w - x + 14.0) }>
                             <div class="ro-time">{s.time.clone()}</div>
                             {s.rows.iter().map(|r| view! {
-                                <div class="ro-row"><Swatch color=series_color(&p, r.shade)/><span>{r.name.clone()}</span><b class="tnum">{r.value.clone()}</b></div>
+                                <div class="ro-row"><Swatch color=series_color(&p, r.shade)/><span>{r.name.clone()}</span><b class="tnum">{r.value.clone()}{r.cached.then_some(" · Cached")}</b></div>
                             }).collect_view()}
                         </div>
                     }

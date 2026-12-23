@@ -35,10 +35,12 @@ const scope = {
 	},
 	location: { origin },
 	caches: {
+		async keys() { return [...copies.keys()]; },
 		async open(name) {
-			const entries = new Set();
+			const entries = copies.get(name) ?? new Set();
 			copies.set(name, entries);
 			return {
+				async keys() { return [...entries].map(url => new scope.Request(url)); },
 				async put(request, response) {
 					const url = new URL(request.url ?? request, origin);
 					await readVerified(url.pathname, response);

@@ -52,3 +52,13 @@ test('this runtime loads no page module: only a saved older runtime gets a loade
     assert.ok(!existsSync(new URL(`../public/${file}`, import.meta.url)), `public/${file} is retired (J-02a)`);
   }
 });
+
+test('the runtime download starts once, in the head and before a stylesheet can hold it up', () => {
+  assert.equal(page.split('{{PKG}}/aac_web_bg.wasm').length - 1, 1, 'a preload beside this script is a second download in WebKit');
+  const start = at('<script>(window.aacRuntimeDownload=');
+  assert.ok(at('{{PKG}}/aac_web_bg.wasm') < at('</script>', start), 'the script that keeps the answer is the one that asks for the file');
+  assert.ok(at('<link rel="modulepreload" href="{{PKG}}/aac_web.js"') < start, 'an installed older release reads the first /pkg/ address as the version');
+  assert.ok(start < at('<link rel="stylesheet"'));
+  const used = at('const wasm = window.aacRuntimeDownload.then(', start);
+  assert.ok(used < at('delete window.aacRuntimeDownload;') && used < fresh, 'a page that stays open does not keep the downloaded file');
+});
