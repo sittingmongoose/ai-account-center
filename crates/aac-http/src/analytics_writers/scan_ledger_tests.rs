@@ -358,3 +358,107 @@ fn an_unwritable_ledger_store_visits_uneven_buckets_within_twice_the_packed_pass
         "unwritable {unwritable_passes} passes against the bound {bound} and writable {writable_passes}"
     );
 }
+
+fn import_of(count: usize) -> Cache {
+    let mut cache = Cache {
+        fingerprints: real_size_prints(count),
+        ..Cache::default()
+    };
+    let files: Vec<Arc<str>> = cache.fingerprints[KIND].keys().cloned().collect();
+    for (index, file) in files.into_iter().enumerate() {
+        let used = 1_797_000_000_000 + index as i64 * 1_000;
+        let row = ScanRow {
+            kind: Arc::from(KIND),
+            file,
+            model: Arc::from("fixture-provider/fixture-model"),
+            provider: Some(Arc::from("fixture-provider")),
+            session: Some(Arc::from(format!("{index:016x}"))),
+            tokens: [10, 1, 0, 0],
+            events: 1,
+            ..ScanRow::default()
+        };
+        cache.srows.push(ScanRow {
+            first: Some(used),
+            last: Some(used),
+            ..row.clone()
+        });
+        cache.rows.push(ScanRow {
+            hour: Some(Arc::from("2026-12-11 10:00")),
+            ..row
+        });
+    }
+    cache.order_rows();
+    cache
+}
+
+#[test]
+fn an_import_of_67_500_files_is_saved_and_asked_for_within_the_limits() {
+    let cache = import_of(67_500);
+    let older = cache.encode_as_older_versions();
+    assert_eq!(
+        older.err().map(|error| error.code),
+        Some("source_limit"),
+        "the older form passes its limit at this size"
+    );
+    let saved = cache.encode().expect("the packed form fits");
+    let loaded = Cache::decode(&saved).expect("load the packed form");
+    assert_eq!(loaded.fingerprints.count(), 67_500);
+    assert_eq!(
+        loaded.content_digest().expect("loaded digest"),
+        cache.content_digest().expect("saved digest")
+    );
+    let ask = |ledger: Option<&Ledger>| {
+        let kinds = [KIND.to_owned()];
+        let args = super::super::scan_request(&kinds, 0, json!({}), false, None, false);
+        let settled = HashMap::from([(KIND.to_owned(), SETTLED_BEFORE)]);
+        Requests::new(args, &kinds, &loaded.fingerprints, &settled, NOW).args(
+            &kinds,
+            &loaded.fingerprints,
+            ledger,
+        )
+    };
+    assert!(ask(None).is_none(), "every print at once passes the limit");
+    let asked = ask(Some(&Ledger::of(INSTANCE, None))).expect("the request fits");
+    assert!(asked.text.get().len() <= REQUEST_BYTES);
+    assert!(asked.ledger.contains(KIND));
+}
+
+#[test]
+fn an_import_is_unchanged_by_a_newer_check_time_and_changed_by_a_newer_file() {
+    let digest = |edit: &dyn Fn(&mut Value), ledger: &str| {
+        let mut prints = real_size_prints(3).to_value();
+        edit(&mut prints[KIND]);
+        let mut cache = Cache {
+            fingerprints: Fingerprints::from_value(&prints),
+            ..Cache::default()
+        };
+        cache.states.insert(
+            KIND.to_owned(),
+            json!({"state": "ok", "settledLedger": {"id": ledger}}),
+        );
+        cache.content_digest().expect("digest")
+    };
+    let first = |prints: &mut Value| -> String {
+        prints
+            .as_object()
+            .and_then(|prints| prints.keys().next().cloned())
+            .expect("a print")
+    };
+    let base = digest(&|_| (), "a");
+    let checked = digest(
+        &|prints| {
+            let key = first(prints);
+            prints[key]["settledCheckedSlot"] = json!(2_995_950);
+        },
+        "b",
+    );
+    assert_eq!(base, checked);
+    let grown = digest(
+        &|prints| {
+            let key = first(prints);
+            prints[key]["size"] = json!(999_999);
+        },
+        "a",
+    );
+    assert_ne!(base, grown);
+}

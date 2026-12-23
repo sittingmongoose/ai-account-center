@@ -1,4 +1,5 @@
 use super::scan_answer::Answer;
+use super::scan_state::ScanArgs;
 use super::{ResolverPricing, claude_mirrors, experiment_roots, fixed_scanner, scan_state};
 use crate::agent_transport::Agents;
 use aac_store::scan_row::ScanRow;
@@ -6,7 +7,6 @@ use aac_store::{
     activity, analytics_cache, collect, contract, engine::Engine, error::Result, report,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -14,7 +14,7 @@ use std::sync::Arc;
 const LOOKBACK: i64 = contract::EARLIEST_MS as i64;
 const INTERVAL_MS: i64 = 120_000;
 const TRANSPORT_MS: u64 = 60_000;
-const MAX_ATTEMPTS: u8 = 60;
+pub(super) const MAX_ATTEMPTS: u8 = 60;
 
 #[derive(Default)]
 pub(super) struct Job {
@@ -130,10 +130,6 @@ fn partial_by_content(answer: &Answer, tool: &str) -> bool {
         )
 }
 
-fn checkpoint_digest(bytes: &[u8]) -> [u8; 32] {
-    Sha256::digest(bytes).into()
-}
-
 #[derive(Clone, Copy)]
 struct Source<'a> {
     computer: &'a str,
@@ -182,12 +178,25 @@ impl<'a> Source<'a> {
 
     fn load_sent(&self, store: &Engine) -> Result<(scan_state::Cache, Option<[u8; 32]>)> {
         match analytics_cache::get(store, &self.checkpoint())? {
-            Some(bytes) => Ok((
-                scan_state::Cache::decode(&bytes)?,
-                Some(checkpoint_digest(&bytes)),
-            )),
+            Some(bytes) => {
+                let cache = scan_state::Cache::decode(&bytes)?;
+                let digest = cache.content_digest()?;
+                Ok((cache, Some(digest)))
+            }
             None => Ok((scan_state::Cache::default(), None)),
         }
+    }
+
+    fn request(
+        &self,
+        store: &Engine,
+        cache: &scan_state::Cache,
+        args: Value,
+        now: i64,
+    ) -> Option<ScanArgs> {
+        let settled = super::settle_lines(store, self.computer, &[self.tool.to_owned()], now);
+        let ledger_owner = format!("{}:history", store.instance_id);
+        cache.request(args, self.tool, &ledger_owner, &settled, now)
     }
 
     fn ready_marker(&self) -> String {
@@ -211,15 +220,14 @@ impl<'a> Source<'a> {
         now: i64,
         pricing: &dyn collect::Pricing,
     ) -> Result<(bool, Option<[u8; 32]>)> {
+        cache.expand_unlisted(self.tool, response);
         let complete = cache.apply(self.tool, response, complete, LOOKBACK);
         let unreadable_records = unreadable_records_of(response, self.tool);
         let readable = super::has_readable_records(response, &cache, self.tool);
         let (_, cause) = super::scan_state(response, self.tool, readable);
         if self.tool == "claude" {
-            let checkpoint = cache.encode()?;
-            let saved = checkpoint_digest(&checkpoint);
-            analytics_cache::put(store, &self.checkpoint(), &checkpoint)?;
-            drop(checkpoint);
+            let saved = cache.content_digest()?;
+            analytics_cache::put(store, &self.checkpoint(), &cache.encode()?)?;
             let mut part = self.claude_part(cache, 0);
             super::claude_contributions::reconcile(
                 store,
@@ -245,7 +253,9 @@ impl<'a> Source<'a> {
             }
             return Ok((complete, Some(saved)));
         }
-        let checkpoint = (!complete).then(|| cache.encode()).transpose()?;
+        let checkpoint = (!complete)
+            .then(|| Ok::<_, aac_store::error::Error>((cache.content_digest()?, cache.encode()?)))
+            .transpose()?;
         self.publish(
             store,
             &cache.rows,
@@ -256,11 +266,11 @@ impl<'a> Source<'a> {
             now,
             pricing,
         )?;
-        let saved = checkpoint.as_deref().map(checkpoint_digest);
-        if let Some(checkpoint) = checkpoint {
-            analytics_cache::put(store, &self.checkpoint(), &checkpoint)?;
-        }
-        Ok((complete, saved))
+        let Some((saved, bytes)) = checkpoint else {
+            return Ok((complete, None));
+        };
+        analytics_cache::put(store, &self.checkpoint(), &bytes)?;
+        Ok((complete, Some(saved)))
     }
 
     fn claude_part(
@@ -341,9 +351,17 @@ impl<'a> Source<'a> {
     }
 }
 
+fn carried(request: Option<&ScanArgs>, tool: &str) -> (bool, bool) {
+    request.map_or((false, false), |request| {
+        (request.packed.contains(tool), request.ledger.contains(tool))
+    })
+}
+
 struct Scanned {
     cache: scan_state::Cache,
     sent: Option<[u8; 32]>,
+    packed: bool,
+    ledger: bool,
     answer: std::result::Result<Vec<u8>, aac_core::Cause>,
     limited: bool,
 }
@@ -361,6 +379,8 @@ impl Source<'_> {
         let Scanned {
             mut cache,
             sent,
+            packed,
+            ledger,
             answer,
             limited,
         } = scanned;
@@ -376,7 +396,9 @@ impl Source<'_> {
         }
         let readable = super::has_readable_records(&answer, &cache, self.tool);
         let state = super::scan_state(&answer, self.tool, readable).0;
-        let complete = matches!(state, "ok" | "no_usage" | "not_installed") && !limited;
+        let complete = matches!(state, "ok" | "no_usage" | "not_installed")
+            && !limited
+            && super::read_carried_prints(&answer, self.tool, packed, ledger);
         let by_content = partial_by_content(&answer, self.tool);
         match self.accept(store, cache, &mut answer, complete, now, pricing) {
             Ok((complete, saved)) => {
@@ -552,11 +574,8 @@ impl Job {
                 false,
             );
             request["deadlineMs"] = Value::from(TRANSPORT_MS - 5_000);
-            let batches =
-                scan_state::requests(request, &kinds, &cache.fingerprints, &HashMap::new(), now);
-            let Some((_, request)) = batches.into_iter().next() else {
-                return;
-            };
+            let request = source.request(store, &cache, request, now);
+            let (packed, ledger) = carried(request.as_ref(), tool);
             let call_id = format!("history-{}-{tool}-{now}", host.id);
             let answer = match &request {
                 Some(request) => {
@@ -579,6 +598,8 @@ impl Job {
                 Scanned {
                     cache,
                     sent,
+                    packed,
+                    ledger,
                     answer,
                     limited,
                 },
@@ -625,6 +646,9 @@ pub(super) fn commit_report(store: &Engine, value: Value) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+pub(super) mod import_ceiling;
 
 #[cfg(test)]
 mod matrix;
@@ -895,11 +919,8 @@ mod tests {
         let kinds = [source.tool.to_owned()];
         let (cache, sent) = source.load_sent(store).expect("checkpoint");
         let request = super::super::scan_request(&kinds, LOOKBACK, json!({}), false, None, false);
-        let (_, request) =
-            scan_state::requests(request, &kinds, &cache.fingerprints, &HashMap::new(), now)
-                .into_iter()
-                .next()
-                .expect("historical scanner request");
+        let request = source.request(store, &cache, request, now);
+        let (packed, ledger) = carried(request.as_ref(), source.tool);
         let mut request = aac_usage::protocol::parse_request(
             request.expect("scan arguments").to_string().as_bytes(),
         )
@@ -913,6 +934,8 @@ mod tests {
         let scanned = Scanned {
             cache,
             sent,
+            packed,
+            ledger,
             answer: Ok(serde_json::to_vec(&answer).expect("answer bytes")),
             limited: false,
         };
@@ -1126,6 +1149,8 @@ mod tests {
                 let scanned = Scanned {
                     cache,
                     sent,
+                    packed: false,
+                    ledger: false,
                     answer: Ok(serde_json::to_vec(&answer).expect("answer bytes")),
                     limited: false,
                 };

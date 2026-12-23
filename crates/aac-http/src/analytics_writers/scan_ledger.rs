@@ -45,6 +45,30 @@ impl Ledger {
     }
 }
 
+fn bucket_and_hash(key: &str, print: &Print) -> (usize, u64) {
+    let fields = print.fields();
+    let path_key = fields
+        .path_key
+        .and_then(|raw| serde_json::from_str::<Cow<'_, str>>(raw.get()).ok());
+    (
+        entry_bucket(key, path_key.as_deref()),
+        print_hash(
+            key,
+            print.text(),
+            fields.settled_checked_slot.map(RawValue::get),
+        ),
+    )
+}
+
+pub(super) fn digests(prints: &Prints) -> Digests {
+    let mut digests = Digests::default();
+    for (key, print) in prints.iter() {
+        let (bucket, hash) = bucket_and_hash(key, print);
+        digests.add(bucket, hash);
+    }
+    digests
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Form {
     Full,
@@ -69,19 +93,8 @@ impl<'p, 'a> Plan<'p, 'a> {
         let mut members: Vec<Vec<usize>> = vec![Vec::new(); BUCKETS];
         let mut sizes = vec![0usize; BUCKETS];
         for (index, (key, print)) in settled.iter().enumerate() {
-            let fields = print.fields();
-            let path_key = fields
-                .path_key
-                .and_then(|raw| serde_json::from_str::<Cow<'_, str>>(raw.get()).ok());
-            let bucket = entry_bucket(key, path_key.as_deref());
-            digests.add(
-                bucket,
-                print_hash(
-                    key,
-                    print.text(),
-                    fields.settled_checked_slot.map(RawValue::get),
-                ),
-            );
+            let (bucket, hash) = bucket_and_hash(key, print);
+            digests.add(bucket, hash);
             members[bucket].push(index);
             sizes[bucket] += json_len(key) + print.text().len() + 2;
         }

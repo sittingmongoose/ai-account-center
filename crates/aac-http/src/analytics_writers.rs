@@ -689,6 +689,11 @@ fn has_readable_records(answer: &Answer, cache: &scan_state::Cache, kind: &str) 
             .any(|row| &*row.kind == kind)
 }
 
+fn read_carried_prints(answer: &Answer, kind: &str, packed: bool, ledger: bool) -> bool {
+    (!packed || answer.read(kind)["settledPacked"] == true)
+        && (!ledger || answer.read(kind)["settledLedger"].is_object())
+}
+
 fn answer_incomplete(answer: &Answer, kind: &str) -> bool {
     let read = answer.read(kind);
     read["unreadable"] == true
@@ -752,8 +757,7 @@ fn scanned_kind_with(
     let clean_absent = !discovering
         && (matches!(state, "not_installed" | "installed_no_logs")
             || state == "no_reader" && cause == Some("no_local_usage_records"));
-    let compatible = (!packed || answer.read(kind)["settledPacked"] == true)
-        && (!ledger || answer.read(kind)["settledLedger"].is_object());
+    let compatible = read_carried_prints(answer, kind, packed, ledger);
     let incomplete = answer_incomplete(answer, kind);
     let recovery_deferred = answer.read(kind)["messageRecoveryDeferred"] == true;
     let verified_grok_window = had_grok

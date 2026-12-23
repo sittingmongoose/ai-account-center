@@ -3149,6 +3149,85 @@ fn r84_real_size_check(count: u32) {
             assert!(peak <= R84_CENTRAL_PEAK_KIB, "{count}: {measure}");
         }
     }
+    lab.import_an_older_version_began(now, count);
+}
+
+const OLDER_IMPORT_FILES: usize = 54_000;
+
+#[cfg(target_os = "linux")]
+impl Lab {
+    fn imported(&self) -> history::import_ceiling::Import<'_> {
+        history::import_ceiling::Import {
+            store: &self.engine,
+            computer: "imported",
+            tool: self.kind,
+            home: self.home.path(),
+            env: self.env(),
+            frame: aac_protocol::MAX_SCAN_FRAME_BYTES,
+        }
+    }
+
+    fn import_an_older_version_began(&self, now: i64, count: u32) {
+        let mut older = self.r84_cache();
+        assert!(
+            older.encode_as_older_versions().is_err(),
+            "{count}: the older form passes its limit"
+        );
+        let prints = older.fingerprints.get_mut(self.kind).expect("prints");
+        prints.sort_unstable_keys();
+        prints.truncate(OLDER_IMPORT_FILES);
+        let held: HashSet<Arc<str>> = prints.keys().cloned().collect();
+        older.rows.retain(|row| held.contains(&row.file));
+        older.srows.retain(|row| held.contains(&row.file));
+        self.imported().save(
+            &older
+                .encode_as_older_versions()
+                .expect("the older form holds this many files"),
+        );
+        drop((older, held));
+        self.finish_import(now);
+        assert_eq!(
+            self.hour_input(R84_SETTLED_HOUR),
+            u64::from(count) * 20,
+            "{count}: the live and the imported computer each hold every file once"
+        );
+    }
+
+    fn finish_import(&self, now: i64) {
+        let import = self.imported();
+        let started = std::time::Instant::now();
+        let mut passes = Vec::new();
+        while !import.done() {
+            let mut peaks = Vec::with_capacity(3);
+            r84_reset_peak();
+            let pass = import.pass(now + passes.len() as i64 * 2 * MINUTE, &mut || {
+                peaks.push(r84_peak_kib());
+                r84_reset_peak();
+            });
+            assert!(pass.request <= scan_state::REQUEST_BYTES);
+            assert!(
+                peaks.iter().all(|peak| *peak <= R84_CENTRAL_PEAK_KIB),
+                "pass {}: {peaks:?} KiB",
+                passes.len()
+            );
+            passes.push((
+                pass.request,
+                pass.answer,
+                pass.by_ledger,
+                pass.complete,
+                peaks,
+            ));
+            assert!(
+                passes.len() < usize::from(history::MAX_ATTEMPTS),
+                "{passes:?}"
+            );
+        }
+        println!(
+            "import: {} passes in {:.1} s, (request B, answer B, by ledger, complete, [request, scanner, save] KiB) {passes:?}",
+            passes.len(),
+            started.elapsed().as_secs_f64()
+        );
+    }
 }
 
 #[cfg(target_os = "linux")]

@@ -21,6 +21,7 @@ pub(super) const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_BYTES: usize = 64 * 1024 * 1024;
 const CACHE_ROWS: usize = 100_000;
 const SETTLED_BYTES: usize = 64 * 1024 * 1024;
+const PACK_BYTES: usize = 8 * 1024 * 1024;
 const CACHE_PRINTS: usize = 120_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +94,8 @@ struct Stored {
     #[serde(rename = "lastScanAt")]
     last_scan_at: Option<String>,
     fingerprints: Fingerprints,
+    #[serde(default, rename = "packedPrints")]
+    packed_prints: BTreeMap<String, Vec<String>>,
     rows: Vec<ScanRow>,
     #[serde(default)]
     srows: Vec<ScanRow>,
@@ -104,7 +107,16 @@ struct Stored {
 
 impl Stored {
     fn read(bytes: &[u8], strings: Interner) -> Result<Self> {
-        let (stored, strings) = with_interner(strings, || serde_json::from_slice::<Stored>(bytes));
+        let (stored, strings) = with_interner(strings, || {
+            let mut stored = serde_json::from_slice::<Stored>(bytes)?;
+            for (kind, packs) in std::mem::take(&mut stored.packed_prints) {
+                let prints = stored.fingerprints.entry(kind).or_default();
+                for pack in packs {
+                    prints.extend(unpack_settled(&pack)?.0);
+                }
+            }
+            Ok::<_, aac_store::error::Error>(stored)
+        });
         let mut stored = stored?;
         stored.strings = strings;
         Ok(stored)
@@ -122,6 +134,18 @@ impl Stored {
         cache.order_rows();
         cache
     }
+}
+
+#[derive(Serialize)]
+struct Document<'a, Unpacked: Serialize> {
+    #[serde(rename = "_nativeRevision")]
+    revision: u8,
+    fingerprints: &'a Unpacked,
+    #[serde(rename = "packedPrints", skip_serializing_if = "Option::is_none")]
+    packed_prints: Option<&'a BTreeMap<&'a str, Vec<String>>>,
+    rows: &'a [ScanRow],
+    srows: &'a [ScanRow],
+    states: &'a Map<String, Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -777,6 +801,29 @@ fn pack_settled(settled: &[(&Arc<str>, &Print)]) -> Option<String> {
     Some(base64::engine::general_purpose::STANDARD_NO_PAD.encode(compressed))
 }
 
+fn pack_prints(prints: &Prints) -> Result<Vec<String>> {
+    let pack = |held: &[(&Arc<str>, &Print)]| {
+        pack_settled(held).ok_or_else(|| limit("Analytics scanner state size limit"))
+    };
+    let mut packs = Vec::new();
+    let mut held = Vec::new();
+    let mut held_bytes = 0;
+    for (key, print) in prints.iter() {
+        let bytes = json_len(&**key) + print.text().len() + 2;
+        if !held.is_empty() && held_bytes + bytes > PACK_BYTES {
+            packs.push(pack(&held)?);
+            held.clear();
+            held_bytes = 0;
+        }
+        held.push((key, print));
+        held_bytes += bytes;
+    }
+    if !held.is_empty() {
+        packs.push(pack(&held)?);
+    }
+    Ok(packs)
+}
+
 fn unpack_settled_bytes(text: &str) -> Result<Vec<u8>> {
     use base64::Engine as _;
     use std::io::Read;
@@ -1130,6 +1177,7 @@ impl Requests {
     }
 }
 
+#[cfg(test)]
 pub(super) fn requests(
     args: Value,
     kinds: &[String],
@@ -3217,24 +3265,78 @@ impl Cache {
 
     pub fn encode(&self) -> Result<Vec<u8>> {
         self.check_rows()?;
-        #[derive(Serialize)]
-        struct Checkpoint<'a> {
-            #[serde(rename = "_nativeRevision")]
-            revision: u8,
-            fingerprints: &'a Fingerprints,
-            rows: &'a [ScanRow],
-            srows: &'a [ScanRow],
-            states: &'a Map<String, Value>,
-        }
-        let bytes = serde_json::to_vec(&Checkpoint {
+        let packed_prints = self
+            .fingerprints
+            .iter()
+            .map(|(kind, prints)| Ok((kind.as_str(), pack_prints(prints)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let unpacked: BTreeMap<&str, Prints> = packed_prints
+            .keys()
+            .map(|kind| (*kind, Prints::default()))
+            .collect();
+        let bytes = serde_json::to_vec(&Document {
+            revision: 1,
+            fingerprints: &unpacked,
+            packed_prints: Some(&packed_prints),
+            rows: &self.rows,
+            srows: &self.srows,
+            states: &self.states,
+        })?;
+        let packed = json_len(&packed_prints);
+        LIMITS.check_bytes(bytes.len() - packed, packed)?;
+        Ok(bytes)
+    }
+
+    #[cfg(test)]
+    pub fn encode_as_older_versions(&self) -> Result<Vec<u8>> {
+        self.check_rows()?;
+        let bytes = serde_json::to_vec(&Document {
             revision: 1,
             fingerprints: &self.fingerprints,
+            packed_prints: None,
             rows: &self.rows,
             srows: &self.srows,
             states: &self.states,
         })?;
         LIMITS.check_bytes(bytes.len(), 0)?;
         Ok(bytes)
+    }
+
+    pub fn content_digest(&self) -> Result<[u8; 32]> {
+        let mut hash = Sha256::new();
+        for (kind, prints) in self.fingerprints.iter() {
+            hash.update(kind.as_bytes());
+            hash.update(scan_ledger::digests(prints).to_wire());
+        }
+        let mut states = self.states.clone();
+        for state in states.values_mut().filter_map(Value::as_object_mut) {
+            state.shift_remove("settledLedger");
+        }
+        for part in [
+            serde_json::to_vec(&self.rows)?,
+            serde_json::to_vec(&self.srows)?,
+            serde_json::to_vec(&states)?,
+        ] {
+            hash.update(digest(&part));
+        }
+        Ok(hash.finalize().into())
+    }
+
+    pub fn request(
+        &self,
+        args: Value,
+        kind: &str,
+        owner: &str,
+        settled: &HashMap<String, u64>,
+        now: i64,
+    ) -> Option<ScanArgs> {
+        let kinds = [kind.to_owned()];
+        let ledger = Ledger::of(owner, self.states.get(kind));
+        Requests::new(args, &kinds, &self.fingerprints, settled, now).args(
+            &kinds,
+            &self.fingerprints,
+            Some(&ledger),
+        )
     }
 
     #[cfg(test)]
@@ -3365,7 +3467,6 @@ impl Cache {
         self.order_rows();
     }
 
-    #[cfg(test)]
     pub fn expand_unlisted(&self, kind: &str, answer: &mut Answer) {
         let held = self.fingerprints.get(kind);
         let Ok(()) =
@@ -4287,12 +4388,15 @@ mod tests {
         let store = fixture_store(home.path());
         let mut old = Cache::default();
         assert!(old.apply_value("codex", &two_files(5, 7), true, 0));
-        let document = old.encode().expect("revision 1 document");
+        let document = old.encode_as_older_versions().expect("revision 1 document");
         analytics_cache::put(&store, &legacy_key("fixture"), &document).expect("old build save");
 
         forget_checked();
         let mut migrated = Cache::load(&store, "fixture").expect("migrate");
-        assert_eq!(migrated.encode().expect("encode"), document);
+        assert_eq!(
+            migrated.encode_as_older_versions().expect("encode"),
+            document
+        );
         assert_eq!(migrated.save(&store, "fixture").expect("parts").keys, 3);
         assert_eq!(
             analytics_cache::get(&store, &legacy_key("fixture")).expect("kept"),
@@ -6107,7 +6211,9 @@ mod tests {
                 )
                 .0,
             );
-        let document = cache.encode().expect("revision 1 document");
+        let document = cache
+            .encode_as_older_versions()
+            .expect("revision 1 document");
         analytics_cache::put(&store, &legacy_key("fixture"), &document).expect("old build save");
         forget_checked();
         let mut migrated = Cache::load(&store, "fixture").expect("migrate");
