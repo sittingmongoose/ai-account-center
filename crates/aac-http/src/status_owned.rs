@@ -144,6 +144,11 @@ impl StatusOwned {
                 .reports_rows
                 .as_ref()
                 .is_some_and(|held| held.complete != readers.reports.complete());
+        let docs_changed = docs_changed
+            || state
+                .docs_rows
+                .as_ref()
+                .is_some_and(|held| held.state != readers.docs.state());
 
         let mut registry_changed = false;
         if registry_due {
