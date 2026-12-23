@@ -3,6 +3,8 @@ use super::*;
 use std::io::Write as _;
 use std::path::Path;
 
+mod count_once;
+
 const HOUR: i64 = 3_600_000;
 
 #[cfg(unix)]
@@ -56,6 +58,7 @@ struct Lab {
     messages: std::cell::Cell<bool>,
     states: std::cell::RefCell<Vec<Value>>,
     settled_before: std::cell::Cell<u64>,
+    answer_is_lost: std::cell::Cell<bool>,
 }
 
 impl Lab {
@@ -85,6 +88,7 @@ impl Lab {
             messages: std::cell::Cell::new(true),
             states: std::cell::RefCell::new(Vec::new()),
             settled_before: std::cell::Cell::new(0),
+            answer_is_lost: std::cell::Cell::new(false),
         }
     }
 
@@ -185,6 +189,9 @@ impl Lab {
                     answer: Ok(scan_answer::Held::plain(bytes)),
                 },
             ));
+        }
+        if self.answer_is_lost.get() {
+            return last;
         }
         let mut states = Vec::new();
         let (applied, saved) = apply_calls(

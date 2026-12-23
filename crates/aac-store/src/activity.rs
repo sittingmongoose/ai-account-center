@@ -13,6 +13,8 @@ use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
+pub mod totals;
+
 pub const ACTIVITY_PROJECTOR_VERSION: u32 = 4;
 pub const SETTLE_HOURS: u32 = 72;
 pub const CLOSE_AFTER_MS: u64 = 74 * HOUR_MS;
