@@ -795,7 +795,7 @@ function surveySupports(kit,row,rock,get,layout,ground,cap) {
     arr[o+12]=px+c*x+sn*z0; arr[o+13]=k?y0:-99; arr[o+14]=pz-sn*x+c*z0; arr[o+15]=1;
   }
   const place = () => {
-    const {yaw,pitch,z:rz,y,shift,scale,center,spacing,tall,splay,swing} = row;
+    const {yaw,pitch,z:rz,y,shift,scale,center,spacing,tall,splay,swing,plates} = row;
     const w = cos(pitch), v = sin(pitch), c = cos(yaw), sn = sin(yaw);
     const step = spacing*(1-shift), hw = row.width*.5*scale, x0 = center-(m-1)*.5*step, b = .24*scale, df = (.12+.16*w)*scale;
     const sw = .32*scale, b2 = b*2, yBack = y+v*b, zBack = -w*b, dfv = df*v, dfw = df*w;
@@ -804,7 +804,7 @@ function surveySupports(kit,row,rock,get,layout,ground,cap) {
     for (let i=0;i<m;i++) {
       const k = +(reveal>.15+.19*i/span);
       const odd = i&1, px = x0+i*step+(odd ? -splay : splay), pz = rz+(odd ? -swing : swing);
-      const hh = (1.09+(tall>>i&1))*scale;
+      const hh = plates[i].half*scale;
       vis += k;
       const hhw = hh*w, hhv = hh*v;
       const dz = -.3*hhv-dfw, limit = y-hhw;

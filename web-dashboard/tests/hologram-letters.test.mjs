@@ -75,6 +75,18 @@ for (const [position, glass] of Object.entries({ ...phonePositions, ...windows }
   });
 }
 
+test('the date on a canyon sign of three rows keeps clear of the metal rim', t => {
+  proportionalInk(t);
+  const [{ sign }] = printed(t, days('$1,245.38', 'partial'), phonePositions['half folded Duo'], 13)(), rim = .026;
+  const boards = sign.children.filter(node => node.name === 'Survey label').map(node => node.material.map.image);
+  assert.equal(boards.length, 9);
+  for (const { height, lines } of boards) {
+    const [{ text, y, pixels }] = lines, capital = .72 * pixels;
+    assert.equal(lines.length, 3);
+    assert.ok(y - capital / 2 - rim * height > .27 * capital, `"${text}" touches the rim`);
+  }
+});
+
 const chosenLantern = ({ parent }) => parent.scale.x === Math.max(...parent.parent.children.filter(node => node.userData.motionId).map(node => node.scale.x));
 for (const [world, charts, whole] of [['farm', nearby], ['row of lanterns', [totals, sessions, resets, pair], chosenLantern]]) {
   test(`every line in the ${world} is at least 11 points high when the viewer steps closer on the half folded Duo`, t => {

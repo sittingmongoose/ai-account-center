@@ -29,16 +29,16 @@ function grainMap() {
 }
 
 const surveyDepth = -1.84, clear = { oneLine:.93, twoLines:.96 };
-const board = { tall:4.18, low:2.18, letters:.799, fullLetters:.85, pin:2.52, largest:2 };
+const boards = [{height:2.18,letters:.799},{height:4.18,letters:.799},{height:4.6,letters:.78}];
+const pinRoom = 2.52, largestSign = 2;
 const bank = { foot:13, slope:.32 };
 
 const splits = words => [...new Set(Array.from({length:Math.max(1,words.length-3)},(_,i)=>wrapped(words,words.length-i)))];
 
 export function surveyWords(label,reading,width) {
-  const height = reading ? board.tall : board.low;
   const signs = splits(label).flatMap(name=>splits(reading).map(told=>{
     const rows = [name,...told.split('\n')], secondary = rows.pop(), words = rows.join('\n');
-    const size = rowsOf(words)>1 ? board.fullLetters : board.letters;
+    const {height,letters:size} = boards[Math.min(2,rowsOf(words)-(secondary ? 0 : 1))];
     const letters = lettersOf(words,width,height,size,'plate',secondary);
     return { words, secondary, height, size, letters, worth:letters*.9**rowsOf(words) };
   }));
@@ -46,10 +46,10 @@ export function surveyWords(label,reading,width) {
 }
 
 function plateScale(row,eye,most,free) {
-  const {width,count,yaw,pitch,y,center,spacing,shift,paired,plates}=row;
+  const {width,height,count,yaw,pitch,y,center,spacing,shift,plates}=row;
   const s=Math.sin(yaw),c=Math.cos(yaw),w=Math.cos(pitch),v=Math.sin(pitch);
   const axis=eye.y-y;
-  const bottom=paired ? 2.09 : 1.09;
+  const bottom=height/2;
   const step=spacing*(1-shift);
   let scale=most;
   for (let i=0;i<count;i++) {
@@ -59,11 +59,11 @@ function plateScale(row,eye,most,free) {
     p.z=1/Math.max(1,w*along-v*axis);
     p.x=(s*dz-c*dx)*p.z;
     p.y=-(axis*w+along*v)*p.z;
-    const top=p.pins ? bottom+2.52 : bottom;
+    const top=p.pins ? bottom+pinRoom : bottom;
     for (let j=0;j<i;j++) {
       const q=plates[j];
       const x=Math.abs(p.x-q.x)*2/(width*(p.z+q.z));
-      const above=q.pins ? bottom+2.52 : bottom;
+      const above=q.pins ? bottom+pinRoom : bottom;
       const h=p.y>q.y ? (p.y-q.y)/(bottom*p.z+above*q.z) : (q.y-p.y)/(top*p.z+bottom*q.z);
       scale=Math.min(scale,free*Math.max(x,h));
     }
@@ -71,12 +71,12 @@ function plateScale(row,eye,most,free) {
   return scale;
 }
 
-function survey(kit, spacing, width, paired, count) {
-  const height=paired ? board.tall : board.low;
+function survey(kit, spacing, width, height, count) {
+  const paired=height>boards[0].height;
   const base=paired ? 1.91 : 1.02;
   const elevation = (folded,bypass) => base+(folded ? .48+5.68*bypass : 13.5*bypass);
-  const row = {paired,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0,letters:Infinity,pinned:false};
-  row.plates=Array.from({length:count},()=>({x:0,y:0,z:0,pins:false}));
+  const row = {paired,height,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0,letters:Infinity,pinned:false};
+  row.plates=Array.from({length:count},()=>({x:0,y:0,z:0,pins:false,half:height/2}));
   row.swing=row.splay=0;
   row.across=i=>i%2 ? -row.splay : row.splay;
   row.depth=i=>row.z+(i%2 ? -row.swing : row.swing);
@@ -107,7 +107,7 @@ function survey(kit, spacing, width, paired, count) {
     const v=Math.sin(pitch), w=Math.cos(pitch);
     upright.set(s*v,w,c*v);
     const farther=end=>neededScale(kit,spot.set(end*(count-1)*spacing/2,y,z),row.letters,upright);
-    const needed=Math.min(board.largest,Math.max(farther(-1),farther(1)));
+    const needed=Math.min(largestSign,Math.max(farther(-1),farther(1)));
     if (row.turn===turn && row.folded===kit.phase.folded && row.extent===extent && row.shown===shown && row.needed===needed && row.eye.equals(eye)) return;
     row.shown=shown;
     row.needed=needed;
@@ -125,7 +125,7 @@ function survey(kit, spacing, width, paired, count) {
     const oneLine=clear.oneLine*Math.max(.1,Math.abs(c))*(1-drawnIn(z))*spacing/width;
     const grown=(1-bypass)*THREE.MathUtils.smoothstep(needed/oneLine,.96,1);
     const slope=(eye.y-y)/Math.max(1,s*eye.x+c*eye.z-c*z), fall=slope/Math.hypot(slope,1);
-    const apart=count>1 ? grown*(size*(height+(row.pinned ? board.pin : 0))/(clear.oneLine*fall)+Math.abs(s)*spacing) : 0;
+    const apart=count>1 ? grown*(size*(height+(row.pinned ? pinRoom : 0))/(clear.oneLine*fall)+Math.abs(s)*spacing) : 0;
     const front=c<0 ? -1 : 1, foot=Math.max(bank.foot,front*z), rise=bank.slope*Math.max(0,front*(z+apart*c)-foot)/(1+bank.slope*front*c*w/v), nearer=apart/2-rise*w/v;
     const swing=s*s*opening+front*c*apart/2, splay=front*s*apart/2-s*c*opening;
     let shift=drawnIn(z+c*nearer);
@@ -144,7 +144,7 @@ function survey(kit, spacing, width, paired, count) {
       const near=(3.6/kit.phase.scale.value-kit.root.position.z)/scale;
       const depth=s*eye.x+c*eye.z;
       const pitchAt=d=>(depth-d)/(eye.y+upper);
-      const start=size*(height*.5+board.pin);
+      const start=size*(height*.5+pinRoom);
       const end=-size*height*.5;
       const from=near+pitchAt(near)*(y+upper+w*start)-v*start;
       const to=far+pitchAt(far)*(y+upper+w*end)-v*end;
@@ -352,7 +352,7 @@ export function canyon(kit) {
   const pins = [];
   const site = new THREE.Vector3();
   const sites = new Map();
-  const row = survey(kit,spacing,width,stacks.some(({sign})=>sign.secondary),stacks.length);
+  const row = survey(kit,spacing,width,Math.max(boards[0].height,...stacks.map(({sign})=>sign.height)),stacks.length);
   row.letters = Math.min(...stacks.map(({sign})=>sign.letters));
   const provider=id=>{row.provider=kit.exhibit.items.find(item=>item.id===id)?.row;};
   provider(kit.selected);
@@ -392,7 +392,8 @@ export function canyon(kit) {
         mesas[i].set(x,z,height*reveal,Math.min(1,reveal*6));
       });
     }
-    if (stack.sign.secondary) row.tall|=1<<i;
+    row.plates[i].half = stack.sign.height/2;
+    if (stack.sign.height>boards[0].height) row.tall|=1<<i;
     const contains = id=>items.some(item=>item.id===id);
     selectionLayer(kit,part=>legend(part,stack,x,.15+delay,row,i),(id,old)=>contains(id)!==contains(old));
   }
