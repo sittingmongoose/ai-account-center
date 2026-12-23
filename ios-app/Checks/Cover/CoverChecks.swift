@@ -37,6 +37,9 @@ enum CoverChecks {
         expect(alone: true, "the controls have faded")
         surface.frame = unfolded
         expect(alone: true, "the phone is unfolded while the scene stands alone")
+        surface.display.setActive(false)
+        surface.display.setActive(true)
+        expect(alone: true, "the app returns from the background to a scene that stands alone")
         send("cover", "true")
         surface.frame = folded
         expect(alone: false, "the phone is folded while the controls come back")
@@ -47,6 +50,7 @@ enum CoverChecks {
         send("open")
         expect(alone: false, "the next scene opens over one that stood alone")
         send("cover", "alone")
+        expect(alone: true, "the next scene stands alone")
         send("stop")
         expect(alone: false, "a scene that stood alone is closed")
         guard failures.isEmpty else { fatalError(failures.joined(separator: "\n")) }
