@@ -1,5 +1,7 @@
 const restTime = 4500;
 
+export const controlsFade = () => window.aacNativeHinge?.assistive !== true;
+
 export function quietControls({ dialog, ui }, allowed, restacked, signal) {
   const contacts = new Set();
   const interrupted = () => {};
