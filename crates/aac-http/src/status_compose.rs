@@ -9,6 +9,7 @@ use aac_status::read_context::{
     Context, Date, Presentation, age, age_of, array, js_whitespace, number, plural, rows, s,
 };
 use aac_status::read_status::Unproven;
+use aac_status::report_scan::{ReportScan, source_is_unread};
 use serde_json::{Value as V, json};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
@@ -1078,18 +1079,8 @@ fn reports_source(i: &Inputs) -> Option<V> {
     let (state, detail) = match i.reports {
         ReportsInput::Compact(owned) => {
             let st = owned.state.as_ref();
-            if at.is_none() {
-                ("missing", "Waiting for the first scan.".into())
-            } else if st.state == "missing" {
-                (
-                    "missing",
-                    format!("No agent reports folder at {}.", st.root),
-                )
-            } else if st.state == "error" {
-                (
-                    "error",
-                    "The agent reports folder could not be listed.".into(),
-                )
+            if let Some(words) = ReportScan::of(st.state, at.is_some(), &st.root).source_words() {
+                words
             } else if number(&out["ageSeconds"])? > 60.0 {
                 (
                     "stale",
@@ -1173,18 +1164,9 @@ fn reports_source(i: &Inputs) -> Option<V> {
             }
         }
         ReportsInput::Wire(r) => {
-            if at.is_none() {
-                ("missing", "Waiting for the first scan.".into())
-            } else if r["state"] == "missing" {
-                (
-                    "missing",
-                    format!("No agent reports folder at {}.", s(&r["root"])),
-                )
-            } else if r["state"] == "error" {
-                (
-                    "error",
-                    "The agent reports folder could not be listed.".into(),
-                )
+            let unread = ReportScan::of(s(&r["state"]), at.is_some(), s(&r["root"])).source_words();
+            if let Some(words) = unread {
+                words
             } else if number(&out["ageSeconds"])? > 60.0 {
                 (
                     "stale",
@@ -3137,7 +3119,7 @@ fn strip_compose(view: &V) -> Option<V> {
     let decisions = counts["decisions"].as_u64()? as usize;
     let sources = view["sources"].as_array()?;
     let reports = sources.iter().find(|s| s["id"] == "agent-reports")?;
-    let unread = ["missing", "error"].contains(&s(&reports["state"]));
+    let unread = source_is_unread(reports);
     let mut items = vec![if n == 0 && unread {
         json!({
             "key": "questions",

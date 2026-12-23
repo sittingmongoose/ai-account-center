@@ -79,7 +79,7 @@ pub(super) fn compose(view: &V) -> Option<V> {
     let decisions = counts["decisions"].as_u64()? as usize;
     let sources = view["sources"].as_array()?;
     let reports = sources.iter().find(|s| s["id"] == "agent-reports")?;
-    let unread = ["missing", "error"].contains(&s(&reports["state"]));
+    let unread = source_is_unread(reports);
     let mut items = vec![if n == 0 && unread {
         json!({"key":"questions","section":"questions","value":"–","label":"questions for you","short":"questions","tone":"quiet","detail":format!("Questions for you are unknown: {}",sentence(s(&reports["detail"])))})
     } else {
@@ -396,6 +396,27 @@ mod tests {
             "blocked": {"waitingOnYou": false, "text": "None."}
         }]);
         body
+    }
+
+    #[test]
+    fn unread_reports_leave_the_questions_unknown_in_the_headline_and_the_strip() {
+        let mut unread = body();
+        unread["sources"][0]["detail"] = json!("Waiting for the first scan.");
+        for state in ["missing", "error"] {
+            unread["sources"][0]["state"] = json!(state);
+            let view = crate::http_views::status_owned(unread.clone()).expect("the headline composes");
+            assert!(
+                runs(&view).starts_with("Questions for you are unknown"),
+                "{}",
+                runs(&view)
+            );
+            let strip = compose(&view).expect("the strip composes");
+            assert_eq!(
+                item(&strip, "questions").expect("questions")["detail"],
+                "Questions for you are unknown: Waiting for the first scan."
+            );
+        }
+        assert!(runs(&view()).starts_with("No questions for you"));
     }
 
     #[test]

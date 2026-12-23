@@ -3343,7 +3343,7 @@
           "tone": "warn",
           "runs": [
             {
-              "text": "No questions for you"
+              "text": "Questions for you are unknown"
             },
             {
               "text": " · "
@@ -3735,7 +3735,7 @@
           "tone": "bad",
           "runs": [
             {
-              "text": "No questions for you"
+              "text": "Questions for you are unknown"
             },
             {
               "text": " · "

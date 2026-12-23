@@ -1,3 +1,4 @@
+use crate::report_scan::ReportScan;
 use aac_num::{civil, ecma::parse_instant};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
@@ -59,6 +60,8 @@ pub struct ComposeInput {
     pub statuses: Vec<StatusIn>,
     #[serde(default)]
     pub status_problems: Vec<StatusProblemIn>,
+    #[serde(skip)]
+    pub report_scan: ReportScan,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -635,10 +638,14 @@ fn count_words(pinned: usize, unlisted: Option<&Unlisted>) -> String {
     }
 }
 
-fn no_count_words(computers: usize, gap: &Unlisted) -> String {
+fn no_count_words(computers: usize, lists: &[PinListIn], gap: &Unlisted) -> String {
+    let any_saved = lists
+        .iter()
+        .any(|list| matches!(list.state, PinListState::Saved { .. }));
     match computers.saturating_sub(gap.waiting + gap.failed) {
         0 if gap.failed == 0 => PINS_NOT_READ_YET.to_owned(),
         0 => gap.words.clone(),
+        _ if any_saved => format!("{}; the saved lists have none", gap.words),
         _ => format!("{}; the others have no pinned threads", gap.words),
     }
 }
@@ -1091,8 +1098,13 @@ fn compose_update(
         .flatten()
         .max();
     if thread.is_none() && status.is_none() {
-        update.report_state = "none";
-        update.report_note = Some("This thread doesn't report its status yet.".to_string());
+        update.report_note = input.report_scan.pin_note();
+        if update.report_note.is_some() {
+            update.report_state = "notRead";
+            update.display_state = "notRead";
+        } else {
+            update.report_note = Some("This thread doesn't report its status yet.".to_string());
+        }
         return update;
     }
 
@@ -1704,7 +1716,7 @@ pub fn compose(input: &ComposeInput) -> ComposeOutput {
         },
         unavailable: unlisted
             .filter(|_| input.pins.is_empty())
-            .map(|gap| no_count_words(input.computers, &gap)),
+            .map(|gap| no_count_words(input.computers, &input.lists, &gap)),
         lists: input
             .lists
             .iter()

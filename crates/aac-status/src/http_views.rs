@@ -1,3 +1,4 @@
+use crate::report_scan::source_is_unread;
 use serde_json::{Value as V, json};
 
 fn rows<'a>(value: &'a V, key: &str) -> Option<&'a Vec<V>> {
@@ -154,6 +155,11 @@ fn headline(snapshot: &V) -> Option<V> {
             json!({"text":plural(questions,"question"),"strong":true,"tone":"warn"}),
             json!({"text":" for you"}),
         ]);
+    } else if sources
+        .iter()
+        .any(|source| source["id"] == "agent-reports" && source_is_unread(source))
+    {
+        runs.push(json!({"text":"Questions for you are unknown"}));
     } else {
         runs.push(json!({"text":"No questions for you"}));
     }

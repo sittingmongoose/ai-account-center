@@ -5,6 +5,7 @@ use crate::pinned::{
     ReviewIn, StatusIn, StatusProblemIn, TasksIn, ThreadIn,
 };
 use crate::pins::MergedPin;
+use crate::report_scan::ReportScan;
 use crate::share::reports::AgentReportsState;
 use crate::share::status_docs::StatusDocsState;
 use aac_num::ecma;
@@ -315,6 +316,14 @@ fn pin(merged: &MergedPin) -> PinIn {
     }
 }
 
+fn report_scan(reports: &AgentReportsState, docs: &StatusDocsState) -> ReportScan {
+    [(reports.state, reports.scanned_at), (docs.state, docs.scanned_at)]
+        .into_iter()
+        .map(|(state, scanned_at)| ReportScan::of(state, scanned_at.is_some(), &reports.root))
+        .find(|scan| *scan != ReportScan::Landed)
+        .unwrap_or_default()
+}
+
 pub fn compose_input(
     reports: &AgentReportsState,
     docs: &StatusDocsState,
@@ -495,6 +504,7 @@ pub fn compose_input(
         open_cards,
         statuses,
         status_problems,
+        report_scan: report_scan(reports, docs),
     })
 }
 

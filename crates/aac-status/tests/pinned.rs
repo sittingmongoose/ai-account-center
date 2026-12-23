@@ -1596,6 +1596,18 @@ fn a_part_count_says_it_is_one_and_no_count_is_given_while_a_list_is_unread() {
         ),
         (
             json!([]),
+            json!([waiting("mac"), saved("vm")]),
+            "",
+            Some("waiting for the Mac; the saved lists have none"),
+        ),
+        (
+            json!([]),
+            json!([failed("mac"), saved("vm"), saved("nas1")]),
+            "",
+            Some("the Mac not read; the saved lists have none"),
+        ),
+        (
+            json!([]),
             json!([waiting("mac"), waiting("vm"), waiting("nas1")]),
             "",
             Some("the pinned threads have not been read yet"),

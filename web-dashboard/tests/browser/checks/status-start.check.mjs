@@ -32,6 +32,7 @@ const titled = (update, id, title, machine, silent) => ({
 function answered(pinned) {
 	const view = JSON.parse(DESIGN);
 	view.refresh.pollSeconds = 600;
+	view.generatedAt = new Date().toISOString();
 	view.pinned = pinned(view.pinned.updates);
 	return view;
 }
@@ -62,7 +63,59 @@ const savedEmpty = () => answered(() => ({
 	updates: [],
 }));
 
-async function openStatus(t, format, view) {
+const noReport = (update, id, title, machine, state, note) => ({
+	...titled(update, id, title, machine, true),
+	reportState: state,
+	displayState: state === 'none' ? 'notReporting' : state,
+	reportNote: note,
+	percent: null,
+	left: null,
+	done: null,
+	stages: null,
+	deliverables: null,
+	state: null,
+	goal: null,
+	title,
+	updated: null,
+	statusUpdated: null,
+	heartbeat: null,
+	waits: [],
+});
+
+function reportsAre(state, detail, note) {
+	const reportState = state === 'ok' ? 'none' : 'notRead';
+	const view = answered(([one, two]) => ({
+		asOfMs: Date.now(),
+		head: '2 pinned in T3',
+		counts: { pinned: 2, looping: 0, waitingOnYou: 0 },
+		lists: [list('vm', 'saved', 3 * DAY), list('mac', 'saved', 2 * 3_600_000)],
+		machineProblems: [],
+		statusProblems: [],
+		updates: [
+			noReport(one, 'pin-garden', 'Garden planner', 'vm', reportState, note),
+			noReport(two, 'pin-recipes', 'Recipe search', 'mac', reportState, note),
+		],
+	}));
+	view.cards.open = [];
+	view.reportProblems = [];
+	Object.assign(view.sources.find((source) => source.id === 'agent-reports'), { state, detail });
+	return view;
+}
+
+const clockOff = (minutes) => {
+	const Real = Date;
+	const shift = minutes * 60_000;
+	globalThis.Date = class extends Real {
+		constructor(...given) {
+			super(...(given.length ? given : [Real.now() + shift]));
+		}
+		static now() {
+			return Real.now() + shift;
+		}
+	};
+};
+
+async function openStatus(t, format, view, clockMinutes = 0) {
 	await t.newContext({
 		viewport: { width: format.w, height: format.h },
 		deviceScaleFactor: format.mobile ? 2 : 1,
@@ -71,6 +124,7 @@ async function openStatus(t, format, view) {
 		serviceWorkers: 'block',
 	});
 	await t.app.signIn();
+	if (clockMinutes) await t.page.addInitScript(clockOff, clockMinutes);
 	await t.page.route((url) => new URL(url).pathname === '/api/status', (route) => route.fulfill({ json: view }));
 	await t.goto(`/app/status?e2e&safe=${format.safe}`, { settleMs: 300 });
 	await t.until('the pinned threads are drawn', () => !!document.querySelector('.sec-pinned .plate-head') && !document.querySelector('.boot-splash'), null, { timeout: 60000, hard: true });
@@ -94,6 +148,18 @@ const shown = (t) => t.page.evaluate(() => {
 	};
 });
 
+const saidOfReports = (t) => t.page.evaluate(() => {
+	const words = (el) => (el?.textContent ?? '').replace(/\s+/g, ' ').trim();
+	const pinned = document.querySelector('.sec-pinned');
+	const questions = document.querySelector('.sec-questions');
+	return {
+		groups: [...pinned.querySelectorAll('.c2-group')].map(words),
+		notes: [...pinned.querySelectorAll('.c2-row .c2-l2')].map(words),
+		claims: ['Not reporting', 'no report yet', 'agent-report update', 'not said', 'Working', 'Thin report'].filter((claim) => words(pinned).includes(claim)),
+		questions: [words(questions.querySelector('.plate-meta')), words(questions.querySelector('.q-empty'))],
+	};
+});
+
 export const tests = {
 	async 'status start: a saved list says so with its age in the header and on its rows'(t) {
 		for (const format of FORMATS) {
@@ -114,6 +180,56 @@ export const tests = {
 				await t.crop(`status-start-${format.name}-${theme}`, '.sec-pinned', `${where}: the header, the line under it and the saved marks read well together`);
 			}
 			await t.audit(`status start ${format.name}`);
+		}
+	},
+
+	async 'status start: a pin claims nothing about a report that is not read'(t) {
+		for (const format of FORMATS) {
+			for (const [name, state, detail, note] of [
+				['before the first scan', 'missing', 'Waiting for the first scan.', 'Its report is not read yet.'],
+				['after a scan that failed', 'error', 'The agent reports folder could not be listed.', 'Its report could not be read. The agent reports folder could not be listed.'],
+			]) {
+				await openStatus(t, format, reportsAre(state, detail, note));
+				const page = await saidOfReports(t);
+				const where = `${format.name}, ${name}`;
+				await t.equal(`${where}: one group, by what is known`, page.groups, ['Report not read 2']);
+				await t.equal(`${where}: each row says only that`, page.notes, [note, note]);
+				await t.equal(`${where}: nothing is claimed about a report`, page.claims, []);
+				await t.equal(`${where}: the questions are unknown`, page.questions, ['Unknown', `Questions are unknown. ${detail}`]);
+				await t.equal(`${where}: each row says how old its list is`, (await shown(t)).rows, [['Garden planner', 'Saved list, 3 d ago'], ['Recipe search', 'Saved list, 2 h ago']]);
+				for (const theme of ['light', 'dark']) {
+					await t.page.evaluate((mode) => document.documentElement.setAttribute('data-theme', mode), theme);
+					await t.crop(`status-start-unread-${state}-${format.name}-${theme}`, '.sec-pinned', `${where}, ${theme}: calm rows, no claim about a report`);
+				}
+				await t.crop(`status-start-questions-${state}-${format.name}`, '.sec-questions', `${where}: the questions are unknown`);
+			}
+			await t.audit(`status start unread ${format.name}`);
+			await openStatus(t, format, reportsAre('ok', 'Read 1:00 PM.', "This thread doesn't report its status yet."));
+			const read = await saidOfReports(t);
+			await t.equal(`${format.name}, after the scan: the silent pins are not reporting`, read.groups, ['Not reporting 2']);
+			await t.equal(`${format.name}, after the scan: no questions`, read.questions, ['None waiting', 'No questions waiting.']);
+		}
+	},
+
+	async 'status start: the age of a saved list does not follow the clock of the browser'(t) {
+		for (const minutes of [-10, 0, 10]) {
+			const saved = Date.now() - 30 * 60_000;
+			const view = answered(([one]) => ({
+				asOfMs: Date.now(),
+				head: '1 pinned in T3',
+				counts: { pinned: 1, looping: 0, waitingOnYou: 0 },
+				lists: [{ ...list('vm', 'saved', 0), readAtMs: saved }],
+				machineProblems: [],
+				statusProblems: [],
+				updates: [titled(one, 'pin-garden', 'Garden planner', 'vm')],
+			}));
+			view.generatedAt = new Date(saved + 30 * 60_000).toISOString();
+			await openStatus(t, FORMATS[0], view, minutes);
+			const page = await shown(t);
+			const where = `browser clock ${minutes} min off`;
+			await t.equal(`${where}: the header`, page.header, '1 pinned in T3, 1 list saved 30 min ago');
+			await t.equal(`${where}: the line`, page.lines, ['Saved 30 min ago: VM']);
+			await t.equal(`${where}: the row`, page.rows, [['Garden planner', 'Saved list, 30 min ago']]);
 		}
 	},
 

@@ -23,6 +23,14 @@ impl Live {
         ((self.now_ms.get() - self.fetched_at_ms.get()) / 1000.0).floor() as i64
     }
 
+    pub fn server_now_ms(&self) -> f64 {
+        let sent = self.view.with(|view| {
+            view.as_ref()
+                .map_or(f64::NAN, |view| js_sys::Date::parse(&view.generated_at))
+        });
+        sent + self.elapsed_seconds() as f64 * 1000.0
+    }
+
     pub fn reload_then(&self, done: crate::refreshing::Done) {
         if self.refreshed.try_update(|all| all.push(done)).is_none() {
             done.finished();

@@ -37,6 +37,19 @@ pub struct StatusView {
     pub spend_by_stream: Option<SpendByStream>,
 }
 
+impl StatusView {
+    pub fn questions_unread(&self) -> Option<String> {
+        self.sources
+            .iter()
+            .find(|s| s.id == "agent-reports" && matches!(s.state.as_str(), "missing" | "error"))
+            .map(|s| {
+                format!("Questions are unknown. {}", s.detail)
+                    .trim_end()
+                    .to_string()
+            })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PinnedPanel {
@@ -2085,6 +2098,30 @@ mod tests {
         let waiting = &panel.updates[1];
         assert!(waiting.blocked.waiting_on_you);
         assert!(waiting.blocked.text.starts_with("Waiting on you"));
+    }
+
+    #[test]
+    fn questions_are_unknown_while_the_reports_are_not_read() {
+        let of = |state: &str, detail: &str| {
+            serde_json::from_value::<StatusView>(serde_json::json!({"sources": [
+                {"id": "simlock", "state": "missing", "detail": "Not set up."},
+                {"id": "agent-reports", "state": state, "detail": detail},
+            ]}))
+            .expect("the view reads")
+            .questions_unread()
+        };
+        assert_eq!(
+            of("missing", "Waiting for the first scan.").as_deref(),
+            Some("Questions are unknown. Waiting for the first scan.")
+        );
+        assert_eq!(
+            of("error", "The agent reports folder could not be listed.").as_deref(),
+            Some("Questions are unknown. The agent reports folder could not be listed.")
+        );
+        for read in ["ok", "stale", "unreadable"] {
+            assert_eq!(of(read, "Read 1:00 PM."), None, "{read}");
+        }
+        assert_eq!(StatusView::default().questions_unread(), None);
     }
 
     #[test]

@@ -136,6 +136,7 @@ fn lead(p: &Pin) -> String {
                 .or_else(|| now_text(p))
         }
         Word::Quiet => p.u.stale_note.clone(),
+        Word::NotRead => p.u.report_note.clone(),
         _ => now_text(p),
     };
     text.map(|line| first_sentence(&line, 140))
@@ -896,7 +897,7 @@ fn sheet_heading(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
     .flatten()
     .collect::<Vec<_>>();
     let problems = p.problems();
-    let said = (!matches!(p.word, Word::NotReporting))
+    let said = (!matches!(p.word, Word::NotRead | Word::NotReporting))
         .then(|| said_line(p, elapsed))
         .flatten();
     view! {
@@ -940,7 +941,7 @@ fn LivePinBody(pin: Memo<Option<Pin>>) -> impl IntoView {
     let silent = Memo::new(move |_| {
         pin.with(|p| {
             p.as_ref().is_none_or(|p| {
-                matches!(p.word, Word::NotReporting)
+                matches!(p.word, Word::NotRead | Word::NotReporting)
                     || (matches!(p.word, Word::Quiet) && !quiet_has_lists(p))
             })
         })
@@ -992,13 +993,14 @@ fn LivePinBody(pin: Memo<Option<Pin>>) -> impl IntoView {
     }
 }
 
-const ORDER: [&str; 7] = [
+const ORDER: [&str; 8] = [
     "Needs you",
     "Blocked",
     "Working",
     "Waiting",
     "Done",
     "Quiet",
+    "Report not read",
     "Not reporting",
 ];
 
@@ -1102,7 +1104,9 @@ fn RosterRow(
     let problem = p.problems().into_iter().next();
     let late = (p.u.late_count > 0).then(|| format!("{} late", p.u.late_count));
     let mute = matches!(p.word, Word::Quiet);
-    let reporting = !matches!(p.word, Word::Quiet | Word::NotReporting);
+    let reporting = !matches!(p.word, Word::Quiet | Word::NotRead | Word::NotReporting);
+    let word = (p.word != Word::NotRead)
+        .then(|| view! { <b data-tone=p.word.tone()>{p.word.text()}</b>" " });
     let needs = p.word == Word::WaitingOnYou;
     let next = (reporting && !needs).then(|| {
         let time = p.u.next_time.clone();
@@ -1137,7 +1141,7 @@ fn RosterRow(
             <button class="c2-row" class:sel=move || selected.get() class:open=move || open.get() class:quiet=mute aria-current=move || selected.get().then_some("true")
                 on:click=move |_| on_pick.run(id.clone())>
                 <span class="c2-l1"><span class="c2-title">{p.title()}</span><span class="c2-ages" title=age_title><span class="c2-age" data-tone=age_tone>{corner}</span>{active.map(|a| view! { <span class="c2-active">{a}</span> })}</span></span>
-                <span class="c2-l2"><b data-tone=p.word.tone()>{p.word.text()}</b>{format!(" {}", lead(&p))}</span>
+                <span class="c2-l2">{word}{lead(&p)}</span>
                 {next}
                 {(!needs).then(|| view! {
                     <span class="c2-l3">{strip}<span class="c2-stage">{foot}</span>
@@ -1275,16 +1279,16 @@ pub fn PinnedPanelView() -> impl IntoView {
     let list_lines = Memo::new(move |_| {
         data.with(|d| {
             d.as_ref()
-                .map(|(panel, _)| pin_lists::list_lines(panel, live.now_ms.get()))
+                .map(|(panel, _)| pin_lists::list_lines(panel, live.server_now_ms()))
                 .unwrap_or_default()
         })
     });
     let saved_lists = Memo::new(move |_| {
-        data.with(|d| pin_lists::header_words(&d.as_ref()?.0, live.now_ms.get()))
+        data.with(|d| pin_lists::header_words(&d.as_ref()?.0, live.server_now_ms()))
     });
     let saved_row = move |machine: String| {
         Memo::new(move |_| {
-            data.with(|d| pin_lists::row_words(&d.as_ref()?.0, &machine, live.now_ms.get()))
+            data.with(|d| pin_lists::row_words(&d.as_ref()?.0, &machine, live.server_now_ms()))
         })
     };
     let report_problems = Memo::new(move |_| {

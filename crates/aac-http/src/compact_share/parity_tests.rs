@@ -1886,3 +1886,19 @@ fn a_stale_tasks_stream_stays_listed_and_out_of_every_headline_count() {
         "4/6"
     );
 }
+
+#[test]
+fn a_first_listing_that_fails_for_a_moment_is_not_waited_for_for_ever() {
+    let fs = MemFs {
+        tree: indexmap::IndexMap::new(),
+        errors: json!({"/reports/v1/writers": {"list": "ESTALE"}}),
+    };
+    let mut reader = CompactAgentReportsReader::new(PathBuf::from("/reports"), Limits::default());
+    assert!(reader.scan(&fs, 1_000));
+    let first = reader.snapshot();
+    assert_eq!((first.state, first.scanned_at), ("error", Some(1_000)));
+    assert!(
+        !reader.scan(&fs, 11_000),
+        "a later moment keeps what is held"
+    );
+}

@@ -215,6 +215,10 @@ pub fn CardsPanel() -> impl IntoView {
                 .and_then(|v| v.cards.answer_history_problem.clone())
         })
     };
+    let unread = move || {
+        live.view
+            .with(|v| v.as_ref().and_then(StatusView::questions_unread))
+    };
     view! {
         <section class="plate sec-questions" id="cards">
             <Show
@@ -225,9 +229,9 @@ pub fn CardsPanel() -> impl IntoView {
                         || problem.with(|p| p.is_some())
                 }
                 fallback=move || view! {
-                    <div class="plate-head"><h2>"Questions for you"</h2><span class="plate-meta">"None waiting"</span></div>
+                    <div class="plate-head"><h2>"Questions for you"</h2><span class="plate-meta">{move || if unread().is_some() { "Unknown" } else { "None waiting" }}</span></div>
                     {history_problem().map(|m| view! { <p class="plate-note problem" role="status">{m}</p> })}
-                    <p class="q-empty">"No questions waiting."</p>
+                    <p class="q-empty">{move || unread().unwrap_or_else(|| "No questions waiting.".into())}</p>
                 }
             >
                 <Deck open=open drafts=drafts at=at deck_view=deck_view sending=sending problem=problem history_problem=Signal::derive(history_problem) list_open=list_open/>

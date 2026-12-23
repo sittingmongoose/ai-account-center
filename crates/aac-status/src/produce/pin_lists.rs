@@ -292,6 +292,11 @@ mod tests {
         assert!(!lists.answer("mac", missed(), 20), "the saved list still shows");
         assert!(lists.answer("mac", missed(), 30), "the list is gone");
         assert!(!lists.answer("mac", missed(), 40), "still failed");
+        assert!(
+            !lists.answer("mac", Ok(read(&["c"])), 50),
+            "a computer that recovers is shown at the end of the pass"
+        );
+        assert!(matches!(lists.get("mac"), Some(PinList::Answered { .. })));
         assert!(lists.answer("vm", Ok(read(&["a"])), 20));
         assert!(!lists.answer("vm", Ok(read(&[])), 30));
         assert!(!lists.answer("elsewhere", Ok(read(&[])), 30));

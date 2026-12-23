@@ -1,4 +1,5 @@
 use crate::read_context::{Context, Envelope, age, age_of, array, js_whitespace, number, plural, rows, s};
+use crate::report_scan::{ReportScan, source_is_unread};
 use aac_num::{ecma, view};
 use serde_json::{Value as V, json};
 use std::cell::RefCell;
@@ -349,12 +350,9 @@ fn reports_source(i: &Inputs) -> Option<V> {
     let r = i.report_metadata();
     let at = i.report_stamp();
     let mut out = json!({"id":"agent-reports","label":"Agent reports","asOf":i.iso(at),"ageSeconds":i.age(at),"staleAfterSeconds":60});
-    let (state, detail) = if at.is_none() {
-        ("missing", "Waiting for the first scan.".into())
-    } else if r["state"] == "missing" {
-        ("missing", format!("No agent reports folder at {}.", s(&r["root"])))
-    } else if r["state"] == "error" {
-        ("error", "The agent reports folder could not be listed.".into())
+    let unread = ReportScan::of(s(&r["state"]), at.is_some(), s(&r["root"])).source_words();
+    let (state, detail) = if let Some(words) = unread {
+        words
     } else if number(&out["ageSeconds"])? > 60.0 {
         (
             "stale",

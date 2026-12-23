@@ -2471,6 +2471,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-status/src/report_scan.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-status/src/scoreboard.rs",
       "kind": "internal",
       "evidence": [],

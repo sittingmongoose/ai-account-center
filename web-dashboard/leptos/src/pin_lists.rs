@@ -1,9 +1,10 @@
 use crate::api::{PinnedList, PinnedPanel};
 use crate::fmt;
 
-fn saved_seconds(list: &PinnedList, now_ms: f64) -> Option<i64> {
+fn saved_seconds(list: &PinnedList, server_now_ms: f64) -> Option<i64> {
     let at = list.read_at_ms.filter(|_| list.state == "saved")?;
-    Some(((now_ms - at) / 1000.0).floor() as i64)
+    let seconds = ((server_now_ms - at) / 1000.0).floor();
+    seconds.is_finite().then_some(seconds as i64)
 }
 
 fn capital(text: &str) -> String {
@@ -27,11 +28,11 @@ pub(crate) fn count_words(panel: &PinnedPanel) -> Option<(String, String)> {
     })
 }
 
-pub(crate) fn header_words(panel: &PinnedPanel, now_ms: f64) -> Option<String> {
+pub(crate) fn header_words(panel: &PinnedPanel, server_now_ms: f64) -> Option<String> {
     let mut ages: Vec<i64> = panel
         .lists
         .iter()
-        .filter_map(|list| saved_seconds(list, now_ms))
+        .filter_map(|list| saved_seconds(list, server_now_ms))
         .collect();
     ages.sort_unstable();
     let (newest, oldest) = (fmt::long_age(*ages.first()?), fmt::long_age(*ages.last()?));
@@ -42,10 +43,10 @@ pub(crate) fn header_words(panel: &PinnedPanel, now_ms: f64) -> Option<String> {
     })
 }
 
-pub(crate) fn list_lines(panel: &PinnedPanel, now_ms: f64) -> Vec<String> {
+pub(crate) fn list_lines(panel: &PinnedPanel, server_now_ms: f64) -> Vec<String> {
     let mut groups: Vec<(String, Vec<&str>)> = Vec::new();
     for list in &panel.lists {
-        let words = match (list.state.as_str(), saved_seconds(list, now_ms)) {
+        let words = match (list.state.as_str(), saved_seconds(list, server_now_ms)) {
             (_, Some(seconds)) => format!("Saved {}", fmt::long_age(seconds)),
             ("waiting", None) => "Not answered yet".to_string(),
             _ => continue,
@@ -63,9 +64,9 @@ pub(crate) fn list_lines(panel: &PinnedPanel, now_ms: f64) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn row_words(panel: &PinnedPanel, machine: &str, now_ms: f64) -> Option<String> {
+pub(crate) fn row_words(panel: &PinnedPanel, machine: &str, server_now_ms: f64) -> Option<String> {
     let list = panel.lists.iter().find(|list| list.machine == machine)?;
-    let seconds = saved_seconds(list, now_ms)?;
+    let seconds = saved_seconds(list, server_now_ms)?;
     Some(format!("Saved list, {}", fmt::long_age(seconds)))
 }
 
@@ -141,6 +142,14 @@ mod tests {
             Some("2 lists saved 4 d ago"),
             "the age keeps counting on an open page"
         );
+    }
+
+    #[test]
+    fn without_the_servers_time_no_age_is_made_up() {
+        let shown = panel(json!({"lists": [saved("vm", "the VM", 72.0)]}));
+        assert_eq!(header_words(&shown, f64::NAN), None);
+        assert_eq!(row_words(&shown, "vm", f64::NAN), None);
+        assert!(list_lines(&shown, f64::NAN).is_empty());
     }
 
     #[test]

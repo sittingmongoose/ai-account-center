@@ -424,7 +424,7 @@ impl AgentReportsReader {
             Ok(writers) => writers,
             Err(error) => {
                 self.complete = false;
-                if error.kind() != std::io::ErrorKind::NotFound && is_transient(&error) {
+                if self.scanned_at.is_some() && error.kind() != std::io::ErrorKind::NotFound && is_transient(&error) {
                     return false;
                 }
                 let next = if is_missing(&error) { "missing" } else { "error" };

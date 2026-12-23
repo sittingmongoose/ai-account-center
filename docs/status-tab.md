@@ -405,7 +405,11 @@ the second miss it is failed, and `machineProblems` says why and since when. `li
 not answered: `waiting`, `saved` with `readAtMs`, or `failed`; it is left out when every computer answered. While a
 computer has no list, `head` says the count is a part of it ("3 pinned so far, waiting for 2 computers", "3 pinned, the
 Mac not read"). With no pin on the other computers there is no count at all: the panel is `{ "unavailable": "waiting for
-the Mac; the others have no pinned threads", "lists": [...], "machineProblems": [], "statusProblems": [] }`. Every word is the module's; a missing piece is said in
+the Mac; the others have no pinned threads", "lists": [...], "machineProblems": [], "statusProblems": [] }` ("the saved
+lists have none" when one of the others is a saved list). Before the first report scan has landed, a pin with no report
+is `notRead` with the note "Its report is not read yet."; while the reports folder cannot be read, the note says why
+("Its report could not be read. ..."). It is `none` only once a scan has read the folder. Until then the headline and
+the strip call the questions unknown. Every word is the module's; a missing piece is said in
 words or left null for the page to word ("No task lists yet." when there is no task list;
 "Can't tell." when nothing proves looping either way), never invented.
 ```jsonc
@@ -417,7 +421,7 @@ words or left null for the page to word ("No task lists yet." when there is no t
   "machineProblems": [ { "machine": "mac", "label": "the Mac", "text": "Pinned threads unavailable on the Mac: it did not answer (since 10:01 AM)." } ],
   "updates": [ { "id": "<t3 thread id>", "title": "Build PMConcept7 and Background Activity", "machine": "mac",
                  "who": "Puppet Master · pm7-build · Opus 5.5 xhigh" | null,
-                 "reportState": "fresh" | "stale" | "unreadable" | "none",
+                 "reportState": "fresh" | "stale" | "unreadable" | "notRead" | "none",
                  "percent": { "text": "58%", "done": 14, "of": 24 } | { "text": "70%", "done": null, "of": null } | null,
                  "percentNote": "About 70%, by its own estimate." | "Its task list says 14 of 24 (58%); the thread estimates 70%." | null,
                  "now": "Windows 10 sweep for stream F, batch 9." | null,
@@ -426,7 +430,8 @@ words or left null for the page to word ("No task lists yet." when there is no t
                  "left": [ { "id": "F-07", "title": "Tray icon sharp at 125% scale" } ] | null,
                  "done": [ { "id": "F-08", "title": "Sticker block landed" } ] | null,
                  "updated": { "text": "Updated 6 min ago", "at": "ISO", "ageSeconds": 360 } | null,
-                 "reportNote": "This thread doesn't report its status yet." | null,
+                 "displayState": "needsYou" | "blocked" | "waiting" | "working" | "done" | "quiet" | "notRead" | "notReporting",
+                 "reportNote": "This thread doesn't report its status yet." | "Its report is not read yet." | null,
                  "staleNote": "No status update for 25 days. If it is finished, unpin it in T3." | null,
                  "unreadableNote": "Could not be read since 1:12 PM." | null,
                  "summary": "One or two sentences." | null } ] }

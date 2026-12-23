@@ -839,19 +839,7 @@ mod tests {
         for (writer, machine, thread) in writers {
             write_thread(&dashboard.reports, writer, machine, thread);
         }
-        let registry_dir = dashboard.ccs.join("registry");
-        std::fs::create_dir_all(&registry_dir).expect("registry dir");
-        let owner = StatusOwned::new(
-            dashboard.reports.clone(),
-            registry_dir,
-            None,
-            dashboard.feeds.clone(),
-            owners_that_write_the_check(),
-            Arc::new(Mutex::new(CompactReadersCheckWriter::new(
-                dashboard.reports.clone(),
-            ))),
-            Arc::new(AtomicBool::new(false)),
-        );
+        let owner = owner_of(&dashboard);
         let scan = owner.scan_blocking(now, true).expect("first scan");
         let pin_on_disk = |writer: &str| {
             let path = dashboard_check(&dashboard.reports, writer);
@@ -888,6 +876,168 @@ mod tests {
         for (writer, _, _) in writers {
             assert_eq!(pin_on_disk(writer), Some(Json::Null), "{writer} at last");
         }
+    }
+
+    fn owner_of(dashboard: &crate::status_produce::start_fixture::Dashboard) -> Arc<StatusOwned> {
+        let registry_dir = dashboard.ccs.join("registry");
+        std::fs::create_dir_all(&registry_dir).expect("registry dir");
+        StatusOwned::new(
+            dashboard.reports.clone(),
+            registry_dir,
+            None,
+            dashboard.feeds.clone(),
+            owners_that_write_the_check(),
+            Arc::new(Mutex::new(CompactReadersCheckWriter::new(
+                dashboard.reports.clone(),
+            ))),
+            Arc::new(AtomicBool::new(false)),
+        )
+    }
+
+    async fn scan_lands(
+        dashboard: &crate::status_produce::start_fixture::Dashboard,
+        owner: &Arc<StatusOwned>,
+        now: u64,
+    ) {
+        let scan = owner
+            .scan_blocking(now, true)
+            .expect("the scan has a result");
+        dashboard
+            .produce
+            .after_scan_shared(
+                scan.reports,
+                scan.docs,
+                scan.quota,
+                scan.registry,
+                false,
+                scan.times,
+            )
+            .await;
+    }
+
+    fn pin_says<'a>(view: &'a Json, id: &str) -> [&'a Json; 3] {
+        let row = view["pinned"]["updates"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+            .unwrap_or(&Json::Null);
+        [
+            &row["reportState"],
+            &row["displayState"],
+            &row["reportNote"],
+        ]
+    }
+
+    fn headline(view: &Json) -> String {
+        view["headline"]["runs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|run| run["text"].as_str())
+            .collect()
+    }
+
+    const REPORTING: &str = "8a4a1848-6fd0-46c4-b738-1179bd002b58";
+    const SILENT: &str = "1a4a1848-6fd0-46c4-b738-1179bd002b58";
+
+    fn two_saved_pins(now: u64) -> crate::status_produce::start_fixture::Dashboard {
+        use crate::status_produce::start_fixture::{Dashboard, pin, saved_file};
+        let pins = [pin(REPORTING, "a0"), pin(SILENT, "a1")];
+        Dashboard::started_with(now, Some(&saved_file(&[("vm", now - 60_000, &pins)])))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_saved_pin_claims_nothing_about_its_report_until_the_scan_lands() {
+        let now = now_ms();
+        let dashboard = two_saved_pins(now);
+        write_thread(&dashboard.reports, "vm.reporting", "vm", REPORTING);
+        let owner = owner_of(&dashboard);
+
+        let before = dashboard.view().await;
+        let unread = [
+            &json!("notRead"),
+            &json!("notRead"),
+            &json!("Its report is not read yet."),
+        ];
+        assert_eq!(pin_says(&before, REPORTING), unread, "{before}");
+        assert_eq!(pin_says(&before, SILENT), unread, "{before}");
+        assert!(
+            headline(&before).contains("Questions for you are unknown"),
+            "{before}"
+        );
+        assert_eq!(before["cards"]["complete"], json!(false), "{before}");
+
+        scan_lands(&dashboard, &owner, now).await;
+        let after = dashboard.view().await;
+        let [state, display, note] = pin_says(&after, REPORTING);
+        assert_ne!(state, "notRead", "{after}");
+        assert_ne!(state, "none", "{after}");
+        assert_ne!(display, "notRead", "{after}");
+        assert_eq!(note, &Json::Null, "{after}");
+        assert_eq!(
+            pin_says(&after, SILENT),
+            [
+                &json!("none"),
+                &json!("notReporting"),
+                &json!("This thread doesn't report its status yet."),
+            ],
+            "{after}"
+        );
+        assert!(headline(&after).contains("No questions for you"), "{after}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_empty_reports_folder_is_read_so_its_pins_do_not_report() {
+        let now = now_ms();
+        let dashboard = two_saved_pins(now);
+        std::fs::create_dir_all(dashboard.reports.join("v1/writers")).expect("writers dir");
+        let owner = owner_of(&dashboard);
+        scan_lands(&dashboard, &owner, now).await;
+        let view = dashboard.view().await;
+        for id in [REPORTING, SILENT] {
+            let [state, display, _] = pin_says(&view, id);
+            assert_eq!(
+                (state, display),
+                (&json!("none"), &json!("notReporting")),
+                "{view}"
+            );
+        }
+        assert!(headline(&view).contains("No questions for you"), "{view}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_scan_that_fails_says_what_failed_in_the_words_of_the_source() {
+        let now = now_ms();
+        let dashboard = two_saved_pins(now);
+        let owner = owner_of(&dashboard);
+        scan_lands(&dashboard, &owner, now).await;
+        let view = dashboard.view().await;
+        let source = view["sources"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["id"] == "agent-reports"))
+            .expect("the reports source");
+        let detail = source["detail"].as_str().expect("the source says why");
+        assert!(detail.starts_with("No agent reports folder at "), "{view}");
+        for id in [REPORTING, SILENT] {
+            let [state, _, note] = pin_says(&view, id);
+            assert_eq!(state, "notRead", "{view}");
+            assert_eq!(
+                note,
+                &json!(format!("Its report could not be read. {detail}")),
+                "{view}"
+            );
+        }
+
+        write_thread(&dashboard.reports, "vm.reporting", "vm", REPORTING);
+        scan_lands(&dashboard, &owner, now + 10_000).await;
+        let read = dashboard.view().await;
+        assert_eq!(pin_says(&read, REPORTING)[2], &Json::Null, "{read}");
+        assert_eq!(pin_says(&read, SILENT)[0], "none", "{read}");
+
+        std::fs::remove_dir_all(dashboard.reports.join("v1")).expect("the folder goes away");
+        scan_lands(&dashboard, &owner, now + 20_000).await;
+        let gone = dashboard.view().await;
+        assert_eq!(pin_says(&gone, REPORTING)[2], &Json::Null, "{gone}");
+        assert_eq!(pin_says(&gone, SILENT)[0], "notRead", "{gone}");
     }
 
     fn dashboard_check(reports_root: &std::path::Path, writer: &str) -> std::path::PathBuf {

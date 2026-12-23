@@ -417,7 +417,8 @@ row at the top level).
   - the pinned T3 thread it matched;
   - null when no pinned top-level thread has its id;
   - left out for kinds pins don't apply to, and while the thread's own computer has not given AAC its pin list since
-    the dashboard started: a missing `pin` means "not known yet", never "not pinned".
+    the dashboard started. It is also left out after a computer that had answered failed twice in a row, until that
+    computer answers again. A missing `pin` means "not known", never "not pinned".
 
 ## What AAC reads besides these files
 
