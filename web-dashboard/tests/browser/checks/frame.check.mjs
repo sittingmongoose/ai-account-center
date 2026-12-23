@@ -32,6 +32,14 @@ async function openFrame(t, page, safe = '') {
 	await routeShown(t, page);
 }
 
+async function pinsRead(t) {
+	await t.until('the server has read the pinned threads', () => {
+		const pinned = document.querySelector('.sec-pinned');
+		const message = pinned?.querySelector(':scope > .empty')?.textContent ?? '';
+		return !!(pinned?.querySelector('.c2-row') || message) && !/have not been read yet/.test(message);
+	}, null, { timeout: 90000, hard: true });
+}
+
 const where = (t) => t.page.evaluate(() => ({ path: location.pathname, current: [...document.querySelectorAll('a[aria-current="page"]')].map((a) => a.getAttribute('href')) }));
 
 const cornerClear = (dx, dy, r = 55, margin = 12) => dx >= r || dy >= r || Math.hypot(r - dx, r - dy) <= r - margin;
@@ -158,6 +166,7 @@ export const tests = {
 				await t.check(`${label}: the page's first lines clear the 55 pt rounded corner by 12 pt`, near.every((r) => cornerClear(r.dx, r.dy)),
 					near.map((r) => `"${r.text}" at ${Math.round(r.dx)},${Math.round(r.dy)}`).join('; ') || 'no text near the corner');
 				await t.check(`${label}: no sideways scroll`, s.scrollW <= s.w + 1, `${s.scrollW} > ${s.w}`);
+				await pinsRead(t);
 				const pin = await t.page.waitForSelector('.c2-row', { timeout: 20000 }).catch(() => null);
 				await t.check(`${label}: a pinned thread to open`, !!pin);
 				if (pin) {
