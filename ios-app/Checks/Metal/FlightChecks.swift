@@ -19,11 +19,10 @@ struct FlightChecks {
         guard let device = MTLCreateSystemDefaultDevice() else { fatalError("Metal 4 GPU required") }
         try rotation(device)
         try effects(device)
-        try transfers(device)
         accounting()
         let load = try pressure(device)
         let teardown = try earlyTeardown(device)
-        print("\(device.name) Metal 4: rotation, abort, stale handles, transfer windows and feedback accounting passed")
+        print("\(device.name) Metal 4: rotation, abort, stale handles and feedback accounting passed")
         print("Pressure: \(load.completed) completed, peak \(load.peakInFlight), \(load.busy) busy, \(load.gpuSamples) GPU timestamps")
         print("Teardown: \(teardown.completed) completed, \(teardown.failed) errors, \(teardown.presented) presented, ordered bindings passed")
     }
@@ -75,47 +74,6 @@ struct FlightChecks {
             precondition(flight.commandBuffer === refreshed[flight.slot].commandBuffer)
             flights.abort(flight)
         }
-    }
-
-    static func transfers(_ device: any MTLDevice) throws {
-        let flights = try MetalFlights(device: device)
-        let done = DispatchSemaphore(value: 0)
-        func finish(_ flight: MetalFlight) throws {
-            try flights.submit(flight) { _ in done.signal() }
-            precondition(done.wait(timeout: .now() + 10) == .success)
-        }
-        func cycle(_ records: Bool = false) throws -> Bool {
-            let flight = try flights.begin()!
-            if records { flight.recordTransfers() }
-            let awaits = flight.awaitsTransfers
-            try finish(flight)
-            return awaits
-        }
-        let idle = try cycle()
-        let source = try cycle(true)
-        let following = try (0..<MetalFlights.capacity).map { _ in try cycle() }
-        precondition(!idle && source && following == [true, true, false])
-        let renewed = try [cycle(true), cycle(), cycle(true), cycle(), cycle(), cycle()]
-        precondition(renewed == [true, true, true, true, true, false])
-        let first = try flights.begin()!
-        let concurrent = try flights.begin()!
-        precondition(!first.awaitsTransfers && concurrent.awaitsTransfers)
-        first.recordTransfers()
-        precondition(first.awaitsTransfers)
-        try finish(first)
-        try finish(concurrent)
-        let afterConcurrent = try (0..<MetalFlights.capacity).map { _ in try cycle() }
-        precondition(afterConcurrent == [true, false, false])
-        let dropped = try flights.begin()!
-        dropped.recordTransfers()
-        flights.abort(dropped)
-        let afterDropped = try cycle()
-        let opened = try cycle(true)
-        let abandoned = try flights.begin()!
-        precondition(abandoned.awaitsTransfers)
-        flights.abort(abandoned)
-        let afterAbandoned = try (0..<MetalFlights.capacity).map { _ in try cycle() }
-        precondition(!afterDropped && opened && afterAbandoned == [true, true, false])
     }
 
     static func reject(_ flight: MetalFlight, by flights: MetalFlights) throws {

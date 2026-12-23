@@ -155,6 +155,7 @@ process.stdout.write([
   'const {shadows,installRockShadows} = (()=>{',
   source('../../../web-dashboard/hologram/worlds/canyon-rock-shadow.js'),
   'return {shadows,installRockShadows};})();',
+  'const installFlightNormals = () => {};',
   'function install(globalThis=this) {',source('../../Renderer/shadows.js'),'}',
   fingerprint,hydrate,render,configure,compare,bridgeChecks,
   'const fixtures=JSON.parse(\''+JSON.stringify(fixtures)+'\').map(hydrate);',

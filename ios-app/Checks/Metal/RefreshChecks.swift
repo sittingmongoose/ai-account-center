@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import QuartzCore
+import Synchronization
 
 private extension LandscapeBuilder {
     func holdEntry(_ entered: DispatchSemaphore, until release: DispatchSemaphore) {
@@ -103,6 +104,118 @@ enum RefreshChecks {
         print("In-flight Deck asset retirement and three submissions across a refresh passed")
     }
 
+    static func overlappedPictures(_ renderer: LandscapeRenderer, queue: any MTL4CommandQueue,
+                                   descriptor: MTLTextureDescriptor, samples: [String: Any]) throws {
+        guard let gate = queue.device.makeSharedEvent() else { throw LandscapeFailure.unavailable }
+        let outputs = (0..<MetalFlights.capacity).map { _ in queue.device.makeTexture(descriptor: descriptor)! }
+        let sizes: [(resolve: LandscapeResolve, ratio: Double)] = [
+            (.native, 1), (.native, 0.68), (.spatial, 0.75), (.temporal, 0.75)
+        ]
+        try renderer.scene.configure(folded)
+        var now = 52000.0
+        var count = 0, uneven = 0, visible = 0
+        for name in samples.keys.sorted() {
+            try renderer.set(json(samples[name]!))
+            try draw(renderer, LandscapeFrame(width: size.width, height: size.height, ratio: 0.5, hinge: 0.5), outputs[0])
+            for (resolve, ratio) in sizes {
+                var frame = try LandscapeFrame(width: size.width, height: size.height, ratio: ratio, hinge: 0.5)
+                frame.resolve = resolve
+                frame.reset = true
+                frame.limit = 1.6
+                var inputs = [(state: String, frame: LandscapeFrame)]()
+                let turn = gate.signaledValue + 1
+                try autoreleasepool {
+                    queue.waitForEvent(gate, value: turn)
+                    defer { gate.signaledValue = turn }
+                    for (index, output) in outputs.enumerated() {
+                        now += 90
+                        frame.now = now
+                        frame.time = now / 1000
+                        try renderer.scene.control(#"{"angle":\#(0.3 * Double(index - 1))}"#)
+                        guard let state = try renderer.scene.capture() else { throw LandscapeFailure.invalidFrame }
+                        inputs.append((state, frame))
+                        guard let result = try renderer.render(frame, into: output), result.resolve == resolve
+                            else { throw LandscapeFailure.invalidFrame }
+                    }
+                    precondition(renderer.metrics.inFlight == outputs.count)
+                }
+                drain(renderer)
+                let together = outputs.map(pixels)
+                guard Set(together).count == outputs.count else {
+                    print("Overlap repeated a picture", name, resolve, ratio)
+                    throw LandscapeFailure.invalidFrame
+                }
+                for (index, input) in inputs.enumerated() {
+                    for _ in 0...MetalFlights.capacity {
+                        try renderer.scene.restore(input.state)
+                        try draw(renderer, input.frame, outputs[0])
+                    }
+                    let alone = pixels(outputs[0])
+                    if together[index] != alone {
+                        print("Overlap changed", name, resolve, ratio, "picture", index, delta(together[index], alone))
+                        guard changedAreas(together[index], alone).isEmpty else { throw LandscapeFailure.invalidFrame }
+                        uneven += 1
+                    }
+                    count += 1
+                }
+                if ratio == 1 { visible += try missingBlocksFound(in: together[0]) }
+            }
+        }
+        print("Matched", count, "overlapping pictures with the same pictures drawn alone,",
+              count - uneven, "of them bit for bit and", uneven, "without a changed area of", areaSide, "x", areaSide, "pixels")
+        print("A missing block of", block, "x", block, "pixels is found in", visible, "of", samples.count * blockColumns * blockRows, "places")
+    }
+
+    static let block = 16
+    static let blockColumns = size.width / block, blockRows = size.height / block
+
+    static func missingBlocksFound(in picture: Data) throws -> Int {
+        let inset = areaSide - 1
+        let places = Set(changedAreas(picture, Data(count: picture.count)).compactMap { x, y in
+            let column = x / block, row = y / block
+            let inside = x % block >= inset && y % block >= inset && column < blockColumns && row < blockRows
+            return inside ? row * blockColumns + column : nil
+        })
+        guard let place = places.sorted().dropFirst(places.count / 2).first else { throw LandscapeFailure.invalidFrame }
+        var holed = picture, frayed = picture
+        let row = size.width * 8
+        for line in 0..<block {
+            let start = (place / blockColumns * block + line) * row + place % blockColumns * block * 8
+            holed.replaceSubrange(start..<(start + block * 8), with: Data(count: block * 8))
+        }
+        for line in stride(from: 0, to: size.height - 1, by: areaSide) {
+            frayed.replaceSubrange((line * row)..<((line + 2) * row), with: Data(count: 2 * row))
+        }
+        precondition(!changedAreas(holed, picture).isEmpty && changedAreas(frayed, picture).isEmpty)
+        return places.count
+    }
+
+    static let areaSide = block * 3 / 4
+
+    static func changedAreas(_ first: Data, _ second: Data) -> [(x: Int, y: Int)] {
+        var areas = [(x: Int, y: Int)]()
+        var sides = [Int](repeating: 0, count: size.width + 1)
+        first.withUnsafeBytes { one in
+            second.withUnsafeBytes { other in
+                let left = one.bindMemory(to: Float16.self), right = other.bindMemory(to: Float16.self)
+                for y in 0..<size.height {
+                    var corner = 0
+                    for x in 0..<size.width {
+                        let pixel = (y * size.width + x) * 4, above = sides[x + 1]
+                        let changed = (pixel..<(pixel + 3)).contains {
+                            let gap = abs(left[$0] - right[$0])
+                            return gap > 0.02 || gap * 2 > max(left[$0], right[$0])
+                        }
+                        sides[x + 1] = changed ? min(sides[x], above, corner) + 1 : 0
+                        corner = above
+                        if sides[x + 1] >= areaSide { areas.append((x, y)) }
+                    }
+                }
+            }
+        }
+        return areas
+    }
+
     static func pixels(_ image: any MTLTexture) -> Data {
         var bytes = Data(count: image.width * image.height * 8)
         bytes.withUnsafeMutableBytes {
@@ -139,7 +252,7 @@ enum RefreshChecks {
         return "\(bytes) bytes \(pixels) pixels peak \(peak) at \(x),\(y)"
     }
 
-    static func picks(_ scene: LandscapeScene) throws -> [String] {
+    nonisolated static func picks(_ scene: LandscapeScene) throws -> [String] {
         var results = [String]()
         for y in 1..<32 {
             for x in 1..<24 {
@@ -147,6 +260,16 @@ enum RefreshChecks {
             }
         }
         return results
+    }
+
+    static func picks(_ first: LandscapeScene, _ second: LandscapeScene) throws -> (first: [String], second: [String]) {
+        nonisolated(unsafe) let scenes = [first, second]
+        let found = Mutex([Int: Result<[String], any Error>]())
+        DispatchQueue.concurrentPerform(iterations: scenes.count) { index in
+            let result = Result { try picks(scenes[index]) }
+            found.withLock { $0[index] = result }
+        }
+        return try found.withLock { (try $0[0]!.get(), try $0[1]!.get()) }
     }
 
     static func tap(_ scene: LandscapeScene, id: String, time: Double) throws -> String {
@@ -216,12 +339,11 @@ enum RefreshChecks {
                 frame.progress = min(1, frame.progress + 0.28)
                 try draw(renderer, frame, texture)
                 let actual = pixels(texture)
-                let hits = try picks(renderer.scene)
                 try draw(control, frame, texture)
                 let expected = pixels(texture)
-                let referenceHits = try picks(control.scene)
-                if actual != expected || hits != referenceHits {
-                    print("Harbor", i, index, delta(actual, expected), "picks", zip(hits, referenceHits).filter { $0 != $1 }.count)
+                let hits = try picks(renderer.scene, control.scene)
+                if actual != expected || hits.first != hits.second {
+                    print("Harbor", i, index, delta(actual, expected), "picks", zip(hits.first, hits.second).filter { $0 != $1 }.count)
                     throw LandscapeFailure.invalidFrame
                 }
                 samples += 1
@@ -592,11 +714,12 @@ enum RefreshChecks {
         func compare(_ label: String, _ progress: Double) throws {
             try advance(to: progress)
             try draw(renderer, frame, texture)
-            let actual = pixels(texture), hits = try picks(renderer.scene)
+            let actual = pixels(texture)
             try draw(control, frame, texture)
-            let expected = pixels(texture), reference = try picks(control.scene)
-            guard actual == expected && hits == reference else {
-                print("Mismatch", label, progress, delta(actual, expected), "hits", zip(hits, reference).filter { $0 != $1 }.count)
+            let expected = pixels(texture)
+            let hits = try picks(renderer.scene, control.scene)
+            guard actual == expected && hits.first == hits.second else {
+                print("Mismatch", label, progress, delta(actual, expected), "hits", zip(hits.first, hits.second).filter { $0 != $1 }.count)
                 throw LandscapeFailure.invalidFrame
             }
             count += 1
@@ -701,12 +824,11 @@ enum RefreshChecks {
                     print(name, "dispatch", (launched-start)*1000, "cut plus GPU", (CACurrentMediaTime()-before)*1000)
                 }
                 let actual = pixels(texture)
-                let hits = try picks(renderer.scene)
                 try draw(control, frame, texture)
                 let expected = pixels(texture)
-                let reference = try picks(control.scene)
-                guard actual == expected && hits == reference else {
-                    print("Mismatch", name, progress, delta(actual, expected), "hits", zip(hits,reference).filter { $0 != $1 }.count)
+                let hits = try picks(renderer.scene, control.scene)
+                guard actual == expected && hits.first == hits.second else {
+                    print("Mismatch", name, progress, delta(actual, expected), "hits", zip(hits.first, hits.second).filter { $0 != $1 }.count)
                     throw LandscapeFailure.invalidFrame
                 }
                 count += 1
@@ -899,6 +1021,7 @@ enum RefreshChecks {
         }
         if ProcessInfo.processInfo.environment["OVERLAP"] == "1" {
             try await overlap(renderer, queue: queue, descriptor: descriptor, samples: samples, changes: changes[0])
+            try overlappedPictures(renderer, queue: queue, descriptor: descriptor, samples: samples.filter { names.contains($0.key) })
             return
         }
         var failures = 0

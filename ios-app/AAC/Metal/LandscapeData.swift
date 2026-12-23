@@ -329,9 +329,7 @@ final class LandscapeData {
     var needsPreparation: Bool { maps.needsPreparation }
 
     func prepare(_ flight: MetalFlight) throws {
-        if try maps.generate(commandBuffer: flight.commandBuffer, residency: flight.residency, retain: flight.keep) {
-            flight.recordTransfers()
-        }
+        try maps.generate(commandBuffer: flight.commandBuffer, residency: flight.residency, retain: flight.keep)
     }
 
     func submitted() {

@@ -135,10 +135,8 @@ final class MetalMaps {
         lock.withLock { pending.contains { $0.texture != nil } }
     }
 
-    @discardableResult
-    func generate(commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet, retain: (Any) -> Void) throws -> Bool {
+    func generate(commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet, retain: (Any) -> Void) throws {
         try lock.withLock {
-            guard !pending.isEmpty else { return false }
             let items = pending.compactMap { item -> (destination: any MTLTexture, source: any MTLTexture)? in
                 guard let destination = item.texture else { return nil }
                 return (destination, item.source)
@@ -171,7 +169,6 @@ final class MetalMaps {
                 encoder.endEncoding()
             }
             pending.removeAll(keepingCapacity: true)
-            return !items.isEmpty
         }
     }
 

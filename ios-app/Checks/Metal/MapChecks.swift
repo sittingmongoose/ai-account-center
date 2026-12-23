@@ -175,8 +175,8 @@ struct MapChecks {
             let command = device.makeCommandBuffer()!
             var retained = [Any]()
             command.beginCommandBuffer(allocator: allocator)
-            let encoded = try maps.generate(commandBuffer: command, residency: residency) { retained.append($0) }
-            precondition(encoded == !expected.isEmpty)
+            precondition(maps.needsPreparation == !expected.isEmpty)
+            try maps.generate(commandBuffer: command, residency: residency) { retained.append($0) }
             residency.commit()
             precondition(retained.count == expected.count)
             precondition(residency.allocationCount == expected.count * 2)

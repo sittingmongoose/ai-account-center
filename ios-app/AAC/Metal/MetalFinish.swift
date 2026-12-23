@@ -395,7 +395,7 @@ final class MetalFinish {
         cinematic: Float, effects: Bool, quality: Float, brightness: Float? = nil, contact: UInt32? = nil, jitter: SIMD2<Float> = .zero,
         bend: simd_float4x4? = nil, joined: Bool, volume: Bool = false,
         outgoing: Exposure? = nil, remaining: Float = 0, defocus: Float = 0,
-        dependencies: LandscapeFences? = nil, meter: Meter? = nil, paneShadow: PaneShadow? = nil
+        meter: Meter? = nil, paneShadow: PaneShadow? = nil
     ) throws {
         guard frames.indices.contains(slot), (1...2).contains(regions.count),
               !joined || regions.count == 2 && Int(regions[1].x) == Int(regions[0].x) + Int(regions[0].y) &&
@@ -493,9 +493,6 @@ final class MetalFinish {
 
         if pyramid || focus {
             guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw Failure.encoding }
-            if let dependencies {
-                encoder.waitForFence(dependencies.main, beforeEncoderStages: .dispatch)
-            }
             if enhanced != nil || outgoing != nil {
                 encoder.barrier(afterQueueStages: .all, beforeStages: .dispatch, visibilityOptions: .device)
             }
@@ -577,11 +574,7 @@ final class MetalFinish {
                                             threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
                 }
             }
-            if let dependencies {
-                encoder.updateFence(dependencies.finish, afterEncoderStages: .dispatch)
-            } else {
-                encoder.barrier(afterStages: .dispatch, beforeQueueStages: .fragment, visibilityOptions: .device)
-            }
+            encoder.barrier(afterStages: .dispatch, beforeQueueStages: .fragment, visibilityOptions: .device)
             encoder.endEncoding()
         }
 
@@ -601,12 +594,6 @@ final class MetalFinish {
         pass.colorAttachments[0].clearColor = MTLClearColorMake(Double(backdrop.x), Double(backdrop.y), Double(backdrop.z), 1)
         pass.colorAttachments[0].storeAction = .store
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { throw Failure.encoding }
-        if let dependencies {
-            encoder.waitForFence(dependencies.main, beforeEncoderStages: .fragment)
-            if pyramid || focus {
-                encoder.waitForFence(dependencies.finish, beforeEncoderStages: .fragment)
-            }
-        }
         if outgoing != nil || enhanced != nil && !pyramid {
             encoder.barrier(afterQueueStages: .all, beforeStages: .fragment, visibilityOptions: .device)
         }

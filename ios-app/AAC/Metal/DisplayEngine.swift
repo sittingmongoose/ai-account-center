@@ -232,7 +232,7 @@ actor DisplayEngine {
         }
         let renderer = try LandscapeRenderer(device: device, library: library, resources: resources, metrics: metrics)
         self.renderer = renderer
-        var features = LandscapeK5.launch.capabilities(renderer.capabilities)
+        var features = renderer.capabilities
         features["refresh"] = true
         return features
     }
