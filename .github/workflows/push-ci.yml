@@ -645,7 +645,7 @@ jobs:
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: windows-latest
     name: windows-native-tests (${{ matrix.shard }})
-    timeout-minutes: 59
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
