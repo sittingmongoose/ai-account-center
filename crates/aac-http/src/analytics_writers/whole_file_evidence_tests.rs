@@ -3,7 +3,7 @@ use super::*;
 use std::io::Write as _;
 use std::path::Path;
 
-mod count_once;
+mod count_once_tests;
 
 const HOUR: i64 = 3_600_000;
 

@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::*;
 use aac_store::activity::totals;
 use aac_store::engine::LogId;

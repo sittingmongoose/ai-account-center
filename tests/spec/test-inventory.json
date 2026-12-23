@@ -1137,6 +1137,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/analytics_writers/whole_file_evidence_tests/count_once_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/answers_owned.rs",
       "kind": "internal",
       "evidence": [],
@@ -2817,6 +2823,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-store/tests/activity_totals.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-store/tests/collect.rs",
       "kind": "table",
       "evidence": [
@@ -3324,6 +3336,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-xtask/src/totals_list/causes.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-xtask/src/ui.rs",
       "kind": "internal",
       "evidence": [],
@@ -3410,6 +3428,12 @@
     },
     {
       "file": "crates/aac-xtask/tests/test_run_cli.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-xtask/tests/totals_list.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
