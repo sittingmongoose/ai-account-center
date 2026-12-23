@@ -79,14 +79,21 @@ async function remember(t) {
   });
 }
 
+async function changeForTheNextPoll(t, view, change) {
+  const poll = t.page.waitForRequest((request) => new URL(request.url()).pathname === '/api/status', {
+    timeout: 2.5 * view.refresh.pollSeconds * 1000,
+  });
+  change(view.pinned.updates);
+  await poll;
+}
+
 async function update(t, view, text) {
-  const pin = view.pinned.updates[0];
-  if (pin.reported) pin.reported.now = text;
-  else pin.now = text;
+  await changeForTheNextPoll(t, view, ([pin]) => {
+    (pin.reported ?? pin).now = text;
+  });
   await t.page.waitForFunction(
     (text) => document.querySelector('.c2-sheet-host')?.textContent.includes(text),
-    text,
-    { timeout: 25000 }
+    text
   );
 }
 
@@ -355,7 +362,7 @@ tests['duo polling: removing a lower pin never refocuses over the viewer'] = asy
   await t.page.waitForSelector('.viewer');
   await t.page.locator('.viewer-btn.close').focus();
   await remember(t);
-  view.pinned.updates.shift();
+  await changeForTheNextPoll(t, view, (pins) => pins.shift());
   await t.page.waitForSelector('.c2-sheet-host', { state: 'detached' });
   const after = await state(t);
   await t.check(
