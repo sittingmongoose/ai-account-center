@@ -1158,6 +1158,16 @@ describe('push ci workflow coverage', () => {
     expect(commandsOf(windows)).toContain('cargo test --locked --lib -p aac-http');
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
   });
+
+  test('the Windows scanner and Store suites run on Windows runners and gate results', () => {
+    const gate = jobs['ci-gate'];
+    const results = String(step('ci-gate', 'Verify every applicable job succeeded').env?.RESULTS);
+    for (const name of ['windows-store-tests', 'windows-native-tests']) {
+      expect(jobs[name]?.['runs-on'], `${name} runner`).toBe('windows-latest');
+      expect(gate.needs, `${name} in ci-gate needs`).toContain(name);
+      expect(results, `${name} in ci-gate results`).toContain(`${name}=\${{ needs.${name}.result }}`);
+    }
+  });
 });
 
 describe('ci request workflow policy', () => {
@@ -1826,7 +1836,7 @@ describe('land gate statuses', () => {
         );
       }
       expect(job.needs, `${gate.file}:${gate.jobKey} needs`).toEqual(
-        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests']
+        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests', 'windows-store-tests', 'windows-native-tests']
       );
     }
     const docs = parsedWorkflow('docs-parity.yml');

@@ -103,8 +103,13 @@ describe('workflow execution safety', () => {
           );
           continue;
         }
-        const runner = file === 'push-ci.yml' && name === 'windows-tests'
-          ? 'windows-latest'
+        const pushCiWindowsJobs: Record<string, string> = {
+          'windows-tests': 'windows-latest',
+          'windows-store-tests': 'windows-latest',
+          'windows-native-tests': 'windows-latest',
+        };
+        const runner = file === 'push-ci.yml' && pushCiWindowsJobs[name]
+          ? pushCiWindowsJobs[name]
           : 'ubuntu-latest';
         expect(source, `${file}:${name} must use ${runner}`).toMatch(
           new RegExp(`^\\s*runs-on: ${runner}\\s*$`, 'm')
