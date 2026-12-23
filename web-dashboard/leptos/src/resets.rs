@@ -1011,10 +1011,6 @@ pub fn used_text(ms: f64, seen: bool, format_time: impl Fn(f64) -> String) -> St
     )
 }
 
-pub fn last_used_text(ms: f64, format_time: impl Fn(f64) -> String) -> String {
-    used_text(ms, false, format_time)
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub enum Load {
     Idle,
@@ -3326,7 +3322,11 @@ mod tests {
         assert_eq!(rows[0].phase, Phase::Used);
         assert_eq!(rows[0].last_used_at_ms, Some(NOW + DAY));
         assert_eq!(
-            last_used_text(rows[0].last_used_at_ms.unwrap(), fake_day),
+            used_text(
+                rows[0].last_used_at_ms.unwrap(),
+                rows[0].last_used_seen,
+                fake_day
+            ),
             "Last used day+1"
         );
         assert!(rows[0].note.contains("7-day week"));
