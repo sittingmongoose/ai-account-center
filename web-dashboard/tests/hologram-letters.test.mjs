@@ -81,13 +81,24 @@ for (const [world, charts] of Object.entries(worlds)) for (const [position, glas
 }
 
 const days = (total, state) => ({ ...exhibit('stack'), items: exhibit('stack').items.map(item => ({ ...item, state, stackTotal: total, label: `FRI, DEC ${11 + item.col}, 2026` })) });
+const calendars = [[days('$1,245.38', 'partial'), 13], [days('$62.00', 'measured'), 0]];
 for (const [position, glass] of Object.entries({ ...phonePositions, ...windows })) {
   test(`every date and total in the canyon is at least 9 points high on the ${position}`, t => {
     proportionalInk(t);
-    const turns = glass[0].tabletop === undefined ? [0] : [0, -30, 30];
-    for (const [chart, chosen] of [[days('$1,245.38', 'partial'), 13], [days('$62.00', 'measured'), 0]]) {
+    const turns = glass[0].tabletop === undefined ? [0] : [0, -30, 30, -45, 45, -60, 60];
+    for (const [chart, chosen] of calendars) {
       const look = printed(t, chart, glass, chosen);
       for (const turn of turns) assertReadable(look({ turn }), { least: 9, size: glass[1], top: glass[1].top, bottom: glass[1].bottom, where: `${chart.items[0].stackTotal}, turned ${turn}` });
+    }
+  });
+}
+
+for (const [position, glass] of Object.entries(phonePositions).filter(([, [config]]) => config.tabletop === undefined)) {
+  test(`turned to the side, every date and total in the canyon stays clear of the controls and close to half its size on the ${position}`, t => {
+    proportionalInk(t);
+    for (const [chart, chosen] of calendars) {
+      const look = printed(t, chart, glass, chosen), straight = Math.min(...look().flatMap(({ lines }) => lines.map(({ points }) => points)));
+      for (const turn of [-60, -45, -30, -15, 15, 30, 45, 60]) assertReadable(look({ turn }), { least: .45 * straight, size: glass[1], top: glass[1].top, bottom: glass[1].bottom, where: `${chart.items[0].stackTotal}, turned ${turn}` });
     }
   });
 }

@@ -32,6 +32,7 @@ const surveyDepth = -1.84, clear = { oneLine:.93, twoLines:.96 };
 const boards = [{height:2.18,letters:.799},{height:4.18,letters:.799},{height:4.6,letters:.78}];
 const pinRoom = 2.52, largestSign = 2;
 const bank = { foot:13, slope:.32 };
+const roundTheEnd = yaw => 1-THREE.MathUtils.smootherstep(Math.abs(Math.cos(yaw)),.2,.3);
 
 const splits = words => [...new Set(Array.from({length:Math.max(1,words.length-3)},(_,i)=>wrapped(words,words.length-i)))];
 
@@ -71,11 +72,25 @@ function plateScale(row,eye,most,free) {
   return scale;
 }
 
+const sight = new THREE.Vector3(), inward = new THREE.Quaternion();
+function lowestSight({folded,passes}) {
+  const {camera,safeBottom,seat,seatDepth}=!folded && passes?.[0] || {};
+  if (!camera) return 0;
+  const {elements:e}=camera.projectionMatrix;
+  sight.set(0,0,0);
+  if (seatDepth) sight.copy(camera.position).sub(seat).applyQuaternion(inward.copy(camera.quaternion).invert());
+  const glass=seatDepth ? seatDepth+sight.z : 1;
+  sight.y+=glass*(e[9]+safeBottom)/e[5];
+  sight.z-=glass;
+  sight.applyQuaternion(camera.quaternion);
+  return -Math.hypot(sight.x,sight.z)/sight.y;
+}
+
 function survey(kit, spacing, width, height, count) {
   const paired=height>boards[0].height;
   const base=paired ? 1.91 : 1.02;
-  const elevation = (folded,bypass) => base+(folded ? .48+5.68*bypass : 13.5*bypass);
-  const row = {paired,height,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0,letters:Infinity,pinned:false};
+  const elevation = (folded,yaw) => base+(folded ? .48+5.68*surveyTurn(yaw) : 13.5*roundTheEnd(yaw));
+  const row = {paired,height,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,shown:1,center:0,spacing,width,count,tall:0,letters:Infinity,pinned:false};
   row.plates=Array.from({length:count},()=>({x:0,y:0,z:0,pins:false,half:height/2}));
   row.swing=row.splay=0;
   row.across=i=>i%2 ? -row.splay : row.splay;
@@ -97,21 +112,22 @@ function survey(kit, spacing, width, height, count) {
     const seat=folded && config?.tabletop && config.seat;
     if (seat) eye=kit.root.worldToLocal(reference.set(seat.x??0,seat.y,seat.z));
     const turn=kit.root.rotation.y;
-    const extent=kit.phase.floorExtent;
+    const extent=kit.phase.floorExtent, lowest=lowestSight(kit.phase);
     const yaw=kit.phase.folded ? -turn : Math.atan2(eye.x,eye.z);
-    const bypass=surveyTurn(yaw);
+    const bypass=roundTheEnd(yaw);
     let z=-14+26*THREE.MathUtils.smoothstep(Math.cos(yaw),-.33,.33);
-    let y=elevation(kit.phase.folded,bypass);
+    let y=elevation(kit.phase.folded,yaw);
     const pitch=kit.phase.folded ? -.98 : -.63;
     const c=Math.cos(yaw), s=Math.sin(yaw);
     const v=Math.sin(pitch), w=Math.cos(pitch);
     upright.set(s*v,w,c*v);
     const farther=end=>neededScale(kit,spot.set(end*(count-1)*spacing/2,y,z),row.letters,upright);
     const needed=Math.min(largestSign,Math.max(farther(-1),farther(1)));
-    if (row.turn===turn && row.folded===kit.phase.folded && row.extent===extent && row.shown===shown && row.needed===needed && row.eye.equals(eye)) return;
+    if (row.turn===turn && row.folded===kit.phase.folded && row.extent===extent && row.lowest===lowest && row.shown===shown && row.needed===needed && row.eye.equals(eye)) return;
     row.shown=shown;
     row.needed=needed;
     row.extent=extent;
+    row.lowest=lowest;
     row.eye ??= new THREE.Vector3();
     row.eye.copy(eye);
     row.turn=turn;
@@ -125,41 +141,41 @@ function survey(kit, spacing, width, height, count) {
     const oneLine=clear.oneLine*Math.max(.1,Math.abs(c))*(1-drawnIn(z))*spacing/width;
     const grown=(1-bypass)*THREE.MathUtils.smoothstep(needed/oneLine,.96,1);
     const slope=(eye.y-y)/Math.max(1,s*eye.x+c*eye.z-c*z), fall=slope/Math.hypot(slope,1);
-    const apart=count>1 ? grown*(size*(height+(row.pinned ? pinRoom : 0))/(clear.oneLine*fall)+Math.abs(s)*spacing) : 0;
-    const front=c<0 ? -1 : 1, foot=Math.max(bank.foot,front*z), rise=bank.slope*Math.max(0,front*(z+apart*c)-foot)/(1+bank.slope*front*c*w/v), nearer=apart/2-rise*w/v;
-    const swing=s*s*opening+front*c*apart/2, splay=front*s*apart/2-s*c*opening;
-    let shift=drawnIn(z+c*nearer);
+    const tall=height+(row.pinned ? pinRoom : 0), seen=c*c+s*s*fall*fall;
+    const between=count>1 ? grown*size*(Math.abs(s)*fall*width+Math.abs(c)*tall)/(2*clear.oneLine*seen) : 0;
+    const lineX=between*s*c*(1/fall-fall), lineZ=between*(c*c/fall+s*s*fall), apart=2*between*Math.abs(c)/fall;
+    const front=c<0 ? -1 : 1, foot=Math.max(bank.foot,front*z), rise=bank.slope*Math.max(0,front*z+2*lineZ-foot)/(1+bank.slope*front*c*w/v), nearer=-rise*w/v;
+    const swing=s*s*opening+lineZ, splay=lineX-s*c*opening;
+    let shift=drawnIn(z+front*lineZ+c*nearer);
     const sign=Math.sign(s);
     const ratio=kit.phase.folded ? .50 : .265;
     let center=eye.x*shift*(1-bypass)+sign*bypass*(41.2+(count-1)*spacing*ratio*.5);
     shift+=bypass*(1-ratio-shift);
     const offset=height*.5+1.46;
-    center+=(1-seated)*s*nearer;
-    z+=c*nearer;
+    center+=(1-seated)*(front*lineX+s*nearer);
+    z+=front*lineZ+c*nearer;
     y+=rise+(size-1)*w*height*.5;
+    const depth=s*eye.x+c*eye.z, end=-size*height*.5;
+    const along=(slant,at)=>depth-slant*(eye.y-y-w*at)-v*at;
+    let from=-Infinity, to=along(lowest,end);
     if (extent>0) {
-      const scale=kit.root.scale.x;
-      const upper=kit.root.position.y/scale;
+      const scale=kit.root.scale.x, over=eye.y+kit.root.position.y/scale;
       const far=(extent-kit.root.position.z-.75)/scale;
       const near=(3.6/kit.phase.scale.value-kit.root.position.z)/scale;
-      const depth=s*eye.x+c*eye.z;
-      const pitchAt=d=>(depth-d)/(eye.y+upper);
-      const start=size*(height*.5+pinRoom);
-      const end=-size*height*.5;
-      const from=near+pitchAt(near)*(y+upper+w*start)-v*start;
-      const to=far+pitchAt(far)*(y+upper+w*end)-v*end;
-      let edge=spacing*(count-1)*.5*(1-shift)*Math.abs(s);
-      if (edge*2>to-from-apart && edge>.01) {
-        const fit=Math.max(.28,(to-from-apart)/(edge*2));
-        edge*=fit;
-        shift=1-(1-shift)*fit;
-      }
-      edge+=apart/2;
-      const position=s*center+c*z;
-      const slide=THREE.MathUtils.clamp(position,from+edge,to-edge)-position;
-      center+=s*slide;
-      z+=c*slide;
+      from=along((depth-near)/over,size*(height*.5+pinRoom));
+      to=along((depth-far)/over,end);
     }
+    let edge=spacing*(count-1)*.5*(1-shift)*Math.abs(s);
+    if (edge*2>to-from-apart && edge>.01) {
+      const fit=Math.max(.28,(to-from-apart)/(edge*2));
+      edge*=fit;
+      shift=1-(1-shift)*fit;
+    }
+    edge+=apart/2;
+    const position=s*center+c*z;
+    const slide=THREE.MathUtils.clamp(position,from+edge,to-edge)-position;
+    center+=s*slide;
+    z+=c*slide;
     Object.assign(row,{yaw,pitch,z,y,shift,swing,splay,offset,center});
     if (grown) row.y+=sunk(size,.4*grown);
     row.scale=shown*plateScale(row,eye,size,THREE.MathUtils.lerp(clear.oneLine,clear.twoLines,grown));
