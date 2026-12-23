@@ -7,7 +7,73 @@ const entry = '.holo-entry:visible';
 const canvas = '.hx[open] [data-ui="canvas"]';
 const field = name => '.hx[open] [data-ui="' + name + '"]';
 const click = (t, key) => t.page.locator(field(key)).click();
-const select = (t, key, value) => t.page.locator(field(key)).selectOption(value);
+const wake = t => t.page.keyboard.press('Shift');
+const text = (t, key) => t.page.locator(field(key)).textContent();
+
+const openers = { charts: 'chartOpen', readings: 'readingOpen', more: 'moreOpen', settings: 'settingsOpen' };
+const controls = {
+  more: ['tour', 'replay', 'expand', 'inspect'],
+  'more style': ['style', 'grid'],
+  'more filters': ['range', 'provider', 'measure', 'split', 'cache', 'focus', 'compare'],
+  settings: ['depthCheck', 'center', 'fx'],
+  'settings audio': ['music', 'ambience', 'sounds'],
+  'settings picture': ['hdr', 'brilliance', 'resolve', 'sustain', 'diagnostics'],
+  'settings tuning': ['mode', 'tabletop', 'viewingEye', 'mirror', 'gestures'],
+};
+const pageOf = key => Object.keys(controls).find(page => controls[page].includes(key))?.split(' ');
+const charts = {
+  trend: ['Estimated cost'], donut: ['Model share of tokens'], models: ['Estimated cost by model'],
+  quota: ['Quota used by account', 'Storm'], 'quota-skyline': ['Quota used by account', 'Skyline'],
+  heat: ['Estimated cost by local hour'], daily: ['Daily cost by provider'], cache: ['Cache reads and writes'],
+  'info-kpis': ['Usage totals'], 'home-claude-skyline': ['Claude', 'Skyline'],
+};
+
+async function openPage(t, first, inner) {
+  await wake(t);
+  await click(t, openers[first]);
+  if (inner) await t.page.locator('.hx[open] [data-page="' + first + '"] [data-open="' + inner + '"]').click();
+  await t.page.locator('.hx[open][data-sheet="' + (inner ?? first) + '"]').waitFor();
+}
+
+async function onPage(t, page, act) {
+  await openPage(t, ...page);
+  await act();
+  await click(t, 'done');
+}
+
+async function press(t, key) {
+  await openPage(t, ...pageOf(key));
+  await click(t, key);
+}
+
+async function pick(t, key, value) {
+  const option = t.page.locator(field(key) + ' input[value="' + value + '"]');
+  if (await option.count()) await option.check();
+  else await t.page.locator(field(key)).selectOption(value);
+}
+
+const select = (t, key, value) => pageOf(key) ? onPage(t, pageOf(key), () => pick(t, key, value)) : pick(t, key, value);
+const chosen = (t, key) => t.page.locator(field(key)).evaluate(el => (el.querySelector('input:checked') ?? el).value);
+const row = (t, list, name) => t.page.locator(field(list) + ' .hx-row')
+  .filter({ has: t.page.getByText(name, { exact: true }) });
+
+const openChart = (t, id) => onPage(t, ['charts'], async () => {
+  const [name, scene] = charts[id];
+  await row(t, 'chartList', name).click();
+  if (scene) await t.page.locator(field('look')).getByRole('button', { name: scene, exact: true }).click();
+  await t.equal('The list marks ' + name, await row(t, 'chartList', name).getAttribute('aria-current'), 'true');
+});
+
+const nextRow = t => t.page.locator(field('list') + ' .hx-row[aria-current=true] ~ .hx-row').first();
+
+async function nextReading(t) {
+  const before = await text(t, 'fullLabel');
+  await onPage(t, ['readings'], async () => {
+    await nextRow(t).click();
+    await t.equal('The list marks one reading', await t.page.locator(field('list') + ' .hx-row[aria-current=true]').count(), 1);
+  });
+  await t.check('The card shows another reading', await text(t, 'fullLabel') !== before, before);
+}
 
 function eveningWorkload(ms, rand) {
   const localHour = (new Date(ms).getUTCHours() + 8) % 24;
@@ -55,16 +121,22 @@ async function enter(t) {
     !!document.querySelector('.hx[open] [data-ui="value"]')?.textContent, null, { timeout: 10000, hard: true });
 }
 
+const card = ['exit', 'sound', 'track', 'settingsOpen', 'chartOpen', 'before', 'after', 'moreOpen', 'readingOpen'];
+
 async function settled(t, kind) {
   await t.page.locator('.hx[open][data-motion=still][data-kind=' + kind + ']').waitFor({ timeout: 12000 });
   await t.painted(canvas);
-  await t.check(kind + ' controls are visible without horizontal scrolling', await t.page.evaluate(() => {
+  await t.check(kind + ' controls are visible without horizontal scrolling', await t.page.evaluate(names => {
     const dialog = document.querySelector('.hx[open]');
-    return dialog.scrollWidth <= dialog.clientWidth && [...dialog.querySelectorAll('.hx-top button, .hx-tools > *')].every(el => {
-      const box = el.getBoundingClientRect();
-      return box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight + 1 && box.right <= innerWidth + 1;
-    });
-  }));
+    const shown = [...dialog.querySelectorAll('.hx-top button, .hx-dock button, .hx-dock .hx-choice')].filter(el => el.checkVisibility());
+    const running = dialog.dataset.tour === 'true' || dialog.dataset.expand === 'true';
+    return dialog.scrollWidth <= dialog.clientWidth
+      && [...names, running ? 'leave' : 'closeup'].every(name => shown.some(el => el.dataset.ui === name))
+      && shown.every(el => {
+        const box = el.getBoundingClientRect();
+        return box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight + 1 && box.right <= innerWidth + 1;
+      });
+  }, card));
 }
 
 function look(t, name, reason) {
@@ -90,12 +162,14 @@ export const tests = {
     await settled(t, 'columns');
     await t.equal('Scrolling between forms keeps the selected account', await t.page.locator(field('value')).textContent(), actual);
     await look(t, 'usage', 'Material, reading labels, contact shadows and separation of usage windows');
-    await t.equal('Stationary line grid is the default', await t.page.locator('.hx').getAttribute('data-grid'), 'lines');
-    await click(t, 'replay');
+    const paperLines = () => t.page.locator('.hx-grid').evaluate(el => getComputedStyle(el).backgroundImage !== 'none');
+    await t.equal('The grid is off at first', await chosen(t, 'grid'), 'off');
+    await t.equal('The paper lines of the page are drawn at first', await paperLines(), true);
+    await press(t, 'replay');
     await t.moving(canvas);
     await settled(t, 'columns');
     await t.still(canvas);
-    await click(t, 'next');
+    await nextReading(t);
     await t.check('Selection keeps the completed reveal', await t.page.locator('.hx').getAttribute('data-motion') === 'still');
     await select(t, 'style', 'mechanical');
     await settled(t, 'columns');
@@ -103,18 +177,20 @@ export const tests = {
     for (const mode of ['dots', 'off', 'lines']) {
       await select(t, 'grid', mode);
       await t.equal('Grid ' + mode, await t.page.locator('.hx').getAttribute('data-grid'), mode);
+      await t.equal('The page shows grid ' + mode, await chosen(t, 'grid'), mode);
+      await t.equal('Paper pattern with grid ' + mode, await paperLines(), mode !== 'off');
     }
-    await click(t, 'calibrate');
-    await select(t, 'mode', 'duo');
-    await look(t, 'calibration', 'Crease guide and calibration controls on a Duo portrait viewport');
-    await click(t, 'done');
+    await onPage(t, ['settings', 'tuning'], async () => {
+      await pick(t, 'mode', 'duo');
+      await look(t, 'calibration', 'Crease guide and calibration controls on a Duo portrait viewport');
+    });
     await settled(t, 'columns');
     await look(t, 'fold', 'Both folded display projections and stationary controls');
     await t.page.evaluate(() => {
       Object.defineProperty(visualViewport, 'scale', { configurable: true, value: 1.2 });
       visualViewport.dispatchEvent(new Event('resize'));
     });
-    await click(t, 'replay');
+    await press(t, 'replay');
     await t.equal('Folded replay stays suspended while magnified', await t.page.locator(canvas).isVisible(), false);
     await t.check('Magnified view cannot start tracking', await t.page.locator(field('track')).isDisabled());
     await t.page.evaluate(() => {
@@ -123,7 +199,7 @@ export const tests = {
     });
     await t.equal('Alignment message clears after zoom resets', await t.page.locator(field('notice')).textContent(), '');
     await settled(t, 'columns');
-    await click(t, 'inspect');
+    await press(t, 'inspect');
     await t.page.locator('.holo-entry.active:visible').waitFor();
     await enter(t);
     await click(t, 'exit');
@@ -137,25 +213,27 @@ export const tests = {
   async 'Hologram Analytics renders real Rust exhibits with dark theme and screen controls'(t) {
     await fixture(t, 'analytics', { theme: 'dark' });
     await enter(t);
-    const ids = await t.page.locator(field('exhibit')).evaluate(el => [...el.options].map(option => option.value));
-    await t.check('Numeric exhibits available', ['trend', 'donut', 'models', 'quota', 'heat', 'daily', 'cache', 'info-kpis'].every(id => ids.includes(id)), ids.join(' '), { hard: true });
+    const names = await t.page.locator(field('chartList') + ' .hx-row > span').allTextContents();
+    await t.check('Numeric exhibits available', ['trend', 'donut', 'models', 'quota', 'heat', 'daily', 'cache', 'info-kpis']
+      .every(id => names.includes(charts[id][0])), names.join(' | '), { hard: true });
     for (const [id, kind, style] of [
       ['trend', 'ribbon', 'sculpted'], ['donut', 'ring', 'mechanical'], ['heat', 'heat', 'holographic'],
       ['models', 'stack', 'sculpted'], ['daily', 'stack', 'mechanical'], ['info-kpis', 'deck', 'sculpted'],
       ['quota', 'columns', 'holographic'],
     ]) {
       await select(t, 'style', style);
-      await select(t, 'exhibit', id);
+      await openChart(t, id);
       await settled(t, kind);
       await look(t, id, 'Check legibility, scale and depth of ' + style + ' ' + kind);
     }
-    await click(t, 'inspect');
-    await t.visible('.hx [data-choice="range"]', 'Analytics retains embedded range control');
-    await select(t, 'range', '30d');
-    await t.until('The selected range follows the accepted view', () =>
-      document.querySelector('.hx [data-ui=range]').value === '30d'
-      && document.querySelector('.hx [data-choice=range] span').textContent === '30 days', null, { hard: true, timeout: 15000 });
-    await click(t, 'done');
+    await onPage(t, ['more', 'filters'], async () => {
+      await t.visible('.hx .hx-choice:has([data-ui=range])', 'Analytics retains embedded range control');
+      await pick(t, 'range', '30d');
+      await t.until('The selected range follows the accepted view', () => {
+        const range = document.querySelector('.hx [data-ui=range]');
+        return range.value === '30d' && range.parentElement.querySelector('b').textContent === '30 days';
+      }, null, { hard: true, timeout: 15000 });
+    });
     await click(t, 'exit');
     await t.page.locator('.hx').waitFor({ state: 'detached' });
     await t.visible('.ax-page .kpi:first-child', 'Analytics remains mounted and its first KPI is visible');
@@ -255,10 +333,8 @@ async function videoFixture(t) {
 tests['Hologram local WebGL inference, loss, dense replay and teardown'] = async t => {
   await fixture(t, 'analytics', { theme: 'dark' });
   await enter(t);
-  await select(t, 'exhibit', 'heat');
-  await click(t, 'calibrate');
+  await openChart(t, 'heat');
   await select(t, 'mode', 'duo');
-  await click(t, 'done');
   await settled(t, 'heat');
   await videoFixture(t);
   const tracking = () => t.until('A valid pose reached both displays', () =>
@@ -268,7 +344,7 @@ tests['Hologram local WebGL inference, loss, dense replay and teardown'] = async
   await click(t, 'track');
   await tracking();
   await t.moving(canvas);
-  await click(t, 'replay');
+  await press(t, 'replay');
   await t.moving(canvas);
   await settled(t, 'heat');
   await t.page.evaluate(() => { window.hideFace = true; });
@@ -276,11 +352,11 @@ tests['Hologram local WebGL inference, loss, dense replay and teardown'] = async
     document.querySelector('.hx [data-ui=notice]').textContent === 'Looking for a face', null, { timeout: 10000, hard: true });
   await t.page.evaluate(() => { window.hideFace = false; });
   await tracking();
-  await click(t, 'inspect');
-  await select(t, 'range', '30d');
-  await t.until('Accepted a 30-day view with tracking active', () =>
-    document.querySelector('.hx [data-ui=range]').value === '30d', null, { hard: true, timeout: 15000 });
-  await click(t, 'done');
+  await onPage(t, ['more', 'filters'], async () => {
+    await pick(t, 'range', '30d');
+    await t.until('Accepted a 30-day view with tracking active', () =>
+      document.querySelector('.hx [data-ui=range]').value === '30d', null, { hard: true, timeout: 15000 });
+  });
   await tracking();
   await t.page.waitForTimeout(Number(t.args.sustainMs) || 2800);
   const samples = await t.page.evaluate(() => window.fixtureStats.filter(x => x.includes('pose age')));
@@ -299,7 +375,10 @@ tests['Hologram local WebGL inference, loss, dense replay and teardown'] = async
     window.fixtureTracks.length === 2 && window.fixtureTracks.every(x => x.readyState === 'ended')));
 };
 
-export { fixture, enter, settled, select, field, click, canvas };
+export {
+  fixture, enter, settled, select, field, click, canvas, wake, text, card, openPage, onPage, press, pick, chosen, row,
+  openChart, nextRow, nextReading,
+};
 
 async function handFixture(t) {
   await t.page.evaluate(() => {
@@ -342,9 +421,14 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
   await enter(t);
   await settled(t, 'skyline');
   await look(t, 'district', 'Warm windows, cool skyline and streetlight reflections');
-  await click(t, 'calibrate');
-  await t.page.locator(field('gestures')).check();
-  await click(t, 'done');
+  const item = () => text(t, 'fullLabel');
+  const first = await item();
+  await t.page.keyboard.press('ArrowRight');
+  const neighbor = await item();
+  await t.page.keyboard.press('ArrowLeft');
+  await t.equal('The arrow keys step to the neighbor and back', await item(), first);
+  await onPage(t, ['settings', 'tuning'], () => t.page.locator(field('gestures')).check());
+  await settled(t, 'skyline');
   await click(t, 'track');
   await t.until('A trusted native pose reaches the display', () =>
     document.querySelector('.hx [data-ui=notice]').textContent === 'Following your head', null, { timeout: 4500, hard: true });
@@ -358,9 +442,6 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
   await t.equal('Both hands open the selected reading', await t.page.locator(field('expand')).getAttribute('aria-pressed'), 'true');
   await t.painted(canvas);
   await look(t, 'spread', 'Focal measurement and both adjacent readings separate in space');
-  const item = () => t.page.locator(field('item')).inputValue();
-  const first = await item();
-  const neighbor = await t.page.locator(field('item')).evaluate(picker => picker.options[(picker.selectedIndex + 1) % picker.options.length].value);
   const rightReading = [0.634, 0.443];
   await gesture(t, 'point', ...rightReading);
   await t.page.waitForTimeout(80);
@@ -395,9 +476,7 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
   await gesture(t, 'replay');
   await t.moving(canvas);
   await settled(t, 'columns');
-  await click(t, 'calibrate');
-  await gesture(t, 'previous');
-  await click(t, 'done');
+  await onPage(t, ['settings'], () => gesture(t, 'previous'));
   await t.equal('Calibration blocks hand actions', await t.page.locator('.hx').getAttribute('data-kind'), 'columns');
   await click(t, 'exit');
   await t.page.locator('.hx').waitFor({ state: 'detached' });
@@ -411,11 +490,15 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
 
 async function cloudDetail(source) {
   await new Promise(requestAnimationFrame);
+  const edges = name => source.parentElement.querySelector(name).getBoundingClientRect();
+  const box = source.getBoundingClientRect();
+  const sceneMiddle = ((edges('.hx-top').bottom + edges('.hx-dock').top) / 2 - box.top) / box.height;
+  const aboveHills = sceneMiddle - .323;
   const canvas = document.createElement('canvas');
   const w = canvas.width = Math.round(source.width * .245);
   const h = canvas.height = Math.round(source.height * .11);
   const context = canvas.getContext('2d', {willReadFrequently:true});
-  context.drawImage(source,-Math.floor(.028*source.width),-Math.floor(.145*source.height));
+  context.drawImage(source,-Math.floor(.028*source.width),-Math.floor(aboveHills*source.height));
   const pixels = context.getImageData(0,0,w,h).data;
   let horizontal = 0, vertical = 0, samples = 0;
   const dx = Math.round(w/14), dy = Math.round(h/8);
@@ -436,12 +519,10 @@ tests['Hologram Cinematic locations, illumination and chart navigation'] = async
     theme: 'light', scale: Number(t.args.locationScale || 1),
   });
   await enter(t);
-  await t.equal('Cinematic is the opening finish', await t.page.locator(field('style')).inputValue(), 'cinematic');
+  await t.equal('Cinematic is the opening finish', await chosen(t, 'style'), 'cinematic');
   await t.equal('Full-speed animation is enabled', await t.page.locator(field('sustain')).isChecked(), true);
   if (t.args.budget) {
-    await click(t, 'calibrate');
     await select(t, 'mode', 'duo');
-    await click(t, 'done');
     await t.page.evaluate(() => {
       const stats = document.querySelector('.hx [data-ui=stats]');
       window.hologramTimings = [];
@@ -462,7 +543,7 @@ tests['Hologram Cinematic locations, illumination and chart navigation'] = async
   if (requested?.some(id => !locations.some(location => location[0] === id))) throw new Error('Unknown Hologram location');
   for (const [id, kind, subject] of locations) {
     if (requested && !requested.includes(id)) continue;
-    await select(t, 'exhibit', id);
+    await openChart(t, id);
     await settled(t, kind);
     await t.moving(canvas, id + ' has living detail');
     if (id==='quota' && !t.args.budget) {
@@ -502,14 +583,14 @@ tests['Hologram first light and optical handoff'] = async t => {
   await t.check('A measured account is in flight', readings.length > 0 && !!first);
   await t.moving(canvas, 'The rain and traffic are moving');
   await look(t, 'first-light', 'Inspect the office interiors, rain, street reflections and train');
-  await click(t, 'expand');
+  await press(t, 'expand');
   await t.page.waitForTimeout(1100);
   await t.painted(canvas);
   await look(t, 'first-split', 'Readouts pulled into the foreground with adjacent measurements');
-  await click(t, 'expand');
-  await click(t, 'calibrate');
+  await click(t, 'leave');
+  await t.page.locator(field('expand') + '[aria-pressed=false]').waitFor({ state: 'attached', timeout: 10000 });
+  await t.visible(field('closeup'), 'The card closes the expanded reading');
   await select(t, 'mode', 'duo');
-  await click(t, 'done');
   await t.page.waitForTimeout(1100);
   await t.painted(canvas);
   await t.equal('Changing posture preserves the reading',await value(),first);
@@ -521,7 +602,7 @@ tests['Hologram first light and optical handoff'] = async t => {
 tests['Hologram Lighthouse keeps every bottom control reachable at tablet and landscape sizes'] = async t => {
   await fixture(t,'analytics',{width:800,height:540,theme:'dark'});
   await enter(t);
-  await select(t,'exhibit','heat');
+  await openChart(t,'heat');
   await settled(t,'heat');
   const failures = [];
   for (const [width,height,view] of [
@@ -530,87 +611,121 @@ tests['Hologram Lighthouse keeps every bottom control reachable at tablet and la
     [939,1335,'day'],[1024,768,'map'],[1366,768,'dial']
   ]) {
     await t.page.setViewportSize({width,height});
-    if (await t.page.locator(field(view)).getAttribute('aria-pressed') !== 'true') await click(t,view);
-    await t.page.waitForFunction(key => document.querySelector('.hx[open]')?.dataset.hourView === key,view);
-    const issues = await t.page.evaluate(async () => {
+    await select(t,'heatView',view);
+    const issues = await t.page.evaluate(async ({names,view}) => {
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const root = document.querySelector('.hx[open]');
       const problems = [];
-      const controls = ['.hx-heat','.hx-week','.hx-dock','.hx-spacer button'].map(s => root.querySelector(s));
-      const visible = controls.filter(el => el.getClientRects().length);
-      const weekday = root.querySelector('[data-ui=weekday]');
-      if (root.dataset.hourView !== 'map' && !weekday.getClientRects().length && !visible.includes(controls[1])) problems.push('No weekday control');
-      if (!visible.includes(controls[0]) || !visible.includes(controls[2])) problems.push('Missing hourly controls');
-      for (const [index,el] of visible.entries()) {
-        const rect = el.getBoundingClientRect();
-        if (el.scrollWidth > el.clientWidth+1 || rect.left < 0 || rect.right > innerWidth+1 || rect.bottom > innerHeight+1) {
-          problems.push([el.className,'overflow',el.scrollWidth-el.clientWidth]);
+      const target = name => {
+        const el = root.querySelector('[data-ui="'+name+'"]');
+        return el.closest('.hx-choice') ?? el;
+      };
+      const wanted = [...names,'closeup','heatView','peak',...view === 'map' ? [] : ['weekday','hour']];
+      const visible = [];
+      for (const name of wanted) {
+        const el = target(name), rect = el.getBoundingClientRect();
+        if (!rect.width || !el.contains(document.elementFromPoint(rect.left+rect.width/2,rect.top+rect.height/2))) problems.push([name,'missing or covered']);
+        if (el.scrollWidth > el.clientWidth+1 || rect.left < 0 || rect.top < 0 || rect.right > innerWidth+1 || rect.bottom > innerHeight+1) {
+          problems.push([name,'overflow',el.scrollWidth-el.clientWidth]);
         }
-        for (const other of visible.slice(index+1)) {
-          const b = other.getBoundingClientRect();
-          if (rect.left < b.right && b.left < rect.right && rect.top < b.bottom && b.top < rect.bottom) {
-            problems.push([el.className,'overlaps',other.className || other.dataset.ui]);
-          }
-        }
+        visible.push([name,rect]);
       }
-      const closeup = controls.at(-1);
-      const box = closeup.getBoundingClientRect();
-      if (!box.width || !closeup.contains(document.elementFromPoint(box.left+box.width/2,box.top+box.height/2))) problems.push('Close-up covered');
+      for (const box of ['.hx-heat','.hx-dock']) {
+        const el = root.querySelector(box);
+        if (el.scrollWidth > el.clientWidth+1) problems.push([box,'scrolls sideways']);
+      }
+      visible.forEach(([name,a],index) => {
+        for (const [other,b] of visible.slice(index+1)) {
+          if (a.left+.5 < b.right && b.left+.5 < a.right && a.top+.5 < b.bottom && b.top+.5 < a.bottom) problems.push([name,'overlaps',other]);
+        }
+      });
       return problems;
-    });
+    },{names:card,view});
     if (issues.length) failures.push([width,height,view,issues]);
   }
   await t.check('Close-up, hour, weekday and toolbar hit areas stay separate',!failures.length,JSON.stringify(failures));
   await click(t,'exit');
 };
 
+async function sceneSketch(t) {
+  const above = await t.page.locator('.hx[open] .hx-top').boundingBox();
+  const below = await t.page.locator('.hx[open] .hx-dock').boundingBox();
+  const y = above.y + above.height;
+  const png = await t.page.screenshot({ clip: { x: 0, y, width: t.page.viewportSize().width, height: below.y - y } });
+  return t.page.evaluate(async data => {
+    const picture = await createImageBitmap(await (await fetch('data:image/png;base64,' + data)).blob(),
+      { resizeWidth: 24, resizeHeight: 48, resizeQuality: 'high' });
+    const copy = new OffscreenCanvas(24, 48).getContext('2d');
+    copy.drawImage(picture, 0, 0);
+    return [...copy.getImageData(0, 0, 24, 48).data];
+  }, png.toString('base64'));
+}
+
+const apart = (a, b) => a.reduce((sum, value, index) => sum + Math.abs(value - b[index]), 0) / a.length;
+
 tests['Hologram Lighthouse follows the chosen weekday and local hour across four views'] = async t => {
   const width = Number(t.args.hourWidth || 390);
   const height = Number(t.args.hourHeight || 844);
   await fixture(t, 'analytics', {width, height, theme:'dark', timezoneId:t.args.coastZone, scale:Number(t.args.hourScale || 1)});
   await enter(t);
-  await select(t,'exhibit','heat');
+  await openChart(t,'heat');
   await settled(t,'heat');
-  const pressed = key => t.page.locator(field(key)).getAttribute('aria-pressed');
-  const summary = () => t.page.locator(field('hourSummary')).innerText();
+  const summary = () => t.page.locator(field('readingOpen')).innerText();
   const hour = () => t.page.locator(field('hour')).inputValue();
-  const pick = async n => {
+  const pickHour = async n => {
     await t.page.locator(field('hour')).selectOption({label:String(n).padStart(2,'0')+':00'});
     await t.page.waitForFunction(() => document.querySelector('.hx[open]')?.dataset.motion === 'still');
     await settled(t,'heat');
   };
-  await t.equal('Dial opens by default',await pressed('dial'),'true');
+  await t.equal('Dial opens by default',await chosen(t,'heatView'),'dial');
   await t.equal('All 24 local hours are selectable',await t.page.locator(field('hour')+' option').count(),24);
-  await t.check('The time instruction is readable beside the dial',await t.page.locator(field('dialTip')).evaluate(tip=>{
-    const rect=tip.getBoundingClientRect();
-    const summary=document.querySelector('[data-ui=hourSummary]').getBoundingClientRect();
-    return tip.textContent.includes('hour') && rect.height>=12 && tip.scrollWidth<=tip.clientWidth+1 &&
-      rect.bottom<=innerHeight && (rect.bottom<=summary.top || rect.right<=summary.left);
-  }));
+  await t.check('View, weekday and hour can be read on the card',await t.page.evaluate(()=>['heatView','weekday','hour'].every(name=>{
+    const picker=document.querySelector('.hx[open] [data-ui='+name+']');
+    const shown=picker.parentElement.querySelector('b'), rect=shown.getBoundingClientRect();
+    return picker.getAttribute('aria-label') && shown.textContent===picker.selectedOptions[0].textContent
+      && rect.height>=12 && shown.scrollWidth<=shown.clientWidth+1 && rect.bottom<=innerHeight;
+  })));
   const peak=await hour();
-  await t.page.locator('.hx-week [data-row="2"]').click();
-  await pick(21);
-  await click(t,'replay');
+  await onPage(t,['readings'],async()=>{
+    await t.page.locator(field('facets')).getByRole('button',{name:'Wed',exact:true}).click();
+    await t.equal('The list shows the 24 hours of one day',await t.page.locator(field('list')+' .hx-row').count(),24);
+  });
+  await t.equal('The card follows the weekday of the list',await t.page.locator(field('weekday')).evaluate(el=>el.selectedOptions[0].textContent),'Wed');
+  await pickHour(21);
+  await press(t,'replay');
   await settled(t,'heat');
   const id=await hour();
   await t.check('The total belongs to Wednesday evenings', (await summary()).includes('Wednesdays, 9–10 PM'), await summary());
   await t.moving(canvas, 'The beacon rotates and spray breaks on the rocks');
   await look(t,'lighthouse-night','The beacon, local time and dial at 9 PM');
   for(const key of ['day','map','city','dial']) {
-    await click(t,key);
+    await select(t,'heatView',key);
     await settled(t,'heat');
     await t.equal('The same hour remains selected in '+key,await hour(),id);
-    await t.equal('Active hourly view '+key,await pressed(key),'true');
-    await t.equal('The crystal hint belongs to the dial in '+key,await t.page.locator(field('dialTip')).isVisible(),key==='dial');
+    await t.equal('Active hourly view '+key,await chosen(t,'heatView'),key);
+    await t.equal('Weekday and hour are offered unless the whole week is shown in '+key,
+      await t.page.locator('.hx-heat .hx-choice:visible').count(),key==='map'?1:3);
     await t.check('All hourly controls fit '+key,await t.page.evaluate(()=>{
       const row=document.querySelector('.hx-heat');
       return row.scrollWidth<=row.clientWidth+1 && row.getBoundingClientRect().bottom<=innerHeight;
     }));
     if(key!=='dial') await look(t,'lighthouse-'+key,'Inspect the 9 PM selection in '+key);
   }
-  await pick(6);
+  await select(t,'fx','off');
+  await settled(t,'heat');
+  let shown=await sceneSketch(t);
+  for(const key of ['day','map','city','dial']) {
+    await select(t,'heatView',key);
+    await settled(t,'heat');
+    const next=await sceneSketch(t);
+    await t.check('The scene itself changes to '+key,apart(shown,next)>5,apart(shown,next).toFixed(1));
+    shown=next;
+  }
+  await select(t,'fx','live');
+  await settled(t,'heat');
+  await pickHour(6);
   await look(t,'lighthouse-dawn','Dawn, sea and lantern glass');
-  await pick(13);
+  await pickHour(13);
   await look(t,'lighthouse-day','Daylight on the cliff, keeper path and roof');
   await click(t,'closeup');
   await settled(t,'heat');
@@ -621,4 +736,39 @@ tests['Hologram Lighthouse follows the chosen weekday and local hour across four
   await t.equal('Peak recovers the highest total for one weekday and hour across the selected range',await hour(),peak);
   await click(t,'exit');
   await t.visible('.ax-page .kpi:first-child','The hourly selection returns to Analytics');
+};
+
+tests['Hologram pages lead in, go back and give the focus back'] = async t => {
+  await fixture(t,'analytics',{width:402,height:874});
+  await enter(t);
+  await openChart(t,'heat');
+  await settled(t,'heat');
+  const sheet = () => t.page.locator('.hx').getAttribute('data-sheet');
+  const pages = () => t.page.evaluate(() => [...document.querySelectorAll('.hx [data-page]')].filter(el => el.checkVisibility()).map(el => el.dataset.page).join());
+  for (const [first,inner,title] of [['readings','detail','Details'],['more','detail','Details'],['more','filters','Filters'],['more','style','Style'],
+    ['settings','audio','Sound'],['settings','picture','Picture'],['settings','tuning','Fine tuning']]) {
+    await openPage(t,first,inner);
+    await t.equal(first+' opens '+inner+' alone',await pages(),inner);
+    await t.equal('Its title',await text(t,'heading'),title);
+    await click(t,'back');
+    await t.equal('Back returns to '+first,await pages(),first);
+    await t.equal('The first page offers no way back',await t.page.locator(field('back')).isVisible(),false);
+    await click(t,'done');
+    await t.equal('Done leaves no page open',await sheet()+await pages(),'');
+    await t.check('Done returns to the button',await t.page.evaluate(name => document.activeElement?.dataset.ui === name,openers[first]));
+  }
+  await openPage(t,'settings','picture');
+  await t.page.keyboard.press('Escape');
+  await t.equal('Escape closes the page',await sheet(),'');
+  await t.visible(canvas,'Escape keeps the scene');
+  await openPage(t,'charts');
+  await t.page.mouse.click(201,60);
+  await t.equal('A tap beside the page closes it',await sheet(),'');
+  await t.visible(canvas,'The tap reaches no control behind the page');
+  await onPage(t,['readings','detail'],async()=>{
+    await t.check('Details repeat the reading of the card',(await text(t,'fullLabel')).includes(await text(t,'name'))
+      && (await text(t,'fullValue')).length>0,await text(t,'fullLabel'));
+  });
+  await t.page.keyboard.press('Escape');
+  await t.page.locator('.hx').waitFor({state:'detached'});
 };

@@ -1,9 +1,10 @@
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
-import { fixture, enter, select, field, canvas } from './hologram.check.mjs';
+import {
+  fixture, enter, select, field, canvas, wake, text, chosen, press, pick, openPage, onPage,
+} from './hologram.check.mjs';
 
 const phone = { width: 402, height: 874 };
 const control = (t, key) => t.page.locator(field(key));
-export const wake = t => t.page.keyboard.press('Shift');
 const tap = async (t, key) => {
   await wake(t);
   await control(t, key).tap();
@@ -69,7 +70,7 @@ const roomOnGlass = assistive => {
   const canvas = rect('canvas');
   if (size.width !== canvas.width || size.height !== canvas.height) return false;
   return assistive
-    ? size.top >= rect('.hx-title').bottom - canvas.top && size.bottom <= rect('.hx-dock').top - canvas.top
+    ? size.top >= rect('.hx-top').bottom - canvas.top && size.bottom <= rect('.hx-dock').top - canvas.top
     : size.top === undefined && size.bottom === undefined;
 };
 
@@ -237,10 +238,15 @@ export const tests = {
   async 'Folded calibration offers a tracked depth check without changing readings'(t) {
     const first = await start(t, true);
     const saved = await t.page.evaluate(() => window.metalTest.last('set').selected);
-    await t.check('Folded Metal starts with a framed scene and lines', (() => {
+    await t.check('Folded Metal starts with a framed scene and without a grid', (() => {
       const config=JSON.parse(first.layout).config;
-      return config.tabletop && config.grid==='lines';
+      return config.tabletop && config.grid==='off';
     })());
+    for (const grid of ['lines','dots','off']) {
+      await select(t,'grid',grid);
+      await t.until('The native scene draws grid ' + grid, wanted =>
+        JSON.parse(window.metalTest.last('plan').layout).config.grid===wanted, grid);
+    }
     await tap(t, 'track');
     await waitPlan(t,'The chart leaves pose rendering to Metal',{tracking:true,poseStatusOnly:true,fast:true});
     await emit(t, { ...sample, version: 1, replay: first.replay });
@@ -262,25 +268,30 @@ export const tests = {
     await t.check('A steady tracked landscape does not serialize plans at display cadence', submissions <= 1);
     await tap(t,'track');
     await waitPlan(t,'The stopped chart parks the last native viewpoint',{tracking:false});
-    await tap(t, 'calibrate');
+    await openPage(t, 'settings');
     await tap(t, 'center');
     await t.until('Recenter overrides the parked side without changing the height', ()=>{
       const c=JSON.parse(window.metalTest.last('plan').layout).config;
       return c.manualSide && c.eyeX===0 && c.tabletop && !c.instrument;
     });
+    await t.page.locator('.hx[open] [data-open=tuning]').tap();
     await tap(t, 'tabletop');
     await t.until('The border can be removed from the live view', () => !JSON.parse(window.metalTest.last('plan').layout).config.tabletop);
     await tap(t,'tabletop');
+    await tap(t, 'back');
     await tap(t, 'depthCheck');
     await t.until('Calibration uses the native instrument and keeps the camera opt-in', () => {
       const p = window.metalTest.last('plan');
       return JSON.parse(p.layout).config.instrument && !p.live && !p.ambience && !p.tracking;
     });
     await t.check('Chart controls are out of the way', !await control(t,'after').isVisible()
-      && !await control(t,'tour').isVisible() && await control(t,'depthReturn').isVisible());
+      && !await control(t,'moreOpen').isVisible() && !await control(t,'settingsOpen').isVisible()
+      && await control(t,'depthReturn').isVisible() && await control(t,'depthTrack').isVisible());
+    await tap(t,'depthMore');
     await tap(t,'depthRaise');
     await t.until('Raise replays the instrument without restarting the chart', () =>
       JSON.parse(window.metalTest.last('plan').layout).config.raise===2);
+    await tap(t,'depthLess');
     await control(t,'depthSide').fill('70');
     await t.until('The manual eye slider changes only the preview', () =>
       JSON.parse(window.metalTest.last('plan').layout).config.eyeX === 70);
@@ -290,9 +301,8 @@ export const tests = {
       const plan = window.metalTest.last('plan'), c=JSON.parse(plan.layout).config;
       return plan.live && !c.instrument && c.eyeX === 0;
     });
-    await tap(t,'calibrate');
-    await tap(t,'depthCheck');
-    await tap(t,'track');
+    await press(t,'depthCheck');
+    await tap(t,'depthTrack');
     await waitPlan(t,'The instrument receives every tracked pose',{tracking:true,poseStatusOnly:false,live:false});
     for (const direction of [1,-1]) {
       await t.until('The whole live dot stays inside a narrow rail at ' + direction*115 + ' mm', sign => {
@@ -307,14 +317,16 @@ export const tests = {
         return dot.width===14 && gap>=0 && gap<=.5;
       }, direction);
     }
-    await t.check('Both eyes is the initial viewpoint',await control(t,'viewingEye').inputValue()==='both');
+    await t.equal('The same button stops tracking',await control(t,'depthTrack').innerText(),'Stop');
+    await tap(t,'depthMore');
+    await t.check('Both eyes is the initial viewpoint',await chosen(t,'viewingEye')==='both');
     for (const side of ['auto','right','left','both']) {
       await tap(t,'depthEye');
       await t.until('Eye selection updates the native pose for ' + side, () => {
         const event = window.metalTest.calls.findLast(m => m.action === 'recenter');
-        return event?.viewingEye === document.querySelector('[data-ui=viewingEye]').value;
+        return event?.viewingEye === document.querySelector('[data-ui=viewingEye] input:checked').value;
       });
-      await t.check('Viewing eye matches ' + side, await control(t,'viewingEye').inputValue() === side);
+      await t.check('Viewing eye matches ' + side, await chosen(t,'viewingEye') === side);
     }
     await tap(t,'depthMirror');
     await t.until('Reversal changes the viewpoint and remains checked in calibration', () => {
@@ -322,7 +334,8 @@ export const tests = {
       return c.instrument && c.mirror && document.querySelector('[data-ui=mirror]').checked;
     });
     await tap(t,'depthCenter');
-    await tap(t,'track');
+    await tap(t,'depthLess');
+    await tap(t,'depthTrack');
     await t.page.evaluate(() => {
       const detail=window.aacNativeHinge={...window.aacNativeHinge,angleDegrees:173};
       window.dispatchEvent(new CustomEvent('aac-native-hinge',{detail}));
@@ -340,26 +353,28 @@ export const tests = {
   async 'Hologram native iPhone keeps Metal controls, HDR and presented frame counters in the dialog'(t) {
     const plan = await start(t);
     await emit(t, { capabilities: { metal4Spatial: true, metal4Temporal: false } });
-    await tap(t, 'calibrate');
-    await t.visible('.hx [data-choice=resolve]', 'Metal controls are available on an iPhone without a hinge');
+    await openPage(t, 'settings', 'tuning');
+    await t.check('Camera gestures are available without a physical hinge', await control(t, 'gestures').isVisible()
+      && !await control(t, 'foldOptions').isVisible());
+    await tap(t, 'back');
+    await t.page.locator('.hx[open] [data-open=picture]').tap();
+    await t.visible('.hx .hx-choice:has([data-ui=resolve])', 'Metal controls are available on an iPhone without a hinge');
     await t.check('Only supported MetalFX methods are enabled', await control(t, 'resolve').evaluate(el =>
       [...el.options].filter(option => !option.disabled).map(option => option.value).join() === 'auto,native,spatial'));
-    await t.check('Camera gestures are available without a physical hinge', await control(t, 'gestures').isVisible()
-      && await control(t, 'auto').isDisabled());
     await t.equal('The highlight limit comes from Swift', await control(t, 'hdrStatus').textContent(), 'Metal HDR · 2.75× highlight limit');
-    await select(t, 'resolve', 'spatial');
+    await pick(t, 'resolve', 'spatial');
     await control(t, 'brilliance').evaluate(input => {
       input.value = '42';
       input.dispatchEvent(new Event('input'));
     });
     await waitPlan(t, 'Resolution and HDR changes retain the chart and timeline', {
-      resolution: 'spatial', intensity: 0.42, version: 1, replay: plan.replay, live: false, fast: false,
+      resolution: 'spatial', intensity: 0.42, version: 1, replay: plan.replay, live: true, fast: true,
     });
     await emit(t, { ...sample, version: 1, replay: plan.replay, method: 'spatial', ratio: 0.75, limit: 1 });
     await t.equal('Actual reconstruction mode is shown', await control(t, 'nativeStatus').textContent(), 'Metal 4 · MetalFX Spatial · 75%');
     await t.equal('No headroom reports standard range', await control(t, 'hdrStatus').textContent(), 'Metal HDR · Standard range available');
     await emit(t, { capabilities: { metal4Spatial: true, metal4Temporal: true, metal4AdaptiveTemporal: true } });
-    await select(t, 'resolve', 'adaptiveTemporal');
+    await pick(t, 'resolve', 'adaptiveTemporal');
     await waitPlan(t, 'Adaptive temporal retains the current replay', {
       resolution: 'adaptiveTemporal', intensity: 0.42, version: 1, replay: plan.replay,
     });
@@ -371,7 +386,6 @@ export const tests = {
     await control(t, 'hdr').uncheck();
     await waitPlan(t, 'Disabling highlights disables native EDR', { hdr: false });
     await t.equal('Intensity is hidden in SDR', await control(t, 'hdrOptions').isVisible(), false);
-    await t.page.locator('.hx summary').filter({ hasText: 'Frame pacing' }).tap();
     await control(t, 'diagnostics').check();
     await tap(t, 'done');
     await t.check('Frame pacing is visible above the model', await control(t, 'cadence').isVisible());
@@ -394,7 +408,7 @@ export const tests = {
     await waitPlan(t, 'Return resumes rendering with the camera off', { tracking: false, live: true, version: 1 });
     await emit(t, { ...sample, version: 1, replay: plan.replay });
     await select(t, 'fx', 'intro');
-    await tap(t, 'replay');
+    await press(t, 'replay');
     const intro = await waitPlan(t, 'Replay advances the intro timeline without replacing the scene', {
       replay: plan.replay + 1, intro: true, live: false, tracking: false, version: 1, duration: 1960,
     });
@@ -405,7 +419,7 @@ export const tests = {
     await t.equal('An older replay cannot rewind the current intro', await t.page.locator('.hx').getAttribute('data-motion'), 'still');
     await tap(t, 'closeup');
     await t.until('Close-up sends a persistent inspection control', () => window.metalTest.last('control').inspect, null, { hard: true });
-    await tap(t, 'expand');
+    await press(t, 'expand');
     await t.until('Expansion replaces inspection with spread', () => {
       const input = window.metalTest.last('control');
       return !input.inspect && input.spread > 0.5;
@@ -423,18 +437,16 @@ export const tests = {
     const left = await turnScene(t, 110);
     await t.page.waitForTimeout(2600);
     await t.equal('The turned scene does not swing back', await angle(t), left);
-    await tap(t, 'calibrate');
+    await openPage(t, 'settings', 'tuning');
     await tap(t, 'done');
-    await tap(t, 'replay');
+    await press(t, 'replay');
     await waitPlan(t, 'Replay starts from the turned view', { replay: plan.replay + 1 });
     await t.equal('A sheet and a replay keep the turned view', await angle(t), left);
     await wake(t);
     await doubleTap(t, { x: 201, y: 420 });
     await straight(t, 'A double tap brings the usual view back');
     await turnScene(t, -110);
-    await tap(t, 'calibrate');
-    await tap(t, 'center');
-    await tap(t, 'done');
+    await onPage(t, ['settings'], () => tap(t, 'center'));
     await straight(t, 'Recenter brings the usual view back');
     await turnScene(t, 110);
     await tap(t, 'after');
@@ -462,7 +474,7 @@ export const tests = {
       await t.page.locator('.hx[open]').count() === 1 && !(await operations(t, 'press')).length);
     await t.page.touchscreen.tap(201, 420);
     await t.equal('The next touch reaches the scene', (await operations(t, 'press')).length, 1);
-    await tap(t, 'calibrate');
+    await tap(t, 'settingsOpen');
     await t.page.waitForTimeout(5200);
     await t.equal('Open settings keep the controls', await t.page.locator('.hx').getAttribute('data-quiet'), 'false');
     await tap(t, 'done');
@@ -500,7 +512,7 @@ export const tests = {
   async 'Hologram native covers the whole glass only while its dialog is open'(t) {
     await start(t);
     await t.equal('Opening takes the glass', String(await operations(t, 'cover')), 'true');
-    await tap(t, 'inspect');
+    await press(t, 'inspect');
     await t.visible('.holo-entry.active:visible', 'The dashboard is back with the scene paused');
     await t.page.waitForTimeout(5200);
     await t.equal('The dashboard gets and keeps its frame', String(await operations(t, 'cover')), 'true,false');
@@ -520,8 +532,15 @@ export const tests = {
       const { config } = JSON.parse(plan.layout);
       return plan.version === 1 && config.angle === 127 && config.hinge === 0.48 && config.auto;
     }, null, { hard: true });
-    await tap(t, 'calibrate');
-    await waitPlan(t, 'Settings pause live effects', { live: false });
+    await openPage(t, 'settings', 'tuning');
+    await waitPlan(t, 'The scene stays alive behind the settings', { live: true, version: 1, replay: plan.replay });
+    const measures = ['angle', 'hinge', 'heightMm'];
+    const locked = () => t.page.evaluate(keys => keys.map(key =>
+      document.querySelector('.hx [data-ui=' + key + ']').disabled).join(), measures);
+    await t.equal('The hinge sets angle, crease and height while it is followed', await locked(), 'true,true,true');
+    await pick(t, 'mode', 'duo');
+    await t.until('Folded stops following the hinge', () => !JSON.parse(window.metalTest.last('plan').layout).config.auto, null, { hard: true });
+    await t.equal('Now they can be set by hand', await locked(), 'false,false,false');
     const beforeCalibration = await t.page.evaluate(() => {
       const count = window.metalTest.messages('plan').length;
       for (const [key, value] of [['angle', 119], ['hinge', 52], ['stripMm', 2.5]]) {
@@ -541,14 +560,18 @@ export const tests = {
     await waitPlan(t, 'Calibration preserves scene and timeline', { version: 1, live: true, replay: plan.replay });
     const original = await t.page.evaluate(() => window.metalTest.last('set'));
     const target = original.chart.items.find(i => i.id !== original.selected && i.value > 0);
-    const item = () => control(t, 'item').inputValue();
+    const item = async () => {
+      const [label, value] = [await text(t, 'fullLabel'), await text(t, 'value')];
+      return original.chart.items.find(i => i.label === label && i.text === value)?.id;
+    };
+    await t.equal('Every reading of the scene has its own name', new Set(original.chart.items.map(i => i.label)).size, original.chart.items.length);
     await t.equal('The dialog and native scene use the same initial reading', await item(), original.selected);
     await wake(t);
     await t.page.locator(canvas).tap({ position: { x: 201, y: 345 } });
-    const [press,request] = await t.page.evaluate(() => ['press','point'].map(op => window.metalTest.last(op)));
-    await t.check('The pick uses the position and time of the original touch', press?.id > 0 && press.id < request?.id
-      && Number.isFinite(press.pressedAt) && request.pressedAt === press.pressedAt
-      && request.x === press.x && request.y === press.y, JSON.stringify({press,request}), { hard: true });
+    const [touch,request] = await t.page.evaluate(() => ['press','point'].map(op => window.metalTest.last(op)));
+    await t.check('The pick uses the position and time of the original touch', touch?.id > 0 && touch.id < request?.id
+      && Number.isFinite(touch.pressedAt) && request.pressedAt === touch.pressedAt
+      && request.x === touch.x && request.y === touch.y, JSON.stringify({touch,request}), { hard: true });
     await t.check('A tap requests a normalized native pick', request?.id > 0 && Math.abs(request.x - 201 / 669) < 0.005
       && Math.abs(request.y - 345 / 869) < 0.005, JSON.stringify(request), { hard: true });
     const point = JSON.stringify({ id: target.id, point: { x: 2, y: 16, z: 4 } });
@@ -569,7 +592,7 @@ export const tests = {
     await t.check('Chart navigation keeps the reading and sends the new exhibit', chart.reason === 'exhibit'
       && chart.chart.kind === 'columns' && chart.selected === target.id && chart.direction === 1);
     await emit(t, { ...sample, version: 3, replay: next.replay });
-    await tap(t, 'inspect');
+    await press(t, 'inspect');
     await t.visible('.holo-entry.active:visible', 'Inspect returns to Home with the same scene paused');
     await refreshHome(t);
     await t.check('No frame plan or second session while Home is open', await t.page.evaluate(() => {
@@ -579,7 +602,7 @@ export const tests = {
     }));
     await enter(t);
     await waitPlan(t, 'Resume uses the refreshed scene on the same timeline', { version: 4, replay: next.replay });
-    await t.equal('Refresh keeps the selected account', await item(), target.id);
+    await t.equal('Refresh keeps the selected account', await text(t, 'fullLabel'), target.label);
     await t.equal('Refreshed meter appears in the dialog', await control(t, 'value').textContent(), '73%');
     await exit(t);
   },
@@ -594,8 +617,8 @@ export const tests = {
       getComputedStyle(document.querySelector('dialog.hx[open]')).backgroundColor === 'rgba(0, 0, 0, 0)');
     await presented(initial);
     await t.check('The first scene can be seen', await clear());
-    await tap(t, 'inspect');
-    await select(t, 'range', '30d');
+    await openPage(t, 'more', 'filters');
+    await pick(t, 'range', '30d');
     await t.until('Changing the date range sends a filter and a matching plan', () => {
       const test = window.metalTest;
       return test.last('set')?.reason === 'filter' && test.last('plan').version === test.messages('set').length;

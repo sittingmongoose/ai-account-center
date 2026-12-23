@@ -1,4 +1,4 @@
-import { fixture, enter, settled, select, click, canvas } from './hologram.check.mjs';
+import { fixture, enter, settled, select, click, canvas, onPage, pick, openChart, field } from './hologram.check.mjs';
 
 const width = 1080, height = 1536;
 const calibration = { widthMm: 110.9, heightMm: 157.7, angle: 95, hinge: 50, stripMm: 0, eyeX: -70, eyeY: 180, eyeZ: 490 };
@@ -17,7 +17,7 @@ async function compare(source, { widthMm, heightMm, angle, eyeX, eyeY, eyeZ }) {
   const ctx = output.getContext('2d', { willReadFrequently: true });
   ctx.drawImage(source, 0, 0);
   const before = ctx.getImageData(0, 0, width, height).data;
-  dialog.querySelector('[data-ui=next]').click();
+  dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
   await new Promise(requestAnimationFrame);
   if (source.width !== width || source.height !== height) throw new Error('Resolution changed during tower selection');
   ctx.clearRect(0, 0, width, height);
@@ -130,19 +130,19 @@ export const tests = {
     await fixture(t, 'home', { width: width / 1.5, height: height / 1.5, theme: 'dark' });
     await enter(t);
     await select(t, 'fx', 'off');
-    await select(t, 'exhibit', 'home-claude-skyline');
-    await select(t, 'item', { index: 0 });
-    await click(t, 'calibrate');
-    await select(t, 'mode', 'duo');
-    await t.page.evaluate(values => {
-      for (const [name, value] of Object.entries(values)) {
-        const slider = document.querySelector('.hx[open] [data-ui="' + name + '"]');
-        slider.value = String(value);
-        slider.dispatchEvent(new Event('input'));
-        if (slider.valueAsNumber !== value) throw new Error('Calibration mismatch for ' + name);
-      }
-    }, calibration);
-    await click(t, 'done');
+    await openChart(t, 'home-claude-skyline');
+    await onPage(t, ['readings'], () => t.page.locator(field('list') + ' .hx-row').first().click());
+    await onPage(t, ['settings', 'tuning'], async () => {
+      await pick(t, 'mode', 'duo');
+      await t.page.evaluate(values => {
+        for (const [name, value] of Object.entries(values)) {
+          const slider = document.querySelector('.hx[open] [data-ui="' + name + '"]');
+          slider.value = String(value);
+          slider.dispatchEvent(new Event('input'));
+          if (slider.valueAsNumber !== value) throw new Error('Calibration mismatch for ' + name);
+        }
+      }, calibration);
+    });
     await settled(t, 'skyline');
     const result = await t.page.locator(canvas).evaluate(compare, calibration);
     const detail = JSON.stringify(result);
