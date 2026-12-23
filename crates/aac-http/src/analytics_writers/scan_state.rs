@@ -1399,6 +1399,11 @@ impl Checkpoint {
         })
     }
 
+    #[cfg(test)]
+    pub fn note_settled(&mut self, settled: &HashMap<String, u64>) {
+        merge_settled_before(&mut self.settled_before, settled);
+    }
+
     fn listed_keys(&self, host: &str, kind: &str) -> Vec<String> {
         self.saved
             .listed

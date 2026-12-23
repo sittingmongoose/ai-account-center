@@ -575,6 +575,26 @@ fn activity_due(state: &WriterState, now: i64, refresh_interval_ms: i64) -> bool
     now - state.fetched_at >= interval
 }
 
+fn settle_lines(
+    engine: &aac_store::engine::Engine,
+    host: &str,
+    kinds: &[String],
+    now: i64,
+) -> HashMap<String, u64> {
+    const HOUR: i64 = 3_600_000;
+    let Ok(mut lines) = activity::settled_before(engine, host) else {
+        return HashMap::new();
+    };
+    let before_a_complete_read =
+        (now.div_euclid(HOUR) - i64::from(activity::SETTLE_HOURS)).max(0) * HOUR;
+    for kind in kinds {
+        lines
+            .entry(kind.clone())
+            .or_insert(before_a_complete_read as u64);
+    }
+    lines
+}
+
 fn valid_scan_answer(answer: &Answer, kinds: &[String]) -> bool {
     if answer.version.as_u64() != Some(2) {
         return false;
@@ -1563,7 +1583,7 @@ async fn activity_pass(
                 .as_ref(),
             true,
         );
-        let settled_before = activity::settled_before(engine, host).unwrap_or_default();
+        let settled_before = settle_lines(engine, host, &kinds, now);
         let start_state = states.len();
         let unavailable = |states: &mut Vec<Value>, kinds: &[String]| {
             states.truncate(start_state);
