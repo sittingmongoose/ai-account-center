@@ -4043,6 +4043,16 @@ mod machine_deadline_tests {
             .unwrap_or_else(|p| p.into_inner()) = Some(hook);
     }
 
+    fn queued_share_write_time(produce: &Arc<Produce>) -> Option<i64> {
+        produce
+            .machine_share_queue
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .pending
+            .as_ref()
+            .map(|write| write.now)
+    }
+
     struct SideReadsRelease<'a>(&'a AtomicBool);
 
     impl Drop for SideReadsRelease<'_> {
@@ -4598,6 +4608,12 @@ mod machine_deadline_tests {
             "the stuck share writer stopped the second machine sample",
         )
         .await;
+        wait_for_message(
+            || queued_share_write_time(&produce).is_some(),
+            "the second machine sample was not queued behind the stuck share writer",
+        )
+        .await;
+        let second_queued = queued_share_write_time(&produce);
         let second_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
         produce
             .jobs_now_override
@@ -4605,6 +4621,11 @@ mod machine_deadline_tests {
         wait_for_message(
             || produce.machine_collects.load(Ordering::SeqCst) >= 3,
             "the stuck share writer stopped the third machine sample",
+        )
+        .await;
+        wait_for_message(
+            || queued_share_write_time(&produce) > second_queued,
+            "the third machine sample did not replace the second one in the queue",
         )
         .await;
         assert_eq!(
