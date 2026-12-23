@@ -12,6 +12,7 @@ const ERRORS: &[&str] = &[
     "auth file missing or unreadable",
     "profile discovery was incomplete; this machine's list may be missing homes",
     "sign-in state changed during collection; recheck pending",
+    aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP,
 ];
 const CODEX_FIELDS: &[&str] = &[
     "OPENAI_API_KEY",

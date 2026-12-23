@@ -912,6 +912,32 @@ fn codex(home: &Path) -> Option<Value> {
     )
 }
 
+fn desktop_unreadable_rows(home: &Path, ccs: &Path, platform: &str) -> Vec<Value> {
+    if platform != "win32" {
+        return vec![];
+    }
+    crate::failover::unreadable_desktop_profiles(home, ccs)
+        .into_iter()
+        .map(|id| {
+            let name = if id == "default" {
+                "Claude Desktop".to_owned()
+            } else {
+                format!("Claude Desktop {id}")
+            };
+            json!({
+                "name": name,
+                "provider": "claude",
+                "accessExpiresAt": null,
+                "refreshExpiresAt": null,
+                "loggedOutAt": null,
+                "state": "unavailable",
+                "fixCommand": "",
+                "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn run(args: &Value) -> Result<Value, Failure> {
     let mut failure = None;
     let value = crate::proof::scope(|| match run_inner(args) {
@@ -1112,6 +1138,7 @@ fn run_inner(args: &Value) -> Result<Value, Failure> {
         rows.push(row);
     }
     rows.extend(variants);
+    rows.extend(desktop_unreadable_rows(&home, &ccs, platform));
     if !complete {
         rows.push(json!({"name":"saved-profiles","provider":"claude","configDir":"discovery","accessExpiresAt":null,"refreshExpiresAt":null,"loggedOutAt":null,"state":"unavailable","fixCommand":"","error":"profile discovery was incomplete; this machine's list may be missing homes"}));
     }
@@ -1207,4 +1234,62 @@ pub(crate) fn find_claude_profile_dir(
     claude_profile_dirs(home, ccs)
         .into_iter()
         .find(|entry| entry.name == profile)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_windows_desktop_profile_without_a_readable_key_adds_the_health_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        let ccs = home.join(".ccs");
+        let root = home.join("AppData/Roaming/Claude-work");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&ccs).unwrap();
+        std::fs::write(
+            root.join("config.json"),
+            serde_json::to_vec(&json!({
+                "lastKnownAccountUuid": "11111111-1111-1111-1111-111111111111",
+                "oauth:tokenCacheV2": "QUFBQQ=="
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Local State"),
+            serde_json::to_vec(&json!({"os_crypt": {"encrypted_key": "RFBBUElBQUFB"}})).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(
+            ccs.join("claude-desktop-profiles.json"),
+            serde_json::to_vec(&json!({
+                "version": 1,
+                "profiles": [{
+                    "id": "work",
+                    "email": "work@example.test",
+                    "windows": {"isDefault": false}
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let rows = desktop_unreadable_rows(&home, &ccs, "win32");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["name"], "Claude Desktop work");
+        assert_eq!(rows[0]["state"], "unavailable");
+        assert_eq!(
+            rows[0]["error"],
+            aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+        );
+        assert!(desktop_unreadable_rows(&home, &ccs, "linux").is_empty());
+        std::fs::write(
+            root.join("config.json"),
+            serde_json::to_vec(&json!({"oauth:tokenCacheV2": "QUFBQQ=="})).unwrap(),
+        )
+        .unwrap();
+        assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
+    }
 }

@@ -180,7 +180,16 @@ pub fn merge_renewal(
                 .map(|r| renewed(r, &host, now, scanned(r).as_ref()))
                 .collect::<Result<Vec<_>, _>>()?;
             if let Some(others) = machines.get(&host).and_then(Value::as_array) {
-                result.extend(others.iter().filter(|r| r["provider"] != "claude").cloned());
+                result.extend(
+                    others
+                        .iter()
+                        .filter(|r| {
+                            r["provider"] != "claude"
+                                || r["error"].as_str()
+                                    == Some(aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP)
+                        })
+                        .cloned(),
+                );
             }
             machines.insert(host, Value::Array(result));
         } else if let Some(rows) = machines.get_mut(&host).and_then(Value::as_array_mut) {
@@ -579,5 +588,45 @@ mod tests {
         );
         assert!(projected[0].get("renewedBy").is_none());
         assert!(projected[0].get("account").is_none());
+    }
+
+    #[test]
+    fn a_claude_desktop_unreadable_row_survives_the_renewal_merge() {
+        let raw = json!({
+            "schemaVersion": 1,
+            "profiles": [{
+                "name": "Claude Desktop work",
+                "provider": "claude",
+                "state": "unavailable",
+                "fixCommand": "",
+                "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+            }]
+        });
+        let rows = profile_rows::profiles(&raw, "windows").expect("profiles");
+        assert_eq!(
+            rows[0]["error"],
+            aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+        );
+        let input = json!({
+            "machines": {"windows": rows},
+            "renewal": {
+                "stale": false,
+                "hosts": [{"host": "windows", "error": null}],
+                "signIns": [{"profile": "default", "host": "windows", "state": "ok"}]
+            },
+            "now": AT
+        });
+        let merged = answer(input.to_string().as_bytes()).expect("merge");
+        let rows = merged["machines"]["windows"]
+            .as_array()
+            .expect("windows rows");
+        assert_eq!(rows.len(), 2, "{merged}");
+        assert!(
+            rows.iter().any(|row| {
+                row["name"] == "Claude Desktop work"
+                    && row["error"] == aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+            }),
+            "{merged}"
+        );
     }
 }

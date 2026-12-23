@@ -728,4 +728,27 @@ mod renewal_switch_tests {
         assert!(text.contains("renewals are not happening"), "{text}");
         assert!(!text.contains("turned off on purpose"), "{text}");
     }
+
+    #[test]
+    fn a_claude_desktop_unreadable_row_names_the_computer_and_step() {
+        let now = 1_792_065_600_000;
+        let snapshot = json!({
+            "version": 1, "generatedAt": "2026-10-15T06:00:00.000Z", "refreshSeconds": 60,
+            "staleAfterSeconds": 300, "accounts": [],
+            "signIn": [{
+                "name": "Claude Desktop work", "provider": "claude", "machine": "windows",
+                "platform": "windows", "state": "unavailable", "fixCommand": "",
+                "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+            }]
+        });
+        let text = render_snapshot_markdown(&snapshot, now);
+        assert!(
+            text.contains("claude · windows/Claude Desktop work"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Open Claude desktop on that computer once"),
+            "{text}"
+        );
+    }
 }

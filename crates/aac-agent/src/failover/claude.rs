@@ -98,6 +98,7 @@ struct Desktop {
     rows: Vec<Value>,
     sign_in_needed: Vec<String>,
     incomplete: Vec<String>,
+    unreadable: Vec<String>,
 }
 fn path_key(p: &Path) -> String {
     let text = files::lexical(p).to_string_lossy().replace('/', "\\");
@@ -459,8 +460,23 @@ fn desktop_root(
             }
         }
         Err(e) if e.status == "needs_sign_in" => needed(out),
-        Err(_) => out.incomplete.extend(selectors.iter().cloned()),
+        Err(e) => {
+            if e.status == "unavailable" {
+                out.unreadable.push(id.to_owned());
+            }
+            out.incomplete.extend(selectors.iter().cloned());
+        }
     }
+}
+
+pub(crate) fn unreadable_desktop_profiles(home: &Path, ccs: &Path) -> Vec<String> {
+    let mut ids = proof::scope_opt(|| {
+        desktop_candidates_with(home, ccs, None, desktop::decrypt_cache).unreadable
+    })
+    .unwrap_or_default();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 fn inventory(c: &Context) -> Value {
@@ -2343,9 +2359,12 @@ mod tests {
                 ]
             }),
         );
-        let out = proof::scope(|| {
-            desktop_candidates_with(home, &home.join(".ccs"), None, discovery_fixture_cache)
-        });
+        let out = desktop_candidates_with(
+            home,
+            &home.join(".ccs"),
+            None,
+            discovery_fixture_cache,
+        );
         assert!(out.rows.is_empty(), "{:?}", out.rows);
         let mut incomplete = out.incomplete;
         incomplete.sort();
