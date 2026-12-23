@@ -9,7 +9,7 @@
 use crate::analytics_accounts::{self, Account, QuotaWindow};
 use crate::analytics_charts::{dash_line, dash_polyline};
 use crate::analytics_quota::{self, Projection, Sample};
-use crate::analytics_quota_view::{Ctx, current, window_shape};
+use crate::analytics_quota_view::{Ctx, window_shape};
 use crate::analytics_spark;
 use crate::analytics_time::{self, D, H};
 use crate::analytics_view;
@@ -501,21 +501,15 @@ pub fn focus_chart(
                 .collect()
         })
         .collect();
-    let readings: Vec<_> = series
+    let live: Vec<&QuotaWindow> = series
         .iter()
-        .map(|s| {
-            let a = &accounts[s.account];
-            current(a, &a.windows[s.window], ctx)
-        })
+        .map(|s| &accounts[s.account].windows[s.window])
         .collect();
-    let projections: Vec<Projection> = series
+    let projections: Vec<Projection> = live
         .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let a = &accounts[s.account];
-            let mut window = window_shape(&a.windows[s.window]);
-            window.used = readings[i].0;
-            analytics_quota::project(&window, now, &histories[i], zone, style)
+        .zip(&histories)
+        .map(|(window, history)| {
+            analytics_quota::project(&window_shape(window), now, history, zone, style)
         })
         .collect();
     let reset_max = series
@@ -536,7 +530,7 @@ pub fn focus_chart(
                     .filter(|p| p.t >= t0)
                     .map(|p| p.v.unwrap_or(0.0))
             })
-            .chain(readings.iter().filter_map(|v| v.0)),
+            .chain(live.iter().filter_map(|w| w.used)),
     );
     let y = |v: f64| ptop + plot_h - v / ymax * plot_h;
     let ticks: Vec<f64> = [0.0, 25.0, 50.0, 75.0, 100.0]
@@ -863,7 +857,7 @@ pub fn focus_chart(
             }
             prev = Some(*p);
         }
-        let cur = readings[si].0;
+        let cur = live[si].used;
         if let Some(prev) = prev {
             let at = if cur.is_some() {
                 now
@@ -1184,7 +1178,7 @@ pub fn focus_chart(
     let value_at = |si: usize, t: i64, forecast: bool| -> R<Value> {
         if !forecast {
             if t >= now - 60_000 {
-                return Ok(match readings[si].0 {
+                return Ok(match live[si].used {
                     Some(v) => json!(v),
                     None => Value::Null,
                 });
@@ -1210,7 +1204,7 @@ pub fn focus_chart(
             });
         }
         let pr = &projections[si];
-        let Some(cur) = readings[si].0 else {
+        let Some(cur) = live[si].used else {
             return Ok(Value::Null);
         };
         if accounts[series[si].account].windows[series[si].window]
@@ -1250,7 +1244,7 @@ pub fn focus_chart(
                 _ => "no reading".to_owned(),
             };
             let mut row = json!({ "name": s.name, "value": value, "shade": s.shade });
-            if t >= now - 60_000 && readings[si].1 && v.is_number() {
+            if t >= now - 60_000 && live[si].kept && v.is_number() {
                 row["cached"] = Value::Bool(true);
             }
             rows.push(row);

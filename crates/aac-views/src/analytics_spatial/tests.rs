@@ -607,9 +607,13 @@ fn quota_details_preserve_availability_without_the_numeric_extension() {
         ("ok", "ok", true, false),
         ("cached", "ok", true, true),
         ("ok", "cached", true, true),
-        ("unavailable", "ok", false, false),
+        ("unavailable", "ok", true, true),
+        ("error", "ok", true, true),
+        ("error", "cached", true, true),
         ("ok", "unavailable", false, false),
+        ("error", "unavailable", false, false),
         ("needs_sign_in", "cached", false, false),
+        ("no_quota", "ok", false, false),
     ] {
         let payload = json!({"accounts":[{"id":"one", "provider":"claude","status":status,
             "windows":[{"key":"seven_day","windowMinutes":10080,"usedPercent":75,"status":window}]}]});
@@ -633,7 +637,7 @@ fn focus_stops_use_each_accounts_current_status_even_in_comparisons() {
                 "resetAt":"2026-12-02T00:00:00Z"}]
         })
     };
-    let payload = json!({"accounts":[row("one","unavailable",75),row("two","cached",40)]});
+    let payload = json!({"accounts":[row("one","needs_sign_in",75),row("two","cached",40)]});
     let open = HashSet::from(["one".to_owned(), "two".to_owned()]);
     for compare in [HashSet::new(), HashSet::from(["one".to_owned()])] {
         let (_, _, q) = views_open(&payload, &PageState::default(), &open, &compare);
@@ -665,6 +669,46 @@ fn focus_stops_use_each_accounts_current_status_even_in_comparisons() {
                 assert!(chart["dots"].as_array().expect("dots").is_empty());
             }
         }
+    }
+}
+
+#[test]
+fn a_failed_refresh_keeps_its_last_reading_in_the_history_chart_and_the_scene() {
+    let open = HashSet::from(["one".to_owned()]);
+    for (status, window, shown) in [
+        ("error", "ok", true),
+        ("unavailable", "ok", true),
+        ("error", "error", false),
+        ("needs_sign_in", "ok", false),
+    ] {
+        let payload = json!({"accounts":[{
+            "id":"one", "provider":"claude", "status":status, "sampledAt":"2026-11-29T20:00:00Z",
+            "windows":[{"key":"seven_day","windowMinutes":10080,"usedPercent":75,"status":window,
+                "resetAt":"2026-12-02T00:00:00Z"}]
+        }]});
+        let (_, frame, quota) = views_open(&payload, &PageState::default(), &open, &HashSet::new());
+        let stops = quota["focus"][0]["stops"].as_array().expect("stops");
+        let stop = stops.iter().find(|s| s["proj"] == false).expect("observed");
+        let reading = &stop["rows"][0];
+        let now = items(&frame, &format!("focus-{}-0", key("one")))
+            .iter()
+            .find(|i| word(&i["id"]).ends_with("current"))
+            .expect("the current stop");
+        let meter = &items(&frame, "quota")[0];
+        assert_eq!(reading["value"], if shown { "75%" } else { "no reading" });
+        assert_eq!(reading["cached"] == true, shown);
+        for item in [now, meter] {
+            assert_eq!(
+                item["value"].as_f64(),
+                shown.then_some(75.0),
+                "{status}/{window}"
+            );
+            assert_eq!(item["state"], if shown { "cached" } else { "unavailable" });
+        }
+        assert!(
+            !shown || word(&meter["note"]).starts_with("Sampled "),
+            "{meter}"
+        );
     }
 }
 
