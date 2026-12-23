@@ -25,8 +25,10 @@ HOSTS = {
 APPS = (
     "antigravity-cli", "muse-code", "omp", "codex-cli", "codex-desktop", "claude-code",
     "claude-desktop", "zcode", "t3-acp-adapters", "t3-code", "cursor-cli", "grok-build",
+    "mistral-vibe",
 )
-RELEASE_76_APPS = tuple(app for app in APPS if app != "grok-build")
+RELEASE_76_APPS = tuple(app for app in APPS if app not in ("grok-build", "mistral-vibe"))
+RELEASE_77_APPS = tuple(app for app in APPS if app != "mistral-vibe")
 
 
 def record(host, args):
@@ -226,6 +228,13 @@ def main():
             assert json.loads(grant) == {"admit": True}, grant
             record(host, request["args"])
             requested = request["args"].get("apps")
+            if (ROOT / f"release-77-agent-{host}").exists() and (
+                    requested is not None and any(app not in RELEASE_77_APPS for app in requested)):
+                trace(host, "release-77-refusal", True)
+                print(json.dumps({"type":"failure","protocol":1,"id":request["id"],
+                                  "failure":{"cause":"refused","reason":None,
+                                             "detail":"invalid app update request","retry":{"kind":"never"},"at":None}}), flush=True)
+                sys.exit(1)
             if (release == 76 or (ROOT / f"release-76-agent-{host}").exists()) and (
                     requested is not None and any(app not in RELEASE_76_APPS for app in requested)):
                 trace(host, "release-76-refusal", True)

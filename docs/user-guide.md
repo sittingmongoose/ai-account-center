@@ -340,14 +340,19 @@ rollback.
 ## Update apps, Retry failed and Cancel
 
 **Update apps** (the header button, with results in Accounts & Settings)
-starts one allowlisted, asynchronous job for eleven apps: Antigravity CLI,
+starts one allowlisted, asynchronous job for twelve apps: Antigravity CLI,
 Muse Code, OMP, Codex CLI, Codex Desktop, Claude Code, Claude Desktop, ZCode,
-the T3 ACP adapters, T3 Code with its installed server runtime, and Grok Build.
+the T3 ACP adapters, T3 Code with its installed server runtime, Grok Build and
+Mistral Vibe.
 Grok Build is updated only through its standard
-install (`~/.grok/bin/agent-host`, or `agent-host.exe` on Windows). The Cursor CLI
+install (`~/.grok/bin/agent-host`, or `agent-host.exe` on Windows). Mistral Vibe
+is updated only through its uv tool install (`uv tool upgrade mistral-vibe`);
+a copy installed any other way is reported, not changed. If uv loses Vibe during
+an update, the row says Vibe is broken and names the commands that repair it.
+The Cursor CLI
 moved to Grok Build and is no longer updated or checked. The dashboard computer runs its pinned agent locally; each remote
 computer runs its own pinned agent over SSH. Every run reports one result row
-per app on every computer (eleven rows per computer). A usable pinned agent is
+per app on every computer (twelve rows per computer). A usable pinned agent is
 required for remote updates. Absent apps are skipped; per-app readiness checks
 tell unknown from failure, and an unreachable computer reports Unknown rows.
 Only CLI instances running in a terminal are stopped and reopened idle; background
@@ -393,7 +398,7 @@ an undo.
 unknown. It starts a new job for only those rows, on the computers where they
 failed, through the same native agent and guards as Update apps; every
 other app and computer is left alone. The Update apps line counts the run:
-for example "77 results, 65 updated, 8 current, 3 failed, 1 unknown". A retry
+for example "84 results, 72 updated, 8 current, 3 failed, 1 unknown". A retry
 job's table lists only the computers it reruns.
 
 ## The optional second Linux computer

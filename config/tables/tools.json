@@ -61,7 +61,8 @@
     "t3-acp-adapters",
     "t3-code",
     "cursor-cli",
-    "grok-build"
+    "grok-build",
+    "mistral-vibe"
   ],
   "legacyRebuildThrough": { "claude": 5, "codex": 6, "muse": 6 },
   "usageLogFieldMapping": {

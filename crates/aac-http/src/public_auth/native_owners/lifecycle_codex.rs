@@ -3,7 +3,7 @@ use aac_core::signin::ErrorCode;
 use aac_files::{
     codex_identity::{self, Identity},
     codex_registry::{self, Field, Meta, Registry},
-    login_rollback::{self, CodexPin, PinError, SWITCH_ROW},
+    login_rollback::{self, CodexPin, MANIFEST_ROW, PinError, SWITCH_ROW},
     profile_staging,
     profile_writes::{CodexLease, LoginInstallError},
     read,
@@ -202,11 +202,31 @@ pub(super) enum PinRollbackState {
     Unknown,
 }
 
+impl PinRollbackState {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Self::Unpinned => "unpinned",
+            Self::StillPinned => "stillPinned",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RemoveRollbackState {
     Unpinned,
     Restored,
     Unknown,
+}
+
+impl RemoveRollbackState {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Self::Unpinned => "unpinned",
+            Self::Restored => "restored",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -334,6 +354,13 @@ where
         }
     })?;
     let rows = aac_files::registry::rows().map_err(|_| Step3PinError::WriteFailed)?;
+    let _manifest_store = owners
+        .claim(rows, MANIFEST_ROW, root, None)
+        .map_err(|failure| match failure.cause {
+            aac_core::Cause::Busy => Step3PinError::Busy,
+            aac_core::Cause::Damaged => Step3PinError::RollbackRecordDamaged,
+            _ => Step3PinError::WriteFailed,
+        })?;
     let switch_store =
         owners
             .claim(rows, SWITCH_ROW, root, None)
@@ -1541,5 +1568,71 @@ mod tests {
             ),
             Err(Step3PinError::RollbackRecordDamaged)
         );
+    }
+
+    #[test]
+    fn step3_pin_holds_manifest_lease_against_restore_between_guard_and_registry_write() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        let places = login_rollback::Places {
+            home: root.join("home"),
+            ccs: ccs.clone(),
+        };
+        std::fs::create_dir_all(&places.home).unwrap();
+        let auth_path = ccs.join("codex-instances/fresh/auth.json");
+        std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+        std::fs::write(&auth_path, b"{\"tokens\":\"old-fresh-login\"}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        login_rollback::quarantine(
+            &places,
+            &[login_rollback::Planned {
+                kind: login_rollback::Kind::CodexSaved,
+                profile: "fresh".into(),
+            }],
+            None,
+            "2026-12-14T19:00:00Z",
+            "aac-agent --logins-restore",
+        )
+        .unwrap();
+        let manifest_path = ccs.join("disabled-rollback/manifest.json");
+        let manifest_bytes = std::fs::read(&manifest_path).unwrap();
+        std::fs::remove_file(&manifest_path).unwrap();
+        std::fs::remove_dir(auth_path.parent().unwrap()).unwrap();
+
+        let mut restore_refused = false;
+        let err = pin_step3_ops(
+            &ccs,
+            &owners,
+            "fresh",
+            &"b".repeat(64),
+            "fresh@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+            |metadata, dir, bytes| {
+                std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(
+                        &manifest_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    )
+                    .unwrap();
+                }
+                restore_refused = login_rollback::restore(&places).is_err();
+                metadata.writer().codex_metadata(dir, bytes)
+            },
+            login_rollback::pin_codex_with,
+            login_rollback::unpin_codex_with,
+        );
+        assert_eq!(err, Ok(()));
+        assert!(restore_refused);
+        assert!(!auth_path.exists());
+        assert!(ccs.join("disabled-rollback/0001.moved").exists());
     }
 }

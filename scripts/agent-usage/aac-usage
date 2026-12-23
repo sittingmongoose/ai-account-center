@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""aac-usage: read AI Account Center's account usage snapshot (quota left, resets, burn rate).
+"""aac-usage: read AI Account Center's account usage snapshot (quota left, resets, burn rate) and machine readings.
 
-The AI Account Center dashboard writes usage.json, usage.md and history.json into a shared folder
+The AI Account Center dashboard writes usage.json, usage.md, history.json and machines.json into a shared folder
 every agent can read (`ai-account-center dashboard usage-snapshot set <folder>`) after every refresh
 (every minute by default). This command reads them; it never contacts a provider or the dashboard
 and changes nothing. Run the copy in that folder, or point --dir or AAC_USAGE_DIR at the folder.
@@ -14,7 +14,7 @@ and changes nothing. Run the copy in that folder, or point --dir or AAC_USAGE_DI
   aac-usage history [filters] [--hours N] [--json]
                                      the measured readings behind the burn rates (7 days)
   aac-usage machines [--machine <text>] [--json]
-                                     CPU, memory and disk on every computer, read every minute
+                                     CPU, memory, disk and graphics cards on every computer, read every minute
   aac-usage rules [claude|other]     the short rules block for agent instruction files
   aac-usage install-rules            write that block into this computer's agent rules files
 
@@ -715,9 +715,10 @@ def rules_text(kind="other", explicit=None):
         "- Check it before a long or parallel run on a quota-limited account, when a provider starts refusing requests, "
         "and when choosing between providers or accounts. Find your own login by its email (T3 names provider "
         "instances after their account email).",
-        "- `aac-usage machines` shows CPU busy %, free memory and free disk on every computer, read every minute "
-        "(`--machine <name>` narrows it, `--json` prints machines.json). Check it before choosing a computer for heavy, "
-        "long or parallel work, and prefer the one with room; treat a computer marked STALE or with problems as unknown.",
+        "- `aac-usage machines` shows CPU busy %, free memory, free disk and graphics card busy %, free memory and "
+        "temperature on every computer, read every minute (`--machine <name>` narrows it, `--json` prints machines.json). "
+        "Check it before choosing a computer for heavy, long or parallel work, and prefer the one with room; treat a "
+        "computer marked STALE or with problems as unknown.",
         "- A window marked `full in ... BEFORE the reset` will run out at the current pace, sometimes within minutes: "
         "slow down, finish the current step, or tell the user rather than running the account dry. One marked "
         "`at its limit until the reset` is already used up: use another account or provider.",
@@ -963,7 +964,7 @@ def main(argv=None):
     signins.add_argument("--account", default=argparse.SUPPRESS)
     signins.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     signins.add_argument("--dir", default=argparse.SUPPRESS)
-    machines = sub.add_parser("machines", help="CPU, memory and disk on every computer, read every minute")
+    machines = sub.add_parser("machines", help="CPU, memory, disk and graphics cards on every computer, read every minute")
     machines.add_argument("--machine", help="only computers whose id or label contains this")
     machines.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     machines.add_argument("--dir", default=argparse.SUPPRESS)
