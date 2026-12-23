@@ -635,6 +635,7 @@ export function createWorld(view) {
       }
       visible.phase.captionScale = airspace?.captionScale ?? 1;
       visible.phase.reservedTop = (size.top || 0) * config.heightMm / size.height;
+      visible.phase.pointsPerPixel = size.height / size.bufferHeight;
       visible.unfold(spread, angle, localEye, exit ? null : flight, flightTime / 485);
       visible.phase.unsettled = false;
       visible.prepareView(viewer,quality,Math.min(size.bufferWidth,size.bufferHeight));

@@ -11,18 +11,20 @@ export function until(t,thing,end) {
   return thing;
 }
 
-export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={},around=()=>{}) {
+function plainLabel(text,w,h) {
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:new THREE.Texture()}));
+  mesh.userData.text=text;
+  return mesh;
+}
+
+export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={},around=()=>{},label=plainLabel) {
   const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:104,bottom:748};
   let scene,passes,bounds,rig,presented;
   const stage=createWorld({
     init(root){scene=root;},
     textures:{acquire:()=>null,dispose(){}},
     measure:()=>size,
-    label:(text,w,h)=>{
-      const mesh=new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial({map:new THREE.Texture()}));
-      mesh.userData.text=text;
-      return mesh;
-    },
+    label,
     begin(_,views){passes=views;},
     surround(...asked){
       rig=asked[4];

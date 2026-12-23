@@ -152,7 +152,7 @@ export function granary(kit, centers, grainMap) {
   const quota = exhibit.unit === '%';
   const valid = item => item.state !== 'unavailable' && Number.isFinite(item.value) && item.value >= 0;
   const max = Math.max(quota ? 100 : 0, exhibit.max || 0, ...exhibit.items.filter(valid).map(i => i.value)) || 1;
-  const names = towerNames(exhibit.items.map(i => i.label ? i : { ...i, label: '' }));
+  const names = towerNames(exhibit.items.map(i => i.label ? i : { ...i, label: '' }), exhibit.label);
   return exhibit.items.map((item, i) => {
     const silo = new THREE.Group();
     silo.name = 'Grain elevator';

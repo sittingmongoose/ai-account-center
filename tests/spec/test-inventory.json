@@ -5910,6 +5910,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-letters.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-lighthouse-puffin-scale.test.mjs",
       "kind": "internal",
       "evidence": [],

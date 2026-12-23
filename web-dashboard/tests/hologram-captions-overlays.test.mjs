@@ -10,6 +10,7 @@ import { assembly } from '../hologram/stage.js';
 import { exhibit } from './browser/optics/samples.js';
 import { captionKey, nativeCaption, requestCaptions, stageCaptions } from '../../ios-app/Renderer/labels.js';
 import { assets } from '../../ios-app/Renderer/assets.js';
+import { proportionalInk } from './fixtures/hologram-letters.mjs';
 
 const viewport = { width: 626, height: 890, bufferWidth: 1252, bufferHeight: 1780 };
 
@@ -455,28 +456,6 @@ test('web inscription precomputes bounds and binary-search truncation matches li
   assert.deepEqual(drawn, ['First', 'Second', 'Note']);
 });
 
-function proportionalInk(t) {
-  const previous = Object.getOwnPropertyDescriptor(globalThis, 'document');
-  t.after(() => {
-    if (previous) Object.defineProperty(globalThis, 'document', previous);
-    else delete globalThis.document;
-  });
-  const advance = ch => /[MW]/u.test(ch) ? .87 : /[.,:·' ]/u.test(ch) ? .28 : /\p{L}/u.test(ch) ? .56 : .62;
-  const drawn = [];
-  Object.defineProperty(globalThis, 'document', { configurable: true, value: { createElement() {
-    const ctx = {
-      font: '', shadowBlur: 0, beginPath() {}, roundRect() {}, fill() {}, strokeText() {},
-      measureText(text) {
-        const px = Number(/ ([\d.]+)px /.exec(this.font)[1]);
-        return { width: Array.from(text).reduce((sum, ch) => sum + advance(ch), 0) * px };
-      },
-      fillText(text, x, y, room) { drawn.push({ text, room, width: this.measureText(text).width, pixels: Number(/ ([\d.]+)px /.exec(this.font)[1]) }); },
-    };
-    return { width: 0, height: 0, getContext: () => ctx };
-  } } });
-  return drawn;
-}
-
 test('a caption that fits after condensing keeps its last letter at every sign width', t => {
   const drawn = proportionalInk(t);
   let condensed = 0;
@@ -574,15 +553,16 @@ test('Skyline signs print every account and window whole, at a readable size, on
         height: Math.min(...drawn.map(line => line.pixels)) * sign[2] / map.image.height });
     }
   }
-  const texts = shown.map(sign => sign.lines.join(' · ').replace(' · @', '@'));
+  const spoken = words => words.replace(/[\s·]+/gu, '');
+  const texts = shown.map(sign => spoken(sign.lines.join('')));
   assert.deepEqual(shown.filter(sign => /…/u.test(sign.lines.join() + sign.native.join())), []);
   for (const [provider, owner, series] of accounts) {
-    assert.ok(texts.includes(provider + ' · ' + series), provider + ' · ' + series);
+    assert.ok(texts.includes(spoken(provider + series)), provider + ' · ' + series);
     assert.ok(!owner || texts.some(text => text.endsWith(owner.split('@')[0]) || text === owner), owner);
   }
   for (const [, owner] of accounts.filter(([, name]) => /shared/u.test(name))) assert.ok(texts.includes(owner), owner);
   assert.ok(shown.every(sign => sign.fit && sign.inside));
-  assert.ok(shown.every(sign => sign.height >= .8), JSON.stringify(shown.filter(sign => sign.height < .8)));
+  assert.ok(shown.every(sign => sign.height >= (/^W/u.test(sign.text) ? .8 : 1.45)), JSON.stringify(shown.filter(sign => sign.height < 1.45)));
   const short = shown.find(sign => sign.text === 'Claude · 5-hour');
   assert.deepEqual(short.lines, ['Claude · 5-hour']);
   assert.ok(short.height > 1.6);
