@@ -1,3 +1,4 @@
+use super::parity_tests::compose_status_for_test;
 use super::reports::{CardState, CompactAgentReportsReader, CompactAgentReportsState};
 use aac_files::read::Stat;
 use aac_status::share::reports::Limits;
@@ -7,6 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const WRITERS: &str = "/reports/v1/writers";
 const PASS_MS: u64 = 10_000;
@@ -54,6 +56,38 @@ impl Share {
                 from + n as f64,
             );
         }
+    }
+
+    fn thread(&self, writer: &str, written_at: &str, at: f64) {
+        let doc = json!({
+            "schema": "agent-reports/thread@1",
+            "writer": writer,
+            "seq": 1,
+            "writtenAt": written_at,
+            "state": "waiting",
+            "doing": "Waits for an answer",
+            "agent": {"name": writer.split_once('.').expect("writer name").1},
+        });
+        self.files.borrow_mut().insert(
+            format!("{WRITERS}/{writer}/thread.json"),
+            (serde_json::to_vec(&doc).expect("thread"), at),
+        );
+    }
+
+    fn damaged_card(&self, writer: &str, local: &str, at: f64) {
+        self.files.borrow_mut().insert(
+            format!("{WRITERS}/{writer}/cards/{writer}--{local}.json"),
+            (b"{".to_vec(), at),
+        );
+    }
+
+    fn card_bytes(&self) -> u64 {
+        self.files
+            .borrow()
+            .values()
+            .map(|(bytes, _)| bytes.len() as u64)
+            .max()
+            .expect("a card")
     }
 
     fn folder_date(&self, writer: &str, at: f64) {
@@ -143,23 +177,23 @@ struct Desk {
     now: u64,
 }
 
-fn reader(writers: usize, cards: usize) -> CompactAgentReportsReader {
-    CompactAgentReportsReader::new(
-        PathBuf::from("/reports"),
-        Limits {
-            writers,
-            cards,
-            bytes: 64 * 1024 * 1024,
-        },
-    )
-}
-
 impl Desk {
     fn new(share: Share, writers: usize, cards: usize) -> Self {
+        Self::with_limits(
+            share,
+            Limits {
+                writers,
+                cards,
+                ..Limits::default()
+            },
+        )
+    }
+
+    fn with_limits(share: Share, limits: Limits) -> Self {
         Self {
             share,
-            reader: reader(writers, cards),
-            now: 1_795_000_000_000,
+            reader: CompactAgentReportsReader::new(PathBuf::from("/reports"), limits),
+            now: 1_797_764_400_000,
         }
     }
 
@@ -228,7 +262,7 @@ fn a_share_at_the_limit_is_read_whole_and_one_more_leaves_out_the_oldest_closed_
     let share = Share::default();
     share.closed_cards("vm.early", 3, 100.0);
     share.card("windows.late", "waiting", "open", 1, 5.0);
-    let mut desk = Desk::new(share, 1000, 4);
+    let mut desk = Desk::new(share, 1000, 3);
     let full = desk.scans(PASSES_TO_FORGET);
     assert_eq!(full.cards.len(), 4);
     assert!(full.complete);
@@ -246,7 +280,7 @@ fn a_share_at_the_limit_is_read_whole_and_one_more_leaves_out_the_oldest_closed_
     assert_eq!(
         problem(&over, "limits/cards").as_deref(),
         Some(
-            "1 closed card files past the limit of 4 were not read; open and recently changed ones are kept"
+            "1 closed card files past the limit of 3 were not read; open and recently changed ones are kept"
         )
     );
 }
@@ -354,4 +388,105 @@ fn the_pinned_panel_gets_only_the_reference_fields_of_a_closed_card() {
         &json!({"id": "vm.early--closed", "label": "closed", "seq": 3, "state": "withdrawn"})
     );
     assert_eq!(docs["waiting.json"]["title"], "Question waiting");
+}
+
+#[test]
+fn an_open_card_of_a_quiet_writer_shows_its_askers_state_and_how_long_it_is_quiet() {
+    let share = Share::default();
+    share.thread("vm.fresh", "2026-12-20T14:00:00Z", 900.0);
+    share.folder_date("vm.fresh", 900.0);
+    share.thread("vm.older", "2026-12-10T10:00:00Z", 4.0);
+    share.folder_date("vm.older", 4.0);
+    share.thread("nas1.quiet", "2026-12-12T10:00:00Z", 5.0);
+    share.card("nas1.quiet", "waiting", "open", 1, 5.0);
+    share.folder_date("nas1.quiet", 5.0);
+    let mut desk = Desk::new(share, 1, 100);
+    let state = Arc::new(desk.scans(2));
+    let quota =
+        json!({"root": "", "state": "ok", "scannedAt": desk.now, "docs": [], "problems": []});
+    let now = i64::try_from(desk.now).expect("time") + 4 * 86_400_000;
+    let page = compose_status_for_test(Arc::clone(&state), &quota, now);
+    let card = &page["cards"]["open"][0];
+    assert_eq!(card["id"], "nas1.quiet--waiting");
+    assert_eq!(card["askerState"], "waiting");
+    assert_eq!(
+        card["quietNotice"],
+        "asked 4 days ago; thread quiet since 2026-12-12"
+    );
+    let read: BTreeSet<&str> = state
+        .threads
+        .iter()
+        .map(|row| row.writer.as_ref())
+        .collect();
+    assert_eq!(read, BTreeSet::from(["nas1.quiet", "vm.fresh"]));
+
+    desk.share
+        .card("nas1.quiet", "waiting", "withdrawn", 2, 950.0);
+    let closed = desk.scans(PASSES_TO_FORGET);
+    let read: Vec<&str> = closed
+        .threads
+        .iter()
+        .map(|row| row.writer.as_ref())
+        .collect();
+    assert_eq!(read, ["vm.fresh"]);
+}
+
+#[test]
+fn a_reopened_card_is_read_when_open_and_damaged_cards_alone_reach_the_limit() {
+    let share = Share::default();
+    share.closed_cards("vm.early", 6, 100.0);
+    share.card("vm.late", "one", "open", 1, 5.0);
+    share.card("vm.late", "two", "open", 1, 5.0);
+    share.damaged_card("vm.late", "three", 5.0);
+    share.damaged_card("vm.late", "four", 5.0);
+    let mut desk = Desk::new(share, 1000, 3);
+    let over = desk.scans(PASSES_TO_FORGET);
+    assert_eq!(state_of(&over, "vm.early--old000"), None);
+    desk.share.card("vm.early", "old000", "open", 2, 950.0);
+    assert_eq!(
+        state_of(&desk.scans(6), "vm.early--old000"),
+        Some(CardState::Open)
+    );
+    assert_eq!(
+        problem(&over, "limits/cards").as_deref(),
+        Some(
+            "3 closed card files past the limit of 3 were not read; open and recently changed ones are kept"
+        )
+    );
+}
+
+#[test]
+fn an_open_card_past_the_byte_limit_is_read_in_the_first_scan() {
+    let share = Share::default();
+    share.closed_cards("vm.early", 10, 100.0);
+    share.card("windows.late", "waiting", "open", 1, 5.0);
+    let bytes = share.card_bytes() * 5;
+    let mut desk = Desk::with_limits(
+        share,
+        Limits {
+            bytes,
+            ..Limits::default()
+        },
+    );
+    for _ in 0..PASSES_TO_FORGET {
+        let state = desk.scan();
+        assert_eq!(
+            state_of(&state, "windows.late--waiting"),
+            Some(CardState::Open)
+        );
+        assert!(state.cards.len() <= 6, "{} cards held", state.cards.len());
+        assert!(problem(&state, "limits/bytes").is_some());
+    }
+
+    desk.share
+        .card("windows.late", "waiting", "withdrawn", 2, 900.0);
+    assert_ne!(
+        state_of(&desk.scan(), "windows.late--waiting"),
+        Some(CardState::Open)
+    );
+    desk.share.card("vm.early", "old009", "open", 2, 950.0);
+    assert_eq!(
+        state_of(&desk.scan(), "vm.early--old009"),
+        Some(CardState::Open)
+    );
 }

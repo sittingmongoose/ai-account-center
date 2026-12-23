@@ -46,8 +46,8 @@ fn closed_cards_never_push_out_an_open_one_on_a_real_folder() {
         }
     }
     let state = reader.snapshot();
-    assert_eq!(state.cards.len(), late.len());
+    assert_eq!(state.cards.len(), limits.cards + late.len());
     assert!(state.problems.iter().any(|problem| problem.file == "limits/cards"
         && problem.reason
-            == "6 closed card files past the limit of 2 were not read; open and recently changed ones are kept"));
+            == "4 closed card files past the limit of 2 were not read; open and recently changed ones are kept"));
 }

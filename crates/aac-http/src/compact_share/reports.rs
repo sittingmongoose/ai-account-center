@@ -1399,7 +1399,7 @@ pub(crate) struct CompactAgentReportsReader {
     misses: CompactTransientMisses,
     listing_misses: CompactTransientMisses,
     writers: WriterFolders,
-    card_files: CardFiles,
+    card_files: CardFiles<StatStamp>,
 }
 
 impl CompactAgentReportsReader {
@@ -1573,15 +1573,17 @@ impl CompactAgentReportsReader {
             seen.insert(rel.to_owned());
             return self.set_problem(rel, kind, writer, "is not a regular file", None, now);
         }
-        if stat.size <= cap as u64 {
-            if self.scan_bytes + stat.size > self.limits.bytes {
-                self.over_bytes += 1;
-                return false;
-            }
+        let stamp = StatStamp::from_stat(&stat);
+        let within_cap = stat.size <= cap as u64;
+        let past_budget = within_cap && self.scan_bytes + stat.size > self.limits.bytes;
+        if past_budget && (kind != ReportKind::Card || self.card_files.is_closed(rel, &stamp)) {
+            self.over_bytes += 1;
+            return false;
+        }
+        if within_cap && !past_budget {
             self.scan_bytes += stat.size;
         }
         seen.insert(rel.to_owned());
-        let stamp = StatStamp::from_stat(&stat);
         if let Some(entry) = self.entries.get(rel)
             && entry.stamp == Some(stamp)
         {
@@ -1624,6 +1626,14 @@ impl CompactAgentReportsReader {
             Err(reason) => self.set_problem(rel, kind, writer, &reason, Some(stamp), now),
             Ok((doc, sha_hex)) => {
                 let sha = CompactSha::from_hex_or_str(&sha_hex);
+                if past_budget && doc["state"] != "open" {
+                    seen.remove(rel);
+                    self.over_bytes += 1;
+                    self.card_files.judge(rel, Some(stamp));
+                    if !self.entries.contains_key(rel) {
+                        return false;
+                    }
+                }
                 self.accept(rel, kind, writer, &doc, sha, stamp, now)
             }
         }
@@ -1734,9 +1744,22 @@ impl CompactAgentReportsReader {
             }
             names.push(name.clone());
         }
-        let kept = self
-            .writers
-            .select(names.clone(), self.limits.writers, fs, &writers_dir);
+        let asking: HashSet<&str> = self
+            .entries
+            .values()
+            .filter(|entry| {
+                entry.kind == ReportKind::Card
+                    && entry.good.as_ref().is_some_and(|good| is_open_card(good))
+            })
+            .map(|entry| entry.writer.as_ref())
+            .collect();
+        let kept = self.writers.select(
+            names.clone(),
+            self.limits.writers,
+            fs,
+            &writers_dir,
+            &asking,
+        );
         if kept.len() < names.len() {
             self.scan_partial = true;
             put_folder_problem(
@@ -1864,16 +1887,9 @@ impl CompactAgentReportsReader {
         }
         let reports_dir = self.root.join("v1");
         let listed_cards = card_files.len();
-        let entries = &self.entries;
-        let is_open = |rel: &str| {
-            entries
-                .get(rel)
-                .and_then(|entry| entry.good.as_ref()?.card())
-                .is_some_and(|card| card.state == CardState::Open)
-        };
-        let read_cards =
-            self.card_files
-                .select(card_files, self.limits.cards, fs, &reports_dir, is_open);
+        let read_cards = self
+            .card_files
+            .select(card_files, self.limits.cards, fs, &reports_dir);
         let cards_over = listed_cards - read_cards.len();
         for rel in read_cards {
             let Some((name, id)) = card_of_file(&rel) else {
@@ -1890,12 +1906,18 @@ impl CompactAgentReportsReader {
                 now,
             );
             changed |= card_changed;
-            let judged = self
-                .entries
-                .get(rel.as_str())
-                .is_some_and(|entry| entry.good.is_some());
-            self.card_files
-                .visited(fs, &reports_dir, &rel, card_changed, judged);
+            if card_changed {
+                self.card_files.redate(fs, &reports_dir, &rel);
+            }
+            if seen.contains(&rel) {
+                let closed = self
+                    .entries
+                    .get(rel.as_str())
+                    .filter(|entry| entry.problem.is_none())
+                    .filter(|entry| entry.good.as_ref().is_some_and(|good| !is_open_card(good)))
+                    .and_then(|entry| entry.stamp);
+                self.card_files.judge(&rel, closed);
+            }
         }
         if cards_over > 0 {
             self.scan_partial = true;
@@ -2050,6 +2072,10 @@ impl CompactAgentReportsReader {
             boards,
         }
     }
+}
+
+fn is_open_card(row: &CompactSeenReport) -> bool {
+    row.card().is_some_and(|card| card.state == CardState::Open)
 }
 
 fn same_problems(
