@@ -854,10 +854,10 @@ export const tests = {
 				}, corner);
 				const facts = JSON.stringify(f);
 				await t.equal(`${tag}: nothing of the rail lies in the camera's corner`, f.onTheCamera.join(', '), '');
-				await t.check(`${tag}: the five pages and the four buttons fit without scrolling`, f.count === 9 && f.fits, facts);
+				await t.check(`${tag}: the five pages and every button fit without scrolling`, f.count === (['home', 'analytics'].includes(page) ? 9 : 8) && f.fits, facts);
 				await t.check(`${tag}: every control keeps 38 pt or more`, f.smallest >= 38, facts);
 				await t.check(`${tag}: the rail still uses its free end`, otherEnd(f), facts);
-				if (page === 'home') await t.crop(`rail-camera-${p.name}`, '.rail', `${tag}: the rail beside the camera's corner`);
+				if (['home', 'status'].includes(page)) await t.crop(`rail-camera-${p.name}-${page}`, '.rail', `${tag}: the rail beside the camera's corner`);
 			});
 		}
 	},

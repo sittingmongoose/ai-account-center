@@ -390,9 +390,10 @@ textarea.note::placeholder { color: var(--ink-4); }
   :root[data-chrome='rail'] .rail .icon-btn { width: 38px; height: 38px; }
 }
 @container rail (max-height: 450px) {
-  .rail .rail-tools { padding-top: 8px; }
-  .rail .rail-tools:has(.rail-fresh[data-state='off'] .rf-t) { width: 82px; flex-flow: row wrap; justify-content: center; gap: 2px; }
-  .rail .rail-tools:has(.rail-fresh[data-state='off'] .rf-t) .icon-btn { width: 40px; max-height: 40px; }
+  .rail .rail-tools { width: 82px; padding-top: 8px; flex-flow: row wrap; justify-content: center; gap: 4px 2px; }
+  .rail .rail-tools .icon-btn { width: 40px; }
+  .rail .rail-tools:has(.rail-fresh[data-state='off'] .rf-t) { gap: 2px; }
+  .rail .rail-tools:has(.rail-fresh[data-state='off'] .rf-t) .icon-btn { max-height: 40px; }
 }
 
 .band-head { background: var(--paper); border-bottom: 1px solid var(--rule); }

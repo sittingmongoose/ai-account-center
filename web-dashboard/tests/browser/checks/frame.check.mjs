@@ -125,9 +125,9 @@ export const tests = {
 
 	async 'frame: the rail follows the strip to either side, and the page clears the rounded corners'(t) {
 		const poses = [
-			{ name: 'folded on its side, strip on the left', width: 678, height: 466, safe: '0,0,34,84', side: 'left', reserve: 12 },
-			{ name: 'folded on its side, strip on the right', width: 678, height: 466, safe: '0,84,34,0', side: 'right', reserve: 12 },
-			{ name: 'folded upright', width: 466, height: 678, safe: '0,84,34,0', side: 'right', reserve: 252 },
+			{ name: 'folded on its side, strip on the left', width: 678, height: 466, safe: '0,0,34,84', side: 'left', reserve: 92, below: 'the camera' },
+			{ name: 'folded on its side, strip on the right', width: 678, height: 466, safe: '0,84,34,0', side: 'right', reserve: 12, below: 'the edge, with no status cluster in a sideways strip' },
+			{ name: 'folded upright', width: 466, height: 678, safe: '0,84,34,0', side: 'right', reserve: 252, below: 'the clock and the signal' },
 		];
 		for (const p of poses) {
 			await t.step(p.name, async () => {
@@ -137,7 +137,7 @@ export const tests = {
 				const s = await t.page.evaluate(railPose);
 				const label = p.name;
 				await t.check(`${label}: the rail, on the ${p.side}`, s.chrome === 'rail' && s.side === p.side, `${s.chrome} ${s.side}`);
-				await t.equal(`${label}: the rail starts ${p.reserve} px down (no status cluster in a sideways strip)`, s.reserve, p.reserve);
+				await t.equal(`${label}: the rail starts ${p.reserve} px down, below ${p.below}`, s.reserve, p.reserve);
 				const strip = p.side === 'left' ? [0, 84] : [s.w - 84, s.w];
 				await t.check(`${label}: the rail and every control in it sit in the strip`, s.rail.x >= strip[0] - 0.5 && s.rail.r <= strip[1] + 0.5 && s.controls.length >= 8 && s.controls.every((c) => c.x >= strip[0] - 0.5 && c.r <= strip[1] + 0.5),
 					`rail ${Math.round(s.rail.x)}-${Math.round(s.rail.r)}; controls ${s.controls.map((c) => `${Math.round(c.x)}-${Math.round(c.r)}`).join(' ')}`);
