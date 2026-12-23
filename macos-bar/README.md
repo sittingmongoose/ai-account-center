@@ -49,8 +49,8 @@ its threshold notch) was removed on 2026-11-14: the tray reads usage and opens C
   that sends only the app's pools reads Unavailable in all four columns, and Details says it does not report T3's
   quota.
 - **Antigravity columns.** When any canonical pool is reported, its four columns use Home's order and captions:
-  T3 Gemini 5hr, T3 Gemini wk, T3 Claude GPT 5hr, T3 Claude GPT wk. Extra T3 pools follow in reported order, up to five
-  compact columns total. A reading with only extra pools shows those pools alone. "Not reported" for an extra pool
+  T3 Gemini 5hr, T3 Gemini wk, T3 Claude GPT 5hr, T3 Claude GPT wk. Extra T3 pools follow in reported order.
+  A reading with only extra pools shows those pools alone. "Not reported" for an extra pool
   comes only from a live reading of T3's own service. Antigravity rows show no plan name, Google AI credits or
   Google Cloud project: the CLI usage reading does not report them, and an older dashboard's plan, credits and
   project keys are ignored. A missing canonical pool reads Unavailable. Details lists T3's windows
