@@ -16,7 +16,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 
-const KILL_GRACE_MS: u64 = 2_000;
+pub(crate) const KILL_GRACE_MS: u64 = 2_000;
 /// The relay interpreter (`PTY_PYTHON`).
 pub const PTY_PYTHON: &str = "/usr/bin/python3";
 
@@ -45,17 +45,21 @@ pub const PTY_RELAY_PROGRAM: &str = concat!(
     "    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 160, 0, 0))\n",
     "except Exception:\n",
     "    pass\n",
-    "def force(signum, frame):\n",
+    "def signal_child(signum):\n",
     "    try:\n",
-    "        os.killpg(pid, signal.SIGKILL)\n",
+    "        os.killpg(pid, signum)\n",
+    "    except ProcessLookupError:\n",
+    "        try:\n",
+    "            os.kill(pid, signum)\n",
+    "        except Exception:\n",
+    "            pass\n",
     "    except Exception:\n",
     "        pass\n",
+    "def force(signum, frame):\n",
+    "    signal_child(signal.SIGKILL)\n",
     "stopping = []\n",
     "def stop(signum, frame):\n",
-    "    try:\n",
-    "        os.killpg(pid, signal.SIGTERM)\n",
-    "    except Exception:\n",
-    "        pass\n",
+    "    signal_child(signal.SIGTERM)\n",
     "    if not stopping:\n",
     "        stopping.append(True)\n",
     "        signal.signal(signal.SIGALRM, force)\n",

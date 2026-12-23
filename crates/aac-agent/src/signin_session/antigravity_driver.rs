@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 
 const POLL_MS: u16 = 250;
 const STOP_GRACE_MS: u64 = 2_000;
-const KILL_GRACE_MS: u64 = 1_000;
+pub(crate) const KILL_GRACE_MS: u64 = 1_000;
 const MAX_BUFFER: usize = 524_288;
 
 /// Antigravity native PTY sign-in driver configuration.
