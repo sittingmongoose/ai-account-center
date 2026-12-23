@@ -753,11 +753,9 @@ mod tests {
             root.clone(),
             true,
         ));
-        let groups = crate::public_auth::native_owners::Groups::from_config(&json!({
-            "rustService": {"groups": {
-                "collection": true, "home": true, "lifecycle": false, "writes": false, "renewal": false
-            }}
-        }));
+        let mut groups = crate::public_auth::native_owners::Groups::default();
+        groups.collection = true;
+        groups.home = true;
         host.start_public(
             groups,
             crate::public_auth::HubCache::default(),
