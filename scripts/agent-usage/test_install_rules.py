@@ -17,7 +17,7 @@ WRITER = HERE / "aac-usage"
 PINNED = Path("/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/top26")
 LAYOUT_PATH = Path(os.environ.get("AAC_LAYOUT_JSON", PINNED / "layout.json"))
 CASES_PATH = Path(os.environ.get("AAC_LAYOUT_CASES", PINNED / "layout-cases.json"))
-SHARED_SHA = "f30116249b331ee7d7ac060df029704048b1d1ef9d38442e473ce57ca2a5b7e7"
+SHARED_SHA = "069219217385bce22e9e3a9e256e0a0ea08f145df66cea13ad44b94c566bda41"
 LAYOUT_SHA = "db791d4ac0a0c3dba6aad99dc09a39896294c7d846eb658d8103a80951fa5d9e"
 CASES_SHA = "7f9c88a2937ea44ed54aee8cbb149694c5d757c504d853e04e5fc2c6c237eb35"
 SLOT = "aac-usage rules"
@@ -313,6 +313,87 @@ class TestInstall(CliCase):
         out = self.cli(refuse=True)
         self.assertIn("error", out)
         self.assertTrue(lock.is_dir())
+
+    def test_lock_drafts_preserve_for_interruption_and_recovery(self):
+        def run_cli(home):
+            env = {"HOME": str(home), "USERPROFILE": str(home), "PATH": os.defpath,
+                   "TMPDIR": str(home), "LC_ALL": "C.UTF-8"}
+            return subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"],
+                                  env=env, capture_output=True, timeout=60)
+
+        for scenario in ("start_half", "done_half_pending",
+                         "done_cancelled_half_pending", "done_half_cancelled_record"):
+            with tempfile.TemporaryDirectory() as folder:
+                home = Path(folder).resolve()
+                claude = home / ".claude" / "CLAUDE.md"
+                claude.parent.mkdir(parents=True)
+                claude.write_bytes(b"Mine.\n")
+                proc = run_cli(home)
+                self.assertEqual(proc.returncode, 0, proc.stdout.decode() + proc.stderr.decode())
+                current = claude.read_bytes().decode()
+                lib = load_writer()
+                after = lib["rule_edit"](current, {SLOT: "new body"}, current)
+                payload = lib["rule_payload"]("install", [[str(claude), current, after]])
+                root = home / HISTORY
+                child = root / "00000000000000000002"
+                if scenario != "start_half":
+                    lib["rule_directory"](child)
+                    lib["rule_private_write"](child / "backup.json", payload)
+                    if scenario == "done_half_cancelled_record":
+                        lib["rule_private_write"](child / "cancelled", payload)
+                lock = root / "writing"
+                lib["rule_directory"](lock)
+                lib["rule_private_write"](lock / "writer-v1",
+                                          b"rule-guard-v1 " + b"a" * 64 + b"\n")
+                drafts = {}
+                if scenario == "start_half":
+                    lib["rule_directory"](lock / "start")
+                    drafts[Path("start/backup.json")] = payload[:len(payload) // 2]
+                elif scenario == "done_cancelled_half_pending":
+                    drafts[Path("done")] = payload[:len(payload) // 2]
+                    drafts[Path("cancelled")] = payload[:len(payload) // 2]
+                else:
+                    drafts[Path("done")] = payload[:len(payload) // 2]
+                for rel, data in drafts.items():
+                    lib["rule_private_write"](lock / rel, data)
+
+                proc = run_cli(home)
+                self.assertEqual(proc.returncode, 1, scenario + proc.stdout.decode())
+                self.assertIn("Another profile writer holds the lock", proc.stdout.decode(), scenario)
+                for rel, data in drafts.items():
+                    self.assertEqual((lock / rel).read_bytes(), data, scenario)
+
+                new_target = home / ".claude-t3" / "CLAUDE.md"
+                new_target.parent.mkdir()
+                new_target.write_bytes(b"# New\n")
+                proc = run_cli(home)
+                self.assertEqual(proc.returncode, 1, scenario + proc.stdout.decode())
+                self.assertEqual(new_target.read_bytes(), b"# New\n", scenario)
+                for rel, data in drafts.items():
+                    self.assertEqual((lock / rel).read_bytes(), data, scenario)
+                new_target.unlink()
+                new_target.parent.rmdir()
+
+                pin, pending = lib["rule_interruption"](home)
+                for rel, data in drafts.items():
+                    self.assertEqual((lock / rel).read_bytes(), data, scenario)
+                lib["rule_interruption"](home, pin)
+                self.assertFalse(lock.exists(), scenario)
+                archive = home / ".agent-rules-interruptions-v1" / pin
+                for rel, data in drafts.items():
+                    self.assertEqual((archive / rel).read_bytes(), data, scenario)
+                if pending:
+                    saved = lib["RuleHistory"](home, pending=True)
+                    lib["rule_recover"](saved, pending, lambda: None)
+                self.assertFalse((child / "done").exists(), scenario)
+                if scenario != "start_half":
+                    self.assertTrue((child / "cancelled").is_file(), scenario)
+                new_target.parent.mkdir()
+                new_target.write_bytes(b"# New\n")
+                proc = run_cli(home)
+                self.assertEqual(proc.returncode, 0, scenario + proc.stdout.decode() + proc.stderr.decode())
+                self.assertIn("updated", proc.stdout.decode(), scenario)
+                self.assertTrue(new_target.read_bytes().decode().startswith(OPENING), scenario)
 
     def test_gapped_unknown_and_inconsistent_history_refuse(self):
         claude = self.write(".claude/CLAUDE.md", b"# Mine\n")

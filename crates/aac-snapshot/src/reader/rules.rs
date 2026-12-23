@@ -4598,10 +4598,19 @@ finally:
     }
 
     #[cfg(unix)]
+    fn timed_python() -> std::process::Command {
+        if cfg!(target_os = "macos") {
+            std::process::Command::new("python3")
+        } else {
+            let mut command = std::process::Command::new("timeout");
+            command.arg("10").arg("python3");
+            command
+        }
+    }
+
+    #[cfg(unix)]
     fn python_install(home: &Path) -> std::process::Output {
-        std::process::Command::new("timeout")
-            .arg("10")
-            .arg("python3")
+        timed_python()
             .arg("-IB")
             .arg(python_writer())
             .arg("install-rules")
@@ -4613,9 +4622,7 @@ finally:
 
     #[cfg(unix)]
     fn python_probe(home: &Path) -> std::process::Output {
-        std::process::Command::new("timeout")
-            .arg("10")
-            .arg("python3")
+        timed_python()
             .arg("-IB")
             .arg("-c")
             .arg(PYTHON_PROBE)
@@ -4891,10 +4898,8 @@ except BaseException as error:
 
     #[cfg(unix)]
     fn python_guard_action(home: &Path, action: &str, digest: Option<&str>) -> (Value, String) {
-        let mut command = std::process::Command::new("timeout");
+        let mut command = timed_python();
         command
-            .arg("10")
-            .arg("python3")
             .arg("-IB")
             .arg("-c")
             .arg(PYTHON_GUARD_ACTION)

@@ -1328,7 +1328,7 @@ def rule_interruption_state(home, held, marker):
     lock = history.root / RULE_LAYOUT["lock"]
     seen = []
     names = {p.name for p in lock.iterdir()} - {"writer-v1"}
-    rule_require(len(names) <= 1 and names <= {"done", "cancelled", "start", "record"},
+    rule_require(names <= {"done", "cancelled"} or names in ({"start"}, {"record"}),
                  "Unknown files in writer directory")
     for name in sorted(names):
         path = lock / name
@@ -1341,7 +1341,6 @@ def rule_interruption_state(home, held, marker):
                 accepted.append({"backup.json", "done"})
             rule_require(files in accepted and history.pending is None, "Inconsistent staged backup")
         else:
-            rule_require(history.pending is not None, "Status file has no pending receipt")
             parts = [path]
         for p in parts:
             seen.append((str(p.relative_to(lock)), rule_private(p, False), rule_sha(rule_private_read(p))))
@@ -1414,7 +1413,7 @@ def rule_home_name(path):
     rule_require(path.is_absolute() and ".." not in path.parts, f"Use an absolute name at {path}")
     return physical / path.relative_to(declared) if path.is_relative_to(declared) else path
 
-RULE_SHARED_END = "top26-shared-f30116249b331ee7d7ac060df029704048b1d1ef9d38442e473ce57ca2a5b7e7-end"
+RULE_SHARED_END = "top26-shared-069219217385bce22e9e3a9e256e0a0ea08f145df66cea13ad44b94c566bda41-end"
 
 
 BEGIN = RULE_STARTS["aac-usage rules"]
