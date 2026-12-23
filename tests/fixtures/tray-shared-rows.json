@@ -1,0 +1,304 @@
+{
+  "antigravity": {
+    "live": {
+      "id": "antigravity:profile:alpha",
+      "provider": "antigravity",
+      "providerLabel": "Antigravity",
+      "label": "alpha@example.test",
+      "email": "alpha@example.test",
+      "platform": "ubuntu",
+      "source": "Antigravity saved login on Ubuntu",
+      "status": "ok",
+      "message": null,
+      "fetchedAt": "2026-11-02T00:00:00.000Z",
+      "sampledAt": "2026-11-02T00:00:00.000Z",
+      "isActive": false,
+      "windows": [
+        {
+          "key": "gemini-5h",
+          "label": "Gemini Models · 5-hour",
+          "usedPercent": 21,
+          "remainingPercent": 79,
+          "resetAt": null,
+          "windowMinutes": 300,
+          "used": null,
+          "limit": null,
+          "unit": null,
+          "kind": "rate_limit"
+        },
+        {
+          "key": "gemini-weekly",
+          "label": "Gemini Models · Weekly",
+          "usedPercent": 32,
+          "remainingPercent": 68,
+          "resetAt": null,
+          "windowMinutes": 10080,
+          "used": null,
+          "limit": null,
+          "unit": null,
+          "kind": "rate_limit"
+        }
+      ],
+      "capabilities": {
+        "codexProfile": null,
+        "claudeProfileId": null,
+        "claudePlatforms": [],
+        "antigravityProfileId": "alpha",
+        "antigravityHostIds": [
+          "ubuntu"
+        ]
+      },
+      "quotaMethod": "agy-usage"
+    },
+    "failed": {
+      "id": "antigravity:profile:alpha",
+      "provider": "antigravity",
+      "providerLabel": "Antigravity",
+      "label": "alpha@example.test",
+      "email": "alpha@example.test",
+      "platform": "ubuntu",
+      "source": "Antigravity saved login on Ubuntu",
+      "status": "unavailable",
+      "message": "Antigravity limits could not be read in time.",
+      "fetchedAt": null,
+      "sampledAt": null,
+      "isActive": false,
+      "windows": [],
+      "capabilities": {
+        "codexProfile": null,
+        "claudeProfileId": null,
+        "claudePlatforms": [],
+        "antigravityProfileId": "alpha",
+        "antigravityHostIds": [
+          "ubuntu"
+        ]
+      }
+    },
+    "noQuota": {
+      "id": "antigravity:profile:alpha",
+      "provider": "antigravity",
+      "providerLabel": "Antigravity",
+      "label": "alpha@example.test",
+      "email": "alpha@example.test",
+      "platform": "ubuntu",
+      "source": "Antigravity saved login on Ubuntu",
+      "status": "no_quota",
+      "message": null,
+      "fetchedAt": null,
+      "sampledAt": null,
+      "isActive": false,
+      "windows": [],
+      "capabilities": {
+        "codexProfile": null,
+        "claudeProfileId": null,
+        "claudePlatforms": [],
+        "antigravityProfileId": "alpha",
+        "antigravityHostIds": [
+          "ubuntu"
+        ]
+      }
+    }
+  },
+  "unlimited": {
+    "muse": {
+      "all": {
+        "id": "muse:shared:all",
+        "provider": "muse",
+        "providerLabel": "Muse Code",
+        "label": "Muse shared all",
+        "email": "muse@example.test",
+        "plan": "Muse Code",
+        "platform": "ubuntu",
+        "source": "Fixture reading",
+        "status": "ok",
+        "message": null,
+        "fetchedAt": "2026-11-02T00:00:00.000Z",
+        "sampledAt": "2026-11-02T00:00:00.000Z",
+        "isActive": false,
+        "windows": [
+          {
+            "key": "window",
+            "label": "5-hour usage",
+            "usedPercent": 7,
+            "remainingPercent": 93,
+            "resetAt": "2027-03-14T07:00:00.000Z",
+            "windowMinutes": 300,
+            "used": 7,
+            "limit": 100,
+            "unit": "weighted tokens",
+            "kind": "rate_limit",
+            "unlimited": true
+          },
+          {
+            "key": "weekly",
+            "label": "Weekly usage",
+            "usedPercent": 8,
+            "remainingPercent": 92,
+            "resetAt": "2027-03-14T07:00:00.000Z",
+            "windowMinutes": 10080,
+            "used": 8,
+            "limit": 100,
+            "unit": "weighted tokens",
+            "kind": "rate_limit",
+            "unlimited": true
+          }
+        ],
+        "capabilities": {
+          "codexProfile": null,
+          "claudeProfileId": null,
+          "claudePlatforms": []
+        }
+      },
+      "one": {
+        "id": "muse:shared:one",
+        "provider": "muse",
+        "providerLabel": "Muse Code",
+        "label": "Muse shared one",
+        "email": "muse@example.test",
+        "plan": "Muse Code",
+        "platform": "ubuntu",
+        "source": "Fixture reading",
+        "status": "ok",
+        "message": null,
+        "fetchedAt": "2026-11-02T00:00:00.000Z",
+        "sampledAt": "2026-11-02T00:00:00.000Z",
+        "isActive": false,
+        "windows": [
+          {
+            "key": "window",
+            "label": "5-hour usage",
+            "usedPercent": 7,
+            "remainingPercent": 93,
+            "resetAt": "2027-03-14T07:00:00.000Z",
+            "windowMinutes": 300,
+            "used": 7,
+            "limit": 100,
+            "unit": "weighted tokens",
+            "kind": "rate_limit",
+            "unlimited": true
+          },
+          {
+            "key": "weekly",
+            "label": "Weekly usage",
+            "usedPercent": 32,
+            "remainingPercent": 68,
+            "resetAt": "2027-03-14T07:00:00.000Z",
+            "windowMinutes": 10080,
+            "used": 32,
+            "limit": 100,
+            "unit": "weighted tokens",
+            "kind": "rate_limit",
+            "unlimited": false
+          }
+        ],
+        "capabilities": {
+          "codexProfile": null,
+          "claudeProfileId": null,
+          "claudePlatforms": []
+        }
+      }
+    },
+    "cursor": {
+      "all": {
+        "id": "cursor:shared:all",
+        "provider": "cursor",
+        "providerLabel": "Cursor",
+        "label": "Cursor shared all",
+        "email": "cursor@example.test",
+        "plan": "pro",
+        "platform": "ubuntu",
+        "source": "Fixture reading",
+        "status": "ok",
+        "message": null,
+        "fetchedAt": "2026-11-02T00:00:00.000Z",
+        "sampledAt": "2026-11-02T00:00:00.000Z",
+        "isActive": false,
+        "windows": [
+          {
+            "key": "plan-reported",
+            "label": "Included usage",
+            "usedPercent": 7,
+            "remainingPercent": 93,
+            "resetAt": "2027-03-14T07:00:00.000Z",
+            "windowMinutes": null,
+            "used": null,
+            "limit": null,
+            "unit": null,
+            "kind": "rate_limit",
+            "unlimited": true,
+            "enabled": true
+          },
+          {
+            "key": "autoPercentUsed",
+            "label": "Cursor models",
+            "usedPercent": 8,
+            "remainingPercent": 92,
+            "resetAt": "2027-03-14T07:00:00.000Z",
+            "windowMinutes": null,
+            "used": null,
+            "limit": null,
+            "unit": null,
+            "kind": "rate_limit",
+            "unlimited": true,
+            "enabled": true
+          }
+        ],
+        "capabilities": {
+          "codexProfile": null,
+          "claudeProfileId": null,
+          "claudePlatforms": []
+        }
+      },
+      "one": {
+        "id": "cursor:shared:one",
+        "provider": "cursor",
+        "providerLabel": "Cursor",
+        "label": "Cursor shared one",
+        "email": "cursor@example.test",
+        "plan": "pro",
+        "platform": "ubuntu",
+        "source": "Fixture reading",
+        "status": "ok",
+        "message": null,
+        "fetchedAt": "2026-11-02T00:00:00.000Z",
+        "sampledAt": "2026-11-02T00:00:00.000Z",
+        "isActive": false,
+        "windows": [
+          {
+            "key": "plan-reported",
+            "label": "Included usage",
+            "usedPercent": 7,
+            "remainingPercent": 93,
+            "resetAt": "2027-03-14T07:00:00.000Z",
+            "windowMinutes": null,
+            "used": null,
+            "limit": null,
+            "unit": null,
+            "kind": "rate_limit",
+            "unlimited": true,
+            "enabled": true
+          },
+          {
+            "key": "autoPercentUsed",
+            "label": "Cursor models",
+            "usedPercent": 32,
+            "remainingPercent": 68,
+            "resetAt": "2027-03-14T07:00:00.000Z",
+            "windowMinutes": null,
+            "used": null,
+            "limit": null,
+            "unit": null,
+            "kind": "rate_limit",
+            "unlimited": false,
+            "enabled": true
+          }
+        ],
+        "capabilities": {
+          "codexProfile": null,
+          "claudeProfileId": null,
+          "claudePlatforms": []
+        }
+      }
+    }
+  }
+}

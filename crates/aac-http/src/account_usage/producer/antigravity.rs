@@ -406,6 +406,8 @@ mod tests {
             "email": EMAIL, "subject": SUBJECT,
             "verifiedAt": "2026-12-01T00:00:00.000Z", "source": "provider-userinfo"
         });
+        let credential = b"shared fixture credential";
+        let fingerprint = aac_core::sha256_hex(credential);
         let file = profiles.join("registry-000000000001.json");
         std::fs::write(
             &file,
@@ -415,7 +417,7 @@ mod tests {
                     "id": PROFILE, "email": EMAIL,
                     "identityKey": identity_key(EMAIL, SUBJECT),
                     "credential": {
-                        "fingerprint": "f".repeat(64), "format": "antigravity-oauth",
+                        "fingerprint": fingerprint, "format": "antigravity-oauth",
                         "identity": identity, "savedAt": "2026-12-01T00:00:00.000Z"
                     }
                 }]
@@ -424,7 +426,74 @@ mod tests {
         )
         .expect("test fixture");
         private(&file, 0o600);
+        let instances = root.join("antigravity-instances");
+        let account = instances.join(PROFILE);
+        let platform = account.join("ubuntu");
+        std::fs::create_dir_all(&platform).expect("test fixture");
+        private(&instances, 0o700);
+        private(&account, 0o700);
+        private(&platform, 0o700);
+        let credential_file = platform.join(format!("credential-{fingerprint}.bin"));
+        std::fs::write(&credential_file, credential).expect("test fixture");
+        private(&credential_file, 0o600);
         (dir, root)
+    }
+
+    async fn produced_shared_row(reply: Value) -> Value {
+        use crate::antigravity_quota::{Cooldowns, QuotaService, Read};
+        let (_dir, root) = fixture_root();
+        let state = crate::antigravity_runtime::read_state(&root).expect("registry");
+        let record = &state.profiles[0];
+        let id = format!("antigravity:profile:{}", record.id);
+        let ask = crate::antigravity_agy::ProfileAsk {
+            profile_id: &record.id,
+            email: &record.email,
+            identity_key: &record.identity_key,
+            credential_revision: &record.credential.fingerprint,
+        };
+        let now = crate::antigravity_runtime::js_date("2026-11-02T00:00:00.000Z").expect("now");
+        let mut service = QuotaService::default();
+        let mut cooldowns = Cooldowns::default();
+        let mut worker = |_: &str| -> Option<Value> {
+            Some(crate::antigravity_agy::snapshot(&ask, Some(&reply), now))
+        };
+        let read = Read {
+            ccs: &root,
+            state: &state,
+            live: None,
+            now,
+        };
+        let row = service
+            .get_accounts(&read, &mut worker, &mut cooldowns, false)
+            .into_iter()
+            .find(|row| row["id"] == id)
+            .expect("row");
+        Computers::new(&root, down()).shown(row).await
+    }
+
+    #[tokio::test]
+    async fn shared_surface_fixture_matches_producer_rows() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../../../tests/fixtures/tray-shared-rows.json"
+        ))
+        .expect("shared fixture");
+        let live = produced_shared_row(json!({
+            "status": "ok",
+            "windows": [
+                {"key":"gemini-5h","label":"Gemini Models · 5-hour","usedPercent":21,"windowMinutes":300,"kind":"rate_limit"},
+                {"key":"gemini-weekly","label":"Gemini Models · Weekly","usedPercent":32,"windowMinutes":10080,"kind":"rate_limit"}
+            ]
+        })).await;
+        let failed = produced_shared_row(json!({
+            "status": "unavailable",
+            "reason": "Antigravity limits could not be read in time."
+        }))
+        .await;
+        let no_quota = produced_shared_row(json!({"status": "no_quota_plan"})).await;
+        assert_eq!(
+            fixture["antigravity"],
+            json!({"live": live, "failed": failed, "noQuota": no_quota})
+        );
     }
 
     fn quota_row(status: &str, sampled_at: Option<&str>, used: f64) -> Value {

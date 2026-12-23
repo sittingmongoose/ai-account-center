@@ -856,21 +856,21 @@ fn antigravity_section(
         .iter()
         .flatten()
         .any(|w| w.key().is_some_and(windows::antigravity_canonical));
-    let failed_marked_without_meters = meters.iter().flatten().next().is_none()
+    let failed_without_meters = meters.iter().flatten().next().is_none()
         && accounts.iter().copied().any(|account| {
-            antigravity::uses_agy(account)
-                && (is_str(account.get("status"), "error")
-                    || is_str(account.get("status"), "unavailable"))
+            (is_str(account.get("status"), "error") || is_str(account.get("status"), "unavailable"))
+                && account
+                    .get("windows")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty)
         });
     let mut columns = Vec::new();
-    if agy {
+    if agy || failed_without_meters {
         columns.extend(
             antigravity::AGY_COLUMNS
                 .into_iter()
                 .filter(|(key, _, _)| {
-                    canonical
-                        || failed_marked_without_meters
-                        || marked.iter().any(|(k, _)| k == key)
+                    canonical || failed_without_meters || marked.iter().any(|(k, _)| k == key)
                 })
                 .map(|(key, label, short_label)| ColumnView {
                     key: key.into(),
@@ -1158,7 +1158,8 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
             packs_note,
             note: if !message.is_empty() {
                 message.into()
-            } else if meters.is_empty() {
+            } else if meters.is_empty() && !amounts.iter().any(|amount| amount.value == "Unlimited")
+            {
                 "Usage unavailable".into()
             } else {
                 String::new()

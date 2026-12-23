@@ -591,89 +591,189 @@ fn a_reading_from_a_t3_sign_in_on_another_computer_fills_its_home_row() -> Resul
     Ok(())
 }
 
+const SHARED_ROWS: &str = include_str!("../../../tests/fixtures/tray-shared-rows.json");
+
+fn shared_rows() -> Result<Value, String> {
+    serde_json::from_str(SHARED_ROWS).map_err(|error| error.to_string())
+}
+
+fn shared_home(accounts: Vec<Value>) -> Result<Value, String> {
+    let case = case("antigravity-plan#9");
+    let mut dashboard = case["dashboard"].clone();
+    dashboard["accounts"] = Value::Array(accounts);
+    let view = build_case(&case, dashboard)?;
+    serde_json::to_value(view).map_err(|error| error.to_string())
+}
+
+fn antigravity_section(view: &Value) -> Result<&Value, String> {
+    view["sections"]
+        .as_array()
+        .ok_or("sections")?
+        .iter()
+        .find(|section| section["id"] == "antigravity")
+        .ok_or_else(|| "the antigravity section".to_string())
+}
+
+fn row_by_id<'a>(section: &'a Value, id: &str) -> Result<&'a Value, String> {
+    section["rows"]
+        .as_array()
+        .ok_or("rows")?
+        .iter()
+        .find(|row| row["id"] == id)
+        .ok_or_else(|| format!("row {id}"))
+}
+
 #[test]
-fn a_lone_failed_marked_row_keeps_canonical_columns_unavailable() -> Result<(), String> {
-    let section = agy_home_accounts(json!([{
-        "id": "marked-failed", "provider": "antigravity", "status": "error",
-        "quotaMethod": "agy-usage", "windows": []
-    }]))?;
+fn shared_producer_antigravity_rows_follow_the_status_rule() -> Result<(), String> {
+    let shared = shared_rows()?;
+    let agy = &shared["antigravity"];
+    let failed_row = agy["failed"].clone();
+    let no_quota_row = agy["noQuota"].clone();
+    let live_row = agy["live"].clone();
+    assert!(failed_row.get("quotaMethod").is_none(), "{failed_row}");
+    assert!(no_quota_row.get("quotaMethod").is_none(), "{no_quota_row}");
+    assert_eq!(failed_row["status"], "unavailable");
+    assert_eq!(no_quota_row["status"], "no_quota");
+
+    let failed = shared_home(vec![failed_row.clone()])?;
+    let failed_section = antigravity_section(&failed)?;
+    let columns = failed_section["columns"].as_array().ok_or("columns")?;
     assert_eq!(
-        section
-            .columns
+        columns
             .iter()
-            .map(|column| (column.key.as_str(), column.short_label.as_str()))
+            .map(|column| column["key"].as_str().unwrap_or(""))
             .collect::<Vec<_>>(),
-        [
-            ("gemini-5h", "Gemini 5hr"),
-            ("gemini-weekly", "Gemini wk"),
-            ("3p-5h", "Claude GPT 5hr"),
-            ("3p-weekly", "Claude GPT wk"),
-        ]
+        ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
     );
-    assert_eq!(section.rows[0].cells.len(), 4);
-    for cell in &section.rows[0].cells {
-        assert_eq!(cell.na_text, "Unavailable", "{cell:?}");
-        assert!(!cell.has_value, "{cell:?}");
-        assert_eq!(cell.value_text, "", "{cell:?}");
+    let failed_row_view = row_by_id(failed_section, failed_row["id"].as_str().ok_or("id")?)?;
+    let cells = failed_row_view["cells"].as_array().ok_or("cells")?;
+    assert_eq!(cells.len(), 4);
+    for cell in cells {
+        assert_eq!(cell["naText"], "Unavailable", "{cell}");
+        assert_eq!(cell["hasValue"], false, "{cell}");
+        assert_eq!(cell["valueText"], "", "{cell}");
+    }
+    assert_eq!(failed_row_view["status"], "Unavailable");
+
+    let no_quota = shared_home(vec![no_quota_row.clone()])?;
+    let no_quota_section = antigravity_section(&no_quota)?;
+    assert_eq!(
+        no_quota_section["columns"]
+            .as_array()
+            .ok_or("columns")?
+            .len(),
+        0
+    );
+    let no_quota_row_view = row_by_id(no_quota_section, no_quota_row["id"].as_str().ok_or("id")?)?;
+    assert_eq!(no_quota_row_view["status"], "No quota");
+    assert_eq!(
+        no_quota_row_view["cells"].as_array().ok_or("cells")?.len(),
+        0
+    );
+
+    let mut failed_beside_row = failed_row.clone();
+    failed_beside_row["id"] = json!("antigravity:profile:beta");
+    failed_beside_row["label"] = json!("beta@example.test");
+    failed_beside_row["email"] = json!("beta@example.test");
+    let live_failed = shared_home(vec![live_row.clone(), failed_beside_row.clone()])?;
+    let live_failed_section = antigravity_section(&live_failed)?;
+    assert_eq!(
+        live_failed_section["columns"]
+            .as_array()
+            .ok_or("columns")?
+            .iter()
+            .map(|column| column["key"].as_str().unwrap_or(""))
+            .collect::<Vec<_>>(),
+        ["gemini-5h", "gemini-weekly"]
+    );
+    let live = row_by_id(live_failed_section, live_row["id"].as_str().ok_or("id")?)?;
+    assert_eq!(live["cells"][0]["valueText"], "21");
+    assert_eq!(live["cells"][1]["valueText"], "32");
+    let failed_beside = row_by_id(
+        live_failed_section,
+        failed_beside_row["id"].as_str().ok_or("id")?,
+    )?;
+    assert_eq!(failed_beside["cells"].as_array().ok_or("cells")?.len(), 2);
+    for cell in failed_beside["cells"].as_array().ok_or("cells")? {
+        assert_eq!(cell["naText"], "Unavailable", "{cell}");
+        assert_eq!(cell["hasValue"], false, "{cell}");
+    }
+
+    let mut no_quota_beside_row = no_quota_row.clone();
+    no_quota_beside_row["id"] = json!("antigravity:profile:gamma");
+    no_quota_beside_row["label"] = json!("gamma@example.test");
+    no_quota_beside_row["email"] = json!("gamma@example.test");
+    let live_no_quota = shared_home(vec![live_row, no_quota_beside_row.clone()])?;
+    let live_no_quota_section = antigravity_section(&live_no_quota)?;
+    assert_eq!(
+        live_no_quota_section["columns"]
+            .as_array()
+            .ok_or("columns")?
+            .iter()
+            .map(|column| column["key"].as_str().unwrap_or(""))
+            .collect::<Vec<_>>(),
+        ["gemini-5h", "gemini-weekly"]
+    );
+    let none_beside = row_by_id(
+        live_no_quota_section,
+        no_quota_beside_row["id"].as_str().ok_or("id")?,
+    )?;
+    let none_cells = none_beside["cells"].as_array().ok_or("cells")?;
+    assert_eq!(none_cells.len(), 2);
+    for cell in none_cells {
+        assert_eq!(cell["key"], "", "{cell}");
+        assert_eq!(cell["naText"], "", "{cell}");
+        assert_eq!(cell["hasValue"], false, "{cell}");
     }
     Ok(())
 }
 
 #[test]
-fn lone_healthy_or_no_quota_marked_rows_keep_no_columns() -> Result<(), String> {
-    for status in ["ok", "cached", "no_quota", "needs_sign_in"] {
-        let section = agy_home_accounts(json!([{
-            "id": "marked-empty", "provider": "antigravity", "status": status,
-            "quotaMethod": "agy-usage", "windows": []
-        }]))?;
-        assert!(
-            section.columns.is_empty(),
-            "status {status} must not invent columns"
+fn shared_muse_and_cursor_unlimited_windows_are_amounts() -> Result<(), String> {
+    let shared = shared_rows()?;
+    for provider in ["muse", "cursor"] {
+        let all_row = shared["unlimited"][provider]["all"].clone();
+        let one_row = shared["unlimited"][provider]["one"].clone();
+        let all = shared_home(vec![all_row])?;
+        let all_card = all["cards"]
+            .as_array()
+            .ok_or("cards")?
+            .iter()
+            .find(|card| card["provider"] == provider)
+            .ok_or_else(|| format!("{provider} all card"))?;
+        assert_eq!(all_card["meters"].as_array().ok_or("meters")?.len(), 0);
+        assert_eq!(all_card["note"], "");
+        let all_amounts = all_card["amounts"].as_array().ok_or("amounts")?;
+        assert_eq!(
+            all_amounts
+                .iter()
+                .map(|amount| amount["value"].as_str().unwrap_or(""))
+                .collect::<Vec<_>>(),
+            ["Unlimited", "Unlimited"],
+            "{all_card}"
         );
-        assert_eq!(section.rows.len(), 1);
-    }
-    Ok(())
-}
 
-#[test]
-fn a_no_quota_marked_row_stays_blank_beside_a_live_row() -> Result<(), String> {
-    let section = agy_home_accounts(json!([
-        {
-            "id": "live", "provider": "antigravity", "status": "ok",
-            "quotaMethod": "agy-usage", "windows": [{
-                "key": "gemini-5h", "label": "Gemini Models · 5-hour",
-                "usedPercent": 21, "windowMinutes": 300
-            }]
-        },
-        {
-            "id": "no-quota", "provider": "antigravity", "status": "no_quota",
-            "quotaMethod": "agy-usage", "windows": []
-        }
-    ]))?;
-    assert_eq!(
-        section
-            .columns
+        let one = shared_home(vec![one_row])?;
+        let one_card = one["cards"]
+            .as_array()
+            .ok_or("cards")?
             .iter()
-            .map(|column| column.key.as_str())
-            .collect::<Vec<_>>(),
-        ["gemini-5h"]
-    );
-    let live = section
-        .rows
-        .iter()
-        .find(|row| row.id == "live")
-        .ok_or("live row")?;
-    assert_eq!(live.cells[0].value_text, "21");
-    let none = section
-        .rows
-        .iter()
-        .find(|row| row.id == "no-quota")
-        .ok_or("no-quota row")?;
-    assert_eq!(none.cells.len(), 1);
-    let cell = &none.cells[0];
-    assert!(cell.key.is_empty(), "{cell:?}");
-    assert_eq!(cell.na_text, "", "{cell:?}");
-    assert!(!cell.has_value, "{cell:?}");
+            .find(|card| card["provider"] == provider)
+            .ok_or_else(|| format!("{provider} one card"))?;
+        let meters = one_card["meters"].as_array().ok_or("meters")?;
+        assert_eq!(meters.len(), 1, "{one_card}");
+        assert_eq!(meters[0]["valueText"], "32", "{one_card}");
+        let amounts = one_card["amounts"].as_array().ok_or("amounts")?;
+        assert_eq!(
+            amounts
+                .iter()
+                .map(|amount| amount["value"].as_str().unwrap_or(""))
+                .collect::<Vec<_>>(),
+            ["Unlimited"],
+            "{one_card}"
+        );
+        assert_eq!(one_card["note"], "");
+    }
     Ok(())
 }
 

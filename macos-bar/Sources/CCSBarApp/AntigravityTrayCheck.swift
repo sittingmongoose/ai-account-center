@@ -6,6 +6,9 @@ import CCSBarCore
 enum AntigravityTrayCheck {
   static let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .deletingLastPathComponent().appendingPathComponent("Tests/Fixtures/antigravity-cli-services.json")
+  static let sharedFixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .appendingPathComponent("tests/fixtures/tray-shared-rows.json")
   static let appNumbers = ["11.11", "0.09", "22.22", "37.83", "44.44", "55.55", "66.66", "77.77", "88.88", "99.99",
     "51.51", "61.61", "71.71", "81.81", "91.91"]
 
@@ -29,6 +32,17 @@ enum AntigravityTrayCheck {
   }
 
   static func count(_ text: String, _ word: String) -> Int { text.components(separatedBy: word).count - 1 }
+
+  private static func sharedRows() throws -> [String: Any] {
+    try JSONSerialization.jsonObject(with: Data(contentsOf: sharedFixture)) as! [String: Any]
+  }
+
+  private static func sharedDashboard(_ rows: [[String: Any]]) throws -> AccountDashboard {
+    let object: [String: Any] = [
+      "schemaVersion": 1, "updatedAt": "2026-12-01T12:00:00.000Z", "accounts": rows,
+    ]
+    return try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
+  }
 
   private static func extraPools() throws -> AccountDashboard {
     func quota(_ key: String, _ label: String, _ percent: Double?) -> [String: Any] {
@@ -241,6 +255,55 @@ enum AntigravityTrayCheck {
     check(count(noQuotaPanel, "Unavailable") == 0 && count(noQuotaPanel, "No quota") >= 1
       && ["21%", "32%", "43%", "54%"].allSatisfy(noQuotaPanel.contains),
       "a no-quota marked row leaves its cells blank beside a live agy row (read \(noQuotaPanel))")
+    let shared = try sharedRows()
+    let sharedAgy = shared["antigravity"] as! [String: Any]
+    let sharedFailed = try sharedDashboard([sharedAgy["failed"] as! [String: Any]])
+    let sharedFailedPanel = try panelText(sharedFailed)
+    check(TrayColumns.antigravity(sharedFailed.accounts).map(\.key)
+      == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+      && count(sharedFailedPanel, "Unavailable") >= 4 && !sharedFailedPanel.contains("T3"),
+      "the producer's first failed row without the agy mark shows four canonical Unavailable cells (read \(sharedFailedPanel))")
+    let sharedNoQuota = try sharedDashboard([sharedAgy["noQuota"] as! [String: Any]])
+    let sharedNoQuotaPanel = try panelText(sharedNoQuota)
+    check(TrayColumns.antigravity(sharedNoQuota.accounts).isEmpty
+      && sharedNoQuotaPanel.contains("No quota") && !sharedNoQuotaPanel.contains("T3")
+      && !sharedNoQuotaPanel.contains("Unavailable"),
+      "the producer's no-quota row without the agy mark shows no columns and no T3 headings (read \(sharedNoQuotaPanel))")
+    let sharedLive = sharedAgy["live"] as! [String: Any]
+    var sharedFailedBeside = sharedAgy["failed"] as! [String: Any]
+    sharedFailedBeside["id"] = "antigravity:profile:beta"
+    sharedFailedBeside["label"] = "beta@example.test"
+    sharedFailedBeside["email"] = "beta@example.test"
+    let sharedLiveFailed = try sharedDashboard([sharedLive, sharedFailedBeside])
+    let sharedLiveFailedPanel = try panelText(sharedLiveFailed)
+    check(TrayColumns.antigravity(sharedLiveFailed.accounts).map(\.key) == ["gemini-5h", "gemini-weekly"]
+      && count(sharedLiveFailedPanel, "Unavailable") >= 2
+      && sharedLiveFailedPanel.contains("21%") && sharedLiveFailedPanel.contains("32%"),
+      "the producer's failed row beside a live row keeps the live columns and Unavailable cells (read \(sharedLiveFailedPanel))")
+    var sharedNoQuotaBeside = sharedAgy["noQuota"] as! [String: Any]
+    sharedNoQuotaBeside["id"] = "antigravity:profile:gamma"
+    sharedNoQuotaBeside["label"] = "gamma@example.test"
+    sharedNoQuotaBeside["email"] = "gamma@example.test"
+    let sharedLiveNoQuota = try sharedDashboard([sharedLive, sharedNoQuotaBeside])
+    let sharedLiveNoQuotaPanel = try panelText(sharedLiveNoQuota)
+    check(TrayColumns.antigravity(sharedLiveNoQuota.accounts).map(\.key) == ["gemini-5h", "gemini-weekly"]
+      && sharedLiveNoQuotaPanel.contains("No quota")
+      && !sharedLiveNoQuotaPanel.contains("Unavailable")
+      && sharedLiveNoQuotaPanel.contains("21%") && sharedLiveNoQuotaPanel.contains("32%"),
+      "the producer's no-quota row beside a live row leaves its cells blank (read \(sharedLiveNoQuotaPanel))")
+    let sharedUnlimited = shared["unlimited"] as! [String: Any]
+    for provider in ["muse", "cursor"] {
+      let rows = sharedUnlimited[provider] as! [String: Any]
+      let all = try sharedDashboard([rows["all"] as! [String: Any]])
+      let allPanel = try panelText(all)
+      check(count(allPanel, "Unlimited") >= 2 && !allPanel.lowercased().contains("usage unavailable"),
+        "\(provider) all-unlimited collapsed row reads Unlimited (read \(allPanel))")
+      let one = try sharedDashboard([rows["one"] as! [String: Any]])
+      let onePanel = try panelText(one)
+      check(count(onePanel, "Unlimited") >= 1 && onePanel.contains("32%")
+        && !onePanel.lowercased().contains("usage unavailable"),
+        "\(provider) one-of-two unlimited collapsed row keeps Unlimited beside 32% (read \(onePanel))")
+    }
     let failedMixedSample = try markedWithStatus("error")
     let failedAccount = failedMixedSample.accounts[1]
     check(TrayColumns.antigravity([failedAccount]).map(\.key) == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]

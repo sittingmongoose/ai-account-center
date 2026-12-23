@@ -27,6 +27,11 @@ extension AccountQuotaWindow {
       && unlimited != true
   }
 
+  public var isUnlimitedRate: Bool {
+    key != "session_reset_allowance" && !["balance", "extra_usage", "spend"].contains(kind ?? "rate_limit")
+      && unlimited == true
+  }
+
   public var isFable: Bool { key == "seven_day_fable" }
 
   public var isApiCredits: Bool { key == "api_credits" }
@@ -144,7 +149,7 @@ extension AccountQuotaWindow {
 
 public enum TrayReset {
   public static func pending(_ window: AccountQuotaWindow, accountSampledAt: String?, now: Date = TrayFormat.now) -> Date? {
-    guard window.key != "session_reset_allowance", window.isMeter, window.unlimited != true, window.enabled != false,
+    guard window.key != "session_reset_allowance", window.isMeter, window.enabled != false,
       let reset = AccountFormatting.date(window.resetAt) else { return nil }
     if window.resetPassed == true { return reset }
     guard reset <= now else { return nil }
@@ -253,6 +258,10 @@ extension DashboardAccount {
 
   public var glanceMeters: [AccountQuotaWindow] { Array(meterWindows.prefix(3)) }
 
+  public var glanceWindows: [AccountQuotaWindow] {
+    Array(visibleWindows.filter { $0.isMeter || $0.isUnlimitedRate }.prefix(3))
+  }
+
   public var creditPacks: [AccountQuotaWindow] { visibleWindows.filter { $0.key.hasPrefix("addon-pack-") } }
 }
 
@@ -284,6 +293,14 @@ public enum TrayColumns {
   }
 
   public static func antigravityProjection(_ accounts: [DashboardAccount]) -> [AntigravityColumn] {
+    let accounts = accounts.filter { $0.status != "no_quota" }
+    guard !accounts.isEmpty else { return [] }
+    let meters = accounts.flatMap(\.meterWindows)
+    if meters.isEmpty && accounts.contains(where: {
+      ($0.status == "error" || $0.status == "unavailable") && $0.windows.isEmpty
+    }) {
+      return agyKeys.map { AntigravityColumn(key: $0, label: antigravityLabel($0), legacyEligible: true) }
+    }
     let legacy = accounts.filter { !$0.usesAgyQuota }
     let legacyColumns = antigravityColumns(legacy, agy: false, legacyKeys: [])
     guard accounts.contains(where: \.usesAgyQuota) else { return legacyColumns }

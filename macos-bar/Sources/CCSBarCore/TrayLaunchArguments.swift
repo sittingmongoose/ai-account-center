@@ -29,7 +29,20 @@ public enum TrayCommandLine {
     "--dark", "--light", "--settings", "--plain", "--connect", "--reduce-transparency", "--increase-contrast",
   ]
 
-  public static func parse(_ arguments: [String]) -> Result<TrayLaunch, TrayLaunchError> {
+  public static func parse(_ rawArguments: [String]) -> Result<TrayLaunch, TrayLaunchError> {
+    var arguments: [String] = []
+    var index = 0
+    while index < rawArguments.count {
+      let argument = rawArguments[index]
+      if argument.hasPrefix("-Apple") || argument.hasPrefix("-NS") {
+        if index + 1 < rawArguments.count, !rawArguments[index + 1].hasPrefix("-") {
+          index += 2
+          continue
+        }
+      }
+      arguments.append(argument)
+      index += 1
+    }
     guard let command = arguments.first else { return .success(.gui) }
     func extra(_ index: Int) -> Result<TrayLaunch, TrayLaunchError> {
       let argument = arguments[index]

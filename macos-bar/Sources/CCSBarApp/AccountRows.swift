@@ -336,7 +336,8 @@ struct SectionHeader: View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Text(ProviderMark.name(layout.provider)).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.label)
       Text("\(accounts.count)").font(.system(size: 12)).monospacedDigit().foregroundStyle(palette.label2)
-      if layout.provider == "antigravity" && !accounts.contains(where: \.usesAgyQuota) {
+      if layout.provider == "antigravity" && !accounts.contains(where: \.usesAgyQuota)
+        && layout.columns.contains(where: { TrayColumns.antigravityKeys.contains($0.key) }) {
         Text(long ? "In T3 (Antigravity CLI)" : "In T3 (CLI)").font(.system(size: 12)).foregroundStyle(palette.label2)
       }
     }.lineLimit(1)

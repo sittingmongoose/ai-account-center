@@ -1292,7 +1292,7 @@ private func checkAntigravityColumns() throws {
     window("gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 32, "windowMinutes": 10080]),
   ], status: "ok", quotaMethod: "agy-usage")
   try expect(unlimitedPool.visibleWindows.contains { $0.key == "gemini-5h" }
-    && !unlimitedPool.visibleWindows.contains { $0.isMeter }
+    && !unlimitedPool.visibleWindows.contains { $0.key == "gemini-5h" && $0.isMeter }
     && TrayColumns.antigravity([unlimitedPool]).map(\.key) == ["gemini-weekly"]
     && unlimitedPool.fiveHourWindow == nil && unlimitedPool.glanceMeters.map(\.key) == ["gemini-weekly"],
     "An unlimited pool is an amount, not a tray column or meter")
@@ -1310,6 +1310,56 @@ private func checkAntigravityColumns() throws {
       == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
     && failedMarked.antigravityMissingCell("gemini-5h") == .unavailable,
     "A no-quota row is blank with no invented columns; a lone failed marked row keeps Unavailable columns")
+}
+
+private func sharedTrayFixture() throws -> [String: Any] {
+  let root = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  let url = root.appendingPathComponent("tests/fixtures/tray-shared-rows.json")
+  return try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
+}
+
+private func decodeSharedAccount(_ value: Any) throws -> DashboardAccount {
+  try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: value))
+}
+
+private func checkSharedTrayRows() throws {
+  let shared = try sharedTrayFixture()
+  let antigravity = shared["antigravity"] as! [String: Any]
+  let failed = try decodeSharedAccount(antigravity["failed"]!)
+  let noQuota = try decodeSharedAccount(antigravity["noQuota"]!)
+  let live = try decodeSharedAccount(antigravity["live"]!)
+  let unlimited = shared["unlimited"] as! [String: Any]
+
+  let canonical = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+  try expect(!failed.usesAgyQuota && failed.status != "ok"
+    && TrayColumns.antigravity([failed]).map(\.key) == canonical
+    && canonical.allSatisfy { failed.antigravityMissingCell($0) == .unavailable },
+    "A failed first Antigravity read without the agy mark keeps the four canonical Unavailable columns")
+  try expect(!noQuota.usesAgyQuota && noQuota.status == "no_quota"
+    && TrayColumns.antigravity([noQuota]).isEmpty
+    && canonical.allSatisfy { noQuota.antigravityMissingCell($0) == .blank }
+    && TrayFormat.statusWord("no_quota") == "No quota",
+    "A no-quota Antigravity row without the agy mark invents no columns and says No quota")
+  let liveKeys = live.windows.filter(\.isMeter).map(\.key)
+  try expect(live.usesAgyQuota && liveKeys == ["gemini-5h", "gemini-weekly"]
+    && TrayColumns.antigravity([live, failed]).map(\.key) == liveKeys
+    && failed.antigravityMissingCell("gemini-5h") == .unavailable
+    && TrayColumns.antigravity([live, noQuota]).map(\.key) == liveKeys
+    && noQuota.antigravityMissingCell("gemini-5h") == .blank,
+    "Beside a live Antigravity row, a failed row is Unavailable and a no-quota row stays blank without adding columns")
+
+  for provider in ["muse", "cursor"] {
+    let rows = unlimited[provider] as! [String: Any]
+    let all = try decodeSharedAccount(rows["all"]!)
+    let one = try decodeSharedAccount(rows["one"]!)
+    try expect(all.glanceMeters.isEmpty && all.glanceWindows.count == 2
+      && all.glanceWindows.allSatisfy { $0.unlimited == true && !$0.isMeter }
+      && one.glanceMeters.count == 1 && one.glanceWindows.count == 2
+      && one.glanceWindows[0].unlimited == true && !one.glanceWindows[0].isMeter
+      && one.glanceWindows[1].unlimited == false && one.glanceWindows[1].meterUsedPercent == 32,
+      "\(provider): unlimited windows are amounts in the collapsed row, never meters; limited neighbours stay meters")
+  }
 }
 
 
@@ -3599,6 +3649,9 @@ private func checkTrayCommandLine() throws {
      .renderPreview("fixture.json", "panel.png", ["--dark", "--settings", "--plain", "--connect",
       "--width=760", "--details=alpha", "--signin=first-run", "--hover=alpha", "--reduce-transparency",
       "--increase-contrast"])),
+    (["-AppleLanguages", "(de)"], .gui),
+    (["-NSDocumentRevisionsDebugMode", "YES", "--check-signin"], .checkSignIn),
+    (["--check-signin", "-AppleLanguages", "(de)"], .checkSignIn),
     (["--e2e", "http://127.0.0.1:3901"], .e2e(["http://127.0.0.1:3901"])),
     (["--e2e", "http://127.0.0.1:3901", "main"], .e2e(["http://127.0.0.1:3901", "main"])),
     (["--click-at", "10", "20"], .clickAt(10, 20)),
@@ -3617,6 +3670,11 @@ private func checkTrayCommandLine() throws {
     (["--render-preview", "fixture.json", "panel.png", "--width=wide"], "--width=wide"),
     (["--e2e", "http://127.0.0.1:3901", "main", "--old-flag"], "--old-flag"),
     (["--click-at", "10", "x"], "--click-at"),
+    (["-AppleLanguages"], "-AppleLanguages"),
+    (["-NSDocumentRevisionsDebugMode"], "-NSDocumentRevisionsDebugMode"),
+    (["-NSUnknown"], "-NSUnknown"),
+    (["-some-other", "value"], "-some-other"),
+    (["-AppleLanguages", "(de)", "--check-tray-cards"], "--check-tray-cards"),
   ]
   for (arguments, needle) in refused {
     guard case .failure(let error) = TrayCommandLine.parse(arguments), error.description.contains(needle) else {
@@ -3646,7 +3704,7 @@ do {
   try checkNoTrayCards()
   print("PASS tray menu has no cards section or status cards read")
   try checkTrayCommandLine()
-  print("PASS tray command line accepts every known option and refuses unknown flags")
+  print("PASS tray command line accepts Cocoa default pairs and refuses unknown flags")
   try await checkReviewR2()
   print("PASS review R2 transport, sign-out and native views")
   try await checkSessionAndQueries()
@@ -3685,6 +3743,8 @@ do {
   print("PASS account rows head with the Label and carry the email on their second line")
   try checkAntigravityColumns()
   print("PASS Antigravity four-column order, muted missing cells, and pool labels")
+  try checkSharedTrayRows()
+  print("PASS shared producer rows and unlimited amounts across Antigravity, Muse and Cursor")
   try checkAntigravityHasNoPlanDisplay()
   print("PASS Antigravity rows show no plan, credits or project line; other providers keep their plan")
   try checkAntigravityCLIOnly()

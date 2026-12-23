@@ -612,10 +612,12 @@ public partial class MainWindow : Window
     }
 
 
-    internal static QuotaWindow[] Meters(DashboardAccount account) => Formatting.VisibleWindows(account)
-        .Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance" && !window.Unlimited)
+    internal static QuotaWindow[] UsageWindows(DashboardAccount account) => Formatting.VisibleWindows(account)
+        .Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance")
         .Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window) && !window.Key.StartsWith("addon-", StringComparison.Ordinal))
         .ToArray();
+
+    internal static QuotaWindow[] Meters(DashboardAccount account) => UsageWindows(account).Where(window => !window.Unlimited).ToArray();
 
     internal static QuotaWindow? ClaudeWindow(DashboardAccount account, string key)
     {
@@ -633,10 +635,15 @@ public partial class MainWindow : Window
         }
         if (provider == "codex")
             return new() { new("5h", "5-hour", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "five_hour")), new("week", "Weekly", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "seven_day")) };
-        var legacy = accounts.Where(account => !account.UsesAgyQuota).ToArray();
+        var rated = accounts.Where(account => account.Status != "no_quota").ToArray();
+        if (rated.Length == 0) return new();
+        var meters = rated.SelectMany(Meters).ToArray();
+        if (meters.Length == 0 && rated.Any(account => account.Status is "error" or "unavailable" && account.Windows.Count == 0))
+            return AgyQuotaKeys.Select(item => new Column(item.Key, item.Caption, account => AntigravityWindow(account, item.Key))).ToList();
+        var legacy = rated.Where(account => !account.UsesAgyQuota).ToArray();
         var legacyColumns = AntigravityColumns(legacy, false, new HashSet<string>(StringComparer.Ordinal));
-        return accounts.Any(account => account.UsesAgyQuota)
-            ? AntigravityColumns(accounts, true, legacyColumns.Select(column => column.Key).ToHashSet(StringComparer.Ordinal))
+        return rated.Any(account => account.UsesAgyQuota)
+            ? AntigravityColumns(rated, true, legacyColumns.Select(column => column.Key).ToHashSet(StringComparer.Ordinal))
             : legacyColumns;
     }
 
@@ -647,7 +654,7 @@ public partial class MainWindow : Window
         var keys = marked.Concat(legacy).Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
         bool noCli = keys.Count == 0 && accounts.Any(account => account.Status != "needs_sign_in");
         bool hasLegacy = AntigravityKeys.Any(item => keys.Contains(item.Key));
-        bool failedWithoutMeters = keys.Count == 0 && accounts.Any(account => account.Status is "error" or "unavailable");
+        bool failedWithoutMeters = keys.Count == 0 && accounts.Any(account => account.Status is "error" or "unavailable" && account.Windows.Count == 0);
         var canonical = agy ? AgyQuotaKeys.Where(item => failedWithoutMeters || hasLegacy || keys.Contains(item.Key))
             : AntigravityKeys.Where(_ => noCli || hasLegacy);
         var columns = canonical
@@ -743,7 +750,8 @@ public partial class MainWindow : Window
             var line = new DockPanel { Margin = new Thickness(12, 6, 10, 0), MinHeight = 22, LastChildFill = false };
             var head = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var mark2 = Ui.Mark(provider, 16); mark2.Margin = new Thickness(3, 0, 17, 0); head.Children.Add(mark2); head.Children.Add(identity);
-            if (!accounts.Any(account => account.UsesAgyQuota))
+            if (!accounts.Any(account => account.UsesAgyQuota)
+                && columns.Any(column => AntigravityKeys.Any(item => item.Key == column.Key)))
             {
                 var source = Ui.Text(AntigravityCliLabel, 12, "Ink3");
                 source.Margin = new Thickness(9, 0, 0, 0);
@@ -930,14 +938,16 @@ public partial class MainWindow : Window
     private static string MeterTip(DashboardAccount account, QuotaWindow window)
     {
         var parts = new List<string> { Formatting.WindowLabel(account, window) };
-        if (window.DisplayPercent is double used)
+        if (window.Unlimited) parts.Add("Unlimited");
+        else if (window.Enabled == false) parts.Add("Disabled");
+        else if (window.DisplayPercent is double used)
         {
             var text = Formatting.Percent(used) + " used";
             if (window.Used is double amount && window.Limit is double limit) text += $" ({Formatting.Amount(amount, null)} of {Formatting.Amount(limit, window.Unit)})";
             if (used > 100) text += " · +" + Formatting.Percent(used - 100) + " over";
             parts.Add(text);
         }
-        else parts.Add(window.Enabled == false ? "Disabled" : window.Unlimited ? "Unlimited" : "Unavailable: no reading, not zero");
+        else parts.Add("Unavailable: no reading, not zero");
         parts.Add(window.ResetAt is null ? "No reset reported" : Formatting.ResetLong(window.ResetAt));
         if (window.Status == "cached") parts.Add("Cached · " + Formatting.WindowSample(window.SampledAt));
         else if (account.SampledAt is not null) parts.Add("Sampled " + Formatting.Relative(account.SampledAt));
@@ -1081,7 +1091,7 @@ public partial class MainWindow : Window
     {
         var representative = Representative(accounts);
         var rowId = accountRow ? "prov:" + provider + ":" + representative.Id : "prov:" + provider;
-        var windows = Meters(representative).Take(3).ToArray();
+        var windows = UsageWindows(representative).Take(3).ToArray();
         var qwen = provider == "qwen";
         var grid = new Grid { Margin = new Thickness(12, 6, 10, 6), MinHeight = 40 };
         void Add(GridLength length) => grid.ColumnDefinitions.Add(new ColumnDefinition { Width = length });
@@ -1331,7 +1341,7 @@ public partial class MainWindow : Window
     private FrameworkElement DetailWindows(DashboardAccount account)
     {
         var all = Formatting.VisibleWindows(account).Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window)).ToArray();
-        var meterWindows = all.Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance" && !(account.Provider == "qwen" && window.Key.StartsWith("addon-", StringComparison.Ordinal))).ToArray();
+        var meterWindows = Meters(account);
         if (account.Provider == "antigravity") meterWindows = meterWindows.OrderBy(AntigravityWindowOrder).ToArray();
         var amounts = all.Except(meterWindows).ToArray();
         var panel = new StackPanel();
@@ -1345,7 +1355,7 @@ public partial class MainWindow : Window
             {
                 if (i % 2 == 0) grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
                 var window = meterWindows[i];
-                var used = window.Unlimited || window.Enabled == false ? null : window.DisplayPercent;
+                var used = window.Enabled == false ? null : window.DisplayPercent;
                 var reset = window.ResetAt is null ? "No reset reported" : Formatting.ResetLong(window.ResetAt);
                 if (window.Status == "cached") reset += " · cached " + Formatting.Relative(window.SampledAt);
                 var meter = ShowMeter("detail:" + account.Id + "|" + window.Key, MeterKind.Detail,
@@ -1354,14 +1364,15 @@ public partial class MainWindow : Window
                     : Formatting.PendingReset(account, window) is DateTimeOffset pending
                     ? PendingSpec(account, window, pending, MeterKind.Detail, Formatting.WindowLabel(account, window))
                     : new MeterSpec(used, MeterTip(account, window), Label: Formatting.WindowLabel(account, window), Reset: reset, Amount: AmountText(window),
-                    NaText: window.Enabled == false ? "Disabled" : window.Unlimited ? "Unlimited" : "Unavailable"));
+                    NaText: window.Enabled == false ? "Disabled" : "Unavailable"));
                 meter.Margin = new Thickness(0, i >= 2 ? 12 : 0, 8, 0);
                 Grid.SetRow(meter, i / 2); Grid.SetColumn(meter, i % 2 == 0 ? 0 : 2); grid.Children.Add(meter);
             }
             panel.Children.Add(grid);
         }
-        else panel.Children.Add(Ui.Text(account.Status == "needs_sign_in" ? "Sign-in required"
-            : account.Provider == "antigravity" ? "Unavailable" : "Usage unavailable", 12, "WarnText"));
+        else if (amounts.Length == 0)
+            panel.Children.Add(Ui.Text(account.Status == "needs_sign_in" ? "Sign-in required"
+                : account.Provider == "antigravity" ? "Unavailable" : "Usage unavailable", 12, "WarnText"));
         if (amounts.Length > 0)
         {
             var list = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };

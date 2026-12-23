@@ -1228,6 +1228,43 @@ public static partial class Checks
                 .SequenceEqual(new[] { "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly" });
         report.Checks["antigravity_no_quota_lone_marked_row_has_no_columns"] =
             MainWindow.Columns("antigravity", [noQuotaMarked]).Count == 0;
+        var sharedFailed = SharedTrayRow("antigravity", "failed");
+        var sharedNoQuota = SharedTrayRow("antigravity", "noQuota");
+        var sharedLive = SharedTrayRow("antigravity", "live");
+        report.Checks["antigravity_failed_first_read_without_mark_keeps_canonical_columns"] =
+            !sharedFailed.UsesAgyQuota && sharedFailed.Status is "error" or "unavailable"
+            && MainWindow.Columns("antigravity", [sharedFailed]).Select(column => column.Key)
+                .SequenceEqual(new[] { "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly" });
+        report.Checks["antigravity_no_quota_without_mark_invents_no_columns"] =
+            !sharedNoQuota.UsesAgyQuota && sharedNoQuota.Status == "no_quota"
+            && MainWindow.Columns("antigravity", [sharedNoQuota]).Count == 0;
+        report.Checks["antigravity_failed_and_no_quota_beside_live_keep_live_columns"] =
+            sharedLive.UsesAgyQuota
+            && MainWindow.Columns("antigravity", [sharedLive, sharedFailed]).Select(column => column.Key)
+                .SequenceEqual(new[] { "gemini-5h", "gemini-weekly" })
+            && MainWindow.Columns("antigravity", [sharedLive, sharedNoQuota]).Select(column => column.Key)
+                .SequenceEqual(new[] { "gemini-5h", "gemini-weekly" });
+        foreach (var provider in new[] { "muse", "cursor" })
+        {
+            var all = SharedTrayRow("unlimited", provider, "all");
+            var one = SharedTrayRow("unlimited", provider, "one");
+            report.Checks["unlimited_" + provider + "_windows_are_amounts_not_meters"] =
+                Formatting.VisibleWindows(all).Length == 2 && Formatting.VisibleWindows(all).All(window => window.Unlimited)
+                && MainWindow.Meters(all).Length == 0
+                && Formatting.VisibleWindows(one).Length == 2 && MainWindow.Meters(one).Length == 1
+                && MainWindow.Meters(one)[0].Unlimited == false && MainWindow.Meters(one)[0].DisplayPercent == 32;
+        }
+    }
+
+    private static DashboardAccount SharedTrayRow(params string[] path)
+    {
+        using var stream = typeof(FixtureRender).Assembly.GetManifestResourceStream("CCSBar.Fixtures.tray-shared-rows.json")
+            ?? throw new InvalidOperationException("Shared tray fixture missing.");
+        using var document = JsonDocument.Parse(stream);
+        var element = document.RootElement;
+        foreach (var part in path) element = element.GetProperty(part);
+        return JsonSerializer.Deserialize<DashboardAccount>(element.GetRawText(), Formatting.Json)
+            ?? throw new InvalidOperationException("Shared tray fixture unreadable.");
     }
 
     private static AccountDashboard AgyExtraPoolsFixture()
@@ -1373,6 +1410,84 @@ public static partial class Checks
             report.Checks["antigravity_agy_failed_first_read_shows_unavailable"] = !window.IsStale
                 && failedAgyMeters.Select(meter => meter.Key).SequenceEqual(keys.Select(key => "agy-failed|" + key))
                 && failedAgyMeters.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
+
+            var sharedFailed = SharedTrayRow("antigravity", "failed");
+            var sharedNoQuota = SharedTrayRow("antigravity", "noQuota");
+            var sharedLive = SharedTrayRow("antigravity", "live");
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { sharedFailed } });
+            var sharedFailedControls = Walk(window.ContentPanel).ToArray();
+            var sharedFailedMeters = sharedFailedControls.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact).ToArray();
+            report.Checks["antigravity_producer_failed_row_without_mark_renders_unavailable"] = !window.IsStale
+                && sharedFailedMeters.Select(meter => meter.Key).SequenceEqual(keys.Select(key => sharedFailed.Id + "|" + key))
+                && sharedFailedMeters.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" })
+                && sharedFailedControls.OfType<System.Windows.Controls.TextBlock>().All(block => !block.Text.Contains("T3", StringComparison.Ordinal));
+
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { sharedNoQuota } });
+            var sharedNoQuotaControls = Walk(window.ContentPanel).ToArray();
+            var sharedNoQuotaMeta = sharedNoQuotaControls.OfType<System.Windows.Controls.TextBlock>()
+                .FirstOrDefault(block => block.Uid == "account-meta:" + sharedNoQuota.Id);
+            var sharedNoQuotaMetaText = sharedNoQuotaMeta is null ? ""
+                : new System.Windows.Documents.TextRange(sharedNoQuotaMeta.ContentStart, sharedNoQuotaMeta.ContentEnd).Text;
+            report.Checks["antigravity_producer_no_quota_row_without_mark_renders_no_columns"] = !window.IsStale
+                && MainWindow.Columns("antigravity", [sharedNoQuota]).Count == 0
+                && sharedNoQuotaControls.OfType<Meter>().All(meter => meter.Kind != MeterKind.Compact || !meter.Key.StartsWith(sharedNoQuota.Id + "|", StringComparison.Ordinal))
+                && sharedNoQuotaMetaText.Contains("No quota", StringComparison.Ordinal)
+                && sharedNoQuotaControls.OfType<System.Windows.Controls.TextBlock>().All(block => !block.Text.Contains("T3", StringComparison.Ordinal));
+
+            var sharedFailedBeside = JsonSerializer.Deserialize<DashboardAccount>(JsonSerializer.Serialize(sharedFailed, Formatting.Json), Formatting.Json)!;
+            sharedFailedBeside.Id = "antigravity:profile:beta";
+            sharedFailedBeside.Label = "beta@example.test";
+            sharedFailedBeside.Email = "beta@example.test";
+            var sharedNoQuotaBeside = JsonSerializer.Deserialize<DashboardAccount>(JsonSerializer.Serialize(sharedNoQuota, Formatting.Json), Formatting.Json)!;
+            sharedNoQuotaBeside.Id = "antigravity:profile:gamma";
+            sharedNoQuotaBeside.Label = "gamma@example.test";
+            sharedNoQuotaBeside.Email = "gamma@example.test";
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { sharedLive, sharedFailedBeside } });
+            var sharedLiveFailedControls = Walk(window.ContentPanel).ToArray();
+            var sharedLiveFailedMeters = sharedLiveFailedControls.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact).ToArray();
+            report.Checks["antigravity_producer_failed_row_beside_live_keeps_live_columns"] = !window.IsStale
+                && MainWindow.Columns("antigravity", [sharedLive, sharedFailedBeside]).Select(column => column.Key)
+                    .SequenceEqual(new[] { "gemini-5h", "gemini-weekly" })
+                && sharedLiveFailedMeters.Where(meter => meter.Key.StartsWith(sharedLive.Id + "|", StringComparison.Ordinal))
+                    .Select(meter => meter.Target).SequenceEqual(new double?[] { 21, 32 })
+                && sharedLiveFailedMeters.Where(meter => meter.Key.StartsWith(sharedFailedBeside.Id + "|", StringComparison.Ordinal))
+                    .All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" })
+                && sharedLiveFailedMeters.Count(meter => meter.Key.StartsWith(sharedFailedBeside.Id + "|", StringComparison.Ordinal)) == 2;
+
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { sharedLive, sharedNoQuotaBeside } });
+            var sharedLiveNoQuotaControls = Walk(window.ContentPanel).ToArray();
+            var sharedLiveNoQuotaMeters = sharedLiveNoQuotaControls.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact).ToArray();
+            report.Checks["antigravity_producer_no_quota_row_beside_live_stays_blank"] = !window.IsStale
+                && MainWindow.Columns("antigravity", [sharedLive, sharedNoQuotaBeside]).Select(column => column.Key)
+                    .SequenceEqual(new[] { "gemini-5h", "gemini-weekly" })
+                && sharedLiveNoQuotaMeters.Where(meter => meter.Key.StartsWith(sharedLive.Id + "|", StringComparison.Ordinal))
+                    .Select(meter => meter.Target).SequenceEqual(new double?[] { 21, 32 })
+                && sharedLiveNoQuotaMeters.All(meter => !meter.Key.StartsWith(sharedNoQuotaBeside.Id + "|", StringComparison.Ordinal));
+
+            foreach (var provider in new[] { "muse", "cursor" })
+            {
+                foreach (var variant in new[] { "all", "one" })
+                {
+                    var account = SharedTrayRow("unlimited", provider, variant);
+                    window.ApplyDashboardSample(new AccountDashboard { Accounts = { account } });
+                    var collapsed = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Labeled).ToArray();
+                    var collapsedTexts = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text ?? "").ToArray();
+                    var expectedUnlimited = variant == "all" ? 2 : 1;
+                    report.Checks["unlimited_" + provider + "_" + variant + "_collapsed_row_shows_unlimited"] = !window.IsStale
+                        && collapsed.Length == 2
+                        && collapsed.Count(meter => meter is { Target: null, ValueShown: "Unlimited" }) == expectedUnlimited
+                        && (variant == "all" || collapsed.Any(meter => meter.Target == 32))
+                        && collapsedTexts.All(text => !text.Contains("Usage unavailable", StringComparison.Ordinal));
+                    window.ToggleDetailsForCheck("prov:" + provider);
+                    var detailsMeters = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Detail).ToArray();
+                    var detailTexts = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Select(block => block.Text ?? "").ToArray();
+                    var unlimitedAmounts = detailTexts.Count(text => text == "Unlimited");
+                    report.Checks["unlimited_" + provider + "_" + variant + "_details_show_unlimited_amount"] = !window.IsStale
+                        && detailsMeters.Length == (variant == "all" ? 0 : 1)
+                        && (variant == "all" ? unlimitedAmounts >= 2 : unlimitedAmounts >= 1 && detailsMeters[0].Target == 32);
+                    window.ToggleDetailsForCheck("prov:" + provider);
+                }
+            }
 
             var noQuotaMarked = new DashboardAccount { Id = "agy-no-quota", Provider = "antigravity", Status = "no_quota", QuotaMethod = "agy-usage" };
             window.ApplyDashboardSample(new AccountDashboard { Accounts = { agy.Accounts[0], noQuotaMarked } });

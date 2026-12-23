@@ -193,7 +193,7 @@ struct ProviderRow: View {
   var body: some View {
     withPalette { palette in
       let rep = group.representative
-      let meters = rep.glanceMeters
+      let meters = rep.glanceWindows
       HStack(spacing: 12) {
         ProviderMark(provider: group.provider, size: 24).frame(width: 24)
         VStack(alignment: .leading, spacing: 1) {
@@ -214,7 +214,7 @@ struct ProviderRow: View {
           Text(rep.message ?? "Usage unavailable").font(.system(size: 12)).foregroundStyle(palette.label3)
             .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
         } else if group.provider == "qwen" {
-          meter(meters[0], label: TrayColumns.shortLabel(provider: group.provider, meters[0]), amount: true)
+          glance(meters[0], label: TrayColumns.shortLabel(provider: group.provider, meters[0]), amount: true)
             .frame(maxWidth: .infinity, alignment: .leading)
           let packs = group.accounts.flatMap { account in account.creditPacks.map { (account, $0) } }
           if !packs.isEmpty { QwenPacksButton(packs: packs, showAccount: group.accounts.count > 1, maxHeight: maxDetailHeight) }
@@ -222,7 +222,7 @@ struct ProviderRow: View {
           ForEach(0..<3, id: \.self) { index in
             Group {
               if index < meters.count {
-                meter(meters[index], label: TrayColumns.shortLabel(provider: group.provider, meters[index]), amount: meters.count == 1)
+                glance(meters[index], label: TrayColumns.shortLabel(provider: group.provider, meters[index]), amount: meters.count == 1)
               } else {
                 Color.clear.frame(height: 1)
               }
@@ -255,11 +255,45 @@ struct ProviderRow: View {
 
   private var meta: String { group.meta() }
 
+  @ViewBuilder private func glance(_ window: AccountQuotaWindow, label: String, amount: Bool) -> some View {
+    if window.unlimited == true {
+      GlanceUnlimited(window: window, label: label)
+    } else {
+      meter(window, label: label, amount: amount)
+    }
+  }
+
   private func meter(_ window: AccountQuotaWindow, label: String, amount: Bool) -> some View {
     let key = "\(group.representative.id)|\(window.key)"
     return MeterView(key: key, window: window, sampledAt: group.representative.sampledAt,
       pendingReset: group.representative.pendingReset(window), labelText: label, showAmount: amount, hovered: rowHovered,
       motion: open.motion(key, block: block))
+  }
+}
+
+struct GlanceUnlimited: View {
+  let window: AccountQuotaWindow
+  let label: String
+
+  var body: some View {
+    withPalette { palette in
+      HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Text(label).font(.system(size: 11.5, weight: .medium)).foregroundStyle(palette.label2)
+          .lineLimit(1).truncationMode(.tail)
+        Spacer(minLength: 4)
+        Text("Unlimited").font(.system(size: 12, weight: .medium)).foregroundStyle(palette.label2)
+          .lineLimit(1).minimumScaleFactor(0.8)
+      }
+      .frame(height: 17)
+      .padding(.trailing, 8)
+      .trayHelp(help)
+    }
+  }
+
+  private var help: String {
+    var parts = [window.label, "Unlimited"]
+    parts.append(window.resetAt == nil ? "No reset reported" : TrayFormat.longReset(window.resetAt))
+    return parts.joined(separator: " · ")
   }
 }
 

@@ -996,7 +996,13 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             s
         }
     };
-    if rolled_up_packs(account, w) && w.num("limit").is_some() {
+    if is_true(w.get("unlimited"))
+        && !is_false(w.get("enabled"))
+        && w.key() != Some(super::API_CREDITS_KEY)
+    {
+        value = "Unlimited".into();
+        sub = expires.clone();
+    } else if rolled_up_packs(account, w) && w.num("limit").is_some() {
         icon = "pack";
         value = or_unavailable(unit_amount(num("remaining"), None)?);
         if let Some(limit) = num("limit") {
