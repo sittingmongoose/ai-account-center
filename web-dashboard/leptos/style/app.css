@@ -9,7 +9,7 @@
   --t-fast: 140ms; --t-med: 260ms; --t-slow: 520ms;
   --r-plate: 14px; --r-card: 12px; --r-ctl: 8px; --r-sheet: 20px;
   --safe-top: 0px; --safe-right: 0px; --safe-bottom: 0px; --safe-left: 0px;
-  --rail-reserve: 0px; --rail-end: 0px; --band-reserve: 0px; --rail-w: 0px;
+  --rail-reserve: 0px; --rail-end: 0px; --band-reserve: 0px; --rail-w: 0px; --glass-corner: 0px;
 }
 :root, dialog.hx {
   --pace: 1;
@@ -3026,6 +3026,9 @@ details.block > summary { cursor: pointer; font-weight: 560; font-variation-sett
 }
 body:has(.hx[open]) { overflow: hidden; padding-right: var(--hx-scrollbar, 0px); --pace: 0; }
 dialog.hx { --hx-inset: clamp(8px, 1.6vmin, 18px); --hx-gap: 8px;
+  --hx-corner: calc(var(--glass-corner) - var(--r-card) - (var(--glass-corner) - var(--hx-gap) - var(--r-card)) / sqrt(2));
+  --hx-above: max(var(--hx-inset) + var(--safe-top), var(--hx-corner));
+  --hx-left: max(var(--hx-inset) + var(--safe-left), var(--hx-corner)); --hx-right: max(var(--hx-inset) + var(--safe-right), var(--hx-corner));
   position: fixed; inset: var(--hx-top, 0px) 0 auto; margin: 0; padding: 0; width: 100dvw; max-width: none; height: var(--hx-h, 100dvh);
   max-height: none; border: 0; background: var(--bg); color: var(--ink); overflow: hidden; overscroll-behavior: none; text-align: left; }
 .hx::backdrop { background: var(--bg); }
@@ -3052,7 +3055,7 @@ body:has(.hx[data-metal='true'][open]) > :not(dialog.hx) { visibility: hidden; }
 .hx-wake { position: absolute; inset: 0; z-index: 1; touch-action: none; }
 
 .hx-ui { display: flex; flex-direction: column; align-items: center; gap: var(--hx-gap); pointer-events: none; user-select: none; -webkit-user-select: none;
-  padding: calc(var(--hx-inset) + var(--safe-top)) calc(var(--hx-inset) + var(--safe-right)) calc(var(--hx-inset) + var(--safe-bottom)) calc(var(--hx-inset) + var(--safe-left)); }
+  padding: var(--hx-above) var(--hx-right) calc(var(--hx-inset) + var(--safe-bottom)) var(--hx-left); }
 .hx[data-quiet='true'] :is(.hx-ui, .hx-grid) { opacity: 0; }
 @media (prefers-reduced-motion: no-preference) {
   .hx-ui, .hx-grid { transition: opacity 130ms ease-out; }
@@ -3078,7 +3081,7 @@ body:has(.hx[data-metal='true'][open]) > :not(dialog.hx) { visibility: hidden; }
 .hx-notice:not(:empty) { max-width: min(100%, 500px); padding: 9px 14px; border: 1px solid var(--rule-strong); border-radius: var(--r-card);
   background: var(--paper); color: var(--ink); font-size: 13.5px; line-height: 1.35; text-align: center; overflow-wrap: anywhere; }
 .hx-empty { margin-block: auto; padding: 14px 18px; border: 1px solid var(--rule-strong); border-radius: var(--r-card); background: var(--paper); }
-.hx-cadence { position: absolute; top: calc(var(--safe-top) + var(--hx-inset) + 54px); left: calc(var(--safe-left) + var(--hx-inset)); pointer-events: none;
+.hx-cadence { position: absolute; top: calc(var(--hx-above) + 54px); left: var(--hx-left); pointer-events: none;
   padding: 4px 8px; border-radius: var(--r-ctl); background: var(--paper); color: var(--ink); font: 11px/1.45 var(--mono); font-variant-numeric: tabular-nums; }
 
 .hx-dock { margin-top: auto; width: min(100%, 560px); padding: 4px; pointer-events: auto; border: 1px solid var(--rule-strong); border-radius: var(--r-sheet);
@@ -3124,7 +3127,8 @@ body:has(.hx[data-metal='true'][open]) > :not(dialog.hx) { visibility: hidden; }
   background: var(--paper); box-shadow: var(--shadow-pop); overflow-wrap: anywhere; }
 .hx[data-sheet]:not([data-sheet='']) :is(.hx-dock, .hx-top) { visibility: hidden; }
 @media (min-aspect-ratio: 1/1) {
-  .hx-sheet { left: auto; width: min(400px, 62%); max-height: calc(100% - 16px - var(--safe-top) - var(--safe-bottom)); }
+  .hx-sheet { left: auto; right: max(8px + var(--safe-right), var(--hx-corner)); width: min(400px, 62%);
+    max-height: calc(100% - 8px - var(--safe-bottom) - max(8px + var(--safe-top), var(--hx-corner))); }
 }
 .hx[data-mode='duo'] .hx-sheet { max-height: calc(100% - var(--hx-hinge) - var(--hx-strip) - 14px - var(--safe-bottom)); }
 .hx[data-lens='above'] .hx-sheet { max-height: calc(100% - 72px - var(--safe-bottom)); }

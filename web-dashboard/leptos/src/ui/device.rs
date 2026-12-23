@@ -139,14 +139,53 @@ pub struct RailEnds {
     pub end: f64,
 }
 
+struct Glass {
+    short: f64,
+    long: f64,
+    corner: f64,
+}
+
+const OUTER_GLASS: Glass = Glass {
+    short: 466.0,
+    long: 678.0,
+    corner: 59.0,
+};
+const INNER_GLASS: Glass = Glass {
+    short: 669.0,
+    long: 951.0,
+    corner: 55.0,
+};
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 2.0
+}
+
 pub fn is_duo(screen_width: f64, screen_height: f64) -> bool {
     let (short, long) = if screen_width < screen_height {
         (screen_width, screen_height)
     } else {
         (screen_height, screen_width)
     };
-    let near = |a: f64, b: f64| (a - b).abs() <= 2.0;
-    (near(short, 466.0) && near(long, 678.0)) || (near(short, 669.0) && near(long, 951.0))
+    [OUTER_GLASS, INNER_GLASS]
+        .iter()
+        .any(|glass| near(short, glass.short) && near(long, glass.long))
+}
+
+pub fn upper_glass_corner(duo: bool, height: f64, insets: Insets) -> f64 {
+    let open = near(height, INNER_GLASS.long) || near(height, INNER_GLASS.short);
+    let hinge_side_down = near(height, OUTER_GLASS.short) && rail_side(insets) == "left";
+    let corner = if open {
+        INNER_GLASS.corner
+    } else if hinge_side_down {
+        OUTER_GLASS.corner
+    } else {
+        0.0
+    };
+    if duo && insets.top < corner {
+        corner
+    } else {
+        0.0
+    }
 }
 
 pub fn chrome_for(embed: bool, duo: bool, width: f64, height: f64, insets: Insets) -> &'static str {
@@ -508,6 +547,10 @@ pub fn start(embed: bool) {
                 }),
             );
             let _ = style.set_property("--band-reserve", &px(band_reserve(chrome)));
+            let _ = style.set_property(
+                "--glass-corner",
+                &px(upper_glass_corner(duo, height, insets)),
+            );
             let current = (width, height, insets, chrome, side);
             if geometry.replace(Some(current)) != Some(current)
                 && let Ok(event) = web_sys::Event::new(LAYOUT_EVENT)
@@ -820,6 +863,36 @@ mod tests {
                 && is_duo(951.0, 669.0)
         );
         assert!(!is_duo(402.0, 874.0) && !is_duo(1440.0, 900.0) && !is_duo(1024.0, 1366.0));
+    }
+
+    #[test]
+    fn the_upper_glass_corner_counts_only_where_no_safe_edge_covers_it() {
+        let scene = insets(0.0, 0.0, 34.0, 0.0);
+        let strip_right = insets(0.0, 84.0, 34.0, 0.0);
+        let strip_left = insets(0.0, 0.0, 34.0, 84.0);
+        for (pose, height, insets, corner) in [
+            ("open upright in a scene", 951.0, scene, 55.0),
+            ("open on its side in a scene", 669.0, scene, 55.0),
+            ("open beside the strip", 669.0, strip_right, 55.0),
+            (
+                "open below the clock",
+                951.0,
+                insets(82.0, 0.0, 34.0, 0.0),
+                0.0,
+            ),
+            ("folded with the hinge side down", 466.0, strip_left, 59.0),
+            ("folded with the hinge side up", 466.0, strip_right, 0.0),
+            ("folded upright", 678.0, strip_right, 0.0),
+            ("a Safari tab, open upright", 867.0, scene, 0.0),
+            ("a Safari tab, open on its side", 587.0, scene, 0.0),
+        ] {
+            assert_eq!(upper_glass_corner(true, height, insets), corner, "{pose}");
+        }
+        assert_eq!(
+            upper_glass_corner(false, 669.0, Insets::default()),
+            0.0,
+            "a window of the same height on another device"
+        );
     }
 
     #[test]

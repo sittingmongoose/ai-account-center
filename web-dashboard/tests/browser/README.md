@@ -261,6 +261,10 @@ one colour from the top edge to the bottom edge. Under an open sheet's scrim the
 White status glyphs keep 7:1 on the rail's top. Open upright (band), every text line in the band clears the 55 pt
 rounded top corners by 12 pt on every page, including an owner-length Status summary. A one-line summary keeps
 the band at 82 pt, and the account menu and toasts start below a taller band.
+An open scene hides the clock in the iPhone app, so no safe edge covers the round upper corners there. In every folded
+and open position the scene's buttons, sheets and card stay 8 pt inside Apple's own outline of the glass (half of each
+corner as two cubic curves, in points, mirrored along its diagonal), and Exit and Settings keep the usual margin of at
+most 11 pt.
 
 `frames/iphone-app.check.mjs` (`--grep 'iPhone app'`) opens every page as the iPhone app does, with its message
 handler and `navigator.standalone` false. In each folded and open Duo position every bar and button must sit exactly
