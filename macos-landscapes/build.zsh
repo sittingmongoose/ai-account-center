@@ -93,7 +93,6 @@ swift=(xcrun -sdk macosx swiftc -swift-version 6 -parse-as-library -j 1 -target 
   -emit-library -static -o "$work/shim/libUIKit.a" "$mac/shim/UIKit.swift"
 shared=("$src"/Metal/*.swift "$src/Tracking.swift" "$src/LandscapeLooks.swift")
 platform=("$src"/{HandGestures,HandVision,NativeSound,StudioAudio,ReferenceLeanClock}.swift)
-shared=(${shared:#*/MetalGradeDisplay.swift})
 bridge="$src/DuoMixer.h"
 if [[ ${AAC_MAC_TAKE_LAB:-0} == 1 ]]; then
   bridge="$work/Take.h"

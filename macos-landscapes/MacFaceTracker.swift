@@ -199,7 +199,6 @@ final class MacFaceTracker {
     private var handAlignment = FrontImage.Alignment()
     private var hands = HandTracking()
     private var vision: HandVision?
-    private var handRouteKey = ""
     private var aspectRatio: Int?
     private var aspectOrientation: UInt32 = 0
     private var aspectKey = ""
@@ -279,10 +278,7 @@ final class MacFaceTracker {
     func configureHands(_ enabled: Bool) {
         hands.configure(enabled)
         kept = nil
-        if !enabled {
-            vision = nil
-            handRouteKey = ""
-        }
+        if !enabled { vision = nil }
         handTask?.cancel()
     }
 
