@@ -2099,6 +2099,12 @@ impl Collector {
             .is_some_and(|evidence| evidence.holds(self, kind, filekey))
     }
 
+    pub(crate) fn keeps_removed_turns(&self, kind: &str, filekey: &str) -> bool {
+        self.evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.keeps_removed(kind, filekey))
+    }
+
     pub(crate) fn saw_records(&mut self, kind: &str, filekey: &str, ids: &[&str]) {
         if let Some(evidence) = self.evidence.as_mut() {
             evidence.saw(kind, filekey, ids);

@@ -1,5 +1,5 @@
 use super::LineBox;
-use super::fast_hash::DualXxh64;
+use super::fast_hash::{DualXxh64, key_hash};
 use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
 use crate::evidence::{Clock, Record};
@@ -906,7 +906,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     let session_key = util::session_key(kind, Some(&session));
     let own = last.filter(|last| last.iter().any(|v| *v > 0.0));
     if own.is_none_or(|own| delta.iter().zip(own).any(|(delta, own)| *delta > own)) {
-        collector.saw_records(kind, filekey, &[&crate::evidence::catch_up_id(epoch_ms)]);
+        collector.saw_records(kind, filekey, &[&crate::evidence::catch_up_id(key_hash(&record_key))]);
     }
     if collector.usage(&Record {
         kind,

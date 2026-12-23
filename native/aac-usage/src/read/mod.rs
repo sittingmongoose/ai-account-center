@@ -978,6 +978,7 @@ fn append_checkpoint<'a>(
         || collector.skip.is_some()
         || !collector.store_incremental
         || collector.evidence_backfill(kind, key)
+        || collector.keeps_removed_turns(kind, key)
     {
         return None;
     }
