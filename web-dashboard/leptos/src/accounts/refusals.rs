@@ -140,10 +140,28 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Switch is busy",
             "Another change to the Central Logins switch is running. Try again in a moment.",
         ),
-        "rollback_failed" => plain(
-            "Saved partially",
-            "The profile list could not be restored after the change failed. Reload to check the Codex accounts.",
-        ),
+        "rollback_failed" => match field(payload, "rollbackState") {
+            "unpinned" => plain(
+                "Saved partially",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
+            ),
+            "stillPinned" => plain(
+                "Saved partially",
+                "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
+            ),
+            "restored" => plain(
+                "Saved partially",
+                "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
+            ),
+            "unknown" => plain(
+                "Saved partially",
+                "The change failed and AAC could not check whether the account is pinned. Reload to check the Codex accounts.",
+            ),
+            _ => plain(
+                "Saved partially",
+                "The profile list could not be restored after the change failed. Reload to check the Codex accounts.",
+            ),
+        },
         "auth_not_configured" => plain(
             "Sign-in is not set up",
             "Set up sign-in on the dashboard computer first.",
@@ -1048,5 +1066,51 @@ mod tests {
         );
         assert_eq!(dup_refusal.title, "Already pinned");
         assert!(dup_refusal.body.contains("team"));
+    }
+
+    #[test]
+    fn rollback_failed_copy_follows_the_server_state() {
+        for (state, expected) in [
+            (
+                Some("unpinned"),
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
+            ),
+            (
+                Some("stillPinned"),
+                "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
+            ),
+            (
+                Some("restored"),
+                "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
+            ),
+            (
+                Some("unknown"),
+                "The change failed and AAC could not check whether the account is pinned. Reload to check the Codex accounts.",
+            ),
+            (
+                None,
+                "The profile list could not be restored after the change failed. Reload to check the Codex accounts.",
+            ),
+        ] {
+            let mut body = serde_json::json!({"code": "rollback_failed"});
+            if let Some(state) = state {
+                body["rollbackState"] = json!(state);
+            }
+            for what in ["add", "remove"] {
+                let refusal = error_text(
+                    Failure::answered(500.0, &body),
+                    Ctx {
+                        provider: "codex",
+                        what,
+                        ..Ctx::default()
+                    },
+                );
+                assert_eq!(
+                    refusal.title, "Saved partially",
+                    "what={what} state={state:?}"
+                );
+                assert_eq!(refusal.body, expected, "what={what} state={state:?}");
+            }
+        }
     }
 }

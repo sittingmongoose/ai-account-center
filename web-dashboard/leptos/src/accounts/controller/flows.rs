@@ -1879,11 +1879,24 @@ impl Controller {
                             "busy": false,
                             "host": Value::Null,
                             "candidates": [],
+                            "partialHosts": [],
                             "error": Value::Null,
                         }),
                     );
                 }
                 let host = text(&payload, "host").to_string();
+                let partial_hosts: Vec<String> = payload
+                    .get("partialHosts")
+                    .and_then(Value::as_array)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .filter(|host| !host.is_empty())
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let candidates: Vec<Value> = payload
                     .get("candidates")
                     .and_then(Value::as_array)
@@ -1898,6 +1911,7 @@ impl Controller {
                             "busy": false,
                             "host": host,
                             "candidates": [],
+                            "partialHosts": partial_hosts,
                             "error": Value::Null,
                         }),
                     );
@@ -1921,6 +1935,7 @@ impl Controller {
                             "busy": false,
                             "host": host,
                             "candidates": candidates,
+                            "partialHosts": partial_hosts,
                             "identity": identity,
                             "email": email,
                             "plan": plan,
@@ -1938,6 +1953,7 @@ impl Controller {
                         "busy": false,
                         "host": host,
                         "candidates": candidates,
+                        "partialHosts": partial_hosts,
                         "error": Value::Null,
                     }),
                 )
@@ -1954,6 +1970,9 @@ impl Controller {
                     json!({
                         "step": "empty",
                         "busy": false,
+                        "host": Value::Null,
+                        "candidates": [],
+                        "partialHosts": [],
                         "error": { "title": refusal.title, "body": refusal.body },
                     }),
                 )
