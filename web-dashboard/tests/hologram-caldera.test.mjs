@@ -4,14 +4,14 @@ import * as THREE from 'three';
 import { caldera } from '../hologram/worlds/caldera.js';
 import { sectors, turn } from '../hologram/worlds/basalt.js';
 
-function scene(values, selected = 0, max = 100, style = 'cinematic') {
+function scene(values, selected = 0, max = 100) {
   const root = new THREE.Group(), hit = new Map(), frames = [], ticks = [], cleanup = [];
   const items = values.map((value,i) => ({
     id: String(i), value, state: value === null ? 'unavailable' : 'measured',
     text: value === null ? 'No sample' : String(value),
   }));
   const kit = {
-    root, phase: { enabled: true }, selected: String(selected), exhibit: { items, max }, style,
+    root, phase: { enabled: true }, selected: String(selected), exhibit: { items, max },
     color: (_,i) => i%2 ? '#ef9943' : '#5031ef',
     release: fn => cleanup.push(fn), prepareView() {},
     animate: fn => frames.push(fn), tick: fn => ticks.push(fn),
@@ -89,37 +89,31 @@ test('fractional tails keep their original width and selection uses the supplied
   }
 });
 
-test('all finishes animate, release weather maps and keep scenery out of picks and bounds', () => {
-  const finishes = new Set();
-  for (const style of ['cinematic','mechanical','sculpted','holographic']) {
-    const {root,kit,tick,cleanup} = scene(Array(8).fill(1),1,8,style);
-    const rock = root.getObjectByName('Caldera');
-    finishes.add(rock.material.fragmentShader);
-    const uniforms = rock.material.uniforms;
-    tick(7);
-    assert.equal(uniforms.seconds.value,7);
-    kit.phase.enabled = false;
-    tick(9);
-    assert.equal(uniforms.seconds.value,0);
-    let tris = 0, disposed = 0;
-    for (const node of root.children) {
-      tris += node.geometry.index.count/3;
-      if (node.userData.light) {
-        const hits = [];
-        node.raycast(null,hits);
-        assert.deepEqual(hits,[]);
-      } else {
-        node.geometry.computeBoundingBox();
-        assert.ok(node.geometry.boundingBox.max.y <= 16);
-      }
+test('the volcano animates, releases weather maps and keeps scenery out of picks and bounds', () => {
+  const {root,kit,tick,cleanup} = scene(Array(8).fill(1),1,8);
+  const uniforms = root.getObjectByName('Caldera').material.uniforms;
+  tick(7);
+  assert.equal(uniforms.seconds.value,7);
+  kit.phase.enabled = false;
+  tick(9);
+  assert.equal(uniforms.seconds.value,0);
+  let tris = 0, disposed = 0;
+  for (const node of root.children) {
+    tris += node.geometry.index.count/3;
+    if (node.userData.light) {
+      const hits = [];
+      node.raycast(null,hits);
+      assert.deepEqual(hits,[]);
+    } else {
+      node.geometry.computeBoundingBox();
+      assert.ok(node.geometry.boundingBox.max.y <= 16);
     }
-    assert.ok(root.children.length < 25);
-    assert.ok(tris < 90000);
-    for (const u of [uniforms.grain,uniforms.shore]) u.value.addEventListener('dispose',() => disposed++);
-    cleanup.forEach(fn => fn());
-    assert.equal(disposed,2);
   }
-  assert.equal(finishes.size,4);
+  assert.ok(root.children.length < 25);
+  assert.ok(tris < 90000);
+  for (const u of [uniforms.grain,uniforms.shore]) u.value.addEventListener('dispose',() => disposed++);
+  cleanup.forEach(fn => fn());
+  assert.equal(disposed,2);
 });
 
 test('long tails keep constant draw count and individual pick targets', () => {

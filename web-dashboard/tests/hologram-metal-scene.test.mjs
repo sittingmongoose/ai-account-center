@@ -13,6 +13,11 @@ import { defaults } from '../hologram/projection.js';
 const lib=JSON.parse(gunzipSync(readFileSync(new URL('../../ios-app/Renderer/Landscapes.gz',import.meta.url))));
 const size = {width:626, height:890, bufferWidth:1252, bufferHeight:1780, outputWidth:1878, outputHeight:2670, top:80, bottom:745};
 
+const weights={cinematic:[0,0,0],sculpted:[1,0,0],mechanical:[0,1,0],holographic:[0,0,1]};
+const lookOn=({costume})=>costume ? [...costume.subarray(32,35)] : weights.cinematic;
+const between=(from,to,share)=>from.map((value,i)=>value+(to[i]-value)*share);
+const alike=(look,other,text)=>assert.ok(look.every((value,i)=>Math.abs(value-other[i])<1e-6),`${text}: ${look} instead of ${other}`);
+
 test('draws keep 16-bit index streams compact and rebind 32-bit replacements without truncation',()=>{
   const draws=new Map(), buffers=new Map();
   const cache=assets(lib.layouts,(kind,id,text,array)=>{
@@ -294,7 +299,7 @@ test('a staged entrance holds hidden lighthouse maps through the reveal and rele
   const staged=uploads.slice();
   const leaving=draw(prior,.215);
   assert.equal(leaving.dissolve,-1);
-  assert.equal(leaving.cinematic,1);
+  assert.equal(leaving.costume,undefined);
   assert.equal(prior.point(.5,.5),'null');
   next.restore(prior.capture(false,true));
   const choice=JSON.stringify({selected:'test-1',reason:'selection'});
@@ -307,10 +312,10 @@ test('a staged entrance holds hidden lighthouse maps through the reveal and rele
       switched=true;
       next.set(choice);
     }
-    const {dissolve:amount,cinematic}=draw(next,t);
+    const packet=draw(next,t), {dissolve:amount}=packet;
     if (t<.337) assert.ok(Math.abs(amount-(1-(t-cut)/(1-cut)/.15))<1e-7);
     else assert.equal(amount,undefined);
-    assert.ok(Math.abs(cinematic-(amount ?? 0))<1e-12,`the tone at ${t}: ${cinematic}`);
+    alike(lookOn(packet),between(weights.mechanical,weights.cinematic,amount ?? 0),'the look at '+t);
   }
   draw(next,1,500);
   assert.ok(rasters.size>2);
@@ -661,41 +666,43 @@ test('only an exhibit or style borrows light from the departing world, never a c
   assert.equal(light(.25),undefined);
 });
 
-test('a picture keeps the tone of the scene on it until the next one dissolves in, then glides to its tone',t=>{
+test('a picture keeps the look of the scene on it until the next one dissolves in, then glides to its look',t=>{
   const world=metalWorld(lib.layouts,label,()=>{});
   t.after(()=>world.dispose());
   const eye={x:0,y:314,z:223};
   const config={...defaults,mode:'duo',tabletop:true,angle:134.06};
-  const chart=exhibit('skyline');
-  const show=(finish,reason)=>world.set(chart,chart.items[0].id,finish,true,reason);
-  const sample=(progress,aligning)=>world.frame({size,config:{...config,instrument:aligning},eye,time:2,progress,delta:8,effects:true,control:{}});
+  const charts=['skyline','columns'].map(exhibit);
+  const show=(finish,reason)=>{
+    if(reason==='exhibit') charts.reverse();
+    world.set(charts[0],charts[0].items[0].id,finish,true,reason);
+  };
+  const sample=(progress,delta=8,aligning=false)=>world.frame({size,config:{...config,instrument:aligning},eye,time:2,progress,delta,effects:true,control:{}});
   for(const [from,to] of [['cinematic','sculpted'],['holographic','cinematic'],['mechanical','sculpted'],['cinematic','cinematic']]){
-    const [before,after]=[from,to].map(finish=>Number(finish==='cinematic'));
+    const before=weights[from], after=weights[to];
     show(from,'refresh');
-    assert.equal(sample(1).cinematic,before,from);
-    show(to,'style');
-    for(const progress of [0,.004,.11,.219]) assert.equal(sample(progress).cinematic,before,`${from} to ${to} at ${progress}`);
+    alike(lookOn(sample(1,500)),before,from);
+    show(to,'exhibit');
+    for(const progress of [0,.004,.11,.219]) alike(lookOn(sample(progress)),before,`${from} to ${to} at ${progress}`);
     let last=before;
     for(let progress=.22;progress<.36;progress+=1/216){
-      const {cinematic,dissolve=0}=sample(progress);
-      assert.ok(Math.abs(cinematic-after-(before-after)*dissolve)<1e-12 && Math.abs(cinematic-last)<.041,
-        `${from} to ${to} at ${progress}: ${last} then ${cinematic}`);
-      last=cinematic;
+      const packet=sample(progress), look=lookOn(packet);
+      alike(look,between(after,before,packet.dissolve ?? 0),`${from} to ${to} at ${progress}`);
+      assert.ok(look.every((value,i)=>Math.abs(value-last[i])<.041),`${from} to ${to} at ${progress}: ${last} then ${look}`);
+      last=look;
     }
-    assert.equal(last,after);
+    alike(last,after,to);
   }
   show('sculpted','refresh');
-  assert.equal(sample(1).cinematic,0);
-  assert.equal(sample(1,true).cinematic,1);
+  alike(lookOn(sample(1,500)),weights.sculpted,'sculpted');
+  assert.equal(sample(1,8,true).costume,undefined);
   show('cinematic','refresh');
-  sample(1);
-  show('sculpted','style');
-  const middle=sample(.27).cinematic;
-  assert.ok(middle>.3 && middle<.9);
-  show('cinematic','style');
-  for(const progress of [0,.03,.104]) assert.equal(sample(progress).cinematic,middle);
-  assert.ok(Math.abs(sample(.105).cinematic-middle)<1e-12);
-  assert.equal(sample(1).cinematic,1);
+  sample(1,500);
+  show('sculpted','exhibit');
+  const middle=lookOn(sample(.27));
+  assert.ok(middle[0]>.1 && middle[0]<.7,`${middle}`);
+  show('cinematic','exhibit');
+  for(const progress of [0,.03,.104,.105]) alike(lookOn(sample(progress)),middle,'the interrupted look at '+progress);
+  assert.equal(sample(1).costume,undefined);
 });
 
 test('Harbor, Alpine, Lighthouse and Cove sounds follow the same folded coordinates on both renderers',t=>{

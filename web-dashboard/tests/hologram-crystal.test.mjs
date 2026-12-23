@@ -43,7 +43,7 @@ test('Picking hits the exact measured top for rotated zero, unavailable, small a
     const values = [[0,1,0,0],[-1,0,0,0],[.001,0,1,0],[.375,0,2,1],[1,0,0,0]];
     const reading = new THREE.InstancedBufferAttribute(new Float32Array(values.flat()),4);
     shape.setAttribute('reading',reading);
-    const field = new THREE.InstancedMesh(shape,glass({style:'cinematic'},mode,{}),values.length);
+    const field = new THREE.InstancedMesh(shape,glass({},mode,{}),values.length);
     for (const [i,[ratio]] of values.entries()) {
       const height = .21+Math.max(0,ratio)*span;
       const matrix = new THREE.Matrix4().makeRotationY(i*.54).scale(new THREE.Vector3(width,height,depth));
@@ -119,21 +119,19 @@ test('A stable hour order skips uploads, while a permutation refreshes the culli
   field.dispose();
 });
 
-test('All finishes and views share the coast clock and daylight without new textures or shader rebuilds',()=>{
+test('All views share the coast clock and daylight without new textures or shader rebuilds',()=>{
   const kit = {phase:{time:{value:0}},prepareView(){},tick(){}};
   const coast = coastLight(kit,0);
   const materials = [];
-  for (const [finish,style] of ['cinematic','sculpted','mechanical','holographic'].entries()) {
-    for (const mode of ['dial','day','map','city']) {
-      const material = glass({...kit,style},mode,coast.light);
-      assert.equal(material.uniforms,coast.light);
-      assert.equal(material.side,THREE.FrontSide);
-      assert.equal(material.transparent,true);
-      assert.equal(material.depthWrite,false);
-      assert.deepEqual(material.defines,{FINISH:finish,WEEK_MAP:Number(mode==='map')});
-      assert.equal(material.uniforms.daylight.value,0);
-      materials.push([material,material.version]);
-    }
+  for (const mode of ['dial','day','map','city']) {
+    const material = glass(kit,mode,coast.light);
+    assert.equal(material.uniforms,coast.light);
+    assert.equal(material.side,THREE.FrontSide);
+    assert.equal(material.transparent,true);
+    assert.equal(material.depthWrite,false);
+    assert.deepEqual(material.defines,{WEEK_MAP:Number(mode==='map')});
+    assert.equal(material.uniforms.daylight.value,0);
+    materials.push([material,material.version]);
   }
   coast.set(12);
   coast.advance(1000);

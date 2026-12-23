@@ -40,13 +40,11 @@ const fragmentShader = `
 `;
 
 const noop = () => {};
-const templates = [null, null];
+let template;
 
-function engravingTemplate(mechanical) {
-  const slot = +mechanical;
-  let template = templates[slot];
+function engravingTemplate() {
   if (template) return template;
-  const divisions = mechanical ? 24 : 16;
+  const divisions = 16;
   const floats = 12 * (divisions + 14);
   const position = new Float32Array(floats);
   const engravingData = new Float32Array(floats);
@@ -88,12 +86,11 @@ function engravingTemplate(mechanical) {
     position, engraving: engravingData,
     boundingBox: probe.boundingBox, boundingSphere: probe.boundingSphere,
   };
-  templates[slot] = template;
   return template;
 }
 
-function engraving(style) {
-  const template = engravingTemplate(style === 'mechanical');
+function engraving() {
+  const template = engravingTemplate();
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(template.position, 3));
   geometry.setAttribute('engraving', new THREE.BufferAttribute(template.engraving, 3));
@@ -102,8 +99,8 @@ function engraving(style) {
   return geometry;
 }
 
-export function lightField(root, objects, uniforms, style) {
-  const geometry = engraving(style);
+export function lightField(root, objects, uniforms) {
+  const geometry = engraving();
   const plates = new Map();
   const layers = objects.map(({ group,ink }) => {
     const local = {

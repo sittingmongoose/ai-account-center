@@ -30,6 +30,7 @@ import { subjectBody } from './subject.js';
 import { lanterns } from './worlds/lanterns.js';
 import { recess } from './recess.js';
 import { depthGrid } from './depth-grid.js';
+import { castRoles, dressed, lookOf, wardrobe } from './looks.js';
 import { viewSpace } from './worlds/scene-view.js';
 import { pathPace } from './window-eye.js';
 import { sceneClock } from './scene-clock.js';
@@ -148,9 +149,7 @@ function limits(root, kind, mode, lanternSpan) {
   return points;
 }
 
-export function assembly(exhibit, selected, finish, dark, label = caption, textures, vertexMotion = false) {
-  const cinematic = finish === 'cinematic';
-  const style = finish;
+export function assembly(exhibit, selected, style, dark, label = caption, textures, vertexMotion = false) {
   const root = new THREE.Group();
   const expanded = new THREE.Group();
   expanded.visible = false;
@@ -175,7 +174,7 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
   const orbit = exhibit.kind === 'heat' && exhibit.heatView === 'dial' ? new THREE.Group() : undefined;
   if (orbit) root.add(orbit);
   const kit = {
-    root: orbit ?? root, axis: root, space, exhibit: page, selected, style, dark, label, phase, cinematic, textures, vertexMotion,
+    root: orbit ?? root, axis: root, space, exhibit: page, selected, dark, label, phase, textures, vertexMotion,
     color: (item, index) => pigment(item, index + (['columns','skyline'].includes(exhibit.kind) ? page.start : 0), dark, exhibit.kind),
     onSelection: fn => selections.push(fn),
     soundPoint(node,x,y,z) {
@@ -209,7 +208,10 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
     },
     follow: fn => followers.push(fn),
     prepareView: fn => sightlines.push(fn),
-    pick: (node, item) => targets.set(node, item),
+    pick(node, item) {
+      node.userData.reads = true;
+      targets.set(node, item);
+    },
   };
   function dispose() {
     destroy(root);
@@ -244,6 +246,8 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
         node.receiveShadow = true;
       } else node.userData.paneCaster = true;
     });
+    root.userData.world = expanded.userData.world = true;
+    castRoles(root);
   } catch (error) {
     dispose();
     throw error;
@@ -261,10 +265,11 @@ export function assembly(exhibit, selected, finish, dark, label = caption, textu
     return { item: typeof target === 'function' ? target(close) : target, point: close.point, subject: close.object };
   }
   return {
-    root, orbit, expanded, phase, dark, cinematic, style, targets, heatView: exhibit.heatView,
+    root, orbit, expanded, phase, dark, style, look: lookOf(style), targets, heatView: exhibit.heatView,
     get veiled() { return veils.some(({ visible }) => visible); },
     kind, points: limits(root, exhibit.kind,exhibit.heatView,kit.lanternSpan), mirror: kit.mirror, sky: kit.sky, weather: kit.weather,
     hours: kit.hours,
+    shows: (chart,id) => id === kit.selected && sameReadings(chart,exhibit),
     retarget(chart,id) {
       if (!sameReadings(chart,exhibit)) return false;
       if (kit.hours) {
@@ -331,7 +336,7 @@ export function createStage(canvas, invalidate, failed, surround) {
     }
     renderer.render(scene, camera);
   }
-  const lights = {};
+  const lights = {}, looks = wardrobe();
   const shadowsChanged = shadowInputs(lights);
   let firstPass, shadowDirty = false;
   const paneCasting = on => stageScene.traverse(node => {
@@ -378,9 +383,11 @@ export function createStage(canvas, invalidate, failed, surround) {
       }
       drawScene(scene, pass.camera);
     },
-    present(passes, scale, strength, quality, display, cinematic, config, veiled) {
+    dress(model) { if (lens) looks.dress(model); },
+    undress: looks.putBack,
+    present(passes, scale, strength, quality, display, wear, config, veiled) {
       const extended = !!lens && display?.active;
-      lens?.present(passes, scale, strength, quality, extended ? display.limit : 0, cinematic,
+      lens?.present(passes, scale, strength, quality, extended ? display.limit : 0, wear,
         config?.contactShading, paneShadowsOn(config) ? lights.key.shadow : null, veiled);
       if (extended) {
         display.present();
@@ -399,6 +406,7 @@ export function createStage(canvas, invalidate, failed, surround) {
 }
 
 const { widthMm, heightMm, hinge } = defaults;
+const restyleTime = 420;
 
 function measured(config) {
   return 'widthMm' in config && 'heightMm' in config && 'hinge' in config ? config : { widthMm, heightMm, hinge, ...config };
@@ -420,16 +428,28 @@ export function createWorld(view) {
   const sky = firmament(textures);
   scene.add(sky.group);
   const room = recess(), lines = depthGrid();
+  const settle = () => { lines.putBack(); view.undress?.(); };
   const inspect = inspection();
   let flight, flightTime = 0, quality = 1, gpu;
   let pose = {}, departure, pendingSea, strip, seatY, seatZ;
-  let direction = 1, start = 1, current = 0, cut = 0, dissolve = 0, defocus = 0, partingTone = 0;
+  let direction = 1, start = 1, current = 0, cut = 0, dissolve = 0, defocus = 0;
   let blendPending=false, retainField=false;
+  const partingLook = lookOf(), wear = { look: lookOf(), model: undefined };
+  let restyling = 0;
+  const lookNow = world => wear.look.copy(world?.look ?? partingLook)
+    .lerp(partingLook, Math.max(0, dissolve, THREE.MathUtils.smootherstep(restyling, 0, 1)));
+  function restyle(style) {
+    if (!outgoing) {
+      partingLook.copy(wear.look);
+      restyling = 1;
+    }
+    Object.assign(model, { style, look: lookOf(style) });
+    return true;
+  }
   const sceneTime = sceneClock();
   let seen;
-  const toneOf = world => THREE.MathUtils.lerp(Number(!!world?.cinematic), partingTone, Math.max(0,dissolve));
   const finishExit = () => {
-    if (departure) partingTone = departure.tone;
+    if (departure) partingLook.copy(departure.look);
     outgoing?.dispose();
     outgoing = departure = undefined;
   };
@@ -441,6 +461,7 @@ export function createWorld(view) {
     sky.restore();
     room.dispose();
     lines.dispose();
+    view.undress?.();
     destroy(scene);
     textures.dispose();
     timer?.dispose();
@@ -457,7 +478,7 @@ export function createWorld(view) {
     size = view.measure(quality);
   }
 
-  const moving = () => Boolean(transition || flight || inspect.changing || model?.hours?.changing);
+  const moving = () => Boolean(transition || flight || restyling || inspect.changing || model?.hours?.changing);
 
   function pickable() {
     return !inspect.progress && size && !outgoing && current > 0.15 ? model : null;
@@ -490,6 +511,7 @@ export function createWorld(view) {
 
   function render(config, eye, t, clock, effects, delta, control, display) {
     const exit = outgoing && t < cut ? departure : null;
+    restyling = Math.max(0, restyling - delta / restyleTime);
     const engaged=control.wave===3 || !!eye?.focusOffset;
     if (anchoring && !engaged) stabilize.change();
     anchoring=engaged;
@@ -612,7 +634,7 @@ export function createWorld(view) {
     defocus = exit && dissolve ? THREE.MathUtils.smootherstep(exit.played,exit.cover>0 ? 0 : .63,.957) : 0;
     if (passes.length && sceneTime.renewing) {
       ({ dissolve, defocus } = sceneTime);
-      partingTone = Number(!!model.cinematic);
+      partingLook.copy(model.look);
     }
     retainField = !exit && blendPending && dissolve>0;
     if (!exit) blendPending=false;
@@ -648,15 +670,20 @@ export function createWorld(view) {
     }
     sky.anchor(visible);
     room.update(scene,passes,config);
-    view.surround?.(scene,passes,config,size,visible,detail,spread,lines.putBack);
+    view.surround?.(scene,passes,config,size,visible,detail,spread,settle);
     lines.update(scene,visible,config);
+    if (exit) wear.look.copy(exit.look);
+    else lookNow(visible);
+    wear.model = visible;
+    if (visible && dressed(wear.look)) view.dress?.(visible);
+    else view.undress?.();
     view.startDrawing?.();
     if (visible?.mirror) view.reflect(scene, visible, viewer, quality, passes[0].camera);
     const hover = control.pointer && point(control.pointer.x, control.pointer.y);
     illuminate(projection, size, scale, viewer, control, clock, hover, visible?.dark, back);
     if(view.pair && passes.length===2) view.pair(scene,passes[0],passes[1]);
     else for (const pass of passes) view.draw(scene, pass);
-    view.present(passes, scale, !effects ? 0 : visible?.dark ? 0.64 : 0.36, quality, display, exit ? exit.tone : toneOf(visible), config, visible?.veiled);
+    view.present(passes, scale, !effects ? 0 : visible?.dark ? 0.64 : 0.36, quality, display, wear, config, visible?.veiled);
     view.remember?.(pickable(), passes, size.bufferHeight, visible, sky.group.material.uniforms);
     return true;
   }
@@ -672,14 +699,15 @@ export function createWorld(view) {
     get supportsExtended() { return view.supportsExtended; },
     get changing() { return moving() || sceneTime.renewing || Boolean(model?.phase.held && model.phase.unsettled); },
     get settled() { return !!model && current===1 && !outgoing && !this.changing; },
-    get exitPose() { return outgoing && !model ? {cut,direction,current,blendPending,tone:departure.tone,sea:anchoredSea(outgoing) ? departure.rawSea : undefined} : null; },
+    get exitPose() { return outgoing && !model ? {cut,direction,current,blendPending,look:departure.look.toArray(),sea:anchoredSea(outgoing) ? departure.rawSea : undefined} : null; },
     get pagePose() { return model?.kind==='beams' && !inspect.progress && !this.changing ? this.entryPose : null; },
     get entryPose() {
       return model && !outgoing && !transition && !flight && !model.hours?.changing
-        ? {cut, direction, current, tone: partingTone, inspection: inspect.state, time: sceneTime.state} : null;
+        ? {cut, direction, current, restyling, look: partingLook.toArray(), inspection: inspect.state, time: sceneTime.state} : null;
     },
     set entryPose(pose) {
-      ({cut, direction, current, tone: partingTone, sea: pendingSea}=pose);
+      ({cut, direction, current, restyling = 0, sea: pendingSea}=pose);
+      if (pose.look) partingLook.fromArray(pose.look);
       if (pose.time) sceneTime.state=pose.time;
       blendPending=!!pose.blendPending;
       inspect.resume(model,pose.inspection);
@@ -702,6 +730,7 @@ export function createWorld(view) {
       resize();
     },
     set(exhibit, selected, style, dark, reason, dir = 1, deferEntry = false) {
+      if (reason === 'style' && model?.dark === dark && model.shows(exhibit, selected)) return restyle(style);
       stabilize.change(selected,reason==='selection');
       if (reason === 'selection' && !outgoing && !inspect.progress && model && model.dark === dark && model.style === style) {
         const before = current === 1 && model.kind === 'deck' ? poseSnapshot(model) : null;
@@ -727,7 +756,7 @@ export function createWorld(view) {
         }
       } else if (exchange && model) {
         blendPending=dissolve>0 && dissolve<.99;
-        departure = { cover: dissolve, tone: toneOf(model), origin:0, played:0, clock:model.phase.time.value, angle: pose.angle, lift: pose.lift, spread: pose.spread,
+        departure = { cover: dissolve, look: lookNow(model).clone(), origin:0, played:0, clock:model.phase.time.value, angle: pose.angle, lift: pose.lift, spread: pose.spread,
           turn: model.stance?.turn ?? 0, detail: inspect.progress, rawSea: inspect.rawSea, view: inspect.view,
           promote: inspect.progress === 1 };
       }

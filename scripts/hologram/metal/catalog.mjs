@@ -15,7 +15,6 @@ import { subjectScenery } from '../../../web-dashboard/hologram/subject.js';
 import { programFor, drawStyle, writesDepth } from '../../../ios-app/Renderer/programs.js';
 import { smallStorm, stormResolver } from '../../../ios-app/Renderer/volume.js';
 
-const finishes = ['cinematic', 'sculpted', 'mechanical', 'holographic'];
 const worlds = ['skyline','columns','ribbon','ring','deck','stack','beams','heat'];
 
 export function programDigest(programs) {
@@ -89,32 +88,30 @@ export function survey(collect) {
     smallStorm.drawn=false;
   };
   reticles.traverse(visit);
-  for (const finish of finishes) {
-    for (const location of worlds) {
-      for (const chart of examples(location)) {
-        const rig = assembly(chart, (chart.items[1] ?? chart.items[0]).id, finish, true, label, textures);
-        try {
-          subjectScenery(rig);
-          rig.phase.guests?.forEach(join => join());
-          sky.set(rig, 12, true, true);
-          frame.raise(rig.root,false);
-          rig.frame(1);
-          rig.tick();
-          rig.placed();
-          rig.prepareView(eye, 1, 1920);
-          rig.unfold(1, .2, eye, null, 1);
-          sky.group.traverse(visit);
-          rig.expanded.traverse(visit);
-          rig.root.traverse(visit);
-          rig.phase.closeup = 1;
-          rig.prepareView(eye, .72, 600);
-          rig.root.traverse(visit);
-          frame.raise(rig.root,true);
-          rig.root.traverse(node => node.parent?.userData.pierces && visit(node));
-        } finally {
-          frame.raise(null,false);
-          rig.dispose();
-        }
+  for (const location of worlds) {
+    for (const chart of examples(location)) {
+      const rig = assembly(chart, (chart.items[1] ?? chart.items[0]).id, 'cinematic', true, label, textures);
+      try {
+        subjectScenery(rig);
+        rig.phase.guests?.forEach(join => join());
+        sky.set(rig, 12, true, true);
+        frame.raise(rig.root,false);
+        rig.frame(1);
+        rig.tick();
+        rig.placed();
+        rig.prepareView(eye, 1, 1920);
+        rig.unfold(1, .2, eye, null, 1);
+        sky.group.traverse(visit);
+        rig.expanded.traverse(visit);
+        rig.root.traverse(visit);
+        rig.phase.closeup = 1;
+        rig.prepareView(eye, .72, 600);
+        rig.root.traverse(visit);
+        frame.raise(rig.root,true);
+        rig.root.traverse(node => node.parent?.userData.pierces && visit(node));
+      } finally {
+        frame.raise(null,false);
+        rig.dispose();
       }
     }
   }

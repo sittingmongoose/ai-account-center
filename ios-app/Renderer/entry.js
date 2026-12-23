@@ -36,9 +36,10 @@ globalThis.__aacOpen = (layouts,scenery) => {
   return {
     set(json,pending) {
       const change = JSON.parse(json);
-      if (change.reason !== 'selection' || 'chart' in change) exhibit = change;
+      if ('chart' in change) exhibit = change;
       else if (pending) exhibit=JSON.parse(pending);
       if (!exhibit) throw Error('Selection without a scene');
+      if (change.finish) exhibit = {...exhibit,finish:change.finish};
       model.set(exhibit.chart,change.selected,exhibit.finish,exhibit.dark,change.reason,change.direction);
       selected=change.selected;
       const {chart}=exhibit;

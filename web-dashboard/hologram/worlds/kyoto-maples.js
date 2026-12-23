@@ -355,12 +355,12 @@ function grow(THREE,mapleColor,face,random,fans) {
 }
 
 function trees(THREE,mapleColor,batch,env) {
-  const {random,add,depth,uniforms,finish,atmosphere,instances,lights,tint}=env;
+  const {random,add,depth,uniforms,finish,atmosphere,instances,lights}=env;
   const fans=[];
   batch('Japanese maple boughs',face=>grow(THREE,mapleColor,face,random,fans));
   const leaves=leafTexture(THREE,false);
   const material=new THREE.ShaderMaterial({
-    uniforms:{...uniforms,leaves:{value:leaves},lights:{value:lights},glow:{value:new THREE.Color(tint==='cool'?0x47daff:0xffa04d)}},side:THREE.DoubleSide,
+    uniforms:{...uniforms,leaves:{value:leaves},lights:{value:lights},glow:{value:new THREE.Color(0xffa04d)}},side:THREE.DoubleSide,
     vertexShader:env.perspective+`
       varying vec3 p,ink,leafNormal;
       varying vec4 beam;
@@ -452,7 +452,7 @@ function heroShaderSwitch(){
   ).join('\n');
 }
 
-function drift(THREE,mapleColor,{random,instances,add,aloft,depth,uniforms,finish,atmosphere,perspective,tint,lights,rainLevel}){
+function drift(THREE,mapleColor,{random,instances,add,aloft,depth,uniforms,finish,atmosphere,perspective,lights,rainLevel}){
   const {Vector3:V,Matrix4:M}=THREE;
   const leaf=new THREE.BufferGeometry();
   leaf.setAttribute('position',new THREE.Float32BufferAttribute([-1,.19,-1,0,0,-1,1,.13,-1,-1,.22,1,0,.09,1,1,.2,1],3));
@@ -460,7 +460,7 @@ function drift(THREE,mapleColor,{random,instances,add,aloft,depth,uniforms,finis
   leaf.setIndex([0,1,3,3,1,4,1,2,4,4,2,5]);
   const leaves=leafTexture(THREE,true);
   const material=new THREE.ShaderMaterial({
-    uniforms:{...uniforms,leaves:{value:leaves},lights:{value:lights},glow:{value:new THREE.Color(tint==='cool'?0x47daff:0xffa04d)}},side:THREE.DoubleSide,
+    uniforms:{...uniforms,leaves:{value:leaves},lights:{value:lights},glow:{value:new THREE.Color(0xffa04d)}},side:THREE.DoubleSide,
     vertexShader:perspective+`
       varying vec3 p,ink,leafNormal;
       varying vec4 beam;

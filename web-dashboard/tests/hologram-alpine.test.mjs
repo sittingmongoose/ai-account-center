@@ -10,7 +10,7 @@ function scene(items, options = {}) {
   const phase = { time: { value: 0 }, enabled: true };
   const labels = [];
   alpine({
-    root, phase, style: 'cinematic', color: () => '#39b8ee',
+    root, phase, color: () => '#39b8ee',
     exhibit: { max: 100, unit: '%', items }, ...options,
     pick: (mesh,item) => picks.set(mesh,item),
     animate: fn => frames.push(fn), prepareView: fn => views.push(fn),
@@ -129,21 +129,19 @@ test('illuminated traces remain pickable across a taller foreground range', () =
   assert.equal(pick.object.name,'Summit trace');
 });
 
-test('all finishes keep dense five-lane geometry bounded and finite', () => {
+test('dense five-lane geometry stays bounded and finite', () => {
   const items = Array.from({ length:4096 },(_,i) => ({
     at:i,series:String(i%5),id:String(i),value:i%151,state:i<3500?'measured':'projected',
   }));
-  for (const style of ['cinematic','sculpted','mechanical','holographic']) {
-    const { meshes,terrain } = scene(items,{ style,selected:'42' });
-    assert.equal(terrain.length,5);
-    assert.ok(meshes.length<25);
-    let triangles = 0;
-    for (const mesh of meshes) {
-      triangles += mesh.geometry.index.count/3;
-      assert.ok(mesh.geometry.attributes.position.array.every(Number.isFinite));
-    }
-    assert.ok(triangles<140000,String(triangles));
+  const { meshes,terrain } = scene(items,{ selected:'42' });
+  assert.equal(terrain.length,5);
+  assert.ok(meshes.length<25);
+  let triangles = 0;
+  for (const mesh of meshes) {
+    triangles += mesh.geometry.index.count/3;
+    assert.ok(mesh.geometry.attributes.position.array.every(Number.isFinite));
   }
+  assert.ok(triangles<140000,String(triangles));
 });
 
 test('both ends of every lit span follow the measured crest through replay and rewind', () => {

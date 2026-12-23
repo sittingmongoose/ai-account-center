@@ -58,6 +58,8 @@ struct LandscapeEncoder {
     private var offset = 4
     private var nativeResolve = false
     private var antialias = false
+    private let dressed: Bool
+    private var wearing = false
     #if LANDSCAPE_LAB
     private static let resolveReflection = ProcessInfo.processInfo.environment["LANDSCAPE_MIRROR_AA"] != "0"
     var comparing = false
@@ -79,8 +81,9 @@ struct LandscapeEncoder {
     private(set) var paneShadowMap: (any MTLTexture)?
 
     init(flight: MetalFlight, slot: LandscapeSlot, packet: any MTLBuffer, count: Int,
-         data: LandscapeData, mirrorSampler: any MTLSamplerState) throws {
+         data: LandscapeData, mirrorSampler: any MTLSamplerState, dressed: Bool = false) throws {
         self.slot = slot
+        self.dressed = dressed
         self.flight = flight
         self.table = slot.table
         self.packet = packet
@@ -123,12 +126,14 @@ struct LandscapeEncoder {
         encoder.barrier(afterQueueStages: nativeResolve ? .blit : [.blit, .fragment], beforeStages: [.vertex, .fragment],
                         visibilityOptions: .device)
         encoder.setArgumentTable(table, stages: [.vertex, .fragment])
+        if wearing { encoder.setBlendColor(red: 0, green: 0, blue: 0, alpha: LandscapeRole.chartShare) }
         return encoder
     }
 
     mutating func encode(_ input: LandscapeFrame, preserveDepth: Bool,
                          timestamps: (any MTL4CounterHeap)?) throws -> LandscapeSurface {
         nativeResolve = input.resolve == .native
+        if dressed { try data.dress() }
         let target = try slot.target(flight, width: input.width, height: input.height, pass: .scene, preserveDepth: preserveDepth)
         try data.attach(to: flight)
         flight.residency.addAllocation(packet)
@@ -185,6 +190,7 @@ struct LandscapeEncoder {
             slot.discardAuxiliary()
         }
         if let timestamps { flight.commandBuffer.writeTimestamp(counterHeap: timestamps, index: 1) }
+        wearing = dressed
         #if LANDSCAPE_LAB
         if costProbe, let timestamps {
             let savedOffset = offset
@@ -328,11 +334,12 @@ struct LandscapeEncoder {
         let flipped = body[offset+5] != 0
         offset += 6
         guard offset + draw.textures.count <= body.count else { throw LandscapeFailure.command }
+        let shown = wearing ? draw.worn ?? draw.pipeline : draw.pipeline
         let state: any MTLRenderPipelineState
         if antialias {
-            guard let msaa = draw.pipeline.multisample else { throw LandscapeFailure.command }
+            guard let msaa = shown.multisample else { throw LandscapeFailure.command }
             state = msaa
-        } else { state = draw.pipeline.state }
+        } else { state = shown.state }
         let stateIdentity = ObjectIdentifier(state)
         if pipeline != stateIdentity {
             encoder.setRenderPipelineState(state)

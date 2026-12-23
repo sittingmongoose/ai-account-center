@@ -36,7 +36,7 @@ export const fragmentShader = `
   varying float part;
   uniform vec3 eye, tint;
   uniform vec4 alloy;
-  uniform float level, limit, known, cached, focused, time, seed, finish;
+  uniform float level, limit, known, cached, focused, time, seed;
   float line(float x,float width,float aa){
     return 1.-smoothstep(width,width+aa,abs(x));
   }
@@ -77,9 +77,6 @@ export const fragmentShader = `
       rgb*=.61+.39*smoothstep(0.,1.5,min(y,23.3-y));
       float rivet=length(vec2(fract(sheet.x*2.)-.5,seam*5.));
       rgb+=vec3(.41)*line(rivet,.059,aa)*(1.-smoothstep(.06,.18,aa));
-      if(finish==1.) rgb=mix(rgb,rgb.bgr*.52+gold*.17,.62);
-      if(finish==2.) rgb*=vec3(.54,.64,.74);
-      if(finish==3.) rgb=rgb*.32+vec3(.03,.49,.72)*(.21+line(seam,.015,aa*.27)+edge);
       if(y>=0. && y<=20.8){
         float pane=line(x,1.1,ax), frm=line(x,1.22,ax);
         float tick=abs(fract(y/1.04+.5)-.5);
@@ -91,7 +88,7 @@ export const fragmentShader = `
         vec3 Tw=vec3(Ns.z,0.,-Ns.x), key=vec3(-.82,.46,.34);
         rgb=mix(rgb,(vec3(.025)+sky*.24+gold*max(0.,dot(Ns+Tw*(u*.72),key))*.34)*(.32+.68*smoothstep(1.11,1.16,x)),frm);
         if(pane>.001){
-        bool holo=finish==3., ov=limit>=0. && y>limit;
+        bool ov=limit>=0. && y>limit;
         float cap=.58+.42*smoothstep(0.,.45,min(y,20.8-y)), cv=u*.68, gz=sqrt(max(.08,1.-cv*cv)), px=max(ax,aa);
         float kf=1.-smoothstep(.28,.85,px*3.), ff=1.-smoothstep(.22,.68,px*7.5);
         vec4 wb=cell(vec2(sx*3.+seed,y*1.8));
@@ -115,10 +112,9 @@ export const fragmentShader = `
         float cr=mix(.8+.3*str,.26+.74*sqrt(k1.w),kf)*mix(1.,.68+.48*sqrt(k2.w),ff);
         vec3 Nk=normalize(Ns*gz+Tw*(u*.64+k1.x*kf*1.2+k2.x*ff*.5)+vec3(0.,k1.y*kf+k2.y*ff*.45,0.));
         float dk=dot(Nk,key), gw=smoothstep(-.45,.85,dk);
-        vec3 hi=ov?vec3(1.28,.07,.014):holo?vec3(.05,.82,1.24):vec3(1.02,.66,.1)*(.78+.34*sqrt(max(tint,vec3(.02))));
-        if(!ov && !holo && finish>.5) hi*=finish<1.5?vec3(1.06,.94,.8):vec3(.92,.97,1.06);
+        vec3 hi=ov?vec3(1.28,.07,.014):vec3(1.02,.66,.1)*(.78+.34*sqrt(max(tint,vec3(.02))));
         vec3 alb=mix(hi*hi*.32,hi,.28+.72*mix(str,k1.z*.7+k2.z*.3,kf))*(.84+.3*str);
-        inner=alb*(vec3(.14)+(holo?vec3(.4,.9,1.1):gold)*(max(0.,dk)*1.55+max(0.,dot(Nk,sun))*.55+gw*.45)+vec3(.125,.21,.32)*max(0.,-dk))*cr*ao*cap*(1.+.24*focused);
+        inner=alb*(vec3(.14)+gold*(max(0.,dk)*1.55+max(0.,dot(Nk,sun))*.55+gw*.45)+vec3(.125,.21,.32)*max(0.,-dk))*cr*ao*cap*(1.+.24*focused);
         vec2 j=(fract((k1.z+k2.z*ff)*vec2(17.,41.))-.5)*1.25;
         vec3 fk=normalize(Nk+Tw*j.x+vec3(0.,j.y,0.));
         inner+=(hi*1.55+.26)*(sp(fk,H1,44.)*1.7+sp(fk,H2,38.)*1.05)*(k1.w*kf+k2.w*ff*.85)*(.32+.68*gw)*(1.+.35*focused)*ao;

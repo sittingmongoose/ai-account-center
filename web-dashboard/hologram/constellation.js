@@ -268,7 +268,7 @@ function inPanel(root,phase,eye,local,objects,rise,spread,flight,t,corner) {
 }
 
 export function constellation(kit) {
-  const { root, exhibit, selected, style, phase } = kit;
+  const { root, exhibit, selected, phase } = kit;
   const count = exhibit.items.length;
   const index = exhibit.items.findIndex(item => item.id === selected);
   if (index < 0) return () => {};
@@ -278,7 +278,7 @@ export function constellation(kit) {
   const objects = [reading(kit, index, 0)];
   if (count > 2) objects.push(reading(kit, (index + count - 1) % count, -1));
   if (count > 1) objects.push(reading(kit, (index + 1) % count, 1));
-  const field = lightField(root, objects, uniforms, style);
+  const field = lightField(root, objects, uniforms);
   const local=new THREE.Vector3(), corner=new THREE.Vector3();
   let cached = false;
   let pExp, pEnabled, pFolded, pHasFrame, pEx, pEy, pEz;

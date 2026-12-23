@@ -89,7 +89,7 @@ export const weathering = `
 `;
 
 const fragmentShader = `
-  uniform float seed, finish;
+  uniform float seed;
   uniform sampler2D sandstone, sandstoneRelief;
   varying vec3 p, n, eye, pigment;
   varying vec4 bed;
@@ -149,15 +149,6 @@ const fragmentShader = `
     color += vec3(1.36,.53,.15)*rim*wrap*(.28+wash)*ao;
     float aa = max(.018,fwidth(bed.w));
     float ledge = 1.-smoothstep(.046,.046+aa,bed.w);
-    if (finish==1.) {
-      color = mix(color,rock*(.42+floor(direct*5.)*.32+sky*.32),.53);
-    } else if (finish==2.) {
-      float groove = abs(fract(p.y*1.35)-.5);
-      color = mix(color,vec3(.32,.17,.09)*light,.56)+.62*rim;
-      color *= .49+.51*smoothstep(.01,.055+aa,groove);
-    } else if (finish==3.) {
-      color = color*.32 + pigment*(.24+rim+sky*.26+.08*sin(p.y*28.));
-    }
     color /= 1.+.19*max(color-vec3(.6,.32,.29),0.);
     color += ledge*(.27*pigment+vec3(.33,.15,.04));
     if (bed.z>.5) {
@@ -183,7 +174,6 @@ export function butte(kit, column, grain) {
       sandstoneRelief: { value: kit.textures?.acquire?.('sandstone-relief') ?? null },
       offsetXZ: { value: new THREE.Vector2(column.x,column.z) },
       ...shadows(kit,geometry,column),
-      finish: { value: ['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style) },
     },
   });
   const mesh = new THREE.Mesh(geometry, material);

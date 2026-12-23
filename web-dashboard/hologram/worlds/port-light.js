@@ -368,7 +368,6 @@ export function portLight(kit, shadow, noise, ends, reaches, setback, hoists) {
       quayPose:{value:new THREE.Vector3()},davits:{value:new THREE.Vector3()},
       transfer:{value:transfer}, fleet:{value:fleet.map(()=>new THREE.Vector4())}, trails:{value:fleet.map(()=>new THREE.Vector4())}, portAxis:{value:new THREE.Vector4(0,-1,sightline.minimum,0)}, eye:{value:eye}, fromWorld:{value:inverse}, clock:kit.phase.time, berthScale:{value:1}, ends:{value:ends}, reaches:{value:reaches},
       setback:{value:setback}, ...(shadow.uniforms ?? {yard:{value:shadow}}), grit:{value:noise}, hoists:{value:hoists}, asphalt:{value:kit.textures?.acquire('asphalt') ?? null},
-      mode:{value:['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style)},
     },
     vertexShader: `
       attribute vec3 section;
@@ -454,7 +453,7 @@ ${selectVisibleFaces}
       uniform sampler2D grit, asphalt;
       uniform vec2 transfer;
       uniform vec3 eye;
-      uniform float clock, mode, berthScale, ends[9], reaches[9];
+      uniform float clock, berthScale, ends[9], reaches[9];
       varying vec3 paint, p, face, local, dims, n;
       flat varying float kind;
       flat varying vec3 origin;
@@ -554,9 +553,6 @@ ${selectVisibleFaces}
         float spec = pow(max(0.,dot(face,halfRay)),24.);
         c += shade*vec3(1.,.74,.43)*(spec*polish+bevel*(.019+.198*radiance))*(.46+chips.g);
         c += glow;
-        if(mode==1.) c = mix(c,vec3(.94,.80,.63)*(.25+radiance)*shade,.52);
-        if(mode==2.) c = mix(c,vec3(.21,.29,.36)*(.43+radiance)*shade,.38)+bevel*vec3(.48,.24,.05);
-        if(mode==3.) c = c*.24+vec3(.04,.83,1.25)*(.12+bevel+.058*sin(19.*p.z+clock*2.));
         if(max(paint.r,max(paint.g,paint.b))>1.1) {
           c=paint;
           if(paint.g<.2 && p.y>7.) {

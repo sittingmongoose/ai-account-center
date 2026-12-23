@@ -48,10 +48,9 @@ function joinery(face){
   return {beam,turned};
 }
 
-function district(face,{random,glows,tint}) {
+function district(face,{random,glows}) {
   const {beam,turned}=joinery(face);
-  const light=(strength,warm)=>tint==='cool' ? [.36*strength,.85*strength,strength] :
-    [strength,(.26+.21*warm)*strength,(.055+.085*warm)*strength];
+  const light=(strength,warm)=>[strength,(.26+.21*warm)*strength,(.055+.085*warm)*strength];
   function chochin(x,y,z,red) {
     const shade=red ? [1.54,.153,.056] : light(1.89,.92);
     const profile=[[-1.97,.51],[-1.74,.66,ink],[-1.63,.68,brass],

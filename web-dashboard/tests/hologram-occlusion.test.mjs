@@ -28,14 +28,14 @@ function lensProbe(t){
     extensions:{has:()=>true},setRenderTarget(){},setScissorTest(){},setViewport(){},
     render(scene){
       const {uniforms,fragmentShader}=scene.children[0].material;
-      if(uniforms.depths) frames.push({uniforms,fragmentShader});
+      if(uniforms.softness) frames.push({uniforms,fragmentShader});
     },
   });
   t.after(()=>lens.dispose());
   return (size,level,veiled)=>{
     const {passes,bufferWidth,bufferHeight,width,height}=size;
     lens.begin(bufferWidth,bufferHeight,bufferWidth/width,width,height);
-    lens.present(passes,.93,.63,level,2.2,true,false,null,veiled);
+    lens.present(passes,.93,.63,level,2.2,null,false,null,veiled);
     const frame=frames.shift();
     assert.ok(frame&&!frames.length);
     return frame;

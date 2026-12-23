@@ -500,7 +500,6 @@ export function open(page, action) {
     ui.tour.disabled = !next || ui.after.disabled;
     ui.expand.disabled = !next;
     ui.closeup.hidden = !next;
-    if (reason!=='refresh' || !next) setCloseup(false);
     if (reason === 'selection') {
       lastAction = performance.now();
       sound.cue('tap', direction);
@@ -509,9 +508,10 @@ export function open(page, action) {
     chart = heatBar(next, item);
     selected = item;
     const key = renderKey(chart, item);
+    let stays = false;
     if (stage && signature !== key) {
       try {
-        stage.set(chart, item, ui.style.value, dark(), reason, direction);
+        stays = stage.set(chart, item, ui.style.value, dark(), reason, direction) === true && reason === 'style';
         if (stage.changing) dialog.dataset.motion='moving';
         signature = key;
       } catch {
@@ -519,11 +519,11 @@ export function open(page, action) {
         return;
       }
     }
+    if (!stays && (reason !== 'refresh' || !next)) setCloseup(false);
     dialog.dataset.kind = chart?.kind || 'empty';
-    if (['entry', 'exhibit', 'style', 'filter'].includes(reason)) {
-      menus.refresh();
-      replay(reason === 'filter' ? 920 : reason === 'entry' ? 2150 : 1800);
-    }
+    const renewed = ['entry', 'exhibit', 'style', 'filter'].includes(reason);
+    if (renewed) menus.refresh();
+    if (renewed && !stays) replay(reason === 'filter' ? 920 : reason === 'entry' ? 2150 : 1800);
     else invalidate();
   }
 

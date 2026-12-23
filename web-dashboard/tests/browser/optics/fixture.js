@@ -406,13 +406,13 @@ window.measure = async () => {
     const { vendor, architecture, isFallbackAdapter } = device.adapterInfo;
     const bytesPerRow = width * 8;
     const buffer = device.createBuffer({ size: bytesPerRow, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
-    async function frame(available, ticks, glow = 0, cinema = false) {
+    async function frame(available, ticks, glow = 0, reduced = false) {
       for (let i = 0; i < ticks; i++) display.adapt(available, 100);
-      const rows=cinema ? 57 : height;
-      lens.begin(cinema ? width / 2 : width, rows, 1, width, height);
+      const rows=reduced ? 57 : height;
+      lens.begin(reduced ? width / 2 : width, rows, 1, width, height);
       renderer.clear();
       renderer.render(scene, camera);
-      lens.present([{ camera, y: 0, height:rows }], 1, glow, 1, display.limit, cinema);
+      lens.present([{ camera, y: 0, height:rows }], 1, glow, 1, display.limit);
       display.present();
       const commands = device.createCommandEncoder();
       commands.copyTextureToBuffer({ texture: context.getCurrentTexture(), origin: [0, height / 2] },
@@ -432,7 +432,7 @@ window.measure = async () => {
     const half = await frame(2.2, 3);
     const full = await frame(2.2, 3);
     const bloom = await frame(2.2, 1, 0.64);
-    const cinematic = await frame(2.2, 1, 0, true);
+    const enlarged = await frame(2.2, 1, 0, true);
     const reduced = await frame(1.4, 1);
     brilliance.value = '0';
     brilliance.dispatchEvent(new Event('input'));
@@ -449,7 +449,7 @@ window.measure = async () => {
     const drop = await frame(1, 1);
     buffer.destroy();
     return { vendor, architecture, isFallbackAdapter, format, mode: toneMapping.mode, alphaMode, colorSpace,
-      visible: display.visible, half, full, bloom, reduced, white, cinematic, limits, drop };
+      visible: display.visible, half, full, bloom, reduced, white, enlarged, limits, drop };
   } finally {
     display.dispose();
     lens.dispose();
@@ -471,7 +471,7 @@ window.webglRange = () => {
     lens.begin(width,height,1,width,height);
     renderer.clear();
     renderer.render(scene,camera);
-    lens.present([{camera,y:0,height}],1,0,1,limit,false);
+    lens.present([{camera,y:0,height}],1,0,1,limit);
     return sample();
   }
   for(const tile of scene.children.slice(8))tile.material.color.setRGB(4096,4096,4096);

@@ -5,7 +5,6 @@ import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { defaults } from '../hologram/projection.js';
 import { granary } from '../hologram/worlds/granary.js';
 
-const styles = ['sculpted', 'mechanical', 'holographic', 'cinematic', 'plain'];
 const clearanceFloor = .05;
 const flush = 1e-4;
 
@@ -83,11 +82,11 @@ function clearance(part, tri) {
   return Math.max(vertical, separation(part.footprint, tri.footprint));
 }
 
-function binGeometry(style) {
+function binGeometry() {
   const root=new THREE.Group();
   const item={id:'oats',label:'Oats',state:'measured',value:56};
   granary({
-    root,style,exhibit:{items:[item],max:100,unit:'%'},
+    root,exhibit:{items:[item],max:100,unit:'%'},
     phase:{time:{value:0}},color:()=>0xffe0ab,label:()=>new THREE.Group(),
     pick(){},prepareView(){},animate(){},
   },[0],{value:null});
@@ -122,8 +121,8 @@ function binLadder(geometry) {
   return {top,parts:solids.map(({points})=>solid(points)),vertices};
 }
 
-function build(style) {
-  const geometry=binGeometry(style);
+function build() {
+  const geometry=binGeometry();
   const { position, surface } = geometry.attributes;
   const {parts,vertices}=binLadder(geometry);
   const inLadder=i=>vertices.has(i);
@@ -166,84 +165,81 @@ const twist = p => {
 
 const overlap = (a, b) => Math.min(a.high, b.high) > Math.max(a.low, b.low) && separation(a.footprint, b.footprint) < 0;
 
-for (const style of styles) {
-  test(`granary ladder classifies into two rails, rungs and standoffs (${style})`, () => {
-    const { parts, rails, rungs, standoffs } = build(style);
-    assert.equal(rails.length, 2);
-    assert.equal(rungs.length, 43);
-    assert.equal(standoffs.length, 8);
-    assert.equal(parts.length, 53);
-  });
+test('granary ladder classifies into two rails, rungs and standoffs', () => {
+  const { parts, rails, rungs, standoffs } = build();
+  assert.equal(rails.length, 2);
+  assert.equal(rungs.length, 43);
+  assert.equal(standoffs.length, 8);
+  assert.equal(parts.length, 53);
+});
 
-  test(`granary ladder hardware fits the bin tangent (${style})`, () => {
-    const { rails, rungs, standoffs } = build(style);
-    for (const p of rungs) assert.ok(Math.abs(longAxis(p).unit[1]) < 1e-6 && twist(p) < 1e-6, `rung twist ${twist(p)}`);
-    for (const p of standoffs) assert.ok(twist(p) < 1e-6, `standoff twist ${twist(p)}`);
-    for (const rail of rails) {
-      const across = rail.axes.filter(a => Math.abs(a.unit[1]) < 1e-6).map(a => a.unit);
-      const ladderMid = rungs.reduce((s, p) => [s[0]+p.center[0], s[1]+p.center[2]], [0, 0]);
-      const m = Math.hypot(...ladderMid);
-      const radial = [ladderMid[0]/m, ladderMid[1]/m];
-      assert.ok(across.some(u => Math.abs(u[0]*radial[0]+u[2]*radial[1]) > 1-1e-9), 'rail faces the bin');
-    }
-  });
+test('granary ladder hardware fits the bin tangent', () => {
+  const { rails, rungs, standoffs } = build();
+  for (const p of rungs) assert.ok(Math.abs(longAxis(p).unit[1]) < 1e-6 && twist(p) < 1e-6, `rung twist ${twist(p)}`);
+  for (const p of standoffs) assert.ok(twist(p) < 1e-6, `standoff twist ${twist(p)}`);
+  for (const rail of rails) {
+    const across = rail.axes.filter(a => Math.abs(a.unit[1]) < 1e-6).map(a => a.unit);
+    const ladderMid = rungs.reduce((s, p) => [s[0]+p.center[0], s[1]+p.center[2]], [0, 0]);
+    const m = Math.hypot(...ladderMid);
+    const radial = [ladderMid[0]/m, ladderMid[1]/m];
+    assert.ok(across.some(u => Math.abs(u[0]*radial[0]+u[2]*radial[1]) > 1-1e-9), 'rail faces the bin');
+  }
+});
 
-  test(`granary ladder rails are symmetric about the ladder plane (${style})`, () => {
-    const { rails, rungs } = build(style);
-    const mid = rungs.reduce((s, p) => [s[0]+p.center[0], s[1]+p.center[2]], [0, 0]);
-    const m = Math.hypot(...mid), radial = [mid[0]/m, mid[1]/m], tangent = [radial[1], -radial[0]];
-    const [a, b] = rails.map(r => ({
-      reach: r.center[0]*radial[0]+r.center[2]*radial[1],
-      lateral: r.center[0]*tangent[0]+r.center[2]*tangent[1],
-      low: r.low, high: r.high,
-    }));
-    assert.ok(Math.abs(a.reach-b.reach) < 1e-5, `reach ${a.reach} ${b.reach}`);
-    assert.ok(Math.abs(a.lateral+b.lateral) < 1e-5, `lateral ${a.lateral} ${b.lateral}`);
-    assert.ok(Math.abs(a.low-b.low) < 1e-6 && Math.abs(a.high-b.high) < 1e-6);
-    for (const p of rungs) {
-      const lateral = p.center[0]*tangent[0]+p.center[2]*tangent[1];
-      assert.ok(Math.abs(lateral) < 1e-5, `rung off center ${lateral}`);
-    }
-  });
+test('granary ladder rails are symmetric about the ladder plane', () => {
+  const { rails, rungs } = build();
+  const mid = rungs.reduce((s, p) => [s[0]+p.center[0], s[1]+p.center[2]], [0, 0]);
+  const m = Math.hypot(...mid), radial = [mid[0]/m, mid[1]/m], tangent = [radial[1], -radial[0]];
+  const [a, b] = rails.map(r => ({
+    reach: r.center[0]*radial[0]+r.center[2]*radial[1],
+    lateral: r.center[0]*tangent[0]+r.center[2]*tangent[1],
+    low: r.low, high: r.high,
+  }));
+  assert.ok(Math.abs(a.reach-b.reach) < 1e-5, `reach ${a.reach} ${b.reach}`);
+  assert.ok(Math.abs(a.lateral+b.lateral) < 1e-5, `lateral ${a.lateral} ${b.lateral}`);
+  assert.ok(Math.abs(a.low-b.low) < 1e-6 && Math.abs(a.high-b.high) < 1e-6);
+  for (const p of rungs) {
+    const lateral = p.center[0]*tangent[0]+p.center[2]*tangent[1];
+    assert.ok(Math.abs(lateral) < 1e-5, `rung off center ${lateral}`);
+  }
+});
 
-  test(`granary ladder rungs and standoffs are attached and evenly spaced (${style})`, () => {
-    const { rails, rungs, standoffs, triangles } = build(style);
-    for (const p of [...rungs, ...standoffs]) {
-      for (const rail of rails) assert.ok(overlap(p, rail), 'hardware detached from a rail');
-      assert.ok(p.low > Math.min(...rails.map(r => r.low)) && p.high < Math.min(...rails.map(r => r.high)));
-    }
-    const even = list => {
-      const ys = list.map(p => (p.low+p.high)/2).sort((a, b) => a-b);
-      const steps = ys.slice(1).map((y, i) => y-ys[i]);
-      return Math.max(...steps)-Math.min(...steps);
-    };
-    assert.ok(even(rungs) < 1e-5, `rung spacing spread ${even(rungs)}`);
-    assert.ok(even(standoffs) < 1e-5, `standoff spacing spread ${even(standoffs)}`);
-    const wall = triangles.filter(t => t.surface === 0);
-    const wallRadius = Math.max(...wall.map(t => t.radius));
-    for (const p of standoffs) {
-      assert.ok(wall.some(t => clearance(p, t) < 0), 'standoff does not reach the wall');
-      const inner = separation(p.footprint, [[0, 0]]);
-      assert.ok(inner < wallRadius*Math.cos(Math.PI/24) && inner > wallRadius-.15, `standoff weld depth ${wallRadius-inner}`);
-    }
-    for (const rail of rails) assert.ok(Math.abs(rail.low) < flush, `rail foot at ${rail.low}`);
-  });
+test('granary ladder rungs and standoffs are attached and evenly spaced', () => {
+  const { rails, rungs, standoffs, triangles } = build();
+  for (const p of [...rungs, ...standoffs]) {
+    for (const rail of rails) assert.ok(overlap(p, rail), 'hardware detached from a rail');
+    assert.ok(p.low > Math.min(...rails.map(r => r.low)) && p.high < Math.min(...rails.map(r => r.high)));
+  }
+  const even = list => {
+    const ys = list.map(p => (p.low+p.high)/2).sort((a, b) => a-b);
+    const steps = ys.slice(1).map((y, i) => y-ys[i]);
+    return Math.max(...steps)-Math.min(...steps);
+  };
+  assert.ok(even(rungs) < 1e-5, `rung spacing spread ${even(rungs)}`);
+  assert.ok(even(standoffs) < 1e-5, `standoff spacing spread ${even(standoffs)}`);
+  const wall = triangles.filter(t => t.surface === 0);
+  const wallRadius = Math.max(...wall.map(t => t.radius));
+  for (const p of standoffs) {
+    assert.ok(wall.some(t => clearance(p, t) < 0), 'standoff does not reach the wall');
+    const inner = separation(p.footprint, [[0, 0]]);
+    assert.ok(inner < wallRadius*Math.cos(Math.PI/24) && inner > wallRadius-.15, `standoff weld depth ${wallRadius-inner}`);
+  }
+  for (const rail of rails) assert.ok(Math.abs(rail.low) < flush, `rail foot at ${rail.low}`);
+});
 
-  test(`granary ladder keeps signed clearance from every bin, eave, roof and band (${style})`, () => {
-    const { rails, rungs, standoffs, triangles } = build(style);
-    let worst = Infinity;
-    for (const p of [...rails, ...rungs]) {
-      for (const t of triangles) worst = Math.min(worst, clearance(p, t));
-    }
-    assert.ok(worst >= clearanceFloor, `rail or rung clearance ${worst}`);
-    let hardware = Infinity;
-    for (const p of standoffs) {
-      for (const t of triangles) if (t.surface !== 0) hardware = Math.min(hardware, clearance(p, t));
-    }
-    assert.ok(hardware >= clearanceFloor, `standoff clearance ${hardware}`);
-  });
-}
-
+test('granary ladder keeps signed clearance from every bin, eave, roof and band', () => {
+  const { rails, rungs, standoffs, triangles } = build();
+  let worst = Infinity;
+  for (const p of [...rails, ...rungs]) {
+    for (const t of triangles) worst = Math.min(worst, clearance(p, t));
+  }
+  assert.ok(worst >= clearanceFloor, `rail or rung clearance ${worst}`);
+  let hardware = Infinity;
+  for (const p of standoffs) {
+    for (const t of triangles) if (t.surface !== 0) hardware = Math.min(hardware, clearance(p, t));
+  }
+  assert.ok(hardware >= clearanceFloor, `standoff clearance ${hardware}`);
+});
 test('the folded Prairie signs and their catwalk posts stay clear of the ladder tops at seated distances',t=>{
   const items=[43,78,56,91,22].map((value,i)=>({
     id:'farm-'+i,label:'Account '+i,provider:'Provider',owner:'Account '+i,series:'Weekly',value,state:'measured',

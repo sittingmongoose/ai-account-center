@@ -6,10 +6,10 @@ import { defaults } from '../hologram/projection.js';
 import { catwalkLamp, granary } from '../hologram/worlds/granary.js';
 import { contact, lampChain, overlap, steelParts } from './fixtures/hologram-steel-parts.mjs';
 
-function bin(style) {
+function bin() {
   const root = new THREE.Group();
   granary({
-    root, style, exhibit: { items: [{ id: 'oats', label: 'Oats', state: 'measured', value: 56 }], max: 100, unit: '%' },
+    root, exhibit: { items: [{ id: 'oats', label: 'Oats', state: 'measured', value: 56 }], max: 100, unit: '%' },
     phase: { time: { value: 0 } }, color: () => 0xffe0ab, label: () => new THREE.Group(),
     pick() {}, prepareView() {}, animate() {},
   }, [0], { value: null });
@@ -18,34 +18,31 @@ function bin(style) {
 
 const near = (a, b) => Math.abs(a-b) < 1e-5;
 
-for (const style of ['sculpted', 'mechanical', 'holographic', 'cinematic', 'plain']) {
-  test(`the catwalk lamp rides an outboard stanchion bolted to the deck stringer (${style})`, () => {
-    const geometry = bin(style);
-    const parts = steelParts(geometry);
-    geometry.dispose();
-    const { lamp, chain, deck } = lampChain(parts);
-    const [, post, arm] = chain;
-    assert.equal(chain.length, 3);
-    assert.ok([lamp, post, arm].every(p => p.count === 24));
-    const { x, z, width, height, base, stanchion } = catwalkLamp;
-    assert.ok(near(lamp.x[1]-lamp.x[0], width) && near(lamp.z[1]-lamp.z[0], width) && near(lamp.y[1]-lamp.y[0], height));
-    assert.ok(near(width, .24) && near(height, .28), 'signal head keeps its size');
-    assert.ok(near((lamp.x[0]+lamp.x[1])/2, x) && near((lamp.z[0]+lamp.z[1])/2, z) && near(lamp.y[0], base));
-    assert.ok(post.x[0] >= lamp.x[0] && post.x[1] <= lamp.x[1] && post.z[0] >= lamp.z[0] && post.z[1] <= lamp.z[1], 'stanchion under the lamp');
-    assert.ok(post.y[1] > lamp.y[0] && post.y[1] < lamp.y[1], 'stanchion seats inside the lamp base');
-    assert.ok(near(post.x[1]-post.x[0], stanchion) && near(post.z[1]-post.z[0], stanchion));
-    assert.ok(near(arm.y[0], post.y[0]) && arm.y[1] < post.y[1] && arm.z[0] > post.z[0] && arm.z[0] < post.z[1], 'arm is let into the stanchion foot');
-    const stringer = deck.find(d => overlap(arm, d, contact));
-    assert.ok(stringer && arm.z[1] > stringer.z[0] && arm.y[0] >= stringer.y[0] && arm.y[1] <= stringer.y[1], 'arm is let into the stringer');
-    const handrail = Math.max(...parts.filter(p => p.surface === 4 && p.x[1]-p.x[0] > 10).map(p => p.y[1]));
-    assert.ok(Number.isFinite(handrail));
-    assert.ok(Math.abs(lamp.y[1]-handrail) < height, `lamp top ${lamp.y[1]} near handrail ${handrail}`);
-    const end = Math.min(...deck.map(d => d.x[0]));
-    assert.ok(lamp.x[0]-end < 2*width && lamp.x[0] > end, 'lamp at the deck end');
-    assert.ok(lamp.z[1] < stringer.z[0], 'lamp outboard of the rail');
-  });
-}
-
+test('the catwalk lamp rides an outboard stanchion bolted to the deck stringer', () => {
+  const geometry = bin();
+  const parts = steelParts(geometry);
+  geometry.dispose();
+  const { lamp, chain, deck } = lampChain(parts);
+  const [, post, arm] = chain;
+  assert.equal(chain.length, 3);
+  assert.ok([lamp, post, arm].every(p => p.count === 24));
+  const { x, z, width, height, base, stanchion } = catwalkLamp;
+  assert.ok(near(lamp.x[1]-lamp.x[0], width) && near(lamp.z[1]-lamp.z[0], width) && near(lamp.y[1]-lamp.y[0], height));
+  assert.ok(near(width, .24) && near(height, .28), 'signal head keeps its size');
+  assert.ok(near((lamp.x[0]+lamp.x[1])/2, x) && near((lamp.z[0]+lamp.z[1])/2, z) && near(lamp.y[0], base));
+  assert.ok(post.x[0] >= lamp.x[0] && post.x[1] <= lamp.x[1] && post.z[0] >= lamp.z[0] && post.z[1] <= lamp.z[1], 'stanchion under the lamp');
+  assert.ok(post.y[1] > lamp.y[0] && post.y[1] < lamp.y[1], 'stanchion seats inside the lamp base');
+  assert.ok(near(post.x[1]-post.x[0], stanchion) && near(post.z[1]-post.z[0], stanchion));
+  assert.ok(near(arm.y[0], post.y[0]) && arm.y[1] < post.y[1] && arm.z[0] > post.z[0] && arm.z[0] < post.z[1], 'arm is let into the stanchion foot');
+  const stringer = deck.find(d => overlap(arm, d, contact));
+  assert.ok(stringer && arm.z[1] > stringer.z[0] && arm.y[0] >= stringer.y[0] && arm.y[1] <= stringer.y[1], 'arm is let into the stringer');
+  const handrail = Math.max(...parts.filter(p => p.surface === 4 && p.x[1]-p.x[0] > 10).map(p => p.y[1]));
+  assert.ok(Number.isFinite(handrail));
+  assert.ok(Math.abs(lamp.y[1]-handrail) < height, `lamp top ${lamp.y[1]} near handrail ${handrail}`);
+  const end = Math.min(...deck.map(d => d.x[0]));
+  assert.ok(lamp.x[0]-end < 2*width && lamp.x[0] > end, 'lamp at the deck end');
+  assert.ok(lamp.z[1] < stringer.z[0], 'lamp outboard of the rail');
+});
 const items = [43, 78, 56, 91, 22].map((value, i) => ({
   id: 'farm-'+i, label: 'Account '+i, provider: 'Provider', owner: 'Account '+i, series: 'Weekly', value, state: 'measured',
 }));

@@ -12,12 +12,12 @@ import { fromGlass, shown } from './fixtures/hologram-flights.mjs';
 const values = ['13.2%', '$12,745.95 USD', '41 h 59 min', 'Unavailable', '2,508,900,010 tokens'];
 const data = values.map((text,i) => ({ id:'info-'+i, label:['Balance','Estimated cost','Time until reset','Account status','Total tokens'][i],text }));
 
-function scene(selected,count=5,style='cinematic',label,items=data) {
+function scene(selected,count=5,label,items=data) {
   const root = new THREE.Group(), targets = new Map(), views = [];
   const phase = {time:{value:0}};
   const model = { kind:'deck',root,targets,phase };
   lanterns({
-    root,exhibit:{ items:items.slice(0,count) },style,phase,selected:items[selected].id,
+    root,exhibit:{ items:items.slice(0,count) },phase,selected:items[selected].id,
     label:label ?? ((text,w,h) => {
       const plane = new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial());
       plane.userData.text = text;
@@ -46,7 +46,7 @@ test('Kyoto umbrellas follow the same folding and depth transfer as the trees al
 
 function lanternLines(text,label='Balance') {
   const printed=[];
-  scene(0,1,'cinematic',(line,w,h)=>{
+  scene(0,1,(line,w,h)=>{
     printed.push(line);
     return new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial());
   },[{id:'only',label,text}]);
@@ -146,7 +146,7 @@ test('native ink uses Core Text fitting and hits only the covered texels on a li
     }
     return data;
   };
-  const model = scene(0,1,'cinematic',nativeCaption);
+  const model = scene(0,1,nativeCaption);
   const [sign] = model.targets.keys();
   const [body,...lines] = sign.children;
   model.root.updateMatrixWorld(true);
@@ -439,28 +439,21 @@ test('four finishes retain supplied text and fit the mobile draw and triangle bu
   globalThis.document = { createElement:() => ({ getContext:() => ({
     measureText(word) { return {width:word.length*.61*parseFloat(this.font.split(' ')[1])}; },fillText:word => words.push(word),drawImage:() => {},
   }) }) };
-  const colors = new Set();
-  for (const style of ['cinematic','mechanical','sculpted','holographic']) {
-    words.length=0;
-    const model = scene(2,5,style,caption);
-    let draws=0, triangles=0;
-    model.root.traverse(node => {
-      if (!node.isMesh) return;
-      draws++;
-      triangles += node.geometry.index.count/3*(node.geometry.instanceCount ?? node.count ?? 1);
-      if (node.material.isShaderMaterial) {
-        assert.match(node.material.fragmentShader,/#include <tonemapping_fragment>/);
-        assert.match(node.material.fragmentShader,/#include <colorspace_fragment>/);
-      }
-    });
-    assert.ok(draws<40 && triangles<121500,JSON.stringify({draws,triangles}));
-    for (const [sign,item] of model.targets) {
-      assert.deepEqual(sign.children.slice(1).map(n => n.userData.text.replaceAll('\n',' ')),[item.label,item.text]);
-      const {paper,lacquer,ribs} = sign.children[0].material.uniforms;
-      colors.add([paper.value.getHex(),lacquer.value.getHex(),ribs.value].join());
+  const model = scene(2,5,caption);
+  let draws=0, triangles=0;
+  model.root.traverse(node => {
+    if (!node.isMesh) return;
+    draws++;
+    triangles += node.geometry.index.count/3*(node.geometry.instanceCount ?? node.count ?? 1);
+    if (node.material.isShaderMaterial) {
+      assert.match(node.material.fragmentShader,/#include <tonemapping_fragment>/);
+      assert.match(node.material.fragmentShader,/#include <colorspace_fragment>/);
     }
-    assert.ok(words.includes("2,508,900,010"));
-    assert.equal(words.join('').replaceAll(' ',''),data.map(item => item.label+item.text).join('').replaceAll(' ',''));
+  });
+  assert.ok(draws<40 && triangles<121500,JSON.stringify({draws,triangles}));
+  for (const [sign,item] of model.targets) {
+    assert.deepEqual(sign.children.slice(1).map(n => n.userData.text.replaceAll('\n',' ')),[item.label,item.text]);
   }
-  assert.equal(colors.size,4);
+  assert.ok(words.includes("2,508,900,010"));
+  assert.equal(words.join('').replaceAll(' ',''),data.map(item => item.label+item.text).join('').replaceAll(' ',''));
 });

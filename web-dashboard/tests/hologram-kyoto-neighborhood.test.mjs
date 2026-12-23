@@ -322,23 +322,22 @@ test('static geometry replays while each view owns its eye, finish and street un
     if(!saved.has(name)) saved.set(name,build());
     return saved.get(name);
   };
-  function instantiate(style){
+  function instantiate(){
     const root=new THREE.Group(),vista={value:new THREE.Vector4()};
     let view;
-    neighborhood(THREE,{root,style,prepareView:fn=>view=fn},{scenery,vista,perspective:'',depth:''});
+    neighborhood(THREE,{root,prepareView:fn=>view=fn},{scenery,vista,perspective:'',depth:''});
     const [mesh]=root.children;
     assert.equal(mesh.material.uniforms.vista,vista);
     t.after(()=>{mesh.material.uniforms.grove.value.dispose();mesh.material.dispose();});
     return {mesh,view,uniforms:mesh.material.uniforms};
   }
-  const first=instantiate('cinematic'),second=instantiate('holographic');
+  const first=instantiate(),second=instantiate();
   t.after(()=>first.mesh.geometry.dispose());
   assert.deepEqual([...saved.keys()].sort(),['kyoto/grove','kyoto/neighborhood']);
   assert.equal(first.uniforms.grove.value.image.data,saved.get('kyoto/grove'));
   assert.equal(second.uniforms.grove.value.image.data,first.uniforms.grove.value.image.data);
   assert.notEqual(first.uniforms.grove.value,second.uniforms.grove.value);
   assert.equal(first.mesh.geometry,second.mesh.geometry);
-  assert.notEqual(first.uniforms.cool.value,second.uniforms.cool.value);
   const old=first.uniforms.viewer.value.clone();
   const eye=new THREE.Vector3(45,120,240);
   second.view(eye);

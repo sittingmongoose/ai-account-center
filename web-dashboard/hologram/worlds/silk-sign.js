@@ -3,17 +3,9 @@ import { reflections } from './mirror.js';
 import { readingText } from '../guides.js';
 import { shareOut } from './lettering.js';
 
-const finishes = {
-  cinematic: [0xffbd68,0x5b130c,0xf2ae48,36],
-  sculpted: [0xffe1af,0x17605c,0xac7648,14],
-  mechanical: [0xff9a40,0x303945,0xf2c281,24],
-  holographic: [0x89faff,0x162060,0x58ceff,48],
-};
-
-function shell(style) {
+function shell() {
   const positions = [], parts = [], indices = [];
-  function band(part, rings, segments=16) {
-    const count = style === 'mechanical' ? 12 : segments;
+  function band(part, rings, count=16) {
     let last;
     for (const [y,w,d] of rings) {
       const start = parts.length;
@@ -72,12 +64,11 @@ function shell(style) {
 }
 
 function silk(kit,geometry,index) {
-  const [paper,lacquer,metal,ribs] = finishes[kit.style];
   const material = new THREE.ShaderMaterial({
     side: THREE.DoubleSide,
     uniforms: {
-      paper: { value: new THREE.Color(paper) }, lacquer: { value: new THREE.Color(lacquer) },
-      metal: { value: new THREE.Color(metal) }, ribs: { value:ribs },
+      paper: { value: new THREE.Color(0xffbd68) }, lacquer: { value: new THREE.Color(0x5b130c) },
+      metal: { value: new THREE.Color(0xf2ae48) }, ribs: { value:36 },
       heat: { value:1 }, clock:kit.phase.time, seed:{ value:index*2.74 },
     },
     vertexShader: `
@@ -231,7 +222,7 @@ function inscriptions(kit,group,item,title) {
 }
 
 export function signFactory(kit) {
-  const geometry = shell(kit.style);
+  const geometry = shell();
   return (item,index,title=String(item.label)) => {
     const group = new THREE.Group();
     group.name = 'Silk lantern';

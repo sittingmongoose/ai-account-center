@@ -1,4 +1,5 @@
 import Metal
+import Synchronization
 
 struct LandscapeAttribute: Decodable, Hashable {
     let location: Int
@@ -36,11 +37,39 @@ extension LandscapeStyle {
     }
 }
 
+enum LandscapeRole: String, Decodable, Hashable {
+    case chart, sign, air, light
+
+    static let chartShare: Float = 0.8
+
+    func fits(_ blend: String) -> Bool {
+        switch self {
+        case .chart: blend == "opaque"
+        case .sign, .air: blend == "alpha" || blend == "premultiplied"
+        case .light: blend == "add" || blend == "premultipliedAdd"
+        }
+    }
+}
+
+struct LandscapeCostume: Hashable {
+    let style: LandscapeStyle
+    let role: LandscapeRole
+}
+
 struct LandscapePipeline {
     let state: any MTLRenderPipelineState
     let multisample: (any MTLRenderPipelineState)?
     let depth: any MTLDepthStencilState
     let volume: Bool
+}
+
+final class LandscapeWardrobe: Sendable {
+    private let worn = Mutex<[LandscapeCostume: LandscapePipeline]>([:])
+
+    subscript(costume: LandscapeCostume) -> LandscapePipeline? {
+        get { worn.withLock { $0[costume] } }
+        set { worn.withLock { $0[costume] = newValue } }
+    }
 }
 
 final class LandscapePipelines {
@@ -55,6 +84,7 @@ final class LandscapePipelines {
         let topology: MTLPrimitiveTopologyClass
         let volume: Bool
         let writesDepth: Bool
+        let role: LandscapeRole?
         var samples = 1
     }
 
@@ -73,13 +103,15 @@ final class LandscapePipelines {
     private(set) var prepared: [LandscapeStyle: LandscapePipeline]
     private var states: [RenderKey: any MTLRenderPipelineState] = [:]
     private var depths: [DepthKey: any MTLDepthStencilState] = [:]
+    private let wardrobe: LandscapeWardrobe
 
     let samples: Int
 
     init(device: any MTLDevice, library: any MTLLibrary, samples: Int = 1,
-         prepared: [LandscapeStyle: LandscapePipeline] = [:]) throws {
+         prepared: [LandscapeStyle: LandscapePipeline] = [:], wardrobe: LandscapeWardrobe = LandscapeWardrobe()) throws {
         self.device = device
         self.prepared = prepared
+        self.wardrobe = wardrobe
         self.samples = [2, 4].contains(samples) && device.supportsTextureSampleCount(samples) ? samples : 1
         self.library = library
     }
@@ -90,8 +122,19 @@ final class LandscapePipelines {
         }
     }
 
-    func pipeline(_ descriptor: LandscapeStyle) throws -> LandscapePipeline {
-        if let cached = prepared[descriptor] { return cached }
+    func pipeline(_ style: LandscapeStyle) throws -> LandscapePipeline {
+        try prepared[style] ?? make(style, as: nil)
+    }
+
+    func pipeline(_ costume: LandscapeCostume) throws -> LandscapePipeline {
+        if let ready = wardrobe[costume] { return ready }
+        guard costume.role.fits(costume.style.blend) else { throw Failure.blend(costume.style.blend) }
+        let made = try make(costume.style, as: costume.role)
+        wardrobe[costume] = made
+        return made
+    }
+
+    private func make(_ descriptor: LandscapeStyle, as role: LandscapeRole?) throws -> LandscapePipeline {
         let topology: MTLPrimitiveTopologyClass
         switch descriptor.primitive {
         case "triangle": topology = .unspecified
@@ -105,7 +148,7 @@ final class LandscapePipelines {
         let depth = DepthKey(compare: descriptor.depthTest ? Self.comparisons[descriptor.depthFunc] : .always,
                              write: descriptor.writesDepth)
         let render = RenderKey(key: descriptor.key, attributes: descriptor.attributes, blend: descriptor.blend,
-                               topology: topology, volume: descriptor.volume, writesDepth: depth.write)
+                               topology: topology, volume: descriptor.volume, writesDepth: depth.write, role: role)
         var multisample = render
         multisample.samples = samples
         return try LandscapePipeline(state: renderState(render),
@@ -147,12 +190,33 @@ final class LandscapePipelines {
             color.destinationAlphaBlendFactor = additive || key.volume ? .one : .oneMinusSourceAlpha
         default: throw Failure.blend(key.blend)
         }
+        if let role = key.role { dress(color, as: role) }
         let readableDepth: MTL4RenderPipelineColorAttachmentDescriptor = descriptor.colorAttachments[1]
         readableDepth.pixelFormat = .r32Float
         readableDepth.writeMask = key.writesDepth ? .red : []
         let state = try activeCompiler().makeRenderPipelineState(descriptor: descriptor, compilerTaskOptions: nil)
         states[key] = state
         return state
+    }
+
+    private func dress(_ color: MTL4RenderPipelineColorAttachmentDescriptor, as role: LandscapeRole) {
+        color.blendingState = .enabled
+        switch role {
+        case .chart:
+            color.sourceRGBBlendFactor = .one
+            color.destinationRGBBlendFactor = .zero
+            color.sourceAlphaBlendFactor = .blendAlpha
+            color.destinationAlphaBlendFactor = .zero
+        case .sign:
+            color.sourceAlphaBlendFactor = .zero
+            color.destinationAlphaBlendFactor = .oneMinusSourceAlpha
+        case .air:
+            color.sourceAlphaBlendFactor = .one
+            color.destinationAlphaBlendFactor = .one
+        case .light:
+            color.sourceAlphaBlendFactor = .zero
+            color.destinationAlphaBlendFactor = .one
+        }
     }
 
     private func activeCompiler() throws -> any MTL4Compiler {

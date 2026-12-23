@@ -67,7 +67,7 @@ export const ice = {
       }
     `,
     fragmentShader: `
-      uniform float seconds, finish, focus;
+      uniform float seconds, focus;
       uniform vec3 tint;
       uniform vec4 iceSlant;
       uniform sampler2D granite, graniteRelief, caustic;
@@ -338,13 +338,6 @@ export const ice = {
         rgb *= .58+.42*surfaceLayer;
         mediump float depth = 1.-smoothstep(-17.,7.,pz);
         rgb = mix(rgb,vec3(.116,.196,.321),.12*depth);
-        if (finish>.5) {
-          if (finish == 1.) rgb = mix(rgb,floor(rgb*9.+.5)/9.,.38);
-          else if (finish == 2.) {
-            float fold = p.y+.25*p.z+.29*p.x+.78*basin+.21*flake;
-            rgb += mTint*(.34*contour(fold*.8)+.59*contour(p.x*.33));
-          } else if (finish == 3.) rgb = .43*rgb+mTint*(.24+.46*contour(p.y*1.3)+.22*contour(p.x*.5));
-        }
         mediump float crestBand = 1.-smoothstep(.008,.24,fx);
         mediump float vein = crestBand*crestBand*(.36+.64*openSky);
         rgb *= mix(.58,1.,mFocus);

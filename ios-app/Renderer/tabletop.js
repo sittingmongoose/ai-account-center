@@ -7,6 +7,7 @@ import { nearAir } from './near-air.js';
 import { smallStorm, smallStormOver } from './volume.js';
 import { addsCover } from '../../web-dashboard/hologram/worlds/squall-volume.js';
 import { ruled } from '../../web-dashboard/hologram/depth-grid.js';
+import { roleOf } from '../../web-dashboard/hologram/looks.js';
 
 const divisions=14;
 const sections=4;
@@ -521,6 +522,7 @@ export function tabletop() {
     attach(node,copy);
   }
   function attach(node,copy) {
+    copy.userData.role=roleOf(node);
     copies.push(copy);
     node.add(copy);
     copy.updateWorldMatrix(false,false);

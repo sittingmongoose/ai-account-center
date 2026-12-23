@@ -190,7 +190,7 @@ test('Head motion leaves the fleet fixed and clear of the chart on the lower pan
   }
 });
 
-function dock(values,style='cinematic',textures) {
+function dock(values,textures) {
   const root = new THREE.Group();
   const phase = { time: { value: 0 }, enabled: true };
   const items = values.map((value,i)=>({
@@ -199,7 +199,7 @@ function dock(values,style='cinematic',textures) {
   }));
   const frames = [], views = [], ticks = [], cleanup = [], rows = new Map();
   harbor({
-    phase, root, style, textures, selected: items[0].id, exhibit: {items,max:100},
+    phase, root, textures, selected: items[0].id, exhibit: {items,max:100},
     color: ()=> '#45b7ac',
     pick: (mesh,item)=>rows.set(mesh,item),
     release: fn=>cleanup.push(fn),
@@ -269,8 +269,8 @@ function bodies(mesh) {
 
 const near = (a,b)=>assert.ok(Math.abs(a-b)<.000003,a+' != '+b);
 
-function harborFrames(chart,style) {
-  const rig = assembly(chart,chart.items[0].id,style,true,(text,w,h)=>{
+function harborFrames(chart) {
+  const rig = assembly(chart,chart.items[0].id,'cinematic',true,(text,w,h)=>{
     const label = new THREE.Mesh(new THREE.PlaneGeometry(w,h));
     label.name = text;
     return label;
@@ -304,16 +304,16 @@ function harborFrames(chart,style) {
 test('native Harbor scenery preserves every instance and both maps across chart, selection, clock and setback changes',t=>{
   t.after(()=>scenerySource(undefined));
   const charts = [...examples('beams')];
-  const {directory,bytes} = bakeScenery(()=>charts.forEach(chart=>harborFrames(chart,'cinematic')));
+  const {directory,bytes} = bakeScenery(()=>charts.forEach(chart=>harborFrames(chart)));
   for(const key of ['shadow','noise','yard/0','lattice/0','outerLattice/0','feeder/0','rail-1/0','rail1/0']) {
     assert.ok(directory['port/'+key],key);
   }
-  const expected = charts.map(chart=>harborFrames(chart,'holographic'));
+  const expected = charts.map(chart=>harborFrames(chart));
   installScenery(directory,(start,size)=>new Uint8Array(bytes.subarray(start,start+size)));
-  for(const [i,chart] of charts.entries()) assert.deepEqual(harborFrames(chart,'holographic'),expected[i]);
+  for(const [i,chart] of charts.entries()) assert.deepEqual(harborFrames(chart),expected[i]);
   const shadow = directory['port/shadow'];
   bytes.fill(17,shadow.start,shadow.start+shadow.size);
-  assert.ok(harborFrames(charts[0],'sculpted').shadow.every(pixel=>pixel===17));
+  assert.ok(harborFrames(charts[0]).shadow.every(pixel=>pixel===17));
 });
 
 function priceTag(text,w,h,options) {
@@ -336,8 +336,8 @@ function parts(mesh) {
   return [mesh.parent,...mesh.parent.children,mesh.geometry,...streams(mesh)];
 }
 
-function checkSelection(rig,chart,style,index,t) {
-  const fresh = assembly(chart,chart.items[index].id,style,true,priceTag);
+function checkSelection(rig,chart,index,t) {
+  const fresh = assembly(chart,chart.items[index].id,'cinematic',true,priceTag);
   try {
     const eye = new THREE.Vector3(30,115,t<.5?-122:160);
     for(const model of [rig,fresh]) {
@@ -396,85 +396,82 @@ function checkSelection(rig,chart,style,index,t) {
   }
 }
 
-for(const style of ['cinematic','mechanical','sculpted','holographic']) {
-  test(style+' taps keep row order, uploads and signs stable through reveal and on a short second page',()=>{
-    const chart = exhibit('beams');
-    chart.items = [100,0,null,.0001,34,42,1,72,99,0,100,.03,null].map((value,i)=>({
-      id:'m'+i, label:'Reading '+i, text:value===null?'No data':'$'+value,
-      state:value===null?'unavailable':'measured', value,
-    }));
-    for(const taps of [[0,1,3,2,8,0,8,8],[12,9,10,11,9,12,9,9]]) {
-      const live = new Set();
-      function label(...args) {
-        const sign = priceTag(...args);
-        for(const resource of [sign.geometry,sign.material,sign.material.map]) {
-          live.add(resource);
-          resource.addEventListener('dispose',()=>assert.ok(live.delete(resource)));
-        }
-        return sign;
+test('taps keep row order, uploads and signs stable through reveal and on a short second page',()=>{
+  const chart = exhibit('beams');
+  chart.items = [100,0,null,.0001,34,42,1,72,99,0,100,.03,null].map((value,i)=>({
+    id:'m'+i, label:'Reading '+i, text:value===null?'No data':'$'+value,
+    state:value===null?'unavailable':'measured', value,
+  }));
+  for(const taps of [[0,1,3,2,8,0,8,8],[12,9,10,11,9,12,9,9]]) {
+    const live = new Set();
+    function label(...args) {
+      const sign = priceTag(...args);
+      for(const resource of [sign.geometry,sign.material,sign.material.map]) {
+        live.add(resource);
+        resource.addEventListener('dispose',()=>assert.ok(live.delete(resource)));
       }
-      let previous = taps[0];
-      const rig = assembly(chart,chart.items[previous].id,style,true,label);
-      const rows = berths(rig);
-      const nodes = rows.map(parts);
-      try {
-        assert.equal(rig.retarget(chart,chart.items[previous<9?9:8].id),false);
-        const toggled = new Set();
-        for(const [step,index] of taps.entries()) {
-          const t = [0,.25,.53,.72,1,1,.4,1][step];
-          rig.frame(t);
-          const versions = rows.map(mesh=>streams(mesh).map(attr=>attr.version));
-          assert.ok(rig.retarget(chart,chart.items[index].id));
-          checkSelection(rig,chart,style,index,t);
-          for(const [j,mesh] of berths(rig).entries()) {
-            const row = index-index%9+j;
-            const changed = (row===previous)!==(row===index);
-            if(changed) toggled.add(row);
-            parts(mesh).forEach((node,k)=>assert.equal(node,nodes[j][k]));
-            for(const [k,attr] of streams(mesh).entries()) {
-              assert.equal(attr.version,versions[j][k]+Number(changed));
-            }
+      return sign;
+    }
+    let previous = taps[0];
+    const rig = assembly(chart,chart.items[previous].id,'cinematic',true,label);
+    const rows = berths(rig);
+    const nodes = rows.map(parts);
+    try {
+      assert.equal(rig.retarget(chart,chart.items[previous<9?9:8].id),false);
+      const toggled = new Set();
+      for(const [step,index] of taps.entries()) {
+        const t = [0,.25,.53,.72,1,1,.4,1][step];
+        rig.frame(t);
+        const versions = rows.map(mesh=>streams(mesh).map(attr=>attr.version));
+        assert.ok(rig.retarget(chart,chart.items[index].id));
+        checkSelection(rig,chart,index,t);
+        for(const [j,mesh] of berths(rig).entries()) {
+          const row = index-index%9+j;
+          const changed = (row===previous)!==(row===index);
+          if(changed) toggled.add(row);
+          parts(mesh).forEach((node,k)=>assert.equal(node,nodes[j][k]));
+          for(const [k,attr] of streams(mesh).entries()) {
+            assert.equal(attr.version,versions[j][k]+Number(changed));
           }
-          assert.equal(live.size,6*(rows.length+toggled.size));
-          previous = index;
         }
-      } finally {
-        rig.dispose();
+        assert.equal(live.size,6*(rows.length+toggled.size));
+        previous = index;
       }
-      assert.equal(live.size,0);
+    } finally {
+      rig.dispose();
     }
-  });
+    assert.equal(live.size,0);
+  }
+});
 
-  test(style+' preserves spend and endpoint picks for every berth',()=>{
-    const {rows,hit,frame} = dock([100,73.5,.0001,0,null,35,21.4,95,4],style);
-    assert.equal(rows.size,9);
-    for(const t of [.46,1]) {
-      frame(t);
-      for(const [row,item] of rows) {
-        const [mesh,model,cost] = row.children;
-        const z = row.position.z;
-        const end = cost.position.x-6.03;
-        const boxes = bodies(mesh);
-        assert.equal(model.name,item.label);
-        assert.equal(cost.name,item.text);
-        assert.equal(hit(end,z),item);
-        assert.equal(hit(model.position.x,z),item);
-        assert.equal(hit(cost.position.x,z),item);
-        if(t===1) near(end,-15+40*(item.value??0)/100);
-        if(!item.value) assert.equal(boxes.length,0);
-        else {
-          near(boxes[0][0],-15);
-          near(boxes.at(-1)[1],end);
-          for(let j=1;j<boxes.length;j++) near(boxes[j-1][1],boxes[j][0]);
-        }
+test('the port preserves spend and endpoint picks for every berth',()=>{
+  const {rows,hit,frame} = dock([100,73.5,.0001,0,null,35,21.4,95,4]);
+  assert.equal(rows.size,9);
+  for(const t of [.46,1]) {
+    frame(t);
+    for(const [row,item] of rows) {
+      const [mesh,model,cost] = row.children;
+      const z = row.position.z;
+      const end = cost.position.x-6.03;
+      const boxes = bodies(mesh);
+      assert.equal(model.name,item.label);
+      assert.equal(cost.name,item.text);
+      assert.equal(hit(end,z),item);
+      assert.equal(hit(model.position.x,z),item);
+      assert.equal(hit(cost.position.x,z),item);
+      if(t===1) near(end,-15+40*(item.value??0)/100);
+      if(!item.value) assert.equal(boxes.length,0);
+      else {
+        near(boxes[0][0],-15);
+        near(boxes.at(-1)[1],end);
+        for(let j=1;j<boxes.length;j++) near(boxes[j-1][1],boxes[j][0]);
       }
     }
-    const [, ,tiny,zero,missing] = [...rows.keys()];
-    assert.equal(new Set([tiny,zero,missing].map(row=>row.children[0].count)).size,3);
-    assert.equal(hit(0,24),undefined);
-  });
-}
-
+  }
+  const [, ,tiny,zero,missing] = [...rows.keys()];
+  assert.equal(new Set([tiny,zero,missing].map(row=>row.children[0].count)).size,3);
+  assert.equal(hit(0,24),undefined);
+});
 test('a full terminal fits the scene budget and leaves a navigable channel',()=>{
   const {root,frame,cleanup} = dock(Array(9).fill(100));
   let draws=0, triangles=0;
@@ -647,7 +644,7 @@ test('the same clock and shared pose reproduce the working cranes, tug, water an
 
 test('the port owns its shadow and wave maps and borrows the shared asphalt and sunrise',()=>{
   const asphalt = new THREE.Texture(), sunrise = new THREE.Texture();
-  const {root,cleanup} = dock([90,0,null],'cinematic',{acquire:name=>({asphalt,sunrise})[name]});
+  const {root,cleanup} = dock([90,0,null],{acquire:name=>({asphalt,sunrise})[name]});
   const yard = root.getObjectByName('Pasir Panjang terminal').material.uniforms;
   const sea = root.getObjectByName('Singapore Strait').material.uniforms;
   assert.equal(yard.asphalt.value,asphalt);
@@ -678,7 +675,7 @@ function terminal(readings) {
   }));
   const frames = [], views = [], ticks = [], cleanup = [], rows = new Map();
   harbor({
-    phase, root, style: 'cinematic', selected: items[0].id, exhibit: { items, max: 100 },
+    phase, root, selected: items[0].id, exhibit: { items, max: 100 },
     color: ()=>'#45b7ac', pick: (row,item)=>rows.set(row,item), release: fn=>cleanup.push(fn),
     tick: fn=>ticks.push(fn), animate: fn=>frames.push(fn), prepareView: fn=>views.push(fn),
     label: (text,w,h)=>new THREE.Mesh(new THREE.PlaneGeometry(w,h)),

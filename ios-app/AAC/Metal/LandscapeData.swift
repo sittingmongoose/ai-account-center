@@ -26,6 +26,7 @@ extension JSValue {
 final class LandscapeDraw {
     struct Description: Decodable {
         let style: LandscapeStyle
+        let role: LandscapeRole?
         let buffers: [Int]
         let index: Int
         let indexBytes: Int
@@ -37,6 +38,8 @@ final class LandscapeDraw {
     let shaderName: String
     #endif
     let pipeline: LandscapePipeline
+    let costume: LandscapeCostume?
+    private(set) var worn: LandscapePipeline?
     let primitive: MTLPrimitiveType
     let uniforms: Int
     let index: Int
@@ -56,6 +59,7 @@ final class LandscapeDraw {
               description.slots.allSatisfy({ (0..<LandscapeSlot.textureBindings).contains($0) }),
               description.bytes >= 0, description.bytes % 16 == 0 else { throw LandscapeFailure.vertexLayout }
         pipeline = try pipelines.pipeline(style)
+        costume = description.role.map { LandscapeCostume(style: style, role: $0) }
         primitive = switch style.primitive {
         case "point": .point
         case "line": .line
@@ -71,6 +75,11 @@ final class LandscapeDraw {
         indexType = indexBytes == 2 ? .uint16 : .uint32
         attributes = zip(description.buffers, style.attributes).map { ($0, $1.location + 1) }
         textures = description.slots
+    }
+
+    func dress(_ pipelines: LandscapePipelines) throws {
+        guard worn == nil, let costume else { return }
+        worn = try pipelines.pipeline(costume)
     }
 }
 
@@ -282,11 +291,11 @@ final class LandscapeData {
             }
         }
 
-        func forEachValue(_ body: (Value) -> Void) {
+        func forEachValue(_ body: (Value) throws -> Void) rethrows {
             for item in fast {
-                if let item { body(item) }
+                if let item { try body(item) }
             }
-            for item in overflow.values { body(item) }
+            for item in overflow.values { try body(item) }
         }
     }
 
@@ -302,6 +311,8 @@ final class LandscapeData {
     private var unsubmittedMaps = false
     private var draws = DenseTable<LandscapeDraw>()
     private var error: (any Error)?
+    private var dressed = false
+    private var unprepared: Set<LandscapeCostume> = []
     var slot = 0
 
     init(device: any MTLDevice, pipelines: LandscapePipelines, resources: URL) throws {
@@ -345,10 +356,10 @@ final class LandscapeData {
         return result
     }
 
-    func reusing(_ assets: Set<String>, during prepare: () throws -> Void) rethrows {
+    func reusing<Result>(_ assets: Set<String>, during prepare: () throws -> Result) rethrows -> Result {
         inherited = assets
         defer { inherited = [] }
-        try prepare()
+        return try prepare()
     }
 
     func resolve(using assets: [String: Image]) -> Bool {
@@ -383,13 +394,27 @@ final class LandscapeData {
             }
         }
         draws.forEachValue { draw in
-            stable.addAllocation(draw.pipeline.state)
-            if let multisample = draw.pipeline.multisample { stable.addAllocation(multisample) }
+            for pipeline in [draw.pipeline, draw.worn] {
+                if let pipeline { stable.addAllocation(pipeline.state) }
+                if let multisample = pipeline?.multisample { stable.addAllocation(multisample) }
+            }
         }
         stable.commit()
         let snapshot = Resources(allocations: stable, samplers: samplers)
         resources = snapshot
         return snapshot
+    }
+
+    func takeUnprepared() -> Set<LandscapeCostume> {
+        defer { unprepared = [] }
+        return unprepared
+    }
+
+    func dress() throws {
+        guard !dressed else { return }
+        try draws.forEachValue { try $0.dress(pipelines) }
+        dressed = true
+        resources = nil
     }
 
     func buffer(_ id: Int, flight: MetalFlight) throws -> LandscapeBufferVersion {
@@ -495,6 +520,11 @@ final class LandscapeData {
         case 3:
             let description = try decoder.decode(LandscapeDraw.Description.self, from: Data(metadata.utf8))
             let draw = try LandscapeDraw(description, pipelines: pipelines)
+            if dressed {
+                try draw.dress(pipelines)
+            } else if let costume = draw.costume {
+                unprepared.insert(costume)
+            }
             setDraw(draw, id: id)
         default:
             throw LandscapeFailure.vertexLayout

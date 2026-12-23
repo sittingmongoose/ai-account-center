@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import { canyon } from '../hologram/worlds/canyon.js';
 
-function build(values, style='cinematic', id='daily', selected='0-1', labels=[], step=86400000) {
+function build(values, id='daily', selected='0-1', labels=[], step=86400000) {
   const items = values.flatMap((day,i) => day.map((value,row) => ({
     id:i+'-'+row, label:labels[i]||'DEC '+(11+i), at:i*step, end:(i+1)*step,
     value, row, state:value===null ? 'unavailable' : 'measured',
@@ -12,7 +12,7 @@ function build(values, style='cinematic', id='daily', selected='0-1', labels=[],
   const animations = [], ticks = [], cleanup = [];
   const phase = {time:{value:0}};
   canyon({
-    root, phase, style, selected, exhibit:{id,items,max:100},
+    root, phase, selected, exhibit:{id,items,max:100},
     color:()=> '#55ccee',
     label:(text,w,h) => {
       const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w,h));
@@ -40,47 +40,44 @@ function build(values, style='cinematic', id='daily', selected='0-1', labels=[],
   return {root,items,pick,frame,cleanup,mesas:root.children.filter(n=>n.name==='Navajo sandstone')};
 }
 
-for (const style of ['cinematic','mechanical','sculpted','holographic']) {
-  test(style+' sandstone grows from zero and preserves exact layer boundaries and targets',()=>{
-    const {mesas,frame,pick,items} = build([[.01,35,64.99],[90,0,null]],style);
-    assert.equal(mesas.length,2);
-    const [left,right] = mesas;
-    for (const t of [0,.33,.72,1]) {
-      frame(t);
-      for (const mesa of mesas) {
-        const box = new THREE.Box3().setFromObject(mesa);
-        assert.equal(box.min.y,0);
-        assert.ok(box.max.y<=35);
-      }
+test('sandstone grows from zero and preserves exact layer boundaries and targets',()=>{
+  const {mesas,frame,pick,items} = build([[.01,35,64.99],[90,0,null]]);
+  assert.equal(mesas.length,2);
+  const [left,right] = mesas;
+  for (const t of [0,.33,.72,1]) {
+    frame(t);
+    for (const mesa of mesas) {
+      const box = new THREE.Box3().setFromObject(mesa);
+      assert.equal(box.min.y,0);
+      assert.ok(box.max.y<=35);
     }
-    const {position,stone} = left.geometry.attributes;
-    let base = 0;
-    for (let row=0;row<3;row++) {
-      const ys = [];
-      for (let i=0;i<position.count;i++) {
-        if (stone.getX(i)!==row) continue;
-        assert.equal(stone.getZ(i),+(row===1));
-        ys.push(position.getY(i));
-      }
-      const top = base + 35*items[row].value/100;
-      assert.ok(Math.abs(Math.min(...ys)-base)<.000003);
-      assert.ok(Math.abs(Math.max(...ys)-top)<.000003);
-      assert.equal(pick(left.position.x,(base+top)/2),items[row]);
-      base = top;
+  }
+  const {position,stone} = left.geometry.attributes;
+  let base = 0;
+  for (let row=0;row<3;row++) {
+    const ys = [];
+    for (let i=0;i<position.count;i++) {
+      if (stone.getX(i)!==row) continue;
+      assert.equal(stone.getZ(i),+(row===1));
+      ys.push(position.getY(i));
     }
-    assert.equal(pick(right.position.x,16),items[3]);
-    assert.equal(pick(right.position.x,1.24),items[4]);
-    assert.equal(pick(right.position.x+2.37,1.24),items[5]);
-  });
-}
-
+    const top = base + 35*items[row].value/100;
+    assert.ok(Math.abs(Math.min(...ys)-base)<.000003);
+    assert.ok(Math.abs(Math.max(...ys)-top)<.000003);
+    assert.equal(pick(left.position.x,(base+top)/2),items[row]);
+    base = top;
+  }
+  assert.equal(pick(right.position.x,16),items[3]);
+  assert.equal(pick(right.position.x,1.24),items[4]);
+  assert.equal(pick(right.position.x+2.37,1.24),items[5]);
+});
 test('daily survey plates keep the local day or hour legible on a nine-column page',()=>{
   const labels = ['SAT, DEC 12, 2026','WEEK OF SAT, DEC 19','3 WEEKS FROM SAT, DEC 26'];
-  const {root} = build(Array.from({length:9},()=>[16]),'cinematic','daily','0-0',labels);
+  const {root} = build(Array.from({length:9},()=>[16]),'daily','0-0',labels);
   const plates = root.children.filter(n=>n.name==='Survey label');
   assert.equal(plates.length,9);
   assert.deepEqual(plates.slice(0,3).map(n=>n.userData.text),['DEC 12','DEC 19','DEC 26']);
-  const hours = build([[1],[1]],'cinematic','daily','0-0',['SUN, JAN 17 · 1 AM','SUN, JAN 17 · 2 AM'],3600000);
+  const hours = build([[1],[1]],'daily','0-0',['SUN, JAN 17 · 1 AM','SUN, JAN 17 · 2 AM'],3600000);
   assert.deepEqual(hours.root.children.filter(n=>n.name==='Survey label').map(n=>n.userData.text),['1 AM','2 AM']);
 });
 
@@ -99,7 +96,7 @@ test('zero and unavailable use independent signs and pick lanes with no measured
 
 test('four token categories with the same timestamp stay separate for tokens and cost',()=>{
   for (const id of ['tokens','token-cost']) {
-    const {mesas,pick,items} = build([[20,35,10,35]],'cinematic',id);
+    const {mesas,pick,items} = build([[20,35,10,35]],id);
     assert.equal(mesas.length,4);
     mesas.forEach((mesh,i)=>assert.equal(pick(mesh.position.x,2),items[i]));
   }

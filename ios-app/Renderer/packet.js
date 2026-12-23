@@ -6,10 +6,12 @@ import { resolveStorm, smallStorm } from './volume.js';
 import { mirrorCamera } from '../../web-dashboard/hologram/worlds/mirror.js';
 import { surfaceMap } from '../../web-dashboard/hologram/worlds/textures.js';
 import { createFeed } from './feed.mjs';
+import { dressed, measure, pattern } from '../../web-dashboard/hologram/looks.js';
 
 const defaultRender = THREE.Object3D.prototype.onBeforeRender;
 const aligned = k => (k + 3) & ~3;
 const maxWords = 4194304;
+export const costumeWords = 44;
 
 function order(a, b) {
   return a.layer - b.layer || a.groupOrder - b.groupOrder || a.order - b.order
@@ -46,11 +48,24 @@ export function scenePacket(layouts, label, bind) {
   const view = framePacket(layouts, label, bind);
   const {present, result} = view;
   const edge = globalThis.__aacClock;
-  let brightness, cinematic;
+  const pane = pattern(), costumes = new Float32Array(2 * costumeWords);
+  function sew(wear, passes) {
+    const rows = view.measure().bufferHeight;
+    for (const [i, pass] of passes.entries()) {
+      const { frame, facing, eye, look, ground, recede, front, focal, stride } = measure(pane, wear, pass, rows, true);
+      frame.toArray(costumes, i * costumeWords);
+      for (let column = 0; column < 3; column++) costumes.set(facing.elements.slice(3 * column, 3 * column + 3), i * costumeWords + 16 + 4 * column);
+      eye.toArray(costumes, i * costumeWords + 28);
+      look.toArray(costumes, i * costumeWords + 32);
+      costumes.set([ground, recede, front, focal, stride], i * costumeWords + 36);
+    }
+    return costumes.subarray(0, passes.length * costumeWords);
+  }
+  let brightness, costume;
   if (edge) view.startDrawing = () => edge(0);
-  view.present = (_passes, _scale, strength, _quality, _display, tone) => {
+  view.present = (passes, _scale, strength, _quality, _display, wear) => {
     brightness = strength;
-    cinematic = tone;
+    costume = wear && dressed(wear.look) ? sew(wear, passes) : undefined;
     present();
     if (edge) edge(1);
   };
@@ -58,7 +73,7 @@ export function scenePacket(layouts, label, bind) {
     if (edge) edge(2);
     const frame = result(changing);
     if (brightness !== undefined) frame.brightness = brightness;
-    if (cinematic !== undefined) frame.cinematic = cinematic;
+    if (costume) frame.costume = costume;
     if (edge) edge(3);
     return frame;
   };
@@ -354,6 +369,7 @@ function framePacket(layouts, label, bind) {
     directCarrier.soundPan = undefined;
     directCarrier.soundLevels = undefined;
     directCarrier.contact = undefined;
+    directCarrier.costume = undefined;
     directCarrier.paneShadow = undefined;
     return directCarrier;
   }
