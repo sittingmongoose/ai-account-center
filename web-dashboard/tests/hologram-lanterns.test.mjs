@@ -7,6 +7,7 @@ import { lanterns } from '../hologram/worlds/lanterns.js';
 import { focusTransition } from '../hologram/choreography.js';
 import { caption } from '../hologram/inscription.js';
 import { nativeCaption } from '../../ios-app/Renderer/labels.js';
+import { shown } from './fixtures/hologram-flights.mjs';
 
 const values = ['13.2%', '$12,745.95 USD', '41 h 59 min', 'Unavailable', '2,508,900,010 tokens'];
 const data = values.map((text,i) => ({ id:'info-'+i, label:['Balance','Estimated cost','Time until reset','Account status','Total tokens'][i],text }));
@@ -323,6 +324,57 @@ test('The whole Kyoto amount clears the upper lip while rising and zooming from 
       }
     }
   }
+});
+
+const degrees=THREE.MathUtils.radToDeg;
+function signsIn(root) {
+  const signs=[];
+  root.traverse(node=>{ if(node.userData.motionId?.startsWith('lantern:')) signs.push(node.children[0]); });
+  return signs;
+}
+
+test('In the display window every lantern shows its reading to the viewer all the way round, wide and close',t=>{
+  const {passes,rig,show,follow}=shown(t,{kind:'deck'}),front=new THREE.Vector3(),toward=new THREE.Vector3(),step=1.5;
+  for(const zoom of [0,1]) {
+    let aside=0,swung=0,before=[];
+    show(46,zoom,-180-step);
+    for(let turn=-180-step;turn<=180+step;turn+=step) {
+      follow(46,zoom,turn);
+      const signs=signsIn(rig().root);
+      assert.equal(signs.length,5);
+      signs.forEach((sign,i)=>{
+        sign.getWorldDirection(front).setY(0);
+        sign.getWorldPosition(toward).sub(passes()[0].camera.position).negate().setY(0);
+        aside=Math.max(aside,degrees(front.angleTo(toward)));
+        if(before[i]) swung=Math.max(swung,degrees(sign.quaternion.angleTo(before[i])));
+      });
+      before=signs.map(({quaternion})=>quaternion.clone());
+    }
+    t.diagnostic(`zoom ${zoom}: a reading looks at most ${aside.toFixed(0)} degrees past the viewer and turns at most ${swung.toFixed(1)} degrees while the world turns ${step}`);
+    assert.ok(aside<=55,`a reading looks ${aside.toFixed(0)} degrees past the viewer, zoom ${zoom}`);
+    assert.ok(swung<=2*step,`a lantern jumps by ${swung.toFixed(0)} degrees, zoom ${zoom}`);
+  }
+});
+
+test('In the display window a lantern swings on its rope from behind as it does from the front',t=>{
+  const {rig,show,follow}=shown(t,{kind:'deck'}),rope=new THREE.Matrix4(),upright=new THREE.Vector3(),hangs=new THREE.Vector3(),lean=({x,y})=>degrees(Math.atan2(x,y));
+  const [front,behind]=[0,180].map(turn=>{
+    let off=0;
+    show(46,0,turn);
+    for(let clock=46;clock<51;clock+=.25) {
+      follow(clock,0,turn);
+      signsIn(rig().root).forEach((sign,i)=>{
+        rig().root.getObjectByName('Braided hemp').getMatrixAt(i,rope);
+        const {elements}=rope,{position,scale}=sign.parent;
+        hangs.set(elements[12]-elements[4]/2,elements[13]-elements[5]/2,0).sub(sign.position.clone().multiply(scale).add(position));
+        upright.set(0,1,0).applyQuaternion(sign.quaternion);
+        off=Math.max(off,Math.abs(lean(upright)-lean(hangs)));
+      });
+    }
+    return off;
+  });
+  t.diagnostic(`a lantern leans at most ${front.toFixed(1)} degrees out of line with its rope from the front, ${behind.toFixed(1)} from behind`);
+  assert.ok(behind<=front+2,`a lantern leans ${behind.toFixed(1)} degrees out of line from behind, ${front.toFixed(1)} from the front`);
 });
 
 test('four finishes retain supplied text and fit the mobile draw and triangle budgets',t => {
