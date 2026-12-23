@@ -324,15 +324,28 @@ fn warm_offline_copies() {
 }
 
 pub fn build_id(html_or_href: &str) -> Option<String> {
-    let at = html_or_href.find("/pkg/")? + 5;
-    let rest = &html_or_href[at..];
-    let end = rest.find('/')?;
-    let id = &rest[..end];
-    (!id.is_empty()
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
-    .then(|| id.to_string())
+    html_or_href.split("/pkg/").skip(1).find_map(|path| {
+        let (id, file) = path.split_once('/')?;
+        let name = file.split(['"', '\'', '?', '#', ' ', '>']).next()?;
+        (name == "aac_web.js"
+            && !id.is_empty()
+            && id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+        .then(|| id.to_string())
+    })
+}
+
+fn page_version(html: &str) -> Option<(String, String)> {
+    let runtime = build_id(html)?;
+    let version = html
+        .split_once(r#"data-aac-page=""#)
+        .and_then(|(_, tail)| tail.split_once('"'))
+        .map(|(hash, _)| hash)
+        .filter(|hash| hash.len() == 12 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|hash| format!("{runtime}-{hash}"))
+        .unwrap_or_else(|| runtime.clone());
+    Some((runtime, version))
 }
 
 pub(crate) fn runtime_paths(served: &str) -> [String; 2] {
@@ -362,7 +375,7 @@ pub(crate) enum BuildAction {
 pub(crate) fn build_action(
     state: WorkerState,
     resumed: bool,
-    typing: bool,
+    busy: bool,
     handing_over: bool,
     update_failed: bool,
 ) -> BuildAction {
@@ -370,7 +383,7 @@ pub(crate) fn build_action(
         BuildAction::Silent
     } else if update_failed {
         BuildAction::Announce
-    } else if state.ready() && resumed && !typing {
+    } else if state.ready() && resumed && !busy {
         BuildAction::HandOver
     } else if state.ready() || state == WorkerState::Installing {
         BuildAction::Announce
@@ -505,7 +518,6 @@ async fn active_copy_serves(served: &str) -> bool {
     let Ok(names) = names.dyn_into::<js_sys::Array>() else {
         return false;
     };
-    let needle = format!("/pkg/{served}/");
     for name in names.iter() {
         let Ok(name) = name.as_string().ok_or(()) else {
             continue;
@@ -531,7 +543,7 @@ async fn active_copy_serves(served: &str) -> bool {
         };
         if let Ok(text) = wasm_bindgen_futures::JsFuture::from(promise).await
             && let Some(text) = text.as_string()
-            && text.contains(&needle)
+            && page_version(&text).is_some_and(|(_, held)| held == served)
         {
             return true;
         }
@@ -547,7 +559,13 @@ pub(crate) fn hand_over_reloads(state: WorkerState, active_newer: bool) -> bool 
     }
 }
 
-async fn hand_over(served: &str) {
+fn still_offered(ctx: FrameCtx, served: &str) -> bool {
+    let until = ctx.dismissed_until.get_untracked();
+    ctx.dismissed_build
+        .with_untracked(|dismissed| should_offer(served, dismissed, until, js_sys::Date::now()))
+}
+
+async fn hand_over(ctx: FrameCtx, served: &str) {
     if HANDING_OVER.with(|h| h.replace(true)) {
         return;
     }
@@ -556,25 +574,30 @@ async fn hand_over(served: &str) {
         .as_ref()
         .and_then(|r| r.waiting())
         .filter(|_| state == WorkerState::Waiting);
-    if let Some(waiting) = waiting {
+    let taken = if let Some(waiting) = waiting.filter(|_| still_offered(ctx, served)) {
         let seen = CONTROLLER_CHANGES.with(|c| c.get());
         let message = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&message, &"type".into(), &"activate-now".into());
+        if let Some(active) = registration.as_ref().and_then(|r| r.active()) {
+            let _ = active.post_message(&message);
+        }
         if waiting.post_message(&message).is_ok() {
             let mut waited = 0;
-            while CONTROLLER_CHANGES.with(|c| c.get()) == seen && waited < TAKEOVER_WAIT_MS {
+            while CONTROLLER_CHANGES.with(|c| c.get()) == seen
+                && waited < TAKEOVER_WAIT_MS
+                && still_offered(ctx, served)
+            {
                 sleep(100).await;
                 waited += 100;
             }
         }
-        let _ = window().location().reload();
+        true
     } else {
         let active_newer = state == WorkerState::Current && active_copy_serves(served).await;
-        if hand_over_reloads(state, active_newer) {
-            let _ = window().location().reload();
-        } else {
-            HANDING_OVER.with(|h| h.set(false));
-        }
+        hand_over_reloads(state, active_newer)
+    };
+    if !taken || !still_offered(ctx, served) || window().location().reload().is_err() {
+        HANDING_OVER.with(|h| h.set(false));
     }
 }
 
@@ -601,8 +624,8 @@ fn watch_build(ctx: FrameCtx) {
         .query_selector("link[rel=\"modulepreload\"]")
         .ok()
         .flatten()
-        .and_then(|l| l.get_attribute("href"))
-        .and_then(|href| build_id(&href));
+        .and_then(|link| page_version(&link.outer_html()))
+        .map(|(_, version)| version);
     let Some(running) = running else { return };
     let check = std::rc::Rc::new(move |resumed: bool| {
         if !window().navigator().on_line() {
@@ -637,26 +660,27 @@ fn watch_build(ctx: FrameCtx) {
             let Some(html) = text.await.ok().and_then(|t| t.as_string()) else {
                 return;
             };
-            match build_id(&html) {
-                Some(served) if served != running => {
-                    let dismissed = ctx.dismissed_build.with_untracked(|d| d.clone());
-                    let dismissed_until = ctx.dismissed_until.get_untracked();
-                    if !should_offer(&served, &dismissed, dismissed_until, js_sys::Date::now()) {
+            match page_version(&html) {
+                Some((runtime, served)) if served != running => {
+                    if !still_offered(ctx, &served) {
                         return;
                     }
                     let (state, _, update_failed) = prepare(INSTALL_WAIT_MS).await;
                     let failed = update_failed
                         || (state == WorkerState::Current && active_copy_serves(&served).await);
+                    if !still_offered(ctx, &served) {
+                        return;
+                    }
                     match build_action(
                         state,
                         resumed,
-                        crate::ui::device::typing(),
+                        crate::ui::device::typing() || crate::ui::device::scene_open(),
                         HANDING_OVER.with(|h| h.get()),
                         failed,
                     ) {
-                        BuildAction::HandOver => hand_over(&served).await,
+                        BuildAction::HandOver => hand_over(ctx, &served).await,
                         BuildAction::Announce => {
-                            warm_runtime(&served);
+                            warm_runtime(&runtime);
                             ctx.new_build.set(served);
                         }
                         BuildAction::Silent => {}
@@ -790,7 +814,10 @@ pub fn Frame(initial: Page) -> impl IntoView {
         <Show when=move || !ctx.new_build.get().is_empty()>
             <div class="new-build" role="status">
                 <span>"New version"</span>
-                <button class="btn primary sm" on:click=move |_| { let served = ctx.new_build.get_untracked(); leptos::task::spawn_local(async move { hand_over(&served).await }) }>"Reload"</button>
+                <button class="btn primary sm" on:click=move |_| {
+                    let served = ctx.new_build.get_untracked();
+                    leptos::task::spawn_local(async move { hand_over(ctx, &served).await });
+                }>"Reload"</button>
                 <button class="icon-btn bare" aria-label="Later" on:click=move |_| {
                     ctx.dismissed_build.set(ctx.new_build.get_untracked());
                     ctx.dismissed_until
@@ -1092,6 +1119,34 @@ mod tests {
                 "/pkg/deadbeefcafe/aac_web_bg.wasm".to_string()
             ]
         );
+    }
+
+    #[test]
+    fn a_page_only_release_is_offered_without_changing_the_runtime_address() {
+        let old = r#"<link rel="modulepreload" href="/pkg/c965f1a909c2/aac_web.js" data-aac-page="deaa12345678" />"#;
+        let new = old.replace("deaa12345678", "a365ac8099bf");
+        let (runtime, running) = page_version(old).unwrap();
+        let (warm, served) = page_version(&new).unwrap();
+        assert_eq!(runtime, warm);
+        assert_ne!(running, served);
+        assert!(should_offer(&served, &running, 100.0, 0.0));
+        assert!(!should_offer(&served, &served, 100.0, 0.0));
+        let legacy = page_version("/pkg/c965f1a909c2/aac_web.js").unwrap();
+        assert_eq!(legacy.0, legacy.1);
+    }
+
+    #[test]
+    fn the_runtime_version_ignores_earlier_assets_on_the_same_page() {
+        let assets = r#"<meta name="aac-landscape-recordings" content='["/pkg/195b59a74928/score-skyline.mp3","/pkg/faf416037bae/field-skyline.mp3"]'><link href="/pkg/087345115641/aac_web.js.map">"#;
+        let link = r#"<link rel="modulepreload" href="/pkg/1689300d6da1/aac_web.js" data-aac-page="2eaacf2b6c65">"#;
+        let running = page_version(link).unwrap();
+        let page = format!("{assets}{link}");
+        assert_eq!(page_version(&page), Some(running.clone()));
+        assert_eq!(page_version(assets), None);
+        let (warm, next) = page_version(&page.replace("2eaacf2b6c65", "37789789faba")).unwrap();
+        assert_eq!(warm, running.0);
+        assert!(should_offer(&next, &running.1, 100.0, 0.0));
+        assert!(!should_offer(&next, &next, 100.0, 0.0));
     }
 
     #[test]

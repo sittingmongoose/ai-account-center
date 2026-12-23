@@ -62,6 +62,47 @@ The dashboard serves five pages (`/`, `/analytics`, `/accounts`, `/status`,
   benchmarks and observed agent work, labelled apart, with sample sizes and
   evidence ([Scoreboard](scoreboard.md)).
 
+## Hologram view
+
+The **Hologram** button in the header of Home and Analytics opens the same readings as 3D scenes.
+Each chart stands in one of eight landscapes: a city in the rain, a container port, a lighthouse
+coast, a volcanic cove, Kyoto, a prairie with a tornado, a canyon and a snowy mountain. It needs a
+browser with WebGL 2, and none of its files load before the first opening. That opening downloads about
+5 MB for the scenes. The browser then fetches the music and the face detector in the background, about
+28 MB more, and keeps everything, so the view and its sound also work without a connection. An update
+downloads only the files that changed. So that the charts open offline too, Analytics reads its page once
+more with their numbers after five quiet seconds, unless the browser holds such numbers for the same range
+and provider from the last day. With the browser's data saver on, neither happens in the background: it
+fetches only what you use. Offline, a scene may only have the numbers of another provider choice; its status
+line then names that choice, such as **data for All providers**.
+
+- **Charts and readings.** Swipe up or down for another chart and tap an object for its reading, or
+  use the arrow buttons. Every scene writes **Cached** before a reading saved earlier and **Partial**
+  before an incomplete one. The card at the bottom shows the chart and the selected reading: tap its
+  title for the list of all charts, or the reading for the list of all accounts. Close-up moves to the
+  selected object.
+- **More** holds the tour, the opening, the reading in front, its details and the style, on Analytics
+  also the filters. Full page leads to the normal page; Return to 3D in the header leads back.
+- **Style** has four looks for the same scene: Cinematic with real light and real materials, Sculpted as
+  a matte clay model, Mechanical in steel and brass, Holographic in glowing blue lines. The grid below
+  them draws lines or dots that make depth easier to see.
+- **Looking around.** Flick sideways to spin the scene. Hold, then drag to look around it.
+- **Head tracking.** Track follows your head with the front camera, or with the webcam of a computer,
+  so the scene keeps its place behind the glass while you move. It needs HTTPS or localhost, and your
+  permission. The pictures stay on the device. On a computer, first enter the width of the view and
+  your distance to it under Settings > Fine tuning > Webcam on a flat screen. A computer that finds your
+  face too late or too rarely leaves the view still and says that tracking is too slow.
+- **Sound** starts muted. Settings > Sound has separate switches for music, surroundings and touch
+  sounds.
+- **Animation.** Under Settings, Always keeps rain, boats and lights moving, At the start plays only the
+  opening and Off stops them. A device set to reduce motion shows still scenes. After four and a half
+  hours in the same scene the picture goes out of focus for a second and the scene begins anew.
+- **iPhone Duo.** On the half-folded display the scene stands across both halves and bends with the
+  hinge. If the camera loses your face, a line says which way to tilt the upper half. Settings >
+  Calibration rings shows whether the depth lines up with your eyes; its bar has the camera, a slider
+  for the view from each side and, under More, the eyes, the sides and the grid. Fine tuning has every
+  measurement, with one button back to the recommended values.
+
 ## Visibility switches
 
 Each provider and each account has two independent switches on
@@ -301,6 +342,27 @@ The dashboard is responsive down to small phones and installs as an app:
 No usage readings are stored on the phone: with no connection the installed
 app shows an Offline card with Try again instead of last-known numbers.
 
+## iPhone app
+
+The app in [`ios-app/`](../ios-app/) is the whole dashboard, with the [hologram view](#hologram-view)
+drawn by the phone's own graphics instead of the browser. It needs iOS 27.1 and a dashboard address
+with HTTPS.
+
+1. Enter the address you use for the dashboard, then sign in as in the browser. The app keeps the
+   address, your sign-in for as long as the dashboard allows, and your camera choice. **Forget saved
+   address** deletes all three.
+2. Open **Hologram** on Home or Analytics. The scene covers the whole display. Its controls fade
+   after a few seconds; tap to bring them back.
+3. **Track** asks for the camera once for each saved address. Hand gestures stay off until you turn
+   them on under Settings > Fine tuning > Hands.
+
+The pages use the whole display and arrange themselves as in the installed web app, also on a folding
+iPhone in each of its positions. To open another dashboard, choose **Change address** in the account
+menu or on the sign-in page. A page that lacks this entry, such as an older dashboard, gets a small bar
+with the same controls at the bottom.
+
+The scene stays the way you drag it. Tap twice to straighten it again.
+
 ## Native trays
 
 The Mac menu bar app and the Windows tray app show the same accounts and
@@ -336,6 +398,14 @@ Disconnect revokes the key and returns to the first-run screen.
 The [Mac guide](../macos-bar/README.md) and [Windows guide](../windows-bar/README.md)
 describe private storage, startup preferences, compatibility aliases and
 rollback.
+
+## AAC Landscapes for the Mac
+
+[`macos-landscapes/`](../macos-landscapes/) is a separate full-screen app with the eight landscapes
+alone. It shows sample readings and connects to no dashboard. **Follow** tracks your head with the
+Mac's camera, and the pictures stay on the Mac. The camera stops while another app is in front, the
+screen is locked or the display sleeps, and Follow goes on when you return. The Landscape and View
+menus list every scene and control with its key.
 
 ## Update apps, Retry failed and Cancel
 
@@ -440,7 +510,9 @@ were removed (see [activation (retired)](activate-in-place.md)).
 | --- | --- |
 | Dashboard server / CLI | Node.js 22.13+ or 26 (CI uses 26) on Linux, macOS or Windows; local source builds also need Bun and the Rust/wasm-pack toolchain below |
 | Browser dashboard | A current browser on a computer or phone (Chrome, Edge, Firefox or Safari); served by the dashboard server |
+| iPhone app | iOS 27.1+; source installation needs Xcode 27.1+, Bun and your own signing team |
 | Mac menu bar | macOS 26+, Xcode 26+ for source installation |
+| AAC Landscapes | macOS 27+ on Apple silicon; source installation needs Xcode 27+, Bun and a signing identity |
 | Windows tray | Native .NET 10 WPF, Windows x64; source builds require an existing .NET 10 SDK |
 | Saved Codex logins | Linux dashboard computer; an existing configured Codex runtime |
 | Saved Antigravity profiles | Linux dashboard computer with the official `agy` CLI (see [Antigravity on Ubuntu](#antigravity-on-ubuntu)) |
@@ -537,6 +609,29 @@ cd windows-bar
 ./scripts/Check.ps1
 ./scripts/Install.ps1
 ```
+
+```bash
+# macOS, from this checkout: AAC Landscapes as a disk image, then into Applications
+zsh macos-landscapes/release.zsh target/landscapes
+zsh macos-landscapes/release.zsh --install "target/landscapes/AAC Landscapes.dmg"
+```
+
+The build and the install check the app themselves. These checks run by hand on a Mac, after a change
+to what they cover:
+
+| Check | Covers |
+| --- | --- |
+| `zsh macos-landscapes/checks/bundle/tools.zsh` | How the scripts find Bun and Xcode |
+| `zsh macos-landscapes/checks/bundle/start.zsh` | The start check at the end of an install |
+| `zsh macos-landscapes/checks/bundle/install.zsh <disk image> <earlier signed app>` | The install and its undo, in temporary folders, also from another volume and when it is stopped after any step. It opens the app four times and needs an unlocked screen |
+| `sh macos-landscapes/checks/rigid-motion.sh` | Head tracking, without a build |
+| `bun KitSource/stage.mjs && zsh macos-landscapes/checks/metal.zsh <built app>` | The checks of the build once more, on an app that is already built |
+| `zsh ios-app/Checks/app.zsh` | The iPhone app without its scenes: which addresses and links open, what the page may ask for, the web data of each address, head tracking, hand gestures and the change between the page and a scene |
+| `zsh ios-app/Checks/metal.zsh` | The iPhone app's scenes on the graphics chip: shaders, the order of the passes, sharpness, shadows and the change between pictures. It needs the graphics chip for itself |
+
+For the iPhone app, open `ios-app/AAC.xcodeproj` in Xcode, choose your team under
+Signing & Capabilities, select your iPhone and run the AAC scheme. The build packs the landscapes with
+Bun.
 
 On first run the tray asks for the dashboard address, then pairs with the
 dashboard login; the stored password is deleted once the device key works.

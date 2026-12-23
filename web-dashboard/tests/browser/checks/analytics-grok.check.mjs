@@ -2,6 +2,7 @@ import { analyticsFixture } from '../device/analytics-fixture.mjs';
 import { serveView, ACCOUNTS, DASHBOARD } from './analytics-page.check.mjs';
 
 const H = 3600_000;
+const LAST_FULL_READ = new Date(Date.now() - 40 * 60_000).toISOString();
 const totalsOut = (t) => ({ ...t, costByType: null, costByTypeReconciled: false });
 const zero = () => ({ inputTokens: 0, outputTokens: 0, cacheCreationTokens: 0, cacheReadTokens: 0, estimatedCostUsd: 0, fallbackCostUsd: 0 });
 const add = (into, t) => {
@@ -52,30 +53,27 @@ function withSwitchedComputer(view) {
 function withRefusedGrok(view) {
 	const sources = view.activity.sources.filter((row) => row.tool !== 'grok');
 	sources.push({ tool: 'grok', host: 'ubuntu', state: 'unreadable', cause: 'scanner_refused', detail: "this computer's usage scanner does not read this tool yet", lastScanAt: null, rowCount: 3 });
-	const read = new Date(Date.now() - 40 * 60_000).toISOString();
-	sources.push({ tool: 'grok', host: 'mac', state: 'cached', detail: null, lastScanAt: read, rowCount: 5 });
-	sources.push({ tool: 'grok', host: 'windows', state: 'unreadable', cause: 'scanner_refused', detail: null, lastScanAt: read, rowCount: 2 });
+	sources.push({ tool: 'grok', host: 'mac', state: 'cached', detail: null, lastScanAt: LAST_FULL_READ, rowCount: 5 });
+	sources.push({ tool: 'grok', host: 'windows', state: 'unreadable', cause: 'scanner_refused', detail: null, lastScanAt: LAST_FULL_READ, rowCount: 2 });
 	view.activity.sources = sources;
 	return view;
 }
 
 function withGrokStates(view) {
 	const sources = view.activity.sources.filter((row) => row.tool !== 'grok');
-	const read = new Date(Date.now() - 40 * 60_000).toISOString();
-	sources.push({ tool: 'grok', host: 'ubuntu', state: 'scanning', detail: 'reading 3 folders', lastScanAt: read, rowCount: 3 });
-	sources.push({ tool: 'grok', host: 'mac', state: 'stale', detail: 'the last scan is old', lastScanAt: read, rowCount: 5 });
+	sources.push({ tool: 'grok', host: 'ubuntu', state: 'scanning', detail: 'reading 3 folders', lastScanAt: LAST_FULL_READ, rowCount: 3 });
+	sources.push({ tool: 'grok', host: 'mac', state: 'stale', detail: 'the last scan is old', lastScanAt: LAST_FULL_READ, rowCount: 5 });
 	sources.push({ tool: 'grok', host: 'windows', state: 'scan_failed', detail: 'the scanner stopped', lastScanAt: null, rowCount: 0 });
 	sources.push({ tool: 'grok', host: 'nas1', state: 'not_installed', detail: null, lastScanAt: null, rowCount: 0 });
-	sources.push({ tool: 'grok', host: 'alexis', state: 'unavailable', detail: 'the computer is offline', lastScanAt: read, rowCount: 2 });
+	sources.push({ tool: 'grok', host: 'alexis', state: 'unavailable', detail: 'the computer is offline', lastScanAt: LAST_FULL_READ, rowCount: 2 });
 	view.activity.sources = sources;
 	return view;
 }
 
 function withGrokReadStates(view) {
 	const sources = view.activity.sources.filter((row) => row.tool !== 'grok');
-	const read = new Date(Date.now() - 40 * 60_000).toISOString();
-	sources.push({ tool: 'grok', host: 'ubuntu', state: 'ok', detail: null, lastScanAt: read, rowCount: 3 });
-	sources.push({ tool: 'grok', host: 'mac', state: 'no_usage', detail: null, lastScanAt: read, rowCount: 0 });
+	sources.push({ tool: 'grok', host: 'ubuntu', state: 'ok', detail: null, lastScanAt: LAST_FULL_READ, rowCount: 3 });
+	sources.push({ tool: 'grok', host: 'mac', state: 'no_usage', detail: null, lastScanAt: LAST_FULL_READ, rowCount: 0 });
 	sources.push({ tool: 'grok', host: 'windows', state: 'installed_no_logs', detail: null, lastScanAt: null, rowCount: 0 });
 	sources.push({ tool: 'grok', host: 'nas1', state: 'no_reader', cause: 'no_local_usage_records', detail: null, lastScanAt: null, rowCount: 0 });
 	view.activity.sources = sources;

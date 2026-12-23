@@ -10,8 +10,8 @@ use aac_files::registry::{Owners, Role};
 use aac_status::share::NodeFs;
 use aac_status::share::reports::Limits;
 use aac_status::share::status_docs;
-use indexmap::IndexMap;
 use serde_json::{Value as Json, json};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -59,11 +59,57 @@ pub(crate) struct ScanTimes {
     pub(crate) registry: Arc<AtomicU64>,
 }
 
+#[derive(Default)]
+struct SavedReports {
+    rows: HashMap<Box<str>, SavedReport>,
+    scan: u64,
+}
+
+struct SavedReport {
+    sha: CompactSha,
+    last_scan: u64,
+}
+
+impl SavedReports {
+    fn begin_scan(&mut self) {
+        self.scan += 1;
+    }
+
+    fn holds(&mut self, key: &str, sha: &CompactSha) -> bool {
+        let scan = self.scan;
+        self.rows.get_mut(key).is_some_and(|row| {
+            row.last_scan = scan;
+            row.sha == *sha
+        })
+    }
+
+    fn save(&mut self, key: &str, sha: &CompactSha) {
+        self.rows.insert(
+            key.into(),
+            SavedReport {
+                sha: sha.clone(),
+                last_scan: self.scan,
+            },
+        );
+    }
+
+    fn forget_absent(&mut self) {
+        let scan = self.scan;
+        self.rows.retain(|_, row| row.last_scan == scan);
+    }
+}
+
+struct Unsaved {
+    captures: Vec<Json>,
+    keys: Vec<Box<str>>,
+    shas: Vec<CompactSha>,
+}
+
 pub(crate) struct StatusOwned {
     readers: Mutex<Readers>,
     check: Arc<Mutex<CompactReadersCheckWriter>>,
     state: Mutex<OwnedState>,
-    accepted: Mutex<IndexMap<Box<str>, CompactSha>>,
+    saved: Mutex<SavedReports>,
     store: Option<Arc<StoreHost>>,
     feeds: Feeds,
     owners: Owners,
@@ -106,7 +152,7 @@ impl StatusOwned {
                 times: ScanTimes::default(),
                 last_pins_generation: None,
             }),
-            accepted: Mutex::new(IndexMap::new()),
+            saved: Mutex::new(SavedReports::default()),
             store,
             feeds,
             owners,
@@ -324,65 +370,66 @@ impl StatusOwned {
         self.flush_check(&reports, &docs, now)
     }
 
-    async fn capture(&self, reports: &CompactAgentReportsState, docs: &CompactStatusDocsState) {
-        let Some(store) = &self.store else {
-            return;
-        };
-        let (captures, keys, shas) = {
-            let accepted = self.accepted.lock().unwrap_or_else(|p| p.into_inner());
-            let mut captures: Vec<Json> = Vec::new();
-            let mut keys: Vec<Box<str>> = Vec::new();
-            let mut shas: Vec<CompactSha> = Vec::new();
-            let mut key_buf = String::new();
-            let mut push_if_new =
-                |kind: &str,
-                 kind_tag: char,
-                 writer: &str,
-                 object_id: &str,
-                 written_at_ms: i64,
-                 first_seen_at: u64,
-                 sha: &CompactSha,
-                 materialize_doc: &mut dyn FnMut() -> Json| {
-                    key_buf.clear();
-                    key_buf.push(kind_tag);
+    fn unsaved(
+        &self,
+        reports: &CompactAgentReportsState,
+        docs: &CompactStatusDocsState,
+    ) -> Unsaved {
+        let mut saved = self.saved.lock().unwrap_or_else(|p| p.into_inner());
+        saved.begin_scan();
+        let mut captures: Vec<Json> = Vec::new();
+        let mut keys: Vec<Box<str>> = Vec::new();
+        let mut shas: Vec<CompactSha> = Vec::new();
+        let mut key_buf = String::new();
+        let mut push_if_new =
+            |kind: &str,
+             kind_tag: char,
+             writer: &str,
+             object_id: &str,
+             written_at_ms: i64,
+             first_seen_at: u64,
+             sha: &CompactSha,
+             materialize_doc: &mut dyn FnMut() -> Json| {
+                key_buf.clear();
+                key_buf.push(kind_tag);
+                key_buf.push('\0');
+                key_buf.push_str(writer);
+                if kind == "card" {
                     key_buf.push('\0');
-                    key_buf.push_str(writer);
-                    if kind == "card" {
-                        key_buf.push('\0');
-                        key_buf.push_str(object_id);
-                    }
-                    if accepted.get(key_buf.as_str()) == Some(sha) {
-                        return;
-                    }
-                    let mut doc = materialize_doc();
-                    let agent = doc
-                        .get("agent")
-                        .filter(|a| a.is_object())
-                        .cloned()
-                        .unwrap_or(json!({}));
-                    let machine = writer.split('.').next().unwrap_or_default();
-                    let t3_thread = doc
-                        .get("t3Thread")
-                        .filter(|v| !v.is_null())
-                        .or_else(|| agent.get("t3Thread").filter(|v| !v.is_null()))
-                        .cloned()
-                        .unwrap_or(Json::Null);
-                    let project = doc
-                        .get("project")
-                        .filter(|v| v.is_string())
-                        .map(|v| json!({"source": "agent-report", "id": v}));
-                    let stream = doc
-                        .get("stream")
-                        .filter(|v| v.is_string())
-                        .map(|v| json!({"source": "agent-report", "id": v}));
-                    if let Some(object) = doc.as_object_mut() {
-                        object.insert(
-                            "schema".to_string(),
-                            json!(format!("agent-reports/{kind}@1")),
-                        );
-                    }
-                    let sha_hex = sha.to_hex_string();
-                    captures.push(json!({
+                    key_buf.push_str(object_id);
+                }
+                if saved.holds(key_buf.as_str(), sha) {
+                    return;
+                }
+                let mut doc = materialize_doc();
+                let agent = doc
+                    .get("agent")
+                    .filter(|a| a.is_object())
+                    .cloned()
+                    .unwrap_or(json!({}));
+                let machine = writer.split('.').next().unwrap_or_default();
+                let t3_thread = doc
+                    .get("t3Thread")
+                    .filter(|v| !v.is_null())
+                    .or_else(|| agent.get("t3Thread").filter(|v| !v.is_null()))
+                    .cloned()
+                    .unwrap_or(Json::Null);
+                let project = doc
+                    .get("project")
+                    .filter(|v| v.is_string())
+                    .map(|v| json!({"source": "agent-report", "id": v}));
+                let stream = doc
+                    .get("stream")
+                    .filter(|v| v.is_string())
+                    .map(|v| json!({"source": "agent-report", "id": v}));
+                if let Some(object) = doc.as_object_mut() {
+                    object.insert(
+                        "schema".to_string(),
+                        json!(format!("agent-reports/{kind}@1")),
+                    );
+                }
+                let sha_hex = sha.to_hex_string();
+                captures.push(json!({
                     "kind": kind,
                     "writer": writer,
                     "objectId": object_id,
@@ -406,64 +453,78 @@ impl StatusOwned {
                     },
                     "doc": doc,
                 }));
-                    keys.push(key_buf.as_str().into());
-                    shas.push(sha.clone());
-                };
-            for row in &reports.threads {
-                let mut make = || row.doc.to_json();
-                push_if_new(
-                    "thread",
-                    '0',
-                    &row.writer,
-                    &row.writer,
-                    row.written_at_ms,
-                    row.first_seen_at,
-                    &row.sha256,
-                    &mut make,
-                );
-            }
-            for row in &reports.tasks {
-                let mut make = || row.doc.to_json();
-                push_if_new(
-                    "tasks",
-                    '1',
-                    &row.writer,
-                    &row.writer,
-                    row.written_at_ms,
-                    row.first_seen_at,
-                    &row.sha256,
-                    &mut make,
-                );
-            }
-            for row in &reports.cards {
-                let id = row.card_id().unwrap_or_default();
-                let mut make = || row.doc.to_json();
-                push_if_new(
-                    "card",
-                    '2',
-                    &row.writer,
-                    id,
-                    row.written_at_ms,
-                    row.first_seen_at,
-                    &row.sha256,
-                    &mut make,
-                );
-            }
-            for row in &docs.docs {
-                let mut make = || row.doc.to_json();
-                push_if_new(
-                    "status",
-                    '3',
-                    &row.writer,
-                    &row.writer,
-                    row.written_at_ms,
-                    row.first_seen_at,
-                    &row.sha256,
-                    &mut make,
-                );
-            }
-            (captures, keys, shas)
+                keys.push(key_buf.as_str().into());
+                shas.push(sha.clone());
+            };
+        for row in &reports.threads {
+            let mut make = || row.doc.to_json();
+            push_if_new(
+                "thread",
+                '0',
+                &row.writer,
+                &row.writer,
+                row.written_at_ms,
+                row.first_seen_at,
+                &row.sha256,
+                &mut make,
+            );
+        }
+        for row in &reports.tasks {
+            let mut make = || row.doc.to_json();
+            push_if_new(
+                "tasks",
+                '1',
+                &row.writer,
+                &row.writer,
+                row.written_at_ms,
+                row.first_seen_at,
+                &row.sha256,
+                &mut make,
+            );
+        }
+        for row in &reports.cards {
+            let id = row.card_id().unwrap_or_default();
+            let mut make = || row.doc.to_json();
+            push_if_new(
+                "card",
+                '2',
+                &row.writer,
+                id,
+                row.written_at_ms,
+                row.first_seen_at,
+                &row.sha256,
+                &mut make,
+            );
+        }
+        for row in &docs.docs {
+            let mut make = || row.doc.to_json();
+            push_if_new(
+                "status",
+                '3',
+                &row.writer,
+                &row.writer,
+                row.written_at_ms,
+                row.first_seen_at,
+                &row.sha256,
+                &mut make,
+            );
+        }
+        Unsaved {
+            captures,
+            keys,
+            shas,
+        }
+    }
+
+    async fn capture(&self, reports: &CompactAgentReportsState, docs: &CompactStatusDocsState) {
+        let Some(store) = &self.store else {
+            return;
         };
+        let Unsaved {
+            captures,
+            keys,
+            shas,
+        } = self.unsaved(reports, docs);
         const BATCH: usize = 64;
         let mut index = 0;
         while index < captures.len() {
@@ -474,7 +535,7 @@ impl StatusOwned {
             index = end;
             let args = Json::Array(batch.clone()).to_string();
             match store.call("captureReports".to_string(), args).await {
-                Ok(_) => acknowledge(&self.accepted, batch_keys, batch_shas),
+                Ok(_) => acknowledge(&self.saved, batch_keys, batch_shas),
                 Err(error) => {
                     if error_code(&error) != "invalid" {
                         break;
@@ -492,7 +553,7 @@ impl StatusOwned {
                             .is_ok()
                         {
                             acknowledge(
-                                &self.accepted,
+                                &self.saved,
                                 std::slice::from_ref(key),
                                 std::slice::from_ref(sha),
                             );
@@ -501,21 +562,17 @@ impl StatusOwned {
                 }
             }
         }
-        let mut accepted = self.accepted.lock().unwrap_or_else(|p| p.into_inner());
-        while accepted.len() > 5000 {
-            accepted.shift_remove_index(0);
-        }
+        self.saved
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .forget_absent();
     }
 }
 
-fn acknowledge(
-    accepted: &Mutex<IndexMap<Box<str>, CompactSha>>,
-    keys: &[Box<str>],
-    shas: &[CompactSha],
-) {
-    let mut accepted = accepted.lock().unwrap_or_else(|p| p.into_inner());
+fn acknowledge(saved: &Mutex<SavedReports>, keys: &[Box<str>], shas: &[CompactSha]) {
+    let mut saved = saved.lock().unwrap_or_else(|p| p.into_inner());
     for (key, sha) in keys.iter().zip(shas) {
-        accepted.insert(key.clone(), sha.clone());
+        saved.save(key, sha);
     }
 }
 
@@ -649,7 +706,60 @@ pub(crate) async fn initialize_reports(root: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compact_share::reports::{CompactSeenReport, ReportKind};
     use aac_test_support::tempfile;
+
+    fn many_cards(count: usize, changed: Option<usize>) -> CompactAgentReportsState {
+        let cards = (0..count)
+            .map(|n| {
+                let id = format!("vm.early--c{n}");
+                let doc = json!({"id": id, "seq": 1, "state": "withdrawn", "kind": "action"});
+                let sha = if changed == Some(n) { count + n } else { n };
+                Arc::new(CompactSeenReport::from_projected(
+                    ReportKind::Card,
+                    &format!("writers/vm.early/cards/{id}.json"),
+                    "vm.early",
+                    &doc,
+                    CompactSha::from_hex_or_str(&format!("{sha:064x}")),
+                    1,
+                    1,
+                    None,
+                ))
+            })
+            .collect();
+        CompactAgentReportsState {
+            cards,
+            ..CompactAgentReportsState::empty()
+        }
+    }
+
+    #[test]
+    fn a_saved_report_is_not_saved_again_however_many_there_are() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owner = StatusOwned::new(
+            dir.path().join("reports"),
+            dir.path().join("registry"),
+            None,
+            Feeds::new(),
+            Owners::defaults(aac_files::registry::rows().expect("registry rows")),
+            Arc::new(Mutex::new(CompactReadersCheckWriter::new(
+                dir.path().join("reports"),
+            ))),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let docs = CompactStatusDocsState::empty();
+        let save = |reports: &CompactAgentReportsState| {
+            let unsaved = owner.unsaved(reports, &docs);
+            acknowledge(&owner.saved, &unsaved.keys, &unsaved.shas);
+            owner.saved.lock().expect("saved").forget_absent();
+            unsaved.captures.len()
+        };
+        assert_eq!(save(&many_cards(10_500, None)), 10_500);
+        assert_eq!(save(&many_cards(10_500, None)), 0);
+        assert_eq!(save(&many_cards(10_500, Some(7))), 1);
+        assert_eq!(save(&many_cards(20, Some(7))), 1);
+        assert_eq!(owner.saved.lock().expect("saved").rows.len(), 20);
+    }
 
     #[test]
     fn a_quiet_pass_shares_the_registry_arc() {

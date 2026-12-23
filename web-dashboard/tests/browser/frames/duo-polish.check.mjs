@@ -8,12 +8,31 @@ const RAIL_POSES = [
   { name: 'open landscape, strip left', w: 951, h: 669, safe: '0,0,34,84', side: 'left', reserve: 216 },
   { name: 'folded upright', w: 466, h: 678, safe: '0,84,34,0', side: 'right', reserve: 252 },
   { name: 'folded on its side, strip right', w: 678, h: 466, safe: '0,84,34,0', side: 'right', reserve: 12 },
-  { name: 'folded on its side, strip left', w: 678, h: 466, safe: '0,0,34,84', side: 'left', reserve: 12 },
+  { name: 'folded on its side, strip left', w: 678, h: 466, safe: '0,0,34,84', side: 'left', reserve: 92 },
 ];
 const BAND_POSES = [
   { name: 'open upright', w: 669, h: 951, safe: '82,0,34,0' },
   { name: 'open upright, retained 869 window', w: 669, h: 869, safe: '82,0,34,0' },
 ];
+const UNFOLDED = { fold: 180, glass: ['inner', 'inner', 'inner', 'inner'] };
+const SCENE_POSES = [
+  { name: 'open upright', w: 669, h: 951, safe: '82,0,34,0', hidesClock: true, held: 'portrait-primary', ...UNFOLDED },
+  { name: 'open, turned left', w: 951, h: 669, safe: '0,0,34,84', hidesClock: true, held: 'landscape-primary', ...UNFOLDED },
+  { name: 'open, turned right', w: 951, h: 669, safe: '0,84,34,0', hidesClock: true, held: 'landscape-secondary', ...UNFOLDED },
+  { name: 'open upright below the clock', w: 669, h: 951, safe: '82,0,34,0', held: 'portrait-primary', ...UNFOLDED },
+  { name: 'open beside the strip', w: 951, h: 669, safe: '0,84,34,0', held: 'landscape-secondary', ...UNFOLDED },
+  { name: 'folded upright', w: 466, h: 678, safe: '0,84,34,0', held: 'portrait-primary', fold: 0, glass: ['hinge', 'outer', 'outer', 'hinge'] },
+  { name: 'folded, turned left', w: 678, h: 466, safe: '0,0,34,84', held: 'landscape-primary', fold: 0, glass: ['outer', 'outer', 'hinge', 'hinge'] },
+  { name: 'folded, turned right', w: 678, h: 466, safe: '0,84,34,0', held: 'landscape-secondary', fold: 0, glass: ['hinge', 'hinge', 'outer', 'outer'] },
+];
+const HALF_OF_A_CORNER = {
+  inner: [[0, 68.5], [0, 44.68], [2.48, 36.04], [7.14, 27.34], [11.79, 18.63]],
+  outer: [[0, 75.63], [0, 49.33], [2.74, 39.8], [7.88, 30.18], [13.02, 20.57]],
+  hinge: [[0, 10.26], [0, 6.69], [0.37, 5.4], [1.07, 4.09], [1.77, 2.79]],
+};
+const SCENE_GAP = 8;
+const PHONE_PIXEL = 1 / 3;
+const USUAL_MARGIN = 11;
 const PAGES = { status: '.c2-row', scoreboard: '.picks', home: '.shell', analytics: '.shell', accounts: '.shell' };
 
 function longStatusView() {
@@ -34,6 +53,12 @@ function longStatusView() {
   return view;
 }
 
+function inTheIPhoneApp({ held, fold }) {
+  Object.defineProperty(screen.orientation, 'type', { get: () => held });
+  window.aacNativeHinge = { metal: 1, angleDegrees: fold };
+  window.webkit = { messageHandlers: { aacHologram: { postMessage() {} } } };
+}
+
 async function open(t, pose, theme, page = 'status', view = null) {
   await t.newContext({
     viewport: { width: pose.w, height: pose.h },
@@ -45,6 +70,7 @@ async function open(t, pose, theme, page = 'status', view = null) {
     serviceWorkers: 'block',
   });
   await t.page.addInitScript((theme) => localStorage.setItem('aac-theme', theme), theme);
+  if (pose.held) await t.page.addInitScript(inTheIPhoneApp, pose);
   if (view)
     await t.page.route(
       (u) => new URL(u).pathname === '/api/status',
@@ -75,20 +101,24 @@ async function column(t, x, height) {
   const rows = [];
   for (let y = 0; y < img.height; y++) {
     const i = y * img.width * 4;
-    rows.push([img.data[i], img.data[i + 1], img.data[i + 2]]);
+    rows.push({ y, c: [img.data[i], img.data[i + 1], img.data[i + 2]] });
   }
   return rows;
 }
 
+const bare = (rows, x, controls) =>
+  rows.filter(({ y }) => !controls.some((b) => b.x < x + 1 && b.r > x && b.y < y + 1 && b.b > y));
+
+const differ = (a, b, tolerance) => a.c.some((v, k) => Math.abs(v - b.c[k]) > tolerance);
+
 function seam(rows, tolerance = 3) {
-  const top = rows[0];
-  const y = rows.findIndex((c) => c.some((v, k) => Math.abs(v - top[k]) > tolerance));
-  return y < 0 ? null : { y, above: hex(rows[y - 1]), below: hex(rows[y]) };
+  const i = rows.findIndex((row) => differ(row, rows[0], tolerance));
+  return i < 0 ? null : { y: rows[i].y, above: hex(rows[i - 1].c), below: hex(rows[i].c) };
 }
 
 function step(rows, tolerance = 3) {
-  const y = rows.findIndex((c, i) => i > 0 && c.some((v, k) => Math.abs(v - rows[i - 1][k]) > tolerance));
-  return y < 0 ? null : { y, above: hex(rows[y - 1]), below: hex(rows[y]) };
+  const i = rows.findIndex((row, i) => i > 0 && differ(row, rows[i - 1], tolerance));
+  return i < 0 ? null : { y: rows[i].y, above: hex(rows[i - 1].c), below: hex(rows[i].c) };
 }
 
 const railGeometry = () => {
@@ -102,30 +132,38 @@ const railGeometry = () => {
     controls: [...document.querySelectorAll('.rail a, .rail button')]
       .map((e) => e.getBoundingClientRect())
       .filter((r) => r.height)
-      .map((r) => ({ x: r.x, r: r.right, y: r.y })),
+      .map((r) => ({ x: r.x, r: r.right, y: r.y, b: r.bottom })),
     h: innerHeight,
   };
 };
 
-async function railColumns(t, label, g, scrim = false) {
+const sheetCurveEnd = () => {
+  const sheet = document.querySelector('.sheet');
+  return sheet.getBoundingClientRect().y + parseFloat(getComputedStyle(sheet).borderTopLeftRadius);
+};
+
+const withoutSheetSmoothing = (rows, curveEnd) => rows.filter(({ y }) => y !== Math.floor(curveEnd) - 1);
+
+async function railColumns(t, label, g, curveEnd = null) {
+  const scrim = curveEnd !== null;
   const inner = g.side === 'left' ? Math.floor(g.rail.r) - 6 : Math.ceil(g.rail.x) + 5;
   const edge = g.side === 'left' ? Math.ceil(g.rail.r) - 1 : Math.floor(g.rail.x);
   const surface = await column(t, inner, g.h);
   const line = await column(t, edge, g.h);
   const find = scrim ? step : seam;
-  const s = find(surface);
+  const s = find(bare(surface, inner, g.controls));
   await t.check(
     scrim
       ? `${label}: the rail dims as one column, with no edge where its top meets the rest`
       : `${label}: the rail's surface is one colour from the top edge to the bottom edge`,
     !s,
-    s ? `at y=${s.y} ${s.above} turns ${s.below} (x=${inner})` : `${hex(surface[0])} at x=${inner}`
+    s ? `at y=${s.y} ${s.above} turns ${s.below} (x=${inner})` : `${hex(surface[0].c)} at x=${inner}`
   );
-  const l = find(line);
+  const l = find(scrim ? withoutSheetSmoothing(line, curveEnd) : line);
   await t.check(
     `${label}: the rail's edge line runs unbroken from the top edge`,
     !l,
-    l ? `at y=${l.y} ${l.above} turns ${l.below} (x=${edge})` : `${hex(line[0])} at x=${edge}`
+    l ? `at y=${l.y} ${l.above} turns ${l.below} (x=${edge})` : `${hex(line[0].c)} at x=${edge}`
   );
   return surface;
 }
@@ -154,7 +192,7 @@ for (const pose of RAIL_POSES)
       );
       const surface = await railColumns(t, `${pose.name} ${theme}`, g);
       const top = surface.slice(2, Math.max(4, pose.reserve - 2));
-      const min = Math.min(...top.map((c) => contrast([255, 255, 255], c)));
+      const min = Math.min(...top.map(({ c }) => contrast([255, 255, 255], c)));
       await t.check(
         `${pose.name} ${theme}: white status glyphs keep 7:1 on the rail's top`,
         min >= 7,
@@ -163,8 +201,9 @@ for (const pose of RAIL_POSES)
       await t.page.locator('.c2-row').first().click();
       await t.page.waitForSelector('.sheet-close');
       await t.page.waitForTimeout(400);
-      const under = await railColumns(t, `${pose.name} ${theme} under an open sheet`, g, true);
-      const dim = Math.min(...under.slice(2, Math.max(4, pose.reserve - 2)).map((c) => contrast([255, 255, 255], c)));
+      const curveEnd = await t.page.evaluate(sheetCurveEnd);
+      const under = await railColumns(t, `${pose.name} ${theme} under an open sheet`, g, curveEnd);
+      const dim = Math.min(...under.slice(2, Math.max(4, pose.reserve - 2)).map(({ c }) => contrast([255, 255, 255], c)));
       await t.check(
         `${pose.name} ${theme} under an open sheet: white status glyphs keep 7:1`,
         dim >= 7,
@@ -277,3 +316,103 @@ for (const pose of BAND_POSES)
         if (page === 'scoreboard' && pose.h === 951)
           await t.shot('band-scoreboard', 'Open upright, Scoreboard: one-line summary, the band stays 82 pt.');
       };
+
+function curveOfACorner(half) {
+  const points = [...half, ...half.map(([x, y]) => [y, x]).reverse()];
+  return [0, 3, 6].flatMap((from) => {
+    const [a, b, c, d] = points.slice(from, from + 4);
+    return Array.from({ length: 33 }, (_, i) => i / 32).map((at) =>
+      [0, 1].map((k) => (1 - at) ** 3 * a[k] + 3 * (1 - at) ** 2 * at * b[k] + 3 * (1 - at) * at ** 2 * c[k] + at ** 3 * d[k])
+    );
+  });
+}
+
+function edgesOfACorner(half) {
+  const curve = curveOfACorner(half);
+  return curve.slice(1).flatMap(([x, y], i) => {
+    const [fromX, fromY] = curve[i];
+    const length = Math.hypot(x - fromX, y - fromY);
+    return length ? [{ x, y, right: (fromY - y) / length, down: (x - fromX) / length }] : [];
+  });
+}
+
+const GLASS_EDGES = Object.fromEntries(
+  Object.entries(HALF_OF_A_CORNER).map(([corner, half]) => [corner, edgesOfACorner(half)])
+);
+
+const roomInside = (corner, { x, y, radius }) => {
+  const toTheGlass = ({ right, down, ...edge }) => (x + radius - edge.x) * right + (y + radius - edge.y) * down;
+  return Math.min(...GLASS_EDGES[corner].map(toTheGlass)) - radius;
+};
+
+const sceneSurfaces = () => {
+  const found = [];
+  const paints = (e) => {
+    const { visibility, backgroundColor } = getComputedStyle(e);
+    return visibility === 'visible' && e.getClientRects().length > 0 && !/^rgba\(.*, 0\)$/.test(backgroundColor);
+  };
+  const outermost = (e) => [...e.children].forEach((child) => (paints(child) ? found.push(child) : outermost(child)));
+  outermost(document.querySelector('.hx[open]'));
+  return found.map((e) => {
+    const { left, top, right, bottom } = e.getBoundingClientRect();
+    const css = getComputedStyle(e);
+    return {
+      name: e.dataset.ui || e.className,
+      corners: [
+        { name: 'upper left', x: left, y: top, radius: parseFloat(css.borderTopLeftRadius) },
+        { name: 'upper right', x: innerWidth - right, y: top, radius: parseFloat(css.borderTopRightRadius) },
+        { name: 'lower right', x: innerWidth - right, y: innerHeight - bottom, radius: parseFloat(css.borderBottomRightRadius) },
+        { name: 'lower left', x: left, y: innerHeight - bottom, radius: parseFloat(css.borderBottomLeftRadius) },
+      ],
+    };
+  });
+};
+
+async function hideTheClock(t) {
+  await t.page.locator('[data-safe-probe]').evaluate((probe) => {
+    probe.style.padding = '0px 0px 34px';
+  });
+  await t.page.waitForFunction(() => {
+    const css = getComputedStyle(document.documentElement);
+    return ['top', 'right', 'left'].every((side) => css.getPropertyValue(`--safe-${side}`) === '0px');
+  });
+}
+
+const told = (places) => places.map(({ place, room }) => `${place} ${room.toFixed(1)} pt`).join(' | ');
+
+for (const pose of SCENE_POSES)
+  tests[`duo polish: scene ${pose.name} keeps its controls on the round glass`] = async (t) => {
+    await open(t, pose, 'dark', 'home');
+    await t.page.locator('.holo-entry:visible').click();
+    await t.page.waitForSelector('.hx[open] .hx-top button');
+    if (pose.hidesClock) await hideTheClock(t);
+    const press = (control) =>
+      t.page.evaluate((control) => document.querySelector(`.hx[open] ${control}`).click(), control);
+    const insideTheGlass = async (page) => {
+      const places = (await t.page.evaluate(sceneSurfaces)).flatMap(({ name, corners }) =>
+        corners.map((corner, i) => ({ place: `${name}, ${corner.name}`, room: roomInside(pose.glass[i], corner) }))
+      );
+      const cut = places.filter(({ room }) => room < SCENE_GAP - PHONE_PIXEL);
+      await t.check(
+        `${pose.name}, ${page}: everything stays ${SCENE_GAP} pt inside the glass`,
+        places.length > 0 && cut.length === 0,
+        told(cut.length ? cut : places)
+      );
+      return places;
+    };
+    const ends = (await insideTheGlass('controls')).filter(({ place }) =>
+      ['exit, upper left', 'settingsOpen, upper right'].includes(place)
+    );
+    await t.check(
+      `${pose.name}: the top row keeps its usual margin where the glass allows it`,
+      ends.length === 2 && Math.min(...ends.map(({ room }) => room)) <= USUAL_MARGIN,
+      told(ends)
+    );
+    await press('[data-ui=settingsOpen]');
+    await insideTheGlass('settings');
+    await press('[data-open=tuning]');
+    await insideTheGlass('fine tuning');
+    await press('[data-ui=done]');
+    await press('[data-ui=moreOpen]');
+    await insideTheGlass('more');
+  };

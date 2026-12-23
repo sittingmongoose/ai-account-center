@@ -411,6 +411,7 @@ fn content_type(name: &str) -> Option<&'static str> {
             .as_str()
         {
             "wasm" => "application/wasm",
+            "mp3" => "audio/mpeg",
             "js" | "mjs" => "text/javascript; charset=utf-8",
             "css" => "text/css; charset=utf-8",
             "html" => "text/html; charset=utf-8",

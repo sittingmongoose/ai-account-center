@@ -1,0 +1,1652 @@
+{
+  "bass-28": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 2.065,
+    "cents": -4.5
+  },
+  "bass-31": {
+    "start": 0.0,
+    "attack": 0.03,
+    "end": 0.56,
+    "cents": -15.6
+  },
+  "bass-34": {
+    "start": 0.005,
+    "attack": 0.025,
+    "end": 1.155,
+    "cents": -2.6
+  },
+  "bass-36": {
+    "start": 0.0,
+    "attack": 0.02,
+    "end": 0.74,
+    "cents": -8.6
+  },
+  "bass-38": {
+    "start": 0.015,
+    "attack": 0.035,
+    "end": 3.275,
+    "cents": 8.0
+  },
+  "bass-40": {
+    "start": 0.01,
+    "attack": 0.02,
+    "end": 0.845,
+    "cents": -11.9
+  },
+  "bass-42": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 2.895,
+    "cents": -3.6
+  },
+  "bass-45": {
+    "start": 0.0,
+    "attack": 0.01,
+    "end": 0.695,
+    "cents": 8.9
+  },
+  "bass-49": {
+    "start": 0.005,
+    "attack": 0.005,
+    "end": 0.51,
+    "cents": 2.8
+  },
+  "bass-52": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 1.065,
+    "cents": 2.0
+  },
+  "bass2-31": {
+    "start": 0.005,
+    "attack": 0.02,
+    "end": 0.765,
+    "cents": -17.6
+  },
+  "bass2-36": {
+    "start": 0.01,
+    "attack": 0.03,
+    "end": 0.82,
+    "cents": -11.5
+  },
+  "bass2-40": {
+    "start": 0.005,
+    "attack": 0.035,
+    "end": 0.91,
+    "cents": -3.1
+  },
+  "bass2-45": {
+    "start": 0.005,
+    "attack": 0.02,
+    "end": 0.685,
+    "cents": 28.3
+  },
+  "brush-60": {
+    "start": 0.015,
+    "attack": 0.02,
+    "end": 0.14,
+    "cents": 0.0
+  },
+  "cello-36": {
+    "start": 0.17,
+    "attack": 1.51,
+    "end": 6.505,
+    "cents": -1.0
+  },
+  "cello-43": {
+    "start": 0.15,
+    "attack": 0.515,
+    "end": 6.505,
+    "cents": -3.6
+  },
+  "cello-50": {
+    "start": 0.09,
+    "attack": 0.58,
+    "end": 6.505,
+    "cents": 10.8
+  },
+  "cello-57": {
+    "start": 0.05,
+    "attack": 0.335,
+    "end": 6.505,
+    "cents": -1.4
+  },
+  "grand-48": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 1.285,
+    "cents": -1.9
+  },
+  "grand-52": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 1.21,
+    "cents": -1.9
+  },
+  "grand-56": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 2.905,
+    "cents": -2.5
+  },
+  "grand-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.89,
+    "cents": 0.8
+  },
+  "grand-62": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.875,
+    "cents": -2.4
+  },
+  "grand-64": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 1.12,
+    "cents": -1.1
+  },
+  "grand-66": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.955,
+    "cents": -0.3
+  },
+  "grand-68": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.715,
+    "cents": -2.1
+  },
+  "grand-70": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 2.125,
+    "cents": -1.2
+  },
+  "grand-72": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 1.075,
+    "cents": -2.0
+  },
+  "grand-74": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 1.355,
+    "cents": 0.4
+  },
+  "grand-76": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.96,
+    "cents": -1.6
+  },
+  "grand-78": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.63,
+    "cents": 1.1
+  },
+  "grand-80": {
+    "start": 0.0,
+    "attack": 0.01,
+    "end": 0.765,
+    "cents": -0.9
+  },
+  "grand-82": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 1.18,
+    "cents": 3.5
+  },
+  "grand-84": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.665,
+    "cents": -0.5
+  },
+  "hat-60": {
+    "start": 0.02,
+    "attack": 0.02,
+    "end": 0.085,
+    "cents": 0.0
+  },
+  "kick-60": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.29,
+    "cents": 0.0
+  },
+  "low-36": {
+    "start": 0.01,
+    "attack": 0.04,
+    "end": 0.485,
+    "cents": 3.1
+  },
+  "low-43": {
+    "start": 0.005,
+    "attack": 0.02,
+    "end": 0.805,
+    "cents": -3.7
+  },
+  "low-47": {
+    "start": 0.0,
+    "attack": 0.01,
+    "end": 0.8,
+    "cents": -12.0
+  },
+  "low-50": {
+    "start": 0.005,
+    "attack": 0.015,
+    "end": 0.9,
+    "cents": -2.5
+  },
+  "low-53": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 0.465,
+    "cents": 12.4
+  },
+  "low-57": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 0.805,
+    "cents": 1.9
+  },
+  "low-60": {
+    "start": 0.01,
+    "attack": 0.045,
+    "end": 0.59,
+    "cents": 5.7
+  },
+  "pip-58": {
+    "start": 0.035,
+    "attack": 0.065,
+    "end": 0.215,
+    "cents": -15.6
+  },
+  "pip-62": {
+    "start": 0.03,
+    "attack": 0.055,
+    "end": 0.145,
+    "cents": -31.8
+  },
+  "pip-65": {
+    "start": 0.04,
+    "attack": 0.07,
+    "end": 0.155,
+    "cents": -18.6
+  },
+  "pip-70": {
+    "start": 0.01,
+    "attack": 0.055,
+    "end": 0.16,
+    "cents": -6.0
+  },
+  "pip-74": {
+    "start": 0.01,
+    "attack": 0.04,
+    "end": 0.215,
+    "cents": -7.7
+  },
+  "pip-77": {
+    "start": 0.01,
+    "attack": 0.035,
+    "end": 0.2,
+    "cents": -13.6
+  },
+  "pluck-55": {
+    "start": 0.0,
+    "attack": 0.025,
+    "end": 0.63,
+    "cents": -1.1
+  },
+  "pluck-59": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 0.285,
+    "cents": -4.9
+  },
+  "pluck-62": {
+    "start": 0.005,
+    "attack": 0.015,
+    "end": 0.365,
+    "cents": 6.5
+  },
+  "pluck-66": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 0.32,
+    "cents": 6.5
+  },
+  "pluck-69": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.315,
+    "cents": 6.1
+  },
+  "pluck-72": {
+    "start": 0.0,
+    "attack": 0.01,
+    "end": 0.175,
+    "cents": 8.6
+  },
+  "pluck-76": {
+    "start": 0.005,
+    "attack": 0.025,
+    "end": 0.195,
+    "cents": -11.2
+  },
+  "pluck-79": {
+    "start": 0.005,
+    "attack": 0.015,
+    "end": 0.255,
+    "cents": -1.3
+  },
+  "reed-58": {
+    "start": 0.055,
+    "attack": 0.13,
+    "end": 6.505,
+    "cents": 4.9
+  },
+  "reed-62": {
+    "start": 0.095,
+    "attack": 0.18,
+    "end": 6.505,
+    "cents": 4.9
+  },
+  "reed-65": {
+    "start": 0.07,
+    "attack": 0.115,
+    "end": 6.505,
+    "cents": 1.3
+  },
+  "reed-70": {
+    "start": 0.11,
+    "attack": 0.215,
+    "end": 6.505,
+    "cents": 4.0
+  },
+  "reed-74": {
+    "start": 0.21,
+    "attack": 0.295,
+    "end": 6.505,
+    "cents": 2.8
+  },
+  "reed-77": {
+    "start": 0.095,
+    "attack": 0.17,
+    "end": 6.505,
+    "cents": 2.0
+  },
+  "reed-82": {
+    "start": 0.09,
+    "attack": 0.15,
+    "end": 6.505,
+    "cents": 4.7
+  },
+  "ride-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 3.295,
+    "cents": -25.4
+  },
+  "ride2-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 1.8,
+    "cents": -21.8
+  },
+  "sax-52": {
+    "start": 0.1,
+    "attack": 0.14,
+    "end": 6.495,
+    "cents": -0.5
+  },
+  "sax-58": {
+    "start": 0.02,
+    "attack": 0.065,
+    "end": 6.495,
+    "cents": -0.1
+  },
+  "sax-60": {
+    "start": 0.005,
+    "attack": 0.04,
+    "end": 6.495,
+    "cents": 0.2
+  },
+  "sax-64": {
+    "start": 0.0,
+    "attack": 0.04,
+    "end": 6.495,
+    "cents": 0.6
+  },
+  "sax-68": {
+    "start": 0.01,
+    "attack": 0.03,
+    "end": 6.495,
+    "cents": -0.1
+  },
+  "sax-72": {
+    "start": 0.025,
+    "attack": 0.05,
+    "end": 6.495,
+    "cents": -0.0
+  },
+  "sax-76": {
+    "start": 0.005,
+    "attack": 0.02,
+    "end": 6.495,
+    "cents": 0.0
+  },
+  "snare-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.72,
+    "cents": 0.0
+  },
+  "soft-46": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 5.575,
+    "cents": -1.5
+  },
+  "soft-48": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 2.19,
+    "cents": -0.8
+  },
+  "soft-54": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 5.765,
+    "cents": -2.2
+  },
+  "soft-58": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 6.495,
+    "cents": -4.8
+  },
+  "soft-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 5.485,
+    "cents": 0.8
+  },
+  "soft-66": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 4.39,
+    "cents": 1.3
+  },
+  "soft-70": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 2.38,
+    "cents": 0.9
+  },
+  "soft-74": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 6.305,
+    "cents": -2.1
+  },
+  "soft-78": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 6.12,
+    "cents": -2.3
+  },
+  "soft-84": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 5.37,
+    "cents": -0.8
+  },
+  "splash-60": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 0.66,
+    "cents": -70.1
+  },
+  "swell-60": {
+    "start": 0.335,
+    "attack": 0.92,
+    "end": 3.795,
+    "cents": -15.5
+  },
+  "tap-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.035,
+    "cents": 0.0
+  },
+  "vibes-57": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 4.02,
+    "cents": 0.0
+  },
+  "vibes-67": {
+    "start": 0.005,
+    "attack": 0.015,
+    "end": 4.87,
+    "cents": 0.0
+  },
+  "vibes-71": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 3.61,
+    "cents": -0.5
+  },
+  "vibes-74": {
+    "start": 0.005,
+    "attack": 0.02,
+    "end": 3.635,
+    "cents": -0.2
+  },
+  "vibes-77": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 2.62,
+    "cents": 0.1
+  },
+  "vibes-81": {
+    "start": 0.005,
+    "attack": 0.005,
+    "end": 2.435,
+    "cents": 0.0
+  },
+  "vibes-84": {
+    "start": 0.005,
+    "attack": 0.005,
+    "end": 1.64,
+    "cents": -0.0
+  },
+  "viola-48": {
+    "start": 0.1,
+    "attack": 0.62,
+    "end": 6.505,
+    "cents": 0.9
+  },
+  "viola-55": {
+    "start": 0.125,
+    "attack": 1.715,
+    "end": 6.505,
+    "cents": -0.8
+  },
+  "viola-62": {
+    "start": 0.315,
+    "attack": 1.505,
+    "end": 6.505,
+    "cents": -2.1
+  },
+  "viola-69": {
+    "start": 0.15,
+    "attack": 0.385,
+    "end": 6.505,
+    "cents": 0.9
+  },
+  "violin-55": {
+    "start": 0.075,
+    "attack": 0.89,
+    "end": 6.505,
+    "cents": -3.1
+  },
+  "violin-59": {
+    "start": 0.305,
+    "attack": 1.965,
+    "end": 6.505,
+    "cents": -4.4
+  },
+  "violin-62": {
+    "start": 0.205,
+    "attack": 1.655,
+    "end": 6.505,
+    "cents": -0.0
+  },
+  "violin-66": {
+    "start": 0.165,
+    "attack": 1.185,
+    "end": 6.505,
+    "cents": -1.4
+  },
+  "violin-69": {
+    "start": 0.2,
+    "attack": 1.145,
+    "end": 6.505,
+    "cents": -5.0
+  },
+  "violin-72": {
+    "start": 0.225,
+    "attack": 0.73,
+    "end": 6.505,
+    "cents": 3.2
+  },
+  "violin-76": {
+    "start": 0.215,
+    "attack": 1.67,
+    "end": 6.505,
+    "cents": 2.1
+  },
+  "violin-79": {
+    "start": 0.235,
+    "attack": 1.71,
+    "end": 6.505,
+    "cents": 2.2
+  },
+  "violin-83": {
+    "start": 0.25,
+    "attack": 2.025,
+    "end": 6.505,
+    "cents": 1.6
+  },
+  "violin-86": {
+    "start": 0.23,
+    "attack": 1.525,
+    "end": 6.505,
+    "cents": 0.6
+  },
+  "accordion-60": {
+    "start": 0.03,
+    "attack": 0.115,
+    "end": 4.215,
+    "cents": 0.9
+  },
+  "accordion-64": {
+    "start": 0.03,
+    "attack": 0.105,
+    "end": 5.7,
+    "cents": -0.6
+  },
+  "accordion-67": {
+    "start": 0.03,
+    "attack": 0.115,
+    "end": 5.39,
+    "cents": 0.0
+  },
+  "accordion-72": {
+    "start": 0.045,
+    "attack": 0.125,
+    "end": 5.3,
+    "cents": 0.9
+  },
+  "accordion-76": {
+    "start": 0.05,
+    "attack": 0.175,
+    "end": 5.025,
+    "cents": 0.0
+  },
+  "accordion-79": {
+    "start": 0.04,
+    "attack": 0.095,
+    "end": 5.34,
+    "cents": -0.5
+  },
+  "accordion-84": {
+    "start": 0.04,
+    "attack": 0.105,
+    "end": 6.125,
+    "cents": 1.2
+  },
+  "accordion-88": {
+    "start": 0.02,
+    "attack": 0.1,
+    "end": 5.705,
+    "cents": -0.0
+  },
+  "accordion-91": {
+    "start": 0.02,
+    "attack": 0.24,
+    "end": 4.935,
+    "cents": 0.8
+  },
+  "bassoon-41": {
+    "start": 0.025,
+    "attack": 0.08,
+    "end": 6.505,
+    "cents": 0.0
+  },
+  "bassoon-63": {
+    "start": 0.24,
+    "attack": 0.375,
+    "end": 6.505,
+    "cents": 0.7
+  },
+  "bassoon-68": {
+    "start": 0.045,
+    "attack": 0.075,
+    "end": 6.505,
+    "cents": 0.5
+  },
+  "bellTree-60": {
+    "start": 0.155,
+    "attack": 0.595,
+    "end": 2.09,
+    "cents": -2.5
+  },
+  "bongo-60": {
+    "start": 0.01,
+    "attack": 0.015,
+    "end": 0.17,
+    "cents": 0.0
+  },
+  "cabasa-60": {
+    "start": 0.015,
+    "attack": 0.03,
+    "end": 0.11,
+    "cents": 49.0
+  },
+  "cajon-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.07,
+    "cents": 0.0
+  },
+  "clap-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.1,
+    "cents": 10.6
+  },
+  "conga-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.165,
+    "cents": 30.3
+  },
+  "cspic-36": {
+    "start": 0.01,
+    "attack": 0.05,
+    "end": 0.48,
+    "cents": -2.4
+  },
+  "cspic-40": {
+    "start": 0.015,
+    "attack": 0.03,
+    "end": 0.33,
+    "cents": 7.2
+  },
+  "cspic-43": {
+    "start": 0.01,
+    "attack": 0.03,
+    "end": 0.39,
+    "cents": 1.3
+  },
+  "cspic-47": {
+    "start": 0.01,
+    "attack": 0.06,
+    "end": 0.515,
+    "cents": -9.6
+  },
+  "cspic-50": {
+    "start": 0.01,
+    "attack": 0.035,
+    "end": 0.3,
+    "cents": -2.6
+  },
+  "cspic-53": {
+    "start": 0.015,
+    "attack": 0.06,
+    "end": 0.32,
+    "cents": -7.0
+  },
+  "cspic-57": {
+    "start": 0.015,
+    "attack": 0.06,
+    "end": 0.295,
+    "cents": 9.2
+  },
+  "cspic-60": {
+    "start": 0.0,
+    "attack": 0.035,
+    "end": 0.44,
+    "cents": 9.1
+  },
+  "earth-60": {
+    "start": 0.015,
+    "attack": 0.02,
+    "end": 0.14,
+    "cents": 0.0
+  },
+  "fiddle-55": {
+    "start": 0.02,
+    "attack": 0.405,
+    "end": 6.505,
+    "cents": -3.0
+  },
+  "fiddle-60": {
+    "start": 0.1,
+    "attack": 0.855,
+    "end": 6.505,
+    "cents": 22.1
+  },
+  "fiddle-64": {
+    "start": 0.035,
+    "attack": 0.475,
+    "end": 6.505,
+    "cents": 6.1
+  },
+  "fiddle-67": {
+    "start": 0.1,
+    "attack": 1.325,
+    "end": 6.505,
+    "cents": -5.5
+  },
+  "fiddle-69": {
+    "start": 0.01,
+    "attack": 0.715,
+    "end": 6.505,
+    "cents": -0.4
+  },
+  "fiddle-72": {
+    "start": 0.02,
+    "attack": 0.46,
+    "end": 6.505,
+    "cents": -2.5
+  },
+  "fiddle-76": {
+    "start": 0.08,
+    "attack": 0.965,
+    "end": 6.505,
+    "cents": 4.3
+  },
+  "fiddle-79": {
+    "start": 0.17,
+    "attack": 2.21,
+    "end": 6.505,
+    "cents": -1.8
+  },
+  "flair-69": {
+    "start": 0.055,
+    "attack": 0.085,
+    "end": 6.505,
+    "cents": 0.9
+  },
+  "flair-72": {
+    "start": 0.02,
+    "attack": 0.045,
+    "end": 6.505,
+    "cents": 0.6
+  },
+  "flair-76": {
+    "start": 0.025,
+    "attack": 0.055,
+    "end": 6.505,
+    "cents": -0.9
+  },
+  "flair-81": {
+    "start": 0.03,
+    "attack": 0.05,
+    "end": 6.505,
+    "cents": -0.7
+  },
+  "flair-84": {
+    "start": 0.05,
+    "attack": 0.075,
+    "end": 6.27,
+    "cents": -2.9
+  },
+  "flair-88": {
+    "start": 0.025,
+    "attack": 0.04,
+    "end": 5.36,
+    "cents": 2.5
+  },
+  "flute-60": {
+    "start": 0.005,
+    "attack": 0.14,
+    "end": 6.505,
+    "cents": -4.0
+  },
+  "flute-64": {
+    "start": 0.06,
+    "attack": 0.125,
+    "end": 6.505,
+    "cents": -2.0
+  },
+  "flute-69": {
+    "start": 0.03,
+    "attack": 0.145,
+    "end": 6.505,
+    "cents": -0.0
+  },
+  "flute-72": {
+    "start": 0.045,
+    "attack": 0.095,
+    "end": 6.505,
+    "cents": -0.0
+  },
+  "flute-76": {
+    "start": 0.07,
+    "attack": 0.12,
+    "end": 6.505,
+    "cents": -0.0
+  },
+  "flute-81": {
+    "start": 0.095,
+    "attack": 0.12,
+    "end": 6.505,
+    "cents": 0.0
+  },
+  "flute-84": {
+    "start": 0.1,
+    "attack": 0.145,
+    "end": 6.505,
+    "cents": -0.0
+  },
+  "folk-48": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 2.25,
+    "cents": -3.6
+  },
+  "folk-52": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 3.375,
+    "cents": -0.5
+  },
+  "folk-56": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 3.17,
+    "cents": 2.5
+  },
+  "folk-60": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 3.245,
+    "cents": -2.1
+  },
+  "folk-64": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 1.72,
+    "cents": 0.7
+  },
+  "folk-68": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 1.54,
+    "cents": 0.6
+  },
+  "folk-72": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.185,
+    "cents": -0.6
+  },
+  "folk-76": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 0.7,
+    "cents": -5.6
+  },
+  "folk-80": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.67,
+    "cents": -1.8
+  },
+  "folk-84": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.655,
+    "cents": -1.2
+  },
+  "glock-103": {
+    "start": 0.01,
+    "attack": 0.01,
+    "end": 1.01,
+    "cents": 15.8
+  },
+  "glock-79": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 1.17,
+    "cents": 9.2
+  },
+  "glock-91": {
+    "start": 0.0,
+    "attack": 0.01,
+    "end": 1.145,
+    "cents": 12.1
+  },
+  "glock-96": {
+    "start": 0.0,
+    "attack": 0.01,
+    "end": 1.025,
+    "cents": 15.4
+  },
+  "gong-60": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 6.505,
+    "cents": 0.0
+  },
+  "harp-45": {
+    "start": 0.035,
+    "attack": 0.04,
+    "end": 4.28,
+    "cents": -6.8
+  },
+  "harp-48": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 3.55,
+    "cents": -2.0
+  },
+  "harp-55": {
+    "start": 0.065,
+    "attack": 0.07,
+    "end": 2.97,
+    "cents": -8.7
+  },
+  "harp-59": {
+    "start": 0.035,
+    "attack": 0.035,
+    "end": 1.62,
+    "cents": -13.5
+  },
+  "harp-62": {
+    "start": 0.025,
+    "attack": 0.03,
+    "end": 0.945,
+    "cents": -12.9
+  },
+  "harp-65": {
+    "start": 0.015,
+    "attack": 0.02,
+    "end": 1.265,
+    "cents": -1.2
+  },
+  "harp-69": {
+    "start": 0.02,
+    "attack": 0.025,
+    "end": 0.55,
+    "cents": -10.9
+  },
+  "harp-72": {
+    "start": 0.025,
+    "attack": 0.03,
+    "end": 1.005,
+    "cents": -11.6
+  },
+  "harp-76": {
+    "start": 0.025,
+    "attack": 0.025,
+    "end": 1.225,
+    "cents": -11.9
+  },
+  "harp-79": {
+    "start": 0.02,
+    "attack": 0.02,
+    "end": 0.535,
+    "cents": -4.8
+  },
+  "horn-36": {
+    "start": 0.015,
+    "attack": 0.09,
+    "end": 5.55,
+    "cents": -4.9
+  },
+  "horn-43": {
+    "start": 0.005,
+    "attack": 0.08,
+    "end": 6.505,
+    "cents": -2.3
+  },
+  "horn-50": {
+    "start": 0.065,
+    "attack": 0.18,
+    "end": 6.505,
+    "cents": -0.5
+  },
+  "horn-53": {
+    "start": 0.005,
+    "attack": 0.045,
+    "end": 6.505,
+    "cents": -3.3
+  },
+  "horn-57": {
+    "start": 0.035,
+    "attack": 0.07,
+    "end": 6.505,
+    "cents": -6.7
+  },
+  "horn-60": {
+    "start": 0.08,
+    "attack": 0.145,
+    "end": 6.505,
+    "cents": 2.3
+  },
+  "horn-74": {
+    "start": 0.02,
+    "attack": 0.035,
+    "end": 6.505,
+    "cents": 5.0
+  },
+  "horn-77": {
+    "start": 0.12,
+    "attack": 0.16,
+    "end": 6.505,
+    "cents": 1.3
+  },
+  "hs-43": {
+    "start": 0.005,
+    "attack": 0.03,
+    "end": 0.32,
+    "cents": 14.1
+  },
+  "hs-50": {
+    "start": 0.0,
+    "attack": 0.06,
+    "end": 0.305,
+    "cents": -0.0
+  },
+  "hs-53": {
+    "start": 0.01,
+    "attack": 0.025,
+    "end": 0.285,
+    "cents": 1.3
+  },
+  "hs-57": {
+    "start": 0.025,
+    "attack": 0.05,
+    "end": 0.28,
+    "cents": 4.6
+  },
+  "hs-60": {
+    "start": 0.02,
+    "attack": 0.055,
+    "end": 0.3,
+    "cents": 12.4
+  },
+  "hs-74": {
+    "start": 0.02,
+    "attack": 0.03,
+    "end": 0.225,
+    "cents": -1.9
+  },
+  "mallet-60": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 0.125,
+    "cents": -64.9
+  },
+  "marimba-48": {
+    "start": 0.005,
+    "attack": 0.005,
+    "end": 2.525,
+    "cents": 2.5
+  },
+  "marimba-55": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 1.81,
+    "cents": 0.0
+  },
+  "marimba-59": {
+    "start": 0.005,
+    "attack": 0.025,
+    "end": 1.29,
+    "cents": 2.2
+  },
+  "marimba-65": {
+    "start": 0.005,
+    "attack": 0.025,
+    "end": 1.095,
+    "cents": 0.1
+  },
+  "marimba-72": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 0.65,
+    "cents": 4.1
+  },
+  "marimba-79": {
+    "start": 0.005,
+    "attack": 0.005,
+    "end": 0.43,
+    "cents": -2.2
+  },
+  "marimba-83": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 0.39,
+    "cents": -0.0
+  },
+  "marimba-89": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.5,
+    "cents": -2.4
+  },
+  "muted-58": {
+    "start": 0.0,
+    "attack": 0.01,
+    "end": 5.18,
+    "cents": -2.4
+  },
+  "muted-60": {
+    "start": 0.0,
+    "attack": 0.055,
+    "end": 6.25,
+    "cents": -0.9
+  },
+  "muted-63": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 5.03,
+    "cents": -4.2
+  },
+  "muted-68": {
+    "start": 0.0,
+    "attack": 0.025,
+    "end": 5.08,
+    "cents": -0.2
+  },
+  "muted-70": {
+    "start": 0.0,
+    "attack": 0.025,
+    "end": 6.505,
+    "cents": 0.4
+  },
+  "muted-74": {
+    "start": 0.0,
+    "attack": 0.02,
+    "end": 6.505,
+    "cents": -3.1
+  },
+  "muted-77": {
+    "start": 0.01,
+    "attack": 0.03,
+    "end": 6.505,
+    "cents": 1.3
+  },
+  "oboe-58": {
+    "start": 0.005,
+    "attack": 0.08,
+    "end": 6.505,
+    "cents": 2.1
+  },
+  "oboe-62": {
+    "start": 0.01,
+    "attack": 0.035,
+    "end": 6.505,
+    "cents": -1.0
+  },
+  "oboe-65": {
+    "start": 0.0,
+    "attack": 0.04,
+    "end": 6.01,
+    "cents": -2.0
+  },
+  "oboe-70": {
+    "start": 0.01,
+    "attack": 0.075,
+    "end": 6.225,
+    "cents": -1.4
+  },
+  "oboe-74": {
+    "start": 0.0,
+    "attack": 0.04,
+    "end": 6.5,
+    "cents": 0.4
+  },
+  "oboe-77": {
+    "start": 0.045,
+    "attack": 0.065,
+    "end": 6.505,
+    "cents": 2.4
+  },
+  "oboe-82": {
+    "start": 0.01,
+    "attack": 0.025,
+    "end": 6.385,
+    "cents": 4.7
+  },
+  "rim-60": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.095,
+    "cents": 11.5
+  },
+  "sand-60": {
+    "start": 0.0,
+    "attack": 0.02,
+    "end": 0.1,
+    "cents": 0.0
+  },
+  "shaker-60": {
+    "start": 0.0,
+    "attack": 0.04,
+    "end": 0.165,
+    "cents": 0.0
+  },
+  "sleigh-60": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 0.425,
+    "cents": -1.9
+  },
+  "spic-55": {
+    "start": 0.01,
+    "attack": 0.08,
+    "end": 0.54,
+    "cents": 3.3
+  },
+  "spic-59": {
+    "start": 0.015,
+    "attack": 0.14,
+    "end": 0.37,
+    "cents": -12.9
+  },
+  "spic-62": {
+    "start": 0.01,
+    "attack": 0.04,
+    "end": 0.435,
+    "cents": -11.8
+  },
+  "spic-66": {
+    "start": 0.0,
+    "attack": 0.025,
+    "end": 0.465,
+    "cents": -2.0
+  },
+  "spic-69": {
+    "start": 0.01,
+    "attack": 0.09,
+    "end": 0.365,
+    "cents": 1.0
+  },
+  "spic-72": {
+    "start": 0.01,
+    "attack": 0.07,
+    "end": 0.33,
+    "cents": 6.7
+  },
+  "spic-76": {
+    "start": 0.01,
+    "attack": 0.065,
+    "end": 0.285,
+    "cents": -1.0
+  },
+  "spic-79": {
+    "start": 0.01,
+    "attack": 0.055,
+    "end": 0.29,
+    "cents": -0.8
+  },
+  "spic-83": {
+    "start": 0.015,
+    "attack": 0.06,
+    "end": 0.29,
+    "cents": 6.8
+  },
+  "strum-50": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 5.925,
+    "cents": 0.8
+  },
+  "strum-55": {
+    "start": 0.005,
+    "attack": 0.01,
+    "end": 1.875,
+    "cents": -2.0
+  },
+  "strum-57": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 4.685,
+    "cents": -9.7
+  },
+  "strum-61": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 1.8,
+    "cents": -0.0
+  },
+  "strum-64": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 1.88,
+    "cents": -0.7
+  },
+  "strum-67": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 2.005,
+    "cents": -1.1
+  },
+  "strum-69": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 2.285,
+    "cents": -1.0
+  },
+  "strum-73": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.595,
+    "cents": -0.5
+  },
+  "strum-76": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 1.24,
+    "cents": -2.6
+  },
+  "strum-79": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.415,
+    "cents": -0.5
+  },
+  "tamb-60": {
+    "start": 0.005,
+    "attack": 0.015,
+    "end": 0.255,
+    "cents": -37.8
+  },
+  "tom-60": {
+    "start": 0.02,
+    "attack": 0.02,
+    "end": 0.165,
+    "cents": -52.9
+  },
+  "trumpet-57": {
+    "start": 0.0,
+    "attack": 0.08,
+    "end": 6.505,
+    "cents": -1.9
+  },
+  "trumpet-60": {
+    "start": 0.015,
+    "attack": 0.04,
+    "end": 6.505,
+    "cents": 0.4
+  },
+  "trumpet-63": {
+    "start": 0.01,
+    "attack": 0.055,
+    "end": 6.505,
+    "cents": 0.5
+  },
+  "trumpet-67": {
+    "start": 0.01,
+    "attack": 0.035,
+    "end": 6.505,
+    "cents": 7.8
+  },
+  "trumpet-70": {
+    "start": 0.01,
+    "attack": 0.03,
+    "end": 6.505,
+    "cents": 0.3
+  },
+  "trumpet-74": {
+    "start": 0.005,
+    "attack": 0.015,
+    "end": 6.505,
+    "cents": -0.2
+  },
+  "trumpet-77": {
+    "start": 0.0,
+    "attack": 0.02,
+    "end": 6.505,
+    "cents": 5.2
+  },
+  "trumpet-81": {
+    "start": 0.005,
+    "attack": 0.045,
+    "end": 6.505,
+    "cents": -2.7
+  },
+  "ts-60": {
+    "start": 0.015,
+    "attack": 0.085,
+    "end": 0.345,
+    "cents": 3.6
+  },
+  "ts-63": {
+    "start": 0.005,
+    "attack": 0.045,
+    "end": 0.315,
+    "cents": -15.0
+  },
+  "ts-67": {
+    "start": 0.0,
+    "attack": 0.02,
+    "end": 0.38,
+    "cents": -0.6
+  },
+  "ts-70": {
+    "start": 0.005,
+    "attack": 0.025,
+    "end": 0.295,
+    "cents": 0.4
+  },
+  "ts-74": {
+    "start": 0.0,
+    "attack": 0.015,
+    "end": 0.345,
+    "cents": 6.8
+  },
+  "ts-77": {
+    "start": 0.01,
+    "attack": 0.03,
+    "end": 0.33,
+    "cents": 6.3
+  },
+  "vibes-60": {
+    "start": 0.005,
+    "attack": 0.05,
+    "end": 3.57,
+    "cents": -0.8
+  },
+  "vibes-64": {
+    "start": 0.01,
+    "attack": 0.035,
+    "end": 4.385,
+    "cents": 0.6
+  },
+  "wood-60": {
+    "start": 0.02,
+    "attack": 0.025,
+    "end": 0.14,
+    "cents": -2.0
+  },
+  "zither-51": {
+    "start": 0.0,
+    "attack": 0.01,
+    "end": 0.87,
+    "cents": 0.3
+  },
+  "zither-54": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.795,
+    "cents": -6.2
+  },
+  "zither-56": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 1.205,
+    "cents": 4.0
+  },
+  "zither-61": {
+    "start": 0.01,
+    "attack": 0.015,
+    "end": 1.31,
+    "cents": 37.5
+  },
+  "zither-63": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 2.645,
+    "cents": 2.6
+  },
+  "zither-66": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.9,
+    "cents": -11.7
+  },
+  "zither-71": {
+    "start": 0.0,
+    "attack": 0.0,
+    "end": 0.785,
+    "cents": -2.2
+  },
+  "zither-75": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.955,
+    "cents": 4.5
+  },
+  "zither-78": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.665,
+    "cents": 1.8
+  },
+  "zither-83": {
+    "start": 0.0,
+    "attack": 0.005,
+    "end": 0.225,
+    "cents": -3.4
+  },
+  "bassoon-45": {
+    "start": 0.01,
+    "attack": 0.075,
+    "end": 6.505,
+    "cents": -0.2
+  },
+  "bassoon-48": {
+    "start": 0.015,
+    "attack": 0.05,
+    "end": 5.735,
+    "cents": -0.5
+  },
+  "bassoon-55": {
+    "start": 0.02,
+    "attack": 0.17,
+    "end": 6.505,
+    "cents": 0.1
+  },
+  "bassoon-60": {
+    "start": 0.02,
+    "attack": 0.075,
+    "end": 6.505,
+    "cents": 0.2
+  }
+}

@@ -1,3 +1,4 @@
+import { notRun } from '../asked.mjs';
 import { analyticsRequestContext } from '../rust-home-builder.mjs';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
@@ -177,7 +178,7 @@ export const tests = {
 	},
 
 	async 'splash screenshots: light and dark, desktop and phone'(t) {
-		if (!t.args.shots) return;
+		if (!t.args.shots) return notRun(t, 'shots=1');
 		for (const scheme of ['light', 'dark']) {
 			for (const phone of [false, true]) {
 				const name = `splash-${phone ? 'phone' : 'desktop'}-${scheme}`;

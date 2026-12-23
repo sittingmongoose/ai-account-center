@@ -563,6 +563,7 @@ async fn composed(
 }
 
 pub(super) const CONTEXT_HEADER: &str = "x-aac-analytics-context";
+const SCENE_HEADER: &str = "x-aac-analytics-scene";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -687,6 +688,7 @@ pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply 
     })
     .to_string();
     let head = request.method() == Method::HEAD;
+    let scene = super::header(request.headers(), SCENE_HEADER) == Some("1");
     let context = if post {
         let json = super::header(request.headers(), "content-type")
             .and_then(|value| value.split(';').next())
@@ -769,7 +771,8 @@ pub(super) async fn analytics_view(request: Request, hop: Option<Hop>) -> Reply 
     let Some(now) = context.now.or(server_now) else {
         return super::service_error();
     };
-    let composed = tokio::task::spawn_blocking(move || compose(&payload, &context, now)).await;
+    let composed =
+        tokio::task::spawn_blocking(move || compose(&payload, &context, now, scene)).await;
     let Some(Some(answer)) = composed.ok() else {
         return view_unavailable();
     };
@@ -846,7 +849,7 @@ fn sizes(context: &ViewContext) -> aac_views::analytics_usage_view::Sizes {
     }
 }
 
-fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
+fn compose(payload: &Value, context: &ViewContext, now: i64, scene: bool) -> Option<Value> {
     let style = aac_num::intl::proven_style(&context.probe)?;
     let zone =
         aac_num::intl::Zone::proven(context.zone.from, context.zone.to, &context.zone.offsets)?;
@@ -887,13 +890,26 @@ fn compose(payload: &Value, context: &ViewContext, now: i64) -> Option<Value> {
         aac_views::analytics_accounts::accounts(payload, dashboard, Some(&hidden), minute).ok()?;
     let agenda =
         aac_views::analytics_accounts::agenda_view(&accounts, minute, &zone, style).ok()?;
-    let view = aac_views::analytics_usage_view::analytics_slint_model(
+    let mut view = aac_views::analytics_usage_view::analytics_slint_model(
         &page,
         &usage,
         &quota,
         &aac_views::analytics_accounts::agenda_json(&agenda),
         &paths,
     );
+    if scene
+        && let Some(spatial) = aac_views::analytics_spatial::spatial(
+            &usage,
+            payload,
+            &data,
+            &page,
+            &accounts,
+            &quota_ctx,
+            (&zone, style),
+        )
+    {
+        view["spatial"] = spatial;
+    }
     Some(envelope(view, head, facts(payload, &data)))
 }
 
@@ -961,16 +977,19 @@ pub(crate) fn compose_envelope(bytes: &[u8]) -> Result<Vec<u8>, aac_views::decli
     struct Envelope {
         payload: Value,
         context: String,
+        #[serde(default)]
+        scene: bool,
     }
-    let envelope: Envelope = crate::json_object::from_slice(bytes, &["payload", "context"])
-        .map_err(|_| Decline::Shape)?;
+    let envelope: Envelope =
+        crate::json_object::from_slice_with_optional(bytes, &["payload", "context"], &["scene"])
+            .map_err(|_| Decline::Shape)?;
     let context: ViewContext =
         serde_json::from_str(&envelope.context).map_err(|_| Decline::Shape)?;
     let now = context
         .now
         .or_else(|| aac_core::UtcMs::now().ok().map(|t| t.get() as i64))
         .ok_or(Decline::Unsupported)?;
-    compose(&envelope.payload, &context, now)
+    compose(&envelope.payload, &context, now, envelope.scene)
         .map(|answer| aac_views::js_json::write(&answer))
         .ok_or(Decline::Unsupported)
 }
@@ -1100,38 +1119,61 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn the_view_route_serves_the_recorded_page_view() {
-        let record: Value = serde_json::from_str(include_str!(
-            "../../../../tests/spec/views/analytics/cases.json"
-        ))
-        .expect("the recorded cases parse");
-        let case = &record["cases"][0];
-        let page = &case["page"];
-        let context = json!({
-            "probe": record["probe"].clone(),
-            "zone": record["zone"].clone(),
-            "zoneName": record["zoneName"].clone(),
-            "now": record["now"].clone(),
-            "page": {
-                "range": page["range"].clone(),
-                "from": page["from"].clone(),
-                "to": page["to"].clone(),
-                "prov": page["prov"].clone(),
-                "split": page["split"].clone(),
-                "cache": page["cache"].clone(),
-                "donut": page["donut"].clone(),
-                "heat": page["heat"].clone(),
-                "cbmSort": page["cbmSort"].clone(),
-                "open": page["open"].clone(),
-                "compare": page["compare"].clone(),
-                "collapsed": page["collapsed"].clone(),
-                "donutOpen": page["donutOpen"].clone(),
-            },
-            "sizes": page["sizes"].clone(),
-            "dashboard": case["dashboard"].clone(),
-        });
-        let body = std::sync::Arc::new(
+    fn check_spatial_extension(view: &mut Value, open: usize) {
+        let coverage = view["usage"]["cache"]
+            .as_object_mut()
+            .expect("cache")
+            .remove("savePartial");
+        assert_eq!(coverage, Some(Value::Bool(true)));
+        let spatial = view
+            .as_object_mut()
+            .expect("view object")
+            .remove("spatial")
+            .expect("numeric Analytics exhibits");
+        assert_eq!(spatial["version"], 1);
+        assert_eq!(
+            spatial["snapshot"],
+            aac_core::sha256_hex(aac_views::js_json::write(&spatial["exhibits"]))
+        );
+        let exhibits = spatial["exhibits"].as_array().expect("exhibits");
+        let items = |id: &str| {
+            exhibits
+                .iter()
+                .find(|e| e["id"] == id)
+                .expect("required exhibit")["items"]
+                .as_array()
+                .expect("items")
+        };
+        assert_eq!(items("heat").len(), 168);
+        assert!(
+            items("trend")
+                .iter()
+                .any(|point| point["value"].is_number())
+        );
+        let accounts: std::collections::HashSet<_> = view["quota"]["groups"]
+            .as_array()
+            .expect("groups")
+            .iter()
+            .flat_map(|g| g["rows"].as_array().expect("account rows"))
+            .map(|row| row["id"].as_str().expect("account id"))
+            .collect();
+        assert_eq!(items("quota").len(), accounts.len());
+        let linked: std::collections::HashSet<_> = items("quota")
+            .iter()
+            .map(|item| item["accountId"].as_str().expect("linked account"))
+            .collect();
+        assert_eq!(linked, accounts);
+        assert_eq!(
+            exhibits
+                .iter()
+                .filter(|e| e["id"].as_str().is_some_and(|id| id.starts_with("focus-")))
+                .count(),
+            open
+        );
+    }
+
+    async fn view_answer(case: &Value, context: &Value, scene: Option<&str>) -> Value {
+        let body = axum::body::Bytes::from(
             serde_json::to_vec(&case["payload"]).expect("the recorded answer serialises"),
         );
         let hop: Hop = Arc::new(move |_, _, _| {
@@ -1140,15 +1182,17 @@ mod tests {
                 Some(super::super::owner_host::ServiceReply {
                     status: 200,
                     headers: axum::http::HeaderMap::new(),
-                    body: axum::body::Bytes::from((*body).clone()),
+                    body,
                 })
             })
         });
         let mut request = Request::builder()
             .uri("/api/views/analytics?range=7d&platform=mac&provider=all&account=all")
-            .header(CONTEXT_HEADER, context.to_string())
-            .body(axum::body::Body::empty())
-            .unwrap();
+            .header(CONTEXT_HEADER, context.to_string());
+        if let Some(scene) = scene {
+            request = request.header(SCENE_HEADER, scene);
+        }
+        let mut request = request.body(axum::body::Body::empty()).unwrap();
         request.extensions_mut().insert(access());
         let reply = analytics_view(request, Some(hop)).await;
         assert_eq!(reply.status(), axum::http::StatusCode::OK);
@@ -1156,7 +1200,44 @@ mod tests {
         let bytes = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
             .await
             .expect("the view body");
-        let answer: Value = serde_json::from_slice(&bytes).expect("the answer parses");
+        serde_json::from_slice(&bytes).expect("the answer parses")
+    }
+
+    #[tokio::test]
+    async fn an_answer_carries_the_scene_numbers_only_when_a_scene_asks() {
+        let record: Value = serde_json::from_str(include_str!(
+            "../../../../tests/spec/views/analytics/cases.json"
+        ))
+        .expect("the recorded cases parse");
+        for case in record["cases"].as_array().expect("cases") {
+            let context = recorded_context(&record, case);
+            let mut scene = view_answer(case, &context, Some("1")).await;
+            let numbers = scene["view"].as_object_mut().unwrap().remove("spatial");
+            assert_eq!(numbers.unwrap()["version"], 1, "{}", case["name"]);
+            let plain = view_answer(case, &context, None).await;
+            assert!(
+                plain["view"].get("spatial").is_none(),
+                "{} carries the scene numbers although no scene asked",
+                case["name"]
+            );
+            assert_eq!(
+                plain, scene,
+                "{}: everything else is the same",
+                case["name"]
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_view_route_serves_the_recorded_page_view() {
+        let record: Value = serde_json::from_str(include_str!(
+            "../../../../tests/spec/views/analytics/cases.json"
+        ))
+        .expect("the recorded cases parse");
+        let case = &record["cases"][0];
+        let context = recorded_context(&record, case);
+        let mut answer = view_answer(case, &context, Some("1")).await;
+        check_spatial_extension(&mut answer["view"], 0);
         assert_eq!(
             answer["view"], case["views"]["view"],
             "the served view is the recorded one"
@@ -1231,13 +1312,23 @@ mod tests {
         ))
         .expect("the recorded cases parse");
         let case = &record["cases"][1];
-        let body = json!({
-            "payload": case["payload"].clone(),
-            "context": recorded_context(&record, case).to_string(),
-        })
-        .to_string();
-        let bytes = compose_envelope(body.as_bytes()).expect("the fixture composer answers");
-        let answer: Value = serde_json::from_slice(&bytes).expect("the fixture answer parses");
+        let read = |scene: Option<bool>| -> Value {
+            let mut body = json!({
+                "payload": case["payload"].clone(),
+                "context": recorded_context(&record, case).to_string(),
+            });
+            if let Some(scene) = scene {
+                body["scene"] = json!(scene);
+            }
+            let bytes = compose_envelope(body.to_string().as_bytes())
+                .expect("the fixture composer answers");
+            serde_json::from_slice(&bytes).expect("the fixture answer parses")
+        };
+        let mut answer = read(Some(true));
+        check_spatial_extension(&mut answer["view"], 2);
+        for plain in [None, Some(false)] {
+            assert!(read(plain)["view"].get("spatial").is_none(), "{plain:?}");
+        }
         first_difference(&answer["view"], &case["views"]["view"]);
         assert_eq!(answer["view"], case["views"]["view"]);
         assert_eq!(answer["head"], case["views"]["head"]);
