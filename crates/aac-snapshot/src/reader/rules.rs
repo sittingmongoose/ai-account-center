@@ -1784,13 +1784,12 @@ fn private_windows(path: &Path, directory: bool, _meta: &std::fs::Metadata) -> R
     #[cfg(windows)]
     {
         if directory {
-            require(
-                aac_files::read::private_directory(path),
+            aac_files::windows_acl::admit_private_directory_path(path).map_err(|_| {
                 format!(
                     "History must be private to its owner at {}",
                     path_text(path)
-                ),
-            )
+                )
+            })
         } else {
             let policy = aac_files::read::ReadPolicy::capped(u64::MAX)
                 .mode(aac_files::read::Mode::OwnerOnly);
@@ -2576,17 +2575,26 @@ impl History {
 
     fn with_lock<T>(&self, body: impl FnOnce(Held<'_>) -> Result<T, String>) -> Result<T, String> {
         rule_direct(&self.root)?;
-        match make_directory(&self.root) {
-            Ok(_) => {}
+        let created = match make_directory(&self.root) {
+            Ok(_) => true,
             Err(error) => {
                 if lexists(&self.root) {
                     private_id(&self.root)?;
+                    false
                 } else {
                     return Err(error);
                 }
             }
-        }
-        let mut guard = WriterGuard::claim(&self.root)?;
+        };
+        let mut guard = match WriterGuard::claim(&self.root) {
+            Ok(guard) => guard,
+            Err(error) => {
+                if created {
+                    let _ = std::fs::remove_dir(&self.root);
+                }
+                return Err(error);
+            }
+        };
         let result = {
             let held = || guard.held();
             self.check(&held, self.pending.is_some())

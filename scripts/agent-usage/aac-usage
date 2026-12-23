@@ -28,7 +28,7 @@ import os
 import sys
 from pathlib import Path
 
-RULE_SHARED_BEGIN = "top26-shared-6572efcce15375caf5d93446d9e5ffe1026144eb8866692d4a45454150f4f381-begin"
+RULE_SHARED_BEGIN = "top26-shared-f5d1ceb89a91a9d66715f4b4688455fb16ec4a1b4f0878b112497ce5c4d42a18-begin"
 import hashlib
 import json
 import os
@@ -222,6 +222,29 @@ if os.name == "nt":
     _WIN_CONTAINER_INHERIT_ACE = 0x02
     _WIN_GENERIC_READ = 0x80000000
     _WIN_GENERIC_WRITE = 0x40000000
+    _WIN_GENERIC_ALL = 0x10000000
+    _WIN_READ_CONTROL = 0x00020000
+    _WIN_FILE_READ_ATTRIBUTES = 0x00000080
+    _WIN_FILE_WRITE_DATA = 0x00000002
+    _WIN_FILE_APPEND_DATA = 0x00000004
+    _WIN_FILE_WRITE_EA = 0x00000010
+    _WIN_FILE_DELETE_CHILD = 0x00000040
+    _WIN_FILE_WRITE_ATTRIBUTES = 0x00000100
+    _WIN_DELETE = 0x00010000
+    _WIN_WRITE_DAC = 0x00040000
+    _WIN_WRITE_OWNER = 0x00080000
+    _WIN_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+    _WIN_FILE_ATTRIBUTE_TAG_INFO_CLASS = 9
+    _WIN_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+    _WIN_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+    _WIN_WIN_LOCAL_SYSTEM_SID = 22
+    _WIN_WIN_BUILTIN_ADMINISTRATORS_SID = 26
+    _WIN_WIN_CREATOR_OWNER_RIGHTS_SID = 71
+    _WIN_DIRECTORY_CHANGE_ACCESS = (_WIN_FILE_WRITE_DATA | _WIN_FILE_APPEND_DATA
+                                    | _WIN_FILE_WRITE_EA | _WIN_FILE_DELETE_CHILD
+                                    | _WIN_FILE_WRITE_ATTRIBUTES | _WIN_DELETE
+                                    | _WIN_WRITE_DAC | _WIN_WRITE_OWNER
+                                    | _WIN_GENERIC_WRITE | _WIN_GENERIC_ALL)
     _WIN_FILE_SHARE_READ = 0x00000001
     _WIN_FILE_SHARE_WRITE = 0x00000002
     _WIN_FILE_SHARE_DELETE = 0x00000004
@@ -258,6 +281,9 @@ if os.name == "nt":
                     ("Group", ctypes.c_void_p), ("Sacl", ctypes.c_void_p),
                     ("Dacl", ctypes.c_void_p)]
 
+    class _WIN_FILE_ATTRIBUTE_TAG_INFO(ctypes.Structure):
+        _fields_ = [("FileAttributes", wintypes.DWORD), ("ReparseTag", wintypes.DWORD)]
+
     _win_advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
     _win_kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _win_advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, wintypes.DWORD,
@@ -277,6 +303,8 @@ if os.name == "nt":
     _win_advapi32.EqualSid.restype = wintypes.BOOL
     _win_advapi32.GetAce.argtypes = [ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
     _win_advapi32.GetAce.restype = wintypes.BOOL
+    _win_advapi32.IsWellKnownSid.argtypes = [ctypes.c_void_p, ctypes.c_int]
+    _win_advapi32.IsWellKnownSid.restype = wintypes.BOOL
     _win_advapi32.GetLengthSid.argtypes = [ctypes.c_void_p]
     _win_advapi32.GetLengthSid.restype = wintypes.DWORD
     _win_advapi32.InitializeAcl.argtypes = [ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD]
@@ -422,6 +450,72 @@ if os.name == "nt":
                 return False
         return True
 
+    def _win_admit_directory_descriptor(user, owner, dacl):
+        if not user or not owner or not dacl:
+            return False
+        if not (_win_advapi32.EqualSid(ctypes.c_void_p(user), ctypes.c_void_p(owner))
+                or _win_advapi32.IsWellKnownSid(ctypes.c_void_p(owner), _WIN_WIN_LOCAL_SYSTEM_SID)
+                or _win_advapi32.IsWellKnownSid(ctypes.c_void_p(owner), _WIN_WIN_BUILTIN_ADMINISTRATORS_SID)):
+            return False
+        count = ctypes.c_ushort.from_address(dacl + 4).value
+        for index in range(count):
+            entry = ctypes.c_void_p()
+            if not _win_advapi32.GetAce(ctypes.c_void_p(dacl), index, ctypes.byref(entry)) or not entry.value:
+                return False
+            kind = ctypes.c_ubyte.from_address(entry.value).value
+            if kind == _WIN_ACCESS_DENIED_ACE_TYPE:
+                continue
+            if kind != _WIN_ACCESS_ALLOWED_ACE_TYPE:
+                return False
+            mask = ctypes.c_uint32.from_address(entry.value + 4).value
+            if not mask & _WIN_DIRECTORY_CHANGE_ACCESS:
+                continue
+            grantee = ctypes.c_void_p(entry.value + 8)
+            if not (_win_advapi32.EqualSid(grantee, ctypes.c_void_p(user))
+                    or _win_advapi32.IsWellKnownSid(grantee, _WIN_WIN_LOCAL_SYSTEM_SID)
+                    or _win_advapi32.IsWellKnownSid(grantee, _WIN_WIN_BUILTIN_ADMINISTRATORS_SID)
+                    or _win_advapi32.IsWellKnownSid(grantee, _WIN_WIN_CREATOR_OWNER_RIGHTS_SID)):
+                return False
+        return True
+
+    def _win_admit_directory(handle):
+        owner = ctypes.c_void_p()
+        dacl = ctypes.c_void_p()
+        descriptor = ctypes.c_void_p()
+        status = _win_advapi32.GetSecurityInfo(ctypes.c_void_p(handle), _WIN_SE_FILE_OBJECT,
+                                                _WIN_OWNER_SECURITY_INFORMATION | _WIN_DACL_SECURITY_INFORMATION,
+                                                ctypes.byref(owner), None, ctypes.byref(dacl), None,
+                                                ctypes.byref(descriptor))
+        if status != _WIN_ERROR_SUCCESS:
+            raise ctypes.WinError(status)
+        try:
+            if not owner.value or not dacl.value:
+                return False
+            user, user_data = _win_current_user_sid()
+            return _win_admit_directory_descriptor(user, owner.value, dacl.value)
+        finally:
+            _win_kernel32.LocalFree(descriptor)
+
+    def _win_open_read_directory_handle(path):
+        share = _WIN_FILE_SHARE_READ | _WIN_FILE_SHARE_WRITE | _WIN_FILE_SHARE_DELETE
+        handle = _win_kernel32.CreateFileW(
+            str(path), _WIN_READ_CONTROL | _WIN_FILE_READ_ATTRIBUTES, share, None,
+            _WIN_OPEN_EXISTING,
+            _WIN_FILE_FLAG_BACKUP_SEMANTICS | _WIN_FILE_FLAG_OPEN_REPARSE_POINT, None)
+        if handle in (None, _WIN_INVALID_HANDLE_VALUE):
+            raise _win_last_error()
+        try:
+            info = _WIN_FILE_ATTRIBUTE_TAG_INFO()
+            if not _win_kernel32.GetFileInformationByHandleEx(
+                    handle, _WIN_FILE_ATTRIBUTE_TAG_INFO_CLASS, ctypes.byref(info), ctypes.sizeof(info)):
+                raise _win_last_error()
+            if not info.FileAttributes & _WIN_FILE_ATTRIBUTE_DIRECTORY or info.FileAttributes & _WIN_FILE_ATTRIBUTE_REPARSE_POINT:
+                raise ValueError("History must be private to its owner at %s" % path)
+            return handle
+        except BaseException:
+            _win_kernel32.CloseHandle(handle)
+            raise
+
     def _win_admit_owner_only(handle):
         owner = ctypes.c_void_p()
         dacl = ctypes.c_void_p()
@@ -444,6 +538,13 @@ if os.name == "nt":
         try:
             state = path.lstat()
             if stat.S_ISDIR(state.st_mode):
+                handle = _win_open_read_directory_handle(path)
+                try:
+                    admitted = _win_admit_directory(handle)
+                finally:
+                    _win_kernel32.CloseHandle(handle)
+                if not admitted:
+                    raise ValueError("History must be private to its owner at %s" % path)
                 return
             fd = _win_open_read_no_follow(path)
             try:
@@ -693,13 +794,23 @@ class RuleHistory:
     @contextlib.contextmanager
     def lock(self):
         rule_direct(self.root)
+        created = False
         try:
             rule_directory(self.root)
+            created = True
         except FileExistsError:
             rule_private(self.root, True)
-        with rule_writer_guard(self.root, True) as (held, _, _):
-            self.check(held, self.pending is not None)
-            yield held
+        try:
+            with rule_writer_guard(self.root, True) as (held, _, _):
+                self.check(held, self.pending is not None)
+                yield held
+        except BaseException:
+            if created:
+                try:
+                    self.root.rmdir()
+                except OSError:
+                    pass
+            raise
 
     def undo_rows(self, expected):
         rule_require(self.active and self.active[-1][0] == expected, "Confirm the latest active transaction first")
@@ -1282,7 +1393,7 @@ def rule_home_name(path):
     rule_require(path.is_absolute() and ".." not in path.parts, f"Use an absolute name at {path}")
     return physical / path.relative_to(declared) if path.is_relative_to(declared) else path
 
-RULE_SHARED_END = "top26-shared-6572efcce15375caf5d93446d9e5ffe1026144eb8866692d4a45454150f4f381-end"
+RULE_SHARED_END = "top26-shared-f5d1ceb89a91a9d66715f4b4688455fb16ec4a1b4f0878b112497ce5c4d42a18-end"
 
 
 BEGIN = RULE_STARTS["aac-usage rules"]

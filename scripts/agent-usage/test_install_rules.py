@@ -17,7 +17,7 @@ WRITER = HERE / "aac-usage"
 PINNED = Path("/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/top26")
 LAYOUT_PATH = Path(os.environ.get("AAC_LAYOUT_JSON", PINNED / "layout.json"))
 CASES_PATH = Path(os.environ.get("AAC_LAYOUT_CASES", PINNED / "layout-cases.json"))
-SHARED_SHA = "6572efcce15375caf5d93446d9e5ffe1026144eb8866692d4a45454150f4f381"
+SHARED_SHA = "f5d1ceb89a91a9d66715f4b4688455fb16ec4a1b4f0878b112497ce5c4d42a18"
 LAYOUT_SHA = "db791d4ac0a0c3dba6aad99dc09a39896294c7d846eb658d8103a80951fa5d9e"
 CASES_SHA = "7f9c88a2937ea44ed54aee8cbb149694c5d757c504d853e04e5fc2c6c237eb35"
 SLOT = "aac-usage rules"
@@ -484,6 +484,28 @@ class TestWindows(CliCase):
         backup = home / HISTORY / "00000000000000000001" / "backup.json"
         self.assertTrue(LIB["rule_private"](backup, False)[1])
 
+    def test_windows_loose_home_directory_refuses_both_writers_without_writes(self):
+        if os.name != "nt":
+            return
+        native = self.native_usage()
+        for label, cmd in (("python", [sys.executable, "-IB", str(WRITER), "install-rules"]),
+                           ("native", [str(native), "install-rules"])):
+            home = self.home / ("loose-" + label)
+            shutil.rmtree(home, ignore_errors=True)
+            (home / ".claude").mkdir(parents=True)
+            (home / ".claude" / "CLAUDE.md").write_bytes(b"# Mine\r\n")
+            (home / HISTORY).mkdir()
+            self.icacls(home / HISTORY, "/grant", "*S-1-5-32-545:(OI)(CI)(M)")
+            before = exact_tree(home)
+            env = {"USERPROFILE": str(home), "HOME": str(home), "PATH": os.environ.get("PATH", os.defpath)}
+            proc = subprocess.run(cmd, env=env, capture_output=True, timeout=60)
+            out = proc.stdout.decode()
+            err = proc.stderr.decode()
+            self.assertNotIn("Traceback", err)
+            self.assertEqual(proc.returncode, 1, label + ":" + out + err)
+            self.assertIn("History must be private to its owner", out + err)
+            self.assertEqual(exact_tree(home), before, label + ":" + out + err)
+
     def test_windows_legacy_refusal_output_matches_native(self):
         if os.name != "nt":
             return
@@ -685,6 +707,68 @@ class TestWindows(CliCase):
                 self.assertEqual(after, before)
                 self.assertTrue(one.samefile(two))
                 self.assertFalse(lib["RuleHistory"](root).active)
+
+
+class TestWriterDirectoryAcl(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows writer directory ACL")
+    def test_shared_directory_acl_table(self):
+        import ctypes
+        from ctypes import wintypes
+        table = json.loads((HERE / "writer-directory-acl-cases.json").read_text())
+        holders = table["holders"]
+        adv = LIB["_win_advapi32"]
+        k32 = LIB["_win_kernel32"]
+        adv.ConvertStringSidToSidW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_void_p)]
+        adv.ConvertStringSidToSidW.restype = wintypes.BOOL
+        user, user_data = LIB["_win_current_user_sid"]()
+
+        def sid_for(token):
+            if token == "self":
+                return user, None
+            obj = ctypes.c_void_p()
+            if not adv.ConvertStringSidToSidW(holders[token], ctypes.byref(obj)):
+                raise AssertionError("ConvertStringSidToSidW %s" % holders[token])
+            return obj.value, obj
+
+        failures = []
+        for group, expected in (("valid", True), ("refused", False)):
+            for case in table[group]:
+                kept = []
+                owner, owner_obj = sid_for(case["owner"])
+                if owner_obj is not None:
+                    kept.append(owner_obj)
+                try:
+                    if not case["dacl"]:
+                        admitted = LIB["_win_admit_directory_descriptor"](user, owner, None)
+                    else:
+                        entries = case["entries"]
+                        size = (ctypes.sizeof(LIB["_WIN_ACL"])
+                                + len(entries) * (ctypes.sizeof(LIB["_WIN_ACCESS_ALLOWED_ACE"]) + 68))
+                        buf = ctypes.create_string_buffer(size)
+                        acl_pointer = ctypes.cast(buf, ctypes.c_void_p)
+                        if not adv.InitializeAcl(acl_pointer, size, LIB["_WIN_ACL_REVISION"]):
+                            raise AssertionError("InitializeAcl")
+                        for index, entry in enumerate(entries):
+                            grantee, grantee_obj = sid_for(entry["grantee"])
+                            if grantee_obj is not None:
+                                kept.append(grantee_obj)
+                            kind = entry["type"]
+                            self.assertIn(kind, ("allow", "unknown"))
+                            if not adv.AddAccessAllowedAceEx(
+                                    acl_pointer, LIB["_WIN_ACL_REVISION"], entry["flags"], entry["mask"],
+                                    ctypes.c_void_p(grantee)):
+                                raise AssertionError("AddAccessAllowedAceEx")
+                            if index == 0 and kind == "unknown":
+                                ctypes.c_ubyte.from_address(
+                                    ctypes.addressof(buf) + ctypes.sizeof(LIB["_WIN_ACL"])).value = 9
+                        admitted = LIB["_win_admit_directory_descriptor"](
+                            user, owner, ctypes.addressof(buf))
+                    if bool(admitted) != expected:
+                        failures.append("%s %s: %r" % (group, case["name"], admitted))
+                finally:
+                    for obj in kept:
+                        k32.LocalFree(obj)
+        self.assertFalse(failures, "\n".join(failures))
 
 
 if __name__ == "__main__":
