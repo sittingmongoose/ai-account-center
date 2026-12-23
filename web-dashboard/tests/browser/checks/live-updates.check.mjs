@@ -108,25 +108,27 @@ function changingDashboard(call) {
 }
 
 async function stubChanging(t) {
-	const reads = { dashboard: 0, fallbackNext: false };
+	const reads = { dashboard: 0, overlapNext: false };
 	const antigravity = { schemaVersion: 1, hostId: 'ubuntu', profiles: [] };
 	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 	const answer = () => ({ ...changingDashboard(++reads.dashboard), server: { version: '', commit: null, views: ['home'] } });
 	await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: answer() }));
 	await t.page.route((u) => new URL(u).pathname === '/api/views/home', async (r) => {
 		const request = r.request();
-		const dashboard = answer();
-		if (reads.fallbackNext) {
-			reads.fallbackNext = false;
-			await r.fulfill({ json: { schemaVersion: 1, dashboard, profiles: homeProfiles().profiles, antigravity, view: null } });
+		const profiles = homeProfiles().profiles;
+		const contextHeader = request.headers()['x-aac-home-context'];
+		const platform = new URL(request.url()).searchParams.get('platform') ?? 'mac';
+		if (reads.overlapNext) {
+			reads.overlapNext = false;
+			const replies = await Promise.all(Array.from({ length: 12 }, () => t.app.homeView({
+				dashboard: answer(), profiles, antigravity, contextHeader, platform,
+			})));
+			const missing = replies.find((reply) => reply?.view?.version !== 3);
+			await r.fulfill({ json: missing ?? replies[0] });
 			return;
 		}
 		const json = await t.app.homeView({
-			dashboard,
-			profiles: homeProfiles().profiles,
-			antigravity,
-			contextHeader: request.headers()['x-aac-home-context'],
-			platform: new URL(request.url()).searchParams.get('platform') ?? 'mac',
+			dashboard: answer(), profiles, antigravity, contextHeader, platform,
 		});
 		if (json) await r.fulfill({ json });
 		else await r.continue();
@@ -199,7 +201,7 @@ export const tests = {
 		await t.check('home: the Unavailable meter got its reading back on the next read', r.naRestored, JSON.stringify({ naAtArm: r.naAtArm, naMax: r.naMax }));
 	},
 
-	async 'home: a fallback Home response keeps the drawn page'(t) {
+	async 'home: overlapping Home builds keep the drawn page'(t) {
 		await idleContext(t);
 		await t.page.addInitScript(instrument);
 		await t.app.signIn();
@@ -211,9 +213,9 @@ export const tests = {
 		await t.page.evaluate(() => window.__flashArm());
 		const before = reads.dashboard;
 		const refreshIdle = () => t.until('the refresh button is idle', () => !document.querySelector('.chrome .refresh-btn')?.classList.contains('refreshing'), null, { timeout: 10000, hard: true });
-		reads.fallbackNext = true;
-		const fallback = t.page.waitForResponse((response) => new URL(response.url()).pathname === '/api/views/home');
-		await Promise.all([fallback, t.page.evaluate(() => document.querySelector('.chrome .refresh-btn')?.click())]);
+		reads.overlapNext = true;
+		const overlapped = t.page.waitForResponse((response) => new URL(response.url()).pathname === '/api/views/home');
+		await Promise.all([overlapped, t.page.evaluate(() => document.querySelector('.chrome .refresh-btn')?.click())]);
 		await refreshIdle();
 		const good = t.page.waitForResponse((response) => new URL(response.url()).pathname === '/api/views/home');
 		await Promise.all([good, t.page.evaluate(() => document.querySelector('.chrome .refresh-btn')?.click())]);
