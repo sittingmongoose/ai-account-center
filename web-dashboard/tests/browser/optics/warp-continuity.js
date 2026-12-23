@@ -42,7 +42,19 @@ function sharedEdges(geometry) {
       pairs.set(a + ':' + b, [a, b]);
     }
   }
-  return { pairs: [...pairs.values()], closed: edges.size > 0 && boundary === 0, boundary, ambiguous, corners: keys.size };
+  return { ...sampledEnds([...pairs.values()]), closed: edges.size > 0 && boundary === 0, ambiguous, corners: keys.size };
+}
+
+function sampledEnds(pairs) {
+  const rows = new Map();
+  const row = id => {
+    if (!rows.has(id)) rows.set(id, rows.size);
+    return rows.get(id);
+  };
+  const ends = Uint32Array.from(pairs.flat(), row);
+  const vertices = [...rows.keys()];
+  while (vertices.length % 3) vertices.push(vertices.at(-1));
+  return { ends, vertices, separate: pairs.filter(([a, b]) => a !== b).length };
 }
 
 function probeGeometry(source, vertices) {
@@ -65,6 +77,13 @@ function probeGeometry(source, vertices) {
   return geometry;
 }
 
+const uploads = geometry => Object.entries(geometry.attributes).map(([name, attribute]) => [name, attribute, (attribute.data ?? attribute).version]);
+
+function sameEnds(clip, left, right) {
+  for (let k = 0; k < 4; k++) if (!Number.isFinite(clip[left + k]) || clip[left + k] !== clip[right + k]) return false;
+  return true;
+}
+
 function projections() {
   const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
   renderer.setSize(1, 1, false);
@@ -85,19 +104,31 @@ function projections() {
   };
   const feedback = gl.createTransformFeedback();
   const buffer = gl.createBuffer();
-  let result, bufferBytes = 0;
+  let clips = new Float32Array(), slot = null;
+  function reserve(floats) {
+    if (floats <= clips.length) return;
+    clips = new Float32Array(floats);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buffer);
+    gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, clips.byteLength, gl.STREAM_READ);
+    gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+  }
+  function readClips(floats) {
+    if (floats) {
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buffer);
+      gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, clips, 0, floats);
+      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
+    }
+    const error = gl.getError();
+    if (error) throw Error('Warp vertex capture returned WebGL error ' + error);
+  }
   for (const method of ['drawArrays', 'drawArraysInstanced']) {
     const original = gl[method].bind(gl);
     gl[method] = (mode, start, count, instances = 1) => {
       if (!linked.has(gl.getParameter(gl.CURRENT_PROGRAM))) throw Error('Warp probe did not link transform feedback');
-      const size = count * instances * 4;
+      if (slot.drawn || count * instances * 4 !== slot.floats) throw Error('Missing warp vertices for ' + slot.name);
+      slot.drawn = true;
       gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, feedback);
-      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buffer);
-      if (size * 4 > bufferBytes) {
-        bufferBytes = size * 4;
-        gl.bufferData(gl.TRANSFORM_FEEDBACK_BUFFER, bufferBytes, gl.STREAM_READ);
-      }
-      gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, buffer);
+      gl.bindBufferRange(gl.TRANSFORM_FEEDBACK_BUFFER, 0, buffer, slot.start * 4, slot.floats * 4);
       gl.enable(gl.RASTERIZER_DISCARD);
       gl.beginTransformFeedback(mode);
       original(mode, start, count, ...(method === 'drawArraysInstanced' ? [instances] : []));
@@ -105,12 +136,6 @@ function projections() {
       gl.disable(gl.RASTERIZER_DISCARD);
       gl.bindBufferBase(gl.TRANSFORM_FEEDBACK_BUFFER, 0, null);
       gl.bindTransformFeedback(gl.TRANSFORM_FEEDBACK, null);
-      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, buffer);
-      result = new Float32Array(size);
-      gl.getBufferSubData(gl.TRANSFORM_FEEDBACK_BUFFER, 0, result);
-      gl.bindBuffer(gl.TRANSFORM_FEEDBACK_BUFFER, null);
-      const error = gl.getError();
-      if (error) throw Error('Warp vertex capture returned WebGL error ' + error);
     };
   }
   const materials = new Map();
@@ -132,12 +157,18 @@ function projections() {
     sample.uniformsNeedUpdate = true;
     return sample;
   }
-  function inspect(node, camera, pairs) {
-    const vertices = [...new Set(pairs.flat())];
-    if (!vertices.length) return { comparisons: 0, splits: 0, first: null };
-    const byId = new Map(vertices.map((id, i) => [id, i]));
-    while (vertices.length % 3) vertices.push(vertices.at(-1));
-    const geometry = probeGeometry(node.geometry, vertices);
+  const samples = new Map();
+  function getGeometry(source, vertices) {
+    const uploaded = uploads(source), kept = samples.get(source);
+    if (kept?.vertices === vertices && kept.uploaded.length === uploaded.length
+      && kept.uploaded.every((entry, i) => entry.every((value, k) => value === uploaded[i][k]))) return kept.geometry;
+    kept?.geometry.dispose();
+    const geometry = probeGeometry(source, vertices);
+    samples.set(source, { vertices, uploaded, geometry });
+    return geometry;
+  }
+  function capture(node, camera, vertices) {
+    const geometry = getGeometry(node.geometry, vertices);
     const material = getMaterial(node.material);
     const mesh = node.isInstancedMesh ? new THREE.InstancedMesh(geometry, material, 0) : new THREE.Mesh(geometry, material);
     if (node.isInstancedMesh) {
@@ -150,30 +181,45 @@ function projections() {
     mesh.frustumCulled = false;
     mesh.layers.mask = node.layers.mask;
     scene.add(mesh);
-    result = null;
     try {
       renderer.render(scene, camera);
-      const count = node.isInstancedMesh ? node.count : 1;
-      if (count === 0) return { comparisons: 0, splits: 0, first: null };
-      if (result?.length !== vertices.length * count * 4) throw Error('Missing warp vertices for ' + node.name);
-      let splits = 0, first = null;
-      for (let instance = 0; instance < count; instance++) {
-        const base = instance * vertices.length;
-        for (const [a, b] of pairs) {
-          const left = (base + byId.get(a)) * 4, right = (base + byId.get(b)) * 4;
-          if ([0, 1, 2, 3].every(k => Number.isFinite(result[left + k]) && result[left + k] === result[right + k])) continue;
-          splits++;
-          first ??= { instance, a, b, left: [...result.subarray(left, left + 4)], right: [...result.subarray(right, right + 4)] };
-        }
-      }
-      return { comparisons: pairs.length * count, splits, first };
+      if (!slot.drawn) throw Error('Missing warp vertices for ' + node.name);
     } finally {
       scene.remove(mesh);
-      geometry.dispose();
     }
+  }
+  function compared({ ends, vertices }, { start, count }) {
+    let splits = 0, first = null;
+    for (let instance = 0; instance < count; instance++) {
+      const base = start / 4 + instance * vertices.length;
+      for (let i = 0; i < ends.length; i += 2) {
+        const left = (base + ends[i]) * 4, right = (base + ends[i + 1]) * 4;
+        if (sameEnds(clips, left, right)) continue;
+        splits++;
+        first ??= { instance, a: vertices[ends[i]], b: vertices[ends[i + 1]], left: [...clips.subarray(left, left + 4)], right: [...clips.subarray(right, right + 4)] };
+      }
+    }
+    return { comparisons: ends.length / 2 * count, splits, first };
+  }
+  function inspect(parts, camera) {
+    let floats = 0;
+    const slots = parts.map(({ node, edges: { vertices } }) => {
+      const count = node.isInstancedMesh ? node.count : 1;
+      const own = { name: node.name, start: floats, count, floats: vertices.length * count * 4, drawn: false };
+      floats += own.floats;
+      return own;
+    });
+    reserve(floats);
+    for (const [i, { node, edges }] of parts.entries()) if (slots[i].floats) {
+      slot = slots[i];
+      capture(node, camera, edges.vertices);
+    }
+    readClips(floats);
+    return parts.map(({ edges }, i) => compared(edges, slots[i]));
   }
   function dispose() {
     for (const material of materials.values()) material.dispose();
+    for (const { geometry } of samples.values()) geometry.dispose();
     gl.deleteTransformFeedback(feedback);
     gl.deleteBuffer(buffer);
     renderer.dispose();
@@ -192,12 +238,12 @@ export function witness() {
   const camera = new THREE.PerspectiveCamera(45, 1, .1, 100);
   camera.position.z = 5;
   camera.updateMatrixWorld();
-  const { closed, pairs } = sharedEdges(geometry);
+  const edges = sharedEdges(geometry);
   try {
-    const valid = probe.inspect(node, camera, pairs);
+    const [valid] = probe.inspect([{ node, edges }], camera);
     node.material.uniforms.amplitude.value = .125;
-    const cracked = probe.inspect(node, camera, pairs);
-    return { closed, valid, cracked };
+    const [cracked] = probe.inspect([{ node, edges }], camera);
+    return { closed: edges.closed, valid, cracked };
   } finally {
     probe.dispose();
     geometry.dispose();
@@ -240,6 +286,7 @@ export async function sweep(kind) {
         stage.frame({ ...parameters, seat }, seat, progress, clock, true, 60, { angle: 0, inspect: false });
         if (passes.size !== 2) throw Error('Expected both folded pane views');
         for (const { scene, camera } of passes.values()) {
+          const parts = [];
           scene.traverseVisible(node => {
             const material = node.material;
             if (!node.isMesh || !material?.isShaderMaterial || !material.depthTest || !material.depthWrite || material.transparent ||
@@ -251,13 +298,15 @@ export async function sweep(kind) {
               stored = { stamp, value: sharedEdges(geometry) };
               topology.set(geometry, stored);
             }
-            const { value: edges } = stored;
-            const verdict = probe.inspect(node, camera, edges.pairs);
+            parts.push({ node, edges: stored.value });
+          });
+          for (const [i, verdict] of probe.inspect(parts, camera).entries()) {
+            const { node, edges } = parts[i];
             if (!rows.has(node)) rows.set(node, { name: node.name, closedCases: 0, openCases: 0, corners: 0, compared: 0, splitCandidates: 0, ambiguousEdges: 0, splits: 0, closedSplits: 0, first: null });
             const row = rows.get(node);
             row.corners = Math.max(edges.corners, row.corners);
             row.compared += verdict.comparisons;
-            row.splitCandidates += edges.pairs.filter(([a, b]) => a !== b).length * (node.isInstancedMesh ? node.count : 1);
+            row.splitCandidates += edges.separate * (node.isInstancedMesh ? node.count : 1);
             row.ambiguousEdges = Math.max(row.ambiguousEdges, edges.ambiguous);
             row[edges.closed ? 'closedCases' : 'openCases']++;
             row.splits += verdict.splits;
@@ -265,7 +314,7 @@ export async function sweep(kind) {
               row.closedSplits += verdict.splits;
               if (verdict.first && !row.first) row.first = { ...verdict.first, progress, clock, seat, layers: camera.layers.mask };
             }
-          });
+          }
         }
       }
     }
