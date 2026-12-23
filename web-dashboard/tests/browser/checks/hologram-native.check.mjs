@@ -63,7 +63,7 @@ export async function waitPlan(t, label, expected) {
   return t.page.evaluate(() => window.metalTest.last('plan'));
 }
 
-async function start(t, folded = false) {
+async function openScene(t, folded = false) {
   await fixture(t, 'home', folded ? { width: 669, height: 869 } : phone);
   await t.page.evaluate(installBridge, folded);
   await enter(t);
@@ -89,6 +89,11 @@ async function start(t, folded = false) {
       && getComputedStyle(document.querySelector('.shell')).visibility === 'hidden'
       && getComputedStyle(modal).visibility === 'visible';
   }));
+  return plan;
+}
+
+async function start(t, folded = false) {
+  const plan = await openScene(t, folded);
   await emit(t, { ...sample, version: 0, replay: plan.replay });
   await t.check('An old frame cannot dismiss the loading indicator', await control(t, 'metalLoading').isVisible());
   await emit(t, { ...sample, version: 1, replay: plan.replay });
@@ -112,7 +117,7 @@ async function exit(t) {
   const result = await t.page.evaluate(() => {
     const { calls, gpu } = window.metalTest;
     const versions = new Map();
-    let latest = 0;
+    let latest = 0, covered = 'false';
     const errors = [];
     for (const { action, generation, operation, payload } of calls) {
       if (action !== 'metal') {
@@ -136,7 +141,11 @@ async function exit(t) {
         if (!Number.isSafeInteger(id) || id <= 0 || !Number.isFinite(pressedAt) || pressedAt <= 0
           || ![x,y].every(v => Number.isFinite(v) && v >= 0 && v <= 1)) errors.push('invalid press');
       }
-      if (operation === 'cover' && !['true', 'false'].includes(payload)) errors.push('unclear cover');
+      if (operation === 'cover') {
+        if (!['true', 'false', 'alone'].includes(payload)) errors.push('unclear cover');
+        if (payload === 'alone' && covered !== 'true') errors.push('scene in front of ' + covered);
+        covered = payload;
+      }
       if (!['open', 'cover', 'set', 'control', 'plan', 'restart', 'press', 'point', 'pause', 'stop'].includes(operation)) errors.push(operation);
       if (operation === 'stop') versions.delete(generation);
     }
@@ -185,6 +194,8 @@ const doubleTap = (t, point) => touches(t, touch => Promise.all([
 ]));
 const angle = t => t.page.evaluate(() => window.metalTest.last('control').angle);
 const straight = (t, label) => t.until(label, () => window.metalTest.last('control').angle === 0, null, { hard: true });
+const inFront = (t, label, covers) => t.until(label, wanted =>
+  String(window.metalTest.messages('cover').map(m => m.payload)) === wanted, covers, { hard: true });
 const operations = (t, operation) => t.page.evaluate(name => window.metalTest.messages(name).map(m => m.payload), operation);
 const faded = (t, label) => t.until(label, () =>
   getComputedStyle(document.querySelector('.hx[open] .hx-ui')).opacity === '0', null, { hard: true, timeout: 9000 });
@@ -429,6 +440,9 @@ export const tests = {
     const plan = await start(t);
     await emit(t, { ...sample, version: 1, replay: plan.replay });
     await faded(t, 'Untouched controls leave the scene');
+    await inFront(t, 'Then the scene comes to the front', 'true,alone');
+    await t.equal('Nothing of the page is left above it', await t.page.evaluate(() =>
+      getComputedStyle(document.querySelector('.hx[open] .hx-grid')).opacity), '0');
     await emit(t, { ...sample, version: 1, replay: plan.replay, fps: 119 });
     await t.page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     await t.check('News from the renderer does not bring them back', await t.page.evaluate(() =>
@@ -436,6 +450,7 @@ export const tests = {
     const button = await control(t, 'exit').boundingBox();
     await t.page.touchscreen.tap(button.x + button.width / 2, button.y + button.height / 2);
     await back(t, 'A touch brings the controls back');
+    await inFront(t, 'The page is in front again', 'true,alone,true');
     await t.check('The waking touch presses no button and reaches no reading',
       await t.page.locator('.hx[open]').count() === 1 && !(await operations(t, 'press')).length);
     await t.page.touchscreen.tap(201, 420);
@@ -451,6 +466,7 @@ export const tests = {
     }, value);
     await assist(true);
     await back(t, 'VoiceOver or Switch Control brings the controls back');
+    await inFront(t, 'The assistance finds the page in front', 'true,alone,true,alone,true');
     await t.page.waitForTimeout(5200);
     await t.equal('They stay as long as the assistance runs', await t.page.locator('.hx').getAttribute('data-quiet'), 'false');
     await assist(false);
@@ -460,12 +476,25 @@ export const tests = {
     await exit(t);
   },
 
+  async 'Hologram native controls wait for the first picture before they rest'(t) {
+    const plan = await openScene(t);
+    await emit(t, { ...sample, version: 1, replay: plan.replay });
+    await t.page.waitForTimeout(5200);
+    await t.check('A long preparation stays announced', await control(t, 'metalLoading').isVisible());
+    await t.equal('The controls stay until the scene is there', await t.page.locator('.hx').getAttribute('data-quiet'), 'false');
+    await t.equal('The page stays in front until then', String(await operations(t, 'cover')), 'true');
+    await emit(t, { presented: true, version: 1, epoch: plan.epoch, replay: plan.replay });
+    await faded(t, 'They rest once it is there');
+    await exit(t);
+  },
+
   async 'Hologram native covers the whole glass only while its dialog is open'(t) {
     await start(t);
     await t.equal('Opening takes the glass', String(await operations(t, 'cover')), 'true');
     await tap(t, 'inspect');
     await t.visible('.holo-entry.active:visible', 'The dashboard is back with the scene paused');
-    await t.equal('The dashboard gets its frame back', String(await operations(t, 'cover')), 'true,false');
+    await t.page.waitForTimeout(5200);
+    await t.equal('The dashboard gets and keeps its frame', String(await operations(t, 'cover')), 'true,false');
     await enter(t);
     await t.equal('Returning takes the glass again', String(await operations(t, 'cover')), 'true,false,true');
     await exit(t);

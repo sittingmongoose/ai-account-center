@@ -112,7 +112,7 @@ final class Dashboard: NSObject, ObservableObject {
                 """, arguments: ["address": self.origin.address, "detail": detail],
                 in: nil, in: .page, completionHandler: nil)
         }
-        surface.display.covers = { [weak self] in self?.sceneCovers = $0 }
+        surface.sceneFillsTheGlass = { [weak self] in self?.sceneCovers = $0 }
         surface.display.setActive(active)
         view.addInteraction(UIHingeInteraction { [weak self] _, update in
             self?.hingeAngle = update.hinge.flatMap { hinge in

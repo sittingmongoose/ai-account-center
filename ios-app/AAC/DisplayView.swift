@@ -7,6 +7,7 @@ import Metal
 final class DashboardSurface: UIView {
     let browser: WKWebView
     let display = DisplayView()
+    var sceneFillsTheGlass: ((Bool) -> Void)?
 
     init(browser: WKWebView) {
         self.browser = browser
@@ -17,6 +18,12 @@ final class DashboardSurface: UIView {
         display.isUserInteractionEnabled = false
         addSubview(display)
         addSubview(browser)
+        display.covers = { [weak self] in self?.arrange($0) }
+    }
+
+    private func arrange(_ cover: SceneCover) {
+        bringSubviewToFront(cover.isInFront ? display : browser)
+        sceneFillsTheGlass?(cover.fillsTheGlass)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -37,8 +44,8 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private var link: CAMetalDisplayLink?
     private var active = false
     private var paused = true
-    private var covering = false {
-        didSet { if covering != oldValue { covers?(covering) } }
+    private var cover = SceneCover.dashboard {
+        didSet { if cover != oldValue { covers?(cover) } }
     }
     private var pending = false
     private var ready = false
@@ -70,7 +77,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private var holdTimer: (any DispatchSourceTimer)?
     #endif
     var emit: (([String: Any]) -> Void)?
-    var covers: ((Bool) -> Void)?
+    var covers: ((SceneCover) -> Void)?
     var supported: Bool { device?.supportsFamily(.metal4) == true }
 
     override init(frame: CGRect) {
@@ -158,7 +165,9 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         switch command.action {
         case .open: return
         case .stop: stop(); return
-        case .cover: covering = command.data == "true"; return
+        case .cover:
+            if let next = command.cover { cover = next }
+            return
         case .pause:
             paused = true
             suspend()
@@ -281,7 +290,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         surface?.removeFromSuperlayer()
         surface = nil
         backgroundColor = .clear
-        covering = false
+        cover = .dashboard
         scene = nil
         plan = nil
         updates = LandscapeUpdates()
@@ -541,7 +550,7 @@ final class DisplayView: UIView {
     let supported = false
     let poseStatusOnly = false
     var emit: (([String: Any]) -> Void)?
-    var covers: ((Bool) -> Void)?
+    var covers: ((SceneCover) -> Void)?
     func receive(_ message: LandscapeMessage) {}
     func shutdown() {}
     func setActive(_ value: Bool) {}

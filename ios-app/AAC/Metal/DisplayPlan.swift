@@ -57,6 +57,15 @@ struct DisplayPlan: Decodable, Equatable, Sendable {
     }
 }
 
+enum SceneCover: String {
+    case dashboard = "false"
+    case behindPage = "true"
+    case alone
+
+    var fillsTheGlass: Bool { self != .dashboard }
+    var isInFront: Bool { self == .alone }
+}
+
 struct LandscapeMessage {
     enum Action: String {
         case open, stop, pause, cover, set, prepare, control, plan, restart, press, point
@@ -68,6 +77,7 @@ struct LandscapeMessage {
     let serial: Int
     let plan: DisplayPlan?
     let point: LandscapePoint?
+    let cover: SceneCover?
 
     init?(_ body: Any) {
         guard let message = body as? [String: Any], message["action"] as? String == "metal",
@@ -88,12 +98,13 @@ struct LandscapeMessage {
         }
         plan = action == .plan ? DisplayPlan(json: data) : nil
         point = action == .point || action == .press ? try? JSONDecoder().decode(LandscapePoint.self, from: Data(data.utf8)) : nil
+        cover = action == .cover ? SceneCover(rawValue: data) : nil
         switch action {
         case .plan: guard plan != nil else { return nil }
         case .press, .point:
             guard let point, point.id > 0, (0...1).contains(point.x), (0...1).contains(point.y) else { return nil }
             if action == .press && point.pressedAt == nil { return nil }
-        case .cover: guard ["true", "false"].contains(data) else { return nil }
+        case .cover: guard cover != nil else { return nil }
         case .set, .prepare, .control:
             guard data.first == "{", data.last == "}" else { return nil }
         default: guard data.isEmpty else { return nil }
