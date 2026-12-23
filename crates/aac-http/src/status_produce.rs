@@ -59,8 +59,10 @@ impl UsageSamples {
 }
 use aac_status::produce::{Collected, ReadProblem, next_problem};
 use aac_views::decline::Decline;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
 use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -74,6 +76,8 @@ const MACHINE_PASS_DEADLINE_MS: u64 = 45_000;
 const MACHINE_PROBE_CONCURRENCY: usize = 3;
 const GIB: f64 = 1_073_741_824.0;
 const HINT_GAP_MS: u64 = 5_000;
+const PINNED_CACHE_FILE: &str = "pinned-threads.json";
+const PINNED_CACHE_CAP: u64 = 16 * 1024 * 1024;
 
 const REPORTS: &str = "status-reports";
 const QUOTA: &str = "status-quota";
@@ -84,6 +88,11 @@ const FACTS: &str = "status-facts";
 const OWNED_PINS: &str = "owned-pins";
 
 type MachineRead = (String, Option<HostOs>, Option<String>, bool);
+type PinReadFuture =
+    std::pin::Pin<Box<dyn Future<Output = Result<aac_status::pins::PinsRead, String>> + Send>>;
+
+#[cfg(test)]
+type PinRowReader = Arc<dyn Fn(String) -> PinReadFuture + Send + Sync>;
 
 static LOCAL_SAMPLE_RUNNING: AtomicBool = AtomicBool::new(false);
 
@@ -173,17 +182,36 @@ fn clamp_i64(value: u64) -> i64 {
 #[derive(Clone, Default)]
 struct PinMachine {
     last_good: Option<aac_status::pins::PinsRead>,
+    last_good_at: Option<i64>,
+    saved: bool,
     not_shown: usize,
     failures: u32,
     problem: Option<(String, u64)>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Pins {
     machines: BTreeMap<String, PinMachine>,
     merged: Vec<aac_status::pins::MergedPin>,
     problems: Vec<aac_status::pinned::MachineProblemIn>,
     collected: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavedPinsFile {
+    version: u32,
+    machines: Vec<SavedMachinePins>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SavedMachinePins {
+    machine: String,
+    read_at_ms: i64,
+    #[serde(default)]
+    not_shown: usize,
+    pinned: Vec<aac_status::pins::PinnedThread>,
 }
 
 #[derive(Clone)]
@@ -455,6 +483,8 @@ pub(crate) struct Produce {
     #[cfg(test)]
     pins_reader_override: Mutex<Option<Arc<dyn Fn() -> Pins + Send + Sync>>>,
     #[cfg(test)]
+    pin_row_override: Mutex<Option<PinRowReader>>,
+    #[cfg(test)]
     skip_background_pins: AtomicBool,
     #[cfg(test)]
     background_collects: AtomicU64,
@@ -545,6 +575,8 @@ impl Produce {
             #[cfg(test)]
             pins_reader_override: Mutex::new(None),
             #[cfg(test)]
+            pin_row_override: Mutex::new(None),
+            #[cfg(test)]
             skip_background_pins: AtomicBool::new(false),
             #[cfg(test)]
             background_collects: AtomicU64::new(0),
@@ -571,6 +603,7 @@ impl Produce {
             #[cfg(test)]
             zone_walk_gate: Arc::new(Mutex::new(None)),
         });
+        produce.load_saved_pins(now_ms());
         produce.state().answers_dirty = false;
         produce.publish(None, true);
         produce
@@ -917,44 +950,140 @@ impl Produce {
     }
 
     async fn collect_pins_locked(
-        &self,
+        self: &Arc<Self>,
         rows: &[(String, String, Option<String>)],
         local: &str,
         now: u64,
     ) {
         let _lock = self.pins_read_lock.lock().await;
-        let previous_pins = self.state().pins.machines.clone();
-        let pins = self
-            .read_pins_for_collect(rows, local.to_owned(), previous_pins)
-            .await;
-        self.last_pins_collect.store(now, Ordering::Relaxed);
-        self.push_owned_pins(&pins, now);
-        {
+        let previous = self.state().pins.as_ref().clone();
+        #[cfg(test)]
+        let full_reader = self
+            .pins_reader_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        #[cfg(test)]
+        if let Some(reader) = full_reader {
+            let pins = reader();
+            self.last_pins_collect.store(now, Ordering::Relaxed);
+            self.push_owned_pins(&pins, now);
             let mut state = self.state();
             state.pins = Arc::new(pins);
             state.pinned_dirty = true;
             state.sources_dirty = true;
             state.pinned_gen = state.pinned_gen.wrapping_add(1);
             state.sources_gen = state.sources_gen.wrapping_add(1);
+            return;
         }
-    }
-
-    async fn read_pins_for_collect(
-        &self,
-        rows: &[(String, String, Option<String>)],
-        local: String,
-        previous_pins: BTreeMap<String, PinMachine>,
-    ) -> Pins {
+        let owner = Arc::clone(self);
+        let on_update = move |pins: &Pins, _machine: &str, saved_changed: bool| {
+            owner.apply_pin_progress(pins, saved_changed);
+        };
         #[cfg(test)]
-        if let Some(reader) = self
-            .pins_reader_override
+        let row_reader = self
+            .pin_row_override
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .clone()
+            .clone();
+        #[cfg(test)]
+        let pins = if let Some(reader) = row_reader {
+            read_pins_streaming(
+                rows,
+                local,
+                previous,
+                move |machine, _host, _alias, _is_local| (reader)(machine),
+                on_update,
+            )
+            .await
+        } else {
+            read_pins(rows, local, previous, self.agents.as_ref(), on_update).await
+        };
+        #[cfg(not(test))]
+        let pins = read_pins(rows, local, previous, self.agents.as_ref(), on_update).await;
+        self.last_pins_collect.store(now, Ordering::Relaxed);
+        self.push_owned_pins(&pins, now);
+        let mut state = self.state();
+        state.pins = Arc::new(pins);
+        state.pinned_dirty = true;
+        state.sources_dirty = true;
+        state.pinned_gen = state.pinned_gen.wrapping_add(1);
+        state.sources_gen = state.sources_gen.wrapping_add(1);
+    }
+
+    fn apply_pin_progress(self: &Arc<Self>, pins: &Pins, saved_changed: bool) {
         {
-            return reader();
+            let mut state = self.state();
+            state.pins = Arc::new(pins.clone());
+            state.pinned_dirty = true;
+            state.sources_dirty = true;
+            state.pinned_gen = state.pinned_gen.wrapping_add(1);
+            state.sources_gen = state.sources_gen.wrapping_add(1);
         }
-        read_pins(rows, local, previous_pins, self.agents.as_ref()).await
+        if saved_changed {
+            self.save_pins_cache(pins);
+        }
+        self.trigger_publish();
+    }
+
+    fn load_saved_pins(&self, now: u64) {
+        let rows = computers_rows();
+        let Some(mut saved) = load_saved_pins_cache(&self.ccs_dir, &rows, now) else {
+            return;
+        };
+        for (machine, _, _) in &rows {
+            saved.entry(machine.clone()).or_insert_with(|| PinMachine {
+                problem: Some(("not_read".to_owned(), now)),
+                ..PinMachine::default()
+            });
+        }
+        let mut pins = Pins {
+            machines: saved,
+            collected: true,
+            ..Pins::default()
+        };
+        rebuild_pins(&rows, &mut pins);
+        let mut state = self.state();
+        state.pins = Arc::new(pins);
+        state.pinned_dirty = true;
+        state.sources_dirty = true;
+        state.pinned_gen = state.pinned_gen.wrapping_add(1);
+        state.sources_gen = state.sources_gen.wrapping_add(1);
+    }
+
+    fn save_pins_cache(&self, pins: &Pins) {
+        let rows = computers_rows();
+        let mut machines = Vec::new();
+        for (machine, _, _) in &rows {
+            let Some(state) = pins.machines.get(machine) else {
+                continue;
+            };
+            let (Some(read), Some(read_at)) = (&state.last_good, state.last_good_at) else {
+                continue;
+            };
+            machines.push(SavedMachinePins {
+                machine: machine.clone(),
+                read_at_ms: read_at,
+                not_shown: state.not_shown,
+                pinned: read.pinned.clone(),
+            });
+        }
+        let Ok(text) = serde_json::to_string(&SavedPinsFile {
+            version: 1,
+            machines,
+        }) else {
+            return;
+        };
+        let directory = self.ccs_dir.join("status");
+        if std::fs::create_dir_all(&directory).is_err() {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
+        }
+        let _ = aac_files::share::write_atomically(&directory, PINNED_CACHE_FILE, &text, 0o600);
     }
 
     #[cfg(test)]
@@ -1003,6 +1132,17 @@ impl Produce {
         deadline_ms: u64,
         concurrency: usize,
     ) -> Vec<(String, Result<Sample, String>)> {
+        self.read_machine_results_with(reads, deadline_ms, concurrency, |_, _| {})
+            .await
+    }
+
+    async fn read_machine_results_with(
+        &self,
+        reads: Vec<MachineRead>,
+        deadline_ms: u64,
+        concurrency: usize,
+        mut on_result: impl FnMut(String, &Result<Sample, String>),
+    ) -> Vec<(String, Result<Sample, String>)> {
         use futures_util::stream::{FuturesUnordered, StreamExt};
         let mut queued = reads.into_iter();
         let mut pending = FuturesUnordered::new();
@@ -1036,7 +1176,10 @@ impl Produce {
                 }
                 result = pending.next() => {
                     match result {
-                        Some(row) => finished.push(row),
+                        Some((machine, outcome)) => {
+                            on_result(machine.clone(), &outcome);
+                            finished.push((machine, outcome));
+                        }
                         None => break 'collect,
                     }
                 }
@@ -1106,17 +1249,34 @@ impl Produce {
         };
         #[cfg(not(test))]
         let concurrency = MACHINE_PROBE_CONCURRENCY;
-        let finished = self
-            .read_machine_results(reads, deadline_ms, concurrency)
-            .await;
-        let mut outcomes: HashMap<String, Result<Sample, String>> = finished.into_iter().collect();
         let now_i64 = clamp_i64(now);
+        let owner = Arc::clone(self);
+        let finished = self
+            .read_machine_results_with(reads, deadline_ms, concurrency, move |machine, result| {
+                let mut state = owner.state();
+                let before = state
+                    .machines
+                    .get(&machine)
+                    .cloned()
+                    .unwrap_or_else(Collected::empty);
+                state
+                    .machines
+                    .insert(machine, apply_machine(before, result.clone(), now_i64));
+                state.sources_dirty = true;
+                state.sources_gen = state.sources_gen.wrapping_add(1);
+                drop(state);
+                owner.trigger_publish();
+            })
+            .await;
+        let mut finished_ids: std::collections::HashSet<String> =
+            finished.into_iter().map(|(machine, _)| machine).collect();
         let readings = {
             let mut state = self.state();
             for machine in machine_ids {
-                let result = outcomes
-                    .remove(&machine)
-                    .unwrap_or_else(|| Err("The machine did not answer in time.".to_owned()));
+                if finished_ids.remove(&machine) {
+                    continue;
+                }
+                let result = Err("The machine did not answer in time.".to_owned());
                 let before = state
                     .machines
                     .get(&machine)
@@ -2730,130 +2890,233 @@ mod simlock_tests {
     }
 }
 
-async fn read_pins(
+async fn read_pins<U>(
     rows: &[(String, String, Option<String>)],
-    local: String,
-    machines: BTreeMap<String, PinMachine>,
+    local: &str,
+    previous: Pins,
     agents: Option<&Arc<crate::agent_transport::Agents>>,
-) -> Pins {
-    read_pins_with(
+    on_update: U,
+) -> Pins
+where
+    U: FnMut(&Pins, &str, bool),
+{
+    let agents = agents.cloned();
+    read_pins_streaming(
         rows,
-        &local,
-        machines,
-        || async {
-            tokio::task::spawn_blocking(local_pins)
-                .await
-                .unwrap_or_else(|_| Err("io".to_owned()))
+        local,
+        previous,
+        move |machine, host, alias, is_local| -> PinReadFuture {
+            let agents = agents.clone();
+            Box::pin(async move {
+                if is_local {
+                    tokio::task::spawn_blocking(local_pins)
+                        .await
+                        .unwrap_or_else(|_| Err("io".to_owned()))
+                } else {
+                    match (host, alias) {
+                        (Some(host), Some(alias)) => {
+                            remote_pins(&machine, host, &alias, agents.as_ref()).await
+                        }
+                        _ => Err("did_not_answer".to_owned()),
+                    }
+                }
+            })
         },
-        |machine, host, alias| {
-            let agents = agents.cloned();
-            async move { remote_pins(&machine, host, &alias, agents.as_ref()).await }
-        },
+        on_update,
     )
     .await
 }
 
-async fn read_pins_with<FL, LFut, FR, RFut>(
+async fn read_pins_streaming<F, U>(
     rows: &[(String, String, Option<String>)],
     local: &str,
-    machines: BTreeMap<String, PinMachine>,
-    read_local: FL,
-    read_remote: FR,
+    previous: Pins,
+    read: F,
+    mut on_update: U,
 ) -> Pins
 where
-    FL: Fn() -> LFut + Send + Sync,
-    LFut: std::future::Future<Output = Result<aac_status::pins::PinsRead, String>> + Send,
-    FR: Fn(String, HostOs, String) -> RFut + Send + Sync,
-    RFut: std::future::Future<Output = Result<aac_status::pins::PinsRead, String>> + Send,
+    F: Fn(String, Option<HostOs>, Option<String>, bool) -> PinReadFuture + Send + Sync,
+    U: FnMut(&Pins, &str, bool),
 {
+    use futures_util::StreamExt;
+    use futures_util::stream::FuturesUnordered;
     let mut pins = Pins {
-        machines,
+        machines: previous.machines,
+        collected: previous.collected,
         ..Pins::default()
     };
-    let now = now_ms();
-    let read_local = &read_local;
-    let read_remote = &read_remote;
-    let mut pending = Vec::with_capacity(rows.len());
+    for (machine, _, _) in rows {
+        pins.machines.entry(machine.clone()).or_default();
+    }
+    rebuild_pins(rows, &mut pins);
+    let mut pending = FuturesUnordered::new();
     for (machine, os, alias) in rows {
-        let machine = machine.clone();
-        let os = HostOs::of(os);
-        let alias = alias.clone();
-        let local_machine = machine == local;
+        let machine_name = machine.clone();
+        let host = HostOs::of(os);
+        let is_local = machine == local;
+        let read = read(machine_name.clone(), host, alias.clone(), is_local);
         pending.push(async move {
-            let outcome = if local_machine {
-                read_local().await
-            } else {
-                match (os, alias) {
-                    (Some(host), Some(alias)) => read_remote(machine.clone(), host, alias).await,
-                    _ => Err("did_not_answer".to_owned()),
-                }
-            };
-            (machine, outcome)
+            let outcome = read.await;
+            (machine_name, outcome)
         });
     }
-    let outcomes: Vec<(String, Result<aac_status::pins::PinsRead, String>)> =
-        futures_util::future::join_all(pending).await;
-    let by_machine: HashMap<String, Result<aac_status::pins::PinsRead, String>> =
-        outcomes.into_iter().collect();
-    let mut lists = Vec::new();
-    for (machine, _, _) in rows {
-        let Some(outcome) = by_machine.get(machine) else {
-            continue;
-        };
-        let state = pins.machines.entry(machine.clone()).or_default();
+    while let Some((machine, outcome)) = pending.next().await {
+        let saved_changed = apply_pin_outcome(&mut pins, rows, &machine, outcome);
+        on_update(&pins, &machine, saved_changed);
+    }
+    pins
+}
+
+fn apply_pin_outcome(
+    pins: &mut Pins,
+    rows: &[(String, String, Option<String>)],
+    machine: &str,
+    outcome: Result<aac_status::pins::PinsRead, String>,
+) -> bool {
+    let now = now_ms();
+    let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
+    let mut saved_changed = false;
+    {
+        let state = pins.machines.entry(machine.to_owned()).or_default();
+        let had_good = state.last_good.is_some();
         match outcome {
             Ok(read) => {
                 state.last_good = Some(read.clone());
+                state.last_good_at = Some(now_i64);
+                state.saved = false;
                 state.not_shown = read.not_shown;
                 state.failures = 0;
                 state.problem = None;
+                saved_changed = true;
             }
             Err(code) => {
-                if state.last_good.is_some() && state.failures == 0 {
+                if had_good && state.failures == 0 {
                     state.failures = 1;
                 } else {
-                    state.failures += 1;
+                    state.failures = state.failures.saturating_add(1);
                     state.last_good = None;
+                    state.last_good_at = None;
+                    state.saved = false;
                     state.not_shown = 0;
                     let since = state
                         .problem
                         .as_ref()
-                        .filter(|(held, _)| held == code)
+                        .filter(|(held, _)| held == &code)
                         .map_or(now, |(_, since)| *since);
-                    state.problem = Some((code.clone(), since));
+                    state.problem = Some((code, since));
+                    saved_changed = had_good;
                 }
             }
         }
-        if let Some(read) = &state.last_good {
-            lists.push(aac_status::pins::MachinePins {
-                name: machine.clone(),
-                pinned: read.pinned.clone(),
-            });
-        }
     }
-    pins.merged = aac_status::pins::merge_pins(&lists);
-    pins.problems = rows
+    pins.collected = true;
+    rebuild_pins(rows, pins);
+    saved_changed
+}
+
+fn rebuild_pins(rows: &[(String, String, Option<String>)], pins: &mut Pins) {
+    let lists: Vec<aac_status::pins::MachinePins> = rows
         .iter()
         .filter_map(|(machine, _, _)| {
             let state = pins.machines.get(machine)?;
-            if let Some((code, _)) = &state.problem {
-                return Some(aac_status::pinned::MachineProblemIn {
-                    machine: machine.clone(),
-                    code: code.clone(),
-                    not_shown: None,
-                });
-            }
-            (state.last_good.is_some() && state.not_shown > 0).then(|| {
-                aac_status::pinned::MachineProblemIn {
-                    machine: machine.clone(),
-                    code: "truncated".to_owned(),
-                    not_shown: Some(u64::try_from(state.not_shown).unwrap_or(u64::MAX)),
-                }
+            let read = state.last_good.as_ref()?;
+            Some(aac_status::pins::MachinePins {
+                name: machine.clone(),
+                pinned: read.pinned.clone(),
             })
         })
         .collect();
-    pins.collected = true;
-    pins
+    pins.merged = aac_status::pins::merge_pins(&lists);
+    let mut problems = Vec::new();
+    for (machine, _, _) in rows {
+        let Some(state) = pins.machines.get(machine) else {
+            continue;
+        };
+        if let Some((code, _)) = &state.problem {
+            problems.push(aac_status::pinned::MachineProblemIn {
+                machine: machine.clone(),
+                code: code.clone(),
+                not_shown: None,
+                saved_at_ms: None,
+            });
+            continue;
+        }
+        if let Some(read) = &state.last_good {
+            if state.saved && state.last_good_at.is_some() && !read.pinned.is_empty() {
+                problems.push(aac_status::pinned::MachineProblemIn {
+                    machine: machine.clone(),
+                    code: "saved".to_owned(),
+                    not_shown: None,
+                    saved_at_ms: state.last_good_at,
+                });
+            }
+            if state.not_shown > 0 {
+                problems.push(aac_status::pinned::MachineProblemIn {
+                    machine: machine.clone(),
+                    code: "truncated".to_owned(),
+                    not_shown: Some(u64::try_from(state.not_shown).unwrap_or(u64::MAX)),
+                    saved_at_ms: None,
+                });
+            }
+        } else {
+            problems.push(aac_status::pinned::MachineProblemIn {
+                machine: machine.clone(),
+                code: "not_read".to_owned(),
+                not_shown: None,
+                saved_at_ms: None,
+            });
+        }
+    }
+    pins.problems = problems;
+}
+
+fn load_saved_pins_cache(
+    ccs_dir: &Path,
+    rows: &[(String, String, Option<String>)],
+    now: u64,
+) -> Option<BTreeMap<String, PinMachine>> {
+    let directory = ccs_dir.join("status");
+    let path = directory.join(PINNED_CACHE_FILE);
+    let policy = aac_files::read::ReadPolicy::capped(PINNED_CACHE_CAP)
+        .ancestors(aac_files::read::Ancestors::NoLinkBelow(&directory));
+    let bytes = match aac_files::read::read(&path, &policy) {
+        aac_files::read::Read::Bytes(bytes, _) => bytes,
+        _ => return None,
+    };
+    let file: SavedPinsFile = serde_json::from_slice(&bytes).ok()?;
+    if file.version != 1 {
+        return None;
+    }
+    let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
+    let latest = now_i64.saturating_add(5 * 60_000);
+    let mut machines = BTreeMap::new();
+    for entry in file.machines {
+        if !rows.iter().any(|(machine, _, _)| machine == &entry.machine)
+            || entry.read_at_ms < 0
+            || entry.read_at_ms > latest
+            || entry.not_shown > aac_status::pins::MAX_PINNED_ROWS
+            || entry.pinned.len() > aac_status::pins::MAX_PINNED_ROWS
+            || machines.contains_key(&entry.machine)
+        {
+            continue;
+        }
+        let read = aac_status::pins::PinsRead {
+            pinned: entry.pinned,
+            not_shown: entry.not_shown,
+        };
+        machines.insert(
+            entry.machine,
+            PinMachine {
+                last_good: Some(read),
+                last_good_at: Some(entry.read_at_ms),
+                saved: true,
+                not_shown: entry.not_shown,
+                failures: 0,
+                problem: None,
+            },
+        );
+    }
+    (!machines.is_empty()).then_some(machines)
 }
 
 fn local_pins() -> Result<aac_status::pins::PinsRead, String> {
@@ -4954,26 +5217,31 @@ mod pins_tests {
         let lc = Arc::clone(&local_calls);
         let rs = Arc::clone(&remote_seen);
         let vm_json_c = vm_json.clone();
-        let pins = read_pins_with(
+        let pins = read_pins_streaming(
             &rows,
             &none_local,
-            BTreeMap::new(),
-            move || {
-                lc.fetch_add(1, Ordering::SeqCst);
-                async { Err("missing".to_owned()) }
-            },
-            move |machine, host, alias| {
-                rs.lock().unwrap().push((machine.clone(), host, alias));
+            Pins::default(),
+            move |machine, host, alias, is_local| -> PinReadFuture {
+                if is_local {
+                    lc.fetch_add(1, Ordering::SeqCst);
+                    return Box::pin(async { Err("missing".to_owned()) });
+                }
+                rs.lock().unwrap().push((
+                    machine.clone(),
+                    host.expect("remote host"),
+                    alias.expect("remote alias"),
+                ));
                 let json = if machine == "vm" {
                     vm_json_c.clone()
                 } else {
                     "[]".to_owned()
                 };
-                async move {
+                Box::pin(async move {
                     aac_status::pins::parse_remote_pins(&machine, &json)
                         .map_err(|_| "shape".to_owned())
-                }
+                })
             },
+            |_, _, _| {},
         )
         .await;
         assert_eq!(local_calls.load(Ordering::SeqCst), 0);
@@ -4995,29 +5263,30 @@ mod pins_tests {
         let lc2 = Arc::clone(&local_calls2);
         let rs2 = Arc::clone(&remote_seen2);
         let db_c = db.clone();
-        let local_pins_res =
-            read_pins_with(
-                &rows,
-                &vm_local,
-                BTreeMap::new(),
-                move || {
+        let local_pins_res = read_pins_streaming(
+            &rows,
+            &vm_local,
+            Pins::default(),
+            move |machine, _host, _alias, is_local| -> PinReadFuture {
+                if is_local {
                     lc2.fetch_add(1, Ordering::SeqCst);
                     let db = db_c.clone();
-                    async move {
+                    Box::pin(async move {
                         aac_status::pins::read_pinned_threads(&db).map_err(|e| e.code.to_owned())
-                    }
-                },
-                move |machine, _host, _alias| {
+                    })
+                } else {
                     rs2.lock().unwrap().push(machine);
-                    async {
+                    Box::pin(async {
                         Ok(aac_status::pins::PinsRead {
                             pinned: Vec::new(),
                             not_shown: 0,
                         })
-                    }
-                },
-            )
-            .await;
+                    })
+                }
+            },
+            |_, _, _| {},
+        )
+        .await;
         assert_eq!(local_calls2.load(Ordering::SeqCst), 1);
         assert!(!remote_seen2.lock().unwrap().contains(&"vm".to_owned()));
         assert_eq!(local_pins_res.merged.len(), 1);
@@ -5682,3 +5951,12 @@ mod pins_tests {
         assert_eq!(reading2.workers, Some(vec!["vm", "1070ti"]));
     }
 }
+
+#[cfg(test)]
+mod status_first_load_tests;
+
+#[cfg(test)]
+mod status_pin_stream_tests;
+
+#[cfg(test)]
+mod status_machine_stream_tests;

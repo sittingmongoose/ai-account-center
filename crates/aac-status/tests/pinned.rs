@@ -1563,3 +1563,23 @@ fn agent_report_19_notes_deadlines_waits_and_open_task_cards() {
     assert!(update["left"][0].get("needsYou").is_none());
     assert_eq!(update["blocked"]["waitingOnYou"], false);
 }
+
+#[test]
+fn saved_pins_name_their_true_age_and_unanswered_machines_say_so() {
+    let built = input(json!({
+        "machineProblems": [
+            { "machine": "vm", "code": "saved", "savedAtMs": NOW - 300_000 },
+            { "machine": "mac", "code": "not_read" }
+        ]
+    }));
+    let view = compose(&built);
+    assert_eq!(view.machine_problems.len(), 2);
+    assert_eq!(
+        view.machine_problems[0].text,
+        "Pinned threads on the VM: showing the saved list read 5 min ago."
+    );
+    assert_eq!(
+        view.machine_problems[1].text,
+        "Pinned threads unavailable on the Mac: it has not answered yet."
+    );
+}

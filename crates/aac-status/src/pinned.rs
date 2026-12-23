@@ -76,6 +76,8 @@ pub struct MachineProblemIn {
     pub code: String,
     #[serde(default)]
     pub not_shown: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -521,13 +523,24 @@ fn clock_text(epoch_ms: i64, offset_minutes: i64) -> String {
     format!("{hour}:{minute:02} {half}")
 }
 
-fn machine_problem_text(machine: &str, code: &str, not_shown: Option<u64>) -> String {
+fn machine_problem_text(
+    machine: &str,
+    code: &str,
+    not_shown: Option<u64>,
+    saved_at_ms: Option<i64>,
+    now_ms: i64,
+) -> String {
     let label = machine_label(machine);
     match (code, not_shown) {
         ("truncated", Some(more)) => format!(
             "Pinned threads on {label}: showing the first {}, and {more} more pinned threads not shown.",
             crate::pins::MAX_PINNED_ROWS
         ),
+        ("saved", _) => format!(
+            "Pinned threads on {label}: showing the saved list read {}.",
+            age_words(now_ms.saturating_sub(saved_at_ms.unwrap_or(now_ms)))
+        ),
+        ("not_read", _) => format!("Pinned threads unavailable on {label}: it has not answered yet."),
         ("did_not_answer", _) => format!("Pinned threads unavailable on {label}: it did not answer."),
         ("shape", _) => format!("Pinned threads unavailable on {label}: T3's state file changed shape."),
         ("missing", _) => format!("Pinned threads unavailable on {label}: T3's state file is missing."),
@@ -1603,7 +1616,13 @@ pub fn compose(input: &ComposeInput) -> ComposeOutput {
             .map(|problem| MachineProblemOut {
                 machine: problem.machine.clone(),
                 label: machine_label(&problem.machine),
-                text: machine_problem_text(&problem.machine, &problem.code, problem.not_shown),
+                text: machine_problem_text(
+                    &problem.machine,
+                    &problem.code,
+                    problem.not_shown,
+                    problem.saved_at_ms,
+                    input.now_ms,
+                ),
             })
             .collect(),
         status_problems: input
