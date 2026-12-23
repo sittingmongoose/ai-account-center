@@ -57,6 +57,18 @@ for (const [world, charts] of Object.entries(worlds)) for (const [position, glas
   });
 }
 
+const days = (total, state) => ({ ...exhibit('stack'), items: exhibit('stack').items.map(item => ({ ...item, state, stackTotal: total, label: `FRI, DEC ${11 + item.col}, 2026` })) });
+for (const [position, glass] of Object.entries({ ...phonePositions, ...windows })) {
+  test(`every date and total in the canyon is at least 9 points high on the ${position}`, t => {
+    proportionalInk(t);
+    const turns = glass[0].tabletop === undefined ? [0] : [0, -30, 30];
+    for (const [chart, chosen] of [[days('$1,245.38', 'partial'), 13], [days('$62.00', 'measured'), 0]]) {
+      const look = printed(t, chart, glass, chosen);
+      for (const turn of turns) assertReadable(look({ turn }), { least: 9, size: glass[1], top: glass[1].top, bottom: glass[1].bottom, where: `${chart.items[0].stackTotal}, turned ${turn}` });
+    }
+  });
+}
+
 const chosenLantern = ({ parent }) => parent.scale.x === Math.max(...parent.parent.children.filter(node => node.userData.motionId).map(node => node.scale.x));
 for (const [world, charts, whole] of [['farm', nearby], ['row of lanterns', [totals, sessions, resets, pair], chosenLantern]]) {
   test(`every line in the ${world} is at least 11 points high when the viewer steps closer on the half folded Duo`, t => {

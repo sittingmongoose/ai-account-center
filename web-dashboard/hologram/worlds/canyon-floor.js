@@ -809,8 +809,8 @@ function surveySupports(kit,row,rock,get,layout,ground,cap) {
       const hhw = hh*w, hhv = hh*v;
       const dz = -.3*hhv-dfw, limit = y-hhw;
       const surface = cap(px+sn*dz,pz+c*dz);
-      const base = min(ground(px,pz),surface,limit-b);
-      const foot = base-b, hc = min(surface+.3*scale,limit-.12*scale)-foot, f = odd ? -1 : 1;
+      const base = min(ground(px,pz),surface,limit-b), beside = [-.6,.6].map(end=>cap(px+sn*dz+c*end*hw,pz+c*dz-sn*end*hw));
+      const foot = base-b, hc = min(max(surface+.3*scale,...beside),limit-.12*scale)-foot, f = odd ? -1 : 1;
       supportMatrix(stoneMatrices,i,c,sn,px,pz,k,0,foot,dz,hw*.86*f,hc,(-.64*hhv+.68*scale)*f,1,0);
       let j = i*5;
       const top0 = y-.94*hhw+dfv, zOff0 = -.94*hhv-dfw, snZ0 = sn*zOff0, cZ0 = c*zOff0;
@@ -907,7 +907,8 @@ export function desert(kit,grain,mesas,radius,draw,site,row,sandGrain) {
       uniforms:{...rock.uniforms,survey:{value:new Float32Array(16)}},
     });
     floor ??= sandHeight(sand);
-    surveySupports(kit,row,supports,get,shadows.survey.value,floor,cap ?? caprock(cliffs,floor));
+    row.surface = cap ?? caprock(cliffs,floor);
+    surveySupports(kit,row,supports,get,shadows.survey.value,floor,row.surface);
   }
   const [ledge,distant] = separate(cliffs,(x,z)=>Math.abs(x)<60 && z>0 && z<55);
   decor(kit,'Painted cliffs',distant,rock);

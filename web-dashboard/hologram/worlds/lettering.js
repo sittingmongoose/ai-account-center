@@ -111,7 +111,9 @@ export function glassAt({ root, phase }, position, upright, crown = 0) {
   return seen;
 }
 
-export function legible(kit, position, letters) {
-  const glass = glassAt(kit, position);
-  return glass ? Math.max(1, glass.least / (glass.points * letters)) : 1;
+export function neededScale(kit, position, letters, upright) {
+  const glass = glassAt(kit, position, upright);
+  return glass ? glass.least / (glass.points * letters) : 0;
 }
+
+export const legible = (kit, position, letters) => Math.max(1, neededScale(kit, position, letters));

@@ -1,5 +1,6 @@
 import { prepareLayout } from './scene-view.js';
 import { surveyTurn } from '../choreography.js';
+import { lettersOf, neededScale, rowsOf, wrapped } from './lettering.js';
 import { selectionLayer } from '../selection.js';
 import { readingState, readingText } from '../guides.js';
 import * as THREE from 'three';
@@ -27,15 +28,30 @@ function grainMap() {
   return {grain:texture,draw};
 }
 
-const surveyDepth = -1.84;
+const surveyDepth = -1.84, clear = { oneLine:.93, twoLines:.96 };
+const board = { tall:4.18, low:2.18, letters:.799, fullLetters:.85, pin:2.52, largest:2 };
+const bank = { foot:13, slope:.32 };
 
-function plateScale(row,eye) {
+const splits = words => [...new Set(Array.from({length:Math.max(1,words.length-3)},(_,i)=>wrapped(words,words.length-i)))];
+
+export function surveyWords(label,reading,width) {
+  const height = reading ? board.tall : board.low;
+  const signs = splits(label).flatMap(name=>splits(reading).map(told=>{
+    const rows = [name,...told.split('\n')], secondary = rows.pop(), words = rows.join('\n');
+    const size = rowsOf(words)>1 ? board.fullLetters : board.letters;
+    const letters = lettersOf(words,width,height,size,'plate',secondary);
+    return { words, secondary, height, size, letters, worth:letters*.9**rowsOf(words) };
+  }));
+  return signs.reduce((best,sign)=>sign.worth>best.worth ? sign : best);
+}
+
+function plateScale(row,eye,most,free) {
   const {width,count,yaw,pitch,y,center,spacing,shift,paired,plates}=row;
   const s=Math.sin(yaw),c=Math.cos(yaw),w=Math.cos(pitch),v=Math.sin(pitch);
   const axis=eye.y-y;
   const bottom=paired ? 2.09 : 1.09;
   const step=spacing*(1-shift);
-  let scale=1;
+  let scale=most;
   for (let i=0;i<count;i++) {
     const p=plates[i];
     const dx=eye.x-(center+step*(i-(count-1)*.5)+row.across(i)),dz=eye.z-row.depth(i);
@@ -49,78 +65,104 @@ function plateScale(row,eye) {
       const x=Math.abs(p.x-q.x)*2/(width*(p.z+q.z));
       const above=q.pins ? bottom+2.52 : bottom;
       const h=p.y>q.y ? (p.y-q.y)/(bottom*p.z+above*q.z) : (q.y-p.y)/(top*p.z+bottom*q.z);
-      scale=Math.min(scale,.93*Math.max(x,h));
+      scale=Math.min(scale,free*Math.max(x,h));
     }
   }
   return scale;
 }
 
-function survey(kit, spacing, paired, count) {
-  const height=paired ? 4.18 : 2.18;
+function survey(kit, spacing, width, paired, count) {
+  const height=paired ? board.tall : board.low;
   const base=paired ? 1.91 : 1.02;
   const elevation = (folded,bypass) => base+(folded ? .48+5.68*bypass : 13.5*bypass);
-  const width=.862*spacing;
-  const row = {paired,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0};
+  const row = {paired,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0,letters:Infinity,pinned:false};
   row.plates=Array.from({length:count},()=>({x:0,y:0,z:0,pins:false}));
   row.swing=row.splay=0;
   row.across=i=>i%2 ? -row.splay : row.splay;
   row.depth=i=>row.z+(i%2 ? -row.swing : row.swing);
-  const reference=new THREE.Vector3();
+  const reference=new THREE.Vector3(),spot=new THREE.Vector3(),upright=new THREE.Vector3();
+  function sunk(size,air) {
+    const {yaw,center,shift,y,z}=row,c=Math.cos(yaw),s=Math.sin(yaw);
+    let deepest=0;
+    for (let i=0;i<count;i++) for (const across of [-.5,-.25,0,.25,.5]) for (const up of [-.5,0,.5]) {
+      const x=across*width*size, rise=up*height*size;
+      const px=center+(i-(count-1)*.5)*spacing*(1-shift)+row.across(i)+c*x+upright.x*rise, pz=row.depth(i)-s*x+upright.z*rise;
+      deepest=Math.max(deepest,row.surface(px,pz)+air-y-upright.y*rise);
+    }
+    return deepest;
+  }
   prepareLayout(kit,eye=>{
     const {folded,config,captions}=kit.phase;
-    const size=captions || 1;
+    const shown=captions || 1;
     const seat=folded && config?.tabletop && config.seat;
     if (seat) eye=kit.root.worldToLocal(reference.set(seat.x??0,seat.y,seat.z));
     const turn=kit.root.rotation.y;
     const extent=kit.phase.floorExtent;
-    if (row.turn===turn && row.folded===kit.phase.folded && row.extent===extent && row.size===size && row.eye.equals(eye)) return;
-    row.size=size;
+    const yaw=kit.phase.folded ? -turn : Math.atan2(eye.x,eye.z);
+    const bypass=surveyTurn(yaw);
+    let z=-14+26*THREE.MathUtils.smoothstep(Math.cos(yaw),-.33,.33);
+    let y=elevation(kit.phase.folded,bypass);
+    const pitch=kit.phase.folded ? -.98 : -.63;
+    const c=Math.cos(yaw), s=Math.sin(yaw);
+    const v=Math.sin(pitch), w=Math.cos(pitch);
+    upright.set(s*v,w,c*v);
+    const farther=end=>neededScale(kit,spot.set(end*(count-1)*spacing/2,y,z),row.letters,upright);
+    const needed=Math.min(board.largest,Math.max(farther(-1),farther(1)));
+    if (row.turn===turn && row.folded===kit.phase.folded && row.extent===extent && row.shown===shown && row.needed===needed && row.eye.equals(eye)) return;
+    row.shown=shown;
+    row.needed=needed;
     row.extent=extent;
     row.eye ??= new THREE.Vector3();
     row.eye.copy(eye);
     row.turn=turn;
     row.folded=kit.phase.folded;
     row.revision++;
-    const yaw=kit.phase.folded ? -turn : Math.atan2(eye.x,eye.z);
-    const bypass=surveyTurn(yaw);
-    let z=-14+26*THREE.MathUtils.smoothstep(Math.cos(yaw),-.33,.33);
-    const opening=count>1 ? Math.min(7,.8*width)*(1-THREE.MathUtils.smootherstep(Math.abs(Math.cos(yaw)),.28,.52)) : 0;
-    const y=elevation(kit.phase.folded,bypass);
-    const pitch=kit.phase.folded ? -.98 : -.63;
-    const c=Math.cos(yaw), s=Math.sin(yaw);
-    const swing=s*s*opening,splay=-s*c*opening;
-    const v=Math.sin(pitch), w=Math.cos(pitch);
+    const opening=count>1 ? Math.min(7,.8*width)*(1-THREE.MathUtils.smootherstep(Math.abs(c),.28,.52)) : 0;
+    const size=THREE.MathUtils.lerp(Math.max(1,needed),1,bypass);
     const cosine=Math.abs(eye.z)/Math.max(1,Math.hypot(eye.x,eye.z));
-    let shift=THREE.MathUtils.smoothstep(cosine,.67,.95)*(z-surveyDepth)/(eye.z-surveyDepth || 1);
+    const seated=THREE.MathUtils.smoothstep(cosine,.67,.95);
+    const drawnIn=forward=>seated*(forward-surveyDepth)/(eye.z-surveyDepth || 1);
+    const oneLine=clear.oneLine*Math.max(.1,Math.abs(c))*(1-drawnIn(z))*spacing/width;
+    const grown=(1-bypass)*THREE.MathUtils.smoothstep(needed/oneLine,.96,1);
+    const slope=(eye.y-y)/Math.max(1,s*eye.x+c*eye.z-c*z), fall=slope/Math.hypot(slope,1);
+    const apart=count>1 ? grown*(size*(height+(row.pinned ? board.pin : 0))/(clear.oneLine*fall)+Math.abs(s)*spacing) : 0;
+    const front=c<0 ? -1 : 1, foot=Math.max(bank.foot,front*z), rise=bank.slope*Math.max(0,front*(z+apart*c)-foot)/(1+bank.slope*front*c*w/v), nearer=apart/2-rise*w/v;
+    const swing=s*s*opening+front*c*apart/2, splay=front*s*apart/2-s*c*opening;
+    let shift=drawnIn(z+c*nearer);
     const sign=Math.sign(s);
     const ratio=kit.phase.folded ? .50 : .265;
     let center=eye.x*shift*(1-bypass)+sign*bypass*(41.2+(count-1)*spacing*ratio*.5);
     shift+=bypass*(1-ratio-shift);
     const offset=height*.5+1.46;
+    center+=(1-seated)*s*nearer;
+    z+=c*nearer;
+    y+=rise+(size-1)*w*height*.5;
     if (extent>0) {
-      const size=kit.root.scale.x;
-      const upper=kit.root.position.y/size;
-      const far=(extent-kit.root.position.z-.75)/size;
-      const near=(3.6/kit.phase.scale.value-kit.root.position.z)/size;
+      const scale=kit.root.scale.x;
+      const upper=kit.root.position.y/scale;
+      const far=(extent-kit.root.position.z-.75)/scale;
+      const near=(3.6/kit.phase.scale.value-kit.root.position.z)/scale;
       const depth=s*eye.x+c*eye.z;
       const pitchAt=d=>(depth-d)/(eye.y+upper);
-      const start=height*.5+2.52;
-      const end=-height*.5;
+      const start=size*(height*.5+board.pin);
+      const end=-size*height*.5;
       const from=near+pitchAt(near)*(y+upper+w*start)-v*start;
       const to=far+pitchAt(far)*(y+upper+w*end)-v*end;
       let edge=spacing*(count-1)*.5*(1-shift)*Math.abs(s);
-      if (edge*2>to-from && edge>.01) {
-        const fit=Math.max(.28,(to-from)/(edge*2));
+      if (edge*2>to-from-apart && edge>.01) {
+        const fit=Math.max(.28,(to-from-apart)/(edge*2));
         edge*=fit;
         shift=1-(1-shift)*fit;
       }
+      edge+=apart/2;
       const position=s*center+c*z;
       const slide=THREE.MathUtils.clamp(position,from+edge,to-edge)-position;
       center+=s*slide;
       z+=c*slide;
     }
     Object.assign(row,{yaw,pitch,z,y,shift,swing,splay,offset,center});
-    row.scale=size*plateScale(row,eye);
+    if (grown) row.y+=sunk(size,.4*grown);
+    row.scale=shown*plateScale(row,eye,size,THREE.MathUtils.lerp(clear.oneLine,clear.twoLines,grown));
   });
   return row;
 }
@@ -246,20 +288,19 @@ function enamel(plate,chosen,width,height) {
   plate.material.map = map;
 }
 
-function legend(kit, {items,secondary}, x, spacing, delay, row, column) {
+function stackName(exhibit, [first]) {
+  if (exhibit.id!=='daily') return first.label;
+  const [day, hour] = first.label.split(' · ');
+  const shortDate = day.replace(/^.*(?:WEEK OF |WEEKS FROM )/, '')
+    .replace(/^[A-Z]{3}, /, '').replace(/, [0-9]{4}$/, '');
+  return hour && first.end-first.at<=3600000 && !hour.includes(' TO ') ? hour : shortDate;
+}
+
+function legend(kit, {items,sign}, x, delay, row, column) {
   const chosen = items.some(item => item.id===kit.selected);
-  let label = items[0].label;
-  if (kit.exhibit.id==='daily') {
-    const [day, hour] = label.split(' · ');
-    const shortDate = day.replace(/^.*(?:WEEK OF |WEEKS FROM )/, '')
-      .replace(/^[A-Z]{3}, /, '').replace(/, [0-9]{4}$/, '');
-    label = hour && items[0].end-items[0].at<=3600000 && !hour.includes(' TO ')
-      ? hour : shortDate;
-  }
-  const width = spacing*.862;
-  const height = secondary ? 4.18 : 2.18;
-  const plate = kit.label(label,width,height,{
-    background:'#00000000',color:chosen ? '#462135' : '#ffe3c4',weight:694,size:.799,fit:true,
+  const {width} = row, {words,secondary,height,size} = sign;
+  const plate = kit.label(words,width,height,{
+    background:'#00000000',color:chosen ? '#462135' : '#ffe3c4',weight:694,size,fit:true,
     secondary, secondaryColor:chosen ? '#32172b' : readingState(...items) ? '#ffd486' : '#ffffff',
   });
   enamel(plate,chosen,width,height);
@@ -302,14 +343,17 @@ export function canyon(kit) {
     if (!grouped.has(key)) grouped.set(key,[]);
     grouped.get(key).push(item);
   }
-  const stacks = [...grouped.values()].map(items=>({items,secondary:readingText(items[0].stackTotal,...items)}));
-  const spacing = Math.min(16,72/stacks.length);
+  const spacing = Math.min(16,72/grouped.size), width = .862*spacing;
+  const stacks = [...grouped.values()].map(items=>({
+    items, sign:surveyWords(stackName(kit.exhibit,items),readingText(items[0].stackTotal,...items),width),
+  }));
   const radius = spacing*.46;
   const mesas = Array.from({length:9},()=>new THREE.Vector4(0,0,0,0));
   const pins = [];
   const site = new THREE.Vector3();
   const sites = new Map();
-  const row = survey(kit,spacing,stacks.some(stack=>stack.secondary),stacks.length);
+  const row = survey(kit,spacing,width,stacks.some(({sign})=>sign.secondary),stacks.length);
+  row.letters = Math.min(...stacks.map(({sign})=>sign.letters));
   const provider=id=>{row.provider=kit.exhibit.items.find(item=>item.id===id)?.row;};
   provider(kit.selected);
   kit.onSelection?.(provider);
@@ -324,7 +368,7 @@ export function canyon(kit) {
     let height = 0, total = 0;
     for (const [j,item] of items.entries()) {
       if (item.state==='unavailable' || item.value===0) {
-        row.plates[i].pins=true;
+        row.plates[i].pins=row.pinned=true;
         pins.push({item,anchor:x,column:i,x:x+(j-(items.length-1)/2)*2.37});
         continue;
       }
@@ -348,9 +392,9 @@ export function canyon(kit) {
         mesas[i].set(x,z,height*reveal,Math.min(1,reveal*6));
       });
     }
-    if (stack.secondary) row.tall|=1<<i;
+    if (stack.sign.secondary) row.tall|=1<<i;
     const contains = id=>items.some(item=>item.id===id);
-    selectionLayer(kit,part=>legend(part,stack,x,spacing,.15+delay,row,i),(id,old)=>contains(id)!==contains(old));
+    selectionLayer(kit,part=>legend(part,stack,x,.15+delay,row,i),(id,old)=>contains(id)!==contains(old));
   }
   markers(kit,pins,row);
   kit.animate(()=>{
