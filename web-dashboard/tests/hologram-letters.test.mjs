@@ -31,10 +31,16 @@ const resets = lantern('info-agenda', 'Upcoming resets and expiries', [
 ]);
 const pair = lantern('info-cache', 'Cache details', sessions[0].items.slice(0, 2).map(({ label, text }) => [label, text]));
 
+const interval = (id, at, series, text, value) => ({ id, at, end: at + 1, value, text, series, label: `Partial · Dec ${at + 10}, 10:41 PM to 11:41 PM`, state: 'partial' });
+const trend = { id: 'trend', kind: 'ribbon', unit: 'USD', max: 100, items: [...Array(12).keys()].flatMap(at => [
+  interval(`claude-${at}`, at, 'Claude · studio.main.box', '$1,245.38', 20 + 6 * at), interval(`codex-${at}`, at, 'Codex · north.office', '$98.31', 70 - 5 * at),
+]) };
+
 const worlds = {
   'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1]],
   farm: nearby,
   'row of lanterns': [totals, sessions, resets, pair],
+  Alps: [[trend, 0], [trend, 11], [trend, 22]],
 };
 
 for (const [world, charts] of Object.entries(worlds)) for (const [position, glass] of Object.entries({ ...phonePositions, ...windows })) {

@@ -294,7 +294,7 @@ test('The flat overview keeps the whole 42 second rescue circuit inside one stea
     [393, 852, 104, 748, -70, 180, 240, 0, 22.36],
     [393, 852, 83, 705, 0, 480, 280, 180, 13.71],
     [1280, 560, 86, 462, 70, 180, 240, 90, 13.88],
-    [790, 581, 110, 464, -70, 420, 240, -45, 10.83],
+    [790, 581, 110, 464, -70, 420, 240, -45, 12.98],
   ]) {
     Object.assign(size, { width, height, bufferWidth: width * 2, bufferHeight: height * 2, top, bottom });
     stage.resize();

@@ -5,6 +5,7 @@ import { artwork } from './artwork.js';
 import { layers } from './crossing.js';
 import { selectionLayer } from '../selection.js';
 import { readingText } from '../guides.js';
+import { legible, lettersOf } from './lettering.js';
 
 const summit = 1.67;
 const summitReach = Math.SQRT2*summit;
@@ -120,7 +121,8 @@ export function alpineLabel(exhibit, item, ink) {
 function caption(kit, point, ink) {
   const { item,x,y,z } = point;
   const spec = alpineLabel(kit.exhibit,item,ink);
-  const [,w,h] = spec;
+  const [text,w,h,{ size,secondary }] = spec;
+  const letters = lettersOf(text,w,h,size,'plate',secondary);
   const label = kit.label(...spec);
   const plate = new THREE.Mesh(new THREE.PlaneGeometry(w,h),artwork.night.nameplate(architecture,w/h));
   plate.name = 'Summit enamel';
@@ -198,12 +200,17 @@ function caption(kit, point, ink) {
     const pass=phase.passes?.[0];
     label.renderOrder = pass?.opening ? captionOrder.below : captionOrder.above;
     plate.renderOrder = label.renderOrder-1;
-    const magnify=phase.captionScale ?? 1;
-    label.scale.setScalar(magnify);
-    if (correct && pass?.opening) beforeIce();
-    else if (correct && !phase.folded && pass?.seat) atCrest(phase,pass,magnify);
-    else atSummit(phase,root,magnify,correct);
-    if (correct) layout(target);
+    let magnify=phase.captionScale ?? 1;
+    for (let round=0;round<3;round++) {
+      label.scale.setScalar(magnify);
+      if (correct && pass?.opening) beforeIce();
+      else if (correct && !phase.folded && pass?.seat) atCrest(phase,pass,magnify);
+      else atSummit(phase,root,magnify,correct);
+      if (correct) layout(target);
+      const missing=legible(kit,label.position,letters)/label.scale.x;
+      if (missing<=1) break;
+      magnify*=missing;
+    }
   }
   prepareLayout(kit,view => { eye.copy(view); orient(true); });
   return rise => {
