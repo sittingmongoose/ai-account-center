@@ -27,7 +27,7 @@ fn message(at: u64, key: u64, session: &str, input: u64) -> Value {
 }
 
 fn session(key: &str, input: u64, events: u64) -> Value {
-    json!({"sessionKey": key, "firstAt": iso(AT), "lastAt": iso(AT + 10), "parts": [
+    json!({"sessionKey": key, "first": iso(AT), "last": iso(AT + 10), "parts": [
         {"route": "", "modelRaw": "gpt-6", "inputTokens": input, "outputTokens": events,
          "cacheCreationTokens": 0, "cacheReadTokens": 0}]})
 }
