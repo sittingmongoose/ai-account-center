@@ -2,8 +2,7 @@ import { prepareLayout } from './scene-view.js';
 import { artwork } from './artwork.js';
 import * as THREE from 'three';
 import { fieldNoise } from './farm-light.js';
-import { legible, lettersOf, letterWidth, rowsOf, wrapped } from './lettering.js';
-import { towerNames } from './skyline.js';
+import { legible, lettersOf, letterWidth, rowsOf, signNames, wrapped } from './lettering.js';
 import { readingText } from '../guides.js';
 
 const alloys = [
@@ -146,13 +145,8 @@ const board = { width: 9.66, foot: 2.28, head: 2.25, margin: .12, trim: .1 };
 const title = { width: 9.3, rooms: [15,16,17,18,19,20], rows: 3 }, reading = { width: 7.9 }, single = 1.8;
 const rowsIn = (words, room) => words.flatMap(part => wrapped(part,room).split('\n'));
 
-function lettering({ items, label }, readings) {
-  const names = towerNames(items.map(i => i.label ? i : { ...i, label: '' }), label);
-  const headings = items.map((item,i) => {
-    const { name, window: limit } = item.owner || item.accountId && item.label?.includes(' · ')
-      ? names[i] : { name:item.label };
-    return { words: [name,limit].filter(Boolean), limited: !!limit };
-  });
+function lettering(exhibit, readings) {
+  const headings = signNames(exhibit).map(({ name, window: limit }) => ({ words: [name,limit].filter(Boolean), limited: !!limit }));
   const room = title.rooms.find(room => headings.every(({ words }) => rowsIn(words,room).length <= title.rows)) ?? title.rooms.at(-1);
   const row = title.width/(letterWidth*room*.85), readingRoom = Math.floor(reading.width/(letterWidth*.85*row));
   const heightOf = rows => rows>1 ? rows*row : single;

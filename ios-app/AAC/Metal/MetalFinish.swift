@@ -174,7 +174,7 @@ final class MetalFinish {
         let constants: any MTLBuffer
         var light = [[any MTLTexture]](repeating: [], count: 2)
         var haze = [[any MTLTexture]](repeating: [], count: 2)
-        var worn = [any MTLTexture]()
+        var worn = [any MTLTexture](), carved = [any MTLTexture]()
         var shared = [false, false]
 
         init(_ device: any MTLDevice) throws {
@@ -203,11 +203,15 @@ final class MetalFinish {
             table.setAddress(constants.gpuAddress + UInt64(place), index: 3)
         }
 
-        func fit(_ images: [any MTLTexture], residency: any MTLResidencySet) throws {
-            if worn.count != images.count || zip(worn, images).contains(where: { $0.width != $1.width || $0.height != $1.height }) {
-                worn = try images.map { try picture($0.width, $0.height, .rgb9e5Float) }
-            }
-            for texture in worn { residency.addAllocation(texture) }
+        func fit(_ images: [any MTLTexture], panes: [SIMD2<Int>], residency: any MTLResidencySet) throws {
+            worn = try fitted(worn, images.map { SIMD2($0.width, $0.height) }, .rgb9e5Float)
+            carved = try fitted(carved, panes.map { ($0 &+ 3) / 4 }, .rgba16Float)
+            for texture in worn + carved { residency.addAllocation(texture) }
+        }
+
+        private func fitted(_ kept: [any MTLTexture], _ sizes: [SIMD2<Int>], _ format: MTLPixelFormat) throws -> [any MTLTexture] {
+            if kept.map({ SIMD2($0.width, $0.height) }) == sizes { return kept }
+            return try sizes.map { try picture($0.x, $0.y, format) }
         }
 
         private func picture(_ width: Int, _ height: Int, _ format: MTLPixelFormat = .rgba16Float) throws -> any MTLTexture {
@@ -305,11 +309,15 @@ final class MetalFinish {
              seam: try filmPipeline(compiler, library, look, band: true), look: look)
     }
 
+    private enum Tailor: String, CaseIterable {
+        case picture = "finishDress", light = "finishDressLight", relief = "finishRelief"
+    }
+
     private final class Films: Sendable {
         private let compiler: any MTL4Compiler
         private let library: any MTLLibrary
         private let made = Mutex<[Look: Film]>([:])
-        private let tailored = Mutex<(any MTLComputePipelineState)?>(nil)
+        private let tailored = Mutex<[Tailor: any MTLComputePipelineState]>([:])
 
         init(_ compiler: any MTL4Compiler, _ library: any MTLLibrary) {
             self.compiler = compiler
@@ -323,12 +331,12 @@ final class MetalFinish {
             return film
         }
 
-        func dresser() throws -> any MTLComputePipelineState {
-            if let ready = tailored.withLock({ $0 }) { return ready }
+        func dresser(_ tailor: Tailor) throws -> any MTLComputePipelineState {
+            if let ready = tailored.withLock({ $0[tailor] }) { return ready }
             let descriptor = MTL4ComputePipelineDescriptor()
-            descriptor.computeFunctionDescriptor = MetalFinish.function(library, "finishDress")
+            descriptor.computeFunctionDescriptor = MetalFinish.function(library, tailor.rawValue)
             let dresser = try compiler.makeComputePipelineState(descriptor: descriptor, compilerTaskOptions: nil)
-            tailored.withLock { $0 = dresser }
+            tailored.withLock { $0[tailor] = dresser }
             return dresser
         }
     }
@@ -345,13 +353,39 @@ final class MetalFinish {
     func takeUnprepared() -> [@Sendable () throws -> Void] {
         guard !unprepared.isEmpty else { return [] }
         defer { unprepared = [] }
-        return [{ [films] in _ = try films.dresser() }] + unprepared.map { [films] look in { _ = try films.film(look) } }
+        let tailors: [@Sendable () throws -> Void] = Tailor.allCases.map { [films] tailor in { _ = try films.dresser(tailor) } }
+        return tailors + unprepared.map { [films] look in { _ = try films.film(look) } }
+    }
+
+    private func carve(_ encoder: any MTL4ComputeCommandEncoder, frame: Frame, depth: any MTLTexture, costumes: [Costume]) throws {
+        encoder.setComputePipelineState(try films.dresser(.relief))
+        frame.table.setTexture(depth.gpuResourceID, index: 1)
+        for (index, costume) in costumes.enumerated() {
+            let carved = frame.carved[index]
+            frame.bind(index)
+            frame.wear(costume, index)
+            frame.table.setTexture(carved.gpuResourceID, index: 2)
+            encoder.dispatchThreads(threadsPerGrid: MTLSize(width: carved.width, height: carved.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+        }
+    }
+
+    private func dressLight(_ encoder: any MTL4ComputeCommandEncoder, frame: Frame, costumes: [Costume]) throws {
+        encoder.barrier(afterEncoderStages: .dispatch, beforeEncoderStages: .dispatch, visibilityOptions: .device)
+        encoder.setComputePipelineState(try films.dresser(.light))
+        for (index, costume) in costumes.enumerated() {
+            let fine = frame.light[index][0]
+            frame.wear(costume, index)
+            frame.table.setTexture(fine.gpuResourceID, index: 2)
+            encoder.dispatchThreads(threadsPerGrid: MTLSize(width: fine.width, height: fine.height, depth: 1),
+                                    threadsPerThreadgroup: MTLSize(width: 16, height: 8, depth: 1))
+        }
     }
 
     private func dress(_ encoder: any MTL4ComputeCommandEncoder, frame: Frame, source: any MTLTexture, enhanced: [any MTLTexture]?,
                        depth: any MTLTexture, regions: [SIMD4<Int32>], costumes: [Costume], pyramid: Bool) throws {
         encoder.barrier(afterEncoderStages: .dispatch, beforeEncoderStages: .dispatch, visibilityOptions: .device)
-        encoder.setComputePipelineState(try films.dresser())
+        encoder.setComputePipelineState(try films.dresser(.picture))
         frame.table.setTexture(depth.gpuResourceID, index: 1)
         frame.table.setTexture(source.gpuResourceID, index: 3)
         for (index, region) in regions.enumerated() {
@@ -363,6 +397,7 @@ final class MetalFinish {
             for (slot, level) in [0, 3].enumerated() {
                 frame.table.setTexture((pyramid ? frame.light[index][level] : source).gpuResourceID, index: slot + 4)
             }
+            frame.table.setTexture(frame.carved[index].gpuResourceID, index: 6)
             encoder.dispatchThreads(threadsPerGrid: MTLSize(width: image.width, height: enhanced == nil ? Int(region.y) : image.height, depth: 1),
                                     threadsPerThreadgroup: MTLSize(width: 32, height: 16, depth: 1))
         }
@@ -585,7 +620,9 @@ final class MetalFinish {
             frame.constants.contents().storeBytes(of: params, toByteOffset: index * 256, as: Parameters.self)
         }
 
-        if costumes == nil { frame.worn = [] } else { try frame.fit(enhanced ?? [source], residency: residency) }
+        if costumes == nil { (frame.worn, frame.carved) = ([], []) } else {
+            try frame.fit(enhanced ?? [source], panes: regions.map { SIMD2(source.width, Int($0.y)) }, residency: residency)
+        }
         let shown = costumes == nil ? enhanced ?? [source] : frame.worn
         if pyramid || focus || costumes != nil {
             guard let encoder = commandBuffer.makeComputeCommandEncoder() else { throw Failure.encoding }
@@ -593,6 +630,7 @@ final class MetalFinish {
                 encoder.barrier(afterQueueStages: .all, beforeStages: .dispatch, visibilityOptions: .device)
             }
             encoder.setArgumentTable(frame.table)
+            if let costumes { try carve(encoder, frame: frame, depth: depth, costumes: costumes) }
             if cavity {
                 frame.table.setTexture(depth.gpuResourceID, index: 1)
                 frame.table.setTexture(source.gpuResourceID, index: 3)
@@ -644,6 +682,7 @@ final class MetalFinish {
                 if level == 0, let paneShadow {
                     try shade(encoder, frame: frame, slot: slot, depth: depth, paneShadow: paneShadow, residency: residency)
                 }
+                if level == 0, let costumes { try dressLight(encoder, frame: frame, costumes: costumes) }
             }
             if pyramid {
                 encoder.barrier(afterEncoderStages: .dispatch, beforeEncoderStages: .dispatch, visibilityOptions: .device)

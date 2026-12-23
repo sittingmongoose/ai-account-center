@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import * as THREE from 'three';
 import { assembly } from '../hologram/stage.js';
 import { recess } from '../hologram/recess.js';
@@ -112,6 +114,99 @@ for (const kind of worlds) {
   });
 }
 
+setFlagsFromString('--expose_gc');
+const collect=runInNewContext('gc');
+
+function pageWorld(t,chart,style) {
+  const clothes=looks.wardrobe();
+  const {stage,frame,presented}=foldedWorld(t,chart,0,style,{},undefined,label,
+    {surround:undefined,dress:clothes.dress,undress:clothes.putBack});
+  return {stage,model:()=>presented()[5].model,frame(spread=0) { frame(eye,0,134.06,0,eye,10,true,spread); }};
+}
+
+function partsOf({root,expanded}) {
+  const parts=new Set();
+  for (const top of [root,expanded]) top.traverse(node=>{
+    if (node!==root && node!==expanded) parts.add(node);
+    if (node.material) parts.add(node.material);
+    for (const {array,data} of [node.geometry?.index,...Object.values(node.geometry?.attributes ?? {}),node.instanceMatrix].filter(Boolean))
+      parts.add(array ?? data.array);
+  });
+  return parts;
+}
+
+function leftBehind() {
+  const old=[];
+  return {
+    during(model,change) {
+      const before=partsOf(model());
+      change();
+      const after=partsOf(model());
+      for (const part of before) if (!after.has(part)) old.push(new WeakRef(part));
+    },
+    async check() {
+      await new Promise(setImmediate);
+      collect();
+      const kept=old.map(ref=>ref.deref()).filter(Boolean), held={nodes:0,materials:0,megabytes:0};
+      for (const part of kept) {
+        if (part.isObject3D) held.nodes++;
+        else if (part.isMaterial) held.materials++;
+        else held.megabytes+=part.byteLength/2**20;
+      }
+      assert.ok(old.length>500,`${old.length} parts replaced`);
+      assert.deepEqual(held,{nodes:0,materials:0,megabytes:0});
+    },
+  };
+}
+
+for (const style of ['cinematic','sculpted','mechanical','holographic']) {
+  test('On the page '+style+' lets go of every scene that new readings replace',async t=>{
+    const chart=exhibit('ring'), {stage,frame,model}=pageWorld(t,chart,style), old=leftBehind();
+    frame();
+    for (let round=1;round<=6;round++) old.during(model,()=>{
+      const items=chart.items.map(item=>({...item,value:item.value+round}));
+      stage.set({...chart,items},items[0].id,style,true,'refresh');
+      frame();
+    });
+    await old.check();
+  });
+
+  test('On the page '+style+' lets go of every part that a selection replaces, and comes off without a trace',async t=>{
+    const chart=exhibit('stack'), worn=pageWorld(t,chart,style), plain=pageWorld(t,chart,'cinematic'), old=leftBehind();
+    for (const {frame} of [worn,plain]) frame(1);
+    const {root}=worn.model();
+    const select=({stage,frame},item,look)=>{
+      stage.set(chart,item.id,look,true,'selection');
+      frame(1);
+    };
+    for (let round=1;round<=30;round++) {
+      const item=chart.items[round%chart.items.length];
+      old.during(worn.model,()=>select(worn,item,style));
+      select(plain,item,'cinematic');
+    }
+    assert.equal(worn.model().root,root);
+    await old.check();
+    worn.stage.set(chart,chart.items[30%chart.items.length].id,'cinematic',true,'style');
+    do for (const {frame} of [worn,plain]) frame(1); while (worn.stage.changing);
+    const states=({model})=>[...skins(model()).values()].map(({version,...state})=>state);
+    assert.deepEqual(states(worn),states(plain));
+  });
+}
+
+test('A material thrown away while a look is on gets its own state back and can be worn again',t=>{
+  const model=staged(t,'deck'), before=skins(model), wardrobe=looks.wardrobe();
+  wardrobe.dress(model);
+  const worn=[...before].filter(([skin,{blending}])=>skin.blending!==blending);
+  assert.ok(worn.length>4,`${worn.length}`);
+  const own=()=>{ for (const [skin,state] of skins(model)) assert.deepEqual(state,before.get(skin),skin.name); };
+  for (const [skin] of worn) skin.dispose();
+  own();
+  wardrobe.dress(model);
+  for (const [skin,{blending}] of worn) assert.notEqual(skin.blending,blending,skin.name);
+  wardrobe.putBack();
+  own();
+});
+
 test('Frame, floor and grid around the scene take no part in a look',()=>{
   for (const {mesh,dispose} of [recess(),depthGrid()]) {
     looks.castRoles(mesh);
@@ -150,6 +245,8 @@ test('A pixel and its depth lead back to the place in the scene, on both rendere
 const metalOf=glsl=>glsl
   .replace(/\b(out|inout) (\w+) (\w+)/g,'thread $2 &$3')
   .replace(/sampler2D depths/g,'Depths depths')
+  .replace(/sampler2D scene/g,'depth2d<float> scene')
+  .replace(/sampler2D carved/g,'texture2d<half> carved')
   .replace(/Pane pane/g,'constant FinishPane &pane')
   .replace(/\bvec([234])\b/g,'float$1').replace(/\bivec([234])\b/g,'int$1').replace(/\bbvec([234])\b/g,'bool$1')
   .replace(/\binversesqrt\b/g,'rsqrt')

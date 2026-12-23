@@ -1,4 +1,5 @@
 import { cases } from '../../../../tests/spec/views/analytics/cases.json';
+import { readingText } from '../../../hologram/guides.js';
 import { open, prepare } from '../../../hologram/index.js';
 import { crowd, homeOf, quotaOf, twice } from '../../fixtures/account-crowd.mjs';
 
@@ -53,17 +54,21 @@ export async function openScene({ page = 'home', crowds = 1, safe = [0, 0, 0, 0]
     window.aacNativeHinge = hinge(fold);
     window.webkit = { messageHandlers: { aacHologram: { postMessage: message => sent.push(message) } } };
   }
-  const stage = { frame: () => true, set: idle, resize: idle, resolution: idle, resetTiming: idle, dispose: idle, changing: false };
+  const stage = { frame: () => true, set: idle, resize: idle, restart: idle, resolution: idle, resetTiming: idle, dispose: idle, changing: false };
   await prepare(async () => ({ soundscape: () => ({
     cue: idle, cancelGestures: idle, stop: idle, pause: idle, place: idle, focus: idle, frame: (clock, playing) => heard.push(playing),
   }) }), async () => ({ bindScenery: () => () => stage }), async () => ({}));
   const people = crowds > 1 ? twice(crowd) : crowd;
   const scene = open(page, idle);
-  scene.update(JSON.stringify(page === 'home' ? homeOf(people) : analytics(people)));
-  scene.health(JSON.stringify(page === 'home' ? { statusLead: 'Updated', statusStrong: 'just now', statusMore: 'cached readings' } : {}), page === 'home' ? '' : '{}', '{}');
+  const send = accounts => scene.update(JSON.stringify(page === 'home' ? homeOf(accounts) : analytics(accounts)));
+  send(people);
+  const health = fresh => scene.health(JSON.stringify(fresh), page === 'home' ? '' : '{}', '{}');
+  const online = () => health(page === 'home' ? { statusLead: 'Updated', statusStrong: 'just now', statusMore: 'cached readings' } : {});
+  online();
   await document.fonts.ready;
   scene.show();
-  const plan = () => JSON.parse(sent.findLast(message => message.operation === 'plan').payload);
+  const last = name => JSON.parse(sent.findLast(({ operation, payload }) => operation === name && payload)?.payload ?? 'null');
+  const plan = () => last('plan');
   const answer = detail => {
     const { generation } = sent.findLast(message => message.operation === 'open'), { version, epoch, replay } = plan();
     window.dispatchEvent(new CustomEvent('aac-metal', { detail: { generation, version, epoch, replay, ...detail } }));
@@ -83,7 +88,21 @@ export async function openScene({ page = 'home', crowds = 1, safe = [0, 0, 0, 0]
     answer({ presented: true });
   }
   return {
-    plan, heard, close: scene.dispose,
+    plan, heard, online, close: scene.dispose, empty: () => scene.update(''),
+    offline: () => health(page === 'home' ? { statusLead: 'Offline', statusStrong: '1m ago', statusMore: 'cached readings' }
+      : { shown: true, stale: true, updating: false, note: 'Offline · data from 1m ago' }),
+    ask: () => health(page === 'home' ? { statusLead: 'Refreshing', statusStrong: '27 accounts' }
+      : { shown: true, stale: true, updating: true, note: 'Updating · data from 1m ago' }),
+    sign() {
+      const { chart, selected } = last('set'), item = chart.items.find(({ id }) => id === selected);
+      return readingText(item.text, item);
+    },
+    view: () => ({ angle: last('control')?.angle ?? 0, side: JSON.parse(plan().layout).config.eyeX }),
+    renew({ more = 0, without = [] } = {}) {
+      send(people.filter(({ provider }) => !without.includes(provider)).map(account => ({
+        ...account, meters: account.meters.map(meter => ({ ...meter, used: meter.used + more })),
+      })));
+    },
     drawn: clock => answer({ audioClock: clock, playing: plan().live }),
     camera: () => sent.findLast(({ action }) => action === 'start' || action === 'stop').action,
     face: x => pose(true, x),
@@ -93,6 +112,23 @@ export async function openScene({ page = 'home', crowds = 1, safe = [0, 0, 0, 0]
       report({ error });
     },
   };
+}
+
+export function listen() {
+  const said = [], dialog = document.querySelector('.hx[open]');
+  new MutationObserver(changes => {
+    for (const el of new Set(changes.map(({ target }) => target.nodeType === Node.TEXT_NODE ? target.parentElement : target))) {
+      const region = el?.closest('[aria-live], [role=status]');
+      if (region && el.textContent.trim() && !region.closest('[inert]') && shown(region)) said.push(el.textContent.trim());
+    }
+  }).observe(dialog, { subtree: true, childList: true, characterData: true });
+  return said;
+}
+
+export function keyboard() {
+  const el = document.activeElement;
+  if (!document.querySelector('.hx[open]').contains(el) || !shown(el)) return 'nowhere';
+  return el.dataset.ui || el.dataset.open || el.getAttribute('aria-label') || (el.querySelector('span') ?? el).textContent.trim();
 }
 
 const shown = el => {

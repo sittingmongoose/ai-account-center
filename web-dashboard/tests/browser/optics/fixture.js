@@ -382,10 +382,12 @@ window.weatherPixels = (targets=[.439,.098,.290]) => {
 const query = window.matchMedia.bind(window);
 const range = Object.assign(new EventTarget(), { matches: true });
 window.matchMedia = type => type === '(dynamic-range: high)' ? range : query(type);
-const configure = GPUCanvasContext.prototype.configure;
-GPUCanvasContext.prototype.configure = function (options) {
-  return configure.call(this, { ...options, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
-};
+if (window.GPUCanvasContext) {
+  const configure = GPUCanvasContext.prototype.configure;
+  GPUCanvasContext.prototype.configure = function (options) {
+    return configure.call(this, { ...options, usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC });
+  };
+}
 
 function linear(code) {
   return code <= 0.04045 ? code / 12.92 : ((code + 0.055) / 1.055) ** 2.4;

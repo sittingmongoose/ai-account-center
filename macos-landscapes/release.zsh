@@ -31,17 +31,20 @@ for home in $homes; do
   if [[ -d $home && -z $installed ]]; then installed=("$home"); fi
 done
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/$program.XXXXXXXX")
-work=${work:A}
+work=$(mktemp -u "${${TMPDIR:-/tmp}:A}/$program.XXXXXXXX")
 image=$work/$name.dmg
 volume=$work/volume
-mounted=
-leftovers=("$work")
+slot=$applications/.${work:t}
+leftovers=("$work" "$slot")
 typeset -A replaced
 placed=
 proven=
+disk() {
+  perl -e 'setpgrp; exec @ARGV or die "$!\n"' diskutil "$@" < /dev/null > /dev/null
+}
 finish() {
   trap '' HUP INT TERM
+  set -e
   local home
   if [[ -n $proven ]]; then
     leftovers+=($replaced)
@@ -52,11 +55,12 @@ finish() {
     done
     if [[ -n $placed ]]; then print -u2 -r -- "$name was not installed. What was there before is back." || true; fi
   fi
-  if [[ -n $mounted ]]; then diskutil eject force "$volume" > /dev/null || true; fi
+  if [[ $(mount) == *" on $volume ("* ]]; then disk eject force "$volume" || true; fi
   rm -rf $leftovers
 }
 trap finish EXIT
-trap 'exit 130' HUP INT TERM
+trap 'set +e; exit 130' HUP INT TERM
+mkdir -m 700 "$work"
 
 checks=(Bundle)
 if [[ $step == install ]]; then checks+=(Start); fi
@@ -78,24 +82,21 @@ if [[ $step == release ]]; then
   zsh "$mac/build.zsh" "$work/build" $extra
   built=$work/build/$program.app
   "$work/Bundle" "$built" $installed
-  diskutil image create blank --format ASIF --size 1g --volumeName "$name" --fs APFS "$work/disk.asif" > /dev/null
-  diskutil image attach --nobrowse --mountPoint "$volume" "$work/disk.asif" > /dev/null
-  mounted=1
+  disk image create blank --format ASIF --size 1g --volumeName "$name" --fs APFS "$work/disk.asif"
+  disk image attach --nobrowse --mountPoint "$volume" "$work/disk.asif"
   ditto "$built" "$volume/$name.app"
   ln -s /Applications "$volume/Applications"
   python3 -B "$mac/disk_window.py" "$volume/.DS_Store" "$name.app"
   cp "$built/Contents/Resources/AppIcon.icns" "$volume/.VolumeIcon.icns"
   has_custom_icon=$(printf '%016x04%046x' 0 0)
   xattr -wx com.apple.FinderInfo "$has_custom_icon" "$volume"
-  diskutil eject force "$volume" > /dev/null
-  mounted=
-  diskutil image create from --format ULFO "$work/disk.asif" "$image" > /dev/null
+  disk eject force "$volume"
+  disk image create from --format ULFO "$work/disk.asif" "$image"
 else
   cp -c "$given" "$image"
 fi
 
-diskutil image attach --readOnly --nobrowse --mountPoint "$volume" "$image" > /dev/null
-mounted=1
+disk image attach --readOnly --nobrowse --mountPoint "$volume" "$image"
 new=$volume/$name.app
 if [[ ! -d $new || $(readlink "$volume/Applications") != /Applications ]]; then
   stop "The disk image does not hold $name and the Applications shortcut."
@@ -111,8 +112,7 @@ if [[ $step == release ]]; then
 fi
 
 "$work/Bundle" "$new" $installed
-slot=$(mktemp -d "$applications/.$program.XXXXXXXX")
-leftovers+=("$slot")
+mkdir -m 700 "$slot"
 ditto "$new" "$slot/$name.app"
 diff -r "$new" "$slot/$name.app"
 if pgrep -x "$program" > /dev/null; then stop "$name is open. Quit it, then install."; fi

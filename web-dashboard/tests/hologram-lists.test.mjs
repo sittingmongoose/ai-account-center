@@ -97,14 +97,15 @@ test('a reading says when it is cached, old or no longer refreshed, and stays qu
 });
 
 function shelf(chart, item) {
-  const ui = { list: new Part('div'), facets: new Part('div'), about: new Part('div', 60) }, chosen = [];
+  const ui = { list: new Part('div'), facets: new Part('div'), about: new Part('div', 60) }, chosen = [], details = new Part('button');
   ui.list.clientHeight = 300;
+  ui.about.append(details);
   const readings = readingList(ui, { tint: () => '#000', select: id => chosen.push(id) });
   readings.show(chart, item);
   readings.open();
   const seen = part => part.offsetTop >= ui.list.scrollTop && part.offsetTop + part.offsetHeight <= ui.list.scrollTop + ui.list.clientHeight;
   return {
-    ...ui, chosen, readings, seen,
+    ...ui, chosen, details, readings, seen,
     rows: () => ui.list.querySelectorAll('.hx-row'),
     current: () => ui.list.querySelectorAll('[aria-current=true]'),
     heading: provider => ui.list.children.find(part => part.tag === 'h3' && part.textContent === provider),
@@ -190,6 +191,60 @@ test('new numbers keep the place, the keyboard and the row in the list', t => {
   readings.show(latest, latest.items[at]);
   assert.equal(list.scrollTop, 0);
   assert.equal(seen(current()[0]), false);
+});
+
+const keyboardOn = part => assert.ok(part === document.activeElement, 'The keyboard is on ' + (document.activeElement?.textContent ?? 'nothing'));
+const without = (chart, provider) => ({ ...chart, items: chart.items.filter(item => item.provider !== provider) });
+const chosenIn = chart => chart.items.find(item => item.provider === 'Antigravity');
+
+test('Details keeps the keyboard through the same numbers and through new ones', t => {
+  pageStandIn(t);
+  const chart = labelled(charts(crowd), 'Weekly usage'), { details, readings } = shelf(chart, chosenIn(chart));
+  const newer = { ...chart, items: chart.items.map(item => ({ ...item, text: '99%' })) };
+  for (const next of [chart, newer, without(newer, 'Codex')]) {
+    details.focus();
+    readings.show(next, chosenIn(next));
+    keyboardOn(details);
+  }
+});
+
+test('the keyboard goes to the chosen reading when its own row has left, and stays outside when it was outside', t => {
+  pageStandIn(t);
+  const chart = labelled(charts(crowd), 'Weekly usage'), { heading, readings, current } = shelf(chart, chosenIn(chart));
+  heading('Codex').nextElementSibling.focus();
+  const fewer = without(chart, 'Codex');
+  readings.show(fewer, chosenIn(fewer));
+  keyboardOn(current()[0]);
+  const outside = new Part('button');
+  outside.focus();
+  readings.show(chart, chosenIn(chart));
+  keyboardOn(outside);
+});
+
+test('a provider button and a chart keep the keyboard by name when their row is made anew', t => {
+  pageStandIn(t);
+  const chart = labelled(charts(twice(crowd)), 'Weekly usage'), { facets, readings } = shelf(chart, chosenIn(chart));
+  const button = name => facets.children.find(part => part.textContent === name);
+  button('Muse Code').focus();
+  const fewer = without(chart, 'Codex');
+  readings.show(fewer, chosenIn(fewer));
+  keyboardOn(button('Muse Code'));
+  const ui = { chartList: new Part(), looks: new Part(), look: new Part() }, list = chartList(ui, () => {});
+  const all = charts(crowd), row = name => ui.chartList.children.find(part => part.textContent.startsWith(name));
+  list.show(all, all[0]);
+  row('Weekly usage').focus();
+  const less = all.map(chart => without(chart, 'Codex'));
+  list.show(less, less[0]);
+  keyboardOn(row('Weekly usage'));
+});
+
+test('another chart in an open list starts at its chosen reading', t => {
+  pageStandIn(t);
+  const all = charts(twice(crowd)), from = labelled(all, 'Weekly usage'), to = labelled(all, '5-hour usage');
+  const { list, readings, current, seen } = shelf(from, from.items[0]);
+  list.scrollTop = list.scrollHeight;
+  readings.show(to, to.items[0]);
+  assert.ok(seen(current()[0]));
 });
 
 test('the chart list reaches every chart, keeps the look in use and marks the chart on show', t => {

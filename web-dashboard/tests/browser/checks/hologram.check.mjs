@@ -130,8 +130,8 @@ async function settled(t, kind) {
     const dialog = document.querySelector('.hx[open]');
     const shown = [...dialog.querySelectorAll('.hx-top button, .hx-dock button, .hx-dock .hx-choice')].filter(el => el.checkVisibility());
     const running = dialog.dataset.tour === 'true' || dialog.dataset.expand === 'true';
-    return dialog.scrollWidth <= dialog.clientWidth
-      && [...names, running ? 'leave' : 'closeup'].every(name => shown.some(el => el.dataset.ui === name))
+    const offered = name => shown.some(el => el.dataset.ui === name);
+    return dialog.scrollWidth <= dialog.clientWidth && names.every(offered) && offered('leave') === running && offered('closeup') !== running
       && shown.every(el => {
         const box = el.getBoundingClientRect();
         return box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight + 1 && box.right <= innerWidth + 1;
@@ -164,7 +164,7 @@ export const tests = {
     await look(t, 'usage', 'Material, reading labels, contact shadows and separation of usage windows');
     const paperLines = () => t.page.locator('.hx-grid').evaluate(el => getComputedStyle(el).backgroundImage !== 'none');
     await t.equal('The grid is off at first', await chosen(t, 'grid'), 'off');
-    await t.equal('The paper lines of the page are drawn at first', await paperLines(), true);
+    await t.equal('The page draws no paper lines at first', await paperLines(), false);
     await press(t, 'replay');
     await t.moving(canvas);
     await settled(t, 'columns');
@@ -442,6 +442,30 @@ async function gesture(t, name, x = 0.5, y = 0.47, span, extra) {
   await t.page.evaluate(sample => window.handSample(sample), { gesture: name, x, y, span, ...extra });
 }
 
+function changedShare(before, after) {
+  let changed = 0;
+  for (let at = 0; at < before.data.length; at += 4) {
+    if ([0, 1, 2].some(channel => Math.abs(before.data[at + channel] - after.data[at + channel]) > 8)) changed += 4;
+  }
+  return changed / before.data.length;
+}
+
+async function stillWhileFollowed(t) {
+  const resolution = () => t.page.locator(canvas).evaluate(async picture => {
+    const size = picture.width + ' x ' + picture.height;
+    await new Promise(shown => requestAnimationFrame(() => requestAnimationFrame(shown)));
+    return size;
+  });
+  const steps = [await resolution()];
+  let share;
+  do {
+    const frames = await t.frames(canvas);
+    steps.push(await resolution());
+    share = steps.at(-1) === steps.at(-2) ? Math.max(...frames.slice(1).map((frame, i) => changedShare(frames[i], frame))) : undefined;
+  } while (share === undefined && steps.length < 16);
+  await t.check('The followed picture stands still at one resolution', share <= .0002, (share * 100).toFixed(3) + '% of its pixels changed; ' + steps.join(', '));
+}
+
 tests['Hologram direct manipulation, air tap, two-hand expansion, spin and native shutdown'] = async t => {
   await fixture(t, 'home', { theme: 'dark' });
   await handFixture(t);
@@ -487,7 +511,7 @@ tests['Hologram direct manipulation, air tap, two-hand expansion, spin and nativ
   await t.equal('Closing both hands restores the exhibit', await t.page.locator(field('expand')).getAttribute('aria-pressed'), 'false');
   await select(t, 'fx', 'off');
   await settled(t, 'skyline');
-  await t.still(canvas);
+  await stillWhileFollowed(t);
   const selected = await item();
   for (const x of [0.3,0.43,0.58]) {
     await gesture(t, 'point', x);

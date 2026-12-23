@@ -17,7 +17,7 @@ function plainLabel(text,w,h) {
   return mesh;
 }
 
-export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={},around=()=>{},label=plainLabel) {
+export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={},around=()=>{},label=plainLabel,view={}) {
   const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:104,bottom:748};
   let scene,passes,bounds,rig,presented;
   const stage=createWorld({
@@ -32,15 +32,16 @@ export function foldedWorld(t,chart,chosen=0,finish='cinematic',dimensions={},ar
       around(...asked);
     },
     draw(){},reflect(){},present(...asked){presented=asked;},dispose(){},
+    ...view,
   });
   until(t,stage,made=>made.dispose());
   stage.resize();
   stage.set(chart,chart.items[chosen].id,finish,true,'entry');
   const config={...defaults,mode:'duo',auto:true,tabletop:true,...dimensions};
-  function frame(eye,turn=0,opening=134.06,strip=0,seat=eye,clock=10,effects=true) {
+  function frame(eye,turn=0,opening=134.06,strip=0,seat=eye,clock=10,effects=true,spread=0) {
     const halfAngle=(180-opening)*Math.PI/360;
     Object.assign(config,{seat,stripMm:strip,angle:opening,bendRadius:3.1/halfAngle});
-    stage.frame(config,eye,1,clock,effects,16,{angle:turn*Math.PI/180});
+    stage.frame(config,eye,1,clock,effects,16,{angle:turn*Math.PI/180,spread});
     scene.updateMatrixWorld(true);
   }
   function display(point) {

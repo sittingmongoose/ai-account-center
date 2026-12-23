@@ -308,10 +308,14 @@ tests['a replacement script missing its MIME leaves Home usable after repair and
   }
   await t.equal('no faulty replacement can be activated', wronglyWaiting, false);
 
-  const retainedOffline = await offline(t, origin, home, offlineSignIn);
+  const retainedOffline = await t.app.offline(async () => {
+    const shown = await launch(t, origin, home, offlineSignIn);
+    await t.equal('the Home predicate rejects offline Sign in', await t.page.evaluate(renderedHome, home), false);
+    await t.app.leavePage(() => t.page.goto('about:blank'));
+    return shown;
+  });
   await t.check('the retained shell shows offline Sign in at the Home URL',
     retainedOffline.ready && retainedOffline.path === home, JSON.stringify(retainedOffline));
-  await t.equal('the Home predicate rejects offline Sign in', await t.page.evaluate(renderedHome, home), false);
   await t.equal('the old complete cache survived', JSON.stringify(retainedOffline.names), JSON.stringify([retained]));
 
   await t.goto('/__upgrade/ready');

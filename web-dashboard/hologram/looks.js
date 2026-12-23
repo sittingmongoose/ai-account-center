@@ -9,8 +9,22 @@ const weights = {
 export const lookOf = style => new THREE.Vector3(...weights[style] ?? weights.cinematic);
 export const dressed = look => look.x > 0 || look.y > 0 || look.z > 0;
 
-export const dressing = `
+export const glowing = `
   float greatest(vec3 v) { return max(v.x, max(v.y, v.z)); }
+  vec3 alloy(vec3 hue, float brass) {
+    float warm = brass * smoothstep(.35, 2.2, hue.x - hue.z), green = smoothstep(.1, .5, hue.y - .5 * (hue.x + hue.z));
+    vec3 metal = mix(vec3(.82, 1., 1.2), vec3(1.66, .92, .3), warm);
+    return mix(metal, vec3(.62, 1.12, .92), .85 * green * (1. - warm));
+  }
+  vec3 dressGlow(vec3 look, vec3 light) {
+    float glow = greatest(light);
+    vec3 shine = light / max(glow, 1e-5);
+    return (1. - look.x - look.y - look.z) * light + glow * (look.x * .4 * mix(vec3(1.07, 1., .88), shine, .25)
+      + look.y * .7 * alloy(shine * 2., 1.) + look.z * mix(vec3(.16, .85, 1.1), shine, .1));
+  }
+`;
+
+export const dressing = `${glowing}
   float least(vec3 v) { return min(v.x, min(v.y, v.z)); }
   float nearness(Pane pane, float depth) {
     float seen = min(depth, .999999), held = pane.frame[2].w * (1. - (1. - seen) / (1. - pane.recede)) + pane.frame[3].w;
@@ -28,14 +42,45 @@ export const dressing = `
     return row;
   }
   float gentler(float back, float on) { return abs(on) <= abs(back) ? on : back; }
-  float farSlope(sampler2D depths, Pane pane, ivec2 pixel, ivec2 over, ivec2 room, float here) {
-    return gentler(room.x < 6 ? 1e9 : here - nearAt(depths, pane, pixel - 6 * over),
-      room.y < 6 ? 1e9 : nearAt(depths, pane, pixel + 6 * over) - here) / 6.;
+  vec3 spotOf(Pane pane, vec2 at, float here) {
+    return (pane.frame * vec4(at, (here - pane.frame[3].w) / pane.frame[2].w, 1.)).xyz / here;
   }
   vec3 bearing(Pane pane, vec2 at, float here, vec2 slope, vec3 toward) {
     vec3 normal = pane.facing * vec3(slope, here - dot(slope, at));
     normal *= inversesqrt(max(dot(normal, normal), 1e-20));
     return dot(normal, toward) < 0. ? -normal : normal;
+  }
+  float leaning(sampler2D scene, Pane pane, ivec2 pixel, ivec2 over, ivec2 room, float here) {
+    vec2 last = vec2(here), sum = vec2(0.), held = vec2(1.);
+    float own = 0.;
+    for (int reach = 8; reach < 25; reach += 8) {
+      vec2 next = vec2(room.x < reach ? 1e9 : nearAt(scene, pane, pixel - reach * over), room.y < reach ? 1e9 : nearAt(scene, pane, pixel + reach * over));
+      vec2 slope = vec2(last.x - next.x, next.y - last.y) / 8.;
+      if (reach == 8) own = gentler(slope.x, slope.y);
+      held *= 1. - smoothstep(vec2(.8), vec2(2.), abs(slope - own) * pane.focal / here);
+      sum += vec2(dot(held, slope), held.x + held.y);
+      last = next;
+    }
+    return sum.x / sum.y;
+  }
+  vec4 relief(sampler2D scene, Pane pane, vec2 at, ivec4 rim) {
+    ivec2 pixel = ivec2(at), over = ivec2(int(pane.stride), 0), up = over.yx;
+    ivec4 room = ivec4(pixel - rim.xy, rim.zw - pixel) / over.x;
+    vec2 spotted = vec2(pixel) + .5;
+    float here = nearAt(scene, pane, pixel);
+    vec2 slope = vec2(leaning(scene, pane, pixel, over, room.xz, here), leaning(scene, pane, pixel, up, room.yw, here)) / pane.stride;
+    return vec4(bearing(pane, spotted, here, slope, normalize(pane.eye - spotOf(pane, spotted, here))), here);
+  }
+  float strayed(Pane pane, vec4 wide, float here) { return abs(wide.w - here) * pane.focal * pane.stride / (4. * here); }
+  vec4 wideAt(sampler2D carved, Pane pane, vec2 uv, float here) {
+    vec4 wide = blended(carved, uv);
+    if (strayed(pane, wide, here) < 2.) return wide;
+    ivec2 last = sizeOf(carved) - 1, low = ivec2(floor(uv * vec2(last + 1) - .5));
+    for (int k = 0; k < 4; k++) {
+      vec4 next = single(carved, clamp(low + ivec2(k & 1, k >> 1), ivec2(0), last));
+      if (strayed(pane, next, here) < strayed(pane, wide, here)) wide = next;
+    }
+    return wide;
   }
   vec3 turnsOf(vec4 row, float here) { return vec3(row.x + here - 2. * row.y, row.y + row.z - 2. * here, here + row.w - 2. * row.z); }
   float peak(vec3 turns) { return max(dot(max(turns, vec3(0.)), vec3(1.)), dot(max(-turns, vec3(0.)), vec3(1.))); }
@@ -70,19 +115,14 @@ export const dressing = `
   float chrome(float up) {
     return mix(.2 + .24 * smoothstep(-1., 0., up), mix(1.5, .5, smoothstep(.02, .7, up)), smoothstep(-.12, .14, up));
   }
-  vec3 alloy(vec3 hue, float brass) {
-    float warm = brass * smoothstep(.35, 2.2, hue.x - hue.z), green = smoothstep(.1, .5, hue.y - .5 * (hue.x + hue.z));
-    vec3 metal = mix(vec3(.82, 1., 1.2), vec3(1.66, .92, .3), warm);
-    return mix(metal, vec3(.62, 1.12, .92), .85 * green * (1. - warm));
-  }
   struct Shape { vec3 spot, normal, smoothed, toward; vec2 slope; float here, height, solid, form, ridge, bright, groove, dark; };
-  Shape shapeAt(sampler2D depths, Pane pane, vec2 at, ivec4 rim, float airy, float tidy) {
+  Shape shapeAt(sampler2D depths, sampler2D carved, Pane pane, vec2 at, vec2 uv, ivec4 rim, float airy, float tidy) {
     Shape shape;
     ivec2 pixel = ivec2(at);
     vec2 spotted = vec2(pixel) + .5;
     float here = nearAt(depths, pane, pixel), reach = 1. / here;
     shape.here = here;
-    shape.spot = (pane.frame * vec4(spotted, (here - pane.frame[3].w) / pane.frame[2].w, 1.)).xyz * reach;
+    shape.spot = spotOf(pane, spotted, here);
     shape.toward = normalize(pane.eye - shape.spot);
     shape.height = shape.spot.y - pane.ground;
     float away = length(shape.spot.xz), clear = here > nearness(pane, .999998) ? 1. - airy : 0.;
@@ -101,25 +141,25 @@ export const dressing = `
     vec4 row = rowAt(depths, pane, pixel, over, up, room.xz, here), column = rowAt(depths, pane, pixel, up, over, room.yw, here);
     shape.slope = vec2(gentler(here - row.y, row.z - here), gentler(here - column.y, column.z - here)) / pane.stride;
     shape.normal = bearing(pane, spotted, here, shape.slope, shape.toward);
-    vec2 farther = vec2(farSlope(depths, pane, pixel, over, room.xz, here), farSlope(depths, pane, pixel, up, room.yw, here)) / pane.stride;
-    vec3 wide = bearing(pane, spotted, here, farther, shape.toward), across = turnsOf(row, here), along = turnsOf(column, here);
+    vec3 across = turnsOf(row, here), along = turnsOf(column, here);
     float pit = max(min(row.y, row.z), min(column.y, column.z)) - here, filled = 1. - smoothstep(.4, 1.5, pit * reach * reach);
-    float broad = filled * smoothstep(.35, .85, dot(shape.normal, wide));
-    shape.smoothed = normalize(mix(.25 * shape.normal + shape.toward, shape.normal + 1.8 * wide, broad));
+    vec4 near = wideAt(carved, pane, uv, here);
+    vec3 wide = near.xyz;
+    float broad = filled * (1. - smoothstep(2., 8., strayed(pane, near, here))) * smoothstep(.35, .85, dot(shape.normal, wide));
+    shape.smoothed = normalize(mix(.25 * shape.normal + shape.toward, .4 * shape.normal + 1.8 * wide, broad));
     vec2 most = vec2(peak(across), peak(along));
     float litter = smoothstep(.55, .8, wide.y) * (1. - smoothstep(1.5, 3.4, max(most.x, most.y) * reach * reach));
     float drawn = max(0., 1.1 * shape.solid * mix(.22, 1., tidy) * mix(.4, 1., broad) * (1. - .92 * litter) - .1);
     if (drawn <= 0. || max(most.x, most.y) * pane.focal < .4 * here) return shape;
     vec2 aside = (fract(at) - .5) / pane.stride, runs = vec2(1.), amount = vec2(dot(abs(across), vec3(1.)), dot(abs(along), vec3(1.)));
-    if (amount.x > .5 * amount.y) {
-      vec2 slid = slide(depths, pane, pixel, over, up, room.yw, row, here);
-      aside.x -= slid.x;
-      runs.x = slid.y;
-    }
-    if (amount.y > .5 * amount.x) {
-      vec2 slid = slide(depths, pane, pixel, up, over, room.xz, column, here);
+    bool lying = amount.y > amount.x;
+    vec2 slid = slide(depths, pane, pixel, lying ? up : over, lying ? over : up, lying ? room.xz : room.yw, lying ? column : row, here);
+    if (lying) {
       aside.y -= slid.x;
       runs.y = slid.y;
+    } else {
+      aside.x -= slid.x;
+      runs.x = slid.y;
     }
     vec2 pull = amount * runs * runs;
     vec4 drawing = mix(stroke(along, aside.y), stroke(across, aside.x), pull.x / (pull.x + pull.y));
@@ -163,9 +203,9 @@ export const dressing = `
     }
     return (1. - pane.look.x - pane.look.y - pane.look.z) * direct + shown;
   }
-  vec3 dress(sampler2D depths, Pane pane, vec2 at, ivec4 rim, vec3 direct, float code, float tidy, float shade) {
+  vec3 dress(sampler2D depths, sampler2D carved, Pane pane, vec2 at, vec2 uv, ivec4 rim, vec3 direct, float code, float tidy, float shade) {
     float sign = 1. - smoothstep(.2, .7, code), chart = 1. - smoothstep(.86, .97, code), airy = smoothstep(1., 1.94, code);
-    return clothe(pane, shapeAt(depths, pane, at, rim, airy, tidy), direct, sign, chart, shade);
+    return clothe(pane, shapeAt(depths, carved, pane, at, uv, rim, airy, tidy), direct, sign, chart, shade);
   }
   vec3 dressVeil(Pane pane, vec3 veil) {
     Shape shape;
@@ -183,12 +223,6 @@ export const dressing = `
     shape.groove = 0.;
     shape.dark = 0.;
     return clothe(pane, shape, veil, 0., 0., 1.);
-  }
-  vec3 dressGlow(vec3 look, vec3 glare) {
-    float glow = greatest(glare);
-    vec3 shine = glare / max(glow, 1e-5);
-    return (1. - look.x - look.y - look.z) * glare + glow * (look.x * .4 * mix(vec3(1.07, 1., .88), shine, .25)
-      + look.y * .7 * alloy(shine * 2., 1.) + look.z * mix(vec3(.16, .85, 1.1), shine, .1));
   }
 `;
 
@@ -230,10 +264,12 @@ const codes = {
 
 export function wardrobe() {
   const worn = new Map();
-  function putBack() {
-    for (const [skin, state] of worn) Object.assign(skin, state);
-    worn.clear();
+  function takeOff(skin) {
+    skin.removeEventListener('dispose', thrownAway);
+    Object.assign(skin, worn.get(skin));
+    worn.delete(skin);
   }
+  function thrownAway({ target }) { takeOff(target); }
   function wear(node) {
     const { material: skin } = node;
     if (!skin || worn.has(skin)) return;
@@ -241,6 +277,7 @@ export function wardrobe() {
     if (!code) return;
     const { blending, blendSrc, blendDst, blendSrcAlpha, blendDstAlpha, blendAlpha } = skin;
     worn.set(skin, { blending, blendSrc, blendDst, blendSrcAlpha, blendDstAlpha, blendAlpha });
+    skin.addEventListener('dispose', thrownAway);
     Object.assign(skin, {
       blending: THREE.CustomBlending,
       blendSrc: role === 'chart' || skin.premultipliedAlpha ? THREE.OneFactor : THREE.SrcAlphaFactor,
@@ -249,7 +286,7 @@ export function wardrobe() {
     });
   }
   return {
-    putBack,
+    putBack() { for (const skin of worn.keys()) takeOff(skin); },
     dress({ root, expanded }) {
       root.traverseVisible(wear);
       expanded.traverseVisible(wear);

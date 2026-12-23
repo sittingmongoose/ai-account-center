@@ -4854,9 +4854,10 @@
     },
     {
       "file": "web-dashboard/tests/browser/optics/menus.check.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
     },
     {
       "file": "web-dashboard/tests/browser/optics/optics.check.mjs",

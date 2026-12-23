@@ -383,6 +383,27 @@ test('cached overage retains both flags only on over-limit readings', () => {
   assert.equal(validSpatial(spatial(measured), accounts), false);
 });
 
+test('an answer kept from before marks its readings as cached, never a forecast, a gap, a reset date or an explanation', () => {
+  const measured = quotaChart(), over = quotaChart({ value: 125, text: '125%', state: 'over' }), partial = chart('models', 'stack', 'USD', { state: 'partial' });
+  over.max = 125;
+  for (const [spot, state, cached] of [[measured, 'cached'], [over, 'over', true], [partial, 'partial']]) {
+    const view = { ...defaultView, spatial: spatial(spot) }, id = spot.id;
+    const [now] = byId(catalogue('analytics', view), id).items, [then] = byId(catalogue('analytics', view, true), id).items;
+    assert.deepEqual(then, { ...now, state, ...cached && { cached } });
+  }
+  const view = structuredClone(analytics.get('7d-open-compare'));
+  view.usage.cache.hasHit = false;
+  const now = catalogue('analytics', view), then = catalogue('analytics', view, true);
+  const same = ['info-agenda', 'info-included'], seen = new Set();
+  const told = ({ id, label, text, value, state, cached }) => ({ id, label, text, value, state, cached });
+  for (const [i, { id, items }] of now.entries()) for (const [j, item] of items.entries()) {
+    const reading = !same.includes(id) && (id !== 'info-scope' || item.label === 'Logs last read') && !['unavailable', 'projected'].includes(item.state);
+    assert.deepEqual(told(then[i].items[j]), told(reading ? { ...item, state: 'cached' } : item), `${id}: ${item.label}`);
+    seen.add(reading ? 'cached' : item.state ?? id);
+  }
+  assert.deepEqual([...seen].sort(), ['cached', 'info-agenda', 'info-included', 'info-scope', 'projected', 'unavailable']);
+});
+
 test('spatial rejects unknown properties, invalid measurements, dimensions and conflicting IDs', () => {
   const quota = quotaChart();
   const block = spatial(quota);
