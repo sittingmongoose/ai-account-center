@@ -698,9 +698,42 @@ jobs:
             native/aac-usage/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
+  mac-signin-tests:
+    if: >-
+      github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+    runs-on: macos-latest
+    name: mac-signin-tests
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Test the agent's sign-in sessions on the Mac
+        run: cargo test --locked -p aac-agent --lib signin_session --no-fail-fast
+
+      - name: Test cancelling a sign-in and the Antigravity driver on the Mac
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast
+
+      - name: Test the front door's sign-in jobs on the Mac
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks
+
   ci-gate:
     if: always()
-    needs: [validate, build, test, rust-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests, windows-store-tests, windows-native-tests]
+    needs: [validate, build, test, rust-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests, windows-store-tests, windows-native-tests, mac-signin-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'CI Gate (untrusted fork, not run)' || 'CI Gate' }}
@@ -722,6 +755,7 @@ jobs:
             windows-tests=${{ needs.windows-tests.result }}
             windows-store-tests=${{ needs.windows-store-tests.result }}
             windows-native-tests=${{ needs.windows-native-tests.result }}
+            mac-signin-tests=${{ needs.mac-signin-tests.result }}
         run: |
           echo "trusted=$TRUSTED $RESULTS"
           if [ "$TRUSTED" != "true" ]; then

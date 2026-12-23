@@ -83,8 +83,8 @@ A re-check is never `gh run rerun`, because a rerun makes the person rerunning t
 triggering actor. Keep the ref until both dispatched runs finish, and delete a
 `ci/` branch only after both runs finish.
 Trusted-PR checks and read-only token restrictions remain;
-build/unit jobs use GitHub-hosted Ubuntu runners, the Windows job uses
-`windows-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
+build/unit jobs use GitHub-hosted Ubuntu runners, the Windows jobs use
+`windows-latest`, the sign-in tests also run on `macos-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
 no workflow needs a self-hosted machine.
 Linux runs source/unit checks,
 while dashboard browser verification is scoped to Mac and Windows.

@@ -566,7 +566,9 @@ describe('push ci workflow policy', () => {
       /npm publish|semantic-release|gh release|docker\/build-push-action|action-gh-release/
     );
     for (const [name, job] of Object.entries(jobs)) {
-      expect(job['runs-on'], `${name} runner`).toMatch(/^(ubuntu|windows)-latest$/);
+      expect(job['runs-on'], `${name} runner`).toBe(
+        name === 'mac-signin-tests' ? 'macos-latest' : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
+      );
     }
   });
 
@@ -1240,6 +1242,17 @@ describe('push ci workflow coverage', () => {
       expect(gate.needs, `${name} in ci-gate needs`).toContain(name);
       expect(results, `${name} in ci-gate results`).toContain(`${name}=\${{ needs.${name}.result }}`);
     }
+  });
+
+  test('the sign-in tests run on a Mac and gate the result', () => {
+    const mac = jobs['mac-signin-tests'];
+    expect(mac['runs-on']).toBe('macos-latest');
+    expect(jobs['ci-gate'].needs).toContain('mac-signin-tests');
+    expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual([
+      'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
+      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
+      'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+    ]);
   });
 
   test('the Windows scanner and Store jobs pin their commands and shards', () => {
@@ -1926,7 +1939,7 @@ describe('land gate statuses', () => {
         );
       }
       expect(job.needs, `${gate.file}:${gate.jobKey} needs`).toEqual(
-        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests', 'windows-store-tests', 'windows-native-tests']
+        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests', 'windows-store-tests', 'windows-native-tests', 'mac-signin-tests']
       );
     }
     const docs = parsedWorkflow('docs-parity.yml');
