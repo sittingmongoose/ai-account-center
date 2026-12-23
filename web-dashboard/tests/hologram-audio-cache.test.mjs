@@ -49,11 +49,9 @@ test('a committed bank evicts the least recently used reel and the cache stays i
   assert.ok(cache.bytes > 0 && cache.bytes <= limit, `bytes ${cache.bytes} must stay at or below ${limit}`);
 });
 
-test('an aborted read restores the reels it evicted', async () => {
-  const reads = [];
+test('an aborted read loses the reels it evicted', async () => {
   const controller = new AbortController();
   const read = async (ctx, channel, kind) => {
-    reads.push(kind);
     if (kind === third) {
       controller.abort();
       return undefined;
@@ -64,68 +62,17 @@ test('an aborted read restores the reels it evicted', async () => {
   await cache.open('music', first, controller.signal, read);
   await cache.open('music', second, controller.signal, read);
   const before = cache.bytes;
-  assert.ok(before > 0);
-  const result = await cache.open('music', third, controller.signal, read);
-  assert.equal(result, undefined);
-  assert.equal(cache.bytes, before, 'an aborted read must leave the cache as it found it');
-});
-
-test('after an aborted read the next visit is still a cache hit', async () => {
-  const reads = [];
-  const controller = new AbortController();
-  const read = async (ctx, channel, kind) => {
-    reads.push(kind);
-    if (kind === third) {
-      controller.abort();
-      return undefined;
-    }
-    return recorded(kind);
-  };
-  const cache = decodedReels(context, budget());
-  const live = new AbortController().signal;
-  const kept = await cache.open('music', first, live, read);
-  await cache.open('music', second, controller.signal, read);
   await cache.open('music', third, controller.signal, read);
-  const before = reads.length;
-  const again = await cache.open('music', first, new AbortController().signal, read);
-  assert.equal(reads.length, before, 'the restored reel must not be decoded again');
-  assert.equal(again, kept);
+  assert.ok(cache.bytes < before);
 });
 
-test('with restore off an aborted read still loses the reels it evicted', async () => {
-  const controller = new AbortController();
-  const read = async (ctx, channel, kind) => {
-    if (kind === third) {
-      controller.abort();
-      return undefined;
-    }
-    return recorded(kind);
-  };
-  const cache = decodedReels(context, budget(), false);
-  await cache.open('music', first, controller.signal, read);
-  await cache.open('music', second, controller.signal, read);
-  const before = cache.bytes;
-  await cache.open('music', third, controller.signal, read);
-  assert.ok(cache.bytes < before, 'restore off keeps the original behaviour, which is what the switch turns back on');
-});
-
-test('a reel larger than the whole budget is returned uncached and the held reels survive', async () => {
-  const { read } = counter();
-  const smallest = kinds.reduce((least, kind) => recorded(kind).bytes < recorded(least).bytes ? kind : least);
-  const largest = kinds.reduce((most, kind) => recorded(kind).bytes > recorded(most).bytes ? kind : most);
-  const cache = decodedReels(context, recorded(smallest).bytes + 1024);
-  const signal = new AbortController().signal;
-  const held = await cache.open('music', smallest, signal, read);
-  assert.equal(cache.bytes, held.bytes);
-  const huge = await cache.open('music', largest, signal, read);
-  assert.ok(huge && huge.bytes > recorded(smallest).bytes);
-  assert.equal(cache.bytes, held.bytes, 'a reel that cannot be cached must not evict the ones that could');
-});
-
-test('an oversized playback through openBank preserves smaller cached music only with the trial enabled', async () => {
+test('an oversized playback through openBank empties the cache before it decodes and is not kept', async () => {
+  const allocated = [];
+  let cache;
   const decoder = {
     ...context,
     async decodeAudioData(reel) {
+      allocated.push(cache.bytes);
       const length = Math.round(reel.frames * this.sampleRate / rate);
       const data = new Float32Array(length);
       return {
@@ -134,22 +81,21 @@ test('an oversized playback through openBank preserves smaller cached music only
       };
     },
   };
-  const read = (ctx, channel, kind, signal, _, admit) => openBank(ctx, channel, kind, signal, async reel => reel, admit);
+  const read = (ctx, channel, kind, signal) => openBank(ctx, channel, kind, signal, async reel => reel);
   const smallest = kinds.reduce((least, kind) => recorded(kind).bytes < recorded(least).bytes ? kind : least);
   const largest = kinds.reduce((most, kind) => recorded(kind).bytes > recorded(most).bytes ? kind : most);
   const limit = recorded(smallest).bytes + 1024;
   const signal = new AbortController().signal;
-  for (const restore of [false, true]) {
-    const cache = decodedReels(decoder, limit, restore);
-    const held = await cache.open('music', smallest, signal, read);
-    assert.equal(cache.bytes, held.bytes);
-    const huge = await cache.open('music', largest, signal, read);
-    assert.ok(huge.bytes > limit);
-    assert.equal(cache.bytes, restore ? held.bytes : 0);
-    const again = await cache.open('music', smallest, signal, read);
-    assert.equal(again === held, restore);
-    assert.equal(cache.bytes, held.bytes);
-  }
+  cache = decodedReels(decoder, limit);
+  const held = await cache.open('music', smallest, signal, read);
+  assert.equal(cache.bytes, held.bytes);
+  const huge = await cache.open('music', largest, signal, read);
+  assert.ok(huge.bytes > limit);
+  assert.equal(cache.bytes, 0);
+  const again = await cache.open('music', smallest, signal, read);
+  assert.notEqual(again, held);
+  assert.equal(cache.bytes, held.bytes);
+  assert.deepEqual(allocated, [0, 0, 0]);
 });
 
 test('a failed read leaves the cache unchanged and reports no bank', async () => {
@@ -160,25 +106,6 @@ test('a failed read leaves the cache unchanged and reports no bank', async () =>
   const before = cache.bytes;
   await assert.rejects(() => cache.open('music', second, signal, fail), /offline/);
   assert.equal(cache.bytes, before);
-});
-
-test('an oversized playback cannot keep other banks beyond the 180 MiB decode boundary', async () => {
-  const small = kinds.reduce((a, b) => recorded(a).bytes < recorded(b).bytes ? a : b);
-  const large = kinds.reduce((a, b) => recorded(a).bytes > recorded(b).bytes ? a : b);
-  const decoder = { sampleRate: 120000 };
-  const size = kind => Math.ceil((reels.music[kind].frames / rate + .08) * decoder.sampleRate) * reels.music[kind].channels * 4;
-  const cache = decodedReels(decoder, size(small), true);
-  assert.ok(size(large) > size(small) && size(large) < 180 * MiB && size(small) + size(large) > 180 * MiB);
-  const read = async (_, channel, kind, signal, fetch, admit) => {
-    assert.equal(await admit(), true);
-    assert.ok(cache.bytes + size(kind) <= 180 * MiB);
-    return { bytes: size(kind) };
-  };
-  const held = await cache.open('music', small, active, read);
-  assert.equal(cache.bytes, held.bytes);
-  assert.ok(await cache.open('music', large, active, read));
-  assert.equal(cache.bytes, 0);
-  assert.notEqual(await cache.open('music', small, active, read), held);
 });
 
 const realContext = { sampleRate: rate };
@@ -223,7 +150,7 @@ for (const cancelled of [true, false]) {
 
 for (const channel of ['music', 'ambience']) {
   test('an abort after clearing ' + channel + ' only preserves uncleared banks', async () => {
-    const cache = decodedReels(realContext, 50 * MiB);
+    const cache = decodedReels(realContext, 180 * MiB);
     const ring = await cache.open('music', 'ring', active, readBank);
     const controller = new AbortController();
     const fetch = Promise.withResolvers();
@@ -236,22 +163,9 @@ for (const channel of ['music', 'ambience']) {
   });
 }
 
-test('clearing a channel while a successful read is pending invalidates its commit', async () => {
-  const cache = decodedReels(realContext, 50 * MiB);
-  const fetch = Promise.withResolvers();
-  const flight = cache.open('music', 'beams', active, () => fetch.promise);
-  cache.clear('music');
-  fetch.resolve(await readBank(null, 'music', 'beams'));
-  assert.equal(await flight, undefined);
-  assert.equal(cache.bytes, 0);
-  assert.ok(await cache.open('music', 'beams', active, readBank));
-  assert.ok(cache.bytes > 0);
-});
-
 for (const rejects of [true, false]) {
-  test('a fetch abort ' + (rejects ? 'rejecting' : 'resolving') + ' under eviction pressure preserves the cache', async t => {
+  test('a fetch abort ' + (rejects ? 'rejecting' : 'resolving') + ' gives its reserved room back', async t => {
     const cache = decodedReels(realContext, 50 * MiB);
-    const ring = await cache.open('music', 'ring', active, readBank);
     const controller = new AbortController();
     const fetch = Promise.withResolvers();
     t.mock.method(globalThis, 'fetch', (_, { signal }) => {
@@ -266,21 +180,20 @@ for (const rejects of [true, false]) {
       fetch.resolve();
       assert.equal(await flight, undefined);
     }
+    const ring = await cache.open('music', 'ring', active, readBank);
     assert.equal(cache.bytes, ring.bytes);
     assert.equal(await cache.open('music', 'ring', active, assert.fail), ring);
   });
 }
 
-test('starting a decode releases enough cached PCM before the decoder allocates', async () => {
+test('starting a read releases enough cached PCM before the decoder allocates', async () => {
   const cap = 180 * MiB;
   const cache = decodedReels(realContext, cap);
   for (const place of ['ring', 'skyline', 'heat', 'columns']) await cache.open('music', place, active, readBank);
   const bytesBefore = cache.bytes;
   const entered = Promise.withResolvers();
   const done = Promise.withResolvers();
-  const flight = cache.open('music', 'deck', active, async (ctx, channel, kind, _, fetch, admit) => {
-    assert.equal(cache.bytes, bytesBefore);
-    assert.equal(await admit(), true);
+  const flight = cache.open('music', 'deck', active, async (ctx, channel, kind) => {
     const bank = await readBank(ctx, channel, kind);
     entered.resolve(bank.bytes);
     await done.promise;
@@ -293,45 +206,8 @@ test('starting a decode releases enough cached PCM before the decoder allocates'
   assert.ok(await flight);
 });
 
-for (const cancels of [true, false]) {
-  test('decode waiting for another reservation ' + (cancels ? 'can abort without allocating' : 'starts when the budget is released'), async () => {
-    const cache = decodedReels(realContext, 50 * MiB);
-    const firstStarted = Promise.withResolvers();
-    const firstDone = Promise.withResolvers();
-    const first = cache.open('music', 'ring', active, async (ctx, channel, kind, _, fetch, admit) => {
-      assert.equal(await admit(), true);
-      firstStarted.resolve();
-      await firstDone.promise;
-      return readBank(ctx, channel, kind);
-    });
-    await Promise.race([firstStarted.promise, first]);
-    const controller = new AbortController();
-    const secondWaiting = Promise.withResolvers();
-    let didRead = false;
-    const second = cache.open('ambience', 'ribbon', controller.signal, async (ctx, channel, kind, _, fetch, admit) => {
-      const admission = admit();
-      assert.ok(admission instanceof Promise);
-      secondWaiting.resolve();
-      if (!(await admission)) return;
-      didRead = true;
-      return readBank(ctx, channel, kind);
-    });
-    await Promise.race([secondWaiting.promise, second]);
-    assert.equal(didRead, false);
-    if (cancels) {
-      controller.abort();
-      assert.equal(await second, undefined);
-    }
-    firstDone.resolve();
-    await first;
-    await second;
-    assert.equal(didRead, !cancels);
-    assert.ok(cache.bytes <= 50 * MiB);
-  });
-}
-
-test('with restore off a direct clear preserves the legacy in-flight commit without an abort', async () => {
-  const cache = decodedReels(realContext, 50 * MiB, false);
+test('a direct clear without an abort lets the read in flight still commit', async () => {
+  const cache = decodedReels(realContext, 50 * MiB);
   const fetch = Promise.withResolvers();
   const flight = cache.open('music', 'beams', active, () => fetch.promise);
   cache.clear('music');

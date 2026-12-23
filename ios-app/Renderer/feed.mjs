@@ -12,7 +12,7 @@ const TYPE_CODE = { float: 0, int: 1, vec2: 2, vec3: 3, vec4: 4, mat3: 5, mat4: 
 const SLOT_WORDS = { float: 1, int: 1, vec2: 2, vec3: 3, vec4: 4, mat3: 9, mat4: 16 };
 const CONTEXT = {
   projectionMatrix: 1, viewMatrix: 2, modelMatrix: 3, modelViewMatrix: 4,
-  normalMatrix: 5, cameraPosition: 6, aacProjectionOffset: 7, aacViewportHeight: 8, aacPaneSize: 11,
+  normalMatrix: 5, cameraPosition: 6, aacProjectionOffset: 7, aacViewportHeight: 8,
 };
 const RESOLVER_CONTEXT = {
   ...CONTEXT, atlasTransform: 9, atlasLimits: 10,

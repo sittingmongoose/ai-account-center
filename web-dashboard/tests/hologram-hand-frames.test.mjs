@@ -64,38 +64,24 @@ test(`ios-app FaceTracker reports a hand sample, the phone's Vision inference co
 test('ios-app HandVision resets the live search only when the live search fails, never when a replay fails', () => {
   const source = readFileSync(new URL('../../ios-app/AAC/HandVision.swift', import.meta.url), 'utf8');
   const observe = source.slice(source.indexOf('    func observe('), source.indexOf('    func inspect('));
-  const inspect = source.slice(source.indexOf('    func inspect('), source.indexOf('    private func resetState('));
+  const inspect = source.slice(source.indexOf('    func inspect('), source.indexOf('    private func track('));
   assert.ok(observe.length > 0 && inspect.length > 0);
-  assert.equal(observe.split('try track(').length, 4);
+  assert.equal(observe.split('try track(').length, 2);
   assert.equal(observe.split('perform(').length, 1);
   assert.equal(inspect.split('try perform(').length, 2);
   assert.equal(inspect.split('track(').length, 1);
   const tracking = source.slice(source.indexOf('    private func track('), source.indexOf('    private func perform('));
-  assert.ok(tracking.includes('return try perform(input, orientation: orientation)') && tracking.includes('resetState()'));
+  assert.ok(tracking.includes('return try perform(input, orientation: orientation)') && tracking.includes('searcher.invalidate()'));
 });
 
-test('ios-app HandVision makes one Core Image context per capture session and hands it to Vision only while the lab switch is on', () => {
+test('ios-app HandVision asks Vision in one place, reached by searches and replays alike', () => {
   const source = readFileSync(new URL('../../ios-app/AAC/HandVision.swift', import.meta.url), 'utf8');
-  const init = source.slice(source.indexOf('    private let request: VNDetectHumanHandPoseRequest'), source.indexOf('    func observe('));
-  assert.ok(init.length > 0);
-  for (const tap of [
-    '        let routeChoice = ProcessInfo.processInfo.environment["LANDSCAPE_ROUTE"] ?? "default"',
-    '        let sharedContext = LandscapeK5.launch.enabled("VISIONCTX")',
-    '        request = detect',
-    '        context = sharedContext ? CIContext() : nil',
-    '        route = selected + (context == nil ? "" : ".ctx")'
-  ]) assert.equal(init.split(tap).length, 2, tap);
-  assert.equal(source.split('LandscapeK5.launch.enabled("VISIONCTX")').length, 2);
-  assert.equal(source.split('CIContext').length, 3);
+  assert.equal(source.split('VNImageRequestHandler(').length, 2);
   assert.ok(source.includes('        detect.maximumHandCount = 2\n'));
   const perform = source.slice(source.indexOf('    private func perform('), source.indexOf('    private func extract('));
   assert.equal(perform, [
     '    private func perform(_ input: CIImage, orientation: CGImagePropertyOrientation) throws -> [VNHumanHandPoseObservation] {',
-    '        if let context {',
-    '            try VNImageRequestHandler(ciImage: input, orientation: orientation, options: [.ciContext: context]).perform([request])',
-    '        } else {',
-    '            try VNImageRequestHandler(ciImage: input, orientation: orientation).perform([request])',
-    '        }',
+    '        try VNImageRequestHandler(ciImage: input, orientation: orientation).perform([request])',
     '        let observations = request.results ?? []',
     '        try audit?(observations)',
     '        return observations',
@@ -103,15 +89,8 @@ test('ios-app HandVision makes one Core Image context per capture session and ha
     '',
     ''
   ].join('\n'));
-});
-
-test(`ios-app HandVision's switch-off path is the shipped handler call, reached by searches and replays alike`, () => {
-  const source = readFileSync(new URL('../../ios-app/AAC/HandVision.swift', import.meta.url), 'utf8');
-  assert.equal(source.split('VNImageRequestHandler(ciImage: input, orientation: orientation)').length, 2);
-  assert.equal(source.split('VNImageRequestHandler(').length, 3);
-  assert.equal(source.split('context').length, 6);
   const tracking = source.slice(source.indexOf('    private func track('), source.indexOf('    private func perform('));
   assert.ok(tracking.includes('return try perform(input, orientation: orientation)'));
-  const inspect = source.slice(source.indexOf('    func inspect('), source.indexOf('    private func resetState('));
+  const inspect = source.slice(source.indexOf('    func inspect('), source.indexOf('    private func track('));
   assert.equal(inspect.split('try perform(').length, 2);
 });

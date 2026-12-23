@@ -143,7 +143,7 @@ enum HandShape: Sendable {
 
 struct HandObservation: Sendable {
     enum Acquisition: Sendable {
-        case full, gated, cropped, recovered
+        case full, gated
     }
 
     let image: FrontImage

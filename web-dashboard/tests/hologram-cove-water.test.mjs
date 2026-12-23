@@ -66,6 +66,17 @@ test('Cove keeps Metal mirror orientation and filters light and reef textures ac
   assert.match(sand,/textureGrad\(caustic,lens,lensX,lensY\)/);
 });
 
+test('Cove takes the gradients of its sky and its reef before the branches that use them',()=>{
+  const {fragmentShader:sea}=pool().water.material;
+  assert.match(sea,/oX=dFdx\(outside\.xy\),oY=dFdy\(outside\.xy\);[\s\S]+if\(openSky>\.5\) return vec4\(at,1\.\);/);
+  assert.match(sea,/reefX=dFdx\(reefUV\),reefY=dFdy\(reefUV\);\s+if\(p\.y>24\.\)\{\s+vec4 rf=textureGrad\(shoals,reefUV,reefX,reefY\);/);
+  const gate=sea.indexOf('if(horizonLine<1.)');
+  for(const term of ['swell(p*vec2(.013,.027)+drift.zw)','dFdx(vec3(bearings','vec3 rim=prism(p+g*1.48);']) {
+    const at=sea.indexOf(term);
+    assert.ok(at>=0&&at<gate,term);
+  }
+});
+
 test('surface and bed share one shelf, clock and projection within the water budget',()=>{
   const {root,light,maps,bed,water}=pool();
   assert.equal(root.children.length,2);
@@ -152,14 +163,9 @@ test('Folded sea shades the full horizon and keeps depth for the hidden floor un
   assert.match(sea,/if\(openSky>\.5\) return vec4\(at,1\.\)/);
   assert.ok(sea.indexOf('at=atmosphereAt(')<sea.indexOf('if(openSky'));
   assert.doesNotMatch(sand,/discard/);
-  if(bed.geometry.hasAttribute('foldedBounds')) {
-    assert.match(floor,/foldedBounds.w>=-78\./);
-    assert.match(floor,/buriedFloor=opaqueBed\(eye\);/);
-    assert.match(sand,/if\(buriedFloor>\.5\) \{/);
-  } else {
-    assert.match(floor,/localPlace\.z< -78\./);
-    assert.match(floor,/reach>\(span\+opaqueBand\)\*\(floorDepth\+crest\)/);
-  }
+  assert.match(sand,/if\(buriedFloor>\.5\) \{/);
+  assert.match(floor,/localPlace\.z< -78\./);
+  assert.match(floor,/reach>\(span\+opaqueBand\)\*\(floorDepth\+crest\)/);
   let opaque=0,buried=0;
   const extent=Math.max(...Array.from({length:shelf.count},(_,i)=>Math.abs(shelf.getX(i))));
   for(let i=0;i<index.count;i+=3){

@@ -15,7 +15,7 @@ export function bindScenery(resources) {
       ![raptorShadow, heroRippleCalls, tower?.vertex, hour?.vertex, hour?.fragment, alps.snowRoof, alps.sunriseDirection, alps.grain, alps.ridgeRise, coast?.seaDistance, elevator?.vertexShader, elevator?.fragmentShader, station.fittings, interiors, finishes, hotel.marinaVertex, hotel.marinaFragment, waterfront.cityVertex, waterfront.cityFragment,
         waterfront.dawn, waterfront.channelMotion, waterfront.channelFinish, waterfront.rollingLight, waterfront.gardens, waterfront.gardenFinish, night.recession, night.network, night.stormSky, breakersSky, evening, fish.swim, fish.scales,
         seawall?.stoneVertex, seawall?.stoneFragment, seawall?.surfVertex, seawall?.surfFragment, seawall?.sprayVertex, seawall?.sprayFragment,
-        ...[lagoon.shallows,lagoon.buriedShallows,alps.ice,coast?.ocean,coast?.beacon,coast?.headland,surf?.wave,surf?.sheet,surf?.mist,surf?.drop,reef?.cliff,reef?.canopy,reef?.surge].flatMap(shader=>[shader?.vertexShader,shader?.fragmentShader])]
+        ...[lagoon.shallows,alps.ice,coast?.ocean,coast?.beacon,coast?.headland,surf?.wave,surf?.sheet,surf?.mist,surf?.drop,reef?.cliff,reef?.canopy,reef?.surge].flatMap(shader=>[shader?.vertexShader,shader?.fragmentShader])]
         .every(value => typeof value === 'string' && value.length)) throw new Error('Incomplete landscape artwork.');
   return resources.installArtwork(resources);
 }

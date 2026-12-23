@@ -326,12 +326,7 @@ final class FaceTracker: NSObject, @preconcurrency ARSessionDelegate {
             }
             let finished = CACurrentMediaTime()
             if collect {
-                switch observation?.acquisition {
-                case .gated: self?.diagnostics["handGated", default: 0] += 1
-                case .cropped: self?.diagnostics["handCropped", default: 0] += 1
-                case .recovered: self?.diagnostics["handRecovered", default: 0] += 1
-                case .full, nil: break
-                }
+                if observation?.acquisition == .gated { self?.diagnostics["handGated", default: 0] += 1 }
                 switch observation?.continuation {
                 case .point: self?.diagnostics["partialPoint",default:0] += 1
                 case .sweep: self?.diagnostics["partialPalm",default:0] += 1

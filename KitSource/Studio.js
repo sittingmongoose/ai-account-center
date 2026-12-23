@@ -75,9 +75,9 @@ function describe(context) {
   for (const key of ['baseLatency','outputLatency']) if (Number.isFinite(context[key])) info[key]=context[key];
   return info;
 }
-async function observeBank(context, key, kind, signal, read, admit) {
+async function observeBank(context, key, kind, signal, read) {
   const before = performance.now();
-  const bank = await openBank(context, key, kind, signal, read, admit);
+  const bank = await openBank(context, key, kind, signal, read);
   if (bank && !signal.aborted) notify({webSound:{...describe(context), key, kind, readMS:performance.now()-before, bytes:bank.bytes, limit:trial.limit}});
   return bank;
 }
@@ -98,7 +98,7 @@ window.duoTiming=()=>{
   }
   return info;
 };
-const web=soundscape({ui,toggle},()=>active,report,observeBank,createContext,trial.limit,trial.cache===true);
+const web=soundscape({ui,toggle},()=>active,report,observeBank,createContext,trial.limit);
 sound=web;
 const webClick=ui.sound.onclick, webChange=ui.music.onchange;
 function closeIdle() {

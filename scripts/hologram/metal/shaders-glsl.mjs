@@ -9,9 +9,6 @@ const builtins = {
 
 function prefix(source, vertex, { defines, instanced, instanceColor, writesDepth }) {
   const lines = ['#version 450', '#define HIGH_PRECISION 1', '#define texture2D texture'];
-  if (!vertex && /\bsubgroupAny\s*\(/.test(source)) {
-    lines.push('#extension GL_KHR_shader_subgroup_vote : require');
-  }
   lines.push('#define AAC_METAL 1');
   for (const [name, value] of Object.entries(defines ?? {})) {
     if (value !== false) lines.push(`#define ${name} ${value}`);

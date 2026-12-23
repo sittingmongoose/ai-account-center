@@ -244,7 +244,6 @@ final class LandscapeScene {
         context.setObject(read, forKeyedSubscript: "__aacScenery" as NSString)
         let bundle = resources.appendingPathComponent("AACScenes.jsbundle")
         let source = try String(contentsOf: bundle, encoding: .utf8)
-        context.setObject(LandscapeK5.launch.values, forKeyedSubscript: "__aacK5" as NSString)
         context.evaluateScript(source, withSourceURL: bundle)
         if let exception = context.exception { throw LandscapeFailure.script(exception.toString()) }
         guard let instance = context.objectForKeyedSubscript("aacScenes"), instance.isObject else {

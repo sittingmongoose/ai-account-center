@@ -35,7 +35,7 @@ function silence(track) {
 }
 
 export function soundscape({ ui, toggle }, active, invalidate = () => {}, open = openBank,
-                           createContext = () => new AudioContext({ latencyHint: 'interactive' }), budget, restore = false) {
+                           createContext = () => new AudioContext({ latencyHint: 'interactive' }), budget) {
   let current, kind, scene, close=false, previous = { music:true, ambience:true, sounds:true };
   const waiting = new Map();
   const gestures = new Set();
@@ -350,7 +350,7 @@ export function soundscape({ ui, toggle }, active, invalidate = () => {}, open =
     try {
       if (!current) {
         const context = createContext();
-        const session = current = { context, recordings: budget ? decodedReels(context, budget, restore) : undefined, tracks: new Set(), jobs: new Map(), pendingReads: {}, deadlines: {}, positions: new Map(), failures: new Set() };
+        const session = current = { context, recordings: budget ? decodedReels(context, budget) : undefined, tracks: new Set(), jobs: new Map(), pendingReads: {}, deadlines: {}, positions: new Map(), failures: new Set() };
         session.mix = soundtrackOutput(context);
         context.onstatechange = () => {
           if (current === session && context.state !== 'running' && session.started) unavailable();

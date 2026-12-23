@@ -158,7 +158,6 @@ enum FieldOp : uint8_t {
   OP_HEIGHT = 13,
   OP_ATLAS_TRANSFORM = 14,
   OP_ATLAS_LIMITS = 15,
-  OP_PANE_SIZE = 16,
 };
 
 struct FastField {
@@ -432,7 +431,7 @@ inline uint32_t DetNeg(const double *m) {
 inline bool IsViewOp(uint8_t op) {
   return op == OP_PROJ || op == OP_VIEW || op == OP_MV || op == OP_NORMAL ||
          op == OP_CAM || op == OP_SHIFT || op == OP_HEIGHT ||
-         op == OP_ATLAS_TRANSFORM || op == OP_ATLAS_LIMITS || op == OP_PANE_SIZE;
+         op == OP_ATLAS_TRANSFORM || op == OP_ATLAS_LIMITS;
 }
 
 inline void ApplyViewOp(uint8_t op, uint32_t * __restrict dst,
@@ -444,7 +443,6 @@ inline void ApplyViewOp(uint8_t op, uint32_t * __restrict dst,
                         const uint32_t * __restrict cam_u32,
                         const uint32_t * __restrict shift_u32,
                         uint32_t height_u32,
-                        const uint32_t * __restrict pane_size_u32,
                         const uint32_t * __restrict atlas_transform_u32,
                         const uint32_t * __restrict atlas_limits_u32) {
   switch (op) {
@@ -473,9 +471,6 @@ inline void ApplyViewOp(uint8_t op, uint32_t * __restrict dst,
       break;
     case OP_HEIGHT:
       dst[0] = height_u32;
-      break;
-    case OP_PANE_SIZE:
-      std::memcpy(dst, pane_size_u32, 8);
       break;
     case OP_ATLAS_TRANSFORM:
       dst[0] = atlas_transform_u32[0]; dst[1] = atlas_transform_u32[1]; dst[2] = atlas_transform_u32[2];
@@ -546,7 +541,7 @@ int32_t aac_load_scene(void *state_v, const uint8_t *blob, size_t bytes) {
     if (r.storm_vh_off != kInvalidIndex && r.storm_vh_off >= layout_words) return -2;
     for (uint32_t k = 0; k < r.field_count; k++) {
       const Field &f = fields[r.field_off + k];
-      if (f.type > 6 || f.count == 0 || f.source > 11) return -2;
+      if (f.type > 6 || f.count == 0 || f.source > 10) return -2;
       if (f.source == 0 && f.slot >= slot_count) return -2;
       if (f.source == 0 && slots[f.slot].words != SlotWords(f)) return -2;
       uint32_t span = f.count > 1 ? f.count * 4 : (f.type == 5 ? 12 : SlotWords(f));
@@ -834,7 +829,6 @@ int32_t aac_frame(void *state_v, const uint8_t *blob, size_t bytes, uint32_t *ou
     const uint32_t cam_u32[3] = {FloatWord(pass.cam[0]), FloatWord(pass.cam[1]), FloatWord(pass.cam[2])};
     const uint32_t shift_u32[2] = {FloatWord(shift_x), FloatWord(shift_y)};
     const uint32_t height_u32 = FloatWord(pass.total_height);
-    const uint32_t pane_size_u32[2] = {FloatWord(pass.width), FloatWord(pass.height)};
 
     s->rows.clear();
     const uint32_t pmask = pass.mask;
@@ -969,7 +963,7 @@ int32_t aac_frame(void *state_v, const uint8_t *blob, size_t bytes, uint32_t *ou
         for (uint32_t vi = 0; vi < vc; vi++) {
           const FastField &vf = vf_base[vi];
           ApplyViewOp(vf.op, block_ptr + vf.dst_off, pass.view, live.matrix, mv, nm, have_mv, have_nm,
-                      jproj_u32, view_u32, cam_u32, shift_u32, height_u32, pane_size_u32, zero_atlas, zero_atlas);
+                      jproj_u32, view_u32, cam_u32, shift_u32, height_u32, zero_atlas, zero_atlas);
         }
         next = aligned_start + const_words;
         draw_count++;
@@ -1051,7 +1045,7 @@ int32_t aac_frame(void *state_v, const uint8_t *blob, size_t bytes, uint32_t *ou
                 break;
               default:
                 ApplyViewOp(f.op, dst, pass.view, matrix, mv, nm, have_mv, have_nm,
-                            jproj_u32, view_u32, cam_u32, shift_u32, height_u32, pane_size_u32, zero_atlas, zero_atlas);
+                            jproj_u32, view_u32, cam_u32, shift_u32, height_u32, zero_atlas, zero_atlas);
                 break;
             }
           }
@@ -1083,7 +1077,7 @@ int32_t aac_frame(void *state_v, const uint8_t *blob, size_t bytes, uint32_t *ou
               Convert16(matrix, dst);
             } else {
               ApplyViewOp(f.op, dst, pass.view, matrix, mv, nm, have_mv, have_nm,
-                          jproj_u32, view_u32, cam_u32, shift_u32, height_u32, pane_size_u32, zero_atlas, zero_atlas);
+                          jproj_u32, view_u32, cam_u32, shift_u32, height_u32, zero_atlas, zero_atlas);
             }
           }
           if (ov_cursor != ov_end) return -2;
@@ -1213,7 +1207,7 @@ int32_t aac_frame(void *state_v, const uint8_t *blob, size_t bytes, uint32_t *ou
             }
           } else {
             ApplyViewOp(f.op, dst, pass.view, matrix, rmv, rnm, r_have_mv, r_have_nm,
-                        jproj_u32, view_u32, cam_u32, shift_u32, height_u32, pane_size_u32, at_u32, al_u32);
+                        jproj_u32, view_u32, cam_u32, shift_u32, height_u32, at_u32, al_u32);
           }
         }
         next = r_aligned + r_cwords;

@@ -5296,24 +5296,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "web-dashboard/tests/hologram-cove-k5-msaa.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/hologram-cove-k5-pass.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/hologram-cove-k5.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "web-dashboard/tests/hologram-cove-ray.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -5771,12 +5753,6 @@
     },
     {
       "file": "web-dashboard/tests/hologram-inspection.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/hologram-k5-default.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -6466,12 +6442,6 @@
     },
     {
       "file": "web-dashboard/tests/hologram-storm-border.test.mjs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/tests/hologram-storm-columns.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

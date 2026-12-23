@@ -1,4 +1,4 @@
-const context = new Set(['projectionMatrix','modelViewMatrix','modelMatrix','normalMatrix','viewMatrix','cameraPosition','aacProjectionOffset','aacViewportHeight','aacPaneSize']);
+const context = new Set(['projectionMatrix','modelViewMatrix','modelMatrix','normalMatrix','viewMatrix','cameraPosition','aacProjectionOffset','aacViewportHeight']);
 
 const dimensions = new Map([
   ['int',4],['float',4],['vec2',8],['vec3',12],['vec4',16],['mat3',48],['mat4',64],

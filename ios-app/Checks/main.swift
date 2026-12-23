@@ -1264,13 +1264,13 @@ func checkQuickSwipesFromIdle() {
             if look.tracking.consumeReset() { look.search.invalidate() }
             draw(frame, palm: palm)
             if look.tracking.searching {
-                if look.search.scan(image, image: front, at: t, gating: true, mask: nil).unchanged {
+                if look.search.unchanged(image, image: front, at: t) {
                     observed = HandObservation([], image: front, acquisition: .gated)
                 } else if sample.seesHand {
                     look.search.invalidate()
                 }
             } else {
-                _ = look.search.scan(image, image: front, at: t, gating: false, mask: nil)
+                _ = look.search.unchanged(image, image: front, at: t, gating: false)
             }
         }
         if observed.acquisition == .gated { look.gated += 1 } else { look.vision += 1 }
@@ -1489,10 +1489,8 @@ func checkEmptyFrameSearch() {
 
     var activeSearch = EmptyFrameSearch()
     fillNoisy(image, seed: 500, lumaNoise: 2, chromaNoise: 1, flat: true, allFlat: false)
-    let mask = EmptyFrameSearch.GridMask(colStart: 24, colEnd: 72, rowStart: 18, rowEnd: 54)
     for i in 0...5 {
-        let res = activeSearch.scan(image, image: front, at: Double(i) / 10, gating: false, mask: i == 0 ? nil : mask)
-        precondition(res.valid && !res.unchanged)
+        precondition(!activeSearch.unchanged(image, image: front, at: Double(i) / 10, gating: false))
     }
 }
 

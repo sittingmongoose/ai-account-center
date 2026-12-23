@@ -30,7 +30,6 @@ export function constants() {
   const builtins = Object.create(null);
   builtins.projectionMatrix = projection;
   const shift = builtins.aacProjectionOffset = new THREE.Vector2();
-  const paneSize = builtins.aacPaneSize = new THREE.Vector2();
   function prepare(camera, height, width, panelHeight, jx, jy) {
     const source=camera.projectionMatrix.elements;
     projection.elements.set(source);
@@ -42,7 +41,6 @@ export function constants() {
     builtins.viewMatrix=view;
     builtins.cameraPosition = camera.position;
     builtins.aacViewportHeight = height;
-    paneSize.set(width,panelHeight);
   }
   function write(words, bits, start, mesh, draw, repeated=false) {
     const mat = mesh.material;

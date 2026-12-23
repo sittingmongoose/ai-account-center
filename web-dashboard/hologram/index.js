@@ -10,9 +10,6 @@ import { frameBudget } from './budget.js';
 import { displayHighlights } from './highlights.js';
 import { controlsFade, quietControls } from './quiet.js';
 import { metalOutput, nativeStage } from './swift.js';
-import { publishWebK5 } from './k5.js';
-
-publishWebK5();
 
 let soundscape, createStage;
 
