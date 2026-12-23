@@ -78,7 +78,6 @@ export function rescueSortie(kit, flight, reveal) {
     closed: true,
     nearest: 2,
     shares: 6,
-    haste: .4,
     follow(row) {
       const { x: side, y: height, z: lead } = route.sample(row.part * wide.length, now);
       Object.assign(row, { side, height, lead, size: now.size / glass.across });

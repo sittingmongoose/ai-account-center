@@ -333,11 +333,11 @@ export function stagedRoute(phase, { wide, close, drawn, centres = [[0, 0, 0], [
 }
 
 const stops = 64, closest = 1.6, stretch = .03, leap = 8, midway = (leap - 1) / 2 * stretch, climb = .04, calm = 5, gap = .036, ease = .07, touch = .015, brink = .36, steep = 8, rounds = 6;
-const prompt = 1.1, slack = .3;
+const quickest = 3, surge = 18, pull = 10;
 const eager = zoom => .35 * MathUtils.smoothstep(zoom, 0, .15) * (1 - MathUtils.smoothstep(zoom, .6, 1));
 
 export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
-  const last = path.closed ? stops : stops - 1, nearest = path.nearest ?? closest, shares = path.shares ?? 1, haste = path.haste ?? prompt;
+  const last = path.closed ? stops : stops - 1, nearest = path.nearest ?? closest, shares = path.shares ?? 1;
   const stop = (_, i) => ({ part: i / last, side: 0, height: 0, lead: 0, size, spot: new Vector3(), toward: new Vector3(), way: new Vector3() });
   const fixed = row => {
     const { x: side, y, z: lead } = path.getPointAt(row.part, probe);
@@ -444,7 +444,8 @@ export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
     for (let k = 0; k < 4; k++) sum += kept[wrap(first - 1 + k)] * weights.getComponent(k);
     return sum;
   }
-  let glass;
+  let glass, early = 0;
+  const goal = (course, part) => course === ahead ? max(at(ahead, part), early) : at(above, part);
   function survey() {
     const { across } = glass, margin = gap * across, roofs = kit.phase.rooftops ??= rooftops(kit);
     const fitted = unit => hull.map(([along, up, radius, below = radius]) => {
@@ -492,7 +493,8 @@ export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
   return {
     settle(frame, part, seconds) {
       glass = frame;
-      const { passed, going } = lately(seconds), was = trails.map(({ course }) => at(course, part)), changed = moved();
+      const { passed, going } = lately(seconds), was = trails.map(({ course }) => goal(course, part)), changed = moved();
+      early = forth(kit.phase.closeup ?? 0);
       if (changed) due = 2 * shares - 1;
       if (due && (changed || passed)) {
         [first, step] = going ? [turn = (turn + 1) % shares, shares] : [0, 1];
@@ -501,14 +503,18 @@ export function clearOfRoofs(kit, path, hull, size, forth = () => 0) {
       }
       trails.forEach((trail, i) => {
         if (!going) return Object.assign(trail, { left: 0, rate: 0 });
-        const change = was[i] - at(trail.course, part);
-        trail.left += change - MathUtils.clamp(change, -haste * passed, slack * passed);
-        fade(trail, passed);
+        const grown = goal(trail.course, part) - was[i];
+        if (passed) {
+          const wanted = MathUtils.clamp((max(grown, 0) - trail.left * (1 - exp(-pull * passed))) / passed, -quickest, quickest);
+          trail.rate += MathUtils.clamp(wanted - trail.rate, -surge * passed, surge * passed);
+        }
+        trail.left += trail.rate * passed - grown;
+        if (max(abs(trail.left), abs(trail.rate)) < unseen) trail.left = trail.rate = 0;
       });
       kit.phase.unsettled ||= due > 0 || trails.some(lingers);
     },
     seen(side, height, lead, out, part) {
-      glass.seen(side, height, lead + max(at(ahead, part) + trails[0].left, forth(kit.phase.closeup ?? 0)), out).y += (at(above, part) + trails[1].left) * glass.across;
+      glass.seen(side, height, lead + goal(ahead, part) + trails[0].left, out).y += (goal(above, part) + trails[1].left) * glass.across;
       return out;
     },
   };
