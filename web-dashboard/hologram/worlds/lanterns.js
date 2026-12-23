@@ -11,7 +11,7 @@ import { alley } from './alley.js';
 import { festival } from './kyoto-court.js';
 import { gustUmbrella } from './gust-umbrella.js';
 import { signFactory } from './silk-sign.js';
-import { glassAt, shortNames } from './lettering.js';
+import { glassAt, signNames } from './lettering.js';
 
 const lamp = { width:20, height:24, cap:12.3, foot:6.54, name:3.35, amount:-3.1, tassel:15, face:4.65, gap:1.9, y:18.9, edge:10 };
 const { smoothstep } = THREE.MathUtils;
@@ -188,7 +188,7 @@ export function lanterns(kit) {
   const stand = new THREE.Group();
   kit.root.add(stand);
   const connect = rigging(stand,count,street.depth);
-  const makeSign = signFactory(kit), titles = shortNames(items.map(({ label }) => String(label)));
+  const makeSign = signFactory(kit), names = signNames(kit.exhibit);
   const big = [0,1.17,1.16,1.13,1.06,1][count];
   const small = [0,0,.89,.86,.73,.54][count];
   const span = lamp.width*(big+(count-1)*small)+lamp.gap*(count-1);
@@ -196,7 +196,7 @@ export function lanterns(kit) {
   const signs = items.map((item,i) => {
     const slot = new THREE.Group();
     slot.userData.motionId = 'lantern:'+item.id;
-    const sign = makeSign(item,i,titles[i]);
+    const sign = makeSign(item,i,names[i].title);
     slot.add(sign);
     stand.add(slot);
     return { slot,sign };

@@ -1,5 +1,6 @@
 import { faceWindow, prepareLayout, windowBand } from './scene-view.js';
 import { signFade } from './sign-fade.js';
+import { glassAt, legible, lettersOf } from './lettering.js';
 import { readingText } from '../guides.js';
 import * as THREE from 'three';
 
@@ -14,9 +15,10 @@ export function centralSigns(current,unit,print) {
 
 export function outerSigns(item,base,print) {
   const color='#'+base.clone().lerp(new THREE.Color(0xffffff),.61).getHexString();
-  const width=Math.min(17.8,Math.max(9.1,item.label.length*1.33+1.2,item.share.length*1.84+1));
+  const share=readingText(item.share,item);
+  const width=Math.min(17.8,Math.max(9.1,item.label.length*1.33+1.2,share.length*1.84+1));
   print(item.label,width,2.39,1.34,{size:.9,weight:680});
-  print(item.share,width,2.84,-1.19,{size:.94,weight:740,color});
+  print(share,width,2.84,-1.19,{size:.94,weight:740,color});
   return width;
 }
 
@@ -31,7 +33,7 @@ export function singleSign(item) {
 }
 
 export const calloutMargin=1.1;
-const rimSlide=.02;
+const rimSlide=.02,spacing=.48;
 
 export function signFrame(normal,right,up,orbit) {
   right.set(normal.z,0,-normal.x).normalize();
@@ -39,11 +41,12 @@ export function signFrame(normal,right,up,orbit) {
   return orbit.set(29.2,Math.max(13.1,normal.y*21.7+3.8));
 }
 
+const nearness=(a,b)=>Math.max(Math.abs(a.x-b.x)/(a.z+b.z+spacing),Math.abs(a.y-b.y)/(a.w+b.w+spacing));
+
 export function separate(a,b) {
-  const dx=a.x-b.x,dy=a.y-b.y;
-  const need=Math.max(Math.abs(dx)/(a.z+b.z+.48),Math.abs(dy)/(a.w+b.w+.48));
+  const need=nearness(a,b);
   if (need && need<1) {
-    const gap=.5/need-.5;
+    const dx=a.x-b.x,dy=a.y-b.y,gap=.5/need-.5;
     a.x+=dx*gap;
     b.x-=dx*gap;
     a.y+=dy*gap;
@@ -51,12 +54,24 @@ export function separate(a,b) {
   }
 }
 
+function clearOf(placed,plate,{x:low,y:high}) {
+  plate.x=THREE.MathUtils.clamp(plate.x,low,high);
+  const need=nearness(plate,placed),dy=plate.y-placed.y,outward=Math.sign(plate.y) || 1;
+  if (need>=1) return;
+  const x=placed.x+(plate.x-placed.x)/need;
+  if (dy*outward>=0 && x>=low && x<=high) {
+    plate.x=x;
+    plate.y=placed.y+dy/need;
+  } else plate.y=placed.y+outward*(placed.w+plate.w+spacing);
+}
+
 export function lagoonSigns(kit,arcs) {
   const {exhibit,selected}=kit;
   const current=exhibit.items.find(item=>item.id===selected);
   if (!current) return;
   if (!current.share) {
-    const caption=kit.label(...singleSign(current));
+    const sign=singleSign(current),[text,width,height,{size}]=sign,letters=lettersOf(text,width,height,size,'shadow');
+    const caption=kit.label(...sign);
     caption.position.y=4.5;
     caption.rotation.x=-.74;
     caption.material.side=THREE.DoubleSide;
@@ -65,6 +80,7 @@ export function lagoonSigns(kit,arcs) {
     const sight=new THREE.Vector3();
     kit.prepareView(eye=>{
       if (!faceWindow(kit,caption)) caption.lookAt(sight.copy(eye).applyMatrix4(kit.root.matrixWorld));
+      caption.scale.setScalar(legible(kit,caption.position,letters));
     });
     return;
   }
@@ -80,6 +96,7 @@ export function lagoonSigns(kit,arcs) {
     label.userData.light=label.userData.overlay=true;
     kit.pick(label,item);
     labels.push(label);
+    card.userData.letters=Math.min(card.userData.letters ?? Infinity,lettersOf(text,width,height,options.size));
     card.add(label);
   }
   const face=new THREE.Group();
@@ -96,10 +113,12 @@ export function lagoonSigns(kit,arcs) {
     card.name='Model share';
     const item=arc.item;
     const width=outerSigns(item,arc.color,print.bind(null,card,item));
-    groups.push({card,arc,width,angle:arc.start+arc.width*.5,settle:signFade(kit.phase),share:1});
+    groups.push({card,arc,width,angle:arc.start+arc.width*.5,settle:signFade(kit.phase),share:1,room:new THREE.Vector2()});
     kit.root.add(card);
   }
-  const guides=callouts(kit,active,others);
+  const guides=callouts(kit,active,others),[centre]=guides.panels;
+  groups.forEach((group,i)=>{ group.plate=guides.panels[i+1]; });
+  const inwards=[...groups];
   const layout={
     angles:groups.map(group=>group.angle),face:face.position,faceScale:new THREE.Vector2(),
     cardScales:groups.map(()=>new THREE.Vector2()),extents:new Array(2+2*groups.length).fill(0),
@@ -141,6 +160,25 @@ export function lagoonSigns(kit,arcs) {
   groups.forEach(({card,arc},i)=>hitPanel(card,arc.item,guides.panels[i+1]));
   const normal=new THREE.Vector3(),right=new THREE.Vector3(),up=new THREE.Vector3(),orientation=new THREE.Matrix4();
   const point=new THREE.Vector3(),viewer=new THREE.Vector3(),orbit=new THREE.Vector2();
+  const onPanes=({folded,config})=>folded && config?.tabletop;
+  function size(group,i,x,y) {
+    const {card,room}=group,{x:stretch,y:height}=layout.cardScales[i];
+    point.copy(face.position).addScaledVector(right,x).addScaledVector(up,y);
+    const grown=legible(kit,point,card.userData.letters*height,up);
+    const {left:before=Infinity,right:after=Infinity}=!onPanes(kit.phase) && glassAt(kit,point,up) || {};
+    group.wide=layout.extents[2+2*i]*grown;
+    group.tall=layout.extents[3+2*i]*grown;
+    room.set(x-before+group.wide+calloutMargin,x+after-group.wide-calloutMargin);
+    card.scale.set(stretch,height,1).multiplyScalar(grown);
+  }
+  function spread() {
+    if (groups.length===2) separate(groups[0].plate,groups[1].plate);
+    inwards.sort((one,other)=>Math.abs(one.plate.y)-Math.abs(other.plate.y)).forEach(({plate,room},i)=>{
+      if (!plate.z) return;
+      clearOf(centre,plate,room);
+      if (i) clearOf(inwards[0].plate,plate,room);
+    });
+  }
   let revealed=1;
   function ink() {
     guides.opacity.value=revealed*(kit.phase.captions ?? 1);
@@ -155,8 +193,8 @@ export function lagoonSigns(kit,arcs) {
   prepareLayout(kit,(seat,eye)=>{
     ink();
     viewer.copy(eye).sub(face.position);
-    const {config,folded}=kit.phase;
-    if (folded && config?.tabletop) {
+    if (onPanes(kit.phase)) {
+      const {config}=kit.phase;
       normal.set(0,config.seat?.y??config.eyeY,config.seat?.z??config.eyeZ);
       kit.root.worldToLocal(normal).sub(face.position);
     } else normal.copy(seat).sub(face.position);
@@ -168,7 +206,8 @@ export function lagoonSigns(kit,arcs) {
     orientation.makeBasis(right,up,normal);
     face.quaternion.setFromRotationMatrix(orientation);
     const extents=layout.measure(kit.phase.folded);
-    face.scale.set(layout.faceScale.x,layout.faceScale.y,1);
+    const enlarged=legible(kit,face.position,face.userData.letters*layout.faceScale.y,up);
+    face.scale.set(layout.faceScale.x,layout.faceScale.y,1).multiplyScalar(enlarged);
     guides.mesh.position.copy(face.position);
     guides.mesh.quaternion.copy(face.quaternion);
     guides.mesh.visible=face.visible=revealed>0 && !kit.phase.expanded;
@@ -182,32 +221,39 @@ export function lagoonSigns(kit,arcs) {
     }
     point.copy(face.position).applyMatrix4(kit.root.matrixWorld);
     const sill=(windowBand(kit.phase,point)?.low ?? -Infinity)+calloutMargin;
-    guides.panels[0].set(0,0,extents[0],extents[1]);
+    centre.set(0,0,extents[0]*enlarged,extents[1]*enlarged);
     if (active) project(0,active,active.start+active.width*.5,.23);
     for (let i=0;i<groups.length;i++) {
-      const group=groups[i], {card,arc,angle}=group;
+      const group=groups[i], {card,arc,angle,plate,room}=group;
       const x=orbit.x*Math.sin(angle+heading);
       const y=orbit.y*Math.cos(angle+heading);
-      const lowest=sill+extents[3+2*i]+rimSlide*(y+orbit.y);
-      const low=y<lowest;
-      const {share,place:side}=group.settle(elevation>.21 && (Math.sign(x) || 1),low);
+      size(group,i,x,y);
+      const lowest=sill+group.tall+rimSlide*(y+orbit.y);
+      const low=y<lowest,passes=!low && Math.abs(x<0 ? room.x : room.y)<centre.z+group.wide+spacing;
+      const {share,place}=group.settle(elevation>.21 && (Math.sign(passes ? y : x) || 1),low || passes);
       group.share=share;
       card.visible=face.visible && share>0;
-      const panel=guides.panels[i+1];
       if (!card.visible) {
-        panel.set(0,0,0,0);
+        plate.set(0,0,0,0);
         continue;
       }
-      card.scale.set(layout.cardScales[i].x,layout.cardScales[i].y,1).multiplyScalar(share);
       project(i+1,arc,angle,.63);
       const across=low ? orbit.x*Math.sqrt(1-(lowest/orbit.y)**2) : Math.abs(x);
-      panel.set(side*across,Math.max(y,lowest),extents[2+2*i]*share,extents[3+2*i]*share);
+      plate.set(passes ? x : place*across,passes ? place*Math.abs(y) : Math.max(y,lowest),group.wide*share,group.tall*share);
       card.quaternion.copy(face.quaternion);
     }
+    spread();
+    groups.forEach((group,i)=>{
+      const {card,plate,share}=group;
+      if (!card.visible) return;
+      size(group,i,plate.x,plate.y);
+      card.scale.multiplyScalar(share);
+      plate.z=group.wide*share;
+      plate.w=group.tall*share;
+    });
+    spread();
     if (groups.length===2) {
-      const [,a,b]=guides.panels;
-      separate(a,b);
-      const lift=Math.max(0,sill+a.w-a.y,sill+b.w-b.y);
+      const [{plate:a},{plate:b}]=groups,lift=Math.max(0,sill+a.w-a.y,sill+b.w-b.y);
       a.y+=lift;
       b.y+=lift;
     }
@@ -218,9 +264,9 @@ export function lagoonSigns(kit,arcs) {
     }
     for (let i=0;i<groups.length;i++) {
       if (fit<1) groups[i].card.scale.multiplyScalar(fit);
-      const panel=guides.panels[i+1], {x,y}=panel;
-      groups[i].card.position.copy(face.position).addScaledVector(right,x).addScaledVector(up,y);
-      guides.pins[i+1].lerp(panel,1-groups[i].share);
+      const {plate,card,share}=groups[i];
+      card.position.copy(face.position).addScaledVector(right,plate.x).addScaledVector(up,plate.y);
+      guides.pins[i+1].lerp(plate,1-share);
     }
   });
 }
