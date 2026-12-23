@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { settles } from '../settles.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LEPTOS = path.resolve(HERE, '../../../leptos');
@@ -28,7 +29,7 @@ function newestRunFile(reports, id) {
 
 async function withUnreadableRun(t, corruptId, use) {
 	await t.app.signIn();
-	await t.until('the server has read the fixture runs', async () => {
+	await settles(t, 'the server has read the fixture runs', async () => {
 		const response = await fetch('/api/scoreboard', { credentials: 'same-origin', cache: 'reload' });
 		if (!response.ok) return false;
 		const view = await response.json();
@@ -219,7 +220,7 @@ export const tests = {
 	async 'scoreboard end to end on the server'(t) {
 		await t.viewport(1440, 900);
 		await t.app.signIn();
-		await t.until('the server answers with the fixture runs', async () => {
+		await settles(t, 'the server answers with the fixture runs', async () => {
 			const r = await fetch('/api/scoreboard', { credentials: 'same-origin' });
 			if (!r.ok) return false;
 			const view = await r.json();
