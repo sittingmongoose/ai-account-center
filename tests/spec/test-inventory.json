@@ -57,6 +57,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/apps/updater/release.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/apps/updater/runner_tests.rs",
       "kind": "internal",
       "evidence": [],
@@ -83,6 +89,12 @@
       ]
     },
     {
+      "file": "crates/aac-agent/src/apps/updater/vibe_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/apps/updater/windows_task_tests.rs",
       "kind": "internal",
       "evidence": [],
@@ -94,6 +106,12 @@
       "evidence": [
         "HTTP"
       ]
+    },
+    {
+      "file": "crates/aac-agent/src/apps/vibe.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-agent/src/claude_host.rs",

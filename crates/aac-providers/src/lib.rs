@@ -21,6 +21,9 @@ pub const HOSTS_JSON: &str = include_str!("../../../config/tables/hosts.json");
 /// See [`PROVIDERS_JSON`].
 pub const ANTIGRAVITY_JSON: &str = include_str!("../../../config/tables/antigravity-columns.json");
 
+/// The Python that Mistral Vibe installs with, as `uv python install` takes it.
+pub const VIBE_PYTHON: &str = "cpython-3.14";
+
 /// One provider row of `providers.json`.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Provider {
@@ -521,7 +524,8 @@ mod tests {
                 "t3-acp-adapters",
                 "t3-code",
                 "cursor-cli",
-                "grok-build"
+                "grok-build",
+                "mistral-vibe"
             ]
         );
         assert_eq!(

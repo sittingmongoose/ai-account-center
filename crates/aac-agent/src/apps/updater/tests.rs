@@ -9,6 +9,8 @@ pub(crate) struct FakeSystem {
     pub runs: Mutex<Vec<Vec<OsString>>>,
     pub answer: Answer,
     pub remote: Mutex<Vec<u8>>,
+    pub fetched: Mutex<Option<Result<Vec<u8>, UpdateFailure>>>,
+    pub fetches: Mutex<Vec<(String, u64, u64)>>,
 }
 
 use std::ffi::OsString;
@@ -21,6 +23,8 @@ impl FakeSystem {
             runs: Mutex::new(Vec::new()),
             answer: Box::new(answer),
             remote: Mutex::new(Vec::new()),
+            fetched: Mutex::new(None),
+            fetches: Mutex::new(Vec::new()),
         })
     }
 }
@@ -66,12 +70,22 @@ impl System for FakeSystem {
 
     fn fetch<'a>(
         &'a self,
+        url: &'a str,
         _: &'a str,
-        _: &'a str,
-        _: u64,
-        _: Duration,
+        maximum: u64,
+        timeout: Duration,
     ) -> BoxFuture<'a, Result<Vec<u8>, UpdateFailure>> {
-        Box::pin(async { Err(UpdateFailure::failed()) })
+        Box::pin(async move {
+            self.fetches.lock().expect("fetches").push((
+                url.to_owned(),
+                maximum,
+                timeout.as_secs(),
+            ));
+            match self.fetched.lock().expect("fetched").clone() {
+                Some(answer) => answer,
+                None => Err(UpdateFailure::failed()),
+            }
+        })
     }
 
     fn fingerprint<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Option<Fingerprint>> {
@@ -884,6 +898,8 @@ fn tool_ids_are_fixed_words() {
             "systemctl",
             "systemd-run",
             "t3",
+            "uv",
+            "vibe",
             "winget",
             "wt",
             "zcode"
