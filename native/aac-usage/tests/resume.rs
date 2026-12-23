@@ -908,7 +908,7 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
             .as_object()
             .unwrap()
             .values()
-            .all(|print| print["readFrom"].is_null())
+            .all(|print| print.is_object() && print["readFrom"].is_null())
     );
 }
 

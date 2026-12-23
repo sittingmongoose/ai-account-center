@@ -404,7 +404,11 @@ fn capped_codex_upgrade_only_replaces_files_in_the_page(tight: bool) {
             assert!(!prints.is_empty() && prints.len() < upgraded.len(), "cap {cap}");
             if tight {
                 assert_eq!(prints.len(), 1, "tight cap {cap}");
-                assert!(prints.values().all(|print| print["readThrough"].is_null()));
+                assert!(
+                    prints
+                        .values()
+                        .all(|print| print.is_object() && print["readThrough"].is_null())
+                );
             }
             let replaced: BTreeSet<&str> = kind["replacedFiles"]
                 .as_array()

@@ -647,6 +647,7 @@ fn claude_candidate_closure_unsets_transitive_members_without_touching_unrelated
     let key_ub = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&u_bytes));
 
     for key in [&key_a, &key_b, &key_un, &key_d, &key_ub] {
+        assert!(fresh[key].is_object(), "the Claude print for {key} exists");
         assert!(fresh[key]["settledCheckedSlot"].is_null(), "{key} stayed settled");
     }
     assert_eq!(fresh[&key_a]["claudeGroup"], fresh[&key_b]["claudeGroup"]);

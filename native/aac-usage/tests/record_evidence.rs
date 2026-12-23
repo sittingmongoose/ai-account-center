@@ -1002,8 +1002,9 @@ fn copies_deleted_together(lead: usize, restored: usize) -> (u64, u64, usize, us
         fs::remove_file(path).unwrap();
     }
     let gone = lab.scan();
-    assert_eq!(graves(&gone, "omp"), 2, "{gone}");
-    assert_ne!(gone["kinds"]["omp"]["partial"], true, "{gone}");
+    assert!(gone["kinds"]["omp"].is_object(), "the deleted OMP kind answer exists");
+    assert_eq!(graves(&gone, "omp"), 2);
+    assert_ne!(gone["kinds"]["omp"]["partial"], true);
     let kept = lab.central.total("i");
     let sizes: Vec<u64> = files
         .iter()
@@ -1020,7 +1021,8 @@ fn copies_deleted_together(lead: usize, restored: usize) -> (u64, u64, usize, us
     let holder = usize::from(sizes[1] > sizes[0]);
     fs::write(&files[restored].0, &bodies[restored]).unwrap();
     let back = lab.scan();
-    assert_eq!(graves(&back, "omp"), 1, "{back}");
+    assert!(back["kinds"]["omp"].is_object(), "the restored OMP kind answer exists");
+    assert_eq!(graves(&back, "omp"), 1);
     (kept, lab.central.total("i"), lab.kept_entries(), holder)
 }
 
