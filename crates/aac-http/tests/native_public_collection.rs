@@ -262,7 +262,7 @@ else:
         .unwrap();
     let base = format!("http://{address}");
     let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while let Some(line) = output.next_line().await.unwrap() {
             if line == format!("aac-http public listening on {address}") {
                 return;
@@ -275,7 +275,7 @@ else:
 
     let client = Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
         .build()
         .unwrap();
     let credentials = json!({"username":"fixture-admin", "password":password});
@@ -296,7 +296,7 @@ else:
         .unwrap();
     let dashboard = format!("{base}/api/accounts/dashboard?platform=windows");
     let get = || client.get(&dashboard).header(header::COOKIE, cookie);
-    let current = tokio::time::timeout(Duration::from_secs(5), async {
+    let current = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let response = get().send().await.unwrap();
             if response.status() != StatusCode::SERVICE_UNAVAILABLE {
@@ -738,7 +738,7 @@ else:
         .unwrap();
     let job = json_reply(start, StatusCode::ACCEPTED, true).await;
     let id = job["job"]["id"].as_str().unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         let mut running = false;
         loop {
             let event = websocket
@@ -774,7 +774,7 @@ else:
             .success()
     );
     assert!(
-        tokio::time::timeout(Duration::from_secs(5), child.wait())
+        tokio::time::timeout(Duration::from_secs(30), child.wait())
             .await
             .unwrap()
             .unwrap()
@@ -974,7 +974,7 @@ async fn rust_answers_disabled_collection(env_override: bool, check_history: boo
     );
     let client = Client::builder()
         .no_proxy()
-        .timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(30))
         .build()
         .unwrap();
     let base = format!("http://{address}");

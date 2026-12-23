@@ -45,6 +45,22 @@ fn entry(value: &Json) -> HistoryEntry {
 }
 
 #[test]
+fn a_graphics_card_that_reports_no_name_is_never_named_na_or_not_supported() {
+    for answer in [
+        "N/A, 3, 4096, 3412, 44\n",
+        "Not Supported, 3, 4096, 3412, 44\n",
+        "[N/A], [N/A], [Not Supported], [N/A], [N/A]\n",
+    ] {
+        let cards = aac_status::produce::graphics::parse_cards(answer).expect("graphics cards");
+        assert_eq!(cards.len(), 1, "{answer:?}");
+        assert_eq!(cards[0].name, None, "{answer:?}");
+    }
+    let named =
+        aac_status::produce::graphics::parse_cards("NVIDIA GeForce RTX 3090, 3, 4096, 3412, 44\n").expect("named card");
+    assert_eq!(named[0].name.as_deref(), Some("NVIDIA GeForce RTX 3090"));
+}
+
+#[test]
 fn browser_rows_parse_and_merge_like_the_collector() {
     let vectors = vectors();
     let case = &vectors["browsers"];

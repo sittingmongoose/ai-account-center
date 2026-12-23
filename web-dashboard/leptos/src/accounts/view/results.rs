@@ -27,6 +27,7 @@ fn app_name(id: &str) -> &str {
         "t3-acp-adapters" => "T3 ACP adapters",
         "t3-code" => "T3 Code",
         "grok-build" => "Grok Build",
+        "mistral-vibe" => "Mistral Vibe",
         _ => "",
     }
 }
@@ -292,6 +293,9 @@ fn diagnostics_words(row: &Value) -> String {
                 word.push_str(" comes first on PATH");
             }
             words.push(word);
+        }
+        if !text(owner, "t3Executable").is_empty() {
+            words.push(format!("T3 runs {} instead", text(owner, "t3Executable")));
         }
         if !text(owner, "target").is_empty() {
             words.push(if text(owner, "target") == "t3-offer" {
@@ -566,11 +570,14 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                             .iter()
                             .filter(|part| part.is_object())
                             .collect();
+                        let mut lines = text(row, "message").lines();
+                        let message = lines.next().unwrap_or_default();
+                        let commands = lines.map(str::to_string).collect();
                         let tip = if text(row, "status") == "held" {
                             held_tip(row)
                         } else {
                             [
-                                text(row, "message").to_string(),
+                                message.to_string(),
                                 held_offer(row),
                                 if !parts.is_empty() {
                                     parts
@@ -619,6 +626,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                             tone: tone.into(),
                             running: false,
                             tip,
+                            commands,
                         }
                     })
                     .collect();
@@ -664,6 +672,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                                     format!(" ({took} so far)")
                                 }
                             ),
+                            ..Default::default()
                         });
                     } else if live {
                         items.push(UpdItem {
@@ -677,6 +686,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                             tone: "run".into(),
                             running: true,
                             tip: String::new(),
+                            ..Default::default()
                         });
                     } else if rows.is_empty() {
                         let waiting = running && text(&host, "state") == "waiting";
@@ -691,6 +701,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                             tone: String::new(),
                             running: false,
                             tip: String::new(),
+                            ..Default::default()
                         });
                     }
                 } else if rows.is_empty() {
@@ -726,6 +737,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                         },
                         running: state == "run",
                         tip: String::new(),
+                        ..Default::default()
                     });
                 } else if running
                     && order
@@ -741,6 +753,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                         tone: "run".into(),
                         running: true,
                         tip: String::new(),
+                        ..Default::default()
                     });
                 }
                 UpdHost {
@@ -839,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn grok_build_rows_show_their_plain_name_and_a_count_less_job_assumes_eleven_apps() {
+    fn grok_build_rows_show_their_plain_name_and_a_count_less_job_assumes_twelve_apps() {
         let job = json!({
             "state": "running", "startedAt": "2026-12-04T12:00:00Z",
             "results": [
@@ -856,7 +869,7 @@ mod tests {
         });
         let view = update_results(&job, &clock(1_763_121_600_000.0));
         assert!(
-            view.head_runs[1].text.contains("2 of 77 done"),
+            view.head_runs[1].text.contains("2 of 84 done"),
             "{}",
             view.head_runs[1].text
         );
@@ -869,6 +882,84 @@ mod tests {
         assert_eq!(ubuntu.items[1].result, "Not installed");
         assert_eq!(ubuntu.items[2].key, "ubuntu|current");
         assert_eq!(ubuntu.items[2].app, "Grok Build");
+    }
+
+    #[test]
+    fn mistral_vibe_rows_show_their_plain_name_like_grok_build() {
+        let job = json!({
+            "state": "running", "startedAt": "2026-12-15T12:00:00Z",
+            "results": [
+                { "platform": "ubuntu", "appId": "mistral-vibe", "appLabel": "Mistral Vibe", "status": "updated",
+                  "previousVersion": "3.2.3", "version": "3.2.4",
+                  "message": "Updated Mistral Vibe. Running sessions keep their version until they are started again." }
+            ],
+            "hosts": {
+                "ubuntu": { "state": "running", "currentApp": "mistral-vibe", "phase": "updating",
+                            "phaseSince": "2026-12-15T11:45:00Z" }
+            }
+        });
+        let view = update_results(&job, &clock(1_763_121_600_000.0));
+        let ubuntu = view.hosts.iter().find(|host| host.id == "ubuntu").unwrap();
+        assert_eq!(ubuntu.items[0].key, "ubuntu|mistral-vibe");
+        assert_eq!(ubuntu.items[0].app, "Mistral Vibe");
+        assert_eq!(ubuntu.items[0].result, "Updated to 3.2.4");
+        assert_eq!(ubuntu.items[1].key, "ubuntu|current");
+        assert_eq!(ubuntu.items[1].app, "Mistral Vibe");
+    }
+
+    #[test]
+    fn a_broken_vibe_row_keeps_its_commands_apart_from_its_words() {
+        let job = json!({"state": "completed", "results": [
+            { "platform": "ubuntu", "appId": "mistral-vibe", "appLabel": "Mistral Vibe",
+              "status": "failed", "previousVersion": "3.2.4",
+              "message": "Broken. Run these.\nuv python install a\nuv tool install b",
+              "diagnostics": { "cause": "unknown", "exitCode": 2 } },
+            { "platform": "ubuntu", "appId": "omp", "appLabel": "OMP",
+              "status": "current", "message": "Already current." }
+        ]});
+        let view = update_results(&job, &clock(1_763_121_600_000.0));
+        let ubuntu = view.hosts.iter().find(|host| host.id == "ubuntu").unwrap();
+        let broken = &ubuntu.items[0];
+        assert_eq!(
+            broken.commands,
+            ["uv python install a", "uv tool install b"]
+        );
+        assert!(
+            broken.tip.starts_with("Broken. Run these."),
+            "{}",
+            broken.tip
+        );
+        assert!(!broken.tip.contains("uv "), "{}", broken.tip);
+        assert_eq!(ubuntu.items[1].tip, "Already current.");
+        assert!(ubuntu.items[1].commands.is_empty());
+    }
+
+    #[test]
+    fn a_vibe_row_says_which_other_copy_t3_runs() {
+        let tip = |owner: Value| {
+            let job = json!({"state": "completed", "results": [
+                { "platform": "ubuntu", "appId": "mistral-vibe", "appLabel": "Mistral Vibe",
+                  "status": "current", "version": "3.2.8",
+                  "diagnostics": { "cause": "none", "owner": owner } }
+            ]});
+            let view = update_results(&job, &clock(1_763_121_600_000.0));
+            view.hosts
+                .iter()
+                .find(|host| host.id == "ubuntu")
+                .unwrap()
+                .items[0]
+                .tip
+                .clone()
+        };
+        let uv = "~/.local/bin/vibe-acp";
+        let other = tip(json!({"executable": uv, "t3Executable": "~/.t3/tools/mistral-vibe"}));
+        assert!(
+            other.contains("T3 runs ~/.t3/tools/mistral-vibe instead"),
+            "{other}"
+        );
+        let same = tip(json!({ "executable": uv }));
+        assert!(same.contains("uses ~/.local/bin/vibe-acp"), "{same}");
+        assert!(!same.contains("T3 runs"), "{same}");
     }
 
     #[test]

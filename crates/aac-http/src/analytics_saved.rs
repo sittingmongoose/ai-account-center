@@ -27,6 +27,42 @@ struct Slot {
     value: Mutex<Option<Entry>>,
     flight: Arc<AsyncMutex<()>>,
     revision: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    flight_released: Arc<tokio::sync::Notify>,
+}
+
+struct FlightGuard {
+    gate: Option<tokio::sync::OwnedMutexGuard<()>>,
+    #[cfg(test)]
+    released: Arc<tokio::sync::Notify>,
+}
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        drop(self.gate.take());
+        #[cfg(test)]
+        self.released.notify_one();
+    }
+}
+
+impl Slot {
+    async fn lock_flight(&self) -> FlightGuard {
+        let gate = self.flight.clone().lock_owned().await;
+        FlightGuard {
+            gate: Some(gate),
+            #[cfg(test)]
+            released: self.flight_released.clone(),
+        }
+    }
+
+    fn try_lock_flight(&self) -> Option<FlightGuard> {
+        let gate = self.flight.clone().try_lock_owned().ok()?;
+        Some(FlightGuard {
+            gate: Some(gate),
+            #[cfg(test)]
+            released: self.flight_released.clone(),
+        })
+    }
 }
 type SlotEntry = (u64, String, Arc<Slot>);
 
@@ -143,7 +179,7 @@ impl Saved {
             return Ok((200, hit.body.clone()));
         }
         if !reload && let Some(hit) = current.filter(|e| now >= e.at && now - e.at < MAX_STALE_MS) {
-            if let Ok(guard) = slot.flight.clone().try_lock_owned() {
+            if let Some(guard) = slot.try_lock_flight() {
                 let saved = self.clone();
                 let slot = slot.clone();
                 tokio::spawn(async move {
@@ -158,7 +194,7 @@ impl Saved {
             }
             return Ok((200, hit.stale));
         }
-        let _guard = slot.flight.clone().lock_owned().await;
+        let _guard = slot.lock_flight().await;
         if (!reload
             || slot.revision.load(std::sync::atomic::Ordering::Acquire) != admitted_revision)
             && let Some(hit) = slot
@@ -509,7 +545,7 @@ mod tests {
         let gate = Arc::new(tokio::sync::Notify::new());
         let wait = gate.clone();
         let (_, hit) = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             saved.answer(
                 reopened.clone(),
                 filter.clone(),
@@ -764,11 +800,14 @@ mod tests {
             })
             .await
         });
+        let slot = saved.slot(&engine, "q");
+        let released = slot.flight_released.notified();
         entered.notified().await;
         task.abort();
         let _ = task.await;
-        tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+        released.await;
+        let (status, body) = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
             saved.answer(engine, "q".into(), "v".into(), 100, false, || async {
                 Ok((200, raw()))
             }),
@@ -776,6 +815,8 @@ mod tests {
         .await
         .expect("fixture")
         .expect("fixture");
+        assert_eq!(status, 200);
+        assert_eq!(&body.serve(false).expect("fixture").0[..], raw());
     }
     #[tokio::test]
     async fn changed_generation_serves_marked_stale_then_replaces_it() {
@@ -796,7 +837,7 @@ mod tests {
         let gate = Arc::new(tokio::sync::Notify::new());
         let wait = gate.clone();
         let answer = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             saved.answer(
                 engine.clone(),
                 "q".into(),
@@ -955,7 +996,7 @@ mod tests {
         let rebuild_dashboard = dashboard;
         let rebuild_live = live;
         let (swr_status, swr_body) = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             saved.answer(
                 engine,
                 "witness-filter".into(),

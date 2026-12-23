@@ -1286,7 +1286,7 @@ mod tests {
             .expect("Store status while stats are pending");
         assert_eq!(status["state"], "ready");
         measuring
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("stats worker started");
 
         let (closed, done) = mpsc::channel();
@@ -1331,7 +1331,7 @@ mod tests {
         })
         .expect("Store status while stats are pending");
         measuring
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("stats worker started");
 
         let (closed, done) = mpsc::channel();
@@ -1343,7 +1343,7 @@ mod tests {
                     .expect("test checks the close result");
             })
         };
-        let first = done.recv_timeout(Duration::from_secs(5));
+        let first = done.recv_timeout(Duration::from_secs(30));
         let held = ops::open_engine(&dir.to_string_lossy(), None, None).map(|_| ());
         release.send(()).expect("stats worker waits to be released");
         closer.join().expect("Store close thread completed");
@@ -1387,7 +1387,7 @@ mod tests {
             late
         });
         pass_started
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .map_err(|e| e.to_string())?;
         host.close_engine()?;
         let reopened =

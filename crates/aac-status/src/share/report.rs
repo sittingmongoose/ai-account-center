@@ -11,6 +11,7 @@ pub const CARD_SCHEMA: &str = "agent-reports/card@1";
 pub const THREAD_CAP: usize = 16 * 1024;
 pub const TASKS_CAP: usize = 512 * 1024;
 pub const CARD_CAP: usize = 64 * 1024;
+pub const CARD_REASON_CAP: usize = 4000;
 
 pub const THREAD_STATES: [&str; 6] = ["working", "waiting", "blocked", "paused", "idle", "done"];
 pub const CARD_STATES: [&str; 3] = ["open", "withdrawn", "superseded"];
@@ -893,7 +894,7 @@ pub fn card(doc: &Map<String, Json>, writer: &str, file_id: &str) -> Valid<Json>
         json!(if state == "open" {
             None
         } else {
-            opt_text(doc.get("reason"), "reason", 500)?
+            opt_text(doc.get("reason"), "reason", CARD_REASON_CAP)?
         }),
     );
     out.insert(

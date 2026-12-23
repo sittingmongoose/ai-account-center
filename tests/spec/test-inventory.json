@@ -57,6 +57,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/apps/updater/release.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/apps/updater/runner_tests.rs",
       "kind": "internal",
       "evidence": [],
@@ -83,6 +89,12 @@
       ]
     },
     {
+      "file": "crates/aac-agent/src/apps/updater/vibe_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/apps/updater/windows_task_tests.rs",
       "kind": "internal",
       "evidence": [],
@@ -94,6 +106,12 @@
       "evidence": [
         "HTTP"
       ]
+    },
+    {
+      "file": "crates/aac-agent/src/apps/vibe.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
     },
     {
       "file": "crates/aac-agent/src/claude_host.rs",
@@ -292,6 +310,12 @@
     },
     {
       "file": "crates/aac-agent/src/rollback.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-agent/src/signin.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -875,6 +899,12 @@
     },
     {
       "file": "crates/aac-http/src/account_usage/producer/signin_state.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/account_usage/producer/tray_table.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -2475,6 +2505,12 @@
     },
     {
       "file": "crates/aac-status/tests/remote_pins.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-status/tests/report_cards.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4730,6 +4766,12 @@
     },
     {
       "file": "web-dashboard/tests/frame-seam.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/kit-until.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

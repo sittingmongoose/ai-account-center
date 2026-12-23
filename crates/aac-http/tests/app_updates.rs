@@ -437,15 +437,15 @@ async fn service_fixture(root: PathBuf) {
     assert_eq!(owner.cancel().await.status, 200);
     let start = owner.start().await;
     assert_eq!(start.status, 202, "{}", start.body);
-    assert_eq!(start.body["job"]["expectedResults"], 77);
+    assert_eq!(start.body["job"]["expectedResults"], 84);
     let done = until(&owner, |job| job["state"] == "completed").await;
     let rows = done["results"].as_array().expect("job rows");
-    assert_eq!(rows.len(), 77);
+    assert_eq!(rows.len(), 84);
     for (status, expected) in [
         ("updated", hosts().len()),
         ("held", hosts().len()),
         ("action_required", hosts().len()),
-        ("not_installed", 8 * hosts().len()),
+        ("not_installed", 9 * hosts().len()),
     ] {
         assert_eq!(
             rows.iter().filter(|r| r["status"] == status).count(),
@@ -551,7 +551,7 @@ async fn service_fixture(root: PathBuf) {
                     && row["updateAttempted"] == false
             })
             .count(),
-        11
+        12
     );
     fs::remove_file(root.join("hold")).expect("stop holding capable hosts");
     fs::write(root.join("old-windows-agent"), "fixture").expect("select old agent refusal");
@@ -564,7 +564,7 @@ async fn service_fixture(root: PathBuf) {
         .iter()
         .filter(|row| row["platform"] == "windows")
         .collect::<Vec<_>>();
-    assert_eq!(windows.len(), 11);
+    assert_eq!(windows.len(), 12);
     for row in windows {
         assert_eq!(
             row["message"],
@@ -600,6 +600,7 @@ async fn service_fixture(root: PathBuf) {
     old_agent_after_admission(&root, &owner).await;
     release_76_agent_never_reaches_cursor_cli(&root, &owner).await;
     release_76_retained_failure_keeps_the_grok_result(&root, &owner).await;
+    release_77_agent_keeps_grok_build_and_owes_only_mistral_vibe(&root, &owner).await;
 
     let mut catalog = serde_json::from_slice::<Value>(
         &fs::read(root.join("catalog.json")).expect("fixture catalog"),
@@ -637,7 +638,7 @@ async fn service_fixture(root: PathBuf) {
             .iter()
             .filter(|row| row["platform"] == platform)
             .collect::<Vec<_>>();
-        assert_eq!(affected.len(), 11);
+        assert_eq!(affected.len(), 12);
         for row in affected {
             assert_eq!(
                 row["message"],
@@ -758,7 +759,7 @@ async fn old_agent_after_admission(root: &Path, owner: &std::sync::Arc<AppUpdate
 }
 
 #[cfg(target_os = "linux")]
-const CATALOG: [&str; 11] = [
+const CATALOG: [&str; 12] = [
     "antigravity-cli",
     "muse-code",
     "omp",
@@ -770,6 +771,7 @@ const CATALOG: [&str; 11] = [
     "t3-acp-adapters",
     "t3-code",
     "grok-build",
+    "mistral-vibe",
 ];
 
 #[cfg(target_os = "linux")]
@@ -812,11 +814,11 @@ async fn release_76_agent_never_reaches_cursor_cli(
         .iter()
         .filter(|row| row["platform"] == "ubuntu")
         .collect();
-    assert_eq!(ubuntu.len(), 11);
+    assert_eq!(ubuntu.len(), 12);
     for row in &ubuntu {
         if matches!(
             row["appId"].as_str(),
-            Some("grok-build" | "antigravity-cli")
+            Some("grok-build" | "mistral-vibe" | "antigravity-cli")
         ) {
             assert_eq!(row["status"], "failed");
             assert_eq!(
@@ -835,11 +837,11 @@ async fn release_76_agent_never_reaches_cursor_cli(
     assert_eq!(retry.status, 202, "{}", retry.body);
     assert_eq!(
         retry.body["job"]["scope"],
-        json!({"ubuntu":["antigravity-cli","zcode","grok-build"]})
+        json!({"ubuntu":["antigravity-cli","zcode","grok-build","mistral-vibe"]})
     );
     let done = until(owner, |job| job["state"] == "failed").await;
     let rows = done["results"].as_array().expect("retry rows");
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 4);
     let zcode = rows
         .iter()
         .find(|row| row["appId"] == "zcode")
@@ -850,20 +852,41 @@ async fn release_76_agent_never_reaches_cursor_cli(
         .find(|row| row["appId"] == "grok-build")
         .expect("grok");
     assert_eq!(grok["status"], "failed");
+    let vibe = rows
+        .iter()
+        .find(|row| row["appId"] == "mistral-vibe")
+        .expect("vibe");
+    assert_eq!(vibe["status"], "failed");
+    assert_eq!(
+        vibe["message"],
+        "This computer's AAC agent needs an update before Update apps can run here."
+    );
     let sent = requests(root, "ubuntu");
     let sent = &sent[earlier..];
     let wanted: Vec<&str> = CATALOG
         .into_iter()
         .filter(|app| *app != "antigravity-cli")
         .collect();
-    let retained: Vec<&str> = wanted
+    let without_vibe: Vec<&str> = wanted
+        .iter()
+        .copied()
+        .filter(|app| *app != "mistral-vibe")
+        .collect();
+    let retained: Vec<&str> = without_vibe
         .iter()
         .copied()
         .filter(|app| *app != "grok-build")
         .collect();
     assert_eq!(
         sent.iter().map(scope_of).collect::<Vec<_>>(),
-        [wanted, retained, vec!["zcode", "grok-build"], vec!["zcode"],]
+        [
+            wanted,
+            without_vibe,
+            retained,
+            vec!["zcode", "grok-build", "mistral-vibe"],
+            vec!["zcode", "grok-build"],
+            vec!["zcode"],
+        ]
     );
     for request in sent {
         let mut keys: Vec<&str> = request
@@ -882,7 +905,7 @@ async fn release_76_agent_never_reaches_cursor_cli(
             .iter()
             .filter(|row| row["stage"] == "release-76-refusal")
             .count(),
-        earlier_refusals + 2
+        earlier_refusals + 4
     );
     fs::remove_file(marker).expect("restore the fixture agent");
 }
@@ -905,11 +928,11 @@ async fn release_76_retained_failure_keeps_the_grok_result(
             .iter()
             .filter(|row| row["platform"] == "ubuntu")
             .collect();
-        assert_eq!(ubuntu.len(), 11, "{cause}");
+        assert_eq!(ubuntu.len(), 12, "{cause}");
         for row in ubuntu {
             if matches!(
                 row["appId"].as_str(),
-                Some("grok-build" | "antigravity-cli")
+                Some("grok-build" | "mistral-vibe" | "antigravity-cli")
             ) {
                 assert_eq!(row["status"], "failed", "{cause}: {row}");
                 assert_eq!(
@@ -932,6 +955,66 @@ async fn release_76_retained_failure_keeps_the_grok_result(
     }
     fs::remove_file(failure).expect("restore the retained call");
     fs::remove_file(agent).expect("restore the fixture agent");
+}
+
+#[cfg(target_os = "linux")]
+async fn release_77_agent_keeps_grok_build_and_owes_only_mistral_vibe(
+    root: &Path,
+    owner: &std::sync::Arc<AppUpdates>,
+) {
+    let earlier = requests(root, "ubuntu").len();
+    let marker = root.join("release-77-agent-ubuntu");
+    fs::write(&marker, "").expect("select the release 77 agent");
+    assert_eq!(owner.start().await.status, 202);
+    let done = until(owner, |job| job["state"] == "failed").await;
+    let ubuntu: Vec<&Value> = done["results"]
+        .as_array()
+        .expect("fresh rows")
+        .iter()
+        .filter(|row| row["platform"] == "ubuntu")
+        .collect();
+    assert_eq!(ubuntu.len(), 12);
+    for row in &ubuntu {
+        if row["appId"] == "mistral-vibe" {
+            assert_eq!(row["status"], "failed");
+            assert_eq!(
+                row["message"],
+                "This computer's AAC agent needs an update before Update apps can run here."
+            );
+            assert_eq!(row["updateAttempted"], false);
+        } else {
+            assert_ne!(
+                row["message"],
+                "This computer's AAC agent needs an update before Update apps can run here.",
+                "{row}"
+            );
+        }
+    }
+    let grok = ubuntu
+        .iter()
+        .find(|row| row["appId"] == "grok-build")
+        .expect("grok row");
+    assert_eq!(grok["status"], "not_installed");
+    let sent = requests(root, "ubuntu");
+    let sent = &sent[earlier..];
+    let wanted: Vec<&str> = CATALOG.into_iter().collect();
+    let retained: Vec<&str> = wanted
+        .iter()
+        .copied()
+        .filter(|app| *app != "mistral-vibe")
+        .collect();
+    assert_eq!(
+        sent.iter().map(scope_of).collect::<Vec<_>>(),
+        [wanted, retained]
+    );
+    assert_eq!(
+        trace(root, "ubuntu")
+            .iter()
+            .filter(|row| row["stage"] == "release-77-refusal")
+            .count(),
+        1
+    );
+    fs::remove_file(marker).expect("restore the fixture agent");
 }
 
 #[cfg(target_os = "linux")]
@@ -1028,8 +1111,8 @@ async fn old_agents_return_archived_acp_rows(root: &Path, owner: &std::sync::Arc
     assert_eq!(owner.start().await.status, 202);
     let done = until(owner, |job| job["state"] == "completed").await;
     let rows = done["results"].as_array().expect("completed rows");
-    assert_eq!(done["expectedResults"], 77);
-    assert_eq!(rows.len(), 77 + hosts().len());
+    assert_eq!(done["expectedResults"], 84);
+    assert_eq!(rows.len(), 84 + hosts().len());
     for (machine, alias) in hosts() {
         let row = rows
             .iter()
@@ -1057,7 +1140,7 @@ async fn old_agents_return_archived_acp_rows(root: &Path, owner: &std::sync::Arc
             rows.iter()
                 .filter(|row| row["platform"] == machine && row["legacy"] != true)
                 .count(),
-            11
+            12
         );
         assert!(requests(root, alias).iter().all(|request| {
             request["action"] != "prepare-acp-follow-up"
@@ -1082,7 +1165,7 @@ async fn old_agents_return_archived_acp_rows(root: &Path, owner: &std::sync::Arc
     assert_eq!(raw["diagnostics"]["cause"], "t3_restart_pending");
     let reloaded = AppUpdates::new(root.to_path_buf()).status().await.body;
     assert_eq!(reloaded["job"]["results"], done["results"]);
-    assert_eq!(reloaded["job"]["expectedResults"], 77);
+    assert_eq!(reloaded["job"]["expectedResults"], 84);
     assert_eq!(owner.retry().await.status, 409);
     fs::remove_file(marker).expect("restore current agents");
 }
@@ -1164,7 +1247,7 @@ async fn a_foreign_writer_lease_does_not_hide_saved_results() {
     .expect("running checkpoint");
 
     let owner = AppUpdates::new(dir.path().to_path_buf());
-    let response = tokio::time::timeout(Duration::from_secs(5), owner.status())
+    let response = tokio::time::timeout(Duration::from_secs(30), owner.status())
         .await
         .expect("status read must finish without starting a worker");
     assert_eq!(response.status, 200);

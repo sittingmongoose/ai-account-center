@@ -1,0 +1,824 @@
+use crate::account_usage::{
+    Desktop, api_credits,
+    coordinator::{FailoverCoordinator, FailoverDeps, UsageHost},
+    dashboard, rows,
+    sources::{Credential, Source},
+};
+use crate::antigravity_quota::{Cooldowns, QuotaService, Read};
+use aac_api::home::{HomeContext, HomeZone};
+use aac_views::{
+    home::fed::{self, Request},
+    js_json,
+};
+use serde_json::{Map, Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    pin::Pin,
+    sync::Arc,
+};
+
+const NOW: &str = "2026-11-02T00:00:00.000Z";
+const NOW_MS: i64 = 1_793_577_600_000;
+const RESET: &str = "2026-11-04T07:00:00.000Z";
+const MISSING_AMOUNT: &str = "Unavailable";
+
+fn percent(key: &str, label: &str, used: f64, minutes: u32) -> Value {
+    json!({"key": key, "label": label, "usedPercent": used, "windowMinutes": minutes,
+        "kind": "rate_limit", "resetAt": RESET})
+}
+
+fn five_hour() -> Value {
+    percent("gemini-5h", "Gemini Models · 5-hour", 21.0, 300)
+}
+
+fn weekly() -> Value {
+    percent("gemini-weekly", "Gemini Models · Weekly", 32.0, 10080)
+}
+
+fn extra_pool() -> Value {
+    percent(
+        "gemini-argon-wtu-weekly",
+        "Gemini 4 Argon · Weekly",
+        66.5,
+        10080,
+    )
+}
+
+fn with(mut window: Value, flags: Value) -> Value {
+    for (key, value) in flags.as_object().expect("flags") {
+        window[key] = value.clone();
+    }
+    window
+}
+
+fn pools(windows: Vec<Value>) -> Value {
+    json!({"status": "ok", "windows": windows})
+}
+
+fn not_read() -> Value {
+    json!({"status": "unavailable", "reason": "Antigravity limits could not be read in time."})
+}
+
+async fn antigravity(name: &str, replies: &[(i64, Value)]) -> Value {
+    let (_dir, root) = super::antigravity::tests::saved_login(
+        name,
+        &format!("{name}@antigravity.example.test"),
+        name,
+    );
+    let state = crate::antigravity_runtime::read_state(&root).expect("registry");
+    let record = &state.profiles[0];
+    let ask = crate::antigravity_agy::ProfileAsk {
+        profile_id: &record.id,
+        email: &record.email,
+        identity_key: &record.identity_key,
+        credential_revision: &record.credential.fingerprint,
+    };
+    let mut service = QuotaService::default();
+    let mut cooldowns = Cooldowns::default();
+    let mut shown = Vec::new();
+    for (now, reply) in replies {
+        let mut worker = |_: &str| -> Option<Value> {
+            Some(crate::antigravity_agy::snapshot(&ask, Some(reply), *now))
+        };
+        let read = Read {
+            ccs: &root,
+            state: &state,
+            live: None,
+            now: *now,
+        };
+        shown = service.get_accounts(&read, &mut worker, &mut cooldowns, false);
+    }
+    let row = shown.pop().expect("one saved profile");
+    super::antigravity::tests::row_with_other_computers_down(&root, row, NOW_MS).await
+}
+
+struct AnsweringComputer {
+    identity: &'static str,
+    plan: &'static str,
+    email: String,
+    windows: Vec<Value>,
+}
+
+impl FailoverDeps for AnsweringComputer {
+    fn transport<'a>(
+        &'a self,
+        _host: &'a UsageHost,
+        request: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, ()>> + Send + 'a>> {
+        Box::pin(async move {
+            Ok(if request["action"] == "inventory" {
+                json!({"version": 1, "action": "inventory", "candidates": [{
+                    "locator": "1".repeat(64), "selectors": ["discover"], "revision": "2".repeat(64),
+                    "identity": {"kind": self.identity, "key": "3".repeat(64)},
+                    "email": self.email, "plan": self.plan
+                }]})
+            } else {
+                json!({"version": 1, "action": "collect", "candidate": request["candidate"],
+                "failureCode": null, "sample": {
+                    "status": "ok", "email": self.email, "plan": self.plan,
+                    "sampledAt": NOW, "fetchedAt": NOW, "windows": self.windows
+                }})
+            })
+        })
+    }
+
+    fn hosts<'a>(&'a self) -> Pin<Box<dyn Future<Output = Vec<UsageHost>> + Send + 'a>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn now(&self) -> f64 {
+        NOW_MS as f64
+    }
+}
+
+fn source(provider: &str) -> Source {
+    Source {
+        id: format!("{provider}:usage"),
+        provider: provider.to_owned(),
+        platform: "ubuntu".to_owned(),
+        ssh_host: None,
+        label: None,
+        email: None,
+        credential: Credential::Discover,
+        created_at: None,
+        created_by: None,
+        discovered_key: None,
+    }
+}
+
+async fn from_computer(name: &str, provider: &str, windows: Vec<Value>) -> Value {
+    let (identity, plan) = if provider == "muse" {
+        ("muse-team", "Pro")
+    } else {
+        ("cursor-subject", "ultra")
+    };
+    let dir = tempfile::tempdir().expect("temporary root");
+    let root = dir.path().canonicalize().expect("canonical root");
+    let source = source(provider);
+    let coordinator = FailoverCoordinator::new(
+        Arc::new(AnsweringComputer {
+            identity,
+            plan,
+            email: format!("{name}@{provider}.example.test"),
+            windows,
+        }),
+        super::tests::collection_owners(),
+    );
+    let (host, host_label) = super::source_host(&source.platform, None);
+    let mut row = coordinator
+        .collect(
+            &super::failover::additional_target(&root, &source, false),
+            &rows::additional(&source, &host, &host_label, None),
+        )
+        .await;
+    rows::owner_email(&mut row, &source);
+    row
+}
+
+fn muse_windows(five_hour: Value, weekly: Value) -> Vec<Value> {
+    let bucket = |used: f64, minutes: f64, flags: Value| {
+        with(
+            json!({"used_percent": used, "resets_at": RESET, "window_duration_mins": minutes}),
+            flags,
+        )
+    };
+    aac_agent::desktop_usage::normalize_muse(&json!({"subs_usage": {
+        "window": bucket(21.0, 300.0, five_hour), "weekly": bucket(32.0, 10_080.0, weekly)
+    }}))
+}
+
+fn cursor_windows(unlimited_plan: bool, individual_usage: Value) -> Vec<Value> {
+    aac_agent::desktop_usage::cursor_normalize_legacy(&json!({
+        "isUnlimited": unlimited_plan, "billingCycleEnd": RESET, "individualUsage": individual_usage
+    }))
+}
+
+fn claude_with_extra_usage(name: &str, used: Value, flags: Value) -> Value {
+    let extra = with(
+        json!({"key": "extra_usage", "label": "Extra usage", "kind": "extra_usage",
+            "usedPercent": null, "remainingPercent": null, "resetAt": RESET, "expiresAt": null,
+            "windowMinutes": null, "used": used, "limit": null, "remaining": null, "unit": "USD"}),
+        flags,
+    );
+    rows::claude(
+        &json!({"id": name, "email": format!("{name}@claude.example.test")}),
+        Desktop::Mac,
+        Some(
+            &json!({"status": "ok", "plan": "max", "planClass": "max", "sampledAt": NOW,
+            "fetchedAt": NOW, "windows": [percent("five_hour", "5-hour usage", 21.0, 300), extra]}),
+        ),
+        None,
+    )
+    .expect("claude row")
+}
+
+async fn collected() -> Vec<(&'static str, Value)> {
+    let earlier = NOW_MS - 3_600_000;
+    let live = || pools(vec![five_hour(), weekly()]);
+    let no_quota = || json!({"status": "no_quota_plan"});
+    let signed_out = || json!({"status": "needs_sign_in", "reason": "Sign in with Google to see Antigravity limits."});
+    let off = json!({"enabled": false});
+    let unlimited = json!({"unlimited": true});
+    let off_and_unlimited = json!({"enabled": false, "unlimited": true});
+    let mut rows = Vec::new();
+    for (name, replies) in [
+        ("live", vec![(NOW_MS, live())]),
+        ("cached", vec![(earlier, live()), (NOW_MS, not_read())]),
+        ("failed", vec![(NOW_MS, not_read())]),
+        ("no-quota", vec![(NOW_MS, no_quota())]),
+        ("signed-out", vec![(NOW_MS, signed_out())]),
+        ("live-credits", vec![(NOW_MS, live())]),
+        (
+            "cached-credits",
+            vec![(earlier, live()), (NOW_MS, not_read())],
+        ),
+        ("failed-credits", vec![(NOW_MS, not_read())]),
+        ("no-quota-credits", vec![(NOW_MS, no_quota())]),
+        ("signed-out-credits", vec![(NOW_MS, signed_out())]),
+        ("second-live", vec![(NOW_MS, live())]),
+        ("second-failed", vec![(NOW_MS, not_read())]),
+        ("second-no-quota", vec![(NOW_MS, no_quota())]),
+        (
+            "extra-pool",
+            vec![(NOW_MS, pools(vec![five_hour(), weekly(), extra_pool()]))],
+        ),
+        ("only-extra-pool", vec![(NOW_MS, pools(vec![extra_pool()]))]),
+        (
+            "one-unlimited",
+            vec![(
+                NOW_MS,
+                pools(vec![with(five_hour(), unlimited.clone()), weekly()]),
+            )],
+        ),
+        (
+            "all-unlimited",
+            vec![(
+                NOW_MS,
+                pools(vec![
+                    with(five_hour(), unlimited.clone()),
+                    with(weekly(), unlimited.clone()),
+                ]),
+            )],
+        ),
+        (
+            "one-off",
+            vec![(
+                NOW_MS,
+                pools(vec![with(five_hour(), off.clone()), weekly()]),
+            )],
+        ),
+        (
+            "one-off-and-unlimited",
+            vec![(
+                NOW_MS,
+                pools(vec![with(five_hour(), off_and_unlimited.clone()), weekly()]),
+            )],
+        ),
+    ] {
+        rows.push((name, antigravity(name, &replies).await));
+    }
+
+    let limited = json!({});
+    for (name, five_hour, weekly) in [
+        ("muse-limited", &limited, &limited),
+        ("muse-limited-credits", &limited, &limited),
+        ("muse-unlimited", &unlimited, &unlimited),
+        ("muse-unlimited-credits", &unlimited, &unlimited),
+        ("muse-one-unlimited", &unlimited, &limited),
+        ("muse-one-off", &off, &limited),
+        ("muse-off-and-unlimited", &off_and_unlimited, &unlimited),
+    ] {
+        let windows = muse_windows(five_hour.clone(), weekly.clone());
+        rows.push((name, from_computer(name, "muse", windows).await));
+    }
+    let no_session = tempfile::tempdir().expect("temporary root");
+    rows.push((
+        "muse-signed-out",
+        super::web_sessions::collect_muse(
+            no_session.path(),
+            None,
+            &super::web_sessions::WebSessionState::default(),
+            &source("muse"),
+            NOW_MS,
+            false,
+        )
+        .await
+        .expect("muse row"),
+    ));
+
+    let plan = || json!({"totalPercentUsed": 25, "autoPercentUsed": 10, "apiPercentUsed": 40});
+    let spent = |flags: &Value| with(json!({"used": 1234}), flags.clone());
+    let spent_of = |flags: &Value| with(json!({"used": 1234, "limit": 2000}), flags.clone());
+    for (name, unlimited_plan, usage) in [
+        ("cursor-limited", false, json!({"plan": plan()})),
+        ("cursor-unlimited", true, json!({"plan": plan()})),
+        (
+            "cursor-one-unlimited",
+            false,
+            json!({"plan": {"totalPercentUsed": 25}, "onDemand": {"totalPercentUsed": 5, "unlimited": true}}),
+        ),
+        (
+            "cursor-on-demand-limited",
+            false,
+            json!({"plan": plan(), "onDemand": spent_of(&limited)}),
+        ),
+        (
+            "cursor-on-demand-unlimited",
+            false,
+            json!({"plan": plan(), "onDemand": spent(&unlimited)}),
+        ),
+        (
+            "cursor-on-demand-off",
+            false,
+            json!({"plan": plan(), "onDemand": spent_of(&off)}),
+        ),
+        (
+            "cursor-on-demand-off-and-unlimited",
+            false,
+            json!({"plan": plan(), "onDemand": spent(&off_and_unlimited)}),
+        ),
+        (
+            "cursor-only-money-limited",
+            false,
+            json!({"onDemand": spent_of(&limited)}),
+        ),
+        (
+            "cursor-only-money-unlimited",
+            false,
+            json!({"onDemand": spent(&unlimited)}),
+        ),
+        (
+            "cursor-only-money-off-and-unlimited",
+            false,
+            json!({"onDemand": spent(&off_and_unlimited)}),
+        ),
+        (
+            "cursor-spend-limited",
+            false,
+            json!({"plan": spent_of(&limited)}),
+        ),
+        (
+            "cursor-spend-unlimited",
+            false,
+            json!({"plan": spent(&unlimited)}),
+        ),
+        ("cursor-spend-off", false, json!({"plan": spent_of(&off)})),
+        (
+            "cursor-spend-off-and-unlimited",
+            false,
+            json!({"plan": spent(&off_and_unlimited)}),
+        ),
+    ] {
+        let windows = cursor_windows(unlimited_plan, usage);
+        rows.push((name, from_computer(name, "cursor", windows).await));
+    }
+
+    let on_and_unlimited = json!({"enabled": true, "unlimited": true});
+    for (name, used, flags) in [
+        ("claude-extra-unlimited", json!(12.34), &on_and_unlimited),
+        (
+            "claude-extra-unlimited-without-amount",
+            Value::Null,
+            &on_and_unlimited,
+        ),
+        (
+            "claude-extra-off-and-unlimited",
+            json!(12.34),
+            &off_and_unlimited,
+        ),
+    ] {
+        rows.push((name, claude_with_extra_usage(name, used, flags.clone())));
+    }
+    rows
+}
+
+fn credits_for(rows: &[(&'static str, Value)]) -> api_credits::ApiCredits {
+    let dir = tempfile::tempdir().expect("temporary root");
+    std::fs::create_dir(dir.path().join("api-credits-ledger")).expect("ledger");
+    let accounts: Vec<Value> = rows
+        .iter()
+        .filter(|(name, _)| name.ends_with("-credits"))
+        .map(|(name, row)| {
+            json!({"keyName": name, "accountId": null, "provider": row["provider"],
+                "email": row["email"], "monthlyLimitUsd": 50, "rolloverMonths": 0, "resetDayOfMonth": 14})
+        })
+        .collect();
+    aac_files::share::write_atomically(
+        dir.path(),
+        "api-credits-config.json",
+        &json!({"version": 1, "accounts": accounts}).to_string(),
+        0o600,
+    )
+    .expect("credits");
+    api_credits::load_from_dir(dir.path(), NOW_MS)
+}
+
+struct Surface {
+    accounts: Vec<Value>,
+    view: Value,
+    details: Vec<Value>,
+}
+
+fn home(rows: Vec<Value>, credits: &api_credits::ApiCredits) -> Surface {
+    let mut rows = rows;
+    credits.attach_rows(&mut rows);
+    let sample = dashboard::build(
+        Desktop::Mac,
+        true,
+        dashboard::Input {
+            rows,
+            visibility: &dashboard::empty_visibility(),
+            visibility_available: true,
+            refresh_seconds: 60,
+            lifecycle: &dashboard::Lifecycle::default(),
+            signins: None,
+            server: None,
+            logins_step3: false,
+        },
+    )
+    .expect("dashboard");
+    let held = fed::prepare_dashboard(
+        &js_json::write(&sample.dashboard),
+        &js_json::write(&sample.facts),
+    )
+    .expect("held dashboard");
+    let context = HomeContext {
+        now: NOW_MS,
+        time_zone: "America/New_York".into(),
+        platform: "mac".into(),
+        interval_seconds: 60,
+        username: String::new(),
+        host: String::new(),
+        format_probe: [
+            "-1,234.57",
+            "1.23M",
+            "-$1,234.50",
+            "Jan 5, 12:07 AM",
+            "1:07 PM",
+            "Mon, Jan 5, 1:07 PM",
+            "Jan 5",
+            "_abB",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+        zone: HomeZone {
+            from: 1_783_209_600_000,
+            to: 1_828_137_600_000,
+            offsets: vec![
+                [1_783_209_600_000, -240],
+                [1_793_512_800_000, -300],
+                [1_805_007_600_000, -240],
+                [1_825_567_200_000, -300],
+            ],
+        },
+    };
+    let request = || Request {
+        dashboard: &held,
+        antigravity: &Value::Null,
+        profiles: &Value::Null,
+        profiles_text: b"null",
+        context: Some(&context),
+        now: NOW_MS,
+        updated_at: NOW,
+    };
+    let answer: Value =
+        serde_json::from_slice(&fed::respond(request()).expect("home")).expect("home json");
+    let accounts = answer["dashboard"]["accounts"]
+        .as_array()
+        .expect("accounts")
+        .clone();
+    let details = accounts
+        .iter()
+        .map(|row| {
+            let id = row["id"].as_str().expect("id");
+            serde_json::to_value(fed::details(request(), id).expect("details"))
+                .expect("details json")
+        })
+        .collect();
+    Surface {
+        accounts,
+        view: answer["view"].clone(),
+        details,
+    }
+}
+
+fn cell_text(cell: &Value) -> String {
+    if cell["hasValue"] == true {
+        format!("{}%", cell["valueText"].as_str().expect("value"))
+    } else {
+        cell["naText"].as_str().expect("missing text").to_owned()
+    }
+}
+
+fn antigravity_case(name: String, names: &[&str], ids: &[String], home: &Surface) -> Value {
+    let section = home.view["sections"]
+        .as_array()
+        .expect("sections")
+        .iter()
+        .find(|section| section["id"] == "antigravity")
+        .expect("antigravity section");
+    let columns: Vec<Value> = section["columns"]
+        .as_array()
+        .expect("columns")
+        .iter()
+        .map(|column| json!([column["key"], column["shortLabel"]]))
+        .collect();
+    let mut cells = Map::new();
+    for (name, id) in names.iter().zip(ids) {
+        let row = section["rows"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .find(|row| row["id"] == json!(id))
+            .expect("home row");
+        let texts: Vec<String> = row["cells"]
+            .as_array()
+            .expect("cells")
+            .iter()
+            .map(cell_text)
+            .collect();
+        cells.insert((*name).into(), json!(texts));
+    }
+    json!({"name": name, "rows": names, "columns": columns, "cells": cells})
+}
+
+fn usage_case(name: &str, home: &Surface) -> Value {
+    let account = &home.accounts[0];
+    let details = &home.details[0];
+    let window_key = |shown: &Value| {
+        shown["key"]
+            .as_str()
+            .and_then(|key| key.strip_prefix(&format!("{}|", account["id"].as_str()?)))
+            .expect("window key")
+            .to_owned()
+    };
+    let list = |field: &str| details[field].as_array().cloned().unwrap_or_default();
+    let meters: Vec<Value> = list("meters")
+        .iter()
+        .map(|meter| json!({"key": window_key(meter), "text": cell_text(meter)}))
+        .collect();
+    let amounts: Vec<Value> = list("amounts")
+        .iter()
+        .map(|amount| {
+            let words = |field: &str| amount[field].as_str().expect("amount text");
+            let beside: Vec<&str> = words("sub").split(" · ").collect();
+            let limit = beside.iter().find(|part| part.starts_with("of "));
+            let text: Vec<&str> = [words("value"), words("unit")]
+                .into_iter()
+                .chain(limit.copied())
+                .filter(|part| !part.is_empty())
+                .collect();
+            json!({
+                "key": window_key(amount),
+                "text": text.join(" "),
+                "unlimitedBeside": beside.contains(&"Unlimited"),
+                "resetBeside": beside.iter().any(|part| part.starts_with("Resets "))
+            })
+        })
+        .collect();
+    let mut case = json!({"name": name, "meters": meters, "amounts": amounts});
+    let card = home.view["cards"]
+        .as_array()
+        .expect("cards")
+        .iter()
+        .find(|card| card["accountId"] == account["id"]);
+    if let Some(card) = card {
+        case["note"] = card["note"].clone();
+        case["row"] = json!(collapsed(account, &meters, &amounts));
+    }
+    case
+}
+
+fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value> {
+    let windows = account["windows"].as_array().expect("windows");
+    let shown = |entry: &dyn Fn(&Value) -> Option<Value>| -> Vec<Value> {
+        windows.iter().filter_map(entry).take(3).collect()
+    };
+    let named = |list: &[Value], window: &Value| {
+        list.iter()
+            .find(|shown| shown["key"] == window["key"])
+            .cloned()
+    };
+    let rates = shown(&|window| {
+        named(meters, window)
+            .or_else(|| {
+                named(amounts, window).filter(|_| {
+                    !matches!(
+                        window["kind"].as_str(),
+                        Some("balance" | "spend" | "extra_usage")
+                    )
+                })
+            })
+            .map(|entry| json!({"key": entry["key"], "text": entry["text"]}))
+    });
+    if !rates.is_empty() {
+        return rates;
+    }
+    shown(&|window| {
+        let amount = named(amounts, window).filter(|amount| amount["unlimitedBeside"] == true)?;
+        let text = amount["text"].as_str()?;
+        Some(
+            json!({"key": amount["key"], "text": if text == MISSING_AMOUNT {
+                "Unlimited".to_owned()
+            } else {
+                format!("{text} · Unlimited")
+            }}),
+        )
+    })
+}
+
+async fn made_table() -> Value {
+    let collected = collected().await;
+    let credits = credits_for(&collected);
+    let row = |name: &str| {
+        collected
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, row)| row.clone())
+            .expect("known row")
+    };
+    let mut groups: Vec<Vec<&str>> = Vec::new();
+    for status in ["live", "cached", "failed", "no-quota", "signed-out"] {
+        for name in [status.to_owned(), format!("{status}-credits")] {
+            let name = collected
+                .iter()
+                .map(|(known, _)| *known)
+                .find(|known| *known == name)
+                .expect("known row");
+            groups.push(vec![name]);
+            for beside in ["second-live", "second-failed", "second-no-quota"] {
+                groups.push(vec![name, beside]);
+            }
+        }
+    }
+    groups.extend([
+        vec!["failed-credits", "signed-out-credits"],
+        vec!["failed", "no-quota", "signed-out"],
+        vec!["extra-pool"],
+        vec!["extra-pool", "failed"],
+        vec!["extra-pool", "failed-credits"],
+        vec!["extra-pool", "live"],
+        vec!["extra-pool", "no-quota"],
+        vec!["only-extra-pool"],
+        vec!["only-extra-pool", "failed-credits"],
+        vec!["one-unlimited"],
+        vec!["one-unlimited", "failed"],
+        vec!["one-unlimited", "live"],
+        vec!["all-unlimited"],
+        vec!["all-unlimited", "failed"],
+        vec!["one-off"],
+        vec!["one-off", "failed"],
+        vec!["one-off-and-unlimited"],
+    ]);
+    let mut sent = Map::new();
+    let mut keep = |name: &str, shown: &Value| match sent.get(name) {
+        Some(before) => assert_eq!(before, shown, "{name} differs between cases"),
+        None => {
+            sent.insert(name.into(), shown.clone());
+        }
+    };
+    let mut antigravity = Vec::new();
+    for names in &groups {
+        let own: Vec<Value> = names.iter().map(|name| row(name)).collect();
+        let ids: Vec<String> = own
+            .iter()
+            .map(|row| row["id"].as_str().expect("id").to_owned())
+            .collect();
+        let home = home(own, &credits);
+        for (name, id) in names.iter().zip(&ids) {
+            let shown = home
+                .accounts
+                .iter()
+                .find(|row| row["id"] == json!(id))
+                .expect("sent row");
+            keep(name, shown);
+        }
+        antigravity.push(antigravity_case(names.join(" + "), names, &ids, &home));
+    }
+    let mut usage = Vec::new();
+    for (name, own) in &collected {
+        if own["provider"] == "antigravity" {
+            continue;
+        }
+        let home = home(vec![own.clone()], &credits);
+        keep(name, &home.accounts[0]);
+        usage.push(usage_case(name, &home));
+    }
+    json!({"now": NOW, "rows": sent, "antigravity": antigravity, "usage": usage})
+}
+
+fn one_line_each(table: &Value, words: &Value) -> String {
+    let lines = |entries: Vec<String>| entries.join(",\n    ");
+    let named = |field: &str| {
+        lines(
+            table[field]
+                .as_object()
+                .expect("rows")
+                .iter()
+                .map(|(name, row)| format!("{}: {row}", json!(name)))
+                .collect(),
+        )
+    };
+    let listed = |field: &str| {
+        lines(
+            table[field]
+                .as_array()
+                .expect("cases")
+                .iter()
+                .map(Value::to_string)
+                .collect(),
+        )
+    };
+    format!(
+        "{{\n  \"now\": {},\n  \"trayWords\": {words},\n  \"rows\": {{\n    {}\n  }},\n  \"antigravity\": [\n    {}\n  ],\n  \"usage\": [\n    {}\n  ]\n}}\n",
+        table["now"],
+        named("rows"),
+        listed("antigravity"),
+        listed("usage")
+    )
+}
+
+fn amounts_on_home(table: &Value) -> BTreeSet<&str> {
+    table["usage"]
+        .as_array()
+        .expect("usage cases")
+        .iter()
+        .flat_map(|case| case["amounts"].as_array().expect("amounts"))
+        .filter_map(|amount| amount["text"].as_str())
+        .collect()
+}
+
+fn differences(table: &Value, made: &Value) -> Vec<String> {
+    let mut different = Vec::new();
+    for part in ["now", "rows", "antigravity", "usage"] {
+        let (saved, fresh) = (named_entries(&table[part]), named_entries(&made[part]));
+        for name in saved.keys().chain(fresh.keys()).collect::<BTreeSet<_>>() {
+            let text = |entries: &BTreeMap<String, Value>| {
+                entries
+                    .get(name)
+                    .map_or_else(|| "nothing".to_owned(), Value::to_string)
+            };
+            if saved.get(name) != fresh.get(name) {
+                different.push(format!(
+                    "{part} {name}: made {}, the table says {}",
+                    text(&fresh),
+                    text(&saved)
+                ));
+            }
+        }
+    }
+    different
+}
+
+fn named_entries(part: &Value) -> BTreeMap<String, Value> {
+    match part {
+        Value::Object(rows) => rows
+            .iter()
+            .map(|(name, row)| (name.clone(), row.clone()))
+            .collect(),
+        Value::Array(cases) => cases
+            .iter()
+            .map(|case| (case["name"].as_str().unwrap_or("").to_owned(), case.clone()))
+            .collect(),
+        single => BTreeMap::from([(String::new(), single.clone())]),
+    }
+}
+
+#[tokio::test]
+async fn the_trays_table_is_what_the_producers_send_and_home_shows() {
+    let table: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/tray-shared-rows.json"
+    ))
+    .expect("shared table");
+    let made = made_table().await;
+    let different = differences(&table, &made);
+    assert!(
+        different.is_empty(),
+        "tests/fixtures/tray-shared-rows.json is not what the dashboard makes:\n{}\nmade:\n{}",
+        different.join("\n"),
+        one_line_each(&made, &table["trayWords"])
+    );
+}
+
+#[tokio::test]
+async fn every_own_word_of_a_tray_replaces_a_word_home_shows() {
+    let table: Value = serde_json::from_str(include_str!(
+        "../../../../../tests/fixtures/tray-shared-rows.json"
+    ))
+    .expect("shared table");
+    let made = made_table().await;
+    let shown = amounts_on_home(&made);
+    for tray in ["mac", "windows"] {
+        let words = table["trayWords"]["amounts"][tray]
+            .as_object()
+            .expect("words");
+        for (home, own) in words {
+            assert!(
+                shown.contains(home.as_str()),
+                "{tray}: Home never shows {home}"
+            );
+            assert_ne!(json!(home), *own, "{tray}: {home} needs no entry");
+        }
+    }
+}

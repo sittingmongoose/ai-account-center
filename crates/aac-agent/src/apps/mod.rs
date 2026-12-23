@@ -3,6 +3,7 @@ mod cli;
 mod packages;
 pub(crate) mod update;
 pub(crate) mod updater;
+mod vibe;
 
 use aac_core::{Cause, Failure};
 use aac_files::read::{self, Read, ReadPolicy};
@@ -106,22 +107,27 @@ impl Host {
     }
 
     fn which_matching(&self, name: &str, allowed: impl Fn(&Path) -> bool) -> Option<PathBuf> {
-        for folder in self.path.iter().filter(|path| path.is_absolute()) {
-            if self.platform == Platform::Windows {
-                if let Some(path) = self.path_ext.iter().find_map(|ext| {
-                    let path = folder.join(format!("{name}{}", ext.to_ascii_lowercase()));
-                    (path.is_file() && allowed(&path)).then_some(path)
-                }) {
-                    return Some(path);
-                }
-            } else {
-                let path = folder.join(name);
-                if path.is_file() && executable(&path) && allowed(&path) {
-                    return Some(path);
-                }
-            }
+        self.path
+            .iter()
+            .filter(|path| path.is_absolute())
+            .find_map(|folder| self.program_in(folder, name, &allowed))
+    }
+
+    fn program_in(
+        &self,
+        folder: &Path,
+        name: &str,
+        allowed: impl Fn(&Path) -> bool,
+    ) -> Option<PathBuf> {
+        if self.platform == Platform::Windows {
+            self.path_ext.iter().find_map(|ext| {
+                let path = folder.join(format!("{name}{}", ext.to_ascii_lowercase()));
+                (path.is_file() && allowed(&path)).then_some(path)
+            })
+        } else {
+            let path = folder.join(name);
+            (path.is_file() && executable(&path) && allowed(&path)).then_some(path)
         }
-        None
     }
 
     fn mac_paths(&self, words: bool) -> Vec<PathBuf> {
@@ -253,6 +259,18 @@ fn read_json(path: &Path, cap: u64) -> Option<Value> {
     serde_json::from_str(&read_text(path, cap)?).ok()
 }
 
+fn t3_provider_configs(host: &Host) -> Vec<Value> {
+    let settings = host.home.join(".t3/userdata/settings.json");
+    let settings = read_json(&real(&settings), 4 * 1024 * 1024).unwrap_or_default();
+    settings["providerInstances"]
+        .as_object()
+        .into_iter()
+        .flat_map(|instances| instances.values())
+        .filter(|instance| instance["enabled"] != false)
+        .map(|instance| instance["config"].clone())
+        .collect()
+}
+
 static VERSION: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"[0-9]+\.[0-9]+(?:\.[0-9]+){0,3}(?:[-+][0-9A-Za-z.+-]+)?")
         .expect("app version pattern")
@@ -277,9 +295,8 @@ fn checked_version(value: Option<&str>, pattern: &regex::Regex, max: usize) -> O
         .map(str::to_owned)
 }
 
-static GROK_RELEASE: LazyLock<regex::Regex> = LazyLock::new(|| {
-    regex::Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+\z").expect("Grok Build release pattern")
-});
+static RELEASE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+\z").expect("release pattern"));
 static GROK_DOWNLOAD: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r"\Aagent-host-([0-9]+\.[0-9]+\.[0-9]+)-[a-z0-9-]+\z")
         .expect("Grok Build download pattern")
@@ -331,7 +348,7 @@ impl GrokInstall {
             return None;
         };
         let text = std::str::from_utf8(&bytes).ok()?.trim().to_owned();
-        checked_version(Some(&text), &GROK_RELEASE, 32)
+        checked_version(Some(&text), &RELEASE, 32)
     }
 
     fn download_version(&self) -> Option<String> {
@@ -493,6 +510,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         t3,
         cursor,
         grok,
+        vibe,
     ) = tokio::join!(
         cli::detect(host, probe, "agy"),
         cli::detect(host, probe, "muse"),
@@ -506,6 +524,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
         packages::t3(host, probe),
         async { None::<Install> },
         cli::grok(host, probe),
+        vibe::inventory(host, probe),
     );
     let apps: Vec<_> = aac_providers::app_inventory()
         .zip([
@@ -521,6 +540,7 @@ async fn inventory(host: &Host, probe: &impl Probe) -> Value {
             t3,
             cursor,
             grok,
+            vibe,
         ])
         .map(|(id, install)| row(id, install))
         .collect();
@@ -554,7 +574,7 @@ pub(crate) async fn run_inventory(value: &Value) -> Result<Value, Failure> {
                     "app inventory platform mismatch",
                 ));
             }
-            Ok(inventory(&host, &NativeProbe).await)
+            Ok(Box::pin(inventory(&host, &NativeProbe)).await)
         }
         _ => Err(Failure::new(Cause::Refused, "invalid apps action")),
     }

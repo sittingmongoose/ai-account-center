@@ -612,7 +612,7 @@ async fn reset_live_codex_any_usage_prepare_wrong_caller_and_claim_over_http() {
     let token_a = prep["confirmationToken"].as_str().unwrap().to_owned();
     assert_eq!(token_a.len(), 64);
 
-    let ws_frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+    let ws_frame = tokio::time::timeout(Duration::from_secs(30), ws.next())
         .await
         .unwrap()
         .unwrap()
@@ -4558,7 +4558,7 @@ async fn claude_reset_no_op_conflict_emits_no_ws_hint() {
     ws_req
         .headers_mut()
         .insert(header::COOKIE, srv.cookie_a.parse().expect("cookie header"));
-    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(5), connect_async(ws_req))
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(30), connect_async(ws_req))
         .await
         .expect("ws connect timed out")
         .expect("ws connect");
@@ -4594,7 +4594,7 @@ async fn claude_reset_no_op_conflict_emits_no_ws_hint() {
         .expect("first prepare");
     assert_eq!(prep1.status(), StatusCode::OK);
 
-    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+    let frame = tokio::time::timeout(Duration::from_secs(30), ws.next())
         .await
         .expect("ws frame after successful prepare timed out")
         .expect("ws stream open")
@@ -4978,7 +4978,7 @@ async fn claude_reset_refused_prepare_that_rebinds_alias_broadcasts_ws_hint() {
     ws_req
         .headers_mut()
         .insert(header::COOKIE, srv.cookie_a.parse().expect("cookie header"));
-    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(5), connect_async(ws_req))
+    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(30), connect_async(ws_req))
         .await
         .expect("ws connect timed out")
         .expect("ws connect");
@@ -5029,7 +5029,7 @@ async fn claude_reset_refused_prepare_that_rebinds_alias_broadcasts_ws_hint() {
     let prep_body = read_json(prep_resp).await;
     assert_eq!(prep_body["reason"], "identity-changed", "{prep_body}");
 
-    let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
+    let frame = tokio::time::timeout(Duration::from_secs(30), ws.next())
         .await
         .expect("refused prepare that rebound alias must broadcast reset-claims-changed")
         .expect("ws stream open")

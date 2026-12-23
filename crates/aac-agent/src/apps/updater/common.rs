@@ -19,7 +19,7 @@ pub(crate) const NO_AUTO_UPDATE: [(&str, &str); 5] = [
 
 pub(crate) const TOOLS: &str = "agy antigravity apt apt-cache apt-get bun claude codesign codex cursor cursor-agent grok \
      ditto dpkg dpkg-query hdiutil launchctl lsof msiexec muse node npm npx omp open pnpm \
-     powershell ps pwsh python spctl sudo systemctl systemd-run t3 winget wt zcode";
+     powershell ps pwsh python spctl sudo systemctl systemd-run t3 uv vibe winget wt zcode";
 
 pub(crate) static REASON: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"\A[a-z0-9][a-z0-9_.:-]{0,63}\z").expect("reason word"));
@@ -349,7 +349,7 @@ fn code_cause(code: &str) -> Option<&'static str> {
         | "cursor_update_staged"
         | "package_in_use" => "in_use",
         "timeout" | "check_timeout" | "host_timeout" | "t3_install_timeout" => "timeout",
-        "t3_install_failed:installer" | "version_went_down" => "installer_failed",
+        "t3_install_failed:installer" | "version_went_down" | "vibe_broken" => "installer_failed",
         _ => return None,
     })
 }

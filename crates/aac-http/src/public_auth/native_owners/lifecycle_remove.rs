@@ -384,13 +384,13 @@ fn approve(native: &NativeOwners, review: Review<'_>) -> Option<Reply> {
 fn remove_rollback_failed_message(state: codex::RemoveRollbackState) -> &'static str {
     match state {
         codex::RemoveRollbackState::Unpinned => {
-            "The account was unpinned, and codex-profiles.yaml could not be updated. Reload to check the Codex accounts."
+            "The removal failed and the account is still in the list without a pin. Reload to check the Codex accounts."
         }
         codex::RemoveRollbackState::Restored => {
-            "The removal failed, and the account stayed pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts."
+            "The removal failed and the account stayed in the list and pinned. Reload to check the Codex accounts."
         }
         codex::RemoveRollbackState::Unknown => {
-            "The removal failed and logins-step3.json could not be verified afterwards. Reload to check the Codex accounts."
+            "The removal failed and whether the account is pinned could not be checked afterwards. Reload to check the Codex accounts."
         }
     }
 }
@@ -401,11 +401,7 @@ fn saved_error(reason: RemoveError, commit: bool) -> Reply {
         RemoveError::Missing | RemoveError::Stale => return Refusal::Stale.reply(),
         RemoveError::Failed => return Refusal::Failed.reply(),
         RemoveError::RollbackFailed(state) => {
-            return error(
-                500,
-                "rollback_failed",
-                remove_rollback_failed_message(state),
-            );
+            return super::rollback_failed(state.word(), remove_rollback_failed_message(state));
         }
         RemoveError::Running => return Refusal::Running.reply(),
         RemoveError::Active => (
@@ -862,15 +858,45 @@ mod tests {
     fn remove_rollback_failed_messages_match_reread_state() {
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unpinned)
-                .contains("was unpinned")
+                .contains("still in the list without a pin")
         );
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Restored)
-                .contains("stayed pinned")
+                .contains("stayed in the list and pinned")
         );
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unknown)
-                .contains("could not be verified")
+                .contains("could not be checked afterwards")
         );
+    }
+
+    #[tokio::test]
+    async fn remove_rollback_failed_replies_carry_the_reread_state() {
+        for (state, word) in [
+            (super::codex::RemoveRollbackState::Unpinned, "unpinned"),
+            (super::codex::RemoveRollbackState::Restored, "restored"),
+            (super::codex::RemoveRollbackState::Unknown, "unknown"),
+        ] {
+            let reply = super::saved_error(super::codex::RemoveError::RollbackFailed(state), true);
+            assert_eq!(reply.status().as_u16(), 500);
+            assert_eq!(
+                reply
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|value| value.to_str().ok()),
+                Some("no-store")
+            );
+            let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "rollback_failed");
+            assert_eq!(body["rollbackState"], word);
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+        }
     }
 }

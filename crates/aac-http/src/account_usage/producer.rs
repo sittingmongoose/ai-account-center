@@ -11,6 +11,8 @@ mod reading;
 pub mod recheck;
 mod selection;
 mod signin_state;
+#[cfg(all(test, target_os = "linux"))]
+mod tray_table;
 mod web_sessions;
 
 use super::coordinator::FailoverCoordinator;
@@ -1097,6 +1099,7 @@ impl Producer {
 pub(crate) struct UnpinnedCodexInventory {
     pub host: String,
     pub candidates: Vec<codex_instances::UnpinnedCodexCandidate>,
+    pub partial_hosts: Vec<String>,
 }
 
 impl Producer {
@@ -1209,6 +1212,7 @@ impl Producer {
         }
         let computers = codex_instances::Computers::new(self.agents.linux_usage_computers().await);
         let skip = [here.unwrap_or_default(), primary_host.as_str()];
+        let mut partial_hosts = Vec::new();
         if let Some(fallbacks) = Self::fallback_computers(&computers, &skip) {
             for computer in fallbacks {
                 let root = self.root.clone();
@@ -1221,19 +1225,22 @@ impl Producer {
                 .await
                 .unwrap_or(false);
                 if !route_ok {
+                    partial_hosts.push(computer.label.clone());
                     continue;
                 }
                 let inv = self
                     .instance_inventory("codex", "ubuntu", Some(&computer.id))
                     .await;
-                let _ = codex_instances::collect_unpinned_from_inventory(
+                if !codex_instances::collect_unpinned_from_inventory(
                     &inv,
                     &pins,
                     &existing_emails,
                     &computer.id,
                     &computer.label,
                     &mut seen,
-                );
+                ) {
+                    partial_hosts.push(computer.label.clone());
+                }
             }
         }
         let mut candidates: Vec<codex_instances::UnpinnedCodexCandidate> = seen
@@ -1257,6 +1264,7 @@ impl Producer {
         Ok(UnpinnedCodexInventory {
             host: primary_host,
             candidates,
+            partial_hosts,
         })
     }
 }

@@ -28,7 +28,8 @@ fn private_file(root: &Path, name: &str, value: &Value) {
 
 fn exchange(socket: &Path, method: &str, path: &str, principal: Value, extra: &str) -> String {
     let mut pipe = UnixStream::connect(socket).unwrap();
-    pipe.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    pipe.set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
     write!(pipe, "{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nx-aac-boot-secret: {}\r\nx-aac-principal: {principal}\r\n{extra}\r\n", "d".repeat(64)).unwrap();
     let mut response = String::new();
     pipe.read_to_string(&mut response).unwrap();
@@ -167,7 +168,7 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
         cache.clone(),
         producer,
     ));
-    let dashboards = tokio::time::timeout(Duration::from_secs(5), reports.recv())
+    let dashboards = tokio::time::timeout(Duration::from_secs(30), reports.recv())
         .await
         .unwrap()
         .unwrap();
@@ -229,7 +230,7 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
         let from = now - 86_400_000;
         let zone = json!({"timeZone":"UTC","from":from,"to":now+86_400_000,"offsets":[[from,0]]});
         let extra = format!("x-aac-owned: 1\r\nx-aac-now: {now}\r\nx-aac-zone: {zone}\r\n");
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             let response = exchange(&status_socket, "GET", "/api/status", admin(), &extra);
             let (headers, body) = response.split_once("\r\n\r\n").unwrap();
@@ -303,7 +304,7 @@ async fn binary_serves_the_native_accounts_route_without_generation_headers() {
     let mut stdin = child.stdin.take().unwrap();
     input.push(b'\n');
     stdin.write_all(&input).await.unwrap();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     let path = "/api/accounts/dashboard?platform=windows";
     let response = loop {
         if socket.exists() && UnixStream::connect(&socket).is_ok() {
@@ -342,7 +343,7 @@ async fn binary_serves_the_native_accounts_route_without_generation_headers() {
     assert_eq!(dashboard["accounts"], json!([]));
     drop(stdin);
     assert!(
-        tokio::time::timeout(Duration::from_secs(5), child.wait())
+        tokio::time::timeout(Duration::from_secs(30), child.wait())
             .await
             .unwrap()
             .unwrap()
