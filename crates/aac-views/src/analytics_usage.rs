@@ -481,6 +481,14 @@ fn history_gaps(value: &Value) -> Vec<Value> {
         .collect()
 }
 
+fn tool_label(tool: &str) -> String {
+    source_tools()
+        .iter()
+        .find(|(id, _)| *id == tool)
+        .map(|(_, label)| (*label).to_owned())
+        .unwrap_or_else(|| tool.to_owned())
+}
+
 fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
     let raw = raw?.as_object()?;
     let computers_raw = raw.get("computers")?.as_array()?;
@@ -491,14 +499,6 @@ fn history_facts(raw: Option<&Value>) -> Option<HistoryFacts> {
             .find(|(id, _)| id == h)
             .map(|(_, label)| label.clone())
             .unwrap_or_else(|| h.to_owned())
-    };
-    let source_tools = source_tools();
-    let tool_label = |t: &str| {
-        source_tools
-            .iter()
-            .find(|(id, _)| *id == t)
-            .map(|(_, label)| (*label).to_owned())
-            .unwrap_or_else(|| t.to_owned())
     };
     let computers: Vec<Value> = computers_raw
         .iter()
@@ -744,48 +744,63 @@ impl ActivityData {
                     unk: m.unk,
                 })
                 .collect(),
-            history: self.history.as_ref().map(|h| History {
-                computers: h
-                    .computers
-                    .iter()
-                    .map(|c| {
-                        let oldest = c.get("oldest").and_then(Value::as_f64);
-                        let label = c
-                            .get("label")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_owned();
-                        let gaps = |value: &Value| {
-                            value
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|g| Some((g.get(0)?.as_f64()?, g.get(1)?.as_f64()?)))
-                                .collect()
-                        };
-                        let tool_gaps = c["toolGaps"]
+            history: self.history_view(),
+            cost_missing: self.cost_missing,
+            blend: self.blend.clone(),
+            gap_tools: Vec::new(),
+        }
+    }
+
+    pub(crate) fn history_view(&self) -> Option<History> {
+        self.history.as_ref().map(|h| History {
+            computers: h
+                .computers
+                .iter()
+                .map(|c| {
+                    let oldest = c.get("oldest").and_then(Value::as_f64);
+                    let label = c
+                        .get("label")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned();
+                    let gaps = |value: &Value| {
+                        value
                             .as_array()
                             .into_iter()
                             .flatten()
-                            .filter_map(|tool| {
-                                Some(ToolGaps {
-                                    label: tool["label"].as_str()?.to_owned(),
-                                    gaps: gaps(&tool["gaps"]),
-                                })
+                            .filter_map(|g| Some((g.get(0)?.as_f64()?, g.get(1)?.as_f64()?)))
+                            .collect()
+                    };
+                    let tool_gaps = c["toolGaps"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|tool| {
+                            Some(ToolGaps {
+                                label: tool["label"].as_str()?.to_owned(),
+                                gaps: gaps(&tool["gaps"]),
                             })
-                            .collect();
-                        Computer {
-                            oldest,
-                            gaps: gaps(&c["gaps"]),
-                            tool_gaps,
-                            label,
-                        }
-                    })
-                    .collect(),
-            }),
-            cost_missing: self.cost_missing,
-            blend: self.blend.clone(),
+                        })
+                        .collect();
+                    Computer {
+                        oldest,
+                        gaps: gaps(&c["gaps"]),
+                        tool_gaps,
+                        label,
+                    }
+                })
+                .collect(),
+        })
+    }
+
+    pub(crate) fn gap_tools(&self, provider: &str) -> Vec<String> {
+        if provider.is_empty() || provider == "all" {
+            return Vec::new();
         }
+        self.tools(provider)
+            .iter()
+            .map(|tool| tool_label(tool))
+            .collect()
     }
 
     /// The JSON the golden records (`activityData` without its function members).
@@ -872,6 +887,14 @@ pub fn payload_view_key(payload: &Value) -> String {
 
 /// `buildActivityRows` + `activityData`: the validated answer and the window it covers at `now`.
 pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
+    activity_data_with_hours(payload, now, |_, _, _| {})
+}
+
+pub(crate) fn activity_data_with_hours(
+    payload: &Value,
+    now: i64,
+    mut on_hour: impl FnMut(&str, i64, &Value),
+) -> R<ActivityData> {
     let act = payload.get("activity").cloned().unwrap_or(Value::Null);
     let status = act.get("status").and_then(Value::as_str).unwrap_or("");
     let available = matches!(status, "ok" | "cached") && tokens(act.get("totals"));
@@ -927,6 +950,7 @@ pub fn activity_data(payload: &Value, now: i64) -> R<ActivityData> {
                 continue;
             }
             seen.push(key);
+            on_hour(provider, t, row);
             let est = row
                 .get("estimatedCostUsd")
                 .and_then(Value::as_f64)

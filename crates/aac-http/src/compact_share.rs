@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod card_limit_tests;
 pub(crate) mod catalog;
 pub(crate) mod check;
 #[cfg(test)]

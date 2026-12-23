@@ -5,6 +5,8 @@ export const tests = {};
 for (const [name, width, height, safe, mobile] of [
 	['desktop', 1440, 900, '0,84,0,0', false],
 	['folded phone', 466, 678, '0,84,34,0', true],
+	['folded phone on its side, rail right', 678, 466, '0,84,34,0', true],
+	['folded phone on its side, rail left', 678, 466, '0,0,34,84', true],
 	['landscape phone', 874, 353, '0,62,21,62', true],
 ]) {
 	tests[`offline rail retains the reading age on ${name}`] = async (t) => {
@@ -35,7 +37,7 @@ for (const [name, width, height, safe, mobile] of [
 					label: fresh.getAttribute('aria-label'), title: fresh.title, words: lines.map((el) => el.innerText.trim()),
 					stacked: boxes.every((box, i) => box.height > 0 && (!i || box.top >= boxes[i - 1].bottom)),
 					fits: fresh.scrollWidth <= fresh.clientWidth && rail.scrollHeight <= rail.clientHeight + 1 &&
-						rail.scrollWidth <= rail.clientWidth && controls.length === 8 &&
+						rail.scrollWidth <= rail.clientWidth && controls.length === 9 && rail.querySelector('.holo-entry')?.checkVisibility() &&
 						bounds.top >= 0 && bounds.bottom <= innerHeight &&
 						controls.every((box) => box.width >= 38 && box.height >= 38 && (box.bottom <= bounds.top || box.top >= bounds.bottom)),
 				};

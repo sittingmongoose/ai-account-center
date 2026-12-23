@@ -3105,7 +3105,7 @@ fn pinned_panel(
     if !pins.collected {
         return None;
     }
-    let transient_reports = reports_rows.to_agent_reports_state();
+    let transient_reports = reports_rows.to_pinned_reports();
     let transient_docs = docs_rows.to_status_docs_state();
     let closed = closing_card_versions(&answers.answers);
     let cards: Vec<aac_status::produce::answered::CardRow<'_>> = transient_reports

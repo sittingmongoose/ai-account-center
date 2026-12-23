@@ -62,11 +62,7 @@ impl PackagedUi {
     }
 
     fn route(&self, path: &str) -> Option<Response> {
-        let name = if FRAME_ROUTES.contains(&path) {
-            "app/index.html"
-        } else {
-            path.strip_prefix('/')?
-        };
+        let name = ui::packaged_file(path)?;
         let bytes = self.files.get(name)?.clone();
         Some(
             (
@@ -388,6 +384,7 @@ fn mime(path: &Path) -> &'static str {
     match path.extension().and_then(|ext| ext.to_str()) {
         Some("mjs" | "js") => "text/javascript",
         Some("webmanifest") => "application/manifest+json",
+        Some("mp3") => "audio/mpeg",
         Some("mp4") => "video/mp4",
         Some("jpg") => "image/jpeg",
         Some("png") => "image/png",

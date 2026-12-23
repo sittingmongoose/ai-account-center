@@ -8,7 +8,7 @@ const RAIL_POSES = [
   { name: 'open landscape, strip left', w: 951, h: 669, safe: '0,0,34,84', side: 'left', reserve: 216 },
   { name: 'folded upright', w: 466, h: 678, safe: '0,84,34,0', side: 'right', reserve: 252 },
   { name: 'folded on its side, strip right', w: 678, h: 466, safe: '0,84,34,0', side: 'right', reserve: 12 },
-  { name: 'folded on its side, strip left', w: 678, h: 466, safe: '0,0,34,84', side: 'left', reserve: 12 },
+  { name: 'folded on its side, strip left', w: 678, h: 466, safe: '0,0,34,84', side: 'left', reserve: 92 },
 ];
 const BAND_POSES = [
   { name: 'open upright', w: 669, h: 951, safe: '82,0,34,0' },
@@ -75,20 +75,24 @@ async function column(t, x, height) {
   const rows = [];
   for (let y = 0; y < img.height; y++) {
     const i = y * img.width * 4;
-    rows.push([img.data[i], img.data[i + 1], img.data[i + 2]]);
+    rows.push({ y, c: [img.data[i], img.data[i + 1], img.data[i + 2]] });
   }
   return rows;
 }
 
+const bare = (rows, x, controls) =>
+  rows.filter(({ y }) => !controls.some((b) => b.x < x + 1 && b.r > x && b.y < y + 1 && b.b > y));
+
+const differ = (a, b, tolerance) => a.c.some((v, k) => Math.abs(v - b.c[k]) > tolerance);
+
 function seam(rows, tolerance = 3) {
-  const top = rows[0];
-  const y = rows.findIndex((c) => c.some((v, k) => Math.abs(v - top[k]) > tolerance));
-  return y < 0 ? null : { y, above: hex(rows[y - 1]), below: hex(rows[y]) };
+  const i = rows.findIndex((row) => differ(row, rows[0], tolerance));
+  return i < 0 ? null : { y: rows[i].y, above: hex(rows[i - 1].c), below: hex(rows[i].c) };
 }
 
 function step(rows, tolerance = 3) {
-  const y = rows.findIndex((c, i) => i > 0 && c.some((v, k) => Math.abs(v - rows[i - 1][k]) > tolerance));
-  return y < 0 ? null : { y, above: hex(rows[y - 1]), below: hex(rows[y]) };
+  const i = rows.findIndex((row, i) => i > 0 && differ(row, rows[i - 1], tolerance));
+  return i < 0 ? null : { y: rows[i].y, above: hex(rows[i - 1].c), below: hex(rows[i].c) };
 }
 
 const railGeometry = () => {
@@ -102,30 +106,38 @@ const railGeometry = () => {
     controls: [...document.querySelectorAll('.rail a, .rail button')]
       .map((e) => e.getBoundingClientRect())
       .filter((r) => r.height)
-      .map((r) => ({ x: r.x, r: r.right, y: r.y })),
+      .map((r) => ({ x: r.x, r: r.right, y: r.y, b: r.bottom })),
     h: innerHeight,
   };
 };
 
-async function railColumns(t, label, g, scrim = false) {
+const sheetCurveEnd = () => {
+  const sheet = document.querySelector('.sheet');
+  return sheet.getBoundingClientRect().y + parseFloat(getComputedStyle(sheet).borderTopLeftRadius);
+};
+
+const withoutSheetSmoothing = (rows, curveEnd) => rows.filter(({ y }) => y !== Math.floor(curveEnd) - 1);
+
+async function railColumns(t, label, g, curveEnd = null) {
+  const scrim = curveEnd !== null;
   const inner = g.side === 'left' ? Math.floor(g.rail.r) - 6 : Math.ceil(g.rail.x) + 5;
   const edge = g.side === 'left' ? Math.ceil(g.rail.r) - 1 : Math.floor(g.rail.x);
   const surface = await column(t, inner, g.h);
   const line = await column(t, edge, g.h);
   const find = scrim ? step : seam;
-  const s = find(surface);
+  const s = find(bare(surface, inner, g.controls));
   await t.check(
     scrim
       ? `${label}: the rail dims as one column, with no edge where its top meets the rest`
       : `${label}: the rail's surface is one colour from the top edge to the bottom edge`,
     !s,
-    s ? `at y=${s.y} ${s.above} turns ${s.below} (x=${inner})` : `${hex(surface[0])} at x=${inner}`
+    s ? `at y=${s.y} ${s.above} turns ${s.below} (x=${inner})` : `${hex(surface[0].c)} at x=${inner}`
   );
-  const l = find(line);
+  const l = find(scrim ? withoutSheetSmoothing(line, curveEnd) : line);
   await t.check(
     `${label}: the rail's edge line runs unbroken from the top edge`,
     !l,
-    l ? `at y=${l.y} ${l.above} turns ${l.below} (x=${edge})` : `${hex(line[0])} at x=${edge}`
+    l ? `at y=${l.y} ${l.above} turns ${l.below} (x=${edge})` : `${hex(line[0].c)} at x=${edge}`
   );
   return surface;
 }
@@ -154,7 +166,7 @@ for (const pose of RAIL_POSES)
       );
       const surface = await railColumns(t, `${pose.name} ${theme}`, g);
       const top = surface.slice(2, Math.max(4, pose.reserve - 2));
-      const min = Math.min(...top.map((c) => contrast([255, 255, 255], c)));
+      const min = Math.min(...top.map(({ c }) => contrast([255, 255, 255], c)));
       await t.check(
         `${pose.name} ${theme}: white status glyphs keep 7:1 on the rail's top`,
         min >= 7,
@@ -163,8 +175,9 @@ for (const pose of RAIL_POSES)
       await t.page.locator('.c2-row').first().click();
       await t.page.waitForSelector('.sheet-close');
       await t.page.waitForTimeout(400);
-      const under = await railColumns(t, `${pose.name} ${theme} under an open sheet`, g, true);
-      const dim = Math.min(...under.slice(2, Math.max(4, pose.reserve - 2)).map((c) => contrast([255, 255, 255], c)));
+      const curveEnd = await t.page.evaluate(sheetCurveEnd);
+      const under = await railColumns(t, `${pose.name} ${theme} under an open sheet`, g, curveEnd);
+      const dim = Math.min(...under.slice(2, Math.max(4, pose.reserve - 2)).map(({ c }) => contrast([255, 255, 255], c)));
       await t.check(
         `${pose.name} ${theme} under an open sheet: white status glyphs keep 7:1`,
         dim >= 7,
