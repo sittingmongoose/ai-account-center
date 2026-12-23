@@ -25,7 +25,7 @@ test('the last hologram picture stays on the glass until the page has painted it
     assert.ok(start >= 0, opening);
     return view.slice(start, view.indexOf('\n    }\n', start));
   };
-  const picture = view.indexOf('final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {');
+  const picture = view.indexOf('final class DisplayView: UIView, @MainActor CAMetalDisplayLinkDelegate {');
   assert.deepEqual(lines(view).filter(line => /\bisHidden = /.test(line)), [
     'display.isHidden = true',
     'if cover.fillsTheGlass { display.isHidden = false } else { clearTheGlassOnceThePageIsPainted() }',

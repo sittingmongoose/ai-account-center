@@ -54,7 +54,7 @@ final class DashboardSurface: UIView {
 
 #if canImport(MetalFX)
 @MainActor
-final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
+final class DisplayView: UIView, @MainActor CAMetalDisplayLinkDelegate {
     private let device = MTLCreateSystemDefaultDevice()
     private var engine: DisplayEngine?
     fileprivate var surface: CAMetalLayer?
