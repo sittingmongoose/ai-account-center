@@ -184,6 +184,13 @@ test('a condition that never answers ends at the limit and says so', { timeout: 
 	assert.match(outcome.detail, /not met within 300 ms; .*the condition did not answer/);
 });
 
+test('a slow condition that did answer keeps its last answer when the limit comes', { timeout: 5000 }, async () => {
+	const slowly = () => new Promise((resolve) => setTimeout(resolve, 200, { met: false, missing: '/app/home' }));
+	const outcome = await untilInPage(inThisProcess, 'slow', slowly, null, { timeout: 500 });
+	assert.equal(outcome.ok, false);
+	assert.match(outcome.detail, /not met within 500 ms; .*\/app\/home/);
+});
+
 test('only a plain true answer or met: true counts as met', { timeout: 10000 }, async () => {
 	const answer = async (predicate) => (await untilInPage(inThisProcess, 'answer', predicate, null, { timeout: 150 })).ok;
 	for (const unmet of [() => ({}), () => [], () => ({ ready: false }), () => ({ met: 'yes' }), () => ({ met: undefined }), () => null, async () => false, () => { throw new Error('gone'); }]) {
