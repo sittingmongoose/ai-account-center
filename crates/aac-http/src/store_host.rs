@@ -24,6 +24,7 @@ const REDB_BACKUP_EVERY_MS: u64 = 7 * DAY_MS;
 const VERIFY_EVERY_MS: u64 = 7 * DAY_MS;
 const READY_WAIT: Duration = Duration::from_secs(2);
 const CLOSE_BUDGET: Duration = Duration::from_secs(20);
+const STORE_CLOSE_RESERVE: Duration = Duration::from_millis(700);
 const CLOSE_POLL: Duration = Duration::from_millis(10);
 const BOOT_LOCK_WINDOW: Duration = Duration::from_secs(10);
 const BOOT_LOCK_RETRY: Duration = Duration::from_millis(100);
@@ -181,6 +182,38 @@ enum OpenAttempt {
     Locked(String),
     Failed(String),
     Closed,
+}
+
+pub(crate) fn unhurried_stop() -> std::time::Instant {
+    std::time::Instant::now() + CLOSE_BUDGET
+}
+
+fn work_ends(stop_by: std::time::Instant) -> std::time::Instant {
+    stop_by
+        .checked_sub(STORE_CLOSE_RESERVE)
+        .unwrap_or_else(std::time::Instant::now)
+}
+
+#[cfg(unix)]
+pub(crate) async fn until_store_close<T>(
+    stop_by: &tokio::sync::watch::Receiver<Option<std::time::Instant>>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut stop_by = stop_by.clone();
+    let close_is_due = async move {
+        let stop_by = match stop_by.wait_for(Option::is_some).await {
+            Ok(stop_by) => *stop_by,
+            Err(_) => None,
+        };
+        match stop_by {
+            Some(stop_by) => tokio::time::sleep_until(work_ends(stop_by).into()).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        done = work => Some(done),
+        () = close_is_due => None,
+    }
 }
 
 fn retry_delay(elapsed: Duration) -> Duration {
@@ -349,7 +382,7 @@ impl StoreHost {
             return OpenAttempt::Closed;
         }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ops::open_slot(&self.slot, &self.boot.open_args())
+            ops::open_slot(&self.slot, &self.boot.open_args()).map(|_| ())
         }));
         let attempt = match outcome {
             Ok(Ok(())) => OpenAttempt::Opened,
@@ -358,7 +391,7 @@ impl StoreHost {
             Err(_) => OpenAttempt::Failed("panic: the store stopped this call".to_string()),
         };
         if self.closed.load(Ordering::Acquire)
-            && let Some(engine) = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take()
+            && let Some(engine) = self.slot.take()
         {
             let _ = engine.close();
             return OpenAttempt::Closed;
@@ -524,11 +557,7 @@ impl StoreHost {
     }
 
     fn engine(&self) -> Option<Arc<Engine>> {
-        self.slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone)
+        self.slot.engine()
     }
 
     pub(crate) async fn call(&self, method: String, args: String) -> Result<String, String> {
@@ -773,27 +802,14 @@ impl StoreHost {
         }
         let dir: Dir = serde_json::from_str(args)
             .map_err(|e| aac_store::error::Error::new("invalid", e.to_string()).to_string())?;
-        let canonical = |path: &std::path::Path| {
-            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-        };
-        if canonical(std::path::Path::new(&dir.dir)) != canonical(&self.boot.dir) {
+        if !aac_store::fsx::same_dir(std::path::Path::new(&dir.dir), &self.boot.dir) {
             return Err("invalid: the store dir differs from the boot's store dir".to_string());
         }
-        match self.engine() {
-            Some(engine) => {
-                self.seed_failure_floors(&engine);
-                ops::call(&engine, "status", "{}")
-                    .map(|value| value.to_string())
-                    .map_err(|e| e.to_string())
-            }
-            None => {
-                let opened = ops::dispatch(&self.slot, "open", args).map_err(|e| e.to_string())?;
-                if let Some(engine) = self.engine() {
-                    self.seed_failure_floors(&engine);
-                }
-                Ok(opened)
-            }
-        }
+        let engine = ops::open_slot(&self.slot, args).map_err(|e| e.to_string())?;
+        self.seed_failure_floors(&engine);
+        ops::call(&engine, "status", "{}")
+            .map(|value| value.to_string())
+            .map_err(|e| e.to_string())
     }
 
     fn jobs_json(&self) -> String {
@@ -1053,13 +1069,31 @@ impl StoreHost {
         Ok(share_failed)
     }
 
+    #[cfg(test)]
     pub(crate) fn close_engine(&self) -> Result<(), String> {
-        self.close_engine_within(CLOSE_BUDGET)
+        self.close_engine_by(unhurried_stop())
+    }
+
+    pub(crate) fn close_engine_by(&self, stop_by: std::time::Instant) -> Result<(), String> {
+        self.slot.retire();
+        let closed = self.close_engine_within(
+            work_ends(stop_by).saturating_duration_since(std::time::Instant::now()),
+        );
+        let retiring = self.retiring.lock().unwrap_or_else(|p| p.into_inner());
+        match retiring.as_ref() {
+            Some(engine) => {
+                tracing::warn!(target: "aac_http", "the store closes while work still holds it");
+                engine
+                    .close_refusing_work()
+                    .map_err(|error| error.to_string())
+            }
+            None => closed,
+        }
     }
 
     fn close_engine_within(&self, budget: Duration) -> Result<(), String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = self.ready_within(Duration::from_secs(60));
+            let _ = self.ready_within(budget);
             self.close_store(budget)
         }))
         .unwrap_or_else(|_| Err("panic: the store stopped this call".to_string()))
@@ -1070,7 +1104,7 @@ impl StoreHost {
         let mut retiring = self.retiring.lock().unwrap_or_else(|p| p.into_inner());
         {
             let _admission = self.stats_thread.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(engine) = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            if let Some(engine) = self.slot.take() {
                 *retiring = Some(engine);
             }
         }

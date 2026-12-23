@@ -115,6 +115,11 @@ pub fn remove_temporaries(dir: &Path) -> Result<usize> {
     Ok(removed)
 }
 
+pub fn same_dir(left: &Path, right: &Path) -> bool {
+    let real = |path: &Path| fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    real(left) == real(right)
+}
+
 pub struct StoreLock {
     file: File,
 }

@@ -228,6 +228,7 @@ pub struct Engine {
     has_test_hooks: std::sync::atomic::AtomicBool,
     after_sb_begin_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     before_query_meta_read_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    refusing_work: std::sync::atomic::AtomicBool,
     _lock: fsx::StoreLock,
 }
 
@@ -522,6 +523,7 @@ impl Engine {
             has_test_hooks: std::sync::atomic::AtomicBool::new(false),
             after_sb_begin_read_hook: Mutex::new(None),
             before_query_meta_read_hook: Mutex::new(None),
+            refusing_work: std::sync::atomic::AtomicBool::new(false),
             _lock: lock,
         };
         if let Some(text) = engine.get_meta(STATS_META)?
@@ -572,7 +574,15 @@ impl Engine {
         self.logs.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    pub(crate) fn admit_work(&self) -> Result<()> {
+        if self.refusing_work.load(std::sync::atomic::Ordering::Acquire) {
+            fail!("closed", "the store is closing");
+        }
+        Ok(())
+    }
+
     pub fn with_db<T>(&self, f: impl FnOnce(&Database) -> Result<T>) -> Result<T> {
+        self.admit_work()?;
         let guard = self.db.read().unwrap_or_else(|p| p.into_inner());
         match guard.as_ref() {
             Some(db) => f(db),
@@ -1187,6 +1197,11 @@ impl Engine {
         Ok(done)
     }
 
+    pub fn close_refusing_work(&self) -> Result<()> {
+        self.refusing_work.store(true, std::sync::atomic::Ordering::Release);
+        self.close()
+    }
+
     pub fn close(&self) -> Result<()> {
         let mut logs = self.lock_logs();
         logs.readings.seal()?;
@@ -1243,6 +1258,7 @@ impl Engine {
                 let pool = primary.join("pool").join(log_id.name());
                 fsx::private_dir(&pool)?;
                 for entry in &log.manifest().segments {
+                    self.admit_work()?;
                     if entry.state == "missing" {
                         fail!("backup_unverified", "live segment is missing");
                     }
@@ -1256,6 +1272,7 @@ impl Engine {
                 let (sealed, active) = log.backup_files();
                 let mut segments = Vec::new();
                 for (name, path, _raw_sha, _) in sealed {
+                    self.admit_work()?;
                     let dest = pool.join(&name);
                     let (source_sha, bytes) = fsx::sha256_file(&path)?;
                     if dest.exists() {
@@ -1388,6 +1405,7 @@ impl Batch<'_> {
     }
 
     fn push_event(&mut self, mut event: Event, compact: bool) -> Result<u64> {
+        self.engine.admit_work()?;
         if self.events.len() >= PROJECTOR_BATCH {
             fail!("too_large", "a batch holds at most {PROJECTOR_BATCH} events");
         }

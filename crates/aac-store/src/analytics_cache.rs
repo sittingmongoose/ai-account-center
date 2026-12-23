@@ -136,21 +136,25 @@ pub fn replace_many(engine: &Engine, values: &[(String, Vec<u8>)], removed: &[St
 }
 
 pub struct Rewrite<'t> {
+    engine: &'t Engine,
     table: redb::Table<'t, &'static str, &'static [u8]>,
     commit: bool,
 }
 
 impl Rewrite<'_> {
     pub fn read<T>(&self, key: &str, read: impl FnOnce(&[u8]) -> T) -> Result<Option<T>> {
+        self.engine.admit_work()?;
         Ok(self.table.get(key)?.map(|value| read(value.value())))
     }
 
     pub fn insert(&mut self, key: &str, bytes: &[u8]) -> Result<()> {
+        self.engine.admit_work()?;
         self.table.insert(key, bytes)?;
         Ok(())
     }
 
     pub fn insert_json(&mut self, key: &str, len: usize, value: &(impl serde::Serialize + ?Sized)) -> Result<()> {
+        self.engine.admit_work()?;
         let mut storage = self.table.insert_reserve(key, len)?;
         let mut bytes: &mut [u8] = storage.as_mut();
         serde_json::to_writer(&mut bytes, value)?;
@@ -164,6 +168,7 @@ impl Rewrite<'_> {
     }
 
     pub fn remove(&mut self, key: &str) -> Result<()> {
+        self.engine.admit_work()?;
         self.table.remove(key)?;
         Ok(())
     }
@@ -178,6 +183,7 @@ pub fn rewrite<T>(engine: &Engine, change: impl FnOnce(&mut Rewrite<'_>) -> Resu
         let txn = engine::begin(db)?;
         let (out, commit) = {
             let mut rewrite = Rewrite {
+                engine,
                 table: txn.open_table(TABLE)?,
                 commit: false,
             };
