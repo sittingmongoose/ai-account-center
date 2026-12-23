@@ -9,6 +9,21 @@ import { configureHistoricalTests } from './consistent.check.mjs';
 import { harnessRequest } from './harness-request.mjs';
 
 const OFFLINE_READS = new Set(['/api/auth/setup', '/api/auth/check']);
+const PAGES = new Set(['/', ...['home', 'analytics', 'accounts', 'status', 'scoreboard'].map((tab) => `/app/${tab}`)]);
+
+const stayOffline = () => Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+
+const comeOnline = () => {
+  delete navigator.onLine;
+  dispatchEvent(new Event('online'));
+};
+
+async function returnPagesAndWorkersOnlineTogether(context) {
+  const pages = context.pages();
+  await Promise.all(pages.map((page) => page.evaluate(stayOffline)));
+  await context.setOffline(false);
+  await Promise.all(pages.map((page) => page.evaluate(comeOnline)));
+}
 
 export default (ctx) => {
   const repo = ctx.args.repo ? path.resolve(ctx.args.repo) : path.resolve(ctx.configDir, '..', '..', '..', '..');
@@ -93,8 +108,9 @@ export default (ctx) => {
           const url = new URL(request.url());
           const read = request.method() === 'GET' ||
             (request.method() === 'POST' && url.pathname === '/api/views/analytics');
+          const offlineCopy = request.resourceType() === 'fetch' && !request.serviceWorker() && PAGES.has(url.pathname);
           return event.error === 'net::ERR_ABORTED' && read &&
-            url.origin === origin && url.pathname.startsWith('/api/');
+            url.origin === origin && (url.pathname.startsWith('/api/') || offlineCopy);
         }, page);
       },
       async offline(t, action) {
@@ -104,7 +120,7 @@ export default (ctx) => {
           try {
             return await action();
           } finally {
-            await t.context.setOffline(false);
+            await returnPagesAndWorkersOnlineTogether(t.context);
           }
         }, (request, event) => {
           const url = new URL(request.url());
