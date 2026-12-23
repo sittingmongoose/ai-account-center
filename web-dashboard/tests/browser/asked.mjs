@@ -1,6 +1,7 @@
-export async function notRun(t, argument) {
-  await t.record('asked for', true, '', { notice: true, note: `Not run. Ask for it with --set ${argument}.` });
-}
+const skipped = (t, name, why) => t.record(name, true, '', { notice: true, note: 'Not run. ' + why });
+
+export const notRun = (t, argument) => skipped(t, 'asked for', `Ask for it with --set ${argument}.`);
+export const notPossible = (t, missing) => skipped(t, 'possible here', missing);
 
 export function askedBy(key, names, standard = '') {
   return async (t, name) => {

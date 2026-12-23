@@ -1,6 +1,16 @@
+import { notPossible } from '../asked.mjs';
+
+async function hardwareWebGPU() {
+  const adapter = await navigator.gpu?.requestAdapter();
+  return !!adapter && !adapter.info.isFallbackAdapter;
+}
+
 export const tests = {
   async 'Production Hologram optics with simulated dynamic-range media and live headroom'(t) {
     await t.goto('/');
+    if (!await t.page.evaluate(hardwareWebGPU)) {
+      return notPossible(t, 'This browser offers no hardware WebGPU adapter. Chrome on Windows does.');
+    }
     const result = await t.page.evaluate(() => window.measure());
     const { half, full, bloom, reduced, white } = result;
     await t.check('Hardware WebGPU extended premultiplied output', result.isFallbackAdapter === false

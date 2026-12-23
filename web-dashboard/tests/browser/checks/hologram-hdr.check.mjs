@@ -1,3 +1,4 @@
+import { notRun } from '../asked.mjs';
 import { fixture, enter, settled, select, click, field, canvas, openPage } from './hologram.check.mjs';
 
 function displayFixture() {
@@ -93,7 +94,7 @@ export const tests = {
       });
       await t.equal('Removing the extended display drops its surface', await display.count(), 0);
       await t.equal('WebGL opacity is restored', await t.page.locator(canvas).evaluate(el => el.style.opacity), '');
-    }
+    } else await notRun(t, 'edr=1');
     await click(t, 'done');
     await t.painted(canvas);
     await click(t, 'exit');
