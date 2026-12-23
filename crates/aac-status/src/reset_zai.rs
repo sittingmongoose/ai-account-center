@@ -199,12 +199,16 @@ pub struct SeenUse {
     pub after_ms: i64,
 }
 
+fn ambient_window<'a>(reading: &'a AmbientReading, key: &str) -> Option<&'a AmbientWindow> {
+    reading.windows.iter().find(|window| window.key == key)
+}
+
 pub fn complete_reading(reading: &AmbientReading) -> bool {
     if reading.plan.as_deref().is_none_or(|plan| plan.is_empty()) {
         return false;
     }
-    let week = reading.windows.iter().find(|window| window.key == "tokens-6-1");
-    let packs = reading.windows.iter().find(|window| window.key == "reset-packs-weekly");
+    let week = ambient_window(reading, "tokens-6-1");
+    let packs = ambient_window(reading, "reset-packs-weekly");
     week.is_some_and(|window| window.used_pct.is_some() && window.reset_at_ms.is_some())
         && packs.is_some_and(|window| window.remaining.is_some() && window.limit.is_some())
 }
@@ -218,8 +222,10 @@ pub fn seen_use(previous: &AmbientReading, current: &AmbientReading) -> Option<S
     if before_plan != after_plan {
         return None;
     }
-    let week = |reading: &AmbientReading| reading.windows.iter().find(|window| window.key == "tokens-6-1");
-    let (before_week, after_week) = (week(previous)?, week(current)?);
+    let (before_week, after_week) = (
+        ambient_window(previous, "tokens-6-1")?,
+        ambient_window(current, "tokens-6-1")?,
+    );
     before_week.used_pct?;
     after_week.used_pct?;
     let old_reset = before_week.reset_at_ms?;
@@ -233,8 +239,10 @@ pub fn seen_use(previous: &AmbientReading, current: &AmbientReading) -> Option<S
     if used_at_ms < before_ms.saturating_sub(CLOCK_SLACK_MS) || used_at_ms > after_ms.saturating_add(CLOCK_SLACK_MS) {
         return None;
     }
-    let packs = |reading: &AmbientReading| reading.windows.iter().find(|window| window.key == "reset-packs-weekly");
-    let (before_packs, after_packs) = (packs(previous)?, packs(current)?);
+    let (before_packs, after_packs) = (
+        ambient_window(previous, "reset-packs-weekly")?,
+        ambient_window(current, "reset-packs-weekly")?,
+    );
     let before_left = before_packs.remaining?;
     before_packs.limit?;
     let after_left = after_packs.remaining?;
