@@ -1,5 +1,6 @@
 use super::controls::Spinner;
 use super::icons::{Icon, Logo};
+use super::iphone_app;
 use super::parts::runs_view;
 use crate::Page;
 use crate::api::{Run, Strip};
@@ -306,6 +307,11 @@ fn AccountMenu(ctx: FrameCtx) -> impl IntoView {
                     ctx.menu_open.set(false);
                     let _ = window().alert_with_message(&super::device::device_report());
                 }>"Device info"<span class="q3">" · for layout reports"</span></button>
+                {iphone_app::holds_this_page().then(|| view! {
+                    <button class="menu-item" role="menuitem" on:click=move |_| { ctx.menu_open.set(false); iphone_app::change_address(); }>
+                        "Change address"<span class="q3">{format!(" · now {}", window().location().host().unwrap_or_default())}</span>
+                    </button>
+                })}
                 <button class="menu-item" role="menuitem" on:click=move |_| { ctx.menu_open.set(false); ctx.sign_out(); }>"Sign out"</button>
             </div>
         </Show>

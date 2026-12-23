@@ -1,3 +1,4 @@
+use super::iphone_app;
 use leptos::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -57,7 +58,10 @@ pub fn device_report() -> String {
     }
     let nav = w.navigator();
     let standalone = get(&nav, "standalone").and_then(|v| v.as_bool());
-    out += &format!("standalone {standalone:?}\n");
+    out += &format!(
+        "standalone {standalone:?}  iPhone app {}\n",
+        iphone_app::holds_this_page()
+    );
     LAST.with(|l| {
         let (i, chrome, duo, reserve) = *l.borrow();
         out += &format!(
@@ -189,8 +193,23 @@ pub fn browser_owns_strip(screen_width: f64, screen_height: f64, width: f64, hei
         && screen_short - width >= strip_width
 }
 
-pub fn browser_tab_holds_the_status_bar(standalone: Option<bool>, width: f64, height: f64) -> bool {
-    standalone == Some(false) && width >= 760.0 && width > height
+fn app_of_its_own(in_the_iphone_app: bool, standalone: Option<bool>) -> Option<bool> {
+    if in_the_iphone_app {
+        Some(true)
+    } else {
+        standalone
+    }
+}
+
+pub fn installed() -> Option<bool> {
+    let standalone = js_sys::Reflect::get(window().navigator().as_ref(), &"standalone".into())
+        .ok()
+        .and_then(|v| v.as_bool());
+    app_of_its_own(iphone_app::holds_this_page(), standalone)
+}
+
+pub fn browser_tab_holds_the_status_bar(installed: Option<bool>, width: f64, height: f64) -> bool {
+    installed == Some(false) && width >= 760.0 && width > height
 }
 
 pub fn rail_start(duo: bool, browser_strip: bool, width: f64, height: f64, insets: Insets) -> f64 {
@@ -342,9 +361,7 @@ pub fn start(embed: bool) {
     };
     let (start_width, start_height) = screen_size();
     let duo = is_duo(start_width, start_height);
-    let standalone = js_sys::Reflect::get(window().navigator().as_ref(), &"standalone".into())
-        .ok()
-        .and_then(|v| v.as_bool());
+    let installed = installed();
     let last: Rc<Cell<ChromeChoice>> = Rc::new(Cell::new(None));
     let seen: std::rc::Rc<std::cell::Cell<Option<(f64, Insets)>>> =
         std::rc::Rc::new(std::cell::Cell::new(None));
@@ -408,7 +425,7 @@ pub fn start(embed: bool) {
             let _ = style.set_property("--safe-left", &px(insets.left));
             let (screen_width, screen_height) = screen_size();
             let browser_strip = duo
-                && (browser_tab_holds_the_status_bar(standalone, width, height)
+                && (browser_tab_holds_the_status_bar(installed, width, height)
                     || browser_owns_strip(screen_width, screen_height, width, height));
             let reserve = if chrome == "rail" {
                 rail_start(duo, browser_strip, width, height, insets)
@@ -649,6 +666,26 @@ mod tests {
         }
         assert!(!browser_tab_holds_the_status_bar(Some(false), 669.0, 867.0));
         assert!(!browser_tab_holds_the_status_bar(Some(false), 594.0, 368.0));
+    }
+
+    #[test]
+    fn the_iphone_app_clears_the_clock_although_webkit_calls_its_page_a_browser_tab() {
+        let strip_start = |in_the_iphone_app: bool, standalone: Option<bool>| {
+            let (width, height) = (951.0, 669.0);
+            let installed = app_of_its_own(in_the_iphone_app, standalone);
+            let browser_strip = browser_tab_holds_the_status_bar(installed, width, height);
+            rail_start(
+                true,
+                browser_strip,
+                width,
+                height,
+                insets(0.0, 84.0, 34.0, 0.0),
+            )
+        };
+        assert_eq!(strip_start(true, Some(false)), 216.0, "the iPhone app");
+        assert_eq!(strip_start(false, Some(true)), 216.0, "the web app");
+        assert_eq!(strip_start(false, None), 216.0, "another browser");
+        assert_eq!(strip_start(false, Some(false)), 12.0, "a Safari tab");
     }
 
     #[test]

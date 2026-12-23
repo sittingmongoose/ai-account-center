@@ -239,6 +239,11 @@ White status glyphs keep 7:1 on the rail's top. Open upright (band), every text 
 rounded top corners by 12 pt on every page, including an owner-length Status summary. A one-line summary keeps
 the band at 82 pt, and the account menu and toasts start below a taller band.
 
+`frames/iphone-app.check.mjs` (`--grep 'iPhone app'`) opens every page as the iPhone app does, with its message
+handler and `navigator.standalone` false. In each folded and open Duo position every bar and button must sit exactly
+where the installed web app has it, below the clock. The account menu and the sign-in page post one address message
+to the app, and a browser shows neither entry.
+
 `frames/duo-portals.check.mjs` also has the max round 6 cases:
 - A switch approval made busy with the real `activation-confirmation.mjs` controller, then Back, then the request
   failing: no modal returns over Home. The busy update keeps the same dialog element and focus.

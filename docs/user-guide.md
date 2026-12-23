@@ -337,6 +337,11 @@ with HTTPS.
 3. **Track** asks for the camera once for each saved address. Hand gestures stay off until you turn
    them on under Recalibrate.
 
+The pages use the whole display and arrange themselves as in the installed web app, also on a folding
+iPhone in each of its positions. To open another dashboard, choose **Change address** in the account
+menu or on the sign-in page. A page that lacks this entry, such as an older dashboard, gets a small bar
+with the same controls at the bottom.
+
 The scene stays the way you drag it. Tap twice to straighten it again.
 
 ## Native trays
