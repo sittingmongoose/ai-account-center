@@ -133,6 +133,7 @@ tests['iPhone app: a browser offers no address row'] = async (t) => {
 };
 
 tests['iPhone app: the page tells the app which controls it offers'] = async (t) => {
+  await t.newContext({ serviceWorkers: 'block' });
   await t.goto('/app/home?e2e');
   const served = await t.page.evaluate(async () => (await fetch('/app/home')).text());
   await t.check('the served page names the address row', served.includes('<meta name="aac-app-controls" content="address"'));
