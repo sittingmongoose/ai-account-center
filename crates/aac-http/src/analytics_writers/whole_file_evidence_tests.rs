@@ -3,6 +3,8 @@ use super::*;
 use std::io::Write as _;
 use std::path::Path;
 
+mod generated_orders;
+
 const HOUR: i64 = 3_600_000;
 
 #[cfg(unix)]
@@ -1000,6 +1002,122 @@ fn codex_rollout(lab: &Lab, history: &str, turns: &[(i64, u64, u64)]) -> String 
 }
 
 const SESSION_START: i64 = 0;
+
+#[test]
+fn the_first_turn_appended_to_a_file_without_usage_stays_when_it_is_removed() {
+    let lab = Lab::new();
+    lab.messages.set(false);
+    let path = omp_file(&lab);
+    let header = "{\"type\":\"session\",\"id\":\"s-1\"}\n";
+    lab.write(&path, header);
+    lab.scan(true);
+    lab.append(&path, &lab.record(12, "turn-1", 0, 0));
+    lab.scan(true);
+    assert_eq!(lab.total(), 12);
+    lab.write(&path, header);
+    let removed = lab.scan(true);
+    assert!(!lab.partial(&removed), "{removed}");
+    assert_eq!(lab.total(), 12);
+}
+
+#[test]
+fn a_codex_rollout_cut_at_a_line_end_and_put_back_counts_each_turn_once() {
+    let whole = [(0, 30, 30), (1, 42, 12), (2, 49, 7)];
+    let longer = [&whole[..], &[(3, 149, 100)]].concat();
+    for left in [1, 2] {
+        assert_eq!(
+            codex_totals(true, &[&whole, &whole[..left], &whole, &longer]),
+            [49, 49, 49, 149, 149],
+            "{left} turns left"
+        );
+    }
+}
+
+#[test]
+fn a_running_total_covers_the_turn_before_it_and_not_one_removed_long_ago() {
+    let start = [(0, 12, 12), (1, 42, 30)];
+    let with = |later: &[(i64, u64, u64)]| [&start[..], later].concat();
+    assert_eq!(
+        codex_totals(
+            true,
+            &[
+                &with(&[(2, 54, 12)]),
+                &start,
+                &with(&[(3, 49, 7)]),
+                &with(&[(4, 79, 30)]),
+            ]
+        ),
+        [54, 54, 61, 91, 91]
+    );
+}
+
+#[test]
+fn a_turn_with_the_counts_of_one_removed_before_an_earlier_reading_counts() {
+    let session = "aaaaaaaa-0000-0000-0000-000000000001";
+    let claude = |counts: u64| {
+        total_after(
+            "claude",
+            |lab| {
+                lab.dir(".claude/projects/-home-u-proj")
+                    .join(format!("{session}.jsonl"))
+            },
+            |lab| {
+                let one = lab.claude(session, "msg-1", 30, 0);
+                vec![
+                    one.clone() + &lab.claude(session, "msg-2", 12, 1),
+                    one.clone(),
+                    one + &lab.claude(session, "msg-3", counts, 2),
+                ]
+            },
+        )
+    };
+    assert_eq!(claude(12), [42, 42, 54, 54]);
+    assert_eq!(claude(13), [42, 42, 55, 55], "other counts");
+    let codex = |counts: u64| {
+        codex_totals(
+            true,
+            &[
+                &[(0, 30, 30), (1, 42, 12), (2, 49, 7)],
+                &[(0, 30, 30), (1, 42, 12)],
+                &[(0, 30, 30)],
+                &[(0, 30, 30), (3, 30 + counts, counts)],
+            ],
+        )
+    };
+    assert_eq!(codex(12), [49, 49, 49, 61, 61]);
+    assert_eq!(codex(13), [49, 49, 49, 62, 62], "other counts");
+}
+
+#[test]
+fn a_codex_migration_read_in_parts_counts_equal_turns_once_each() {
+    for (inputs, whole) in [([23, 23, 7, 10, 23], 86), ([23, 24, 7, 10, 25], 89)] {
+        let mut total = 0;
+        let turns: Vec<(i64, u64, u64)> = (1..)
+            .zip(inputs)
+            .map(|(later, input)| {
+                total += input;
+                (later - 6, total, input)
+            })
+            .collect();
+        let restamped: Vec<_> = turns
+            .iter()
+            .map(|(_, total, input)| (-6, *total, *input))
+            .collect();
+        for lines in [3, 5, 100] {
+            let lab = Lab::of("codex");
+            let path = lab.codex_path(CODEX_SESSION);
+            lab.write(&path, &codex_rollout(&lab, "legacy", &turns));
+            lab.scan(true);
+            assert_eq!(lab.total(), whole);
+            lab.write(&path, &codex_rollout(&lab, "paginated", &restamped));
+            let parts = (0..12)
+                .take_while(|_| lab.unfinished(&lab.scan_lines(true, Some(lines))))
+                .count();
+            assert!(parts < 12, "{lines} lines per part");
+            assert_eq!(lab.total(), whole, "{inputs:?}, {lines} lines per part");
+        }
+    }
+}
 
 fn migrated_totals(before: &[(i64, u64, u64)], after: &[(i64, u64, u64)]) -> Vec<u64> {
     total_after(

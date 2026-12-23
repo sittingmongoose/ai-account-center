@@ -5,7 +5,7 @@ use crate::fsx::private_files::{
 use crate::prior::{CompactHash, PriorKindMap, PriorPrint, PriorState};
 use crate::read::fast_hash::key_hash;
 use crate::sealed_bin::{Reader, Writer, unsealed};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,7 @@ const KINDS: [&str; 9] = [
 const SESSION_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vibe"];
 const PRUNED_KINDS: [&str; 3] = ["claude", "codex", "omp"];
 const MATCHED_BY_COUNTS: [&str; 2] = ["claude", "codex"];
+const COUNTED_EACH_TIME: [&str; 1] = ["codex"];
 const TOMBSTONE_KINDS: [&str; 8] = ["claude", "codex", "cursor", "devin", "grok", "muse", "omp", "vibe"];
 pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
 const UNDECIDED_NAME: &str = "aac-undecided-v1:";
@@ -50,8 +51,8 @@ pub fn kind_folder(kind: &str) -> String {
     format!("{kind}.r{}", crate::read::reader_revision(kind))
 }
 
-pub(crate) fn catch_up_id(at: i64) -> String {
-    format!("catch-up:{at}")
+pub(crate) fn gap_id(record: u64) -> String {
+    format!("gap:{record:016x}")
 }
 
 pub(crate) fn is_tombstone(print: &PriorPrint) -> bool {
@@ -511,64 +512,229 @@ impl Records {
     }
 }
 
-fn replaced_records(
-    kind: &str,
-    fresh: &Records,
-    old: &Records,
-    open: std::ops::Range<usize>,
-    present: &HashSet<u64>,
-) -> HashSet<usize> {
-    let known: HashSet<u64> = old.ids().collect();
-    let mut running = [0u64; 4];
-    let mut added: HashMap<Tokens, Vec<(u32, i64)>> = HashMap::new();
-    let mut instants: HashSet<(u32, i64)> = HashSet::new();
-    for rec in &fresh.recs {
-        if rec.ids.iter().any(|id| known.contains(id)) {
-            continue;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Turn {
+    Shown,
+    InsideGap,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    BeforeLastReading,
+    SinceLastReading,
+}
+
+struct TurnMatch<'a> {
+    fresh: &'a mut Records,
+    old: &'a Records,
+    shows: Vec<Option<usize>>,
+    missing: Vec<usize>,
+    found: HashMap<usize, Turn>,
+}
+
+impl TurnMatch<'_> {
+    fn pair(&mut self, old: usize, fresh: usize) {
+        self.shows[fresh] = Some(old);
+        let known = &self.old.recs[old].ids;
+        let rec = &mut self.fresh.recs[fresh];
+        if known[..] != rec.ids[..] {
+            let mut ids = [&rec.ids[..], &known[..]].concat();
+            ids.sort_unstable();
+            ids.dedup();
+            rec.ids = Ids::from(ids);
         }
-        if present.contains(&key_hash(&catch_up_id(rec.at))) {
-            for (room, tokens) in running.iter_mut().zip(rec.tokens) {
-                *room = room.saturating_add(tokens);
-            }
-            instants.insert((rec.session, rec.at));
-        } else {
-            added.entry(rec.tokens).or_default().push((rec.session, rec.at));
-        }
+        self.found.insert(old, Turn::Shown);
     }
-    let mut missing: Vec<usize> = open
-        .filter(|&at| !old.recs[at].ids.iter().any(|id| present.contains(id)))
-        .collect();
-    missing.sort_by_key(|&at| (old.recs[at].kept, old.recs[at].at));
-    let mut replaced = HashSet::new();
-    if MATCHED_BY_COUNTS.contains(&kind) {
-        missing.retain(|&at| {
-            let again = added.get_mut(&old.recs[at].tokens).and_then(Vec::pop).is_some();
-            if again {
-                replaced.insert(at);
+
+    fn take_missing(&mut self, mut take: impl FnMut(&mut Self, usize) -> bool) {
+        let mut missing = std::mem::take(&mut self.missing);
+        missing.retain(|&at| !take(self, at));
+        self.missing = missing;
+    }
+
+    fn by_id(&mut self, each_occurrence: bool) {
+        let mut holders: Vec<(u64, usize)> = self
+            .fresh
+            .recs
+            .iter()
+            .enumerate()
+            .flat_map(|(at, rec)| rec.ids.iter().map(move |id| (*id, at)))
+            .collect();
+        holders.sort_unstable();
+        let seen: HashSet<u64> = self.fresh.seen.iter().copied().collect();
+        self.take_missing(|turns, at| {
+            let held = |id: u64| {
+                holders[holders.partition_point(|(held, _)| *held < id)..]
+                    .iter()
+                    .take_while(move |(held, _)| *held == id)
+                    .map(|(_, fresh)| *fresh)
+            };
+            let ids = &turns.old.recs[at].ids;
+            if let Some(fresh) = ids
+                .iter()
+                .find_map(|id| held(*id).find(|&fresh| turns.shows[fresh].is_none()))
+            {
+                turns.pair(at, fresh);
+                return true;
             }
-            !again
+            let named = !each_occurrence && ids.iter().any(|id| seen.contains(id) || held(*id).next().is_some());
+            if named {
+                turns.found.insert(at, Turn::Shown);
+            }
+            named
         });
-        missing.retain(|&at| {
-            let tokens = old.recs[at].tokens;
-            let held = running.iter().zip(tokens).all(|(room, tokens)| *room >= tokens);
-            if held {
-                for (room, tokens) in running.iter_mut().zip(tokens) {
-                    *room -= tokens;
+    }
+
+    fn by_counts(&mut self, gaps: &HashSet<usize>, written: Written) {
+        let newest = self.old.recs.iter().map(|rec| rec.at).max();
+        let mut again: HashMap<Tokens, VecDeque<usize>> = HashMap::new();
+        for (at, rec) in self.fresh.recs.iter().enumerate() {
+            let within = Some(rec.at) <= newest;
+            if self.shows[at].is_none() && !gaps.contains(&at) && within == (written == Written::BeforeLastReading) {
+                again.entry(rec.tokens).or_default().push_back(at);
+            }
+        }
+        self.take_missing(|turns, at| {
+            let rec = &turns.old.recs[at];
+            if rec.kept && written == Written::SinceLastReading {
+                return false;
+            }
+            again
+                .get_mut(&rec.tokens)
+                .and_then(VecDeque::pop_front)
+                .map(|fresh| turns.pair(at, fresh))
+                .is_some()
+        });
+    }
+
+    fn cover(&mut self, old: usize, fresh: usize, room: &mut Tokens) {
+        let rec = &mut self.fresh.recs[fresh];
+        for ((room, rest), own) in room.iter_mut().zip(&mut rec.tokens).zip(self.old.recs[old].tokens) {
+            *room -= own;
+            *rest -= own;
+        }
+        self.found.insert(old, Turn::InsideGap);
+    }
+
+    fn run_that_fills(&self, room: &Tokens) -> Option<std::ops::Range<usize>> {
+        let mut sum = Tokens::default();
+        let mut start = 0;
+        for (end, &at) in self.missing.iter().enumerate() {
+            for (sum, own) in sum.iter_mut().zip(self.old.recs[at].tokens) {
+                *sum = sum.saturating_add(own);
+            }
+            while sum.iter().zip(room).any(|(sum, room)| sum > room) {
+                for (sum, own) in sum.iter_mut().zip(self.old.recs[self.missing[start]].tokens) {
+                    *sum = sum.saturating_sub(own);
                 }
-                replaced.insert(at);
+                start += 1;
             }
-            !held
+            if sum == *room {
+                return Some(start..end + 1);
+            }
+        }
+        None
+    }
+
+    fn inside_gaps(&mut self, gaps: &[usize]) {
+        let mut rooms: VecDeque<(usize, Tokens)> = VecDeque::new();
+        for &fresh in gaps {
+            let mut room = self.fresh.recs[fresh].tokens;
+            if let Some(old) = self.shows[fresh] {
+                for (room, own) in room.iter_mut().zip(self.old.recs[old].tokens) {
+                    *room = room.saturating_sub(own);
+                }
+            }
+            if room == Tokens::default() {
+                continue;
+            }
+            match self.run_that_fills(&room) {
+                Some(run) => {
+                    let covered: Vec<usize> = self.missing.drain(run).collect();
+                    for old in covered {
+                        self.cover(old, fresh, &mut room);
+                    }
+                }
+                None => rooms.push_back((fresh, room)),
+            }
+        }
+        self.take_missing(|turns, at| {
+            let tokens = turns.old.recs[at].tokens;
+            let Some((fresh, room)) = rooms
+                .iter_mut()
+                .find(|(_, room)| room.iter().zip(tokens).all(|(room, own)| *room >= own))
+            else {
+                return false;
+            };
+            turns.cover(at, *fresh, room);
+            true
         });
     }
-    instants.extend(added.into_values().flatten());
-    replaced.extend(missing.into_iter().filter(|&at| {
-        let rec = &old.recs[at];
-        fresh
-            .names
-            .known(old.names.text(rec.session))
-            .is_some_and(|session| instants.contains(&(session, rec.at)))
-    }));
-    replaced
+
+    fn by_instant(&mut self) {
+        let mut rewritten: HashMap<(u32, i64), Vec<usize>> = HashMap::new();
+        for (at, rec) in self.fresh.recs.iter().enumerate().rev() {
+            if self.shows[at].is_none() && rec.tokens != Tokens::default() {
+                rewritten.entry((rec.session, rec.at)).or_default().push(at);
+            }
+        }
+        let at_its_instant = |turns: &Self, at: usize| {
+            let rec = &turns.old.recs[at];
+            let session = turns.fresh.names.known(turns.old.names.text(rec.session))?;
+            rewritten.get(&(session, rec.at))
+        };
+        self.take_missing(|turns, at| {
+            let one = at_its_instant(turns, at)
+                .and_then(|held| held.iter().rev().copied().find(|&fresh| turns.shows[fresh].is_none()));
+            one.map(|fresh| turns.pair(at, fresh)).is_some()
+        });
+        self.take_missing(|turns, at| {
+            let shared = at_its_instant(turns, at)
+                .and_then(|held| held.last().copied())
+                .filter(|_| !turns.old.recs[at].kept);
+            shared.map(|fresh| turns.pair(at, fresh)).is_some()
+        });
+    }
+}
+
+fn match_turns(kind: &str, fresh: &mut Records, old: &Records, open: std::ops::Range<usize>) -> HashMap<usize, Turn> {
+    let mut missing: Vec<usize> = open.collect();
+    missing.sort_by_key(|&at| (old.recs[at].kept, old.recs[at].at));
+    let marks: HashSet<u64> = fresh.seen.iter().copied().collect();
+    let gaps: Vec<usize> = (0..fresh.recs.len())
+        .filter(|&at| {
+            !marks.is_empty()
+                && fresh.recs[at]
+                    .ids
+                    .iter()
+                    .any(|id| marks.contains(&key_hash(&gap_id(*id))))
+        })
+        .collect();
+    let mut turns = TurnMatch {
+        shows: vec![None; fresh.recs.len()],
+        fresh,
+        old,
+        missing,
+        found: HashMap::new(),
+    };
+    turns.by_id(COUNTED_EACH_TIME.contains(&kind));
+    if turns.missing.is_empty() {
+        return turns.found;
+    }
+    turns.inside_gaps(&gaps);
+    let gaps: HashSet<usize> = gaps.into_iter().collect();
+    if MATCHED_BY_COUNTS.contains(&kind) {
+        turns.by_counts(&gaps, Written::BeforeLastReading);
+        turns.by_counts(&gaps, Written::SinceLastReading);
+    }
+    turns.by_instant();
+    let found = turns.found;
+    let mut at = 0;
+    fresh.recs.retain(|rec| {
+        at += 1;
+        !(gaps.contains(&(at - 1)) && rec.tokens == Tokens::default())
+    });
+    found
 }
 
 struct Elsewhere {
@@ -1701,6 +1867,10 @@ impl Evidence {
             .finish_read(&mut self.dirs, &self.home, kind, filekey, Mode::Extend);
     }
 
+    pub(crate) fn keeps_removed(&self, kind: &str, filekey: &str) -> bool {
+        self.dirs.existing_mask(kind, filekey) & EXISTING_KEPT != 0
+    }
+
     pub(crate) fn holds(&self, collector: &Collector, kind: &str, filekey: &str) -> bool {
         self.held(collector, kind, filekey) && self.load(kind, filekey).is_some()
     }
@@ -1871,9 +2041,17 @@ impl Evidence {
             } else {
                 0
             };
-            let old = (existing != 0 && self.held(collector, kind, &filekey))
-                .then(|| self.load(kind, &filekey))
-                .flatten();
+            let read_without_usage = existing == 0
+                && collector
+                    .prior_print(kind, &filekey)
+                    .is_some_and(|print| print.has_newest_usage_key() && print.newest_usage_ms().is_none());
+            let old = if read_without_usage {
+                Some(Records::default())
+            } else {
+                (existing != 0 && self.held(collector, kind, &filekey))
+                    .then(|| self.load(kind, &filekey))
+                    .flatten()
+            };
             let partial_read = cut
                 && crate::collector::resumable(kind)
                 && collector
@@ -1892,21 +2070,37 @@ impl Evidence {
                 let whole_files = SESSION_KINDS.contains(&kind);
                 let pruned = PRUNED_KINDS.contains(&kind);
                 let decided = if extends { old.decided() } else { 0 };
-                let replaced = if pruned && decided < old.recs.len() {
-                    replaced_records(kind, &fresh, &old, decided..old.recs.len(), &present)
+                let found_turns = if pruned {
+                    match_turns(kind, &mut fresh, &old, decided..old.recs.len())
                 } else {
-                    HashSet::new()
+                    HashMap::new()
                 };
+                let each_time = COUNTED_EACH_TIME.contains(&kind);
+                let rereads = self.rereading.contains_key(&(kind.to_string(), filekey.clone()));
+                let mut undecided: Vec<Rec> = Vec::new();
                 let mut held_for_reread = false;
                 for (at, rec) in old.recs.iter().enumerate() {
-                    let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
-                    if rec.at < min_date_ms || found(&present) || replaced.contains(&at) {
+                    let moved = |held: &dyn Fn(&u64) -> bool| {
+                        rec.ids
+                            .iter()
+                            .any(|id| held(id) && !(each_time && present.contains(id)))
+                    };
+                    let turn = found_turns.get(&at);
+                    let shown = if pruned && (at >= decided || each_time) {
+                        turn == Some(&Turn::Shown)
+                    } else {
+                        rec.ids.iter().any(|id| present.contains(id))
+                    };
+                    if rec.at < min_date_ms || shown {
                         continue;
                     }
-                    if at < decided || partial_read {
-                        let carried = fresh.adopt(&old.names, rec, rec.kept);
+                    if at < decided || turn == Some(&Turn::InsideGap) {
+                        let carried = fresh.adopt(&old.names, rec, rec.kept && turn.is_none());
                         fresh.recs.push(carried);
-                        fresh.undecided += usize::from(at >= decided);
+                        continue;
+                    }
+                    if partial_read {
+                        undecided.push(fresh.adopt(&old.names, rec, rec.kept));
                         continue;
                     }
                     let session = old.names.text(rec.session);
@@ -1923,45 +2117,45 @@ impl Evidence {
                             }
                         }
                     }
-                    if read_ids
-                        .as_ref()
-                        .is_some_and(|ids| rec.ids.iter().any(|id| ids.contains(id)))
-                    {
+                    if read_ids.as_ref().is_some_and(|ids| moved(&|id| ids.contains(id))) {
                         continue;
                     }
-                    if delivered_hashes.is_none() {
-                        match kind_fresh_ref.collect_delivered_hashes(collector, &home, kind) {
-                            Some(delivered) => delivered_hashes = Some(delivered),
-                            None => {
-                                corrupt = true;
-                                return;
+                    if !rec.kept || rereads {
+                        if delivered_hashes.is_none() {
+                            match kind_fresh_ref.collect_delivered_hashes(collector, &home, kind) {
+                                Some(delivered) => delivered_hashes = Some(delivered),
+                                None => {
+                                    corrupt = true;
+                                    return;
+                                }
                             }
                         }
-                    }
-                    let delivered = delivered_hashes.as_ref();
-                    let others = elsewhere.get_or_insert_with(|| {
-                        let is_delivered = |k: &str| delivered.is_some_and(|set| set.contains(&key_hash(k)));
-                        let (ids, damaged) =
-                            self.scan_other_ids(kind, |k| !is_delivered(k) && self.held(collector, kind, k));
-                        if pruned {
-                            for key in &damaged {
-                                self.dirs.remove_entries(kind, key, None, EXISTING_BOTH);
+                        let delivered = delivered_hashes.as_ref();
+                        let others = elsewhere.get_or_insert_with(|| {
+                            let is_delivered = |k: &str| delivered.is_some_and(|set| set.contains(&key_hash(k)));
+                            let (ids, damaged) =
+                                self.scan_other_ids(kind, |k| !is_delivered(k) && self.held(collector, kind, k));
+                            if pruned {
+                                for key in &damaged {
+                                    self.dirs.remove_entries(kind, key, None, EXISTING_BOTH);
+                                }
                             }
+                            let unsure = pruned
+                                && (!damaged.is_empty()
+                                    || self.leaves_uncovered(collector, kind, &mut None, |hash| {
+                                        hash.with_str(is_delivered)
+                                    }));
+                            Elsewhere { ids, unsure }
+                        });
+                        if moved(&|id| others.ids.contains(id)) {
+                            continue;
                         }
-                        let unsure = pruned
-                            && (!damaged.is_empty()
-                                || self
-                                    .leaves_uncovered(collector, kind, &mut None, |hash| hash.with_str(is_delivered)));
-                        Elsewhere { ids, unsure }
-                    });
-                    if found(&others.ids) {
-                        continue;
-                    }
-                    if in_place && others.unsure {
-                        let carried = fresh.adopt(&old.names, rec, false);
-                        fresh.recs.push(carried);
-                        held_for_reread = true;
-                        continue;
+                        if in_place && others.unsure {
+                            let carried = fresh.adopt(&old.names, rec, false);
+                            fresh.recs.push(carried);
+                            held_for_reread = true;
+                            continue;
+                        }
                     }
                     let Some(hour) = crate::util::hour_label(rec.at, now_ms) else {
                         continue;
@@ -1979,6 +2173,8 @@ impl Evidence {
                         held_for_reread = true;
                     }
                 }
+                fresh.undecided = undecided.len();
+                fresh.recs.append(&mut undecided);
                 if held_for_reread {
                     self.reread_next.insert((kind.to_string(), filekey.clone()));
                     collector.usage_partial.insert(kind.to_string());

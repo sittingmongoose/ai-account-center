@@ -1,6 +1,6 @@
 use super::LineBox;
-use super::fast_hash::DualXxh64;
-use crate::collector::{Collector, MAX_LINE_BYTES};
+use super::fast_hash::{DualXxh64, key_hash};
+use crate::collector::{Collector, MAX_LINE_BYTES, Tokens};
 use crate::discover::{self, Env, T3Instance};
 use crate::evidence::{Clock, Record};
 use crate::fsx;
@@ -772,6 +772,52 @@ pub(crate) fn oversized_may_carry_usage(record_type: Option<&str>) -> bool {
     record_type.is_none_or(|record_type| matches!(record_type, "event_msg" | "session_meta" | "turn_context"))
 }
 
+fn note_turn_and_gap(
+    collector: &mut Collector,
+    record: &Record<'_>,
+    own: Option<Tokens>,
+    key_of: impl Fn(Tokens) -> String,
+) {
+    let mut turn = own.unwrap_or(record.tokens);
+    let mut gap = record.tokens;
+    for (own, rest) in turn.iter_mut().zip(&mut gap) {
+        *own = (*own).min(*rest);
+        *rest -= *own;
+    }
+    let whole = record.ids[0];
+    if own.is_none() {
+        collector.note_record(record);
+        collector.saw_records(
+            record.kind,
+            record.filekey,
+            &[&crate::evidence::gap_id(key_hash(whole))],
+        );
+        return;
+    }
+    if gap == Tokens::default() {
+        collector.note_record(record);
+        return;
+    }
+    let turn_key = key_of(turn);
+    let gap_key = format!("{whole}|before");
+    collector.note_record(&Record {
+        ids: &[turn_key.as_str(), whole],
+        tokens: turn,
+        ..*record
+    });
+    collector.note_record(&Record {
+        ids: &[gap_key.as_str()],
+        tokens: gap,
+        events: 0,
+        ..*record
+    });
+    collector.saw_records(
+        record.kind,
+        record.filekey,
+        &[&crate::evidence::gap_id(key_hash(&gap_key))],
+    );
+}
+
 pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &str, line_box: &mut LineBox) {
     if !line.contains("\"type\"") {
         return;
@@ -888,27 +934,22 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     let Some(model) = util::clean_model(Some(&Value::String(raw_model))) else {
         return;
     };
-    let tokens = [
-        util::int_of(delta[0]),
-        util::int_of(delta[3]),
-        util::int_of(delta[2]),
-        util::int_of(delta[1]),
-    ];
+    let counts = |usage: [f64; 4]| -> Tokens { [usage[0], usage[3], usage[2], usage[1]].map(util::int_of) };
+    let tokens = counts(delta);
     let session = line_box.session.clone().unwrap_or_default();
-    let record_key = format!(
-        "c:{session}|{timestamp}|{model}|[{}, {}, {}, {}]",
-        tokens[0], tokens[1], tokens[2], tokens[3]
-    );
+    let key_of = |tokens: Tokens| {
+        format!(
+            "c:{session}|{timestamp}|{model}|[{}, {}, {}, {}]",
+            tokens[0], tokens[1], tokens[2], tokens[3]
+        )
+    };
+    let record_key = key_of(tokens);
     if !collector.keep_record(Some(record_key.clone())) {
         line_box.deduped_usage = true;
         return;
     }
     let session_key = util::session_key(kind, Some(&session));
-    let own = last.filter(|last| last.iter().any(|v| *v > 0.0));
-    if own.is_none_or(|own| delta.iter().zip(own).any(|(delta, own)| *delta > own)) {
-        collector.saw_records(kind, filekey, &[&crate::evidence::catch_up_id(epoch_ms)]);
-    }
-    if collector.usage(&Record {
+    let record = Record {
         kind,
         filekey,
         ids: &[record_key.as_str()],
@@ -922,7 +963,10 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         clock: Clock::Verified,
         stamped: false,
         events: 1,
-    }) {
+    };
+    if collector.usage_rows(&record) {
+        let own = last.filter(|last| last.iter().any(|v| *v > 0.0)).map(counts);
+        note_turn_and_gap(collector, &record, own, key_of);
         line_box.emitted_usage = true;
     }
     collector.note_session(kind, Some(filekey), &session, line_box.cwd.clone());
