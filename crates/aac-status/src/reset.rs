@@ -571,6 +571,11 @@ impl Store {
             "UPDATE route_capture_bindings SET account_changed=0 WHERE account=?",
             [account],
         ))?;
+        let used = if s.identity.provider == "zai" {
+            Self::claimed_zai_grants(&tx, &canonical)?
+        } else {
+            Vec::new()
+        };
         let mut rows = vec![];
         for (i, g) in s.grants.iter().enumerate() {
             let key = hash(&format!("{entropy}:{i}"));
@@ -578,7 +583,27 @@ impl Store {
                 "INSERT INTO targets VALUES(?,?,?,?)",
                 params![key, account, encode(s)?, encode(g)?],
             ))?;
-            rows.push(public(s, g, &key, now));
+            let mut row = public(s, g, &key, now);
+            if (g.left == 0 || !g.usable)
+                && let Some(id) = &g.id
+                && let Some((_, at)) = used.iter().find(|(u, _)| u.id.as_ref() == Some(id))
+            {
+                row["lastUsedAtMs"] = json!(*at);
+            }
+            rows.push(row);
+        }
+        for (extra, (used_grant, at)) in used.iter().enumerate() {
+            if used_grant.id.is_none() || s.grants.iter().any(|listed| listed.id == used_grant.id) {
+                continue;
+            }
+            let key = hash(&format!("{entropy}:{}", s.grants.len() + extra));
+            let mut grant = used_grant.clone();
+            grant.left = 0;
+            grant.usable = false;
+            grant.expires_at_ms = None;
+            let mut row = public(s, &grant, &key, now);
+            row["lastUsedAtMs"] = json!(*at);
+            rows.push(row);
         }
         let mut response = Self::with_evidence(
             &tx,
@@ -589,6 +614,27 @@ impl Store {
         response["pendingAttempt"] = response["evidence"]["pendingAttempts"][0]["attemptKey"].clone();
         sql(tx.commit())?;
         Ok(response)
+    }
+    fn claimed_zai_grants(db: &Connection, canonical: &str) -> Result<Vec<(Grant, i64)>> {
+        let mut stmt = sql(db.prepare(
+            "SELECT grant_json,created FROM attempts WHERE lock_key=? AND outcome='claimed' ORDER BY created ASC,rowid ASC",
+        ))?;
+        let rows = sql(stmt.query_map([canonical], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))))?;
+        let mut claimed: std::collections::HashMap<String, (Grant, i64)> = std::collections::HashMap::new();
+        for row in rows {
+            let (grant_json, created) = sql(row)?;
+            let Ok(grant) = serde_json::from_str::<Grant>(&grant_json) else {
+                continue;
+            };
+            let Some(id) = grant.id.clone() else {
+                continue;
+            };
+            claimed.insert(id, (grant, created));
+        }
+        let mut out: Vec<(Grant, i64)> = claimed.into_values().collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.1));
+        out.truncate(64);
+        Ok(out)
     }
     fn canonical(s: &Snapshot) -> Result<String> {
         Self::canonical_identity(&s.identity)

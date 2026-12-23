@@ -41,6 +41,7 @@ pub struct Grant {
     pub provider_words: Option<String>,
     pub resets_left: u32,
     pub expires_at_ms: Option<f64>,
+    pub last_used_at_ms: Option<f64>,
     pub claimable: bool,
     pub claim_blocked_reason: Option<String>,
 }
@@ -170,6 +171,7 @@ pub struct Row {
     pub recorded: Phase,
     pub sampled_at_ms: Option<f64>,
     pub sampled: String,
+    pub last_used_at_ms: Option<f64>,
 }
 
 pub const UNKNOWN_NOTE: &str =
@@ -324,7 +326,9 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
         .map(|g| {
             let unknown = g.kind == "unknown" || refill_words(&g.kind).is_none();
             let reason = g.claim_blocked_reason.clone().unwrap_or_default();
-            let phase = if provider == "zai" && g.expires_at_ms.is_some_and(|e| e <= now_ms) {
+            let phase = if g.last_used_at_ms.is_some() {
+                Phase::Used
+            } else if provider == "zai" && g.expires_at_ms.is_some_and(|e| e <= now_ms) {
                 Phase::Expired
             } else if g.resets_left == 0 {
                 Phase::Used
@@ -377,6 +381,7 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
                 recorded: phase,
                 sampled_at_ms: None,
                 sampled: String::new(),
+                last_used_at_ms: g.last_used_at_ms,
             }
         })
         .collect();
@@ -424,6 +429,7 @@ pub fn rows_from_reading(rows: &[ReadingRow], now_ms: f64) -> Vec<Row> {
                 recorded: reading_phase(r, r.sampled_at_ms),
                 sampled_at_ms: r.sampled_at_ms,
                 sampled: r.sampled.clone(),
+                last_used_at_ms: None,
             }
         })
         .collect();
@@ -929,6 +935,10 @@ pub fn when(ms: f64) -> String {
 
 pub fn day(ms: f64) -> String {
     date_with(ms, false)
+}
+
+pub fn last_used_text(ms: f64, format_time: impl Fn(f64) -> String) -> String {
+    format!("Last used {}", format_time(ms))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1476,6 +1486,7 @@ mod inventory_read_note_tests {
             recorded: phase,
             sampled_at_ms: None,
             sampled: String::new(),
+            last_used_at_ms: None,
         };
         assert_eq!(
             last_reported_summary(&[row(Phase::Ready, 2), row(Phase::Used, 0)], ""),
@@ -2817,6 +2828,7 @@ fn ResetRow(
 ) -> impl IntoView {
     let spent = row.phase.spent();
     let now = js_sys::Date::now();
+    let last_used = row.last_used_at_ms.map(|at| last_used_text(at, when));
     let expires = row.expires_at_ms.map(when).filter(|s| !s.is_empty());
     let until = row
         .expires_at_ms
@@ -2837,7 +2849,9 @@ fn ResetRow(
         <tr class:spent=spent class:unknown=row.unknown data-probe=probe>
             <td class="w">{row_word(row.phase, last_reported)}{left.map(|t| view! { <small>{t}</small> })}</td>
             <td>{row.refills.clone()}{(!row.note.is_empty()).then(|| view! { <small>{row.note.clone()}</small> })}
-                {reported.map(|words| view! { <small class="tnum" data-probe="reset-row-reported">{words}</small> })}</td>
+                {last_used.map(|words| view! { <small class="tnum" data-probe="reset-last-used">{words}</small> })}
+                {reported.map(|words| view! { <small class="tnum" data-probe="reset-row-reported">{words}</small> })}
+            </td>
             <td class="r nw">
                 {match expires { Some(t) => view! { <span>{t}</span> }.into_any(), None => view! { <span class="q3">"No expiry given"</span> }.into_any() }}
                 {until.map(|t| view! { <small>{t}</small> })}
@@ -3193,6 +3207,25 @@ mod tests {
         let mut nokey = inventory(vec![grant("weekly", 1, Some(3.0), true, None)]);
         nokey.grants[0].grant_key.clear();
         assert!(!rows_from_inventory(&nokey, "claude", NOW)[0].claimable);
+    }
+
+    #[test]
+    fn a_used_zai_pack_shows_the_recorded_last_used_time() {
+        let i = inventory(vec![serde_json::json!({
+            "grantKey": "k", "kind": "weekly", "label": "Weekly reset pack",
+            "refillsText": "Starts a new 7-day week and clears the 5-hour window. The monthly limit stays as it is.",
+            "providerWords": null, "resetsLeft": 0, "expiresAtMs": null, "lastUsedAtMs": NOW + DAY,
+            "claimable": false, "claimBlockedReason": "grant-unavailable"
+        })]);
+        let rows = rows_from_inventory(&i, "zai", NOW + 5.0 * DAY);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].phase, Phase::Used);
+        assert_eq!(rows[0].last_used_at_ms, Some(NOW + DAY));
+        assert_eq!(
+            last_used_text(rows[0].last_used_at_ms.unwrap(), fake_day),
+            "Last used day+1"
+        );
+        assert!(rows[0].note.contains("7-day week"));
     }
 
     #[test]
