@@ -2075,7 +2075,7 @@ struct OwnerClaim {
     #[cfg(unix)]
     _lease: aac_files::FileLease,
     #[cfg(windows)]
-    lease: aac_files::windows_acl::DirectoryClaim,
+    lease: Option<aac_files::windows_acl::DirectoryClaim>,
 }
 
 impl OwnerClaim {
@@ -2127,9 +2127,18 @@ impl OwnerClaim {
         let pin = rule_private(&marker, false)?;
         let token = if new { token } else { private_read(&marker)? };
         require(valid_writer_token(&token), "Unknown interrupted writer")?;
-        let owner = Self { pin, token, lease };
+        let owner = Self {
+            pin,
+            token,
+            lease: Some(lease),
+        };
         owner.validate(directory)?;
         Ok(owner)
+    }
+
+    #[cfg(windows)]
+    fn release_lease(&mut self) {
+        self.lease = None;
     }
 
     fn validate(&self, folder: &Path) -> Result<(), String> {
@@ -2139,7 +2148,9 @@ impl OwnerClaim {
         #[cfg(windows)]
         {
             rule_private(folder, true)?;
-            self.lease.check(folder).map_err(io_string)?;
+            if let Some(lease) = &self.lease {
+                lease.check(folder).map_err(io_string)?;
+            }
         }
         require(
             rule_private(&path, false)? == self.pin && private_read(&path)? == self.token,
@@ -2149,7 +2160,11 @@ impl OwnerClaim {
 
     #[cfg(windows)]
     fn rename_directory(&self, source: &Path, destination: &Path) -> Result<(), String> {
-        self.lease.rename(source, destination).map_err(io_string)
+        let lease = self
+            .lease
+            .as_ref()
+            .ok_or_else(|| "The writer directory claim is closed".to_string())?;
+        lease.rename(source, destination).map_err(io_string)
     }
 }
 
@@ -2179,7 +2194,7 @@ impl WriterGuard {
             }
         };
         let lock = root.join(RULE_LOCK);
-        let guard = Self {
+        let mut guard = Self {
             root: root.to_path_buf(),
             lock,
             stage,
@@ -2189,6 +2204,8 @@ impl WriterGuard {
             retired: false,
         };
         if let Err(error) = guard.move_directory(&guard.stage.clone(), &guard.lock.clone(), true) {
+            #[cfg(windows)]
+            guard.owner.release_lease();
             let cleanup = guard.discard_owned_stage();
             return Err(cleanup.err().unwrap_or(error));
         }
@@ -2265,6 +2282,8 @@ impl WriterGuard {
             return Ok(());
         }
         self.move_directory(&self.lock.clone(), &self.stage.clone(), true)?;
+        #[cfg(windows)]
+        self.owner.release_lease();
         self.discard_owned_stage()?;
         self.retired = true;
         Ok(())
@@ -2280,6 +2299,8 @@ impl Drop for WriterGuard {
             .move_directory(&self.lock.clone(), &self.stage.clone(), true)
             .is_ok()
         {
+            #[cfg(windows)]
+            self.owner.release_lease();
             let _ = self.discard_owned_stage();
         }
     }
