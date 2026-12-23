@@ -196,9 +196,13 @@ async function openStubbedAccounts(t) {
 	await t.app.noResets();
 	await t.app.open({ page: 'accounts' });
 	await t.until(
-		'Accounts renders Qwen, three OpenCode Go key rows, and Muse rows',
-		() => document.querySelectorAll('.route:not([hidden]) .acc-item[data-row]').length >= 4,
-		null,
+		'Accounts renders every stubbed row with its registry details applied',
+		({ expected, discovered }) => {
+			const route = document.querySelector('.route:not([hidden])');
+			if (!route || route.querySelectorAll('.acc-item[data-row]').length !== expected) return false;
+			return !!route.querySelector(`.acc-item[data-row="${discovered}"] [data-probe="rename:${discovered}"]`);
+		},
+		{ expected: FIXTURE.accounts.length, discovered: 'opencode-go:usage:cccccccc' },
 		{ timeout: 45000, hard: true },
 	);
 	const standalone = await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .acc-item[data-row^="plan-opencode-go-console"]').length);
