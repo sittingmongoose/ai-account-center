@@ -18,3 +18,15 @@ test('a script gets its new window from the same place as a link', () => {
   assert.deepEqual(lines(dashboard).filter(line => /prompt = \.external/.test(line)), ['case .browser: prompt = .external(url)']);
   assert.match(windows, /guard trusted, source\.isMainFrame, source\.webView === browser, prompt == nil/);
 });
+
+test('an address of the dashboard opens inside the app, signed in, without the native part and with a way back', () => {
+  const app = read('AccountCenterApp.swift');
+  assert.match(windows, /case \.dashboard: window = DashboardWindow\(address: url\)/, 'the file goes to a browser without the session');
+  assert.match(windows, /window == nil else \{ return \}/);
+  assert.match(app, /\.fullScreenCover\(item: \$dashboard\.window\) \{ window in\n +DashboardView\(origin: dashboard\.origin, opened: window, cameraAllowed: \.constant\(false\)\) \{ dashboard\.window = nil \}\n/);
+  assert.match(app, /private var wayOut: String \{ isWindow \? "Close" : "Change address" \}/);
+  assert.match(app, /private var showsBar: Bool \{ \(isWindow \|\| /);
+  assert.deepEqual(lines(dashboard).filter(line => line.includes('websiteDataStore')), ['configuration.websiteDataStore = DashboardData.store(for: origin)']);
+  assert.deepEqual(lines(dashboard).filter(line => line.includes('.userContentController.add(')), ['if opened == nil { configuration.userContentController.add(self, name: Self.handler) }']);
+  assert.match(dashboard, /DashboardSurface\(browser: view, showsScenes: opened == nil\)/);
+});

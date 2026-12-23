@@ -173,12 +173,14 @@ private struct DashboardView: View {
     @StateObject private var dashboard: Dashboard
     @State private var collapsed = false
 
-    init(origin: DashboardOrigin, cameraAllowed: Binding<Bool>, change: @escaping () -> Void) {
-        _dashboard = StateObject(wrappedValue: Dashboard(origin: origin, cameraAllowed: cameraAllowed, change: change))
+    init(origin: DashboardOrigin, opened: DashboardWindow? = nil, cameraAllowed: Binding<Bool>, whenLeft: @escaping () -> Void) {
+        _dashboard = StateObject(wrappedValue: Dashboard(origin: origin, opened: opened, cameraAllowed: cameraAllowed, whenLeft: whenLeft))
     }
 
-    private var showsBar: Bool { dashboard.layout == .aboveBar && !dashboard.sceneCovers }
-    private var pageHoldsTheClock: Bool { dashboard.layout == .wholeGlass && dashboard.failure == nil }
+    private var isWindow: Bool { dashboard.opened != nil }
+    private var wayOut: String { isWindow ? "Close" : "Change address" }
+    private var showsBar: Bool { (isWindow || dashboard.layout == .aboveBar) && !dashboard.sceneCovers }
+    private var pageHoldsTheClock: Bool { !isWindow && dashboard.layout == .wholeGlass && dashboard.failure == nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -192,13 +194,13 @@ private struct DashboardView: View {
                             Text(failure)
                         } actions: {
                             Button("Try again", action: dashboard.reload).buttonStyle(.borderedProminent)
-                            Button("Change address", action: dashboard.changeAddress)
+                            Button(wayOut, action: dashboard.leave)
                         }
                         .background(.background)
                     } else if dashboard.loading {
                         VStack(spacing: 18) {
                             ProgressView("Connecting…")
-                            Button("Change address", action: dashboard.changeAddress)
+                            Button(wayOut, action: dashboard.leave)
                                 .buttonStyle(.bordered)
                         }
                         .padding(24)
@@ -226,6 +228,9 @@ private struct DashboardView: View {
         .statusBarHidden(dashboard.sceneCovers)
         .onChange(of: scenePhase, initial: true) { dashboard.phaseChanged(scenePhase) }
         .onDisappear { dashboard.shutdown() }
+        .fullScreenCover(item: $dashboard.window) { window in
+            DashboardView(origin: dashboard.origin, opened: window, cameraAllowed: .constant(false)) { dashboard.window = nil }
+        }
         .alert(item: $dashboard.prompt) { prompt in
             switch prompt {
             case .camera(let request):
@@ -260,7 +265,7 @@ private struct DashboardView: View {
                         .contentShape(Rectangle())
                 }
             } else {
-                control("Change address", icon: "slider.horizontal.3", action: dashboard.changeAddress)
+                control(wayOut, icon: isWindow ? "xmark" : "slider.horizontal.3", action: dashboard.leave)
                 Text(dashboard.origin.address)
                     .font(.caption)
                     .foregroundStyle(.secondary)
