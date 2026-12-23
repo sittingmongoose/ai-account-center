@@ -4,29 +4,12 @@ import * as THREE from 'three';
 import { canyon } from '../hologram/worlds/canyon.js';
 import { createWorld } from '../hologram/stage.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
+import { heightField } from './fixtures/hologram-ground.mjs';
 import { defaults } from '../hologram/projection.js';
 import { programFor, drawStyle, writesDepth } from '../../ios-app/Renderer/programs.js';
 import { constants } from '../../ios-app/Renderer/constants.js';
 import { compileProgram } from '../../scripts/hologram/metal/compile.mjs';
 import { nativeLayouts } from '../../scripts/hologram/metal/fields.mjs';
-
-function dunes(x, z) {
-  const { smoothstep } = THREE.MathUtils;
-  const d = Math.max(Math.abs(x) - 36, Math.abs(z) - 14, 0);
-  const ripple = Math.sin(.47 * z + .089 * x + 1.6 * Math.sin(.13 * x + .04 * z));
-  const wave = Math.sin(.14 * z - .037 * x + .86 * Math.sin(.13 * z + .06 * x));
-  const ridge = .5 + .5 * Math.sin(.24 * z + .054 * x + .96 * Math.sin(.12 * x));
-  const edge = Math.abs(z - (21.7 + 2.7 * Math.sin(.139 * x) + 1.27 * Math.sin(.32 * x + .56) + .077 * x));
-  const bank = smoothstep(edge, .74, 2.91);
-  const pan = smoothstep(d, 0, 11);
-  const hills = smoothstep(d, 11, 45);
-  const drift = .35 + .31 * wave + .22 * ripple + .61 * ridge ** 3;
-  const fan = 1.21 + 1.16 * wave + 2.14 * ridge ** 2 + .45 * Math.sin(.16 * x - .21 * z);
-  const gravel = Math.sin(.88 * x + .33 * z) * Math.cos(.56 * z - .38 * x);
-  const bed = .36 * bank - .53 * (1 - bank) + .18 * gravel;
-  const runnel = smoothstep(z, 5.97, 8.1) * (1 - smoothstep(z, 8.2, 11.6));
-  return -.027 - .29 * runnel * (.91 + .24 * gravel) + pan * (drift * bank + bed) + hills * fan;
-}
 
 function makeChart(kind) {
   if (kind === 'daily7') {
@@ -131,8 +114,10 @@ test('canyon label supports stay planted, clear plaques and remain visible acros
   for (const kind of ['daily7', 'gaps9', 'types4', 'unavailable', 'single']) {
     const chart = makeChart(kind);
     const { frame } = mountWorld(t, chart);
+    let ground;
     for (const [name, modeCfg, eyeArr, turn, lift] of poses) {
       const { eye, worldRoot, passes } = frame(modeCfg, eyeArr, turn, lift);
+      ground ??= heightField(worldRoot, ['Painted dunes']);
       const plates = worldRoot.children.filter(n => n.name === 'Survey label');
       const stones = worldRoot.getObjectByName('Survey cairns');
       const stakes = worldRoot.getObjectByName('Survey stakes');
@@ -162,7 +147,7 @@ test('canyon label supports stay planted, clear plaques and remain visible acros
         const invPl = plMat.clone().invert();
         nVec.set(0, 0, 1).applyQuaternion(pl.quaternion).normalize();
         const plBotY = C.y - pl.userData.h * .5 * sc * Math.cos(pl.rotation.x);
-        const baseY = Math.min(dunes(C.x, C.z), plBotY - .24 * sc);
+        const baseY = Math.min(ground(C.x, C.z), plBotY - .24 * sc);
 
         stones.getMatrixAt(i, m);
         assert.ok(m.determinant() > 0, `${kind} ${name} col ${i} stone winding`);
