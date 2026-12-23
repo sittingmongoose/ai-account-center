@@ -30,3 +30,8 @@ test('an address of the dashboard opens inside the app, signed in, without the n
   assert.deepEqual(lines(dashboard).filter(line => line.includes('.userContentController.add(')), ['if opened == nil { configuration.userContentController.add(self, name: Self.handler) }']);
   assert.match(dashboard, /DashboardSurface\(browser: view, showsScenes: opened == nil\)/);
 });
+
+test('an unencrypted link is offered to the browser like any other', () => {
+  assert.match(read('DashboardOrigin.swift'), /let isWeb = \["https", "http"\]\.contains\(url\.scheme\?\.lowercased\(\)\)/, 'an http link is refused');
+  assert.match(windows, /case \.nowhere: prompt = \.notice\(/);
+});

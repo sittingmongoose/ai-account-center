@@ -41,7 +41,8 @@ func checkLinks() throws {
     for own in ["https://dashboard.example/api/status/deliverable?path=share%2Fnotes.txt", "HTTPS://Dashboard.Example:443/app/home"] {
         leads(own, .dashboard)
     }
-    for outside in ["https://provider.example/sign-in", "https://dashboard.example:8443/"] {
+    for outside in ["https://provider.example/sign-in", "http://provider.example/report", "HTTP://provider.example",
+                    "http://dashboard.example/", "https://dashboard.example:8443/"] {
         leads(outside, .browser)
     }
     for closed in ["mailto:someone@provider.example", "about:blank", "javascript:alert(1)", "https:///path", "file:///notes.txt",
