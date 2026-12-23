@@ -7,6 +7,14 @@ use std::sync::Arc;
 
 const HOUR: i64 = 3_600_000;
 pub const FUTURE_SLACK_MS: i64 = 5 * 60_000;
+pub const CLOCK_WAIT_MS: i64 = 24 * 3_600_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefusedMessages {
+    pub future: u64,
+    pub unusable: u64,
+}
+
 const MAX_ROUTE: usize = 64;
 const MAX_MODEL: usize = 200;
 const MAX_SESSION_ROWS: usize = 10_000;
@@ -519,7 +527,7 @@ pub fn cells_of_rows(rows: &[&ScanRow], srows: &[&ScanRow], now: i64, pricing: &
 
 pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -> (Vec<Value>, u64) {
     let mut messages = Vec::new();
-    let future = each_report_message(msgs, now, pricing, |message| {
+    let refused = each_report_message(msgs, now + FUTURE_SLACK_MS, pricing, |message| {
         messages.push(json!({
             "at": message.at,
             "key": message.key,
@@ -535,32 +543,36 @@ pub fn report_messages(msgs: &[&ScanMessage], now: i64, pricing: &dyn Pricing) -
             "fallbackCostUsd": message.fallback_cost_usd,
         }));
     });
-    (messages, future)
+    (messages, refused.future)
 }
 
 pub fn each_report_message(
     msgs: &[&ScanMessage],
-    now: i64,
+    latest: i64,
     pricing: &dyn Pricing,
     mut output: impl FnMut(crate::contract::Message),
-) -> u64 {
-    let limit = now + FUTURE_SLACK_MS;
+) -> RefusedMessages {
     let mut resolved: HashMap<(String, String), PricingResolution> = HashMap::new();
-    let mut future = 0u64;
+    let mut refused = RefusedMessages::default();
     for msg in msgs {
-        let Some(at) = msg.at else { continue };
+        let Some(at) = msg.at else {
+            refused.unusable += 1;
+            continue;
+        };
         if at < crate::contract::EARLIEST_MS as i64 {
             continue;
         }
-        if at > limit {
-            future += 1;
+        if at > latest {
+            refused.future += 1;
             continue;
         }
         if !is_hex16(&msg.key) {
+            refused.unusable += 1;
             continue;
         }
         let tokens = entry_message_tokens(msg);
         if tokens.iter().any(|t| *t > crate::contract::MAX_TOKENS) {
+            refused.unusable += 1;
             continue;
         }
         let logged = if msg.cost.is_finite() && msg.cost > 0.0 {
@@ -591,6 +603,7 @@ pub fn each_report_message(
         let fallback_usd = if resolution.source == "fallback" { listed } else { 0.0 };
         let usd_ok = |v: f64| v.is_finite() && (0.0..=crate::contract::MAX_USD).contains(&v);
         if !usd_ok(cost_usd) || !usd_ok(logged) || !usd_ok(fallback_usd) || fallback_usd > cost_usd + 1e-9 {
+            refused.unusable += 1;
             continue;
         }
         let [input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens] = tokens;
@@ -610,7 +623,7 @@ pub fn each_report_message(
             ..Default::default()
         });
     }
-    future
+    refused
 }
 
 fn entry_message_tokens(msg: &ScanMessage) -> [u64; 4] {

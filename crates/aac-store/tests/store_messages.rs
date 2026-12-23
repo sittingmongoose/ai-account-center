@@ -71,10 +71,11 @@ fn publish(
     for message in &pending.messages {
         places.place(&message.key, &message.at)?;
     }
-    places.publish(engine, window, |range| {
+    let published = places.publish(engine, window, |range| {
         before_window(range.start / window);
         Ok(pending.messages[range].to_vec())
-    })
+    })?;
+    Ok(published.entries)
 }
 
 fn publish_whole(engine: &Engine, pending: &aac_store::contract::Report) -> Vec<usize> {

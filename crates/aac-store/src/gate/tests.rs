@@ -81,7 +81,8 @@ const WRITERS: &[Writer] = &[
             let bodies = std::mem::take(&mut read.messages);
             let mut pending = activity::PendingMessages::new(&read)?;
             pending.place(&bodies[0].key, &bodies[0].at)?;
-            assert_eq!(pending.publish(engine, 1, |window| Ok(bodies[window].to_vec()))?, [0]);
+            let published = pending.publish(engine, 1, |window| Ok(bodies[window].to_vec()))?;
+            assert_eq!(published.entries, [0]);
             Ok(())
         },
     },

@@ -1918,6 +1918,17 @@ fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outc
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Staged {
+    pub accepted: bool,
+    pub not_yet_due: u64,
+}
+
+fn not_yet_due<'m>(messages: impl Iterator<Item = &'m Message>, now: i64) -> u64 {
+    let due_until = aac_store::usage::iso(now + aac_store::collect::FUTURE_SLACK_MS);
+    messages.filter(|message| message.at > due_until).count() as u64
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MessageCursors {
     Accept,
@@ -2239,7 +2250,12 @@ impl Change<'_, '_, '_> {
     /// back-pressure. Never drops an unacked message: when the outbox is full or paused above
     /// `MESSAGES_LOW_WATER`, refuses to stage more and marks the active plan to keep old message
     /// cursors so hours still commit while messages retry after the outbox drains.
-    pub fn stage_tool_messages(&mut self, tool: &str, incoming: &[StagedMessage]) -> Result<bool> {
+    pub fn stage_tool_messages(
+        &mut self,
+        tool: &str,
+        incoming: &[StagedMessage],
+        now: i64,
+    ) -> Result<Staged> {
         let key = messages_key(self.host, tool);
         let paused_key = messages_paused_key(self.host, tool);
         let pending: Vec<StagedMessage> = self
@@ -2249,6 +2265,10 @@ impl Change<'_, '_, '_> {
             })?
             .transpose()?
             .unwrap_or_default();
+        let held = Staged {
+            accepted: false,
+            not_yet_due: not_yet_due(pending.iter().map(|entry| &entry.message), now),
+        };
         let was_paused = self.txn.read(&paused_key, |_| ())?.is_some();
         if was_paused {
             if pending.len() < MESSAGES_LOW_WATER {
@@ -2268,7 +2288,7 @@ impl Change<'_, '_, '_> {
                 if let Some(plan) = &mut self.plan {
                     plan.message_cursors = MessageCursors::Backpressured;
                 }
-                return Ok(false);
+                return Ok(held);
             }
         }
         if pending.len() >= MAX_MESSAGES {
@@ -2288,10 +2308,13 @@ impl Change<'_, '_, '_> {
             if let Some(plan) = &mut self.plan {
                 plan.message_cursors = MessageCursors::Backpressured;
             }
-            return Ok(false);
+            return Ok(held);
         }
         if incoming.is_empty() {
-            return Ok(true);
+            return Ok(Staged {
+                accepted: true,
+                ..held
+            });
         }
         let messages = OrderedMessages::merge(&pending, incoming);
         if messages.len() > MAX_MESSAGES {
@@ -2310,7 +2333,7 @@ impl Change<'_, '_, '_> {
             if let Some(plan) = &mut self.plan {
                 plan.message_cursors = MessageCursors::Backpressured;
             }
-            return Ok(false);
+            return Ok(held);
         }
         let size = if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
             let messages = CompactMessages { ordered: &messages };
@@ -2329,7 +2352,10 @@ impl Change<'_, '_, '_> {
             self.written.keys += 1;
             self.written.bytes += 1;
         }
-        Ok(true)
+        Ok(Staged {
+            accepted: true,
+            not_yet_due: not_yet_due(messages.0.iter().map(|(_, _, entry)| entry.message), now),
+        })
     }
 
     pub fn defer_retry_messages(&mut self) {
@@ -6308,6 +6334,10 @@ mod tests {
             .collect()
     }
 
+    fn now_ms() -> i64 {
+        aac_store::engine::now_ms() as i64
+    }
+
     fn cursor_answer_staged(answer: &Value) -> Vec<StagedMessage> {
         answer["messages"]
             .as_array()
@@ -6392,7 +6422,9 @@ mod tests {
             .change(store, host, cutoff, None, |change| {
                 let mut cache = change.tool(kind)?;
                 change.apply(kind, &mut cache, &mut Answer::from_value(answer), true)?;
-                let accepted = change.stage_tool_messages(kind, &staged)?;
+                let accepted = change
+                    .stage_tool_messages(kind, &staged, now_ms())?
+                    .accepted;
                 change.put(kind, cache)?;
                 Ok((accepted, true))
             })
@@ -7801,7 +7833,9 @@ mod tests {
                         &mut Answer::from_value(answer),
                         complete,
                     )?;
-                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    let accepted = change
+                        .stage_tool_messages("cursor", &staged, now_ms())?
+                        .accepted;
                     change.put("cursor", cache)?;
                     Ok((accepted, true))
                 })
@@ -7897,7 +7931,9 @@ mod tests {
                         &mut Answer::from_value(answer),
                         complete,
                     )?;
-                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    let accepted = change
+                        .stage_tool_messages("cursor", &staged, now_ms())?
+                        .accepted;
                     change.put("cursor", cache)?;
                     Ok((accepted, true))
                 })

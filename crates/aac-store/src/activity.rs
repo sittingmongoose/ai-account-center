@@ -673,12 +673,23 @@ pub struct ReadRow {
 }
 
 impl ReadRow {
-    fn signature(&self) -> (String, Option<String>, bool, bool, Option<u64>, bool, bool, Option<u64>) {
+    fn signature(
+        &self,
+    ) -> (
+        String,
+        Option<String>,
+        bool,
+        Option<u64>,
+        Option<u64>,
+        bool,
+        bool,
+        Option<u64>,
+    ) {
         (
             self.state.clone(),
             self.cause.clone(),
             self.complete,
-            self.counts.as_ref().and_then(|c| c.future_dated).is_some(),
+            self.counts.as_ref().and_then(|c| c.future_dated),
             self.counts.as_ref().and_then(|c| c.unmeasured_files),
             self.counts.as_ref().is_some_and(|c| c.unread_usage == Some(true)),
             self.counts.as_ref().is_some_and(|c| c.estimated_clock == Some(true)),
@@ -2156,9 +2167,15 @@ struct MessagePlace {
     at: Option<u64>,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub struct Published {
+    pub entries: Vec<usize>,
+    pub refused_without_usage: usize,
+}
+
 struct MessageDecision {
     wins: Vec<bool>,
-    published: Vec<usize>,
+    published: Published,
 }
 
 pub struct PendingMessages<'r> {
@@ -2169,7 +2186,10 @@ pub struct PendingMessages<'r> {
 
 impl<'r> PendingMessages<'r> {
     pub fn new(read: &'r Report) -> Result<Self> {
-        let now_ms = now_ms();
+        Self::at(read, now_ms())
+    }
+
+    pub fn at(read: &'r Report, now_ms: u64) -> Result<Self> {
         Ok(Self {
             checked: read.check_at(now_ms)?,
             now_ms,
@@ -2194,9 +2214,12 @@ impl<'r> PendingMessages<'r> {
         engine: &Engine,
         window: usize,
         mut bodies: impl FnMut(Range<usize>) -> Result<Vec<contract::Message>>,
-    ) -> Result<Vec<usize>> {
+    ) -> Result<Published> {
         if self.places.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Published {
+                entries: Vec::new(),
+                refused_without_usage: 0,
+            });
         }
         let decision = engine.commit(LogId::Ledger, |batch| self.decide(batch.txn))?;
         for (start, wins) in (0..).step_by(window.max(1)).zip(decision.wins.chunks(window.max(1))) {
@@ -2266,7 +2289,10 @@ impl<'r> PendingMessages<'r> {
         }
         let mut decision = MessageDecision {
             wins: Vec::with_capacity(self.places.len()),
-            published: Vec::new(),
+            published: Published {
+                entries: Vec::new(),
+                refused_without_usage: 0,
+            },
         };
         for (index, place) in self.places.iter().enumerate() {
             let winner = winners.get(&place.key).copied();
@@ -2278,7 +2304,8 @@ impl<'r> PendingMessages<'r> {
                 || h < live_window_start_h
                 || covered.is_some_and(|(from, to)| h >= from && h <= to && !observed_later(h))
             {
-                decision.published.push(index);
+                decision.published.entries.push(index);
+                decision.published.refused_without_usage += usize::from(winner.is_none());
             }
         }
         Ok(decision)

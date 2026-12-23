@@ -1086,6 +1086,13 @@ struct Applied<'h> {
     revised: Vec<String>,
 }
 
+fn note_future_dated(source: &mut Value, messages: u64) {
+    if messages > 0 {
+        let existing = source["counts"]["futureDated"].as_u64().unwrap_or(0);
+        source["counts"]["futureDated"] = json!(existing.saturating_add(messages));
+    }
+}
+
 fn stage_tool_messages(
     source: &mut Value,
     msgs: &[aac_store::scan_row::ScanMessage],
@@ -1106,7 +1113,7 @@ fn stage_tool_messages(
         Vec<&aac_store::scan_row::ScanMessage>,
     > = std::collections::BTreeMap::new();
     for msg in msgs {
-        if !msg.at.is_some_and(|at| at >= cutoff_hour) {
+        if msg.at.is_some_and(|at| at < cutoff_hour) {
             continue;
         }
         let mirror = claude_identities
@@ -1121,7 +1128,8 @@ fn stage_tool_messages(
     let tool = source["tool"].as_str().unwrap_or_default().to_owned();
     let read_at = aac_store::usage::iso(now);
     let now_u64 = now.max(0) as u64;
-    let mut future_total = 0u64;
+    let latest = now + collect::CLOCK_WAIT_MS;
+    let mut refused = collect::RefusedMessages::default();
     let mut staged = Vec::new();
     let mut skipped = 0usize;
     let make_report = |messages: Vec<Message>| Report {
@@ -1161,7 +1169,7 @@ fn stage_tool_messages(
             }
         };
         let mut chunk = Vec::with_capacity(STAGE_MESSAGE_BATCH.min(refs.len()));
-        let future = collect::each_report_message(&refs, now, pricing, |message| {
+        let group = collect::each_report_message(&refs, latest, pricing, |message| {
             chunk.push(message);
             if chunk.len() == STAGE_MESSAGE_BATCH {
                 stage(std::mem::replace(
@@ -1173,18 +1181,18 @@ fn stage_tool_messages(
         if !chunk.is_empty() {
             stage(chunk);
         }
-        future_total = future_total.saturating_add(future);
+        refused.future += group.future;
+        refused.unusable += group.unusable;
     }
-    if future_total > 0 {
-        let existing = source["counts"]["futureDated"].as_u64().unwrap_or(0);
-        source["counts"]["futureDated"] = json!(existing.saturating_add(future_total));
-    }
-    if skipped > 0 {
+    note_future_dated(source, refused.future);
+    if skipped > 0 || refused != collect::RefusedMessages::default() {
         tracing::warn!(
             host = computer.as_str(),
             tool = tool.as_str(),
-            skipped,
-            "Skipped invalid Analytics messages during scan staging"
+            invalid = skipped,
+            unusable = refused.unusable,
+            more_than_a_day_ahead = refused.future,
+            "Refused Analytics messages during scan staging"
         );
     }
     staged
@@ -1192,7 +1200,15 @@ fn stage_tool_messages(
 
 fn ingest_live_reports(
     engine: &aac_store::engine::Engine,
+    reports: Vec<aac_store::contract::Report>,
+) -> aac_store::error::Result<activity::IngestResult> {
+    ingest_live_reports_at(engine, reports, aac_store::engine::now_ms())
+}
+
+fn ingest_live_reports_at(
+    engine: &aac_store::engine::Engine,
     mut reports: Vec<aac_store::contract::Report>,
+    now_ms: u64,
 ) -> aac_store::error::Result<activity::IngestResult> {
     use aac_store::contract::Report;
     const PUBLISH_WINDOW: usize = 65_536;
@@ -1221,7 +1237,7 @@ fn ingest_live_reports(
                 cover_from: report.cover_from.clone().filter(|_| complete),
                 ..Default::default()
             };
-            let mut pending = activity::PendingMessages::new(&read)?;
+            let mut pending = activity::PendingMessages::at(&read, now_ms)?;
             let Some(outbox) =
                 scan_state::read_outbox(engine, &read.computer, &read.tool, |key, at| {
                     pending.place(key, at)
@@ -1232,11 +1248,19 @@ fn ingest_live_reports(
             let published = pending.publish(engine, PUBLISH_WINDOW, |window| {
                 outbox.messages(engine, window)
             })?;
+            if published.refused_without_usage > 0 {
+                tracing::warn!(
+                    host = read.computer.as_str(),
+                    tool = read.tool.as_str(),
+                    without_usage_in_their_hour = published.refused_without_usage,
+                    "Refused pending Analytics messages"
+                );
+            }
             scan_state::acknowledge_messages(
                 engine,
                 &read.computer,
                 &read.tool,
-                &published,
+                &published.entries,
                 outbox.receipt,
             )
         };
@@ -1369,7 +1393,8 @@ fn apply_calls<'h>(
                                 claude_identities.as_ref(),
                             );
                             drop(msgs);
-                            change.stage_tool_messages(kind, &tool_staged)?;
+                            let waiting = change.stage_tool_messages(kind, &tool_staged, now)?;
+                            note_future_dated(&mut source, waiting.not_yet_due);
                             drop(tool_staged);
                             if hours_only_retry {
                                 change.defer_retry_messages();
@@ -1611,6 +1636,7 @@ async fn activity_pass(
                 },
             ));
         }
+        let answered_at = aac_store::engine::now_ms() as i64;
         let guard = state.lock().unwrap_or_else(|p| p.into_inner());
         if guard.generation != generation {
             return;
@@ -1629,7 +1655,7 @@ async fn activity_pass(
             &mut checkpoint,
             engine,
             host,
-            (now, cutoff),
+            (answered_at, cutoff),
             calls,
             &flags,
             &pricing,
@@ -1672,6 +1698,10 @@ async fn activity_pass(
         }
         drop(checkpoint);
         revised.push((host, std::mem::take(&mut applied.revised)));
+        let frame = ReportFrame {
+            now: answered_at,
+            ..frame
+        };
         claude.extend(shaped.keep_scanned(&frame, &guard.ingestor, &states, start_state, applied));
     }
     let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1681,6 +1711,10 @@ async fn activity_pass(
     for (host, tools) in revised {
         history::note_live_revisions(&mut guard.live_revisions, host, &tools);
     }
+    let frame = ReportFrame {
+        now: aac_store::engine::now_ms() as i64,
+        ..frame
+    };
     shape_claude(
         engine,
         claude,
@@ -3750,7 +3784,7 @@ mod tests {
         let mut shaped = Shaped::default();
         shaped.keep_scanned(&frame, &ingestor, &states, 0, applied);
         if let Some((typed, _)) = shaped.finish() {
-            ingest_live_reports(engine, typed).expect("ingest");
+            ingest_live_reports_at(engine, typed, at as u64).expect("ingest");
         }
         let activity = crate::analytics_route::compose(
             engine.clone(),
@@ -3763,6 +3797,302 @@ mod tests {
         .expect("native Analytics answer")["activity"]
             .clone();
         (states, activity)
+    }
+
+    fn late_answer(host: &str, at: i64) -> Value {
+        let hour = aac_num::ecma::to_iso_string(at).expect("hour");
+        json!({
+            "version": 2,
+            "reader": {"name": "aac-usage-scan"},
+            "kinds": {"codex": {"state": "ok", "fingerprints": {host: {
+                "size": 640, "mtimeMs": at, "msgThrough": 640, "msgHead": "head"
+            }}}},
+            "rows": [{"k": "codex", "f": host, "m": "gpt-6",
+                "h": hour[..13].replace('T', " ") + ":00", "i": 7, "o": 0, "n": 1}],
+            "messages": [{"k": "codex", "f": host, "key": "0123456789abcdef",
+                "at": at, "m": "gpt-6", "i": 7}]
+        })
+    }
+
+    fn land_codex(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        clock: i64,
+        answer: &Value,
+    ) -> Value {
+        let kinds = vec!["codex".to_owned()];
+        let (states, _) = land_calls(
+            engine,
+            home,
+            "ubuntu",
+            (clock, clock - 31 * DAY),
+            scan_state::Checkpoint::load(engine, "ubuntu").expect("load checkpoint"),
+            vec![(
+                kinds.clone(),
+                Call::Answered {
+                    packed: HashSet::new(),
+                    ledger: HashSet::new(),
+                    answer: Ok(scan_answer::Held::plain(
+                        serde_json::to_vec(answer).expect("encode answer"),
+                    )),
+                },
+            )],
+            &kinds.into_iter().collect(),
+        );
+        states[0].clone()
+    }
+
+    fn stored_message_times(engine: &aac_store::engine::Engine) -> Vec<u64> {
+        activity::dump_messages(engine)
+            .expect("dump messages")
+            .into_iter()
+            .map(|(_, _, message)| message.at)
+            .collect()
+    }
+
+    fn codex_source(engine: &aac_store::engine::Engine, clock: i64) -> Value {
+        aac_store::ops::call(
+            engine,
+            "activitySources",
+            &json!({"fromMs": clock - DAY, "toMs": clock}).to_string(),
+        )
+        .expect("stored sources")["sources"][0]
+            .clone()
+    }
+
+    #[test]
+    fn a_message_ahead_of_the_clock_waits_and_counts_once_when_its_time_comes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(
+                dir.path().join("store").to_str().expect("store path"),
+                None,
+                None,
+            )
+            .expect("open store"),
+        );
+        let clock = aac_store::engine::now_ms() as i64 - 3 * 3_600_000;
+        let ahead = clock + 10 * 60_000;
+        let answer = late_answer("file", ahead);
+        let source = land_codex(&engine, dir.path(), clock, &answer);
+        assert_eq!(source["counts"]["futureDated"], 1);
+        assert_eq!(codex_source(&engine, clock)["futureDated"], 1);
+        assert!(stored_message_times(&engine).is_empty());
+        let saved = |clock| {
+            let kinds = vec!["codex".to_owned()];
+            let mut checkpoint =
+                scan_state::Checkpoint::load(&engine, "ubuntu").expect("load checkpoint");
+            let requests = checkpoint
+                .requests(&engine, "ubuntu", json!({}), &kinds, &HashMap::new(), clock)
+                .expect("requests");
+            checkpoint
+                .args(&engine, "ubuntu", &requests, &kinds)
+                .expect("args")
+                .expect("scan args")
+                .value()["fingerprints"]["codex"]["file"]["msgThrough"]
+                .clone()
+        };
+        assert_eq!(saved(clock), 640);
+
+        let mut unchanged = answer.clone();
+        unchanged["messages"] = json!([]);
+        let waiting = clock + 60_000;
+        let source = land_codex(&engine, dir.path(), waiting, &unchanged);
+        assert_eq!(source["counts"]["futureDated"], 1);
+        assert!(stored_message_times(&engine).is_empty());
+
+        for clock in [ahead, ahead + 60_000] {
+            let source = land_codex(&engine, dir.path(), clock, &unchanged);
+            assert_eq!(source["counts"]["futureDated"], Value::Null);
+            assert_eq!(codex_source(&engine, clock)["futureDated"], Value::Null);
+            assert_eq!(stored_message_times(&engine).len(), 1);
+            assert!(
+                scan_state::pending_messages(&engine, "ubuntu", "codex")
+                    .expect("pending")
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_message_never_holds_up_the_ones_whose_time_has_come() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(
+                dir.path().join("store").to_str().expect("store path"),
+                None,
+                None,
+            )
+            .expect("open store"),
+        );
+        let clock = aac_store::engine::now_ms() as i64 - 3 * 3_600_000;
+        let mut answer = late_answer("file", clock - 1_000);
+        let messages = answer["messages"].as_array_mut().expect("messages");
+        for (key, at) in [
+            ("1111111111111111", clock + 10 * 60_000),
+            ("2222222222222222", clock + 23 * 3_600_000),
+            ("3333333333333333", clock + 25 * 3_600_000),
+        ] {
+            let mut message = messages[0].clone();
+            message["key"] = json!(key);
+            message["at"] = json!(at);
+            messages.push(message);
+        }
+        let source = land_codex(&engine, dir.path(), clock, &answer);
+        assert_eq!(source["counts"]["futureDated"], 3);
+        assert_eq!(stored_message_times(&engine), [(clock - 1_000) as u64]);
+        let mut waiting: Vec<String> = scan_state::pending_messages(&engine, "ubuntu", "codex")
+            .expect("pending")
+            .into_iter()
+            .map(|message| message.key)
+            .collect();
+        waiting.sort();
+        assert_eq!(waiting, ["1111111111111111", "2222222222222222"]);
+    }
+
+    #[test]
+    fn an_unusable_message_is_named_and_the_usable_one_beside_it_is_kept() {
+        let message = |key: &str, at: Value, input: u64| {
+            aac_store::scan_row::ScanMessage::from_value(
+                &json!({"k": "codex", "f": "file", "key": key, "at": at, "m": "gpt-6", "i": input}),
+                &mut Default::default(),
+            )
+        };
+        let clock = aac_store::engine::now_ms() as i64;
+        let messages = [
+            message("0123456789abcdef", json!(clock), 7),
+            message("not-a-key", json!(clock), 7),
+            message("1111111111111111", Value::Null, 7),
+            message(
+                "2222222222222222",
+                json!(clock),
+                aac_store::contract::MAX_TOKENS + 1,
+            ),
+            message("3333333333333333", json!(clock + 1), 7),
+            message("4444444444444444", json!(clock), 0),
+        ];
+        let home = tempfile::tempdir().expect("home");
+        let mut kept = Vec::new();
+        let refused = collect::each_report_message(
+            &messages.iter().collect::<Vec<_>>(),
+            clock,
+            &ResolverPricing::new(home.path()),
+            |message| kept.push(message.key),
+        );
+        assert_eq!(kept, ["0123456789abcdef"]);
+        assert_eq!(
+            refused,
+            collect::RefusedMessages {
+                future: 1,
+                unusable: 3
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_computer_read_late_in_a_slow_pass_keeps_its_newest_messages() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path().canonicalize().expect("canonical fixture root");
+        let mac = fixture_hosts()[0].1.alias.clone().expect("mac alias");
+        let script = format!(
+            r#"#!/usr/bin/python3
+import json, os, re, shlex, sys, time
+from pathlib import Path
+SSH = Path(sys.argv[0]).name == "ssh"
+with open({groups:?}, "a") as groups:
+    groups.write(str(os.getpgrp()) + "\n")
+if SSH:
+    if "-G" in sys.argv[1:]:
+        sys.exit(0)
+    stage = re.search(r"case '(probe|run)'", shlex.split(sys.argv[-1])[-1]).group(1)
+    target = {mac_target:?} if {mac:?} in sys.argv[1:] else {linux_target:?}
+else:
+    stage = "probe" if sys.argv[1:] == ["--version"] else "run"
+    target = {local_target:?}
+if stage == "probe":
+    print(json.dumps({{"name": "aac-agent", "version": "0.1.0", "protocol": 1, "target": target}}))
+    sys.exit(0)
+req = json.loads(sys.stdin.buffer.readline())
+kinds = req["args"]["kinds"]
+at = int(time.time() * 1000) - 30_000
+hour = time.strftime("%Y-%m-%d %H:00", time.gmtime(at / 1000))
+asked = "codex" in kinds
+answer = {{
+    "version": 2, "truncated": False, "discoveryTruncated": False,
+    "kinds": {{kind: {{"state": "ok", "fingerprints": {{"file": {{"size": 640, "mtimeMs": at, "msgThrough": 640, "msgHead": "head"}}}} if kind == "codex" else {{}}}} for kind in kinds}},
+    "rows": [{{"k": "codex", "f": "file", "m": "gpt-6", "h": hour, "i": 7, "o": 0, "n": 1}}] if asked else [],
+    "messages": [{{"k": "codex", "f": "file", "key": "0123456789abcdef", "at": at, "m": "gpt-6", "i": 7}}] if asked else [],
+    "srows": [], "discovery": {{"kinds": {{}}}},
+    "reader": {{"name": "aac-usage-scan"}}, "sessions": {{}},
+}}
+print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": answer}}, separators=(",", ":")), flush=True)
+"#,
+            groups = fixture_groups_file(&root).to_string_lossy(),
+            mac_target = FIXTURE_MAC_TARGET,
+            linux_target = "x86_64-unknown-linux-gnu",
+            local_target = fixture_local_target(),
+        );
+        for slow_by_ms in ["0", "360000"] {
+            let case = root.join(slow_by_ms);
+            std::fs::create_dir(&case).expect("case root");
+            run_agent_fixture_child(
+                &case,
+                &script,
+                "0.1.0",
+                "analytics_writers::tests::a_slow_pass_child",
+                &[
+                    ("AAC_TEST_PASS_SLOW_BY_MS", slow_by_ms.to_owned()),
+                    (
+                        "AAC_MODELS_DEV_URL",
+                        "http://127.0.0.1:9/api.json".to_owned(),
+                    ),
+                ],
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "driven by a_computer_read_late_in_a_slow_pass_keeps_its_newest_messages"]
+    async fn a_slow_pass_child() {
+        let root = PathBuf::from(
+            std::env::var_os("AAC_TEST_LEGACY_SCAN_ROOT").expect("AAC_TEST_LEGACY_SCAN_ROOT"),
+        );
+        let slow_by: i64 = std::env::var("AAC_TEST_PASS_SLOW_BY_MS")
+            .expect("AAC_TEST_PASS_SLOW_BY_MS")
+            .parse()
+            .expect("milliseconds");
+        let engine = aac_store::ops::open_engine(
+            root.join("store").to_str().expect("store path"),
+            None,
+            None,
+        )
+        .expect("open store");
+        let agents = Arc::new(crate::agent_transport::Agents::new(root.clone()));
+        let started = aac_store::engine::now_ms() as i64 - slow_by;
+        activity_pass(
+            &engine,
+            &agents,
+            &Mutex::new(WriterState::default()),
+            &root,
+            &Arc::new(crate::models_dev::ModelsDevRefresh::new(&root)),
+            &Arc::new(crate::analytics_live::Live::default()),
+            started,
+        )
+        .await;
+        let mut read: Vec<String> = activity::dump_messages(&engine)
+            .expect("dump messages")
+            .into_iter()
+            .map(|(computer, _, _)| computer)
+            .collect();
+        read.sort();
+        for host in ["mac", fixture_local_platform()] {
+            assert!(
+                read.iter().any(|computer| computer == host),
+                "{host}'s newest message must be stored: {read:?}"
+            );
+        }
     }
 
     fn grok_session(home: &Path, id: &str, turns: Vec<Value>) -> PathBuf {

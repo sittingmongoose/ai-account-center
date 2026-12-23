@@ -373,6 +373,22 @@ fn incomplete_backfill_with_unreadable_evidence_is_scan_history() {
 }
 
 #[test]
+fn every_change_in_the_number_of_messages_ahead_of_the_clock_is_noted() {
+    let dir = temp_dir("act-future-notes");
+    let engine = open(&dir);
+    let read = T0 + 300 * D;
+    let noted: Vec<_> = [(0, Some(5)), (1, Some(7)), (2, Some(7)), (3, None), (4, None)]
+        .into_iter()
+        .map(|(minute, ahead)| {
+            let mut report = report("ubuntu", read + minute * 60_000, "partial", false, None, vec![]);
+            report["counts"] = json!({"futureDated": ahead});
+            ingest(&engine, vec![report])["readsLogged"].clone()
+        })
+        .collect();
+    assert_eq!(noted, [1, 1, 0, 1, 0]);
+}
+
+#[test]
 fn mixed_reads_without_cells_or_stored_usage_are_read_failures() {
     let dir = temp_dir("act-mixed-empty");
     let engine = open(&dir);
