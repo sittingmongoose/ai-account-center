@@ -3,7 +3,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Cause {
     Unknown,
+    NoRecord,
     TwoIds,
+    OtherSession,
+    OtherName,
     Copied,
     CountedAgain,
     OtherComputer,
@@ -18,7 +21,10 @@ impl Cause {
     pub(super) fn text(self) -> &'static str {
         match self {
             Cause::Unknown => "NO CAUSE FOUND",
+            Cause::NoRecord => "NO CAUSE FOUND: the sum holds requests without a record",
             Cause::TwoIds => "FAULT: one request under two ids",
+            Cause::OtherSession => "the sum names another session for the same requests",
+            Cause::OtherName => "the sum holds the same requests under another hour or model name",
             Cause::Copied => "a copied session counted the same requests again",
             Cause::CountedAgain => "the same session was counted more than once",
             Cause::OtherComputer => "another computer counted the same requests",
@@ -31,7 +37,7 @@ impl Cause {
     }
 
     pub(super) fn stops(self) -> bool {
-        matches!(self, Cause::Unknown | Cause::TwoIds)
+        matches!(self, Cause::Unknown | Cause::NoRecord | Cause::TwoIds)
     }
 }
 
@@ -68,6 +74,15 @@ impl Counts {
 
     fn is_more(&self) -> bool {
         self.requests > 0 && self.tokens.iter().all(|value| *value >= 0)
+    }
+
+    fn fits_in(&self, whole: Counts) -> bool {
+        self.requests <= whole.requests
+            && self
+                .tokens
+                .iter()
+                .zip(whole.tokens)
+                .all(|(part, all)| *part <= all)
     }
 
     fn is_less(&self) -> bool {
@@ -124,6 +139,8 @@ pub(super) struct Explained {
 }
 
 const MOST_COUNTS_OF_ONE_REQUEST: i64 = 8;
+const MOST_COPIED_SESSIONS: usize = 7;
+const MOST_TRIED_SETS: usize = 20_000;
 const ROUNDING_NANO_PER_REQUEST: i64 = 1_000;
 
 impl Group {
@@ -166,17 +183,29 @@ impl Group {
         for request in &self.requests {
             own.entry(request.place.clone()).or_default().push(request);
         }
-        let places: BTreeSet<Place> = self.before.keys().chain(own.keys()).cloned().collect();
-        places
-            .into_iter()
-            .map(|place| {
-                let before = self.before.get(&place).copied().unwrap_or_default();
-                let after = Self::sum(own.get(&place).into_iter().flatten().copied());
-                let counted =
-                    self.count_parts(&place, &own, before.counts.plus(after.counts, -1), refused);
+        let mut changes: BTreeMap<Place, Counts> = self
+            .before
+            .iter()
+            .map(|(place, before)| (place.clone(), before.counts))
+            .collect();
+        for (place, requests) in &own {
+            let held = Self::sum(requests.iter().copied()).counts;
+            let change = changes.entry(place.clone()).or_default();
+            *change = change.plus(held, -1);
+        }
+        let renamed = Self::under_other_sessions(&changes);
+        changes
+            .iter()
+            .map(|(place, change)| {
+                let before = self.before.get(place).copied().unwrap_or_default();
+                let after = Self::sum(own.get(place).into_iter().flatten().copied());
+                let counted = match renamed.get(place) {
+                    Some(parts) => parts.clone(),
+                    None => self.count_parts(place, &own, *change, refused),
+                };
                 let parts = self.with_costs(counted, before, after);
                 (
-                    place,
+                    place.clone(),
                     Explained {
                         before,
                         after,
@@ -185,6 +214,48 @@ impl Group {
                 )
             })
             .collect()
+    }
+
+    fn under_other_sessions(
+        changes: &BTreeMap<Place, Counts>,
+    ) -> BTreeMap<Place, Vec<(Cause, Counts)>> {
+        let mut computers: BTreeMap<&str, Vec<(&Place, Counts)>> = BTreeMap::new();
+        for (place, change) in changes {
+            if *change != Counts::default() {
+                computers
+                    .entry(&place.computer)
+                    .or_default()
+                    .push((place, *change));
+            }
+        }
+        let mut renamed = BTreeMap::new();
+        for mut places in computers.into_values() {
+            let left = places
+                .iter()
+                .fold(Counts::default(), |sum, (_, change)| sum.plus(*change, 1));
+            let moved = places.iter().any(|(_, change)| change.tokens != [0; 4]);
+            if left.tokens != [0; 4] || left.requests < 0 || !moved {
+                continue;
+            }
+            places.sort_by_key(|(_, change)| change.tokens != [0; 4]);
+            let mut without_tokens = left.requests;
+            for (place, change) in places {
+                let empty = Counts {
+                    requests: without_tokens.min(change.requests).max(0),
+                    tokens: [0; 4],
+                };
+                without_tokens -= empty.requests;
+                let parts = [
+                    (Cause::OtherSession, change.plus(empty, -1)),
+                    (Cause::NoTokens, empty),
+                ];
+                let told = parts
+                    .into_iter()
+                    .filter(|(_, counts)| *counts != Counts::default());
+                renamed.insert(place.clone(), told.collect());
+            }
+        }
+        renamed
     }
 
     fn count_parts(
@@ -231,17 +302,18 @@ impl Group {
         if change.is_less() {
             return vec![(Self::too_low(held, change), change)];
         }
-        if change.is_more() {
-            if let Some(cause) = self.counted_again(place, own, change) {
-                return vec![(cause, change)];
-            }
-            let left = refused.entry(place.computer.clone()).or_default();
-            if *left >= change.requests as u64 {
-                *left -= change.requests as u64;
-                return vec![(Cause::Refused, change)];
-            }
+        if !change.is_more() {
+            return vec![(Cause::Unknown, change)];
         }
-        vec![(Cause::Unknown, change)]
+        if let Some(cause) = self.counted_again(place, own, change) {
+            return vec![(cause, change)];
+        }
+        let left = refused.entry(place.computer.clone()).or_default();
+        if *left >= change.requests as u64 {
+            *left -= change.requests as u64;
+            return vec![(Cause::Refused, change)];
+        }
+        vec![(Cause::NoRecord, change)]
     }
 
     fn counted_again(
@@ -250,10 +322,10 @@ impl Group {
         own: &BTreeMap<Place, Vec<&Request>>,
         change: Counts,
     ) -> Option<Cause> {
-        let of_computer = |here: bool| -> Vec<&Request> {
+        let chosen = |wanted: &dyn Fn(&Place) -> bool| -> Vec<&Request> {
             self.requests
                 .iter()
-                .filter(|request| (request.place.computer == place.computer) == here)
+                .filter(|request| wanted(&request.place))
                 .collect()
         };
         let mut candidates: Vec<(Cause, Vec<&Request>)> = own
@@ -269,8 +341,15 @@ impl Group {
                 (cause, requests.clone())
             })
             .collect();
-        candidates.push((Cause::Copied, of_computer(true)));
-        candidates.push((Cause::OtherComputer, of_computer(false)));
+        candidates.push((
+            Cause::Copied,
+            chosen(&|of| of.computer == place.computer && of != place),
+        ));
+        candidates.push((Cause::Copied, chosen(&|of| of.computer == place.computer)));
+        candidates.push((
+            Cause::OtherComputer,
+            chosen(&|of| of.computer != place.computer),
+        ));
         let nearest = [Cause::CountedAgain, Cause::Copied, Cause::OtherComputer];
         (1..=MOST_COUNTS_OF_ONE_REQUEST)
             .filter_map(|times| change.divided(times))
@@ -281,6 +360,53 @@ impl Group {
                     })
                 })
             })
+            .or_else(|| {
+                self.holds_other_sessions(place, own, change)
+                    .then_some(Cause::Copied)
+            })
+    }
+
+    fn holds_other_sessions(
+        &self,
+        place: &Place,
+        own: &BTreeMap<Place, Vec<&Request>>,
+        change: Counts,
+    ) -> bool {
+        let others: Vec<(&Place, &[&Request], Counts)> = own
+            .iter()
+            .filter(|(of, _)| of.computer == place.computer && *of != place)
+            .map(|(of, requests)| {
+                let whole = Self::sum(requests.iter().copied()).counts;
+                (of, requests.as_slice(), whole)
+            })
+            .collect();
+        let part_of_another = |rest: Counts, taken: &[usize]| {
+            others.iter().enumerate().any(|(at, (_, requests, _))| {
+                !taken.contains(&at) && holds_run_worth(requests, rest)
+            })
+        };
+        let shown_by_another = self
+            .before
+            .iter()
+            .filter(|(of, _)| of.computer == place.computer && *of != place)
+            .map(|(_, shown)| shown.counts)
+            .filter(|shown| shown.requests > 0 && shown.fits_in(change))
+            .any(|shown| {
+                let rest = change.plus(shown, -1);
+                rest == Counts::default() || part_of_another(rest, &[])
+            });
+        if shown_by_another {
+            return true;
+        }
+        let whole: Vec<(usize, Counts)> = others
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, _, whole))| whole.fits_in(change))
+            .map(|(at, (_, _, whole))| (at, *whole))
+            .collect();
+        sets_within(&whole, change)
+            .take(MOST_TRIED_SETS)
+            .any(|(taken, rest)| rest == Counts::default() || part_of_another(rest, &taken))
     }
 
     fn too_low(held: &[&Request], change: Counts) -> Cause {
@@ -364,6 +490,54 @@ impl Group {
             },
         ));
         parts
+    }
+}
+
+fn sets_within(
+    whole: &[(usize, Counts)],
+    limit: Counts,
+) -> impl Iterator<Item = (Vec<usize>, Counts)> + '_ {
+    let mut open: std::collections::VecDeque<(Vec<usize>, usize, Counts)> =
+        std::collections::VecDeque::from([(Vec::new(), 0, limit)]);
+    std::iter::from_fn(move || {
+        let (taken, next, rest) = open.pop_front()?;
+        if taken.len() < MOST_COPIED_SESSIONS {
+            for (at, (index, counts)) in whole.iter().enumerate().skip(next) {
+                if counts.fits_in(rest) {
+                    let mut more = taken.clone();
+                    more.push(*index);
+                    open.push_back((more, at + 1, rest.plus(*counts, -1)));
+                }
+            }
+        }
+        Some((taken, rest))
+    })
+}
+
+pub(super) fn pair_moved_requests(explained: &mut [&mut Explained]) {
+    let places = |cause: Cause, explained: &[&mut Explained]| -> Vec<(usize, usize, Counts)> {
+        explained
+            .iter()
+            .enumerate()
+            .flat_map(|(line, told)| {
+                told.parts
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, (found, _))| *found == cause)
+                    .map(move |(part, (_, amount))| (line, part, amount.counts))
+            })
+            .collect()
+    };
+    let mut missing = places(Cause::SumTooLow, explained);
+    for (line, part, counts) in places(Cause::NoRecord, explained) {
+        let same = missing
+            .iter()
+            .position(|(_, _, other)| *other == counts.times(-1));
+        if let Some(same) = same {
+            let (other_line, other_part, _) = missing.swap_remove(same);
+            explained[line].parts[part].0 = Cause::OtherName;
+            explained[other_line].parts[other_part].0 = Cause::OtherName;
+        }
     }
 }
 
@@ -470,8 +644,8 @@ mod tests {
         let mut other = first_two;
         other.counts.tokens[0] += 1;
         assert_eq!(
-            causes(group(three(), &[("first", all), ("copy", other)]), "copy")[0],
-            Cause::Unknown
+            causes(group(three(), &[("first", all), ("copy", other)]), "copy"),
+            [Cause::NoRecord]
         );
     }
 
@@ -537,7 +711,7 @@ mod tests {
             group(three(), &[("first", more)]).explain(&mut refused)[&place("first")].parts[0].0
         };
         assert_eq!(told(1), Cause::Refused);
-        assert_eq!(told(0), Cause::Unknown);
+        assert_eq!(told(0), Cause::NoRecord);
     }
 
     #[test]
@@ -551,5 +725,111 @@ mod tests {
         };
         assert_eq!(told(true), Cause::OtherReading);
         assert_eq!(told(false), Cause::Unknown);
+    }
+    fn five_in_three_sessions() -> Vec<Request> {
+        let mut requests = three();
+        requests.push(request("second", 4, 5_003));
+        requests.push(request("second", 5, 811));
+        requests.push(request("third", 6, 40_009));
+        requests
+    }
+
+    fn five_shown_right_and(copy: Amount) -> Group {
+        let requests = five_in_three_sessions();
+        let before = [
+            ("first", Group::sum(&requests[..3])),
+            ("second", Group::sum(&requests[3..5])),
+            ("third", Group::sum(&requests[5..])),
+            ("copy", copy),
+        ];
+        group(requests, &before)
+    }
+
+    #[test]
+    fn a_copy_of_several_sessions_is_named_and_one_request_more_is_not() {
+        let requests = five_in_three_sessions();
+        let mut copy = Group::sum(&requests[..3]);
+        copy.add(Group::sum(&requests[5..]));
+        copy.add(Group::sum(&requests[4..5]));
+        assert_eq!(
+            causes(five_shown_right_and(copy), "copy"),
+            [Cause::Copied],
+            "two whole sessions and a part of a third"
+        );
+        copy.add(worth(31, 4, 1));
+        assert_eq!(
+            causes(five_shown_right_and(copy), "copy"),
+            [Cause::NoRecord]
+        );
+    }
+
+    #[test]
+    fn a_copy_of_a_wrong_sum_is_named_and_the_wrong_sum_itself_is_not() {
+        let mut wrong = Group::sum(&three());
+        wrong.add(worth(31, 4, 1));
+        let shown = [("first", wrong), ("copy", wrong)];
+        assert_eq!(causes(group(three(), &shown), "copy"), [Cause::Copied]);
+        assert_eq!(causes(group(three(), &shown), "first"), [Cause::NoRecord]);
+    }
+
+    #[test]
+    fn a_sum_under_another_session_is_named_and_one_token_less_is_not() {
+        let all = Group::sum(&three());
+        assert_eq!(
+            causes(group(three(), &[("", all)]), ""),
+            [Cause::OtherSession]
+        );
+        assert_eq!(
+            causes(group(three(), &[("", all)]), "first"),
+            [Cause::OtherSession]
+        );
+        let mut lower = all;
+        lower.counts.tokens[0] -= 1;
+        assert_eq!(
+            causes(group(three(), &[("", lower)]), ""),
+            [Cause::NoRecord]
+        );
+    }
+
+    #[test]
+    fn requests_without_tokens_stay_apart_from_a_change_of_session() {
+        let mut more = Group::sum(&three());
+        more.counts.requests += 2;
+        assert_eq!(
+            causes(group(three(), &[("", more)]), ""),
+            [Cause::OtherSession, Cause::NoTokens]
+        );
+        let mut fewer = Group::sum(&three());
+        fewer.counts.requests -= 1;
+        assert_eq!(
+            causes(group(three(), &[("", fewer)]), ""),
+            [Cause::NoRecord]
+        );
+    }
+
+    #[test]
+    fn requests_under_another_name_are_paired_and_a_lack_of_another_size_is_not() {
+        let paired = |lacking: Amount| {
+            let mut under_one_name =
+                group(Vec::new(), &[("first", worth(31, 4, 1))]).explain(&mut BTreeMap::new());
+            let mut requests = three();
+            requests.push(request("first", 9, lacking.counts.tokens[0]));
+            requests[3].amount = lacking;
+            let mut under_the_other =
+                group(requests, &[("first", Group::sum(&three()))]).explain(&mut BTreeMap::new());
+            let mut both: Vec<&mut Explained> = under_one_name
+                .values_mut()
+                .chain(under_the_other.values_mut())
+                .collect();
+            pair_moved_requests(&mut both);
+            both.iter()
+                .map(|told| told.parts[0].0)
+                .collect::<Vec<Cause>>()
+        };
+        assert_eq!(
+            paired(worth(31, 4, 1)),
+            [Cause::OtherName, Cause::OtherName]
+        );
+        assert_eq!(paired(worth(32, 4, 1)), [Cause::NoRecord, Cause::SumTooLow]);
     }
 }

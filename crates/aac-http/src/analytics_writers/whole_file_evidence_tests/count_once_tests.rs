@@ -806,6 +806,12 @@ fn shortest(kind: Kind, mut order: Vec<Step>, wrong: fn(&Outcome) -> bool) -> Ve
     }
 }
 
+struct Question {
+    name: &'static str,
+    examples: usize,
+    wrong: fn(&Outcome) -> bool,
+}
+
 fn every_order_counts_once(kind: Kind) {
     let next = AtomicU64::new(0);
     let found = std::sync::Mutex::new(Vec::new());
@@ -825,24 +831,35 @@ fn every_order_counts_once(kind: Kind) {
     });
     let mut found = found.into_inner().expect("found");
     found.sort_by_key(|(seed, _)| *seed);
-    let views: [(&str, usize, fn(&Outcome) -> bool); 4] = [
-        ("the page is wrong", 1, |outcome| outcome.page.is_some()),
-        ("its rows differ from the records", 1, |outcome| {
-            outcome.rows_unlike_records.is_some()
-        }),
-        (
-            "the records under their first time and session are wrong",
-            3,
-            |outcome| outcome.records.is_some(),
-        ),
-        (
-            "those records are wrong and the page is right",
-            1,
-            |outcome| outcome.records.is_some() && outcome.page.is_none(),
-        ),
+    let views = [
+        Question {
+            name: "the page is wrong",
+            examples: 1,
+            wrong: |outcome| outcome.page.is_some(),
+        },
+        Question {
+            name: "its rows differ from the records",
+            examples: 1,
+            wrong: |outcome| outcome.rows_unlike_records.is_some(),
+        },
+        Question {
+            name: "the records under their first time and session are wrong",
+            examples: 3,
+            wrong: |outcome| outcome.records.is_some(),
+        },
+        Question {
+            name: "those records are wrong and the page is right",
+            examples: 1,
+            wrong: |outcome| outcome.records.is_some() && outcome.page.is_none(),
+        },
     ];
     let mut told = String::new();
-    for (name, examples, wrong) in views {
+    for Question {
+        name,
+        examples,
+        wrong,
+    } in views
+    {
         let seeds: Vec<u64> = found
             .iter()
             .filter(|(_, outcome)| wrong(outcome))

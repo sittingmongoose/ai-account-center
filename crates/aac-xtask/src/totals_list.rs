@@ -318,6 +318,7 @@ impl Comparison<'_> {
             }
         }
         let mut refused: BTreeMap<u32, BTreeMap<String, u64>> = BTreeMap::new();
+        let mut explained: BTreeMap<String, Vec<(String, Place, Explained)>> = BTreeMap::new();
         for ((hour, route, model, _, _), mut group) in groups {
             let rates = self.prices.rates(&route, &model);
             group.nano_per_token = [
@@ -338,19 +339,24 @@ impl Comparison<'_> {
             });
             *self.report.twins.entry(tool.to_owned()).or_default() += group.twins();
             for (place, told) in group.explain(left) {
-                let line = (
-                    day,
-                    place.computer,
-                    tool.to_owned(),
+                explained.entry(place.computer.clone()).or_default().push((
                     model.clone(),
-                    place.session.clone(),
-                );
-                self.report.lines.entry(line).or_default().add(&told);
+                    place,
+                    told,
+                ));
+            }
+        }
+        for mut told_there in explained.into_values() {
+            let mut places: Vec<_> = told_there.iter_mut().map(|(_, _, told)| told).collect();
+            causes::pair_moved_requests(&mut places);
+            for (model, place, told) in told_there {
                 let session = self.session(tool, &place.session);
                 for (cause, _) in &told.parts {
                     session.unknown |= cause.stops();
                     session.copied |= *cause == Cause::Copied;
                 }
+                let line = (day, place.computer, tool.to_owned(), model, place.session);
+                self.report.lines.entry(line).or_default().add(&told);
             }
         }
         Ok(())
