@@ -5,6 +5,8 @@ export const tests = {};
 for (const [name, width, height, safe, mobile] of [
 	['desktop', 1440, 900, '0,84,0,0', false],
 	['folded phone', 466, 678, '0,84,34,0', true],
+	['folded phone on its side, rail right', 678, 466, '0,84,34,0', true],
+	['folded phone on its side, rail left', 678, 466, '0,0,34,84', true],
 	['landscape phone', 874, 353, '0,62,21,62', true],
 ]) {
 	tests[`offline rail retains the reading age on ${name}`] = async (t) => {
