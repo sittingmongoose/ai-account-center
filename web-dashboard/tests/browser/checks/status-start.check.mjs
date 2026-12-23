@@ -32,8 +32,8 @@ const titled = (update, id, title, machine, silent) => ({
 function answered(pinned) {
 	const view = JSON.parse(DESIGN);
 	view.refresh.pollSeconds = 600;
-	view.generatedAt = new Date().toISOString();
 	view.pinned = pinned(view.pinned.updates);
+	view.generatedAt = new Date().toISOString();
 	return view;
 }
 
@@ -155,6 +155,7 @@ const saidOfReports = (t) => t.page.evaluate(() => {
 	return {
 		groups: [...pinned.querySelectorAll('.c2-group')].map(words),
 		notes: [...pinned.querySelectorAll('.c2-row .c2-l2')].map(words),
+		opened: words(pinned.querySelector('.c2-pane .c2-quiet')),
 		claims: ['Not reporting', 'no report yet', 'agent-report update', 'not said', 'Working', 'Thin report'].filter((claim) => words(pinned).includes(claim)),
 		questions: [words(questions.querySelector('.plate-meta')), words(questions.querySelector('.q-empty'))],
 	};
@@ -193,7 +194,9 @@ export const tests = {
 				const page = await saidOfReports(t);
 				const where = `${format.name}, ${name}`;
 				await t.equal(`${where}: one group, by what is known`, page.groups, ['Report not read 2']);
-				await t.equal(`${where}: each row says only that`, page.notes, [note, note]);
+				const short = `${note.split('. ')[0].replace(/\.$/, '')}.`;
+				await t.equal(`${where}: each row says only that`, page.notes, [short, short]);
+				await t.equal(`${where}: the opened thread says it in full`, page.opened, note);
 				await t.equal(`${where}: nothing is claimed about a report`, page.claims, []);
 				await t.equal(`${where}: the questions are unknown`, page.questions, ['Unknown', `Questions are unknown. ${detail}`]);
 				await t.equal(`${where}: each row says how old its list is`, (await shown(t)).rows, [['Garden planner', 'Saved list, 3 d ago'], ['Recipe search', 'Saved list, 2 h ago']]);
