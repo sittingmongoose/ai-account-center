@@ -120,6 +120,15 @@ type MachineProbeOverride = Arc<
 #[cfg(test)]
 type MachineShareWriteHook = Arc<dyn Fn() + Send + Sync>;
 
+type SideReadsResult = (
+    Result<SimlockReading, (String, bool)>,
+    Result<Vec<BrowserMachine>, (String, bool)>,
+);
+
+#[cfg(test)]
+type SideReadsOverride =
+    Arc<dyn Fn() -> futures_util::future::BoxFuture<'static, SideReadsResult> + Send + Sync>;
+
 struct MachineReadings {
     samples: BTreeMap<String, Collected<Sample>>,
     graphics: BTreeMap<String, GraphicsReading>,
@@ -471,6 +480,8 @@ pub(crate) struct Produce {
     #[cfg(test)]
     hold_side_reads: AtomicBool,
     #[cfg(test)]
+    side_reads_override: Mutex<Option<SideReadsOverride>>,
+    #[cfg(test)]
     collect_test_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
     collect_attempts: AtomicU64,
@@ -560,6 +571,8 @@ impl Produce {
             machine_collects: AtomicU64::new(0),
             #[cfg(test)]
             hold_side_reads: AtomicBool::new(false),
+            #[cfg(test)]
+            side_reads_override: Mutex::new(None),
             #[cfg(test)]
             collect_test_gate: tokio::sync::Mutex::new(()),
             #[cfg(test)]
@@ -1166,40 +1179,58 @@ impl Produce {
         let now = now_ms();
         let cached_workers = self.state().simlock_workers.clone();
         let browser_local = local.clone();
-        let simlock_and_browsers_fut = async move {
+        let simlock_and_browsers_fut = {
             #[cfg(test)]
-            let mut held = false;
-            #[cfg(test)]
-            while self.hold_side_reads.load(Ordering::Acquire) {
-                held = true;
-                tokio::time::sleep(Duration::from_millis(5)).await;
+            let hold_watch = Arc::clone(self);
+            async move {
+                #[cfg(test)]
+                let mut held = false;
+                #[cfg(test)]
+                while hold_watch.hold_side_reads.load(Ordering::Acquire) {
+                    held = true;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                #[cfg(test)]
+                if held {
+                    return (
+                        Err(("The Simlock route is held by the test.".to_owned(), false)),
+                        Err(("The browser route is held by the test.".to_owned(), false)),
+                    );
+                }
+                let simlock_result = read_simlock().await;
+                let fresh_workers = simlock_result
+                    .as_ref()
+                    .ok()
+                    .and_then(|reading| reading.workers.clone());
+                let workers = fresh_workers.or(cached_workers);
+                let browsers_result = read_browsers(
+                    &browser_local,
+                    workers.as_deref(),
+                    simlock_result.as_ref().ok().map(|reading| &reading.raw),
+                )
+                .await;
+                (simlock_result, browsers_result)
             }
+        };
+        let side_reads_fut: futures_util::future::BoxFuture<'static, SideReadsResult> = {
             #[cfg(test)]
-            if held {
-                return (
-                    Err(("The Simlock route is held by the test.".to_owned(), false)),
-                    Err(("The browser route is held by the test.".to_owned(), false)),
-                );
+            if let Some(read) = self
+                .side_reads_override
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .clone()
+            {
+                read()
+            } else {
+                Box::pin(simlock_and_browsers_fut)
             }
-            let simlock_result = read_simlock().await;
-            let fresh_workers = simlock_result
-                .as_ref()
-                .ok()
-                .and_then(|reading| reading.workers.clone());
-            let workers = fresh_workers.or(cached_workers);
-            let browsers_result = read_browsers(
-                &browser_local,
-                workers.as_deref(),
-                simlock_result.as_ref().ok().map(|reading| &reading.raw),
-            )
-            .await;
-            (simlock_result, browsers_result)
+            #[cfg(not(test))]
+            Box::pin(simlock_and_browsers_fut)
         };
         let pins_fut = self.collect_pins_locked(&rows, &local, now);
-        let ((simlock_result, browsers_result), ()) =
-            tokio::join!(simlock_and_browsers_fut, pins_fut);
+        let ((simlock_result, browsers_result), ()) = tokio::join!(side_reads_fut, pins_fut);
         let now_i64 = clamp_i64(now);
-        {
+        let readings = {
             let mut state = self.state();
             match browsers_result {
                 Ok(rows) => {
@@ -1234,7 +1265,12 @@ impl Produce {
             }
             state.sources_dirty = true;
             state.sources_gen = state.sources_gen.wrapping_add(1);
-        }
+            MachineReadings {
+                samples: state.machines.clone(),
+                graphics: graphics_readings(state.browsers.data.as_deref().unwrap_or_default()),
+            }
+        };
+        self.request_machines_share_write(readings, now_i64);
         let owner = Arc::clone(self);
         let _ = tokio::task::spawn_blocking(move || owner.publish_once_and_hint(true)).await;
     }
@@ -4408,6 +4444,53 @@ mod machine_deadline_tests {
         assert_eq!(row("vm")["gpus"][0]["stale"], false);
         assert!(row("vm")["cpu"]["busyPercent"].is_number());
         assert!(row("nas1").get("gpus").is_some_and(Json::is_null));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_browser_pass_requests_the_machine_share_write_with_its_graphics_cards() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        let share = configure_share(&produce, &root);
+        *produce
+            .pins_reader_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+        let raw = json!({"rows": [
+            {"machine": {"name": "vm"}, "state": {
+                "gpu_util": 3,
+                "graphics": aac_status::produce::graphics::parse_cards("Quadro P1000, 3, 4096, 3412, 44"),
+            }},
+        ]});
+        let rows = browsers::parse_slots_with_workers(&raw, None).expect("browser rows");
+        *produce
+            .side_reads_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(move || {
+            let rows = rows.clone();
+            Box::pin(async move {
+                (
+                    Err(("Simlock state is unavailable.".to_owned(), false)),
+                    Ok(rows),
+                )
+            })
+        }));
+        produce.collect_running().await;
+        let machines_file = share.join("machines.json");
+        wait_for_message(
+            || machines_file.is_file(),
+            "the browser pass did not request the machines.json write",
+        )
+        .await;
+        let text = std::fs::read_to_string(&machines_file).expect("read machines.json");
+        let doc: Json = serde_json::from_str(&text).expect("parse machines.json");
+        let row = doc["machines"]
+            .as_array()
+            .expect("machines.json machine rows")
+            .iter()
+            .find(|row| row["id"] == "vm")
+            .expect("a row for vm");
+        assert_eq!(row["gpus"][0]["name"], "Quadro P1000");
+        assert_eq!(row["gpus"][0]["busyPercent"], 3);
+        assert_eq!(produce.machine_collects.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
