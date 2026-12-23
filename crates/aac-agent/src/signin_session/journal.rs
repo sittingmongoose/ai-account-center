@@ -47,6 +47,11 @@ impl Entry {
     pub fn finished(&self) -> bool {
         self.finished_at.is_some()
     }
+
+    #[cfg(unix)]
+    pub(crate) fn has_relay(&self) -> bool {
+        self.relay_pid != self.cli_pid
+    }
 }
 
 fn recovery_job(job: &Value) -> Value {
@@ -352,7 +357,14 @@ fn kill_stray(entry: &Entry) {
         if let Some(pgid) = entry.relay_pid
             && group_alive(pgid)
         {
-            signal_group(pgid, nix::sys::signal::Signal::SIGKILL);
+            signal_group(
+                pgid,
+                if entry.has_relay() {
+                    nix::sys::signal::Signal::SIGTERM
+                } else {
+                    nix::sys::signal::Signal::SIGKILL
+                },
+            );
         }
         if let Some(pid) = entry.cli_pid
             && crate::signin_session::process::process_alive(pid)

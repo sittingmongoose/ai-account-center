@@ -350,6 +350,13 @@
       ]
     },
     {
+      "file": "crates/aac-agent/src/signin_session/startup_tests.rs",
+      "kind": "safety",
+      "evidence": [
+        "safety"
+      ]
+    },
+    {
       "file": "crates/aac-agent/src/web_session/muse.rs",
       "kind": "safety",
       "evidence": [
@@ -432,6 +439,13 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-agent/tests/signin_cancel.rs",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-agent/tests/windows_host_cancel.rs",

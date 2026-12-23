@@ -3,6 +3,7 @@
 //! used to run in TypeScript. Each answer is `ok` (use it), `decline` (TypeScript answers) or
 //! `refused` (a definitive provider refusal). Credential bytes never leave the private pipe;
 //! identity answers carry display claims and the private binding only, plus a byte digest.
+use aac_agent::signin_session::process::relay_argv;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, Read};
@@ -298,6 +299,13 @@ pub(crate) fn muse_commands(home_id: Option<&str>) -> Option<Value> {
     Some(json!({"status": "ok", "remoteLogin": remote_login}))
 }
 
+pub(crate) fn muse_login_on_the_mac(home_id: Option<&str>) -> Option<Vec<std::ffi::OsString>> {
+    let commands = muse_commands(home_id)?;
+    let login = commands["remoteLogin"].as_str()?.to_owned();
+    let relayed = relay_argv(false, ["/bin/sh".into(), "-c".into(), login]);
+    Some(relayed.into_iter().map(std::ffi::OsString::from).collect())
+}
+
 pub(crate) fn muse_email_valid(email: &str) -> bool {
     if email.chars().count() > 254 {
         return false;
@@ -552,6 +560,7 @@ pub fn registry_edit() -> i32 {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use aac_agent::signin_session::process::{PTY_PYTHON, PTY_RELAY_PROGRAM};
 
     #[test]
     fn prepare_builds_the_device_auth_command() {
@@ -620,6 +629,20 @@ mod tests {
         );
         assert!(home.get("remoteEmail").is_none());
         assert!(muse_commands(Some("BAD")).is_none());
+    }
+
+    #[test]
+    fn the_muse_login_runs_on_the_mac_under_the_sign_in_relay() {
+        let command = muse_login_on_the_mac(Some("9f2c41d0")).unwrap();
+        let login = muse_commands(Some("9f2c41d0")).unwrap()["remoteLogin"].clone();
+        let words: Vec<_> = command.iter().map(|word| word.to_str().unwrap()).collect();
+        assert_eq!(words[..2], [PTY_PYTHON, "-c"]);
+        assert_eq!(words[2], PTY_RELAY_PROGRAM);
+        assert_eq!(
+            words[4..],
+            ["socket", "/bin/sh", "-c", login.as_str().unwrap()]
+        );
+        assert!(muse_login_on_the_mac(Some("BAD")).is_none());
     }
 
     #[test]

@@ -615,10 +615,18 @@ The M4c reference fixture uses the TypeScript runner for fallback.
 
 - **One session per agent process.** `start` runs the ported `SignInJobRunner` state machine
   (`signin-jobs.ts`) with the ported output parser (`signin-output.ts`) and the ported process
-  layer (`signin-process.ts`): the same fixed Python PTY relay byte for byte, the complete
-  environment and nothing else, a new process group, SIGTERM then SIGKILL after the two-second
-  grace (the relay's own one-second grace is inside the fixed program). Plain-pipe commands
-  (the Antigravity driver shape, Muse over SSH) skip the relay. Every job state change is a
+  layer (`signin-process.ts`): a fixed Python relay, the complete environment and nothing else, a
+  new process group. The relay alone ends its CLI: told to stop, or once its input ends or its
+  output closes, it sends SIGHUP and SIGTERM, SIGKILL after the grace the agent gave it, and ends
+  when the CLI has ended; the agent never kills it. After the CLI's own successful end the relay
+  waits for the end of the output or one grace, whichever comes first, so that a child that is
+  still saving keeps its chance. A CLI on this computer gets a terminal from it. A CLI on another
+  computer (Muse) has the same relay there, started without a terminal by the same ssh command; a
+  cut connection ends it too. The agent stops both by closing the relay's input, which a killed
+  agent does as well. Only the Antigravity driver has no relay; the agent sends its group SIGTERM
+  and SIGKILL after the same grace. An agent that has not seen the CLI's end by one and a half
+  graces, or whose relay was ended by others, answers `failed/still_running` to a cancel, and the
+  front door answers the page's cancel with that same state. Every job state change is a
   `progress` event carrying the same job DTO; `{"input":"<code>"}` submits the one supervised
   authorization code; `{"cancel":true}` ends the job cancelled and kills the CLI group. The
   terminal frame is the final job, or the cancelled failure the transport acknowledges.
@@ -630,7 +638,7 @@ The M4c reference fixture uses the TypeScript runner for fallback.
 - **The journal.** Every state change is written atomically through the one-file registry's
   `signin-jobs` row (0600, `<ccs>/signin-jobs/`). One-shot actions read it: `get` (the journaled
   job, null past the ten-minute retention, or the restarted placeholder for an unknown id),
-  `list`, `cancel` (the second call sets the flag the owner polls, kills the relay group and
+  `list`, `cancel` (the second call sets the flag the owner polls, stops the relay and then
   the CLI's own session, and verifies the child is gone), and `settle`. A running entry whose
   owner died recovers as `failed/server_restarted` and its stray CLI group is killed; an
   installing entry is owned by the front door's pid, not the exited agent. The runner's limits
