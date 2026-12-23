@@ -40,8 +40,9 @@ const ANSWERS = { '/api/accounts/logins': logins, '/api/accounts/logins/delivery
 const rustHome = process.env.AAC_FIXTURE_RUST_HOME
 	? await (await import('../rust-home-builder.mjs')).startRustBuilder(path.resolve(process.env.AAC_FIXTURE_RUST_HOME), path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..'))
 	: null;
+const offered = (dashboard) => (rustHome ? rustHome.offered(dashboard) : dashboard);
 if (rustHome) {
-	ANSWERS['/api/accounts/dashboard'] = () => rustHome.offered(accounts());
+	ANSWERS['/api/accounts/dashboard'] = () => offered(accounts());
 	for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { rustHome.stop(); process.exit(0); });
 }
 const specCases = () => JSON.parse(fs.readFileSync(
@@ -128,7 +129,7 @@ function deepRegistry() {
 	return r;
 }
 const deepAnswer = (pathname, url) => {
-	if (pathname === '/api/accounts/dashboard') return deepDashboard();
+	if (pathname === '/api/accounts/dashboard') return offered(deepDashboard());
 	if (pathname === '/api/accounts/registry') return deepRegistry();
 	if (pathname === '/api/antigravity/profiles') return deepAntigravity();
 	if (pathname === '/api/accounts/analytics') {
@@ -198,7 +199,7 @@ const server = http.createServer((req, res) => {
 					if (!signedIn) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"Sign in first.","code":"auth_required"}'); return; }
 					const a = richAnswer(req.method, pathname, body);
 					res.writeHead(a.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-					res.end(a.body);
+					res.end(pathname === '/api/accounts/dashboard' ? JSON.stringify(offered(JSON.parse(a.body))) : a.body);
 				});
 			});
 			check.on('error', () => { res.writeHead(502); res.end(); });
@@ -240,7 +241,7 @@ const server = http.createServer((req, res) => {
 				try { const s = JSON.parse(body); signedIn = s.authenticated === true || s.authRequired === false; } catch {}
 				if (!signedIn) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"Sign in first.","code":"auth_required"}'); return; }
 				const input = {
-					dashboard: rustHome.offered(DEEP ? deepDashboard() : richJson('GET', '/api/accounts/dashboard') ?? accounts()),
+					dashboard: offered(DEEP ? deepDashboard() : richJson('GET', '/api/accounts/dashboard') ?? accounts()),
 					profiles: richJson('GET', '/api/claude/desktop-profiles')?.profiles ?? homeProfiles().profiles,
 					antigravity: DEEP ? deepAntigravity() : await upstreamJson('/api/antigravity/profiles', req.headers.cookie),
 					contextHeader: req.headers['x-aac-home-context'],

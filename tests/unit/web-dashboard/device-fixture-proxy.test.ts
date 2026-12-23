@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, test } from 'bun:test';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -45,6 +46,17 @@ function waitForStart(child) {
   });
 }
 
+async function startProxy(environment = {}) {
+  const listen = await freePort();
+  const child = spawn(process.execPath, [proxyPath, String(listen), String(upstream.address().port)], {
+    cwd: repo,
+    stdio: 'pipe',
+    env: { ...process.env, ...environment },
+  });
+  await waitForStart(child);
+  return { child, base: `http://127.0.0.1:${listen}` };
+}
+
 beforeAll(async () => {
   upstream = http.createServer((req, res) => {
     forwarded.push(`${req.method} ${req.url}`);
@@ -52,11 +64,7 @@ beforeAll(async () => {
     res.end(req.url === '/api/auth/check' ? JSON.stringify({ authenticated: signedIn }) : '{"from":"stub"}');
   });
   await new Promise((resolve) => upstream.listen(0, '127.0.0.1', resolve));
-  const dashboard = upstream.address().port;
-  const listen = await freePort();
-  proxy = spawn(process.execPath, [proxyPath, String(listen), String(dashboard)], { cwd: repo, stdio: 'pipe' });
-  await waitForStart(proxy);
-  base = `http://127.0.0.1:${listen}`;
+  ({ child: proxy, base } = await startProxy());
 });
 
 afterAll(() => {
@@ -124,3 +132,33 @@ test('GET /api/status still answers from the design fixture', async () => {
   const view = await response.json();
   expect(view.cards.open.map((entry) => entry.id)).toEqual(design.cards.open.map((entry) => entry.id));
 });
+
+const builderStandIn = `
+const fs = require('node:fs');
+const line = Buffer.alloc(4096);
+const { socketPath } = JSON.parse(line.toString('utf8', 0, fs.readSync(0, line)));
+fs.writeFileSync(socketPath, '');
+setInterval(() => {}, 60000);
+`;
+
+for (const accounts of ['plain', 'rich', 'deep']) {
+  test(`the ${accounts} accounts offer the Home view that the builder behind them serves`, async () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-proxy-'));
+    const standIn = path.join(folder, 'builder.cjs');
+    fs.writeFileSync(standIn, builderStandIn);
+    const { child, base: address } = await startProxy({
+      AAC_FIXTURE_ACCOUNTS: accounts,
+      AAC_FIXTURE_RUST_HOME: Bun.which('node'),
+      NODE_OPTIONS: `--require ${JSON.stringify(standIn)}`,
+    });
+    try {
+      const response = await fetch(`${address}/api/accounts/dashboard`, { headers: { cookie: 'aac_session=fixture' } });
+      const dashboard = await response.json();
+      expect(dashboard.accounts.length).toBeGreaterThan(0);
+      expect(dashboard.server.views).toContain('home');
+    } finally {
+      child.kill();
+      fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+}
