@@ -437,7 +437,7 @@ mod tests {
         let hang_done = hang_dir.path().join("finished");
         aac_test_support::write_executable(
             &hang_ssh,
-            &format!(
+            format!(
                 "#!/usr/bin/python3\nimport time\ntime.sleep(30)\nwith open({done:?}, 'w') as f:\n    f.write('done')\n",
                 done = hang_done.to_string_lossy()
             ),
