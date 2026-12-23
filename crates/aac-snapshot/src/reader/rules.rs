@@ -2,16 +2,26 @@ use super::*;
 const BEGIN: &str = "<!-- aac-usage rules: start (managed by `aac-usage install-rules`; edits inside are overwritten) -->";
 const END: &str = "<!-- aac-usage rules: end -->";
 pub(super) fn text(folder: Option<&Path>) -> String {
+    text_with(folder, false)
+}
+
+pub(super) fn printed(folder: Option<&Path>) -> String {
+    text_with(folder, true)
+}
+
+fn text_with(folder: Option<&Path>, mapped: bool) -> String {
     let command = folder.map(|p| {
-        p.join(if cfg!(windows) {
+        let path = p.join(if cfg!(windows) {
             "aac-usage.cmd"
         } else {
             "aac-usage"
-        })
+        });
+        let text = path.display().to_string();
+        if mapped { ascii(&text) } else { text }
     });
     let cmd = match command {
-        Some(p) if cfg!(windows) => format!("& '{}'`", p.display().to_string().replace('\'', "''")),
-        Some(p) => format!("'{}'`", p.display().to_string().replace('\'', "'\\''")),
+        Some(p) if cfg!(windows) => format!("& '{}'`", p.replace('\'', "''")),
+        Some(p) => format!("'{}'`", p.replace('\'', "'\\''")),
         None => "aac-usage` (<folder> is the shared folder the dashboard writes to)".into(),
     };
     let entries = folder

@@ -681,22 +681,26 @@ def cmd_history(args):
             print("  %s  %s" % (time, ", ".join(values)))
 
 
-def run_cmd(explicit=None):
+def run_cmd(explicit=None, mapped=False):
     folder = snapshot_folder(explicit)
     if folder is None:
         return ("python <folder>\\aac-usage`" if os.name == "nt" else "python3 <folder>/aac-usage`") + \
             " (<folder> is the shared folder the dashboard writes to)"
     reader = folder / "aac-usage"
+    raw = str(reader)
     if os.name == "nt":
-        text = str(reader)
+        text = ascii(raw) if mapped else raw
         powershell = "python '%s'" % text.replace("'", "''")
-        bash = "python '%s'" % text.replace("\\", "/").replace("'", "'\\''")
+        bash_path = raw.replace("\\", "/")
+        bash_text = ascii(bash_path) if mapped else bash_path
+        bash = "python '%s'" % bash_text.replace("'", "'\\''")
         return "%s` in PowerShell (from Git Bash: `%s`)" % (powershell, bash)
-    return "python3 '%s'`" % str(reader).replace("'", "'\\''")
+    text = ascii(raw) if mapped else raw
+    return "python3 '%s'`" % text.replace("'", "'\\''")
 
 
-def rules_text(kind="other", explicit=None):
-    cmd = run_cmd(explicit)
+def rules_text(kind="other", explicit=None, mapped=False):
+    cmd = run_cmd(explicit, mapped)
     places = locations(snapshot_folder(explicit))
     where = " (%s)" % ", ".join("`%s` on %s" % (path, name) for name, path in places) if places else ""
     lines = [
@@ -972,7 +976,7 @@ def main(argv=None):
     if args.cmd == "history":
         cmd_history(args)
     elif args.cmd == "rules":
-        print(rules_text(args.kind, args.dir), end="")
+        print(rules_text(args.kind, args.dir, mapped=True), end="")
     elif args.cmd == "install-rules":
         cmd_install_rules(args)
     elif args.cmd == "signins":

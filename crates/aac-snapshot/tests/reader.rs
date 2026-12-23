@@ -1673,6 +1673,164 @@ fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
 
 #[cfg(unix)]
 #[test]
+fn printed_rules_commands_keep_balanced_quotes_after_mapping() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-rules-quote-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let base = root
+        .path()
+        .canonicalize()
+        .expect("valid offline reader fixture");
+    let snapshot = base.join("O\u{2019}Brien");
+    let plain = base.join("plain");
+    for folder in [&snapshot, &plain] {
+        std::fs::create_dir_all(folder).expect("valid offline reader fixture");
+    }
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let native_rules = |folder: &std::path::Path| {
+        std::process::Command::new(exe)
+            .args(["rules", "--dir"])
+            .arg(folder)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("native reader runs")
+    };
+    let portable_rules = |folder: &std::path::Path| {
+        std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .args(["rules", "--dir"])
+            .arg(folder)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python runs the portable reader")
+    };
+    let command = |text: &str| -> String {
+        let after = text
+            .split_once("Run it here as `")
+            .unwrap_or_else(|| panic!("command intro missing: {text}"))
+            .1;
+        after
+            .split_once("`; below")
+            .unwrap_or_else(|| panic!("command end missing: {text}"))
+            .0
+            .to_owned()
+    };
+    let parsed = |text: &str| {
+        let cmd = command(text);
+        let status = std::process::Command::new("sh")
+            .args(["-n", "-c", &cmd])
+            .status()
+            .expect("sh runs");
+        assert!(status.success(), "unbalanced command {cmd:?} in {text}");
+    };
+    let native = native_rules(&snapshot);
+    let portable = portable_rules(&snapshot);
+    assert!(native.status.success());
+    assert!(portable.status.success());
+    let native_text = String::from_utf8_lossy(&native.stdout);
+    let portable_text = String::from_utf8_lossy(&portable.stdout);
+    for text in [&native_text, &portable_text] {
+        assert!(text.is_ascii(), "{text}");
+        assert!(
+            text.contains("O'\\''Brien/aac-usage'"),
+            "mapped apostrophe not shell-quoted: {text}"
+        );
+        parsed(text);
+    }
+    let plain_native = String::from_utf8_lossy(&native_rules(&plain).stdout).to_string();
+    let plain_portable = String::from_utf8_lossy(&portable_rules(&plain).stdout).to_string();
+    let native_cmd = command(&plain_native);
+    let portable_cmd = command(&plain_portable);
+    assert_eq!(
+        portable_cmd.strip_prefix("python3 "),
+        Some(native_cmd.as_str())
+    );
+    parsed(&plain_native);
+    parsed(&plain_portable);
+    for label in ["native", "portable"] {
+        let home = base.join(format!("{label}-home"));
+        std::fs::create_dir_all(home.join(".claude")).expect("valid home fixture");
+        let mut command = if label == "native" {
+            std::process::Command::new(exe)
+        } else {
+            let mut command = std::process::Command::new("python3");
+            command.arg("-I").arg(&reader);
+            command
+        };
+        let output = command
+            .args(["install-rules", "--dir"])
+            .arg(&snapshot)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("rules writer runs");
+        assert!(output.status.success(), "{label}");
+        let written =
+            std::fs::read_to_string(home.join(".claude/CLAUDE.md")).expect("rules file written");
+        assert!(
+            written.contains("O\u{2019}Brien/aac-usage"),
+            "{label}: {written}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn printed_rules_commands_quote_the_mapped_apostrophe_on_windows() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-rules-quote-win-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let base = root
+        .path()
+        .canonicalize()
+        .expect("valid offline reader fixture");
+    let snapshot = base.join("O\u{2019}Brien");
+    std::fs::create_dir_all(&snapshot).expect("valid offline reader fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let native = std::process::Command::new(exe)
+        .args(["rules", "--dir"])
+        .arg(&snapshot)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("native reader runs");
+    let portable = std::process::Command::new("python")
+        .arg("-I")
+        .arg(&reader)
+        .args(["rules", "--dir"])
+        .arg(&snapshot)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python runs the portable reader");
+    assert!(native.status.success());
+    assert!(portable.status.success());
+    let native_text = String::from_utf8_lossy(&native.stdout);
+    let portable_text = String::from_utf8_lossy(&portable.stdout);
+    assert!(native_text.is_ascii(), "{native_text}");
+    assert!(portable_text.is_ascii(), "{portable_text}");
+    assert!(
+        native_text.contains("O''Brien\\aac-usage"),
+        "native Windows command not quoted after mapping: {native_text}"
+    );
+    assert!(
+        portable_text.contains("O''Brien\\aac-usage"),
+        "portable PowerShell command not quoted after mapping: {portable_text}"
+    );
+    assert!(
+        portable_text.contains("O'\\''Brien/aac-usage'"),
+        "portable Git Bash command not quoted after mapping: {portable_text}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
 fn rootless_install_block_refuses_linked_folder_above_missing_middle() {
     let root = tempfile::Builder::new()
         .prefix("aac-ar43-rootless-")
