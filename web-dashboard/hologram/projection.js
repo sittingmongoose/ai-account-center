@@ -1,5 +1,6 @@
 import { Euler, MathUtils, Matrix4, PerspectiveCamera, Raycaster, Vector2, Vector3 } from 'three';
 import { defaultEye, defaults, displayWindow, foldedTravel, manualBounds, nearWindowDepth, seatBounds, viewerTravel } from './eye.js';
+import { coastTurn, cornerTurn, easement, larger } from './steady-turn.js';
 
 export { defaultEye, defaults };
 export const floorLayer = 1;
@@ -81,8 +82,7 @@ export function coastInset(config, model, angle = 0, spread = 0, detail = 0) {
 	if (config.tabletop && model?.kind === 'skyline') return 16.52 * (1 - Math.max(spread, detail));
 	if (model?.kind !== 'heat') return 0;
 	const inset = model.heatView === 'dial' ? 13 : 7;
-	const turn = Math.min(1, 2.25 * Math.abs(Math.sin(angle * .5)));
-	return inset * (1 - Math.max(turn, spread, detail));
+	return inset * (1 - Math.max(coastTurn(angle), spread, detail));
 }
 
 export function landscapeScale(config, model, viewport, spread = 0, detail = 0, inset = 0) {
@@ -285,11 +285,8 @@ function portrait(camera, eye, scratch, framing, width, height, seat, viewingDis
 	return radius;
 }
 
-const cornerTurn = MathUtils.degToRad(9), even = .04;
 const upright = new Vector3(0, 1, 0), way = new Vector3();
 const box = { middle: new Vector3(), edges: Array.from({ length: 3 }, () => ({ turned: new Vector3(), straight: new Vector3() })) };
-const easement = (value, within) => Math.max(0, within - Math.abs(value)) ** 2 / (2 * within || 1);
-const larger = (a, b) => Math.max(a, b) + easement(a - b, even * b) / 2;
 
 function boxAround(corners, swing = 0) {
 	box.middle.addVectors(corners[0], corners[7]).multiplyScalar(.5);

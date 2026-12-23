@@ -1,3 +1,4 @@
+import { ampler } from '../steady-turn.js';
 import { capeShadow } from './cape-shadow.js';
 const metal=`
   attribute vec4 fitting;
@@ -203,7 +204,7 @@ export function tideClock(T,kit,light,mirror,field,sort) {
     const extent=(c.heightMm??157.72)*((size.bottom??size.height)/size.height-(c.hinge??.5))-2;
     const rim=readoutRadius(Math.sin(yaw),Math.cos(yaw));
     const bound=26+rim*k+4-(top-rim*s-2)*Math.max(0,z-30-extent)/(y+30);
-    return Math.min(side,Math.max(8,extent)/Math.max(1,bound),Math.max(8,height)*(near*sin+far*cos)/Math.max(summit,plate));
+    return Math.min(side,Math.max(8,extent)/Math.max(1,bound),Math.max(8,height)*(near*sin+far*cos)/ampler(summit,plate));
   };
   kit.animate(value=>{t=value;});
   kit.prepareView(eye=>{

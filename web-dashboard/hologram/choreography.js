@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ampler, coastTurn, easement, firstTurn, larger, setOff } from './steady-turn.js';
 
 const ease = THREE.MathUtils.smootherstep;
 export function poseModel(model, time, direction, departing) {
@@ -26,51 +27,49 @@ export const lanternYaw = (angle, config) => config?.stripMm>0 ? 0 : .21*Math.si
 
 export const surveyTurn = yaw => 1 - ease(Math.abs(Math.cos(yaw)), .425, .89);
 
-const firstTurn = Math.sin(THREE.MathUtils.degToRad(9));
-export const setOff = rise => rise < firstTurn ? rise * rise * (2 - rise / firstTurn) / firstTurn : rise;
+function floorRoom({ kind, orbit }, length) {
+  if (orbit) return length - 23;
+  if (kind === 'beams') return length - 28;
+  if (kind === 'skyline') return length - 26 - Math.min(8, .145 * length);
+  if (kind === 'stack' || kind === 'ribbon') return length - 26 - Math.min(4, .07 * length);
+}
 
 export function manipulate(model, angle, lift, spread, folded) {
   const { root, kind, stance } = model;
   const yaw = angle * (1 - spread) + stance.turn;
-  const sin = Math.abs(Math.sin(yaw));
-  const cos = Math.abs(Math.cos(yaw));
+  const sin = Math.abs(Math.sin(yaw)), cos = Math.cos(yaw);
   const [width, rear, front] = footprint[model.heatView ?? kind] ?? [40,22,22];
-  let reach = width * sin + (Math.cos(yaw) < 0 ? front : rear) * cos;
-  let forward = width * sin + (Math.cos(yaw) < 0 ? rear : front) * cos;
+  const extent = (near, far) => width * sin + Math.max(near * cos, -far * cos) + (near + far) / 2 * easement(cos, firstTurn);
+  let reach = extent(rear, front), forward = extent(front, rear);
   if (model.orbit) {
-    const pivot = folded ? 12.8 * Math.min(1, 2.25 * Math.abs(Math.sin(angle * .5))) * (1 - spread) : 0;
+    const pivot = folded ? 12.8 * coastTurn(angle) * (1 - spread) : 0;
     model.orbit.position.z = -pivot;
-    const span = Math.max(32 * sin + 3.3, 27.8 * sin + 11.6 * cos, 17.3 * cos + 4.1);
-    const center = (12.8 - pivot) * Math.cos(yaw);
+    const span = Math.max(32 * sin + 3.3, 27.8 * sin + 11.6 * Math.abs(cos), 17.3 * Math.abs(cos) + 4.1);
+    const center = (12.8 - pivot) * cos;
     reach = span - center;
     forward = span + center;
   }
-  let clearance = kind === 'ring' || angle === 0 ? 1 : folded
-    ? Math.min(1, 25.4 / (reach * stance.width), Math.max(front,kind === 'beams' || kind === 'columns' ? 20 : 24) / (forward * stance.width))
-    : 1 / (1 + 0.28 * setOff(sin));
-  if (folded && model.phase.floorExtent && (kind==='stack' || kind==='skyline' || kind==='beams' || kind==='ribbon')) {
-    const length = model.phase.floorExtent;
-    const margin=kind==='beams'?2:kind==='skyline' ? Math.min(8,.145*length) : Math.min(4,.07*length);
-    const frontLimit = (length - 26 - margin) / Math.max(1,forward*stance.width);
-    clearance = Math.max(clearance,Math.min(1,frontLimit));
-  }
-  if (kind==='deck' && folded && model.phase.floorExtent) clearance=1;
-  if (model.orbit && folded && model.phase.floorExtent) {
-    clearance=Math.max(clearance,Math.min(1,(model.phase.floorExtent-23)/(forward*stance.width)));
+  const floor = folded ? model.phase.floorExtent : 0, turned = kind !== 'ring' && angle !== 0;
+  let need = 0;
+  if (folded && turned && !(kind === 'deck' && floor)) {
+    need = Math.max(reach / 25.4, forward / Math.max(front, kind === 'beams' || kind === 'columns' ? 20 : 24)) * stance.width;
+    const ground = floor && floorRoom(model, floor);
+    if (ground > 0) need = Math.min(need, Math.max(1, forward * stance.width) / ground);
   }
   if (kind==='stack') {
-    const bypass=folded && model.phase.floorExtent ? surveyTurn(yaw) : 0;
+    const bypass=floor ? surveyTurn(yaw) : 0;
     root.position.z=26-14*bypass;
     if (bypass) {
       const span=forward+(80-forward)*bypass;
-      clearance=Math.min(clearance,(model.phase.floorExtent-root.position.z-1.2)/Math.max(1,span*stance.width));
+      need=larger(need,Math.max(1,span*stance.width)/(floor-root.position.z-1.2));
     }
   }
-  const scale = Math.min(clearance, 1 - lift * .24) * (1 - spread * .16);
+  const room = !folded && turned ? 1 + 0.28 * setOff(sin) : ampler(1, need);
+  const scale = Math.min(1 / room, 1 - lift * .24) * (1 - spread * .16);
   root.rotation.y = yaw;
   root.scale.setScalar(stance.width * scale);
   root.position.y = lift * 10.2 * (1 - spread);
-  model.phase.fitHours?.(folded,sin,Math.cos(yaw));
+  model.phase.fitHours?.(folded,sin,cos);
 }
 
 function parts(root) {

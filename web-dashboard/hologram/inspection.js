@@ -3,6 +3,7 @@ import { lanternYaw, surveyTurn } from './choreography.js';
 import { defaults, displayWindow, foldedTravel, manualBounds, nearWindowDepth, seatBounds, viewerTravel } from './eye.js';
 import { baseLanding, glassLanding, subjectBody, subjectCentre } from './subject.js';
 import { tilts } from './projection.js';
+import { larger } from './steady-turn.js';
 
 const views = {
   skyline: [28,11,5.6,.69,.39,8.2],
@@ -31,11 +32,15 @@ const captionsGone=.08;
 const chaletTurn=-.78;
 const manualDescent=Math.atan2(defaults.eyeY,defaults.eyeZ)-Math.atan2(manualBounds.y[0],manualBounds.z[1]);
 
-function chaletPitch(angle,close,descent) {
+function overRidge(angle,close) {
   const ridge=THREE.MathUtils.smoothstep(-Math.cos(angle),-.34-.64*close,.35-.32*close);
   const station=THREE.MathUtils.smoothstep(Math.sin(angle+.75),-.012-.68*close*close,0.628-.598*close);
-  const clearance=(.68+.19*close)*ridge+(.511+.245*close*close)*station*(1-ridge);
-  return views.ribbon[4]+Math.max(descent,clearance);
+  return (.68+.19*close)*ridge+(.511+.245*close*close)*station*(1-ridge);
+}
+
+function chaletPitch(turned,home,close,descent) {
+  const within=.8*Math.abs(overRidge(home,close)-descent);
+  return views.ribbon[4]+larger(overRidge(turned+home,close),descent,within);
 }
 
 function harborPitch(angle,close) {
@@ -267,9 +272,9 @@ export function locationView(rig) {
     if (calibrated) windowTurn=config.tabletop ? station.turn : levelTurn;
     if (alpine && !folded) {
       const descent=calibrated ? Math.atan2(viewerTravel.y,nearWindowDepth(config.eyeZ??defaults.eyeZ)) : manualDescent;
-      const angle=root.rotation.y+(calibrated ? windowTurn : turn);
-      windowFrame.pitch=chaletPitch(angle,0,descent);
-      windowFrame.tilt=tilts.close+chaletPitch(angle,0,0)-pitch;
+      const home=calibrated ? windowTurn : turn;
+      windowFrame.pitch=chaletPitch(root.rotation.y,home,0,descent);
+      windowFrame.tilt=tilts.close+overRidge(root.rotation.y+home,0);
     }
     if (calibrated) {
       const yaw=root.rotation.y;
@@ -286,7 +291,7 @@ export function locationView(rig) {
       if (alpine) {
         const low=Math.max(seatBounds.y[0],y-foldedTravel.y);
         const far=Math.min(seatBounds.z[1],z+foldedTravel.retreat);
-        windowFrame.pitch=chaletPitch(root.rotation.y+chaletTurn,close,tilt-Math.atan2(low,far));
+        windowFrame.pitch=chaletPitch(root.rotation.y,chaletTurn,close,tilt-Math.atan2(low,far));
         clearance=8.02*THREE.MathUtils.smoothstep(266-distance,0,74);
       }
     }
@@ -295,7 +300,7 @@ export function locationView(rig) {
     const focusX=farm ? -1.1 : subject ? subject.x : boat ? boat.position.x+lead*Math.cos(boat.rotation.y) : main ? main.position.x : x;
     const volcano=rig.kind==='ring';
     const focusZ=farm ? .6 : subject ? subject.z : volcano && folded ? -30.6 : boat ? boat.position.z-lead*Math.sin(boat.rotation.y) : main ? main.position.z : z+(rig.orbit?.position.z??0);
-    const height=farm ? Math.min(2.24,2.36*root.scale.x) : inspect ? (boat ? 6.22 : coast ? 1.72 : 5.6) : folded && rig.kind==='deck' ? 1.55 : folded && volcano ? (subject ? 1.61 : 1.29) : zoom;
+    const height=farm ? 2.24/larger(1,2.24/(2.36*root.scale.x),.05) : inspect ? (boat ? 6.22 : coast ? 1.72 : 5.6) : folded && rig.kind==='deck' ? 1.55 : folded && volcano ? (subject ? 1.61 : 1.29) : zoom;
     const scale=root.scale.x*Math.exp(amount*Math.log(inspect ? height/root.scale.x : height));
     const closest=inspect || stationRise ? height : root.scale.x*height;
     const reach=(config?.widthMm??110.93)/2/closest;
