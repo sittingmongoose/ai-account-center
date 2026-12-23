@@ -314,7 +314,7 @@ export function locationView(rig) {
       subjectCentre(root,bodies,x,z,reach,point,bounds);
       windowFrame.pitch=clearTowers(uprightTurn,pitch);
     }
-    const yaw=main && folded && rig.phase.floorExtent ? lanternYaw(root.rotation.y,rig.phase.config) : root.rotation.y;
+    const yaw=main ? lanternYaw(root.rotation.y,rig.phase.config) : root.rotation.y;
     const c=volcano ? 1 : Math.cos(yaw),s=volcano ? 0 : Math.sin(yaw);
     root.position.x=-lever*(c*focusX+s*(focusZ+clearance));
     const rowOffset=rig.phase.fitHours ? root.position.z-26 : 0;

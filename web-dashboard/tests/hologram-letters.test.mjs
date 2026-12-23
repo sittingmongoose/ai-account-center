@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { catalogue } from '../hologram/catalog.js';
-import { rowsOf, wrapped } from '../hologram/worlds/lettering.js';
+import { rowsOf, shortNames, wrapped } from '../hologram/worlds/lettering.js';
 import { towerNames } from '../hologram/worlds/skyline.js';
 import { crowd, homeOf } from './fixtures/account-crowd.mjs';
-import { assertReadable, macWindow, phonePositions, printed, proportionalInk } from './fixtures/hologram-letters.mjs';
+import { assertReadable, phonePositions, printed, proportionalInk, windows } from './fixtures/hologram-letters.mjs';
 
 const usage = catalogue('home', homeOf(crowd)).filter(chart => chart.kind === 'columns');
 const chartOf = id => usage.find(chart => chart.id === id);
@@ -21,12 +21,23 @@ const nearby = [
 
 const wide = { ...weekly, id: 'wide-letters', items: weekly.items.slice(0, 3).map((item, i) => ({ ...item, text: ['18,204 of 20,000 credits', '$1,245,310.88', '97%'][i], owner: ['WAREHOUSE.WORKSHOP', 'studio.main.box', 'MMWMMWMMW'][i] })) };
 
+const lantern = (id, label, rows) => [{ id, label, kind: 'deck', items: rows.map(([label, text], i) => ({ id: `${id}-${i}`, label, text })) }, 0];
+const totals = lantern('info-kpis', 'Usage totals', [['Total tokens', '14.82B'], ['Estimated cost', '$12,745.95'], ['Active days', '71'], ['Longest streak', '32 days'], ['Cache savings', '$98,310.44']]);
+const sessions = lantern('info-recent', 'Recent sessions', [1, 2, 3, 4, 5].map(n => [`Codex · account-center-${n}${n}`, `Dec 2${n} · 8.41M · $11.83`]));
+const resets = lantern('info-agenda', 'Upcoming resets and expiries', [
+  ['Claude · studio.main.box · Weekly', 'Dec 24, 8:41 PM · resets in 2d 3h'], ['Claude · studio.north.lab · Weekly', 'Dec 25, 1:59 AM · resets in 2d 7h'],
+  ['Antigravity · Claude and GPT models · 5-hour', 'Dec 25, 10:14 AM · resets in 2d 15h'], ['Codex · workspace.owner · Banked reset', 'Dec 28, 6:20 PM · expires in 6d 0h'],
+  ['Cursor · north.office · On-demand', 'Jan 1, 12:00 AM · resets in 9d 5h'],
+]);
+const pair = lantern('info-cache', 'Cache details', sessions[0].items.slice(0, 2).map(({ label, text }) => [label, text]));
+
 const worlds = {
   'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1]],
   farm: nearby,
+  'row of lanterns': [totals, sessions, resets, pair],
 };
 
-for (const [world, charts] of Object.entries(worlds)) for (const [position, glass] of Object.entries({ ...phonePositions, ...macWindow })) {
+for (const [world, charts] of Object.entries(worlds)) for (const [position, glass] of Object.entries({ ...phonePositions, ...windows })) {
   test(`every name, limit and amount in the ${world} is at least 9 points high on the ${position}`, t => {
     proportionalInk(t);
     for (const [chart, chosen] of charts) {
@@ -36,16 +47,28 @@ for (const [world, charts] of Object.entries(worlds)) for (const [position, glas
   });
 }
 
-for (const [world, charts] of Object.entries({ farm: nearby })) {
+const chosenLantern = ({ parent }) => parent.scale.x === Math.max(...parent.parent.children.filter(node => node.userData.motionId).map(node => node.scale.x));
+for (const [world, charts, whole] of [['farm', nearby], ['row of lanterns', [totals, sessions, resets, pair], chosenLantern]]) {
   test(`every line in the ${world} is at least 11 points high when the viewer steps closer on the half folded Duo`, t => {
     proportionalInk(t);
     const glass = phonePositions['half folded Duo'];
     for (const [chart, chosen] of charts) {
       const look = printed(t, chart, glass, chosen);
-      for (const turn of [0, -60, 60]) assertReadable(look({ turn, closeup: 1 }), { least: 11, size: glass[1], where: `${chart.id}, close, turned ${turn}` });
+      for (const turn of [0, -60, 60]) assertReadable(look({ turn, closeup: 1 }), { least: 11, size: glass[1], where: `${chart.id}, close, turned ${turn}`, whole });
     }
   });
 }
+
+test('a lantern with a whole paragraph stays on the glass and leaves its neighbours readable', t => {
+  proportionalInk(t);
+  const paragraph = 'Usage from the programs on every computer, read once a minute. '.repeat(7).trim();
+  const [chart] = lantern('info-scope', 'What this page covers', [['Coverage', paragraph], ...totals[0].items.slice(1).map(({ label, text }) => [label, text])]);
+  for (const chosen of [0, 1]) for (const [position, glass] of Object.entries(phonePositions)) {
+    const signs = printed(t, chart, glass, chosen)(), view = { size: glass[1], top: glass[1].top, bottom: glass[1].bottom, where: `${position}, ${chosen} chosen` };
+    assertReadable(signs, { least: 0, ...view });
+    assertReadable(signs.filter(({ sign }) => sign.children.every(node => !node.userData.text?.startsWith('Usage from'))), { least: 9, ...view });
+  }
+});
 
 test('the farm paints names on the light half of a board and amounts on the dark half, however many rows they take', t => {
   proportionalInk(t);
@@ -72,6 +95,13 @@ test('a sign leaves out what the title of its chart already says, and nothing el
   assert.ok(named(chartOf('home-cards')).some(sign => sign.name === 'Cursor' && sign.window === 'Included'));
   const bare = towerNames(chartOf('home-claude').items);
   assert.ok(bare.every((sign, i) => sign.window === 'Claude · ' + chartOf('home-claude').items[i].series));
+});
+
+test('a name loses its mail domain only while no other name reads the same', () => {
+  const same = ['studio@example.com · 5-hour', 'studio@example.org · 5-hour', 'office@example.com · 5-hour'];
+  assert.deepEqual(shortNames(same), [same[0], same[1], 'office · 5-hour']);
+  assert.deepEqual(shortNames([same[0], same[2], 'Account 4 · 5-hour']), ['studio · 5-hour', 'office · 5-hour', 'Account 4 · 5-hour']);
+  assert.deepEqual(shortNames(['@handle', 'mail @ home', 'model@2']), ['@handle', 'mail @ home', 'model@2']);
 });
 
 test('long words wrap into the fewest rows, at a separator first, and lose no letter', () => {

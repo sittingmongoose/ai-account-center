@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { reflections } from './mirror.js';
 import { readingText } from '../guides.js';
+import { shareOut } from './lettering.js';
 
 const finishes = {
   cinematic: [0xffbd68,0x5b130c,0xf2ae48,36],
@@ -180,22 +181,6 @@ function silk(kit,geometry,index) {
   return body;
 }
 
-function rows(text,limit) {
-  const letters = Array.from(text);
-  const lines = [];
-  while (letters.length > limit) {
-    let end = letters.slice(0,limit+1).findLastIndex(ch => /\s/u.test(ch));
-    if (end < 1) {
-      const boundary = letters.findIndex(ch => /\s/u.test(ch));
-      end = boundary>limit && boundary<=limit*1.6 ? boundary : limit;
-      if (boundary<0 && letters.length<=limit*1.6) end = letters.length;
-    }
-    lines.push(letters.splice(0,end).join(''));
-    if (/\s/u.test(letters[0])) letters.shift();
-  }
-  return letters.length ? lines.concat(letters.join('')) : lines;
-}
-
 function inkShape(plane) {
   let pixels;
   plane.raycast = function(ray, hits) {
@@ -226,59 +211,34 @@ function inkShape(plane) {
   };
 }
 
-function inscription(kit,group,text,caption) {
-  const width = 16.5;
-  const lines = rows(text,Math.max(caption ? 13 : 11,Math.ceil(Math.sqrt(Array.from(text).length*3.5))));
-  const height = Math.min(caption ? 3.9 : 6.2,6.25/lines.length);
-  const y = caption ? 3.35 : -3.1;
-  const measure = typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
-  const weight = caption ? 740 : 850;
-  if (measure) measure.font = weight+' 100px "Instrument Sans", -apple-system, system-ui, sans-serif';
-  const planes = lines.map((line,i) => {
-    const units = measure ? measure.measureText(line).width/100 : 1;
-    const size = Math.min(.84,.95*width/height/Math.max(units,1));
-    const plane = kit.label(line,width,height,{ color:'#170e14',weight,size,fit:true });
-    plane.position.set(0,y+((lines.length-1)/2-i)*height,4.65);
-    return plane;
+const face = { width:16.5, inside:15.7, top:6.475, foot:-6.225, name:3.35, amount:-3.1 };
+
+function inscriptions(kit,group,item,title) {
+  const inks = [{ weight:740,most:3.28 },{ weight:850,most:5.2 }];
+  const words = [title,readingText(item.text,item)];
+  const [name,amount] = shareOut(words.map((text,i) => ({ words:text,most:inks[i].most,size:.84 })),face.inside,face.top-face.foot);
+  const reach = (name.height+amount.height)/2;
+  const under = Math.max(face.amount,face.foot+amount.height/2);
+  const above = Math.min(face.top-name.height/2,Math.max(face.name,under+reach));
+  [above,Math.min(under,above-reach)].forEach((y,i) => {
+    const { text,height } = [name,amount][i];
+    const plane = kit.label(text,face.width,height,{ color:'#170e14',weight:inks[i].weight,size:.84,fit:true });
+    plane.position.set(0,y,4.65);
+    inkShape(plane);
+    group.add(plane);
   });
-  if (planes.length < 2 || typeof document === 'undefined' || !planes.every(p => p.material.map?.image)) {
-    planes.forEach(inkShape);
-    group.add(...planes);
-    return;
-  }
-  const canvas = document.createElement('canvas');
-  canvas.width = planes[0].material.map.image.width;
-  const h = planes[0].material.map.image.height;
-  canvas.height = h*lines.length;
-  const context = canvas.getContext('2d');
-  planes.forEach((plane,i) => {
-    context.drawImage(plane.material.map.image,0,h*i);
-    if (i) {
-      plane.material.map.dispose();
-      plane.material.dispose();
-      plane.geometry.dispose();
-    }
-  });
-  const first = planes[0];
-  first.material.map.image = canvas;
-  first.material.map.needsUpdate = true;
-  first.position.y = y;
-  first.scale.y = lines.length;
-  first.userData.text = text;
-  inkShape(first);
-  group.add(first);
+  return Math.min(name.letters,amount.letters);
 }
 
 export function signFactory(kit) {
   const geometry = shell(kit.style);
-  return (item,index) => {
+  return (item,index,title=String(item.label)) => {
     const group = new THREE.Group();
     group.name = 'Silk lantern';
     const body = silk(kit,geometry,index);
     body.layers.enable(reflections);
     group.add(body);
-    inscription(kit,group,String(item.label),true);
-    inscription(kit,group,readingText(item.text,item),false);
+    group.userData.letters = inscriptions(kit,group,item,title);
     kit.pick(group,item);
     return group;
   };

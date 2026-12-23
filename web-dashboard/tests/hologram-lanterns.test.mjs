@@ -50,22 +50,22 @@ function lanternLines(text,label='Balance') {
     printed.push(line);
     return new THREE.Mesh(new THREE.PlaneGeometry(w,h),new THREE.MeshBasicMaterial());
   },[{id:'only',label,text}]);
-  const amounts=printed.indexOf(text)>=0 ? [text] : printed.slice(printed.findIndex((_,i)=>
-    printed.slice(i).join('').replace(/\s/gu,'')===text.replace(/\s/gu,'')));
-  return amounts;
+  assert.equal(printed.length,2);
+  assert.equal(printed[0].replace('\n',' '),label);
+  return printed[1].split('\n');
 }
+const separators=/ · | /u;
 
-test('lantern amounts break at spaces and never inside a word that has one before it',()=>{
+test('lantern amounts break between words, keep a number with its unit where it fits, and lose no word',()=>{
   for(const [text,lines] of [
-    ['26.7M tokens · $34.38',['26.7M','tokens ·','$34.38']],
-    ['62.5K credits · 1 banked',['62.5K','credits · 1','banked']],
+    ['26.7M tokens · $34.38',['26.7M','tokens','$34.38']],
+    ['62.5K credits · 1 banked',['62.5K','credits','1 banked']],
     ['a 2,508,900,010',['a','2,508,900,010']],
+    ['41 h 59 min',['41 h','59 min']],
   ]) assert.deepEqual(lanternLines(text),lines);
   for(const text of ['26.7M tokens · $34.38','62.5K credits · 1 banked','$12,745.95 USD','41 h 59 min',
     '2,508,900,010 tokens','US$ 12.345.678,90 spent','Read 13m ago','2 of 3 resets left','1 banked · 62.5K credits']) {
-    const lines=lanternLines(text);
-    assert.equal(lines.join(' '),text);
-    assert.ok(lines.every(line=>line.length),text);
+    assert.deepEqual(lanternLines(text).flatMap(line=>line.split(separators)),text.split(separators));
   }
 });
 
@@ -75,9 +75,7 @@ test('lantern text without a space keeps every character and short amounts stay 
   const lines=lanternLines(address);
   assert.ok(lines.length>1);
   assert.equal(lines.join(''),address);
-  const mixed=lanternLines('Codex '+address);
-  assert.equal(mixed[0],'Codex');
-  assert.equal(mixed.slice(1).join(''),address);
+  assert.equal(lanternLines('Codex '+address).join('').replace(' ',''),'Codex'+address);
 });
 
 function check(model) {
@@ -374,10 +372,12 @@ test('In the display window the rack stays before the viewer while the town turn
   }
 });
 
-test('In the close view no neighbour covers a digit of a number, however the town is turned',t=>{
+const longAmounts=chart=>({...chart,items:chart.items.map((item,i)=>({...item,text:'$'+['98,310.44','12,745.95','64,108.27','35,926.71','41,607.53'][i]}))});
+for(const [amounts,data] of [['short number',chart=>chart],['long amount',longAmounts]])
+test(`In the close view no neighbour covers a digit of a ${amounts}, however the town is turned`,t=>{
   const digit=.62,ray=new THREE.Raycaster(),eye=new THREE.Vector3(),at=new THREE.Vector3(),seen=new THREE.Vector3();
   for(const chosen of [0,1,2,3,4]) {
-    const {rig,passes,show}=shown(t,{kind:'deck',chosen}),covered=[];
+    const {rig,passes,show}=shown(t,{kind:'deck',chosen,data}),covered=[];
     let read=0;
     show(46,1,0);
     for(let turn=-180;turn<180;turn+=30) {
@@ -385,7 +385,7 @@ test('In the close view no neighbour covers a digit of a number, however the tow
       const [{camera}]=passes(),lit=signsIn(rig().root).map(sign=>{
         const number=[],solid=[];
         sign.traverse(node=>{ if(node.isMesh) (node.userData.text===undefined ? solid : number).push(node); });
-        return {number:number.find(node=>/^\d/.test(node.userData.text)),solid};
+        return {number:number.find(node=>/^\$?\d/.test(node.userData.text)),solid};
       });
       eye.setFromMatrixPosition(camera.matrixWorld);
       lit.forEach(({number},i)=>{
@@ -455,7 +455,7 @@ test('four finishes retain supplied text and fit the mobile draw and triangle bu
     });
     assert.ok(draws<40 && triangles<121500,JSON.stringify({draws,triangles}));
     for (const [sign,item] of model.targets) {
-      assert.deepEqual(sign.children.slice(1).map(n => n.userData.text),[item.label,item.text]);
+      assert.deepEqual(sign.children.slice(1).map(n => n.userData.text.replaceAll('\n',' ')),[item.label,item.text]);
       const {paper,lacquer,ribs} = sign.children[0].material.uniforms;
       colors.add([paper.value.getHex(),lacquer.value.getHex(),ribs.value].join());
     }

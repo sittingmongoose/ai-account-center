@@ -587,7 +587,7 @@ test('five independently wrapped captions and amounts retain the complete text b
     triangles+=node.geometry.index.count/3*(node.geometry.instanceCount??node.count??1);
     if(node.userData.text) words+=node.userData.text;
   });
-  assert.equal(words.replaceAll(' ',''),chart.items.map(item=>item.label+item.text).join('').replaceAll(' ',''));
+  assert.equal(words.replaceAll(/\s/gu,''),chart.items.map(item=>item.label+item.text).join('').replaceAll(' ',''));
   t.diagnostic(JSON.stringify({wrappedDraws:draws,wrappedTriangles:triangles}));
   assert.ok(draws<40&&triangles<121500,JSON.stringify({draws,triangles}));
 });

@@ -88,8 +88,7 @@ test('a cached reading over its limit says cached on every percent chart', () =>
 test('a lantern whose own text names the cached window does not name it twice', () => {
   const history = '5-hour · 40% · Cached · Weekly · 20%';
   const chart = sample('deck', (item, i) => i < 2 ? { state: 'cached', text: i ? 'Weekly · 20%' : history } : {});
-  const text = print(chart, 0, landscape);
-  assert.equal(times(text, history), 1, text);
-  assert.equal(times(text, 'Cached Weekly · 20%'), 1, text);
+  const text = print(chart, 0, landscape), spoken = words => words.replace(/[\s·]+/g, ' ');
+  assert.equal(times(spoken(text), 'Reading 1 ' + spoken(history) + ' Reading 2 Cached Weekly 20% Reading 3'), 1, text);
   assert.equal(times(text, 'Cached'), 2, text);
 });

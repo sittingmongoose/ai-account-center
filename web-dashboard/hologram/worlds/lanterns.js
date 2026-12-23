@@ -11,6 +11,60 @@ import { alley } from './alley.js';
 import { festival } from './kyoto-court.js';
 import { gustUmbrella } from './gust-umbrella.js';
 import { signFactory } from './silk-sign.js';
+import { glassAt, shortNames } from './lettering.js';
+
+const lamp = { width:20, height:24, cap:12.3, foot:6.54, name:3.35, amount:-3.1, tassel:15, face:4.65, gap:1.9, y:18.9, edge:10 };
+const { smoothstep } = THREE.MathUtils;
+
+function hanging(kit,stand,signs) {
+  const spot = new THREE.Vector3(), upright = new THREE.Vector3(), slots = signs.map(({ slot }) => slot);
+  const half = sizes => (i,apart) => i<apart ? 0 : (sizes[i]+sizes[i-apart])/2;
+  function row(sizes,gaps,raised) {
+    const beside = Math.max(.5,(1-raised**4)**.25), apart = half(sizes), xs = [0];
+    for (let i=1;i<sizes.length;i++) xs.push(Math.max(xs[i-1]+beside*apart(i,1)*lamp.width+gaps[i],i>1 ? xs[i-2]+apart(i,2)*lamp.width+gaps[i] : 0));
+    const left = Math.min(...xs.map((x,i) => x-sizes[i]*lamp.width/2)), right = Math.max(...xs.map((x,i) => x+sizes[i]*lamp.width/2));
+    return { xs:xs.map(x => x-(left+right)/2),width:right-left };
+  }
+  function within(room,sizes,base,width) {
+    const capped = most => sizes.map((size,i) => Math.max(Math.min(size,most),Math.min(size,base[i])));
+    let low = 0, high = Math.max(...sizes);
+    if (width(sizes)<=room) return sizes;
+    for (let i=0;i<9;i++) {
+      const most = (low+high)/2;
+      if (width(capped(most))<=room) low = most; else high = most;
+    }
+    return capped(low);
+  }
+  return function arrange({ freed,boom,elevation,tilt }) {
+    const u = Math.sin(tilt), v = Math.cos(tilt), base = slots.map(({ scale }) => scale.x), big = Math.max(...base);
+    const chosen = base.indexOf(big), closeup = kit.phase.closeup || 0;
+    const gaps = base.map((_,i) => lamp.gap+(i===chosen || i===chosen+1 ? freed : 0));
+    upright.set(0,v,-u).transformDirection(stand.matrix);
+    const at = (x,rise,size,row) => glassAt(kit,spot.set(x,lamp.y+elevation+rise+size*(lamp.face*u+row*v),size*(lamp.face*v-row*u)-boom).applyMatrix4(stand.matrix),upright,size*(lamp.cap-row));
+    const least = (x,rise,size) => {
+      const [name,amount] = [lamp.name,lamp.amount].map(row => at(x,rise,size,row));
+      return name && amount && (name.points<amount.points ? name : amount);
+    };
+    let places = slots.map(({ position },i) => ({ x:position.x,size:base[i],rise:0 })), hoist = 0;
+    for (let round=0;round<3;round++) {
+      const seen = places.map(({ x,size,rise }) => least(x,rise,size)), middle = at(0,0,0,0);
+      if (!middle || seen.includes(null)) break;
+      const needed = seen.map(({ least,points },i) => Math.max(base[i],least/(points*signs[i].sign.userData.letters)));
+      const room = (middle.left+middle.right-2*lamp.edge/middle.points)/Math.max(.001,1-closeup);
+      const highest = raised => (middle.above-raised+big*lamp.tassel)/(raised*lamp.height+lamp.tassel+lamp.cap);
+      const raised = smoothstep(row(needed,gaps,0).width/room,.9,1)*smoothstep(highest(1)/big,.9,1);
+      const sizes = within(room,needed.map((size,i) => Math.max(base[i],Math.min(size,highest(raised)))),base,sizes => row(sizes,gaps,raised).width);
+      const { xs } = row(sizes,gaps,raised), centred = closeup*(slots[chosen].position.x-xs[chosen]);
+      const storey = raised*(Math.max(...sizes.map((_,i) => half(sizes)(i,1)))*lamp.height+1);
+      const spare = side => Math.max(0,...seen.map((glass,i) => sizes[i]*lamp.width/2+lamp.edge/glass.points-glass[side]-(side==='left' ? 1 : -1)*(xs[i]+centred-places[i].x)));
+      const shift = (1-closeup)*(spare('left')-spare('right')), taller = sizes.map(size => Math.max(0,size-big));
+      const lower = sizes.map((size,i) => Math.max(0,Math.min((size-base[i])*lamp.cap,(big-size)*lamp.foot)));
+      places = xs.map((x,i) => ({ x:x+centred+shift,size:sizes[i],rise:(i%2 ? storey : 0)+taller[i]*lamp.tassel-lower[i] }));
+      hoist = storey+Math.max(...taller)*(lamp.tassel+lamp.cap);
+    }
+    return { places:places.map(({ x,size,rise },i) => ({ x,grow:size/base[i],lift:rise-hoist })),hoist,largest:Math.max(...places.map(({ size }) => size)) };
+  };
+}
 
 function rigging(root,count,depth) {
   const spans = 18;
@@ -134,15 +188,15 @@ export function lanterns(kit) {
   const stand = new THREE.Group();
   kit.root.add(stand);
   const connect = rigging(stand,count,street.depth);
-  const makeSign = signFactory(kit);
+  const makeSign = signFactory(kit), titles = shortNames(items.map(({ label }) => String(label)));
   const big = [0,1.17,1.16,1.13,1.06,1][count];
   const small = [0,0,.89,.86,.73,.54][count];
-  const span = 20*(big+(count-1)*small)+1.9*(count-1);
+  const span = lamp.width*(big+(count-1)*small)+lamp.gap*(count-1);
   kit.lanternSpan = span;
   const signs = items.map((item,i) => {
     const slot = new THREE.Group();
     slot.userData.motionId = 'lantern:'+item.id;
-    const sign = makeSign(item,i);
+    const sign = makeSign(item,i,titles[i]);
     slot.add(sign);
     stand.add(slot);
     return { slot,sign };
@@ -155,14 +209,16 @@ export function lanterns(kit) {
     signs.forEach(({slot},i)=>{
       const scale = i === index ? big : small;
       slot.scale.setScalar(scale);
-      slot.position.set(left+10*scale,18.9+(i%2 ? .86 : -.46),0);
-      left += 20*scale+1.9;
+      slot.position.set(left+lamp.width/2*scale,lamp.y+(i%2 ? .86 : -.46),0);
+      left += lamp.width*scale+lamp.gap;
     });
   }
   select(kit.selected);
   kit.onSelection?.(select);
   const top = new THREE.Vector3();
-  let clock = 0, reveal = 1, tilt = .31, back = false;
+  const arrange = hanging(kit,stand,signs);
+  let clock = 0, reveal = 1, tilt = .31;
+  let { places,hoist:raise } = arrange({ freed:0,boom:0,elevation:0,tilt });
   let tabletop=false, setback=0, turn=0;
   const outward=new THREE.Vector3(), upright=new THREE.Matrix4();
   const covered=i=>turn<0 ? i>0 : i<count-1;
@@ -175,27 +231,28 @@ export function lanterns(kit) {
   function elevation() {
     return tabletop ? (29*THREE.MathUtils.smootherstep(reveal,.05,.89)-13)*(1-(kit.phase.closeup||0)) : 0;
   }
-  function clearance(pane,opening) {
+  function clearance(pane,opening,size) {
     const {y,z}=pane.camera.position;
     const m=kit.root.matrixWorld.elements;
     const scale=m[5];
     const base=m[14]/scale;
-    const sunken=m[13]/scale+elevation();
+    const sunken=m[13]/scale+elevation()+(size-big)*lamp.tassel;
     const a=Math.cos(opening),b=Math.sin(opening);
     const u=Math.sin(tilt),v=Math.cos(tilt);
-    const end=6.54*big;
-    const rim=4.65*big;
+    const end=lamp.foot*size;
+    const rim=lamp.face*size;
     const low=18.44+sunken+rim*u-end*v;
     const line=(pane.nearMm+1.2)*pane.unitsPerMm;
     const depth=(low*(z+line*b)-line*(z*a+y*b)/scale)/(y-line*a);
     return Math.max(0,base+end*u+rim*v+.28-depth);
   }
   function place() {
-    const hoist=elevation();
+    const hoist=elevation()+raise;
     const c=Math.cos(stand.rotation.y),s=Math.sin(stand.rotation.y);
     const boom=setback;
     supports.set(c,s,boom,36+hoist);
     signs.forEach(({slot,sign},i) => {
+      const {x:along,grow,lift}=places[i];
       const wind=clock*1.31+i*.43;
       const flutter=Math.sin(2.23*clock+.72*i);
       const strength=(1-Math.exp(-clock*2.6))*(1-.51*THREE.MathUtils.smoothstep(Math.abs(slot.position.x),15,27));
@@ -204,22 +261,22 @@ export function lanterns(kit) {
       const rise = THREE.MathUtils.smootherstep(reveal,.05*i,.76+.05*i);
       const arm=34.7+.00076*slot.position.x**2-slot.position.y-6*(1-rise)*slot.scale.y;
       const drift=arm*Math.sin(swing);
-      const toward=facing(i)+(back ? Math.PI : 0);
+      const toward=facing(i);
       sign.rotation.set(-tilt,twist+toward,swing*Math.cos(toward),'YXZ');
-      sign.scale.setScalar(.34+.66*rise);
-      sign.position.x=drift/slot.scale.x;
-      sign.position.y=6*(1-rise)+(hoist+arm*(1-Math.cos(swing)))/slot.scale.y;
+      sign.scale.setScalar((.34+.66*rise)*grow);
+      sign.position.x=(along-slot.position.x+drift)/slot.scale.x;
+      sign.position.y=6*(1-rise)+(hoist+lift+arm*(1-Math.cos(swing)))/slot.scale.y;
       sign.position.z = -boom/slot.scale.z;
       const size = slot.scale.x*sign.scale.x;
       top.set(0,12,0).applyQuaternion(sign.quaternion).multiplyScalar(size).add(slot.position);
-      top.x+=drift;
+      top.x+=sign.position.x*slot.scale.x;
       top.y += sign.position.y*slot.scale.y;
       top.z-=boom;
-      connect(i,slot.position.x,top,hoist,boom,sockets.value);
+      connect(i,along,top,hoist,boom,sockets.value);
       const ignition=(.48+.52*rise)*(1+.026*Math.sin(2.8*clock+i*2.74)+.012*Math.sin(5.9*clock+i*2.74));
       sign.children[0].material.uniforms.heat.value = ignition*(.61+.14*slot.scale.x);
       lamps[i].level=ignition*(.39+1.16*slot.scale.x)*size;
-      const x=slot.position.x+drift;
+      const x=along+drift;
       lights[i].set(x*c+(1.4-boom)*s,(1.4-boom)*c-x*s,lamps[i].level,slot.position.y+sign.position.y*slot.scale.y);
     });
   }
@@ -236,12 +293,17 @@ export function lanterns(kit) {
     const overhead=split ? THREE.MathUtils.smoothstep(slope,2.4,5.5)*Math.cos(opening) : 0;
     const [pane]=kit.phase.passes ?? [];
     const windowed=pane && displayWindow(config);
-    stand.rotation.y=windowed ? rackTurn(kit.phase.swing,config,kit.phase.closeup) : tabletop ? rackTurn(yaw,config) : 0;
+    stand.rotation.y=windowed ? rackTurn(kit.phase.swing,config,kit.phase.closeup) : rackTurn(yaw,config);
     turn=windowed ? towardGlass(pane) : 0;
-    back = !tabletop && !windowed && eye.z < 0;
     tilt = tabletop ? THREE.MathUtils.clamp(.58*Math.atan(slope),.23,.69-.245*overhead)
       : THREE.MathUtils.clamp(Math.atan2(eye.y-19,Math.hypot(eye.x,eye.z)),0,.59);
-    setback=split && kit.phase.passes?.length===2 ? clearance(kit.phase.passes[0],opening) : 0-(kit.phase.heroStep ?? 0);
+    stand.updateMatrix();
+    const freed=windowed ? 2.4*(kit.phase.closeup||0) : 0, creased=split && kit.phase.passes?.length===2;
+    const hang=boom=>arrange({ freed,boom,elevation:elevation(),tilt });
+    setback=creased ? clearance(pane,opening,big) : 0-(kit.phase.heroStep ?? 0);
+    let hung=hang(setback);
+    if (creased && hung.largest>big) hung=hang(setback=Math.max(setback,clearance(pane,opening,hung.largest)));
+    ({ places,hoist:raise }=hung);
     sockets.value=split ? 14 : setback;
     place();
   });

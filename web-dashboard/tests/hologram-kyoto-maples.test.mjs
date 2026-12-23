@@ -284,11 +284,14 @@ test('small folded Duo, standard Duo, yaw and close-up keep bough, leaves and la
             assert.ok(Math.abs(pt.x)<.92&&pt.y>-.82&&pt.y<.82,`${name} bough clip ${pt.toArray()}`);
           }
           const lampRects=lamps.map(l=>{
-            const b=new THREE.Box3().setFromObject(l),r=new THREE.Box2();
-            for(const x of [b.min.x,b.max.x]) for(const y of [b.min.y,b.max.y]) for(const z of [b.min.z,b.max.z]){
-              const pr=new THREE.Vector3(x,y,z).project(p0);
-              r.expandByPoint(new THREE.Vector2(pr.x,pr.y));
-            }
+            const r=new THREE.Box2(),pr=new THREE.Vector3();
+            l.traverse(({geometry,matrixWorld})=>{
+              const outline=geometry?.attributes.position;
+              for(let i=0;i<(outline?.count??0);i++){
+                pr.fromBufferAttribute(outline,i).applyMatrix4(matrixWorld).project(p0);
+                r.expandByPoint(new THREE.Vector2(pr.x,pr.y));
+              }
+            });
             return r;
           });
           let visibleFloorHero=0,visibleAirHero=0,unoccludedAir=0,visibleRipple=0;
