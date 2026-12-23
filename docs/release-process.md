@@ -91,9 +91,22 @@ Push CI, whose CI Gate writes no status unless that job succeeded. It is skipped
 the push to `main` and on pull requests, so a shortage of GitHub's Macs cannot turn
 `main` red. If the dispatched run finds no Mac, push the same SHA to a fresh
 `ci/<name>` ref (within the bound above).
+A commit reaches `main` only with both land gate statuses, so the push to `main` does
+not check it a second time. The first job of Push CI and of docs parity, `landed`,
+reads the statuses of the pushed commit. When the newest `Land gate: Push CI` and
+`Land gate: docs parity` were both set to `success` by GitHub Actions, the other jobs
+are skipped, except that a job whose libraries are not in the build cache yet compiles
+and saves them. In every other case (a mark is missing, failed or set by someone else,
+GitHub does not answer, or the run is not a push to `main`) every job runs in full and
+CI Gate accepts no skipped job.
+The Rust workspace tests, the Windows server tests and the dashboard tests run in parts
+side by side (`aac-xtask test-part 1/2` as cargo's runner, `ui-validate --part 1/2`). A
+test's part follows from its name alone, so the parts together are always the whole.
+Every job is meant to end within 30 minutes on a slow runner.
 Linux runs source/unit checks,
 while dashboard browser verification is scoped to Mac and Windows.
-Cache inputs are root `bun.lock`, the root and Leptos `Cargo.lock` files and the pinned toolchain.
+Cache inputs are root `bun.lock`, the `Cargo.lock` and `Cargo.toml` files a job builds from and the pinned
+toolchain. The Rust caches hold only the compiled libraries, never our own crates, and only `main` saves them.
 
 There is no active semantic-release or npm publication lane, and the retired
 upstream development publication lane has no script entry. Publishing packages,

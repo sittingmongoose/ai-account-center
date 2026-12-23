@@ -59,12 +59,13 @@ type Job = {
   name?: string;
   if?: string;
   needs?: string[];
+  outputs?: Record<string, string>;
   permissions?: string | Record<string, string>;
   'continue-on-error'?: boolean;
   'runs-on': string;
   'timeout-minutes'?: number;
   env?: Record<string, string>;
-  strategy?: { matrix?: { shard?: string[] } };
+  strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, (string | number)[]> };
   steps: Step[];
 };
 type Workflow = {
@@ -281,15 +282,18 @@ function step(jobName: string, stepName: string): Step {
   return found;
 }
 
-async function runGate(trusted: boolean, results: Record<string, string>, eventName: string) {
+async function runGate(trusted: boolean, results: Record<string, string>, eventName: string, proven?: string) {
   const gate = step('ci-gate', 'Verify every applicable job succeeded');
-  const resultList = String(gate.env!.RESULTS).replace(
-    /\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}/g,
-    (_, name: string) => results[name] ?? 'missing'
+  expect(gate.env!.NEEDS).toBe('${{ toJSON(needs) }}');
+  const needs = Object.fromEntries(
+    jobs['ci-gate'].needs!.map((name) => [
+      name,
+      { result: results[name], outputs: name === 'landed' && proven !== undefined ? { proven } : {} },
+    ])
   );
   const event = evalActionsTemplate(String(gate.env!.EVENT_NAME ?? ''), { 'github.event_name': eventName });
   return runChecked('bash', ['-c', gate.run!], {
-    env: { PATH: process.env.PATH ?? '', TRUSTED: String(trusted), RESULTS: resultList, EVENT_NAME: String(event) },
+    env: { PATH: process.env.PATH ?? '', TRUSTED: String(trusted), NEEDS: JSON.stringify(needs), EVENT_NAME: String(event) },
     allowFailure: true,
     label: 'bash -c <ci-gate>',
   });
@@ -563,7 +567,11 @@ describe('push ci workflow policy', () => {
         .map((line) => line.trim())
     ).toEqual(['statuses: write']);
     for (const [name, job] of Object.entries(jobs)) {
-      expect(job.permissions, `${name} permissions`).toEqual(name === 'ci-gate' ? { statuses: 'write' } : undefined);
+      const permissions: Record<string, Job['permissions']> = {
+        landed: { contents: 'read', statuses: 'read' },
+        'ci-gate': { statuses: 'write' },
+      };
+      expect(job.permissions, `${name} permissions`).toEqual(permissions[name]);
     }
     expect(source).not.toMatch(
       /npm publish|semantic-release|gh release|docker\/build-push-action|action-gh-release/
@@ -619,6 +627,20 @@ describe('push ci workflow policy', () => {
         }
       }
     }
+    const landedOnly = Object.fromEntries(names.map((name) => [name, name === 'landed' ? 'success' : 'skipped']));
+    const provenTwice = await runGate(true, landedOnly, 'push', 'true');
+    expect(provenTwice.status, `a commit with both marks: ${provenTwice.detail}`).toBe(0);
+    for (const unproven of ['false', '', undefined]) {
+      expect((await runGate(true, landedOnly, 'push', unproven)).status, `proven ${unproven}`).toBe(1);
+    }
+    for (const name of names) {
+      for (const outcome of ['failure', 'cancelled']) {
+        const result = await runGate(true, { ...landedOnly, [name]: outcome }, 'push', 'true');
+        expect(result.status, `with both marks, ${name} ${outcome}: ${result.detail}`).toBe(1);
+        expect(result.stdout).toContain(`${name} did not succeed`);
+      }
+    }
+
     const allSkipped = Object.fromEntries(names.map((name) => [name, 'skipped']));
     const fork = await runGate(false, allSkipped, 'pull_request');
     expect(fork.status, `a reviewed-fork pull request: ${fork.detail}`).toBe(0);
@@ -638,7 +660,7 @@ describe('push ci workflow policy', () => {
   });
 
   test('runs the slow bucket after a fast failure when preparation succeeded and keeps the job red', async () => {
-    const prepare = step('test', 'Restore executable bits on native binaries');
+    const prepare = step('test', 'Fetch the built dashboard');
     const fast = step('test', 'Test fast bucket with perf budget');
     const slow = step('test', 'Test slow bucket');
 
@@ -691,7 +713,7 @@ describe('push ci workflow policy', () => {
 
     const names = sourceJobs.map(([name]) => name);
     const failedTest = Object.fromEntries(names.map((name) => [name, name === 'test' ? 'failure' : 'success']));
-    const gate = await runGate(true, failedTest);
+    const gate = await runGate(true, failedTest, 'push');
     expect(gate.status, gate.detail).toBe(1);
   });
 
@@ -708,10 +730,15 @@ describe('push ci workflow policy', () => {
   });
 
   test('the Rust workspace tests start with the build, and only packaged-build tests wait for it', () => {
-    expect(jobs['rust-tests'].needs).toBeUndefined();
-    expect(jobs['rust-dist-tests'].needs).toEqual(['build']);
-    expect(jobs['rust-dist-tests'].steps.some((candidate) => candidate.uses?.startsWith('actions/download-artifact@'))).toBe(true);
-    expect(jobs['rust-tests'].steps.some((candidate) => candidate.uses?.startsWith('actions/download-artifact@'))).toBe(false);
+    const fetchTheBuild = everyEventJobs
+      .filter(([, job]) => job.steps.some((candidate) => candidate.uses === './.github/actions/built-dist'))
+      .map(([name]) => name);
+    expect(fetchTheBuild).toEqual(['copied-dist', 'test', 'rust-dist-tests']);
+    for (const [name, job] of everyEventJobs) {
+      if (name === 'landed') continue;
+      expect(job.needs, name).toEqual(fetchTheBuild.includes(name) ? ['landed', 'build'] : ['landed']);
+    }
+    expect(jobs.landed.needs).toBeUndefined();
   });
 
   test('the workspace tests leave out exactly the server tests that read the built page', () => {
@@ -750,7 +777,7 @@ describe('push ci workflow policy', () => {
     expect(source).not.toContain('*.node');
   });
 
-  test('installs every program the dashboard tests call before the build job validates the page', () => {
+  test('installs every program the dashboard tests call before the copied build is validated', () => {
     const validation = fs.readFileSync(path.join(repoRoot, 'crates/aac-xtask/src/ui.rs'), 'utf8');
     const [, list] = validation.match(/const TEST_PROGRAMS[^=]*= &\[([^;]*)\];/)!;
     const packages = Object.fromEntries(
@@ -768,7 +795,7 @@ describe('push ci workflow policy', () => {
     );
     expect(called).toEqual(Object.keys(packages));
 
-    const steps = jobs.build.steps.map((candidate) => candidate.run ?? '');
+    const steps = jobs['copied-dist'].steps.map((candidate) => candidate.run ?? '');
     const install = steps.findIndex((entry) => entry.includes('apt-get install'));
     const validate = steps.findIndex((entry) => entry.includes('scripts/test-copied-dist.sh'));
     expect(install).toBeGreaterThan(-1);
@@ -1223,14 +1250,14 @@ describe('push ci workflow coverage', () => {
     const job = jobs['store-check'];
     const steps = job.steps;
     const names = steps.map((candidate) => candidate.name);
-    const cacheAt = names.indexOf('Restore release check cache');
+    const cacheAt = names.indexOf('Restore the release check libraries');
     expect(cacheAt).toBeGreaterThan(-1);
     const cache = steps[cacheAt];
     expect(String(cache.uses)).toStartWith('actions/cache/restore@');
     expect(cache).not.toHaveProperty('if');
     expect(cache).not.toHaveProperty('continue-on-error');
     const settings = cache.with as Record<string, unknown>;
-    expect(Object.keys(settings).sort()).toEqual(['key', 'path', 'restore-keys']);
+    expect(Object.keys(settings).sort()).toEqual(['key', 'lookup-only', 'path', 'restore-keys']);
     expect(
       String(settings.path)
         .split('\n')
@@ -1242,10 +1269,8 @@ describe('push ci workflow coverage', () => {
       '~/.cargo/git/db',
       'target/release-check',
     ]);
-    const hashedInputs =
-      "hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/aac-store/rust-toolchain.toml', 'crates/aac-status/rust-toolchain.toml', 'scripts/release-check.toml')";
     const key = String(settings.key).match(
-      /^\$\{\{\s*runner\.os\s*\}\}-release-check-v1-\$\{\{\s*hashFiles\(([^)]*)\)\s*\}\}-\$\{\{\s*github\.run_id\s*\}\}$/
+      /^\$\{\{ runner\.os \}\}-release-check-v2-\$\{\{ hashFiles\(([^)]*)\) \}\}$/
     );
     expect(key).not.toBeNull();
     const inputs = (key?.[1] ?? '').split(',').map((input) => input.trim().replace(/^'(.*)'$/, '$1'));
@@ -1259,16 +1284,7 @@ describe('push ci workflow coverage', () => {
         'scripts/release-check.toml',
       ].sort()
     );
-    expect(
-      String(settings['restore-keys'])
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-    ).toEqual([
-      '${{ runner.os }}-release-check-v1-${{ ' + hashedInputs + ' }}-',
-      '${{ runner.os }}-release-check-v1-',
-    ]);
-    const saveAt = names.indexOf('Save release check cache');
+    const saveAt = names.indexOf('Save the release check cache');
     expect(saveAt).toBeGreaterThan(cacheAt);
     expect(steps[saveAt].with?.path).toBe(settings.path);
     for (const crate of ['store', 'status']) {
@@ -1279,7 +1295,7 @@ describe('push ci workflow coverage', () => {
       for (const check of checks) {
         expect(check).toBeGreaterThan(cacheAt);
         expect(check).toBeLessThan(saveAt);
-        expect(steps[check]).not.toHaveProperty('if');
+        expect(steps[check].if).toBe("${{ needs.landed.outputs.proven != 'true' }}");
         expect(steps[check]).not.toHaveProperty('continue-on-error');
       }
     }
@@ -1296,16 +1312,6 @@ describe('push ci workflow coverage', () => {
     expect(windows['runs-on']).toBe('windows-latest');
     expect(commandsOf(windows)).toContain('cargo test --locked --lib -p aac-http');
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
-  });
-
-  test('the Windows scanner and Store suites run on Windows runners and gate results', () => {
-    const gate = jobs['ci-gate'];
-    const results = String(step('ci-gate', 'Verify every applicable job succeeded').env?.RESULTS);
-    for (const name of ['windows-store-tests', 'windows-native-tests']) {
-      expect(jobs[name]?.['runs-on'], `${name} runner`).toBe('windows-latest');
-      expect(gate.needs, `${name} in ci-gate needs`).toContain(name);
-      expect(results, `${name} in ci-gate results`).toContain(`${name}=\${{ needs.${name}.result }}`);
-    }
   });
 
   test('the sign-in tests run on a Mac and gate the result', () => {
@@ -1352,6 +1358,364 @@ describe('push ci workflow coverage', () => {
     expect(commands).toContain(
       'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast --lib "${tests[@]}"'
     );
+  });
+});
+
+type Situation = {
+  event: 'push' | 'workflow_dispatch' | 'pull_request';
+  ref: string;
+  proven: 'true' | 'false';
+  cacheHit: 'true' | 'false';
+};
+
+const mainWithBothMarks: Situation = { event: 'push', ref: 'refs/heads/main', proven: 'true', cacheHit: 'true' };
+const mainWithoutMarks: Situation = { event: 'push', ref: 'refs/heads/main', proven: 'false', cacheHit: 'true' };
+const landCheck: Situation = { event: 'workflow_dispatch', ref: 'refs/heads/ci/x', proven: 'false', cacheHit: 'true' };
+const ownPullRequest: Situation = { event: 'pull_request', ref: 'refs/pull/1/merge', proven: 'false', cacheHit: 'true' };
+
+function computersOf(job: Job): Record<string, string>[] {
+  const [axis, ...others] = Object.entries(job.strategy?.matrix ?? {});
+  expect(others).toEqual([]);
+  return axis ? axis[1].map((value) => ({ [`matrix.${axis[0]}`]: String(value) })) : [{}];
+}
+
+function stepsThatRun(job: Job, situation: Situation, computer: Record<string, string>): Step[] {
+  const context: ExprContext = {
+    ...computer,
+    'github.event_name': situation.event,
+    'github.ref': situation.ref,
+    'github.event.pull_request.author_association': situation.event === 'pull_request' ? 'OWNER' : '',
+    'needs.landed.outputs.proven': situation.proven,
+    'steps.cache.outputs.cache-hit': situation.cacheHit,
+    'success()': true,
+    'failure()': false,
+    'cancelled()': false,
+    'always()': true,
+  };
+  if (job.if && !truthy(evalActionsExpr(job.if, context))) return [];
+  return job.steps.filter((candidate) => {
+    const runs = candidate.if === undefined || truthy(evalActionsTemplate(candidate.if, context));
+    if (candidate.id) context[`steps.${candidate.id}.outcome`] = runs ? 'success' : 'skipped';
+    return runs;
+  });
+}
+
+function skippedSteps(situation: Situation): string[] {
+  return sourceJobs.flatMap(([name, job]) =>
+    computersOf(job).flatMap((computer) => {
+      const running = stepsThatRun(job, situation, computer);
+      return job.steps
+        .filter((candidate) => !running.includes(candidate))
+        .map((candidate) => [name, ...Object.values(computer), candidate.name].join(' / '));
+    })
+  );
+}
+
+function commandsThatRun(situation: Situation): Record<string, string[]> {
+  return Object.fromEntries(
+    sourceJobs.flatMap(([name, job]) =>
+      computersOf(job).flatMap((computer) => {
+        const commands = stepsThatRun(job, situation, computer)
+          .flatMap((candidate) => (candidate.run ?? '').split('\n'))
+          .map((line) => line.trim())
+          .filter((line) => /\b(?:cargo|bun)\b/.test(line));
+        return commands.length > 0 ? [[[name, ...Object.values(computer)].join(' '), commands]] : [];
+      })
+    )
+  );
+}
+
+const cacheKeeping = sourceJobs.flatMap(([name, job]) =>
+  computersOf(job).flatMap((computer) =>
+    job.steps
+      .filter((candidate) => /^(?:Leave only the libraries for|Save) the /.test(candidate.name ?? ''))
+      .map((candidate) => [name, ...Object.values(computer), candidate.name].join(' / '))
+  )
+);
+
+describe('what the push to main repeats', () => {
+  test('a commit without both marks gets every step of every job, wherever it is checked', () => {
+    expect(cacheKeeping.length).toBeGreaterThan(0);
+    const macSteps = jobs[preLandJob].steps.map((candidate) => `${preLandJob} / ${candidate.name}`);
+    expect(skippedSteps(landCheck)).toEqual(cacheKeeping);
+    expect(skippedSteps(mainWithoutMarks)).toEqual([...cacheKeeping, ...macSteps]);
+    expect(skippedSteps(ownPullRequest)).toEqual([...cacheKeeping, ...macSteps]);
+  });
+
+  test('a commit with both marks and kept libraries runs no build and no test again', () => {
+    expect(commandsThatRun(mainWithBothMarks)).toEqual({});
+    const jobsThatRun = sourceJobs
+      .filter(([, job]) => computersOf(job).some((computer) => stepsThatRun(job, mainWithBothMarks, computer).length > 0))
+      .map(([name]) => name);
+    expect(jobsThatRun).toEqual([
+      'landed',
+      'build',
+      'rust-tests',
+      'rust-memory',
+      'rust-native',
+      'store-check',
+      'windows-tests',
+      'windows-native-tests',
+    ]);
+  });
+
+  test('a commit with both marks whose libraries are not kept yet only compiles them, once for each cache', () => {
+    const commands = commandsThatRun({ ...mainWithBothMarks, cacheHit: 'false' });
+    expect(Object.keys(commands)).toEqual([
+      'build',
+      'rust-tests 1',
+      'rust-memory',
+      'rust-native',
+      'store-check',
+      'windows-tests 1',
+      'windows-native-tests scanners',
+    ]);
+    const all = Object.values(commands).flat();
+    for (const command of all) {
+      if (!/\bcargo test\b/.test(command)) continue;
+      expect(command, 'only compiles').toContain('--no-run');
+    }
+    expect(all.filter((command) => /\bbun\b/.test(command))).toEqual(['bun run build:all']);
+  });
+
+  test('the libraries are kept only by main, only when they were missing, and without our own results', () => {
+    const missing = { ...mainWithoutMarks, cacheHit: 'false' } as const;
+    const keeps = (situation: Situation) =>
+      sourceJobs.flatMap(([name, job]) =>
+        computersOf(job).flatMap((computer) =>
+          stepsThatRun(job, situation, computer).some((candidate) => candidate.uses?.startsWith('actions/cache/save@'))
+            ? [name]
+            : []
+        )
+      );
+    const keepers = ['build', 'rust-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests', 'windows-native-tests'];
+    expect(keeps(missing)).toEqual(keepers);
+    expect(keeps({ ...mainWithBothMarks, cacheHit: 'false' })).toEqual(keepers);
+    for (const situation of [mainWithoutMarks, mainWithBothMarks, landCheck, ownPullRequest]) {
+      expect(keeps(situation)).toEqual([]);
+    }
+    expect(keeps({ ...landCheck, cacheHit: 'false' })).toEqual([]);
+    expect(keeps({ ...ownPullRequest, cacheHit: 'false' })).toEqual([]);
+
+    const pathsOf = new Map<string, unknown>();
+    for (const [name, job] of sourceJobs) {
+      expect(JSON.stringify(job.steps.map((candidate) => candidate.with ?? {})), name).not.toContain('run_id');
+      const restores = job.steps.filter((candidate) => candidate.uses?.startsWith('actions/cache/restore@'));
+      expect(restores.length, name).toBeLessThan(2);
+      for (const restore of restores) {
+        const key = String(restore.with!.key);
+        const [, prefix] = key.match(/^\$\{\{ runner\.os \}\}-([\w-]+-v\d+)-\$\{\{ hashFiles\(.*'rust-toolchain\.toml'.*\) \}\}$/)!;
+        expect(key).toContain("Cargo.lock'");
+        expect(key).toContain("Cargo.toml'");
+        expect(restore.with!['restore-keys'], `${name} starts from other libraries only before main`).toBe(
+          `\${{ github.ref != 'refs/heads/main' && format('{0}-${prefix}-', runner.os) || '' }}`
+        );
+        const system = `${job['runs-on']} ${key}`;
+        expect(pathsOf.get(system) ?? restore.with!.path, `${name} shares its cache`).toBe(restore.with!.path);
+        pathsOf.set(system, restore.with!.path);
+        const save = job.steps.find((candidate) => candidate.uses?.startsWith('actions/cache/save@'));
+        expect(Boolean(save), name).toBe(keepers.includes(name));
+        if (!save) continue;
+        expect(save.with).toEqual({ path: restore.with!.path, key: '${{ steps.cache.outputs.cache-primary-key }}' });
+        const trim = job.steps.find((candidate) => candidate.id === 'libraries')!;
+        for (const line of trim.run!.split('\n').filter(Boolean)) expect(line).toContain('cargo clean --workspace');
+      }
+    }
+  });
+
+  test('only both newest marks, set by GitHub Actions on this commit, prove it', async () => {
+    const action = Bun.YAML.parse(
+      fs.readFileSync(path.join(repoRoot, '.github/actions/land-marks/action.yml'), 'utf8')
+    ) as { outputs: { proven: { value: string } }; runs: { steps: Step[] } };
+    expect(action.runs.steps).toHaveLength(1);
+    const [look] = action.runs.steps;
+    expect(look.env).toEqual({ GH_TOKEN: '${{ github.token }}' });
+    expect(action.outputs.proven.value).toBe(`\${{ steps.${look.id}.outputs.proven }}`);
+
+    const bot = { login: 'github-actions[bot]', type: 'Bot' };
+    const mark = (context: string, state = 'success', creator: object = bot) => ({ context, state, creator });
+    const push = mark('Land gate: Push CI');
+    const docs = mark('Land gate: docs parity');
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'aac-land-marks-'));
+    const sha = 'b2684dd9ccc0f2e2a2098ba1a70dcd780f234225';
+    const ask = async (label: string, answer: unknown, options: { event?: string; ref?: string; exit?: number } = {}) => {
+      const answerFile = path.join(directory, 'answer.json');
+      const calls = path.join(directory, 'calls.txt');
+      const output = path.join(directory, 'output.txt');
+      fs.writeFileSync(answerFile, typeof answer === 'string' ? answer : JSON.stringify(answer));
+      fs.writeFileSync(calls, '');
+      fs.writeFileSync(output, '');
+      fs.writeFileSync(
+        path.join(directory, 'gh'),
+        `#!/bin/sh\necho "$@" >> '${calls}'\ncat '${answerFile}'\nexit ${options.exit ?? 0}\n`,
+        { mode: 0o755 }
+      );
+      const result = await runChecked('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', look.run!], {
+        cwd: directory,
+        env: {
+          PATH: `${directory}:${process.env.PATH ?? ''}`,
+          GITHUB_EVENT_NAME: options.event ?? 'push',
+          GITHUB_REF: options.ref ?? 'refs/heads/main',
+          GITHUB_REPOSITORY: 'sittingmongoose/ai-account-center',
+          GITHUB_SHA: sha,
+          GITHUB_OUTPUT: output,
+        },
+        allowFailure: true,
+        label,
+      });
+      expect(result.status, `${label}: ${result.detail}`).toBe(0);
+      return { output: fs.readFileSync(output, 'utf8'), calls: fs.readFileSync(calls, 'utf8') };
+    };
+    try {
+      const both = await ask('both marks', [push, docs]);
+      expect(both.output).toBe('proven=true\n');
+      expect(both.calls).toBe(`api repos/sittingmongoose/ai-account-center/commits/${sha}/statuses?per_page=100\n`);
+      expect((await ask('an older failure', [docs, push, mark('Land gate: Push CI', 'failure')])).output).toBe('proven=true\n');
+
+      const person = { login: 'sittingmongoose', type: 'User' };
+      const doubts: [string, unknown, Parameters<typeof ask>[2]?][] = [
+        ['no marks', []],
+        ['only Push CI', [push]],
+        ['only docs parity', [docs]],
+        ['the newest Push CI mark is a failure', [mark('Land gate: Push CI', 'failure'), push, docs]],
+        ['a pending docs mark', [push, mark('Land gate: docs parity', 'pending')]],
+        ['a mark set by a person', [push, mark('Land gate: docs parity', 'success', person)]],
+        ['another context', [push, mark('land gate docs')]],
+        ['GitHub answers an error', { message: 'API rate limit exceeded' }],
+        ['GitHub answers nothing', ''],
+        ['GitHub refuses', [push, docs], { exit: 1 }],
+        ['another branch', [push, docs], { ref: 'refs/heads/ci/x' }],
+        ['a dispatch on main', [push, docs], { event: 'workflow_dispatch' }],
+        ['a pull request', [push, docs], { event: 'pull_request', ref: 'refs/pull/1/merge' }],
+      ];
+      for (const [label, answer, options] of doubts) {
+        expect((await ask(label, answer, options)).output, label).toBe('proven=false\n');
+      }
+    } finally {
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  test('both workflows ask the same question and hand the answer on', () => {
+    const docs = Bun.YAML.parse(fs.readFileSync(path.join(workflowDirectory, 'docs-parity.yml'), 'utf8')) as Workflow;
+    for (const landed of [jobs.landed, docs.jobs.landed]) {
+      expect(landed.outputs).toEqual({ proven: '${{ steps.marks.outputs.proven }}' });
+      expect(landed.steps.map((candidate) => candidate.uses?.split('@')[0])).toEqual([
+        'actions/checkout',
+        './.github/actions/land-marks',
+      ]);
+      expect(landed.steps[1].id).toBe('marks');
+      for (const candidate of landed.steps) expect(candidate).not.toHaveProperty('continue-on-error');
+    }
+    const docsRun = (situation: Situation) => stepsThatRun(docs.jobs['docs-parity'], situation, {}).length > 0;
+    expect(docsRun(mainWithBothMarks)).toBe(false);
+    for (const situation of [mainWithoutMarks, landCheck, ownPullRequest]) expect(docsRun(situation)).toBe(true);
+    expect(docs.jobs['docs-parity'].needs).toEqual(['landed']);
+  });
+});
+
+describe('the commands each job runs', () => {
+  const release = '--profile release-check --config ../../scripts/release-check.toml';
+  const scanner = 'cargo test --locked --manifest-path native/aac-usage/Cargo.toml';
+  const http = 'cargo test -p aac-http --features aac-providers/synthetic-table --locked';
+  const workspace = 'cargo test --workspace --locked --no-fail-fast -- --exact';
+  const expected: Record<string, string[]> = {
+    validate: ['cargo run --locked -p aac-xtask -- check personal', 'cargo run --locked -p aac-xtask -- check inventory'],
+    build: ['bun run build:all'],
+    'copied-dist': ['bash scripts/test-copied-dist.sh --part ${{ matrix.part }}/2'],
+    test: ['cargo build --locked -p aac-xtask', 'if bun run test:fast; then', 'bun run test:slow'],
+    'rust-tests': ['cargo test --workspace --locked --no-run', workspace],
+    'rust-feature-tests': [
+      'cargo test -p aac-providers --features aac-providers/synthetic-table --locked synthetic_rows_join_the_end_of_each_table',
+      'cargo test -p aac-views --features aac-providers/synthetic-table --locked --test home_spec synthetic_provider_reaches_the_registry_and_cards',
+      `${http} synthetic_provider_reaches_the_visibility_filter`,
+      `${http} synthetic_usage_log_tool_reaches_the_source_rule`,
+      'cargo test -p aac-agent --locked --features parity-fixtures',
+    ],
+    'rust-dist-tests': ['cargo test -p aac-xtask --locked --test dev_server'],
+    'rust-memory': [
+      'cargo test -p aac-http --locked --no-default-features --features memory-twin --lib --no-run',
+      'cargo build --release --locked -p aac-agent',
+      'cargo test --locked -p aac-agent --test scan_memory --no-run',
+      'cargo test -p aac-http --locked --no-default-features --features memory-twin --lib memory_twin_whole_pass -- --ignored --test-threads=1',
+      'AAC_AGENT_BENCH_BIN="$GITHUB_WORKSPACE/target/release/aac-agent" cargo test --locked -p aac-agent --test scan_memory -- --ignored --nocapture --test-threads=1',
+    ],
+    'rust-native': [
+      'cargo fmt --all --check',
+      'cargo fmt --manifest-path native/aac-usage/Cargo.toml --check',
+      'cargo fmt --manifest-path native/aac-cursor-account/Cargo.toml --check',
+      'cargo fmt --manifest-path web-dashboard/leptos/Cargo.toml --check',
+      `${scanner} --no-run`,
+      'cargo test --locked --manifest-path native/aac-cursor-account/Cargo.toml --no-run',
+      'cargo test --locked --manifest-path web-dashboard/leptos/Cargo.toml --lib --no-run',
+      'cargo clippy --workspace --all-targets --locked -- -D warnings',
+      `${scanner} --no-fail-fast`,
+      'cargo test --locked --manifest-path native/aac-cursor-account/Cargo.toml --no-fail-fast',
+      'cargo test --locked --manifest-path web-dashboard/leptos/Cargo.toml --lib --no-fail-fast',
+    ],
+    'store-check': [
+      ...['store', 'status'].map(
+        (name) =>
+          `(cd crates/aac-${name} && cargo clippy -p aac-${name} ${release} --all-targets --locked -- -D warnings && cargo test -p aac-${name} ${release} --locked --no-run)`
+      ),
+      'bun run store:check',
+      'bun run status:check',
+    ],
+    'windows-tests': [
+      'cargo test --locked --lib -p aac-http --no-run',
+      'cargo test --locked -p aac-files -p aac-store --no-run',
+      'cargo build --locked -p aac-xtask',
+      'cargo test --locked --lib -p aac-http --no-fail-fast',
+      'cargo test --locked -p aac-files --no-fail-fast',
+    ],
+    'windows-store-tests': ['cargo test --locked -p aac-store --no-fail-fast'],
+    'windows-native-tests': [
+      `${scanner} --no-run`,
+      `${scanner} --no-fail-fast --test agy_paging`,
+      `${scanner} --no-fail-fast --lib "\${tests[@]}"`,
+    ],
+    'mac-signin-tests': [
+      'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
+      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
+      'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+    ],
+  };
+
+  test('every job runs exactly its commands, on every computer it uses', () => {
+    const ran: Record<string, string[]> = {};
+    for (const [name, job] of sourceJobs) {
+      for (const computer of computersOf(job)) {
+        const commands = stepsThatRun(job, landCheck, computer)
+          .flatMap((candidate) => (candidate.run ?? '').split('\n'))
+          .map((line) => line.trim().replace(/ --skip \S+/g, ''))
+          .filter((line) => /\bcargo (?!clean)|\bbun run\b|test-copied-dist/.test(line));
+        if (commands.length === 0) continue;
+        expect(ran[name] ?? commands, `${name} on ${JSON.stringify(computer)}`).toEqual(commands);
+        ran[name] = commands;
+      }
+    }
+    expect(ran).toEqual(expected);
+  });
+
+  test('a job in parts has all of its parts, and every one of its test commands takes only its part', () => {
+    const inParts = sourceJobs.filter(([, job]) => job.strategy?.matrix?.part);
+    expect(inParts.map(([name]) => name)).toEqual(['copied-dist', 'rust-tests', 'windows-tests']);
+    for (const [name, job] of inParts) {
+      const parts = job.strategy!.matrix!.part;
+      expect(parts, name).toEqual(parts.map((_, index) => index + 1));
+      expect(job.strategy!['fail-fast'], name).toBe(false);
+      const whole = `\${{ matrix.part }}/${parts.length}`;
+      const tests = job.steps.filter(
+        (candidate) => /cargo test|test-copied-dist/.test(candidate.run ?? '') && candidate.id !== 'compile'
+      );
+      expect(tests.length, name).toBeGreaterThan(0);
+      for (const candidate of tests) {
+        const runner = Object.entries(candidate.env ?? {}).find(([key]) => /^CARGO_TARGET_\w+_RUNNER$/.test(key));
+        const taken = runner ? runner[1] : candidate.run!.trim();
+        expect(taken, `${name}: ${candidate.name}`).toMatch(/aac-xtask test-part |test-copied-dist\.sh --part /);
+        expect(taken.endsWith(` ${whole}`), `${name}: ${candidate.name} takes ${whole}`).toBe(true);
+      }
+    }
   });
 });
 
@@ -1777,6 +2141,7 @@ describe('required check names', () => {
     return {
       'github.event_name': eventName,
       'github.event.pull_request.author_association': authorAssociation,
+      'needs.landed.outputs.proven': 'false',
     };
   }
 
@@ -2021,11 +2386,11 @@ describe('land gate statuses', () => {
         );
       }
       expect(job.needs, `${gate.file}:${gate.jobKey} needs`).toEqual(
-        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests', 'windows-store-tests', 'windows-native-tests', 'mac-signin-tests']
+        gate.needs ?? sourceJobs.map(([name]) => name)
       );
     }
     const docs = parsedWorkflow('docs-parity.yml');
-    expect(Object.keys(docs.jobs)).toEqual(['docs-parity', 'docs-parity-land-gate']);
+    expect(Object.keys(docs.jobs)).toEqual(['landed', 'docs-parity', 'docs-parity-land-gate']);
     expect(docs.jobs['docs-parity'].permissions).toBeUndefined();
     expect(JSON.stringify(docs.jobs['docs-parity'])).not.toContain('statuses');
     expect(JSON.stringify(docs.jobs['docs-parity'])).not.toContain('github.token');
@@ -2037,10 +2402,12 @@ describe('land gate statuses', () => {
     const posters: string[] = [];
     for (const file of files) {
       const parsed = parsedWorkflow(file);
-      if (JSON.stringify(parsed.permissions ?? {}).includes('statuses')) writers.push(file);
+      const writes = (permissions: Job['permissions']) =>
+        permissions === 'write-all' ||
+        (typeof permissions === 'object' && 'statuses' in permissions && permissions.statuses !== 'read');
+      if (writes(parsed.permissions)) writers.push(file);
       for (const [name, job] of Object.entries(parsed.jobs)) {
-        const jobPermissions = job.permissions;
-        if (jobPermissions === 'write-all' || JSON.stringify(jobPermissions ?? {}).includes('statuses')) {
+        if (writes(job.permissions)) {
           writers.push(`${file}:${name}`);
         }
         (job.steps ?? []).forEach((candidate, index) => {

@@ -249,8 +249,8 @@ describe('the rehearsal of Push CI', () => {
   });
 
   test('a job that fails leaves the run green and ends 1; one that never ran ends 2', async () => {
-    const failed = await runTool(makeLab(), 'push-ci', { conclusions: { 'rust-tests': 'failure' } });
-    expect(failed.results.filter((line) => !line.endsWith('PASSED'))).toEqual(['RESULT rust-tests: FAILED (exit 1)']);
+    const failed = await runTool(makeLab(), 'push-ci', { conclusions: { 'rust-native': 'failure' } });
+    expect(failed.results.filter((line) => !line.endsWith('PASSED'))).toEqual(['RESULT rust-native: FAILED (exit 1)']);
     expect(failed.status).toBe(1);
     expect(failed.run!.colour).toBe('success');
     for (const conclusion of ['skipped', 'cancelled']) {
@@ -266,7 +266,10 @@ describe('the rehearsal of Push CI', () => {
       '\n  validate:\n    name: validate (${{ matrix.part }})\n    strategy:\n      matrix:\n        part: [one, two]\n'
     );
     const whole = await runTool(makeLab(named), 'push-ci');
-    expect(whole.results.slice(0, 2), whole.stderr).toEqual(['RESULT validate (one): PASSED', 'RESULT validate (two): PASSED']);
+    expect(whole.results.filter((line) => line.includes('validate')), whole.stderr).toEqual([
+      'RESULT validate (one): PASSED',
+      'RESULT validate (two): PASSED',
+    ]);
     expect(whole.status).toBe(0);
     const partial = await runTool(makeLab(named), 'push-ci', { forgets: 'validate (two)' });
     const total = officialComputers.length + 1;

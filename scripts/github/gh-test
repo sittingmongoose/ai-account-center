@@ -61,10 +61,8 @@ jobs:
             ~/.cargo/registry/cache
             ${{{{ runner.os == 'Linux' && '~/.cargo/git/db' || '~/.cargo/registry/src' }}}}
             target
-          key: ${{{{ runner.os }}}}-rust-tests-v2-${{{{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}}}-${{{{ github.run_id }}}}
-          restore-keys: |
-            ${{{{ runner.os }}}}-rust-tests-v2-${{{{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}}}-
-            ${{{{ runner.os }}}}-rust-tests-v2-
+          key: ${{{{ runner.os }}}}-rust-tests-v3-${{{{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}}}
+          restore-keys: ${{{{ runner.os }}}}-rust-tests-v3-
       - name: Carry out the experiment and report its result
         shell: bash
         run: |
