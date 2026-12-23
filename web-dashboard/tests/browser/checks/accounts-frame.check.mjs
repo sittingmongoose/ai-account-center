@@ -867,6 +867,50 @@ export const tests = {
 		}
 	},
 
+	async 'accounts: a full run of twelve apps on seven computers fits a phone and a desktop'(t) {
+		const job = updateJob({ everyComputer: true });
+		const broken = job.results.find((r) => r.platform === 'alexis' && r.appId === 'mistral-vibe');
+		const [words, ...commands] = broken.message.split('\n');
+		const longPath = job.results.find((r) => r.platform === 'odroid' && r.appId === 'mistral-vibe').diagnostics.owner.executable;
+		await t.equal('the run has 84 rows', job.results.length, 84);
+		await t.equal('the broken row names two commands', commands.length, 2);
+		for (const [width, height, phone] of [[390, 844, true], [1440, 900, false]]) {
+			const at = `${width} px`;
+			await open(t, fakeServer({ update: job }), { width, height, phone });
+			if (phone) await t.page.click('[data-probe="update-card"] .upd-head');
+			await t.until(`${at}: the Update apps table opens`, () => !!document.querySelector('[data-probe="update-card"] .upd-table'), null, { timeout: 10000, hard: true });
+			await t.until(`${at}: the card has stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
+			await t.page.evaluate(() => document.fonts.ready);
+			const m = await t.page.evaluate(measureUpdateTable, updateWords(job));
+			await t.check(`${at}: twelve apps with a state on each of seven computers`, m?.rows.length === 12 && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)), m && JSON.stringify(m.rows.map((r) => [r.app, r.cells.length])));
+			const heads = updateHeadMismatches(m, job);
+			await t.check(`${at}: every column shows its computer, and none says "no results"`, heads.length === 0, heads.slice(0, 6).join('; '));
+			const bad = updateCellMismatches(m, expectedUpdateCells(job, m?.compact !== false));
+			await t.check(`${at}: every cell says what the run reported`, bad.length === 0, bad.slice(0, 6).join('; '));
+			await t.check(`${at}: nothing is cut off, broken, spilled or overlapping`, !!m && !m.cut.length && !m.broken.length && !m.spill.length && !m.overlap && !m.sideways, m && JSON.stringify([m.cut, m.broken, m.spill, m.overlap, m.sideways]));
+			await t.page.evaluate(() => [...document.querySelectorAll('.ut-item')].find((i) => i.querySelector('.ut-app')?.textContent.trim() === 'Mistral Vibe').querySelector('button.ut-row').click());
+			await t.until(`${at}: Mistral Vibe's details say it is broken and give both repair commands on their own lines`, ({ words, commands }) => [...document.querySelectorAll('.ut-details li')].some((li) => li.textContent.startsWith('Alexis PC') && li.textContent.includes(words) && [...li.querySelectorAll('.ut-cmd')].map((c) => c.textContent).join('|') === commands.join('|')), { words, commands }, { timeout: 5000 });
+			await t.until(`${at}: the details have stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
+			await t.check(`${at}: resting on the broken row's cell names both commands`, await t.page.evaluate((commands) => [...document.querySelectorAll('.ut-cell')].some((c) => commands.every((command) => c.title.split('\n').includes(command))), commands));
+			await t.check(`${at}: a neighbour with a long path is shown in full and pushes no command out`, await t.page.evaluate((path) => {
+				const card = document.querySelector('[data-probe="update-card"]').getBoundingClientRect();
+				const li = [...document.querySelectorAll('.ut-details li')];
+				return li.some((l) => l.textContent.includes(path)) && [...li, ...document.querySelectorAll('.ut-cmd')].every((el) => el.getBoundingClientRect().right <= card.right && el.scrollWidth <= el.clientWidth + 1);
+			}, longPath));
+			await t.check(`${at}: the details stay inside the page`, await t.page.evaluate(() => {
+				const ul = document.querySelector('.ut-details');
+				return ul.scrollWidth <= ul.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
+			}));
+			await t.page.evaluate(() => document.querySelector('.ut-details').scrollIntoView({ block: 'end' }));
+			for (const [i, command] of commands.entries()) {
+				await t.page.click(`.ut-cmd >> nth=${i}`);
+				await t.equal(`${at}: one press selects command ${i + 1} and nothing else`, await t.page.evaluate(() => getSelection().toString().trim()), command);
+			}
+			await t.page.evaluate(() => getSelection().removeAllRanges());
+			await t.shot(`update-apps-84-rows-${width}`, `84 rows at ${width} px with Mistral Vibe's repair commands open`);
+		}
+	},
+
 	async 'accounts: on a phone the cards stack, Update apps folds to its line, nothing runs sideways'(t) {
 		const server = fakeServer({ update: updateJob() });
 		await open(t, server, { width: 390, height: 844, phone: true });

@@ -1,3 +1,4 @@
+import { untilInPage } from '../until-in-page.mjs';
 import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 
 const runningBuild = (page) =>
@@ -40,12 +41,23 @@ async function startOnOlderBuild(t) {
   const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: false, delayClassicMs: 0, failPath: null });
   await t.goto('/app/home');
   await checkRenderedHome(t, 'the older build renders Home', { timeout: 30000, hard: true });
-  await t.until(
+  await untilInPage(
+    t,
     'older build service worker is registered and controlling the page',
     async () => {
       const reg = await navigator.serviceWorker.getRegistration('/');
       const names = await caches.keys();
-      return !!navigator.serviceWorker.controller && reg?.active?.state === 'activated' && !reg?.installing && !reg?.waiting && names.length > 0;
+      const state = {
+        controlled: !!navigator.serviceWorker.controller,
+        active: reg?.active?.state ?? null,
+        installing: reg?.installing?.state ?? null,
+        waiting: reg?.waiting?.state ?? null,
+        names,
+      };
+      return {
+        met: state.controlled && state.active === 'activated' && !state.installing && !state.waiting && names.length > 0,
+        ...state,
+      };
     },
     null,
     { timeout: 30000, hard: true }

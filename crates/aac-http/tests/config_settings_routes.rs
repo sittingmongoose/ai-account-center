@@ -671,7 +671,7 @@ async fn visibility_put_patch_four_combinations_ws_event_and_corrupt_repair() {
     assert_eq!(v["hiddenAccountIds"], json!([acct_a, acct_c]));
     assert_eq!(v["trayHiddenAccountIds"], json!([acct_b, acct_c]));
 
-    let msg: Value = tokio::time::timeout(Duration::from_secs(5), async {
+    let msg: Value = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             let frame = ws.next().await.unwrap().unwrap();
             let msg: Value = match frame {

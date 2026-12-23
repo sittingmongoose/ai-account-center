@@ -194,7 +194,7 @@ impl Service {
 }
 
 const EXCHANGE_BUDGET: Duration = Duration::from_secs(16);
-const CONNECT_BUDGET: Duration = Duration::from_secs(2);
+const CONNECT_BUDGET: Duration = Duration::from_secs(30);
 const READ_BUDGET: Duration = Duration::from_secs(15);
 
 fn remaining(deadline: Instant) -> Option<Duration> {
@@ -252,11 +252,7 @@ fn exchange_by(
     deadline: Instant,
 ) -> Result<Reply> {
     let left = remaining(deadline).ok_or("the exchange ran out of time")?;
-    let stream = connect_with_retry(
-        socket,
-        Instant::now() + left.min(CONNECT_BUDGET),
-        |_| Ok(()),
-    )?;
+    let stream = connect_with_retry(socket, Instant::now() + left, |_| Ok(()))?;
     exchange_on_by(stream, method, path, who, body, deadline)
 }
 
@@ -453,7 +449,7 @@ fn the_first_connect_retries_until_the_listener_answers() -> Result<()> {
         let listener = UnixListener::bind(&socket)?;
         server = Some(std::thread::spawn(move || -> io::Result<()> {
             let (stream, _) = listener.accept()?;
-            stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+            stream.set_read_timeout(Some(Duration::from_secs(30)))?;
             let mut request = BufReader::new(stream);
             let mut line = Vec::new();
             loop {

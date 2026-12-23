@@ -10,6 +10,7 @@ const SETTLED_HOUR: &str = "2026-11-20T10:00:00.000Z";
 const NEW_TURN_HOUR: &str = "2026-12-03T12:00:00.000Z";
 const RECENT: usize = 240;
 const SETTLED: usize = 40;
+const SETTLE_ADVANCE_NS: i128 = 100_000_000;
 
 fn at(text: &str) -> i64 {
     aac_store::contract::parse_iso(text).expect("fixture time") as i64
@@ -36,6 +37,13 @@ fn write_rollout(dir: &Path, day: &str, id: &str, when: &str) -> PathBuf {
         writeln!(file, "{line}").expect("rollout line");
     }
     path
+}
+
+fn change_stamp(path: &Path) -> i128 {
+    let meta = std::fs::metadata(path).expect("rollout metadata");
+    aac_usage::fsx::identity_and_change_stamp(path, &meta)
+        .expect("rollout change stamp")
+        .1
 }
 
 fn scan_frame(
@@ -88,6 +96,7 @@ struct Lab {
     ingestor: Ingestor,
     absent: PathBuf,
     current: PathBuf,
+    wall_clock_ns: i128,
 }
 
 struct Pass {
@@ -104,6 +113,9 @@ impl Lab {
         let old = home.path().join(".codex/sessions/2026/11/20");
         let mut absent = PathBuf::new();
         let mut current = PathBuf::new();
+        let old_mtime = std::time::UNIX_EPOCH + Duration::from_millis(at(SETTLED_HOUR) as u64);
+        let recent_mtime = std::time::UNIX_EPOCH + Duration::from_millis(at(QUIET_HOUR) as u64);
+        let mut newest_change_stamp = i128::MIN;
         for i in 0..RECENT {
             let path = write_rollout(
                 &recent,
@@ -111,13 +123,18 @@ impl Lab {
                 &session_id(0x1111_1111, i),
                 "2026-12-01T10:00:00Z",
             );
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .and_then(|file| file.set_modified(recent_mtime))
+                .expect("recent mtime");
+            newest_change_stamp = newest_change_stamp.max(change_stamp(&path));
             match i {
                 0 => absent = path,
                 1 => current = path,
                 _ => {}
             }
         }
-        let old_mtime = std::time::UNIX_EPOCH + Duration::from_millis(at(SETTLED_HOUR) as u64);
         for i in 0..SETTLED {
             let path = write_rollout(
                 &old,
@@ -130,7 +147,9 @@ impl Lab {
                 .open(&path)
                 .and_then(|file| file.set_modified(old_mtime))
                 .expect("settled mtime");
+            newest_change_stamp = newest_change_stamp.max(change_stamp(&path));
         }
+        let wall_clock_ns = newest_change_stamp + SETTLE_ADVANCE_NS;
         let engine = Arc::new(
             aac_store::ops::open_engine(store.path().to_str().expect("store path"), None, None)
                 .expect("open store"),
@@ -145,6 +164,7 @@ impl Lab {
             ingestor: Ingestor::new(),
             absent,
             current,
+            wall_clock_ns,
         }
     }
 
@@ -166,14 +186,18 @@ impl Lab {
         scan_frame(&self.engine, now, overflowed)
     }
 
+    fn settle_current(&mut self) {
+        let stamp = change_stamp(&self.current);
+        self.wall_clock_ns = self.wall_clock_ns.max(stamp) + SETTLE_ADVANCE_NS;
+    }
+
     fn uncapped_len(&self, now: i64, overflowed: bool) -> usize {
         let (text, _) = self.request(now, overflowed);
         let request = aac_usage::protocol::parse_request(text.as_bytes()).expect("agent request");
-        serde_json::to_vec(&aac_usage::protocol::scan(
-            &request,
-            self.home.path(),
-            &self.env(),
-        ))
+        serde_json::to_vec(&aac_usage::with_fixture_clock(|| {
+            aac_usage::set_fixture_unix_ns(self.wall_clock_ns);
+            aac_usage::protocol::scan(&request, self.home.path(), &self.env())
+        }))
         .expect("uncapped answer")
         .len()
     }
@@ -181,12 +205,15 @@ impl Lab {
     fn pass(&mut self, now: i64, overflowed: bool, cap: usize) -> Pass {
         let (text, packed) = self.request(now, overflowed);
         let request = aac_usage::protocol::parse_request(text.as_bytes()).expect("agent request");
-        let bytes = aac_usage::protocol::scan_persistent_bounded_bytes(
-            request,
-            self.home.path(),
-            &self.env(),
-            cap,
-        );
+        let bytes = aac_usage::with_fixture_clock(|| {
+            aac_usage::set_fixture_unix_ns(self.wall_clock_ns);
+            aac_usage::protocol::scan_persistent_bounded_bytes(
+                request,
+                self.home.path(),
+                &self.env(),
+                cap,
+            )
+        });
         assert!(bytes.len() <= cap, "{} > {cap}", bytes.len());
         let answer: Value = serde_json::from_slice(&bytes).expect("answer json");
         let mut states = Vec::new();
@@ -292,6 +319,10 @@ fn r77_wincodex_a_quiet_inventory_over_the_reply_cap_completes_and_stores_the_ne
     );
     let saved = lab.prints();
     assert_eq!(saved.len(), RECENT + SETTLED);
+    assert!(
+        saved.values().all(|print| print["changeStamp"].is_string()),
+        "every cold-read print binds a settled changeStamp"
+    );
     let quiet_tokens = lab.hour_input(QUIET_HOUR);
     let settled_tokens = lab.hour_input(SETTLED_HOUR);
     assert_eq!(quiet_tokens, 100 * RECENT as u64);
@@ -310,6 +341,7 @@ fn r77_wincodex_a_quiet_inventory_over_the_reply_cap_completes_and_stores_the_ne
         .expect("current rollout");
     writeln!(file, "{}", token_count("2026-12-03T12:30:00Z", 175, 25)).expect("new turn");
     drop(file);
+    lab.settle_current();
 
     let second = at("2026-12-04T00:10:00.000Z");
     let uncapped = lab.uncapped_len(second, true);

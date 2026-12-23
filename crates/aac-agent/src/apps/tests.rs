@@ -50,7 +50,7 @@ impl Probe for Idle {
 }
 
 #[tokio::test]
-async fn inventory_answers_every_reported_app_with_grok_build_before_the_adapter() {
+async fn inventory_answers_every_reported_app_with_mistral_vibe_after_grok_build() {
     let root = tempfile::tempdir().expect("root");
     for platform in [Platform::Ubuntu, Platform::Mac, Platform::Windows] {
         let host = Host {
@@ -74,12 +74,12 @@ async fn inventory_answers_every_reported_app_with_grok_build_before_the_adapter
             .map(|app| app["appId"].as_str().expect("app id"))
             .collect();
         assert_eq!(ids, aac_providers::APP_INVENTORY.to_vec());
-        assert_eq!(ids.last(), Some(&"grok-build"));
+        assert_eq!(ids.last(), Some(&"mistral-vibe"));
         let at = ids
             .iter()
-            .position(|app| *app == "grok-build")
-            .expect("Grok Build is reported");
-        assert_eq!(ids[at - 1], "cursor-cli");
+            .position(|app| *app == "mistral-vibe")
+            .expect("Mistral Vibe is reported");
+        assert_eq!(ids[at - 1], "grok-build");
     }
 }
 

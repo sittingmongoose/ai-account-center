@@ -12,14 +12,18 @@ pub(crate) mod windows_task;
 mod cli;
 mod desktop;
 mod grok;
+mod release;
 mod retired;
 mod t3;
+mod vibe;
 mod zcode;
 
 #[cfg(test)]
 mod grok_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vibe_tests;
 
 pub(crate) use common::{CommandOutput, CommandSpec, Diagnostics, Downloaded, Fingerprint};
 pub(crate) use grok::version_output as grok_version_line;
@@ -95,6 +99,7 @@ pub(crate) fn updater(app: &str) -> Option<&'static dyn AppUpdater> {
         "t3-code" => &t3::T3,
         "cursor-cli" => &retired::CURSOR_CLI,
         "grok-build" => &grok::GROK,
+        "mistral-vibe" => &vibe::VIBE,
         _ => return None,
     })
 }
@@ -213,6 +218,7 @@ pub(crate) struct Installed {
     pub probe_reason: Option<&'static str>,
     pub strays: Vec<Value>,
     pub owner: Option<Value>,
+    pub newest: Option<String>,
 }
 
 impl Installed {
@@ -236,6 +242,7 @@ impl Installed {
             probe_reason: None,
             strays: Vec::new(),
             owner: None,
+            newest: None,
         }
     }
 }

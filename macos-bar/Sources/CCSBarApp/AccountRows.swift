@@ -74,7 +74,7 @@ struct AccountRow: View {
         ProviderMark(provider: account.provider, size: 20).frame(width: TrayMetrics.markColumn)
         identity(palette).frame(width: layout.identity, alignment: .leading)
         if account.provider == "antigravity" && account.status == "needs_sign_in" {
-          Text("No readings until the supervised CLI login finishes")
+          Text(DashboardAccount.antigravitySignInLine)
             .font(.system(size: 12)).foregroundStyle(palette.label3)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -147,6 +147,7 @@ struct AccountRow: View {
       if let sampled = AccountFormatting.date(account.sampledAt ?? account.fetchedAt) { parts.append(TrayFormat.relative(sampled)) }
     }
     if account.status == "cached" && AccountFormatting.date(account.sampledAt ?? account.fetchedAt) == nil { parts.append("Cached") }
+    if account.status == "no_quota" { parts.append("No quota") }
     if account.status == "error" { parts.append("Refresh failed") }
     if account.status == "unavailable" { parts.append("Usage unavailable") }
     return Text(parts.joined(separator: " · "))
@@ -182,21 +183,16 @@ struct AccountRow: View {
         Color.clear.frame(height: 1)
       }
     default:
-      if !account.usesAgyQuota && !layout.legacyAntigravityKeys.contains(column) {
-        Color.clear.frame(height: 1)
-      } else if let window = account.antigravityWindow(for: column) {
-        meter(window)
-      } else if account.usesAgyQuota && ["ok", "cached"].contains(account.status) {
-        Color.clear.frame(height: 1)
-      } else {
-        missingCell(column)
+      switch account.antigravityCell(column, legacyEligible: layout.legacyAntigravityKeys.contains(column)) {
+      case .blank: Color.clear.frame(height: 1)
+      case .reading(let window): meter(window)
+      case .missing(let missing): missingCell(column, missing)
       }
     }
   }
 
-  private func missingCell(_ column: String) -> some View {
-    let missing = account.antigravityMissingCell(column)
-    return MeterView(key: "\(account.id)|\(column)", window: nil, unavailableText: missing.text,
+  private func missingCell(_ column: String, _ missing: AntigravityMissingCell) -> some View {
+    MeterView(key: "\(account.id)|\(column)", window: nil, unavailableText: missing.text,
       unavailableHelp: missing.help, hovered: rowHovered)
   }
 
@@ -333,7 +329,8 @@ struct SectionHeader: View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
       Text(ProviderMark.name(layout.provider)).font(.system(size: 14, weight: .semibold)).foregroundStyle(palette.label)
       Text("\(accounts.count)").font(.system(size: 12)).monospacedDigit().foregroundStyle(palette.label2)
-      if layout.provider == "antigravity" && !accounts.contains(where: \.usesAgyQuota) {
+      if layout.provider == "antigravity" && !accounts.contains(where: \.usesAgyQuota)
+        && layout.columns.contains(where: { TrayColumns.antigravityKeys.contains($0.key) }) {
         Text(long ? "In T3 (Antigravity CLI)" : "In T3 (CLI)").font(.system(size: 12)).foregroundStyle(palette.label2)
       }
     }.lineLimit(1)

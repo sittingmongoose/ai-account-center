@@ -360,7 +360,7 @@ impl Producer {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use crate::account_usage::producer::Producer;
     use serde_json::{Value, json};
     use std::path::{Path, PathBuf};
@@ -396,6 +396,14 @@ mod tests {
     fn private(_path: &Path, _mode: u32) {}
 
     fn fixture_root() -> (tempfile::TempDir, PathBuf) {
+        saved_login(PROFILE, EMAIL, SUBJECT)
+    }
+
+    pub(in crate::account_usage::producer) fn saved_login(
+        profile: &str,
+        email: &str,
+        subject: &str,
+    ) -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().expect("test fixture");
         let root = std::fs::canonicalize(dir.path()).expect("test fixture");
         private(&root, 0o700);
@@ -403,19 +411,21 @@ mod tests {
         std::fs::create_dir(&profiles).expect("test fixture");
         private(&profiles, 0o700);
         let identity = json!({
-            "email": EMAIL, "subject": SUBJECT,
+            "email": email, "subject": subject,
             "verifiedAt": "2026-12-01T00:00:00.000Z", "source": "provider-userinfo"
         });
+        let credential = b"shared fixture credential";
+        let fingerprint = aac_core::sha256_hex(credential);
         let file = profiles.join("registry-000000000001.json");
         std::fs::write(
             &file,
             json!({
                 "version": 1, "revision": 1, "active": null, "transaction": null,
                 "profiles": [{
-                    "id": PROFILE, "email": EMAIL,
-                    "identityKey": identity_key(EMAIL, SUBJECT),
+                    "id": profile, "email": email,
+                    "identityKey": identity_key(email, subject),
                     "credential": {
-                        "fingerprint": "f".repeat(64), "format": "antigravity-oauth",
+                        "fingerprint": fingerprint, "format": "antigravity-oauth",
                         "identity": identity, "savedAt": "2026-12-01T00:00:00.000Z"
                     }
                 }]
@@ -424,7 +434,29 @@ mod tests {
         )
         .expect("test fixture");
         private(&file, 0o600);
+        let instances = root.join("antigravity-instances");
+        let account = instances.join(profile);
+        let platform = account.join("ubuntu");
+        std::fs::create_dir_all(&platform).expect("test fixture");
+        private(&instances, 0o700);
+        private(&account, 0o700);
+        private(&platform, 0o700);
+        let credential_file = platform.join(format!("credential-{fingerprint}.bin"));
+        std::fs::write(&credential_file, credential).expect("test fixture");
+        private(&credential_file, 0o600);
         (dir, root)
+    }
+
+    pub(in crate::account_usage::producer) async fn row_with_other_computers_down(
+        root: &Path,
+        row: Value,
+        now: i64,
+    ) -> Value {
+        Computers::new(root, down())
+            .producer
+            .antigravity_rows(&[row], now)
+            .await[0]
+            .clone()
     }
 
     fn quota_row(status: &str, sampled_at: Option<&str>, used: f64) -> Value {

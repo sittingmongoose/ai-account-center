@@ -1,6 +1,9 @@
 //! Shared sign-in job identifiers and public errors for the service and agent.
 use serde_json::{Value, json};
 
+/// The step a Windows Claude Desktop login needs after its key store changed.
+pub const CLAUDE_DESKTOP_UNREADABLE_STEP: &str = "Open Claude desktop on that computer once";
+
 /// The job error codes (`SignInJobErrorCode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {

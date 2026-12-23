@@ -465,6 +465,13 @@ fn full_words(item: &UpdItem) -> String {
         .join(" · ")
 }
 
+fn hover_words(item: &UpdItem) -> String {
+    std::iter::once(full_words(item))
+        .chain(item.commands.iter().cloned())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn tone_class(tone: &str) -> &'static str {
     match tone {
         "good" => "w-good",
@@ -571,12 +578,12 @@ pub fn UpdateCard(page: Page) -> impl IntoView {
                         let app2 = r.app.clone();
                         let app3 = r.app.clone();
                         let is_open = Memo::new(move |_| expanded.with(|e| e.contains(&app)));
-                        let details: Vec<(String, String)> = r.cells.iter().enumerate().filter_map(|(i, c)| {
+                        let details: Vec<(String, String, Vec<String>)> = r.cells.iter().enumerate().filter_map(|(i, c)| {
                             let c = c.as_ref()?;
                             let words = full_words(c);
                             if words.is_empty() { return None; }
                             let host = hosts.with_untracked(|h| h.get(i).map(|h| h.label.clone()).unwrap_or_default());
-                            Some((host, words))
+                            Some((host, words, c.commands.clone()))
                         }).collect();
                         let has_details = !details.is_empty();
                         view! {
@@ -595,7 +602,7 @@ pub fn UpdateCard(page: Page) -> impl IntoView {
                                             let (r1, r2) = (c.result.clone(), c.result.clone());
                                             view! {
                                                 <span class=format!("ut-cell {}", tone_class(&c.tone)) class:running=c.running role="cell"
-                                                    title=full_words(&c) aria-label=(!c.result.is_empty()).then(|| c.result.clone())>
+                                                    title=hover_words(&c) aria-label=(!c.result.is_empty()).then(|| c.result.clone())>
                                                     <span class="ut-w">{move || cell_words(&r1, columns.get().0, columns.get().1).0}</span>
                                                     {tiny_lead(&c.result).map(|lead| view! { <span class="ut-l" aria-hidden="true">{lead}</span> })}
                                                     <span class="ut-t" aria-hidden="true">{move || cell_words(&r2, columns.get().0, columns.get().1).1}</span>
@@ -608,7 +615,11 @@ pub fn UpdateCard(page: Page) -> impl IntoView {
                                 </button>
                                 <Show when=move || is_open.get()>
                                     <ul class="ut-details">
-                                        {details.iter().map(|(host, tip)| view! { <li><b>{host.clone()}</b>" "{tip.clone()}</li> }).collect_view()}
+                                        {details.iter().map(|(host, tip, commands)| view! {
+                                            <li><b>{host.clone()}</b>" "{tip.clone()}
+                                                {commands.iter().map(|command| view! { <code class="ut-cmd">{command.clone()}</code> }).collect_view()}
+                                            </li>
+                                        }).collect_view()}
                                     </ul>
                                 </Show>
                             </div>
@@ -653,7 +664,7 @@ mod tests {
                 running: true,
                 done: false,
                 count: 2,
-                total: 77,
+                total: 84,
                 tip: "Updating apps on Mac · running apps may restart".into(),
                 summary: "2 results".into(),
             }
@@ -666,7 +677,7 @@ mod tests {
         assert_eq!(update_words(Some(&running), false).total, 32);
         let done = job(r#"{"state":"completed","expectedResults":24,"results":[]}"#);
         assert_eq!(update_words(Some(&done), false).total, 24);
-        assert_eq!(update_words(None, false).total, 77);
+        assert_eq!(update_words(None, false).total, 84);
     }
 
     #[test]
@@ -730,7 +741,7 @@ mod tests {
             .as_object_mut()
             .expect("job")
             .remove("expectedResults");
-        assert_eq!(update_words(Some(&saved), false).total, 77);
+        assert_eq!(update_words(Some(&saved), false).total, 84);
     }
 
     #[test]
@@ -827,6 +838,15 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(full_words(&item), "Failed · The download stopped.");
+        assert_eq!(hover_words(&item), "Failed · The download stopped.");
+        let broken = UpdItem {
+            commands: vec!["uv one".into(), "uv two".into()],
+            ..item
+        };
+        assert_eq!(
+            hover_words(&broken),
+            "Failed · The download stopped.\nuv one\nuv two"
+        );
     }
 
     #[test]

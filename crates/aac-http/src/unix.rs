@@ -1845,7 +1845,7 @@ pub async fn serve(
 ) -> io::Result<()> {
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         None,
         false,
         Default::default(),
@@ -1857,9 +1857,14 @@ pub async fn serve(
     .await
 }
 
+async fn unhurried(shutdown: impl Future<Output = ()> + Send + 'static) -> std::time::Instant {
+    shutdown.await;
+    crate::store_host::unhurried_stop()
+}
+
 pub(crate) async fn serve_embedded(
     boot: Boot,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    shutdown: impl std::future::Future<Output = std::time::Instant> + Send + 'static,
     ready: tokio::sync::oneshot::Sender<LocalService>,
     agents: Arc<crate::agent_transport::Agents>,
 ) -> io::Result<()> {
@@ -1885,7 +1890,7 @@ pub async fn serve_with_app_update_jobs(
 ) -> io::Result<()> {
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         Some(jobs),
         false,
         Default::default(),
@@ -1904,7 +1909,7 @@ pub async fn serve_composed(
 ) -> io::Result<()> {
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         None,
         true,
         Default::default(),
@@ -1922,7 +1927,18 @@ pub async fn serve_with_account_usage_cache(
     shutdown: impl Future<Output = ()> + Send + 'static,
     cache: crate::account_usage::AccountUsageCache,
 ) -> io::Result<()> {
-    serve_inner(boot, shutdown, None, false, cache, None, None, None, None).await
+    serve_inner(
+        boot,
+        unhurried(shutdown),
+        None,
+        false,
+        cache,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
 }
 
 /// Native owner callbacks share the dashboard with the public listener, hub and store.
@@ -1953,7 +1969,7 @@ pub async fn serve_with_native_account_usage(
     let app_updates = std::env::var("AAC_RUST_NATIVE_APP_UPDATES").as_deref() == Ok("1");
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         None,
         app_updates,
         cache,
@@ -1974,7 +1990,7 @@ pub async fn serve_with_claude_open(
 ) -> io::Result<()> {
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         None,
         false,
         Default::default(),
@@ -1995,7 +2011,7 @@ fn configured_claude_open_package() -> Option<PathBuf> {
 #[allow(clippy::too_many_arguments)]
 async fn serve_inner(
     boot: Boot,
-    shutdown: impl Future<Output = ()> + Send + 'static,
+    shutdown: impl Future<Output = std::time::Instant> + Send + 'static,
     app_update_jobs: Option<Arc<dyn AppUpdateJobs>>,
     native_app_updates: bool,
     cache: crate::account_usage::AccountUsageCache,
@@ -2364,27 +2380,39 @@ async fn serve_inner(
         })
     });
     let stopping = cancel.clone();
-    let served = axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            stopping.cancel();
-            collection.stop();
-        })
-        .await;
-    cancel.cancel();
-    if let Some(task) = task {
-        let _ = task.await;
-    }
-    if let Some(jobs) = lifecycle_jobs {
-        jobs.stop().await;
-    }
+    let (stop_asked, stop_by) = tokio::sync::watch::channel(None);
+    let serving = axum::serve(listener, router).with_graceful_shutdown(async move {
+        let stop_by = shutdown.await;
+        stopping.cancel();
+        collection.stop();
+        stop_asked.send_replace(Some(stop_by));
+    });
+    let served = crate::store_host::until_store_close(&stop_by, async move {
+        let served = serving.await;
+        cancel.cancel();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
+        if let Some(jobs) = lifecycle_jobs {
+            jobs.stop().await;
+        }
+        served
+    })
+    .await
+    .unwrap_or_else(|| {
+        tracing::warn!(target: "aac_http", "the private service stops with work still in flight");
+        Ok(())
+    });
     jobs_stop.store(true, Ordering::Release);
     let _ = jobs_stop_tx.send(true);
     if let Some(owner) = answers_owned {
-        let _ = tokio::task::spawn_blocking(move || owner.close()).await;
+        let closing = tokio::task::spawn_blocking(move || owner.close());
+        let _ = crate::store_host::until_store_close(&stop_by, closing).await;
     }
+    let stop_by = (*stop_by.borrow()).unwrap_or_else(crate::store_host::unhurried_stop);
     if let Some(host) = store
-        && let Ok(Err(error)) = tokio::task::spawn_blocking(move || host.close_engine()).await
+        && let Ok(Err(error)) =
+            tokio::task::spawn_blocking(move || host.close_engine_by(stop_by)).await
     {
         tracing::warn!(target: "aac_http", "store host did not close: {error}");
     }

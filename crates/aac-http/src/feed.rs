@@ -625,24 +625,16 @@ impl Feeds {
         source: &str,
         generation: &str,
     ) -> Result<Arc<fed::Dashboard>, Decline> {
-        self.dashboard_with(source, generation, true)
+        let held = self.current(source, generation)?;
+        self.dashboard_of(source, &held, true)
     }
 
-    pub(crate) fn dashboard_batch(
+    pub(crate) fn dashboard_of(
         &self,
         source: &str,
-        generation: &str,
-    ) -> Result<Arc<fed::Dashboard>, Decline> {
-        self.dashboard_with(source, generation, false)
-    }
-
-    fn dashboard_with(
-        &self,
-        source: &str,
-        generation: &str,
+        held: &Generation,
         keep_warm: bool,
     ) -> Result<Arc<fed::Dashboard>, Decline> {
-        let held = self.current(source, generation)?;
         if let Prepared::Dashboard(Some(reason)) = &held.prepared {
             return Err(*reason);
         }
@@ -663,7 +655,7 @@ impl Feeds {
         {
             state.preparations += 1;
         }
-        if keep_warm {
+        if keep_warm && self.current(source, &held.id).is_ok() {
             state.warm = Some(Warm {
                 source: source.to_owned(),
                 generation: held.id.clone(),
@@ -1111,6 +1103,49 @@ mod tests {
         let again = feeds.dashboard("home-dashboard-mac-0", "1").expect("back");
         assert_eq!(again.render(updated, now), expected(0));
         assert_eq!(feeds.preparations(), 2);
+    }
+
+    #[test]
+    fn a_read_that_holds_a_generation_answers_it_after_a_newer_publish() {
+        let feeds = Feeds::new();
+        let source = "home-dashboard-mac-0";
+        let (first, data, facts) = home_dashboard("1", "account-first");
+        feeds.put_dashboard(source, &first).expect("first publish");
+        let taken = feeds.latest(source).expect("the read takes one generation");
+        let (second, newer_data, newer_facts) = home_dashboard("2", "account-second");
+        feeds.put_dashboard(source, &second).expect("newer publish");
+        let expected = |data: &[u8], facts: &[u8]| {
+            fed::prepare_dashboard(data, facts)
+                .expect("fixture prepares")
+                .render("2026-01-01T00:00:00.000Z", 0)
+        };
+        for read in [
+            crate::account_usage::prepared_batch(&feeds, source, &taken),
+            crate::account_usage::prepared(&feeds, source, &taken),
+        ] {
+            assert_eq!(
+                read.expect("the held generation still answers")
+                    .render("2026-01-01T00:00:00.000Z", 0),
+                expected(&data, &facts)
+            );
+        }
+        assert_eq!(
+            feeds.warm_variant(),
+            Some((source.to_owned(), "2".to_owned())),
+            "a read of the older generation leaves the newest one warm"
+        );
+        let newest = feeds.latest(source).expect("newest");
+        assert_eq!(
+            crate::account_usage::prepared_batch(&feeds, source, &newest)
+                .expect("the newest generation answers")
+                .render("2026-01-01T00:00:00.000Z", 0),
+            expected(&newer_data, &newer_facts)
+        );
+        assert_eq!(
+            feeds.dashboard(source, "1").err(),
+            Some(Decline::Stale),
+            "asking for a replaced generation by its name is still stale"
+        );
     }
 
     #[test]
