@@ -205,6 +205,96 @@ impl SignInHealth {
     }
 }
 
+fn drop_accounted_desktop_rows(
+    mut machines: Map<String, Value>,
+    accounts: &[Value],
+) -> Map<String, Value> {
+    let fresh: Vec<(String, String)> = accounts
+        .iter()
+        .filter_map(|row| {
+            if row.get("provider").and_then(Value::as_str) != Some("claude")
+                || row.get("status").and_then(Value::as_str) != Some("ok")
+            {
+                return None;
+            }
+            let host = row
+                .get("host")
+                .and_then(Value::as_str)
+                .or_else(|| row.get("platform").and_then(Value::as_str))?;
+            let email = row.get("email").and_then(Value::as_str)?;
+            Some((host.to_owned(), email.to_owned()))
+        })
+        .collect();
+    if fresh.is_empty() {
+        return machines;
+    }
+    for (host, value) in machines.iter_mut() {
+        let Some(rows) = value.as_array_mut() else {
+            continue;
+        };
+        rows.retain(|row| {
+            if row.get("provider").and_then(Value::as_str) != Some("claude")
+                || row.get("error").and_then(Value::as_str)
+                    != Some(aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP)
+            {
+                return true;
+            }
+            let Some(email) = row.get("email").and_then(Value::as_str) else {
+                return true;
+            };
+            let row_host = row
+                .get("machine")
+                .and_then(Value::as_str)
+                .unwrap_or(host.as_str());
+            !fresh.iter().any(|(fresh_host, fresh_email)| {
+                fresh_host == row_host && fresh_email.eq_ignore_ascii_case(email)
+            })
+        });
+    }
+    machines
+}
+
+#[cfg(test)]
+#[test]
+fn a_successful_account_reading_drops_only_its_own_desktop_sign_in_row() {
+    let machines = Map::from([(
+        "windows".into(),
+        json!([{
+            "name": "Claude Desktop work",
+            "provider": "claude",
+            "machine": "windows",
+            "platform": "windows",
+            "email": "work@example.test",
+            "state": "unavailable",
+            "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+        }]),
+    )]);
+    let fresh = |host: &str, status: &str, email: &str| {
+        vec![json!({
+            "provider": "claude",
+            "host": host,
+            "platform": host,
+            "status": status,
+            "email": email
+        })]
+    };
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &fresh("windows", "ok", "work@example.test"),
+    );
+    assert!(dropped["windows"].as_array().unwrap().is_empty());
+    for accounts in [
+        fresh("mac", "ok", "work@example.test"),
+        fresh("windows", "cached", "work@example.test"),
+        fresh("windows", "ok", "other@example.test"),
+    ] {
+        assert_eq!(
+            drop_accounted_desktop_rows(machines.clone(), &accounts),
+            machines
+        );
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn signin_health_cache_uses_the_earlier_of_crossed_expiry_and_ttl() {
@@ -1067,7 +1157,7 @@ impl Usage {
             .flatten()
             .map(|report| report.to_json());
         let sign_in = if active {
-            self.sign_in_facts(report.as_ref()).await
+            self.sign_in_facts(&accounts, report.as_ref()).await
         } else {
             json!({ "rows": [], "failed": false, "since": now })
         };
@@ -1080,7 +1170,7 @@ impl Usage {
         }))
     }
 
-    async fn sign_in_facts(&self, renewal: Option<&Value>) -> Value {
+    async fn sign_in_facts(&self, accounts: &[Value], renewal: Option<&Value>) -> Value {
         let now = super::now();
         let cached = self
             .signin_cache
@@ -1099,12 +1189,11 @@ impl Usage {
                 health
             }
         };
+        let machines = drop_accounted_desktop_rows(health.machines.clone(), accounts);
         let rows = match renewal {
-            Some(renewal) => {
-                crate::signins::merge_renewal(health.machines.clone(), renewal, super::now())
-                    .unwrap_or(health.machines)
-            }
-            None => health.machines,
+            Some(renewal) => crate::signins::merge_renewal(machines.clone(), renewal, super::now())
+                .unwrap_or(machines),
+            None => machines,
         };
         let rows: Vec<Value> = rows
             .values()

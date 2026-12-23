@@ -918,7 +918,7 @@ fn desktop_unreadable_rows(home: &Path, ccs: &Path, platform: &str) -> Vec<Value
     }
     crate::failover::unreadable_desktop_profiles(home, ccs)
         .into_iter()
-        .map(|id| {
+        .map(|(id, email)| {
             let name = if id == "default" {
                 "Claude Desktop".to_owned()
             } else {
@@ -927,6 +927,7 @@ fn desktop_unreadable_rows(home: &Path, ccs: &Path, platform: &str) -> Vec<Value
             json!({
                 "name": name,
                 "provider": "claude",
+                "email": email,
                 "accessExpiresAt": null,
                 "refreshExpiresAt": null,
                 "loggedOutAt": null,
@@ -1243,25 +1244,28 @@ mod tests {
 
     #[test]
     fn a_windows_desktop_profile_without_a_readable_key_adds_the_health_step() {
+        const ACCOUNT: &str = "11111111-1111-1111-1111-111111111111";
+        const TOKEN_CACHE: &str = "djEwAQIDBAUGBwgJCgsMAAECAwQFBgcICQoLDA0ODw==";
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().to_path_buf();
         let ccs = home.join(".ccs");
         let root = home.join("AppData/Roaming/Claude-work");
-        std::fs::create_dir_all(&root).unwrap();
+        let unlisted = home.join("AppData/Roaming/Claude-extra");
         std::fs::create_dir_all(&ccs).unwrap();
-        std::fs::write(
-            root.join("config.json"),
-            serde_json::to_vec(&json!({
-                "lastKnownAccountUuid": "11111111-1111-1111-1111-111111111111",
-                "oauth:tokenCacheV2": "QUFBQQ=="
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        std::fs::write(
-            root.join("Local State"),
-            serde_json::to_vec(&json!({"os_crypt": {"encrypted_key": "RFBBUElBQUFB"}})).unwrap(),
-        )
+        let write_desktop = |dir: &Path, config: &[u8]| {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("config.json"), config).unwrap();
+            std::fs::write(
+                dir.join("Local State"),
+                serde_json::to_vec(&json!({"os_crypt": {"encrypted_key": "RFBBUElBQUFB"}}))
+                    .unwrap(),
+            )
+            .unwrap();
+        };
+        let valid_config = serde_json::to_vec(&json!({
+            "lastKnownAccountUuid": ACCOUNT,
+            "oauth:tokenCacheV2": TOKEN_CACHE
+        }))
         .unwrap();
         std::fs::write(
             ccs.join("claude-desktop-profiles.json"),
@@ -1276,20 +1280,33 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        write_desktop(&root, &valid_config);
+        write_desktop(&unlisted, &valid_config);
         let rows = desktop_unreadable_rows(&home, &ccs, "win32");
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0]["name"], "Claude Desktop work");
+        assert_eq!(rows[0]["email"], "work@example.test");
         assert_eq!(rows[0]["state"], "unavailable");
         assert_eq!(
             rows[0]["error"],
             aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
         );
         assert!(desktop_unreadable_rows(&home, &ccs, "linux").is_empty());
-        std::fs::write(
-            root.join("config.json"),
-            serde_json::to_vec(&json!({"oauth:tokenCacheV2": "QUFBQQ=="})).unwrap(),
-        )
-        .unwrap();
+
+        write_desktop(&root, b"{\"lastKnownAccountUuid\": ");
+        assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
+        write_desktop(&root, &valid_config);
+        std::fs::write(root.join("Local State"), b"{\"os_crypt\": ").unwrap();
+        assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
+        write_desktop(
+            &root,
+            &serde_json::to_vec(&json!({"lastKnownAccountUuid": ACCOUNT})).unwrap(),
+        );
+        assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
+        write_desktop(
+            &root,
+            &serde_json::to_vec(&json!({"oauth:tokenCacheV2": TOKEN_CACHE})).unwrap(),
+        );
         assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
     }
 }

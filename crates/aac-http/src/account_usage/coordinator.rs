@@ -3867,6 +3867,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_clean_empty_windows_signout_clears_the_row_and_a_moved_root_recovers() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let selector = "claude-desktop-profile:default";
+        let desktop = windows_claude_candidate("1", &[selector, "claude-profile:default"]);
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.sample("alexis-windows", 30);
+        assert_eq!(
+            coordinator.collect(&target, &template).await["status"],
+            "ok"
+        );
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[]);
+        let signed_out = coordinator.collect(&target, &template).await;
+        assert_eq!(signed_out["status"], "unavailable", "{signed_out}");
+        assert_eq!(signed_out["windows"], json!([]));
+        assert_eq!(coordinator.reading_identity(&target), None);
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.sample("alexis-windows", 35);
+        let recovered = coordinator.collect(&target, &template).await;
+        assert_eq!(recovered["status"], "ok", "{recovered}");
+        assert_eq!(recovered["windows"][0]["usedPercent"], 35.0);
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[selector]);
+        let moved = coordinator.collect(&target, &template).await;
+        assert_eq!(moved["status"], "cached", "{moved}");
+        assert_eq!(moved["windows"][0]["usedPercent"], 35.0);
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.sample("alexis-windows", 40);
+        let recovered_again = coordinator.collect(&target, &template).await;
+        assert_eq!(recovered_again["status"], "ok", "{recovered_again}");
+        assert_eq!(recovered_again["windows"][0]["usedPercent"], 40.0);
+    }
+
+    #[tokio::test]
     async fn release_69_windows_claude_observation_loads_without_source_host_key() {
         let dir = tempfile::tempdir().expect("ccs");
         let (fixture, target, template) = windows_claude_setup(dir.path());

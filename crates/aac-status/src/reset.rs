@@ -1523,6 +1523,7 @@ fn refusal_reason(provider: &Value, reason: &str) -> bool {
                     | "grant-unavailable"
                     | "no-weekly-usage"
                     | "no-fable-usage"
+                    | "refill-windows-unconfirmed"
                     | "reset-ineligible-surface"
                     | "reset-ineligible-cli-version"
                     | "reset-ineligible-config-off"

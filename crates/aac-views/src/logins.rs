@@ -1939,6 +1939,7 @@ mod tests {
         let sign_in = [json!({
             "name": "Claude Desktop work",
             "provider": "claude",
+            "email": "work@example.test",
             "platform": "windows",
             "machine": "windows",
             "state": "unavailable",
@@ -1952,7 +1953,7 @@ mod tests {
             .find(|row| row.tool == "Claude Desktop")
             .expect("desktop row");
         assert_eq!(row.computer, "Windows");
-        assert_eq!(row.account, "Claude Desktop work");
+        assert_eq!(row.account, "work@example.test");
         assert_eq!(row.location, "Claude desktop app");
         assert_eq!(row.health, "needs_you");
         assert_eq!(

@@ -268,6 +268,7 @@ fn a_claude_no_send_receipt_names_the_identity_or_grant_reason_it_proved() {
         ("grant-unavailable", json!("grant-unavailable")),
         ("no-weekly-usage", json!("no-weekly-usage")),
         ("no-fable-usage", json!("no-fable-usage")),
+        ("refill-windows-unconfirmed", json!("refill-windows-unconfirmed")),
         ("reset-ineligible-surface", json!("reset-ineligible-surface")),
         ("reset-ineligible-cli-version", json!("reset-ineligible-cli-version")),
         ("signed-out", json!("signed-out")),
@@ -545,6 +546,33 @@ fn claude_empty_weekly_blocks_listing_and_preparation() {
             "no-weekly-usage"
         );
     }
+}
+
+#[test]
+fn claude_reset_requires_observed_windows_for_each_kind() {
+    use aac_status::reset_rules::rules;
+    for kind in ["weekly", "full", "fable"] {
+        let mut snap = claude_weekly_reset(kind);
+        snap.windows.insert("seven_day".into(), 1.0);
+        assert_eq!(rules("claude").unwrap().blocked(&snap, &snap.grants[1]), None, "{kind}");
+        snap.windows.remove("seven_day");
+        assert_eq!(
+            rules("claude").unwrap().blocked(&snap, &snap.grants[1]),
+            Some("refill-windows-unconfirmed"),
+            "{kind}"
+        );
+        snap.windows.insert("seven_day".into(), 0.0);
+        assert_eq!(
+            rules("claude").unwrap().blocked(&snap, &snap.grants[1]),
+            Some("no-weekly-usage"),
+            "{kind}"
+        );
+    }
+    let mut session = claude_weekly_reset("session");
+    session.grants[1].clears = vec!["five_hour".into()];
+    session.windows.insert("five_hour".into(), 5.0);
+    session.windows.insert("seven_day".into(), 0.0);
+    assert_eq!(rules("claude").unwrap().blocked(&session, &session.grants[1]), None);
 }
 
 #[test]

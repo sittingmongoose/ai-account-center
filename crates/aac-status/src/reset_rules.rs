@@ -20,6 +20,25 @@ pub trait Rules: Sync {
     }
 }
 
+pub fn claude_blocked(kind: &str, clears: &[String], window: impl Fn(&str) -> Option<f64>) -> Option<&'static str> {
+    let permits_unobserved = matches!(kind, "full" | "fable");
+    if (permits_unobserved || kind == "weekly") && window("seven_day") == Some(0.0) {
+        return Some("no-weekly-usage");
+    }
+    if kind == "fable" && window("seven_day_overage_included") == Some(0.0) {
+        return Some("no-fable-usage");
+    }
+    let missing_required_window = if permits_unobserved {
+        window("seven_day").is_none()
+    } else {
+        clears.iter().any(|key| window(key).is_none())
+    };
+    if clears.is_empty() || missing_required_window {
+        return Some("refill-windows-unconfirmed");
+    }
+    None
+}
+
 pub fn rules(provider: &str) -> Option<&'static dyn Rules> {
     match provider {
         "claude" => Some(&Claude),
@@ -58,22 +77,7 @@ impl Rules for Claude {
         s.identity.organization.is_empty().then_some("identity-unconfirmed")
     }
     fn blocked(&self, s: &Snapshot, g: &Grant) -> Option<&'static str> {
-        let permits_unobserved = matches!(g.kind.as_str(), "full" | "fable");
-        if (permits_unobserved || g.kind == "weekly") && s.windows.get("seven_day") == Some(&0.0) {
-            return Some("no-weekly-usage");
-        }
-        if g.kind == "fable" && s.windows.get("seven_day_overage_included") == Some(&0.0) {
-            return Some("no-fable-usage");
-        }
-        let missing_required_window = if permits_unobserved {
-            !s.windows.contains_key("seven_day")
-        } else {
-            g.clears.iter().any(|k| !s.windows.contains_key(k))
-        };
-        if g.clears.is_empty() || missing_required_window {
-            return Some("refill-windows-unconfirmed");
-        }
-        None
+        claude_blocked(&g.kind, &g.clears, |key| s.windows.get(key).copied())
     }
     fn write(&self, _s: &Snapshot, g: &Grant, key: &str) -> Result<(&'static str, Value)> {
         let id = g.id.as_deref().ok_or("exact-grant-unavailable")?;

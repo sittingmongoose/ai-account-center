@@ -130,6 +130,9 @@ fn row(value: &Value, machine: &str) -> Option<Map<String, Value>> {
     ] {
         row.insert(key.into(), value);
     }
+    if let Some(email) = aac_views::antigravity::email_value(value.get("email")) {
+        row.insert("email".into(), json!(email));
+    }
     if let Some(path) = cut_dir(&value["configDir"]) {
         row.insert("configDir".into(), json!(path));
     }

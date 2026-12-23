@@ -532,12 +532,13 @@ pub(crate) async fn reset_host(request: &Value) -> Value {
     }
     result
 }
-const PRE_SEND_REASONS: [&str; 14] = [
+const PRE_SEND_REASONS: [&str; 15] = [
     "rate-limited",
     "identity-changed",
     "grant-unavailable",
     "no-weekly-usage",
     "no-fable-usage",
+    "refill-windows-unconfirmed",
     "reset-ineligible-surface",
     "reset-ineligible-cli-version",
     "reset-ineligible-config-off",
@@ -749,21 +750,20 @@ async fn host(request: &Value, started: &mut bool) -> Result<Value, Unavailable>
         return Ok(grant_unavailable());
     }
     let ends: Vec<Option<i64>> = expiries.iter().map(Value::as_i64).collect();
-    let live_refusal = aac_status::reset_inventory::claude(cedar, &ends)
-        .ok()
-        .and_then(|grants| {
-            let granted = body.get("grant_id").and_then(Value::as_str)?;
-            let kind = grants
-                .into_iter()
-                .find(|grant| grant.id.as_deref() == Some(granted))?
-                .kind;
-            let zero = |key: &str| windows.get(key).and_then(Value::as_f64) == Some(0.0);
-            match kind.as_str() {
-                "weekly" | "full" | "fable" if zero("seven_day") => Some("no-weekly-usage"),
-                "fable" if zero("seven_day_overage_included") => Some("no-fable-usage"),
-                _ => None,
+    let live_refusal = match aac_status::reset_inventory::claude(cedar, &ends) {
+        Ok(grants) => {
+            let granted = body.get("grant_id").and_then(Value::as_str);
+            match grants.iter().find(|grant| grant.id.as_deref() == granted) {
+                Some(grant) => {
+                    aac_status::reset_rules::claude_blocked(&grant.kind, &grant.clears, |key| {
+                        windows.get(key).and_then(Value::as_f64)
+                    })
+                }
+                None => Some("refill-windows-unconfirmed"),
             }
-        });
+        }
+        Err(_) => Some("refill-windows-unconfirmed"),
+    };
     if let Some(reason) = live_refusal {
         return Ok(json!({"unavailable":true,"reason":reason}));
     }
@@ -1123,9 +1123,11 @@ mod tests {
     }
 
     fn live_claim_fixture(
-        grant: &str,
+        kind: &str,
         seven_day: Option<f64>,
         fable: Option<f64>,
+        missing_week: bool,
+        invalid_inventory: bool,
         claim_requests: usize,
     ) -> (
         tempfile::TempDir,
@@ -1138,7 +1140,7 @@ mod tests {
             "account":{"uuid":"11111111-1111-1111-1111-111111111111","email":"user@example.test"},
             "organization":{"uuid":"33333333-3333-3333-3333-333333333333"}
         });
-        let grant = match grant {
+        let mut grant = match kind {
             "session" => json!({"id":"g1","type":"session","clears":["five_hour"],
                 "resets_left":1,"resets_total":1,"paused":false,"usable_now":true}),
             "weekly" => json!({"id":"g1","type":"weekly","clears":["seven_day"],
@@ -1148,14 +1150,23 @@ mod tests {
             _ => json!({"id":"g1","type":"fable","clears":["seven_day_overage_included"],
                 "resets_left":1,"resets_total":1,"paused":false,"usable_now":true}),
         };
+        if invalid_inventory {
+            grant["clears"] = json!(["not-valid"]);
+        }
         let cedar = json!({"eligible":true,"grants":[grant]});
-        let mut usage = json!({
-            "seven_day": {
+        let mut usage = json!({"cedar_ember": cedar});
+        if !missing_week {
+            usage["seven_day"] = json!({
                 "utilization": seven_day.map_or(Value::Null, |n| json!(n)),
                 "resets_at": "2026-12-10T20:00:00Z"
-            },
-            "cedar_ember": cedar
-        });
+            });
+        }
+        if kind == "session" {
+            usage["five_hour"] = json!({
+                "utilization": 5.0,
+                "resets_at": "2026-12-10T20:00:00Z"
+            });
+        }
         if let Some(fable) = fable {
             usage["seven_day_overage_included"] = json!({
                 "utilization": fable,
@@ -1196,13 +1207,84 @@ mod tests {
 
     #[tokio::test]
     async fn a_claim_refuses_when_live_usage_has_nothing_to_reset() {
-        for (kind, weekly, fable, expected) in [
-            ("weekly", Some(0.0), None, "no-weekly-usage"),
-            ("full", Some(0.0), None, "no-weekly-usage"),
-            ("fable", Some(0.0), Some(50.0), "no-weekly-usage"),
-            ("fable", Some(50.0), Some(0.0), "no-fable-usage"),
+        for (kind, weekly, fable, missing_week, invalid_inventory, expected) in [
+            (
+                "weekly",
+                None,
+                None,
+                false,
+                false,
+                "refill-windows-unconfirmed",
+            ),
+            (
+                "weekly",
+                Some(100.0),
+                None,
+                true,
+                false,
+                "refill-windows-unconfirmed",
+            ),
+            (
+                "full",
+                None,
+                None,
+                false,
+                false,
+                "refill-windows-unconfirmed",
+            ),
+            (
+                "full",
+                Some(100.0),
+                None,
+                true,
+                false,
+                "refill-windows-unconfirmed",
+            ),
+            (
+                "fable",
+                None,
+                Some(50.0),
+                false,
+                false,
+                "refill-windows-unconfirmed",
+            ),
+            (
+                "fable",
+                Some(100.0),
+                Some(50.0),
+                true,
+                false,
+                "refill-windows-unconfirmed",
+            ),
+            ("weekly", Some(0.0), None, false, false, "no-weekly-usage"),
+            ("full", Some(0.0), None, false, false, "no-weekly-usage"),
+            (
+                "fable",
+                Some(0.0),
+                Some(50.0),
+                false,
+                false,
+                "no-weekly-usage",
+            ),
+            (
+                "fable",
+                Some(50.0),
+                Some(0.0),
+                false,
+                false,
+                "no-fable-usage",
+            ),
+            (
+                "weekly",
+                Some(100.0),
+                None,
+                false,
+                true,
+                "refill-windows-unconfirmed",
+            ),
         ] {
-            let (dir, origin, request, worker) = live_claim_fixture(kind, weekly, fable, 0);
+            let (dir, origin, request, worker) =
+                live_claim_fixture(kind, weekly, fable, missing_week, invalid_inventory, 0);
             super::super::TEST_HOME.with(|h| *h.borrow_mut() = Some(dir.path().to_path_buf()));
             http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
             let _guards = HostTestGuards;
@@ -1223,8 +1305,14 @@ mod tests {
 
     #[tokio::test]
     async fn a_claim_with_live_usage_still_reaches_the_provider() {
-        for (kind, weekly, fable) in [("weekly", Some(25.0), None), ("session", Some(0.0), None)] {
-            let (dir, origin, request, worker) = live_claim_fixture(kind, weekly, fable, 1);
+        for (kind, weekly, fable) in [
+            ("weekly", Some(1.0), None),
+            ("full", Some(1.0), None),
+            ("fable", Some(1.0), Some(50.0)),
+            ("session", Some(0.0), None),
+        ] {
+            let (dir, origin, request, worker) =
+                live_claim_fixture(kind, weekly, fable, false, false, 1);
             super::super::TEST_HOME.with(|h| *h.borrow_mut() = Some(dir.path().to_path_buf()));
             http::TEST_ORIGIN.with(|o| *o.borrow_mut() = Some(origin));
             let _guards = HostTestGuards;

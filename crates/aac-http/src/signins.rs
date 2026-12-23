@@ -597,6 +597,7 @@ mod tests {
             "profiles": [{
                 "name": "Claude Desktop work",
                 "provider": "claude",
+                "email": "work@example.test",
                 "state": "unavailable",
                 "fixCommand": "",
                 "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
@@ -607,6 +608,7 @@ mod tests {
             rows[0]["error"],
             aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
         );
+        assert_eq!(rows[0]["email"], "work@example.test");
         let input = json!({
             "machines": {"windows": rows},
             "renewal": {
@@ -625,6 +627,7 @@ mod tests {
             rows.iter().any(|row| {
                 row["name"] == "Claude Desktop work"
                     && row["error"] == aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+                    && row["email"] == "work@example.test"
             }),
             "{merged}"
         );
