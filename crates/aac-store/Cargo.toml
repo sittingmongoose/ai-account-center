@@ -31,6 +31,9 @@ aac-api.workspace = true
 aac-core.workspace = true
 aac-num.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
 [dev-dependencies]
 aac-store = { path = ".", features = ["trim-oracle"] }
 tempfile.workspace = true

@@ -70,7 +70,7 @@ fn a_sessions_folder_with_a_state_ledger_is_still_a_codex_home() {
 }
 
 #[cfg(unix)]
-mod unix {
+mod unix_permissions {
     use super::*;
     use aac_usage::discover::Env;
     use aac_usage::protocol;

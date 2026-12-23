@@ -64,6 +64,7 @@ type Job = {
   'runs-on': string;
   'timeout-minutes'?: number;
   env?: Record<string, string>;
+  strategy?: { matrix?: { shard?: string[] } };
   steps: Step[];
 };
 type Workflow = {
@@ -601,7 +602,12 @@ describe('push ci workflow policy', () => {
     const allSuccess = Object.fromEntries(names.map((name) => [name, 'success']));
     const pass = await runGate(true, allSuccess);
     expect(pass.status, pass.detail).toBe(0);
-    for (const outcome of ['skipped', 'failure', 'cancelled']) {
+    for (const name of names) {
+      const result = await runGate(true, { ...allSuccess, [name]: 'failure' });
+      expect(result.status, `a trusted run with ${name} failure: ${result.detail}`).toBe(1);
+      expect(result.stdout).toContain(name);
+    }
+    for (const outcome of ['skipped', 'cancelled']) {
       const result = await runGate(true, { ...allSuccess, [names[0]]: outcome });
       expect(result.status, `a trusted run with ${names[0]} ${outcome}: ${result.detail}`).toBe(1);
       expect(result.stdout).toContain(names[0]);
@@ -1224,6 +1230,33 @@ describe('push ci workflow coverage', () => {
     expect(windows['runs-on']).toBe('windows-latest');
     expect(commandsOf(windows)).toContain('cargo test --locked --lib -p aac-http');
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
+  });
+
+  test('the Windows scanner and Store suites run on Windows runners and gate results', () => {
+    const gate = jobs['ci-gate'];
+    const results = String(step('ci-gate', 'Verify every applicable job succeeded').env?.RESULTS);
+    for (const name of ['windows-store-tests', 'windows-native-tests']) {
+      expect(jobs[name]?.['runs-on'], `${name} runner`).toBe('windows-latest');
+      expect(gate.needs, `${name} in ci-gate needs`).toContain(name);
+      expect(results, `${name} in ci-gate results`).toContain(`${name}=\${{ needs.${name}.result }}`);
+    }
+  });
+
+  test('the Windows scanner and Store jobs pin their commands and shards', () => {
+    expect(commandsOf(jobs['windows-store-tests'])).toContain(
+      'cargo test --locked -p aac-store --no-fail-fast'
+    );
+    const native = jobs['windows-native-tests'];
+    expect(native.strategy?.matrix?.shard).toEqual(['scanners', 'agy-paging']);
+    const commands = commandsOf(native);
+    expect(commands).toContain('if [ "${{ matrix.shard }}" = "agy-paging" ]; then');
+    expect(commands).toContain(
+      'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast --test agy_paging'
+    );
+    expect(commands).toContain('tests+=(--test "$name")');
+    expect(commands).toContain(
+      'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast --lib "${tests[@]}"'
+    );
   });
 });
 
@@ -1893,7 +1926,7 @@ describe('land gate statuses', () => {
         );
       }
       expect(job.needs, `${gate.file}:${gate.jobKey} needs`).toEqual(
-        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests']
+        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests', 'windows-store-tests', 'windows-native-tests']
       );
     }
     const docs = parsedWorkflow('docs-parity.yml');

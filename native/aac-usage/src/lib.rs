@@ -22,6 +22,11 @@ pub fn with_fixture_clock<T>(run: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(feature = "fixture-clock")]
+pub fn fixture_clock_now() -> std::time::Instant {
+    clock::now()
+}
+
+#[cfg(feature = "fixture-clock")]
 pub fn advance_fixture_clock(by: std::time::Duration) {
     clock::advance(by);
 }

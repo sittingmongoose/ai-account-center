@@ -612,6 +612,7 @@ fn write_giant_sandwiched(path: &Path, decoded: &[u8]) {
     for _ in 0..1024 {
         file.write_all(&zeros).unwrap();
     }
+    file.sync_all().unwrap();
 }
 
 fn persistent_step(
@@ -644,6 +645,29 @@ fn persistent_step(
     add(totals, &answer);
     let done = !fresh.is_empty() && fresh.values().all(|p| p.get("readThrough").is_none());
     (done, elapsed)
+}
+
+fn persistent_step_at_chunk_clock(
+    home: &Path,
+    env: &Env,
+    prints: &mut Map<String, Value>,
+    totals: &mut Totals,
+    deadline_ms: u64,
+) -> (bool, usize) {
+    let after_deadline = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let counter = after_deadline.clone();
+    let done = aac_usage::with_fixture_clock(|| {
+        aac_usage::read::seam::with_before_chunk(
+            move |deadline| {
+                aac_usage::advance_fixture_clock(Duration::from_millis(10));
+                if aac_usage::fixture_clock_now() >= deadline {
+                    counter.set(counter.get() + 1);
+                }
+            },
+            || persistent_step(home, env, prints, totals, deadline_ms, None).0,
+        )
+    });
+    (done, after_deadline.get())
 }
 
 fn saved_through(prints: &Map<String, Value>) -> u64 {
@@ -684,16 +708,20 @@ fn a_giant_archive_resume_stops_inside_a_one_second_deadline() {
     let before = saved_through(&prints);
     let counted = totals.sessions[4];
 
-    let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 1_000, None);
+    let (done, after_deadline) = persistent_step_at_chunk_clock(home.path(), &env, &mut prints, &mut totals, 1_000);
     let cache = ccs.join("analytics-scan-index-v1-decoded");
     assert!(!cache.exists(), "a giant resume must bypass decoded-copy preparation");
     assert!(
-        elapsed <= Duration::from_millis(1_250),
-        "a 1000 ms scan must stop at its deadline, took {elapsed:?}"
+        !done,
+        "the 1000 ms deadline cuts the giant resume before the archive ends"
     );
     assert!(
-        done || saved_through(&prints) > before,
-        "the resumed scan made progress"
+        after_deadline <= 1,
+        "at most one chunk is read after the deadline, read {after_deadline}"
+    );
+    assert!(
+        saved_through(&prints) > before,
+        "the resumed scan moved the saved position"
     );
     assert!(totals.sessions[4] > counted, "new turns were counted: {totals:?}");
 }
@@ -756,14 +784,15 @@ fn a_big_single_frame_resume_stops_inside_a_two_second_deadline() {
     let before = saved_through(&prints);
     let counted = totals.sessions[4];
 
-    let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 2_000, None);
+    let (done, after_deadline) = persistent_step_at_chunk_clock(home.path(), &env, &mut prints, &mut totals, 2_000);
+    assert!(!done, "the 2000 ms deadline cuts the resume before the frame ends");
     assert!(
-        elapsed <= Duration::from_millis(2_250),
-        "a 2000 ms scan must stop at its deadline, took {elapsed:?}"
+        after_deadline <= 1,
+        "at most one chunk is read after the deadline, read {after_deadline}"
     );
     assert!(
-        done || saved_through(&prints) > before,
-        "the resumed scan made progress"
+        saved_through(&prints) > before,
+        "the resumed scan moved the saved position"
     );
     assert!(totals.sessions[4] > counted, "new turns were counted: {totals:?}");
 }
@@ -821,8 +850,8 @@ fn a_plain_log_resumes_by_seeking() {
 
 fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_message_cursor: bool, legacy_cut: bool) {
     let home = tempfile::tempdir().unwrap();
-    let path = home
-        .path()
+    let root = aac_usage::util::realpath(home.path());
+    let path = root
         .join(".codex/sessions/2026/11/03")
         .join(NAME.trim_end_matches(".zst"));
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -832,12 +861,18 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
     records.insert(interior, model_turn("gpt-6.1-sol"));
     let original = records.join("\n") + "\n";
     fs::write(&path, &original).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .sync_all()
+        .unwrap();
     let mtime = fs::metadata(&path).unwrap().modified().unwrap();
     let mut ask = request();
     ask.messages = messages;
     ask.line_budget = Some(41);
-    let fixture_env = env(home.path());
-    let cut = protocol::scan(&ask, home.path(), &fixture_env);
+    let fixture_env = env(&root);
+    let cut = protocol::scan(&ask, &root, &fixture_env);
     let mut prints = cut["kinds"]["codex"]["fingerprints"].as_object().unwrap().clone();
     let print = prints.values_mut().next().expect("cut checkpoint");
     let offset: usize = records[..interior].iter().map(|record| record.len() + 1).sum();
@@ -858,16 +893,14 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
     assert_eq!(original[..256], edited[..256]);
     assert_eq!(original[original.len() - 256..], edited[edited.len() - 256..]);
     fs::write(&path, &edited).unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_modified(mtime)
-        .unwrap();
+    let edited_file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    edited_file.set_modified(mtime).unwrap();
+    edited_file.sync_all().unwrap();
     assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+    assert!(fs::read_to_string(&path).unwrap().contains("gpt-6.2-sol"));
 
     if current_message_cursor {
-        let message_cut = protocol::scan(&ask, home.path(), &fixture_env);
+        let message_cut = protocol::scan(&ask, &root, &fixture_env);
         let current = message_cut["kinds"]["codex"]["fingerprints"].as_object().unwrap();
         for (key, saved) in &mut prints {
             let fresh = &current[key];
@@ -879,14 +912,21 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
     }
     ask.line_budget = None;
     ask.fingerprints = json!({"codex": prints}).as_object().unwrap().clone();
-    let repaired = protocol::scan(&ask, home.path(), &fixture_env);
+    let repaired = protocol::scan(&ask, &root, &fixture_env);
     ask.fingerprints.clear();
-    let cold = protocol::scan(&ask, home.path(), &fixture_env);
+    let cold = protocol::scan(&ask, &root, &fixture_env);
     let mut repaired_totals = Totals::default();
     let mut cold_totals = Totals::default();
     add(&mut repaired_totals, &repaired);
     add(&mut cold_totals, &cold);
-    assert!(cold_totals.hours.keys().any(|(_, model)| model == "gpt-6.2-sol"));
+    let cold_models: Vec<String> = cold_totals.hours.keys().map(|(_, model)| model.clone()).collect();
+    let repaired_models: Vec<String> = repaired_totals.hours.keys().map(|(_, model)| model.clone()).collect();
+    assert!(
+        cold_models.iter().any(|model| model == "gpt-6.2-sol"),
+        "cold models {cold_models:?}, repaired models {repaired_models:?}, state {:?}, truncated {:?}",
+        cold["kinds"]["codex"]["state"],
+        cold["truncated"]
+    );
     assert_eq!(
         repaired_totals, cold_totals,
         "a same-stamp interior edit must rebuild the counted session"
@@ -896,7 +936,7 @@ fn plain_resume_rechecks_a_same_stamp_interior_model(messages: bool, current_mes
             .as_object()
             .unwrap()
             .values()
-            .all(|print| print["readFrom"].is_null())
+            .all(|print| print.is_object() && print["readFrom"].is_null())
     );
 }
 
@@ -1578,7 +1618,7 @@ fn a_copy_is_removed_when_its_archive_is_emptied() {
 
 #[cfg(unix)]
 #[test]
-fn a_copy_is_removed_when_its_archive_can_no_longer_be_read() {
+fn unix_permissions_a_copy_is_removed_when_its_archive_can_no_longer_be_read() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let probe = tempfile::tempdir().unwrap();
     if fs::metadata(probe.path()).unwrap().uid() == 0 {

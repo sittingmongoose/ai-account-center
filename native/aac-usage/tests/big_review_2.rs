@@ -175,7 +175,6 @@ fn muse_session(input: u64) -> String {
     )
 }
 
-#[cfg(unix)]
 #[test]
 fn a_muse_hard_link_under_a_renamed_folder_counts_once() {
     let home = tempfile::tempdir().unwrap();
@@ -329,7 +328,6 @@ fn copy_counts_once(link: bool, earlier_copy: bool, settle: bool) {
     assert_eq!(store.hourly(), [100, 10, 1], "persisted hourly totals: {after}");
 }
 
-#[cfg(unix)]
 #[test]
 fn a_muse_hard_link_added_after_settling_counts_once() {
     for earlier in [false, true] {
@@ -344,7 +342,6 @@ fn a_muse_byte_copy_added_after_settling_counts_once() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn a_muse_hard_link_of_an_unsettled_owner_counts_once() {
     for earlier in [false, true] {
@@ -391,7 +388,7 @@ fn cursor_db(home: &Path, project: &str, store: &str) -> PathBuf {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_nested_cursor_folder_is_named_and_partial() {
+fn unix_permissions_an_unreadable_nested_cursor_folder_is_named_and_partial() {
     require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -414,7 +411,7 @@ fn an_unreadable_nested_cursor_folder_is_named_and_partial() {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_cursor_store_child_is_named_and_partial_until_recovery() {
+fn unix_permissions_an_unreadable_cursor_store_child_is_named_and_partial_until_recovery() {
     require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -442,7 +439,7 @@ fn an_unreadable_cursor_store_child_is_named_and_partial_until_recovery() {
 
 #[cfg(unix)]
 #[test]
-fn cursor_directory_metadata_errors_are_partial_but_missing_targets_are_absent() {
+fn unix_symlinks_cursor_directory_metadata_errors_are_partial_but_missing_targets_are_absent() {
     use std::os::unix::fs::symlink;
     let home = tempfile::tempdir().unwrap();
     let projects = home.path().join(".cursor/projects");
@@ -461,7 +458,7 @@ fn cursor_directory_metadata_errors_are_partial_but_missing_targets_are_absent()
 
 #[cfg(unix)]
 #[test]
-fn log_reader_metadata_failures_are_partial_and_missing_targets_are_absent() {
+fn unix_symlinks_log_reader_metadata_failures_are_partial_and_missing_targets_are_absent() {
     use std::os::unix::fs::symlink;
     for (kind, relative, filename) in [
         ("claude", ".claude/projects/project", "broken.jsonl"),
@@ -491,7 +488,7 @@ fn log_reader_metadata_failures_are_partial_and_missing_targets_are_absent() {
 
 #[cfg(unix)]
 #[test]
-fn an_omp_profile_with_unreadable_parent_is_partial_until_recovery() {
+fn unix_permissions_an_omp_profile_with_unreadable_parent_is_partial_until_recovery() {
     require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let parent = home.path().join(".omp/profiles/locked");
@@ -510,7 +507,7 @@ fn an_omp_profile_with_unreadable_parent_is_partial_until_recovery() {
 
 #[cfg(unix)]
 #[test]
-fn a_cursor_store_beside_an_unreadable_one_still_reads() {
+fn unix_permissions_a_cursor_store_beside_an_unreadable_one_still_reads() {
     require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -526,7 +523,7 @@ fn a_cursor_store_beside_an_unreadable_one_still_reads() {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_folder_in_the_omp_marker_search_is_counted() {
+fn unix_permissions_an_unreadable_folder_in_the_omp_marker_search_is_counted() {
     require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -554,7 +551,7 @@ fn an_unreadable_folder_in_the_omp_marker_search_is_counted() {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_t3_base_is_counted_for_claude() {
+fn unix_permissions_an_unreadable_t3_base_is_counted_for_claude() {
     require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -574,7 +571,7 @@ fn an_unreadable_t3_base_is_counted_for_claude() {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_longest_codex_copy_falls_back_to_a_readable_one() {
+fn unix_permissions_an_unreadable_longest_codex_copy_falls_back_to_a_readable_one() {
     require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -612,7 +609,7 @@ fn an_undecodable_codex_copy_falls_back_to_a_readable_one() {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_longest_muse_copy_falls_back_to_a_readable_one() {
+fn unix_permissions_an_unreadable_longest_muse_copy_falls_back_to_a_readable_one() {
     require_unprivileged();
     let home = tempfile::tempdir().unwrap();
     let h = home.path();
