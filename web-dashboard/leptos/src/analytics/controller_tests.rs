@@ -11,6 +11,7 @@ type Slot = Rc<RefCell<Option<Option<Reply>>>>;
 struct Sent {
     path: String,
     context: Option<String>,
+    scene: bool,
     slot: Slot,
 }
 
@@ -29,6 +30,9 @@ struct World {
     aborted: Cell<u32>,
     reduced: Cell<bool>,
     routes: RefCell<Vec<(String, Reply)>>,
+    refusals: RefCell<Vec<String>>,
+    hidden: Cell<bool>,
+    saves_data: Cell<bool>,
     applied_zone: RefCell<Option<String>>,
 }
 
@@ -38,7 +42,7 @@ impl Host for TestHost {
     fn now(&self) -> f64 {
         self.0.now.get()
     }
-    fn get(&self, path: &str, context: Option<String>) -> LocalFuture<Option<Reply>> {
+    fn get(&self, path: &str, context: Option<String>, scene: bool) -> LocalFuture<Option<Reply>> {
         let slot: Slot = Rc::new(RefCell::new(None));
         let route = self
             .0
@@ -50,10 +54,19 @@ impl Host for TestHost {
             .map(|(_, r)| r.clone());
         if let Some(reply) = route {
             *slot.borrow_mut() = Some(Some(reply));
+        } else if self
+            .0
+            .refusals
+            .borrow()
+            .iter()
+            .any(|p| path.starts_with(p.as_str()))
+        {
+            *slot.borrow_mut() = Some(None);
         }
         self.0.requests.borrow_mut().push(Sent {
             path: path.into(),
             context,
+            scene,
             slot: slot.clone(),
         });
         Box::pin(std::future::poll_fn(move |_| {
@@ -79,7 +92,10 @@ impl Host for TestHost {
         self.0.tasks.borrow_mut().push_back(task);
     }
     fn visible(&self) -> bool {
-        true
+        !self.0.hidden.get()
+    }
+    fn saves_data(&self) -> bool {
+        self.0.saves_data.get()
     }
     fn reduced_motion(&self) -> bool {
         self.0.reduced.get()
@@ -230,7 +246,10 @@ fn dashboard(ids: &[&str]) -> Value {
 
 fn answer(key: &str, as_of: f64, rows: &[&str]) -> Value {
     json!({
-        "view": {"version": 7, "usage": {"trend": {"paths": {"totalLine": "M0 0L1 1"}}}, "rows": rows},
+        "view": {
+            "version": 7, "state": {"prov": "all"}, "rows": rows,
+            "usage": {"trend": {"paths": {"totalLine": "M0 0L1 1"}}, "picker": {"label": "All providers"}},
+        },
         "head": {"title": "Usage"},
         "facts": {"key": key, "updatedAt": "2026-05-28T20:00:00Z", "asOf": as_of, "readAt": as_of, "rangeFrom": as_of - 7.0 * 86_400_000.0, "activity": {"totals": {}}},
     })
@@ -675,7 +694,12 @@ fn the_tick_rewords_the_read_age_and_sends_nothing() {
     assert_eq!(w.last("analytics-head").unwrap()["read"], "15s ago");
     w.run(3.0 * HEAD_EVERY_MS);
     assert_eq!(w.last("analytics-head").unwrap()["read"], "1m ago");
-    assert_eq!(w.requests.borrow().len(), sent, "the tick sends nothing");
+    assert_eq!(w.asked(), [false, true]);
+    assert_eq!(
+        w.requests.borrow().len(),
+        sent + 1,
+        "the tick sends nothing beside the one quiet read"
+    );
     c.stop();
 }
 
@@ -857,7 +881,7 @@ fn polls_while_the_server_is_still_reading() {
     w.run(2_000.0);
     let n = w.count("/api/views/analytics");
     w.run(20_000.0);
-    assert_eq!(w.count("/api/views/analytics"), n, "settled: no poll");
+    assert_eq!(w.asked()[n..], [true], "settled: the quiet read, no poll");
     c.stop();
 }
 
@@ -1094,4 +1118,778 @@ fn a_reading_change_alone_redraws_the_held_answer_on_return() {
     w.settle();
     assert_eq!(return_after(&w, &c, zai("pro", 45.0)), 0);
     c.stop();
+}
+
+#[test]
+fn optional_geometry_never_evicts_a_saveable_ordinary_range() {
+    let (w, c) = make();
+    let mut previous = answer("30d", T0, &["codex:a"]);
+    previous["view"]["spatial"] = json!({"version": 1, "exhibits": [], "snapshot": "yesterday"});
+    w.storage.borrow_mut().insert(
+        ANALYTICS_SAVED_KEY.into(),
+        json!({"v": 2, "platform": "mac", "views": {"30d": previous}}).to_string(),
+    );
+    let mut current = answer("7d", T0, &["codex:a"]);
+    current["view"]["spatial"] = json!({
+        "version": 1, "snapshot": "now",
+        "exhibits": [{"label": "x".repeat(SAVED_MAX_CHARS)}]
+    });
+    c.0.st.borrow_mut().answer = Some(current);
+    c.save(true);
+    let record: Value = serde_json::from_str(&w.load_kept()).unwrap();
+    for key in ["7d", "30d"] {
+        assert!(valid_kept(&record["views"][key]));
+        assert!(record["views"][key]["view"].get("spatial").is_none());
+    }
+    assert!(c.0.st.borrow().answer.as_ref().unwrap()["view"]["spatial"].is_object());
+}
+
+#[test]
+fn restoring_optional_exhibits_never_decides_whether_the_page_can_load() {
+    for (spatial, accepted) in [
+        (json!(null), false),
+        (json!("bad"), false),
+        (
+            json!({"version": 9, "snapshot": "b", "exhibits": []}),
+            false,
+        ),
+        (json!({"version": 1, "snapshot": "a", "exhibits": []}), true),
+    ] {
+        let (w, c) = make();
+        let mut kept = answer("7d", T0, &["codex:a"]);
+        kept["view"]["spatial"] = spatial.clone();
+        kept["view"]["agenda"] = json!({"empty":false, "a":[
+            {"kind":"day","i":0,"day":"Today"},
+            {"kind":"line","i":1,"what":"API credits expires","now":[{"text":"$42.00"}]},
+            {"kind":"line","i":2,"what":"API credits expires","window":"balance","now":[{"text":"$9.00"}]}
+        ], "b":[]});
+        w.storage.borrow_mut().insert(
+            ANALYTICS_SAVED_KEY.into(),
+            json!({"v": 2, "platform": "mac", "views": {"7d": kept}}).to_string(),
+        );
+        assert!(c.restore());
+        let st = c.0.st.borrow();
+        let view = &st.answer.as_ref().unwrap()["view"];
+        assert_eq!(view["version"], 7);
+        assert_eq!(view.get("spatial"), accepted.then_some(&spatial));
+        let rows = view["agenda"]["a"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1]["window"], "balance");
+        assert_eq!(rows[1]["i"], 1);
+    }
+}
+
+#[test]
+fn a_save_keeps_the_current_scene_when_trimming_the_older_one_is_enough() {
+    for field in ["spatial", "ordinary"] {
+        let (w, c) = make();
+        let mut previous = answer("30d", T0, &["codex:a"]);
+        previous["view"][field] = json!({
+            "version": 1, "snapshot": "a".repeat(64), "exhibits": ["x".repeat(SAVED_MAX_CHARS)]
+        });
+        w.storage.borrow_mut().insert(
+            ANALYTICS_SAVED_KEY.into(),
+            json!({"v": 2, "platform": "mac", "views": {"30d": previous}}).to_string(),
+        );
+        let mut current = answer("7d", T0, &["codex:a"]);
+        let scene = json!({"version": 1, "snapshot": "f".repeat(64), "exhibits": []});
+        current["view"]["spatial"] = scene.clone();
+        c.0.st.borrow_mut().answer = Some(current);
+        c.save(true);
+        let record: Value = serde_json::from_str(&w.load_kept()).unwrap();
+        assert_eq!(record["views"]["7d"]["view"]["spatial"], scene);
+        assert_eq!(record["views"].get("30d").is_some(), field == "spatial");
+        if field == "spatial" {
+            assert!(record["views"]["30d"]["view"].get("spatial").is_none());
+            assert_eq!(record["views"]["30d"]["view"]["version"], 7);
+        }
+    }
+}
+
+const VIEW: &str = "/api/views/analytics";
+
+fn scene_answer(key: &str, as_of: f64, snapshot: &str) -> Value {
+    let mut answer = answer(key, as_of, &["codex:a"]);
+    answer["view"]["spatial"] = json!({"version": 1, "snapshot": snapshot, "exhibits": []});
+    answer
+}
+
+fn for_codex(mut answer: Value) -> Value {
+    answer["view"]["state"]["prov"] = json!("codex");
+    answer["view"]["usage"]["picker"]["label"] = json!("Codex");
+    answer
+}
+
+impl World {
+    fn note(&self) -> Value {
+        self.last("analytics-fresh").unwrap()["note"].clone()
+    }
+    fn kept_scene(&self) -> Value {
+        let kept: Value = serde_json::from_str(&self.load_kept()).unwrap();
+        let entry = &kept["views"]["7d"];
+        scene_copy(entry).unwrap_or_default()["view"]["spatial"]["snapshot"].clone()
+    }
+    fn asked(&self) -> Vec<bool> {
+        self.requests
+            .borrow()
+            .iter()
+            .filter(|r| r.path.starts_with(VIEW))
+            .map(|r| r.scene)
+            .collect()
+    }
+    fn snapshot(&self) -> Value {
+        self.last("analytics").unwrap()["spatial"]["snapshot"].clone()
+    }
+    fn drawn(&self) -> Option<Value> {
+        self.last("analytics-scene")
+    }
+    fn offline(&self) {
+        self.routes.borrow_mut().clear();
+        for path in ["/api/accounts/dashboard", "/api/accounts/preferences", VIEW] {
+            self.refusals.borrow_mut().push(path.into());
+        }
+    }
+}
+
+fn on_the_page() -> (Rc<World>, Analytics) {
+    let (w, c) = make();
+    c.show();
+    w.settle();
+    w.routes.borrow_mut().retain(|(path, _)| path != VIEW);
+    assert_eq!(
+        w.asked(),
+        [false],
+        "the page alone asks for no scene numbers"
+    );
+    (w, c)
+}
+
+#[test]
+fn only_an_open_scene_asks_for_its_numbers() {
+    let (w, c) = on_the_page();
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.asked(), [false, true], "the tap asks at once");
+    assert_eq!(w.drawn(), Some(json!(false)), "and waits for the answer");
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", T0, "tap")));
+    assert_eq!(w.snapshot(), "tap");
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert!(c.act("analytics-split", "true", None));
+    w.settle();
+    w.answer_nth(VIEW, 2, ok(scene_answer("7d", T0, "filter")));
+    assert_eq!(w.snapshot(), "filter", "a filter keeps the scene's numbers");
+    w.run(60_000.0);
+    w.answer_nth(VIEW, 3, ok(scene_answer("7d", T0 + 60_000.0, "interval")));
+    assert_eq!(w.snapshot(), "interval", "so does the next refresh");
+    c.scene(false);
+    w.run(60_000.0);
+    w.answer_nth(VIEW, 4, ok(answer("7d", T0 + 120_000.0, &["codex:a"])));
+    assert_eq!(w.asked(), [false, true, true, true, false]);
+    assert_eq!(w.snapshot(), Value::Null, "a closed scene asks for nothing");
+    c.stop();
+}
+
+#[test]
+fn a_scene_opened_again_before_the_next_refresh_draws_at_once() {
+    let (w, c) = on_the_page();
+    c.scene(true);
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", T0, "tap")));
+    c.scene(false);
+    assert_eq!(w.drawn(), Some(json!(false)));
+    c.scene(true);
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.asked().len(), 2);
+    c.stop();
+}
+
+#[test]
+fn a_scene_opened_during_a_refresh_neither_cancels_it_nor_loses_its_numbers() {
+    let (w, c) = on_the_page();
+    let done = Rc::new(Cell::new(false));
+    let told = done.clone();
+    c.act(
+        "analytics-refresh",
+        "",
+        Some(Box::new(move || told.set(true))),
+    );
+    w.settle();
+    assert_eq!(w.asked(), [false, false], "the refresh is out");
+    c.scene(true);
+    w.settle();
+    w.answer_nth(VIEW, 2, ok(scene_answer("7d", T0, "tap")));
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(
+        w.snapshot(),
+        "tap",
+        "the scene does not wait for the refresh"
+    );
+    assert!(!done.get());
+    w.answer_nth(VIEW, 1, ok(answer("7d", T0 + 1_000.0, &["codex:a"])));
+    assert_eq!(
+        w.snapshot(),
+        "tap",
+        "an answer without numbers is not drawn"
+    );
+    assert_eq!(w.asked(), [false, false, true, true]);
+    w.answer_nth(VIEW, 3, ok(scene_answer("7d", T0 + 1_000.0, "refreshed")));
+    assert_eq!(w.snapshot(), "refreshed");
+    assert!(done.get());
+    c.stop();
+}
+
+#[test]
+fn a_server_without_scene_numbers_is_asked_once_per_read_and_still_answers() {
+    let (w, c) = on_the_page();
+    c.scene(true);
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(answer("7d", T0, &["older"])));
+    w.settle();
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["older"]));
+    assert_eq!(w.asked(), [false, true]);
+    c.stop();
+}
+
+#[test]
+fn a_filter_changed_while_the_scene_waits_is_the_one_it_opens_with() {
+    let (w, c) = on_the_page();
+    c.scene(true);
+    w.settle();
+    assert!(c.act("analytics-split", "true", None));
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", T0, "before the filter")));
+    assert_eq!(w.drawn(), Some(json!(false)));
+    w.answer_nth(VIEW, 2, ok(scene_answer("7d", T0, "after the filter")));
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.snapshot(), "after the filter");
+    assert_eq!(w.asked(), [false, true, true], "one read for each choice");
+    c.stop();
+}
+
+#[test]
+fn a_scene_opened_again_shows_and_keeps_the_newest_opening() {
+    for order in [["older", "newer"], ["newer", "older"]] {
+        let (w, c) = on_the_page();
+        c.scene(true);
+        w.settle();
+        c.scene(false);
+        c.act("analytics-refresh", "", None);
+        w.settle();
+        c.scene(true);
+        w.settle();
+        assert_eq!(w.asked(), [false, true, false, true]);
+        for name in order {
+            let n = if name == "older" { 1 } else { 3 };
+            w.answer_nth(VIEW, n, ok(scene_answer("7d", T0 + n as f64, name)));
+        }
+        assert_eq!(w.snapshot(), "newer", "{order:?}");
+        w.run(SAVE_EVERY_MS);
+        assert_eq!(w.kept_scene(), "newer", "{order:?}");
+        w.answer_nth(VIEW, 2, ok(answer("7d", T0 + 2.0, &["pressed"])));
+        assert_eq!(w.snapshot(), "newer", "{order:?}");
+        w.answer_nth(VIEW, 4, ok(scene_answer("7d", T0 + 4.0, "pressed")));
+        assert_eq!(w.snapshot(), "pressed", "the pressed refresh still counts");
+        c.stop();
+    }
+}
+
+#[test]
+fn a_pressed_refresh_that_a_filter_overtook_still_brings_its_readings() {
+    let (w, c) = on_the_page();
+    c.act("analytics-refresh", "", None);
+    w.settle();
+    assert!(c.act("analytics-split", "true", None));
+    w.settle();
+    w.answer_nth(VIEW, 2, ok(answer("7d", T0, &["filter"])));
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["filter"]));
+    w.answer_nth(VIEW, 1, ok(answer("7d", T0, &["before the filter"])));
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["filter"]));
+    w.answer_nth(VIEW, 3, ok(answer("7d", T0, &["pressed"])));
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["pressed"]));
+    assert_eq!(w.asked(), [false; 4]);
+    c.stop();
+}
+
+#[test]
+fn a_range_chosen_back_while_another_is_read_stays() {
+    for back in [true, false] {
+        let (w, c) = on_the_page();
+        c.act("analytics-range", "30d", None);
+        w.settle();
+        if back {
+            c.act("analytics-range", "7d", None);
+            w.settle();
+        }
+        w.answer_nth(VIEW, 1, ok(answer("30d", T0, &["month"])));
+        if back {
+            w.answer_nth(VIEW, 2, ok(answer("7d", T0, &["week"])));
+        }
+        let rows = if back { "week" } else { "month" };
+        assert_eq!(w.last("analytics").unwrap()["rows"], json!([rows]));
+        assert_eq!(w.asked().len(), if back { 3 } else { 2 });
+        c.stop();
+    }
+}
+
+#[test]
+fn a_scene_opened_while_the_page_still_reads_its_accounts_shares_that_read() {
+    let (w, c) = seeded();
+    c.show();
+    w.settle();
+    c.scene(true);
+    c.scene(false);
+    c.scene(true);
+    w.settle();
+    w.answer_nth("/api/accounts/dashboard", 0, ok(dashboard(&["codex:a"])));
+    w.answer_nth("/api/accounts/preferences", 0, ok(json!({})));
+    assert_eq!(w.count("/api/accounts/dashboard"), 1);
+    assert_eq!(w.asked(), [true]);
+    w.answer_nth(VIEW, 0, ok(scene_answer("7d", w.now.get(), "shared")));
+    assert_eq!(w.snapshot(), "shared");
+    c.stop();
+}
+
+#[test]
+fn a_poll_leaves_an_opening_that_is_still_out_its_answer() {
+    let (w, c) = make();
+    let mut busy = answer("7d", T0, &["codex:a"]);
+    busy["facts"]["activity"] = json!({"status": "loading"});
+    w.route(VIEW, ok(busy));
+    c.show();
+    w.settle();
+    w.routes.borrow_mut().retain(|(path, _)| path != VIEW);
+    c.scene(true);
+    w.run(4_000.0);
+    assert_eq!(w.asked(), [false, true]);
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "slow")));
+    assert_eq!(w.snapshot(), "slow");
+    c.stop();
+}
+
+fn saved_scene_then_a_plain_answer() -> (Rc<World>, Analytics) {
+    let (w, c) = on_the_page();
+    c.scene(true);
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", T0, "kept")));
+    c.scene(false);
+    w.run(60_000.0);
+    w.answer_nth(VIEW, 2, ok(answer("7d", T0 + 60_000.0, &["later"])));
+    w.run(SAVE_EVERY_MS);
+    let kept: Value = serde_json::from_str(&w.load_kept()).unwrap();
+    assert_eq!(kept["views"]["7d"]["view"]["rows"], json!(["later"]));
+    assert!(kept["views"]["7d"]["view"].get("spatial").is_none());
+    (w, c)
+}
+
+#[test]
+fn a_scene_opened_offline_draws_its_last_numbers_and_gives_the_page_back() {
+    let (w, c) = saved_scene_then_a_plain_answer();
+    w.offline();
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.snapshot(), "kept");
+    let fresh = w.last("analytics-fresh").unwrap();
+    assert_eq!(fresh["stale"], true, "{fresh}");
+    assert!(
+        fresh["note"].as_str().unwrap().contains("1m ago"),
+        "{fresh}"
+    );
+    c.scene(false);
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["later"]));
+    c.stop();
+}
+
+#[test]
+fn a_scene_drawn_from_another_selection_says_which_one_it_is() {
+    for (offline, page, note) in [
+        (
+            true,
+            "codex",
+            "Offline · data for All providers from 1m ago",
+        ),
+        (
+            false,
+            "codex",
+            "Updating · data for All providers from 1m ago",
+        ),
+        (true, "all", "Offline · data from 1m ago"),
+        (false, "all", "Updating · data from 1m ago"),
+    ] {
+        let (w, c) = saved_scene_then_a_plain_answer();
+        w.saves_data.set(true);
+        let on_page = |rows: &str| {
+            let plain = answer("7d", w.now.get(), &[rows]);
+            if page == "codex" {
+                for_codex(plain)
+            } else {
+                plain
+            }
+        };
+        c.act("analytics-provider", page, None);
+        c.act("analytics-split", "true", None);
+        w.settle();
+        w.answer_nth(VIEW, w.asked().len() - 1, ok(on_page("page")));
+        assert_eq!(w.note(), "", "{page}");
+        if offline {
+            w.offline();
+        }
+        c.scene(true);
+        w.run(SCENE_WAIT_MS);
+        assert_eq!(w.drawn(), Some(json!(true)));
+        assert_eq!(w.snapshot(), "kept", "the saved charts stay");
+        assert_eq!(w.note(), note);
+        if !offline {
+            let mut own = on_page("scene");
+            own["view"]["spatial"] = json!({"version": 1, "snapshot": "own", "exhibits": []});
+            w.answer_nth(VIEW, w.asked().len() - 1, ok(own));
+            assert_eq!(w.snapshot(), "own");
+            assert_eq!(w.note(), "");
+        }
+        c.scene(false);
+        let rows = if offline { "page" } else { "scene" };
+        assert_eq!(w.last("analytics").unwrap()["rows"], json!([rows]));
+        assert!(!w.note().as_str().unwrap().contains("All providers"));
+        c.stop();
+    }
+}
+
+#[test]
+fn a_page_loaded_offline_draws_the_saved_scene_without_waiting_for_the_network() {
+    let (w, c) = saved_scene_then_a_plain_answer();
+    c.stop();
+    let world = Rc::new(World::default());
+    world.now.set(w.now.get());
+    *world.storage.borrow_mut() = w.storage.borrow().clone();
+    let c = Analytics::new(Box::new(TestHost(world.clone())), "mac");
+    c.show();
+    world.settle();
+    assert_eq!(world.last("analytics").unwrap()["rows"], json!(["later"]));
+    c.scene(true);
+    assert_eq!(world.drawn(), Some(json!(true)));
+    assert_eq!(world.snapshot(), "kept");
+    c.scene(false);
+    assert_eq!(world.last("analytics").unwrap()["rows"], json!(["later"]));
+    c.stop();
+}
+
+#[test]
+fn a_silent_network_does_not_keep_a_scene_waiting() {
+    let (w, c) = saved_scene_then_a_plain_answer();
+    c.scene(true);
+    w.run(SCENE_WAIT_MS - 1.0);
+    assert_eq!(w.drawn(), Some(json!(false)));
+    w.run(1.0);
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.snapshot(), "kept");
+    assert_eq!(w.asked(), [false, true, false, true]);
+    w.answer_nth(VIEW, 3, ok(scene_answer("7d", w.now.get(), "late")));
+    assert_eq!(w.snapshot(), "late", "a late answer is still drawn");
+    c.scene(false);
+    assert_eq!(w.snapshot(), "late", "and stays until the next refresh");
+    c.stop();
+}
+
+fn reopened_offline(before: &World) -> (Rc<World>, Analytics) {
+    let world = Rc::new(World::default());
+    world.now.set(before.now.get());
+    *world.storage.borrow_mut() = before.storage.borrow().clone();
+    let controller = Analytics::new(Box::new(TestHost(world.clone())), "mac");
+    world.offline();
+    controller.show();
+    world.settle();
+    (world, controller)
+}
+
+#[test]
+fn a_page_that_never_opened_a_scene_still_draws_its_charts_offline() {
+    let (w, c) = on_the_page();
+    w.run(SCENE_QUIET_MS - 1.0);
+    assert_eq!(w.asked(), [false], "nothing beside the page's own read");
+    w.run(1.0);
+    assert_eq!(w.asked(), [false, true], "one read once the page is quiet");
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "quiet")));
+    c.stop();
+    let (w, c) = reopened_offline(&w);
+    c.scene(true);
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.snapshot(), "quiet");
+    c.stop();
+}
+
+#[test]
+fn a_first_scene_opened_during_the_quiet_read_takes_its_answer() {
+    let (w, c) = on_the_page();
+    w.run(SCENE_QUIET_MS);
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.drawn(), Some(json!(false)));
+    assert_eq!(w.asked(), [false, true], "the read already out serves it");
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "quiet")));
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.snapshot(), "quiet");
+    w.run(SAVE_EVERY_MS);
+    assert_eq!(w.kept_scene(), "quiet");
+    c.scene(false);
+    c.scene(true);
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.asked(), [false, true]);
+    c.stop();
+}
+
+#[test]
+fn a_failed_quiet_read_says_nothing() {
+    let (w, c) = on_the_page();
+    w.run(SCENE_QUIET_MS);
+    let refused = Reply {
+        status: 500,
+        text: json!({"error": "Busy."}).to_string(),
+        retry_after: None,
+    };
+    w.answer_nth(VIEW, 1, refused);
+    assert_eq!(w.last("analytics-fresh").unwrap()["shown"], false);
+    assert_eq!(
+        w.last("analytics-loading"),
+        Some(json!({"loading": false, "error": ""}))
+    );
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["codex:a"]));
+    c.stop();
+}
+
+#[test]
+fn the_data_saver_stops_the_quiet_read_and_no_opening() {
+    let (w, c) = on_the_page();
+    w.saves_data.set(true);
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false]);
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.asked(), [false, true]);
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "tap")));
+    assert_eq!(w.drawn(), Some(json!(true)));
+    c.stop();
+}
+
+#[test]
+fn a_later_visit_reads_for_offline_only_what_it_does_not_keep() {
+    for (away, page, read_again) in [
+        (1_000.0, "all", false),
+        (SCENE_RECENT_MS / 2.0, "all", false),
+        (SCENE_RECENT_MS + 1_000.0, "all", true),
+        (1_000.0, "codex", true),
+    ] {
+        let (w, c) = on_the_page();
+        w.run(SCENE_QUIET_MS);
+        w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "first visit")));
+        c.stop();
+        let (later, c) = make();
+        later.now.set(w.now.get() + away);
+        *later.storage.borrow_mut() = w.storage.borrow().clone();
+        let plain = answer("7d", later.now.get(), &["later visit"]);
+        let plain = if page == "codex" {
+            for_codex(plain)
+        } else {
+            plain
+        };
+        later.route(VIEW, ok(plain));
+        c.show();
+        c.act("analytics-provider", page, None);
+        later.settle();
+        let page_reads = later.asked().len();
+        later.run(SCENE_QUIET_MS);
+        assert_eq!(
+            later.asked()[page_reads..],
+            [true][..usize::from(read_again)],
+            "{away} {page}"
+        );
+        later.run(SAVE_EVERY_MS);
+        assert_eq!(later.kept_scene(), "first visit", "{away} {page}");
+        c.stop();
+    }
+}
+
+#[test]
+fn the_quiet_read_is_made_once_per_range_while_its_numbers_are_kept() {
+    let (w, c) = on_the_page();
+    let quiet_reads = |range: &str, expected: usize| {
+        let before = w.asked().iter().filter(|scene| **scene).count();
+        for _ in 0..2 {
+            w.run(SCENE_QUIET_MS);
+            let at = w.asked().len() - 1;
+            if w.asked()[at] {
+                w.answer_nth(VIEW, at, ok(scene_answer(range, w.now.get(), range)));
+            }
+            c.act("analytics-refresh", "", None);
+            w.settle();
+            w.answer_nth(VIEW, at + 1, ok(answer(range, w.now.get(), &[])));
+        }
+        let after = w.asked().iter().filter(|scene| **scene).count();
+        assert_eq!(after - before, expected, "{range}");
+    };
+    let choose = |range: &str| {
+        c.act("analytics-range", range, None);
+        w.settle();
+        let at = w.asked().len() - 1;
+        w.answer_nth(VIEW, at, ok(answer(range, w.now.get(), &[])));
+    };
+    quiet_reads("7d", 1);
+    choose("30d");
+    quiet_reads("30d", 1);
+    choose("7d");
+    quiet_reads("7d", 0);
+    choose("24h");
+    quiet_reads("24h", 1);
+    choose("30d");
+    quiet_reads("30d", 1);
+    c.stop();
+}
+
+#[test]
+fn the_quiet_read_leaves_a_hidden_page_an_open_scene_and_a_running_read_alone() {
+    let (w, c) = on_the_page();
+    w.hidden.set(true);
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false], "hidden");
+    w.hidden.set(false);
+
+    c.act("analytics-refresh", "", None);
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(answer("7d", w.now.get(), &["codex:a"])));
+    w.run(SCENE_QUIET_MS - 1.0);
+    assert!(c.act("analytics-split", "true", None));
+    w.run(1.0);
+    assert_eq!(w.asked(), [false, false, false], "another read is out");
+    w.answer_nth(VIEW, 2, ok(answer("7d", w.now.get(), &["codex:a"])));
+
+    c.scene(true);
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false, false, false, true], "a scene is open");
+    c.stop();
+}
+
+#[test]
+fn a_quiet_read_that_a_newer_read_overtook_is_made_again() {
+    let (w, c) = on_the_page();
+    w.run(SCENE_QUIET_MS);
+    assert!(c.act("analytics-split", "true", None));
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "before")));
+    assert_eq!(w.snapshot(), Value::Null, "the older filter is not drawn");
+    c.save(true);
+    assert_eq!(w.kept_scene(), Value::Null, "nor kept");
+    w.answer_nth(VIEW, 2, ok(answer("7d", w.now.get(), &["codex:a"])));
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false, true, false, true]);
+    c.stop();
+}
+
+#[test]
+fn a_range_whose_numbers_gave_way_to_another_is_read_again_on_return() {
+    for (chars, read_again) in [(10, false), (SAVED_MAX_CHARS * 2 / 3, true)] {
+        let (w, c) = on_the_page();
+        let quiet_read = |range: &str| {
+            w.run(SCENE_QUIET_MS);
+            let mut full = scene_answer(range, w.now.get(), range);
+            full["view"]["spatial"]["exhibits"] = json!(["x".repeat(chars)]);
+            w.answer_nth(VIEW, w.asked().len() - 1, ok(full));
+        };
+        let choose = |range: &str| {
+            c.act("analytics-range", range, None);
+            w.settle();
+            let plain = answer(range, w.now.get(), &[]);
+            w.answer_nth(VIEW, w.asked().len() - 1, ok(plain));
+        };
+        quiet_read("7d");
+        choose("30d");
+        quiet_read("30d");
+        choose("7d");
+        w.run(SCENE_QUIET_MS);
+        assert_eq!(w.asked()[..5], [false, true, false, true, false]);
+        assert_eq!(w.asked().get(5), read_again.then_some(&true), "{chars}");
+        c.stop();
+    }
+}
+
+#[test]
+fn a_server_without_scene_numbers_gets_one_quiet_read() {
+    let (w, c) = on_the_page();
+    w.route(VIEW, ok(answer("7d", T0, &["codex:a"])));
+    w.run(SCENE_QUIET_MS);
+    c.act("analytics-refresh", "", None);
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false, true, false]);
+    c.stop();
+}
+
+#[test]
+fn a_scene_never_opened_before_shows_the_text_view_offline() {
+    let (w, c) = on_the_page();
+    w.offline();
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["codex:a"]));
+    c.stop();
+}
+
+#[test]
+fn a_scene_replaced_before_its_save_is_still_kept_for_offline() {
+    let (w, c) = on_the_page();
+    c.scene(true);
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", T0, "kept")));
+    c.scene(false);
+    c.act("analytics-refresh", "", None);
+    w.settle();
+    w.answer_nth(VIEW, 2, ok(answer("7d", T0, &["later"])));
+    w.offline();
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.snapshot(), "kept");
+    c.stop();
+}
+
+#[test]
+fn a_scene_left_for_another_range_before_its_save_is_still_kept_for_offline() {
+    let (w, c) = on_the_page();
+    c.scene(true);
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", T0, "kept")));
+    c.act("analytics-range", "90d", None);
+    w.settle();
+    w.answer_nth(VIEW, 2, ok(scene_answer("90d", T0, "longer")));
+    assert_eq!(w.snapshot(), "longer");
+    c.scene(false);
+    c.act("analytics-range", "7d", None);
+    w.settle();
+    w.answer_nth(VIEW, 3, ok(answer("7d", T0, &["later"])));
+    w.offline();
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.snapshot(), "kept");
+    c.stop();
+}
+
+#[test]
+fn a_kept_scene_gives_way_before_an_ordinary_range_does() {
+    for (scene_chars, kept) in [(10, true), (SAVED_MAX_CHARS, false)] {
+        let (w, c) = make();
+        let mut old = scene_answer("7d", T0, "old");
+        old["view"]["spatial"]["exhibits"] = json!(["x".repeat(scene_chars)]);
+        w.storage.borrow_mut().insert(
+            ANALYTICS_SAVED_KEY.into(),
+            json!({"v": 2, "platform": "mac", "views": {
+                "7d": old, "30d": answer("30d", T0, &["month"])
+            }})
+            .to_string(),
+        );
+        c.0.st.borrow_mut().answer = Some(answer("7d", T0, &["now"]));
+        c.save(true);
+        let record: Value = serde_json::from_str(&w.load_kept()).unwrap();
+        assert_eq!(record["views"]["7d"]["view"]["rows"], json!(["now"]));
+        assert_eq!(record["views"]["30d"]["view"]["rows"], json!(["month"]));
+        let copy = &record["views"]["7d"][SCENE_COPY]["view"]["spatial"]["snapshot"];
+        assert_eq!(copy == "old", kept, "{scene_chars}");
+    }
 }

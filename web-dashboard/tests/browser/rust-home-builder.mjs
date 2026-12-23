@@ -13,6 +13,8 @@ export function analyticsRequestContext(request) {
 	return decodeURIComponent(request.headers()['x-aac-analytics-context'] ?? '');
 }
 
+export const analyticsSceneAsked = (headers) => headers['x-aac-analytics-scene'] === '1';
+
 const SOCKET_PATH_LIMIT = 100;
 const SOCKET_TAIL = path.join('aacr-XXXXXX', 'run', `aac-http-${'f'.repeat(24)}`, 'http.sock');
 const SOCKET_ROOTS = [os.tmpdir(), '/tmp'];
@@ -84,10 +86,10 @@ export async function startRustBuilder(binary, _repo) {
 		stats.refused++;
 		return null;
 	};
-	const analytics = async (payload, context) => {
+	const analytics = async (payload, context, scene = false) => {
 		const answer = await call('/api/views/analytics', {
 			headers: { 'content-type': 'application/json' },
-			body: JSON.stringify({ payload, context }),
+			body: JSON.stringify({ payload, context, ...(scene && { scene }) }),
 		});
 		if (answer.status === 200 && answer.json && answer.json.view && answer.json.view.version === 7) {
 			stats.views++;

@@ -12,6 +12,7 @@ git clone --quiet --shared --no-checkout "$root" "$scratch/checkout"
 git -C "$scratch/checkout" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
 cp -a "$root/dist" "$scratch/checkout/dist"
 cd "$scratch/checkout"
+bun install --frozen-lockfile --ignore-scripts
 test ! -e web-dashboard/public/sw-runtime.js
 
 case "${CARGO_TARGET_DIR:-target}" in

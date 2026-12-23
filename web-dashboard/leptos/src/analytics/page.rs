@@ -6,6 +6,9 @@ pub const DEFAULT_INTERVAL_SECONDS: u32 = 60;
 pub const SIDE_SETTLE_MS: f64 = 250.0;
 pub const LAYOUT_SETTLE_MS: f64 = 150.0;
 pub const SAVE_EVERY_MS: f64 = 30_000.0;
+pub const SCENE_WAIT_MS: f64 = 2_000.0;
+pub const SCENE_QUIET_MS: f64 = 5_000.0;
+pub const SCENE_RECENT_MS: f64 = 24.0 * 3_600_000.0;
 pub const SAVED_MAX_AGE_MS: f64 = 7.0 * 24.0 * 3_600_000.0;
 pub const SAVED_MAX_CHARS: usize = 2_500_000;
 pub const ANALYTICS_VIEW_VERSION: u64 = 7;
@@ -672,6 +675,7 @@ pub fn remote_names(list: &Value) -> Vec<String> {
 pub struct FreshInputs<'a> {
     pub answer: &'a Value,
     pub now: f64,
+    pub other_selection: Option<&'a str>,
     pub restored: bool,
     pub fetching: bool,
     pub range_read: bool,
@@ -762,11 +766,15 @@ pub fn fresh(input: &FreshInputs<'_>) -> Value {
     } else {
         String::new()
     };
-    let from = format!("data from {ago}");
+    let selection = input
+        .other_selection
+        .map(|label| format!("for {label} "))
+        .unwrap_or_default();
+    let from = format!("data {selection}from {ago}");
     let shown_from = if ahead || as_of.is_none() {
-        "from an earlier read".to_string()
+        format!("{selection}from an earlier read")
     } else {
-        format!("from {ago}")
+        format!("{selection}from {ago}")
     };
     let (note, tip) = if let Some(failure) = failure {
         (
@@ -808,7 +816,7 @@ pub fn fresh(input: &FreshInputs<'_>) -> Value {
         )
     } else if stale {
         (
-            format!("Data from {ago} · not updated"),
+            format!("Data {selection}from {ago} · not updated"),
             format!("The numbers shown are {shown_from} and are not being updated."),
         )
     } else {
@@ -1055,6 +1063,7 @@ mod tests {
             FreshInputs {
                 answer,
                 now: NOW,
+                other_selection: None,
                 restored: false,
                 fetching: false,
                 range_read: false,
@@ -1103,6 +1112,39 @@ mod tests {
             ..input(&kept)
         });
         assert_eq!(s["note"], "Offline · data from 2m ago");
+        for (online, restored, fetching, note, tip) in [
+            (
+                false,
+                true,
+                false,
+                "Offline · data for All providers from 2m ago",
+                "The dashboard did not answer. The numbers shown are for All providers from 2m ago.",
+            ),
+            (
+                true,
+                true,
+                true,
+                "Updating · data for All providers from 2m ago",
+                "Updating. The numbers shown are for All providers from 2m ago; newer ones are on their way.",
+            ),
+            (
+                true,
+                true,
+                false,
+                "Data for All providers from 2m ago · not updated",
+                "The numbers shown are for All providers from 2m ago and are not being updated.",
+            ),
+        ] {
+            let s = fresh(&FreshInputs {
+                other_selection: Some("All providers"),
+                online,
+                restored,
+                fetching,
+                ..input(&kept)
+            });
+            assert_eq!(s["note"], note);
+            assert_eq!(s["tip"], tip);
+        }
         let ahead = base(json!({"asOf": NOW + 600_000.0, "stale": true, "refreshing": false}));
         let s = fresh(&input(&ahead));
         assert_eq!(s["note"], "Data from an earlier read · not updated");

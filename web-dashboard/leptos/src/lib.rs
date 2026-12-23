@@ -16,6 +16,7 @@ mod drafts;
 pub mod fmt;
 mod frame;
 mod hints;
+mod hologram;
 mod home;
 pub mod host_labels;
 pub mod intl;

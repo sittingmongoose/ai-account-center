@@ -204,7 +204,7 @@ export default (ctx) => {
 			detailsView(_t, input) {
 				return builder ? builder.details(input) : Promise.resolve(null);
 			},
-			rustAnalytics(_t, payload, context) { return builder ? builder.analytics(payload, context) : Promise.resolve(null); },
+			rustAnalytics(_t, payload, context, scene) { return builder ? builder.analytics(payload, context, scene) : Promise.resolve(null); },
 			rustAnalyticsStats() { return builder ? structuredClone(builder.stats) : null; },
 			async noResets(t) {
 				const answer = { status: 'unavailable', reason: 'Fixture: no reset backend.', grants: [], history: [] };

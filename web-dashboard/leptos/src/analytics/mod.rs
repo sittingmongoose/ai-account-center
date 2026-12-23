@@ -186,6 +186,7 @@ pub fn AnalyticsPage() -> impl IntoView {
     });
     view! {
         <TipLayer>
+            <crate::hologram::Stage page=crate::Page::Analytics/>
             <div class="page ax-page" class:ax-stale=move || stale.get() aria-busy=move || ax.load.with(|l| l.loading).to_string()>
                 <head::Header/>
                 <FreshStrip/>

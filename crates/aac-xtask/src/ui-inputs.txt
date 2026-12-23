@@ -8,6 +8,10 @@ web-dashboard/leptos/fonts
 web-dashboard/leptos/src
 web-dashboard/leptos/style
 web-dashboard/public/computers.json
+web-dashboard/hologram
+scripts/bundle-hologram.mjs
+package.json
+bun.lock
 
 Cargo.toml
 Cargo.lock

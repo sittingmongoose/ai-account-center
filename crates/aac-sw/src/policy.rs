@@ -15,8 +15,15 @@ pub const START_URL_PATHNAME: &str = "/";
 pub const CACHEABLE_STATUS: u16 = 200;
 /// The cache name prefix for one build; every cache this worker reads or drops starts with it.
 pub const CACHE_NAME_PREFIX: &str = "aac-shell-";
+pub(crate) const SCENE_STORE: &str = "aac-shell-scenes";
 /// The message the frame's Reload posts to a waiting worker (frame.rs `hand_over`).
 pub const ACTIVATE_NOW: &str = "activate-now";
+/// The message a page that cannot start posts with a port (`renewSavedApp` in leptos/index.html): download the whole
+/// copy again, put it in place once all of it is right, and answer whether that worked. Until it has, the server
+/// answers first, every start tries again, and the saved copy only stands in for a server that is out of reach.
+pub const RENEW_COPY: &str = "renew-copy";
+/// The error a scene file raises when the server's bytes do not match the hash in its address.
+pub const WRONG_SCENE: &str = "The server sent another file for this scene.";
 /// The content type of the bare offline page.
 pub const OFFLINE_CONTENT_TYPE: &str = "text/html; charset=utf-8";
 /// The error a build id that is not 12 lowercase hex digits raises.
@@ -60,6 +67,8 @@ pub enum Route {
     NetworkFirst,
     /// The content-addressed runtime under `/pkg/<buildId>/`: immutable, so the cache answers first.
     CacheFirst,
+    /// A scene file of the hologram: the store all releases share first, checked against the hash in its address.
+    Scene,
 }
 
 /// The request facts every routing decision reads.
@@ -106,6 +115,8 @@ pub enum CopyMismatch {
     Runtime,
     /// The page names another stylesheet than the precache list.
     Stylesheet,
+    /// The page is not the one this build published.
+    Page,
 }
 
 impl CopyMismatch {
@@ -116,6 +127,7 @@ impl CopyMismatch {
             Self::Stylesheet => {
                 format!("The new app copy names a different stylesheet: {address}.")
             }
+            Self::Page => format!("The new app copy holds another release's page: {address}."),
         }
     }
 }
@@ -171,11 +183,36 @@ fn is_versioned_pkg(pathname: &str) -> bool {
     })
 }
 
+/// Whether this pathname is a scene file of the hologram, which no install downloads.
+pub fn is_scene_file(pathname: &str) -> bool {
+    is_versioned_pkg(pathname) && (pathname.ends_with(".mjs") || pathname.ends_with(".mp3"))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn scene_files(html: &str) -> impl Iterator<Item = &str> {
+    html.split(['"', '\'']).filter(|text| is_scene_file(text))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+const WINDOW_NOTES: &str = "/window/";
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn window_note(id: &str) -> String {
+    format!("{WINDOW_NOTES}{id}")
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn is_window_note(pathname: &str) -> bool {
+    pathname.starts_with(WINDOW_NOTES)
+}
+
 /// How the worker answers a request: anything cross-origin or not a GET passes through, as do the never-cached
 /// paths whatever the method; the versioned runtime is cache-first and the rest of the shell network-first.
 pub fn route(request: &RequestFacts<'_>) -> Route {
     if request.method != "GET" || !request.same_origin || is_never_cached(request.pathname) {
         Route::Passthrough
+    } else if is_scene_file(request.pathname) {
+        Route::Scene
     } else if is_versioned_pkg(request.pathname) {
         Route::CacheFirst
     } else {
@@ -353,6 +390,9 @@ pub(crate) fn precacheable(
     if !cacheable || redirected {
         return false;
     }
+    if address.ends_with(".mp3") {
+        return content_type.is_some_and(|s| s.trim().eq_ignore_ascii_case("audio/mpeg"));
+    }
     if is_script_address(address) {
         return is_javascript(content_type);
     }
@@ -411,12 +451,20 @@ pub fn stylesheet_in(html: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// The identity the build stamps into a page, `data-aac-page="<12 hex>"`: the hash of the page itself.
+pub fn page_identity(html: &str) -> Option<&str> {
+    let (_, tail) = html.split_once("data-aac-page=\"")?;
+    let (id, _) = tail.split_once('"')?;
+    is_hex12(id).then_some(id)
+}
+
 /// Whether a downloaded page belongs to the copy this worker installs: it names the precache list's runtime and
-/// stylesheet. A worker whose list names neither refuses every page.
+/// stylesheet and carries the identity of this build's page. A worker that lacks one of them refuses every page.
 pub fn page_matches_copy(
     html: &str,
     runtime: Option<&str>,
     stylesheet: Option<&str>,
+    page: Option<&str>,
 ) -> Result<(), CopyMismatch> {
     if runtime.is_none() || runtime_path(html).as_deref() != runtime {
         return Err(CopyMismatch::Runtime);
@@ -424,12 +472,15 @@ pub fn page_matches_copy(
     if stylesheet.is_none() || stylesheet_in(html).as_deref() != stylesheet {
         return Err(CopyMismatch::Stylesheet);
     }
+    if page.is_none() || page_identity(html) != page {
+        return Err(CopyMismatch::Page);
+    }
     Ok(())
 }
 
 /// Whether a cache belongs to this app (only those are read, swept or dropped).
 pub fn is_shell_cache(name: &str) -> bool {
-    name.starts_with(CACHE_NAME_PREFIX)
+    name.starts_with(CACHE_NAME_PREFIX) && name != SCENE_STORE
 }
 
 /// The older builds' caches, in their order: every shell cache but this build's own.
@@ -439,6 +490,18 @@ pub fn older_shell_caches<'a>(names: &'a [String], current: &str) -> Vec<&'a str
         .map(String::as_str)
         .filter(|name| *name != current && is_shell_cache(name))
         .collect()
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn prior_shell_caches<'a>(
+    names: &'a [String],
+    current: &'a str,
+) -> impl Iterator<Item = &'a str> {
+    names
+        .iter()
+        .map(String::as_str)
+        .take_while(move |name| *name != current)
+        .filter(|name| name.strip_prefix(CACHE_NAME_PREFIX).is_some_and(is_hex12))
 }
 
 /// Whether a cached address is a script (`.js` or `.mjs`), where an HTML page never belongs.
@@ -991,6 +1054,72 @@ mod tests {
     }
 
     #[test]
+    fn a_page_names_its_own_scene_files_whatever_they_are_called() {
+        let page = r#"<link href="/pkg/0123456789ab/aac_web.js"><meta content='["/pkg/bbbbbbbbbbbb/score-heat.mp3"]'>
+            new Set(['/pkg/aaaaaaaaaaaa/hologram.mjs', '/pkg/cccccccccccc/later.mjs', '/bridge.mjs'])"#;
+        assert_eq!(
+            scene_files(page).collect::<Vec<_>>(),
+            [
+                "/pkg/bbbbbbbbbbbb/score-heat.mp3",
+                "/pkg/aaaaaaaaaaaa/hologram.mjs",
+                "/pkg/cccccccccccc/later.mjs",
+            ]
+        );
+        assert_eq!(scene_files("legacy '/time-format.mjs'").count(), 0);
+        for scene in [
+            "/pkg/aaaaaaaaaaaa/hologram.mjs",
+            "/pkg/bbbbbbbbbbbb/touch.mp3",
+        ] {
+            assert_eq!(route(&same(scene)), Route::Scene, "{scene}");
+        }
+        for other in [
+            "/pkg/0123456789ab/aac_web.js",
+            "/pkg/0123456789ab/aac_web_bg.wasm",
+            "/pkg/latest/hologram.mjs",
+            "/pkg/AAAAAAAAAAAA/hologram.mjs",
+            "/frame-analytics.mjs",
+            "/touch.mp3",
+        ] {
+            assert_ne!(route(&same(other)), Route::Scene, "{other}");
+        }
+    }
+
+    #[test]
+    fn the_note_of_an_open_window_is_no_scene_file() {
+        let note = window_note("0b7c1d5e-8a52-4f0e-9d64-3c1f2a9b7e10");
+        assert!(is_window_note(&note) && !is_scene_file(&note));
+        assert!(!is_window_note("/pkg/aaaaaaaaaaaa/hologram.mjs"));
+    }
+
+    #[test]
+    fn a_recording_stands_for_itself_only_as_audio() {
+        let song = "/pkg/bbbbbbbbbbbb/score-heat.mp3";
+        for mime in [None, Some("text/html"), Some("text/javascript")] {
+            assert!(!precacheable(song, true, false, mime), "{mime:?}");
+        }
+        assert!(precacheable(song, true, false, Some("audio/mpeg")));
+    }
+
+    #[test]
+    fn the_scene_store_belongs_to_no_release() {
+        let names = [
+            "aac-shell-000000000001",
+            SCENE_STORE,
+            "aac-shell-00000000000a",
+        ]
+        .map(String::from);
+        assert!(!is_shell_cache(SCENE_STORE));
+        assert_eq!(
+            older_shell_caches(&names, "aac-shell-00000000000a"),
+            ["aac-shell-000000000001"]
+        );
+        assert_eq!(
+            prior_shell_caches(&names, "aac-shell-00000000000a").collect::<Vec<_>>(),
+            ["aac-shell-000000000001"]
+        );
+    }
+
+    #[test]
     fn the_installed_copy_is_named_by_its_precache_list() {
         let list = [
             "/",
@@ -1014,30 +1143,43 @@ mod tests {
             None
         );
         assert_eq!(installed_runtime::<&str>(&[]), None);
-        let page = "<link href='/app/app.css?v=0123456789ab'><script src=\"/pkg/0123456789ab/aac_web.js\"></script>";
+        let page = "<link href=\"/pkg/0123456789ab/aac_web.js\" data-aac-page=\"aaaaaaaaaaaa\"><link href='/app/app.css?v=0123456789ab'>";
         let (runtime, sheet) = (installed_runtime(&list), installed_stylesheet(&list));
-        assert_eq!(
-            page_matches_copy(page, runtime.as_deref(), sheet.as_deref()),
-            Ok(())
-        );
-        let other = page.replace("/pkg/0123456789ab", "/pkg/00000000000b");
-        assert_eq!(
-            page_matches_copy(&other, runtime.as_deref(), sheet.as_deref()),
-            Err(CopyMismatch::Runtime)
-        );
-        let restyled = page.replace("v=0123456789ab", "v=00000000000b");
-        assert_eq!(
-            page_matches_copy(&restyled, runtime.as_deref(), sheet.as_deref()),
-            Err(CopyMismatch::Stylesheet)
-        );
-        assert_eq!(
-            page_matches_copy(page, None, sheet.as_deref()),
-            Err(CopyMismatch::Runtime)
-        );
-        assert_eq!(
-            page_matches_copy(page, runtime.as_deref(), None),
-            Err(CopyMismatch::Stylesheet)
-        );
+        let (runtime, sheet) = (runtime.as_deref(), sheet.as_deref());
+        let id = Some("aaaaaaaaaaaa");
+        assert_eq!(page_matches_copy(page, runtime, sheet, id), Ok(()));
+        for (html, mismatch) in [
+            (
+                page.replace("/pkg/0123456789ab", "/pkg/00000000000b"),
+                CopyMismatch::Runtime,
+            ),
+            (
+                page.replace("v=0123456789ab", "v=00000000000b"),
+                CopyMismatch::Stylesheet,
+            ),
+            (
+                page.replace("aaaaaaaaaaaa", "00000000000b"),
+                CopyMismatch::Page,
+            ),
+            (
+                page.replace(" data-aac-page=\"aaaaaaaaaaaa\"", ""),
+                CopyMismatch::Page,
+            ),
+        ] {
+            assert_eq!(
+                page_matches_copy(&html, runtime, sheet, id),
+                Err(mismatch),
+                "{html}"
+            );
+        }
+        for (runtime, sheet, id, mismatch) in [
+            (None, sheet, id, CopyMismatch::Runtime),
+            (runtime, None, id, CopyMismatch::Stylesheet),
+            (runtime, sheet, None, CopyMismatch::Page),
+        ] {
+            assert_eq!(page_matches_copy(page, runtime, sheet, id), Err(mismatch));
+        }
+        assert_eq!(page_identity("data-aac-page=\"{{PAGE_ID}}\""), None);
         assert_eq!(
             CopyMismatch::Runtime.message("/"),
             "The new app copy names a different runtime: /."
@@ -1047,8 +1189,28 @@ mod tests {
             "The new app copy names a different stylesheet: /app/home."
         );
         assert_eq!(
+            CopyMismatch::Page.message("/app/home"),
+            "The new app copy holds another release's page: /app/home."
+        );
+        assert_eq!(
             incomplete_copy("/bridge.js"),
             "The new app copy is incomplete: /bridge.js."
+        );
+    }
+
+    #[test]
+    fn retained_copies_exclude_unstamped_caches_and_staged_successors() {
+        let names = [
+            "aac-shell-000000000001",
+            "aac-shell-debug",
+            "other-app",
+            "aac-shell-00000000000a",
+            "aac-shell-00000000000b",
+        ]
+        .map(String::from);
+        assert_eq!(
+            prior_shell_caches(&names, "aac-shell-00000000000a").collect::<Vec<_>>(),
+            vec!["aac-shell-000000000001"]
         );
     }
 

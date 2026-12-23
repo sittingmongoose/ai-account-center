@@ -169,7 +169,7 @@ pub fn TokensCacheCard() -> impl IntoView {
                             <div class="ce-hit"><b class="tnum" class:na=move || !cache.with(|c| c.has_hit)>{move || cache.with(|c| if c.has_hit { format!("{}%", c.hit_text) } else { c.hit_text.clone() })}</b><span>"hit rate"</span></div>
                         </div>
                         <div class="ce-facts">
-                            <div><span class="q2">"Estimated savings"</span>
+                            <div><span class="q2">{move || cache.with(|c| if c.save_partial { "Estimated savings · partial" } else { "Estimated savings" })}</span>
                                 <b class="tnum ce-big" class:na=move || !cache.with(|c| c.has_save)>{move || cache.with(|c| c.save_text.clone())}</b>
                                 <span class="q3">"Cache reads priced at each model's cache-read rate instead of its input rate"</span></div>
                             <div><span class="q2">"Estimated cache cost"</span>

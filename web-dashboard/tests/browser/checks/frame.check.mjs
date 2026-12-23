@@ -32,6 +32,14 @@ async function openFrame(t, page, safe = '') {
 	await routeShown(t, page);
 }
 
+async function pinsRead(t) {
+	await t.until('the server has read the pinned threads', () => {
+		const pinned = document.querySelector('.sec-pinned');
+		const message = pinned?.querySelector(':scope > .empty')?.textContent ?? '';
+		return !!(pinned?.querySelector('.c2-row') || message) && !/have not been read yet/.test(message);
+	}, null, { timeout: 90000, hard: true });
+}
+
 const where = (t) => t.page.evaluate(() => ({ path: location.pathname, current: [...document.querySelectorAll('a[aria-current="page"]')].map((a) => a.getAttribute('href')) }));
 
 const cornerClear = (dx, dy, r = 55, margin = 12) => dx >= r || dy >= r || Math.hypot(r - dx, r - dy) <= r - margin;
@@ -125,9 +133,9 @@ export const tests = {
 
 	async 'frame: the rail follows the strip to either side, and the page clears the rounded corners'(t) {
 		const poses = [
-			{ name: 'folded on its side, strip on the left', width: 678, height: 466, safe: '0,0,34,84', side: 'left', reserve: 12 },
-			{ name: 'folded on its side, strip on the right', width: 678, height: 466, safe: '0,84,34,0', side: 'right', reserve: 12 },
-			{ name: 'folded upright', width: 466, height: 678, safe: '0,84,34,0', side: 'right', reserve: 252 },
+			{ name: 'folded on its side, strip on the left', width: 678, height: 466, safe: '0,0,34,84', side: 'left', reserve: 92, below: 'the camera' },
+			{ name: 'folded on its side, strip on the right', width: 678, height: 466, safe: '0,84,34,0', side: 'right', reserve: 12, below: 'the edge, with no status cluster in a sideways strip' },
+			{ name: 'folded upright', width: 466, height: 678, safe: '0,84,34,0', side: 'right', reserve: 252, below: 'the clock and the signal' },
 		];
 		for (const p of poses) {
 			await t.step(p.name, async () => {
@@ -137,7 +145,7 @@ export const tests = {
 				const s = await t.page.evaluate(railPose);
 				const label = p.name;
 				await t.check(`${label}: the rail, on the ${p.side}`, s.chrome === 'rail' && s.side === p.side, `${s.chrome} ${s.side}`);
-				await t.equal(`${label}: the rail starts ${p.reserve} px down (no status cluster in a sideways strip)`, s.reserve, p.reserve);
+				await t.equal(`${label}: the rail starts ${p.reserve} px down, below ${p.below}`, s.reserve, p.reserve);
 				const strip = p.side === 'left' ? [0, 84] : [s.w - 84, s.w];
 				await t.check(`${label}: the rail and every control in it sit in the strip`, s.rail.x >= strip[0] - 0.5 && s.rail.r <= strip[1] + 0.5 && s.controls.length >= 8 && s.controls.every((c) => c.x >= strip[0] - 0.5 && c.r <= strip[1] + 0.5),
 					`rail ${Math.round(s.rail.x)}-${Math.round(s.rail.r)}; controls ${s.controls.map((c) => `${Math.round(c.x)}-${Math.round(c.r)}`).join(' ')}`);
@@ -158,6 +166,7 @@ export const tests = {
 				await t.check(`${label}: the page's first lines clear the 55 pt rounded corner by 12 pt`, near.every((r) => cornerClear(r.dx, r.dy)),
 					near.map((r) => `"${r.text}" at ${Math.round(r.dx)},${Math.round(r.dy)}`).join('; ') || 'no text near the corner');
 				await t.check(`${label}: no sideways scroll`, s.scrollW <= s.w + 1, `${s.scrollW} > ${s.w}`);
+				await pinsRead(t);
 				const pin = await t.page.waitForSelector('.c2-row', { timeout: 20000 }).catch(() => null);
 				await t.check(`${label}: a pinned thread to open`, !!pin);
 				if (pin) {
@@ -264,6 +273,35 @@ export const tests = {
 				});
 			}
 		}
+	},
+
+	async 'frame: open upright, the clock and signal stand on dark glass and no word reaches them'(t) {
+		const f = FORMATS.find((format) => format.chrome === 'band');
+		const iosShadeFromTheRight = 130;
+		const openUpright = () => t.newContext({ viewport: { width: f.width, height: f.height }, isMobile: true, hasTouch: true, deviceScaleFactor: 1, colorScheme: 'light', serviceWorkers: 'block' });
+		await t.step('the pages', async () => {
+			await openUpright();
+			await t.app.signIn();
+			for (const page of ['home', 'status', 'accounts']) {
+				await openFrame(t, page, f.safe);
+				const words = await t.page.evaluate(() => {
+					const info = document.querySelector('.band-info');
+					return innerWidth - info.getBoundingClientRect().right + parseFloat(getComputedStyle(info).paddingRight);
+				});
+				await t.check(`${page}: the words of the band end before the glass of the clock`, words > iosShadeFromTheRight, `they may reach ${words} px from the right edge, iOS uses ${iosShadeFromTheRight} px`);
+			}
+		});
+		await t.step('the sign-in page', async () => {
+			await openUpright();
+			await t.app.open(t, { signIn: false, query: `safe=${f.safe}` });
+			await t.until('the page took the open upright layout', (chrome) => document.documentElement.dataset.chrome === chrome, f.chrome, { timeout: 10000, hard: true });
+			const row = await t.pixels({ x: 0, y: 47, width: f.width, height: 1 }, { scroll: false });
+			const dark = (x) => row.data[x * 4] + row.data[x * 4 + 1] + row.data[x * 4 + 2] < 150;
+			let start = f.width;
+			while (start > 0 && dark(start - 1)) start--;
+			await t.check('the page beside the corner is light', start > 0 && !dark(20), `dark from x ${start}`);
+			await t.check('the dark corner holds all the glass of the clock', f.width - start > iosShadeFromTheRight, `it starts ${f.width - start} px from the right edge, iOS uses ${iosShadeFromTheRight} px`);
+		});
 	},
 
 	async 'frame: / serves the frame, and every classic address and a stored classic choice land on it'(t) {
