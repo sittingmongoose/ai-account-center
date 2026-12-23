@@ -725,6 +725,7 @@ fn oversized_omp_tool_result_leaves_the_file_complete() {
     assert_eq!(omp_input_total(&answer), 200);
     let key = aac_usage::util::filekey("omp", &aac_usage::util::realpath(&log));
     let print = &answer["kinds"]["omp"]["fingerprints"][&key];
+    assert!(print.is_object(), "the OMP print exists: {answer}");
     assert!(print.get("usageSkipped").is_none(), "{print}");
 }
 
@@ -1756,12 +1757,11 @@ fn r75_omp_legacy_repair_stays_pending_when_message_cap_drops_recovered_message(
         p1["messages"].as_array().map(Vec::len).unwrap_or(0),
         aac_usage::collector::MAX_MESSAGES
     );
-    assert_eq!(p1["kinds"]["omp"]["fingerprints"][&key]["usageSkipped"], true, "{p1:?}");
+    let p1_print = &p1["kinds"]["omp"]["fingerprints"][&key];
+    assert_eq!(p1_print["usageSkipped"], true, "{p1_print}");
     assert!(
-        p1["kinds"]["omp"]["fingerprints"][&key]
-            .get("ompOversizedChecked")
-            .is_none(),
-        "repair must stay pending: {p1:?}"
+        p1_print.get("ompOversizedChecked").is_none(),
+        "repair must stay pending: {p1_print}"
     );
     apply_store_prints(&mut store, &p1);
     let p2 = run(store);
