@@ -654,12 +654,15 @@ mod tests {
             panic!("tempdir failed");
         };
         let cold = Loader::new(cold_dir.path().to_path_buf());
-        let started = std::time::Instant::now();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
         let empty = cold.load_bounded(now_ms, Duration::ZERO).await;
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "zero wait with no cache took {:?}",
-            started.elapsed()
+        let waited = started.elapsed();
+        tokio::time::resume();
+        assert_eq!(
+            waited,
+            Duration::ZERO,
+            "zero wait with no cache took {waited:?}"
         );
         assert!(empty.entries.is_empty());
         let warm = Loader::new(dir.path().to_path_buf());
@@ -672,12 +675,15 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.in_flight = true;
         }
-        let started = std::time::Instant::now();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
         let cached = warm.load_bounded(now_ms, Duration::ZERO).await;
-        assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "zero wait with a read in flight took {:?}",
-            started.elapsed()
+        let waited = started.elapsed();
+        tokio::time::resume();
+        assert_eq!(
+            waited,
+            Duration::ZERO,
+            "zero wait with a read in flight took {waited:?}"
         );
         assert_eq!(cached.entries.len(), 1);
         assert_eq!(

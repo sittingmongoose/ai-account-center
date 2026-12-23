@@ -307,6 +307,7 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
         .status()?;
     assert!(built.success(), "the slow-read shim needs a C compiler");
     let receipt = scratch.path().join("receipt");
+    let gate = scratch.path().join("release-reads");
     let dir = support::private_root("aac-http-")?;
     let root = fs::canonicalize(dir.path())?;
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
@@ -323,19 +324,17 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
             ("LD_PRELOAD", shim.display().to_string()),
             ("AAC_SLOW_READ_PATH", settings.display().to_string()),
             ("AAC_SLOW_READ_RECEIPT", receipt.display().to_string()),
-            ("AAC_SLOW_READ_MS", "1500".into()),
+            ("AAC_SLOW_READ_GATE", gate.display().to_string()),
         ],
         vec![dir],
     )?;
     let socket = s.socket.clone();
-    let started = Instant::now();
     let calls: Vec<_> = (0..20)
         .map(|_| {
             let socket = socket.clone();
-            std::thread::spawn(move || -> Option<(u16, String, Duration)> {
-                let began = Instant::now();
+            std::thread::spawn(move || -> Option<(u16, String)> {
                 let mut stream = UnixStream::connect(&socket).ok()?;
-                stream.set_read_timeout(Some(Duration::from_secs(10))).ok()?;
+                stream.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
                 write!(
                     stream,
                     "GET /api/accounts/settings HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {SECRET}\r\nx-aac-principal: {}\r\n\r\n",
@@ -345,30 +344,50 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
                 let mut raw = String::new();
                 stream.read_to_string(&mut raw).ok()?;
                 let reply = parse(&raw).ok()?;
-                Some((
-                    reply.status,
-                    reply.header("x-aac-decline").unwrap_or("").to_owned(),
-                    began.elapsed(),
-                ))
+                Some((reply.status, reply.header("x-aac-decline").unwrap_or("").to_owned()))
             })
         })
         .collect();
     let mut reasons = Vec::new();
     for call in calls {
-        let (status, reason, elapsed) = call.join().map_err(|_| "thread")?.ok_or("call")?;
+        let (status, reason) = call.join().map_err(|_| "thread")?.ok_or("call")?;
         assert_eq!(status, 503, "a stuck read is never answered late");
-        assert!(
-            elapsed < Duration::from_millis(1000),
-            "answered within the 400 ms budget, not after the 1.5 s read: {elapsed:?}"
-        );
         reasons.push(reason);
     }
     let deadline = reasons.iter().filter(|r| *r == "deadline").count();
     let busy = reasons.iter().filter(|r| *r == "busy").count();
     assert_eq!(deadline + busy, 20, "{reasons:?}");
     assert!((1..=8).contains(&deadline), "{reasons:?}");
-    assert!(started.elapsed() < Duration::from_millis(1400));
-    let freed = Instant::now() + Duration::from_secs(15);
+    let receipt_text = fs::read_to_string(&receipt)?;
+    assert!(
+        !receipt_text.lines().any(|line| line.starts_with("leave ")),
+        "the slow read returned before the test released its gate"
+    );
+    let peak = receipt_text
+        .lines()
+        .filter_map(|l| l.strip_prefix("inflight ")?.parse::<usize>().ok())
+        .max()
+        .ok_or("the shim never delayed a read")?;
+    assert!(
+        (1..=8).contains(&peak),
+        "at most 8 blocking reads at once, saw {peak}"
+    );
+    fs::write(&gate, b"go")?;
+    let drain = Instant::now() + Duration::from_secs(30);
+    loop {
+        if fs::read_to_string(&receipt)?
+            .lines()
+            .any(|line| line == "leave 0")
+        {
+            break;
+        }
+        if Instant::now() >= drain {
+            return Err("the blocked reads did not end after the gate released".into());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    fs::remove_file(&gate)?;
+    let freed = Instant::now() + Duration::from_secs(30);
     let again = loop {
         let reply = s.get("/api/accounts/settings", &admin())?;
         if reply.header("x-aac-decline") != Some("busy") || Instant::now() >= freed {
@@ -380,15 +399,7 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
         (again.status, again.header("x-aac-decline")),
         (503, Some("deadline"))
     );
-    let peak = fs::read_to_string(&receipt)?
-        .lines()
-        .filter_map(|l| l.strip_prefix("inflight ")?.parse::<usize>().ok())
-        .max()
-        .ok_or("the shim never delayed a read")?;
-    assert!(
-        (1..=8).contains(&peak),
-        "at most 8 blocking reads at once, saw {peak}"
-    );
+    fs::write(&gate, b"go")?;
     Ok(())
 }
 

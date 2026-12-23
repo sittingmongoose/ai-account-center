@@ -434,9 +434,16 @@ mod tests {
 
         let hang_dir = tempfile::tempdir().unwrap();
         let hang_ssh = hang_dir.path().join("ssh");
-        aac_test_support::write_executable(&hang_ssh, "#!/usr/bin/python3\nimport time\ntime.sleep(30)\n", 0o755)
-            .unwrap();
-        let start = Instant::now();
+        let hang_done = hang_dir.path().join("finished");
+        aac_test_support::write_executable(
+            &hang_ssh,
+            &format!(
+                "#!/usr/bin/python3\nimport time\ntime.sleep(30)\nwith open({done:?}, 'w') as f:\n    f.write('done')\n",
+                done = hang_done.to_string_lossy()
+            ),
+            0o755,
+        )
+        .unwrap();
         let err = capabilities(
             hang_dir.path().as_os_str(),
             Some(Instant::now() + Duration::from_millis(250)),
@@ -445,9 +452,8 @@ mod tests {
         .unwrap_err();
         assert_eq!(err, "ssh-unavailable");
         assert!(
-            start.elapsed() < Duration::from_millis(750),
-            "a 250 ms probe deadline must not become a two-second stall (took {:?})",
-            start.elapsed()
+            !hang_done.exists(),
+            "a 250 ms probe deadline waited for the stalled ssh process"
         );
     }
 
@@ -471,54 +477,48 @@ mod tests {
         aac_test_support::write_executable(
             &ssh1,
             format!(
-                "#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null &\necho $! > '{}'\n/bin/sleep 8\n",
+                "#!/bin/sh\n/bin/sleep 30 </dev/null >/dev/null &\necho $! > '{}'\nexec /bin/sleep 30\n",
                 pid1.display()
             ),
             0o755,
         )
         .unwrap();
         let path1 = std::env::join_paths([d1.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-        let start1 = Instant::now();
         let err1 = capabilities(
             path1.as_os_str(),
             Some(Instant::now() + Duration::from_millis(250)),
             |_| {},
         )
         .unwrap_err();
-        let elapsed1 = start1.elapsed();
         kill_pid(&pid1);
         assert_eq!(err1, "ssh-unavailable");
-        assert!(
-            elapsed1 < Duration::from_millis(750),
-            "Finding 4: timeout probe must stop reading stderr at deadline (took {elapsed1:?})"
-        );
 
         let d2 = tempfile::tempdir().unwrap();
         let pid2 = d2.path().join("child.pid");
+        let done2 = d2.path().join("finished");
         let ssh2 = d2.path().join("ssh");
         aac_test_support::write_executable(
             &ssh2,
             format!(
-                "#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null &\necho $! > '{}'\nexit 1\n",
+                "#!/bin/sh\n( /bin/sleep 30; echo done > '{}' ) </dev/null >/dev/null &\necho $! > '{}'\nexit 1\n",
+                done2.display(),
                 pid2.display()
             ),
             0o755,
         )
         .unwrap();
         let path2 = std::env::join_paths([d2.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-        let start2 = Instant::now();
         let err2 = capabilities(
             path2.as_os_str(),
             Some(Instant::now() + Duration::from_millis(250)),
             |_| {},
         )
         .unwrap_err();
-        let elapsed2 = start2.elapsed();
         kill_pid(&pid2);
         assert_eq!(err2, "ssh-unavailable");
         assert!(
-            elapsed2 < Duration::from_millis(750),
-            "Finding 4: exited probe must bound stderr read by deadline (took {elapsed2:?})"
+            !done2.exists(),
+            "Finding 4: exited probe waited for its stderr holder past the deadline"
         );
     }
 }

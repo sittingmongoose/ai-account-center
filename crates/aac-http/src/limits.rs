@@ -304,20 +304,18 @@ mod tests {
         hold.release().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn a_status_read_waits_a_few_milliseconds_then_declines_busy() {
         let limits = Limits::new();
         let running = Arc::new(AtomicUsize::new(0));
         let hold = held(&limits, Pool::Status, STATUS_PERMITS, &running).await;
-        let elapsed = tokio::time::timeout(Duration::from_secs(10), async {
-            let started = std::time::Instant::now();
-            assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
-            started.elapsed()
-        })
-        .await
-        .expect("the status busy probe did not return within 10 seconds");
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
+        let elapsed = started.elapsed();
+        tokio::time::resume();
         assert!(
-            elapsed < Duration::from_millis(150),
+            elapsed <= Duration::from_millis(20),
             "the wait is a few ms, not the hold: {elapsed:?}"
         );
         hold.release().await;

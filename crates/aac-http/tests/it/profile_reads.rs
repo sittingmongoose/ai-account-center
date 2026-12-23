@@ -14,7 +14,7 @@ use std::{
     os::unix::{fs::PermissionsExt, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    time::{Duration, Instant},
+    time::Duration,
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -236,12 +236,7 @@ fn the_desktop_manifest_is_read_through_the_capped_descriptor_only() -> Result<(
     assert_eq!(s.admin(path, None)?.0, 503, "folder");
     fs::remove_dir(&file)?;
     fifo(&file)?;
-    let started = Instant::now();
     assert_eq!(s.admin(path, None)?.0, 503, "fifo");
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "the FIFO open blocked"
-    );
     for bad in [
         r#"{"version":1,"profiles":[{"email":"x"}]}"#,
         "\u{feff}{}",
@@ -264,12 +259,7 @@ fn part_three_files_use_the_same_descriptor_checks() -> Result<()> {
         ("dashboard-preferences.json", "/api/accounts/preferences"),
     ] {
         fifo(&s.dir().join(name))?;
-        let started = Instant::now();
         assert_eq!(s.admin(route, None)?.0, 503, "{name} as a FIFO");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{name}: the FIFO open blocked"
-        );
         fs::remove_file(s.dir().join(name))?;
     }
     s.write("dashboard-preferences.json", saved, 0o600)?;

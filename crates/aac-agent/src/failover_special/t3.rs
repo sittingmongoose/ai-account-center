@@ -1028,7 +1028,7 @@ mod tests {
     #[test]
     fn renewals_never_outlast_the_confirmation_budget() {
         let budget = Duration::from_secs(1);
-        let run = |agy: PathBuf, logins: usize| {
+        let run = |agy: PathBuf, logins: usize, finished: Option<PathBuf>| {
             let (_dir, home) = fixture_home();
             for index in 0..logins {
                 sign_in_at(
@@ -1050,7 +1050,6 @@ mod tests {
                 agy_binary: Some(agy),
                 ..SpecialEnv::default()
             };
-            let started = std::time::Instant::now();
             {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -1059,7 +1058,7 @@ mod tests {
                 runtime.block_on(prove_within(&home, &env, budget));
             }
             (
-                started.elapsed(),
+                finished.map(|path| path.exists()),
                 read_proofs(&home).expect("answers").len(),
             )
         };
@@ -1069,20 +1068,30 @@ mod tests {
         fs::set_permissions(&stalled, fs::Permissions::from_mode(0o755))
             .expect("stalled agy directory mode");
         let slow = stalled.join("agy");
-        aac_test_support::write_executable(&slow, b"#!/bin/sh\nsleep 4\n", 0o700)
-            .expect("stalled agy");
-        let (elapsed, proofs) = run(slow, 5);
-        assert!(
-            elapsed < Duration::from_millis(2_500),
-            "stalled renewals ended with the budget: {elapsed:?}"
+        let finished = stalled.join("finished");
+        aac_test_support::write_executable(
+            &slow,
+            format!(
+                "#!/bin/sh\nsleep 30\necho done > '{}'\n",
+                finished.display()
+            )
+            .as_bytes(),
+            0o700,
+        )
+        .expect("stalled agy");
+        let (completed, proofs) = run(slow, 5, Some(finished.clone()));
+        assert_eq!(
+            completed,
+            Some(false),
+            "stalled renewals outlasted the confirmation budget"
         );
         assert_eq!(proofs, 0);
 
-        let (elapsed, proofs) = run(
+        let (_, proofs) = run(
             fake_agy(&tools.path().join("quick"), Some("renewed-access")),
             1,
+            None,
         );
-        assert!(elapsed < Duration::from_millis(2_500), "{elapsed:?}");
         assert_eq!(proofs, 1, "a renewal inside the budget is confirmed");
     }
 

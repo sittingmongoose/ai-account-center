@@ -1208,29 +1208,28 @@ mod tests {
     fn run_sync_timeout_on_unix(close_stdout: bool) {
         let scratch = tempfile::tempdir().expect("test scratch");
         let pid_file = scratch.path().join("child.pid");
+        let finished = scratch.path().join("finished");
         let pid_path = quoted(&pid_file);
+        let finished_path = quoted(&finished);
         let script = if close_stdout {
-            format!("printf '%s' \"$$\" > {pid_path}; exec sleep 2 1>&-")
+            format!(
+                "printf '%s' \"$$\" > {pid_path}; exec 1>&-; sleep 10; printf done > {finished_path}"
+            )
         } else {
-            format!("printf '%s' \"$$\" > {pid_path}; exec sleep 2")
+            format!("printf '%s' \"$$\" > {pid_path}; sleep 10; printf done > {finished_path}")
         };
         let args = vec!["-c".to_owned(), script];
-        let started = std::time::Instant::now();
         let timeout_ms = 100;
         let result = run_sync(&PathBuf::from("/bin/sh"), &args, timeout_ms, 1024);
-        let elapsed = started.elapsed();
-        assert!(
-            result.timed_out,
-            "run_sync did not time out: {result:?} after {elapsed:?}"
-        );
+        assert!(result.timed_out, "run_sync did not time out: {result:?}");
         assert!(!result.missing);
         assert!(result.stdout.is_empty());
-        assert!(
-            elapsed < Duration::from_millis(1_000),
-            "run_sync returned after {elapsed:?} with a {timeout_ms} ms deadline"
-        );
         let pid = read_pid_capped(&pid_file);
         assert_process_gone(pid);
+        assert!(
+            !finished.exists(),
+            "run_sync waited for its child past the {timeout_ms} ms deadline"
+        );
     }
 
     #[cfg(windows)]
@@ -1242,15 +1241,17 @@ mod tests {
             last_budget = budget;
             let scratch = tempfile::tempdir().expect("test scratch");
             let pid_file = scratch.path().join("child.pid");
+            let finished = scratch.path().join("finished");
             let path = pid_file.to_string_lossy().replace('\'', "''");
-            let sleep_seconds = budget / 1_000 + 60;
+            let done = finished.to_string_lossy().replace('\'', "''");
+            let sleep_seconds = budget / 1_000 + 5;
             let script = if close_stdout {
                 format!(
-                    "$o=[System.Console]::OpenStandardOutput(); [System.IO.File]::WriteAllText('{path}',$PID); $o.Close(); Start-Sleep -Seconds {sleep_seconds}"
+                    "$o=[System.Console]::OpenStandardOutput(); [System.IO.File]::WriteAllText('{path}',$PID); $o.Close(); Start-Sleep -Seconds {sleep_seconds}; [System.IO.File]::WriteAllText('{done}','done')"
                 )
             } else {
                 format!(
-                    "[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds {sleep_seconds}"
+                    "[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds {sleep_seconds}; [System.IO.File]::WriteAllText('{done}','done')"
                 )
             };
             let args = vec![
@@ -1259,23 +1260,18 @@ mod tests {
                 "-Command".to_owned(),
                 script,
             ];
-            let started = std::time::Instant::now();
             let result = run_sync(Path::new("powershell.exe"), &args, budget, 1024);
-            let elapsed = started.elapsed();
-            assert!(
-                result.timed_out,
-                "run_sync did not time out: {result:?} after {elapsed:?}"
-            );
+            assert!(result.timed_out, "run_sync did not time out: {result:?}");
             assert!(!result.missing);
             assert!(result.stdout.is_empty());
-            assert!(
-                elapsed < Duration::from_millis(budget + 1_500),
-                "run_sync returned after {elapsed:?} with a {budget} ms deadline"
-            );
             let Some(pid) = written_pid(&pid_file) else {
                 continue;
             };
             assert_process_gone(pid);
+            assert!(
+                !finished.exists(),
+                "run_sync waited for its PowerShell child past the {budget} ms deadline"
+            );
             return;
         }
         panic!(

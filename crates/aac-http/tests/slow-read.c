@@ -26,9 +26,21 @@ ssize_t read(int fd, void *buf, size_t count) {
           fprintf(f, "inflight %d\n", now);
           fclose(f);
         }
-        const char *ms = getenv("AAC_SLOW_READ_MS");
-        usleep((useconds_t)(ms ? atoi(ms) : 1500) * 1000);
-        __atomic_sub_fetch(&inflight, 1, __ATOMIC_SEQ_CST);
+        const char *gate = getenv("AAC_SLOW_READ_GATE");
+        if (gate) {
+          while (access(gate, F_OK) != 0) usleep(1000);
+        } else {
+          const char *ms = getenv("AAC_SLOW_READ_MS");
+          usleep((useconds_t)(ms ? atoi(ms) : 1500) * 1000);
+        }
+        int left = __atomic_sub_fetch(&inflight, 1, __ATOMIC_SEQ_CST);
+        if (receipt) {
+          f = fopen(receipt, "a");
+          if (f) {
+            fprintf(f, "leave %d\n", left);
+            fclose(f);
+          }
+        }
       }
     }
   }
