@@ -1221,6 +1221,21 @@ struct FinishChecks {
             let roof = try shot(full, [looks[0]], of: ridge)[(48 * side)..<(49 * side)].map { Float($0.y) }
             let slopes = abs(roof[84] - roof[12]), steepest = zip(roof, roof.dropFirst()).map { abs($0 - $1) }.max()!
             precondition(slopes > 0.05 && steepest < 0.2 * slopes, "A gentle ridge shows as a hard line: \(steepest) of \(slopes)")
+            func marked(_ mark: Float16, _ ink: Pixel = Pixel(0.1, 0.3, 0.6, 1)) -> any MTLTexture {
+                color(side, side, Array(repeating: Pixel(ink.x, ink.y, ink.z, mark), count: size))
+            }
+            func spread(_ image: [Pixel]) -> Float {
+                let inner = (8..<(side - 8)).flatMap { y in (8..<(side - 8)).map { image[y * side + $0] } }
+                return (0..<3).map { c in Float(inner.map { $0[c] }.max()! - inner.map { $0[c] }.min()!) }.max()!
+            }
+            for look in looks {
+                let solid = try spread(shot(full, [look], of: ridge)), land = try spread(shot(full, [look], of: (marked(0.6), ridge.1)))
+                precondition(solid > 0.02 && land < 0.004, "The triangles of the ground show: \(land), on a solid \(solid)")
+                let edged = try spread(shot(full, [look])), airy = try spread(shot(full, [look], of: (marked(0), box)))
+                precondition(edged > 0.05 && airy < 0.004, "An outline shines through the air before it: \(airy), on a solid \(edged)")
+                let frame = try shot(full, [look], of: (marked(-0.8, Pixel(0, 0, 0, 1)), box)), dark = try shot(full, nil, of: (marked(1, Pixel(0, 0, 0, 1)), box))
+                precondition(zip(frame, dark).allSatisfy { apart($0, $1) < 0.004 }, "The black frame around the glass takes a look")
+            }
             let panes = [Region(0, 48, 96, 48), Region(48, 48, 96, 48)]
             let halves = try shot(panes, nil), upper = try shot(panes, [looks[1], plainLook]), lower = try shot(panes, [plainLook, looks[1]])
             for i in 0..<size {
@@ -1235,7 +1250,8 @@ struct FinishChecks {
             }
             precondition(accepted(1) && accepted(2) && !accepted(3) && !accepted(0), "A look reaches past its tile")
             print("A look dresses each pane on its own, colours the light around a lamp, draws the outline of a solid, rounds a gentle ridge,",
-                  "keeps the sky in one metal and shows no border between its groups")
+                  "keeps the sky in one metal, shows no border between its groups, no triangle of the ground and no edge behind air,",
+                  "and leaves the black frame black")
         }
         print(device.name, "Metal finish GPU checks passed")
 

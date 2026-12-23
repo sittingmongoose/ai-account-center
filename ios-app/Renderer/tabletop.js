@@ -373,6 +373,7 @@ export function tabletop() {
   const mesh=new THREE.Mesh(bezel(),mat);
   mesh.frustumCulled=false;
   mesh.name='Folded stage';
+  mesh.userData.frames=true;
   mesh.renderOrder=-100;
   mesh.raycast=()=>{};
   mesh.visible=false;
@@ -383,6 +384,7 @@ export function tabletop() {
     const node=new THREE.Mesh(shape,coat(settings,uniforms));
     node.frustumCulled=false;
     node.name=name;
+    node.userData.frames=true;
     node.renderOrder=order;
     node.raycast=()=>{};
     node.visible=false;
@@ -401,6 +403,7 @@ export function tabletop() {
     {transparent:true,forceSinglePass:true,depthFunc:THREE.GreaterDepth,depthWrite:false},
     {...standsAt,dusk:{value:new THREE.Vector3(footing.dusk,footing.top,footing.post)}},poles);
   const edge=frontEdge({uniforms:{rim:{value:rim},panel:{value:panel},bounce:{value:bounce},lamps:{value:lamps}},names:lighting,frameInk,wallFoot}),{mesh:shoreline,lip}=edge;
+  for (const strip of [shoreline,lip]) strip.traverse(({userData})=>{ userData.role='air'; });
   const airspace=sheet('Glass airspace',layers.airspace,
     {transparent:true,forceSinglePass:true,depthFunc:THREE.LessDepth},{panel:{value:threshold},opacity:{value:0}});
   const softening=sheet('Glass fade',layers.glass,

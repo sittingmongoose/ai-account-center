@@ -246,7 +246,6 @@ export function assembly(exhibit, selected, style, dark, label = caption, textur
         node.receiveShadow = true;
       } else node.userData.paneCaster = true;
     });
-    root.userData.world = expanded.userData.world = true;
     castRoles(root);
   } catch (error) {
     dispose();

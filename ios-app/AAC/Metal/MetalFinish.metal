@@ -13,6 +13,7 @@ constant bool applyCavity [[function_constant(8)]];
 constant bool paneShadows [[function_constant(9)]];
 constant bool shadowed = is_function_constant_defined(paneShadows) && paneShadows;
 constant bool wearsLook [[function_constant(10)]];
+constant bool dressed = is_function_constant_defined(wearsLook) && wearsLook;
 
 static void gradeRecord(device float4 *curve, device half4 *output, uint2 pixel,
                         uint width, uint paneHeight, float4 source, float3 light,
@@ -233,11 +234,15 @@ static float finishCavity(depth2d<float> depth, int2 p, int2 offset, int2 low, i
     return max(0.0f, bend.x + bend.y - 0.09f);
 }
 
+static half touched(half mark);
+static half3 dressGlow(half3 look, half3 light);
+
 kernel void finishGather(texture2d<half> source [[texture(0)]],
                          depth2d<float> depth [[texture(1), function_constant(bindDepth)]],
                          texture2d<half, access::write> fine [[texture(2)]],
                          texture2d<half> scene [[texture(3), function_constant(bindDepth)]],
                          constant FinishParameters &params [[buffer(0)]],
+                         constant FinishPane &pane [[buffer(3), function_constant(dressed)]],
                          uint2 gid [[thread_position_in_grid]]) {
     float2 grid = float2(fine.get_width(), fine.get_height());
     float2 uv = (float2(gid) + 0.5f) / grid;
@@ -261,13 +266,13 @@ kernel void finishGather(texture2d<half> source [[texture(0)]],
             float coverage;
             if (params.enhanced) {
                 coverage = float(scene.read(uint2(pos)).a);
-                if (coverage > 0.75f) center = float4(source.sample(finishPixels, p));
+                if (dressed || coverage > 0.75f) center = float4(source.sample(finishPixels, p));
             } else {
                 center = float4(source.sample(finishPixels, p));
                 coverage = center.a;
             }
-            if (coverage > 0.75f) {
-                float transmission = params.volume ? 1.0f - smoothstep(1.0f, 1.94f, coverage) : 1.0f;
+            if (dressed ? coverage > 0.0f : coverage > 0.75f) {
+                float transmission = dressed ? float(touched(half(coverage))) : params.volume ? 1.0f - smoothstep(1.0f, 1.94f, coverage) : 1.0f;
                 float shade = 0.0f;
                 if (transmission > 0.0f) {
                     constexpr float projectionScale = 3000.0f / (3000.0f - 5.0f);
@@ -290,7 +295,8 @@ kernel void finishGather(texture2d<half> source [[texture(0)]],
         }
     }
     float mask = smoothstep(0.45f, 1.7f, finishPeak(rgb)) * (0.4f + 0.6f * smoothstep(0.17f, 0.89f, energy));
-    fine.write(half4(half3(min(rgb, 8.0f) * mask), half(gain)), gid);
+    half3 light = half3(min(rgb, 8.0f) * mask);
+    fine.write(half4(dressed ? dressGlow(half3(pane.look), light) : light, half(gain)), gid);
 }
 
 static half4 finishOver(texture2d<half> image, float2 p, float4 seam, float side) {
@@ -601,18 +607,31 @@ static half4 finishLevel(texture2d<half> own, texture2d<half> other, float2 uv, 
 
 static float nearness(constant FinishPane &pane, float depth);
 
-struct Depths {
-    threadgroup const float *tile;
+constant int2 lookTile = int2(32, 16);
+
+template <int margin>
+struct DepthTile {
+    static constexpr constant int across = 32 + 2 * margin, count = across * (16 + 2 * margin);
+    threadgroup const float *held;
     int2 low;
+    int shift;
 };
 
-static float nearAt(Depths depths, constant FinishPane &, int2 pixel) {
-    int2 at = pixel - depths.low;
-    return depths.tile[(at.y << 6) + at.x];
+template <int margin>
+static float nearAt(DepthTile<margin> depths, constant FinishPane &, int2 pixel) {
+    int2 cell = (pixel - depths.low) >> depths.shift;
+    return depths.held[cell.y * DepthTile<margin>::across + cell.x];
 }
 
-static float nearAt(depth2d<float> scene, constant FinishPane &pane, int2 pixel) {
-    return nearness(pane, scene.read(uint2(pixel)));
+template <int margin>
+static DepthTile<margin> held(threadgroup float *tile, depth2d<float> map, constant FinishPane &pane, int4 rim, uint2 group, uint2 crowd, uint id, int shift) {
+    int step = 1 << shift, across = DepthTile<margin>::across;
+    int2 low = rim.xy + (int2(group) * lookTile - margin) * step + step / 2;
+    for (int k = int(id); k < DepthTile<margin>::count; k += int(crowd.x * crowd.y)) {
+        tile[k] = nearness(pane, map.read(uint2(clamp(low + int2(k % across, k / across) * step, rim.xy, rim.zw))));
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return { tile, low, shift };
 }
 
 static float4 blended(texture2d<half> carved, float2 uv) { return float4(carved.sample(finishUV, uv)); }
@@ -625,27 +644,69 @@ static int4 finishRim(constant FinishParameters &params) {
     return int4(0, int(params.inputY), int(params.inputSize.x) - 1, int(params.inputY + params.inputSize.y) - 1);
 }
 
-static float greatest(float3 v) { return max(v.x, max(v.y, v.z)); }
-static float3 alloy(float3 hue, float brass) {
-    float warm = brass * smoothstep(0.35f, 2.2f, hue.x - hue.z), green = smoothstep(0.1f, 0.5f, hue.y - 0.5f * (hue.x + hue.z));
-    float3 metal = mix(float3(0.82f, 1.0f, 1.2f), float3(1.66f, 0.92f, 0.3f), warm);
-    return mix(metal, float3(0.62f, 1.12f, 0.92f), 0.85f * green * (1.0f - warm));
+static half greatest(half3 v) { return max(v.x, max(v.y, v.z)); }
+static half least(half3 v) { return min(v.x, min(v.y, v.z)); }
+static half3 alloy(half3 hue, half brass) {
+    half warm = brass * smoothstep(0.35h, 2.2h, hue.x - hue.z), green = smoothstep(0.1h, 0.5h, hue.y - 0.5h * (hue.x + hue.z));
+    half3 metal = mix(half3(0.82h, 1.0h, 1.2h), half3(1.66h, 0.92h, 0.3h), warm);
+    return mix(metal, half3(0.62h, 1.12h, 0.92h), 0.85h * green * (1.0h - warm));
 }
-static float3 dressGlow(float3 look, float3 light) {
-    float glow = greatest(light);
-    float3 shine = light / max(glow, 1e-5f);
-    return (1.0f - look.x - look.y - look.z) * light + glow * (look.x * 0.4f * mix(float3(1.07f, 1.0f, 0.88f), shine, 0.25f)
-        + look.y * 0.7f * alloy(shine * 2.0f, 1.0f) + look.z * mix(float3(0.16f, 0.85f, 1.1f), shine, 0.1f));
+static half3 dressGlow(half3 look, half3 light) {
+    half glow = greatest(light);
+    half3 shine = light / max(glow, 1e-4h);
+    return (1.0h - look.x - look.y - look.z) * light + glow * (look.x * 0.4h * mix(half3(1.07h, 1.0h, 0.88h), shine, 0.25h)
+        + look.y * 0.7h * alloy(shine * 2.0h, 1.0h) + look.z * mix(half3(0.16h, 0.85h, 1.1h), shine, 0.1h));
+}
+static half grown(half light, half level, half power, half glow) {
+    return max(level * powr(light / 0.18h, power), light * glow);
+}
+static half ramp(half low, half high, half at) { return clamp((at - low) / (high - low), 0.0h, 1.0h); }
+static half4 castOf(half mark) {
+    half land = ramp(0.82h, 0.62h, mark);
+    return half4(ramp(0.06h, 0.94h, mark / mix(1.0h, 0.6h, land)), land, ramp(1.03h, 1.14h, mark), ramp(0.7h, 1.2h, abs(mark - 0.6h)));
+}
+static half touched(half mark) {
+    half4 part = castOf(mark);
+    return part.x * (1.0h - part.w);
+}
+static half3 clothe(half3 look, half3 direct, half mark, half shade, half tidy, half4 traced) {
+    half light = max(dot(direct, half3(0.24h, 0.68h, 0.08h)), 1e-4h);
+    half4 part = castOf(mark);
+    half3 hue = direct / light, shown = half3(0.0h);
+    half matter = part.x, land = part.y, chart = part.z, sign = part.w, ripe = 1.0h - least(hue) / max(greatest(hue), 1e-4h);
+    half seen = mix(ramp(0.002h, 0.02h, light), 1.0h, matter);
+    half2 lines = matter * mix(0.2h, 1.0h, tidy) * mix(traced.xy, clamp(2.5h * traced.xy - 1.5h, 0.0h, 1.0h), land);
+    if (look.x > 0.0h) {
+        half3 clay = half3(1.07h, 1.0h, 0.88h), tint = mix(clay, min(hue, half3(2.4h)), mix(0.1h, 0.75h, chart * ramp(0.2h, 0.65h, ripe)));
+        half body = seen * grown(light, mix(0.48h, 0.42h, chart), mix(mix(0.34h, 0.75h, chart), 0.5h, land * matter), 0.7h), form = mix(2.0h * traced.z, mix(0.74h, 0.95h, matter), land);
+        half hollow = max(shade, 0.62h), cut = 1.0h - 0.5h * lines.x + 0.12h * lines.y;
+        half3 carved = tint * (body * form * hollow * hollow * (0.6h + 0.4h * hollow) * cut);
+        shown += look.x * mix(carved, direct * mix(half3(1.0h), clay, 0.7h), sign);
+    }
+    if (look.y > 0.0h) {
+        half3 metal = mix(alloy(hue, 1.0h - matter * traced.w), clamp(mix(half3(1.0h), hue, 0.85h), 0.0h, 2.1h), 0.85h * chart * ramp(0.3h, 0.75h, ripe));
+        half body = seen * grown(light, 0.34h, 0.64h, 0.6h), form = mix(mix(2.0h * traced.z, 0.9h, 0.6h * chart), mix(0.7h, 0.75h, matter), land);
+        half3 machined = metal * (body * form * (1.0h - 0.75h * lines.x) + lines.y * (0.16h + 1.05h * body));
+        shown += look.y * mix(machined, mix(direct, light * half3(0.9h, 1.0h, 1.12h), 0.3h), sign);
+    }
+    if (look.z > 0.0h) {
+        half3 beam = half3(0.1h, 1.0h, 1.35h), ink = mix(beam, min(hue, half3(2.6h)) * half3(0.7h, 1.0h, 1.2h), mix(0.08h, 0.85h, chart * ramp(0.25h, 0.6h, ripe)));
+        half body = seen * grown(light, 0.19h, 0.75h, 0.8h), form = mix(2.0h * traced.z + 0.45h * chart, mix(0.6h, 0.62h, matter), land);
+        half3 beamed = ink * (body * form * (1.0h - 0.5h * lines.x) + lines.y * (0.46h + 0.8h * body)) + beam * matter * (0.11h * (1.0h - land) * traced.w + 0.012h);
+        shown += look.z * mix(beamed, mix(direct, light * half3(0.4h, 1.0h, 1.2h), 0.35h), sign);
+    }
+    return (1.0h - look.x - look.y - look.z) * direct + shown;
 }
 
-static float least(float3 v) { return min(v.x, min(v.y, v.z)); }
 static float nearness(constant FinishPane &pane, float depth) {
     float seen = min(depth, 0.999999f), held = pane.frame[2].w * (1.0f - (1.0f - seen) / (1.0f - pane.recede)) + pane.frame[3].w;
     return held > pane.front ? pane.frame[2].w * seen + pane.frame[3].w : held;
 }
+template <typename Depths>
 static float4 cluster(Depths depths, constant FinishPane &pane, int2 low, int2 over, int2 along) {
     return float4(nearAt(depths, pane, low), nearAt(depths, pane, low + over), nearAt(depths, pane, low + along), nearAt(depths, pane, low + over + along));
 }
+template <typename Depths>
 static float4 rowAt(Depths depths, constant FinishPane &pane, int2 pixel, int2 over, int2 along, int2 room, float here) {
     float4 row = float4(cluster(depths, pane, pixel - 2 * over, over, along).xy, cluster(depths, pane, pixel + over, over, along).xy);
     if (room.x < 1) row.xy = 2.0f * here - row.wz;
@@ -663,11 +724,12 @@ static float3 bearing(constant FinishPane &pane, float2 at, float here, float2 s
     normal *= rsqrt(max(dot(normal, normal), 1e-20f));
     return dot(normal, toward) < 0.0f ? -normal : normal;
 }
-static float leaning(depth2d<float> scene, constant FinishPane &pane, int2 pixel, int2 over, int2 room, float here) {
+template <typename Depths>
+static float leaning(Depths depths, constant FinishPane &pane, int2 pixel, int2 over, int2 room, float here) {
     float2 last = float2(here), sum = float2(0.0f), held = float2(1.0f);
     float own = 0.0f;
     for (int reach = 8; reach < 25; reach += 8) {
-        float2 next = float2(room.x < reach ? 1e9f : nearAt(scene, pane, pixel - reach * over), room.y < reach ? 1e9f : nearAt(scene, pane, pixel + reach * over));
+        float2 next = float2(room.x < reach ? 1e9f : nearAt(depths, pane, pixel - reach * over), room.y < reach ? 1e9f : nearAt(depths, pane, pixel + reach * over));
         float2 slope = float2(last.x - next.x, next.y - last.y) / 8.0f;
         if (reach == 8) own = gentler(slope.x, slope.y);
         held *= 1.0f - smoothstep(float2(0.8f), float2(2.0f), abs(slope - own) * pane.focal / here);
@@ -676,12 +738,13 @@ static float leaning(depth2d<float> scene, constant FinishPane &pane, int2 pixel
     }
     return sum.x / sum.y;
 }
-static float4 relief(depth2d<float> scene, constant FinishPane &pane, float2 at, int4 rim) {
+template <typename Depths>
+static float4 relief(Depths depths, constant FinishPane &pane, float2 at, int4 rim) {
     int2 pixel = int2(at), over = int2(int(pane.stride), 0), up = over.yx;
     int4 room = int4(pixel - rim.xy, rim.zw - pixel) / over.x;
     float2 spotted = float2(pixel) + 0.5f;
-    float here = nearAt(scene, pane, pixel);
-    float2 slope = float2(leaning(scene, pane, pixel, over, room.xz, here), leaning(scene, pane, pixel, up, room.yw, here)) / pane.stride;
+    float here = nearAt(depths, pane, pixel);
+    float2 slope = float2(leaning(depths, pane, pixel, over, room.xz, here), leaning(depths, pane, pixel, up, room.yw, here)) / pane.stride;
     return float4(bearing(pane, spotted, here, slope, normalize(pane.eye - spotOf(pane, spotted, here))), here);
 }
 static float strayed(constant FinishPane &pane, float4 wide, float here) { return abs(wide.w - here) * pane.focal * pane.stride / (4.0f * here); }
@@ -697,6 +760,7 @@ static float4 wideAt(texture2d<half> carved, constant FinishPane &pane, float2 u
 }
 static float3 turnsOf(float4 row, float here) { return float3(row.x + here - 2.0f * row.y, row.y + row.z - 2.0f * here, here + row.w - 2.0f * row.z); }
 static float peak(float3 turns) { return max(dot(max(turns, float3(0.0f)), float3(1.0f)), dot(max(-turns, float3(0.0f)), float3(1.0f))); }
+template <typename Depths>
 static float2 slide(Depths depths, constant FinishPane &pane, int2 pixel, int2 over, int2 along, int2 room, float4 row, float here) {
     float4 steps = float4(row.y - row.x, here - row.y, row.z - here, row.w - row.z), size = abs(steps);
     float most = max(max(size.x, size.y), max(size.z, size.w));
@@ -722,49 +786,50 @@ static float4 stroke(float3 turns, float aside) {
     float3 ridge = max(-turns, float3(0.0f)), groove = max(turns, float3(0.0f)), share = clamp(0.75f - 0.5f * abs(float3(-1.0f, 0.0f, 1.0f) - aside), 0.0f, 0.5f);
     return float4(dot(ridge, float3(1.0f)), dot(ridge, share), dot(groove, float3(1.0f)), dot(groove, share));
 }
-static float grown(float light, float level, float power, float glow) {
-    return max(level * pow(light / 0.18f, power), light * glow);
-}
 static float chrome(float up) {
     return mix(0.2f + 0.24f * smoothstep(-1.0f, 0.0f, up), mix(1.5f, 0.5f, smoothstep(0.02f, 0.7f, up)), smoothstep(-0.12f, 0.14f, up));
 }
-struct Shape { float3 spot, normal, smoothed, toward; float2 slope; float here, height, solid, form, ridge, bright, groove, dark; };
-static Shape shapeAt(Depths depths, texture2d<half> carved, constant FinishPane &pane, float2 at, float2 uv, int4 rim, float airy, float tidy) {
-    Shape shape;
-    int2 pixel = int2(at);
+static float shaping(float3 look, float3 normal, float3 smoothed, float3 toward) {
+    float form = 0.0f;
+    if (look.x > 0.0f) form += look.x * (0.44f + 0.1f * smoothed.y + 0.78f * max(0.0f, dot(smoothed, float3(-0.6212f, 0.6613f, 0.4208f))));
+    if (look.y > 0.0f) form += look.y * chrome(2.0f * dot(smoothed, toward) * smoothed.y - toward.y);
+    if (look.z > 0.0f) form += look.z * (0.5f + 1.4f * powr(1.0f - clamp(dot(normal, toward), 0.0f, 1.0f), 2.2f));
+    return form;
+}
+template <typename Depths>
+static float4 trace(Depths depths, texture2d<half> carved, constant FinishPane &pane, int2 pixel, float2 uv, int4 rim) {
+    float3 look = pane.look / max(pane.look.x + pane.look.y + pane.look.z, 1e-4f);
+    float here = nearAt(depths, pane, pixel), reach = 1.0f / here, calm = dot(look, float3(0.74f, 0.7f, 0.6f));
     float2 spotted = float2(pixel) + 0.5f;
-    float here = nearAt(depths, pane, pixel), reach = 1.0f / here;
-    shape.here = here;
-    shape.spot = spotOf(pane, spotted, here);
-    shape.toward = normalize(pane.eye - shape.spot);
-    shape.height = shape.spot.y - pane.ground;
-    float away = length(shape.spot.xz), clear = here > nearness(pane, 0.999998f) ? 1.0f - airy : 0.0f;
-    shape.solid = clear * (1.0f - smoothstep(120.0f, 330.0f, away));
-    shape.form = clear * (1.0f - smoothstep(50.0f, 140.0f, away));
-    shape.normal = float3(0.0f, 1.0f, 0.0f);
-    shape.smoothed = shape.normal;
-    shape.slope = float2(0.0f);
-    shape.ridge = 0.0f;
-    shape.bright = 0.0f;
-    shape.groove = 0.0f;
-    shape.dark = 0.0f;
-    if (shape.solid <= 0.0f) return shape;
+    float3 spot = spotOf(pane, spotted, here), toward = normalize(pane.eye - spot);
+    float away = length(spot.xz), solid = here > nearness(pane, 0.999998f) ? 1.0f - smoothstep(120.0f, 330.0f, away) : 0.0f;
+    if (solid <= 0.0f) return float4(0.0f, 0.0f, 0.5f * calm, 0.0f);
     int2 over = int2(int(pane.stride), 0), up = over.yx;
     int4 room = int4(pixel - rim.xy, rim.zw - pixel) / over.x;
     float4 row = rowAt(depths, pane, pixel, over, up, room.xz, here), column = rowAt(depths, pane, pixel, up, over, room.yw, here);
-    shape.slope = float2(gentler(here - row.y, row.z - here), gentler(here - column.y, column.z - here)) / pane.stride;
-    shape.normal = bearing(pane, spotted, here, shape.slope, shape.toward);
+    float2 slope = float2(gentler(here - row.y, row.z - here), gentler(here - column.y, column.z - here)) / pane.stride;
+    float3 normal = bearing(pane, spotted, here, slope, toward);
     float3 across = turnsOf(row, here), along = turnsOf(column, here);
     float pit = max(min(row.y, row.z), min(column.y, column.z)) - here, filled = 1.0f - smoothstep(0.4f, 1.5f, pit * reach * reach);
     float4 near = wideAt(carved, pane, uv, here);
     float3 wide = near.xyz;
-    float broad = filled * (1.0f - smoothstep(2.0f, 8.0f, strayed(pane, near, here))) * smoothstep(0.35f, 0.85f, dot(shape.normal, wide));
-    shape.smoothed = normalize(mix(0.25f * shape.normal + shape.toward, 0.4f * shape.normal + 1.8f * wide, broad));
+    float broad = filled * (1.0f - smoothstep(2.0f, 8.0f, strayed(pane, near, here))) * smoothstep(0.35f, 0.85f, dot(normal, wide));
+    float3 smoothed = normalize(mix(0.25f * normal + toward, 0.4f * normal + 1.8f * wide, broad));
+    float form = shaping(look, normal, smoothed, toward);
+    float shown = mix(1.0f - smoothstep(50.0f, 140.0f, away), solid, look.z);
+    float4 traced = float4(0.0f, 0.0f, 0.5f * mix(calm, form, shown), 0.0f);
+    if (look.y > 0.0f) traced.w = look.y * 0.85f * solid * (1.0f - smoothstep(0.4f, 2.4f, spot.y - pane.ground)) * smoothstep(0.3f, 0.7f, smoothed.y);
+    if (look.z > 0.0f) {
+        float2 climb = abs(float2(pane.frame[0].y, pane.frame[1].y) + slope * (pane.frame[2].y / pane.frame[2].w - spot.y));
+        float level = spot.y / 1.1f, rise = max(climb.x, climb.y) / (1.1f * here);
+        traced.w += look.z * solid * (1.0f - smoothstep(0.3f, 1.4f, abs(level - floor(level + 0.5f)) / max(rise, 1e-4f))) * (1.0f - smoothstep(0.18f, 0.42f, rise))
+            * smoothstep(0.02f, 0.1f, 1.0f - abs(normal.y));
+    }
     float2 most = float2(peak(across), peak(along));
     float litter = smoothstep(0.55f, 0.8f, wide.y) * (1.0f - smoothstep(1.5f, 3.4f, max(most.x, most.y) * reach * reach));
-    float drawn = max(0.0f, 1.1f * shape.solid * mix(0.22f, 1.0f, tidy) * mix(0.4f, 1.0f, broad) * (1.0f - 0.92f * litter) - 0.1f);
-    if (drawn <= 0.0f || max(most.x, most.y) * pane.focal < 0.4f * here) return shape;
-    float2 aside = (fract(at) - 0.5f) / pane.stride, runs = float2(1.0f), amount = float2(dot(abs(across), float3(1.0f)), dot(abs(along), float3(1.0f)));
+    float drawn = max(0.0f, 1.1f * solid * mix(0.4f, 1.0f, broad) * (1.0f - 0.92f * litter) - 0.1f);
+    if (drawn <= 0.0f || max(most.x, most.y) * pane.focal < 0.4f * here) return traced;
+    float2 aside = float2(0.5f / pane.stride - 0.5f), runs = float2(1.0f), amount = float2(dot(abs(across), float3(1.0f)), dot(abs(along), float3(1.0f)));
     bool lying = amount.y > amount.x;
     float2 slid = slide(depths, pane, pixel, lying ? up : over, lying ? over : up, lying ? room.xz : room.yw, lying ? column : row, here);
     if (lying) {
@@ -776,92 +841,30 @@ static Shape shapeAt(Depths depths, texture2d<half> carved, constant FinishPane 
     }
     float2 pull = amount * runs * runs;
     float4 drawing = mix(stroke(along, aside.y), stroke(across, aside.x), pull.x / (pull.x + pull.y));
-    shape.ridge = drawing.x * pane.focal * reach;
-    shape.bright = drawn * min(1.0f, 1.6f * drawing.y / max(drawing.x, 1e-12f));
-    shape.groove = drawing.z * pane.focal * reach;
-    shape.dark = filled * drawn * min(1.0f, 1.6f * drawing.w / max(drawing.z, 1e-12f));
-    return shape;
-}
-static float3 clothe(constant FinishPane &pane, Shape shape, float3 direct, float sign, float chart, float shade) {
-    float light = max(dot(direct, float3(0.24f, 0.68f, 0.08f)), 1e-5f);
-    float3 hue = direct / light, shown = float3(0.0f);
-    float ripe = 1.0f - least(hue) / max(greatest(hue), 1e-5f);
-    if (pane.look.x > 0.0f) {
-        float3 clay = float3(1.07f, 1.0f, 0.88f), paint = min(hue, float3(2.4f));
-        float3 tint = mix(clay, paint, mix(0.1f, 0.75f, chart * smoothstep(0.2f, 0.65f, ripe)));
-        float lit = 0.34f + 0.2f * (0.5f + 0.5f * shape.smoothed.y) + 0.78f * max(0.0f, dot(shape.smoothed, float3(-0.6212f, 0.6613f, 0.4208f)));
-        float cut = 1.0f - 0.5f * smoothstep(0.6f, 3.2f, shape.groove) * shape.dark + 0.12f * smoothstep(0.7f, 3.2f, shape.ridge) * shape.bright;
-        float3 carved = tint * grown(light, mix(0.48f, 0.42f, chart), mix(0.34f, 0.75f, chart), 0.7f) * mix(0.74f, lit, shape.form) * pow(max(shade, 0.62f), 2.4f) * cut;
-        shown += pane.look.x * mix(carved, direct * mix(float3(1.0f), clay, 0.7f), sign);
-    }
-    if (pane.look.y > 0.0f) {
-        float brass = 1.0f - 0.85f * shape.solid * (1.0f - smoothstep(0.4f, 2.4f, shape.height)) * smoothstep(0.6f, 0.95f, shape.smoothed.y);
-        float3 metal = mix(alloy(hue, brass), clamp(mix(float3(1.0f), hue, 0.85f), 0.0f, 2.1f), 0.85f * chart * smoothstep(0.3f, 0.75f, ripe));
-        float body = grown(light, 0.34f, 0.64f, 0.6f), up = 2.0f * dot(shape.smoothed, shape.toward) * shape.smoothed.y - shape.toward.y;
-        float3 machined = metal * (body * mix(0.7f, mix(chrome(up), 0.9f, 0.6f * chart), shape.form) * (1.0f - 0.75f * smoothstep(0.5f, 2.2f, shape.groove) * shape.dark)
-            + smoothstep(0.5f, 2.2f, shape.ridge) * shape.bright * (0.16f + 1.05f * body));
-        shown += pane.look.y * mix(machined, mix(direct, light * float3(0.9f, 1.0f, 1.12f), 0.3f), sign);
-    }
-    if (pane.look.z > 0.0f) {
-        float3 beam = float3(0.1f, 1.0f, 1.35f), own = min(hue, float3(2.6f)) * float3(0.7f, 1.0f, 1.2f);
-        float3 ink = mix(beam, own, mix(0.08f, 0.85f, chart * smoothstep(0.25f, 0.6f, ripe)));
-        float body = grown(light, 0.19f, 0.75f, 0.8f), edge = pow(1.0f - clamp(dot(shape.normal, shape.toward), 0.0f, 1.0f), 2.2f);
-        float2 climb = abs(float2(pane.frame[0].y, pane.frame[1].y) + shape.slope * (pane.frame[2].y / pane.frame[2].w - shape.spot.y));
-        float level = shape.spot.y / 1.1f, rise = max(climb.x, climb.y) / (1.1f * shape.here);
-        float scan = (1.0f - smoothstep(0.3f, 1.4f, abs(level - floor(level + 0.5f)) / max(rise, 1e-4f))) * (1.0f - smoothstep(0.18f, 0.42f, rise))
-            * smoothstep(0.02f, 0.1f, 1.0f - abs(shape.normal.y));
-        float3 lines = beam * shape.solid * (0.11f * scan + 0.012f) + smoothstep(0.4f, 2.0f, shape.ridge) * shape.bright * ink * (0.46f + 0.8f * body);
-        float3 beamed = ink * body * mix(0.6f, mix(0.5f, 0.95f, chart) + 1.4f * edge, shape.solid) * (1.0f - 0.5f * smoothstep(0.8f, 2.8f, shape.groove) * shape.dark) + lines;
-        shown += pane.look.z * mix(beamed, mix(direct, light * float3(0.4f, 1.0f, 1.2f), 0.35f), sign);
-    }
-    return (1.0f - pane.look.x - pane.look.y - pane.look.z) * direct + shown;
-}
-static float3 dress(Depths depths, texture2d<half> carved, constant FinishPane &pane, float2 at, float2 uv, int4 rim, float3 direct, float code, float tidy, float shade) {
-    float sign = 1.0f - smoothstep(0.2f, 0.7f, code), chart = 1.0f - smoothstep(0.86f, 0.97f, code), airy = smoothstep(1.0f, 1.94f, code);
-    return clothe(pane, shapeAt(depths, carved, pane, at, uv, rim, airy, tidy), direct, sign, chart, shade);
-}
-static float3 dressVeil(constant FinishPane &pane, float3 veil) {
-    Shape shape;
-    shape.spot = float3(0.0f, 1e3f, 0.0f);
-    shape.normal = float3(0.0f, 1.0f, 0.0f);
-    shape.smoothed = shape.normal;
-    shape.toward = shape.normal;
-    shape.slope = float2(0.0f);
-    shape.here = 1.0f;
-    shape.height = 1e3f;
-    shape.solid = 0.0f;
-    shape.form = 0.0f;
-    shape.ridge = 0.0f;
-    shape.bright = 0.0f;
-    shape.groove = 0.0f;
-    shape.dark = 0.0f;
-    return clothe(pane, shape, veil, 0.0f, 0.0f, 1.0f);
+    float2 bend = drawing.zx * pane.focal * reach, share = 1.6f * drawing.wy / max(drawing.zx, float2(1e-12f));
+    traced.xy = drawn * float2(filled, 1.0f) * min(share, float2(1.0f)) * smoothstep(float2(dot(look, float3(0.6f, 0.5f, 0.8f)), dot(look, float3(0.7f, 0.5f, 0.4f))),
+        float2(dot(look, float3(3.2f, 2.2f, 2.8f)), dot(look, float3(3.2f, 2.2f, 2.0f))), bend);
+    return traced;
 }
 
-constant int2 dressTile = int2(32, 16);
-
-kernel void finishDressLight(texture2d<half, access::read_write> fine [[texture(2)]],
-                             constant FinishPane &pane [[buffer(3)]],
-                             uint2 gid [[thread_position_in_grid]]) {
-    half4 light = fine.read(gid);
-    fine.write(half4(half3(dressGlow(pane.look, float3(light.rgb))), light.a), gid);
-}
-
+[[max_total_threads_per_threadgroup(512)]]
 kernel void finishRelief(depth2d<float> map [[texture(1)]],
                          texture2d<half, access::write> carved [[texture(2)]],
                          constant FinishParameters &params [[buffer(0)]],
                          constant FinishPane &pane [[buffer(3)]],
-                         uint2 gid [[thread_position_in_grid]]) {
-    float2 uv = (float2(gid) + 0.5f) / float2(carved.get_width(), carved.get_height());
-    carved.write(half4(relief(map, pane, finishDepthPlace(uv, params), finishRim(params))), gid);
+                         uint2 gid [[thread_position_in_grid]],
+                         uint2 group [[threadgroup_position_in_grid]],
+                         uint2 crowd [[threads_per_threadgroup]],
+                         uint id [[thread_index_in_threadgroup]]) {
+    threadgroup float tile[DepthTile<12>::count];
+    int4 rim = finishRim(params);
+    DepthTile<12> depths = held<12>(tile, map, pane, rim, group, crowd, id, 2);
+    carved.write(half4(relief(depths, pane, float2(rim.xy + int2(gid) * 4 + 2), rim)), gid);
 }
 
-kernel void finishDress(texture2d<half> image [[texture(0)]],
-                        depth2d<float> map [[texture(1)]],
-                        texture2d<half, access::write> worn [[texture(2)]],
-                        texture2d<half> source [[texture(3)]],
-                        texture2d<half> fine [[texture(4)]],
-                        texture2d<half> bloom [[texture(5)]],
+[[max_total_threads_per_threadgroup(512)]]
+kernel void finishTrace(depth2d<float> map [[texture(1)]],
+                        texture2d<half, access::write> traced [[texture(2)]],
                         texture2d<half> carved [[texture(6)]],
                         constant FinishParameters &params [[buffer(0)]],
                         constant FinishPane &pane [[buffer(3)]],
@@ -869,34 +872,13 @@ kernel void finishDress(texture2d<half> image [[texture(0)]],
                         uint2 group [[threadgroup_position_in_grid]],
                         uint2 crowd [[threads_per_threadgroup]],
                         uint id [[thread_index_in_threadgroup]]) {
-    threadgroup float tile[64 * 26];
-    constexpr sampler texels(coord::pixel, address::clamp_to_edge, filter::nearest);
-    bool enhanced = params.enhanced > 0;
-    float2 size = enhanced ? params.outputSize : params.inputSize, first = float2(group * uint2(dressTile)) + 0.5f;
-    int2 border = int2(2 * int(pane.stride)), low = int2(finishDepthPlace(first / size, params)) - border;
-    int2 blocks = (int2(finishDepthPlace((first + float2(crowd) - 1.0f) / size, params)) + border + 2 - low) / 2;
-    Depths depths = { tile, low };
-    for (int k = int(id); k < blocks.x * blocks.y; k += int(crowd.x * crowd.y)) {
-        int2 corner = 2 * int2(k % blocks.x, k / blocks.x);
-        float4 four = map.gather(texels, float2(low + corner) + 1.0f);
-        threadgroup float *row = tile + (corner.y << 6) + corner.x;
-        row[0] = nearness(pane, four.w);
-        row[1] = nearness(pane, four.z);
-        row[64] = nearness(pane, four.x);
-        row[65] = nearness(pane, four.y);
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float2 uv = (float2(gid) + 0.5f) / size, at = finishDepthPlace(uv, params);
-    uint2 place = enhanced ? gid : gid + uint2(0, uint(params.inputY));
-    float4 lit = float4(image.read(place));
-    float code = enhanced ? float(source.sample(finishPixels, at).a) : lit.a, shade = 1.0f, tidy = 1.0f;
-    if (params.levels.x > 0.0f) {
-        float broad = float(bloom.sample(finishUV, uv).a);
-        shade = float(fine.sample(finishUV, uv).a) * 0.8f + broad * 0.2f;
-        tidy = smoothstep(0.74f, 0.95f, broad);
-    }
-    float3 direct = dress(depths, carved, pane, at, uv, finishRim(params), max(lit.rgb, 0.0f) * shade, code, tidy, shade);
-    worn.write(half4(half3(direct), 1.0h), place);
+    threadgroup float tile[DepthTile<2>::count];
+    int4 rim = finishRim(params);
+    int shift = int(pane.stride) - 1;
+    DepthTile<2> depths = held<2>(tile, map, pane, rim, group, crowd, id, shift);
+    int2 pixel = rim.xy + (int2(gid) << shift) + shift;
+    float2 uv = (float2(gid) + 0.5f) * pane.stride / (4.0f * float2(sizeOf(carved)));
+    traced.write(half4(trace(depths, carved, pane, pixel, uv, rim)), gid);
 }
 
 template <bool seam>
@@ -910,6 +892,7 @@ fragment half4 finishShaded(FilmVertex fragmentIn [[stage_in]],
                             device half4 *output [[buffer(2), function_constant(gradeMetered)]],
                             constant FinishParameters &params [[buffer(0)]],
                             constant FinishPane &pane [[buffer(3), function_constant(wearsLook)]],
+                            texture2d<half> traced [[texture(8), function_constant(wearsLook)]],
                             texture2d<half> fineAcross [[texture(6)]],
                             texture2d<half> bloomAcross [[texture(7)]],
                             texture2d<half> hazeAcross [[texture(9)]],
@@ -959,13 +942,14 @@ fragment half4 finishShaded(FilmVertex fragmentIn [[stage_in]],
     bool isCinematic = fixedRestore || params.cinematic > 0.0f;
     float3 direct = max(src.rgb, 0.0f);
     float3 glare = 0.0f;
-    if (wearsLook) src.a = 1.0f;
+    half2 contact = 1.0h;
     bool contrast = applyCavity && (params.cavity != 0 || shadowed);
     if (foldedGlow || params.intensity > 0) {
         if (contrast) {
             half4 micro = finishLevel<seam>(fine, fineAcross, uv, side, map);
             half4 broad = finishLevel<seam>(bloom, bloomAcross, uv, side, map);
-            if (!wearsLook) direct *= float(micro.a * 0.8h + broad.a * 0.2h);
+            if (wearsLook) contact = half2(micro.a, broad.a);
+            else direct *= float(micro.a * 0.8h + broad.a * 0.2h);
             glare = float3(micro.rgb * 0.17h + broad.rgb) * params.intensity;
         } else {
             half3 micro = finishLevel<seam>(fine, fineAcross, uv, side, map).rgb;
@@ -975,7 +959,14 @@ fragment half4 finishShaded(FilmVertex fragmentIn [[stage_in]],
     } else if (contrast) {
         half4 micro = finishLevel<seam>(fine, fineAcross, uv, side, map);
         half4 broad = finishLevel<seam>(bloom, bloomAcross, uv, side, map);
-        if (!wearsLook) direct *= float(micro.a * 0.8h + broad.a * 0.2h);
+        if (wearsLook) contact = half2(micro.a, broad.a);
+        else direct *= float(micro.a * 0.8h + broad.a * 0.2h);
+    }
+    if (wearsLook) {
+        half4 drawn = traced.sample(finishPixels, (uv * params.inputSize + params.jitter) / pane.stride);
+        half shade = contact.x * 0.8h + contact.y * 0.2h;
+        direct = float3(clothe(half3(pane.look), half3(direct) * shade, half(src.a), shade, smoothstep(0.74h, 0.95h, contact.y), drawn));
+        src.a = 1.0f;
     }
     if (bindHaze && !foldedGlow && (params.defocus > 0.0f || params.dissolve.x > 0.0f)) {
         float level = params.defocus;
@@ -985,7 +976,7 @@ fragment half4 finishShaded(FilmVertex fragmentIn [[stage_in]],
         }
         if (level > 0.0f) {
             float4 veil = float4(finishLevel<seam>(haze, hazeAcross, uv, side, map));
-            if (wearsLook) veil = float4(dressVeil(pane, veil.rgb), 1.0f);
+            if (wearsLook) veil = float4(float3(clothe(half3(pane.look), half3(veil.rgb), 0.0h, 1.0h, 1.0h, half4(0.0h))), 1.0f);
             direct = mix(direct, veil.rgb, level);
             glare *= 1.0f - level;
             src.a = mix(saturate(src.a), veil.a, level);
@@ -1013,9 +1004,9 @@ fragment half4 finishShaded(FilmVertex fragmentIn [[stage_in]],
 
 template [[host_name("finishFilm")]] fragment half4 finishShaded<false>(
     FilmVertex, texture2d<half>, texture2d<half>, texture2d<half>, texture2d<half>, texture2d<half>,
-    device float4 *, device half4 *, constant FinishParameters &, constant FinishPane &,
+    device float4 *, device half4 *, constant FinishParameters &, constant FinishPane &, texture2d<half>,
     texture2d<half>, texture2d<half>, texture2d<half>, texture2d<half>);
 template [[host_name("finishFilmSeam")]] fragment half4 finishShaded<true>(
     FilmVertex, texture2d<half>, texture2d<half>, texture2d<half>, texture2d<half>, texture2d<half>,
-    device float4 *, device half4 *, constant FinishParameters &, constant FinishPane &,
+    device float4 *, device half4 *, constant FinishParameters &, constant FinishPane &, texture2d<half>,
     texture2d<half>, texture2d<half>, texture2d<half>, texture2d<half>);
