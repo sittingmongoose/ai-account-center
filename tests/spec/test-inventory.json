@@ -6187,6 +6187,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-scene-room.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-scenic-depth.test.mjs",
       "kind": "internal",
       "evidence": [],
