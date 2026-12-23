@@ -182,7 +182,7 @@ export const tests = {
 		let fail = true;
 		const handler = (route) => fail
 			? route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } })
-			: route.continue();
+			: route.fallback();
 		await t.page.route(view, handler);
 		try {
 			const answered = t.page.waitForResponse((r) => view(r.url()) && r.status() === 503);
@@ -209,7 +209,7 @@ export const tests = {
 				return;
 			}
 			await held;
-			await route.continue();
+			await route.fallback();
 		};
 		await t.page.route(view, firstLoad);
 		try {
