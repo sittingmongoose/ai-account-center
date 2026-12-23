@@ -910,6 +910,10 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
         return;
     }
     let session_key = util::session_key(kind, Some(&session));
+    let own = last.filter(|last| last.iter().any(|v| *v > 0.0));
+    if own.is_none_or(|own| delta.iter().zip(own).any(|(delta, own)| *delta > own)) {
+        collector.saw_records(kind, filekey, &[&crate::evidence::catch_up_id(epoch_ms)]);
+    }
     if collector.usage(&Record {
         kind,
         filekey,

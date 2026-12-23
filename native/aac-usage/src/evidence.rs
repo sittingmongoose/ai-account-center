@@ -33,6 +33,7 @@ const KINDS: [&str; 9] = [
     "vibe",
 ];
 const SESSION_KINDS: [&str; 6] = ["claude", "codex", "grok", "muse", "omp", "vibe"];
+const PRUNED_KINDS: [&str; 3] = ["claude", "codex", "omp"];
 const TOMBSTONE_KINDS: [&str; 8] = ["claude", "codex", "cursor", "devin", "grok", "muse", "omp", "vibe"];
 pub const TOMBSTONE_HEAD: &str = "aac-gone-v1:";
 const BACKFILL_BYTES: u64 = 512 * 1024 * 1024;
@@ -45,6 +46,10 @@ const EXISTING_BOTH: u8 = EXISTING_REC | EXISTING_KEPT;
 
 pub fn kind_folder(kind: &str) -> String {
     format!("{kind}.r{}", crate::read::reader_revision(kind))
+}
+
+pub(crate) fn catch_up_id(at: i64) -> String {
+    format!("catch-up:{at}")
 }
 
 pub(crate) fn is_tombstone(print: &PriorPrint) -> bool {
@@ -221,6 +226,10 @@ impl Names {
             None => {}
         }
         id
+    }
+
+    fn known(&self, text: Option<&str>) -> Option<u32> {
+        text.map_or(Some(0), |text| self.find(text))
     }
 
     fn id(&mut self, text: Option<&str>) -> u32 {
@@ -502,6 +511,69 @@ impl Records {
         records.recs = recs;
         (input.at == end).then_some(records)
     }
+}
+
+struct Reread {
+    session: u32,
+    at: i64,
+    new: bool,
+    catches_up: bool,
+}
+
+struct Rereads(Vec<Reread>);
+
+impl Rereads {
+    fn of(fresh: &Records, old: &Records) -> Self {
+        let known: HashSet<u64> = old.ids().collect();
+        let seen: HashSet<u64> = fresh.seen.iter().copied().collect();
+        let mut reads: Vec<Reread> = fresh
+            .recs
+            .iter()
+            .map(|rec| {
+                let new = !rec.ids.iter().any(|id| known.contains(id));
+                Reread {
+                    session: rec.session,
+                    at: rec.at,
+                    new,
+                    catches_up: new && seen.contains(&key_hash(&catch_up_id(rec.at))),
+                }
+            })
+            .collect();
+        reads.sort_unstable_by_key(|read| (read.session, read.at));
+        Rereads(reads)
+    }
+
+    fn at_instant(&self, from: usize) -> &[Reread] {
+        let rest = &self.0[from..];
+        let same = rest
+            .iter()
+            .take_while(|read| (read.session, read.at) == (rest[0].session, rest[0].at))
+            .count();
+        &rest[..same]
+    }
+
+    fn hold(&self, session: Option<u32>, at: i64) -> bool {
+        let Some(session) = session else {
+            return false;
+        };
+        let from = self.0.partition_point(|read| (read.session, read.at) < (session, at));
+        let mut next = self.at_instant(from);
+        if next
+            .first()
+            .is_some_and(|read| (read.session, read.at) == (session, at))
+        {
+            if next.iter().any(|read| read.new) {
+                return true;
+            }
+            next = self.at_instant(from + next.len());
+        }
+        next.iter().any(|read| read.session == session && read.catches_up)
+    }
+}
+
+struct Elsewhere {
+    ids: HashSet<u64>,
+    unsure: bool,
 }
 
 struct DirCache {
@@ -1783,7 +1855,7 @@ impl Evidence {
                 read_ids = Some(ids);
             }
         }
-        let mut elsewhere: Option<HashSet<u64>> = None;
+        let mut elsewhere: Option<Elsewhere> = None;
         let mut corrupt = false;
         let min_date_ms = collector.min_date_ms;
         let now_ms = collector.now_ms;
@@ -1832,11 +1904,24 @@ impl Evidence {
                     if let Some(old) = old {
                         let present: HashSet<u64> = fresh.ids().collect();
                         let whole_files = SESSION_KINDS.contains(&kind);
+                        let pruned = PRUNED_KINDS.contains(&kind);
+                        let mut rereads: Option<Rereads> = None;
                         let mut held_for_reread = false;
                         for rec in &old.recs {
                             let found = |ids: &HashSet<u64>| rec.ids.iter().any(|id| ids.contains(id));
-                            let in_place = whole_files && !rec.kept && fresh.has_session(old.names.text(rec.session));
-                            if rec.at < min_date_ms || found(&present) || in_place {
+                            if rec.at < min_date_ms || found(&present) {
+                                continue;
+                            }
+                            let session = old.names.text(rec.session);
+                            let in_place = whole_files && !rec.kept && fresh.has_session(session);
+                            let replaced = if pruned {
+                                rereads
+                                    .get_or_insert_with(|| Rereads::of(&fresh, &old))
+                                    .hold(fresh.names.known(session), rec.at)
+                            } else {
+                                in_place
+                            };
+                            if replaced {
                                 continue;
                             }
                             if read_ids.is_none() {
@@ -1865,13 +1950,28 @@ impl Evidence {
                             }
                             let delivered = delivered_hashes.as_ref();
                             let others = elsewhere.get_or_insert_with(|| {
-                                self.scan_other_ids(kind, |k| {
-                                    !delivered.is_some_and(|set| set.contains(&key_hash(k)))
-                                        && self.held(collector, kind, k)
-                                })
-                                .0
+                                let is_delivered = |k: &str| delivered.is_some_and(|set| set.contains(&key_hash(k)));
+                                let (ids, damaged) =
+                                    self.scan_other_ids(kind, |k| !is_delivered(k) && self.held(collector, kind, k));
+                                if pruned {
+                                    for key in &damaged {
+                                        self.dirs.remove_entries(kind, key, None, EXISTING_BOTH);
+                                    }
+                                }
+                                let unsure = pruned
+                                    && (!damaged.is_empty()
+                                        || self.leaves_uncovered(collector, kind, &mut None, |hash| {
+                                            hash.with_str(is_delivered)
+                                        }));
+                                Elsewhere { ids, unsure }
                             });
-                            if found(others) {
+                            if found(&others.ids) {
+                                continue;
+                            }
+                            if in_place && others.unsure {
+                                let carried = fresh.adopt(&old.names, rec, false);
+                                fresh.recs.push(carried);
+                                held_for_reread = true;
                                 continue;
                             }
                             let Some(hour) = crate::util::hour_label(rec.at, now_ms) else {
@@ -2010,6 +2110,43 @@ impl Evidence {
         whole
     }
 
+    fn leaves_uncovered(
+        &self,
+        collector: &Collector,
+        kind: &str,
+        stored: &mut Option<HashSet<u64>>,
+        covered: impl Fn(&CompactHash) -> bool,
+    ) -> bool {
+        collector
+            .prior_kind(kind)
+            .into_iter()
+            .flat_map(|prior| prior.iter())
+            .any(|(hash, print)| {
+                if !print
+                    .newest_usage_ms()
+                    .is_some_and(|newest| newest >= collector.min_date_ms)
+                    || is_tombstone(print)
+                {
+                    return false;
+                }
+                let settled = collector
+                    .settled
+                    .get(kind)
+                    .is_some_and(|entries| entries.contains_key(&hash));
+                let covered = covered(&hash);
+                hash.with_str(|key| {
+                    if !settled && !Self::listed(collector, kind, key) {
+                        return false;
+                    }
+                    let known = covered
+                        || stored
+                            .get_or_insert_with(|| self.stored_set(kind))
+                            .contains(&key_hash(key));
+                    !known || self.uncovered.contains(&(kind.to_string(), key.to_owned()))
+                })
+            })
+    }
+
     fn bury(&mut self, collector: &mut Collector, kind: &str, complete: bool) -> bool {
         let kind_fresh = self.kind_fresh.remove(kind);
         let mut stored: Option<HashSet<u64>> = None;
@@ -2082,30 +2219,8 @@ impl Evidence {
         } else {
             self.staged.filekeys_for(kind)
         };
-        let uncovered = !gone.is_empty() && {
-            collector
-                .prior_kind(kind)
-                .into_iter()
-                .flat_map(|prior| prior.iter())
-                .any(|(hash, print)| {
-                    if !in_window(print) || is_tombstone(print) {
-                        return false;
-                    }
-                    let settled = in_settled(collector, &hash);
-                    let in_staged = staged.contains(&hash);
-                    hash.with_str(|key| {
-                        let is_present = settled || Self::listed(collector, kind, key);
-                        if !is_present {
-                            return false;
-                        }
-                        let known = in_staged
-                            || stored
-                                .get_or_insert_with(|| self.stored_set(kind))
-                                .contains(&key_hash(key));
-                        !known || self.uncovered.contains(&(kind.to_string(), key.to_owned()))
-                    })
-                })
-        };
+        let uncovered =
+            !gone.is_empty() && self.leaves_uncovered(collector, kind, &mut stored, |hash| staged.contains(hash));
         let mut whole = true;
         let read_ids = if !graves.is_empty() || (!uncovered && !gone.is_empty()) {
             match kind_fresh {

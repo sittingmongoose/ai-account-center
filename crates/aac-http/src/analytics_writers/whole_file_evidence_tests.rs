@@ -598,6 +598,265 @@ fn a_renamed_and_appended_session_counts_once_whatever_its_length() {
     assert_eq!(move_and_append(0), 58, "a short file whose head changes");
 }
 
+fn total_after(
+    kind: &'static str,
+    path: impl Fn(&Lab) -> PathBuf,
+    texts: impl Fn(&Lab) -> Vec<String>,
+) -> Vec<u64> {
+    let lab = Lab::of(kind);
+    let path = path(&lab);
+    let mut totals = Vec::new();
+    for text in texts(&lab) {
+        lab.write(&path, &text);
+        let answer = lab.scan(true);
+        assert!(!lab.partial(&answer), "{answer}");
+        totals.push(lab.total());
+    }
+    lab.scan(true);
+    totals.push(lab.total());
+    totals
+}
+
+fn omp_file(lab: &Lab) -> PathBuf {
+    lab.sessions("project")
+        .join("2026-12-17T10-00-00_live.jsonl")
+}
+
+fn discarded_turn(lab: &Lab, input: u64, hours_later: i64) -> String {
+    json!({"type": "model_usage", "id": "usage-1", "timestamp": lab.iso(hours_later),
+        "purpose": "discarded-turn", "model": "test-model",
+        "usage": {"input": input, "output": 1, "cacheRead": 0, "cacheWrite": 0}})
+    .to_string()
+        + "\n"
+}
+
+#[test]
+fn an_omp_turn_discarded_inside_its_file_keeps_its_usage() {
+    let totals = total_after("omp", omp_file, |lab| {
+        let (one, two, three) = (
+            lab.record(30, "turn-1", 0, 0),
+            lab.record(12, "turn-2", 0, 1),
+            lab.record(7, "turn-3", 0, 2),
+        );
+        let gone = discarded_turn(lab, 12, 1);
+        vec![
+            one.clone() + &two,
+            one.clone() + &gone,
+            one.clone() + &gone + &three,
+            three.clone(),
+            one + &two + &three,
+        ]
+    });
+    assert_eq!(totals, [42, 42, 49, 49, 49, 49]);
+}
+
+#[test]
+fn an_omp_turn_rewritten_in_place_counts_once() {
+    let totals = total_after("omp", omp_file, |lab| {
+        let one = lab.record(30, "turn-1", 0, 0);
+        vec![
+            one.clone() + &lab.record(12, "turn-2", 0, 1),
+            one.clone() + &lab.record(12, "turn-2-again", 0, 1),
+            one.clone() + &lab.record(15, "turn-2-again", 0, 1),
+            one + &lab.record(9, "turn-2-last", 0, 1),
+        ]
+    });
+    assert_eq!(totals[..2], [42, 42], "a new id at the same instant");
+    assert_eq!(
+        totals[3..],
+        [39, 39],
+        "new tokens under another id at the same instant"
+    );
+}
+
+#[test]
+fn a_claude_message_removed_inside_its_file_keeps_its_usage() {
+    let totals = total_after(
+        "claude",
+        |lab| {
+            lab.dir(".claude/projects/-home-u-proj")
+                .join("aaaaaaaa-0000-0000-0000-000000000001.jsonl")
+        },
+        |lab| {
+            let line = |id: &str, input, later| {
+                lab.claude("aaaaaaaa-0000-0000-0000-000000000001", id, input, later)
+            };
+            let (one, two, three) = (
+                line("msg-1", 30, 0),
+                line("msg-2", 12, 1),
+                line("msg-3", 7, 2),
+            );
+            vec![
+                one.clone() + &two,
+                one.clone(),
+                one.clone() + &three,
+                one + &two + &three,
+            ]
+        },
+    );
+    assert_eq!(totals, [42, 42, 49, 49, 49]);
+}
+
+const CODEX_SESSION: &str = "cccccccc-0000-0000-0000-000000000004";
+
+fn codex_token_line(lab: &Lab, hours_later: i64, total: u64, last: Option<u64>) -> String {
+    let usage =
+        |input: u64| json!({"input_tokens": input, "cached_input_tokens": 0, "output_tokens": 0});
+    let mut info = json!({"total_token_usage": usage(total)});
+    if let Some(last) = last {
+        info["last_token_usage"] = usage(last);
+    }
+    json!({"timestamp": lab.iso(hours_later), "type": "event_msg",
+        "payload": {"type": "token_count", "info": info}})
+    .to_string()
+        + "\n"
+}
+
+fn codex_totals(lasts: bool, files: &[&[(i64, u64, u64)]]) -> Vec<u64> {
+    total_after(
+        "codex",
+        |lab| lab.codex_path(CODEX_SESSION),
+        |lab| {
+            files
+                .iter()
+                .map(|turns| {
+                    let head = lab.codex(CODEX_SESSION, &[]);
+                    turns.iter().fold(head, |text, (later, total, last)| {
+                        text + &codex_token_line(lab, *later, *total, lasts.then_some(*last))
+                    })
+                })
+                .collect()
+        },
+    )
+}
+
+#[test]
+fn codex_turns_rolled_back_at_the_end_or_the_start_of_a_rollout_keep_their_usage() {
+    assert_eq!(
+        codex_totals(
+            true,
+            &[
+                &[(0, 300, 300), (1, 323, 23), (2, 330, 7)],
+                &[(0, 300, 300)],
+                &[(0, 300, 300), (3, 311, 11)],
+            ]
+        ),
+        [330, 330, 341, 341],
+        "the last turns, then a new one that goes on from the total that was left"
+    );
+    assert_eq!(
+        codex_totals(
+            true,
+            &[
+                &[(0, 300, 300), (1, 323, 23), (2, 330, 7)],
+                &[(1, 323, 23), (2, 330, 7)],
+            ]
+        ),
+        [330, 330, 330],
+        "the first turn"
+    );
+}
+
+#[test]
+fn a_rolled_back_codex_turn_that_a_later_total_still_holds_counts_once() {
+    for lasts in [true, false] {
+        assert_eq!(
+            codex_totals(
+                lasts,
+                &[
+                    &[(0, 300, 300), (1, 323, 23), (2, 330, 7), (3, 341, 11)],
+                    &[(0, 300, 300), (2, 330, 7), (3, 341, 11)],
+                    &[(0, 300, 300), (3, 341, 11)],
+                ]
+            ),
+            [341, 341, 341, 341],
+            "a later turn read before, per-turn usage {lasts}"
+        );
+        assert_eq!(
+            codex_totals(
+                lasts,
+                &[
+                    &[(0, 300, 300), (1, 323, 23)],
+                    &[(0, 300, 300), (2, 330, 7)],
+                ]
+            ),
+            [323, 330, 330],
+            "a later turn first read together with the removal, per-turn usage {lasts}"
+        );
+    }
+}
+
+#[test]
+fn a_turn_moved_into_another_session_file_counts_once() {
+    for indexed in [true, false] {
+        let lab = Lab::new();
+        let (one, two, three) = (
+            lab.record(30, "turn-1", 0, 0),
+            lab.record(12, "turn-2", 0, 1),
+            lab.record(5, "turn-3", 0, 2),
+        );
+        let from = omp_file(&lab);
+        let to = lab
+            .sessions("project")
+            .join("2026-12-17T11-00-00_other.jsonl");
+        lab.write(&from, &(one.clone() + &two));
+        lab.write(&to, &three);
+        lab.scan(true);
+        assert_eq!(lab.total(), 47);
+        lab.write(&from, &one);
+        lab.write(&to, &(three.clone() + &two));
+        lab.scan(indexed);
+        assert_eq!(lab.total(), 47, "indexed: {indexed}");
+        for _ in 0..2 {
+            lab.scan(true);
+            assert_eq!(lab.total(), 47, "indexed: {indexed}");
+        }
+    }
+}
+
+#[test]
+fn a_turn_removed_beside_a_damaged_entry_returns_once_that_file_is_read_again() {
+    let lab = Lab::new();
+    let other = lab
+        .sessions("project")
+        .join("2026-12-17T09-00-00_other.jsonl");
+    lab.write(&other, &lab.record(5, "other-turn", 0, -1));
+    lab.scan(true);
+    let entry = lab.entries().pop().expect("an entry");
+    let one = lab.record(30, "turn-1", 0, 0);
+    let path = omp_file(&lab);
+    lab.write(&path, &(one.clone() + &lab.record(12, "turn-2", 0, 1)));
+    lab.scan(true);
+    assert_eq!(lab.total(), 47);
+    let bytes = std::fs::read(&entry).expect("entry");
+    std::fs::write(&entry, &bytes[..bytes.len() / 2]).expect("damage");
+    lab.write(&path, &one);
+    let unsure = lab.scan(true);
+    assert!(lab.partial(&unsure), "{unsure}");
+    let read = lab.scan(true);
+    assert!(!lab.partial(&read), "{read}");
+    assert_eq!(lab.total(), 47);
+}
+
+#[test]
+fn a_removed_turn_stays_when_its_file_goes_and_leaves_with_the_window() {
+    let lab = Lab::new();
+    let path = omp_file(&lab);
+    lab.write(&path, &lab.record(12, "turn-1", 0, 0));
+    lab.scan(true);
+    lab.write(&path, "{\"type\":\"session\",\"id\":\"s-1\"}\n");
+    lab.scan(true);
+    assert_eq!(lab.total(), 12, "the only turn of a file that stays");
+    std::fs::remove_file(&path).expect("delete");
+    let gone = lab.scan(true);
+    assert_eq!(lab.graves(&gone), 1, "{gone}");
+    assert_eq!(lab.total(), 12, "the file is deleted later");
+    lab.window.set(lab.at + HOUR);
+    let aged = lab.scan(true);
+    assert_eq!(lab.graves(&aged), 0, "{aged}");
+    assert!(lab.entries().is_empty(), "{:?}", lab.entries());
+}
+
 #[test]
 fn a_replacement_with_the_same_head_and_usage_keeps_both_turns() {
     let lab = Lab::new();
@@ -2457,23 +2716,15 @@ fn upgrade_from_462_state_preserves_every_tool_through_central_and_store() {
             match kind {
                 "claude" => {
                     lab.write(&primary, &lab.claude("s-rec", "m-r1", 120, 0));
-                    exp_in -= 135;
-                    exp_out -= 2;
-                    exp_ev -= 2;
                 }
                 "codex" => {
                     lab.write(
                         &primary,
                         &lab.codex("11111111-1111-1111-1111-111111111111", &[(0, 120)]),
                     );
-                    exp_in -= 135;
-                    exp_ev -= 2;
                 }
                 "omp" => {
                     lab.write(&primary, &lab.record(120, "o-r1", 0, 0));
-                    exp_in -= 135;
-                    exp_out -= 2;
-                    exp_ev -= 2;
                 }
                 "muse" => {
                     lab.write(&primary, &lab.muse(120, 0));
@@ -2726,10 +2977,11 @@ fn upgrade_from_462_state_preserves_every_tool_through_central_and_store() {
                 }
                 let cleared = lab_empty.scan(true);
                 assert_no_read_failures(&cleared, kind, "became-empty");
+                let removed_turn_stays = matches!(kind, "claude" | "codex" | "omp");
                 assert_eq!(
                     store_columns(&lab_empty).0,
-                    0,
-                    "{kind} messages={messages} file that truly became empty must clear its old rows"
+                    if removed_turn_stays { 95 } else { 0 },
+                    "{kind} messages={messages} a file whose only turn was removed inside it"
                 );
             }
         }
