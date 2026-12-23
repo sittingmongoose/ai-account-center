@@ -1137,6 +1137,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/analytics_writers/zai_seen_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/answers_owned.rs",
       "kind": "internal",
       "evidence": [],
@@ -2092,6 +2098,12 @@
     },
     {
       "file": "crates/aac-num/src/view.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-num/src/zai_windows.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
