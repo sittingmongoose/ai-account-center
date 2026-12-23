@@ -31,7 +31,7 @@ function grainMap() {
 const surveyDepth = -1.84, clear = { oneLine:.93, twoLines:.96 };
 const boards = [{height:2.18,letters:.799},{height:4.18,letters:.799},{height:4.6,letters:.78}];
 const pinRoom = 2.52, largestSign = 2;
-const bank = { foot:13, slope:.32 };
+const bank = { foot:13, slope:.32, rocks:6.1 };
 const roundTheEnd = yaw => 1-THREE.MathUtils.smootherstep(Math.abs(Math.cos(yaw)),.2,.3);
 
 const splits = words => [...new Set(Array.from({length:Math.max(1,words.length-3)},(_,i)=>wrapped(words,words.length-i)))];
@@ -73,17 +73,18 @@ function plateScale(row,eye,most,free) {
 }
 
 const sight = new THREE.Vector3(), inward = new THREE.Quaternion();
-function lowestSight({folded,passes}) {
-  const {camera,safeBottom,seat,seatDepth}=!folded && passes?.[0] || {};
-  if (!camera) return 0;
+function lowestSights({root,phase:{folded,passes}}) {
+  const {camera,safeBottom,seat,seatDepth=0,travelY=0,travelZ=0,approach=0}=!folded && passes?.[0] || {};
+  if (!camera) return {lines:[]};
   const {elements:e}=camera.projectionMatrix;
   sight.set(0,0,0);
   if (seatDepth) sight.copy(camera.position).sub(seat).applyQuaternion(inward.copy(camera.quaternion).invert());
-  const glass=seatDepth ? seatDepth+sight.z : 1;
-  sight.y+=glass*(e[9]+safeBottom)/e[5];
-  sight.z-=glass;
-  sight.applyQuaternion(camera.quaternion);
-  return -Math.hypot(sight.x,sight.z)/sight.y;
+  const glass=seatDepth ? seatDepth+sight.z : 1, sill=sight.y+glass*(e[9]+safeBottom+.01)/e[5], away=glass-sight.z;
+  const {x,y:tilt,z}=sight.set(0,0,1).applyQuaternion(camera.quaternion), level=Math.hypot(x,z);
+  return {axis:Math.atan2(x,z)-root.rotation.y,lines:[[travelY,0],[0,-approach],[-travelY,travelZ]].map(([up,back])=>{
+    const slant=Math.fround(((sill-up)*tilt+(away+back)*level)/((away+back)*tilt-(sill-up)*level));
+    return {slant,lead:(back*level-up*tilt-slant*(up*level+back*tilt))/root.scale.x};
+  })};
 }
 
 function survey(kit, spacing, width, height, count) {
@@ -112,8 +113,9 @@ function survey(kit, spacing, width, height, count) {
     const seat=folded && config?.tabletop && config.seat;
     if (seat) eye=kit.root.worldToLocal(reference.set(seat.x??0,seat.y,seat.z));
     const turn=kit.root.rotation.y;
-    const extent=kit.phase.floorExtent, lowest=lowestSight(kit.phase);
+    const extent=kit.phase.floorExtent;
     const yaw=kit.phase.folded ? -turn : Math.atan2(eye.x,eye.z);
+    const {axis=yaw,lines}=lowestSights(kit), lowest=lines[0]?.slant;
     const bypass=roundTheEnd(yaw);
     let z=-14+26*THREE.MathUtils.smoothstep(Math.cos(yaw),-.33,.33);
     let y=elevation(kit.phase.folded,yaw);
@@ -143,7 +145,7 @@ function survey(kit, spacing, width, height, count) {
     const slope=(eye.y-y)/Math.max(1,s*eye.x+c*eye.z-c*z), fall=slope/Math.hypot(slope,1);
     const tall=height+(row.pinned ? pinRoom : 0), seen=c*c+s*s*fall*fall;
     const between=count>1 ? grown*size*(Math.abs(s)*fall*width+Math.abs(c)*tall)/(2*clear.oneLine*seen) : 0;
-    const lineX=between*s*c*(1/fall-fall), lineZ=between*(c*c/fall+s*s*fall), apart=2*between*Math.abs(c)/fall;
+    const lineX=between*s*c*(1/fall-fall), lineZ=between*(c*c/fall+s*s*fall);
     const front=c<0 ? -1 : 1, foot=Math.max(bank.foot,front*z), rise=bank.slope*Math.max(0,front*z+2*lineZ-foot)/(1+bank.slope*front*c*w/v), nearer=-rise*w/v;
     const swing=s*s*opening+lineZ, splay=lineX-s*c*opening;
     let shift=drawnIn(z+front*lineZ+c*nearer);
@@ -155,9 +157,10 @@ function survey(kit, spacing, width, height, count) {
     center+=(1-seated)*(front*lineX+s*nearer);
     z+=front*lineZ+c*nearer;
     y+=rise+(size-1)*w*height*.5;
-    const depth=s*eye.x+c*eye.z, end=-size*height*.5;
+    const aside=Math.sin(axis), ahead=Math.cos(axis), apart=2*Math.abs(aside*splay+ahead*swing);
+    const depth=aside*eye.x+ahead*eye.z, end=-size*height*.5;
     const along=(slant,at)=>depth-slant*(eye.y-y-w*at)-v*at;
-    let from=-Infinity, to=along(lowest,end);
+    let from, to=Math.min(...lines.map(({slant,lead})=>along(slant,end)+lead));
     if (extent>0) {
       const scale=kit.root.scale.x, over=eye.y+kit.root.position.y/scale;
       const far=(extent-kit.root.position.z-.75)/scale;
@@ -165,17 +168,19 @@ function survey(kit, spacing, width, height, count) {
       from=along((depth-near)/over,size*(height*.5+pinRoom));
       to=along((depth-far)/over,end);
     }
-    let edge=spacing*(count-1)*.5*(1-shift)*Math.abs(s);
-    if (edge*2>to-from-apart && edge>.01) {
-      const fit=Math.max(.28,(to-from-apart)/(edge*2));
+    let edge=spacing*(count-1)*.5*(1-shift)*Math.abs(aside);
+    const position=aside*center+ahead*z;
+    const retreat=(1-bypass)*Math.max(0,front*z-Math.abs(swing)-bank.rocks)/Math.abs(ahead);
+    const room=extent>0 ? (to-from-apart)/2 : to-apart/2-position+retreat;
+    if (edge>room && edge>.01) {
+      const fit=Math.max(.28,room/edge);
       edge*=fit;
       shift=1-(1-shift)*fit;
     }
     edge+=apart/2;
-    const position=s*center+c*z;
-    const slide=THREE.MathUtils.clamp(position,from+edge,to-edge)-position;
-    center+=s*slide;
-    z+=c*slide;
+    const slide=THREE.MathUtils.clamp(position,extent>0 ? from+edge : position-retreat,to-edge)-position;
+    center+=aside*slide;
+    z+=ahead*slide;
     Object.assign(row,{yaw,pitch,z,y,shift,swing,splay,offset,center});
     if (grown) row.y+=sunk(size,.4*grown);
     row.scale=shown*plateScale(row,eye,size,THREE.MathUtils.lerp(clear.oneLine,clear.twoLines,grown));
