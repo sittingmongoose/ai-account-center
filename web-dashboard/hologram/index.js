@@ -131,7 +131,7 @@ export function open(page, action) {
     if (metal) trackingButton();
   }, hand);
   const quiet = metal && quietControls(controls, () => active() && aligned() && !checking && !awaitingAlignment
-    && ui.sheet.hidden && ui.empty.hidden && window.aacNativeHinge?.assistive !== true, signal);
+    && ui.metalLoading.hidden && ui.sheet.hidden && ui.empty.hidden && window.aacNativeHinge?.assistive !== true, coverGlass, signal);
   const calibration = calibrate(controls, signal, invalidate, (centerSide, viewpointOnly) => {
     if (centerSide) direct.straighten();
     else direct.cancel(true);
@@ -543,11 +543,16 @@ export function open(page, action) {
     }
   }
 
+  function coverGlass() {
+    stage?.cover?.(dialog.open && (quiet?.alone ? 'alone' : true));
+  }
+
   function inspect(account) {
     sheet();
     halt();
-    stage?.cover?.(false);
     dialog.close();
+    if (quiet) quiet.update();
+    coverGlass();
     dispatch(account ? 'details' : 'inspect', account);
   }
 
@@ -573,7 +578,7 @@ export function open(page, action) {
         observer.observe(canvas);
         for (const el of dialog.querySelectorAll('.hx-title, .hx-notice, .hx-heat, .hx-week, .hx-keys, .hx-dock')) observer.observe(el);
       }
-      stage.cover?.(true);
+      coverGlass();
       readings.refresh('resume');
       resize();
       if (active() && aligned()) output.resume(stage.supportsExtended);

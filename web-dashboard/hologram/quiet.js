@@ -1,13 +1,23 @@
 const restTime = 4500;
 
-export function quietControls({ dialog, ui }, allowed, signal) {
+export function quietControls({ dialog, ui }, allowed, restacked, signal) {
   const contacts = new Set();
-  let timer, permitted = false;
+  const interrupted = () => {};
+  let timer, permitted = false, alone = false;
+
+  function stack(sceneAlone) {
+    if (alone === sceneAlone) return;
+    alone = sceneAlone;
+    restacked();
+  }
 
   function show(quiet) {
     if (quiet) ui.wake.hidden = false;
     else if (!contacts.size) ui.wake.hidden = true;
     dialog.dataset.quiet = String(quiet);
+    if (!quiet) return stack(false);
+    const fades = [...dialog.querySelectorAll('.hx-ui, .hx-grid')].flatMap(layer => layer.getAnimations());
+    Promise.all(fades.map(fade => fade.finished)).then(() => stack(dialog.dataset.quiet === 'true'), interrupted);
   }
 
   function update() {
@@ -28,6 +38,7 @@ export function quietControls({ dialog, ui }, allowed, signal) {
   ui.wake.addEventListener('touchend', e => e.preventDefault(), { passive: false, signal });
   signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
   return {
+    get alone() { return alone; },
     update,
     check() { if (allowed() !== permitted) update(); },
     release() { contacts.clear(); update(); },

@@ -9,23 +9,30 @@ const rest = Number(demo.match(/Task\.sleep\(for:\.milliseconds\((\d+)\)\) \} ca
 class Dialog extends EventTarget {
   dataset = {};
   menu = null;
+  fades = [];
   querySelector(selector) {
     assert.equal(selector, 'select:focus');
     return this.menu;
+  }
+  querySelectorAll(selector) {
+    assert.equal(selector, '.hx-ui, .hx-grid');
+    return this.fades.map(finished => ({ getAnimations: () => [{ finished }] }));
   }
 }
 
 function stage(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const dialog = new Dialog(), ui = { wake: Object.assign(new EventTarget(), { hidden: true }) }, page = new AbortController();
-  const state = { allowed: true };
-  const quiet = quietControls({ dialog, ui }, () => state.allowed, page.signal);
+  const state = { allowed: true }, front = [];
+  const quiet = quietControls({ dialog, ui }, () => state.allowed, () => front.push(quiet.alone ? 'scene' : 'page'), page.signal);
   const send = (type, pointerId = 1, pointerType = 'touch') =>
     dialog.dispatchEvent(Object.assign(new Event(type), { pointerId, pointerType }));
   const wait = ms => t.mock.timers.tick(ms);
   const view = () => ({ hidden: dialog.dataset.quiet === 'true', guarded: !ui.wake.hidden });
-  return { dialog, page, quiet, send, state, view, wait, wake: ui.wake };
+  return { dialog, front, page, quiet, send, state, view, wait, wake: ui.wake };
 }
+
+const settled = () => new Promise(setImmediate);
 
 const shown = { hidden: false, guarded: false };
 const resting = { hidden: true, guarded: true };
@@ -142,6 +149,62 @@ test('a finger lost while the app was away does not hold the controls forever', 
   quiet.release();
   wait(rest);
   assert.deepEqual(view(), resting);
+});
+
+test('the scene comes to the front once everything of the page has faded, and goes back at the first touch', async t => {
+  const { dialog, front, quiet, send, wait } = stage(t);
+  const controls = Promise.withResolvers(), grid = Promise.withResolvers();
+  dialog.fades = [controls.promise, grid.promise];
+  quiet.update();
+  wait(rest);
+  controls.resolve();
+  await settled();
+  assert.deepEqual(front, []);
+  grid.resolve();
+  await settled();
+  assert.deepEqual(front, ['scene']);
+  quiet.check();
+  assert.deepEqual(front, ['scene']);
+  send('pointerdown');
+  assert.deepEqual(front, ['scene', 'page']);
+  send('pointerup');
+  assert.deepEqual(front, ['scene', 'page']);
+});
+
+for (const end of ['resolve', 'reject']) {
+  test(`a touch during the fade keeps the page in front when the fade ends with ${end}`, async t => {
+    const { dialog, front, quiet, send, wait } = stage(t);
+    const fade = Promise.withResolvers();
+    dialog.fades = [fade.promise];
+    quiet.update();
+    wait(rest);
+    send('pointerdown');
+    fade[end](new Error('the fade was interrupted'));
+    await settled();
+    assert.deepEqual(front, []);
+  });
+}
+
+test('the scene comes to the front at once where nothing is animated', async t => {
+  const { front, quiet, wait } = stage(t);
+  quiet.update();
+  await settled();
+  assert.deepEqual(front, []);
+  wait(rest);
+  await settled();
+  assert.deepEqual(front, ['scene']);
+});
+
+test('assistance puts the page back in front', async t => {
+  const { front, quiet, state, wait } = stage(t);
+  quiet.update();
+  wait(rest);
+  await settled();
+  state.allowed = false;
+  quiet.check();
+  wait(rest * 2);
+  await settled();
+  assert.deepEqual(front, ['scene', 'page']);
 });
 
 test('a closed scene never hides controls afterwards', t => {

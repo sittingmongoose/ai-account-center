@@ -125,6 +125,7 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
       delete dialog.dataset.filtering;
       ui.metalLoading.hidden = true;
       clearTimeout(timeout);
+      invalidate();
       return;
     }
     if (detail.method) accepted = signature;

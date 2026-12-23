@@ -352,10 +352,12 @@ enum DisplayChecks {
         precondition(envelope("prepare", "{}") == nil)
         precondition(envelope("restart") != nil && envelope("quit") == nil)
         precondition(envelope("pause", "1") == nil)
-        for covered in ["true", "false"] {
-            precondition(envelope("cover", covered)?.data == covered)
+        for (word, fillsTheGlass, isInFront) in [("false", false, false), ("true", true, false), ("alone", true, true)] {
+            let cover = envelope("cover", word)?.cover
+            precondition(cover?.fillsTheGlass == fillsTheGlass && cover?.isInFront == isInFront)
         }
-        for bad in ["", "1", "TRUE", "true ", "null", "{}"] {
+        precondition(envelope("open")?.cover == nil)
+        for bad in ["", "1", "TRUE", "true ", "null", "{}", "Alone", "behindPage"] {
             precondition(envelope("cover", bad) == nil)
         }
         var current = PresentationEpoch()
