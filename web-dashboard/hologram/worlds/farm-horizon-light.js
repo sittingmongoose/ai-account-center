@@ -1,3 +1,4 @@
+import { stormLight } from './farm-clock.js';
 import { fieldDepth, fieldLight, fieldNoise, fieldPerspective } from './farm-light.js';
 import { prairieWind } from './farm-wind.js';
 
@@ -56,7 +57,7 @@ export const vertexShader = prairieWind+fieldLight+fieldPerspective+varyings+`
   }
 `;
 
-export const fragmentShader = fieldNoise+fieldDepth+varyings+`
+export const fragmentShader = fieldNoise+fieldDepth+stormLight+varyings+`
   uniform mat4 modelViewMatrix;
   uniform mat4 projectionMatrix;
   uniform float seconds;
@@ -69,9 +70,7 @@ export const fragmentShader = fieldNoise+fieldDepth+varyings+`
   }
   vec3 atmosphere(vec3 color,vec3 p) {
     float fog=smoothstep(51.,235.,length(p.xz));
-    float flash=mod(seconds+2.1,17.9);
-    float lightning=exp(-14.*abs(flash-6.))+.4*exp(-11.*abs(flash-6.29));
-    return haze(color,p.xz)+lightning*vec3(.081,.126,.219)*(.4+fog);
+    return haze(color,p.xz)+stormLight(seconds)*vec3(.081,.126,.219)*(.4+fog);
   }
   vec3 canopy(inout vec3 p,float footprint) {
     vec3 ray=normalize(sight);

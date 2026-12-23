@@ -5,6 +5,8 @@ import { assembly } from '../hologram/stage.js';
 import { createProjection, defaults, landscapeScale } from '../hologram/projection.js';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { prairie } from '../hologram/worlds/prairie.js';
+import { stormFlash } from '../hologram/worlds/farm-clock.js';
+import { exhibit } from './browser/optics/samples.js';
 
 function scene(rows, max = 160, unit = '%', style = 'cinematic') {
   const root = new THREE.Group();
@@ -402,4 +404,28 @@ test('a high close seat limits the extra silo rise without following a moving he
       assert.ok(steep[i].travel>0);
     }
   }
+});
+
+test('everything the storm lights up flashes with the one strike of the storm clock', t => {
+  const { frame, rig } = foldedWorld(t, exhibit('columns'));
+  frame(new THREE.Vector3(0, 314, 223));
+  const programs = new Map();
+  rig().root.traverse(({ name, parent, material }) => {
+    for (const { vertexShader = '', fragmentShader = '' } of [material ?? []].flat()) programs.set(name || parent.name, vertexShader + fragmentShader);
+  });
+  const owner = /float stormLight\(float t\)\{\s*float flash=mod\(t\+([\d.]+),([\d.]+)\);\s*return ([^;]+);\s*\}/gu;
+  const lit = [...programs].filter(([, text]) => /stormLight\(seconds\)|mod\([^;]*,\s*17\.9\)/u.test(text.replace(owner, '')));
+  assert.deepEqual(lit.map(([name]) => name).sort(), ['Chaff on the inflow', 'Dust along the furrows', 'Farm windpump',
+    'Harvest and twin ruts', 'Prairie and wagon road', 'Prairie shelterbelts', 'Wind damage', 'Windpump shadow', 'Winter wheat']);
+  for (const [name, text] of lit) {
+    const copy = /mod\((?!t\+)[^;]*,\s*17\.9\)/u.exec(text)?.[0];
+    assert.equal(copy, undefined, `${name} times the strike itself`);
+    const [[, lead, every, light]] = text.matchAll(owner);
+    const drawn = new Function('t', 'mod', 'exp', 'abs', `const flash=mod(t+${lead},${every});return ${light};`);
+    for (let seconds = 0; seconds < 40; seconds += .01) {
+      const shown = drawn(seconds, (value, length) => value - length * Math.floor(value / length), Math.exp, Math.abs);
+      assert.ok(Math.abs(shown - stormFlash(seconds)) < 1e-9, `${name} at ${seconds}`);
+    }
+  }
+  assert.ok(stormFlash(3.9) > 1 && stormFlash(21.8) > 1 && stormFlash(12) < 1e-6);
 });

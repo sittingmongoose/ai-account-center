@@ -5,7 +5,7 @@ import { farmGrove } from './farm-grove.js';
 import { farmMesh, metal, plank, soil } from './farm-mesh.js';
 import { farmBench } from './farm-relief.js';
 import { prairieWind } from './farm-wind.js';
-import { gustCycle, fenceHit, roofHit, railHit, sheetTear } from './farm-clock.js';
+import { gustCycle, fenceHit, roofHit, railHit, sheetTear, stormLight } from './farm-clock.js';
 import { funnelAxisGlsl, funnelPath, glslFloat } from './squall-field.js';
 
 const vertexShader = prairieWind+`
@@ -158,7 +158,7 @@ const vertexShader = prairieWind+`
   }
 `;
 
-const fragmentShader = `
+const fragmentShader = stormLight+`
   #define M mediump
   M float m(float x){return x;}
   flat varying vec3 albedo;
@@ -238,8 +238,7 @@ const fragmentShader = `
       }
     } else if (materialId < 4.5) c = a*(.62+.42*m(weather(rest.xz*5.6)));
     else c = rest.x>34. ? vec3(5.1,2.32,.66) : vec3(2.61,.716,.103)*exp(-.63*m(length(rest.xy-vec2(31.19,1.69))))*(.51+.49*m(weather(rest.xy*vec2(19.,1.7))));
-    float flash = mod(seconds+2.1,17.9);
-    M float bolt = exp(-14.*abs(flash-6.))+.4*exp(-11.*abs(flash-6.29));
+    M float bolt = stormLight(seconds);
     c+=vec3(.32,.53,.91)*bolt*(.19+.81*a)*smoothstep(.04,3.2,py);
     gl_FragColor = vec4(c*(.45+.55*smoothstep(0.,1.16,py))+vec3(.009,.011,.014),1.);
     #include <tonemapping_fragment>
