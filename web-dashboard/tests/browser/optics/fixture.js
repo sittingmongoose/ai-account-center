@@ -196,7 +196,8 @@ window.weatherPixels = (targets=[.439,.098,.290]) => {
         vec3 expected=current(localShip);
         vec2 center=anchor+(localShip.xy+expected.xz)*frame;
         WakePose vessel=wakePose(outboundShip,frame,anchor,current(outboundShip),vec2(0.),0.);
-        vec2 bow=center+vec2(cos(turn+localShip.z),-sin(turn+localShip.z))*15.*localShip.w;
+        vec2 heading=vec2(cos(localShip.z),sin(localShip.z));
+        vec2 bow=center+vec2(dot(axis,heading),axis.y*heading.x-axis.x*heading.y)*15.*localShip.w;
         vec2 normal=vec2(1.,0.)*vessel.turn;
         vec2 predicted=vessel.center+vessel.motion.xz+normal*15.*vessel.scale;
         float error=length(predicted-bow)+abs(expected.y-vessel.motion.y);
