@@ -464,7 +464,7 @@ async fn an_older_vibe_ahead_on_path_needs_action() {
         (Some("3.2.0"), false, "current", "current"),
     ] {
         let mut rig = Rig::new(Platform::Ubuntu, NEW);
-        let copy = rig.home().join("pip/vibe");
+        let copy = rig.home().join("pip").join("vibe");
         program(&copy);
         rig.versions
             .extend(version.map(|version| (copy.clone(), version)));
@@ -558,7 +558,7 @@ async fn another_vibe_t3_runs_is_said_in_the_details_only() {
         ),
     ] {
         let rig = Rig::new(Platform::Ubuntu, NEW);
-        let copy = rig.home().join("elsewhere/vibe-acp");
+        let copy = rig.home().join("elsewhere").join("vibe-acp");
         program(&copy);
         let mut instance = instance.clone();
         let command = instance["config"]["commandPath"]
@@ -574,7 +574,9 @@ async fn another_vibe_t3_runs_is_said_in_the_details_only() {
         rig.t3_instance(instance.clone());
         let expected = match said {
             "" => None,
-            "registry" => Some(rig.shown(&rig.home().join(".t3/tools/mistral-vibe"))),
+            "registry" => {
+                Some(rig.shown(&rig.home().join(".t3").join("tools").join("mistral-vibe")))
+            }
             _ => Some(rig.shown(&copy)),
         };
         let ran = rig.run().await;

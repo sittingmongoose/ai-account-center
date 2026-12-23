@@ -39,7 +39,7 @@ pub(super) fn acp_in(host: &Host, bin_dir_output: &str) -> Option<PathBuf> {
 }
 
 fn user_bin(host: &Host) -> PathBuf {
-    host.home.join(".local/bin")
+    host.home.join(".local").join("bin")
 }
 
 pub(super) fn uv(host: &Host) -> Option<PathBuf> {
@@ -48,7 +48,7 @@ pub(super) fn uv(host: &Host) -> Option<PathBuf> {
 }
 
 pub(super) fn t3_copies(host: &Host) -> PathBuf {
-    host.home.join(".t3/tools").join(PACKAGE)
+    host.home.join(".t3").join("tools").join(PACKAGE)
 }
 
 pub(super) fn copies(host: &Host) -> Vec<PathBuf> {
