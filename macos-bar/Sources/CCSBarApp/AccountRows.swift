@@ -74,7 +74,7 @@ struct AccountRow: View {
         ProviderMark(provider: account.provider, size: 20).frame(width: TrayMetrics.markColumn)
         identity(palette).frame(width: layout.identity, alignment: .leading)
         if account.provider == "antigravity" && account.status == "needs_sign_in" {
-          Text("No readings until the supervised CLI login finishes")
+          Text(DashboardAccount.antigravitySignInLine)
             .font(.system(size: 12)).foregroundStyle(palette.label3)
             .frame(maxWidth: .infinity, alignment: .leading)
         } else {
@@ -183,23 +183,16 @@ struct AccountRow: View {
         Color.clear.frame(height: 1)
       }
     default:
-      if account.provider == "antigravity" && account.antigravityMissingCell(column) == .blank {
-        Color.clear.frame(height: 1)
-      } else if !account.usesAgyQuota && !layout.legacyAntigravityKeys.contains(column) {
-        Color.clear.frame(height: 1)
-      } else if let window = account.antigravityWindow(for: column) {
-        meter(window)
-      } else if account.usesAgyQuota && ["ok", "cached"].contains(account.status) {
-        Color.clear.frame(height: 1)
-      } else {
-        missingCell(column)
+      switch account.antigravityCell(column, legacyEligible: layout.legacyAntigravityKeys.contains(column)) {
+      case .blank: Color.clear.frame(height: 1)
+      case .reading(let window): meter(window)
+      case .missing(let missing): missingCell(column, missing)
       }
     }
   }
 
-  private func missingCell(_ column: String) -> some View {
-    let missing = account.antigravityMissingCell(column)
-    return MeterView(key: "\(account.id)|\(column)", window: nil, unavailableText: missing.text,
+  private func missingCell(_ column: String, _ missing: AntigravityMissingCell) -> some View {
+    MeterView(key: "\(account.id)|\(column)", window: nil, unavailableText: missing.text,
       unavailableHelp: missing.help, hovered: rowHovered)
   }
 

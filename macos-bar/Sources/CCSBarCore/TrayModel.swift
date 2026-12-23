@@ -16,21 +16,24 @@ public enum MeterSeverity: String, Sendable {
 }
 
 extension AccountQuotaWindow {
+  public var isMoney: Bool { ["balance", "extra_usage", "spend"].contains(kind ?? "rate_limit") }
+
+  public var isRate: Bool { key != "session_reset_allowance" && !isMoney }
+
+  public var isOff: Bool { enabled == false }
+
+  public var isUnlimited: Bool { unlimited == true && !isOff }
+
+  public var isUnlimitedMoney: Bool { isMoney && isUnlimited && !isApiCredits }
+
   public var meterUsedPercent: Double? {
+    if isOff { return nil }
     if let used = clampedUsedPercent { return used }
     if let remaining = clampedRemainingPercent { return 100 - remaining }
     return nil
   }
 
-  public var isMeter: Bool {
-    key != "session_reset_allowance" && !["balance", "extra_usage", "spend"].contains(kind ?? "rate_limit")
-      && unlimited != true
-  }
-
-  public var isUnlimitedRate: Bool {
-    key != "session_reset_allowance" && !["balance", "extra_usage", "spend"].contains(kind ?? "rate_limit")
-      && unlimited == true
-  }
+  public var isMeter: Bool { isRate && unlimited != true }
 
   public var isFable: Bool { key == "seven_day_fable" }
 
@@ -80,6 +83,65 @@ extension AccountQuotaWindow {
     }
     return parts.isEmpty ? nil : parts.joined(separator: " · ")
   }
+
+  private func quantity(_ value: Double) -> String {
+    if unit == "USD" { return value.formatted(.currency(code: "USD").precision(.fractionLength(0...2))) }
+    let word = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
+    return TrayFormat.number(value) + (word.map { " \($0)" } ?? "")
+  }
+
+  private func isRolledUpPacks(_ provider: String) -> Bool {
+    provider == "zai" && ["reset-packs-5h", "reset-packs-weekly"].contains(key)
+  }
+
+  private func reportedAmount(_ provider: String) -> String? {
+    if isRolledUpPacks(provider), let remaining, let limit {
+      return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
+    }
+    if let remaining { return "\(quantity(remaining)) left" }
+    if let used, let limit { return "\(quantity(used)) of \(quantity(limit))" }
+    if let used { return "\(quantity(used)) used" }
+    return limit.map { "Limit \(quantity($0))" }
+  }
+
+  public func amountValue(provider: String) -> String {
+    if isApiCredits { return apiCreditsValue }
+    if isOff { return kind == "extra_usage" || kind == "spend" ? "Off" : Self.offWord }
+    if isUnlimited && !isMoney { return "Unlimited" }
+    return reportedAmount(provider) ?? "Not reported"
+  }
+
+  public func amountSub(provider: String) -> String? {
+    if isApiCredits { return apiCreditsSub() }
+    var parts: [String] = []
+    if let cached = AccountFormatting.cachedSample(status: status, sampledAt: sampledAt) { parts.append(cached) }
+    if isUnlimitedMoney { parts.append("Unlimited") }
+    if isRolledUpPacks(provider) {
+      if let used, used > 0 { parts.append("\(TrayFormat.number(used)) used") }
+      if expiresAt != nil {
+        parts.append(AccountFormatting.expiration(expiresAt, prefix: (remaining ?? 0) > 1 ? "Next expires" : "Expires"))
+      }
+      return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+    if key == "session_reset_allowance" {
+      if !TrayFormat.nextAvailable(resetAt).isEmpty { parts.append(TrayFormat.nextAvailable(resetAt)) }
+      if !clearsText.isEmpty { parts.append(clearsText) }
+      return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+    if remaining != nil, let used, let limit { parts.append("\(quantity(used)) of \(quantity(limit)) used") }
+    if resetAt != nil { parts.append(TrayFormat.longReset(resetAt)) }
+    if expiresAt != nil || (kind == "balance" && clearsText.isEmpty) { parts.append(AccountFormatting.expiration(expiresAt)) }
+    if !clearsText.isEmpty { parts.append(clearsText) }
+    if enabled == true && kind == "extra_usage" { parts.append("Extra usage enabled") }
+    return parts.isEmpty ? nil : parts.joined(separator: " · ")
+  }
+
+  public func glanceText(provider: String) -> String? {
+    if isUnlimitedMoney { return reportedAmount(provider).map { "\($0) · Unlimited" } ?? "Unlimited" }
+    return unlimited == true ? amountValue(provider: provider) : nil
+  }
+
+  public static let offWord = "Disabled"
 
   public var weeklyScopedKey: String? {
     guard key.hasPrefix("seven_day_") else { return nil }
@@ -256,10 +318,9 @@ extension DashboardAccount {
     return status == "ok" || status == "cached" ? .notReported : .unavailable
   }
 
-  public var glanceMeters: [AccountQuotaWindow] { Array(meterWindows.prefix(3)) }
-
   public var glanceWindows: [AccountQuotaWindow] {
-    Array(visibleWindows.filter { $0.isMeter || $0.isUnlimitedRate }.prefix(3))
+    let rates = visibleWindows.filter(\.isRate)
+    return Array((rates.isEmpty ? visibleWindows.filter(\.isUnlimitedMoney) : rates).prefix(3))
   }
 
   public var creditPacks: [AccountQuotaWindow] { visibleWindows.filter { $0.key.hasPrefix("addon-pack-") } }
@@ -293,12 +354,10 @@ public enum TrayColumns {
   }
 
   public static func antigravityProjection(_ accounts: [DashboardAccount]) -> [AntigravityColumn] {
-    let accounts = accounts.filter { $0.status != "no_quota" }
+    let accounts = accounts.filter { $0.status != "no_quota" && $0.status != "needs_sign_in" }
     guard !accounts.isEmpty else { return [] }
-    let meters = accounts.flatMap(\.meterWindows)
-    if meters.isEmpty && accounts.contains(where: {
-      ($0.status == "error" || $0.status == "unavailable") && $0.windows.isEmpty
-    }) {
+    if accounts.allSatisfy(\.meterWindows.isEmpty)
+      && accounts.contains(where: { $0.status == "error" || $0.status == "unavailable" }) {
       return agyKeys.map { AntigravityColumn(key: $0, label: antigravityLabel($0), legacyEligible: true) }
     }
     let legacy = accounts.filter { !$0.usesAgyQuota }
@@ -313,8 +372,7 @@ public enum TrayColumns {
     let legacyMeters = accounts.filter { !$0.usesAgyQuota }.flatMap(\.meterWindows)
     let keys = Set((markedMeters + legacyMeters).map(\.key))
     let hasLegacy = antigravityKeys.contains { keys.contains($0) }
-    let failedWithoutMeters = keys.isEmpty && accounts.contains { $0.status == "error" || $0.status == "unavailable" }
-    let canonical = agy ? agyKeys.filter { failedWithoutMeters || hasLegacy || keys.contains($0) }
+    let canonical = agy ? agyKeys.filter { hasLegacy || keys.contains($0) }
       : (keys.isEmpty || hasLegacy ? antigravityKeys : [])
     var columns = canonical.map { AntigravityColumn(key: $0, label: antigravityLabel($0), legacyEligible: true) }
     var included = Set(canonical)
@@ -429,7 +487,23 @@ public enum AntigravityMissingCell: Sendable, Equatable {
   }
 }
 
+public enum AntigravityCell: Sendable {
+  case blank
+  case reading(AccountQuotaWindow)
+  case missing(AntigravityMissingCell)
+}
+
 extension DashboardAccount {
+  public func antigravityCell(_ columnKey: String, legacyEligible: Bool) -> AntigravityCell {
+    if status == "no_quota" { return .blank }
+    let answered = status == "ok" || status == "cached"
+    if answered && !usesAgyQuota && !legacyEligible { return .blank }
+    if let window = antigravityWindow(for: columnKey) { return .reading(window) }
+    return answered && usesAgyQuota ? .blank : .missing(antigravityMissingCell(columnKey))
+  }
+
+  public static let antigravitySignInLine = "No readings until the supervised CLI login finishes"
+
   public func antigravityWindow(for columnKey: String) -> AccountQuotaWindow? {
     let meters = visibleWindows.filter(\.isMeter)
     return meters.first { $0.key == columnKey }

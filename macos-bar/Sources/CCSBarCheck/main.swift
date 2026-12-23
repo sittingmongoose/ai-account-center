@@ -706,9 +706,9 @@ private func checkVisibleUsageWindows() throws {
   try expect(goRows.map(\.id) == ["opencode-go|go-account-one", "opencode-go|go-account-two", "opencode-go|go-account-off"]
     && goRows.allSatisfy { $0.isAccountRow && $0.provider == "opencode-go" && $0.accounts.count == 1 },
     "Every OpenCode Go account must be its own tray row")
-  try expect(goRows[0].representative.glanceMeters.map(\.key) == ["go-first-hourly"]
-    && goRows[1].representative.glanceMeters.map(\.key) == ["go-second-weekly"]
-    && goRows[1].representative.glanceMeters[0].resetAt == "2027-01-07T02:00:00Z",
+  try expect(goRows[0].representative.glanceWindows.map(\.key) == ["go-first-hourly"]
+    && goRows[1].representative.glanceWindows.map(\.key) == ["go-second-weekly"]
+    && goRows[1].representative.glanceWindows[0].resetAt == "2027-01-07T02:00:00Z",
     "Each OpenCode Go row must show its own meters and exact reset")
   let at = AccountFormatting.date("2026-12-31T00:01:00Z")!
   try expect(goRows[0].meta(now: at) == "Account 2 · Live 1m ago"
@@ -1096,8 +1096,8 @@ private func checkTrayPresentation() throws {
     == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "Antigravity shows T3's four columns in concept order; an unreported pool is a muted cell, not a missing column")
   let cursor = dashboard.accounts.first { $0.provider == "cursor" }!
-  try expect(cursor.glanceMeters.map(\.key) == ["plan-reported"]
-    && TrayColumns.shortLabel(provider: "cursor", cursor.glanceMeters[0]) == "Included",
+  try expect(cursor.glanceWindows.map(\.key) == ["plan-reported"]
+    && TrayColumns.shortLabel(provider: "cursor", cursor.glanceWindows[0]) == "Included",
     "Spend and balances are amounts, not meters; Cursor captions follow the concept")
   let summary = TrayStatusSummary(dashboard: dashboard)
   try expect(summary.providers == 3 && summary.reporting == 0 && summary.allCached,
@@ -1209,9 +1209,13 @@ private func checkAntigravityColumns() throws {
   try expect(TrayColumns.antigravity([extra]).map(\.key) == ["cli-gemini-flash-8h"]
     && TrayColumns.antigravity([extra]).last?.label == "Flash 8h",
     "Like Home, an extra-only T3 reading has no canonical columns")
-  let unknownApp = try account("agy-unknown-app", windows: [window("gemini-flash-8h", "Flash 8h", ["usedPercent": 1, "windowMinutes": 480])])
+  let appOnlyPool = [window("gemini-flash-8h", "Flash 8h", ["usedPercent": 1, "windowMinutes": 480])]
+  let unknownApp = try account("agy-unknown-app", windows: appOnlyPool, status: "ok")
   try expect(TrayColumns.antigravity([unknownApp]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "A pool outside T3's service is never a tray column")
+  let failedUnknownApp = try account("agy-unknown-app", windows: appOnlyPool, status: "unavailable")
+  try expect(TrayColumns.antigravity([failedUnknownApp]).map(\.key) == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"],
+    "A failed row whose windows hold no pool reading brings the same four columns as one without windows")
 
   let agyExtraWindows = [
     window("gemini-5h", "Gemini Models · 5-hour", ["usedPercent": 21, "windowMinutes": 300]),
@@ -1228,7 +1232,7 @@ private func checkAntigravityColumns() throws {
   let extraWindow = markedExtra.visibleWindows.first { $0.key == "gemini-argon-wtu-weekly" }
   try expect(extraWindow != nil && extraWindow?.meterUsedPercent == nil && extraWindow?.resetAt == nil,
     "An agy usage extra pool without a reading stays unavailable, never zero and with no invented reset")
-  let unmarkedExtra = try account("agy-extra-pools", windows: agyExtraWindows)
+  let unmarkedExtra = try account("agy-extra-pools", windows: agyExtraWindows, status: "ok")
   try expect(TrayColumns.antigravity([unmarkedExtra]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "The same pools without the agy marker keep the legacy four columns")
 
@@ -1294,7 +1298,7 @@ private func checkAntigravityColumns() throws {
   try expect(unlimitedPool.visibleWindows.contains { $0.key == "gemini-5h" }
     && !unlimitedPool.visibleWindows.contains { $0.key == "gemini-5h" && $0.isMeter }
     && TrayColumns.antigravity([unlimitedPool]).map(\.key) == ["gemini-weekly"]
-    && unlimitedPool.fiveHourWindow == nil && unlimitedPool.glanceMeters.map(\.key) == ["gemini-weekly"],
+    && unlimitedPool.fiveHourWindow == nil && unlimitedPool.glanceWindows.filter(\.isMeter).map(\.key) == ["gemini-weekly"],
     "An unlimited pool is an amount, not a tray column or meter")
   try expect(TrayColumns.antigravity([limitedPool]).map(\.key) == ["gemini-5h", "gemini-weekly"]
     && limitedPool.fiveHourWindow?.meterUsedPercent == 5,
@@ -1312,56 +1316,110 @@ private func checkAntigravityColumns() throws {
     "A no-quota row is blank with no invented columns; a lone failed marked row keeps Unavailable columns")
 }
 
-private func sharedTrayFixture() throws -> [String: Any] {
-  let root = URL(fileURLWithPath: #filePath)
-    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-  let url = root.appendingPathComponent("tests/fixtures/tray-shared-rows.json")
-  return try JSONSerialization.jsonObject(with: Data(contentsOf: url)) as! [String: Any]
-}
+private struct TrayTable: Decodable {
+  struct Words: Decodable {
+    let amounts: [String: [String: String]]
+    let signInLine: [String: String]
 
-private func decodeSharedAccount(_ value: Any) throws -> DashboardAccount {
-  try JSONDecoder().decode(DashboardAccount.self, from: JSONSerialization.data(withJSONObject: value))
-}
+    func own(_ home: String) -> String {
+      home.components(separatedBy: " · ").map { amounts["mac"]?[$0] ?? $0 }.joined(separator: " · ")
+    }
+  }
 
-private func checkSharedTrayRows() throws {
-  let shared = try sharedTrayFixture()
-  let antigravity = shared["antigravity"] as! [String: Any]
-  let failed = try decodeSharedAccount(antigravity["failed"]!)
-  let noQuota = try decodeSharedAccount(antigravity["noQuota"]!)
-  let live = try decodeSharedAccount(antigravity["live"]!)
-  let unlimited = shared["unlimited"] as! [String: Any]
+  struct AntigravityCase: Decodable {
+    let name: String
+    let rows: [String]
+    let columns: [[String]]
+    let cells: [String: [String]]
+  }
 
-  let canonical = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
-  try expect(!failed.usesAgyQuota && failed.status != "ok"
-    && TrayColumns.antigravity([failed]).map(\.key) == canonical
-    && canonical.allSatisfy { failed.antigravityMissingCell($0) == .unavailable },
-    "A failed first Antigravity read without the agy mark keeps the four canonical Unavailable columns")
-  try expect(!noQuota.usesAgyQuota && noQuota.status == "no_quota"
-    && TrayColumns.antigravity([noQuota]).isEmpty
-    && canonical.allSatisfy { noQuota.antigravityMissingCell($0) == .blank }
-    && TrayFormat.statusWord("no_quota") == "No quota",
-    "A no-quota Antigravity row without the agy mark invents no columns and says No quota")
-  let liveKeys = live.windows.filter(\.isMeter).map(\.key)
-  try expect(live.usesAgyQuota && liveKeys == ["gemini-5h", "gemini-weekly"]
-    && TrayColumns.antigravity([live, failed]).map(\.key) == liveKeys
-    && failed.antigravityMissingCell("gemini-5h") == .unavailable
-    && TrayColumns.antigravity([live, noQuota]).map(\.key) == liveKeys
-    && noQuota.antigravityMissingCell("gemini-5h") == .blank,
-    "Beside a live Antigravity row, a failed row is Unavailable and a no-quota row stays blank without adding columns")
+  struct Shown: Decodable {
+    let key: String
+    let text: String
+    let unlimitedBeside: Bool?
+    let resetBeside: Bool?
+  }
 
-  for provider in ["muse", "cursor"] {
-    let rows = unlimited[provider] as! [String: Any]
-    let all = try decodeSharedAccount(rows["all"]!)
-    let one = try decodeSharedAccount(rows["one"]!)
-    try expect(all.glanceMeters.isEmpty && all.glanceWindows.count == 2
-      && all.glanceWindows.allSatisfy { $0.unlimited == true && !$0.isMeter }
-      && one.glanceMeters.count == 1 && one.glanceWindows.count == 2
-      && one.glanceWindows[0].unlimited == true && !one.glanceWindows[0].isMeter
-      && one.glanceWindows[1].unlimited == false && one.glanceWindows[1].meterUsedPercent == 32,
-      "\(provider): unlimited windows are amounts in the collapsed row, never meters; limited neighbours stay meters")
+  struct UsageCase: Decodable {
+    let name: String
+    let note: String?
+    let row: [Shown]?
+    let meters: [Shown]
+    let amounts: [Shown]
+  }
+
+  let now: String
+  let trayWords: Words
+  let rows: [String: DashboardAccount]
+  let antigravity: [AntigravityCase]
+  let usage: [UsageCase]
+
+  static func read() throws -> TrayTable {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    return try JSONDecoder().decode(TrayTable.self,
+      from: Data(contentsOf: root.appendingPathComponent("tests/fixtures/tray-shared-rows.json")))
   }
 }
 
+private func readingText(_ window: AccountQuotaWindow) -> String {
+  if let used = window.meterUsedPercent { return "\(TrayFormat.number(used))%" }
+  return window.isOff ? AccountQuotaWindow.offWord : AntigravityMissingCell.unavailable.text
+}
+
+private func checkSharedTrayTable() throws {
+  let table = try TrayTable.read()
+  let words = table.trayWords
+  let saved = TrayFormat.referenceNow
+  defer { TrayFormat.referenceNow = saved }
+  TrayFormat.referenceNow = AccountFormatting.date(table.now)
+  var different: [String] = []
+  func same<Value: Equatable>(_ place: String, _ shown: Value, _ expected: Value) {
+    if shown != expected { different.append("\(place): shows \(shown), the table says \(expected)") }
+  }
+  same("sign-in line", DashboardAccount.antigravitySignInLine, words.signInLine["mac"] ?? "")
+
+  for entry in table.antigravity {
+    let accounts = entry.rows.map { table.rows[$0]! }
+    let columns = TrayColumns.antigravityProjection(accounts)
+    same("\(entry.name) columns", columns.map { [$0.key, $0.label] }, entry.columns)
+    for (name, account) in zip(entry.rows, accounts) where account.status != "needs_sign_in" {
+      let texts = columns.map { column -> String in
+        switch account.antigravityCell(column.key, legacyEligible: column.legacyEligible) {
+        case .blank: return ""
+        case .reading(let window): return readingText(window)
+        case .missing(let missing): return missing.text
+        }
+      }
+      same("\(entry.name) cells of \(name)", texts, entry.cells[name]!)
+    }
+  }
+
+  for entry in table.usage {
+    let account = table.rows[entry.name]!
+    if let note = entry.note, let row = entry.row {
+      let glance = account.glanceWindows
+      same("\(entry.name) row", glance.map { [$0.key, $0.glanceText(provider: account.provider) ?? readingText($0)] },
+        row.map { [$0.key, words.own($0.text)] })
+      same("\(entry.name) note", glance.isEmpty ? account.message ?? "Usage unavailable" : "", note)
+    }
+    let meters = account.visibleWindows.filter(\.isMeter)
+    same("\(entry.name) meters", meters.map { [$0.key, readingText($0)] }.sorted { $0[0] < $1[0] },
+      entry.meters.map { [$0.key, $0.text] }.sorted { $0[0] < $1[0] })
+    let amounts = account.visibleWindows.filter { !$0.isMeter }
+    same("\(entry.name) amounts", amounts.map(\.key).sorted(), entry.amounts.map(\.key).sorted())
+    for expected in entry.amounts {
+      guard let window = amounts.first(where: { $0.key == expected.key }) else { continue }
+      let beside = (window.amountSub(provider: account.provider) ?? "").components(separatedBy: " · ")
+      same("\(entry.name) \(expected.key)", window.amountValue(provider: account.provider), words.own(expected.text))
+      same("\(entry.name) \(expected.key) Unlimited beside", beside.contains("Unlimited"), expected.unlimitedBeside ?? false)
+      if expected.resetBeside == true {
+        same("\(entry.name) \(expected.key) reset beside", beside.contains { $0.hasPrefix("Resets ") }, true)
+      }
+    }
+  }
+  try expect(different.isEmpty, "The tray differs from the shared table:\n" + different.joined(separator: "\n"))
+}
 
 private func checkAntigravityHasNoPlanDisplay() throws {
   try expect(TrayFormat.planLabel("Google AI Pro", provider: "antigravity").isEmpty
@@ -3126,7 +3184,7 @@ private func checkApiCreditsDetails() throws {
       "\(provider): api_credits must stay visible in details")
     try expect(!account.compactWindows.contains { $0.key == "api_credits" },
       "\(provider): api_credits must never appear in compact rows")
-    try expect(!account.glanceMeters.contains { $0.key == "api_credits" },
+    try expect(!account.glanceWindows.contains { $0.key == "api_credits" },
       "\(provider): api_credits must never appear in glance meters")
     if provider == "antigravity" {
       try expect(!account.visibleWindows.contains { $0.key == "google-ai-credits" },
@@ -3752,8 +3810,8 @@ let steps: [(name: String, run: () async throws -> Void)] = [
     checkAccountHeading),
   ("Antigravity four-column order, muted missing cells, and pool labels",
     checkAntigravityColumns),
-  ("shared producer rows and unlimited amounts across Antigravity, Muse and Cursor",
-    checkSharedTrayRows),
+  ("shared table: every row the dashboard sends shows Home's columns, cells, notes and amounts",
+    checkSharedTrayTable),
   ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
     checkAntigravityHasNoPlanDisplay),
   ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard read Unavailable, never summed",

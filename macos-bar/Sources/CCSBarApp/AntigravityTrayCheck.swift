@@ -33,15 +33,72 @@ enum AntigravityTrayCheck {
 
   static func count(_ text: String, _ word: String) -> Int { text.components(separatedBy: word).count - 1 }
 
-  private static func sharedRows() throws -> [String: Any] {
+  private static func sharedTable() throws -> [String: Any] {
     try JSONSerialization.jsonObject(with: Data(contentsOf: sharedFixture)) as! [String: Any]
   }
 
-  private static func sharedDashboard(_ rows: [[String: Any]]) throws -> AccountDashboard {
+  private static func sharedDashboard(_ table: [String: Any], _ names: [String]) throws -> AccountDashboard {
+    let rows = table["rows"] as! [String: Any]
     let object: [String: Any] = [
-      "schemaVersion": 1, "updatedAt": "2026-12-01T12:00:00.000Z", "accounts": rows,
+      "schemaVersion": 1, "updatedAt": table["now"]!, "accounts": names.map { rows[$0]! },
     ]
     return try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
+  }
+
+  private static func drawnTracks(_ sample: AccountDashboard) -> Set<String> {
+    AlignmentProbe.frames = [:]
+    let (_, _, window) = PreviewRenderer.host(sample, options: PreviewRenderer.Options([]))
+    defer { window.orderOut(nil) }
+    return Set(AlignmentProbe.frames.keys.filter { $0.hasPrefix("meter|") && $0.hasSuffix("|track") })
+  }
+
+  private static func checkSharedTable(_ check: (Bool, String) -> Void) throws {
+    let table = try sharedTable()
+    for entry in table["antigravity"] as! [[String: Any]] {
+      let names = entry["rows"] as! [String]
+      let sample = try sharedDashboard(table, names)
+      let columns = entry["columns"] as! [[String]]
+      let cells = entry["cells"] as! [String: [String]]
+      let expected = zip(names, names.map { name in sample.accounts[names.firstIndex(of: name)!] })
+        .filter { $0.1.status != "needs_sign_in" }
+        .flatMap { name, account in
+          zip(columns, cells[name]!).filter { !$0.1.isEmpty }.map { "meter|\(account.id)|\($0.0[0])|track" }
+        }
+      let drawn = drawnTracks(sample)
+      check(drawn == Set(expected), "\(entry["name"]!): the panel draws the table's cells "
+        + "(missing \(Set(expected).subtracting(drawn).sorted()), extra \(drawn.subtracting(expected).sorted()))")
+    }
+    for entry in table["usage"] as! [[String: Any]] {
+      guard let row = entry["row"] as? [[String: Any]] else { continue }
+      let name = entry["name"] as! String
+      let sample = try sharedDashboard(table, [name])
+      let meters = Set((entry["meters"] as! [[String: Any]]).map { $0["key"] as! String })
+      let expected = Set(row.map { $0["key"] as! String }.filter(meters.contains)
+        .map { "meter|\(sample.accounts[0].id)|\($0)|track" })
+      let drawn = drawnTracks(sample)
+      check(drawn == expected, "\(name): the collapsed row draws the table's meters (drew \(drawn.sorted()))")
+    }
+    let signedOut = try panelText(sharedDashboard(table, ["signed-out-credits"]))
+    check(!signedOut.contains("T3") && !signedOut.contains("Gemini"),
+      "a signed-out account with API credits brings no column headings (read \(signedOut))")
+    let failed = try panelText(sharedDashboard(table, ["failed-credits"]))
+    check(count(failed, "Unavailable") >= 4 && !failed.contains("T3"),
+      "a failed read with API credits shows four Unavailable cells and no T3 headings (read \(failed))")
+    let noQuota = try panelText(sharedDashboard(table, ["no-quota"]))
+    check(noQuota.contains("No quota") && !noQuota.contains("T3") && !noQuota.contains("Unavailable"),
+      "a no-quota account shows no columns and no T3 headings (read \(noQuota))")
+    for (name, words) in [
+      ("muse-unlimited", ["Unlimited"]), ("cursor-one-unlimited", ["Unlimited", "25%"]),
+      ("muse-one-off", ["Disabled", "32%"]), ("cursor-only-money-unlimited", ["12.34", "Unlimited"]),
+    ] {
+      let text = try panelText(sharedDashboard(table, [name]))
+      check(words.allSatisfy(text.contains) && !text.lowercased().contains("usage unavailable"),
+        "\(name): the collapsed row reads \(words.joined(separator: " and ")) (read \(text))")
+    }
+    let money = try sharedDashboard(table, ["cursor-on-demand-unlimited"])
+    let details = try detailsText(money, money.accounts[0].id)
+    check(details.contains("12.34") && details.contains("Unlimited"),
+      "Details keep an unlimited on-demand amount beside Unlimited (read \(details))")
   }
 
   private static func extraPools() throws -> AccountDashboard {
@@ -255,55 +312,7 @@ enum AntigravityTrayCheck {
     check(count(noQuotaPanel, "Unavailable") == 0 && count(noQuotaPanel, "No quota") >= 1
       && ["21%", "32%", "43%", "54%"].allSatisfy(noQuotaPanel.contains),
       "a no-quota marked row leaves its cells blank beside a live agy row (read \(noQuotaPanel))")
-    let shared = try sharedRows()
-    let sharedAgy = shared["antigravity"] as! [String: Any]
-    let sharedFailed = try sharedDashboard([sharedAgy["failed"] as! [String: Any]])
-    let sharedFailedPanel = try panelText(sharedFailed)
-    check(TrayColumns.antigravity(sharedFailed.accounts).map(\.key)
-      == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
-      && count(sharedFailedPanel, "Unavailable") >= 4 && !sharedFailedPanel.contains("T3"),
-      "the producer's first failed row without the agy mark shows four canonical Unavailable cells (read \(sharedFailedPanel))")
-    let sharedNoQuota = try sharedDashboard([sharedAgy["noQuota"] as! [String: Any]])
-    let sharedNoQuotaPanel = try panelText(sharedNoQuota)
-    check(TrayColumns.antigravity(sharedNoQuota.accounts).isEmpty
-      && sharedNoQuotaPanel.contains("No quota") && !sharedNoQuotaPanel.contains("T3")
-      && !sharedNoQuotaPanel.contains("Unavailable"),
-      "the producer's no-quota row without the agy mark shows no columns and no T3 headings (read \(sharedNoQuotaPanel))")
-    let sharedLive = sharedAgy["live"] as! [String: Any]
-    var sharedFailedBeside = sharedAgy["failed"] as! [String: Any]
-    sharedFailedBeside["id"] = "antigravity:profile:beta"
-    sharedFailedBeside["label"] = "beta@example.test"
-    sharedFailedBeside["email"] = "beta@example.test"
-    let sharedLiveFailed = try sharedDashboard([sharedLive, sharedFailedBeside])
-    let sharedLiveFailedPanel = try panelText(sharedLiveFailed)
-    check(TrayColumns.antigravity(sharedLiveFailed.accounts).map(\.key) == ["gemini-5h", "gemini-weekly"]
-      && count(sharedLiveFailedPanel, "Unavailable") >= 2
-      && sharedLiveFailedPanel.contains("21%") && sharedLiveFailedPanel.contains("32%"),
-      "the producer's failed row beside a live row keeps the live columns and Unavailable cells (read \(sharedLiveFailedPanel))")
-    var sharedNoQuotaBeside = sharedAgy["noQuota"] as! [String: Any]
-    sharedNoQuotaBeside["id"] = "antigravity:profile:gamma"
-    sharedNoQuotaBeside["label"] = "gamma@example.test"
-    sharedNoQuotaBeside["email"] = "gamma@example.test"
-    let sharedLiveNoQuota = try sharedDashboard([sharedLive, sharedNoQuotaBeside])
-    let sharedLiveNoQuotaPanel = try panelText(sharedLiveNoQuota)
-    check(TrayColumns.antigravity(sharedLiveNoQuota.accounts).map(\.key) == ["gemini-5h", "gemini-weekly"]
-      && sharedLiveNoQuotaPanel.contains("No quota")
-      && !sharedLiveNoQuotaPanel.contains("Unavailable")
-      && sharedLiveNoQuotaPanel.contains("21%") && sharedLiveNoQuotaPanel.contains("32%"),
-      "the producer's no-quota row beside a live row leaves its cells blank (read \(sharedLiveNoQuotaPanel))")
-    let sharedUnlimited = shared["unlimited"] as! [String: Any]
-    for provider in ["muse", "cursor"] {
-      let rows = sharedUnlimited[provider] as! [String: Any]
-      let all = try sharedDashboard([rows["all"] as! [String: Any]])
-      let allPanel = try panelText(all)
-      check(count(allPanel, "Unlimited") >= 2 && !allPanel.lowercased().contains("usage unavailable"),
-        "\(provider) all-unlimited collapsed row reads Unlimited (read \(allPanel))")
-      let one = try sharedDashboard([rows["one"] as! [String: Any]])
-      let onePanel = try panelText(one)
-      check(count(onePanel, "Unlimited") >= 1 && onePanel.contains("32%")
-        && !onePanel.lowercased().contains("usage unavailable"),
-        "\(provider) one-of-two unlimited collapsed row keeps Unlimited beside 32% (read \(onePanel))")
-    }
+    try checkSharedTable(check)
     let failedMixedSample = try markedWithStatus("error")
     let failedAccount = failedMixedSample.accounts[1]
     check(TrayColumns.antigravity([failedAccount]).map(\.key) == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
