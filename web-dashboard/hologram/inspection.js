@@ -5,7 +5,7 @@ import { baseLanding, glassLanding, subjectBody, subjectCentre } from './subject
 import { tilts } from './projection.js';
 
 const views = {
-  skyline: [28,11,5.6,.69,.138,8.2],
+  skyline: [28,11,5.6,.69],
   columns: [25,-7.1,2.65,.25,.228,14],
   ribbon: [11.87,19.4,5.2,-.34,.51,11.2],
   ring: [-2,-86,1.38,.178,.127,47],
@@ -25,6 +25,8 @@ const windowStations = {
   deck: { turn: .8, aside: -.3, fill: 1.2, rise: -.04 },
   heat: { turn: .23 },
 };
+
+const uprightViews = { ...views, skyline: [-56,15,3.4,windowStations.skyline.turn,.39,8.2] };
 
 const chaletTurn=-.78;
 const manualDescent=Math.atan2(defaults.eyeY,defaults.eyeZ)-Math.atan2(manualBounds.y[0],manualBounds.z[1]);
@@ -127,7 +129,8 @@ function towerClearance(rig) {
 }
 
 export function locationView(rig) {
-  const [x,z,zoom,turn,pitch,level]=views[rig.kind];
+  const table=views[rig.kind], upright=uprightViews[rig.kind];
+  const [,,,tableTurn]=table, [,,,uprightTurn,pitch,level]=upright;
   const bodies=subjectBody(rig);
   const boat=rig.kind==='beams' && bodies[0];
   const overlays=[];
@@ -145,16 +148,23 @@ export function locationView(rig) {
   const stationRise=canopy && towerClearance(rig);
   const offset=canopy && new THREE.Vector3();
   let stationTilt=0;
-  const candidates=(canopy ? [canopy] : bodies).map(node=>[node]);
+  const candidates=bodies.map(node=>[node]);
   const station=windowStations[rig.kind];
   const staged=station.subject ? rig.root.getObjectsByProperty('name',station.subject).map(node=>[node]) : [];
-  const levelTurn=canopy ? station.turn : alpine ? chaletTurn : turn;
-  const windowPitch=canopy ? .39 : pitch;
-  const windowFrame={...station,centre,corners,pitch:windowPitch,tilt:tilts.close};
+  const levelTurn=alpine ? chaletTurn : uprightTurn;
+  const windowFrame={...station,centre,corners,pitch,tilt:tilts.close};
   let windowTurn=levelTurn;
   let framed=false;
   const toWorld=new THREE.Matrix4(), candidateBounds=new THREE.Box3();
-  function frameWindow(main) {
+  function clearStation(home,level) {
+    return THREE.MathUtils.lerp(level,tilts.steepest,stationRise(bounds,home,level,tilts.steepest));
+  }
+  function frameStation(x,z) {
+    subjectCentre(rig.root,[canopy],x,z,Infinity,point,bounds);
+    bounds.min.y=0;
+    bounds.expandByScalar(1);
+  }
+  function frameWindow(main,x,z) {
     const {root}=rig;
     rig.phase.poseSubject?.();
     bounds.makeEmpty();
@@ -165,7 +175,8 @@ export function locationView(rig) {
       bounds.max.set(10,15,9).multiplyScalar(scale).add(main.position);
     } else if (rig.phase.inspectionBounds && !(staged.length && rig.phase.config.tabletop)) {
       transform=rig.phase.inspectionBounds(bounds);
-    } else {
+    } else if (canopy) frameStation(x,z);
+    else {
       let nearest=Infinity;
       for (const candidate of staged.length ? staged : candidates) {
         subjectCentre(root,candidate,x,z,Infinity,point,candidateBounds);
@@ -174,14 +185,12 @@ export function locationView(rig) {
         nearest=distance;
         bounds.copy(candidateBounds);
       }
-      if (canopy && !bounds.isEmpty()) {
-        bounds.min.y=0;
-        bounds.expandByScalar(1);
-      }
     }
     if (bounds.isEmpty()) return;
-    if (stationRise) for (const [angle,level] of [['pitch',windowPitch],['tilt',tilts.close]])
-      windowFrame[angle]=THREE.MathUtils.lerp(level,tilts.steepest,stationRise(bounds,windowTurn,level,tilts.steepest));
+    if (stationRise) {
+      windowFrame.pitch=clearStation(windowTurn,pitch);
+      windowFrame.tilt=clearStation(windowTurn,tilts.close);
+    }
     windowFrame.swing=rig.phase.swing;
     root.position.x=0;
     if (!rig.phase.fitHours) root.position.z=26;
@@ -216,7 +225,7 @@ export function locationView(rig) {
     const root=rig.root, world=root.parent;
     eye.set(config.seat?.x??0,config.seat?.y??config.eyeY??260,config.seat?.z??config.eyeZ??350);
     if (stationRise) tilt=Math.atan2(eye.y,eye.z);
-    const lift=stationRise ? stationRise(bounds,turn,tilt,stationLimit,
+    const lift=stationRise ? stationRise(bounds,tableTurn,tilt,stationLimit,
       Math.atan2(seatBounds.x[1],Math.hypot(eye.y,eye.z)*Math.cos((stationLimit+tilt)/2))) : 0;
     stationTilt=lift*(stationLimit-tilt);
     const angle=inclination(tiltAmount,eye.y,eye.z);
@@ -246,7 +255,7 @@ export function locationView(rig) {
     root.position.addScaledVector(shift,amount/(world?.scale.x||1));
   }
   function applyPose(amount,folded,tiltAmount) {
-    const root=rig.root;
+    const root=rig.root, [x,z,zoom,turn]=folded ? table : upright;
     rig.phase.closeup=amount;
     const main=lanterns.length && lanterns.reduce((a,b)=>a.scale.x>b.scale.x?a:b);
     const config=rig.phase.config;
@@ -267,7 +276,7 @@ export function locationView(rig) {
     if (calibrated) {
       const yaw=root.rotation.y;
       root.rotation.y+=amount*windowTurn;
-      frameWindow(main);
+      frameWindow(main,x,z);
       if (framed) return;
       root.rotation.y=yaw;
     }
@@ -294,6 +303,10 @@ export function locationView(rig) {
     const lever=subject ? scale-root.scale.x : scale*amount;
     root.scale.setScalar(scale);
     root.rotation.y+=amount*(alpine&&inspect ? chaletTurn : farm ? .788 : boat && tabletop ? .29 : turn);
+    if (stationRise && !folded) {
+      frameStation(x,z);
+      windowFrame.pitch=clearStation(turn,pitch);
+    }
     const yaw=main && folded && rig.phase.floorExtent ? lanternYaw(root.rotation.y,rig.phase.config) : root.rotation.y;
     const c=volcano ? 1 : Math.cos(yaw),s=volcano ? 0 : Math.sin(yaw);
     root.position.x=-lever*(c*focusX+s*(focusZ+clearance));
@@ -310,7 +323,7 @@ export function locationView(rig) {
     }
   }
   return {
-    get pitch() { return alpine ? windowFrame.pitch : pitch; },
+    get pitch() { return windowFrame.pitch; },
     level,
     get windowFrame() { return framed ? windowFrame : null; },
     get holding() { return holding; },

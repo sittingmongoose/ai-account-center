@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
-import { defaults } from '../hologram/projection.js';
+import { defaultEye, defaults } from '../hologram/projection.js';
 import { createWorld, assembly } from '../hologram/stage.js';
 import { anchoredSea, inspection, locationView, seaRate } from '../hologram/inspection.js';
 import { glassLanding, subjectBody, subjectCentre } from '../hologram/subject.js';
-import { exhibit } from './browser/optics/samples.js';
+import { exhibit, reel } from './browser/optics/samples.js';
 import { cabinX, cabinZ } from '../hologram/worlds/snow-clearing.js';
 import { surface } from '../hologram/worlds/port-light.js';
 import { hornPeriod } from '../hologram/worlds/tug-clock.js';
@@ -436,15 +436,65 @@ for (const [name,x,y,z] of [
   });
 }
 
-for (const count of [1,2,3]) {
-  test('station sightline eases through entry and exit with '+count+(count===1?' tower':' towers'),()=>{
+const flatScreens=[['a phone',402,874],['a browser window',1280,720]].map(([name,width,height])=>(
+  {name,size:{width,height,top:64,bottom:height-90,bufferWidth:2*width,bufferHeight:2*height}}));
+const flatConfig={...defaults,mode:'flat',auto:true};
+const flatSeat=defaultEye(flatConfig);
+
+function nearestSolid({passes,visible}) {
+  let scene=visible.root;
+  while(scene.parent) scene=scene.parent;
+  scene.updateMatrixWorld(true);
+  const ray=new THREE.Raycaster(), hits=[];
+  ray.layers.enableAll();
+  for(let row=-3;row<=3;row++) for(let column=-2;column<=2;column++) {
+    ray.setFromCamera(new THREE.Vector2(column*.35,row*.23),passes[0].camera);
+    scene.traverseVisible(node=>{
+      const {material,geometry,userData}=node;
+      if(!node.isMesh || geometry.isInstancedBufferGeometry || userData.overlay || userData.text!==undefined) return;
+      if(!material.depthWrite || material.transparent) return;
+      (node.isInstancedMesh ? THREE.InstancedMesh : THREE.Mesh).prototype.raycast.call(node,ray,hits);
+    });
+  }
+  assert.ok(hits.length>30,'solids in view '+hits.length);
+  return hits.reduce((a,b)=>a.distance<b.distance ? a : b);
+}
+
+for(const {name,size} of flatScreens) {
+  for(const {kind,clock} of reel.scenes) {
+    test(kind+' close-up on '+name+' keeps every solid at a distance from the lens',()=>{
+      withWorld(exhibit(kind),size,world=>{
+        for(let i=0;i<3;i++) world.stage.frame(flatConfig,flatSeat,1,clock,true,500,{angle:0,inspect:true});
+        const {distance,object}=nearestSolid(world.state());
+        assert.ok(distance>40,`${object.name || 'a solid'} stands ${distance.toFixed(1)} before the lens`);
+      });
+    });
+  }
+  test('the station stays in sight on '+name+' through a full turn',()=>{
+    withWorld(exhibit('skyline'),size,w=>{
+      const hidden=[];
+      for(let turn=-180;turn<180;turn++) {
+        const {blocked,onPanel}=stationShot(w,flatConfig,turn,flatSeat);
+        if(blocked || !onPanel) hidden.push(turn);
+      }
+      assert.deepEqual(hidden,[],'station hidden at '+hidden.join(', '));
+    });
+  });
+}
+
+const tableSeat={x:0,y:400,z:450}, tableAngle=111.13;
+const tableConfig={...defaults,mode:'duo',tabletop:true,auto:true,seat:tableSeat,angle:tableAngle,
+  bendRadius:3.1/THREE.MathUtils.degToRad((180-tableAngle)/2)};
+const tableSize={width:626,height:890,top:104,bottom:748,bufferWidth:1878,bufferHeight:2670};
+
+for (const {view,count,config,seat,size,turn,fastest} of [
+  ...[1,2,3].map(count=>({view:'',count,config:tableConfig,seat:tableSeat,size:tableSize,turn:115,fastest:1})),
+  {view:' on a phone',count:3,config:flatConfig,seat:flatSeat,size:flatScreens[0].size,turn:-45,fastest:1.2},
+]) {
+  test('station sightline eases through entry and exit with '+count+(count===1?' tower':' towers')+view,()=>{
     const chart=exhibit('skyline');
     chart.items.length=count;
-    const size={width:626,height:890,top:104,bottom:748,bufferWidth:1878,bufferHeight:2670};
-    const seat={x:0,y:400,z:450},angle=111.13;
-    const config={...defaults,mode:'duo',tabletop:true,auto:true,seat,angle,bendRadius:3.1/THREE.MathUtils.degToRad((180-angle)/2)};
     withWorld(chart,size,w=>{
-      const turn=115;
       const home=stationShot(w,config,turn,seat,false);
       let last=home.pitch, step=0, peak=0, acceleration=0;
       for(const on of [true,false]) {
@@ -460,7 +510,7 @@ for (const count of [1,2,3]) {
       }
       near(last,home.pitch);
       assert.ok(acceleration<.05,'change in pitch step '+acceleration+' degrees at 120 Hz');
-      assert.ok(peak<1,'pitch step '+peak+' degrees at 120 Hz');
+      assert.ok(peak<fastest,'pitch step '+peak+' degrees at 120 Hz');
     });
   });
 }
