@@ -1,6 +1,6 @@
 use aac_status::reset::{Identity, Snapshot};
 use aac_status::reset_rules::rules;
-use aac_status::reset_zai::{PackList, apply_quota};
+use aac_status::reset_zai::{AmbientReading, AmbientWindow, PackList, apply_quota, seen_use};
 use serde_json::{Value, json};
 
 const NOW: i64 = 1_795_098_400_000;
@@ -396,86 +396,213 @@ fn a_claimed_zai_pack_stays_listed_as_used_with_its_recorded_claim_time() {
     assert!(weekly_rows(&inv).iter().all(|g| g["lastUsedAtMs"].is_null()));
 }
 
+const PRESS: i64 = 1_764_963_010_000;
+const OLD_RESET: i64 = 1_765_720_966_000;
+const NEW_RESET: i64 = 1_765_567_810_000;
+const BEFORE: i64 = PRESS - 37_000;
+const AFTER: i64 = PRESS + 23_000;
+const EXPIRY: i64 = 1_767_400_000_000;
+
+fn reading(at: i64, plan: &str, weekly: f64, reset: i64, left: f64, total: f64, expiry: Option<i64>) -> AmbientReading {
+    AmbientReading {
+        sampled_at_ms: at,
+        plan: Some(plan.into()),
+        windows: vec![
+            AmbientWindow {
+                key: "tokens-6-1".into(),
+                used_pct: Some(weekly),
+                reset_at_ms: Some(reset),
+                expires_at_ms: None,
+                remaining: None,
+                limit: None,
+            },
+            AmbientWindow {
+                key: "reset-packs-weekly".into(),
+                used_pct: None,
+                reset_at_ms: None,
+                expires_at_ms: expiry,
+                remaining: Some(left),
+                limit: Some(total),
+            },
+            AmbientWindow {
+                key: "reset-packs-5h".into(),
+                used_pct: None,
+                reset_at_ms: None,
+                expires_at_ms: None,
+                remaining: Some(0.),
+                limit: Some(0.),
+            },
+        ],
+    }
+}
+
 #[test]
-fn a_pack_used_on_the_website_is_seen_used_at_the_first_reading_after() {
+fn a_seen_zai_pack_use_is_press_time_from_the_minute_reading_and_stays() {
+    use aac_status::reset::Store;
+    let root = private_root();
+    let db = root.path().join("claims.sqlite");
+    let before = reading(BEFORE, "pro", 85., OLD_RESET, 1., 1., Some(EXPIRY));
+    let first_new = reading(AFTER, "pro", 0., NEW_RESET, 0., 0., None);
+    let mut store = Store::open(&db).unwrap();
+    assert!(store.observe_zai_reading(ROUTE, &before).unwrap().is_none());
+    let mut incomplete = first_new.clone();
+    incomplete.windows.retain(|w| w.key != "reset-packs-weekly");
+    assert!(store.observe_zai_reading(ROUTE, &incomplete).unwrap().is_none());
+    let seen = store
+        .observe_zai_reading(ROUTE, &first_new)
+        .unwrap()
+        .expect("the press is seen");
+    assert_eq!(seen.used_at_ms, PRESS);
+    let rows = store.zai_used_inventory(ROUTE).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows[0]["kind"], "weekly");
+    assert_eq!(rows[0]["lastUsedAtMs"], PRESS);
+    assert_eq!(rows[0]["lastUsedSource"], "seen");
+
+    let later = reading(AFTER + 60_000, "pro", 0., NEW_RESET, 0., 0., None);
+    assert!(seen_use(&first_new, &later).is_none());
+    for step in 1..5 {
+        let next = reading(AFTER + step * 60_000, "pro", 0., NEW_RESET, 0., 0., None);
+        assert!(store.observe_zai_reading(ROUTE, &next).unwrap().is_none());
+        let rows = store.zai_used_inventory(ROUTE).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["lastUsedAtMs"], PRESS);
+    }
+    let failed = AmbientReading {
+        sampled_at_ms: AFTER + 6 * 60_000,
+        plan: None,
+        windows: vec![],
+    };
+    assert!(store.observe_zai_reading(ROUTE, &failed).unwrap().is_none());
+    assert!(store.observe_zai_reading(ROUTE, &later).unwrap().is_none());
+    drop(store);
+
+    let mut reopened = Store::open(&db).unwrap();
+    let rows = reopened.zai_used_inventory(ROUTE).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(rows[0]["lastUsedAtMs"], PRESS);
+    assert_eq!(rows[0]["lastUsedSource"], "seen");
+
+    let mut empty = list();
+    empty["data"]["weekResets"] = json!([]);
+    empty["data"]["fiveHourResets"] = json!([]);
+    let snap = capture(&mut reopened, AFTER + 120_000, snapshot(&empty, 0.));
+    let inv = reopened
+        .inventory(ROUTE, &snap, AFTER + 120_000, &"7".repeat(64))
+        .unwrap();
+    let weekly = weekly_rows(&inv);
+    assert_eq!(weekly.len(), 1, "{inv}");
+    assert_eq!(weekly[0]["lastUsedAtMs"], PRESS);
+    assert_eq!(weekly[0]["lastUsedSource"], "seen");
+    let rows = reopened.zai_used_inventory(ROUTE).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows[0]["lastUsedAtMs"], PRESS);
+}
+
+#[test]
+fn seen_use_needs_the_press_inside_the_old_week_and_one_pack_less_same_plan() {
+    let before = reading(BEFORE, "pro", 80., OLD_RESET, 1., 1., Some(EXPIRY));
+    let press = reading(AFTER, "pro", 0., NEW_RESET, 0., 0., None);
+    assert_eq!(seen_use(&before, &press).map(|s| s.used_at_ms), Some(PRESS));
+
+    let ordinary = reading(AFTER, "pro", 0., OLD_RESET + 7 * 86_400_000, 0., 0., None);
+    assert!(seen_use(&before, &ordinary).is_none(), "ordinary weekly reset");
+    let lower = reading(AFTER, "pro", 40., OLD_RESET, 0., 0., None);
+    assert!(seen_use(&before, &lower).is_none(), "lower percentage, same week");
+    let plan = reading(AFTER, "max", 0., NEW_RESET, 0., 0., None);
+    assert!(seen_use(&before, &plan).is_none(), "plan change");
+    let unchanged = reading(AFTER, "pro", 0., NEW_RESET, 1., 1., Some(EXPIRY));
+    assert!(seen_use(&before, &unchanged).is_none(), "pack count unchanged");
+    let mut expired_before = before.clone();
+    expired_before.windows[1].expires_at_ms = Some(PRESS + 5_000);
+    assert!(seen_use(&expired_before, &press).is_none(), "expired pack");
+    let mut no_packs = press.clone();
+    no_packs.windows.retain(|w| w.key != "reset-packs-weekly");
+    assert!(seen_use(&before, &no_packs).is_none(), "pack count unknown");
+    let mut no_plan = before.clone();
+    no_plan.plan = None;
+    assert!(seen_use(&no_plan, &press).is_none(), "plan unknown");
+
+    let hour_before = reading(PRESS - 3_600_000, "pro", 80., OLD_RESET, 1., 1., Some(EXPIRY));
+    let hour_after = reading(PRESS + 1_800_000, "pro", 0., NEW_RESET, 0., 0., None);
+    assert_eq!(seen_use(&hour_before, &hour_after).map(|s| s.used_at_ms), Some(PRESS));
+
+    let near_end = PRESS + 2 * 86_400_000;
+    let before_near = reading(PRESS - 60_000, "pro", 90., near_end, 1., 1., Some(EXPIRY));
+    assert_eq!(seen_use(&before_near, &press).map(|s| s.used_at_ms), Some(PRESS));
+    let two_packs = reading(PRESS - 60_000, "pro", 90., OLD_RESET, 2., 2., Some(EXPIRY));
+    let one_left = reading(AFTER, "pro", 0., NEW_RESET, 1., 1., Some(EXPIRY));
+    assert_eq!(seen_use(&two_packs, &one_left).map(|s| s.used_at_ms), Some(PRESS));
+}
+
+#[test]
+fn a_use_claimed_through_aac_is_not_counted_again_as_seen() {
+    let (_root, mut store, _) = claimed_store();
+    let old_reset = NOW + 5 * 86_400_000;
+    let new_reset = NOW + 10_000 + 7 * 86_400_000;
+    let before = reading(NOW, "pro", 80., old_reset, 1., 1., Some(NOW + 30 * 86_400_000));
+    let after = reading(SENT + 55_000, "pro", 0., new_reset, 0., 0., None);
+    assert!(store.observe_zai_reading(ROUTE, &before).unwrap().is_none());
+    assert!(store.observe_zai_reading(ROUTE, &after).unwrap().is_some());
+    let rows = store.zai_used_inventory(ROUTE).unwrap();
+    let weekly: Vec<_> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "weekly")
+        .collect();
+    assert_eq!(weekly.len(), 1, "{rows}");
+    assert_eq!(weekly[0]["lastUsedSource"], "claim");
+    assert_eq!(weekly[0]["lastUsedAtMs"], NOW);
+}
+
+#[test]
+fn panel_readings_alone_never_make_a_seen_use() {
     use aac_status::reset::Store;
     let root = private_root();
     let mut store = Store::open(&root.path().join("claims.sqlite")).unwrap();
     let listed = capture(&mut store, NOW, snapshot(&list(), 100.));
-    let inv = store.inventory(ROUTE, &listed, NOW, &"1".repeat(64)).unwrap();
-    assert!(weekly_rows(&inv).iter().all(|g| g["lastUsedAtMs"].is_null()));
+    store.inventory(ROUTE, &listed, NOW, &"1".repeat(64)).unwrap();
     let mut gone = list();
     gone["data"]["weekResets"] = json!([]);
-    let after = capture(&mut store, NOW + 23_000, snapshot(&gone, 0.));
+    let mut after = snapshot(&gone, 0.);
+    after.weekly_reset_at_ms = Some(NOW + 23_000 + 7 * 86_400_000);
+    let after = capture(&mut store, NOW + 23_000, after);
     let inv = store.inventory(ROUTE, &after, NOW + 23_000, &"2".repeat(64)).unwrap();
-    let weekly = weekly_rows(&inv);
-    assert_eq!(weekly.len(), 1, "{inv}");
-    assert_eq!(weekly[0]["lastUsedAtMs"], NOW + 23_000);
-    assert_eq!(weekly[0]["lastUsedSource"], "seen");
-    assert_eq!(weekly[0]["claimable"], false);
-    assert_eq!(weekly[0]["resetsLeft"], 0);
-
-    let later = capture(&mut store, NOW + 90_000, snapshot(&gone, 0.));
-    let inv = store.inventory(ROUTE, &later, NOW + 90_000, &"3".repeat(64)).unwrap();
-    assert_eq!(weekly_rows(&inv)[0]["lastUsedAtMs"], NOW + 23_000);
-
-    let read_only = store.zai_used_inventory(ROUTE).unwrap();
-    let rows = read_only.as_array().unwrap();
-    assert_eq!(rows.len(), 1, "{read_only}");
-    assert_eq!(rows[0]["lastUsedAtMs"], NOW + 23_000);
-    assert_eq!(rows[0]["lastUsedSource"], "seen");
+    assert!(
+        weekly_rows(&inv).iter().all(|g| g["lastUsedAtMs"].is_null()),
+        "{inv}"
+    );
+    assert_eq!(store.zai_used_inventory(ROUTE).unwrap(), json!([]));
 }
 
 #[test]
-fn a_seen_pack_use_needs_a_close_expired_free_reading_with_a_weekly_restart() {
+fn used_rows_without_a_use_time_are_not_collapsed() {
     use aac_status::reset::Store;
-    let scenario = |describe: &str,
-                    listed_weekly: f64,
-                    gone_weekly: f64,
-                    gap: i64,
-                    expiry: Option<i64>,
-                    organization: &str,
-                    expected: Option<&str>| {
-        let root = private_root();
-        let mut store = Store::open(&root.path().join("claims.sqlite")).unwrap();
-        let mut before = snapshot(&list(), listed_weekly);
-        before.grants[0].expires_at_ms = expiry;
-        let listed = capture(&mut store, NOW, before);
-        store.inventory(ROUTE, &listed, NOW, &"1".repeat(64)).unwrap();
-        let mut gone = list();
-        gone["data"]["weekResets"] = json!([]);
-        gone["data"]["organizationId"] = json!(organization);
-        let at = NOW + gap;
-        let after = capture(&mut store, at, snapshot(&gone, gone_weekly));
-        let inv = store.inventory(ROUTE, &after, at, &"2".repeat(64)).unwrap();
-        let line = weekly_rows(&inv)
-            .into_iter()
-            .find(|row| !row["lastUsedAtMs"].is_null())
-            .map(|row| row["lastUsedSource"].as_str().unwrap_or("").to_owned());
-        assert_eq!(line.as_deref(), expected, "{describe}: {inv}");
-    };
-    let future = Some(NOW + 86_400_000);
-    scenario("weekly did not restart", 100., 100., 23_000, future, "org-1", None);
-    scenario("pack expired", 100., 0., 10_000, Some(NOW + 5_000), "org-1", None);
-    scenario(
-        "could not be read for a while",
-        100.,
-        0.,
-        11 * 60_000,
-        future,
-        "org-1",
-        None,
-    );
-    scenario("another identity", 100., 0., 23_000, future, "org-2", None);
-    scenario(
-        "usable to gone with weekly restart",
-        100.,
-        0.,
-        23_000,
-        future,
-        "org-1",
-        Some("seen"),
-    );
+    let root = private_root();
+    let mut store = Store::open(&root.path().join("claims.sqlite")).unwrap();
+    let mut snap = snapshot(&list(), 50.);
+    snap.identity.provider = "codex".into();
+    let mut first = snap.grants[0].clone();
+    first.kind = "banked".into();
+    first.id = Some("101".into());
+    first.left = 0;
+    first.usable = false;
+    first.expires_at_ms = None;
+    let mut second = first.clone();
+    second.id = Some("102".into());
+    snap.grants = vec![first, second];
+    let route = "codex:fixture";
+    let (_, ticket) = store.capture_read(route, || Ok(())).unwrap();
+    snap.read_ticket = Some(ticket);
+    let inv = store.inventory(route, &snap, NOW, &"6".repeat(64)).unwrap();
+    let used: Vec<_> = inv["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|grant| grant["resetsLeft"] == 0)
+        .collect();
+    assert_eq!(used.len(), 2, "{inv}");
 }
 
 fn add_attempt(root: &std::path::Path, key: &str, pack: &str, outcome: &str, later_ms: i64) {

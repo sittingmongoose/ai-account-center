@@ -143,6 +143,9 @@ fn used_row_kind(row: &Value, now: i64) -> Option<String> {
 fn collapse_used_rows(rows: Vec<Value>, now: i64) -> Vec<Value> {
     let mut best: std::collections::HashMap<String, (usize, i64, bool)> = std::collections::HashMap::new();
     for (index, row) in rows.iter().enumerate() {
+        if row["lastUsedAtMs"].as_i64().is_none() {
+            continue;
+        }
         let Some(kind) = used_row_kind(row, now) else {
             continue;
         };
@@ -235,6 +238,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS holds(account TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, account_hash TEXT NOT NULL, event TEXT NOT NULL, target_hash TEXT NOT NULL, outcome TEXT NOT NULL, details TEXT NOT NULL DEFAULT '{}');
             CREATE TABLE IF NOT EXISTS budgets(account TEXT NOT NULL, at_ms INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS zai_seen_uses(account TEXT NOT NULL, used_at_ms INTEGER NOT NULL, before_ms INTEGER NOT NULL, after_ms INTEGER NOT NULL, PRIMARY KEY(account, used_at_ms));
+            CREATE TABLE IF NOT EXISTS zai_reading_state(account TEXT PRIMARY KEY, sampled_at_ms INTEGER NOT NULL, plan TEXT NOT NULL, weekly_used REAL NOT NULL, weekly_reset_ms INTEGER NOT NULL, pack_left REAL NOT NULL, pack_total REAL NOT NULL, pack_expiry_ms INTEGER);
             CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history BEGIN SELECT RAISE(ABORT,'permanent audit'); END;
             CREATE TRIGGER IF NOT EXISTS history_no_update BEFORE UPDATE ON history BEGIN SELECT RAISE(ABORT,'permanent audit'); END;"))?;
         let has_binding_revision = {
@@ -569,8 +574,6 @@ impl Store {
         Ok(())
     }
 
-    const ZAI_OBSERVATION_GAP_MS: i64 = 10 * 60_000;
-
     pub fn inventory(&mut self, account: &str, s: &Snapshot, now: i64, entropy: &str) -> Result<Value> {
         if !opaque(entropy) {
             return Err("entropy");
@@ -625,19 +628,7 @@ impl Store {
             Vec::new()
         };
         let observed: Vec<(Grant, i64)> = if s.identity.provider == "zai" {
-            let mut history = Self::saved_zai_snapshots(&tx, &canonical)?;
-            history.retain(|saved| saved.observed_at_ms < s.observed_at_ms);
-            history.push(s.clone());
-            history.sort_by_key(|saved| saved.observed_at_ms);
-            Self::observed_zai_uses(&history)
-                .into_iter()
-                .filter(|(gone, at, previous_at)| {
-                    !claimed.iter().any(|(grant, claimed_at)| {
-                        claimed_at >= previous_at && claimed_at <= at && grant.id.is_some() && grant.id == gone.id
-                    })
-                })
-                .map(|(grant, at, _)| (grant, at))
-                .collect()
+            Self::seen_zai_uses(&tx, account, &canonical)?
         } else {
             Vec::new()
         };
@@ -671,7 +662,9 @@ impl Store {
             rows.push(row);
         }
         for (extra, (used_grant, at, source)) in claim_used.iter().chain(observed_used.iter()).enumerate() {
-            if used_grant.id.is_none() || s.grants.iter().any(|listed| listed.id == used_grant.id) {
+            if (*source == "claim" && used_grant.id.is_none())
+                || s.grants.iter().any(|listed| listed.id == used_grant.id)
+            {
                 continue;
             }
             let key = hash(&format!("{entropy}:{}", s.grants.len() + extra));
@@ -715,85 +708,160 @@ impl Store {
         out.sort_by_key(|a| std::cmp::Reverse(a.1));
         Ok(out)
     }
-    fn saved_zai_snapshots(db: &Connection, canonical: &str) -> Result<Vec<Snapshot>> {
-        let mut stmt = sql(db.prepare(
-            "SELECT snapshot FROM targets WHERE account IN (SELECT account FROM aliases WHERE lock_key=?) ORDER BY rowid ASC",
-        ))?;
-        let rows = sql(stmt.query_map([canonical], |r| r.get::<_, String>(0)))?;
-        let mut by_time = std::collections::BTreeMap::<i64, Snapshot>::new();
-        for row in rows {
-            let snapshot = sql(row)?;
-            let Ok(snapshot) = serde_json::from_str::<Snapshot>(&snapshot) else {
-                continue;
-            };
-            if snapshot.identity.provider == "zai" && Self::canonical(&snapshot)? == canonical {
-                by_time.insert(snapshot.observed_at_ms, snapshot);
-            }
+    fn seen_grant() -> Grant {
+        Grant {
+            id: None,
+            kind: "weekly".into(),
+            clears: vec!["seven_day".into(), "five_hour".into()],
+            left: 0,
+            expires_at_ms: None,
+            usable: false,
+            words: None,
+            variant: None,
         }
-        Ok(by_time.into_values().collect())
     }
-    fn observed_zai_uses(history: &[Snapshot]) -> Vec<(Grant, i64, i64)> {
-        let mut used = Vec::new();
-        for pair in history.windows(2) {
-            let (previous, current) = (&pair[0], &pair[1]);
-            if current.observed_at_ms <= previous.observed_at_ms
-                || current.observed_at_ms - previous.observed_at_ms > Self::ZAI_OBSERVATION_GAP_MS
-                || previous.windows.keys().ne(current.windows.keys())
-            {
-                continue;
-            }
-            let (Some(before_week), Some(after_week)) = (
-                previous.windows.get("seven_day").copied(),
-                current.windows.get("seven_day").copied(),
-            ) else {
+    fn claimed_in_window(db: &Connection, canonical: &str, before_ms: i64, after_ms: i64) -> Result<bool> {
+        let mut stmt =
+            sql(db.prepare("SELECT grant_json,created FROM attempts WHERE lock_key=? AND outcome='claimed'"))?;
+        let rows = sql(stmt.query_map([canonical], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))))?;
+        let slack = crate::reset_zai::CLOCK_SLACK_MS;
+        for row in rows {
+            let (grant_json, created) = sql(row)?;
+            let Ok(grant) = serde_json::from_str::<Grant>(&grant_json) else {
                 continue;
             };
-            if before_week <= 0.0 || after_week >= before_week {
-                continue;
-            }
-            if let (Some(before_reset), Some(after_reset)) = (previous.weekly_reset_at_ms, current.weekly_reset_at_ms)
-                && after_reset < before_reset
+            if grant.kind == "weekly"
+                && created >= before_ms.saturating_sub(slack)
+                && created <= after_ms.saturating_add(slack)
             {
-                continue;
-            }
-            for grant in &previous.grants {
-                if grant.kind != "weekly"
-                    || !grant.usable
-                    || grant.left == 0
-                    || grant
-                        .expires_at_ms
-                        .is_some_and(|expires| expires <= current.observed_at_ms)
-                {
-                    continue;
-                }
-                let still_usable = current
-                    .grants
-                    .iter()
-                    .any(|listed| listed.id.is_some() && listed.id == grant.id && listed.usable && listed.left > 0);
-                if !still_usable {
-                    used.push((grant.clone(), current.observed_at_ms, previous.observed_at_ms));
-                }
+                return Ok(true);
             }
         }
-        used
+        Ok(false)
+    }
+    fn seen_zai_uses(db: &Connection, account: &str, canonical: &str) -> Result<Vec<(Grant, i64)>> {
+        let mut stmt = sql(db.prepare(
+            "SELECT used_at_ms,before_ms,after_ms FROM zai_seen_uses WHERE account=? ORDER BY used_at_ms ASC",
+        ))?;
+        let rows = sql(stmt.query_map([account], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?))
+        }))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (used_at_ms, before_ms, after_ms) = sql(row)?;
+            if !Self::claimed_in_window(db, canonical, before_ms, after_ms)? {
+                out.push((Self::seen_grant(), used_at_ms));
+            }
+        }
+        Ok(out)
+    }
+    fn stored_zai_reading(db: &Connection, account: &str) -> Result<Option<crate::reset_zai::AmbientReading>> {
+        let row = sql(db
+            .query_row(
+                "SELECT sampled_at_ms,plan,weekly_used,weekly_reset_ms,pack_left,pack_total,pack_expiry_ms FROM zai_reading_state WHERE account=?",
+                [account],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, f64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, f64>(4)?,
+                        r.get::<_, f64>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .optional())?;
+        Ok(row.map(
+            |(sampled_at_ms, plan, weekly_used, weekly_reset_ms, pack_left, pack_total, pack_expiry_ms)| {
+                crate::reset_zai::AmbientReading {
+                    sampled_at_ms,
+                    plan: Some(plan),
+                    windows: vec![
+                        crate::reset_zai::AmbientWindow {
+                            key: "tokens-6-1".into(),
+                            used_pct: Some(weekly_used),
+                            reset_at_ms: Some(weekly_reset_ms),
+                            expires_at_ms: None,
+                            remaining: None,
+                            limit: None,
+                        },
+                        crate::reset_zai::AmbientWindow {
+                            key: "reset-packs-weekly".into(),
+                            used_pct: None,
+                            reset_at_ms: None,
+                            expires_at_ms: pack_expiry_ms,
+                            remaining: Some(pack_left),
+                            limit: Some(pack_total),
+                        },
+                    ],
+                }
+            },
+        ))
+    }
+    pub fn observe_zai_reading(
+        &mut self,
+        account: &str,
+        current: &crate::reset_zai::AmbientReading,
+    ) -> Result<Option<crate::reset_zai::SeenUse>> {
+        if !crate::reset_zai::complete_reading(current) {
+            return Ok(None);
+        }
+        let tx = sql(self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
+        let previous = Self::stored_zai_reading(&tx, account)?;
+        if previous
+            .as_ref()
+            .is_some_and(|prev| current.sampled_at_ms <= prev.sampled_at_ms)
+        {
+            sql(tx.commit())?;
+            return Ok(None);
+        }
+        let seen = previous
+            .as_ref()
+            .and_then(|prev| crate::reset_zai::seen_use(prev, current));
+        if let Some(seen) = seen {
+            sql(tx.execute(
+                "INSERT OR IGNORE INTO zai_seen_uses VALUES(?,?,?,?)",
+                params![account, seen.used_at_ms, seen.before_ms, seen.after_ms],
+            ))?;
+        }
+        let week = current.windows.iter().find(|window| window.key == "tokens-6-1");
+        let packs = current.windows.iter().find(|window| window.key == "reset-packs-weekly");
+        if let (Some(week), Some(packs)) = (week, packs) {
+            sql(tx.execute(
+                "INSERT INTO zai_reading_state VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account) DO UPDATE SET sampled_at_ms=excluded.sampled_at_ms,plan=excluded.plan,weekly_used=excluded.weekly_used,weekly_reset_ms=excluded.weekly_reset_ms,pack_left=excluded.pack_left,pack_total=excluded.pack_total,pack_expiry_ms=excluded.pack_expiry_ms",
+                params![
+                    account,
+                    current.sampled_at_ms,
+                    current.plan.as_deref().unwrap_or_default(),
+                    week.used_pct.unwrap_or_default(),
+                    week.reset_at_ms.unwrap_or_default(),
+                    packs.remaining.unwrap_or_default(),
+                    packs.limit.unwrap_or_default(),
+                    packs.expires_at_ms,
+                ],
+            ))?;
+        }
+        sql(tx.commit())?;
+        Ok(seen)
     }
     pub fn zai_used_inventory(&self, account: &str) -> Result<Value> {
         let tx = sql(self.db.unchecked_transaction())?;
         let Some(canonical) = Self::account_canonical_from(&tx, account)? else {
+            let observed = Self::seen_zai_uses(&tx, account, "")?;
+            let mut rows = Vec::new();
+            for (index, (grant, at)) in observed.iter().enumerate() {
+                let key = hash(&format!("used:{account}:{at}:{index}"));
+                rows.push(public_used(grant, &key, *at, "seen"));
+            }
             sql(tx.commit())?;
-            return Ok(json!([]));
+            return Ok(json!(rows));
         };
         let claimed = Self::claimed_zai_grants(&tx, &canonical)?;
-        let history = Self::saved_zai_snapshots(&tx, &canonical)?;
-        let observed: Vec<(Grant, i64)> = Self::observed_zai_uses(&history)
-            .into_iter()
-            .filter(|(gone, at, previous_at)| {
-                !claimed.iter().any(|(grant, claimed_at)| {
-                    claimed_at >= previous_at && claimed_at <= at && grant.id.is_some() && grant.id == gone.id
-                })
-            })
-            .map(|(grant, at, _)| (grant, at))
-            .collect();
+        let observed = Self::seen_zai_uses(&tx, account, &canonical)?;
         let mut rows = Vec::new();
         for (index, (grant, at, source)) in claimed
             .iter()
@@ -801,7 +869,7 @@ impl Store {
             .chain(observed.iter().map(|(grant, at)| (grant, *at, "seen")))
             .enumerate()
         {
-            if grant.id.is_none() {
+            if source == "claim" && grant.id.is_none() {
                 continue;
             }
             let key = hash(&format!("used:{canonical}:{at}:{index}"));

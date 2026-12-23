@@ -172,6 +172,90 @@ pub fn apply_quota(snapshot: &mut Snapshot, response: &Value) -> Result<()> {
     Ok(())
 }
 
+pub const CLOCK_SLACK_MS: i64 = 5_000;
+const WEEK_MS: i64 = 7 * 86_400_000;
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AmbientWindow {
+    pub key: String,
+    pub used_pct: Option<f64>,
+    pub reset_at_ms: Option<i64>,
+    pub expires_at_ms: Option<i64>,
+    pub remaining: Option<f64>,
+    pub limit: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AmbientReading {
+    pub sampled_at_ms: i64,
+    pub plan: Option<String>,
+    pub windows: Vec<AmbientWindow>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeenUse {
+    pub used_at_ms: i64,
+    pub before_ms: i64,
+    pub after_ms: i64,
+}
+
+pub fn complete_reading(reading: &AmbientReading) -> bool {
+    if reading.plan.as_deref().is_none_or(|plan| plan.is_empty()) {
+        return false;
+    }
+    let week = reading.windows.iter().find(|window| window.key == "tokens-6-1");
+    let packs = reading.windows.iter().find(|window| window.key == "reset-packs-weekly");
+    week.is_some_and(|window| window.used_pct.is_some() && window.reset_at_ms.is_some())
+        && packs.is_some_and(|window| window.remaining.is_some() && window.limit.is_some())
+}
+
+pub fn seen_use(previous: &AmbientReading, current: &AmbientReading) -> Option<SeenUse> {
+    if current.sampled_at_ms <= previous.sampled_at_ms {
+        return None;
+    }
+    let before_plan = previous.plan.as_deref().filter(|plan| !plan.is_empty())?;
+    let after_plan = current.plan.as_deref().filter(|plan| !plan.is_empty())?;
+    if before_plan != after_plan {
+        return None;
+    }
+    let week = |reading: &AmbientReading| reading.windows.iter().find(|window| window.key == "tokens-6-1");
+    let (before_week, after_week) = (week(previous)?, week(current)?);
+    before_week.used_pct?;
+    after_week.used_pct?;
+    let old_reset = before_week.reset_at_ms?;
+    let new_reset = after_week.reset_at_ms?;
+    let used_at_ms = new_reset.checked_sub(WEEK_MS)?;
+    if used_at_ms >= old_reset {
+        return None;
+    }
+    let before_ms = previous.sampled_at_ms;
+    let after_ms = current.sampled_at_ms;
+    if used_at_ms < before_ms.saturating_sub(CLOCK_SLACK_MS) || used_at_ms > after_ms.saturating_add(CLOCK_SLACK_MS) {
+        return None;
+    }
+    let packs = |reading: &AmbientReading| reading.windows.iter().find(|window| window.key == "reset-packs-weekly");
+    let (before_packs, after_packs) = (packs(previous)?, packs(current)?);
+    let before_left = before_packs.remaining?;
+    before_packs.limit?;
+    let after_left = after_packs.remaining?;
+    after_packs.limit?;
+    if before_left < 1.0 {
+        return None;
+    }
+    if after_left + 1.0 != before_left && after_left != 0.0 {
+        return None;
+    }
+    let expiry = before_packs.expires_at_ms?;
+    if expiry <= after_ms {
+        return None;
+    }
+    Some(SeenUse {
+        used_at_ms,
+        before_ms,
+        after_ms,
+    })
+}
+
 pub(super) struct Zai;
 
 impl Rules for Zai {

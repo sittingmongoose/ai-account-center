@@ -248,6 +248,72 @@ fn backfill_sources(
     (sources, unreadable)
 }
 
+fn instant_ms(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(text) => aac_num::ecma::parse_instant(text),
+        Value::Number(number) => number.as_i64(),
+        _ => None,
+    }
+}
+
+fn zai_ambient_from_account(row: &Value) -> Option<aac_status::reset_zai::AmbientReading> {
+    let sampled = row["sampledAt"]
+        .as_str()
+        .or_else(|| row["fetchedAt"].as_str())
+        .and_then(aac_num::ecma::parse_instant)?;
+    let mut windows = Vec::new();
+    for window in row["windows"].as_array()? {
+        let Some(key) = window["key"].as_str() else {
+            continue;
+        };
+        windows.push(aac_status::reset_zai::AmbientWindow {
+            key: key.to_owned(),
+            used_pct: window["usedPercent"].as_f64(),
+            reset_at_ms: instant_ms(&window["resetAt"]),
+            expires_at_ms: instant_ms(&window["expiresAt"]),
+            remaining: window["remaining"].as_f64(),
+            limit: window["limit"].as_f64(),
+        });
+    }
+    Some(aac_status::reset_zai::AmbientReading {
+        sampled_at_ms: sampled,
+        plan: row["plan"].as_str().map(str::to_owned),
+        windows,
+    })
+}
+
+fn detect_zai_uses(accounts: &[Value], ccs_dir: &Path) {
+    let readings: Vec<(&str, aac_status::reset_zai::AmbientReading)> = accounts
+        .iter()
+        .filter(|row| {
+            row["provider"].as_str() == Some("zai") && row["status"].as_str() == Some("ok")
+        })
+        .filter_map(|row| {
+            let account = row["id"].as_str().filter(|id| id.starts_with("zai:"))?;
+            Some((account, zai_ambient_from_account(row)?))
+        })
+        .collect();
+    if readings.is_empty() {
+        return;
+    }
+    let root = ccs_dir.join("account-usage");
+    let dir = root.join("reset-claims");
+    if !dir.is_dir() && std::fs::create_dir_all(&dir).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let Ok(mut store) = aac_status::reset::Store::open(&dir.join("claims.sqlite")) else {
+        return;
+    };
+    for (account, reading) in &readings {
+        let _ = store.observe_zai_reading(account, reading);
+    }
+}
+
 fn quota_pass(
     engine: &aac_store::engine::Engine,
     snapshot: Option<&Value>,
@@ -280,6 +346,7 @@ fn quota_pass(
             state.archives = staged;
         }
     }
+    detect_zai_uses(&merged, ccs_dir);
     if sampler::record_sample(engine, &merged, now).is_ok() {
         state.last_quota_ms = now;
     }
