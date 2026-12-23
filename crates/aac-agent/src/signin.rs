@@ -913,10 +913,24 @@ fn codex(home: &Path) -> Option<Value> {
 }
 
 fn desktop_unreadable_rows(home: &Path, ccs: &Path, platform: &str) -> Vec<Value> {
+    desktop_unreadable_rows_with(
+        home,
+        ccs,
+        platform,
+        crate::failover::unreadable_desktop_profiles,
+    )
+}
+
+fn desktop_unreadable_rows_with(
+    home: &Path,
+    ccs: &Path,
+    platform: &str,
+    profiles: fn(&Path, &Path) -> Vec<(String, String)>,
+) -> Vec<Value> {
     if platform != "win32" {
         return vec![];
     }
-    crate::failover::unreadable_desktop_profiles(home, ccs)
+    profiles(home, ccs)
         .into_iter()
         .map(|(id, email)| {
             let name = if id == "default" {
@@ -1282,7 +1296,12 @@ mod tests {
         .unwrap();
         write_desktop(&root, &valid_config);
         write_desktop(&unlisted, &valid_config);
-        let rows = desktop_unreadable_rows(&home, &ccs, "win32");
+        let rows = desktop_unreadable_rows_with(
+            &home,
+            &ccs,
+            "win32",
+            crate::failover::unreadable_desktop_profiles_windows,
+        );
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert_eq!(rows[0]["name"], "Claude Desktop work");
         assert_eq!(rows[0]["email"], "work@example.test");
@@ -1333,13 +1352,45 @@ mod tests {
         .unwrap();
 
         write_desktop(b"{\"lastKnownAccountUuid\": ");
-        assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
+        assert!(
+            desktop_unreadable_rows_with(
+                &home,
+                &ccs,
+                "win32",
+                crate::failover::unreadable_desktop_profiles_windows
+            )
+            .is_empty()
+        );
         write_desktop(&valid_config);
         std::fs::write(root.join("Local State"), b"{\"os_crypt\": ").unwrap();
-        assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
+        assert!(
+            desktop_unreadable_rows_with(
+                &home,
+                &ccs,
+                "win32",
+                crate::failover::unreadable_desktop_profiles_windows
+            )
+            .is_empty()
+        );
         write_desktop(&serde_json::to_vec(&json!({"lastKnownAccountUuid": ACCOUNT})).unwrap());
-        assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
+        assert!(
+            desktop_unreadable_rows_with(
+                &home,
+                &ccs,
+                "win32",
+                crate::failover::unreadable_desktop_profiles_windows
+            )
+            .is_empty()
+        );
         write_desktop(&serde_json::to_vec(&json!({"oauth:tokenCacheV2": TOKEN_CACHE})).unwrap());
-        assert!(desktop_unreadable_rows(&home, &ccs, "win32").is_empty());
+        assert!(
+            desktop_unreadable_rows_with(
+                &home,
+                &ccs,
+                "win32",
+                crate::failover::unreadable_desktop_profiles_windows
+            )
+            .is_empty()
+        );
     }
 }

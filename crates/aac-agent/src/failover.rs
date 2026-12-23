@@ -5,6 +5,17 @@ mod core;
 pub(crate) fn unreadable_desktop_profiles(home: &Path, ccs: &Path) -> Vec<(String, String)> {
     claude::unreadable_desktop_profiles(home, ccs)
 }
+#[cfg(test)]
+pub(crate) fn unreadable_desktop_profiles_windows(
+    home: &Path,
+    ccs: &Path,
+) -> Vec<(String, String)> {
+    claude::unreadable_desktop_profiles_with(
+        home,
+        ccs,
+        crate::claude_usage::desktop::decrypt_cache_windows,
+    )
+}
 pub(crate) mod dispatch;
 use crate::{files, proof};
 use aac_core::Failure;
