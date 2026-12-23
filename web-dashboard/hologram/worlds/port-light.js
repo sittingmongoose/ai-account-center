@@ -409,7 +409,7 @@ export function portLight(kit, shadow, noise, ends, reaches, setback, hoists) {
         kind = profile==15. && section.y<0.?-1.-section.y:profile;
         mat4 placement = instanceMatrix;
         if(profile==15.) {
-          if(placement[3].z<0.) sail(placement);
+          if(placement[3].z<0.) placement=sail(placement);
           else placement[3].xyz+=current(vec4(${outbound}));
         }
         ${artwork.waterfront.channelMotion}

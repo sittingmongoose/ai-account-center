@@ -4821,6 +4821,14 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/optics/harbor-ships.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP",
+        "helper"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/optics/heat-headlands.check.mjs",
       "kind": "HTTP",
       "evidence": [

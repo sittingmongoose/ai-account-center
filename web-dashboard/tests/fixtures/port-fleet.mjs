@@ -14,8 +14,8 @@ export function fleetPlacement(yard) {
     if(finishOf(yard,index)!==surface.horizon || part.elements[14]>=0) return part;
     const mat=[...part.elements].map(Math.fround);
     const [poses,wakes]=[fleet,trails].map(({value})=>value.map(row=>row.toArray().map(Math.fround)));
-    program([functionSource(yard.material.vertexShader,'sail')],{fleet:poses,trails:wakes}).call('sail',[{mat}]);
-    return part.fromArray(mat);
+    const {mat:sailed}=program([functionSource(yard.material.vertexShader,'sail')],{fleet:poses,trails:wakes}).call('sail',[{mat}]);
+    return part.fromArray(sailed);
   };
 }
 

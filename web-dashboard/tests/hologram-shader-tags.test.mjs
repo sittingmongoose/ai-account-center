@@ -70,6 +70,15 @@ function exactLimits(vertex,fragment,geometry) {
   return found;
 }
 
+function lostColumns(shader) {
+  const matrices=new Set([...shader.matchAll(/\bmat[234](?:x[234])?\s+(\w+)/g)].map(([,name])=>name));
+  return [...shader.matchAll(/\b(\w+)\[\d+\]\.[xyzwrgba]+\s*[-+*/]?=(?!=)/g)].filter(({0:text,1:name,index})=>{
+    if (!matrices.has(name)) return false;
+    const [rest]=shader.slice(index+text.length).split(new RegExp(`\\bmat[234](?:x[234])?\\s+${name}\\b`));
+    return new RegExp(`\\b${name}\\[(?!\\s*\\d+\\s*\\])`).test(rest);
+  }).map(([text])=>text);
+}
+
 test('A limit on the value of a tag is found, one between two tags or on a rounded or flat tag is not',()=>{
   const geometry=new THREE.BufferGeometry();
   geometry.setAttribute('mark',new THREE.Float32BufferAttribute([0,1,2].flatMap(tag=>[-1,0,1].flatMap(x=>[tag,x])),2));
@@ -98,4 +107,32 @@ test('No shader asks for the exact value of a tag that was interpolated over a f
     }
   }
   assert.ok(tagged>=40,`${tagged} drawn parts carry a tag`);
+});
+
+test('A matrix is found when a loop reaches its columns after a part of one was changed, and only then',()=>{
+  const read=body=>lostColumns(`void turn(inout mat4 part,vec2 slip){ vec4 list[4]; ${body} }`);
+  const each=body=>`for(int i=0;i<4;i++) ${body}`;
+  assert.deepEqual(read('part[3].xz -= slip;'+each('part[i].xyz = part[i].zyx;')),['part[3].xz -=']);
+  assert.deepEqual(read('part[3].xz -= slip;'+each('list[i] = part[i];')),['part[3].xz -=']);
+  assert.deepEqual(read('part[3] = part[3]-slip.xyxy;'+each('part[i].xyz = part[i].zyx;')),[]);
+  assert.deepEqual(read(each('part[i].xyz = part[i].zyx;')+'part[3].xz -= slip;'),[]);
+  assert.deepEqual(read('part[3].xz -= slip; part[0].x = part[3].x;'),[]);
+  assert.deepEqual(read('list[3].xz -= slip;'+each('part[i] = list[i];')),[]);
+  assert.deepEqual(read('part[3].xz -= slip; } void next(mat4 part){ '+each('gl_Position += part[i];')),[]);
+});
+
+test('No shader lets a loop reach the columns of a matrix after it changed a part of one, which Chrome misses on an NVIDIA card',t=>{
+  const found=new Set();
+  let read=0;
+  for (const kind of kinds) {
+    const {scene,stage}=foldedWorld(t,exhibit(kind)),seat={x:0,y:260,z:350};
+    for (let i=0;i<4;i++) assert.ok(stage.frame({...phone,seat},seat,1,12+i,true,500,{inspect:false}));
+    scene.traverse(({name,parent,material})=>{
+      if (!material?.vertexShader) return;
+      read++;
+      for (const text of [material.vertexShader,material.fragmentShader].flatMap(lostColumns)) found.add(`${kind}: ${name || parent.name}, ${text}`);
+    });
+  }
+  assert.ok(read>=150,`${read} drawn parts have a shader of their own`);
+  assert.deepEqual([...found],[]);
 });
