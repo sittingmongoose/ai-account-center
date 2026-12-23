@@ -261,9 +261,10 @@ fn desktop_candidates_with(
                 .is_some_and(|last| last.eq_ignore_ascii_case("Claude"))
         });
         let Some(id) = raw_id.filter(|id| matches(SAFE_NAME, id)) else {
-            let fallback = raw_id.unwrap_or("default");
-            out.incomplete
-                .extend(desktop_bound(fallback, is_default, named));
+            out.incomplete.extend([
+                "claude-profile:*".to_owned(),
+                "claude-desktop-profile:*".to_owned(),
+            ]);
             continue;
         };
 
@@ -2359,12 +2360,7 @@ mod tests {
                 ]
             }),
         );
-        let out = desktop_candidates_with(
-            home,
-            &home.join(".ccs"),
-            None,
-            discovery_fixture_cache,
-        );
+        let out = desktop_candidates_with(home, &home.join(".ccs"), None, discovery_fixture_cache);
         assert!(out.rows.is_empty(), "{:?}", out.rows);
         let mut incomplete = out.incomplete;
         incomplete.sort();
@@ -2372,10 +2368,10 @@ mod tests {
         assert_eq!(
             incomplete,
             vec![
-                "claude-desktop-profile:bad id",
+                "claude-desktop-profile:*",
                 "claude-desktop-profile:default",
                 "claude-desktop-profile:work",
-                "claude-profile:bad id",
+                "claude-profile:*",
                 "claude-profile:default",
                 "claude-profile:work",
             ]
