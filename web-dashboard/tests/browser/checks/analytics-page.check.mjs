@@ -323,17 +323,16 @@ export const tests = {
 		await cdp.send('Network.enable');
 		const hintsOpen = new Promise((resolve, reject) => {
 			const sockets = new Set();
-			const timer = setTimeout(() => reject(new Error('the first session hints socket did not open within 30 s')), 30000);
 			cdp.on('Network.webSocketCreated', ({ requestId, url }) => {
 				if (new URL(url).pathname === '/ws') sockets.add(requestId);
 			});
 			cdp.on('Network.webSocketHandshakeResponseReceived', ({ requestId, response }) => {
 				if (!sockets.has(requestId)) return;
-				clearTimeout(timer);
 				if (response.status === 101) resolve();
 				else reject(new Error(`the first session hints socket handshake answered ${response.status}`));
 			});
 		});
+		hintsOpen.catch(() => {});
 		let release;
 		const gate = new Promise((resolve) => { release = resolve; });
 		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
@@ -346,7 +345,13 @@ export const tests = {
 				t.page.waitForRequest((request) => isView(request.url()), { timeout: 30000 }),
 				t.goto('/app/analytics?e2e', { settleMs: 0 }),
 			]);
-			await hintsOpen;
+			await new Promise((resolve, reject) => {
+				const timer = setTimeout(() => reject(new Error('the first session hints socket did not open within 30 s')), 30000);
+				hintsOpen.then(
+					() => { clearTimeout(timer); resolve(); },
+					(error) => { clearTimeout(timer); reject(error); }
+				);
+			});
 			await cdp.detach();
 			await t.noFailedRequests('no requests failed before sign-out');
 			const [canceled] = await recordRequestFailures(t, () => Promise.all([
@@ -358,6 +363,7 @@ export const tests = {
 			await checkRecordedRequestFailures(t, 'sign-out only canceled the first-session view read');
 		} finally {
 			release();
+			await cdp.detach().catch(() => {});
 		}
 		await t.app.signIn();
 		await t.page.evaluate(() => window.aacFrameSession.recheck());

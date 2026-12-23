@@ -27,14 +27,15 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
 - `consistent.check.mjs`: opt-in cross-version regressions taking retained, genuine packaged UIs served unmodified by
   `aac-http --public` (their wasm SHA-256 is verified against their manifest):
   `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`.
-- The live release pages as the normal older version: pass `--set liveUi=<packaged live dist/ui>` (the unmodified
-  `dist/ui` download of the release running now; its wasm SHA-256 must match `ui-build-manifest.json`). The harness
-  serves those real pages and their own service worker as the installed app, then switches to this checkout's
-  `dist/ui` (or `--set uiDir=<candidate dist/ui>`): the normal live-release check verifies the live pages run, the
-  newer build hands over once, only its cache remains, and `/`, `/app/accounts` and `/analytics` still launch
-  offline on the expected build. If the candidate UI has the same build as the live release, it verifies the live
-  pages run unchanged and launch offline rather than expecting a phantom update. This mode needs no `previousUi`/
-  `fix1Ui` historical fixtures.
+- The live release pages as the normal older version: pass `--set liveUi=<packaged live dist/ui>@<release commit>`
+  (the unmodified `dist/ui` download of the release running now, and its commit; `--set liveCommit=<commit>` is also
+  accepted; the manifest commit and wasm SHA-256 must both match `ui-build-manifest.json`). The harness prints the
+  release commit it accepted and serves those real pages and their own service worker as the installed app, then
+  switches to this checkout's `dist/ui` (or `--set uiDir=<candidate dist/ui>`): same-shell candidates verify the live
+  pages run unchanged and launch offline; wasm changes verify the notice, one hand-over, only the new cache and
+  offline launches; shell-only changes verify the update found and installed, the candidate cache and next launch,
+  only the new cache left, and offline launches on the candidate's own pages. Without `liveUi` the summary reports
+  the live-release test as not run. This mode needs no `previousUi`/`fix1Ui` historical fixtures.
 - `captions.check.mjs`: synthetic Analytics KPI caption bounds at 382, 390 and 466 CSS pixels, including the Duo rail.
 
 ## What a run does

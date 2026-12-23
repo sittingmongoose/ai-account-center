@@ -197,12 +197,12 @@ async function openStubbedAccounts(t) {
 	await t.app.open({ page: 'accounts' });
 	await t.until(
 		'Accounts renders every stubbed row with its registry details applied',
-		({ expected, discovered }) => {
+		({ expected, stored }) => {
 			const route = document.querySelector('.route:not([hidden])');
 			if (!route || route.querySelectorAll('.acc-item[data-row]').length !== expected) return false;
-			return !!route.querySelector(`.acc-item[data-row="${discovered}"] [data-probe="rename:${discovered}"]`);
+			return !!route.querySelector(`.acc-item[data-row="${stored}"] [data-probe="rename:${stored}"]`);
 		},
-		{ expected: FIXTURE.accounts.length, discovered: 'opencode-go:usage:cccccccc' },
+		{ expected: FIXTURE.accounts.length, stored: 'opencode-go:acct:2e034ec2' },
 		{ timeout: 45000, hard: true },
 	);
 	const standalone = await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .acc-item[data-row^="plan-opencode-go-console"]').length);

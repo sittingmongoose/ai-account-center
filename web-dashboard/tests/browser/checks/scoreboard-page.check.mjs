@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { untilInPage } from '../until-in-page.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const LEPTOS = path.resolve(HERE, '../../../leptos');
@@ -28,11 +29,16 @@ function newestRunFile(reports, id) {
 
 async function withUnreadableRun(t, corruptId, use) {
 	await t.app.signIn();
-	await t.until('the server has read the fixture runs', async () => {
+	await untilInPage(t, 'the server has read the fixture runs', async () => {
 		const response = await fetch('/api/scoreboard', { credentials: 'same-origin', cache: 'reload' });
-		if (!response.ok) return false;
+		if (!response.ok) return { met: false, status: response.status };
 		const view = await response.json();
-		return Array.isArray(view.uses) && view.uses.length > 0 && (view.history?.runs ?? 0) > 0 && !!view.byModel;
+		const state = {
+			uses: Array.isArray(view.uses) ? view.uses.length : null,
+			runs: view.history?.runs ?? null,
+			byModel: !!view.byModel,
+		};
+		return { met: Array.isArray(view.uses) && view.uses.length > 0 && (view.history?.runs ?? 0) > 0 && !!view.byModel, status: response.status, ...state };
 	}, null, { timeout: 60000, hard: true });
 	const before = await serverView(t);
 	const beforeAsOf = opusXhigh(before)?.asOf ?? null;
@@ -219,11 +225,15 @@ export const tests = {
 	async 'scoreboard end to end on the server'(t) {
 		await t.viewport(1440, 900);
 		await t.app.signIn();
-		await t.until('the server answers with the fixture runs', async () => {
-			const r = await fetch('/api/scoreboard', { credentials: 'same-origin' });
-			if (!r.ok) return false;
-			const view = await r.json();
-			return Array.isArray(view.uses) && view.uses.length > 0 && (view.history?.runs ?? 0) > 0;
+		await untilInPage(t, 'the server answers with the fixture runs', async () => {
+			const response = await fetch('/api/scoreboard', { credentials: 'same-origin' });
+			if (!response.ok) return { met: false, status: response.status };
+			const view = await response.json();
+			const state = {
+				uses: Array.isArray(view.uses) ? view.uses.length : null,
+				runs: view.history?.runs ?? null,
+			};
+			return { met: Array.isArray(view.uses) && view.uses.length > 0 && (view.history?.runs ?? 0) > 0, status: response.status, ...state };
 		}, null, { timeout: 60000 });
 		await t.goto('/app/scoreboard', { settleMs: 300 });
 		await t.page.waitForSelector('.picks');

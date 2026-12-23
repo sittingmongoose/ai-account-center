@@ -28,13 +28,42 @@ export default (ctx) => {
       "--host: the native upgrade server listens on 127.0.0.1 and loopback setup is local-only, so a browser on another machine can't use it. Run from a checkout on that machine."
     );
   }
-  const liveUiDir = ctx.args.liveUi ? path.resolve(String(ctx.args.liveUi)) : '';
+  const liveSetting = ctx.args.liveUi ? String(ctx.args.liveUi) : '';
+  const inlineAt = liveSetting.lastIndexOf('@');
+  const inlineCommit = inlineAt > 0 ? liveSetting.slice(inlineAt + 1) : '';
+  const inlineCommitValid = /^[0-9a-f]{7,40}$/i.test(inlineCommit);
+  const liveUiDir = liveSetting ? path.resolve(inlineCommitValid ? liveSetting.slice(0, inlineAt) : liveSetting) : '';
+  let liveCommit = inlineCommitValid ? inlineCommit : '';
+  if (ctx.args.liveCommit) {
+    const separate = String(ctx.args.liveCommit).trim();
+    if (!/^[0-9a-f]{7,40}$/i.test(separate)) {
+      throw new Error(`liveUi: --set liveCommit=${separate} is not a 7-40 character hex commit`);
+    }
+    if (liveCommit && liveCommit.toLowerCase() !== separate.toLowerCase()) {
+      throw new Error(`liveUi: the commit in liveUi (${liveCommit}) differs from --set liveCommit (${separate})`);
+    }
+    liveCommit = separate;
+  }
   if (liveUiDir) {
+    if (!liveCommit) {
+      throw new Error('liveUi: name the release commit with the setting: --set liveUi=<packaged live release dist/ui>@<release commit>');
+    }
     const manifestPath = path.join(liveUiDir, 'ui-build-manifest.json');
     if (!fs.existsSync(path.join(liveUiDir, 'app', 'index.html')) || !fs.existsSync(manifestPath)) {
       throw new Error(`liveUi: no packaged release UI at ${liveUiDir} (expected app/index.html and ui-build-manifest.json)`);
     }
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    const releaseCommit = String(manifest.commit ?? '').toLowerCase();
+    if (!/^[0-9a-f]{7,40}$/.test(releaseCommit)) {
+      throw new Error(`liveUi: ${manifestPath} carries no release commit`);
+    }
+    const requestedCommit = liveCommit.toLowerCase();
+    if (!(releaseCommit === requestedCommit || releaseCommit.startsWith(requestedCommit) || requestedCommit.startsWith(releaseCommit))) {
+      throw new Error(`liveUi: ${manifestPath} is release ${releaseCommit}, not the requested commit ${requestedCommit}`);
+    }
+    const notice = `liveUi: release commit ${releaseCommit} (${liveUiDir})`;
+    console.log(notice);
+    ctx.log(notice);
     const wasmPath = manifest.wasm?.path ? path.join(liveUiDir, manifest.wasm.path) : '';
     if (!wasmPath || !fs.existsSync(wasmPath)) {
       throw new Error(`liveUi: ${manifestPath} names no packaged wasm at ${manifest.wasm?.path ?? '(missing)'}`);
@@ -50,7 +79,7 @@ export default (ctx) => {
     ctx.log(note);
   });
   configureLiveTests(ctx.args, (name) => {
-    const note = `SKIP upgrade › ${name} (missing --set liveUi=<packaged live release dist/ui>)`;
+    const note = `SKIP upgrade › ${name} (missing --set liveUi=<packaged live release dist/ui>@<release commit>)`;
     console.log(note);
     ctx.log(note);
   });
@@ -70,6 +99,7 @@ export default (ctx) => {
       env: {
         AAC_UPGRADE_UI_DIR: uiDir,
         AAC_UPGRADE_LIVE_UI: liveUiDir,
+        AAC_UPGRADE_LIVE_COMMIT: liveCommit,
         AAC_UPGRADE_OLDER_UI: ctx.args.olderUi ? path.resolve(String(ctx.args.olderUi)) : '',
         AAC_UPGRADE_PREVIOUS_UI: ctx.args.previousUi ? path.resolve(String(ctx.args.previousUi)) : '',
         AAC_UPGRADE_FIX1_UI: ctx.args.fix1Ui ? path.resolve(String(ctx.args.fix1Ui)) : '',

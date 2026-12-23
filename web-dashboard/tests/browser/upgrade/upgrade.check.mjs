@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { untilInPage } from '../until-in-page.mjs';
 import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 
 function stampedPrecache(swSource) {
@@ -86,10 +87,11 @@ const resume = (page) => page.evaluate(() => document.dispatchEvent(new Event('v
 const LIVE_UPGRADE_TEST = 'the live release pages are the installed app, then this build takes over and launches offline';
 
 const waitForCachedPages = (t, name, label, paths = APP_PAGES) =>
-  t.until(label, async ({ cacheName, pages }) => {
+  untilInPage(t, label, async ({ cacheName, pages }) => {
     const cache = await caches.open(cacheName);
     const held = new Set((await cache.keys()).map((key) => new URL(key.url).pathname));
-    return pages.every((path) => held.has(path));
+    const missing = pages.filter((path) => !held.has(path));
+    return { met: missing.length === 0, cacheName, missing, held: [...held].sort() };
   }, { cacheName: name, pages: paths }, { timeout: 30000, hard: true });
 
 async function startOnLive(t) {
@@ -100,12 +102,24 @@ async function startOnLive(t) {
   const liveCache = `aac-shell-${builds.live.shellBuildId}`;
   await t.goto('/app/home');
   await checkRenderedHome(t, 'the live release renders Home', { timeout: 30000, hard: true });
-  await t.until(
+  await untilInPage(
+    t,
     'the live release service worker is registered and controlling the page',
     async (cacheName) => {
       const reg = await navigator.serviceWorker.getRegistration('/');
       const names = await caches.keys();
-      return !!navigator.serviceWorker.controller && reg?.active?.state === 'activated' && !reg?.installing && !reg?.waiting && names.includes(cacheName);
+      const state = {
+        controlled: !!navigator.serviceWorker.controller,
+        active: reg?.active?.state ?? null,
+        installing: reg?.installing?.state ?? null,
+        waiting: reg?.waiting?.state ?? null,
+        names,
+      };
+      return {
+        met: state.controlled && state.active === 'activated' && !state.installing && !state.waiting && names.includes(cacheName),
+        cacheName,
+        ...state,
+      };
     },
     liveCache,
     { timeout: 30000, hard: true }
@@ -418,7 +432,7 @@ export const tests = {
     const builds = await startOnLive(t);
     const origin = new URL(t.page.url()).origin;
     await t.app.control({ uiVersion: 'current' });
-    if (builds.live.buildId === builds.current.buildId) {
+    if (builds.live.shellBuildId === builds.current.shellBuildId) {
       await t.equal('the live build keeps running', await runningBuild(t.page), builds.live.buildId);
       const state = await workerState(t.page);
       await t.check(
@@ -430,28 +444,69 @@ export const tests = {
       await offlineLaunches(t, origin, ['/', '/app/accounts', '/analytics'], 'live pages, offline', builds.live.buildId);
       return;
     }
-    await typeInto(t.page);
-    await resume(t.page);
-    await t.until('the frame offers the newer version once its worker installed', () => !!document.querySelector('.new-build'), null, { timeout: 45000 });
-    const offered = await workerState(t.page);
-    await t.equal('a complete newer worker waits behind the notice', offered.waiting, 'installed', JSON.stringify(offered));
-    const loaded = t.page.waitForEvent('load', { timeout: 30000 });
-    await t.page.evaluate(() => document.querySelector('.new-build .btn.primary')?.click());
-    await loaded;
-    await checkRenderedHome(t, 'manual hand-over renders Home from this build', { timeout: 20000 });
-    await t.equal('after Reload the tab runs this build', await runningBuild(t.page), builds.current.buildId);
-    const currentCache = `aac-shell-${builds.current.shellBuildId}`;
-    await t.until('the newer worker is in charge with only its own copy', async (cacheName) => {
-      const reg = await navigator.serviceWorker.getRegistration('/');
-      const names = await caches.keys();
-      return !!navigator.serviceWorker.controller && reg?.active?.state === 'activated' && !reg?.installing && !reg?.waiting && names.length === 1 && names[0] === cacheName;
-    }, currentCache, { timeout: 30000, hard: true });
-    await offlineLaunches(t, origin, ['/', '/app/accounts', '/analytics'], 'next launch, offline', builds.current.buildId);
+    if (builds.live.buildId !== builds.current.buildId) {
+      await typeInto(t.page);
+      await resume(t.page);
+      await t.until('the frame offers the newer version once its worker installed', () => !!document.querySelector('.new-build'), null, { timeout: 45000 });
+      const offered = await workerState(t.page);
+      await t.equal('a complete newer worker waits behind the notice', offered.waiting, 'installed', JSON.stringify(offered));
+      const loaded = t.page.waitForEvent('load', { timeout: 30000 });
+      await t.page.evaluate(() => document.querySelector('.new-build .btn.primary')?.click());
+      await loaded;
+      await checkRenderedHome(t, 'manual hand-over renders Home from this build', { timeout: 20000 });
+      await t.equal('after Reload the tab runs this build', await runningBuild(t.page), builds.current.buildId);
+      const currentCache = `aac-shell-${builds.current.shellBuildId}`;
+      await untilInPage(t, 'the newer worker is in charge with only its own copy', async (cacheName) => {
+        const reg = await navigator.serviceWorker.getRegistration('/');
+        const names = await caches.keys();
+        const state = {
+          controlled: !!navigator.serviceWorker.controller,
+          active: reg?.active?.state ?? null,
+          installing: reg?.installing?.state ?? null,
+          waiting: reg?.waiting?.state ?? null,
+          names,
+        };
+        return {
+          met: state.controlled && state.active === 'activated' && !state.installing && !state.waiting && names.length === 1 && names[0] === cacheName,
+          cacheName,
+          ...state,
+        };
+      }, currentCache, { timeout: 30000, hard: true });
+      await offlineLaunches(t, origin, ['/', '/app/accounts', '/analytics'], 'next launch, offline', builds.current.buildId);
+      return;
+    }
+    const newCache = `aac-shell-${builds.current.shellBuildId}`;
+    const installed = await installOutcome(t);
+    await t.equal('the shell-only release worker installs and waits', installed, 'installed', { hard: true });
+    await waitForCachedPages(t, newCache, 'the shell-only release cache holds every app page');
+    const candidateHome = fs.readFileSync(path.join(builds.current.dir, 'app', 'index.html'), 'utf8');
+    const cachedHome = await t.page.evaluate(async (cacheName) => {
+      const cache = await caches.open(cacheName);
+      const response = await cache.match('/');
+      return response ? response.text() : null;
+    }, newCache);
+    await t.equal('the shell-only release cache holds this release\'s page', cachedHome, candidateHome, { hard: true });
+    const candidateBridge = fs.readFileSync(path.join(builds.current.dir, 'bridge.js'), 'utf8');
+    const cachedBridge = await t.page.evaluate(async (cacheName) => {
+      const cache = await caches.open(cacheName);
+      const response = await cache.match('/bridge.js');
+      return response ? response.text() : null;
+    }, newCache);
+    await t.equal('the shell-only release cache holds this release\'s bridge', cachedBridge, candidateBridge, { hard: true });
+    const active = await nextLaunch(t, builds.current.shellBuildId);
+    await t.check('the next launch activates the shell-only release worker', !!active, JSON.stringify(active), { hard: true });
+    await t.equal('only the shell-only release cache is left', JSON.stringify(active?.names ?? []), JSON.stringify([newCache]), { hard: true });
+    await offlineLaunches(t, origin, ['/', '/app/accounts', '/analytics'], 'shell-only release, offline', builds.current.buildId);
   },
 };
 
 export function configureLiveTests(args, reportSkip) {
   if (args.liveUi) return;
-  delete tests[LIVE_UPGRADE_TEST];
+  tests[LIVE_UPGRADE_TEST] = async (t) => {
+    await t.record('not run', true, '', {
+      notice: true,
+      note: 'missing --set liveUi=<packaged live release dist/ui>@<release commit>',
+    });
+  };
   reportSkip(LIVE_UPGRADE_TEST);
 }

@@ -220,8 +220,14 @@ const olderManifest = process.env.AAC_UPGRADE_OLDER_UI
   ? readManifest(olderUiDir)
   : buildOlderUi(uiDir, olderUiDir);
 let liveManifest = null;
+const liveCommit = String(process.env.AAC_UPGRADE_LIVE_COMMIT ?? '').toLowerCase();
 if (liveUiDir) {
   liveManifest = readManifest(liveUiDir);
+  const releaseCommit = String(liveManifest.commit ?? '').toLowerCase();
+  if (!/^[0-9a-f]{7,40}$/.test(releaseCommit) || !liveCommit ||
+    !(releaseCommit === liveCommit || releaseCommit.startsWith(liveCommit) || liveCommit.startsWith(releaseCommit))) {
+    throw new Error(`liveUi: ${liveUiDir} is release ${releaseCommit || '(missing commit)'}, not the requested commit ${liveCommit || '(missing)'}.`);
+  }
   const wasmPath = path.join(liveUiDir, liveManifest.wasm?.path ?? '');
   const sha = createHash('sha256').update(fs.readFileSync(wasmPath)).digest('hex');
   if (!liveManifest.wasm?.sha256 || sha !== liveManifest.wasm.sha256) {
@@ -231,6 +237,7 @@ if (liveUiDir) {
 
 const buildSummary = (dir, m) => ({
   dir,
+  commit: m.commit ?? null,
   buildId: m.buildId,
   shellBuildId: m.shellBuildId,
   wasmPath: m.wasm?.path ?? `pkg/${m.buildId}/aac_web_bg.wasm`,
