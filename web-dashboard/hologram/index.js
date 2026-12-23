@@ -372,7 +372,7 @@ export function open(page, action) {
     const state = moving ? 'revealing' : stage.changing ? 'moving' : 'still';
     if (dialog.dataset.motion !== state) dialog.dataset.motion = state;
     if (motion.running) {
-      const text = reading.valid ? status : reading.age == null ? status : 'Looking for a face';
+      const text = reading.notice ?? status;
       if (ui.notice.textContent !== text) say(text);
     }
     if (metal) {

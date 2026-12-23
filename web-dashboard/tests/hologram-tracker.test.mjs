@@ -108,7 +108,13 @@ function face({ x = 0, y = 0, z = 0, yaw = 0, roll = 0, distance = 380 } = {}) {
 	return [{ keypoints }];
 }
 
-function rig(t, distanceMm) {
+function chosenFacing(cameras, { exact, ideal }) {
+	const allowed = cameras.filter(facing => exact === undefined || facing === exact);
+	if (!allowed.length) throw Object.assign(new Error(), { name: 'OverconstrainedError', constraint: 'facingMode' });
+	return allowed.find(facing => facing === ideal) ?? allowed[0];
+}
+
+function rig(t, distanceMm, cameras = ['user']) {
 	const poses = [];
 	const errors = [];
 	const statuses = [];
@@ -116,6 +122,8 @@ function rig(t, distanceMm) {
 	let now = 0;
 	let pending;
 	let result;
+	let facing;
+	let opened = 0;
 	let stopped = 0;
 	let disposed = 0;
 	const timers = new Map();
@@ -134,7 +142,7 @@ function rig(t, distanceMm) {
 		}
 	}
 	const track = Object.assign(new EventTarget(), {
-		readyState: 'live', getSettings: () => ({ facingMode: 'user' }), stop: () => stopped++,
+		readyState: 'live', getSettings: () => facing ? { facingMode: facing } : {}, stop: () => stopped++,
 	});
 	const stream = { getTracks: () => [track], getVideoTracks: () => [track] };
 	const detector = {
@@ -167,7 +175,12 @@ function rig(t, distanceMm) {
 	});
 	replace(t, 'navigator', {
 		userActivation: { isActive: true },
-		mediaDevices: { getUserMedia: async constraints => { requests.push(constraints); return stream; } },
+		mediaDevices: { getUserMedia: async constraints => {
+			requests.push(constraints);
+			facing = chosenFacing(cameras, constraints.video.facingMode);
+			opened++;
+			return stream;
+		} },
 	});
 	replace(t, 'document', { createElement: tag => { assert.equal(tag, 'video'); return video; } });
 	const tracker = createTracker({
@@ -192,6 +205,8 @@ function rig(t, distanceMm) {
 	return {
 		track, stream, video, module, detector, tracker, requests, poses, errors, statuses, advance, frame, settle,
 		get scheduled() { return !!pending; },
+		get facing() { return facing; },
+		get opened() { return opened; },
 		get stops() { return stopped; },
 		get disposals() { return disposed; },
 		get timers() { return timers.size; },
@@ -203,7 +218,6 @@ test('front camera opens only on a gesture in a secure context, once, with no au
 	assert.equal(r.requests.length, 0);
 	await Promise.all([r.tracker.start(), r.tracker.start()]);
 	assert.equal(r.requests.length, 1);
-	assert.deepEqual(r.requests[0].video.facingMode, { exact: 'user' });
 	assert.equal(r.requests[0].audio, false);
 	assert.ok(r.video.muted && r.video.playsInline);
 	assert.equal(r.video.srcObject, r.stream);
@@ -217,18 +231,32 @@ test('front camera opens only on a gesture in a secure context, once, with no au
 	assert.deepEqual(r.errors, []);
 });
 
+for (const [device, cameras, facing] of [
+	['a computer webcam that reports no facing', [undefined], undefined],
+	['the front one of the cameras of a phone', ['environment', 'user'], 'user'],
+]) {
+	test('head tracking opens ' + device, async t => {
+		const r = rig(t, undefined, cameras);
+		await r.tracker.start();
+		assert.deepEqual(r.errors, []);
+		assert.equal(r.opened, 1);
+		assert.equal(r.facing, facing);
+		assert.equal(r.statuses.at(-1), 'Looking for a face');
+		assert.ok((await r.settle()).valid);
+	});
+}
+
 for (const reason of ['insecure', 'no gesture', 'permission denied', 'rear camera']) {
 	test('rejects ' + reason + ' and cleans up', async t => {
-		const r = rig(t);
+		const r = rig(t, undefined, reason === 'rear camera' ? ['environment'] : undefined);
 		if (reason === 'insecure') window.isSecureContext = false;
 		if (reason === 'no gesture') navigator.userActivation.isActive = false;
 		if (reason === 'permission denied') navigator.mediaDevices.getUserMedia = async () => { throw new Error('Denied'); };
-		if (reason === 'rear camera') r.track.getSettings = () => ({ facingMode: 'environment' });
 		await r.tracker.start();
 		assert.equal(r.errors.length, 1);
 		assert.ok(r.errors[0] instanceof Error);
 		assert.equal(r.requests.length, reason === 'rear camera' ? 1 : 0);
-		assert.equal(r.stops, reason === 'rear camera' ? 1 : 0);
+		assert.equal(r.stops, r.opened);
 		assert.equal(r.scheduled, false);
 	});
 }
@@ -308,6 +336,48 @@ test('a late model is disposed once when stop races initialization', async t => 
 	assert.equal(r.scheduled, false);
 	assert.deepEqual(r.errors, []);
 });
+
+test('a slow first download of the detector is waited for, and the camera is watched again after it', async t => {
+	const r = rig(t);
+	const download = Promise.withResolvers();
+	const asked = Promise.withResolvers();
+	window.aacLoadDetector = () => {
+		asked.resolve();
+		return download.promise;
+	};
+	const starting = r.tracker.start();
+	await asked.promise;
+	r.advance(90000);
+	assert.deepEqual(r.errors, []);
+	assert.equal(r.stops, 0);
+	assert.equal(r.statuses.at(-1), 'Loading local face tracking');
+	download.resolve(r.module);
+	await starting;
+	assert.equal(r.statuses.at(-1), 'Looking for a face');
+	assert.ok((await r.settle()).valid);
+	r.advance(12000);
+	assert.match(r.errors[0].message, /stalled/);
+	assert.equal(r.stops, 1);
+});
+
+for (const [step, hang] of [
+	['a camera that never starts to play', r => { r.video.play = () => new Promise(() => {}); }],
+	['a detector that never gets ready', r => { r.module.createDetector = () => new Promise(() => {}); }],
+]) {
+	test(step + ' ends after 12 seconds and releases the camera', async t => {
+		const r = rig(t);
+		hang(r);
+		const starting = r.tracker.start();
+		await new Promise(setImmediate);
+		r.advance(11999);
+		assert.deepEqual(r.errors, []);
+		r.advance(1);
+		await starting;
+		assert.match(r.errors[0].message, /stalled/);
+		assert.equal(r.stops, 1);
+		assert.equal(r.timers, 0);
+	});
+}
 
 test('stop releases the camera immediately but waits for the one active inference before disposing', async t => {
 	const r = rig(t);
@@ -460,7 +530,8 @@ async function webcam(t, config) {
 		ready.resolve();
 		return id;
 	};
-	const motion = createMotion(() => {}, () => {});
+	let status;
+	const motion = createMotion(() => {}, text => { status = text; });
 	t.after(() => motion.stop(false));
 	motion.start(config);
 	await ready.promise;
@@ -471,7 +542,21 @@ async function webcam(t, config) {
 	}
 	await step();
 	const origin = await step();
-	return { origin, motion, sample, step, frame: r.frame, advance: r.advance, video: r.video, requests: r.requests };
+	const text = reading => reading.notice ?? status;
+	async function play(seconds, rate, latency, faceAt) {
+		const interval = 1000 / 60, shown = [];
+		let next = 0;
+		for (let time = 0; time < seconds * 1000; time += interval) {
+			if (time >= next) {
+				next += 1000 / rate;
+				await r.frame(faceAt(time - latency), interval - 8, { captureTime: performance.now() + interval - latency });
+			} else r.advance(interval);
+			const reading = motion.sample(performance.now(), interval, config);
+			shown.push({ x: reading.eye.x, text: text(reading) });
+		}
+		return shown;
+	}
+	return { origin, motion, sample, step, play, frame: r.frame, advance: r.advance, video: r.video, requests: r.requests };
 }
 
 const display = { ...defaults, window: true, auto: true, gentle: true, widthMm: 480, heightMm: 300, eyeY: 0, eyeZ: 600 };
@@ -563,6 +648,42 @@ test('a missing face leaves a still measured view in place, a longer absence rep
 	r.motion.stop();
 	assert.equal(r.video.srcObject, null);
 	assert.deepEqual(r.motion.sample(performance.now(), 16, defaults).eye, { x: 0, y: 260, z: 350 });
+});
+
+const swaying = time => face({ distance: display.eyeZ, x: 60 * Math.sin(Math.max(0, time) * Math.PI / 1000) });
+
+for (const [view, config, paces] of [
+	['measured view', display, { follows: [[30, 60], [30, 205], [10, 100], [7.5, 100]],
+		stands: [[30, 240], [30, 425], [30, 440], [10, 240], [6.5, 100], [5, 100], [2, 100]] }],
+	['preview', defaults, { follows: [[30, 60], [30, 240], [5, 100]], stands: [[30, 425], [30, 440], [2, 100]] }],
+]) {
+	for (const [rate, latency] of paces.follows) {
+		test(`a ${view} fed ${rate} pictures a second, ${latency} ms old, moves and says that it is tracking`, async t => {
+			const r = await webcam(t, config);
+			const shown = (await r.play(5, rate, latency, swaying)).slice(150);
+			assert.ok(Math.max(...shown.map(frame => frame.x)) - Math.min(...shown.map(frame => frame.x)) > 20);
+			for (const { text } of shown) assert.match(text, /^Tracking · 640×480/);
+		});
+	}
+	for (const [rate, latency] of paces.stands) {
+		test(`a ${view} fed ${rate} pictures a second, ${latency} ms old, stands still and says that tracking is too slow`, async t => {
+			const r = await webcam(t, config);
+			const shown = (await r.play(5, rate, latency, swaying)).slice(150);
+			assert.ok(Math.max(...shown.map(frame => frame.x)) - Math.min(...shown.map(frame => frame.x)) < .1);
+			for (const { text } of shown) assert.match(text, /too slow/);
+		});
+	}
+}
+
+test('a face that leaves and returns, or a short pause between pictures, is never called slow', async t => {
+	const r = await webcam(t, display);
+	const texts = async (...options) => new Set((await r.play(...options)).map(frame => frame.text));
+	const tracking = new Set(['Tracking · 640×480 · WebGL']);
+	assert.deepEqual(await texts(1, 30, 60, swaying), tracking);
+	assert.deepEqual(await texts(3, 30, 60, () => []), new Set(['Looking for a face']));
+	assert.deepEqual(await texts(1, 30, 60, swaying), tracking);
+	r.advance(700);
+	assert.deepEqual(await texts(2, 30, 60, swaying), tracking);
 });
 
 test('only a measured, unchanged flat canvas uses webcam window geometry', t => {

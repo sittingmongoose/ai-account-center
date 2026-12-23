@@ -4,6 +4,7 @@ import { windowEye } from './window-eye.js';
 
 export { clamp, cameraDistance, applyMotion } from './eye.js';
 
+const patienceMs = 1000;
 let generation = 0;
 
 export function nativeBridge() {
@@ -114,12 +115,19 @@ function nativeTracker({ onStatus, onPose, onError, onGesture }, config) {
 export function createMotion(changed, message, gesture = () => {}) {
   let session, tracker, calibration, centered = false;
   const filter = eyeFilter();
-  let observer, inferenceMs;
+  let observer, inferenceMs, waiting = null;
 
   function configure(config) {
     calibration = config;
     if (displayWindow(config) && !nativeBridge()) observer ??= windowEye();
     else observer = null;
+  }
+
+  function notice(reading, now) {
+    const follows = reading.fresh ?? reading.valid;
+    waiting = tracker?.due && !follows ? waiting ?? now : null;
+    if (waiting === null) return reading.valid || reading.age == null ? null : 'Looking for a face';
+    return now - waiting < patienceMs ? null : 'Tracking is too slow to follow you. Try manual view.';
   }
 
   function stop(hold = true) {
@@ -195,9 +203,9 @@ export function createMotion(changed, message, gesture = () => {}) {
       changed();
     },
     sample(now, delta, config) {
-      if (!observer) return filter.sample(now, delta, config);
-      const reading = observer.sample(now, delta, config);
-      reading.inferenceMs = reading.valid ? inferenceMs : null;
+      const reading = (observer ?? filter).sample(now, delta, config);
+      if (observer) reading.inferenceMs = reading.valid ? inferenceMs : null;
+      reading.notice = notice(reading, now);
       return reading;
     },
   };

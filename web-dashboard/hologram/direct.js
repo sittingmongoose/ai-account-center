@@ -113,6 +113,10 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
     changed();
   }
 
+  function lapse(time) {
+    if (hand && !hand.touch && time - hand.last.time > 365) release(time, true);
+  }
+
   function accept(kind, data, touch = false) {
     const { time } = data;
     if (kind === 'release' || kind === 'cancel') return release(time, kind === 'cancel', data);
@@ -121,7 +125,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
       if (time > cooldown) touchAt(pointer, time);
       return;
     }
-    if (hand && time - hand.last.time > 365) release(time, true);
+    lapse(time);
     if (hand?.kind !== kind) {
       const aimed = !touch && kind === 'pinch' && hand?.kind === 'point' && !hand.fired
         && gestureElapsed(hand.start, data) >= 150 && distance(hand.last, data) < 0.13 ? hand.pointer : null;
@@ -180,7 +184,7 @@ export function manipulation({ aim, hit, changed, cue, picked, cancelPick, cance
   }
 
   function sample(time, delta, reduced) {
-    if (hand && !hand.touch && time - hand.last.time > 365) release(time, true);
+    lapse(time);
     if (reduced && returnFlight?.flick) cancelGestures?.();
     if (reduced && !hand) {
       angle = targetAngle = home;

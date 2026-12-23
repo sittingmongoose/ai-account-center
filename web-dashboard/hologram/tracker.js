@@ -74,6 +74,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 	let neutral;
 	let candidate;
 	let lastPose;
+	let due = false;
 
 	function status(message) {
 		if (signal.aborted || message === lastStatus) return;
@@ -119,6 +120,11 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 			lastPose = { ...lastPose, valid: false };
 			onPose(lastPose);
 		}
+	}
+
+	function search() {
+		due = false;
+		lose();
 		status('Looking for a face');
 	}
 
@@ -126,7 +132,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		if (signal.aborted) return;
 		revision++;
 		neutral = null;
-		lose();
+		search();
 		lastPose = null;
 	}
 
@@ -136,10 +142,10 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 	}
 
 	function publish(sample, time, inferenceMs, age) {
-		if (!sample || age >= maxPoseAgeMs) {
-			lose();
-			return;
-		}
+		if (!sample) return search();
+		due = true;
+		status(`Tracking · ${video.width}×${video.height} · WebGL`);
+		if (age >= maxPoseAgeMs) return lose();
 		const world = calibrated();
 		if (!lastPose?.valid && (!world || !neutral)) {
 			const stable = candidate && time - candidate.time < maxPoseAgeMs &&
@@ -159,7 +165,6 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		clearTimeout(expiry);
 		expiry = setTimeout(lose, maxPoseAgeMs - age);
 		onPose(lastPose);
-		status(`Tracking · ${video.width}×${video.height} · WebGL`);
 	}
 
 	function schedule() {
@@ -205,7 +210,10 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 			const time = frameTime(metadata, start);
 			if (time <= lastCapture) return;
 			lastCapture = time;
-			if (start - time >= maxPoseAgeMs) return lose();
+			if (start - time >= maxPoseAgeMs) {
+				due = true;
+				return lose();
+			}
 			watchStream();
 			const faces = await detector.estimateFaces(video);
 			const end = performance.now();
@@ -233,7 +241,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		if (signal.aborted) return;
 		const camera = await navigator.mediaDevices.getUserMedia({
 			audio: false,
-			video: { facingMode: { exact: 'user' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
+			video: { facingMode: { ideal: 'user' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 60 } },
 		});
 		if (signal.aborted) {
 			camera.getTracks().forEach(item => item.stop());
@@ -248,7 +256,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		track.addEventListener('ended', () => fail(new Error('Camera disconnected.')), { signal });
 		track.addEventListener('mute', () => {
 			revision++;
-			lose();
+			search();
 		}, { signal });
 		video = document.createElement('video');
 		video.muted = true;
@@ -260,8 +268,10 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		watchStream();
 		await video.play();
 		if (signal.aborted) return;
+		clearTimeout(stall);
 		const module = await window.aacLoadDetector();
 		if (signal.aborted) return;
+		watchStream();
 		detector = await module.createDetector(signal, fail);
 		if (signal.aborted) {
 			releaseDetector();
@@ -278,5 +288,5 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		return starting;
 	}
 
-	return { start, recenter, stop };
+	return { start, recenter, stop, get due() { return due; } };
 }
