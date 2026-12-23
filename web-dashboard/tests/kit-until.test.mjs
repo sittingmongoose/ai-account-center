@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { untilInPage } from './browser/until-in-page.mjs';
 
 const browserDir = path.join(path.dirname(fileURLToPath(import.meta.url)), 'browser');
 
@@ -91,31 +92,62 @@ function calls(source, callee) {
 	return found;
 }
 
-const isAsync = (text) => /^\s*async(?:\s+function\b|\s*\(|\s+[A-Za-z_$])/.test(text);
-const untilIsAsync = (options) => /(?:^|[,{\s])until\s*:\s*async(?:\s+function\b|\s*\(|\s+[A-Za-z_$])/.test(options);
+const ASYNC_FUNCTION = String.raw`async(?:\s+function\b|\s*\(|\s+[A-Za-z_$])`;
+const startsAsync = new RegExp(`^[\\s(]*${ASYNC_FUNCTION}`);
+const startsArrow = /^[\s(]*(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/;
+const NAME = /^\s*([A-Za-z_$][\w$]*)\s*$/;
+
+function asyncNames(source) {
+	const named = new RegExp(String.raw`(?:(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*${ASYNC_FUNCTION})|(?:async\s+function\s+([A-Za-z_$][\w$]*))`, 'g');
+	return new Set([...source.matchAll(named)].map((match) => match[1] ?? match[2]));
+}
+
+const givesPromise = (text, names) =>
+	startsAsync.test(text) || (startsArrow.test(text) && /\.then\s*\(/.test(text)) || names.has(NAME.exec(text)?.[1]);
+
+function untilOption(options) {
+	const at = /(?:^|[,{\s])until\s*(?::|(?=[,}]))/.exec(options);
+	if (!at) return '';
+	const value = at.index + at[0].length;
+	return at[0].endsWith(':') ? options.slice(value, skipExpression(options, value)) : 'until';
+}
 
 const rules = [
-	['until', (args) => isAsync(args[1] ?? '')],
-	['markWhen', (args) => isAsync(args[1] ?? '')],
-	['quickClick', (args) => untilIsAsync(args[1] ?? '')],
-	['count', (args) => isAsync(args[1] ?? '')],
-	['waitForFunction', (args) => isAsync(args[0] ?? '')],
+	['until', (args) => args[1]],
+	['markWhen', (args) => args[1]],
+	['quickClick', (args) => untilOption(args[1] ?? '')],
+	['count', (args) => args[1]],
+	['waitForFunction', (args) => args[0]],
 ];
 
-function problemsIn(source) {
+function problemsIn(source, shared = new Set()) {
 	const hits = [];
-	for (const [callee, bad] of rules) {
+	const names = new Set([...asyncNames(source), ...shared]);
+	for (const [callee, condition] of rules) {
 		for (const call of calls(source, callee)) {
-			if (bad(call.args)) hits.push(`${call.line}: ${callee}(${call.args.map((arg) => arg.trim().split('\n')[0]).join(', ')})`);
+			if (givesPromise(condition(call.args) ?? '', names)) hits.push(`${call.line}: ${callee}(${call.args.map((arg) => arg.trim().split('\n')[0]).join(', ')})`);
 		}
 	}
 	return hits;
 }
 
+function importedAsyncNames(file, source) {
+	const names = new Set();
+	for (const [, list, from] of source.matchAll(/import\s*\{([^}]*)\}\s*from\s*'(\.[^']+)'/g)) {
+		const exported = asyncNames(fs.readFileSync(path.resolve(path.dirname(file), from), 'utf8'));
+		for (const entry of list.split(',')) {
+			const [name, local = name] = entry.trim().split(/\s+as\s+/);
+			if (exported.has(name)) names.add(local);
+		}
+	}
+	return names;
+}
+
 test('the kit never gives an async condition or rule to a Playwright-backed wait', () => {
 	const problems = [];
 	for (const file of kitFiles(browserDir)) {
-		for (const hit of problemsIn(fs.readFileSync(file, 'utf8'))) problems.push(`${path.relative(browserDir, file)}:${hit}`);
+		const source = fs.readFileSync(file, 'utf8');
+		for (const hit of problemsIn(source, importedAsyncNames(file, source))) problems.push(`${path.relative(browserDir, file)}:${hit}`);
 	}
 	assert.deepEqual(problems, [], `Playwright treats async predicates as truthy; use untilInPage:\n${problems.join('\n')}`);
 });
@@ -128,4 +160,39 @@ test('the scan catches all five async wait forms', () => {
 	assert.equal(problemsIn("await t.page.waitForFunction(async (x) => x.ok, arg, {});").length, 1);
 	assert.equal(problemsIn("await first.waitForFunction(async () => true, null, {});").length, 1);
 	assert.equal(problemsIn("await t.until('ready', () => true); await t.markWhen('ready', '#row'); await t.quickClick('#save', { until: () => true }); await t.count('.row', 3); await t.page.waitForFunction(() => true);").length, 0);
+});
+
+test('the scan follows a condition given by name, in brackets or as a promise chain', () => {
+	const named = 'const ready = async () => false;\nasync function idle() {}\n';
+	assert.equal(problemsIn(`${named}await t.until('ready', ready);`).length, 1);
+	assert.equal(problemsIn(`${named}await t.until('idle', idle, null, {});`).length, 1);
+	assert.equal(problemsIn(`${named}await t.quickClick('#save', { until: ready });`).length, 1);
+	assert.equal(problemsIn("await t.until('ready', ready);", new Set(['ready'])).length, 1);
+	assert.equal(problemsIn("await t.page.waitForFunction((async () => false));").length, 1);
+	assert.equal(problemsIn("await t.until('ready', () => caches.keys().then((names) => names.length));").length, 1);
+	assert.equal(problemsIn("const ready = () => true;\nawait t.until('ready', ready); await t.count('.row', 3);").length, 0);
+});
+
+const inThisProcess = {
+	root: { evaluate: (run, input) => run(input) },
+	record: (name, ok, detail) => ({ name, ok, detail }),
+};
+
+test('a condition that never answers ends at the limit and says so', { timeout: 5000 }, async () => {
+	const outcome = await untilInPage(inThisProcess, 'hangs', () => new Promise(() => {}), null, { timeout: 300 });
+	assert.equal(outcome.ok, false);
+	assert.match(outcome.detail, /not met within 300 ms; .*the condition did not answer/);
+});
+
+test('only a plain true answer or met: true counts as met', { timeout: 10000 }, async () => {
+	const answer = async (predicate) => (await untilInPage(inThisProcess, 'answer', predicate, null, { timeout: 150 })).ok;
+	for (const unmet of [() => ({}), () => [], () => ({ ready: false }), () => ({ met: 'yes' }), () => ({ met: undefined }), () => null, async () => false, () => { throw new Error('gone'); }]) {
+		assert.equal(await answer(unmet), false, unmet.toString());
+	}
+	for (const met of [() => true, async () => ({ met: true }), async () => 3]) assert.equal(await answer(met), true, met.toString());
+});
+
+test('a condition that turns true before the limit passes', { timeout: 5000 }, async () => {
+	const outcome = await untilInPage(inThisProcess, 'turns true', (start) => ({ met: Date.now() - start > 250 }), Date.now(), { timeout: 1000 });
+	assert.equal(outcome.ok, true);
 });

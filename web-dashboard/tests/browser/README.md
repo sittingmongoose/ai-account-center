@@ -29,7 +29,7 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
   `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`.
 - The live release pages as the normal older version: pass `--set liveUi=<packaged live dist/ui>@<release commit>`
   (the unmodified `dist/ui` download of the release running now, and its commit; `--set liveCommit=<commit>` is also
-  accepted; the manifest commit and wasm SHA-256 must both match `ui-build-manifest.json`). The harness prints the
+  accepted; the commit and every file `ui-build-manifest.json` lists must match it). The harness prints the
   release commit it accepted and serves those real pages and their own service worker as the installed app, then
   switches to this checkout's `dist/ui` (or `--set uiDir=<candidate dist/ui>`): same-shell candidates verify the live
   pages run unchanged and launch offline; wasm changes verify the notice, one hand-over, only the new cache and

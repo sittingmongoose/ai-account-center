@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
+import { readLivePages } from './live-pages.mjs';
 import {
   allowRecordedRequestFailures,
   checkRecordedRequestFailures,
@@ -45,33 +45,9 @@ export default (ctx) => {
     liveCommit = separate;
   }
   if (liveUiDir) {
-    if (!liveCommit) {
-      throw new Error('liveUi: name the release commit with the setting: --set liveUi=<packaged live release dist/ui>@<release commit>');
-    }
-    const manifestPath = path.join(liveUiDir, 'ui-build-manifest.json');
-    if (!fs.existsSync(path.join(liveUiDir, 'app', 'index.html')) || !fs.existsSync(manifestPath)) {
-      throw new Error(`liveUi: no packaged release UI at ${liveUiDir} (expected app/index.html and ui-build-manifest.json)`);
-    }
-    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    const releaseCommit = String(manifest.commit ?? '').toLowerCase();
-    if (!/^[0-9a-f]{7,40}$/.test(releaseCommit)) {
-      throw new Error(`liveUi: ${manifestPath} carries no release commit`);
-    }
-    const requestedCommit = liveCommit.toLowerCase();
-    if (!(releaseCommit === requestedCommit || releaseCommit.startsWith(requestedCommit) || requestedCommit.startsWith(releaseCommit))) {
-      throw new Error(`liveUi: ${manifestPath} is release ${releaseCommit}, not the requested commit ${requestedCommit}`);
-    }
-    const notice = `liveUi: release commit ${releaseCommit} (${liveUiDir})`;
+    const notice = `liveUi: release commit ${readLivePages(liveUiDir, liveCommit).commit} (${liveUiDir})`;
     console.log(notice);
     ctx.log(notice);
-    const wasmPath = manifest.wasm?.path ? path.join(liveUiDir, manifest.wasm.path) : '';
-    if (!wasmPath || !fs.existsSync(wasmPath)) {
-      throw new Error(`liveUi: ${manifestPath} names no packaged wasm at ${manifest.wasm?.path ?? '(missing)'}`);
-    }
-    const sha = createHash('sha256').update(fs.readFileSync(wasmPath)).digest('hex');
-    if (sha !== manifest.wasm?.sha256) {
-      throw new Error('liveUi: the wasm does not match the release UI manifest (not the packaged release pages)');
-    }
   }
   configureHistoricalTests(ctx.args, (name, setting) => {
     const note = `SKIP consistent › ${name} (missing --set ${setting}=<retained packaged UI>)`;
