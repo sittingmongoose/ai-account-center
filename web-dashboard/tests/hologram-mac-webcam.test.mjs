@@ -32,6 +32,16 @@ test('Mac and Duo benchmarks use the same staged lean clock for fixed input and 
   }
 });
 
+test('the Mac build runs every kit check, and the release instructions name every check that runs by hand', () => {
+  const build = read('macos-landscapes/build.zsh') + read('macos-landscapes/checks/verify.zsh');
+  const guide = read('docs/user-guide.md');
+  const list = folder => readdirSync(new URL(folder, root), { recursive: true }).map(file => folder + file.replaceAll('\\', '/'));
+  const kit = list('KitSource/Checks/').filter(file => !build.includes(file));
+  const scripts = list('macos-landscapes/checks/').filter(file => /\.z?sh$/.test(file)
+    && !build.includes(file.replace('macos-landscapes', '$mac')) && !guide.includes(file));
+  assert.deepEqual([...kit, ...scripts], []);
+});
+
 test('a folded tour records the actual reserved scene area alongside each device geometry', () => {
   for (const host of [read('KitSource/AccountCenterApp.swift'), read('macos-landscapes/MacTour.swift')]) {
     assert.ok(host.includes('"sceneBounds": size'), 'log the same scene size used for layout');

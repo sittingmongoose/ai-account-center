@@ -7,6 +7,10 @@ bun "$mac/checks/credits.mjs" "$res"
 /usr/bin/time -l "$work/checks" "$res"
 "$swift[@]" "$src/ReferenceLeanClock.swift" KitSource/Checks/LeanClockChecks.swift -o "$work/lean-clock"
 /usr/bin/time -l "$work/lean-clock"
+"$swift[@]" -D LANDSCAPE_LAB "$src/LabProcessCounters.swift" KitSource/Checks/CounterChecks.swift -o "$work/counters"
+"$work/counters"
+"$swift[@]" "$src/FoldSurveyGrid.swift" KitSource/Checks/SurveyChecks.swift -o "$work/survey"
+"$work/survey"
 {
   print 'import simd'
   awk '
