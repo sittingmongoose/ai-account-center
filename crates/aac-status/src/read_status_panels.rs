@@ -89,10 +89,20 @@ pub(super) fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
             );
             detail = Some(detail.map(|d| format!("{d} {words}")).unwrap_or(words));
         }
+        let when = |at: i64| {
+            let (day, clock) = (i.day(at), i.clock(at));
+            if day == i.day(i.now) {
+                clock
+            } else {
+                format!("{day}, {clock}")
+            }
+        };
+        let mut warnings = warnings(sample)?;
+        warnings.extend(crate::usage_findings::machine_warnings(c, when)?);
         let bs = array(&i.data["browsers"]["data"]);
         let browser = bs.iter().find(|b| b["machine"] == id);
         let b = browser.unwrap_or(&V::Null);
-        rows.push(json!({"id":id,"label":i.data["machineLabels"][id],"state":state,"asOf":i.iso(at),"ageSeconds":age,"detail":detail,"cpu":if sample.is_object(){json!({"cores":sample["cores"],"load1":round1(&sample["load1"]),"busyPct":sample["busyPct"]})}else{V::Null},"memory":if sample.is_object(){json!({"availableGb":gb(&sample["memAvailableBytes"]),"totalGb":gb(&sample["memTotalBytes"])})}else{V::Null},"disk":if sample["disk"].is_object(){json!([{"mount":sample["disk"]["mount"],"freeGb":number(&gb(&sample["disk"]["freeBytes"])).unwrap_or(0.0),"totalGb":number(&gb(&sample["disk"]["totalBytes"])).unwrap_or(0.0)}])}else{json!([])},"browsers":b["browsers"],"recordings":b["recordings"],"gpuPct":b["gpuPct"],"sessions":b.get("sessions").cloned().unwrap_or(json!([])),"slotsSource":part_ref(i,browsers,&i.data["browsers"],browser,"browser-check has no row for this machine.")?,"warnings":warnings(sample)?}));
+        rows.push(json!({"id":id,"label":i.data["machineLabels"][id],"state":state,"asOf":i.iso(at),"ageSeconds":age,"detail":detail,"cpu":if sample.is_object(){json!({"cores":sample["cores"],"load1":round1(&sample["load1"]),"busyPct":sample["busyPct"]})}else{V::Null},"memory":if sample.is_object(){json!({"availableGb":gb(&sample["memAvailableBytes"]),"totalGb":gb(&sample["memTotalBytes"])})}else{V::Null},"disk":if sample["disk"].is_object(){json!([{"mount":sample["disk"]["mount"],"freeGb":number(&gb(&sample["disk"]["freeBytes"])).unwrap_or(0.0),"totalGb":number(&gb(&sample["disk"]["totalBytes"])).unwrap_or(0.0)}])}else{json!([])},"browsers":b["browsers"],"recordings":b["recordings"],"gpuPct":b["gpuPct"],"sessions":b.get("sessions").cloned().unwrap_or(json!([])),"slotsSource":part_ref(i,browsers,&i.data["browsers"],browser,"browser-check has no row for this machine.")?,"warnings":warnings}));
     }
     Some(rows)
 }

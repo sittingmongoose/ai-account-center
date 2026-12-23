@@ -2298,6 +2298,14 @@ async fn serve_inner(
         let jobs = Arc::clone(owner);
         let stop = Arc::clone(&jobs_stop);
         tokio::spawn(async move { crate::status_produce::Produce::jobs(jobs, stop).await });
+        let findings = Arc::clone(owner).follow_usage_findings(Arc::clone(&state.0.analytics_live));
+        let mut stopped = jobs_stop_tx.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = findings => {}
+                _ = stopped.wait_for(|stopped| *stopped) => {}
+            }
+        });
     }
     if let Some(owner) = &status_owned {
         let jobs = Arc::clone(owner);

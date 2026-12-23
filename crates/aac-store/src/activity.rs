@@ -3445,6 +3445,39 @@ pub fn settled_before(engine: &Engine, computer: &str) -> Result<HashMap<String,
     })
 }
 
+pub fn dated_ahead_since(engine: &Engine, computer: &str, tool: &str) -> Result<Option<u64>> {
+    engine.with_db(|db| {
+        let txn = db.begin_read()?;
+        let dict = txn.open_table(ACT_DICT)?;
+        let mut names = Names::new(&dict);
+        let sources = txn.open_table(ACT_SOURCE)?;
+        let scans = txn.open_table(ACT_SCAN)?;
+        for entry in sources.iter()? {
+            let (key, _) = entry?;
+            let (c, t) = (db::be_u32(key.value(), 0), db::be_u32(key.value(), 4));
+            if names.get(K_COMPUTER, c)? != computer || names.get(K_TOOL, t)? != tool {
+                continue;
+            }
+            let prefix = Key::new().u32(c).u32(t);
+            let (lo, hi) = (prefix.clone().u64(0), prefix.u64(u64::MAX));
+            let mut since = None;
+            for noted in scans.range(lo.as_slice()..=hi.as_slice())?.rev() {
+                let (_, row) = noted?;
+                let read: ReadRow = db::unpack(row.value())?;
+                if read.kind.is_some() {
+                    continue;
+                }
+                if read.counts.as_ref().and_then(|counts| counts.future_dated).is_none() {
+                    break;
+                }
+                since = Some(read.at);
+            }
+            return Ok(since);
+        }
+        Ok(None)
+    })
+}
+
 pub fn sources(engine: &Engine, q: &SourcesQuery) -> Result<Json> {
     engine.with_db(|db| {
         let read = db.begin_read()?;

@@ -1837,6 +1837,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/usage_findings.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/usage_routes.rs",
       "kind": "internal",
       "evidence": [],

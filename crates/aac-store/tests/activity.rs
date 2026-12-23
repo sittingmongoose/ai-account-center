@@ -382,10 +382,13 @@ fn every_change_in_the_number_of_messages_ahead_of_the_clock_is_noted() {
         .map(|(minute, ahead)| {
             let mut report = report("ubuntu", read + minute * 60_000, "partial", false, None, vec![]);
             report["counts"] = json!({"futureDated": ahead});
-            ingest(&engine, vec![report])["readsLogged"].clone()
+            let logged = ingest(&engine, vec![report])["readsLogged"].clone();
+            let since = activity::dated_ahead_since(&engine, "ubuntu", "codex").unwrap();
+            (logged, since.map(|since| (since - read) / 60_000))
         })
         .collect();
-    assert_eq!(noted, [1, 1, 0, 1, 0]);
+    let expected = [(1, Some(0)), (1, Some(0)), (0, Some(0)), (1, None), (0, None)];
+    assert_eq!(noted, expected.map(|(logged, since)| (json!(logged), since)));
 }
 
 #[test]
