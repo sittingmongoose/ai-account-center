@@ -212,6 +212,46 @@ for (const position of ['closed Duo', 'closed Duo on its side', 'iPhone']) {
   });
 }
 
+const rigged = signs => {
+  const stand = signs[0].sign.parent.parent, hemp = stand.getObjectByName('Braided hemp'), part = new THREE.Matrix4();
+  const ends = i => {
+    hemp.getMatrixAt(i, part);
+    return [-.5, .5].map(y => new THREE.Vector3(0, y, 0).applyMatrix4(part));
+  };
+  const lanterns = [...new Set(signs.map(({ sign }) => sign))].map(({ position, scale, parent }, i) => ({ x: parent.position.x + position.x * parent.scale.x, size: scale.x * parent.scale.x, hook: ends(i)[0] }));
+  return { stand, lanterns, rope: Array.from({ length: hemp.count - 14 - 2 * lanterns.length }, (_, i) => ends(2 * lanterns.length + i)), posts: [hemp.count - 14, hemp.count - 7].map(i => ends(i)[0]) };
+};
+const postShadows = ({ stand }) => {
+  const { supports: { value: { x: c, y: s } }, sockets: { value: socket } } = stand.parent.getObjectByName('Rain polished flagstones').material.uniforms;
+  return [-42, 42].map(side => new THREE.Vector3(side * c - s * socket, 0, -side * s - c * socket).applyMatrix4(stand.matrix.clone().invert()));
+};
+for (const [position, glass] of Object.entries(phonePositions)) {
+  test(`whichever way the town is turned, every lantern hangs from the rope and swings clear of both posts on the ${position}`, t => {
+    proportionalInk(t);
+    const faults = new Set();
+    for (const [chart, chosen] of [[resets, secondLongest], totals]) {
+      const look = printed(t, chart, glass, chosen);
+      for (const turn of [0, 60, -60, 120, 180]) for (const clock of [46, 47.7, 49.4]) {
+        const rig = rigged(look({ turn, clock })), [left, right] = rig.posts, fault = words => faults.add(`${chart.id}, turned ${turn}: ${words}`);
+        rig.lanterns.forEach(({ x, size, hook }, i) => {
+          const held = rig.rope.find(([from, to]) => from.x <= hook.x && hook.x <= to.x);
+          if (!held) fault(`the string of lantern ${i + 1} ends in the air, ${(Math.abs(hook.x) - right.x).toFixed(1)} units past the post`);
+          else if (Math.abs(THREE.MathUtils.mapLinear(hook.x, held[0].x, held[1].x, held[0].y, held[1].y) - hook.y) > .02) fault(`the string of lantern ${i + 1} misses the rope`);
+          if (Math.abs(x) + 9.94 * size > right.x - .7) fault(`lantern ${i + 1} swings into a post`);
+        });
+        if (postShadows(rig).some((shadow, i) => shadow.distanceTo(rig.posts[i]) > 1e-4)) fault('a shadow lies beside its post');
+        assert.equal(left.x, -right.x);
+      }
+    }
+    assert.deepEqual([...faults], []);
+  });
+}
+test('the posts stay where the houses leave them room while the row fits between them', t => {
+  proportionalInk(t);
+  const [chart, chosen] = totals, look = printed(t, chart, phonePositions['open Duo'], chosen);
+  for (const turn of [0, 30, 180]) assert.equal(rigged(look({ turn })).posts[1].x, 42);
+});
+
 test('a lantern saves rows only while its letters stay large enough', () => {
   const split = ({ label, text }) => shareOut([[label, 3.28], [text, 5.2]].map(([words, most]) => ({ words, most, size: .84 })), 15.7, 12.7);
   const smallest = parts => Math.min(...parts.map(({ letters }) => letters));
