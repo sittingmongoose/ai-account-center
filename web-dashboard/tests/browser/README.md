@@ -31,7 +31,8 @@ serving one hologram file as missing, silent or cut short, or slowing the line. 
   `aac-http --public` (their wasm SHA-256 is verified against their manifest):
   `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`.
 - `hologram.check.mjs`: a visitor who never opens the hologram downloads none of it, an opened one plays offline and
-  updates fetch only its changed files, and neither a faulty hologram file nor a full storage holds up an update.
+  updates fetch only its changed files, neither a faulty hologram file nor a full storage holds up an update, and a
+  return to an open scene waits with the update until it is closed.
 - `start-again.check.mjs`: when the page's program does not arrive, the notice itself offers Reload and, inside the
   iPhone app, the way to the address screen; Reload replaces a damaged installed copy, but only once the server answers.
 - `captions.check.mjs`: synthetic Analytics KPI caption bounds at 382, 390 and 466 CSS pixels, including the Duo rail.

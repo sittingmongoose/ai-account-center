@@ -322,6 +322,12 @@ pub fn typing() -> bool {
     busy_for_reload(field_typing, iframe_focused, dialog_open)
 }
 
+pub(crate) fn scene_open() -> bool {
+    document()
+        .query_selector(".hx[open]")
+        .is_ok_and(|scene| scene.is_some())
+}
+
 fn parse_override(search: &str) -> Option<Insets> {
     let safe = web_sys::UrlSearchParams::new_with_str(search)
         .ok()?

@@ -375,7 +375,7 @@ pub(crate) enum BuildAction {
 pub(crate) fn build_action(
     state: WorkerState,
     resumed: bool,
-    typing: bool,
+    busy: bool,
     handing_over: bool,
     update_failed: bool,
 ) -> BuildAction {
@@ -383,7 +383,7 @@ pub(crate) fn build_action(
         BuildAction::Silent
     } else if update_failed {
         BuildAction::Announce
-    } else if state.ready() && resumed && !typing {
+    } else if state.ready() && resumed && !busy {
         BuildAction::HandOver
     } else if state.ready() || state == WorkerState::Installing {
         BuildAction::Announce
@@ -674,7 +674,7 @@ fn watch_build(ctx: FrameCtx) {
                     match build_action(
                         state,
                         resumed,
-                        crate::ui::device::typing(),
+                        crate::ui::device::typing() || crate::ui::device::scene_open(),
                         HANDING_OVER.with(|h| h.get()),
                         failed,
                     ) {
