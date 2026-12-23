@@ -488,7 +488,7 @@ impl Producer {
                 let inputs = companions(Asking::Nobody).await;
                 saved.collect(inputs).await.unwrap_or_default()
             },
-            cursor_key.late(),
+            || cursor_key.late(),
             published,
         );
         tokio::select! {
@@ -3215,6 +3215,12 @@ mod tests {
         );
 
         drop(busy);
+        producer.saved_view().retry_holds(now).await;
+        assert_eq!(
+            super::super::failover::persisted(dir.path(), &key, now).expect("cooldown read"),
+            None,
+            "a saved view writes nothing"
+        );
         producer.retry_holds(now).await;
         let mut restarted = codex_fallback_producer_owned(dir.path(), owners);
         let (rows, calls) = outage_pass(&mut restarted, &[("work", 'a')], down).await;
@@ -3299,6 +3305,12 @@ mod tests {
             "the folder was busy, so nothing reached the disk yet"
         );
         drop(held);
+        producer.saved_view().retry_observations().await;
+        assert_eq!(
+            unreachable_everywhere(dir.path()).await["status"],
+            "unavailable",
+            "a saved view writes nothing"
+        );
         producer.retry_observations().await;
         assert_seeded_reading(&unreachable_everywhere(dir.path()).await);
     }

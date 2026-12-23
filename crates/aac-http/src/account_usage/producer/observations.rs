@@ -196,6 +196,18 @@ impl Held {
     }
 }
 
+#[cfg(test)]
+impl Observations {
+    pub(super) fn busy(&self) -> bool {
+        self.held.try_lock().is_err()
+    }
+
+    pub(super) async fn busy_during<T>(&self, work: impl Future<Output = T>) -> T {
+        let _held = self.held.lock().await;
+        work.await
+    }
+}
+
 impl Producer {
     pub(super) fn asked(&self) -> Asked {
         Asked(self.observations.questions.fetch_add(1, Ordering::Relaxed) + 1)
@@ -288,6 +300,9 @@ impl Producer {
     }
 
     pub(super) async fn retry_observations(&self) {
+        if self.saved_only.is_some() {
+            return;
+        }
         let mut held = self.observations.held.lock().await;
         self.write_pending(&mut held).await;
     }

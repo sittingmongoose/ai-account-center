@@ -65,6 +65,9 @@ impl Producer {
     }
 
     pub(super) async fn retry_holds(&self, now: f64) {
+        if self.saved_only.is_some() {
+            return;
+        }
         for (key, until) in self.holds.unsaved(now) {
             let owners = self.owners.clone();
             let root = self.root.clone();

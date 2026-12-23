@@ -3,7 +3,7 @@ use super::{AccountUsageCache, Desktop, Showing};
 use aac_core::UtcMs;
 use aac_transport::CancellationToken;
 use serde_json::Value;
-use std::{future::Future, time::Duration};
+use std::{future::Future, pin::Pin, time::Duration};
 use tokio::sync::watch;
 
 /// One completed selector's normalized public dashboard and the Home presentation facts.
@@ -19,40 +19,40 @@ pub struct DashboardSample {
 }
 
 /// Show `saved` at once, then start the first collection. Until one has ended with a dashboard,
-/// show `saved` again when `late` ends, which tells that a reading it left out is known, and say
-/// on the saved rows that the read failed once a collection has ended without a dashboard.
-/// After every pass and its downstream publication, wait the configured refresh interval. A
-/// setting change replaces the pending wait.
+/// show `saved` again beside it when `late` ends, which tells that a reading it left out is
+/// known, and say on the saved rows that the read failed once a collection has ended without a
+/// dashboard. After every pass and its downstream publication, wait the configured refresh
+/// interval. A setting change replaces the pending wait.
 /// The source closure owns the providers' per-account holds and can omit a selector it cannot
 /// prove. Omitted or declined selectors keep their preceding generation.
-pub async fn run<C, Collect, S, Saved, Late, P, Publish>(
+/// A collection that ends drops the saved view beside it, so `saved` may only read.
+pub async fn run<C, Collect, S, Saved, L, Late, P, Publish>(
     cache: AccountUsageCache,
     mut interval_ms: watch::Receiver<u64>,
     cancel: CancellationToken,
     mut collect: C,
     mut saved: S,
-    late: Late,
+    late: L,
     mut publish: P,
 ) where
     C: FnMut(bool) -> Collect,
     Collect: Future<Output = Vec<DashboardSample>>,
     S: FnMut() -> Saved,
     Saved: Future<Output = Vec<DashboardSample>>,
+    L: Fn() -> Late,
     Late: Future<Output = ()>,
     P: FnMut(AccountUsageCache) -> Publish,
     Publish: Future<Output = ()>,
 {
     let mut shown = Shown {
         cache: &cache,
-        cancel: &cancel,
         generation: 0,
         failed: false,
         publish: &mut publish,
     };
     let mut forced = false;
-    let mut waiting = true;
-    let mut late = std::pin::pin!(late);
-    if shown.saved(saved()).await.is_none() {
+    let first = shown.saved(Box::pin(saved()));
+    if unless_cancelled(&cancel, first).await.is_none() {
         return;
     }
     loop {
@@ -61,19 +61,18 @@ pub async fn run<C, Collect, S, Saved, Late, P, Publish>(
                 .last_refresh
                 .fetch_max(now.get(), std::sync::atomic::Ordering::AcqRel);
         }
-        let mut collecting = std::pin::pin!(collect(forced));
-        let samples = loop {
-            tokio::select! {
-                biased;
-                () = cancel.cancelled() => return,
-                samples = &mut collecting => break samples,
-                () = &mut late, if waiting => waiting = false,
-            }
-            if cache.live().is_none() && shown.saved(saved()).await.is_none() {
-                return;
+        let catching_up = async {
+            late().await;
+            if cache.live().is_none() {
+                shown.saved(Box::pin(saved())).await;
             }
         };
-        if shown.samples(samples, Showing::Live).await.is_none() {
+        let collecting = with_beside(Box::pin(collect(forced)), catching_up);
+        let Some(samples) = unless_cancelled(&cancel, collecting).await else {
+            return;
+        };
+        let publishing = shown.samples(samples, Showing::Live);
+        if unless_cancelled(&cancel, publishing).await.is_none() {
             return;
         }
         let Some(next) = wait(&mut interval_ms, &cancel, &cache.refresh).await else {
@@ -83,9 +82,31 @@ pub async fn run<C, Collect, S, Saved, Late, P, Publish>(
     }
 }
 
+async fn unless_cancelled<T>(
+    cancel: &CancellationToken,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        () = cancel.cancelled() => None,
+        done = work => Some(done),
+    }
+}
+
+async fn with_beside<T>(
+    mut main: Pin<Box<impl Future<Output = T>>>,
+    beside: impl Future<Output = ()>,
+) -> T {
+    tokio::select! {
+        biased;
+        done = &mut main => return done,
+        () = beside => {}
+    }
+    main.await
+}
+
 struct Shown<'a, P> {
     cache: &'a AccountUsageCache,
-    cancel: &'a CancellationToken,
     generation: u64,
     failed: bool,
     publish: &'a mut P,
@@ -96,28 +117,18 @@ where
     P: FnMut(AccountUsageCache) -> Publish,
     Publish: Future<Output = ()>,
 {
-    async fn unless_cancelled<T>(&self, work: impl Future<Output = T>) -> Option<T> {
-        tokio::select! {
-            biased;
-            () = self.cancel.cancelled() => None,
-            done = work => Some(done),
-        }
+    async fn saved(&mut self, saved: Pin<Box<impl Future<Output = Vec<DashboardSample>>>>) {
+        let samples = saved.await;
+        self.samples(samples, Showing::Saved).await;
     }
 
-    async fn saved(&mut self, saved: impl Future<Output = Vec<DashboardSample>>) -> Option<()> {
-        let samples = self.unless_cancelled(saved).await?;
-        self.samples(samples, Showing::Saved).await
-    }
-
-    async fn samples(&mut self, samples: Vec<DashboardSample>, showing: Showing) -> Option<()> {
+    async fn samples(&mut self, samples: Vec<DashboardSample>, showing: Showing) {
         let stored = store(self.cache, &mut self.generation, samples, showing);
         self.failed |= showing == Showing::Live;
         let failed = self.failed && self.cache.live().is_none() && self.cache.first_read_failed();
         if stored || failed {
-            let published = (self.publish)(self.cache.clone());
-            self.unless_cancelled(published).await?;
+            (self.publish)(self.cache.clone()).await;
         }
-        Some(())
     }
 }
 
@@ -193,7 +204,7 @@ mod tests {
                 }]
             },
             || async { Vec::new() },
-            std::future::pending(),
+            std::future::pending,
             move |cache| {
                 let sent = sent.clone();
                 async move {
@@ -261,7 +272,7 @@ mod tests {
                 named("ok")
             },
             || async { named("cached") },
-            std::future::pending(),
+            std::future::pending,
             move |cache| {
                 let showing = match cache.live() {
                     Some(_) => Showing::Live,
@@ -308,7 +319,7 @@ mod tests {
                 samples[0].dashboard["accounts"][0]["label"] = json!(format!("saved {views}"));
                 async move { samples }
             },
-            tokio::time::sleep(Duration::from_secs(late_after)),
+            || tokio::time::sleep(Duration::from_secs(late_after)),
             |cache| {
                 if cache.live().is_some() {
                     stop.cancel();
@@ -333,5 +344,81 @@ mod tests {
             [at(0, "saved 1"), at(10, "saved 2"), at(40, "Z.ai")]
         );
         assert_eq!(shown(50).await, [at(0, "saved 1"), at(40, "Z.ai")]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_live_pass_goes_on_beside_a_saved_view_that_waits_for_what_it_holds() {
+        for (saved_waits, why) in [(true, "the saved view"), (false, "its publication")] {
+            let (_settings, interval) = watch::channel(600_000);
+            let cancel = CancellationToken::new();
+            let held = tokio::sync::Mutex::new(());
+            let views = std::cell::Cell::new(0);
+            let shown = std::cell::Cell::new(0);
+            let sampling = run(
+                AccountUsageCache::default(),
+                interval,
+                cancel.clone(),
+                |_| async {
+                    let _held = held.lock().await;
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    named("ok")
+                },
+                || {
+                    views.set(views.get() + 1);
+                    let waits = saved_waits && views.get() == 2;
+                    let held = &held;
+                    async move {
+                        if waits {
+                            drop(held.lock().await);
+                        }
+                        named("cached")
+                    }
+                },
+                || tokio::time::sleep(Duration::from_secs(10)),
+                |cache| {
+                    shown.set(shown.get() + 1);
+                    let waits = !saved_waits && shown.get() == 2;
+                    if cache.live().is_some() {
+                        cancel.cancel();
+                    }
+                    let held = &held;
+                    async move {
+                        if waits {
+                            drop(held.lock().await);
+                        }
+                    }
+                },
+            );
+            let ended = tokio::time::timeout(Duration::from_secs(300), sampling).await;
+            assert!(ended.is_ok(), "{why} stopped the live pass");
+            assert_eq!(views.get(), 2, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_large_pass_does_not_make_the_sampler_large() {
+        const LARGE: usize = 100_000;
+        async fn large() -> Vec<DashboardSample> {
+            let carried = std::hint::black_box([1_u8; LARGE]);
+            tokio::task::yield_now().await;
+            named(if carried[LARGE - 1] == 1 {
+                "ok"
+            } else {
+                "error"
+            })
+        }
+        assert!(size_of_val(&large()) >= LARGE);
+        let (_settings, interval) = watch::channel(600_000);
+        let sampling = run(
+            AccountUsageCache::default(),
+            interval,
+            CancellationToken::new(),
+            |_| large(),
+            large,
+            std::future::pending,
+            |_| async {},
+        );
+        let size = size_of_val(&sampling);
+        assert!(size < LARGE / 10, "{size} bytes");
     }
 }

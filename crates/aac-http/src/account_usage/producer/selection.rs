@@ -60,7 +60,7 @@ impl KeyProof {
         status
     }
 
-    pub(super) async fn late(self) {
+    pub(super) async fn late(&self) {
         if self.left_out.load(Ordering::Relaxed) {
             self.known().await;
         } else {

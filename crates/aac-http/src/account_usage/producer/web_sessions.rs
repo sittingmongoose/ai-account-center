@@ -1550,6 +1550,180 @@ mod tests {
         site.server.abort();
     }
 
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum KeyComes {
+        WhileSaving,
+        WhileAsking,
+        After(Duration),
+    }
+
+    struct LateKey {
+        site: Site,
+        _dir: tempfile::TempDir,
+        producer: Producer,
+        key: Value,
+    }
+
+    async fn late_key() -> LateKey {
+        let site = site().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        list_accounts(&root, &["qwen", "cursor"]);
+        paste(&root, Surface::Qwen, "fixture-first");
+        read(&started(&root, &site.endpoint), Surface::Qwen, START)
+            .await
+            .unwrap();
+        let digest = "d".repeat(16);
+        save_cursor_quota(&root, &digest, 12.0);
+        LateKey {
+            producer: started(&root, &site.endpoint),
+            key: json!({"present":true,"fingerprint":format!("sha256:{digest}")}),
+            site,
+            _dir: dir,
+        }
+    }
+
+    async fn first_live_dashboard(
+        mut reports: tokio::sync::mpsc::UnboundedReceiver<bool>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> bool {
+        let live = async {
+            while let Some(live) = reports.recv().await {
+                if live {
+                    return true;
+                }
+            }
+            false
+        };
+        let came = tokio::time::timeout(Duration::from_secs(25), live).await;
+        cancel.cancel();
+        came.unwrap_or(false)
+    }
+
+    async fn live_pass_ends(when: KeyComes) -> bool {
+        use super::super::{Asking, CompanionInputs, selection::KeyProof};
+        let LateKey {
+            site,
+            _dir,
+            producer,
+            key,
+        } = late_key().await;
+        let (prove, proven) = tokio::sync::oneshot::channel::<Value>();
+        let (sent, reports) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let (hits, observations) = (site.hits.clone(), producer.observations.clone());
+        let before = hits.load(Ordering::SeqCst);
+        let (go, live_started) = std::sync::mpsc::channel::<()>();
+        let helper = std::thread::spawn(move || {
+            if live_started.recv().is_err() {
+                return;
+            }
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            let asked = || hits.load(Ordering::SeqCst) > before;
+            while !asked() && std::time::Instant::now() < until {
+                std::thread::sleep(Duration::from_micros(5));
+            }
+            match when {
+                KeyComes::WhileSaving => {
+                    while !observations.busy() && std::time::Instant::now() < until {
+                        std::hint::spin_loop();
+                    }
+                }
+                KeyComes::WhileAsking => {}
+                KeyComes::After(wait) => std::thread::sleep(wait),
+            }
+            let _ = prove.send(key);
+        });
+        let running = producer.run_from(
+            KeyProof::new(async move { proven.await.unwrap_or_default() }),
+            crate::account_usage::AccountUsageCache::default(),
+            cancel.clone(),
+            |asking| {
+                if asking != Asking::Nobody {
+                    let _ = go.send(());
+                }
+                async { CompanionInputs::default() }
+            },
+            move |cache| {
+                let _ = sent.send(cache.live().is_some());
+                async {}
+            },
+        );
+        let ((), live) = tokio::join!(running, first_live_dashboard(reports, cancel.clone()));
+        helper.join().unwrap();
+        site.server.abort();
+        live
+    }
+
+    async fn stuck_starts(starts: Vec<KeyComes>) -> Vec<KeyComes> {
+        use futures_util::{StreamExt, stream};
+        stream::iter(starts)
+            .map(|when| async move { (when, live_pass_ends(when).await) })
+            .buffer_unordered(24)
+            .filter_map(|(when, live)| async move { (!live).then_some(when) })
+            .collect()
+            .await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cursor_key_that_comes_while_a_reading_is_saved_lets_the_live_pass_end() {
+        assert_eq!(stuck_starts(vec![KeyComes::WhileSaving; 5]).await, []);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cursor_key_that_comes_while_a_provider_is_asked_lets_the_live_pass_end() {
+        assert_eq!(stuck_starts(vec![KeyComes::WhileAsking; 3]).await, []);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_cursor_key_that_comes_at_any_time_lets_the_live_pass_end() {
+        let spread = (0..120).map(|n| KeyComes::After(Duration::from_micros(n * 250)));
+        assert_eq!(stuck_starts(spread.collect()).await, []);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_live_pass_that_holds_the_readings_goes_on_when_the_cursor_key_comes() {
+        use super::super::{Asking, CompanionInputs, selection::KeyProof};
+        let LateKey {
+            site,
+            _dir,
+            producer,
+            key,
+        } = late_key().await;
+        let (prove, proven) = tokio::sync::oneshot::channel::<Value>();
+        let prove = Mutex::new(Some(prove));
+        let (sent, reports) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let running = producer.run_from(
+            KeyProof::new(async move { proven.await.unwrap() }),
+            crate::account_usage::AccountUsageCache::default(),
+            cancel.clone(),
+            |asking| {
+                let prove = (asking != Asking::Nobody)
+                    .then(|| prove.lock().unwrap().take())
+                    .flatten();
+                let (key, observations) = (key.clone(), producer.observations.clone());
+                async move {
+                    if let Some(prove) = prove {
+                        let holding = async {
+                            prove.send(key).unwrap();
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+                        };
+                        observations.busy_during(holding).await;
+                    }
+                    CompanionInputs::default()
+                }
+            },
+            move |cache| {
+                let _ = sent.send(cache.live().is_some());
+                async {}
+            },
+        );
+        let ((), live) = tokio::join!(running, first_live_dashboard(reports, cancel.clone()));
+        assert!(live, "the saved view stopped the live pass");
+        site.server.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_failed_first_pass_ends_the_word_that_it_is_running() {
         use super::super::{Asking, CompanionInputs, selection::KeyProof};
