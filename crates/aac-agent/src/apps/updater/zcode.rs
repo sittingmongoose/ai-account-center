@@ -1556,7 +1556,7 @@ fn npm_argv(
     argv
 }
 
-fn plain(path: &Path) -> PathBuf {
+pub(super) fn plain(path: &Path) -> PathBuf {
     const MAX_PATH: usize = 260;
     let Some(text) = path.to_str() else {
         return path.to_path_buf();
@@ -3208,10 +3208,11 @@ mod tests {
             })
         }
 
-        fn processes(
-            &self,
+        fn processes<'a>(
+            &'a self,
             _platform: Platform,
-        ) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
+            _places: &'a [PathBuf],
+        ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
             Box::pin(async move {
                 self.scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let scripted = self.scans_script.lock().expect("scans_script").pop_front();

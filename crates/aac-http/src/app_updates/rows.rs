@@ -231,6 +231,7 @@ pub(super) fn normalize(host: Host, app: &str, row: &Value) -> Option<Value> {
         "grok_updated" => app == "grok-build" && status == "updated",
         "vibe_updated" => app == "mistral-vibe" && status == "updated",
         "vibe_newest_unknown" => app == "mistral-vibe" && status == "unknown",
+        "vibe_broken" => app == "mistral-vibe" && status == "failed",
         "mac_keychain_locked" | "mac_gui_unavailable" | "mac_gui_cleanup_failed" => {
             host.os == "mac"
                 && ["muse-code", "grok-build"].contains(&app)

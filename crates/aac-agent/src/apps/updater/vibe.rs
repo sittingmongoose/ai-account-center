@@ -2,7 +2,7 @@ use super::{
     AppRow, AppUpdater, BoxFuture, CommandOutput, CommandSpec, Context, Detection, Installed,
     Platform, Probe, ProcessTable, Status, UpdateFailure, cli, processes,
     release::{self, Attempt, Change, change, row},
-    shared,
+    shared, zcode,
 };
 use crate::apps::vibe::{self, Listed};
 use serde_json::{Value, json};
@@ -28,6 +28,7 @@ const UPGRADE: [&str; 7] = [
     "cpython-3.14+gil",
     vibe::PACKAGE,
 ];
+const BROKEN: &str = "vibe_broken";
 const PYTHON: [&str; 5] = ["--color", "never", "python", "install", "cpython-3.14"];
 
 pub(super) static VIBE: Vibe = Vibe;
@@ -81,14 +82,15 @@ impl AppUpdater for Vibe {
             if install.manager == "unsupported" {
                 return Err((Status::Failed, "unsupported"));
             }
+            if install.probe_reason == Some(BROKEN) {
+                return Err((Status::Failed, BROKEN));
+            }
             if cx.platform != Platform::Windows {
                 return Ok(());
             }
-            match processes::scan(cx).await {
-                Ok(table) if runs_from(&table, &install.path) => {
-                    Err((Status::ActionRequired, "in_use"))
-                }
-                Ok(_) => Ok(()),
+            match running(cx, install).await {
+                Ok(true) => Err((Status::ActionRequired, "in_use")),
+                Ok(false) => Ok(()),
                 Err(_) => Err((Status::Unknown, "readiness_unknown")),
             }
         })
@@ -103,17 +105,41 @@ impl AppUpdater for Vibe {
     }
 }
 
-pub(super) fn runs_from(table: &ProcessTable, acp: &Path) -> bool {
-    let folder = |program: &Path| {
-        program
-            .parent()
-            .map(|folder| processes::norm(folder, Platform::Windows))
-    };
-    let bin = folder(acp);
-    table.items.iter().any(|process| {
-        let program = Path::new(&process.exe);
-        is_vibe(program) && folder(program) == bin
-    })
+async fn running(cx: &Context, install: &Installed) -> Result<bool, UpdateFailure> {
+    let uv = vibe::uv(&cx.host).ok_or_else(UpdateFailure::failed)?;
+    let tool = tool_folder(cx, &uv).await?;
+    let places = replaced(cx, tool, &install.path);
+    Ok(runs_from(
+        &processes::scan_places(cx, &places).await?,
+        &places,
+    ))
+}
+
+async fn tool_folder(cx: &Context, uv: &Path) -> Result<PathBuf, UpdateFailure> {
+    let output = run_uv(cx, uv, &vibe::TOOLS_DIR, PROBE).await?;
+    vibe::tool_in(&output.stdout).ok_or_else(UpdateFailure::failed)
+}
+
+fn replaced(cx: &Context, tool: PathBuf, acp: &Path) -> Vec<PathBuf> {
+    let mut places = launchers(cx, acp);
+    places.push(tool);
+    crate::apps::unique(places.iter().flat_map(|place| spellings(place)).collect())
+}
+
+pub(super) fn spellings(path: &Path) -> [PathBuf; 2] {
+    [path.to_path_buf(), zcode::plain(&crate::apps::real(path))]
+}
+
+pub(super) fn runs_from(table: &ProcessTable, places: &[PathBuf]) -> bool {
+    table
+        .items
+        .iter()
+        .flat_map(|process| spellings(Path::new(&process.exe)))
+        .any(|program| {
+            places
+                .iter()
+                .any(|place| crate::apps::within(&program, place, Platform::Windows))
+        })
 }
 
 fn is_vibe(program: &Path) -> bool {
@@ -171,6 +197,12 @@ fn installed_elsewhere(cx: &Context) -> Option<Installed> {
     Some(install)
 }
 
+fn left_broken(cx: &Context, uv: &Path, tool: &Path) -> Installed {
+    let mut install = unread(cx, uv, Probe::Ok, BROKEN);
+    install.owner = Some(owner(cx, vibe::UV, tool));
+    install
+}
+
 async fn detect(cx: &Context) -> Option<Installed> {
     let host = &cx.host;
     let Some(uv) = vibe::uv(host) else {
@@ -180,7 +212,12 @@ async fn detect(cx: &Context) -> Option<Installed> {
     let version = match run_uv(cx, &uv, &vibe::LIST, PROBE).await {
         Ok(output) => match vibe::listed(&output.stdout) {
             Listed::Found(version) => version,
-            Listed::Absent => return installed_elsewhere(cx),
+            Listed::Absent => {
+                return match tool_folder(cx, &uv).await {
+                    Ok(tool) if tool.is_dir() => Some(left_broken(cx, &uv, &tool)),
+                    _ => installed_elsewhere(cx),
+                };
+            }
             Listed::Unreadable => return failed(Probe::Failed, "version_unparsed"),
         },
         Err(error) => return failed(unanswered(&error), "uv_tool_list_failed"),
@@ -212,7 +249,7 @@ async fn detect(cx: &Context) -> Option<Installed> {
     Some(install)
 }
 
-fn uv_programs(cx: &Context, acp: &Path) -> HashSet<PathBuf> {
+fn launchers(cx: &Context, acp: &Path) -> Vec<PathBuf> {
     acp.parent()
         .into_iter()
         .flat_map(|bin| {
@@ -220,7 +257,13 @@ fn uv_programs(cx: &Context, acp: &Path) -> HashSet<PathBuf> {
                 .iter()
                 .filter_map(|name| cx.host.program_in(bin, name, |_| true))
         })
-        .map(|program| processes::norm(&program, cx.platform))
+        .collect()
+}
+
+fn uv_programs(cx: &Context, acp: &Path) -> HashSet<PathBuf> {
+    launchers(cx, acp)
+        .iter()
+        .map(|program| processes::norm(program, cx.platform))
         .collect()
 }
 
@@ -287,9 +330,15 @@ async fn upgrade(cx: &Context, uv: &Path, deadline: Instant) -> Result<(), Updat
     }
 }
 
-async fn listed_version(cx: &Context, uv: &Path) -> Option<String> {
-    let output = run_uv(cx, uv, &vibe::LIST, PROBE).await.ok()?;
-    match vibe::listed(&output.stdout) {
+async fn listed(cx: &Context, uv: &Path) -> Listed {
+    match run_uv(cx, uv, &vibe::LIST, PROBE).await {
+        Ok(output) => vibe::listed(&output.stdout),
+        Err(_) => Listed::Unreadable,
+    }
+}
+
+fn version(listed: Listed) -> Option<String> {
+    match listed {
         Listed::Found(version) => Some(version),
         Listed::Absent | Listed::Unreadable => None,
     }
@@ -309,9 +358,17 @@ async fn update(cx: &Context, install: &Installed) -> AppRow {
     let mut attempt = Attempt::default();
     match flow(cx, install, &uv, &mut attempt).await {
         Ok(row) => row,
-        Err(error) => {
+        Err(mut error) => {
             cx.record(|record| record.installer_output(&error.output));
-            release::failed(cx, install, attempt, error, listed_version(cx, &uv)).await
+            let after = if attempt.started {
+                listed(cx, &uv).await
+            } else {
+                Listed::Unreadable
+            };
+            if after == Listed::Absent {
+                error.code = BROKEN;
+            }
+            release::failed(cx, install, attempt, error, async { version(after) }).await
         }
     }
 }
@@ -331,8 +388,7 @@ async fn flow(
     cx.phase("update");
     upgrade(cx, uv, deadline).await?;
     cx.phase("verify");
-    let after = listed_version(cx, uv)
-        .await
+    let after = version(listed(cx, uv).await)
         .filter(|_| install.path.is_file())
         .ok_or_else(|| UpdateFailure::new("version_unknown"))?;
     attempt.observed = Some(after.clone());

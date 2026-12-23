@@ -132,7 +132,11 @@ impl System for Fake {
         })
     }
 
-    fn processes(&self, _: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
+    fn processes<'a>(
+        &'a self,
+        _: Platform,
+        _: &'a [PathBuf],
+    ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
         Box::pin(async move {
             *self.scans.lock().expect("fixture") += 1;
             let mut tables = self.tables.lock().expect("fixture");

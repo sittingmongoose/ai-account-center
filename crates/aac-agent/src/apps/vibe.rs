@@ -6,6 +6,7 @@ pub(super) const ACP: &str = "vibe-acp";
 pub(super) const PROGRAMS: [&str; 3] = ["vibe", ACP, "vibe-app-server"];
 pub(super) const LIST: [&str; 4] = ["--color", "never", "tool", "list"];
 pub(super) const BIN_DIR: [&str; 5] = ["--color", "never", "tool", "dir", "--bin"];
+pub(super) const TOOLS_DIR: [&str; 4] = ["--color", "never", "tool", "dir"];
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Listed {
@@ -30,12 +31,17 @@ pub(super) fn release(version: Option<&str>) -> Option<String> {
     checked_version(version, &RELEASE, 32)
 }
 
+fn told_folder(output: &str) -> Option<PathBuf> {
+    let folder = PathBuf::from(output.lines().next()?.trim());
+    folder.is_absolute().then_some(folder)
+}
+
 pub(super) fn acp_in(host: &Host, bin_dir_output: &str) -> Option<PathBuf> {
-    let folder = PathBuf::from(bin_dir_output.lines().next()?.trim());
-    folder
-        .is_absolute()
-        .then(|| host.program_in(&folder, ACP, |_| true))
-        .flatten()
+    host.program_in(&told_folder(bin_dir_output)?, ACP, |_| true)
+}
+
+pub(super) fn tool_in(tools_dir_output: &str) -> Option<PathBuf> {
+    Some(told_folder(tools_dir_output)?.join(PACKAGE))
 }
 
 fn user_bin(host: &Host) -> PathBuf {

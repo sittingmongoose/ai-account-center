@@ -78,6 +78,7 @@
     "grok_updated": "Updated Grok Build. Running agents keep their version until they are started again.",
     "vibe_updated": "Updated Mistral Vibe. Running sessions keep their version until they are started again.",
     "vibe_newest_unknown": "Unknown: PyPI could not be asked for the newest Mistral Vibe version, and uv installed nothing newer.",
+    "vibe_broken": "Mistral Vibe is broken: uv lost it during an update. Close Vibe, then repair it with this command: uv tool install --force mistral-vibe",
     "wrong_prefix": "npm reported success, but it changed a copy T3 does not run; the copy T3 uses is unchanged. The details name both folders.",
     "registry_mismatch": "npm installed a version other than the newest published one (an older or mirrored registry?), so the update did not complete. The details list each copy's version.",
     "prefix_not_writable": "The adapters T3 runs are in a folder this account cannot change, so nothing was installed. Update them as that folder's owner, or reinstall them in a folder you own.",

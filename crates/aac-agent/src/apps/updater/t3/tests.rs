@@ -208,7 +208,11 @@ impl System for MockSystem {
         })
     }
 
-    fn processes(&self, platform: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
+    fn processes<'a>(
+        &'a self,
+        platform: Platform,
+        _: &'a [PathBuf],
+    ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
         Box::pin(async move { (self.processes_fn)(platform) })
     }
 

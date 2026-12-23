@@ -12,6 +12,7 @@ pub(crate) struct FakeSystem {
     pub fetched: Mutex<Option<Result<Vec<u8>, UpdateFailure>>>,
     pub fetches: Mutex<Vec<(String, u64, u64)>>,
     pub process_table: Mutex<Result<ProcessTable, UpdateFailure>>,
+    pub places: Mutex<Vec<PathBuf>>,
 }
 
 use std::ffi::OsString;
@@ -27,6 +28,7 @@ impl FakeSystem {
             fetched: Mutex::new(None),
             fetches: Mutex::new(Vec::new()),
             process_table: Mutex::new(Ok(ProcessTable::default())),
+            places: Mutex::new(Vec::new()),
         })
     }
 }
@@ -56,8 +58,18 @@ impl System for FakeSystem {
         })
     }
 
-    fn processes(&self, _platform: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
-        Box::pin(async { self.process_table.lock().expect("processes").clone() })
+    fn processes<'a>(
+        &'a self,
+        _: Platform,
+        places: &'a [PathBuf],
+    ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
+        Box::pin(async move {
+            self.places
+                .lock()
+                .expect("places")
+                .extend_from_slice(places);
+            self.process_table.lock().expect("processes").clone()
+        })
     }
 
     fn download<'a>(

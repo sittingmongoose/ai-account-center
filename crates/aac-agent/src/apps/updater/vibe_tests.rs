@@ -31,6 +31,7 @@ struct Rig {
     path: Vec<PathBuf>,
     list: Answer,
     bin_dir: Option<UpdateFailure>,
+    tools_dir: Option<UpdateFailure>,
     upgrades: Vec<(Option<UpdateFailure>, &'static str)>,
     python: Option<UpdateFailure>,
     versions: HashMap<PathBuf, &'static str>,
@@ -79,6 +80,7 @@ impl Rig {
             path: Vec::new(),
             list: Ok(list(listed)),
             bin_dir: None,
+            tools_dir: None,
             upgrades: Vec::new(),
             python: None,
             versions: HashMap::new(),
@@ -89,6 +91,9 @@ impl Rig {
         for name in PROGRAMS {
             program(&rig.bin(name));
         }
+        for name in ["python", "vibe-acp"] {
+            program(&rig.tool(name));
+        }
         rig.path = vec![rig.bin("vibe").parent().expect("bin").to_path_buf()];
         rig
     }
@@ -97,6 +102,7 @@ impl Rig {
         let mut rig = Self::new(platform, NEW);
         rig.list = Ok("black v26.1.0\n- black\nmistral-vibe-helper v3.2.8\n- helper\n");
         std::fs::remove_dir_all(rig.home().join("uv-bin")).expect("no uv programs");
+        std::fs::remove_dir_all(rig.home().join("uv-tools")).expect("no uv tools");
         rig.path = Vec::new();
         rig
     }
@@ -115,6 +121,11 @@ impl Rig {
 
     fn bin(&self, name: &str) -> PathBuf {
         self.named(&self.home().join("uv-bin"), name)
+    }
+
+    fn tool(&self, name: &str) -> PathBuf {
+        let folder = self.home().join("uv-tools/mistral-vibe/Scripts");
+        self.named(&folder, name)
     }
 
     fn user_bin(&self, name: &str) -> PathBuf {
@@ -138,8 +149,10 @@ impl Rig {
     async fn run(self) -> Ran {
         let uv = self.user_bin("uv");
         let bin = self.home().join("uv-bin");
+        let tools = self.home().join("uv-tools");
         let state = Mutex::new((self.list, self.upgrades.into_iter()));
-        let (bin_dir, python, versions) = (self.bin_dir, self.python, self.versions);
+        let (bin_dir, tools_dir) = (self.bin_dir, self.tools_dir);
+        let (python, versions) = (self.python, self.versions);
         let system = FakeSystem::answering(move |spec| {
             let said = |text: String| Ok(CommandOutput { stdout: text });
             let words: Vec<String> = spec.argv[1..]
@@ -164,6 +177,10 @@ impl Rig {
                 "--color never tool dir --bin" => match &bin_dir {
                     Some(error) => Err(error.clone()),
                     None => said(format!("{}\n", bin.display())),
+                },
+                "--color never tool dir" => match &tools_dir {
+                    Some(error) => Err(error.clone()),
+                    None => said(format!("{}\n", tools.display())),
                 },
                 PYTHON => python.clone().map_or_else(|| said(String::new()), Err),
                 UPGRADE => {
@@ -217,10 +234,12 @@ impl Rig {
             .filter(|words| words == UPGRADE || words == PYTHON)
             .collect();
         let fetches = system.fetches.lock().expect("fetches").clone();
+        let places = system.places.lock().expect("places").clone();
         Ran {
             row,
             changes,
             fetches,
+            places,
         }
     }
 }
@@ -229,6 +248,7 @@ struct Ran {
     row: Value,
     changes: Vec<String>,
     fetches: Vec<(String, u64, u64)>,
+    places: Vec<PathBuf>,
 }
 
 impl Ran {
@@ -285,7 +305,7 @@ async fn a_uv_that_exits_well_without_changing_the_version_is_not_an_update() {
             Some("3.1.9"),
         ),
         ("mistral-vibe vbanana\n- vibe\n", "version_unknown", None),
-        ("black v26.1.0\n- black\n", "version_unknown", None),
+        ("black v26.1.0\n- black\n", "vibe_broken", None),
     ] {
         let mut rig = Rig::new(Platform::Ubuntu, OLD);
         rig.upgrades = vec![(None, after)];
@@ -486,25 +506,51 @@ async fn an_older_vibe_ahead_on_path_needs_action() {
 }
 
 #[tokio::test]
-async fn a_vibe_running_from_uvs_folder_blocks_only_windows() {
-    for name in PROGRAMS {
+async fn a_program_from_the_files_uv_replaces_blocks_only_windows() {
+    type Running = fn(&Rig) -> PathBuf;
+    let programs: [Running; 6] = [
+        |rig| rig.bin("vibe"),
+        |rig| rig.bin("vibe-acp"),
+        |rig| rig.bin("vibe-app-server"),
+        |rig| rig.tool("python"),
+        |rig| rig.tool("vibe-acp"),
+        |rig| {
+            let helper = rig.tool("python").with_file_name("helper.dat");
+            program(&helper);
+            helper
+        },
+    ];
+    for running in programs {
         let mut rig = Rig::new(Platform::Windows, OLD);
-        rig.running = Ok(vec![rig.bin(name)]);
+        rig.running = Ok(vec![running(&rig)]);
+        let replaced: Vec<PathBuf> = PROGRAMS
+            .map(|name| rig.bin(name))
+            .into_iter()
+            .chain([rig.home().join("uv-tools").join("mistral-vibe")])
+            .collect();
         let ran = rig.run().await;
+        for place in &replaced {
+            assert!(ran.places.contains(place), "{place:?} {:?}", ran.places);
+        }
         ran.is("action_required", "in_use", Some(OLD), Some(OLD));
         assert_eq!(ran.row["diagnostics"]["cause"], "in_use");
         ran.untouched();
 
         let mut rig = Rig::new(Platform::Ubuntu, OLD);
-        rig.running = Ok(vec![rig.bin(name)]);
+        rig.running = Ok(vec![running(&rig)]);
         rig.upgrades = vec![(None, list(NEW))];
         let ran = rig.run().await;
         ran.is("updated", "vibe_updated", Some(OLD), Some(NEW));
+        assert!(ran.places.is_empty(), "{:?}", ran.places);
     }
 
     let mut rig = Rig::new(Platform::Windows, OLD);
     rig.running = Ok(vec![
         rig.bin("claude"),
+        rig.bin("uv"),
+        rig.home().join("uv-tools/black/Scripts/python.exe"),
+        rig.home()
+            .join("uv-tools/mistral-vibe-notes/Scripts/python.exe"),
         rig.named(&rig.home().join(".t3/tools/mistral-vibe/3.2.1"), "vibe-acp"),
     ]);
     rig.upgrades = vec![(None, list(NEW))];
@@ -517,11 +563,64 @@ async fn a_vibe_running_from_uvs_folder_blocks_only_windows() {
     ran.is("current", "current", Some(NEW), Some(NEW));
     ran.untouched();
 
-    let mut rig = Rig::new(Platform::Windows, OLD);
-    rig.running = Err(UpdateFailure::failed());
-    let ran = rig.run().await;
-    ran.is("unknown", "readiness_unknown", Some(OLD), Some(OLD));
-    ran.untouched();
+    let unseen: [Break; 2] = [
+        |rig| rig.running = Err(UpdateFailure::failed()),
+        |rig| rig.tools_dir = Some(UpdateFailure::failed()),
+    ];
+    for hide in unseen {
+        let mut rig = Rig::new(Platform::Windows, OLD);
+        hide(&mut rig);
+        let ran = rig.run().await;
+        ran.is("unknown", "readiness_unknown", Some(OLD), Some(OLD));
+        ran.untouched();
+    }
+}
+
+#[tokio::test]
+async fn a_vibe_uv_lost_is_called_broken_in_that_run_and_the_next() {
+    const LOST: &str = "black v26.1.0\n- black\n";
+    let stuck = || UpdateFailure {
+        output: "error: failed to remove file: access is denied".into(),
+        exit_code: Some(2),
+        ..UpdateFailure::failed()
+    };
+    for platform in [Platform::Windows, Platform::Ubuntu] {
+        let mut rig = Rig::new(platform, OLD);
+        rig.upgrades = vec![(Some(stuck()), LOST), (Some(stuck()), LOST)];
+        let ran = rig.run().await;
+        ran.is("failed", "vibe_broken", Some(OLD), None);
+        assert_eq!(ran.row["diagnostics"]["cause"], "installer_failed");
+        assert_eq!(
+            ran.row["diagnostics"]["output"],
+            "error: failed to remove file: access is denied"
+        );
+
+        let mut rig = Rig::new(platform, OLD);
+        rig.list = Ok(LOST);
+        rig.path = vec![rig.bin("vibe").parent().expect("bin").to_path_buf()];
+        let shown = rig.shown(&rig.home().join("uv-tools").join("mistral-vibe"));
+        let ran = rig.run().await;
+        ran.is("failed", "vibe_broken", None, None);
+        assert_eq!(ran.row["diagnostics"]["owner"]["executable"], shown);
+        ran.untouched();
+
+        let mut rig = Rig::new(platform, OLD);
+        rig.upgrades = vec![(Some(stuck()), list(OLD)), (Some(stuck()), list(OLD))];
+        let ran = rig.run().await;
+        ran.is("failed", "update_failed", Some(OLD), Some(OLD));
+
+        for no_tools_folder in [None, Some(UpdateFailure::failed())] {
+            let mut rig = Rig::new(platform, OLD);
+            rig.list = Ok(LOST);
+            if no_tools_folder.is_none() {
+                std::fs::remove_dir_all(rig.home().join("uv-tools")).expect("no uv tools");
+            }
+            rig.tools_dir = no_tools_folder;
+            let ran = rig.run().await;
+            ran.is("failed", "unsupported", None, None);
+            ran.untouched();
+        }
+    }
 }
 
 #[tokio::test]
@@ -612,34 +711,71 @@ async fn a_link_to_uvs_vibe_is_uvs_own_copy() {
 
 #[cfg(windows)]
 #[tokio::test]
-async fn the_windows_scan_sees_a_vibe_program_that_really_runs() {
+async fn the_windows_scan_returns_programs_from_the_places_it_is_given() {
     use std::process::Stdio;
     let root = tempfile::tempdir().expect("root");
     let system = PathBuf::from(std::env::var_os("SystemRoot").expect("system root"));
     let waits_for_input = system.join("System32").join("sort.exe");
-    let acp = root.path().join("vibe-acp.exe");
-    for name in PROGRAMS.into_iter().chain(["vibe-notes"]) {
-        let program = root.path().join(format!("{name}.exe"));
+    let bin = root.path().join("o'bin");
+    let tools = root.path().join("tools");
+    let programs = [bin.join("vibe-acp.exe"), tools.join("mistral-vibe")];
+    for folder in [&bin, &programs[1]] {
+        std::fs::create_dir_all(folder).expect("folder");
+    }
+    program(&programs[0]);
+    let places: Vec<PathBuf> = programs
+        .iter()
+        .flat_map(|place| vibe::spellings(place))
+        .collect();
+    let mut children = Vec::new();
+    for (folder, name, held) in [
+        (bin.clone(), "vibe-acp.exe", true),
+        (
+            tools.join("mistral-vibe").join("Scripts"),
+            "python.exe",
+            true,
+        ),
+        (tools.join("mistral-vibe").join("Lib"), "renamed.exe", true),
+        (bin, "vibe-notes.exe", false),
+        (tools.join("mistral-vibe-notes"), "python.exe", false),
+        (tools.join("black").join("Scripts"), "python.exe", false),
+    ] {
+        std::fs::create_dir_all(&folder).expect("folder");
+        let program = folder.join(name);
         std::fs::copy(&waits_for_input, &program).expect("program");
-        let mut child = tokio::process::Command::new(&program)
+        let child = tokio::process::Command::new(&program)
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .expect("start the program");
-        let running = processes::native_scan(Platform::Windows)
-            .await
-            .expect("scan");
-        assert!(child.try_wait().expect("state").is_none(), "{name} ended");
-        assert_eq!(
-            vibe::runs_from(&running, &acp),
-            PROGRAMS.contains(&name),
-            "{name}"
-        );
-        child.kill().await.expect("stop the program");
-        let stopped = processes::native_scan(Platform::Windows)
-            .await
-            .expect("scan");
-        assert!(!vibe::runs_from(&stopped, &acp), "{name}");
+        children.push((program, child, held));
     }
+    let scan = |places: Vec<PathBuf>| async move {
+        processes::native_scan(Platform::Windows, &places)
+            .await
+            .expect("scan")
+    };
+    let told = scan(places.clone()).await;
+    let untold = scan(Vec::new()).await;
+    for (program, child, held) in &mut children {
+        assert!(
+            child.try_wait().expect("state").is_none(),
+            "{program:?} ended"
+        );
+        let pid = child.id().expect("pid");
+        let alone = |table: &ProcessTable| {
+            let items = table.items.iter().filter(|item| item.pid == pid);
+            ProcessTable::new(items.cloned().collect())
+        };
+        assert_eq!(
+            vibe::runs_from(&alone(&told), &places),
+            *held,
+            "{program:?}"
+        );
+        assert!(alone(&untold).items.is_empty(), "{program:?}");
+        child.kill().await.expect("stop the program");
+    }
+    let stopped = scan(places.clone()).await;
+    assert!(!vibe::runs_from(&stopped, &places));
 }

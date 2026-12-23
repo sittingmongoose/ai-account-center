@@ -349,7 +349,7 @@ fn code_cause(code: &str) -> Option<&'static str> {
         | "cursor_update_staged"
         | "package_in_use" => "in_use",
         "timeout" | "check_timeout" | "host_timeout" | "t3_install_timeout" => "timeout",
-        "t3_install_failed:installer" | "version_went_down" => "installer_failed",
+        "t3_install_failed:installer" | "version_went_down" | "vibe_broken" => "installer_failed",
         _ => return None,
     })
 }
@@ -524,8 +524,12 @@ impl System for Native {
         })
     }
 
-    fn processes(&self, platform: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
-        Box::pin(super::processes::native_scan(platform))
+    fn processes<'a>(
+        &'a self,
+        platform: Platform,
+        places: &'a [PathBuf],
+    ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
+        Box::pin(super::processes::native_scan(platform, places))
     }
 
     fn download<'a>(

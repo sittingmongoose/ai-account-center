@@ -370,6 +370,19 @@ fn mistral_vibe_rows_normalize_and_restore() {
         row["diagnostics"]["owner"]["executable"],
         "~/.local/bin/vibe-acp"
     );
+    for before in [json!("3.2.4"), Value::Null] {
+        let mut broken = vibe_row(host, "vibe_broken", "failed", "3.2.4", "3.2.4");
+        broken["previousVersion"] = before;
+        broken["version"] = Value::Null;
+        let row = rows::normalize(host, "mistral-vibe", &broken).expect("broken row");
+        assert_eq!(row["previousVersion"], broken["previousVersion"]);
+        assert_eq!(row["version"], Value::Null);
+        assert_eq!(
+            row["message"],
+            "Mistral Vibe is broken: uv lost it during an update. Close Vibe, then repair it with this command: uv tool install --force mistral-vibe"
+        );
+        assert_eq!(rows::restore(host, "mistral-vibe", &row), row);
+    }
     let in_use = vibe_row(host, "in_use", "action_required", "3.2.4", "3.2.4");
     let row = rows::normalize(host, "mistral-vibe", &in_use).expect("in use row");
     assert_eq!(
@@ -403,6 +416,8 @@ fn mistral_vibe_update_words_stay_with_mistral_vibe_and_its_updated_rows() {
     assert!(rows::normalize(host, "mistral-vibe", &not_updated).is_none());
     let known = vibe_row(host, "vibe_newest_unknown", "current", "3.2.4", "3.2.4");
     assert!(rows::normalize(host, "mistral-vibe", &known).is_none());
+    let whole = vibe_row(host, "vibe_broken", "current", "3.2.4", "3.2.4");
+    assert!(rows::normalize(host, "mistral-vibe", &whole).is_none());
 }
 
 #[test]
