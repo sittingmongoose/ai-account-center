@@ -586,3 +586,22 @@ async fn another_vibe_t3_runs_is_said_in_the_details_only() {
         );
     }
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_link_to_uvs_vibe_is_uvs_own_copy() {
+    let mut rig = Rig::new(Platform::Ubuntu, NEW);
+    let links = rig.home().join("links");
+    std::fs::create_dir_all(&links).expect("folder");
+    for name in PROGRAMS {
+        std::os::unix::fs::symlink(rig.bin(name), links.join(name)).expect("link");
+    }
+    rig.path.insert(0, links.clone());
+    rig.t3_instance(json!({"config": {"source": "local", "commandPath": links.join("vibe-acp")}}));
+    let ran = rig.run().await;
+    ran.is("current", "current", Some(NEW), Some(NEW));
+    assert!(ran.row["strays"].is_null(), "{}", ran.row);
+    let owner = &ran.row["diagnostics"]["owner"];
+    assert!(owner["t3Executable"].is_null(), "{owner}");
+    assert!(owner["firstOnPath"].is_null(), "{owner}");
+}
