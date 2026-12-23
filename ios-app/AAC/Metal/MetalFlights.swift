@@ -294,6 +294,7 @@ nonisolated final class MetalFlights {
 
     static let capacity = 3
     private let queue: any MTL4CommandQueue
+    private let handover: DrawableHandover
     private var layerResidency: (any MTLResidencySet)?
     private var slots: [Slot]
     private var transferFlights = 0
@@ -307,7 +308,9 @@ nonisolated final class MetalFlights {
     }
 
     init(queue: any MTL4CommandQueue, metrics: MetalFlightMetrics? = nil) throws {
+        guard let handover = DrawableHandover(device: queue.device) else { throw Failure.unavailable }
         self.queue = queue
+        self.handover = handover
         self.metrics = metrics ?? MetalFlightMetrics()
         slots = try (0..<Self.capacity).map { _ in try Slot(device: queue.device) }
     }
@@ -362,12 +365,18 @@ nonisolated final class MetalFlights {
                 target: Double = 0, deadline: Double = 0, completed: (@Sendable (Bool) -> Void)? = nil) throws {
         let index = flight.slot
         guard slots[index].recording === flight else { throw Failure.invalidFlight }
+        var picture: DrawableHandover.Picture?
         if let drawable {
             let layer = drawable.layer
             guard drawable.texture.device === queue.device, layer.device === queue.device else {
                 abort(flight)
                 throw Failure.incompatibleDrawable
             }
+            guard let sealed = handover.seal(drawable) else {
+                abort(flight)
+                throw Failure.unavailable
+            }
+            picture = sealed
             let layerSet = layer.residencySet
             if layerSet !== layerResidency {
                 if let layerResidency { queue.removeResidencySet(layerResidency) }
@@ -407,9 +416,6 @@ nonisolated final class MetalFlights {
         let commands = [flight.commandBuffer]
         flight.committed = CACurrentMediaTime()
         queue.commit(commands, options: options)
-        if let drawable {
-            queue.signalDrawable(drawable)
-            drawable.present()
-        }
+        if let picture { handover.present(picture, after: queue) }
     }
 }
