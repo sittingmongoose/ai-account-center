@@ -1280,7 +1280,7 @@ mod tests {
         const ACCOUNT: &str = "11111111-1111-1111-1111-111111111111";
         const TOKEN_CACHE: &str = "djEwAQIDBAUGBwgJCgsMAAECAwQFBgcICQoLDA0ODw==";
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().to_path_buf();
+        let home = crate::claude_usage::desktop::plain_path(dir.path().canonicalize().unwrap());
         let ccs = home.join(".ccs");
         let root = home.join("AppData/Roaming/Claude-work");
         let unlisted = home.join("AppData/Roaming/Claude-extra");
@@ -1337,7 +1337,7 @@ mod tests {
         const ACCOUNT: &str = "11111111-1111-1111-1111-111111111111";
         const TOKEN_CACHE: &str = "djEwAQIDBAUGBwgJCgsMAAECAwQFBgcICQoLDA0ODw==";
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().to_path_buf();
+        let home = crate::claude_usage::desktop::plain_path(dir.path().canonicalize().unwrap());
         let ccs = home.join(".ccs");
         let root = home.join("AppData/Roaming/Claude-work");
         std::fs::create_dir_all(&ccs).unwrap();
