@@ -30,6 +30,16 @@ impl RunCancel {
     pub(crate) fn is_cancelled(&self) -> bool {
         self.token.is_cancelled()
     }
+
+    #[cfg(test)]
+    pub(crate) fn deadline(&self) -> Option<tokio::time::Instant> {
+        self.deadline
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn cancelled(&self) {
+        self.token.cancelled().await;
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -831,6 +841,31 @@ mod tests {
 
     fn written_pid(path: &Path) -> Option<u32> {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
+    }
+
+    #[test]
+    fn deadline_budget_reserves_a_fifth_for_cleanup_between_one_and_250_ms() {
+        assert_eq!(deadline_budget(0), (Duration::ZERO, Duration::ZERO));
+        assert_eq!(
+            deadline_budget(1),
+            (Duration::ZERO, Duration::from_millis(1))
+        );
+        assert_eq!(
+            deadline_budget(5),
+            (Duration::from_millis(4), Duration::from_millis(1))
+        );
+        assert_eq!(
+            deadline_budget(120),
+            (Duration::from_millis(96), Duration::from_millis(24))
+        );
+        assert_eq!(
+            deadline_budget(1_250),
+            (Duration::from_millis(1_000), Duration::from_millis(250))
+        );
+        assert_eq!(
+            deadline_budget(45_000),
+            (Duration::from_millis(44_750), Duration::from_millis(250))
+        );
     }
 
     #[test]
