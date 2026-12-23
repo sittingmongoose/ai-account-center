@@ -4091,6 +4091,10 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
                         written_ms_from_now.to_string(),
                     ),
                     (
+                        crate::dashboard_host::ENV,
+                        fixture_local_platform().to_owned(),
+                    ),
+                    (
                         "AAC_MODELS_DEV_URL",
                         "http://127.0.0.1:9/api.json".to_owned(),
                     ),
@@ -4141,6 +4145,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
         read.sort();
         let mut hosts = vec!["mac".to_owned(), fixture_local_platform().to_owned()];
         hosts.sort();
+        hosts.dedup();
         let now = aac_store::engine::now_ms() as i64;
         let sources = aac_store::ops::call(
             &engine,
