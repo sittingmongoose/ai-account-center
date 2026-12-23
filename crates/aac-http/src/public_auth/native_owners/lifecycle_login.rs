@@ -410,7 +410,7 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
         codex::Step3State::Off => {
             return super::no_store(response(
                 200,
-                json!({"step3": false, "host": null, "candidates": []}),
+                json!({"step3": false, "host": null, "candidates": [], "partialHosts": []}),
             ));
         }
         codex::Step3State::Damaged => {
@@ -436,6 +436,7 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
                 "step3": true,
                 "host": found.host,
                 "candidates": found.candidates,
+                "partialHosts": found.partial_hosts,
             }),
         )),
         Err("step3_damaged") => error(
@@ -445,7 +446,7 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
         ),
         Err("step3_off") => super::no_store(response(
             200,
-            json!({"step3": false, "host": null, "candidates": []}),
+            json!({"step3": false, "host": null, "candidates": [], "partialHosts": []}),
         )),
         Err("registry_unavailable") => error(
             500,
@@ -651,11 +652,9 @@ pub(super) async fn add_codex(
                     "rollback_record_damaged",
                     "disabled-rollback/manifest.json cannot be read safely on the dashboard computer.",
                 ),
-                Ok(Err(codex::Step3PinError::RollbackFailed(state))) => error(
-                    500,
-                    "rollback_failed",
-                    &pin_rollback_failed_message(name, state),
-                ),
+                Ok(Err(codex::Step3PinError::RollbackFailed(state))) => {
+                    super::rollback_failed(state.word(), &pin_rollback_failed_message(name, state))
+                }
                 Ok(Err(codex::Step3PinError::WriteFailed)) | Err(_) => {
                     error(500, "write_failed", "The change could not be saved safely.")
                 }
@@ -970,7 +969,7 @@ mod step3_http_tests {
         assert_eq!(cache.as_deref(), Some("no-store"));
         assert_eq!(
             body,
-            json!({"step3": false, "host": null, "candidates": []})
+            json!({"step3": false, "host": null, "candidates": [], "partialHosts": []})
         );
 
         let sw_path = root.join("logins-step3.json");

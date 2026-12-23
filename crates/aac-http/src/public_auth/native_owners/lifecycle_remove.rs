@@ -401,11 +401,7 @@ fn saved_error(reason: RemoveError, commit: bool) -> Reply {
         RemoveError::Missing | RemoveError::Stale => return Refusal::Stale.reply(),
         RemoveError::Failed => return Refusal::Failed.reply(),
         RemoveError::RollbackFailed(state) => {
-            return error(
-                500,
-                "rollback_failed",
-                remove_rollback_failed_message(state),
-            );
+            return super::rollback_failed(state.word(), remove_rollback_failed_message(state));
         }
         RemoveError::Running => return Refusal::Running.reply(),
         RemoveError::Active => (
@@ -872,5 +868,35 @@ mod tests {
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unknown)
                 .contains("could not be verified")
         );
+    }
+
+    #[tokio::test]
+    async fn remove_rollback_failed_replies_carry_the_reread_state() {
+        for (state, word) in [
+            (super::codex::RemoveRollbackState::Unpinned, "unpinned"),
+            (super::codex::RemoveRollbackState::Restored, "restored"),
+            (super::codex::RemoveRollbackState::Unknown, "unknown"),
+        ] {
+            let reply = super::saved_error(super::codex::RemoveError::RollbackFailed(state), true);
+            assert_eq!(reply.status().as_u16(), 500);
+            assert_eq!(
+                reply
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|value| value.to_str().ok()),
+                Some("no-store")
+            );
+            let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "rollback_failed");
+            assert_eq!(body["rollbackState"], word);
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+        }
     }
 }

@@ -1055,3 +1055,107 @@ fn codex_pin_repairs_pin_only_candidate_with_locked_name_even_when_row_is_listed
     );
     assert_eq!(server.last_toast().1, "team repaired");
 }
+
+#[test]
+fn codex_pin_candidates_keep_partial_hosts_for_empty_and_choose_steps() {
+    let id1 = "a".repeat(64);
+    let id2 = "b".repeat(64);
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/codex-candidates",
+        vec![
+            Answer::Ok(json!({
+                "step3": true,
+                "host": "ubuntu",
+                "candidates": [],
+                "partialHosts": ["Nas lab"]
+            })),
+            Answer::Ok(json!({
+                "step3": true,
+                "host": "ubuntu",
+                "candidates": [
+                    { "identity": id1, "email": "first@example.test", "plan": "pro", "host": "ubuntu", "hostLabel": "Ubuntu VM" },
+                    { "identity": id2, "email": "second@example.test", "plan": "plus", "host": "ubuntu", "hostLabel": "Ubuntu VM" }
+                ],
+                "partialHosts": ["Nas lab", "Lab (lab-b)"]
+            })),
+        ],
+    )]);
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("empty"));
+    assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!(["Nas lab"]));
+
+    act(&mut ctl, &mut server, "codex-pin-refresh", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("choose"));
+    assert_eq!(
+        ctl.state.flows["codex"]["partialHosts"],
+        json!(["Nas lab", "Lab (lab-b)"])
+    );
+}
+
+#[test]
+fn codex_pin_rollback_failed_copy_follows_the_servers_rollback_state() {
+    for (state, expected) in [
+        (
+            "unpinned",
+            "The change failed and the pin was rolled back, but codex-profiles.yaml could not be restored. Reload to check the Codex accounts.",
+        ),
+        (
+            "stillPinned",
+            "The change failed and the account remains pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts.",
+        ),
+        (
+            "restored",
+            "The change failed and the account stayed pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts.",
+        ),
+        (
+            "unknown",
+            "The change failed and logins-step3.json could not be checked afterwards. Reload to check the Codex accounts.",
+        ),
+        (
+            "",
+            "The profile list could not be restored after the change failed. Reload to check the Codex accounts.",
+        ),
+    ] {
+        let mut payload = json!({ "code": "rollback_failed" });
+        if !state.is_empty() {
+            payload["rollbackState"] = json!(state);
+        }
+        let mut server = Server::new(vec![
+            (
+                "GET /api/accounts/codex-candidates",
+                vec![Answer::Ok(json!({
+                    "step3": true,
+                    "host": "ubuntu",
+                    "candidates": [{
+                        "identity": "a".repeat(64),
+                        "email": "fresh@example.test",
+                        "plan": "pro",
+                        "host": "ubuntu",
+                        "hostLabel": "Ubuntu VM"
+                    }]
+                }))],
+            ),
+            (
+                "POST /api/accounts/add",
+                vec![Answer::Refused {
+                    status: 500,
+                    payload,
+                }],
+            ),
+        ]);
+        let mut dash = dashboard(json!([]), json!({}));
+        dash["loginsStep3"] = json!(true);
+        let mut ctl = controller(dash);
+
+        act(&mut ctl, &mut server, "add", "codex");
+        assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+        act(&mut ctl, &mut server, "flow-submit", "codex\nfresh\n");
+        let error = &ctl.state.flows["codex"]["error"];
+        assert_eq!(error["title"], json!("Saved partially"), "state={state}");
+        assert_eq!(error["body"], json!(expected), "state={state}");
+    }
+}

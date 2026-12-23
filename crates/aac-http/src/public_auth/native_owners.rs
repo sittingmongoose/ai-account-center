@@ -356,6 +356,21 @@ impl PublicSampling {
     }
 }
 
+async fn companion_blocking<T: Send + 'static>(
+    codex: impl FnOnce() -> (lifecycle_codex::Step3State, Option<usize>) + Send + 'static,
+    other: impl FnOnce() -> T + Send + 'static,
+) -> (
+    (lifecycle_codex::Step3State, Option<usize>),
+    Result<T, tokio::task::JoinError>,
+) {
+    let codex_task = tokio::task::spawn_blocking(codex);
+    let other_task = tokio::task::spawn_blocking(other);
+    let codex_facts = codex_task
+        .await
+        .unwrap_or((lifecycle_codex::Step3State::Damaged, None));
+    (codex_facts, other_task.await)
+}
+
 fn lifecycle_facts() -> crate::account_usage::dashboard::Lifecycle {
     use ProviderId::{Antigravity, Claude, Codex, Muse};
     let claude = std::env::var("CCS_CLAUDE_HOST_LIFECYCLE").as_deref() == Ok("on");
@@ -715,17 +730,15 @@ impl NativeOwners {
         refresh: bool,
     ) -> CompanionInputs {
         if let Some(usage) = &self.usage {
-            let usage_bg = usage.clone();
-            let (codex_step3, codex_registered_count, antigravity) =
-                tokio::task::spawn_blocking(move || {
-                    let (step3, count) = usage_bg.codex_step3_facts();
-                    let antigravity = usage_bg.antigravity_accounts(refresh);
-                    (step3, count, antigravity)
-                })
-                .await
-                .unwrap_or((lifecycle_codex::Step3State::Damaged, None, None));
-            facts.lifecycle = usage.lifecycle(codex_step3, codex_registered_count);
-            facts.antigravity = antigravity;
+            let codex_usage = usage.clone();
+            let other_usage = usage.clone();
+            let (codex_facts, antigravity) = companion_blocking(
+                move || codex_usage.codex_step3_facts(),
+                move || other_usage.antigravity_accounts(refresh),
+            )
+            .await;
+            facts.lifecycle = usage.lifecycle(codex_facts.0, codex_facts.1);
+            facts.antigravity = antigravity.unwrap_or(None);
         }
         facts
     }
@@ -991,24 +1004,33 @@ impl Usage {
         sampling: Arc<PublicSampling>,
         refresh: bool,
     ) -> CompanionInputs {
-        let usage = self.clone();
+        let codex_usage = self.clone();
+        let other_usage = self.clone();
         let server = sampling.server.clone();
         let fallback_server = server.clone();
-        tokio::task::spawn_blocking(move || {
-            let (step3, count) = usage.codex_step3_facts();
-            CompanionInputs {
-                lifecycle: usage.lifecycle(step3, count),
+        let (codex_facts, other) = companion_blocking(
+            move || codex_usage.codex_step3_facts(),
+            move || {
+                let signins = sampling.signins.read().map(|report| report.to_json());
+                let antigravity = other_usage.antigravity_accounts(refresh);
+                (server, signins, antigravity)
+            },
+        )
+        .await;
+        let lifecycle = self.lifecycle(codex_facts.0, codex_facts.1);
+        match other {
+            Ok((server, signins, antigravity)) => CompanionInputs {
+                lifecycle,
                 server: Some(server),
-                signins: sampling.signins.read().map(|report| report.to_json()),
-                antigravity: usage.antigravity_accounts(refresh),
-            }
-        })
-        .await
-        .unwrap_or_else(|_| CompanionInputs {
-            lifecycle: self.lifecycle(lifecycle_codex::Step3State::Damaged, None),
-            server: Some(fallback_server),
-            ..Default::default()
-        })
+                signins,
+                antigravity,
+            },
+            Err(_) => CompanionInputs {
+                lifecycle,
+                server: Some(fallback_server),
+                ..Default::default()
+            },
+        }
     }
 
     fn publish(&self) {
@@ -1234,6 +1256,13 @@ pub(super) fn no_store(mut reply: Reply) -> Reply {
     reply
 }
 
+pub(super) fn rollback_failed(state: &str, message: &str) -> Reply {
+    no_store(super::response(
+        500,
+        json!({"error": message, "code": "rollback_failed", "rollbackState": state}),
+    ))
+}
+
 pub(super) fn collection_unavailable() -> Reply {
     super::error(
         503,
@@ -1248,4 +1277,193 @@ fn unavailable() -> Reply {
 
 pub(super) fn is_recheck(request: &Request) -> bool {
     recheck::route(request.method(), request.uri().path().trim_end_matches('/')).is_some()
+}
+
+#[cfg(test)]
+mod companion_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use aac_files::codex_registry::{self, Field, Registry};
+    use aac_files::login_rollback::{CodexPin, Switch};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn set_mode(path: &Path, mode: u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = (path, mode);
+    }
+
+    fn write_private(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+            set_mode(parent, 0o700);
+        }
+        std::fs::write(path, bytes).unwrap();
+        set_mode(path, 0o600);
+    }
+
+    fn active_step3_root() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("ccs");
+        std::fs::create_dir_all(&root).unwrap();
+        set_mode(&root, 0o700);
+        let switch = Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(BTreeMap::from([(
+                "work".into(),
+                CodexPin {
+                    identity: "a".repeat(64),
+                    email: "work@example.test".into(),
+                },
+            )])),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        write_private(
+            &root.join("logins-step3.json"),
+            &serde_json::to_vec_pretty(&switch).unwrap(),
+        );
+        let mut registry = Registry::empty();
+        registry
+            .create(
+                "work",
+                "2026-11-01T00:00:00Z",
+                vec![("email".into(), Field::Str("work@example.test".into()))],
+            )
+            .unwrap();
+        write_private(
+            &root.join("codex-profiles.yaml"),
+            codex_registry::emit(&registry).unwrap().as_bytes(),
+        );
+        (dir, root)
+    }
+
+    fn panicking_antigravity(root: &Path) -> Arc<crate::antigravity_host::Host> {
+        let identity = json!({
+            "email": "alpha@example.test",
+            "subject": "sub-alpha",
+            "verifiedAt": "2026-10-01T16:40:00.000Z",
+            "source": "provider-userinfo"
+        });
+        let identity_key = crate::antigravity_runtime::LiveIdentity::from_value(&identity)
+            .unwrap()
+            .identity_key();
+        let registry = json!({
+            "version": 1,
+            "revision": 1,
+            "profiles": [{
+                "id": "alpha",
+                "email": "alpha@example.test",
+                "identityKey": identity_key,
+                "credential": {
+                    "fingerprint": "b".repeat(64),
+                    "format": "antigravity-consumer-json",
+                    "identity": identity,
+                    "savedAt": "2026-10-01T16:40:00.000Z"
+                }
+            }],
+            "active": null,
+            "transaction": null
+        });
+        write_private(
+            &root.join("antigravity-profiles/registry-000000000001.json"),
+            registry.to_string().as_bytes(),
+        );
+        let host = Arc::new(crate::antigravity_host::Host::native(root, root));
+        host.panic_on_reads_for_test();
+        host
+    }
+
+    fn test_usage(root: &Path) -> Arc<Usage> {
+        let rows = aac_files::registry::rows().unwrap();
+        let owners = aac_files::registry::Owners::defaults(rows);
+        let agents = Arc::new(crate::agent_transport::Agents::with_default(
+            root.to_path_buf(),
+            true,
+        ));
+        let producer = Arc::new(
+            Producer::shared(
+                root.to_path_buf(),
+                owners.clone(),
+                agents.clone(),
+                Arc::default(),
+                Arc::default(),
+            )
+            .with_home(None),
+        );
+        Arc::new(Usage {
+            root: root.to_path_buf(),
+            producer,
+            cache: AccountUsageCache::default(),
+            publication: Publication::Public(HubCache::default()),
+            events: DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            jobs: None,
+            recheck_limit: Mutex::default(),
+            antigravity: Some(panicking_antigravity(root)),
+            owners,
+            agents,
+            signin_cache: Mutex::default(),
+            signin_rows: Mutex::default(),
+        })
+    }
+
+    fn sampling(root: &Path) -> Arc<PublicSampling> {
+        Arc::new(PublicSampling {
+            signins: ClaudeSignInRenewalReader::new(root.to_path_buf(), Default::default()),
+            server: json!({"version": "fixture"}),
+            status: std::sync::Weak::new(),
+            #[cfg(unix)]
+            store: false,
+            #[cfg(unix)]
+            share_without_store: None,
+            #[cfg(windows)]
+            share: crate::usage_snapshot::UsageSnapshot::new(root.to_path_buf(), None),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_panicking_antigravity_read_leaves_collected_codex_step3_lifecycle_unchanged() {
+        let (_dir, root) = active_step3_root();
+        let usage = test_usage(&root);
+        let facts = usage
+            .clone()
+            .collect_companions(sampling(&root), false)
+            .await;
+        assert!(facts.lifecycle.codex_step3);
+        assert_eq!(facts.lifecycle.codex_step3_registered_count, Some(1));
+        assert!(!facts.lifecycle.blocked.contains_key("codex"));
+        assert!(facts.antigravity.is_none());
+        assert!(facts.signins.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_panicking_antigravity_read_leaves_private_codex_step3_lifecycle_unchanged() {
+        let (_dir, root) = active_step3_root();
+        let usage = test_usage(&root);
+        let native = NativeOwners {
+            agents: usage.agents.clone(),
+            owners: usage.owners.clone(),
+            queues: Arc::new(crate::lifecycle_queue::LifecycleQueues::new(root.clone())),
+            lifecycle_jobs: None,
+            trash: None,
+            events: usage.events.clone(),
+            usage: Some(usage),
+            login_event_sink: None,
+            writes: true,
+            limits: Limits::new(),
+        };
+        let facts = native
+            .private_companions(CompanionInputs::default(), false)
+            .await;
+        assert!(facts.lifecycle.codex_step3);
+        assert_eq!(facts.lifecycle.codex_step3_registered_count, Some(1));
+        assert!(!facts.lifecycle.blocked.contains_key("codex"));
+        assert!(facts.antigravity.is_none());
+    }
 }
