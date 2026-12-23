@@ -327,6 +327,11 @@ export const tests = {
 		await t.equal('the page\'s first read asks for no scene numbers', reads[0], 'page');
 		await sceneNumbersKept(t);
 		await t.equal('one read brought them', reads.filter((read) => read === 'scene').length, 1);
+		reads.length = 0;
+		await openAnalytics(t);
+		await composedForItsBoxes(t);
+		await t.page.waitForTimeout(6500);
+		await t.equal('a second visit reads for the page alone', reads.filter((read) => read !== 'page').join(), '');
 		await t.page.click('.prov-btn');
 		await t.page.click('.pick-row:has-text("Codex")');
 		await t.until('Codex picked', () => document.querySelector('.prov-btn')?.textContent.includes('Codex'), null, { timeout: 15000, hard: true });

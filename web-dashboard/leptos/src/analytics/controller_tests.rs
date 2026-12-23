@@ -32,6 +32,7 @@ struct World {
     routes: RefCell<Vec<(String, Reply)>>,
     refusals: RefCell<Vec<String>>,
     hidden: Cell<bool>,
+    saves_data: Cell<bool>,
     applied_zone: RefCell<Option<String>>,
 }
 
@@ -92,6 +93,9 @@ impl Host for TestHost {
     }
     fn visible(&self) -> bool {
         !self.0.hidden.get()
+    }
+    fn saves_data(&self) -> bool {
+        self.0.saves_data.get()
     }
     fn reduced_motion(&self) -> bool {
         self.0.reduced.get()
@@ -1493,6 +1497,7 @@ fn a_scene_drawn_from_another_selection_says_which_one_it_is() {
         (false, "all", "Updating · data from 1m ago"),
     ] {
         let (w, c) = saved_scene_then_a_plain_answer();
+        w.saves_data.set(true);
         let on_page = |rows: &str| {
             let plain = answer("7d", w.now.get(), &[rows]);
             if page == "codex" {
@@ -1629,6 +1634,58 @@ fn a_failed_quiet_read_says_nothing() {
     );
     assert_eq!(w.last("analytics").unwrap()["rows"], json!(["codex:a"]));
     c.stop();
+}
+
+#[test]
+fn the_data_saver_stops_the_quiet_read_and_no_opening() {
+    let (w, c) = on_the_page();
+    w.saves_data.set(true);
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false]);
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.asked(), [false, true]);
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "tap")));
+    assert_eq!(w.drawn(), Some(json!(true)));
+    c.stop();
+}
+
+#[test]
+fn a_later_visit_reads_for_offline_only_what_it_does_not_keep() {
+    for (away, page, read_again) in [
+        (1_000.0, "all", false),
+        (SCENE_RECENT_MS / 2.0, "all", false),
+        (SCENE_RECENT_MS + 1_000.0, "all", true),
+        (1_000.0, "codex", true),
+    ] {
+        let (w, c) = on_the_page();
+        w.run(SCENE_QUIET_MS);
+        w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "first visit")));
+        c.stop();
+        let (later, c) = make();
+        later.now.set(w.now.get() + away);
+        *later.storage.borrow_mut() = w.storage.borrow().clone();
+        let plain = answer("7d", later.now.get(), &["later visit"]);
+        let plain = if page == "codex" {
+            for_codex(plain)
+        } else {
+            plain
+        };
+        later.route(VIEW, ok(plain));
+        c.show();
+        c.act("analytics-provider", page, None);
+        later.settle();
+        let page_reads = later.asked().len();
+        later.run(SCENE_QUIET_MS);
+        assert_eq!(
+            later.asked()[page_reads..],
+            [true][..usize::from(read_again)],
+            "{away} {page}"
+        );
+        later.run(SAVE_EVERY_MS);
+        assert_eq!(later.kept_scene(), "first visit", "{away} {page}");
+        c.stop();
+    }
 }
 
 #[test]

@@ -3,7 +3,7 @@ use crate::intl::Wall;
 use crate::session::words::{ANALYTICS_SAVED_KEY, SEEN_KEY};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
@@ -168,6 +168,7 @@ pub trait Host {
     fn cancel(&self, id: u64);
     fn spawn(&self, task: LocalFuture<()>);
     fn visible(&self) -> bool;
+    fn saves_data(&self) -> bool;
     fn reduced_motion(&self) -> bool;
     fn emit(&self, key: &str, json: &str);
     fn signed_out(&self, reason: &str);
@@ -212,6 +213,7 @@ impl Fail {
 struct Asked {
     result: Result<Value, Box<Fail>>,
     range: String,
+    selection: String,
     numbers: bool,
     composed_key: String,
     sizes: Value,
@@ -267,7 +269,7 @@ struct St {
     restored: bool,
     scene: Scene,
     set_aside: Option<(Value, bool)>,
-    scene_ranges: HashSet<String>,
+    scenes_kept: HashMap<String, (String, f64)>,
     read_error: Option<String>,
     read_error_range: String,
     range_read: bool,
@@ -337,7 +339,7 @@ impl Analytics {
                 restored: false,
                 scene: Scene::Closed,
                 set_aside: None,
-                scene_ranges: HashSet::new(),
+                scenes_kept: HashMap::new(),
                 read_error: None,
                 read_error_range: String::new(),
                 range_read: false,
@@ -739,13 +741,13 @@ impl Analytics {
     fn read_scene_when_quiet(&self) {
         self.clear("quiet");
         self.arm("quiet", SCENE_QUIET_MS, |me| {
-            let range = me.range_key();
-            let wanted = {
+            let quiet = {
                 let s = me.0.st.borrow();
-                let quiet = s.shown && s.out == Out::Nothing && !s.reading;
-                quiet && s.scene == Scene::Closed && !s.scene_ranges.contains(&range)
+                s.shown && s.out == Out::Nothing && !s.reading && s.scene == Scene::Closed
             };
-            if wanted && me.host().visible() && me.host().has_storage() {
+            let host = me.host();
+            let free = quiet && host.visible() && host.has_storage() && !host.saves_data();
+            if free && !me.keeps_a_recent_scene() {
                 me.spawn_refresh(
                     false,
                     "morph",
@@ -757,6 +759,30 @@ impl Analytics {
                 );
             }
         });
+    }
+
+    fn keeps_a_recent_scene(&self) -> bool {
+        let range = self.range_key();
+        let selection = self.0.st.borrow().page.prov.clone();
+        let recent = |at: f64| self.now() - at <= SCENE_RECENT_MS;
+        let known = self.0.st.borrow().scenes_kept.get(&range).cloned();
+        if known.is_some_and(|(kept, at)| kept == selection && recent(at)) {
+            return true;
+        }
+        let saved = self
+            .kept_answer(scene_copy)
+            .filter(|(copy, _)| draws_scene(copy) && selection_of(copy) == Some(selection.as_str()))
+            .and_then(|(copy, _)| finite(copy["facts"].get("asOf")))
+            .filter(|at| recent(*at));
+        if let Some(at) = saved {
+            self.remember_scene(range, selection, at);
+        }
+        saved.is_some()
+    }
+
+    fn remember_scene(&self, range: String, selection: String, at: f64) {
+        let mut s = self.0.st.borrow_mut();
+        s.scenes_kept.insert(range, (selection, at));
     }
 
     fn adopt(&self, answer: Value, composed_key: String, sizes: Value, mode: &str) {
@@ -849,8 +875,8 @@ impl Analytics {
             {
                 let mut s = self.0.st.borrow_mut();
                 s.last_saved = self.now();
-                s.scene_ranges
-                    .retain(|range| *range == preset || holds_scene(&record["views"][range]));
+                s.scenes_kept
+                    .retain(|range, _| *range == preset || holds_scene(&record["views"][range]));
                 return true;
             }
             false
@@ -1046,7 +1072,7 @@ impl Analytics {
 
     async fn ask(&self, turn: u64, force: bool, quiet: bool, numbers: bool) -> Asked {
         let range = self.range_key();
-        let (composed_key, sizes) = {
+        let (composed_key, sizes, selection) = {
             let mut s = self.0.st.borrow_mut();
             s.out = if numbers { Out::Numbers } else { Out::Page };
             s.range_read = (!quiet || s.range_read)
@@ -1056,6 +1082,7 @@ impl Analytics {
             (
                 composition_key(s.dashboard.as_ref(), &self.host().display_zone()),
                 s.page.sizes.json(),
+                s.page.prov.clone(),
             )
         };
         self.render_fresh();
@@ -1068,6 +1095,7 @@ impl Analytics {
         Asked {
             result,
             range,
+            selection,
             numbers,
             composed_key,
             sizes,
@@ -1113,6 +1141,7 @@ impl Analytics {
         let Asked {
             result,
             range,
+            selection,
             numbers,
             composed_key,
             sizes,
@@ -1122,7 +1151,7 @@ impl Analytics {
         match result {
             Ok(r) if valid_answer(&r) => {
                 if numbers || draws_scene(&r) {
-                    self.0.st.borrow_mut().scene_ranges.insert(range);
+                    self.remember_scene(range, selection, self.now());
                 }
                 self.adopt(r, composed_key, sizes, mode);
                 if !opts.numbers {
