@@ -499,16 +499,17 @@ if os.fork() == 0:
 
         fn run(&self, deadline: Option<Instant>) {
             let result = capabilities_at(self.folder.path().as_os_str(), deadline, |_| {}, || self.clock.now());
-            self.clock.assert_returned_at_the_deadline("the ssh probe");
-            assert_eq!(result.unwrap_err(), "ssh-unavailable");
+            self.clock.assert_deadline_kept("the ssh probe");
             assert!(
                 !self.folder.path().join("read-on").exists(),
                 "the ssh probe read stderr to its end after its deadline"
             );
+            self.clock.assert_returned_at_the_deadline("the ssh probe");
+            assert_eq!(result.unwrap_err(), "ssh-unavailable");
         }
     }
 
-    const STALLS: &str = r#"os.execv("/bin/sleep", ["sleep", "60"])"#;
+    const STALLS: &str = r#"os.close(2); os.execv("/bin/sleep", ["sleep", "60"])"#;
     const EXITS: &str = "os._exit(1)";
 
     fn reaped(pid: i32) -> bool {
@@ -539,7 +540,16 @@ if os.fork() == 0:
 
     #[test]
     fn a_deadline_that_has_passed_never_starts_ssh() {
-        let started_after = |call: &dyn Fn(&OsStr, Option<Instant>)| {
+        type Call = fn(&OsStr, Option<Instant>) -> bool;
+        let calls: [(&str, Call); 2] = [
+            ("capabilities", |path, deadline| {
+                capabilities(path, deadline, |_| {}).is_err()
+            }),
+            ("verify_launch", |path, deadline| {
+                verify_launch(path, &[], deadline, |_| {}).is_err()
+            }),
+        ];
+        for (name, refuses) in calls {
             let folder = tempfile::tempdir().unwrap();
             let started = folder.path().join("started");
             aac_test_support::write_executable(
@@ -548,20 +558,11 @@ if os.fork() == 0:
                 0o755,
             )
             .unwrap();
-            call(folder.path().as_os_str(), Some(Instant::now()));
-            started.exists()
-        };
-        assert!(
-            !started_after(&|path, deadline| {
-                assert_eq!(capabilities(path, deadline, |_| {}), Err("ssh-unavailable"));
-            }),
-            "capabilities ignored a deadline that had passed"
-        );
-        assert!(
-            !started_after(&|path, deadline| {
-                assert_eq!(verify_launch(path, &[], deadline, |_| {}), Err("ssh-unavailable"));
-            }),
-            "verify_launch ignored a deadline that had passed"
-        );
+            let refused = refuses(folder.path().as_os_str(), Some(Instant::now()));
+            assert!(
+                refused && !started.exists(),
+                "{name} ignored a deadline that had passed"
+            );
+        }
     }
 }
