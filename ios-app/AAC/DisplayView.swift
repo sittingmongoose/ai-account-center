@@ -8,6 +8,10 @@ final class DashboardSurface: UIView {
     let browser: WKWebView
     let display = DisplayView()
     var sceneFillsTheGlass: ((Bool) -> Void)?
+    private var cover = SceneCover.dashboard
+    private static let painted = """
+        await new Promise(shown => requestAnimationFrame(() => requestAnimationFrame(shown)));
+        """
 
     init(browser: WKWebView) {
         self.browser = browser
@@ -16,14 +20,24 @@ final class DashboardSurface: UIView {
         browser.backgroundColor = .clear
         browser.scrollView.backgroundColor = .clear
         display.isUserInteractionEnabled = false
+        display.isHidden = true
         addSubview(display)
         addSubview(browser)
         display.covers = { [weak self] in self?.arrange($0) }
     }
 
-    private func arrange(_ cover: SceneCover) {
+    private func arrange(_ next: SceneCover) {
+        cover = next
         bringSubviewToFront(cover.isInFront ? display : browser)
         sceneFillsTheGlass?(cover.fillsTheGlass)
+        if cover.fillsTheGlass { display.isHidden = false } else { clearTheGlassOnceThePageIsPainted() }
+    }
+
+    private func clearTheGlassOnceThePageIsPainted() {
+        browser.callAsyncJavaScript(Self.painted, in: nil, in: .defaultClient) { [weak self] _ in
+            guard let self, !self.cover.fillsTheGlass else { return }
+            self.display.leaveTheGlass()
+        }
     }
 
     required init?(coder: NSCoder) { nil }
@@ -107,6 +121,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         surface.frame = bounds
         surface.contentsScale = scale
         if size != pixels {
+            turnWithTheGlass(surface)
             invalidatePresentation()
             size = pixels
             surface.drawableSize = pixels
@@ -116,6 +131,14 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         }
         CATransaction.commit()
         refresh()
+    }
+
+    private func turnWithTheGlass(_ picture: CALayer) {
+        for key in layer.animationKeys() ?? [] where key.hasPrefix("bounds.size") {
+            guard let turn = layer.animation(forKey: key)?.copy() as? CAAnimation else { continue }
+            turn.delegate = nil
+            picture.add(turn, forKey: key)
+        }
     }
 
     func setActive(_ value: Bool) {
@@ -156,6 +179,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         if command.action == .open {
             guard supported, command.id > latest else { return }
             stop()
+            dropPicture()
             ticket = command.id
             latest = ticket
             open()
@@ -234,6 +258,18 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         latest = 0
     }
 
+    func leaveTheGlass() {
+        isHidden = true
+        surface?.wantsExtendedDynamicRangeContent = false
+        if engine == nil { dropPicture() }
+    }
+
+    private func dropPicture() {
+        surface?.removeFromSuperlayer()
+        surface = nil
+        backgroundColor = .clear
+    }
+
     private func send(_ fields: [String: Any]) {
         guard ticket > 0 else { return }
         var detail = fields
@@ -245,6 +281,8 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         let engine = DisplayEngine()
         self.engine = engine
         let layer = DisplaySurface.composedByTheSystem(on: device)
+        layer.anchorPoint = .zero
+        layer.contentsGravity = .resizeAspectFill
         self.layer.addSublayer(layer)
         surface = layer
         setNeedsLayout()
@@ -287,9 +325,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         link?.invalidate()
         link = nil
         engine = nil
-        surface?.removeFromSuperlayer()
-        surface = nil
-        backgroundColor = .clear
+        if isHidden { dropPicture() }
         cover = .dashboard
         scene = nil
         plan = nil
@@ -338,13 +374,11 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
         idle?.cancel()
         idle = nil
         link?.isPaused = true
-        isHidden = true
         updates.reset = true
         updates.recenter = true
         updates.poses = DisplayPoses()
         sample = DisplayMetrics()
         soundClock = LandscapeAudioClock()
-        surface?.wantsExtendedDynamicRangeContent = false
     }
 
     private func fail(_ renderer: DisplayEngine) {
@@ -511,7 +545,6 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private func report(_ report: LandscapeReport, plan: DisplayPlan) {
         if let id = report.pointID, let point = report.contact { send(["point": point, "id": id]) }
         guard let result = report.result else { return }
-        isHidden = false
         let running = presentation.needsFrame(changing: report.changing, live: plan.live,
                                                tracking: plan.tracking, pending: pending, refining: result.refining)
         let started = !wasVisible
@@ -553,6 +586,7 @@ final class DisplayView: UIView {
     var covers: ((SceneCover) -> Void)?
     func receive(_ message: LandscapeMessage) {}
     func shutdown() {}
+    func leaveTheGlass() { isHidden = true }
     func setActive(_ value: Bool) {}
     func recenter() {}
     @discardableResult
