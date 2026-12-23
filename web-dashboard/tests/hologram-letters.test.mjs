@@ -33,14 +33,14 @@ const totals = lantern('info-kpis', 'Usage totals', [['Total tokens', '14.82B'],
 const sessions = lantern('info-recent', 'Recent sessions', [1, 2, 3, 4, 5].map(n => [`Codex · account-center-${n}${n}`, `Dec 2${n} · 8.41M · $11.83`]));
 const table = name => JSON.parse(readFileSync(new URL(`../../config/tables/${name}.json`, import.meta.url), 'utf8'));
 const services = Object.entries(table('providers').providers), antigravity = new Map(table('antigravity-columns').columns.map(({ key, label }) => [key, label]));
-const resetsOf = accounts => {
+const resetsOf = (accounts, kept) => {
   const groups = services.map(([provider, { label, longLabel }]) => ({ provider, label: longLabel, rows: accounts.filter(account => account.provider.toLowerCase() === label.toLowerCase()) }));
   const lines = groups.flatMap(({ provider, rows }) => rows.flatMap(({ owner, meters }) => meters.map(({ key, label, used }) => ({
     kind: 'line', time: '12:40 AM', provider, who: owner, what: (antigravity.get('cli-' + key) ?? label) + ' limit resets', now: [{ text: `now ${used}% used` }], tip: 'Dec 26, 12:40 AM · in 2d 19h',
   }))));
-  return catalogue('analytics', { version: 7, usage: {}, quota: { groups }, agenda: { a: [{ kind: 'day', day: 'Sat, Dec 26', hint: 'in 3 days' }, ...lines] } }).find(({ id }) => id === 'info-agenda');
+  return catalogue('analytics', { version: 7, usage: {}, quota: { groups }, agenda: { a: [{ kind: 'day', day: 'Sat, Dec 26', hint: 'in 3 days' }, ...lines] } }, kept).find(({ id }) => id === 'info-agenda');
 };
-const resets = resetsOf(crowd), secondLongest = resets.items.findIndex(({ label }) => label.includes(antigravity.get('cli-3p-5h')));
+const resets = resetsOf(crowd), keptResets = resetsOf(crowd, true), secondLongest = resets.items.findIndex(({ label }) => label.includes(antigravity.get('cli-3p-5h')));
 const bothWeekly = { key: '', label: antigravity.get('cli-gemini-weekly') + ' and ' + antigravity.get('gemini-weekly'), used: 37 };
 const oneEach = [...new Map([...crowd].reverse().map(account => [account.provider, account])).values()].filter(({ meters }) => meters.length);
 const longest = resetsOf(['Claude', 'Codex', 'Antigravity', 'Cursor', 'Muse Code'].map(provider => oneEach.find(account => account.provider === provider))
@@ -76,7 +76,7 @@ const hours = heatView => ({ ...exhibit('heat'), heatView, items: exhibit('heat'
 const worlds = {
   'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1], [skyline(twins[0]), 0]],
   farm: [...nearby, [twins[0], 0], [twins[0], 5]],
-  'row of lanterns': [totals, sessions, [resets, secondLongest], [resets, secondLongest + 5], [resets, resets.items.length - 1], [longest, 0], [longest, 2], pair, ...coverage, [twins[1], 0], [twins[1], 5]],
+  'row of lanterns': [totals, sessions, [resets, secondLongest], [resets, secondLongest + 5], [resets, resets.items.length - 1], [keptResets, secondLongest], [longest, 0], [longest, 2], pair, ...coverage, [twins[1], 0], [twins[1], 5]],
   volcano: [[shares, 0], [longShares, 0], [longShares, 1], [longestShares, 0], [cacheRing, 0]],
   Alps: [[trend, 0], [trend, 11], [trend, 22]],
   'lighthouse dial': [[hours('dial'), 0], [hours('dial'), 80]],

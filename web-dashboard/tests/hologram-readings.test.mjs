@@ -276,7 +276,7 @@ const told = ({ ui, chart, current }, ids) => ids.map(id => {
   return [readingText(item.text, item), ui.state.textContent, name.children.at(-1)?.textContent ?? '', ui.spokenReading.textContent.split(', ').at(-1)];
 });
 
-test('offline, every kept reading says Cached on its sign, on the card, in the list and aloud, and stays what else it is', t => {
+test('offline and while a kept answer is renewed, every reading says Cached on its sign, on the card, in the list and aloud, and stays what else it is', t => {
   const stage = panel(t), { chart, update, current } = stage;
   const quota = meterChart(initial), ids = quota.items.slice(0, 5).map(item => item.id);
   quota.max = 123;
@@ -293,7 +293,7 @@ test('offline, every kept reading says Cached on its sign, on the card, in the l
     online[3], online[4],
   ];
   const reading = { updating: true, note: 'Updating · 2 of 5 tools' }, failed = { stale: true, failed: true, note: "Couldn't update · data from 1m ago" };
-  for (const [fresh, words] of [[asking.analytics, online], [offline.analytics, saved], [asking.analytics, saved], [reading, online], [failed, saved], [{}, online]]) {
+  for (const [fresh, words] of [[reading, online], [asking.analytics, saved], [reading, online], [offline.analytics, saved], [asking.analytics, saved], [failed, saved], [{}, online]]) {
     chart.health(JSON.stringify(fresh), '{}', '{}');
     assert.deepEqual(told(stage, ids), words, fresh.note ?? 'online');
   }

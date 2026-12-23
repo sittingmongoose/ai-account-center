@@ -67,9 +67,9 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
   }
 
   function outdated() {
-    const { statusLead: lead, stale, updating } = fresh;
-    if (analytics ? stale && updating : lead === 'Refreshing') return kept;
-    return Boolean(analytics ? stale : lead === 'Offline');
+    const { statusLead: lead, stale } = fresh;
+    if (analytics) return Boolean(stale);
+    return lead === 'Refreshing' ? kept : lead === 'Offline';
   }
 
   function filters() {

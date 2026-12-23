@@ -129,7 +129,7 @@ function home(view, kept) {
   return exhibits;
 }
 
-function agendaItems(agenda, groups) {
+function agendaItems(agenda, groups, state) {
   const services = new Map(groups.map(group => [group.provider, group.label]));
   const items = [];
   let day;
@@ -140,7 +140,7 @@ function agendaItems(agenda, groups) {
       const { who: owner, what: series } = row, provider = services.get(row.provider);
       items.push({
         ...card([row.provider, owner, series], detail(provider, owner, series), detail(day, row.time, row.rel),
-          detail(sentence(runs(row.now)), row.tip)),
+          detail(sentence(runs(row.now)), row.tip), state),
         owner, provider, series,
       });
     }
@@ -197,7 +197,7 @@ function usageDetails(exhibits, usage, recentKeys) {
     add(exhibits, 'info-included', included.label || 'Included usage',
       list(included.rows).flatMap(row => list(row.cells).map((cell, i) => card(
         [row.tool, cell.id], detail(row.tool, included.hosts?.[i] || cell.id),
-        cell.text, cell.tip, ['cached', 'unavailable'].includes(cell.tone) ? cell.tone : undefined,
+        cell.text, cell.tip, ['cached', 'unavailable'].includes(cell.tone) ? cell.tone : cached,
       ))), detail(included.line, included.foot));
   }
   add(exhibits, 'info-models', 'Model details', list(cbm.rows).map(r => card(
@@ -271,7 +271,7 @@ function analytics(view, kept) {
     };
   }));
   add(exhibits, 'info-quota', 'Quota and next reset', quota, view.quota?.sub);
-  add(exhibits, 'info-agenda', 'Upcoming resets and expiries', agendaItems(view.agenda, groups));
+  add(exhibits, 'info-agenda', 'Upcoming resets and expiries', agendaItems(view.agenda, groups, kept && 'cached'));
   const decks = [];
   fallback(decks, usage);
   exhibits.push(...decks.filter(e => !numeric.has(e.id.slice(5))));
