@@ -599,6 +599,42 @@ async fn a_remote_descendant_holding_an_output_pipe_stays_bound_to_the_deadline(
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+async fn a_watchdog_that_wakes_after_the_deadline_still_stops_the_remote_command() {
+    let fixture = Fixture::new();
+    fixture.scenario(json!({"mode": "execute"}));
+    let pids = fixture.root.path().join("pids");
+    let argv = [
+        "python3".into(),
+        "-c".into(),
+        "from pathlib import Path; import os, signal, sys, time; os.kill(os.getppid(), signal.SIGSTOP); Path(sys.argv[1]).write_text(f'{os.getppid()} {os.getpid()}'); time.sleep(30)".into(),
+        pids.as_os_str().into(),
+    ];
+    let options = CallOptions::new(Duration::from_secs(3), 1024);
+    let result = fixture.computer.execute(&argv, &[], &options).await;
+    assert!(matches!(result, Err(error) if error.cause == Cause::Timeout));
+    let pids = std::fs::read_to_string(pids).unwrap();
+    let (watchdog, command) = pids.split_once(' ').unwrap();
+    let command = Path::new("/proc").join(command);
+    assert!(
+        command.exists(),
+        "the stopped watchdog cannot have ended the remote command yet"
+    );
+    let woken = std::process::Command::new("kill")
+        .args(["-CONT", watchdog])
+        .status()
+        .unwrap();
+    assert!(woken.success(), "the watchdog died with the local ssh");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while command.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the woken watchdog must stop the remote command");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
 async fn denying_remote_process_group_setup_cannot_kill_an_unrelated_sibling() {
     let fixture = Fixture::new();
     let relay = r#"
