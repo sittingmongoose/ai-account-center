@@ -46,7 +46,14 @@ are retired.
 
 [Push CI](../.github/workflows/push-ci.yml) validates current product source and
 pinned Leptos inputs on every push to `main`, on trusted pull requests and on
-demand through `workflow_dispatch` for any branch. To check a branch before
+demand through `workflow_dispatch` for any branch. GitHub mails the account that
+started a run when it ends red, so experiments go through
+[scripts/github/gh-test](../scripts/github/gh-test): its run is green whenever the
+experiment was carried out, and the outcome is in the `RESULT` lines it prints and
+in its exit code (0 passed, 1 failed, 2 not carried out). Before a head is checked
+for landing, `scripts/github/gh-test fu-<name> --push-ci --logs <folder>` rehearses
+every Push CI job except the gate on that exact head, and every job must be
+`PASSED`. The rehearsal writes no status and does not replace the check. To check a branch before
 landing, push it as `ci/<name>`: the [CI request workflow](../.github/workflows/ci-request.yml)
 runs on `ci/**` pushes and dispatches Push CI and docs parity on that same ref
 with the workflow token, so the pre-land checks are triggered by the bot rather
@@ -76,9 +83,14 @@ A re-check is never `gh run rerun`, because a rerun makes the person rerunning t
 triggering actor. Keep the ref until both dispatched runs finish, and delete a
 `ci/` branch only after both runs finish.
 Trusted-PR checks and read-only token restrictions remain;
-build/unit jobs use GitHub-hosted Ubuntu runners, the Windows job uses
-`windows-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
+build/unit jobs use GitHub-hosted Ubuntu runners, the Windows jobs use
+`windows-latest`, the sign-in tests also run on `macos-latest`, and the Mac packaging lane uses a GitHub-hosted macOS image;
 no workflow needs a self-hosted machine.
+The Mac sign-in job runs before `main` only: in the rehearsal and in the dispatched
+Push CI, whose CI Gate writes no status unless that job succeeded. It is skipped on
+the push to `main` and on pull requests, so a shortage of GitHub's Macs cannot turn
+`main` red. If the dispatched run finds no Mac, push the same SHA to a fresh
+`ci/<name>` ref (within the bound above).
 Linux runs source/unit checks,
 while dashboard browser verification is scoped to Mac and Windows.
 Cache inputs are root `bun.lock`, the root and Leptos `Cargo.lock` files and the pinned toolchain.
@@ -115,7 +127,7 @@ pin and an older pinned Windows agent through the real transport client.
 
 ```sh
 cargo test --locked -p aac-xtask --test build_parity
-cargo test --locked -j2 -p aac-http --test app_updates fixture_transport_and_service_api
+cargo test --locked -j2 -p aac-http --test it app_updates::fixture_transport_and_service_api
 ```
 
 Keep the admission guard in place for every installer request.

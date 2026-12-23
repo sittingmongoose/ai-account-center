@@ -1306,7 +1306,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         );
         let fp_map = pass1["kinds"][*kind]["fingerprints"].as_object().expect("fps");
         let fp = if *kind == "claude" {
-            let key = aac_usage::util::filekey("claude", path);
+            let key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(path));
             &fp_map[&key]
         } else {
             fp_map.values().next().expect("fp")
@@ -1318,7 +1318,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
             prefix.len()
         );
     }
-    let line1_key = aac_usage::util::filekey("claude", &line1_path);
+    let line1_key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&line1_path));
     assert_eq!(
         pass1["kinds"]["claude"]["fingerprints"][&line1_key]["msgThrough"].as_u64(),
         Some(0),
@@ -1364,7 +1364,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         assert_eq!(events, 2, "{kind}: hour rows must count both turns");
         let fp_map = pass2["kinds"][*kind]["fingerprints"].as_object().expect("p2 fps");
         let fp = if *kind == "claude" {
-            let key = aac_usage::util::filekey("claude", path);
+            let key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(path));
             &fp_map[&key]
         } else {
             fp_map.values().next().expect("p2 fp")
@@ -2502,7 +2502,10 @@ fn plain_codex_bound_log_still_detects_same_size_in_place_rewrite() {
         assert_eq!(pass2["messages"], json!([]));
         assert_eq!(p2_hashed, 0);
 
-        let mtime = fs::metadata(&path).expect("meta").modified().expect("mtime");
+        let meta = fs::metadata(&path).expect("meta");
+        let mtime = meta.modified().expect("mtime");
+        let (_, before_stamp) =
+            aac_usage::fsx::identity_and_change_stamp(&path, &meta).expect("change stamp before rewrite");
         let fp = aac_usage::util::fingerprint(&path).expect("fp");
         fs::write(&path, &rewritten_body).expect("in-place rewrite");
         fs::OpenOptions::new()
@@ -2512,6 +2515,13 @@ fn plain_codex_bound_log_still_detects_same_size_in_place_rewrite() {
             .set_modified(mtime)
             .expect("restore mtime");
         assert_eq!(aac_usage::util::fingerprint(&path).expect("fp2"), fp);
+        let after_meta = fs::metadata(&path).expect("meta after rewrite");
+        let (_, after_stamp) =
+            aac_usage::fsx::identity_and_change_stamp(&path, &after_meta).expect("change stamp after rewrite");
+        assert_ne!(
+            after_stamp, before_stamp,
+            "the file system's change stamp did not advance for the same-size rewrite"
+        );
         pin_fixture(&path);
 
         let pass3 = scan_codex_messages(home.path(), Some(&pass2));

@@ -277,23 +277,36 @@ async fn run(
     emit(&job, &events);
 
     macro_rules! finish {
+        (ended: $ended:expr, $state:expr, $code:expr) => {{
+            finish_session(
+                &mut job,
+                &mut process_handle,
+                $state,
+                $code,
+                Finish {
+                    stopped,
+                    exited: $ended,
+                },
+                &clock,
+                &events,
+            )
+            .await;
+            return;
+        }};
         ($state:expr, $code:expr) => {{
-            if let Some(handle) = process_handle.as_ref() {
-                handle.kill();
-            }
-            job.verification = None;
-            job.error = $code.map(|code: ErrorCode| {
-                json!({"code": code.word(), "message": code.message()})
-            });
-            job.state = $state;
-            job.updated_at = iso(clock());
-            emit(&job, &events);
-            let value = json!({"job": job.value(), "installPending": false});
-            let _ = events.send(if stopped {
-                SessionEvent::Stopped
-            } else {
-                SessionEvent::Result(value)
-            });
+            finish_session(
+                &mut job,
+                &mut process_handle,
+                $state,
+                $code,
+                Finish {
+                    stopped,
+                    exited: false,
+                },
+                &clock,
+                &events,
+            )
+            .await;
             return;
         }};
     }
@@ -372,16 +385,21 @@ async fn run(
                         }
                     }
                     ProcessEvent::Exit(code, failure) => {
+                        let ended = code.is_some() || failure.is_some();
                         if let Some(request) = external_stop.as_ref().and_then(|f| f()) {
                             stopped = request.0 == State::Cancelled;
-                            finish!(request.0, request.1);
+                            finish!(ended: ended, request.0, request.1);
+                        }
+                        let relay_had_started = spec.command.pty || job.state != State::Starting;
+                        if !ended && relay_had_started {
+                            finish!(ended: false, State::Failed, Some(ErrorCode::StillRunning));
                         }
                         if let Some(failure) = failure {
                             let code = match failure {
                                 SpawnFailure::Missing => ErrorCode::ToolMissing,
                                 SpawnFailure::Failed => ErrorCode::WriteFailed,
                             };
-                            finish!(State::Failed, Some(code));
+                            finish!(ended: true, State::Failed, Some(code));
                         }
                         if job.state == State::Starting {
                             if parser.end() == ParserState::Ready {
@@ -392,11 +410,11 @@ async fn run(
                                 } else {
                                     ErrorCode::UnexpectedOutput
                                 };
-                                finish!(State::Failed, Some(code));
+                                finish!(ended: true, State::Failed, Some(code));
                             }
                         }
                         if code != Some(0) {
-                            finish!(State::Failed, Some(ErrorCode::ProviderDenied));
+                            finish!(ended: true, State::Failed, Some(ErrorCode::ProviderDenied));
                         }
                         job.state = State::Verifying;
                         job.updated_at = iso(clock());
@@ -409,6 +427,47 @@ async fn run(
             }
         }
     }
+}
+
+#[derive(Clone, Copy)]
+struct Finish {
+    stopped: bool,
+    exited: bool,
+}
+
+async fn finish_session(
+    job: &mut Job,
+    process_handle: &mut Option<Handle>,
+    mut state: State,
+    mut code: Option<ErrorCode>,
+    finish: Finish,
+    clock: &Clock,
+    events: &mpsc::UnboundedSender<SessionEvent>,
+) {
+    let Finish {
+        mut stopped,
+        exited,
+    } = finish;
+    if !exited
+        && let Some(handle) = process_handle.as_mut()
+        && !handle.stop().await
+        && state == State::Cancelled
+    {
+        state = State::Failed;
+        code = Some(ErrorCode::StillRunning);
+        stopped = false;
+    }
+    job.verification = None;
+    job.error = code.map(|code: ErrorCode| json!({"code": code.word(), "message": code.message()}));
+    job.state = state;
+    job.updated_at = iso(clock());
+    let _ = events.send(SessionEvent::Job(job.value()));
+    let value = json!({"job": job.value(), "installPending": false});
+    let _ = events.send(if stopped {
+        SessionEvent::Stopped
+    } else {
+        SessionEvent::Result(value)
+    });
 }
 
 fn reached_verification(
@@ -448,8 +507,7 @@ pub fn restarted_placeholder(id: &str, now_ms: i64) -> Value {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
-    use crate::signin_session::process;
-    use crate::signin_session::process::CountingKiller;
+    use crate::signin_session::process::{self, Killer};
     use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
     const OUTPUT: &str = "Open this link\n   https://auth.openai.com/codex/device?state=PRIVATE\nEnter this code\n   ABCD-12345\n";
@@ -481,12 +539,31 @@ mod tests {
         kills: Arc<AtomicUsize>,
     }
 
-    fn fake_spawner() -> (Spawner, Arc<tokio::sync::Mutex<Fake>>) {
+    struct FakeKiller {
+        kills: Arc<AtomicUsize>,
+        tx: mpsc::UnboundedSender<ProcessEvent>,
+        exit_on_kill: bool,
+    }
+
+    impl Killer for FakeKiller {
+        fn kill(&self) {
+            self.kills.fetch_add(1, Ordering::SeqCst);
+            if self.exit_on_kill {
+                let _ = self.tx.send(ProcessEvent::Exit(Some(0), None));
+            }
+        }
+
+        fn force(&self) {}
+    }
+
+    fn fake_spawner_with_exit(exit_on_kill: bool) -> (Spawner, Arc<tokio::sync::Mutex<Fake>>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let (input_tx, input_rx) = mpsc::unbounded_channel();
         let kills = Arc::new(AtomicUsize::new(0));
-        let killer = CountingKiller {
+        let killer = FakeKiller {
             kills: kills.clone(),
+            tx: tx.clone(),
+            exit_on_kill,
         };
         let handle = process::test_handle(rx, input_tx, Arc::new(killer));
         let fake = Arc::new(tokio::sync::Mutex::new(Fake {
@@ -497,6 +574,10 @@ mod tests {
         let shared = Arc::new(std::sync::Mutex::new(Some(handle)));
         let spawner: Spawner = Arc::new(move |_| shared.lock().unwrap().take().unwrap());
         (spawner, fake)
+    }
+
+    fn fake_spawner() -> (Spawner, Arc<tokio::sync::Mutex<Fake>>) {
+        fake_spawner_with_exit(true)
     }
 
     fn clock_at(ms: i64) -> (Clock, Arc<AtomicI64>) {
@@ -761,6 +842,30 @@ mod tests {
         drop(fake);
         let (jobs, _, _) = collect(events).await;
         assert_eq!(jobs.last().unwrap()["error"]["code"], "tool_missing");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_without_relay_exit_is_not_reported_as_cancelled() {
+        let (spawner, fake) = fake_spawner_with_exit(false);
+        let (clock, _) = clock_at(1_700_000_000_000);
+        let (handle, mut events) = start(
+            "job_0123456789abcdef".into(),
+            spec(Kind::DeviceCode),
+            clock,
+            spawner,
+            None,
+        );
+        let _ = wait_state(&mut events, "starting").await;
+        handle.request_stop(State::Cancelled, None);
+        let (jobs, result, stopped) = collect(events).await;
+        assert!(!stopped, "an unconfirmed stop is not a cancel");
+        let last = jobs.last().unwrap();
+        assert_eq!(last["state"], "failed");
+        assert_eq!(last["error"]["code"], "still_running");
+        let result = result.expect("the unconfirmed stop ends with a result");
+        assert_eq!(result["job"]["state"], "failed");
+        assert_eq!(result["installPending"], false);
+        assert_eq!(fake.lock().await.kills.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

@@ -1,4 +1,3 @@
-#[cfg(unix)]
 use aac_usage::discover;
 use aac_usage::{discover::Env, protocol};
 use serde_json::{Value, json};
@@ -16,7 +15,7 @@ fn scan(home: &Path) -> Value {
 
 #[cfg(unix)]
 #[test]
-fn protected_search_candidate_is_one_named_permission_failure_not_three_log_folders() {
+fn unix_permissions_protected_search_candidate_is_one_named_permission_failure_not_three_log_folders() {
     use std::os::unix::fs::PermissionsExt;
     assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
@@ -68,7 +67,7 @@ fn sidecar_or_busy_file_failure_never_counts_as_a_folder() {
 
 #[cfg(unix)]
 #[test]
-fn broken_file_link_is_a_file_failure_not_an_unreadable_folder() {
+fn unix_symlinks_broken_file_link_is_a_file_failure_not_an_unreadable_folder() {
     use std::os::unix::fs::symlink;
     let home = tempfile::tempdir().unwrap();
     let logs = home.path().join(".codex/sessions");
@@ -116,7 +115,7 @@ fn folder_under_an_unanswered_mount_is_a_read_failure_without_a_folder_claim() {
 
 #[cfg(unix)]
 #[test]
-fn unlistable_symlinked_directory_is_a_folder_failure() {
+fn unix_permissions_unlistable_symlinked_directory_is_a_folder_failure() {
     use aac_usage::collector::Collector;
     use std::os::unix::fs::{PermissionsExt, symlink};
     assert_ne!(unsafe { libc::geteuid() }, 0);
@@ -137,7 +136,7 @@ fn unlistable_symlinked_directory_is_a_folder_failure() {
 
 #[cfg(unix)]
 #[test]
-fn a_root_that_is_a_link_to_a_missing_target_is_link_unreachable() {
+fn unix_symlinks_a_root_that_is_a_link_to_a_missing_target_is_link_unreachable() {
     use std::os::unix::fs::symlink;
     let home = tempfile::tempdir().unwrap();
     let sessions = home.path().join(".local/share/muse/sessions");

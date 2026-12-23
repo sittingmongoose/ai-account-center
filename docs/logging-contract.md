@@ -198,7 +198,7 @@ modules (`src/errors/exit-codes.ts`, `src/errors/error-types.ts`,
 The Rust dashboard (`crates/aac-http/src/public_auth/mod.rs`) and private Unix service
 (`crates/aac-http/src/main.rs`) install `aac_log::install` with `source: "rust-service"`
 so `tracing` events write JSONL entries under `<ccs>/logs/current.jsonl` (covered by
-`crates/aac-http/tests/dashboard_log.rs`; the first subscriber wins, so standalone
+`crates/aac-http/tests/it/dashboard_log.rs`; the first subscriber wins, so standalone
 `aac-http --public` keeps the JSON stderr subscriber installed earlier in `main.rs`).
 Public HTTP request auditing
 (`crates/aac-http/src/public_auth/request_log.rs`) records `request.completed`

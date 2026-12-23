@@ -111,7 +111,7 @@ fn changed_directory_rewinds_its_partial_listing() {
 
 #[cfg(unix)]
 #[test]
-fn index_is_private_and_symlinked_index_falls_back_without_overwriting() {
+fn unix_permissions_and_symlinks_index_is_private_and_symlinked_index_falls_back_without_overwriting() {
     use std::os::unix::{fs::PermissionsExt, fs::symlink};
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -253,7 +253,7 @@ fn a_kind_named_git_checkout_never_supplies_experiment_logs() {
 
 #[cfg(unix)]
 #[test]
-fn a_saved_candidate_never_follows_a_replaced_parent_symlink() {
+fn unix_symlinks_a_saved_candidate_never_follows_a_replaced_parent_symlink() {
     use std::os::unix::fs::symlink;
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();

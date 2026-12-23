@@ -39,7 +39,7 @@ fn write_rollout(home: &Path, index: usize, turns: u64) -> PathBuf {
         ));
     }
     fs::write(&path, body).unwrap();
-    path
+    aac_usage::util::realpath(&path)
 }
 
 fn store() -> Value {

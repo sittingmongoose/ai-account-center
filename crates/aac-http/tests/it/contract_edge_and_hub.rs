@@ -231,7 +231,7 @@ async fn usage_hub_full_contract_guards_projection_proxy_and_rotation() {
     let key2 = format!("aacu_{}", "b".repeat(43));
 
     let m6_dashboard: Value =
-        serde_json::from_str(include_str!("../../../tests/spec/m6-dashboard.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/spec/m6-dashboard.json")).unwrap();
     let cache = HubCache::default();
     cache.publish_dashboard_cache(&[json!({
         "schemaVersion": 1,
@@ -1203,7 +1203,7 @@ async fn m0_public_route_role_contract_product_surface_and_store_off() {
     let device_token = read_json(pair).await["token"].as_str().unwrap().to_owned();
 
     let routes: Vec<Value> =
-        serde_json::from_str(include_str!("../../../tests/spec/routes.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/spec/routes.json")).unwrap();
     assert!(routes.len() >= 40, "routes.json must remain populated");
 
     let public_api = [

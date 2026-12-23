@@ -429,8 +429,27 @@ fn counts_ok(c: &Counts) -> bool {
         && c.freshness.as_ref().is_none_or(Freshness::valid_clocks)
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct MessageClock {
+    limit: u64,
+    sent_at_ms: u64,
+}
+
+impl MessageClock {
+    pub(crate) fn message_at(&self, at: &str) -> Result<Option<u64>> {
+        let Some(at) = parse_iso(at) else {
+            fail!("invalid", "a message time is not an ISO UTC time");
+        };
+        if at < EARLIEST_MS || (at <= self.limit && at > self.sent_at_ms + HOUR_MS) {
+            fail!("invalid", "a message time is outside the read");
+        }
+        Ok((at <= self.limit).then_some(at))
+    }
+}
+
 pub struct Checked<'a> {
     pub report: &'a Report,
+    pub(crate) clock: MessageClock,
     pub read_at_ms: u64,
     pub cover_from_ms: Option<u64>,
     pub kind: &'static str,
@@ -458,6 +477,7 @@ impl Report {
             fail!("invalid", "readAt is not an ISO UTC time");
         };
         let read_at_ms = sent_at_ms.min(now_ms);
+        let clock = MessageClock { limit, sent_at_ms };
         if read_at_ms < EARLIEST_MS {
             fail!("invalid", "readAt is too old");
         }
@@ -623,12 +643,7 @@ impl Report {
         }
         let mut message_ats = Vec::with_capacity(self.messages.len());
         for m in &self.messages {
-            let Some(at) = parse_iso(&m.at) else {
-                fail!("invalid", "a message time is not an ISO UTC time");
-            };
-            if at < EARLIEST_MS || (at <= limit && at > sent_at_ms + HOUR_MS) {
-                fail!("invalid", "a message time is outside the read");
-            }
+            let at = clock.message_at(&m.at)?;
             if !hex16_ok(&m.key)
                 || m.session_key.as_deref().map(|s| !hex16_ok(s)).unwrap_or(false)
                 || m.thread.as_deref().map(|t| !label_ok(t, 128)).unwrap_or(false)
@@ -660,18 +675,17 @@ impl Report {
             {
                 fail!("invalid", "a message's counts or costs are out of range");
             }
-            if at > limit {
+            if at.is_none() {
                 future_dated = future_dated.saturating_add(1);
-                message_ats.push(None);
-            } else {
-                message_ats.push(Some(at));
             }
+            message_ats.push(at);
         }
         if self.same_days.len() > 4000 {
             fail!("invalid", "too many unchanged days");
         }
         Ok(Checked {
             report: self,
+            clock,
             read_at_ms,
             cover_from_ms,
             kind,

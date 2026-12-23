@@ -1,0 +1,4 @@
+[profile.release-check]
+inherits = "release"
+lto = "off"
+codegen-units = 16

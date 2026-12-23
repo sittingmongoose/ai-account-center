@@ -1345,6 +1345,10 @@ impl Controller {
                     ));
                     return fx;
                 }
+                if close && text(&payload, "state") != "cancelled" {
+                    let serial = self.flow_serial(&provider);
+                    return self.on_job(provider, job, serial, Ok((200, payload)));
+                }
                 if close {
                     fx.push(
                         self.info("Sign-in cancelled".into(), "Nothing was saved.".to_string()),

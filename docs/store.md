@@ -759,9 +759,10 @@ All tests use a temporary `CCS_HOME`, never the real home.
 
 ### 9.4 CI parity and the build lane
 
-`scripts/ci-parity-gate.sh` and `.github/workflows/push-ci.yml` (its `store-check` job) run `cargo fmt --check`, `cargo clippy
---locked -D warnings` and `cargo test --locked` for `crates/aac-store` (`bun run store:check`); the
-workspace job also covers `crates/aac-status`. There is no module build and no artifact to carry.
+`scripts/ci-parity-gate.sh` and the `store-check` job in `.github/workflows/push-ci.yml` run `bun run store:check` and
+`bun run status:check`: `cargo fmt --check`, `cargo clippy --locked -D warnings` and `cargo test --locked` for
+`crates/aac-store` and `crates/aac-status` under the `release-check` profile (`scripts/release-check.toml`, inheriting
+`release` without LTO). The workspace job also runs both crates' tests. There is no module build and no artifact to carry.
 
 ## 10. Phases
 
@@ -807,7 +808,7 @@ Phases 0 and 1 are built on branch `t3/aac-store`. Phases 2 to 5 remain design.
 | CLI (8.2) | `ai-account-center dashboard store status|check|backup|restore <dir>` | it follows `dashboard usage-snapshot`; status uses `AAC_DASHBOARD_URL` and `AAC_DEVICE_TOKEN` while the dashboard runs |
 | Analytics (8.1) | Phase 1 originally kept `/api/accounts/analytics` at 31 days while `/api/usage/*` served 90 days; the current Rust route (`crates/aac-http/src/public_auth/analytics_routes.rs`, `crates/aac-views/src/analytics_owned.rs`) now supports `90d` and custom ranges up to 36,525 days bounded by store history (31 days only without store bounds) | expanded after Phase 1 once the store supplied history bounds |
 | Build (9.2) | nothing is built or copied: `aac-xtask build dashboard` links `aac-store` into the dashboard binary | no per-platform artifact, no stale copy |
-| CI gate (9.4) | `bun run store:check` in the parity gate and GitHub CI; `AAC_STORE_RUST=off` skips it | machines that may not run Rust builds |
+| CI gate (9.4) | `bun run store:check` and `bun run status:check` in the parity gate and the Push CI `store-check` job; `AAC_STORE_RUST=off` and `AAC_STATUS_RUST=off` skip them | machines that may not run Rust builds |
 | MessagePack | the decoder caps nesting at 64 (PM: iterative, no cap) | AAC payloads are shallow |
 | Folder fsync | Unix fsyncs folders; Windows cannot, and relies on NTFS metadata journaling | |
 

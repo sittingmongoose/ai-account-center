@@ -1153,15 +1153,6 @@ struct Applied<'h> {
     revised: Vec<String>,
 }
 
-fn message_batch<T>(messages: &mut impl Iterator<Item = T>, limit: usize) -> Option<Vec<T>> {
-    let first = messages.next()?;
-    Some(
-        std::iter::once(first)
-            .chain(messages.take(limit - 1))
-            .collect(),
-    )
-}
-
 fn stage_tool_messages(
     source: &mut Value,
     msgs: &[aac_store::scan_row::ScanMessage],
@@ -1270,7 +1261,8 @@ fn ingest_live_reports(
     engine: &aac_store::engine::Engine,
     mut reports: Vec<aac_store::contract::Report>,
 ) -> aac_store::error::Result<activity::IngestResult> {
-    use aac_store::contract::{MAX_MESSAGES, Report};
+    use aac_store::contract::Report;
+    const PUBLISH_WINDOW: usize = 65_536;
     let result = activity::ingest_scanner_reports(engine, &reports)?;
     for report in &mut reports {
         report.cells = Vec::new();
@@ -1285,42 +1277,34 @@ fn ingest_live_reports(
             continue;
         }
         let publish = || -> aac_store::error::Result<()> {
-            let (messages, receipt) =
-                scan_state::pending_message_snapshot(engine, &report.computer, &report.tool)?;
-            let mut published = Vec::new();
             let complete = report.complete && report.cover_from.is_some();
-            let mut messages = messages.into_iter();
-            for (batch, messages) in
-                std::iter::from_fn(|| message_batch(&mut messages, MAX_MESSAGES)).enumerate()
-            {
-                let pending = Report {
-                    schema: report.schema.clone(),
-                    computer: report.computer.clone(),
-                    tool: report.tool.clone(),
-                    read_at: report.read_at.clone(),
-                    state: if complete { "ok" } else { "partial" }.into(),
-                    complete,
-                    cover_from: if complete {
-                        report.cover_from.clone()
-                    } else {
-                        None
-                    },
-                    messages,
-                    ..Default::default()
-                };
-                published.extend(
-                    activity::ingest_scanner_messages(engine, &pending)?
-                        .into_iter()
-                        .map(|index| batch * MAX_MESSAGES + index),
-                );
-            }
-            drop(messages);
+            let read = Report {
+                schema: report.schema.clone(),
+                computer: report.computer.clone(),
+                tool: report.tool.clone(),
+                read_at: report.read_at.clone(),
+                state: if complete { "ok" } else { "partial" }.into(),
+                complete,
+                cover_from: report.cover_from.clone().filter(|_| complete),
+                ..Default::default()
+            };
+            let mut pending = activity::PendingMessages::new(&read)?;
+            let Some(outbox) =
+                scan_state::read_outbox(engine, &read.computer, &read.tool, |key, at| {
+                    pending.place(key, at)
+                })?
+            else {
+                return Ok(());
+            };
+            let published = pending.publish(engine, PUBLISH_WINDOW, |window| {
+                outbox.messages(engine, window)
+            })?;
             scan_state::acknowledge_messages(
                 engine,
-                &report.computer,
-                &report.tool,
+                &read.computer,
+                &read.tool,
                 &published,
-                receipt,
+                outbox.receipt,
             )
         };
         if let Err(error) = publish() {
@@ -2981,6 +2965,59 @@ mod tests {
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].2.k, key);
         assert_eq!(kept[0].2.i, 7);
+    }
+
+    #[test]
+    fn a_revision_beyond_the_first_window_is_the_only_one_ever_saved() {
+        const WINDOW: usize = 65_536;
+        let home = tempfile::tempdir().expect("revision fixture home");
+        let engine =
+            aac_store::ops::open_engine(&home.path().join("store").to_string_lossy(), None, None)
+                .expect("open store");
+        let hour = DAY / 24;
+        let now = 1_794_996_000_000_i64;
+        let (earlier, later) = (now - 3 * hour, now - 2 * hour);
+        let revised = "ffffffffffffffff";
+        let staged = |at: i64, key: &str, tokens: u64| {
+            json!({ "at": aac_store::usage::iso(at), "key": key, "modelRaw": "gpt-6",
+                "inputTokens": tokens, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0 })
+        };
+        let mut outbox = vec![staged(earlier, revised, 10)];
+        outbox.extend((1..WINDOW).map(|n| staged(later, &format!("{n:016x}"), 1)));
+        outbox.push(staged(later, revised, 99));
+        aac_store::analytics_cache::put(
+            &engine,
+            &scan_state::messages_key("ubuntu", "codex"),
+            &serde_json::to_vec(&outbox).expect("encode the outbox"),
+        )
+        .expect("save the outbox");
+        for hours in [vec![later], vec![earlier, later]] {
+            let cells: Vec<Value> = hours
+                .into_iter()
+                .map(|at| {
+                    json!({ "hour": aac_store::usage::iso(at), "modelRaw": "gpt-6",
+                        "inputTokens": 7, "outputTokens": 0, "cacheCreationTokens": 0,
+                        "cacheReadTokens": 0, "costUsd": 0.0 })
+                })
+                .collect();
+            let report = serde_json::from_value(json!({
+                "schema": aac_store::contract::REPORT_SCHEMA, "computer": "ubuntu", "tool": "codex",
+                "readAt": aac_store::usage::iso(now), "state": "partial", "cells": cells,
+            }))
+            .expect("partial report");
+            let result = ingest_live_reports(&engine, vec![report]).expect("ingest");
+            assert!(result.refused.is_empty(), "{:?}", result.refused);
+            let left = scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending");
+            assert!(left.is_empty(), "{} messages stayed behind", left.len());
+            let saved = activity::dump_messages(&engine).expect("saved messages");
+            assert_eq!(saved.len(), WINDOW);
+            let kept: Vec<_> = saved
+                .iter()
+                .filter(|(_, _, message)| message.k == revised)
+                .map(|(_, _, message)| (message.at, message.i))
+                .collect();
+            assert_eq!(kept, [(later as u64, 99)]);
+        }
     }
 
     #[test]

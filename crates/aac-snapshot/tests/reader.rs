@@ -623,6 +623,7 @@ fn install_block_case(name: &str, initial: Option<&str>, text: &str, expected: &
     }
 }
 
+#[cfg(unix)]
 fn native_rules_text(snapshot_dir: &std::path::Path) -> String {
     std::fs::create_dir_all(snapshot_dir).expect("valid offline reader fixture");
     let opts = Options::parse(&[
@@ -636,6 +637,7 @@ fn native_rules_text(snapshot_dir: &std::path::Path) -> String {
     aac_snapshot::reader::run(&opts, now).expect("valid offline reader fixture")
 }
 
+#[cfg(unix)]
 fn portable_rules_text(snapshot_dir: &std::path::Path) -> String {
     let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/agent-usage/aac-usage");

@@ -106,14 +106,10 @@ impl Flow {
                     .map_err(|_| ErrorCode::WriteFailed)?
             }
             Self::Muse { alias, home_id, .. } => {
-                let command = signin_callbacks::muse_commands(home_id.as_deref())
-                    .and_then(|commands| commands["remoteLogin"].as_str().map(str::to_owned))
+                let relayed = signin_callbacks::muse_login_on_the_mac(home_id.as_deref())
                     .ok_or(ErrorCode::WriteFailed)?;
                 let command = agents
-                    .interactive_command(
-                        &Selector::usage("mac", Some(alias)),
-                        &["/bin/sh".into(), "-c".into(), command.into()],
-                    )
+                    .interactive_command(&Selector::usage("mac", Some(alias)), &relayed)
                     .await
                     .ok_or(ErrorCode::ToolMissing)?;
                 let file = command.file.to_str().ok_or(ErrorCode::ToolMissing)?;
