@@ -404,9 +404,11 @@ fn credits_for(rows: &[(&'static str, Value)]) -> api_credits::ApiCredits {
                 "email": row["email"], "monthlyLimitUsd": 50, "rolloverMonths": 0, "resetDayOfMonth": 14})
         })
         .collect();
-    std::fs::write(
-        dir.path().join("api-credits-config.json"),
-        json!({"version": 1, "accounts": accounts}).to_string(),
+    aac_files::share::write_atomically(
+        dir.path(),
+        "api-credits-config.json",
+        &json!({"version": 1, "accounts": accounts}).to_string(),
+        0o600,
     )
     .expect("credits");
     api_credits::load_from_dir(dir.path(), NOW_MS)
