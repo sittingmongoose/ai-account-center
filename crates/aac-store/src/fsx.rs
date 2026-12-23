@@ -42,9 +42,17 @@ pub fn open_private(path: &Path, create: bool) -> Result<File> {
 
 #[cfg(windows)]
 pub fn change_time(path: &Path) -> Option<i64> {
+    use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO, FileBasicInfo, GetFileInformationByHandleEx};
-    let file = File::open(path).ok()?;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_BASIC_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileBasicInfo,
+        GetFileInformationByHandleEx,
+    };
+    let file = OpenOptions::new()
+        .access_mode(0)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+        .open(path)
+        .ok()?;
     let mut info = std::mem::MaybeUninit::<FILE_BASIC_INFO>::uninit();
     let read = unsafe {
         GetFileInformationByHandleEx(

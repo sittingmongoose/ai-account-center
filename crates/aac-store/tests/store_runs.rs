@@ -3,6 +3,8 @@ mod common;
 use aac_store::engine::Engine;
 use aac_store::ops;
 use aac_store::runs;
+#[cfg(windows)]
+use common::find;
 use common::temp_dir;
 use redb::{ReadableDatabase, ReadableTable};
 use serde_json::{Value as Json, json};
@@ -140,6 +142,66 @@ fn ledger_last(engine: &Engine) -> u64 {
     call(engine, "status", json!({}))["logs"]["ledger"]["lastSequence"]
         .as_u64()
         .unwrap_or(0)
+}
+
+#[cfg(windows)]
+#[test]
+fn held_sealed_segments_keep_the_clean_close_shortcut_and_query() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE};
+    let share = Share::new("held-segments-share");
+    for index in 0..5u64 {
+        share.run(
+            "vm.lead",
+            &format!("r{index}"),
+            index + 1,
+            T0 + index * 1000,
+            "gpt-6.1-sol",
+            None,
+            Some("codex"),
+            Some("build"),
+        );
+    }
+    let store = temp_dir("held-segments-store");
+    let engine = open(&store);
+    let (_, recorded) = pass(&engine, &share, T0 + DAY, 100, true);
+    assert_eq!(recorded["recorded"], json!(5));
+    let before = query(&engine, json!({}));
+    engine.close().unwrap();
+    drop(engine);
+    let mut files = Vec::new();
+    for base in [store.join("log/ledger"), store.join("log/readings")] {
+        files.extend(find(&base, ".seglog"));
+        files.extend(find(&base, ".seglog.zst"));
+    }
+    assert!(!files.is_empty(), "sealed segment files exist");
+    for share_mode in [
+        0,
+        FILE_SHARE_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+    ] {
+        let held: Vec<fs::File> = files
+            .iter()
+            .map(|path| {
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(share_mode)
+                    .open(path)
+                    .unwrap()
+            })
+            .collect();
+        let engine = open(&store);
+        assert_eq!(
+            call(&engine, "status", json!({}))["integrity"]["openCheck"]["ledger"],
+            json!("clean_close"),
+            "share mode {share_mode}"
+        );
+        assert_eq!(query(&engine, json!({})), before, "share mode {share_mode}");
+        engine.close().unwrap();
+        drop(held);
+        drop(engine);
+    }
+    fs::remove_dir_all(store).unwrap();
 }
 
 #[test]
