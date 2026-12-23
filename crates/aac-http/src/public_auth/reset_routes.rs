@@ -799,8 +799,8 @@ mod tests {
 
     #[test]
     fn used_zai_lines_are_read_without_a_live_inventory() {
-        use aac_status::reset::{Grant, Identity, Snapshot, Store};
-        use std::collections::BTreeMap;
+        use aac_status::reset::Store;
+        use aac_status::reset_zai::{AmbientReading, AmbientWindow};
         let root = tempfile::tempdir().unwrap();
         #[cfg(unix)]
         {
@@ -811,64 +811,61 @@ mod tests {
         let mut store = Store::open(&db).unwrap();
         let route = "zai:acct:00000001";
         let now = 1_795_098_400_000_i64;
-        let snapshot = |listed: bool, weekly: f64, at: i64| Snapshot {
-            identity: Identity {
-                provider: "zai".into(),
-                account: "123".into(),
-                organization: "org-1".into(),
-                profile: "slot".into(),
-                host: "nas1".into(),
-            },
-            read_ticket: None,
-            observed_at_ms: at,
-            grants: vec![
-                Grant {
-                    id: Some("9007199254740993".into()),
-                    kind: "weekly".into(),
-                    clears: vec!["seven_day".into(), "five_hour".into()],
-                    left: u32::from(listed),
-                    expires_at_ms: Some(now + 86_400_000),
-                    usable: listed,
-                    words: None,
-                    variant: Some("GLOBAL".into()),
-                },
-                Grant {
-                    id: Some("42".into()),
-                    kind: "unknown".into(),
-                    clears: vec![],
-                    left: 0,
+        let press = now + 10_000;
+        let before = AmbientReading {
+            sampled_at_ms: now,
+            plan: Some("pro".into()),
+            windows: vec![
+                AmbientWindow {
+                    key: "tokens-6-1".into(),
+                    used_pct: Some(100.),
+                    reset_at_ms: Some(now + 5 * 86_400_000),
                     expires_at_ms: None,
-                    usable: false,
-                    words: Some("HOUR".into()),
-                    variant: Some("GLOBAL".into()),
+                    remaining: None,
+                    limit: None,
+                },
+                AmbientWindow {
+                    key: "reset-packs-weekly".into(),
+                    used_pct: None,
+                    reset_at_ms: None,
+                    expires_at_ms: Some(now + 30 * 86_400_000),
+                    remaining: Some(1.),
+                    limit: Some(1.),
                 },
             ],
-            windows: BTreeMap::from([("seven_day".into(), weekly)]),
-            executor_ready: true,
-            source_binding: "key".into(),
-            account_label: "Z.ai".into(),
-            weekly_reset_at_ms: Some(now + 700_000_000),
         };
-        let (_, ticket) = store.capture_read(route, || Ok(())).unwrap();
-        let mut listed = snapshot(true, 100., now);
-        store
-            .bind_zai_read(route, &ticket, &listed.identity)
-            .unwrap();
-        listed.read_ticket = Some(ticket);
-        store
-            .inventory(route, &listed, now, &"1".repeat(64))
-            .unwrap();
-        let (_, ticket) = store.capture_read(route, || Ok(())).unwrap();
-        let mut gone = snapshot(false, 0., now + 23_000);
-        store.bind_zai_read(route, &ticket, &gone.identity).unwrap();
-        gone.read_ticket = Some(ticket);
-        store
-            .inventory(route, &gone, now + 23_000, &"2".repeat(64))
-            .unwrap();
+        let after = AmbientReading {
+            sampled_at_ms: now + 23_000,
+            plan: Some("pro".into()),
+            windows: vec![
+                AmbientWindow {
+                    key: "tokens-6-1".into(),
+                    used_pct: Some(0.),
+                    reset_at_ms: Some(press + 7 * 86_400_000),
+                    expires_at_ms: None,
+                    remaining: None,
+                    limit: None,
+                },
+                AmbientWindow {
+                    key: "reset-packs-weekly".into(),
+                    used_pct: None,
+                    reset_at_ms: None,
+                    expires_at_ms: None,
+                    remaining: Some(0.),
+                    limit: Some(0.),
+                },
+            ],
+        };
+        assert!(store.observe_zai_reading(route, &before).unwrap().is_none());
+        let seen = store
+            .observe_zai_reading(route, &after)
+            .unwrap()
+            .expect("seen use");
+        assert_eq!(seen.used_at_ms, press);
         let used = zai_used(&db, route);
         let rows = used.as_array().unwrap();
         assert_eq!(rows.len(), 1, "{used}");
-        assert_eq!(rows[0]["lastUsedAtMs"], now + 23_000);
+        assert_eq!(rows[0]["lastUsedAtMs"], press);
         assert_eq!(rows[0]["lastUsedSource"], "seen");
         assert!(
             zai_used(&db, "claude:fixture")
