@@ -24,6 +24,7 @@ const footprint = {
 };
 
 export const lanternYaw = (angle, config) => config?.stripMm>0 ? 0 : .21*Math.sin(angle);
+export const rackTurn = (angle, config) => lanternYaw(angle, config) - angle;
 
 export const surveyTurn = yaw => 1 - ease(Math.abs(Math.cos(yaw)), .425, .89);
 

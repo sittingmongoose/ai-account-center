@@ -1,7 +1,11 @@
-import { aloft, controlsHidden, flock, fullest, hull, keepClear, turned } from './fixtures/hologram-flights.mjs';
+import { aloft, controlsHidden, flock, fullest, hull, inSight, keepClear, keepOverFrame, turned } from './fixtures/hologram-flights.mjs';
 
 const around=[0,.5,1].flatMap(progress=>[-150,-120,-90,-60,-30,30,60,75,90,105,120,135].map(turn=>[progress,turn]));
+const behindTheRack={kind:'deck',name:'Umbrella in the gust',guest:'umbrella behind the turned rack',begin:38,lap:20,pane:controlsHidden};
+const besideTheAlley=[0,.5,1].flatMap(progress=>[-170,-120,-90,-50,-14,-10,5,10,50,100,140].map(turn=>[progress,turn]));
+keepOverFrame({...behindTheRack,every:1,from:turned,share:.04,least:8,most:20,lead:0});
 keepClear([
+  {...behindTheRack,every:2,least:3.5,often:.6,from:besideTheAlley,surface:inSight},
   {kind:'deck',name:'Umbrella in the gust',lap:20,begin:38,every:1,least:2,from:turned,surface:hull},
   {kind:'ribbon',name:'Rescue helicopter',lap:42,every:1,least:3,data:fullest,from:turned},
   {kind:'ring',name:'Lava bombs',guest:'lava bombs thrown to one side',begin:54.5,lap:2.8,every:.1,least:3.5,from:turned,surface:aloft},

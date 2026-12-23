@@ -7,7 +7,7 @@ keepCalm([
   {kind:'stack',name:'Balloon over the rim',starts:[42,58,74,90],jolt:5,least:2},
   {kind:'stack',name:'Red-tailed hawk',guest:'mate of the hawk',starts:[42,54,66,78],spots:mateCentre,jolt:5,surface:mate,least:2},
   {kind:'stack',name:'Red-tailed hawk',starts:[48,60,72,84],jolt:3},
-  {kind:'deck',name:'Umbrella in the gust',starts:[42,46,54],jolt:1},
+  {kind:'deck',name:'Umbrella in the gust',starts:[42,46,54],turns:[-67,0],jolt:1},
   {kind:'ribbon',name:'Rescue helicopter',starts:[42,54,66,78],jolt:3,least:3.5},
   {kind:'ribbon',name:'Rescue helicopter',guest:'helicopter with the controls hidden',starts:[41,44,47,50,53,59,66,77],turns:[-195,-67,60],jolt:3,data:fullest,pane:controlsHidden,least:3.5},
   {kind:'ribbon',name:'Rescue helicopter',guest:'helicopter with the controls shown',starts:[42,47,52,77],turns:[-195,-67,60],jolt:3,data:fullest,pane:controlsShown,least:3.5},
