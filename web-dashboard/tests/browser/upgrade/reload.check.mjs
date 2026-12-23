@@ -1,3 +1,4 @@
+import { settles } from '../settles.mjs';
 import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
 
 const runningBuild = (page) =>
@@ -40,7 +41,8 @@ async function startOnOlderBuild(t) {
   const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: false, delayClassicMs: 0, failPath: null });
   await t.goto('/app/home');
   await checkRenderedHome(t, 'the older build renders Home', { timeout: 30000, hard: true });
-  await t.until(
+  await settles(
+    t,
     'older build service worker is registered and controlling the page',
     async () => {
       const reg = await navigator.serviceWorker.getRegistration('/');

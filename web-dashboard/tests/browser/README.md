@@ -9,6 +9,8 @@ browser-check run web-dashboard/tests/browser/checks --set home=/tmp/fixture-hom
 browser-check run web-dashboard/tests/browser/upgrade                 # service-worker upgrade against native aac-http (below)
 ```
 
+`settles` in `settles.mjs` waits for an asynchronous condition; `t.until` takes any promise as met.
+
 **Upgrade kit** (`upgrade/`): runs against the native Rust dashboard server (`dist/native/ai-account-center` and
 `dist/native/aac-http`, serving the built Leptos UI from `dist/ui` via Rust `StaticUi`) on an isolated temporary
 `CCS_HOME` with real loopback test login (never real account data), with service workers allowed. `native-server.mjs`
