@@ -1376,6 +1376,21 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
     assert!(!elsewhere_omp.join("agent").exists(), "{text}");
     assert!(!elsewhere_gemini.join("config").exists(), "{text}");
     assert!(!elsewhere_gemini.join("GEMINI.md").exists(), "{text}");
+    for (target, elsewhere) in [
+        (".omp/agent/AGENTS.md", &elsewhere_omp),
+        (".gemini/GEMINI.md", &elsewhere_gemini),
+    ] {
+        let error = aac_snapshot::reader::rules::install_block(
+            &home.path().join(target),
+            "new rules\n",
+            Some(home.path()),
+        )
+        .expect_err("linked folder with a missing middle is refused");
+        assert!(error.contains("is a link"), "{target}: {error}");
+        assert!(!elsewhere.join("agent").exists(), "{target}: {error}");
+        assert!(!elsewhere.join("config").exists(), "{target}: {error}");
+        assert!(!elsewhere.join("GEMINI.md").exists(), "{target}: {error}");
+    }
     let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../scripts/agent-usage/aac-usage");
     let portable_home = home.path().join("portable-home");
@@ -1422,6 +1437,35 @@ fn install_rules_refuses_linked_folder_with_missing_middle() {
         !portable_elsewhere_gemini.join("GEMINI.md").exists(),
         "{portable_out}"
     );
+    let direct_script = "import importlib.util,importlib.machinery,sys\nloader=importlib.machinery.SourceFileLoader('aac_usage',sys.argv[1])\nspec=importlib.util.spec_from_loader('aac_usage',loader)\nmod=importlib.util.module_from_spec(spec)\nspec.loader.exec_module(mod)\ntry:\n print(mod.install_block(mod.Path(sys.argv[2]),sys.argv[3],None,mod.Path(sys.argv[4])))\nexcept ValueError as e:\n print('error:'+str(e))\n";
+    for (target, elsewhere) in [
+        (".omp/agent/AGENTS.md", &portable_elsewhere_omp),
+        (".gemini/GEMINI.md", &portable_elsewhere_gemini),
+    ] {
+        let direct_output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg("-c")
+            .arg(direct_script)
+            .arg(&reader)
+            .arg(portable_home.join(target))
+            .arg("new rules\n")
+            .arg(&portable_home)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let direct_out = String::from_utf8_lossy(&direct_output.stdout)
+            .trim()
+            .to_string();
+        assert!(direct_output.status.success(), "{direct_out}");
+        assert!(direct_out.starts_with("error:"), "{target}: {direct_out}");
+        assert!(direct_out.contains("is a link"), "{target}: {direct_out}");
+        assert!(!elsewhere.join("agent").exists(), "{target}: {direct_out}");
+        assert!(!elsewhere.join("config").exists(), "{target}: {direct_out}");
+        assert!(
+            !elsewhere.join("GEMINI.md").exists(),
+            "{target}: {direct_out}"
+        );
+    }
 }
 
 #[cfg(unix)]
@@ -1513,6 +1557,32 @@ fn install_rules_hard_and_symlink_delivery_layout_reports_linked_then_managed() 
         status_word_for(&portable_out, &portable_home.join(".claude-t3/c/CLAUDE.md")),
         "linked"
     );
+    std::fs::write(&portable_dest, "<!-- agent-core: layer-1\n")
+        .expect("valid offline reader fixture");
+    let portable_output = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&reader)
+        .arg("install-rules")
+        .arg("--dir")
+        .arg(snapshot_dir.path())
+        .env("HOME", &portable_home)
+        .env_remove("AAC_USAGE_DIR")
+        .output()
+        .expect("python3 runs the portable reader");
+    let portable_out = String::from_utf8_lossy(&portable_output.stdout).to_string();
+    assert!(portable_output.status.success(), "{portable_out}");
+    assert!(!portable_out.contains("error"), "{portable_out}");
+    for account in [
+        ".claude-t3/CLAUDE.md",
+        ".claude-t3/p/CLAUDE.md",
+        ".claude-t3/c/CLAUDE.md",
+    ] {
+        assert_eq!(
+            status_word_for(&portable_out, &portable_home.join(account)),
+            "managed",
+            "{portable_out}"
+        );
+    }
 }
 
 #[test]
