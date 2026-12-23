@@ -31,6 +31,7 @@ struct World {
     reduced: Cell<bool>,
     routes: RefCell<Vec<(String, Reply)>>,
     refusals: RefCell<Vec<String>>,
+    hidden: Cell<bool>,
     applied_zone: RefCell<Option<String>>,
 }
 
@@ -90,7 +91,7 @@ impl Host for TestHost {
         self.0.tasks.borrow_mut().push_back(task);
     }
     fn visible(&self) -> bool {
-        true
+        !self.0.hidden.get()
     }
     fn reduced_motion(&self) -> bool {
         self.0.reduced.get()
@@ -686,7 +687,12 @@ fn the_tick_rewords_the_read_age_and_sends_nothing() {
     assert_eq!(w.last("analytics-head").unwrap()["read"], "15s ago");
     w.run(3.0 * HEAD_EVERY_MS);
     assert_eq!(w.last("analytics-head").unwrap()["read"], "1m ago");
-    assert_eq!(w.requests.borrow().len(), sent, "the tick sends nothing");
+    assert_eq!(w.asked(), [false, true]);
+    assert_eq!(
+        w.requests.borrow().len(),
+        sent + 1,
+        "the tick sends nothing beside the one quiet read"
+    );
     c.stop();
 }
 
@@ -868,7 +874,7 @@ fn polls_while_the_server_is_still_reading() {
     w.run(2_000.0);
     let n = w.count("/api/views/analytics");
     w.run(20_000.0);
-    assert_eq!(w.count("/api/views/analytics"), n, "settled: no poll");
+    assert_eq!(w.asked()[n..], [true], "settled: the quiet read, no poll");
     c.stop();
 }
 
@@ -1406,6 +1412,164 @@ fn a_silent_network_does_not_keep_a_scene_waiting() {
     assert_eq!(w.snapshot(), "late", "a late answer is still drawn");
     c.scene(false);
     assert_eq!(w.snapshot(), "late", "and stays until the next refresh");
+    c.stop();
+}
+
+fn reopened_offline(before: &World) -> (Rc<World>, Analytics) {
+    let world = Rc::new(World::default());
+    world.now.set(before.now.get());
+    *world.storage.borrow_mut() = before.storage.borrow().clone();
+    let controller = Analytics::new(Box::new(TestHost(world.clone())), "mac");
+    world.offline();
+    controller.show();
+    world.settle();
+    (world, controller)
+}
+
+#[test]
+fn a_page_that_never_opened_a_scene_still_draws_its_charts_offline() {
+    let (w, c) = on_the_page();
+    w.run(SCENE_QUIET_MS - 1.0);
+    assert_eq!(w.asked(), [false], "nothing beside the page's own read");
+    w.run(1.0);
+    assert_eq!(w.asked(), [false, true], "one read once the page is quiet");
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "quiet")));
+    c.stop();
+    let (w, c) = reopened_offline(&w);
+    c.scene(true);
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.snapshot(), "quiet");
+    c.stop();
+}
+
+#[test]
+fn a_first_scene_opened_after_the_quiet_read_draws_at_once() {
+    let (w, c) = on_the_page();
+    w.run(SCENE_QUIET_MS);
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.drawn(), Some(json!(false)));
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "quiet")));
+    assert_eq!(
+        w.drawn(),
+        Some(json!(true)),
+        "the read already out serves it"
+    );
+    c.scene(false);
+    c.scene(true);
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.asked(), [false, true, true]);
+    c.stop();
+}
+
+#[test]
+fn the_quiet_read_is_made_once_per_range_while_its_numbers_are_kept() {
+    let (w, c) = on_the_page();
+    let quiet_reads = |range: &str, expected: usize| {
+        let before = w.asked().iter().filter(|scene| **scene).count();
+        for _ in 0..2 {
+            w.run(SCENE_QUIET_MS);
+            let at = w.asked().len() - 1;
+            if w.asked()[at] {
+                w.answer_nth(VIEW, at, ok(scene_answer(range, w.now.get(), range)));
+            }
+            c.act("analytics-refresh", "", None);
+            w.settle();
+            w.answer_nth(VIEW, at + 1, ok(answer(range, w.now.get(), &[])));
+        }
+        let after = w.asked().iter().filter(|scene| **scene).count();
+        assert_eq!(after - before, expected, "{range}");
+    };
+    let choose = |range: &str| {
+        c.act("analytics-range", range, None);
+        w.settle();
+        let at = w.asked().len() - 1;
+        w.answer_nth(VIEW, at, ok(answer(range, w.now.get(), &[])));
+    };
+    quiet_reads("7d", 1);
+    choose("30d");
+    quiet_reads("30d", 1);
+    choose("7d");
+    quiet_reads("7d", 0);
+    choose("24h");
+    quiet_reads("24h", 1);
+    choose("30d");
+    quiet_reads("30d", 1);
+    c.stop();
+}
+
+#[test]
+fn the_quiet_read_leaves_a_hidden_page_an_open_scene_and_a_running_read_alone() {
+    let (w, c) = on_the_page();
+    w.hidden.set(true);
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false], "hidden");
+    w.hidden.set(false);
+
+    c.act("analytics-refresh", "", None);
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(answer("7d", w.now.get(), &["codex:a"])));
+    w.run(SCENE_QUIET_MS - 1.0);
+    assert!(c.act("analytics-split", "true", None));
+    w.run(1.0);
+    assert_eq!(w.asked(), [false, false, false], "another read is out");
+    w.answer_nth(VIEW, 2, ok(answer("7d", w.now.get(), &["codex:a"])));
+
+    c.scene(true);
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false, false, false, true], "a scene is open");
+    c.stop();
+}
+
+#[test]
+fn a_quiet_read_that_a_newer_read_overtook_is_made_again() {
+    let (w, c) = on_the_page();
+    w.run(SCENE_QUIET_MS);
+    assert!(c.act("analytics-split", "true", None));
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "before")));
+    assert_eq!(w.snapshot(), Value::Null, "the older filter is not drawn");
+    w.answer_nth(VIEW, 2, ok(answer("7d", w.now.get(), &["codex:a"])));
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false, true, false, true]);
+    c.stop();
+}
+
+#[test]
+fn a_range_whose_numbers_gave_way_to_another_is_read_again_on_return() {
+    for (chars, read_again) in [(10, false), (SAVED_MAX_CHARS * 2 / 3, true)] {
+        let (w, c) = on_the_page();
+        let quiet_read = |range: &str| {
+            w.run(SCENE_QUIET_MS);
+            let mut full = scene_answer(range, w.now.get(), range);
+            full["view"]["spatial"]["exhibits"] = json!(["x".repeat(chars)]);
+            w.answer_nth(VIEW, w.asked().len() - 1, ok(full));
+        };
+        let choose = |range: &str| {
+            c.act("analytics-range", range, None);
+            w.settle();
+            let plain = answer(range, w.now.get(), &[]);
+            w.answer_nth(VIEW, w.asked().len() - 1, ok(plain));
+        };
+        quiet_read("7d");
+        choose("30d");
+        quiet_read("30d");
+        choose("7d");
+        w.run(SCENE_QUIET_MS);
+        assert_eq!(w.asked()[..5], [false, true, false, true, false]);
+        assert_eq!(w.asked().get(5), read_again.then_some(&true), "{chars}");
+        c.stop();
+    }
+}
+
+#[test]
+fn a_server_without_scene_numbers_gets_one_quiet_read() {
+    let (w, c) = on_the_page();
+    w.route(VIEW, ok(answer("7d", T0, &["codex:a"])));
+    w.run(SCENE_QUIET_MS);
+    c.act("analytics-refresh", "", None);
+    w.run(SCENE_QUIET_MS);
+    assert_eq!(w.asked(), [false, true, false]);
     c.stop();
 }
 

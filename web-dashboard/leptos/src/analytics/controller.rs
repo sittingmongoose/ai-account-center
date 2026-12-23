@@ -3,7 +3,7 @@ use crate::intl::Wall;
 use crate::session::words::{ANALYTICS_SAVED_KEY, SEEN_KEY};
 use serde_json::{Map, Value, json};
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
@@ -121,6 +121,10 @@ fn draws_scene(answer: &Value) -> bool {
     answer["view"].get("spatial").is_some()
 }
 
+fn holds_scene(entry: &Value) -> bool {
+    draws_scene(entry) || entry.get(SCENE_COPY).is_some_and(draws_scene)
+}
+
 fn scene_copy(entry: &Value) -> Option<Value> {
     if !draws_scene(entry) {
         return entry
@@ -210,8 +214,8 @@ enum Scene {
     Drawing,
 }
 
-const TIMERS: [&str; 8] = [
-    "poll", "retry", "layout", "tick", "interval", "side", "save", "scene",
+const TIMERS: [&str; 9] = [
+    "poll", "retry", "layout", "tick", "interval", "side", "save", "scene", "quiet",
 ];
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -240,6 +244,7 @@ struct St {
     restored: bool,
     scene: Scene,
     set_aside: Option<(Value, bool)>,
+    scene_ranges: HashSet<String>,
     fetching: bool,
     read_error: Option<String>,
     read_error_range: String,
@@ -308,6 +313,7 @@ impl Analytics {
                 restored: false,
                 scene: Scene::Closed,
                 set_aside: None,
+                scene_ranges: HashSet::new(),
                 fetching: false,
                 read_error: None,
                 read_error_range: String::new(),
@@ -709,6 +715,46 @@ impl Analytics {
         }
     }
 
+    fn read_scene_when_quiet(&self) {
+        self.clear("quiet");
+        self.arm("quiet", SCENE_QUIET_MS, |me| {
+            let range = me.range_key();
+            let wanted = {
+                let s = me.0.st.borrow();
+                let quiet = s.shown && !s.fetching && !s.reading && s.scene == Scene::Closed;
+                quiet && !s.scene_ranges.contains(&range)
+            };
+            if wanted && me.host().visible() && me.host().has_storage() {
+                let task = me.clone();
+                me.spawn(async move { task.read_scene_for_offline().await });
+            }
+        });
+    }
+
+    async fn read_scene_for_offline(&self) {
+        let (turn, sizes, composed_key) = {
+            let s = self.0.st.borrow();
+            (
+                s.generation,
+                s.page.sizes.json(),
+                composition_key(s.dashboard.as_ref(), &self.host().display_zone()),
+            )
+        };
+        let range = self.range_key();
+        let result = self.read_view(false, true).await;
+        if self.generation() != turn || self.gone() {
+            return;
+        }
+        if let Ok(answer) = result
+            && valid_answer(&answer)
+        {
+            self.0.st.borrow_mut().scene_ranges.insert(range);
+            self.adopt(answer, composed_key, sizes, "morph");
+            self.save(true);
+            self.scene_answered();
+        }
+    }
+
     fn adopt(&self, answer: Value, composed_key: String, sizes: Value, mode: &str) {
         let zone = self.host().display_zone();
         let drops_scene =
@@ -718,6 +764,11 @@ impl Analytics {
         }
         {
             let mut s = self.0.st.borrow_mut();
+            if draws_scene(&answer)
+                && let Some(range) = answer["facts"]["key"].as_str()
+            {
+                s.scene_ranges.insert(range.to_string());
+            }
             s.answer = Some(answer);
             s.restored = false;
             s.set_aside = None;
@@ -797,7 +848,10 @@ impl Analytics {
             if json.encode_utf16().count() <= SAVED_MAX_CHARS
                 && self.host().keep(ANALYTICS_SAVED_KEY, &json)
             {
-                self.0.st.borrow_mut().last_saved = self.now();
+                let mut s = self.0.st.borrow_mut();
+                s.last_saved = self.now();
+                s.scene_ranges
+                    .retain(|range| *range == preset || holds_scene(&record["views"][range]));
                 return true;
             }
             false
@@ -1080,6 +1134,7 @@ impl Analytics {
                 self.adopt(r, composed_key, sizes_at_read, mode);
                 self.save(false);
                 self.scene_answered();
+                self.read_scene_when_quiet();
                 self.0.st.borrow_mut().poll_fails = 0;
                 self.loading(false, "");
                 return;
