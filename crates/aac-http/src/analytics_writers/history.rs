@@ -256,6 +256,7 @@ impl<'a> Source<'a> {
         let checkpoint = (!complete)
             .then(|| Ok::<_, aac_store::error::Error>((cache.content_digest()?, cache.encode()?)))
             .transpose()?;
+        drop(std::mem::take(&mut cache.fingerprints));
         self.publish(
             store,
             &cache.rows,
