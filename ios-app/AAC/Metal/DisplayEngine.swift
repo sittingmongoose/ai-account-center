@@ -358,7 +358,6 @@ actor DisplayEngine {
         input.limit = Float(highlights.value)
         input.resolve = method
         input.adaptiveTemporal = plan.resolution == .adaptiveTemporal
-        input.cinematic = plan.cinematic
         input.effects = plan.effects
         input.backdrop = frame.backdrop
         var audio: (@MainActor @Sendable (Double, LandscapeSound) -> Void)?

@@ -16,7 +16,6 @@ struct LandscapeFrame {
     var progress = 1.0
     var time = 0.0
     var effects = true
-    var cinematic = true
     var delta = 0.0
     var now = 0.0
     var tracking = false

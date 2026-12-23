@@ -375,6 +375,9 @@ final class LandscapeRenderer {
             let contactValue = commands.forProperty("contact")
             let strength = commands.forProperty("brightness")
             let brightness: Float? = strength?.isNumber == true ? Float(strength?.toDouble() ?? 0) : nil
+            let tone = commands.forProperty("cinematic")
+            guard tone?.isNumber == true else { throw LandscapeFailure.command }
+            let cinematic = Float(tone?.toDouble() ?? 0)
             let contact: UInt32? = contactValue?.isNumber == true ? UInt32(clamping: contactValue?.toInt32() ?? 0) : nil
             var paneShades: [MetalFinish.PaneShade]?
             if let data = commands.forProperty("paneShadow"), data.isObject {
@@ -439,7 +442,7 @@ final class LandscapeRenderer {
             try finish.encode(commandBuffer: command, residency: residency, slot: flight.slot,
                               source: surface.color, depth: surface.depth(preserving: preserveDepth), regions: input.regions,
                               enhanced: enhanced, destination: texture, limit: input.limit,
-                              cinematic: input.cinematic, effects: input.effects, quality: input.quality, brightness: brightness, contact: contact,
+                              cinematic: cinematic, effects: input.effects, quality: input.quality, brightness: brightness, contact: contact,
                               jitter: history ? jitter ?? .zero : .zero, bend: encoder.bend, joined: input.joined, volume: encoder.volume,
                               outgoing: outgoing, remaining: remaining, defocus: defocus.isFinite ? defocus : 0,
                               dependencies: encoder.dependencies, paneShadow: paneShadow)

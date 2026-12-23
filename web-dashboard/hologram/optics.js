@@ -266,12 +266,12 @@ const film = `
     vec4 detail=clamp(dx+dy,-.48*room,.44*room);
     return core+detail*reconstruction;
   }
-  vec3 expose(vec3 x, float direct) {
+  vec3 expose(vec3 x, float direct, float grade) {
     vec3 ink = max(vec3(0.),x - min(x, vec3(0.031)) * 0.31);
     float peak = max(ink.x,max(ink.y,ink.z));
-    if (cinematic>0. && peak>0.) {
+    if (grade>0. && peak>0.) {
       float tone = peak*(.72+.425*smoothstep(.015,.49,peak));
-      ink = pow(max(vec3(0.),ink/peak),vec3(1.+cinematic*.219))*tone;
+      ink = pow(max(vec3(0.),ink/peak),vec3(1.+grade*.219))*tone;
       peak = tone;
     }
     float rolloff = max(0.0, peak - 0.72);
@@ -281,7 +281,7 @@ const film = `
     float extra = headroom * h * h / (h * h + (1.4 + headroom) * (1. + h));
     float highlight = min(peak, bright + extra);
     vec3 mapped = ink * (highlight / max(0.0001,peak));
-    return mix(mapped,vec3(highlight),rolloff / (rolloff + 4.2 + cinematic*14.8 + headroom*2.5));
+    return mix(mapped,vec3(highlight),rolloff / (rolloff + 4.2 + grade*14.8 + headroom*2.5));
   }
   void main() {
     if (point.y >= divide.x && point.y < divide.y) {
@@ -310,7 +310,10 @@ const film = `
     float weight = max(rgb.r,max(rgb.g,rgb.b));
     alpha = max(alpha,sqrt(clamp(weight, 0.0, 1.0)) * 0.83);
     if (limit > 0.) alpha = floor(alpha * 255. + .5) / 255.;
-    vec3 mapped = expose(rgb / max(0.0001,alpha),max(direct.r,max(direct.g,direct.b)));
+    vec3 ink = rgb / max(0.0001,alpha);
+    float strongest = max(direct.r,max(direct.g,direct.b));
+    vec3 mapped = cinematic>0. && cinematic<1. ? mix(expose(ink,strongest,0.),expose(ink,strongest,1.),cinematic)
+      : expose(ink,strongest,cinematic);
     if (limit > 0.) mapped /= 1. + mapped;
     gl_FragColor = vec4(mapped,alpha);
     #include <colorspace_fragment>
@@ -442,7 +445,7 @@ export function optics(renderer) {
       negative.scissorTest = true;
       renderer.setRenderTarget(negative);
     },
-    present(passes, scale, brightness, quality, limit = 0, cinematic = false, contact = false, shadow = null, veiled = false) {
+    present(passes, scale, brightness, quality, limit = 0, cinematic = 0, contact = false, shadow = null, veiled = false) {
       const [upper, lower] = passes;
       const rows = negative.height;
       worldLookup(topWorld, upper, rows);
@@ -480,8 +483,8 @@ export function optics(renderer) {
       first.uniforms.softness.value = pairs ? division * 0.76 : 0;
       first.uniforms.radius.value = 1 / (scale * scale * 42.25);
       first.uniforms.veiled.value = Number(veiled);
-      final.uniforms.cinematic.value = Number(cinematic);
-      final.uniforms.intensity.value = brightness * (cinematic ? .68 : 1);
+      final.uniforms.cinematic.value = cinematic;
+      final.uniforms.intensity.value = brightness * THREE.MathUtils.lerp(1,.68,cinematic);
       final.uniforms.contrast.value = pairs || shaded ? 1 : 0;
       final.uniforms.limit.value = limit;
       renderer.setScissorTest(false);

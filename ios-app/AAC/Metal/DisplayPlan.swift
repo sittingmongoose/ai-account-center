@@ -33,7 +33,6 @@ struct DisplayPlan: Decodable, Equatable, Sendable {
     let intro: Bool
     let reduced: Bool
     let effects: Bool
-    let cinematic: Bool
     let hdr: Bool
     let intensity: Double
     let hdrCeiling: Double?

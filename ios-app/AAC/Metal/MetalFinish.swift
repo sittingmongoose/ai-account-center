@@ -392,7 +392,7 @@ final class MetalFinish {
         commandBuffer: any MTL4CommandBuffer, residency: any MTLResidencySet, slot: Int,
         source: any MTLTexture, depth: any MTLTexture, regions: [SIMD4<Int32>],
         enhanced: [any MTLTexture]?, destination: any MTLTexture, limit: Float,
-        cinematic: Bool, effects: Bool, quality: Float, brightness: Float? = nil, contact: UInt32? = nil, jitter: SIMD2<Float> = .zero,
+        cinematic: Float, effects: Bool, quality: Float, brightness: Float? = nil, contact: UInt32? = nil, jitter: SIMD2<Float> = .zero,
         bend: simd_float4x4? = nil, joined: Bool, volume: Bool = false,
         outgoing: Exposure? = nil, remaining: Float = 0, defocus: Float = 0,
         dependencies: LandscapeFences? = nil, meter: Meter? = nil, paneShadow: PaneShadow? = nil
@@ -401,7 +401,7 @@ final class MetalFinish {
               !joined || regions.count == 2 && Int(regions[1].x) == Int(regions[0].x) + Int(regions[0].y) &&
                 regions[0].z == regions[1].z && Int(regions[0].w) + Int(regions[1].w) == destination.height,
               enhanced == nil || enhanced?.count == regions.count,
-              jitter.x.isFinite, jitter.y.isFinite,
+              jitter.x.isFinite, jitter.y.isFinite, (0...1).contains(cinematic),
               depth.width == source.width, depth.height == source.height,
               source.pixelFormat == .rgba16Float, depth.pixelFormat == .depth32Float,
               destination.pixelFormat == .rgba16Float,
@@ -479,8 +479,8 @@ final class MetalFinish {
                 background: SIMD4(backdrop, 1),
                 inputSize: SIMD2(Float(source.width), Float(region.y)), inputY: Float(region.x), cavity: pairs,
                 outputSize: SIMD2(Float(width), Float(height)), outputY: Float(top), enhanced: enhanced == nil ? 0 : 1,
-                jitter: enhanced == nil ? .zero : jitter, ceiling: ceiling, cinematic: cinematic ? 1 : 0,
-                intensity: effects ? (brightness ?? (cinematic ? 0.64 : 0.36)) * (cinematic ? 0.68 : 1) : 0,
+                jitter: enhanced == nil ? .zero : jitter, ceiling: ceiling, cinematic: cinematic,
+                intensity: effects ? (brightness ?? (cinematic == 1 ? 0.64 : 0.36)) * (1 + (0.68 - 1) * cinematic) : 0,
                 volume: volume ? 1 : 0,
                 bend: bend?[index * 2] ?? .zero, viewer: bend?[index * 2 + 1] ?? .zero,
                 dissolve: SIMD4(outgoing == nil ? 0 : remaining, Float(old?.x ?? 0), Float(old?.y ?? 0), Float(destination.height)),
@@ -610,14 +610,15 @@ final class MetalFinish {
         if outgoing != nil || enhanced != nil && !pyramid {
             encoder.barrier(afterQueueStages: .all, beforeStages: .fragment, visibilityOptions: .device)
         }
-        let glowing = effects && !focus && regions.count == 2 &&
+        let betweenTones = cinematic > 0 && cinematic < 1
+        let glowing = effects && !focus && !betweenTones && regions.count == 2 &&
             (bend?.columns.0.x ?? 0) > 0 && (bend?.columns.2.x ?? 0) > 0
         let metered = meter != nil && measuredFilm != nil
         let direct = !metered && glowing && enhanced == nil &&
             regions.allSatisfy { Int($0.z) <= source.width && Int($0.w) <= Int($0.y) }
         let upscaled = !metered && !direct && glowing && enhanced == nil &&
             regions.allSatisfy { Int($0.z) > source.width || Int($0.w) > Int($0.y) }
-        let fixed = upscaled && ceiling == 1 && cinematic
+        let fixed = upscaled && ceiling == 1 && cinematic == 1
         let base = fixed ? (contrast ? restoreCavity : restore) : direct ? foldedDirect :
             upscaled ? (contrast ? foldedRestoreCavity : foldedRestore) : glowing ? foldedGlow : film
         let shading = try shaded ? shadedFilm(base.look) : base

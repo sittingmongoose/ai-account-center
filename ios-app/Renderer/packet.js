@@ -46,10 +46,11 @@ export function scenePacket(layouts, label, bind) {
   const view = framePacket(layouts, label, bind);
   const {present, result} = view;
   const edge = globalThis.__aacClock;
-  let brightness;
+  let brightness, cinematic;
   if (edge) view.startDrawing = () => edge(0);
-  view.present = (_passes, _scale, strength) => {
+  view.present = (_passes, _scale, strength, _quality, _display, tone) => {
     brightness = strength;
+    cinematic = tone;
     present();
     if (edge) edge(1);
   };
@@ -57,6 +58,7 @@ export function scenePacket(layouts, label, bind) {
     if (edge) edge(2);
     const frame = result(changing);
     if (brightness !== undefined) frame.brightness = brightness;
+    if (cinematic !== undefined) frame.cinematic = cinematic;
     if (edge) edge(3);
     return frame;
   };

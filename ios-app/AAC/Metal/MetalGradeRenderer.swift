@@ -123,7 +123,7 @@ final class GradeRenderer {
             let regions: [SIMD4<Int32>] = origins.map { SIMD4(Int32($0), Int32(pane), Int32(width), Int32(pane)) }
             try finish.encode(commandBuffer: flight.commandBuffer, residency: residency, slot: flight.slot,
                               source: slot.source, depth: slot.depth, regions: regions, enhanced: nil,
-                              destination: destination, limit: limit, cinematic: trial.cinematic,
+                              destination: destination, limit: limit, cinematic: trial.cinematic ? 1 : 0,
                               effects: trial.effects, quality: 1, joined: false, meter: meter)
         } else {
             let view = MTL4RenderPassDescriptor()
