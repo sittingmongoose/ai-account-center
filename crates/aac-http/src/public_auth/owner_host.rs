@@ -1029,6 +1029,7 @@ fn remove_descriptor(descriptor: &aac_files::OwnedStore, boot_id: &str) {
 mod tests {
     #![allow(unsafe_code, clippy::unwrap_used)]
     use super::*;
+    use aac_test_support::tempfile;
 
     #[test]
     fn a_missing_runtime_root_keeps_a_long_home_bootable() {

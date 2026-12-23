@@ -7008,7 +7008,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             handshake = handshake.to_string(),
             log = root.join("requests.jsonl").to_string_lossy(),
             groups = fixture_groups_file(&root).to_string_lossy(),
-            remote_target = FIXTURE_MAC_TARGET,
+            remote_target = fixture_remote_target(),
             local_target = fixture_local_target(),
         );
         run_agent_fixture_child(
@@ -7025,6 +7025,24 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
 
     #[cfg(unix)]
     const FIXTURE_MAC_TARGET: &str = "aarch64-apple-darwin";
+
+    #[cfg(unix)]
+    fn fixture_remote_platform() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "ubuntu"
+        } else {
+            "mac"
+        }
+    }
+
+    #[cfg(unix)]
+    fn fixture_remote_target() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "x86_64-unknown-linux-gnu"
+        } else {
+            FIXTURE_MAC_TARGET
+        }
+    }
 
     #[cfg(unix)]
     fn fixture_local_target() -> &'static str {
@@ -7046,21 +7064,23 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
 
     #[cfg(unix)]
     fn fixture_hosts() -> [(&'static str, crate::agent_transport::UsageHost); 2] {
-        let mac_alias = aac_status::computers::registry()["mac"]["sshAlias"]
+        let remote = fixture_remote_platform();
+        let remote_alias = aac_status::computers::registry()[remote]["sshAlias"]
             .as_str()
-            .expect("mac ssh alias")
+            .expect("remote ssh alias")
             .to_owned();
         assert!(
-            !crate::agent_transport::Selector::usage("mac", Some(mac_alias.as_str())).is_local(),
-            "the fixture dashboard must reach the Mac through SSH"
+            !crate::agent_transport::Selector::usage(remote, Some(remote_alias.as_str()))
+                .is_local(),
+            "the fixture dashboard must reach the {remote} host through SSH"
         );
         [
             (
                 "remote",
                 crate::agent_transport::UsageHost {
-                    id: "mac".into(),
-                    platform: "mac",
-                    alias: Some(mac_alias),
+                    id: remote.into(),
+                    platform: remote,
+                    alias: Some(remote_alias),
                     agent_available: true,
                     fixed_ssh_available: false,
                 },
@@ -7505,7 +7525,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             known = json!(older),
             log = root.join("requests.jsonl").to_string_lossy(),
             groups = fixture_groups_file(&root).to_string_lossy(),
-            remote_target = FIXTURE_MAC_TARGET,
+            remote_target = fixture_remote_target(),
             local_target = fixture_local_target(),
         );
         run_agent_fixture_child(

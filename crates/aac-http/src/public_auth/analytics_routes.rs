@@ -979,6 +979,7 @@ pub(crate) fn compose_envelope(bytes: &[u8]) -> Result<Vec<u8>, aac_views::decli
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use aac_test_support::tempfile;
 
     const PROVIDERS: [&str; 3] = ["claude", "codex", "zai"];
 

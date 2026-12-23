@@ -193,6 +193,7 @@ impl Producer {
 #[cfg(test)]
 mod tests {
     use super::super::Producer;
+    use aac_test_support::tempfile;
     use serde_json::{Value, json};
 
     fn memory(key: &str, at: i64, found: Value) -> Value {

@@ -649,6 +649,7 @@ pub(crate) async fn initialize_reports(root: std::path::PathBuf) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aac_test_support::tempfile;
 
     #[test]
     fn a_quiet_pass_shares_the_registry_arc() {

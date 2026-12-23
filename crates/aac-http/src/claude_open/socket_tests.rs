@@ -14,7 +14,7 @@ struct BootFixture {
 
 impl BootFixture {
     fn new() -> Self {
-        let dir = tempfile::tempdir().expect("tempdir");
+        let dir = crate::private_root::private_root("claude-open-").expect("tempdir");
         let root = std::fs::canonicalize(dir.path()).expect("canonical");
         std::mem::forget(dir);
         std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("chmod");

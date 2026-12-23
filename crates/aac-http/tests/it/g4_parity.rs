@@ -7,6 +7,7 @@ use aac_http::account_usage::coordinator::UsageIdentity;
 use aac_http::account_usage::coordinator::{
     FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget, UsageHost,
 };
+use aac_test_support::tempfile;
 #[cfg(unix)]
 use aac_views::js_json;
 use serde_json::{Value, json};

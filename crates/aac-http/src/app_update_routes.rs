@@ -255,7 +255,7 @@ mod tests {
         use std::{fs, os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-        let root = tempfile::tempdir()?;
+        let root = crate::private_root::private_root("app-update-")?;
         let ccs = root.path().canonicalize()?;
         let boot_id = "d".repeat(24);
         let secret = "e".repeat(64);

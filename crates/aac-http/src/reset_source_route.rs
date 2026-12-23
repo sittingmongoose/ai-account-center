@@ -1815,6 +1815,7 @@ pub(crate) fn send(ctx: &SourceContext, db: &Path, write: &Value) -> Res<Value> 
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use aac_test_support::tempfile;
 
     #[cfg(unix)]
     #[test]
