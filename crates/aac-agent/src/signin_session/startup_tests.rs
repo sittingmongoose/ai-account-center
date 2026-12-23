@@ -136,3 +136,46 @@ async fn a_cli_that_has_been_reaped_is_no_longer_signalled_by_its_number() {
         .expect("the relay reaped the CLI");
     assert_eq!(after_the_reap, "killpg\n", "{calls}");
 }
+
+#[tokio::test]
+async fn a_stop_while_the_relay_is_starting_is_a_seen_end() {
+    let dir = tempfile::tempdir().expect("relay fixture");
+    std::fs::write(
+        dir.path().join("sitecustomize.py"),
+        concat!(
+            "import os\n",
+            "_here = os.path.dirname(__file__)\n",
+            "open(os.path.join(_here, 'starting'), 'w').close()\n",
+            "open(os.path.join(_here, 'go')).close()\n",
+        ),
+    )
+    .expect("startup fixture module");
+    for pipe in ["starting", "go"] {
+        nix::unistd::mkfifo(&dir.path().join(pipe), nix::sys::stat::Mode::S_IRWXU)
+            .expect("startup fixture pipe");
+    }
+    let env = BTreeMap::from([
+        ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
+        ("PYTHONPATH".into(), dir.path().display().to_string()),
+    ]);
+    let mut handle = spawn(&Command {
+        file: "/bin/sh".into(),
+        args: vec!["-c".into(), "exec sleep 30".into()],
+        env,
+        pty: true,
+        antigravity_driver: None,
+    });
+    tokio::fs::read(dir.path().join("starting"))
+        .await
+        .expect("the relay is starting");
+    handle.kill();
+    let go = tokio::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.path().join("go"))
+        .await
+        .expect("the relay may go on");
+    let seen = handle.stop().await;
+    drop(go);
+    assert!(seen, "the end was not seen");
+}

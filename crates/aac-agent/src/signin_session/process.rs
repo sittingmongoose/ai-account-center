@@ -316,7 +316,6 @@ pub fn spawn(command: &Command) -> Handle {
 
     let (event_tx, events) = mpsc::unbounded_channel();
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<String>();
-    let exited = Arc::new(AtomicBool::new(false));
 
     let cli = std::iter::once(&command.file).chain(&command.args).cloned();
     let argv = if command.pty {
@@ -415,19 +414,16 @@ pub fn spawn(command: &Command) -> Handle {
         })
     });
 
-    let killer = Arc::new(RelayStopper {
-        pid: pid.filter(|_| command.pty),
-        exited: exited.clone(),
-        pipes: [&writer, &out_reader, &err_reader]
+    let killer = Arc::new(RelayPipes(
+        [&writer, &out_reader, &err_reader]
             .into_iter()
             .flatten()
             .map(tokio::task::JoinHandle::abort_handle)
             .collect(),
-    });
+    ));
 
     tokio::spawn(async move {
         let status = child.wait().await;
-        exited.store(true, Ordering::SeqCst);
         if let Some(reader) = out_reader {
             let _ = reader.await;
         }
@@ -502,21 +498,12 @@ impl Killer for NoChild {
 }
 
 #[cfg(unix)]
-struct RelayStopper {
-    pid: Option<u32>,
-    exited: Arc<AtomicBool>,
-    pipes: Vec<tokio::task::AbortHandle>,
-}
+struct RelayPipes(Vec<tokio::task::AbortHandle>);
 
 #[cfg(unix)]
-impl Killer for RelayStopper {
+impl Killer for RelayPipes {
     fn kill(&self) {
-        if let Some(pid) = self.pid
-            && !self.exited.load(Ordering::SeqCst)
-        {
-            signal_group(pid, nix::sys::signal::Signal::SIGTERM);
-        }
-        for pipe in &self.pipes {
+        for pipe in &self.0 {
             pipe.abort();
         }
     }
