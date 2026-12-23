@@ -9,6 +9,6 @@ keepCalm([
   {kind:'ribbon',name:'Rescue helicopter',starts:[42,54,66,78],jolt:3,least:3.5},
   {kind:'ribbon',name:'Rescue helicopter',guest:'helicopter with the controls hidden',starts:[41,44,47,50,53,59,66,77],turns:[-195,-67,60],jolt:3,data:fullest,pane:controlsHidden,least:3.5},
   {kind:'ribbon',name:'Rescue helicopter',guest:'helicopter with the controls shown',starts:[42,47,52,77],turns:[-195,-67,60],jolt:3,data:fullest,pane:controlsShown,least:3.5},
-  {kind:'columns',name:'Tractor in the storm',starts:[42,50,58],jolt:1},
+  {kind:'columns',name:'Tractor in the storm',starts:[42,50,57],turns:[-195,-67,60],jolt:1,least:3.5},
   {kind:'heat',name:'Breaching whale',starts:[49.5,57,72.5,76,79.5],turns:[-195,-67,60],spots:emerged,jolt:3},
 ]);

@@ -281,19 +281,18 @@ export const seenAt = (side, height, lead, millimetres, ...pose) => ({ side, hei
 
 export const rimAt = (...at) => ({ ...seenAt(...at), atRim: true });
 
-export function stagedRoute(phase, { wide, close, home, drawn, centres = [[0, 0, 0], [0, 0, 0]], origin, turned = () => 0, fit }) {
+export function stagedRoute(phase, { wide, close, drawn, centres = [[0, 0, 0], [0, 0, 0]], origin, turned = () => 0, fit }) {
   const rows = wide.map((_, i) => ({ stops: [wide[i], close[i]], spot: new Vector3(), size: 1, pose: wide[i].pose.map(() => 0) }));
   const weights = new Vector4(), near = new Vector3(), drift = new Vector3();
   let glass, version, settledAt, grown = 1, swing = 0;
   const onGlass = (side, height, lead, out) => out.set(side / glassAcross, height / glassUp, lead / glassAcross);
   const middles = centres.map(at => onGlass(...at, new Vector3()));
-  function place({ side, height, lead, millimetres, atRim }, middle, out, growth = grown) {
-    if (!millimetres) return glass.cast(home(out));
+  function place({ side, height, lead, atRim }, middle, out, growth = grown) {
     onGlass(side, height, lead, out).sub(middle).multiplyScalar(growth).add(middle);
     return atRim ? out.setY(height / glassUp) : out;
   }
   const withWorld = (spot, angle) => glass.cast(glass.seen(spot.x, spot.y, spot.z, spot).applyAxisAngle(upward, angle));
-  const sized = ({ millimetres }) => millimetres ? grown * millimetres / glassAcross * glass.wingspan : 1;
+  const sized = ({ millimetres }) => grown * millimetres / glassAcross * glass.wingspan;
   return {
     settle(frame) {
       glass = frame;
