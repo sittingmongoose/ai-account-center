@@ -24,6 +24,10 @@ export async function openStyles(kind,device='Duo',scale=1) {
       view.show(clock,{delta:500});
       await page.loaded();
     },
+    wear(style,dark=true) {
+      stage.set(chart,selected,style,dark,'style');
+      do view.show(clock,{delta:500}); while (stage.changing);
+    },
     draw,
     picture(options) {
       draw(options);
