@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 
 const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'utf8');
 const lines = source => source.split('\n').map(line => line.trim());
@@ -67,4 +67,13 @@ test('ios-app redraws the hologram when a system trait changes the plan backgrou
 
 test('ios-app DisplayView keeps no comment', () => {
   assert.deepEqual(lines(read('ios-app/AAC/DisplayView.swift')).filter(line => line.startsWith('//')), []);
+});
+
+test('the simulator build leaves out every hologram file that needs Metal 4', () => {
+  const [, names] = read('ios-app/AAC.xcconfig').match(/^EXCLUDED_SOURCE_FILE_NAMES\[sdk=iphonesimulator\*\] = (.+)$/m);
+  const left = names.trim().split(/\s+/).map(name => RegExp('^' + name.replaceAll('.', '\\.').replaceAll('*', '.*') + '$'));
+  const sources = readdirSync(new URL('../../ios-app/AAC/Metal/', import.meta.url)).filter(name => name.endsWith('.swift'));
+  const metal4 = sources.filter(name => /\bMTL4\w|\bMTLResidencySet\b|^import MetalFX$/m.test(read('ios-app/AAC/Metal/' + name)));
+  assert.ok(metal4.length > 5);
+  assert.deepEqual(metal4.filter(name => !left.some(pattern => pattern.test(name))), []);
 });
