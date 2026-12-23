@@ -79,7 +79,7 @@ fn headline(snapshot: &V) -> Option<V> {
     let decisions = cards.iter().filter(|c| c["kind"] == "objection").count();
     let stale = sources
         .iter()
-        .filter(|s| !matches!(s["state"].as_str(), Some("ok" | "unconfigured")))
+        .filter(|s| crate::read_status::source_is_behind(s))
         .count();
     let working = threads
         .iter()

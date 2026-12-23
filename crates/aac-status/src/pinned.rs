@@ -46,6 +46,10 @@ pub struct ComposeInput {
     #[serde(default)]
     pub machine_problems: Vec<MachineProblemIn>,
     #[serde(default)]
+    pub computers: usize,
+    #[serde(default)]
+    pub lists: Vec<PinListIn>,
+    #[serde(default)]
     pub threads: Vec<ThreadIn>,
     #[serde(default)]
     pub tasks: Vec<TasksIn>,
@@ -77,7 +81,22 @@ pub struct MachineProblemIn {
     #[serde(default)]
     pub not_shown: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub saved_at_ms: Option<i64>,
+    pub since_ms: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+pub struct PinListIn {
+    pub machine: String,
+    #[serde(flatten)]
+    pub state: PinListState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum PinListState {
+    Waiting,
+    Saved { read_at_ms: i64 },
+    Failed,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -291,12 +310,38 @@ pub struct ComposeOutput {
     pub as_of_ms: i64,
     pub head: String,
     pub counts: PinnedCounts,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lists: Vec<PinListOut>,
     #[serde(default)]
     pub machine_problems: Vec<MachineProblemOut>,
     #[serde(default)]
     pub status_problems: Vec<StatusProblemOut>,
     #[serde(default)]
     pub updates: Vec<PinnedUpdate>,
+}
+
+impl ComposeOutput {
+    #[must_use]
+    pub fn panel(&self) -> Option<Json> {
+        let mut panel = serde_json::to_value(self).ok()?;
+        if self.unavailable.is_some() {
+            let members = panel.as_object_mut()?;
+            for counted in ["asOfMs", "head", "counts", "updates"] {
+                members.remove(counted);
+            }
+        }
+        Some(panel)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PinListOut {
+    pub machine: String,
+    pub label: String,
+    #[serde(flatten)]
+    pub state: PinListState,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -523,32 +568,78 @@ fn clock_text(epoch_ms: i64, offset_minutes: i64) -> String {
     format!("{hour}:{minute:02} {half}")
 }
 
-fn machine_problem_text(
-    machine: &str,
-    code: &str,
-    not_shown: Option<u64>,
-    saved_at_ms: Option<i64>,
-    now_ms: i64,
-) -> String {
-    let label = machine_label(machine);
-    match (code, not_shown) {
-        ("truncated", Some(more)) => format!(
-            "Pinned threads on {label}: showing the first {}, and {more} more pinned threads not shown.",
-            crate::pins::MAX_PINNED_ROWS
-        ),
-        ("saved", _) => format!(
-            "Pinned threads on {label}: showing the saved list read {}.",
-            age_words(now_ms.saturating_sub(saved_at_ms.unwrap_or(now_ms)))
-        ),
-        ("not_read", _) => format!("Pinned threads unavailable on {label}: it has not answered yet."),
-        ("did_not_answer", _) => format!("Pinned threads unavailable on {label}: it did not answer."),
-        ("shape", _) => format!("Pinned threads unavailable on {label}: T3's state file changed shape."),
-        ("missing", _) => format!("Pinned threads unavailable on {label}: T3's state file is missing."),
-        ("io", _) => format!("Pinned threads unavailable on {label}: T3's state file could not be read."),
-        ("limit", _) => {
-            format!("Pinned threads unavailable on {label}: its pin list is past this reader's limits.")
+fn machine_problem_text(problem: &MachineProblemIn, now_ms: i64) -> String {
+    let label = machine_label(&problem.machine);
+    let why = match (problem.code.as_str(), problem.not_shown) {
+        ("truncated", Some(more)) => {
+            return format!(
+                "Pinned threads on {label}: showing the first {}, and {more} more pinned threads not shown.",
+                crate::pins::MAX_PINNED_ROWS
+            );
         }
-        _ => format!("Pinned threads unavailable on {label}: its pins could not be read."),
+        ("did_not_answer", _) => "it did not answer",
+        ("shape", _) => "T3's state file changed shape",
+        ("missing", _) => "T3's state file is missing",
+        ("io", _) => "T3's state file could not be read",
+        ("limit", _) => "its pin list is past this reader's limits",
+        _ => "its pins could not be read",
+    };
+    let since = problem
+        .since_ms
+        .map(|at| format!(" (since {})", date_clock(at, now_ms)))
+        .unwrap_or_default();
+    format!("Pinned threads unavailable on {label}: {why}{since}.")
+}
+
+pub const PINS_NOT_READ_YET: &str = "the pinned threads have not been read yet";
+
+struct Unlisted {
+    words: String,
+    waiting: usize,
+    failed: usize,
+}
+
+fn unlisted(lists: &[PinListIn]) -> Option<Unlisted> {
+    let named = |wanted: PinListState| -> Vec<&str> {
+        lists
+            .iter()
+            .filter(|list| list.state == wanted)
+            .map(|list| list.machine.as_str())
+            .collect()
+    };
+    let who = |machines: &[&str]| match machines {
+        [one] => machine_label(one),
+        many => plural(i64::try_from(many.len()).unwrap_or(i64::MAX), "computer"),
+    };
+    let waiting = named(PinListState::Waiting);
+    let failed = named(PinListState::Failed);
+    let mut words = Vec::new();
+    if !waiting.is_empty() {
+        words.push(format!("waiting for {}", who(&waiting)));
+    }
+    if !failed.is_empty() {
+        words.push(format!("{} not read", who(&failed)));
+    }
+    (!words.is_empty()).then(|| Unlisted {
+        words: words.join(", "),
+        waiting: waiting.len(),
+        failed: failed.len(),
+    })
+}
+
+fn count_words(pinned: usize, unlisted: Option<&Unlisted>) -> String {
+    match unlisted {
+        None => format!("{pinned} pinned in T3"),
+        Some(gap) if gap.waiting > 0 => format!("{pinned} pinned so far, {}", gap.words),
+        Some(gap) => format!("{pinned} pinned, {}", gap.words),
+    }
+}
+
+fn no_count_words(computers: usize, gap: &Unlisted) -> String {
+    match computers.saturating_sub(gap.waiting + gap.failed) {
+        0 if gap.failed == 0 => PINS_NOT_READ_YET.to_owned(),
+        0 => gap.words.clone(),
+        _ => format!("{}; the others have no pinned threads", gap.words),
     }
 }
 
@@ -1595,7 +1686,8 @@ pub fn compose(input: &ComposeInput) -> ComposeOutput {
         .iter()
         .filter(|update| update.blocked.as_ref().is_some_and(|blocked| blocked.waiting_on_you))
         .count();
-    let mut head = format!("{} pinned in T3", input.pins.len());
+    let unlisted = unlisted(&input.lists);
+    let mut head = count_words(input.pins.len(), unlisted.as_ref());
     if looping > 0 {
         head.push_str(&format!(" · {looping} looping"));
     }
@@ -1610,19 +1702,25 @@ pub fn compose(input: &ComposeInput) -> ComposeOutput {
             looping,
             waiting_on_you: waiting,
         },
+        unavailable: unlisted
+            .filter(|_| input.pins.is_empty())
+            .map(|gap| no_count_words(input.computers, &gap)),
+        lists: input
+            .lists
+            .iter()
+            .map(|list| PinListOut {
+                machine: list.machine.clone(),
+                label: machine_label(&list.machine),
+                state: list.state,
+            })
+            .collect(),
         machine_problems: input
             .machine_problems
             .iter()
             .map(|problem| MachineProblemOut {
                 machine: problem.machine.clone(),
                 label: machine_label(&problem.machine),
-                text: machine_problem_text(
-                    &problem.machine,
-                    &problem.code,
-                    problem.not_shown,
-                    problem.saved_at_ms,
-                    input.now_ms,
-                ),
+                text: machine_problem_text(problem, input.now_ms),
             })
             .collect(),
         status_problems: input

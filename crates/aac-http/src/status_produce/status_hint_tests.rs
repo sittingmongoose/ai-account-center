@@ -1,28 +1,16 @@
-use super::{PinMachine, Pins, Produce, clamp_i64};
+use super::start_fixture::{pin, pins_read, stop_background_collects};
+use super::{Produce, clamp_i64};
 use crate::answers_owned::AnswersOwned;
 use crate::feed::Feeds;
 use crate::limits::Limits;
-use aac_status::pins::{MergedPin, PinnedThread, PinsRead};
 use aac_status::produce::facts::ZoneFacts;
+use aac_status::produce::pin_lists::PinLists;
 use axum::body::Bytes;
-use serde_json::{Value as Json, json};
-use std::collections::BTreeMap;
+use serde_json::Value as Json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast;
-
-fn stop_background_collects(produce: &Arc<Produce>) {
-    produce
-        .last_collect
-        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
-    produce
-        .last_machines_collect
-        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
-    produce
-        .last_pins_collect
-        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
-}
 
 struct Fixture {
     _scratch: tempfile::TempDir,
@@ -74,49 +62,13 @@ fn take_status_hints(events: &mut broadcast::Receiver<Bytes>) -> Vec<Json> {
 }
 
 fn publish_pin(produce: &Arc<Produce>, id: &str) {
-    let now_i64 = clamp_i64(super::now_ms());
-    let pinned_at = json!("2026-11-28T01:00:00.000Z");
-    let pin_order_key = json!("a0");
-    let pin = PinnedThread {
-        id: id.to_owned(),
-        title: format!("Pin {id}"),
-        pinned_at: pinned_at.clone(),
-        pin_order_key: pin_order_key.clone(),
-    };
-    let read = PinsRead {
-        pinned: vec![pin],
-        not_shown: 0,
-    };
-    let pins = Pins {
-        machines: BTreeMap::from([(
-            "vm".to_owned(),
-            PinMachine {
-                last_good: Some(read),
-                last_good_at: Some(now_i64),
-                saved: false,
-                not_shown: 0,
-                failures: 0,
-                problem: None,
-            },
-        )]),
-        merged: vec![MergedPin {
-            machine: "vm".to_owned(),
-            id: id.to_owned(),
-            title: format!("Pin {id}"),
-            pinned_at,
-            pin_order_key,
-        }],
-        problems: Vec::new(),
-        collected: true,
-    };
-    {
-        let mut state = produce.state();
-        state.pins = Arc::new(pins);
-        state.pinned_dirty = true;
-        state.sources_dirty = true;
-        state.pinned_gen = state.pinned_gen.wrapping_add(1);
-        state.sources_gen = state.sources_gen.wrapping_add(1);
-    }
+    let mut pins = PinLists::not_answered(["vm"]);
+    pins.answer(
+        "vm",
+        Ok(pins_read(&[pin(id, "a0")])),
+        clamp_i64(super::now_ms()),
+    );
+    produce.hold_pins(pins);
     produce.publish_once_and_hint(true);
 }
 

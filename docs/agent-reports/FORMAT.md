@@ -416,7 +416,8 @@ row at the top level).
 - **`pin`:** for `thread.json` and `status.json`:
   - the pinned T3 thread it matched;
   - null when no pinned top-level thread has its id;
-  - left out for kinds pins don't apply to.
+  - left out for kinds pins don't apply to, and while the thread's own computer has not given AAC its pin list since
+    the dashboard started: a missing `pin` means "not known yet", never "not pinned".
 
 ## What AAC reads besides these files
 

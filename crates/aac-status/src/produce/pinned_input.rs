@@ -488,6 +488,8 @@ pub fn compose_input(
         now_ms,
         pins: pins.iter().map(pin).collect(),
         machine_problems: machine_problems.to_vec(),
+        computers: 0,
+        lists: Vec::new(),
         threads,
         tasks,
         open_cards,

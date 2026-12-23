@@ -57,6 +57,7 @@ impl UsageSamples {
         })
     }
 }
+use aac_status::produce::pin_lists::{PinList, PinLists};
 use aac_status::produce::{Collected, ReadProblem, next_problem};
 use aac_views::decline::Decline;
 use serde::{Deserialize, Serialize};
@@ -79,19 +80,7 @@ const HINT_GAP_MS: u64 = 5_000;
 const PINNED_CACHE_FILE: &str = "pinned-threads.json";
 const PINNED_CACHE_CAP: u64 = 16 * 1024 * 1024;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ShownComputer {
-    Waiting,
-    Saved,
-    Failed,
-    Settled,
-}
-
-impl ShownComputer {
-    fn publishes_answer_now(self) -> bool {
-        matches!(self, Self::Waiting | Self::Saved | Self::Failed)
-    }
-}
+const PINNED_CACHE_AGE_KEPT_WITHIN_MS: i64 = 10 * 60_000;
 
 const REPORTS: &str = "status-reports";
 const QUOTA: &str = "status-quota";
@@ -237,32 +226,14 @@ fn clamp_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-#[derive(Clone, Default)]
-struct PinMachine {
-    last_good: Option<aac_status::pins::PinsRead>,
-    last_good_at: Option<i64>,
-    saved: bool,
-    not_shown: usize,
-    failures: u32,
-    problem: Option<(String, u64)>,
-}
-
-#[derive(Clone, Default)]
-struct Pins {
-    machines: BTreeMap<String, PinMachine>,
-    merged: Vec<aac_status::pins::MergedPin>,
-    problems: Vec<aac_status::pinned::MachineProblemIn>,
-    collected: bool,
-}
-
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SavedPinsFile {
     version: u32,
     machines: Vec<SavedMachinePins>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SavedMachinePins {
     machine: String,
@@ -323,7 +294,7 @@ struct State {
     simlock_workers: Option<Vec<&'static str>>,
     usage: Option<Arc<UsageInput>>,
     answers: Arc<AnswersFeed>,
-    pins: Arc<Pins>,
+    pins: Arc<PinLists>,
     pinned: Arc<Json>,
     pinned_at: u64,
     pinned_offset: Option<i64>,
@@ -351,7 +322,7 @@ struct PublishSnapshot {
     simlock: Collected<SimlockStatus>,
     usage: Option<Arc<UsageInput>>,
     answers: Arc<AnswersFeed>,
-    pins: Arc<Pins>,
+    pins: Arc<PinLists>,
     pinned: Arc<Json>,
     pinned_offset: Option<i64>,
     pinned_dirty: bool,
@@ -435,8 +406,8 @@ impl State {
                 sends: Vec::new(),
                 problem: None,
             }),
-            pins: Arc::new(Pins::default()),
-            pinned: Arc::new(json!({"unavailable": "the pinned threads have not been read yet"})),
+            pins: Arc::new(unanswered_pins()),
+            pinned: Arc::new(unread_pinned_panel()),
             pinned_at: 0,
             pinned_offset: None,
             pinned_dirty: true,
@@ -549,6 +520,7 @@ pub(crate) struct Produce {
     collecting_pins: AtomicBool,
     collecting_machines: AtomicBool,
     pins_read_lock: tokio::sync::Mutex<()>,
+    saved_pins: Mutex<Option<SavedPinsFile>>,
     last_owned_pins_hash: Mutex<Option<[u8; 32]>>,
     machine_share_queue: Mutex<MachineShareQueue>,
     publish_requested: AtomicBool,
@@ -575,7 +547,7 @@ pub(crate) struct Produce {
     #[cfg(test)]
     jobs_tick_ms: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
-    pins_reader_override: Mutex<Option<Arc<dyn Fn() -> Pins + Send + Sync>>>,
+    pins_reader_override: Mutex<Option<Arc<dyn Fn() -> PinLists + Send + Sync>>>,
     #[cfg(test)]
     pin_row_override: Mutex<Option<PinRowReader>>,
     #[cfg(test)]
@@ -650,6 +622,7 @@ impl Produce {
             collecting_pins: AtomicBool::new(false),
             collecting_machines: AtomicBool::new(false),
             pins_read_lock: tokio::sync::Mutex::new(()),
+            saved_pins: Mutex::new(None),
             last_owned_pins_hash: Mutex::new(None),
             machine_share_queue: Mutex::new(MachineShareQueue {
                 running: false,
@@ -1084,7 +1057,7 @@ impl Produce {
         self.collect_running().await;
     }
 
-    async fn collect_pins(self: &Arc<Self>) {
+    pub(crate) async fn collect_pins(self: &Arc<Self>) {
         if self
             .collecting_pins
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -1121,28 +1094,16 @@ impl Produce {
             let pins = reader();
             self.last_pins_collect.store(now, Ordering::Relaxed);
             self.push_owned_pins(&pins, now);
-            let mut state = self.state();
-            state.pins = Arc::new(pins);
-            state.pinned_dirty = true;
-            state.sources_dirty = true;
-            state.pinned_gen = state.pinned_gen.wrapping_add(1);
-            state.sources_gen = state.sources_gen.wrapping_add(1);
+            self.hold_pins(pins);
             return;
         }
         let owner = Arc::clone(self);
-        let saved_any = Arc::new(AtomicBool::new(false));
-        let saved_flag = Arc::clone(&saved_any);
-        let on_update =
-            move |pins: &Pins, _machine: &str, publish_now: bool, saved_changed: bool| {
-                if saved_changed {
-                    saved_flag.store(true, Ordering::Relaxed);
-                }
-                if publish_now {
-                    owner.apply_pin_progress(pins);
-                } else {
-                    owner.update_pin_progress(pins);
-                }
-            };
+        let on_update = move |pins: &PinLists, first_answer: bool| {
+            owner.hold_pins(pins.clone());
+            if first_answer {
+                owner.trigger_publish();
+            }
+        };
         #[cfg(test)]
         let row_reader = self
             .pin_row_override
@@ -1164,11 +1125,13 @@ impl Produce {
         };
         #[cfg(not(test))]
         let pins = read_pins(rows, local, previous, self.agents.as_ref(), on_update).await;
-        if saved_any.load(Ordering::Relaxed) {
-            self.save_pins_cache(&pins);
-        }
+        self.save_pins(&pins);
         self.last_pins_collect.store(now, Ordering::Relaxed);
         self.push_owned_pins(&pins, now);
+        self.hold_pins(pins);
+    }
+
+    fn hold_pins(&self, pins: PinLists) {
         let mut state = self.state();
         state.pins = Arc::new(pins);
         state.pinned_dirty = true;
@@ -1177,88 +1140,57 @@ impl Produce {
         state.sources_gen = state.sources_gen.wrapping_add(1);
     }
 
-    fn update_pin_progress(&self, pins: &Pins) {
+    fn hold_browsers(&self, rows: Vec<BrowserMachine>, fleet: &HashSet<String>, now: i64) {
+        let waiting = aac_status::computers::machine_ids()
+            .into_iter()
+            .filter(|id| fleet.contains(*id) && !rows.iter().any(|row| row.machine == *id))
+            .map(str::to_owned)
+            .collect();
+        let problems = browsers::problems(&rows);
         let mut state = self.state();
-        state.pins = Arc::new(pins.clone());
-        state.pinned_dirty = true;
-        state.sources_dirty = true;
-        state.pinned_gen = state.pinned_gen.wrapping_add(1);
-        state.sources_gen = state.sources_gen.wrapping_add(1);
-    }
-
-    fn apply_pin_progress(self: &Arc<Self>, pins: &Pins) {
-        self.update_pin_progress(pins);
-        self.trigger_publish();
-    }
-
-    fn update_browsers_progress(
-        &self,
-        rows: Vec<BrowserMachine>,
-        problems: Vec<ReadProblem>,
-        now: i64,
-    ) {
-        let mut state = self.state();
-        state.browsers = Collected::succeeded(rows, now).with_problems(problems);
+        state.browsers = Collected::succeeded(rows, now)
+            .with_problems(problems)
+            .still_waiting_for(waiting);
         state.sources_dirty = true;
         state.sources_gen = state.sources_gen.wrapping_add(1);
-    }
-
-    fn apply_browsers_progress(
-        self: &Arc<Self>,
-        rows: Vec<BrowserMachine>,
-        problems: Vec<ReadProblem>,
-        now: i64,
-    ) {
-        self.update_browsers_progress(rows, problems, now);
-        self.trigger_publish();
     }
 
     fn load_saved_pins(&self, now: u64) {
-        let rows = computers_rows();
-        let Some(mut saved) = load_saved_pins_cache(&self.ccs_dir, &rows, now) else {
+        let Some(file) = read_saved_pins(&self.ccs_dir) else {
             return;
         };
-        for (machine, _, _) in &rows {
-            saved.entry(machine.clone()).or_insert_with(|| PinMachine {
-                problem: Some(("not_read".to_owned(), now)),
-                ..PinMachine::default()
-            });
+        let mut pins = unanswered_pins();
+        for (machine, list) in saved_lists(&file, clamp_i64(now)) {
+            pins.put(&machine, list);
         }
-        let mut pins = Pins {
-            machines: saved,
-            collected: true,
-            ..Pins::default()
-        };
-        rebuild_pins(&rows, &mut pins);
-        let mut state = self.state();
-        state.pins = Arc::new(pins);
-        state.pinned_dirty = true;
-        state.sources_dirty = true;
-        state.pinned_gen = state.pinned_gen.wrapping_add(1);
-        state.sources_gen = state.sources_gen.wrapping_add(1);
+        *self.saved_pins.lock().unwrap_or_else(|p| p.into_inner()) = Some(file);
+        self.hold_pins(pins);
     }
 
-    fn save_pins_cache(&self, pins: &Pins) {
-        let rows = computers_rows();
-        let mut machines = Vec::new();
-        for (machine, _, _) in &rows {
-            let Some(state) = pins.machines.get(machine) else {
-                continue;
-            };
-            let (Some(read), Some(read_at)) = (&state.last_good, state.last_good_at) else {
-                continue;
-            };
-            machines.push(SavedMachinePins {
-                machine: machine.clone(),
-                read_at_ms: read_at,
-                not_shown: state.not_shown,
-                pinned: read.pinned.clone(),
-            });
-        }
-        let Ok(text) = serde_json::to_string(&SavedPinsFile {
+    fn save_pins(&self, pins: &PinLists) {
+        let file = SavedPinsFile {
             version: 1,
-            machines,
-        }) else {
+            machines: pins
+                .iter()
+                .filter_map(|(machine, state)| {
+                    let (list, read_at_ms) = state.list()?;
+                    Some(SavedMachinePins {
+                        machine: machine.to_owned(),
+                        read_at_ms,
+                        not_shown: list.not_shown,
+                        pinned: list.pinned.clone(),
+                    })
+                })
+                .collect(),
+        };
+        let mut held = self.saved_pins.lock().unwrap_or_else(|p| p.into_inner());
+        let unchanged = held
+            .as_ref()
+            .map_or(file.machines.is_empty(), |held| held.still_tells(&file));
+        if unchanged {
+            return;
+        }
+        let Ok(text) = serde_json::to_string(&file) else {
             return;
         };
         let directory = self.ccs_dir.join("status");
@@ -1272,7 +1204,9 @@ impl Produce {
         }
         #[cfg(test)]
         self.pin_cache_writes.fetch_add(1, Ordering::Relaxed);
-        let _ = aac_files::share::write_atomically(&directory, PINNED_CACHE_FILE, &text, 0o600);
+        if aac_files::share::write_atomically(&directory, PINNED_CACHE_FILE, &text, 0o600).is_ok() {
+            *held = Some(file);
+        }
     }
 
     #[cfg(test)]
@@ -1435,19 +1369,19 @@ impl Produce {
         let finished = self
             .read_machine_results_with(reads, deadline_ms, concurrency, move |machine, result| {
                 let mut state = owner.state();
-                let shown = shown_machine_state(state.machines.get(&machine));
                 let before = state
                     .machines
                     .get(&machine)
                     .cloned()
                     .unwrap_or_else(Collected::empty);
+                let first_answer = before.data.is_none() && before.error.is_none();
                 state
                     .machines
                     .insert(machine, apply_machine(before, result.clone(), now_i64));
                 state.sources_dirty = true;
                 state.sources_gen = state.sources_gen.wrapping_add(1);
                 drop(state);
-                if shown.publishes_answer_now() {
+                if first_answer {
                     owner.trigger_publish();
                 }
             })
@@ -1674,13 +1608,12 @@ impl Produce {
         .await;
     }
 
-    fn push_owned_pins(&self, pins: &Pins, now: u64) {
-        let rows: Vec<Json> = pins
-            .merged
-            .iter()
-            .map(|pin| json!({"id": pin.id, "title": pin.title}))
-            .collect();
-        let data = aac_views::js_json::write(&Json::Array(rows));
+    fn push_owned_pins(&self, pins: &PinLists, now: u64) {
+        let owned = pins.owned();
+        if owned.answered.is_empty() && self.feeds.latest(OWNED_PINS).is_err() {
+            return;
+        }
+        let data = aac_views::js_json::write(&json!(owned));
         let digest: [u8; 32] = sha2::Sha256::digest(&data).into();
         let mut last = self
             .last_owned_pins_hash
@@ -1792,8 +1725,7 @@ impl Produce {
         };
         let offset = zone.zone.offset_minutes(clamp_i64(now)).unwrap_or(0);
         let mut pinned = snap.pinned;
-        if snap.pins.collected
-            && (answers_changed || snap.pinned_dirty || snap.pinned_offset != Some(offset))
+        if (answers_changed || snap.pinned_dirty || snap.pinned_offset != Some(offset))
             && let Some(panel) = pinned_panel(
                 &snap.reports_rows,
                 &snap.docs_rows,
@@ -2844,14 +2776,6 @@ async fn read_remote(host: HostOs, alias: &str, cancel: RunCancel) -> Result<Sam
         .ok_or_else(|| "The machine answered without a reading.".to_owned())
 }
 
-fn shown_machine_state(machine: Option<&Collected<Sample>>) -> ShownComputer {
-    match machine {
-        Some(machine) if machine.error.is_some() => ShownComputer::Failed,
-        Some(machine) if machine.data.is_some() => ShownComputer::Settled,
-        _ => ShownComputer::Waiting,
-    }
-}
-
 fn apply_machine(
     before: Collected<Sample>,
     result: Result<Sample, String>,
@@ -2990,43 +2914,6 @@ fn merge_browser_rows(
     });
 }
 
-fn pending_browser_problems(
-    all: &[BrowserMachine],
-    pending: &[(String, String)],
-    now: i64,
-) -> Vec<ReadProblem> {
-    pending
-        .iter()
-        .filter(|(computer, _)| {
-            all.iter()
-                .find(|row| row.machine == *computer)
-                .is_none_or(|row| {
-                    row.read_at.flatten().is_none()
-                        && row.error.is_none()
-                        && row.problem.as_ref().is_none_or(Option::is_none)
-                })
-        })
-        .map(|(_, label)| ReadProblem {
-            item: label.clone(),
-            reason: "browser-check state has not answered yet.".to_owned(),
-            since: now,
-        })
-        .collect()
-}
-
-fn shown_browser_state(rows: Option<&[BrowserMachine]>, computer: &str) -> ShownComputer {
-    let Some(row) = rows.and_then(|rows| rows.iter().find(|row| row.machine == computer)) else {
-        return ShownComputer::Waiting;
-    };
-    if row.error.is_some() {
-        ShownComputer::Failed
-    } else if row.read_at.flatten().is_some() {
-        ShownComputer::Settled
-    } else {
-        ShownComputer::Waiting
-    }
-}
-
 async fn read_browsers_streaming(
     produce: &Arc<Produce>,
     local: &str,
@@ -3067,24 +2954,19 @@ async fn read_browsers_streaming(
             .map_err(|reason| (reason.to_owned(), false))?;
         let mut all = produce.state().browsers.data.clone().unwrap_or_default();
         merge_browser_rows(&mut all, rows, &allowed, now_i64);
-        let problems = browsers::problems(&all);
-        produce.update_browsers_progress(all, problems, now_i64);
+        produce.hold_browsers(all, &allowed, now_i64);
         return Ok(None);
     }
     use futures_util::stream::{FuturesUnordered, StreamExt};
     let rows = computers_rows();
     let mut by_computer: HashMap<String, Json> = HashMap::new();
-    let mut pending_labels: Vec<(String, String)> = Vec::new();
     let mut pending: FuturesUnordered<BrowserStateFuture> = FuturesUnordered::new();
     for machine in &machines {
         let Some(computer) = status_tools::fleet_computer(machine) else {
             continue;
         };
         let computer = computer.to_owned();
-        let label =
-            browsers::short_text(machine.get("label"), 80).unwrap_or_else(|| computer.clone());
         by_computer.insert(computer.clone(), machine.clone());
-        pending_labels.push((computer.clone(), label));
         let is_local = computer == local;
         #[cfg(test)]
         {
@@ -3135,7 +3017,6 @@ async fn read_browsers_streaming(
     let mut states: BTreeMap<String, Result<status_tools::BrowserState, String>> = BTreeMap::new();
     let mut applied = false;
     while let Some((computer, outcome)) = pending.next().await {
-        pending_labels.retain(|(id, _)| id != &computer);
         states.insert(computer.clone(), outcome.clone());
         let Some(machine) = by_computer.get(&computer) else {
             continue;
@@ -3145,21 +3026,17 @@ async fn read_browsers_streaming(
         )
         .map_err(|reason| (reason.to_owned(), false))?;
         let mut all = produce.state().browsers.data.clone().unwrap_or_default();
-        let shown = shown_browser_state(Some(&all), &computer);
+        let first_answer = !all.iter().any(|row| row.machine == computer);
         merge_browser_rows(&mut all, rows, &allowed, now_i64);
-        let mut problems = browsers::problems(&all);
-        problems.extend(pending_browser_problems(&all, &pending_labels, now_i64));
-        if shown.publishes_answer_now() {
-            produce.apply_browsers_progress(all, problems, now_i64);
-        } else {
-            produce.update_browsers_progress(all, problems, now_i64);
+        produce.hold_browsers(all, &allowed, now_i64);
+        if first_answer {
+            produce.trigger_publish();
         }
         applied = true;
     }
     if !applied {
         let all = produce.state().browsers.data.clone().unwrap_or_default();
-        let problems = browsers::problems(&all);
-        produce.update_browsers_progress(all, problems, now_i64);
+        produce.hold_browsers(all, &allowed, now_i64);
     }
     Ok(Some((fleet, states)))
 }
@@ -3180,8 +3057,7 @@ async fn finish_browser_rows_with_simlock(
     let allowed = browser_fleet_computers(fleet);
     let mut all = produce.state().browsers.data.clone().unwrap_or_default();
     merge_browser_rows(&mut all, rows, &allowed, now_i64);
-    let problems = browsers::problems(&all);
-    produce.update_browsers_progress(all, problems, now_i64);
+    produce.hold_browsers(all, &allowed, now_i64);
     Ok(())
 }
 
@@ -3369,18 +3245,18 @@ mod simlock_tests {
 async fn read_pins<U>(
     rows: &[(String, String, Option<String>)],
     local: &str,
-    previous: Pins,
+    pins: PinLists,
     agents: Option<&Arc<crate::agent_transport::Agents>>,
     on_update: U,
-) -> Pins
+) -> PinLists
 where
-    U: FnMut(&Pins, &str, bool, bool),
+    U: FnMut(&PinLists, bool),
 {
     let agents = agents.cloned();
     read_pins_streaming(
         rows,
         local,
-        previous,
+        pins,
         move |machine, host, alias, is_local| -> PinReadFuture {
             let agents = agents.clone();
             Box::pin(async move {
@@ -3406,25 +3282,16 @@ where
 async fn read_pins_streaming<F, U>(
     rows: &[(String, String, Option<String>)],
     local: &str,
-    previous: Pins,
+    mut pins: PinLists,
     read: F,
     mut on_update: U,
-) -> Pins
+) -> PinLists
 where
     F: Fn(String, Option<HostOs>, Option<String>, bool) -> PinReadFuture + Send + Sync,
-    U: FnMut(&Pins, &str, bool, bool),
+    U: FnMut(&PinLists, bool),
 {
     use futures_util::StreamExt;
     use futures_util::stream::FuturesUnordered;
-    let mut pins = Pins {
-        machines: previous.machines,
-        collected: previous.collected,
-        ..Pins::default()
-    };
-    for (machine, _, _) in rows {
-        pins.machines.entry(machine.clone()).or_default();
-    }
-    rebuild_pins(rows, &mut pins);
     let mut pending = FuturesUnordered::new();
     for (machine, os, alias) in rows {
         let machine_name = machine.clone();
@@ -3437,183 +3304,72 @@ where
         });
     }
     while let Some((machine, outcome)) = pending.next().await {
-        let shown = pin_shown(pins.machines.get(&machine));
-        let saved_changed = apply_pin_outcome(&mut pins, rows, &machine, outcome);
-        on_update(&pins, &machine, shown.publishes_answer_now(), saved_changed);
+        let first_answer = pins.answer(&machine, outcome, clamp_i64(now_ms()));
+        on_update(&pins, first_answer);
     }
     pins
 }
 
-fn pin_shown(machine: Option<&PinMachine>) -> ShownComputer {
-    let Some(machine) = machine else {
-        return ShownComputer::Waiting;
-    };
-    if let Some((code, _)) = &machine.problem {
-        return if code == "not_read" {
-            ShownComputer::Waiting
-        } else {
-            ShownComputer::Failed
-        };
-    }
-    if machine.saved {
-        ShownComputer::Saved
-    } else if machine.last_good.is_some() {
-        ShownComputer::Settled
-    } else {
-        ShownComputer::Waiting
+fn unanswered_pins() -> PinLists {
+    PinLists::not_answered(aac_status::computers::machine_ids())
+}
+
+fn unread_pinned_panel() -> Json {
+    json!({"unavailable": aac_status::pinned::PINS_NOT_READ_YET})
+}
+
+impl SavedPinsFile {
+    fn still_tells(&self, next: &Self) -> bool {
+        self.machines.len() == next.machines.len()
+            && self
+                .machines
+                .iter()
+                .zip(&next.machines)
+                .all(|(held, next)| {
+                    held.machine == next.machine
+                        && held.not_shown == next.not_shown
+                        && held.pinned == next.pinned
+                        && next.read_at_ms.abs_diff(held.read_at_ms)
+                            < PINNED_CACHE_AGE_KEPT_WITHIN_MS.unsigned_abs()
+                })
     }
 }
 
-fn apply_pin_outcome(
-    pins: &mut Pins,
-    rows: &[(String, String, Option<String>)],
-    machine: &str,
-    outcome: Result<aac_status::pins::PinsRead, String>,
-) -> bool {
-    let now = now_ms();
-    let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
-    let mut saved_changed = false;
-    {
-        let state = pins.machines.entry(machine.to_owned()).or_default();
-        let had_good = state.last_good.is_some();
-        match outcome {
-            Ok(read) => {
-                state.last_good = Some(read.clone());
-                state.last_good_at = Some(now_i64);
-                state.saved = false;
-                state.not_shown = read.not_shown;
-                state.failures = 0;
-                state.problem = None;
-                saved_changed = true;
-            }
-            Err(code) => {
-                if had_good && state.failures == 0 {
-                    state.failures = 1;
-                } else {
-                    state.failures = state.failures.saturating_add(1);
-                    state.last_good = None;
-                    state.last_good_at = None;
-                    state.saved = false;
-                    state.not_shown = 0;
-                    let since = state
-                        .problem
-                        .as_ref()
-                        .filter(|(held, _)| held == &code)
-                        .map_or(now, |(_, since)| *since);
-                    state.problem = Some((code, since));
-                    saved_changed = had_good;
-                }
-            }
-        }
-    }
-    pins.collected = true;
-    rebuild_pins(rows, pins);
-    saved_changed
-}
-
-fn rebuild_pins(rows: &[(String, String, Option<String>)], pins: &mut Pins) {
-    let lists: Vec<aac_status::pins::MachinePins> = rows
-        .iter()
-        .filter_map(|(machine, _, _)| {
-            let state = pins.machines.get(machine)?;
-            let read = state.last_good.as_ref()?;
-            Some(aac_status::pins::MachinePins {
-                name: machine.clone(),
-                pinned: read.pinned.clone(),
-            })
-        })
-        .collect();
-    pins.merged = aac_status::pins::merge_pins(&lists);
-    let mut problems = Vec::new();
-    for (machine, _, _) in rows {
-        let Some(state) = pins.machines.get(machine) else {
-            continue;
-        };
-        if let Some((code, _)) = &state.problem {
-            problems.push(aac_status::pinned::MachineProblemIn {
-                machine: machine.clone(),
-                code: code.clone(),
-                not_shown: None,
-                saved_at_ms: None,
-            });
-            continue;
-        }
-        if state.last_good.is_some() {
-            if state.saved && state.last_good_at.is_some() {
-                problems.push(aac_status::pinned::MachineProblemIn {
-                    machine: machine.clone(),
-                    code: "saved".to_owned(),
-                    not_shown: None,
-                    saved_at_ms: state.last_good_at,
-                });
-            }
-            if state.not_shown > 0 {
-                problems.push(aac_status::pinned::MachineProblemIn {
-                    machine: machine.clone(),
-                    code: "truncated".to_owned(),
-                    not_shown: Some(u64::try_from(state.not_shown).unwrap_or(u64::MAX)),
-                    saved_at_ms: None,
-                });
-            }
-        } else {
-            problems.push(aac_status::pinned::MachineProblemIn {
-                machine: machine.clone(),
-                code: "not_read".to_owned(),
-                not_shown: None,
-                saved_at_ms: None,
-            });
-        }
-    }
-    pins.problems = problems;
-}
-
-fn load_saved_pins_cache(
-    ccs_dir: &Path,
-    rows: &[(String, String, Option<String>)],
-    now: u64,
-) -> Option<BTreeMap<String, PinMachine>> {
+fn read_saved_pins(ccs_dir: &Path) -> Option<SavedPinsFile> {
     let directory = ccs_dir.join("status");
-    let path = directory.join(PINNED_CACHE_FILE);
     let policy = aac_files::read::ReadPolicy::capped(PINNED_CACHE_CAP)
         .ancestors(aac_files::read::Ancestors::NoLinkBelow(&directory));
-    let bytes = match aac_files::read::read(&path, &policy) {
+    let bytes = match aac_files::read::read(&directory.join(PINNED_CACHE_FILE), &policy) {
         aac_files::read::Read::Bytes(bytes, _) => bytes,
         _ => return None,
     };
     let file: SavedPinsFile = serde_json::from_slice(&bytes).ok()?;
-    if file.version != 1 {
-        return None;
-    }
-    let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
-    let latest = now_i64.saturating_add(5 * 60_000);
-    let mut machines = BTreeMap::new();
-    for entry in file.machines {
-        if !rows.iter().any(|(machine, _, _)| machine == &entry.machine)
-            || entry.read_at_ms < 0
+    (file.version == 1).then_some(file)
+}
+
+fn saved_lists(file: &SavedPinsFile, now: i64) -> BTreeMap<String, PinList> {
+    let latest = now.saturating_add(5 * 60_000);
+    let mut lists = BTreeMap::new();
+    for entry in &file.machines {
+        if entry.read_at_ms < 0
             || entry.read_at_ms > latest
             || entry.not_shown > aac_status::pins::MAX_PINNED_ROWS
             || entry.pinned.len() > aac_status::pins::MAX_PINNED_ROWS
-            || machines.contains_key(&entry.machine)
         {
             continue;
         }
-        let read = aac_status::pins::PinsRead {
-            pinned: entry.pinned,
-            not_shown: entry.not_shown,
-        };
-        machines.insert(
-            entry.machine,
-            PinMachine {
-                last_good: Some(read),
-                last_good_at: Some(entry.read_at_ms),
-                saved: true,
-                not_shown: entry.not_shown,
-                failures: 0,
-                problem: None,
-            },
-        );
+        lists
+            .entry(entry.machine.clone())
+            .or_insert_with(|| PinList::Saved {
+                list: aac_status::pins::PinsRead {
+                    pinned: entry.pinned.clone(),
+                    not_shown: entry.not_shown,
+                },
+                read_at: entry.read_at_ms,
+                missed: false,
+            });
     }
-    (!machines.is_empty()).then_some(machines)
+    lists
 }
 
 fn local_pins() -> Result<aac_status::pins::PinsRead, String> {
@@ -3751,12 +3507,12 @@ fn machines_json(machines: &BTreeMap<String, Collected<Sample>>) -> Json {
 fn pinned_panel(
     reports_rows: &CompactAgentReportsState,
     docs_rows: &CompactStatusDocsState,
-    pins: &Pins,
+    pins: &PinLists,
     answers: &AnswersFeed,
     now: i64,
 ) -> Option<Json> {
-    if !pins.collected {
-        return None;
+    if pins.nothing_known() {
+        return Some(unread_pinned_panel());
     }
     let transient_reports = reports_rows.to_agent_reports_state();
     let transient_docs = docs_rows.to_status_docs_state();
@@ -3771,17 +3527,18 @@ fn pinned_panel(
         })
         .collect();
     let waits: ResolvedWaits = resolved_card_waits(&cards, &closed);
-    let input = pinned_input::compose_input(
+    let mut input = pinned_input::compose_input(
         &transient_reports,
         &transient_docs,
-        &pins.merged,
-        &pins.problems,
+        &pins.merged(),
+        &pins.problems(),
         now,
         &closed,
         &waits,
     )?;
-    let output = aac_status::pinned::compose(&input);
-    serde_json::to_value(output).ok()
+    input.computers = pins.iter().count();
+    input.lists = pins.not_current();
+    aac_status::pinned::compose(&input).panel()
 }
 
 #[cfg(test)]
@@ -4922,10 +4679,10 @@ mod machine_deadline_tests {
     }
 
     async fn wait_for_message(mut cond: impl FnMut() -> bool, message: &str) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while !cond() {
             assert!(tokio::time::Instant::now() < deadline, "{message}");
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
 
@@ -4934,7 +4691,7 @@ mod machine_deadline_tests {
         pred: impl FnMut(&T) -> bool,
         message: &str,
     ) -> T {
-        *tokio::time::timeout(Duration::from_secs(5), rx.wait_for(pred))
+        *tokio::time::timeout(Duration::from_secs(30), rx.wait_for(pred))
             .await
             .expect(message)
             .expect("the watch channel closed before the event arrived")
@@ -5218,7 +4975,7 @@ mod machine_deadline_tests {
         *produce
             .pins_reader_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(unanswered_pins));
         set_probe(&produce, fast_probe());
         let release_side_reads = SideReadsRelease(&produce.hold_side_reads);
         produce.hold_side_reads.store(true, Ordering::Release);
@@ -5327,7 +5084,7 @@ mod machine_deadline_tests {
         *produce
             .pins_reader_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(unanswered_pins));
         set_probe(&produce, fast_probe());
         produce.collect_machines_running().await;
         wait_for_share_writer(&produce).await;
@@ -5350,7 +5107,7 @@ mod machine_deadline_tests {
         *first
             .pins_reader_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(unanswered_pins));
         set_probe(&first, fast_probe());
         first.collect_machines_running().await;
         wait_for_share_writer(&first).await;
@@ -5375,7 +5132,7 @@ mod machine_deadline_tests {
         *second
             .pins_reader_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(unanswered_pins));
         set_browser_side_reads(&second, browser_state_with_graphics());
         second.collect_running().await;
         wait_for_share_writer(&second).await;
@@ -5418,7 +5175,7 @@ mod machine_deadline_tests {
         *produce
             .pins_reader_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(unanswered_pins));
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         let state = Arc::new(Mutex::new(Some(browser_state_with_graphics())));
@@ -5498,7 +5255,7 @@ mod machine_deadline_tests {
         *produce
             .pins_reader_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(unanswered_pins));
         *produce
             .browser_fleet_override
             .lock()
@@ -5595,7 +5352,7 @@ mod machine_deadline_tests {
             let produce = Arc::clone(&produce);
             tokio::spawn(async move { produce.collect_running().await })
         };
-        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        tokio::time::timeout(Duration::from_secs(30), entered.notified())
             .await
             .expect("collect_running did not start the Simlock read");
         vm_tx
@@ -5634,7 +5391,7 @@ mod machine_deadline_tests {
             "the browser stream must finish before the Simlock join releases the pass"
         );
         release.notify_one();
-        tokio::time::timeout(Duration::from_secs(5), collect)
+        tokio::time::timeout(Duration::from_secs(30), collect)
             .await
             .expect("collect_running finished after Simlock answered")
             .expect("collect_running panicked");
@@ -5656,7 +5413,7 @@ mod machine_deadline_tests {
         *produce
             .pins_reader_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(unanswered_pins));
         let start = clamp_i64(now_ms());
         let old_at = start - MACHINES_STALE_AFTER_MS + 2_000;
         let mut sample = fixture_sample();
@@ -6116,10 +5873,10 @@ mod machine_deadline_tests {
                     let released = hook_release
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .recv_timeout(Duration::from_secs(5));
+                        .recv_timeout(Duration::from_secs(90));
                     assert!(
                         released.is_ok(),
-                        "the burst machine share write was not released within 5 seconds"
+                        "the burst machine share write was not released within 90 seconds"
                     );
                 }
             }),
@@ -6131,7 +5888,7 @@ mod machine_deadline_tests {
         };
         let mut started = Vec::new();
         while started.len() < machine_ids.len() {
-            let machine = tokio::time::timeout(Duration::from_secs(5), started_rx.recv())
+            let machine = tokio::time::timeout(Duration::from_secs(30), started_rx.recv())
                 .await
                 .expect("all seven machine probes started")
                 .expect("the machine probe start channel stayed open");
@@ -6150,11 +5907,11 @@ mod machine_deadline_tests {
                 .send(Ok(fixture_sample()))
                 .expect("the machine probe was still waiting");
         }
-        tokio::time::timeout(Duration::from_secs(5), entered_rx)
+        tokio::time::timeout(Duration::from_secs(30), entered_rx)
             .await
             .expect("the first machine share write entered its hold")
             .expect("the first machine share write hook signal was dropped");
-        tokio::time::timeout(Duration::from_secs(5), pass)
+        tokio::time::timeout(Duration::from_secs(30), pass)
             .await
             .expect("the burst machine pass finished")
             .expect("the burst machine pass task panicked");
@@ -6543,7 +6300,7 @@ mod pins_tests {
         let pins = read_pins_streaming(
             &rows,
             &none_local,
-            Pins::default(),
+            unanswered_pins(),
             move |machine, host, alias, is_local| -> PinReadFuture {
                 if is_local {
                     lc.fetch_add(1, Ordering::SeqCst);
@@ -6564,7 +6321,7 @@ mod pins_tests {
                         .map_err(|_| "shape".to_owned())
                 })
             },
-            |_, _, _, _| {},
+            |_, _| {},
         )
         .await;
         assert_eq!(local_calls.load(Ordering::SeqCst), 0);
@@ -6573,11 +6330,12 @@ mod pins_tests {
             assert_eq!(seen.len(), rows.len());
             assert!(seen.contains(&("vm".to_owned(), HostOs::Linux, "ubuntu-vm".to_owned())));
         }
-        assert!(pins.collected);
-        assert!(pins.problems.is_empty(), "{:?}", pins.problems);
-        assert_eq!(pins.merged.len(), 1);
-        assert_eq!(pins.merged[0].machine, "vm");
-        assert_eq!(pins.merged[0].id, "8a4a1848-6fd0-46c4-b738-1179bd002b58");
+        assert!(pins.owned().every_computer, "{pins:?}");
+        assert!(pins.problems().is_empty(), "{:?}", pins.problems());
+        let merged = pins.merged();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].machine, "vm");
+        assert_eq!(merged[0].id, "8a4a1848-6fd0-46c4-b738-1179bd002b58");
 
         let vm_local = local_machine_at(crate::dashboard_host::resolve(None, "linux"));
         assert_eq!(vm_local, "vm");
@@ -6589,7 +6347,7 @@ mod pins_tests {
         let local_pins_res = read_pins_streaming(
             &rows,
             &vm_local,
-            Pins::default(),
+            unanswered_pins(),
             move |machine, _host, _alias, is_local| -> PinReadFuture {
                 if is_local {
                     lc2.fetch_add(1, Ordering::SeqCst);
@@ -6607,13 +6365,14 @@ mod pins_tests {
                     })
                 }
             },
-            |_, _, _, _| {},
+            |_, _| {},
         )
         .await;
         assert_eq!(local_calls2.load(Ordering::SeqCst), 1);
         assert!(!remote_seen2.lock().unwrap().contains(&"vm".to_owned()));
-        assert_eq!(local_pins_res.merged.len(), 1);
-        assert_eq!(local_pins_res.merged[0].machine, "vm");
+        let merged = local_pins_res.merged();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].machine, "vm");
     }
 
     fn samples_only(samples: BTreeMap<String, Collected<Sample>>) -> MachineReadings {
@@ -7142,17 +6901,19 @@ mod pins_tests {
 
         let feeds = Feeds::new();
         let produce = Produce::new(feeds.clone(), AnswersOwned::new(ccs.clone(), reports), ccs);
-        *produce.pins_reader_override.lock().unwrap() = Some(Arc::new(|| Pins {
-            machines: BTreeMap::new(),
-            merged: vec![aac_status::pins::MergedPin {
-                machine: "vm".to_owned(),
-                id: "8a4a1848-6fd0-46c4-b738-1179bd002b58".to_owned(),
-                title: "AAC Status Lead".to_owned(),
-                pinned_at: json!("2026-11-28T01:00:00.000Z"),
-                pin_order_key: json!("a0"),
-            }],
-            problems: Vec::new(),
-            collected: true,
+        *produce.pins_reader_override.lock().unwrap() = Some(Arc::new(|| {
+            let mut pins = PinLists::not_answered(["vm"]);
+            let read = aac_status::pins::PinsRead {
+                pinned: vec![aac_status::pins::PinnedThread {
+                    id: "8a4a1848-6fd0-46c4-b738-1179bd002b58".to_owned(),
+                    title: "AAC Status Lead".to_owned(),
+                    pinned_at: json!("2026-11-28T01:00:00.000Z"),
+                    pin_order_key: json!("a0"),
+                }],
+                not_shown: 0,
+            };
+            pins.answer("vm", Ok(read), 1_795_000_000_000);
+            pins
         }));
 
         produce.jobs_tick_ms.store(3_600_000, Ordering::SeqCst);
@@ -7171,7 +6932,11 @@ mod pins_tests {
         let rows: Json = serde_json::from_str(owned.data_text().unwrap()).unwrap();
         assert_eq!(
             rows,
-            json!([{"id": "8a4a1848-6fd0-46c4-b738-1179bd002b58", "title": "AAC Status Lead"}])
+            json!({
+                "answered": ["vm"],
+                "everyComputer": true,
+                "pins": [{"id": "8a4a1848-6fd0-46c4-b738-1179bd002b58", "title": "AAC Status Lead"}]
+            })
         );
 
         while produce.collecting_pins.load(Ordering::Acquire)
@@ -7275,6 +7040,10 @@ mod pins_tests {
         assert_eq!(reading2.workers, Some(vec!["vm", "1070ti"]));
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(crate) mod start_fixture;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

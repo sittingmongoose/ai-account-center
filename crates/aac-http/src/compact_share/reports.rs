@@ -1066,6 +1066,10 @@ impl CompactSeenReport {
         self.thread()?.agent.t3_thread.as_deref()
     }
 
+    pub(crate) fn thread_machine(&self) -> Option<&str> {
+        self.thread()?.agent.machine.as_deref()
+    }
+
     pub(crate) fn card_id(&self) -> Option<&str> {
         Some(self.card()?.id.as_ref())
     }

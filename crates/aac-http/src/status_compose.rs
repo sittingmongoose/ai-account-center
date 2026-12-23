@@ -944,8 +944,16 @@ fn collected_source_wire(
         ("stale", format!("No new reading since {}.", i.clock(at?)))
     } else {
         let problems = array(&c["problems"]);
+        let waiting = aac_status::read_status::still_waiting(
+            c,
+            i.parts.index("machineLabels"),
+            &i.clock(at?),
+        );
         if problems.is_empty() {
-            ("ok", format!("Read {}.", i.clock(at?)))
+            match waiting {
+                Some(words) => ("waiting", words),
+                None => ("ok", format!("Read {}.", i.clock(at?))),
+            }
         } else {
             let text = if registry {
                 let since = problems.iter().filter_map(|p| i.at(&p["since"])).min()?;
@@ -974,7 +982,10 @@ fn collected_source_wire(
             };
             (
                 if registry { "unreadable" } else { "error" },
-                format!("{text} The rest read {}.", i.clock(at?)),
+                match waiting {
+                    Some(words) => format!("{text} {words}"),
+                    None => format!("{text} The rest read {}.", i.clock(at?)),
+                },
             )
         }
     };
@@ -2432,7 +2443,11 @@ fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
             "recordings": b["recordings"],
             "gpuPct": b["gpuPct"],
             "sessions": b.get("sessions").cloned().unwrap_or(json!([])),
-            "slotsSource": part_ref(i, browsers, i.parts.index("browsers"), browser, "browser-check has no row for this machine.")?,
+            "slotsSource": if aac_status::read_status::awaits(i.parts.index("browsers"), id) {
+                aac_status::read_status::waiting_ref(browsers)
+            } else {
+                part_ref(i, browsers, i.parts.index("browsers"), browser, "browser-check has no row for this machine.")?
+            },
             "warnings": warnings(sample)?
         }));
     }
@@ -2458,29 +2473,7 @@ fn machines_source(i: &Inputs, machine_rows: &[V]) -> Option<V> {
         if at.is_none() && machine_rows.iter().all(|r| r["state"] != "unreachable") {
             ("missing", "Waiting for the first reading.".into())
         } else {
-            let off: Vec<_> = machine_rows.iter().filter(|r| r["state"] != "ok").collect();
-            if off.is_empty() {
-                (
-                    "ok",
-                    format!(
-                        "All {} machines read by {}.",
-                        machine_rows.len(),
-                        i.clock_or_now(at)
-                    ),
-                )
-            } else {
-                (
-                    "stale",
-                    off.iter()
-                        .map(|r| {
-                            format!("{} {}: {}", s(&r["label"]), s(&r["state"]), s(&r["detail"]))
-                                .trim_matches(js_whitespace)
-                                .to_owned()
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )
-            }
+            aac_status::read_status::machines_reading(machine_rows, &i.clock_or_now(at))
         };
     out["state"] = json!(state);
     out["detail"] = json!(detail);
@@ -3353,7 +3346,7 @@ fn strip_compose(view: &V) -> Option<V> {
     }
     let behind: Vec<_> = sources
         .iter()
-        .filter(|s| s["state"] != "ok" && s["state"] != "unconfigured")
+        .filter(|s| aac_status::read_status::source_is_behind(s))
         .collect();
     if !behind.is_empty() {
         let n = behind.len();

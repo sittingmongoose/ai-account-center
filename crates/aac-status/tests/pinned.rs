@@ -1565,21 +1565,84 @@ fn agent_report_19_notes_deadlines_waits_and_open_task_cards() {
 }
 
 #[test]
-fn saved_pins_name_their_true_age_and_unanswered_machines_say_so() {
+fn a_part_count_says_it_is_one_and_no_count_is_given_while_a_list_is_unread() {
+    let waiting = |machine: &str| json!({ "machine": machine, "state": "waiting" });
+    let failed = |machine: &str| json!({ "machine": machine, "state": "failed" });
+    let saved = |machine: &str| json!({ "machine": machine, "state": "saved", "readAtMs": NOW - 300_000 });
+    let one = || json!([pin("t1", json!("a"))]);
+    for (pins, lists, head, unavailable) in [
+        (one(), json!([]), "1 pinned in T3", None),
+        (one(), json!([saved("vm"), saved("mac")]), "1 pinned in T3", None),
+        (
+            one(),
+            json!([waiting("mac")]),
+            "1 pinned so far, waiting for the Mac",
+            None,
+        ),
+        (
+            one(),
+            json!([waiting("mac"), failed("nas1"), waiting("odroid")]),
+            "1 pinned so far, waiting for 2 computers, Nas1 not read",
+            None,
+        ),
+        (one(), json!([failed("mac")]), "1 pinned, the Mac not read", None),
+        (json!([]), json!([]), "0 pinned in T3", None),
+        (json!([]), json!([saved("vm")]), "0 pinned in T3", None),
+        (
+            json!([]),
+            json!([waiting("mac")]),
+            "",
+            Some("waiting for the Mac; the others have no pinned threads"),
+        ),
+        (
+            json!([]),
+            json!([waiting("mac"), waiting("vm"), waiting("nas1")]),
+            "",
+            Some("the pinned threads have not been read yet"),
+        ),
+        (
+            json!([]),
+            json!([failed("mac"), waiting("vm"), waiting("nas1")]),
+            "",
+            Some("waiting for 2 computers, the Mac not read"),
+        ),
+    ] {
+        let built = input(json!({ "pins": pins, "computers": 3, "lists": lists }));
+        let panel = compose(&built).panel().unwrap();
+        assert_eq!(panel["unavailable"].as_str(), unavailable, "{panel}");
+        if unavailable.is_none() {
+            assert_eq!(panel["head"], head, "{panel}");
+        } else {
+            for counted in ["asOfMs", "head", "counts", "updates"] {
+                assert_eq!(panel.get(counted), None, "{counted}: {panel}");
+            }
+        }
+        assert_eq!(
+            panel["lists"].as_array().map_or(0, Vec::len),
+            lists.as_array().unwrap().len()
+        );
+    }
+}
+
+#[test]
+fn a_failed_pin_read_says_since_when() {
     let built = input(json!({
         "machineProblems": [
-            { "machine": "vm", "code": "saved", "savedAtMs": NOW - 300_000 },
-            { "machine": "mac", "code": "not_read" }
+            { "machine": "mac", "code": "did_not_answer", "sinceMs": NOW - 300_000 },
+            { "machine": "vm", "code": "truncated", "notShown": 3 }
         ]
     }));
-    let view = compose(&built);
-    assert_eq!(view.machine_problems.len(), 2);
-    assert_eq!(
-        view.machine_problems[0].text,
-        "Pinned threads on the VM: showing the saved list read 5 min ago."
+    let texts: Vec<String> = compose(&built)
+        .machine_problems
+        .into_iter()
+        .map(|problem| problem.text)
+        .collect();
+    assert!(
+        texts[0].starts_with("Pinned threads unavailable on the Mac: it did not answer (since "),
+        "{texts:?}"
     );
     assert_eq!(
-        view.machine_problems[1].text,
-        "Pinned threads unavailable on the Mac: it has not answered yet."
+        texts[1],
+        "Pinned threads on the VM: showing the first 1000, and 3 more pinned threads not shown."
     );
 }

@@ -191,10 +191,7 @@ pub(super) fn compose(view: &V) -> Option<V> {
         let of = done["of"].as_u64()?;
         items.push(json!({"key":"done","value":format!("{n}/{of}"),"label":"items done","short":"done","tone":null,"section":null,"detail":format!("{n} of {of} items landed or done (dropped items are not counted).") }));
     }
-    let behind: Vec<_> = sources
-        .iter()
-        .filter(|s| s["state"] != "ok" && s["state"] != "unconfigured")
-        .collect();
+    let behind: Vec<_> = sources.iter().filter(|s| super::source_is_behind(s)).collect();
     if !behind.is_empty() {
         let n = behind.len();
         let parts = behind

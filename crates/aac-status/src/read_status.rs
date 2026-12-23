@@ -13,7 +13,10 @@ mod spend;
 mod strip;
 #[path = "read_status_trace.rs"]
 mod trace;
+#[path = "read_status_waiting.rs"]
+mod waiting;
 pub use trace::FedTrace;
+pub use waiting::{awaits, machines_reading, source_is_behind, still_waiting, waiting_ref};
 #[path = "read_status_reports.rs"]
 mod reports;
 pub use reports::ReportView;
@@ -291,8 +294,12 @@ fn collected_source(i: &Inputs, id: &str, label: &str, c: &V, stale: i64, regist
         ("stale", format!("No new reading since {}.", i.clock(at?)))
     } else {
         let problems = array(&c["problems"]);
+        let waiting = still_waiting(c, &i.data["machineLabels"], &i.clock(at?));
         if problems.is_empty() {
-            ("ok", format!("Read {}.", i.clock(at?)))
+            match waiting {
+                Some(words) => ("waiting", words),
+                None => ("ok", format!("Read {}.", i.clock(at?))),
+            }
         } else {
             let text = if registry {
                 let since = problems
@@ -327,7 +334,10 @@ fn collected_source(i: &Inputs, id: &str, label: &str, c: &V, stale: i64, regist
             };
             (
                 if registry { "unreadable" } else { "error" },
-                format!("{text} The rest read {}.", i.clock(at?)),
+                match waiting {
+                    Some(words) => format!("{text} {words}"),
+                    None => format!("{text} The rest read {}.", i.clock(at?)),
+                },
             )
         }
     };

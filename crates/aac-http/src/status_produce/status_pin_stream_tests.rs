@@ -1,473 +1,291 @@
-use super::Produce;
-use crate::answers_owned::AnswersOwned;
-use crate::feed::Feeds;
-use crate::limits::Limits;
-use aac_status::pins::{PinnedThread, PinsRead};
-use aac_status::produce::facts::ZoneFacts;
+use super::start_fixture::{
+    Dashboard, answer, browser_state, pin, pin_list, pinned_ids, pins_read, saved_file, wait_until,
+};
+use super::{PinReadFuture, PinRowReader, SavedPinsFile, now_ms};
+use aac_status::pins::PinsRead;
+use aac_status::produce::machines::Sample;
+use aac_status::produce::pin_lists::PinLists;
 use serde_json::{Value as Json, json};
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
-use tokio::sync::oneshot;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
-fn zone_facts(now: u64) -> ZoneFacts {
-    let now_i64 = i64::try_from(now).unwrap_or(i64::MAX);
-    let span = 30 * 86_400_000;
-    ZoneFacts {
-        from: now_i64 - span,
-        to: now_i64 + span,
-        offsets: vec![[now_i64 - span, 0]],
-    }
-}
-
-fn stop_background_collects(produce: &Arc<super::Produce>) {
-    produce
-        .last_collect
-        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
-    produce
-        .last_machines_collect
-        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
-    produce
-        .last_pins_collect
-        .store(u64::MAX, std::sync::atomic::Ordering::Relaxed);
-}
-
-fn pin(id: &str, title: &str, order: &str) -> PinnedThread {
-    PinnedThread {
-        id: id.to_owned(),
-        title: title.to_owned(),
-        pinned_at: json!("2026-11-28T01:00:00.000Z"),
-        pin_order_key: json!(order),
-    }
-}
-
-fn saved_file(now: u64) -> Json {
-    json!({
-        "version": 1,
-        "machines": [
-            {
-                "machine": "vm",
-                "readAtMs": now - 120_000,
-                "notShown": 0,
-                "pinned": [
-                    pin("pin-keep", "Keep this pin", "a0"),
-                    pin("pin-drop", "Drop this pin", "a1"),
-                ],
-            },
-            {
-                "machine": "mac",
-                "readAtMs": now - 180_000,
-                "notShown": 0,
-                "pinned": [pin("mac-pin", "Mac pin", "a2")],
-            }
-        ]
+fn everyone_answers(outcome: fn(&str) -> Result<PinsRead, String>) -> PinRowReader {
+    Arc::new(move |machine| -> PinReadFuture {
+        let answered = outcome(&machine);
+        Box::pin(async move { answered })
     })
 }
 
-fn pinned_ids(view: &Json) -> Vec<String> {
-    view["pinned"]["updates"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row["id"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+fn one_pin_each(machine: &str) -> Result<PinsRead, String> {
+    Ok(pins_read(&[pin(&format!("pin-{machine}"), "a0")]))
 }
 
-fn machine_problem_texts(view: &Json) -> Vec<String> {
-    view["pinned"]["machineProblems"]
-        .as_array()
-        .map(|rows| {
-            rows.iter()
-                .filter_map(|row| row["text"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default()
+fn saved_on_disk(ccs: &Path) -> SavedPinsFile {
+    super::read_saved_pins(ccs).expect("the saved pin lists read back")
 }
 
-async fn read_view(
-    produce: &Arc<super::Produce>,
-    limits: &Limits,
-    now: u64,
-    zone: &ZoneFacts,
-) -> Json {
-    let (bytes, _) = produce
-        .view_async(Some(limits), now, "UTC", zone)
-        .await
-        .expect("the Status view answers");
-    serde_json::from_slice(&bytes).expect("the Status view parses")
-}
-
-async fn wait_for_view(
-    produce: &Arc<super::Produce>,
-    published: &mut tokio::sync::watch::Receiver<u64>,
-    limits: &Limits,
-    now: u64,
-    zone: &ZoneFacts,
-    want: impl Fn(&Json) -> bool,
-) -> Json {
-    loop {
-        published.borrow_and_update();
-        let view = read_view(produce, limits, now, zone).await;
-        if want(&view) {
-            return view;
-        }
-        tokio::time::timeout(Duration::from_secs(5), published.changed())
-            .await
-            .expect("a published Status answer arrived")
-            .expect("the Status publisher channel stays open");
-    }
-}
-
-type PinReceiver = oneshot::Receiver<Result<PinsRead, String>>;
-
-async fn wait_until(mut want: impl FnMut() -> bool) {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if want() {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the expected state did not arrive"
-        );
-        tokio::task::yield_now().await;
-    }
-}
-
-fn row_reader(receivers: Arc<Mutex<HashMap<String, PinReceiver>>>) -> super::PinRowReader {
-    Arc::new(move |machine| -> super::PinReadFuture {
-        let receiver = receivers
-            .lock()
-            .unwrap()
-            .remove(&machine)
-            .expect("one controlled answer per machine");
-        Box::pin(async move {
-            match receiver.await {
-                Ok(outcome) => outcome,
-                Err(_) => Err("cancelled".to_owned()),
-            }
-        })
-    })
-}
-
-fn two_rows() -> Vec<(String, String, Option<String>)> {
-    let rows = super::computers_rows();
-    vec![
-        rows.iter()
-            .find(|(machine, _, _)| machine == "vm")
-            .unwrap()
-            .clone(),
-        rows.iter()
-            .find(|(machine, _, _)| machine == "mac")
-            .unwrap()
-            .clone(),
-    ]
+fn head(view: &Json) -> &str {
+    view["pinned"]["head"].as_str().unwrap_or_default()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_machines_pins_appear_as_it_answers_and_an_unpinned_thread_stays_gone() {
-    let scratch = tempfile::tempdir().unwrap();
-    let ccs = scratch.path().join("ccs");
-    let reports = scratch.path().join("reports");
-    std::fs::create_dir_all(ccs.join("status")).unwrap();
-    std::fs::create_dir_all(&reports).unwrap();
-    let now = super::now_ms();
-    aac_files::share::write_atomically(
-        &ccs.join("status"),
-        "pinned-threads.json",
-        &serde_json::to_string(&saved_file(now)).unwrap(),
-        0o600,
-    )
-    .unwrap();
-    let produce = Produce::new(
-        Feeds::new(),
-        AnswersOwned::new(ccs.clone(), reports),
-        ccs.clone(),
-    );
-    stop_background_collects(&produce);
-    let limits = Limits::new();
-    let zone = zone_facts(now);
-    let first = read_view(&produce, &limits, now, &zone).await;
-    let mut ids = pinned_ids(&first);
-    ids.sort();
-    assert_eq!(ids, vec!["mac-pin", "pin-drop", "pin-keep"], "{first}");
-    assert!(
-        machine_problem_texts(&first)
-            .iter()
-            .any(|text| text.contains("saved list")),
+    let now = now_ms();
+    let saved = saved_file(&[
+        (
+            "vm",
+            now - 120_000,
+            &[pin("pin-keep", "a0"), pin("pin-drop", "a1")],
+        ),
+        ("mac", now - 180_000, &[pin("mac-pin", "a2")]),
+    ]);
+    let mut dashboard = Dashboard::started_with(now, Some(&saved));
+    let first = dashboard.view().await;
+    assert_eq!(
+        pinned_ids(&first),
+        vec!["mac-pin", "pin-drop", "pin-keep"],
         "{first}"
     );
+    assert_eq!(pin_list(&first, "vm")["state"], "saved", "{first}");
 
-    let (vm_tx, vm_rx) = oneshot::channel();
-    let (mac_tx, mac_rx) = oneshot::channel();
-    let receivers = Arc::new(Mutex::new(HashMap::from([
-        ("vm".to_owned(), vm_rx),
-        ("mac".to_owned(), mac_rx),
-    ])));
-    *produce
-        .pin_row_override
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(row_reader(receivers));
-    let rows = two_rows();
-    let mut published = produce.published_rx.clone();
-    published.borrow_and_update();
-    let collect = {
-        let produce = Arc::clone(&produce);
-        let rows = rows.clone();
-        tokio::spawn(async move {
-            produce.collect_pins_locked(&rows, "vm", now).await;
-        })
-    };
-
-    vm_tx
-        .send(Ok(PinsRead {
-            pinned: vec![pin("pin-keep", "Keep this pin", "a0")],
-            not_shown: 0,
-        }))
-        .unwrap();
-    let after_vm = wait_for_view(&produce, &mut published, &limits, now, &zone, |view| {
-        let mut ids = pinned_ids(view);
-        ids.sort();
-        ids == vec!["mac-pin", "pin-keep"]
-    })
-    .await;
-    let mut ids = pinned_ids(&after_vm);
-    ids.sort();
-    assert_eq!(ids, vec!["mac-pin", "pin-keep"], "{after_vm}");
-    assert!(
-        machine_problem_texts(&after_vm)
-            .iter()
-            .any(|text| text.contains("on the Mac") && text.contains("saved list")),
-        "{after_vm}"
-    );
-    assert!(
-        !machine_problem_texts(&after_vm)
-            .iter()
-            .any(|text| text.contains("on the VM") && text.contains("saved list")),
+    let mut senders = dashboard.pins_answer_when_told();
+    let pass = dashboard.collect_pins();
+    answer(&mut senders, "vm", Ok(pins_read(&[pin("pin-keep", "a0")])));
+    let after_vm = dashboard
+        .view_where(|view| pinned_ids(view) == vec!["mac-pin", "pin-keep"])
+        .await;
+    assert_eq!(pin_list(&after_vm, "vm"), &Json::Null, "{after_vm}");
+    assert_eq!(
+        pin_list(&after_vm, "mac")["readAtMs"],
+        json!(now - 180_000),
         "{after_vm}"
     );
 
-    mac_tx
-        .send(Ok(PinsRead {
-            pinned: Vec::new(),
-            not_shown: 0,
-        }))
-        .unwrap();
-    let after_mac = wait_for_view(&produce, &mut published, &limits, now, &zone, |view| {
-        pinned_ids(view) == vec!["pin-keep"]
-    })
-    .await;
-    assert_eq!(pinned_ids(&after_mac), vec!["pin-keep"], "{after_mac}");
-    collect.await.unwrap();
+    for machine in senders.keys().cloned().collect::<Vec<_>>() {
+        answer(&mut senders, &machine, Ok(pins_read(&[])));
+    }
+    pass.await.unwrap();
+    let settled = dashboard.view().await;
+    assert_eq!(pinned_ids(&settled), vec!["pin-keep"], "{settled}");
+    assert_eq!(head(&settled), "1 pinned in T3", "{settled}");
+    assert_eq!(settled["pinned"].get("lists"), None, "{settled}");
 
-    let saved: Json = serde_json::from_slice(
-        &aac_files::read_bounded(&ccs.join("status/pinned-threads.json"), 16 * 1024 * 1024)
-            .unwrap(),
-    )
-    .unwrap();
-    let machines = saved["machines"].as_array().unwrap();
-    let saved_ids: Vec<&str> = machines
+    let on_disk = saved_on_disk(&dashboard.ccs);
+    let saved_ids: Vec<&str> = on_disk
+        .machines
         .iter()
-        .flat_map(|machine| machine["pinned"].as_array().unwrap())
-        .filter_map(|row| row["id"].as_str())
+        .flat_map(|machine| machine.pinned.iter().map(|row| row.id.as_str()))
         .collect();
     assert_eq!(saved_ids, vec!["pin-keep"]);
-
-    let restarted = Produce::new(
-        Feeds::new(),
-        AnswersOwned::new(ccs.clone(), ccs.join("reports")),
-        ccs,
-    );
-    stop_background_collects(&restarted);
-    let restarted_view = read_view(&restarted, &limits, now, &zone).await;
-    assert_eq!(
-        pinned_ids(&restarted_view),
-        vec!["pin-keep"],
-        "{restarted_view}"
-    );
+    let restarted = Dashboard::started_with(now, Some(&serde_json::to_value(&on_disk).unwrap()));
+    let view = restarted.view().await;
+    assert_eq!(pinned_ids(&view), vec!["pin-keep"], "{view}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_settled_pin_pass_publishes_at_the_end_and_writes_its_cache_once() {
-    let scratch = tempfile::tempdir().unwrap();
-    let ccs = scratch.path().join("ccs");
-    let reports = scratch.path().join("reports");
-    std::fs::create_dir_all(&ccs).unwrap();
-    std::fs::create_dir_all(&reports).unwrap();
-    let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
-    stop_background_collects(&produce);
-    let immediate: super::PinRowReader = Arc::new(|machine| -> super::PinReadFuture {
-        Box::pin(async move {
-            Ok(PinsRead {
-                pinned: vec![pin(&format!("pin-{machine}"), "Settled", "a0")],
-                not_shown: 0,
-            })
-        })
-    });
-    *produce
-        .pin_row_override
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(immediate);
-    produce.collect_pins().await;
-    wait_until(|| {
-        !produce
-            .publish_running
-            .load(std::sync::atomic::Ordering::Acquire)
-            && !produce
-                .publish_requested
-                .load(std::sync::atomic::Ordering::Acquire)
-    })
-    .await;
-    let after_first_cache = produce
-        .pin_cache_writes
-        .load(std::sync::atomic::Ordering::Relaxed);
-    assert_eq!(
-        after_first_cache, 1,
-        "the first pin pass wrote its cache once"
-    );
-    let mut published = produce.published_rx.clone();
-    let before = *published.borrow_and_update();
+async fn nothing_is_called_unpinned_while_a_computer_has_no_list() {
+    let mut dashboard = Dashboard::started(now_ms());
+    let mut senders = dashboard.pins_answer_when_told();
+    let pass = dashboard.collect_pins();
 
-    let rows = super::computers_rows();
-    let mut senders = HashMap::new();
-    let mut receivers = HashMap::new();
-    for (machine, _, _) in &rows {
-        let (sender, receiver) = oneshot::channel();
-        senders.insert(machine.clone(), sender);
-        receivers.insert(machine.clone(), receiver);
+    answer(&mut senders, "vm", Ok(pins_read(&[])));
+    let one_empty = dashboard
+        .view_where(|view| pin_list(view, "mac")["state"] == "waiting")
+        .await;
+    assert_eq!(
+        one_empty["pinned"]["unavailable"],
+        json!("waiting for 6 computers; the others have no pinned threads"),
+        "{one_empty}"
+    );
+    for counted in ["counts", "head", "updates", "asOfMs"] {
+        assert_eq!(
+            one_empty["pinned"].get(counted),
+            None,
+            "{counted}: {one_empty}"
+        );
     }
-    *produce
-        .pin_row_override
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(row_reader(Arc::new(Mutex::new(receivers))));
-    let collect = {
-        let produce = Arc::clone(&produce);
-        tokio::spawn(async move {
-            produce.collect_pins().await;
-        })
-    };
-    let first_machine = rows[0].0.clone();
-    senders
-        .remove(&first_machine)
-        .unwrap()
-        .send(Ok(PinsRead {
-            pinned: vec![pin("pin-new", "New on one computer", "a0")],
-            not_shown: 0,
-        }))
-        .unwrap();
+
+    answer(&mut senders, "mac", Err("did_not_answer".to_owned()));
+    let mac_failed = dashboard
+        .view_where(|view| pin_list(view, "mac")["state"] == "failed")
+        .await;
+    assert_eq!(
+        mac_failed["pinned"]["unavailable"],
+        json!("waiting for 5 computers, the Mac not read; the others have no pinned threads"),
+        "{mac_failed}"
+    );
+    let problem = mac_failed["pinned"]["machineProblems"][0]["text"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(
+        problem.starts_with("Pinned threads unavailable on the Mac: it did not answer (since ")
+            && problem.ends_with(")."),
+        "a failed computer says why and since when: {problem}"
+    );
+
+    answer(
+        &mut senders,
+        "nas1",
+        Ok(pins_read(&[pin("pin-nas1", "a0")])),
+    );
+    let one_pin = dashboard
+        .view_where(|view| pinned_ids(view) == vec!["pin-nas1"])
+        .await;
+    assert_eq!(
+        head(&one_pin),
+        "1 pinned so far, waiting for 4 computers, the Mac not read",
+        "{one_pin}"
+    );
+
+    for machine in senders.keys().cloned().collect::<Vec<_>>() {
+        answer(&mut senders, &machine, Ok(pins_read(&[])));
+    }
+    pass.await.unwrap();
+    let last = dashboard.view().await;
+    assert_eq!(head(&last), "1 pinned, the Mac not read", "{last}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_pinned_is_said_once_every_computer_has_answered() {
+    let dashboard = Dashboard::started(now_ms());
+    dashboard.pins_answer(everyone_answers(|_| Ok(pins_read(&[]))));
+    dashboard.produce.collect_pins().await;
+    let view = dashboard.view().await;
+    assert_eq!(view["pinned"]["counts"]["pinned"], json!(0), "{view}");
+    assert_eq!(head(&view), "0 pinned in T3", "{view}");
+    assert_eq!(view["pinned"].get("unavailable"), None, "{view}");
+    assert_eq!(view["pinned"].get("lists"), None, "{view}");
+}
+
+async fn publishes_of_a_later_minute(off: &'static [&'static str]) -> u64 {
+    let dashboard = Dashboard::started(now_ms());
+    let is_off = move |machine: &str| off.contains(&machine);
+    dashboard.pins_answer(Arc::new(move |machine| -> PinReadFuture {
+        let answered = if is_off(&machine) {
+            Err("did_not_answer".to_owned())
+        } else {
+            one_pin_each(&machine)
+        };
+        Box::pin(async move { answered })
+    }));
+    dashboard.browsers_answer(
+        &[
+            ("vm", "Ubuntu VM"),
+            ("mac", "Mac"),
+            ("nas1", "Nas1"),
+            ("odroid", "Odroid"),
+        ],
+        Arc::new(move |machine, _| {
+            let answered = if is_off(&machine) {
+                Err("ssh failed".to_owned())
+            } else {
+                Ok(browser_state(2))
+            };
+            Box::pin(async move { answered })
+        }),
+    );
+    let produce = Arc::clone(&dashboard.produce);
+    *produce.machine_probe_override.lock().unwrap() = Some(Arc::new(move |machine, _, _, _, _| {
+        let answered = if is_off(&machine) {
+            Err("ssh failed".to_owned())
+        } else {
+            Ok(Sample::default())
+        };
+        Box::pin(async move { answered })
+    }));
+    *produce.simlock_override.lock().unwrap() = Some(Arc::new(|| {
+        Box::pin(async { Err(("Simlock is not on this computer.".to_owned(), false)) })
+    }));
+    let mut before = 0;
+    for _ in 0..4 {
+        before = dashboard.publishes();
+        produce.collect_machines_running().await;
+        dashboard.publishes_settle().await;
+        produce.collecting.store(true, Ordering::Release);
+        produce.collect_running().await;
+        dashboard.publishes_settle().await;
+    }
+    dashboard.publishes() - before
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_minute_with_two_computers_off_publishes_twice_as_with_every_computer_on() {
+    assert_eq!(publishes_of_a_later_minute(&[]).await, 2);
+    assert_eq!(publishes_of_a_later_minute(&["mac", "nas1"]).await, 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_no_computer_answers_publishes_once_and_keeps_every_saved_list() {
+    let now = now_ms();
+    let lists: Vec<(&str, u64, &[_])> = aac_status::computers::machine_ids()
+        .into_iter()
+        .map(|machine| (machine, now - 3_600_000, &[][..]))
+        .collect();
+    let dashboard = Dashboard::started_with(now, Some(&saved_file(&lists)));
+    dashboard.view().await;
+    dashboard.pins_answer(everyone_answers(|_| Err("did_not_answer".to_owned())));
+    let before = dashboard.publishes();
+    dashboard.produce.collect_pins().await;
+    dashboard.publishes_settle().await;
+    assert_eq!(dashboard.publishes() - before, 1);
+    let view = dashboard.view().await;
+    assert_eq!(pin_list(&view, "mac")["state"], "saved", "{view}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settled_pin_pass_publishes_at_the_end_and_writes_its_cache_only_when_a_list_changed() {
+    let dashboard = Dashboard::started(now_ms());
+    let writes = || dashboard.produce.pin_cache_writes.load(Ordering::Relaxed);
+    dashboard.pins_answer(everyone_answers(one_pin_each));
+    dashboard.produce.collect_pins().await;
+    dashboard.publishes_settle().await;
+    assert_eq!(writes(), 1, "the first pin pass wrote its cache once");
+    dashboard.produce.collect_pins().await;
+    dashboard.publishes_settle().await;
+    assert_eq!(writes(), 1, "an unchanged pass must not rewrite the cache");
+
+    let before = dashboard.publishes();
+    let mut senders = dashboard.pins_answer_when_told();
+    let pass = dashboard.collect_pins();
+    answer(&mut senders, "vm", Ok(pins_read(&[pin("pin-new", "a0")])));
     wait_until(|| {
-        produce
-            .state()
-            .pins
-            .merged
-            .iter()
-            .any(|row| row.id == "pin-new")
+        let state = dashboard.produce.state();
+        state.pins.merged().iter().any(|row| row.id == "pin-new")
     })
     .await;
     assert_eq!(
-        *published.borrow(),
+        dashboard.publishes(),
         before,
         "a settled computer's pin answer must wait for the end of the pass"
     );
-    for (machine, sender) in senders {
-        sender
-            .send(Ok(PinsRead {
-                pinned: Vec::new(),
-                not_shown: 0,
-            }))
-            .unwrap_or_else(|_| panic!("the pin answer for {machine} was not received"));
+    for machine in senders.keys().cloned().collect::<Vec<_>>() {
+        let same = one_pin_each(&machine);
+        answer(&mut senders, &machine, same);
     }
-    collect.await.expect("the pin pass finishes");
-    let after = *published.borrow();
-    assert_eq!(after, before + 1, "a regular pin pass publishes once");
+    pass.await.expect("the pin pass finishes");
     assert_eq!(
-        produce
-            .pin_cache_writes
-            .load(std::sync::atomic::Ordering::Relaxed),
-        after_first_cache + 1,
-        "a regular pin pass writes pinned-threads.json once, not once per answer"
+        dashboard.publishes(),
+        before + 1,
+        "a regular pin pass publishes once"
     );
+    assert_eq!(writes(), 2, "one changed list writes the cache once");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_machine_that_never_answered_with_nothing_saved_is_named_not_shown_as_complete() {
-    let scratch = tempfile::tempdir().unwrap();
-    let ccs = scratch.path().join("ccs");
-    let reports = scratch.path().join("reports");
-    std::fs::create_dir_all(&ccs).unwrap();
-    std::fs::create_dir_all(&reports).unwrap();
-    let produce = Produce::new(
-        Feeds::new(),
-        AnswersOwned::new(ccs.clone(), reports),
-        ccs.clone(),
-    );
-    stop_background_collects(&produce);
-    let limits = Limits::new();
-    let now = super::now_ms();
-    let zone = zone_facts(now);
-    let initial = read_view(&produce, &limits, now, &zone).await;
-    assert_eq!(
-        initial["pinned"]["unavailable"],
-        json!("the pinned threads have not been read yet"),
-        "{initial}"
-    );
-
-    let (vm_tx, vm_rx) = oneshot::channel();
-    let (mac_tx, mac_rx) = oneshot::channel();
-    let receivers = Arc::new(Mutex::new(HashMap::from([
-        ("vm".to_owned(), vm_rx),
-        ("mac".to_owned(), mac_rx),
-    ])));
-    *produce
-        .pin_row_override
-        .lock()
-        .unwrap_or_else(|p| p.into_inner()) = Some(row_reader(receivers));
-    let rows = two_rows();
-    let mut published = produce.published_rx.clone();
-    published.borrow_and_update();
-    let collect = {
-        let produce = Arc::clone(&produce);
-        let rows = rows.clone();
-        tokio::spawn(async move {
-            produce.collect_pins_locked(&rows, "vm", now).await;
-        })
+#[tokio::test]
+async fn the_saved_age_stays_true_while_nothing_changes() {
+    let dashboard = Dashboard::started(now_ms());
+    let read_at = |minutes: i64| 1_795_000_000_000 + minutes * 60_000;
+    let answered = |at: i64| {
+        let mut lists = PinLists::not_answered(["vm"]);
+        lists.answer("vm", Ok(pins_read(&[pin("pin-vm", "a0")])), at);
+        lists
     };
-
-    vm_tx
-        .send(Ok(PinsRead {
-            pinned: Vec::new(),
-            not_shown: 0,
-        }))
-        .unwrap();
-    let after_vm = wait_for_view(&produce, &mut published, &limits, now, &zone, |view| {
-        machine_problem_texts(view)
-            .iter()
-            .any(|text| text.contains("on the Mac"))
-    })
-    .await;
-    let texts = machine_problem_texts(&after_vm);
-    assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("on the Mac") && text.contains("has not answered yet")),
-        "{after_vm}"
-    );
-
-    mac_tx.send(Err("did_not_answer".to_owned())).unwrap();
-    let after_mac = wait_for_view(&produce, &mut published, &limits, now, &zone, |view| {
-        machine_problem_texts(view)
-            .iter()
-            .any(|text| text.contains("on the Mac") && text.contains("did not answer"))
-    })
-    .await;
-    let texts = machine_problem_texts(&after_mac);
-    assert!(
-        texts
-            .iter()
-            .any(|text| text.contains("on the Mac") && text.contains("did not answer")),
-        "{after_mac}"
-    );
-    collect.await.unwrap();
+    let on_disk = || saved_on_disk(&dashboard.ccs).machines[0].read_at_ms;
+    dashboard.produce.save_pins(&answered(read_at(0)));
+    assert_eq!(on_disk(), read_at(0));
+    dashboard.produce.save_pins(&answered(read_at(9)));
+    assert_eq!(on_disk(), read_at(0));
+    dashboard.produce.save_pins(&answered(read_at(10)));
+    assert_eq!(on_disk(), read_at(10));
 }

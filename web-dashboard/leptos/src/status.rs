@@ -431,11 +431,16 @@ fn MachinesPanel() -> impl IntoView {
         for m in &list {
             if m.state != "ok" {
                 let name = m.label.clone();
+                let state = if m.state == "stale" && m.as_of.is_none() {
+                    "not read yet".to_string()
+                } else {
+                    m.state.replace('-', " ")
+                };
                 let when = m.detail.clone().unwrap_or_default();
                 let since = when
                     .strip_prefix("Unreachable ")
                     .map(|w| w.split('.').next().unwrap_or("").to_string());
-                parts.push(view! { <span class="nw"><span class="w-ink">{format!("{name} {}", m.state.replace('-', " "))}</span>{since.map(|s| format!(" {s}"))}</span> }.into_any());
+                parts.push(view! { <span class="nw"><span class="w-ink">{format!("{name} {state}")}</span>{since.map(|s| format!(" {s}"))}</span> }.into_any());
             }
         }
         for m in list.iter().filter(|m| m.state == "ok") {
