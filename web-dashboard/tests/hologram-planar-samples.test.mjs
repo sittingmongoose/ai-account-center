@@ -29,7 +29,7 @@ test('The reflection uses its own available attachments before the first draw an
   assert.match(attachments,/if antialias, let samples = multisample \{/);
   assert.match(attachments,/pass\.colorAttachments\[0\]\.resolveTexture = color/);
   assert.match(attachments,/if preserveDepth \{\s*pass\.depthAttachment\.storeAction = \.multisampleResolve/);
-  assert.match(encoder,/if antialias \{\s*guard let msaa = draw\.pipeline\.multisample/);
+  assert.match(encoder,/let shown = wearing \? draw\.worn \?\? draw\.pipeline : draw\.pipeline[\s\S]{0,120}?if antialias \{\s*guard let msaa = shown\.multisample/);
 });
 
 test('Water and storm targets request distinct sample counts even when dimensions match',()=>{

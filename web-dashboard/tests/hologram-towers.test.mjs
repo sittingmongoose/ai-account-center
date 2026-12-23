@@ -7,13 +7,13 @@ import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { tower } from '../hologram/worlds/towers.js';
 
-function build({index=1, value=74, max=100, height=34, style='cinematic', selected=true} = {}) {
+function build({index=1, value=74, max=100, height=34, selected=true} = {}) {
   const item = {id:'district',value,state:value === null ? 'unavailable' : value > 100 ? 'over' : 'measured'};
   const root = new THREE.Group();
   const time = {value:0};
   let frame, target;
   const group = tower({
-    root, phase:{time}, style, selected:selected ? item.id : null, exhibit:{max},
+    root, phase:{time}, selected:selected ? item.id : null, exhibit:{max},
     animate(fn) { frame = fn; },
     pick(node,reading) { target = [node,reading]; },
   }, {item,index,x:3,z:-6,width:11,depth:9,height});
@@ -94,13 +94,12 @@ test('reveal stays seated and reversible while the stage clock drives roof light
   assert.equal(material.uniforms.time.value,8);
 });
 
-test('finishes and selection reuse one shader program source', () => {
+test('every tower and selection reuse one shader program source', () => {
   const {material} = build();
-  for (const [index,style] of ['cinematic','sculpted','mechanical','holographic'].entries()) {
-    const next = build({index,style,selected:false}).material;
+  for (let index=0;index<4;index++) {
+    const next = build({index,selected:false}).material;
     assert.equal(next.vertexShader,material.vertexShader);
     assert.equal(next.fragmentShader,material.fragmentShader);
-    assert.equal(next.uniforms.finish.value,index);
     assert.equal(next.uniforms.chosen.value,0);
     assert.equal(material.uniforms.chosen.value,1);
   }

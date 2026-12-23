@@ -235,13 +235,13 @@ function excess(list, than) {
 }
 
 test('Every Alpine derivative stays in uniform control flow, outside the new skips and moved blocks',()=>{
-  const all = pathWork(ridgeProgram(),[['(finish>.5)',false]]);
+  const all = pathWork(ridgeProgram(),[]);
   assert.equal(all.derivatives,6,'Derivative work changed');
   assert.equal(all.uniformDerivatives,6,'A derivative runs inside a divergent branch');
 });
 
 const ridgeGates = [
-  ['(field.y < -.5)',false],['(finish>.5)',false],['(field.y > .5)',false],['(excess > 0.)',false],
+  ['(field.y < -.5)',false],['(field.y > .5)',false],['(excess > 0.)',false],
   ['(weight.x>0.)',true],['(weight.z>0.)',false],['(weight.y>0.)',true],['(lip>0.)',true],
   ['(facing.x>0.)',true],['(facing.z>0.)',false],['(facing.y>0.)',true],
   ['(firnLine<1. || driftBase+.24*firn>.12)',true],['(firnLine<1. || drift<.71)',true],['(firnLine<1.)',false],

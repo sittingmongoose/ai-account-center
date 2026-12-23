@@ -234,6 +234,7 @@ actor DisplayEngine {
         self.renderer = renderer
         var features = renderer.capabilities
         features["refresh"] = true
+        features["restyle"] = true
         return features
     }
 

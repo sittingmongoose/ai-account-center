@@ -9,12 +9,12 @@ import { reflections } from '../hologram/worlds/mirror.js';
 import { scenerySource } from '../hologram/worlds/scenery.js';
 import { shopRows, streetPoint } from '../hologram/worlds/kyoto-site.js';
 
-function scene(t,style='cinematic',count=5) {
+function scene(t,count=5) {
   const root=new THREE.Group(),maps=new Map();
   const clock={value:0};
   const lights=Array.from({length:5},(_,i)=>new THREE.Vector4(i*14-28,1.4,i===1 ? 1.55 : .54,18.9));
   const kit={
-    root,style,phase:{time:clock},exhibit:{items:lights.slice(0,count)},
+    root,phase:{time:clock},exhibit:{items:lights.slice(0,count)},
     prepareView(fn){ this.view=fn; },
     textures:{ acquire(name){
       if(!maps.has(name)) maps.set(name,new THREE.Texture());
@@ -35,46 +35,43 @@ function scene(t,style='cinematic',count=5) {
   return {root,kit,clock,lights,maps};
 }
 
-test('each baked Kyoto finish preserves lighting, instance placement and independent views on refresh',t=>{
+test('baked Kyoto preserves lighting, instance placement and independent views on refresh',t=>{
   t.after(()=>scenerySource(undefined));
-  const finishes=['cinematic','sculpted','mechanical','holographic'];
-  const {directory,bytes,result}=bakeScenery(()=>finishes.map(style=>scene(t,style)));
+  const {directory,bytes,result}=bakeScenery(()=>scene(t));
   const layouts=Object.values(directory).filter(entry=>entry.attributes?.some(a=>a.name==='instanceMatrix'));
-  assert.equal(layouts.length,5);
+  assert.equal(layouts.length,4);
   assert.ok(layouts.every(entry=>entry.sphere));
   installScenery(directory,(start,size)=>new Uint8Array(bytes.subarray(start,start+size)));
-  for(const [i,style] of finishes.entries()){
-    const original=result[i].root.children;
-    const {root,kit,clock,lights}=scene(t,style,1);
-    assert.deepEqual(root.children.map(m=>m.name),original.map(m=>m.name));
-    for(const [j,mesh] of root.children.entries()){
-      const source=original[j];
-      assert.equal(mesh.count,source.count);
-      assert.deepEqual(mesh.boundingSphere,source.boundingSphere);
-      assert.deepEqual(mesh.geometry.index.array,source.geometry.index.array);
-      for(const [name,attr] of Object.entries(source.geometry.attributes)){
-        assert.deepEqual(mesh.geometry.attributes[name].array,attr.array);
-      }
-      for(const key of ['instanceMatrix','instanceColor']){
-        assert.deepEqual(mesh[key]?.array,source[key]?.array);
-        if(mesh[key]) assert.notEqual(mesh[key].array.buffer,source[key].array.buffer);
-      }
-      for(const [key,{value}] of Object.entries(source.material.uniforms)){
-        if(value?.image?.data) assert.deepEqual(mesh.material.uniforms[key].value.image.data,value.image.data);
-      }
+  const original=result.root.children;
+  const {root,kit,clock,lights}=scene(t,1);
+  assert.deepEqual(root.children.map(m=>m.name),original.map(m=>m.name));
+  for(const [j,mesh] of root.children.entries()){
+    const source=original[j];
+    assert.equal(mesh.count,source.count);
+    assert.deepEqual(mesh.boundingSphere,source.boundingSphere);
+    assert.deepEqual(mesh.geometry.index.array,source.geometry.index.array);
+    for(const [name,attr] of Object.entries(source.geometry.attributes)){
+      assert.deepEqual(mesh.geometry.attributes[name].array,attr.array);
     }
-    const street=root.getObjectByName('Rain polished flagstones').material.uniforms;
-    assert.equal(street.count.value,1);
-    assert.equal(street.lights.value,lights);
-    clock.value=8;
-    kit.phase.folded=true;
-    kit.view(new THREE.Vector3(70,380,240));
-    assert.equal(street.clock.value,8);
-    assert.equal(street.viewer.value.x,70);
-    assert.ok(street.vista.value.z>0);
-    assert.equal(original[0].material.uniforms.vista.value.z,0);
-    assert.equal(result[i].clock.value,0);
+    for(const key of ['instanceMatrix','instanceColor']){
+      assert.deepEqual(mesh[key]?.array,source[key]?.array);
+      if(mesh[key]) assert.notEqual(mesh[key].array.buffer,source[key].array.buffer);
+    }
+    for(const [key,{value}] of Object.entries(source.material.uniforms)){
+      if(value?.image?.data) assert.deepEqual(mesh.material.uniforms[key].value.image.data,value.image.data);
+    }
   }
+  const street=root.getObjectByName('Rain polished flagstones').material.uniforms;
+  assert.equal(street.count.value,1);
+  assert.equal(street.lights.value,lights);
+  clock.value=8;
+  kit.phase.folded=true;
+  kit.view(new THREE.Vector3(70,380,240));
+  assert.equal(street.clock.value,8);
+  assert.equal(street.viewer.value.x,70);
+  assert.ok(street.vista.value.z>0);
+  assert.equal(original[0].material.uniforms.vista.value.z,0);
+  assert.equal(result.clock.value,0);
 });
 
 test('four closed mountain ridges overlap the paving before its edge in every direction',t=>{

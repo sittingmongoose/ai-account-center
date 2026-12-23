@@ -27,7 +27,7 @@ export const vertex = `
 `;
 
 export const fragment = (nightSky,part) => `
-  uniform float baseY, roofY, levelY, limitY, storey, reveal, time, seed, chosen, finish, over;
+  uniform float baseY, roofY, levelY, limitY, storey, reveal, time, seed, chosen, over;
   varying vec3 local, surface, eye;
   varying vec2 panel;
   flat varying float piece, flash;
@@ -128,8 +128,6 @@ export const fragment = (nightSky,part) => `
       }
       color = mix(color,metal*.34+gold*lit*.019,bars*.96);
       color += steel*.12*strip(joint-.054,.009,aa.x*3.)*(1.-bars);
-      if (finish>1.5 && finish<2.5) color += (.1+.11*lit)*steel*post;
-      if (finish>2.5) color += vec3(.048,.39,.65)*bars*.64;
     } else if (piece==BASALT || piece==COPING) {
       bool dark = piece==BASALT;
       vec3 slab = metal+steel*(.06+.08*sky);
@@ -232,8 +230,6 @@ export const fragment = (nightSky,part) => `
     float shine = max(0.,dot(r,vec3(-.58,.64,-.504)));
     shine*=shine;shine*=shine;shine*=shine;
     color += skyLight*key*(.065*facingSky+shell*(edge+.28*shine))*(1.+flash*1.7);
-    if (finish>.5 && finish<1.5) color = mix(color,vec3(1.,.86,.68)*dot(color,vec3(.3,.6,.1)),.62)+.036;
-    if (finish>2.5) color = mix(color,steel*color.r,.46)+vec3(.0,.041,.068)*fresnel;
     if (y<roofY+storey*.08) {
       float line = strip(y-cutoff,.046*storey,dy);
       float halo = exp(-abs(y-cutoff)*11./storey);

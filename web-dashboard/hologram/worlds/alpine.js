@@ -66,7 +66,6 @@ function rockAndIce(kit, ink, limit, focus, growth, depth) {
       graniteRelief: { value:kit.textures?.acquire?.('strata-relief') ?? null },
       caustic: { value:kit.textures?.acquire?.('caustic') ?? null },
       tint: { value: new THREE.Color(ink) },
-      finish: { value: ['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style) },
     },
     ...artwork.alps.ice,
   });

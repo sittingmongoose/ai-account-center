@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { encodeHighlights } from './highlight-codes.js';
 import { paneContact, paneContactTaps, paneShadow, panePlane } from './pane-shadows.js';
+import { dressed, dressing, measure, pattern } from './looks.js';
 
 const vertex = `
   varying vec2 point;
@@ -235,9 +236,17 @@ const film = `
   uniform sampler2D image, micro, bloomLight, haze;
   uniform float dissolve, defocus;
   uniform vec3 grid;
-  uniform float intensity, contrast, limit, cinematic, reconstruction;
+  uniform float intensity, contrast, limit, reconstruction;
   ${encodeHighlights}
   uniform vec2 texel;
+#ifdef DRESSED
+  struct Pane { mat4 frame; mat3 facing; vec3 eye, look; float ground, recede, front, focal, stride; };
+  uniform Pane panes[2];
+  uniform sampler2D depths;
+  float nearness(Pane pane, float depth);
+  float nearAt(sampler2D depths, Pane pane, ivec2 pixel) { return nearness(pane,texelFetch(depths,pixel,0).x); }
+  ${dressing}
+#endif
   vec4 restoreDetail(vec2 p) {
     vec2 center=floor(p/texel-.5)+.5;
     vec2 f=clamp(p/texel-center,0.,1.);
@@ -266,12 +275,12 @@ const film = `
     vec4 detail=clamp(dx+dy,-.48*room,.44*room);
     return core+detail*reconstruction;
   }
-  vec3 expose(vec3 x, float direct, float grade) {
+  vec3 expose(vec3 x, float direct) {
     vec3 ink = max(vec3(0.),x - min(x, vec3(0.031)) * 0.31);
     float peak = max(ink.x,max(ink.y,ink.z));
-    if (grade>0. && peak>0.) {
+    if (peak>0.) {
       float tone = peak*(.72+.425*smoothstep(.015,.49,peak));
-      ink = pow(max(vec3(0.),ink/peak),vec3(1.+grade*.219))*tone;
+      ink = pow(max(vec3(0.),ink/peak),vec3(1.219))*tone;
       peak = tone;
     }
     float rolloff = max(0.0, peak - 0.72);
@@ -281,7 +290,7 @@ const film = `
     float extra = headroom * h * h / (h * h + (1.4 + headroom) * (1. + h));
     float highlight = min(peak, bright + extra);
     vec3 mapped = ink * (highlight / max(0.0001,peak));
-    return mix(mapped,vec3(highlight),rolloff / (rolloff + 4.2 + grade*14.8 + headroom*2.5));
+    return mix(mapped,vec3(highlight),rolloff / (rolloff + 4.2 + 14.8 + headroom*2.5));
   }
   void main() {
     if (point.y >= divide.x && point.y < divide.y) {
@@ -292,19 +301,33 @@ const film = `
     vec4 fine = texture2D(micro,point);
     vec4 broad = texture2D(bloomLight,point);
     vec3 glare = (fine.rgb * 0.17 + broad.rgb) * intensity;
-    vec3 direct = max(vec3(0.),src.rgb) * mix(1.,fine.a * 0.80 + broad.a * 0.20,contrast);
+    float shade = mix(1.,fine.a * 0.80 + broad.a * 0.20,contrast);
+    vec3 direct = max(vec3(0.),src.rgb) * shade;
+#ifdef DRESSED
+    int side = int(point.y < divide.x);
+    ivec2 size = textureSize(depths,0);
+    ivec4 rim = side == 1 ? ivec4(0,0,size.x-1,int(divide.x/texel.y+.5)-1) : ivec4(0,int(divide.y/texel.y+.5),size-1);
+    direct = dress(depths,panes[side],point/texel,rim,direct,src.a,smoothstep(.74,.95,broad.a),shade);
+    src.a = 1.;
+#endif
     if (dissolve>0. || defocus>0.) {
       bool floorPanel=point.y<divide.x;
       vec2 panel=floorPanel ? vec2(0.,grid.z) : vec2(grid.z,1.);
       float v=floorPanel ? point.y/max(divide.x,.0001) : (point.y-divide.y)/max(1.-divide.y,.0001);
       float y=clamp(mix(panel.x,panel.y,v),panel.x+grid.y*.5,panel.y-grid.y*.5);
       vec4 veil=texture2D(haze,vec2(point.x,y));
+#ifdef DRESSED
+      veil=vec4(dressVeil(panes[side],veil.rgb),1.);
+#endif
       float row=1.-point.y;
       float level=dissolve>0. ? max(defocus,1.-smoothstep(.19+.24*row,.69+.31*row,1.-dissolve)) : defocus;
       direct=mix(direct,veil.rgb,level);
       glare*=1.-level;
       src.a=mix(clamp(src.a,0.,1.),veil.a,level);
     }
+#ifdef DRESSED
+    glare = dressGlow(panes[side].look,glare);
+#endif
     vec3 rgb = direct + glare;
     float alpha = clamp(src.a + max(glare.r,max(glare.g,glare.b)) * 1.3,0.,1.);
     float weight = max(rgb.r,max(rgb.g,rgb.b));
@@ -312,8 +335,7 @@ const film = `
     if (limit > 0.) alpha = floor(alpha * 255. + .5) / 255.;
     vec3 ink = rgb / max(0.0001,alpha);
     float strongest = max(direct.r,max(direct.g,direct.b));
-    vec3 mapped = cinematic>0. && cinematic<1. ? mix(expose(ink,strongest,0.),expose(ink,strongest,1.),cinematic)
-      : expose(ink,strongest,cinematic);
+    vec3 mapped = expose(ink,strongest);
     if (limit > 0.) mapped /= 1. + mapped;
     gl_FragColor = vec4(mapped,alpha);
     #include <colorspace_fragment>
@@ -382,7 +404,17 @@ export function optics(renderer) {
   const scatterField = pass(scatter,{image:frost.texture, grid});
   const final = pass(film, { image: negative.texture, micro: micro.texture, bloomLight: bloom.texture,
     haze: haze.texture, grid, defocus:0, dissolve:0,
-    divide, texel, reconstruction: 0, cinematic: 0, intensity: 1, contrast: 1, limit: 0 });
+    divide, texel, reconstruction: 0, intensity: 1, contrast: 1, limit: 0, depths: negative.depthTexture, panes: [pattern(), pattern()] });
+  function dress(wear, passes) {
+    const worn = !!wear?.model && dressed(wear.look);
+    if (!!final.defines.DRESSED !== worn) {
+      if (worn) final.defines.DRESSED = 1;
+      else delete final.defines.DRESSED;
+      final.needsUpdate = true;
+    }
+    if (worn) for (const [i, pass] of passes.entries()) measure(final.uniforms.panes.value[i], wear, pass, negative.height);
+    return worn;
+  }
   function render(target, material) {
     quad.material = material;
     renderer.setRenderTarget(target);
@@ -416,7 +448,7 @@ export function optics(renderer) {
         previous=negative;
         negative=exposure();
         first.uniforms.image.value=final.uniforms.image.value=negative.texture;
-        first.uniforms.depths.value=negative.depthTexture;
+        first.uniforms.depths.value=final.uniforms.depths.value=negative.depthTexture;
         parameters.oldDivide.value.copy(divide);
         parameters.oldPixel.value=.5/previous.height;
       }
@@ -445,7 +477,7 @@ export function optics(renderer) {
       negative.scissorTest = true;
       renderer.setRenderTarget(negative);
     },
-    present(passes, scale, brightness, quality, limit = 0, cinematic = 0, contact = false, shadow = null, veiled = false) {
+    present(passes, scale, brightness, quality, limit = 0, wear = null, contact = false, shadow = null, veiled = false) {
       const [upper, lower] = passes;
       const rows = negative.height;
       worldLookup(topWorld, upper, rows);
@@ -482,9 +514,8 @@ export function optics(renderer) {
       }
       first.uniforms.softness.value = pairs ? division * 0.76 : 0;
       first.uniforms.radius.value = 1 / (scale * scale * 42.25);
-      first.uniforms.veiled.value = Number(veiled);
-      final.uniforms.cinematic.value = cinematic;
-      final.uniforms.intensity.value = brightness * THREE.MathUtils.lerp(1,.68,cinematic);
+      first.uniforms.veiled.value = Number(dress(wear, passes) || veiled);
+      final.uniforms.intensity.value = brightness * .68;
       final.uniforms.contrast.value = pairs || shaded ? 1 : 0;
       final.uniforms.limit.value = limit;
       renderer.setScissorTest(false);

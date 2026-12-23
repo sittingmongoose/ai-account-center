@@ -97,7 +97,7 @@ test('F-MESA-3: all Canyon material shaders compile through SPIR-V and MSL with 
   ]);
   const budgets = {
     'Canyon sky': { maxOps: 1674, maxSamples: 36, maxImplicitLod: 0, minBranches: 22, inBranchFlow: 3, noLoopRecurrence: false },
-    'Navajo sandstone': { maxOps: 708, maxSamples: 19, maxImplicitLod: 9, minBranches: 22, inBranchFlow: 6, noLoopRecurrence: false },
+    'Navajo sandstone': { maxOps: 656, maxSamples: 19, maxImplicitLod: 9, minBranches: 19, inBranchFlow: 6, noLoopRecurrence: false },
     'Sunrise balloon': { maxOps: 692, maxSamples: 0, maxImplicitLod: 0, minBranches: 17, inBranchFlow: 5, noLoopRecurrence: false },
     'Far balloon': { maxOps: 692, maxSamples: 0, maxImplicitLod: 0, minBranches: 17, inBranchFlow: 5, noLoopRecurrence: false },
     'Survey cairns': { maxOps: 1361, maxSamples: 17, maxImplicitLod: 12, minBranches: 48, inBranchFlow: 0, noLoopRecurrence: true },

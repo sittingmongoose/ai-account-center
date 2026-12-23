@@ -60,7 +60,6 @@ function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, hoists, re
       boat: { value: tug.position },
       feeder: {value:ship.position}, axis:{value:new THREE.Vector2(Math.cos(ship.rotation.y),-Math.sin(ship.rotation.y))},
       reaches: { value: reaches }, pitch: { value: lane }, edge: { value: lane*(kit.exhibit.items.length-1)/2 },
-      style: { value: ['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style) },
       fleet: quay.uniforms.fleet, trails: quay.uniforms.trails,
     },
     vertexShader: surfaceVertex,
@@ -68,7 +67,7 @@ function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, hoists, re
       varying vec2 shore;
       varying vec3 breaker;
       uniform sampler2D sea;
-      uniform float clock, edge, pitch, style, hoist, reaches[9];
+      uniform float clock, edge, pitch, hoist, reaches[9];
       vec2 deckSpan(float row) {
         float reach = reaches[int((row+edge)/pitch+.5)];
         return vec2(reach-${berthDeck.length/2}.,reach+${berthDeck.length/2}.)*.5;
@@ -294,12 +293,6 @@ function swell(kit, lane, tug, motion, ship, { noise, setback, hoist, hoists, re
         float pixel = length(fwidth(p));
         float depth=min(1.,(along+restore)/portAxis.z);
         vec3 water=basin(p,pixel,depth);
-        if(style==1.) water = mix(water,vec3(.25,.46,.49),.56);
-        if(style==2.) water *= vec3(.82,.62,.64);
-        if(style==3.) {
-          vec2 line = abs(fract(p*.25)-.5);
-          water = water*.32+vec3(.02,.27,.39)*(1.-smoothstep(.0,.028,min(line.x,line.y)));
-        }
         gl_FragColor = vec4(water,1.);
         ${finish}
       }`,

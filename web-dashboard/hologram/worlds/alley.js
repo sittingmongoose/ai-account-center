@@ -177,7 +177,7 @@ function architecture(env) {
     uniforms:env.uniforms,vertexShader,fragmentShader,side:THREE.DoubleSide,
   });
   material.addEventListener('dispose',env.light.dispose);
-  return (name,build,variant=env.tint)=>{
+  return (name,build,variant='near')=>{
     const geometry=scenery('kyoto/'+name+'/'+variant,()=>structure(env,build));
     return env.add(name,new THREE.Mesh(geometry,material),true);
   };
@@ -389,8 +389,7 @@ export function alley(kit,lights) {
     mesh.add(part);
   }
   const uniforms={...scenicDepth(kit),court:{value:null},roofs:{value:null},viewer:{value:viewer},vista:{value:vista},horizon:{value:horizon},clock:kit.phase.time,grain:{value:kit.textures?.acquire('grain') ?? null}};
-  const tint=kit.style==='holographic' ? 'cool' : 'warm';
-  const env={add,aloft,instances,tint,uniforms,lights,random,depth,rainLevel,atmosphere,finish,perspective,bend,light:streetLight(uniforms),glows:[]};
+  const env={add,aloft,instances,uniforms,lights,random,depth,rainLevel,atmosphere,finish,perspective,bend,light:streetLight(uniforms),glows:[]};
   kit.weather=uniforms.relief.value;
   Object.assign(kit.phase,{depthShift:Number(depthShift),ground:wetFilm});
   foothills(env);

@@ -71,7 +71,7 @@ export const strike=`
 
 export const lampUniforms=(kit,lights)=>({
   lights:{value:lights},count:{value:kit.exhibit.items.length},
-  glow:{value:new THREE.Color(kit.style==='holographic' ? 0x47daff : 0xffa04d)},
+  glow:{value:new THREE.Color(0xffa04d)},
 });
 
 function flagstones(kit,{add,uniforms,depth,finish,perspective,bend},lamps) {
@@ -447,7 +447,7 @@ function drizzle(kit,{add,instances,uniforms,depth,finish,perspective},lamps){
   add('Raindrop splashes',large.splashes);
 }
 
-function halos({add,instances,tint,glows,uniforms,depth,finish,perspective}){
+function halos({add,instances,glows,uniforms,depth,finish,perspective}){
   const material=new THREE.ShaderMaterial({
     uniforms,transparent:true,depthWrite:false,blending:THREE.AdditiveBlending,
     vertexShader:perspective+`
@@ -475,7 +475,7 @@ function halos({add,instances,tint,glows,uniforms,depth,finish,perspective}){
       }
     `,
   });
-  const mesh=instances('kyoto-halos/'+tint,new THREE.PlaneGeometry(),material,glows.length,halos=>{
+  const mesh=instances('kyoto-halos',new THREE.PlaneGeometry(),material,glows.length,halos=>{
     glows.forEach(([x,y,z,c],i)=>{
       halos.setMatrixAt(i,new THREE.Matrix4().makeTranslation(x,y,z));
       halos.setColorAt(i,new THREE.Color(...c));

@@ -79,6 +79,7 @@ final class LandscapeRenderer {
     private var savedPage: LandscapeScene?
     private var delivery: LandscapeDelivery?
     private var loading: Task<Void, Never>?
+    private var fitting: Task<Void, any Error>?
     private var neighbor = [String]()
     private var planPage = false
 
@@ -91,7 +92,10 @@ final class LandscapeRenderer {
     private var captureSlot: LandscapeSlot?
     private var mixedSlot: Int?
 
-    deinit { loading?.cancel() }
+    deinit {
+        loading?.cancel()
+        fitting?.cancel()
+    }
 
     private var auxiliaryExtent: SIMD2<Int>?
     var auxiliarySurfaces: [LandscapeSurface] { frames.compactMap(\.auxiliary) }
@@ -110,10 +114,10 @@ final class LandscapeRenderer {
     init(device: any MTLDevice, library: any MTLLibrary, resources: URL, samples: Int = 4,
          queue: (any MTL4CommandQueue)? = nil, metrics: MetalFlightMetrics? = nil) throws {
         #if LANDSCAPE_LAB
-        let pipelines = try LandscapePipelines(device: device, library: library, samples: Int(ProcessInfo.processInfo.environment["LANDSCAPE_SAMPLES"] ?? "") ?? samples)
-        #else
-        let pipelines = try LandscapePipelines(device: device, library: library, samples: samples)
+        let samples = Int(ProcessInfo.processInfo.environment["LANDSCAPE_SAMPLES"] ?? "") ?? samples
         #endif
+        let wardrobe = LandscapeWardrobe()
+        let pipelines = try LandscapePipelines(device: device, library: library, samples: samples, wardrobe: wardrobe)
         self.samples = pipelines.samples
         if let queue {
             guard queue.device === device else { throw LandscapeFailure.unavailable }
@@ -135,7 +139,7 @@ final class LandscapeRenderer {
         try pipelines.warmUp(JSONDecoder().decode([LandscapeStyle].self, from: styles))
         scene = try LandscapeScene(device: device, pipelines: pipelines, resources: resources)
         builder = LandscapeBuilder(device: device, library: library, resources: resources,
-                                   samples: self.samples, pipelines: pipelines.prepared)
+                                   samples: self.samples, pipelines: pipelines.prepared, wardrobe: wardrobe)
     }
 
     var pageReady: Bool { savedPage != nil || delivery?.isReady == true }
@@ -268,6 +272,11 @@ final class LandscapeRenderer {
         loading = builder.schedule(refresh, into: offer, priority: .utility)
     }
 
+    private func prepareLooks() {
+        let costumes = scene.data.takeUnprepared(), films = finish.takeUnprepared()
+        if !costumes.isEmpty || !films.isEmpty { fitting = builder.prepare(costumes, films) }
+    }
+
     func preparation(_ json: String) throws -> LandscapeRefresh? {
         guard let previous, let state = try scene.capture() else { return nil }
         return LandscapeRefresh(json: json, state: state, frame: previous.entered, images: Set(scene.data.namedImages.keys))
@@ -368,20 +377,21 @@ final class LandscapeRenderer {
                 command.writeTimestamp(counterHeap: timestamps, index: 0)
             }
             try scene.data.prepare(flight)
+            var costumes: [MetalFinish.Costume]?
+            if let data = commands.forProperty("costume"), data.isObject {
+                costumes = try data.withLandscapeBytes { try MetalFinish.costumes($0.bindMemory(to: Float.self)) }
+            }
             var encoder = try LandscapeEncoder(flight: flight, slot: frame, packet: packet, count: count,
-                                               data: scene.data, mirrorSampler: mirrorSampler)
+                                               data: scene.data, mirrorSampler: mirrorSampler, dressed: costumes != nil)
             let contactValue = commands.forProperty("contact")
             let strength = commands.forProperty("brightness")
             let brightness: Float? = strength?.isNumber == true ? Float(strength?.toDouble() ?? 0) : nil
-            let tone = commands.forProperty("cinematic")
-            guard tone?.isNumber == true else { throw LandscapeFailure.command }
-            let cinematic = Float(tone?.toDouble() ?? 0)
             let contact: UInt32? = contactValue?.isNumber == true ? UInt32(clamping: contactValue?.toInt32() ?? 0) : nil
             var paneShades: [MetalFinish.PaneShade]?
             if let data = commands.forProperty("paneShadow"), data.isObject {
                 paneShades = try data.withLandscapeBytes { try MetalFinish.paneShades($0.bindMemory(to: Float.self)) }
             }
-            let preserveDepth = jitter != nil || paneShades != nil ||
+            let preserveDepth = jitter != nil || paneShades != nil || costumes != nil ||
                 MetalFinish.needsDepth(effects: input.effects, quality: input.quality, contact: contact)
             #if LANDSCAPE_LAB
             encoder.costProbe = diagnostic
@@ -435,10 +445,10 @@ final class LandscapeRenderer {
             try finish.encode(commandBuffer: command, residency: residency, slot: flight.slot,
                               source: surface.color, depth: surface.depth(preserving: preserveDepth), regions: input.regions,
                               enhanced: enhanced, destination: texture, limit: input.limit,
-                              cinematic: cinematic, effects: input.effects, quality: input.quality, brightness: brightness, contact: contact,
+                              cinematic: true, effects: input.effects, quality: input.quality, brightness: brightness, contact: contact,
                               jitter: history ? jitter ?? .zero : .zero, bend: encoder.bend, joined: input.joined, volume: encoder.volume,
                               outgoing: outgoing, remaining: remaining, defocus: defocus.isFinite ? defocus : 0,
-                              paneShadow: paneShadow)
+                              paneShadow: paneShadow, costumes: costumes)
             mixedSlot = remaining > 0 && outgoing != nil ? flight.slot : nil
             if remaining < 0 {
                 outgoing = MetalFinish.Exposure(image: surface.color, regions: input.regions, outputHeight: input.outputHeight)
@@ -472,6 +482,7 @@ final class LandscapeRenderer {
             acceptsPoints = departure == nil
             previous = input
             if planPage { preparePage() }
+            if input.progress >= 1 && departure == nil { prepareLooks() }
             #if LANDSCAPE_LAB
             return LandscapeResult(changing: packet.contents().load(fromByteOffset: 8, as: UInt32.self) != 0,
                                    refining: settling > 0, committed: flight.committed,

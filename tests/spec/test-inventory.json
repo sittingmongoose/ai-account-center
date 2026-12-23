@@ -4909,6 +4909,14 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/optics/styles.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP",
+        "helper"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/optics/surf-lace.check.mjs",
       "kind": "HTTP",
       "evidence": [
@@ -5949,6 +5957,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-looks.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-mac-webcam.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -6027,6 +6041,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-metal-looks.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-metal-picks.test.mjs",
       "kind": "internal",
       "evidence": [],
@@ -6100,6 +6120,12 @@
     },
     {
       "file": "web-dashboard/tests/hologram-occlusion.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/hologram-one-scene.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

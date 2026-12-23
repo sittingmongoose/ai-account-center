@@ -69,7 +69,7 @@ function nameplate(face,focused) {
 
 export const catwalkLamp = { x: -5, z: -2.1, width: .24, height: .28, base: 28.22, stanchion: .13, seat: .025, stringer: { y: 27.57, z: .74 } };
 
-function steelwork(style) {
+function steelwork() {
   const positions = [], normals = [], surfaces = [], indices = [];
   const box = new THREE.BoxGeometry();
   const matrix = new THREE.Matrix4(), vector = new THREE.Vector3();
@@ -86,10 +86,9 @@ function steelwork(style) {
     }
     for (const i of shape.index.array) indices.push(first+i);
   }
-  const sides = style === 'sculpted' ? 24 : 48;
   function course(surface, bottom, top, r, upper = r, open = false) {
     const gap = surface === 4 ? .54 : 0;
-    const shape = new THREE.CylinderGeometry(upper, r, top-bottom, sides, 1, open, gap, 2*Math.PI-2*gap);
+    const shape = new THREE.CylinderGeometry(upper, r, top-bottom, 48, 1, open, gap, 2*Math.PI-2*gap);
     add(shape, surface, 0, (bottom+top)/2, 0);
     shape.dispose();
   }
@@ -128,9 +127,6 @@ function steelwork(style) {
   const anchor = 4.22, [supportX, supportZ] = frame((anchor+reach)/2, 0);
   for (let i = 0; i < 8; i++) add(box, 2, supportX, 1.5+i*pitch, supportZ, .82, .11, reach-anchor, 0, climb);
   for (let i = 0; i < 8; i++) add(box, 2, i-3.5, 26.99, -.65, 1.43, .095, .11, i%2 ? .7 : -.7);
-  if (style === 'mechanical') {
-    for (let i = 0; i < 8; i++) course(4, 2+i*pitch, 2.16+i*pitch, 4.43, 4.43, true);
-  }
   const { x: lampX, z: lampZ, width, height, base, stanchion, seat, stringer } = catwalkLamp;
   const foot = stringer.y-stanchion/2, crown = base+seat, rail = Math.sign(lampZ)*stringer.z;
   add(box, 2, lampX, stringer.y, (rail+lampZ)/2, stanchion, stanchion, Math.abs(rail-lampZ));
@@ -195,8 +191,8 @@ function boardRow(kit, centers, sign) {
 }
 
 export function granary(kit, centers, grainMap) {
-  const { exhibit, style, selected, root, phase } = kit;
-  const structure = steelwork(style);
+  const { exhibit, selected, root, phase } = kit;
+  const structure = steelwork();
   const {vertexShader}=artwork.elevator;
   const quota = exhibit.unit === '%';
   const valid = item => item.state !== 'unavailable' && Number.isFinite(item.value) && item.value >= 0;
@@ -226,7 +222,6 @@ export function granary(kit, centers, grainMap) {
       signRise: { value: 0 }, grainMap, alloy: { value: new THREE.Vector4(...alloys[i%alloys.length]) },
       level: { value: height }, limit: { value: quota ? 100/max*20.8 : -1 },
       known: { value: +known }, cached: { value: +cached }, focused: { value: +focused },
-      finish: { value: ({ sculpted: 1, mechanical: 2, holographic: 3 })[style] ?? 0 },
       eye: { value: new THREE.Vector3(0, 55, 140) }, time: phase.time,
       tint: { value: new THREE.Color(kit.color(item,i)) }, seed: { value: 13.71*i },
     };

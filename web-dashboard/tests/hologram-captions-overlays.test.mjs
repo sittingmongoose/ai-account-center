@@ -14,10 +14,10 @@ import { proportionalInk } from './fixtures/hologram-letters.mjs';
 
 const viewport = { width: 626, height: 890, bufferWidth: 1252, bufferHeight: 1780 };
 
-function makeConstellation(items, selectedIndex = 0, style = 'cinematic', phase = { time: { value: 0 }, enabled: true }) {
+function makeConstellation(items, selectedIndex = 0, phase = { time: { value: 0 }, enabled: true }) {
   const root = new THREE.Group();
   const update = constellation({
-    root, selected: items[selectedIndex].id, exhibit: { kind: 'deck', items }, style, dark: true, phase,
+    root, selected: items[selectedIndex].id, exhibit: { kind: 'deck', items }, dark: true, phase,
     color: () => '#398aff',
     label(text, width, height, options) {
       const word = new THREE.Mesh(
@@ -83,8 +83,8 @@ test('crystal plates cull cleanly from the lower Duo pane with exact displaced b
   const view = new THREE.Vector3(0, 314, 223);
   const passes = projection.update({ ...viewport, config, eye: view });
   const phase = { time: { value: 0 }, enabled: true, folded: true, config, passes, scale: { value: scale }, reservedTop: 92 * config.heightMm / viewport.height };
-  const first = makeConstellation(items, 0, 'cinematic', phase);
-  const second = makeConstellation(items, 0, 'cinematic', phase);
+  const first = makeConstellation(items, 0, phase);
+  const second = makeConstellation(items, 0, phase);
   const world = new THREE.Group();
   world.scale.setScalar(scale);
   world.add(first.root, second.root);
@@ -143,7 +143,7 @@ test('analytical panel bounds match brute force and held cache invalidates on ev
   const view = new THREE.Vector3(0, 314, 223);
   const passes = projection.update({ ...viewport, config, eye: view });
   const phase = { time: { value: 0 }, enabled: true, folded: true, config, passes, scale: { value: scale }, reservedTop: 92 * config.heightMm / viewport.height };
-  const { root, update } = makeConstellation(items, 0, 'mechanical', phase);
+  const { root, update } = makeConstellation(items, 0, phase);
   const eye = view.clone().divideScalar(scale);
 
   for (const [angle, x, y, z] of [
@@ -246,11 +246,11 @@ test('analytical panel bounds match brute force and held cache invalidates on ev
     marks.quaternion.z - expectedQuat.z,
     marks.quaternion.w - expectedQuat.w,
   ) < 1e-12);
-  assert.equal(marks.geometry.attributes.position.count, 152);
+  assert.equal(marks.geometry.attributes.position.count, 120);
   assert.ok(marks.geometry.boundingSphere && marks.geometry.boundingBox);
 
   const flight = constellationFlight(root);
-  const next = makeConstellation(items, 1, 'cinematic', phase);
+  const next = makeConstellation(items, 1, phase);
   next.update(1, 0, eye, flight, 0.4);
   const midX = next.root.children[0].position.x;
   next.update(1, 0, eye, flight, 1);
@@ -578,7 +578,7 @@ test('crystal plate cull spheres hold every displaced vertex when relief compres
   const projection = createProjection();
   const eye = new THREE.Vector3(0, 314, 223);
   const phase = { time: { value: 0 }, enabled: true, folded: true, config, passes: projection.update({ ...viewport, config, eye }), scale: { value: fitScale(config) }, reservedTop: 92 * config.heightMm / viewport.height };
-  const { root, update } = makeConstellation(items, 0, 'cinematic', phase);
+  const { root, update } = makeConstellation(items, 0, phase);
   const world = new THREE.Group();
   world.add(root);
   const plates = root.children.map(g => g.getObjectByName('Caption') ?? g.getObjectByName('Measurement'));

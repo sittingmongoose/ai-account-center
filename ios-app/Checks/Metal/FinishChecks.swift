@@ -95,15 +95,16 @@ struct FinishChecks {
 
         func render(_ source: any MTLTexture, _ z: any MTLTexture, _ target: any MTLTexture,
                     _ regions: [Region], slot: Int = 0, enhanced: [any MTLTexture]? = nil,
-                    limit: Float = 1, cinematic: Bool = false, tone: Float? = nil, effects: Bool = true,
+                    limit: Float = 1, cinematic: Bool = false, effects: Bool = true,
                     quality: Float = 1, jitter: SIMD2<Float> = .zero, bend: simd_float4x4? = nil, joined: Bool = false,
-                    volume: Bool = false, outgoing: MetalFinish.Exposure? = nil, remaining: Float = 0, defocus: Float = 0) throws {
+                    volume: Bool = false, outgoing: MetalFinish.Exposure? = nil, remaining: Float = 0, defocus: Float = 0,
+                    costumes: [MetalFinish.Costume]? = nil) throws {
             for texture in [source, z, target] + (enhanced ?? []) { residency.addAllocation(texture) }
             try finish.encode(commandBuffer: command, residency: residency, slot: slot, source: source,
                               depth: z, regions: regions, enhanced: enhanced, destination: target,
-                              limit: limit, cinematic: tone ?? (cinematic ? 1 : 0), effects: effects, quality: quality, jitter: jitter, bend: bend,
+                              limit: limit, cinematic: cinematic, effects: effects, quality: quality, jitter: jitter, bend: bend,
                               joined: joined, volume: volume,
-                              outgoing: outgoing, remaining: remaining, defocus: defocus)
+                              outgoing: outgoing, remaining: remaining, defocus: defocus, costumes: costumes)
         }
 
         let side = 96
@@ -198,25 +199,6 @@ struct FinishChecks {
                 }
             }
             print("The live exit met the retained light exactly without carrying sharp outgoing stripes into the next world")
-            let spectrum = color(side, side, (0..<size).map { i in
-                Pixel(Float16(i % side) / 24, Float16(i / side) / 64, 0.09, 1)
-            })
-            let toned = try [0, 0.25, 0.75, 1].map { (tone: Float) in
-                begin()
-                try render(spectrum, flat, target, full, limit: 2, tone: tone, effects: false, outgoing: film, remaining: 0.5)
-                submit()
-                return read(target)
-            }
-            var apart: Float = 0, off: Float = 0
-            for i in 0..<size {
-                for channel in 0..<3 {
-                    let values = toned.map { Float($0[i][channel]) }
-                    apart = max(apart, abs(values[3] - values[0]))
-                    off = max(off, abs(values[1] - simd_mix(values[0], values[3], 0.25)), abs(values[2] - simd_mix(values[0], values[3], 0.75)))
-                }
-            }
-            precondition(apart > 0.08 && off < 0.003, "Tone shares \(apart) \(off)")
-            print("A dissolving picture glides between the plain and the cinematic tone")
         }
         let limits: [Float] = [1, 1.4001, 4]
         begin()
@@ -1175,6 +1157,67 @@ struct FinishChecks {
         }
         print("A joined fold's first defocus field takes the other pane's edge row at its own column for the same crease point,",
               "also from a dissolving old picture")
+        do {
+            let near: Float = 1, far: Float = 100, wide: Float = 0.5
+            func buffered(_ distance: Float) -> Float { (1 / near - 1 / distance) / (1 / near - 1 / far) }
+            func costume(_ look: SIMD3<Float>, _ region: Region) -> MetalFinish.Costume {
+                let top = Float(region.x), rows = Float(region.y)
+                let frame = simd_float4x4(columns: (SIMD4(2 * wide / Float(side), 0, 0, 0), SIMD4(0, -2 * wide / rows, 0, 0),
+                                                    SIMD4(0, 0, 0, 1 / far - 1 / near), SIMD4(-wide, wide * (1 + 2 * top / rows), -1, 1 / near)))
+                let seen = frame.inverse
+                let facing = simd_float3x3(columns: (SIMD3(seen[0].x, seen[1].x, seen[2].x), SIMD3(seen[0].y, seen[1].y, seen[2].y),
+                                                     SIMD3(seen[0].w, seen[1].w, seen[2].w)))
+                return MetalFinish.Costume(frame: frame, facing: facing, eye: .zero, look: SIMD4(look, 0),
+                                           place: SIMD4(-10 * wide, 0, 0, rows / 2 / wide), lens: SIMD4(1, 0, 0, 0))
+            }
+            let box = depth(side, side, (0..<size).map { i in
+                buffered((32..<64).contains(i % side) && (32..<64).contains(i / side) ? 8 : 10)
+            })
+            let paint = color(side, side, Array(repeating: Pixel(0.1, 0.3, 0.6, 1), count: size))
+            let plainLook = SIMD3<Float>.zero, looks: [SIMD3<Float>] = [SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1)]
+            func shot(_ regions: [Region], _ wear: [SIMD3<Float>]?) throws -> [Pixel] {
+                begin()
+                try render(paint, box, target, regions, cinematic: true, effects: false,
+                           costumes: wear.map { zip($0, regions).map(costume) })
+                submit()
+                return read(target)
+            }
+            func apart(_ a: Pixel, _ b: Pixel) -> Float {
+                (0..<3).map { abs(Float(a[$0]) - Float(b[$0])) }.max()!
+            }
+            let plain = try shot(full, nil), unworn = try shot(full, [plainLook])
+            precondition(zip(plain, unworn).allSatisfy { apart($0, $1) < 0.006 }, "A look of no weight changed the picture")
+            let worn = try looks.map { try shot(full, [$0]) }
+            for (index, image) in worn.enumerated() {
+                let others = [plain] + worn.enumerated().filter { $0.offset != index }.map(\.element)
+                for other in others { precondition(apart(image[48 * side + 48], other[48 * side + 48]) > 0.05, "Look \(index) is hard to tell") }
+            }
+            let clay = worn[0], metal = worn[1]
+            for y in 0..<side {
+                for x in 0..<side {
+                    let inside = (40..<56).contains(x) && (40..<56).contains(y)
+                    let outside = !(24..<72).contains(x) || !(24..<72).contains(y)
+                    if inside { precondition(apart(clay[y * side + x], clay[48 * side + 48]) < 0.004, "A group border shows at \(x) \(y)") }
+                    if outside { precondition(apart(clay[y * side + x], clay[0]) < 0.004, "A group border shows at \(x) \(y)") }
+                }
+            }
+            let rim = metal[48 * side + 32], face = metal[48 * side + 40]
+            precondition(rim.y > face.y * 1.15, "The outline of the box is missing: \(rim) against \(face)")
+            let panes = [Region(0, 48, 96, 48), Region(48, 48, 96, 48)]
+            let halves = try shot(panes, nil), upper = try shot(panes, [looks[1], plainLook]), lower = try shot(panes, [plainLook, looks[1]])
+            for i in 0..<size {
+                let above = i < size / 2
+                precondition(apart((above ? lower : upper)[i], halves[i]) < 0.006, "A pane wears the other pane's look at \(i)")
+            }
+            precondition(apart(upper[20 * side + 10], halves[20 * side + 10]) > 0.05 && apart(lower[80 * side + 10], halves[80 * side + 10]) > 0.05)
+            var words = [Float](repeating: 0, count: MetalFinish.costumeWords)
+            func accepted(_ stride: Float) -> Bool {
+                words[40] = stride
+                return (try? words.withUnsafeBufferPointer { try MetalFinish.costumes($0) }) != nil
+            }
+            precondition(accepted(1) && accepted(2) && !accepted(3) && !accepted(0), "A look reaches past its tile")
+            print("A look dresses each pane on its own, draws the outline of a solid and shows no border between its groups")
+        }
         print(device.name, "Metal finish GPU checks passed")
 
         if CommandLine.arguments.contains("--benchmark") {

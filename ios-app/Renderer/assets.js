@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { captionRaster } from './labels.js';
 import { attribute, byteFormat, drawStyle, programFor } from './programs.js';
+import { roleOf, roles } from '../../web-dashboard/hologram/looks.js';
 
 function vertices(buffer, indices) {
   if (indices) return buffer.array instanceof Uint32Array || buffer.array instanceof Uint16Array
@@ -145,10 +146,10 @@ export function assets(layouts, bind) {
     return true;
   }
   function draw(mesh, repeated = false) {
-    const { material, geometry } = mesh;
+    const { material, geometry } = mesh, role = roleOf(mesh);
     const state = (material.depthTest ? 1 : 0) | (material.depthWrite ? 2 : 0)
       | (material.transparent ? 4 : 0) | (material.premultipliedAlpha ? 8 : 0)
-      | material.blending << 4 | material.depthFunc << 12;
+      | material.blending << 4 | material.depthFunc << 12 | roles.indexOf(role) << 16;
     let key = mesh;
     if (mesh.isMesh && !mesh.isInstancedMesh && !mesh.instanceColor && material.isMeshBasicMaterial
         && captionRaster(material.map)) {
@@ -184,7 +185,8 @@ export function assets(layouts, bind) {
       return item;
     }
     const style = drawStyle(mesh, layout);
-    const description = { style, buffers, index, indexBytes, slots: layout.textures.map(texture => texture.slot), bytes: layout.bytes };
+    const description = { style, role: role === 'none' ? undefined : role, buffers, index, indexBytes,
+      slots: layout.textures.map(texture => texture.slot), bytes: layout.bytes };
     const previous = item;
     item = own(key, 3, JSON.stringify(description));
     retireEntry(previous);

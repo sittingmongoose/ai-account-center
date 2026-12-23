@@ -102,7 +102,6 @@ export function geology(kit,arcs,light) {
       varying vec3 p,bounds,ink,gaze;
       uniform sampler2D grain,mineral,caustic,opalSky;
       uniform float seconds,flare,flash,span;
-      const float shine=${kit.style==='mechanical'?1:kit.style==='holographic'?2:kit.style==='sculpted'?3:0}.0;
       vec4 crystal(vec2 q) {
         return texture2D(grain,q,-.45);
       }
@@ -190,9 +189,6 @@ export function geology(kit,arcs,light) {
         color+=dye*.31*(1.-crown)*exp(-3.3*abs(p.y-3.92));
         color+=dye*(.09+3.4*pool+.69*fire)*exp(-1.36*max(.0,p.y-.09));
         color+=rim*exp(-10.*abs(p.y-.165-.16*tide.x))*(.31+1.8*pool);
-        if(shine==1.) color+=step(.931,fract(bounds.z*26.74))*crown*vec3(.42,.28,.07);
-        if(shine==2.) color+=.53*ink*pow(.5+.5*cos(p.y*13.-seconds*3.),6.);
-        if(shine==3.) color=mix(color,mix(body*.38,ink*.99,stone.y),.45);
         color+=(.35*dye+vec3(.067,.094,.151)+vec3(.33,.51,.83)*min(1.,bevel+lip+corner))*flash*max(0.,R.y);
         color*=mix(.083,1.,smoothstep(.0,separator,seam));
         gl_FragColor=vec4(color,1.);

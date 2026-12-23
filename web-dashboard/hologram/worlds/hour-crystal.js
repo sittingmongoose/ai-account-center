@@ -31,11 +31,10 @@ export function prism() {
 }
 
 export function glass(kit,mode,light) {
-  const finish = ['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style);
   return new THREE.ShaderMaterial({
     transparent:true, depthWrite:false,
     uniforms:light,
-    defines:{FINISH:Math.max(0,finish),WEEK_MAP:Number(mode==='map')},
+    defines:{WEEK_MAP:Number(mode==='map')},
     vertexShader:artwork.hour.vertex, fragmentShader:artwork.hour.fragment,
   });
 }

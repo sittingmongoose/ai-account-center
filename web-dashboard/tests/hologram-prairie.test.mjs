@@ -10,7 +10,7 @@ import { exhibit } from './browser/optics/samples.js';
 
 const oneLine = text => text.replaceAll('\n',' ');
 
-function scene(rows, max = 160, unit = '%', style = 'cinematic') {
+function scene(rows, max = 160, unit = '%') {
   const root = new THREE.Group();
   const phase = { enabled: true, time: { value: 0 } };
   const animations = [], ticks = [], views = [], targets = new Map(), cleanup = [];
@@ -19,7 +19,7 @@ function scene(rows, max = 160, unit = '%', style = 'cinematic') {
     ...(typeof row === 'number' ? { value: row } : row),
   }));
   prairie({
-    root, phase, style, selected: items[0].id, exhibit: { items, max, unit },
+    root, phase, selected: items[0].id, exhibit: { items, max, unit },
     release: fn => cleanup.push(fn),
     label(text, w, h, options) {
       const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w,h), new THREE.MeshBasicMaterial());
@@ -110,33 +110,30 @@ test('reveal moves the reading alone and weather respects reduced motion', () =>
   assert.equal(field.material.uniforms.seconds.value,0);
 });
 
-for (const [index,style] of ['cinematic','sculpted','mechanical','holographic'].entries()) {
-  test(style + ' silos fit, pick independently and stay within the mobile budget', t => {
-    const { root, bins, targets, items, gauges } = scene([0,25,100,105,160],160,'%',style);
-    assert.deepEqual([...targets.values()],items);
-    assert.equal(gauges[0].finish.value,index);
-    for (const bin of bins) {
-      const { min, max } = new THREE.Box3().setFromObject(bin,true);
-      assert.ok(min.x>=-29 && max.x<=23 && min.y>=0 && max.y<=30 && min.z>=-9 && max.z<=5, JSON.stringify({min,max}));
-      const ray = new THREE.Raycaster(new THREE.Vector3(bin.position.x,13,39),new THREE.Vector3(0,0,-1));
-      assert.equal(ray.intersectObject(root)[0].object.parent,bin);
+test('silos fit, pick independently and stay within the mobile budget', t => {
+  const { root, bins, targets, items } = scene([0,25,100,105,160],160);
+  assert.deepEqual([...targets.values()],items);
+  for (const bin of bins) {
+    const { min, max } = new THREE.Box3().setFromObject(bin,true);
+    assert.ok(min.x>=-29 && max.x<=23 && min.y>=0 && max.y<=30 && min.z>=-9 && max.z<=5, JSON.stringify({min,max}));
+    const ray = new THREE.Raycaster(new THREE.Vector3(bin.position.x,13,39),new THREE.Vector3(0,0,-1));
+    assert.equal(ray.intersectObject(root)[0].object.parent,bin);
+  }
+  let triangles = 0, draws = 0;
+  root.traverse(node => {
+    if (!node.isMesh) return;
+    if (node.parent === root) {
+      assert.equal(node.userData.light,true);
+      assert.equal(node.raycast(),undefined);
     }
-    let triangles = 0, draws = 0;
-    root.traverse(node => {
-      if (!node.isMesh) return;
-      if (node.parent === root) {
-        assert.equal(node.userData.light,true);
-        assert.equal(node.raycast(),undefined);
-      }
-      const g = node.geometry;
-      for (const attr of Object.values(g.attributes)) assert.ok(attr.array.every(Number.isFinite));
-      triangles += (g.index?.count ?? g.attributes.position.count)/3*(g.instanceCount ?? 1);
-      draws++;
-    });
-    t.diagnostic(draws+' draws and '+triangles+' triangles');
-    assert.ok(draws<29 && triangles<80000);
+    const g = node.geometry;
+    for (const attr of Object.values(g.attributes)) assert.ok(attr.array.every(Number.isFinite));
+    triangles += (g.index?.count ?? g.attributes.position.count)/3*(g.instanceCount ?? 1);
+    draws++;
   });
-}
+  t.diagnostic(draws+' draws and '+triangles+' triangles');
+  assert.ok(draws<29 && triangles<80000);
+});
 
 test('nameplates clear the full gauge at low and high viewing angles', () => {
   const { bins, render } = scene([100],100);

@@ -26,7 +26,6 @@ function towerGlass(kit,item,index,reading,storey) {
       baseY: {value:baseY}, roofY: {value:roofY}, limitY: {value:limitY}, levelY: {value:levelY ?? -1},
       over: {value:Number(value>100)}, storey: {value:storey}, seed: {value:index*.731+.28},
       time: kit.phase.time, reveal: {value:1}, chosen,
-      finish: {value:['cinematic','sculpted','mechanical','holographic'].indexOf(kit.style)},
     },
   });
 }

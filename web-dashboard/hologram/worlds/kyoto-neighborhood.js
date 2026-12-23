@@ -274,7 +274,7 @@ function quarter(THREE){
 const fragmentShader=`
   uniform sampler2D grain,grove;
   uniform vec3 viewer;
-  uniform float cool,clock;
+  uniform float clock;
   varying vec3 p,paint;
   varying vec2 q;
   float joint(float x,float thickness,float px){
@@ -295,7 +295,7 @@ const fragmentShader=`
     float cloud=texture2D(grain,vec2(.005*p.x+.003*p.z+.004*clock,.021*p.y-.001*p.z)).r;
     if(p.y<0.) discard;
     float k=paint.x,t=paint.y;
-    vec3 gold=mix(vec3(1.,.372,.096),vec3(.27,.81,1.),cool);
+    vec3 gold=vec3(1.,.372,.096);
     vec3 skyBlue=vec3(.091,.197,.361);
     vec3 spill=gold*paint.z/(1.+.47*paint.z);
     vec3 c;
@@ -329,14 +329,14 @@ const fragmentShader=`
       vec2 bulb=q-vec2(.5+.21*sin(19.*t),.38);
       float glow=exp(-6.*dot(bulb,bulb));
       float wick=.96+.04*sin(2.6*clock+32.*t);
-      vec3 silk=gold+vec3(0.,.122,.094)*(1.-cool)*glow;
+      vec3 silk=gold+vec3(0.,.122,.094)*glow;
       c=silk*t*wick*(.31+.97*glow+.19*grit.x+.22*mottling.y);
       c=(c+skyBlue*(.08+.15*rim))*(1.-.91*bars)*(1.-.87*frame);
       float shade=smoothstep(.65,.98,q.y);
       float shutters=joint(9.*q.x,.14,9.*px.x)*(1.-smoothstep(.05,.31,t));
       c=c*(1.-.38*shade)+vec3(.058,.071,.103)*shutters;
     }else if(k<3.5){
-      c=mix(gold,vec3(1.,.08,.021),step(1.44,t)*(1.-cool))*t;
+      c=mix(gold,vec3(1.,.08,.021),step(1.44,t))*t;
       c*=.95+.14*grit.y+.15*cos(p.y*17.)-.56*rim;
       c+=vec3(.42,.33,.18)*pow(1.-rim,6.);
     }else if(k<4.5){
@@ -408,8 +408,7 @@ export function neighborhood(THREE,kit,street){
   grove.needsUpdate=true;
   const material=new THREE.ShaderMaterial({
     side:THREE.DoubleSide,fragmentShader,
-    uniforms:{grove:{value:grove},clock:kit.phase?.time??{value:0},viewer:{value:viewer},vista:street.vista,grain:{value:kit.textures?.acquire('grain')??null},
-      cool:{value:kit.style==='holographic'?1:0}},
+    uniforms:{grove:{value:grove},clock:kit.phase?.time??{value:0},viewer:{value:viewer},vista:street.vista,grain:{value:kit.textures?.acquire('grain')??null}},
     vertexShader:street.perspective+`
       attribute vec3 finish;
       attribute vec2 lotCenter;

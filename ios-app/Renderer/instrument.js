@@ -606,7 +606,7 @@ export function calibrationModel() {
         span.set(pass.halfWidthMm,i?-pass.farMm:pass.nearMm,i?-pass.nearMm:pass.farMm);
         output.draw(scene,pass);
       }
-      output.present(passes,scale,.64,1,undefined,1);
+      output.present(passes,scale,.64);
       return output.result(rise<1||winding<1);
     },
     dispose() {

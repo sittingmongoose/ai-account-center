@@ -54,7 +54,7 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
   let disposed = false, lastPlan, lastInput, lastLayout, bounds, fading, busy = false;
   let version = 0, chart, ticket = 0, suspended = false, pending, timeout;
   let accepted, signature, replay, epoch = 0;
-  let canPrepare = false, preparing, serial = 0, press;
+  let canPrepare = false, canRestyle = false, preparing, serial = 0, press;
   window.aacMetalSession = id;
   dialog.dataset.metal = 'true';
   ui.metalLoading.hidden = false;
@@ -100,6 +100,7 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
     if (detail.error) return failed();
     if (detail.capabilities) {
       canPrepare = detail.capabilities.refresh === true;
+      canRestyle = detail.capabilities.restyle === true;
       enableScalers(detail.capabilities);
       invalidate();
       return;
@@ -187,19 +188,21 @@ export function nativeStage({dialog, ui}, bridge, invalidate, failed, timing) {
       replay = undefined;
       bounds = null;
       busy = true;
-      const supplied = reason === 'selection' && accepted
-        && accepted.finish === finish && accepted.dark === dark && sameReadings(accepted.chart,chart);
-      if (!supplied) accepted = undefined;
+      const restyled = reason === 'style' && canRestyle && accepted?.selected === selected;
+      const supplied = (restyled || reason === 'selection' && accepted?.finish === finish)
+        && accepted.dark === dark && sameReadings(accepted.chart,chart);
+      accepted = supplied ? {...accepted, finish, selected} : undefined;
       if (!supplied && dialog.dataset.filtering === 'true') reason = 'filter';
       if (reason === 'filter') {
         dialog.dataset.filtering = 'true';
         ui.metalLoading.hidden = false;
       }
-      signature = chart && {chart, finish, dark};
-      const data = JSON.stringify(supplied ? {selected,reason,direction} : {chart, selected, finish, dark, reason, direction});
+      signature = chart && {chart, selected, finish, dark};
+      const data = JSON.stringify(supplied ? {selected,reason,direction,...restyled && {finish}} : {chart, selected, finish, dark, reason, direction});
       if (new TextEncoder().encode(data).length > 6_291_456) throw Error('Scene exceeds native transport size');
       post('set', data);
       if (!suspended) deadline();
+      return supplied;
     },
     press(x,y,stamp) {
       if (!chart || disposed || suspended) return;

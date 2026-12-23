@@ -153,15 +153,6 @@ export const fragment = `
         +vec3(1.15,.82,.34)*beacon.w*(.04+.16*rear+.32*edgeCut+.28*fac.x+.95*lampSpec));
       color *= mix(.28,1.,seat)*(.65+.35*top);
       opacity += .14*(1.-trans.g)+.16*fresnel+.06*wallHit;
-      #if FINISH == 1
-        color = mix(color,color*vec3(1.55,.86,1.27),1.-focus); opacity = .96;
-      #elif FINISH == 2
-        color *= 1.-.37*(1.-smoothstep(.03,.068+.4*fwidth(y),abs(fract(y)-.5)))*(1.-top);
-        shine += .22*max(bevel,crease*.45)*seat;
-      #elif FINISH == 3
-        color *= .88+.16*cos(32.*y+seconds*3.1)*(1.-top)*(1.-smoothstep(.05,.23,fwidth(y)));
-        opacity = max(.18,opacity-.17);
-      #endif
       color += glint*disp*shine;
       opacity = min(1.,opacity+.16*rim*seat+.08*top+.05*pool);
     }

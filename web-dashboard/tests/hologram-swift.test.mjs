@@ -357,6 +357,24 @@ test('only acknowledged native datasets accept compact selections', t=>{
   assert.deepEqual(change().chart,chart);
 });
 
+test('a scene on the glass takes a new style as one word, and only in an app that can restyle it', t=>{
+  const {stage,emit,messages,frame}=session(t);
+  const change=(finish,dark=true,selected='one')=>[stage.set(chart,selected,finish,dark,'style'),JSON.parse(messages.at(-1).payload)];
+  const whole=(finish,dark=true,selected='one')=>[false,{chart,selected,finish,dark,reason:'style',direction:1}];
+  const word=finish=>[true,{selected:'one',reason:'style',direction:1,finish}];
+  const shown=version=>{ frame(); emit({method:'native',version,replay:2}); };
+  shown(1);
+  assert.deepEqual(change('sculpted'),whole('sculpted'));
+  emit({capabilities:{restyle:true}});
+  assert.deepEqual(change('mechanical'),whole('mechanical'));
+  shown(3);
+  assert.deepEqual(change('holographic'),word('holographic'));
+  assert.deepEqual(change('sculpted'),word('sculpted'));
+  assert.deepEqual(change('sculpted',false),whole('sculpted',false));
+  shown(6);
+  assert.deepEqual(change('cinematic',false,'two'),whole('cinematic',false,'two'));
+});
+
 test('a filtered readout covers the prior account until a matching drawable actually presents', t => {
   const { stage, ui, emit, dialog, frame } = session(t);
   const present = (version, replay = 2) => emit({ version, replay, presented: true });

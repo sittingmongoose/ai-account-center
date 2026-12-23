@@ -52,10 +52,10 @@ function height(mode, item, max = 200) {
   return (singleDay(mode) ? 1.32 : .66) + .215 + spans[mode] * Math.max(0, ratio(item, max));
 }
 
-function scene(t, heatView, selected = week[99], items = week, max = 100, style = 'cinematic', unit = 'USD') {
+function scene(t, heatView, selected = week[99], items = week, max = 100, unit = 'USD') {
   const chart = { kind: 'heat', id: 'heat', heatView, items: [...items].reverse(), max, unit };
   const labels = new Map();
-  const rig = assembly(chart, selected.id, style, true, (word, width, height) => {
+  const rig = assembly(chart, selected.id, 'cinematic', true, (word, width, height) => {
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height));
     labels.set(word, mesh);
     return mesh;
@@ -646,7 +646,7 @@ test('Folded dial, its shadow on the Atlantic and the crystal bases share the sa
 
 test('the clock points to the selected hour and carries the accepted amount and coverage across midnight', t => {
   const items = week.map((v,i) => ({...v,text:v.value===null?'Outside logs':i===96?'0':'8.15M'}));
-  const { root, rig, labels, pick, select, camera } = scene(t,'dial',items[96],items,200,'cinematic','tokens');
+  const { root, rig, labels, pick, select, camera } = scene(t,'dial',items[96],items,200,'tokens');
   const hand = root.getObjectByName('Hour hand');
   const label = () => root.getObjectByName('Selected local hour');
   const phrases = new Map([[96,'Fri 12 AM  ·  0 tokens'],[97,'Fri 1 AM  ·  Cached 8.15M tokens'],
@@ -756,8 +756,8 @@ for (const mode of Object.keys(spans)) {
 }
 
 test('Sparse weeks omit absent cells, preserve a larger declared maximum and default to day bars', t => {
-  for (const [mode, style] of [[undefined, 'cinematic'], ['dial', 'mechanical'], ['map', 'sculpted'], ['city', 'holographic']]) {
-    const { rig, field, read, overhead, select } = scene(t, mode, week[96], [week[96], week[97], week[167]], 400, style);
+  for (const mode of [undefined, 'dial', 'map', 'city']) {
+    const { rig, field, read, overhead, select } = scene(t, mode, week[96], [week[96], week[97], week[167]], 400);
     assert.equal(field.count, singleDay(mode ?? 'day') ? 2 : 3);
     read(week[96], week[96], 400);
     read(week[97], week[96], 400);

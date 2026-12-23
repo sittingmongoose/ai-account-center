@@ -230,31 +230,29 @@ function inside(points,ring){
 }
 
 test('both lacquer collars enclose the last silk ring and the paper spans the opening on every facet',t=>{
-  for(const style of ['cinematic','holographic','mechanical','sculpted']){
-    const make=signFactory({style,phase:{time:{value:0}},pick(){},label:()=>new Mesh(new PlaneGeometry(),new MeshBasicMaterial())});
-    const sign=make({label:'Paper',text:'11'},0);
-    const {position,part}=sign.children[0].geometry.attributes;
-    for(const side of [-1,1]){
-      const ring=(kind,height)=>{
-        const result=[];
-        for(let i=0;i<position.count;i++){
-          if(part.getX(i)===kind&&Math.abs(side*position.getY(i)-height)<.0001)result.push(new Vector3().fromBufferAttribute(position,i));
-        }
-        assert.ok(result.length>=12);
-        return result;
-      };
-      const shoulder=ring(0,10*Math.sin(6*Math.PI/16)),end=ring(0,10*Math.sin(7*Math.PI/16));
-      const throat=ring(1,9.56);
-      const seal=shoulder.map((p,i)=>p.clone().lerp(end[i],(throat[0].y-p.y)/(end[i].y-p.y)));
-      const lower=inside(throat,seal);
-      const upper=Math.min(...[9.73,10.02].map(height=>inside(end,ring(1,height))));
-      assert.ok(lower>0&&upper>0);
-      const tip=end.map(p=>new Vector3(p.x*9.94*Math.sqrt(.34)/end[0].x,side*10,p.z*9.94*Math.sqrt(.34)/end[0].x));
-      assert.ok(inside(tip,ring(1,10.02))>0);
-      t.diagnostic(JSON.stringify({style,side,lower,upper}));
-    }
-    for(const child of sign.children){child.geometry.dispose();child.material.dispose();}
+  const make=signFactory({phase:{time:{value:0}},pick(){},label:()=>new Mesh(new PlaneGeometry(),new MeshBasicMaterial())});
+  const sign=make({label:'Paper',text:'11'},0);
+  const {position,part}=sign.children[0].geometry.attributes;
+  for(const side of [-1,1]){
+    const ring=(kind,height)=>{
+      const result=[];
+      for(let i=0;i<position.count;i++){
+        if(part.getX(i)===kind&&Math.abs(side*position.getY(i)-height)<.0001)result.push(new Vector3().fromBufferAttribute(position,i));
+      }
+      assert.ok(result.length>=12);
+      return result;
+    };
+    const shoulder=ring(0,10*Math.sin(6*Math.PI/16)),end=ring(0,10*Math.sin(7*Math.PI/16));
+    const throat=ring(1,9.56);
+    const seal=shoulder.map((p,i)=>p.clone().lerp(end[i],(throat[0].y-p.y)/(end[i].y-p.y)));
+    const lower=inside(throat,seal);
+    const upper=Math.min(...[9.73,10.02].map(height=>inside(end,ring(1,height))));
+    assert.ok(lower>0&&upper>0);
+    const tip=end.map(p=>new Vector3(p.x*9.94*Math.sqrt(.34)/end[0].x,side*10,p.z*9.94*Math.sqrt(.34)/end[0].x));
+    assert.ok(inside(tip,ring(1,10.02))>0);
+    t.diagnostic(JSON.stringify({side,lower,upper}));
   }
+  for(const child of sign.children){child.geometry.dispose();child.material.dispose();}
 });
 
 function fromAtlas(map,x,z){

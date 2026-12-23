@@ -50,14 +50,16 @@ actor LandscapeBuilder {
     private let samples: Int
     private let transfers: (any MTL4CommandQueue)?
     private let pipelines: [LandscapeStyle: LandscapePipeline]
+    private let wardrobe: LandscapeWardrobe
 
     init(device: any MTLDevice, library: any MTLLibrary, resources: URL, samples: Int,
-         pipelines: [LandscapeStyle: LandscapePipeline]) {
+         pipelines: [LandscapeStyle: LandscapePipeline], wardrobe: LandscapeWardrobe) {
         self.device = device
         self.library = library
         self.resources = resources
         self.samples = samples
         self.pipelines = pipelines
+        self.wardrobe = wardrobe
         transfers = device.makeMTL4CommandQueue()
     }
 
@@ -74,9 +76,23 @@ actor LandscapeBuilder {
         }
     }
 
+    nonisolated func prepare(_ costumes: Set<LandscapeCostume>, _ films: [@Sendable () throws -> Void]) -> Task<Void, any Error> {
+        Task(priority: .utility) {
+            let cache = try LandscapePipelines(device: device, library: library, samples: samples, wardrobe: wardrobe)
+            for film in films {
+                try Task.checkCancellation()
+                try film()
+            }
+            for costume in costumes {
+                try Task.checkCancellation()
+                _ = try cache.pipeline(costume)
+            }
+        }
+    }
+
     func make(_ refresh: LandscapeRefresh) async throws -> sending LandscapeScene {
         try Task.checkCancellation()
-        let cache = try LandscapePipelines(device: device, library: library, samples: samples, prepared: pipelines)
+        let cache = try LandscapePipelines(device: device, library: library, samples: samples, prepared: pipelines, wardrobe: wardrobe)
         let next = try LandscapeScene(device: device, pipelines: cache, resources: resources)
         try Task.checkCancellation()
         try next.set(refresh.json)
@@ -84,9 +100,10 @@ actor LandscapeBuilder {
         try Task.checkCancellation()
         var frame = refresh.frame
         frame.delta = 500
-        try next.data.reusing(refresh.images) {
-            _ = try next.frame(frame, jitter: .zero, slot: 0)
+        let dressed = try next.data.reusing(refresh.images) {
+            try next.frame(frame, jitter: .zero, slot: 0).forProperty("costume")?.isObject == true
         }
+        if dressed { try next.data.dress() }
         try Task.checkCancellation()
         if next.data.needsPreparation, let transfers {
             let uploads = try MetalFlights(queue: transfers)
