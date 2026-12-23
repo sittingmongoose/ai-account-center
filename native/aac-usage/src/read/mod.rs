@@ -1,4 +1,38 @@
 pub mod antigravity;
+
+#[cfg(feature = "test-seams")]
+pub mod seam {
+    use std::cell::RefCell;
+    use std::time::Instant;
+
+    type BeforeChunk = Box<dyn FnMut(Instant)>;
+
+    thread_local! {
+        static BEFORE_CHUNK: RefCell<Option<BeforeChunk>> = const { RefCell::new(None) };
+    }
+
+    pub fn with_before_chunk<T>(action: impl FnMut(Instant) + 'static, run: impl FnOnce() -> T) -> T {
+        struct Clear;
+
+        impl Drop for Clear {
+            fn drop(&mut self) {
+                BEFORE_CHUNK.with(|hook| *hook.borrow_mut() = None);
+            }
+        }
+
+        BEFORE_CHUNK.with(|hook| *hook.borrow_mut() = Some(Box::new(action)));
+        let _clear = Clear;
+        run()
+    }
+
+    pub(in crate::read) fn before_chunk(deadline: Instant) {
+        BEFORE_CHUNK.with(|hook| {
+            if let Some(action) = hook.borrow_mut().as_mut() {
+                action(deadline);
+            }
+        });
+    }
+}
 pub mod claude;
 pub mod codex;
 pub mod cursor;
@@ -736,6 +770,8 @@ fn read_buffered_lines<R: BufRead>(
             collector.truncated = true;
             return Outcome::Cut;
         }
+        #[cfg(feature = "test-seams")]
+        seam::before_chunk(collector.deadline());
         chunk.clear();
         let read = match (&mut reader)
             .take((MAX_LINE_BYTES + 2) as u64)
@@ -785,6 +821,8 @@ fn read_buffered_lines<R: BufRead>(
                     collector.truncated = true;
                     return Outcome::Cut;
                 }
+                #[cfg(feature = "test-seams")]
+                seam::before_chunk(collector.deadline());
                 chunk.clear();
                 match (&mut reader)
                     .take((MAX_LINE_BYTES + 2) as u64)

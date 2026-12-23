@@ -647,6 +647,29 @@ fn persistent_step(
     (done, elapsed)
 }
 
+fn persistent_step_at_chunk_clock(
+    home: &Path,
+    env: &Env,
+    prints: &mut Map<String, Value>,
+    totals: &mut Totals,
+    deadline_ms: u64,
+) -> (bool, usize) {
+    let after_deadline = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let counter = after_deadline.clone();
+    let done = aac_usage::with_fixture_clock(|| {
+        aac_usage::read::seam::with_before_chunk(
+            move |deadline| {
+                aac_usage::advance_fixture_clock(Duration::from_millis(10));
+                if aac_usage::fixture_clock_now() >= deadline {
+                    counter.set(counter.get() + 1);
+                }
+            },
+            || persistent_step(home, env, prints, totals, deadline_ms, None).0,
+        )
+    });
+    (done, after_deadline.get())
+}
+
 fn saved_through(prints: &Map<String, Value>) -> u64 {
     prints
         .values()
@@ -685,16 +708,20 @@ fn a_giant_archive_resume_stops_inside_a_one_second_deadline() {
     let before = saved_through(&prints);
     let counted = totals.sessions[4];
 
-    let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 1_000, None);
+    let (done, after_deadline) = persistent_step_at_chunk_clock(home.path(), &env, &mut prints, &mut totals, 1_000);
     let cache = ccs.join("analytics-scan-index-v1-decoded");
     assert!(!cache.exists(), "a giant resume must bypass decoded-copy preparation");
     assert!(
-        elapsed <= Duration::from_millis(1_250),
-        "a 1000 ms scan must stop at its deadline, took {elapsed:?}"
+        !done,
+        "the 1000 ms deadline cuts the giant resume before the archive ends"
     );
     assert!(
-        done || saved_through(&prints) > before,
-        "the resumed scan made progress"
+        after_deadline <= 1,
+        "at most one chunk is read after the deadline, read {after_deadline}"
+    );
+    assert!(
+        saved_through(&prints) > before,
+        "the resumed scan moved the saved position"
     );
     assert!(totals.sessions[4] > counted, "new turns were counted: {totals:?}");
 }
@@ -757,14 +784,15 @@ fn a_big_single_frame_resume_stops_inside_a_two_second_deadline() {
     let before = saved_through(&prints);
     let counted = totals.sessions[4];
 
-    let (done, elapsed) = persistent_step(home.path(), &env, &mut prints, &mut totals, 2_000, None);
+    let (done, after_deadline) = persistent_step_at_chunk_clock(home.path(), &env, &mut prints, &mut totals, 2_000);
+    assert!(!done, "the 2000 ms deadline cuts the resume before the frame ends");
     assert!(
-        elapsed <= Duration::from_millis(2_250),
-        "a 2000 ms scan must stop at its deadline, took {elapsed:?}"
+        after_deadline <= 1,
+        "at most one chunk is read after the deadline, read {after_deadline}"
     );
     assert!(
-        done || saved_through(&prints) > before,
-        "the resumed scan made progress"
+        saved_through(&prints) > before,
+        "the resumed scan moved the saved position"
     );
     assert!(totals.sessions[4] > counted, "new turns were counted: {totals:?}");
 }
@@ -1590,7 +1618,7 @@ fn a_copy_is_removed_when_its_archive_is_emptied() {
 
 #[cfg(unix)]
 #[test]
-fn a_copy_is_removed_when_its_archive_can_no_longer_be_read() {
+fn unix_permissions_a_copy_is_removed_when_its_archive_can_no_longer_be_read() {
     use std::os::unix::fs::{MetadataExt, PermissionsExt};
     let probe = tempfile::tempdir().unwrap();
     if fs::metadata(probe.path()).unwrap().uid() == 0 {
