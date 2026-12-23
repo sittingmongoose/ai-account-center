@@ -725,7 +725,6 @@ fn devin_interrupted_generation_counts_every_dimension_devin_recorded() {
     assert_eq!(sent, [(0, 40, 0), (53, 120, 21)]);
 }
 
-#[cfg(unix)]
 fn rollout(session: &str, input: u64) -> String {
     [
         json!({"timestamp": AT, "type": "session_meta", "payload": {"id": session, "model_provider": "openai", "cwd": "/home/u/p"}}),
@@ -743,7 +742,7 @@ fn rollout(session: &str, input: u64) -> String {
 
 #[cfg(unix)]
 #[test]
-fn a_log_folder_linked_out_of_home_is_read_or_reported() {
+fn unix_symlinks_a_log_folder_linked_out_of_home_is_read_or_reported() {
     let home = tempfile::tempdir().unwrap();
     let share = tempfile::tempdir().unwrap();
     let h = home.path();
@@ -773,7 +772,6 @@ fn a_log_folder_linked_out_of_home_is_read_or_reported() {
     assert_eq!(sums(&answer, "codex")[0], 0);
 }
 
-#[cfg(unix)]
 #[test]
 fn experiment_folders_outside_pm_experiments_are_found_and_copies_count_once() {
     let home = tempfile::tempdir().unwrap();
@@ -960,7 +958,6 @@ fn undated_cursor_usage_still_counts_as_unreadable_after_the_cutoff_moves() {
     );
 }
 
-#[cfg(unix)]
 #[test]
 fn a_checkout_nested_in_an_experiment_folder_never_supplies_rows() {
     let home = tempfile::tempdir().unwrap();
@@ -996,7 +993,7 @@ fn a_checkout_nested_in_an_experiment_folder_never_supplies_rows() {
 
 #[cfg(unix)]
 #[test]
-fn a_link_into_a_checkout_inside_an_experiment_folder_never_supplies_rows() {
+fn unix_symlinks_a_link_into_a_checkout_inside_an_experiment_folder_never_supplies_rows() {
     use std::os::unix::fs::symlink;
     let home = tempfile::tempdir().unwrap();
     let h = home.path();

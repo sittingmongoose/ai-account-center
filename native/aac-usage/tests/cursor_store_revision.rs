@@ -309,7 +309,7 @@ fn a_failed_cursor_inventory_claims_no_whole_snapshot() {
 
 #[cfg(unix)]
 #[test]
-fn an_unlistable_cursor_inventory_claims_no_whole_snapshot() {
+fn unix_permissions_an_unlistable_cursor_inventory_claims_no_whole_snapshot() {
     use std::os::unix::fs::PermissionsExt;
     assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();
@@ -349,7 +349,7 @@ fn a_partial_cursor_read_failure_claims_no_whole_snapshot() {
 
 #[cfg(unix)]
 #[test]
-fn an_unreadable_store_folder_beside_a_readable_store_claims_no_whole_snapshot() {
+fn unix_permissions_an_unreadable_store_folder_beside_a_readable_store_claims_no_whole_snapshot() {
     use std::os::unix::fs::PermissionsExt;
     assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
     let home = tempfile::tempdir().unwrap();

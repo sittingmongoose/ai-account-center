@@ -252,7 +252,7 @@ fn signature_homes_are_found_by_what_they_hold_not_their_name() {
 
 #[cfg(unix)]
 #[test]
-fn a_signature_home_linked_out_of_home_is_never_entered() {
+fn unix_symlinks_a_signature_home_linked_out_of_home_is_never_entered() {
     let home = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     write(&outside.path().join("config.toml"), "");

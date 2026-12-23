@@ -937,7 +937,7 @@ fn packed_per_print(prints: &Map<String, Value>) -> f64 {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn settled_omp_at_real_sizes_fits_the_caps_and_the_scanner_budget() {
+fn linux_usr_bin_time_settled_omp_at_real_sizes_fits_the_caps_and_the_scanner_budget() {
     const BUDGET_KIB: u64 = 56 * 1024;
     const RELEASE_IDLE_KIB: u64 = 4_608;
     let idle = {

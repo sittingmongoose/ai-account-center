@@ -1042,7 +1042,7 @@ fn records_shared_by_files_deleted_together_count_once_whichever_file_the_prior_
 }
 
 #[cfg(unix)]
-mod blocked_writes {
+mod unix_permissions_blocked_writes {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 

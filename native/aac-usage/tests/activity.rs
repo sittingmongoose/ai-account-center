@@ -377,7 +377,7 @@ fn an_unreadable_omp_usage_append_is_unknown_and_retained() {
 
 #[cfg(unix)]
 #[test]
-fn cursor_unread_wal_is_incomplete_and_retried() {
+fn unix_permissions_cursor_unread_wal_is_incomplete_and_retried() {
     use std::os::unix::fs::PermissionsExt;
 
     let home = tempfile::tempdir().unwrap();
