@@ -585,6 +585,18 @@ mod tests {
     use super::*;
     use axum::http::Method;
 
+    fn percent_encode(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for byte in text.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                out.push(char::from(byte));
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
+    }
+
     fn access(auth_enabled: bool, principal: DashboardPrincipal) -> DashboardAccess {
         DashboardAccess {
             auth_enabled,
@@ -815,10 +827,7 @@ mod tests {
                 offsets: vec![[0, 0]],
             },
         };
-        let context = url::form_urlencoded::byte_serialize(
-            serde_json::to_string(&context).expect("context").as_bytes(),
-        )
-        .collect::<String>();
+        let context = percent_encode(&serde_json::to_string(&context).expect("context"));
         let reply = home
             .read(
                 &access(

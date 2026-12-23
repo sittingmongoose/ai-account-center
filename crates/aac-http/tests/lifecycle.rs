@@ -546,6 +546,18 @@ fn push(s: &Service, source: &str, generation: &str, data: &str, facts: &str) ->
     )
 }
 
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 fn home_context(platform: &str, now: i64, probe: bool) -> String {
     let ctx = aac_api::home::HomeContext {
         now,
@@ -566,7 +578,7 @@ fn home_context(platform: &str, now: i64, probe: bool) -> String {
         },
     };
     let text = serde_json::to_string(&ctx).expect("context JSON");
-    url::form_urlencoded::byte_serialize(text.as_bytes()).collect()
+    percent_encode(&text)
 }
 
 fn home_inputs(platform: &str, secure: bool, dashboard: Value, opens: Value) -> Value {
