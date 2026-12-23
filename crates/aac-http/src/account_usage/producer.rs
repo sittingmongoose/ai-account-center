@@ -1497,8 +1497,8 @@ pub(crate) fn source_host(platform: &str, alias: Option<&str>) -> (String, Strin
     let table: Value =
         serde_json::from_str(crate::account_reads::COMPUTERS).expect("bundled computers");
     let known = table.as_object().and_then(|entries| {
-        entries.iter().find(|(_, row)| {
-            alias.is_some_and(|alias| row["sshAlias"] == alias)
+        entries.iter().find(|(id, row)| {
+            alias.is_some_and(|alias| id.as_str() == alias || row["sshAlias"] == alias)
                 && (row["os"] == platform || (platform == "ubuntu" && row["os"] == "linux"))
         })
     });

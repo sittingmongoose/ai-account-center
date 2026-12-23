@@ -111,6 +111,7 @@ struct SavedReading {
     source_host_key: Option<String>,
     candidate: UsageCandidate,
     fallback: bool,
+    claude_desktop: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -218,6 +219,14 @@ fn candidate_matches_target(target: &UsageFailoverTarget, candidate: &UsageCandi
 fn windows_claude_source_key(target: &UsageFailoverTarget, host: &UsageHost) -> Option<String> {
     (target.provider == "claude" && host.platform == "windows")
         .then(|| aac_core::sha256_hex(host.key()))
+}
+
+fn claude_desktop_candidate(target: &UsageFailoverTarget, candidate: &UsageCandidate) -> bool {
+    target.provider == "claude"
+        && candidate
+            .selectors
+            .iter()
+            .any(|selector| selector.starts_with("claude-desktop-profile:"))
 }
 
 fn response_is_rate_limited(response: &Value) -> bool {
@@ -444,6 +453,10 @@ impl FailoverCoordinator {
                                     .filter(|key| hex_digest(key))
                                     .map(str::to_owned),
                                 fallback: saved.get("fallback") == Some(&json!(true)),
+                                claude_desktop: matches!(
+                                    saved.get("claudeDesktop"),
+                                    Some(Value::Bool(true))
+                                ),
                             });
                         }
                     }
@@ -488,6 +501,9 @@ impl FailoverCoordinator {
             });
             if let Some(key) = &s.source_host_key {
                 value["sourceHostKey"] = json!(key);
+            }
+            if s.claude_desktop {
+                value["claudeDesktop"] = json!(true);
             }
             value
         });
@@ -710,7 +726,7 @@ impl FailoverCoordinator {
         state: &mut State,
         host: &UsageHost,
     ) {
-        if target.provider != "claude" || (host.host != "mac" && host.host != "windows") {
+        if target.provider != "claude" || (host.platform != "mac" && host.platform != "windows") {
             return;
         }
         let selectors = self
@@ -724,9 +740,9 @@ impl FailoverCoordinator {
             .primary_sources
             .iter()
             .any(|s| s.host.key() == host.key() && selectors.contains(&s.selector))
-            && !state.primary_sign_in.contains(&host.host)
+            && !state.primary_sign_in.contains(&host.platform)
         {
-            state.primary_sign_in.push(host.host.clone());
+            state.primary_sign_in.push(host.platform.clone());
         }
     }
 
@@ -1479,6 +1495,7 @@ impl FailoverCoordinator {
                     host: primaries[0].0.host.clone(),
                     source_host_key: windows_claude_source_key(target, &primaries[0].0),
                     fallback: false,
+                    claude_desktop: claude_desktop_candidate(target, &primaries[0].1),
                 });
                 state.fresh = Some(template.get("status").and_then(Value::as_str) == Some("ok"));
                 if state.fresh == Some(true) {
@@ -1487,8 +1504,10 @@ impl FailoverCoordinator {
             }
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
-                if primaries[0].0.host == "mac" || primaries[0].0.host == "windows" {
-                    state.primary_sign_in.retain(|h| h != &primaries[0].0.host);
+                if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
+                    state
+                        .primary_sign_in
+                        .retain(|h| h != &primaries[0].0.platform);
                 }
                 return Ok(());
             }
@@ -1674,10 +1693,10 @@ impl FailoverCoordinator {
         if target.provider == "claude"
             && primary_source
             && failure_code.as_deref() == Some("needs_sign_in")
-            && (host.host == "mac" || host.host == "windows")
-            && !state.primary_sign_in.contains(&host.host)
+            && (host.platform == "mac" || host.platform == "windows")
+            && !state.primary_sign_in.contains(&host.platform)
         {
-            state.primary_sign_in.push(host.host.clone());
+            state.primary_sign_in.push(host.platform.clone());
         }
         if matches!(
             failure_code.as_deref(),
@@ -1804,9 +1823,9 @@ impl FailoverCoordinator {
         if target.provider == "claude"
             && primary_source
             && reading.status == "ok"
-            && (host.host == "mac" || host.host == "windows")
+            && (host.platform == "mac" || host.platform == "windows")
         {
-            state.primary_sign_in.retain(|h| h != &host.host);
+            state.primary_sign_in.retain(|h| h != &host.platform);
         }
         let newer = replaces_saved(target, state.saved.as_ref(), &reading);
         if newer {
@@ -1818,6 +1837,7 @@ impl FailoverCoordinator {
                 host: host.host.clone(),
                 source_host_key: windows_claude_source_key(target, host),
                 fallback,
+                claude_desktop: claude_desktop_candidate(target, candidate),
             });
             state.fresh = Some(reading.status == "ok");
             if state.fresh == Some(true) {
@@ -2060,6 +2080,11 @@ impl FailoverCoordinator {
             result["host"] = json!(saved.host);
         } else {
             result.as_object_mut().map(|m| m.remove("host"));
+        }
+        if target.provider == "claude" && saved.claude_desktop {
+            result["claudeDesktop"] = json!({"host": saved.host});
+        } else {
+            result.as_object_mut().map(|m| m.remove("claudeDesktop"));
         }
         self.with_sign_in(target, result, &state)
     }
@@ -2360,6 +2385,7 @@ mod tests {
                 source_host_key: None,
                 candidate,
                 fallback: false,
+                claude_desktop: false,
             }),
             ..Default::default()
         }
@@ -4029,6 +4055,89 @@ mod tests {
             *fixture.collect_calls.lock().expect("calls"),
             ["alexis-windows"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_desktop_reading_names_its_computer_and_a_code_fallback_does_not() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let root = dir.path().canonicalize().expect("ccs");
+        let primary = UsageHost {
+            host: "alexis".into(),
+            platform: "windows".into(),
+            ssh_host: Some("alexis-windows".into()),
+        };
+        let peer = UsageHost {
+            host: "windows".into(),
+            platform: "windows".into(),
+            ssh_host: Some("spare-windows".into()),
+        };
+        let fixture = Arc::new(WindowsClaudeFixture {
+            now: Mutex::new(1_796_220_000_000.0),
+            peer: peer.clone(),
+            replies: Mutex::new(HashMap::new()),
+            collect_calls: Mutex::new(Vec::new()),
+        });
+        fixture.inventory("spare-windows", &[], &[]);
+        let target = UsageFailoverTarget {
+            account_id: "claude:default".into(),
+            provider: "claude".into(),
+            ccs_dir: root,
+            binding: "fixture".into(),
+            primary_sources: vec![PrimarySource {
+                host: primary,
+                selector: CONFIGURED.into(),
+                claude_profile: Some(
+                    json!({"id":"default","email":"owner@example.test","isDefault":true}),
+                ),
+            }],
+            claude_desktop_cadence: true,
+            expected_email: Some("owner@example.test".into()),
+            expected_identity: None,
+        };
+        let template = json!({
+            "id":"claude:default","provider":"claude","platform":"windows",
+            "email":"owner@example.test","status":"unavailable","windows":[]
+        });
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let desktop = windows_claude_candidate("1", &DEFAULT_ROOT);
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.sample("alexis-windows", 30);
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "ok", "{first}");
+        assert_eq!(first["host"], "alexis", "{first}");
+        assert_eq!(first["claudeDesktop"], json!({"host":"alexis"}), "{first}");
+
+        let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let restored = restarted.peek(&target, &template);
+        assert_eq!(
+            restored["claudeDesktop"],
+            json!({"host":"alexis"}),
+            "{restored}"
+        );
+
+        let file = coordinator.file(&target);
+        let mut observation = contract::read_private_cache(&file);
+        observation["saved"]
+            .as_object_mut()
+            .expect("saved observation")
+            .remove("claudeDesktop");
+        std::fs::write(&file, js_json::write(&observation)).expect("older observation");
+        let older = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let unmarked = older.peek(&target, &template);
+        assert!(unmarked.get("claudeDesktop").is_none(), "{unmarked}");
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[CONFIGURED]);
+        let code = windows_claude_candidate("3", &CODE_LOGIN);
+        fixture.inventory("spare-windows", std::slice::from_ref(&code), &[]);
+        fixture.sample("spare-windows", 52);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            fallback["source"], "Verified quota on Windows (fallback)",
+            "{fallback}"
+        );
+        assert_eq!(fallback["windows"][0]["usedPercent"], 52.0, "{fallback}");
+        assert!(fallback.get("claudeDesktop").is_none(), "{fallback}");
     }
 
     #[tokio::test]

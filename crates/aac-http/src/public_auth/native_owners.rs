@@ -205,6 +205,188 @@ impl SignInHealth {
     }
 }
 
+fn desktop_profile_from_row_name(name: &str) -> Option<&str> {
+    if name == "Claude Desktop" {
+        Some("default")
+    } else {
+        name.strip_prefix("Claude Desktop ")
+            .filter(|id| !id.is_empty())
+    }
+}
+
+fn drop_accounted_desktop_rows(
+    mut machines: Map<String, Value>,
+    accounts: &[Value],
+) -> Map<String, Value> {
+    let fresh: Vec<(String, String, String)> = accounts
+        .iter()
+        .filter_map(|row| {
+            if row.get("provider").and_then(Value::as_str) != Some("claude")
+                || row.get("status").and_then(Value::as_str) != Some("ok")
+            {
+                return None;
+            }
+            let host = row
+                .get("claudeDesktop")
+                .and_then(Value::as_object)
+                .and_then(|read| read.get("host"))
+                .and_then(Value::as_str)?;
+            let email = row.get("email").and_then(Value::as_str)?;
+            let profile = row
+                .get("capabilities")
+                .and_then(|caps| caps.get("claudeProfileId"))
+                .and_then(Value::as_str)?;
+            Some((host.to_owned(), email.to_owned(), profile.to_owned()))
+        })
+        .collect();
+    if fresh.is_empty() {
+        return machines;
+    }
+    for (host, value) in machines.iter_mut() {
+        let Some(rows) = value.as_array_mut() else {
+            continue;
+        };
+        rows.retain(|row| {
+            if row.get("provider").and_then(Value::as_str) != Some("claude")
+                || row.get("error").and_then(Value::as_str)
+                    != Some(aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP)
+            {
+                return true;
+            }
+            let Some(email) = row.get("email").and_then(Value::as_str) else {
+                return true;
+            };
+            let row_host = row
+                .get("machine")
+                .and_then(Value::as_str)
+                .unwrap_or(host.as_str());
+            let Some(profile) = row
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(desktop_profile_from_row_name)
+            else {
+                return true;
+            };
+            !fresh
+                .iter()
+                .any(|(fresh_host, fresh_email, fresh_profile)| {
+                    fresh_host == row_host
+                        && fresh_email.eq_ignore_ascii_case(email)
+                        && fresh_profile == profile
+                })
+        });
+    }
+    machines
+}
+
+#[cfg(test)]
+#[test]
+fn a_desktop_account_reading_drops_only_that_computers_profile_step() {
+    let row = |name: &str, email: &str, host: &str| {
+        json!({
+            "name": name, "provider": "claude", "email": email,
+            "machine": host, "platform": "windows",
+            "state": "unavailable",
+            "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+        })
+    };
+    let machines = Map::from_iter([
+        (
+            "windows".to_owned(),
+            json!([
+                row("Claude Desktop work", "work@example.test", "windows"),
+                row("Claude Desktop other", "work@example.test", "windows")
+            ]),
+        ),
+        (
+            "alexis".to_owned(),
+            json!([
+                row("Claude Desktop work", "work@example.test", "alexis"),
+                row("Claude Desktop other", "work@example.test", "alexis")
+            ]),
+        ),
+        (
+            "mac".to_owned(),
+            json!([row("Claude Desktop work", "work@example.test", "mac")]),
+        ),
+    ]);
+    let account = |status: &str, host: Option<&str>, profile: &str, email: &str| {
+        let mut row = json!({
+            "provider": "claude", "status": status, "email": email,
+            "platform": "windows",
+            "capabilities": {"claudeProfileId": profile, "claudePlatforms": []}
+        });
+        if let Some(host) = host {
+            row["claudeDesktop"] = json!({"host": host});
+        }
+        row
+    };
+    let names = |value: &Map<String, Value>| -> std::collections::BTreeSet<String> {
+        value
+            .iter()
+            .flat_map(|(host, rows)| {
+                rows.as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |row| Some(format!("{host}:{}", row["name"].as_str()?)))
+            })
+            .collect()
+    };
+    let before = names(&machines);
+    assert_eq!(before.len(), 5);
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[account("ok", Some("alexis"), "work", "work@example.test")],
+    );
+    assert_eq!(
+        names(&dropped),
+        std::collections::BTreeSet::from([
+            "alexis:Claude Desktop other".to_owned(),
+            "mac:Claude Desktop work".to_owned(),
+            "windows:Claude Desktop other".to_owned(),
+            "windows:Claude Desktop work".to_owned(),
+        ])
+    );
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[account("ok", Some("alexis"), "other", "work@example.test")],
+    );
+    assert!(!names(&dropped).contains("alexis:Claude Desktop other"));
+    assert!(names(&dropped).contains("alexis:Claude Desktop work"));
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[account("ok", Some("alexis"), "work", "WORK@example.test")],
+    );
+    assert_eq!(names(&dropped).len(), 4);
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[account("ok", Some("mac"), "work", "work@example.test")],
+    );
+    assert!(!names(&dropped).contains("mac:Claude Desktop work"));
+    assert!(names(&dropped).contains("alexis:Claude Desktop work"));
+    for accounts in [
+        vec![account("ok", None, "work", "work@example.test")],
+        vec![account(
+            "cached",
+            Some("alexis"),
+            "work",
+            "work@example.test",
+        )],
+        vec![account("ok", Some("alexis"), "work", "other@example.test")],
+        vec![account(
+            "unavailable",
+            Some("alexis"),
+            "work",
+            "work@example.test",
+        )],
+    ] {
+        assert_eq!(
+            drop_accounted_desktop_rows(machines.clone(), &accounts),
+            machines
+        );
+    }
+}
+
 #[cfg(test)]
 #[test]
 fn signin_health_cache_uses_the_earlier_of_crossed_expiry_and_ttl() {
@@ -1089,7 +1271,7 @@ impl Usage {
             .flatten()
             .map(|report| report.to_json());
         let sign_in = if active {
-            self.sign_in_facts(report.as_ref()).await
+            self.sign_in_facts(&accounts, report.as_ref()).await
         } else {
             json!({ "rows": [], "failed": false, "since": now })
         };
@@ -1102,7 +1284,7 @@ impl Usage {
         }))
     }
 
-    async fn sign_in_facts(&self, renewal: Option<&Value>) -> Value {
+    async fn sign_in_facts(&self, accounts: &[Value], renewal: Option<&Value>) -> Value {
         let now = super::now();
         let cached = self
             .signin_cache
@@ -1121,12 +1303,11 @@ impl Usage {
                 health
             }
         };
+        let machines = drop_accounted_desktop_rows(health.machines.clone(), accounts);
         let rows = match renewal {
-            Some(renewal) => {
-                crate::signins::merge_renewal(health.machines.clone(), renewal, super::now())
-                    .unwrap_or(health.machines)
-            }
-            None => health.machines,
+            Some(renewal) => crate::signins::merge_renewal(machines.clone(), renewal, super::now())
+                .unwrap_or(machines),
+            None => machines,
         };
         let rows: Vec<Value> = rows
             .values()

@@ -228,6 +228,6 @@ fn the_second_reader_reads_the_thread_of_a_quiet_writer_with_an_open_card() {
         now += 10_000;
         reader.scan(&fs, now);
     }
-    let read: Vec<&str> = reader.snapshot().threads.iter().map(|row| row.writer.clone()).collect();
-    assert_eq!(read, ["vm.fresh"]);
+    let read: BTreeSet<String> = reader.snapshot().threads.iter().map(|row| row.writer.clone()).collect();
+    assert_eq!(read, BTreeSet::from(["vm.fresh".to_owned()]));
 }

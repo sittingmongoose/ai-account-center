@@ -112,9 +112,10 @@ pub(super) fn claude_target(root: &Path, profile: &Value) -> Option<UsageFailove
             scoped["profilePath"] = json!(path);
         }
         scoped["isDefault"] = json!(default);
+        let (host, _) = source_host("windows", alias.as_deref());
         primary_sources.push(PrimarySource {
             host: UsageHost {
-                host: "windows".into(),
+                host,
                 platform: "windows".into(),
                 ssh_host: alias,
             },
@@ -222,6 +223,27 @@ mod tests {
             "C:\\Users\\x\\AppData\\Local\\Claude"
         );
         assert_eq!(source.claude_profile.as_ref().unwrap()["isDefault"], true);
+    }
+
+    #[test]
+    fn claude_target_names_the_computer_behind_a_windows_alias() {
+        let profile = json!({
+            "email":"owner@example.test","id":"work",
+            "windows":{"launcherName":"Claude","profilePath":"C:\\Users\\x\\AppData\\Local\\Claude",
+                       "isDefault":true,"sshHost":"alexis-windows"}
+        });
+        let target = claude_target(std::path::Path::new("/fixture"), &profile).unwrap();
+        let source = &target.primary_sources[0];
+        assert_eq!(source.host.host, "alexis");
+        assert_eq!(source.host.platform, "windows");
+        assert_eq!(source.host.ssh_host.as_deref(), Some("alexis-windows"));
+        let local = json!({
+            "email":"owner@example.test","id":"work",
+            "windows":{"launcherName":"Claude","profilePath":"C:\\Users\\x\\AppData\\Local\\Claude",
+                       "isDefault":true,"sshHost":"jared-windows"}
+        });
+        let target = claude_target(std::path::Path::new("/fixture"), &local).unwrap();
+        assert_eq!(target.primary_sources[0].host.host, "windows");
     }
 
     #[test]
