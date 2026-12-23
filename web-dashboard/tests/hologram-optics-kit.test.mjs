@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { tests as locations } from './browser/optics/locations.check.mjs';
+import { tests as extended } from './browser/optics/optics.check.mjs';
 import { tests as parallax } from './browser/optics/parallax.check.mjs';
 import { attempt } from './fixtures/check-outcome.mjs';
 
@@ -35,5 +36,24 @@ test('A name that the optics kit does not know fails instead of measuring nothin
     const rows = await outcomes({ [key]: 'rings' });
     assert.ok(rows.some(([, result]) => result.startsWith(`--set ${key}=rings names nothing here.`)), JSON.stringify(rows));
     assert.deepEqual(named(rows, 'ends without a word'), []);
+  }
+});
+
+test('The extended range is measured with hardware WebGPU, and anywhere else says that it did not run', async t => {
+  const own = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  t.after(() => {
+    Object.defineProperty(globalThis, 'navigator', own);
+    delete globalThis.window;
+  });
+  globalThis.window = { measure() { throw new Error('measures'); } };
+  const page = { evaluate: act => act() };
+  for (const [gpu, expected] of [
+    [undefined, 'says that it did not run'],
+    [{ requestAdapter: async () => null }, 'says that it did not run'],
+    [{ requestAdapter: async () => ({ info: { isFallbackAdapter: true } }) }, 'says that it did not run'],
+    [{ requestAdapter: async () => ({ info: { isFallbackAdapter: false } }) }, 'measures'],
+  ]) {
+    Object.defineProperty(globalThis, 'navigator', { value: { gpu }, configurable: true });
+    for (const run of Object.values(extended)) assert.equal((await attempt(run, {}, page)).outcome, expected);
   }
 });
