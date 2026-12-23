@@ -4,7 +4,7 @@ use crate::event::Event;
 use crate::fail;
 use crate::fsx;
 use crate::gate::{Ask, Gate, begin_alone};
-use crate::log::{BufferedEvent, EncodedEvent, Finding, Log};
+use crate::log::{BufferedEvent, EncodedEvent, Finding, Log, SEGMENT_NOT_READ, UNREADABLE};
 use redb::{Database, ReadableDatabase, ReadableTable, WriteTransaction};
 use serde_json::{Value as Json, json};
 use std::fs;
@@ -26,6 +26,7 @@ const RESTORE_STAGING_PREFIX: &str = "restore-";
 pub const STATS_META: &str = "redb_stats_v1";
 pub const STATS_REFRESH_MS: u64 = 6 * 60 * 60 * 1000;
 pub const VERIFIED_GENERATION_META: &str = "verified_generation_v1";
+const VERIFIED_RULE: u32 = 2;
 
 fn checkpoint_digest<T: ReadableTable<&'static str, &'static [u8]>>(table: &T) -> Result<String> {
     let mut bytes = Vec::new();
@@ -159,6 +160,13 @@ pub enum ReplayReadings {
     Missing,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refill {
+    No,
+    NewVersion,
+    Lost,
+}
+
 pub trait Projector: Send + Sync {
     fn name(&self) -> &'static str;
     fn version(&self) -> u32;
@@ -221,6 +229,7 @@ pub struct Engine {
     pub instance_id: String,
     pub opened_ms: u64,
     pub integrity: Mutex<Json>,
+    undecided: std::sync::atomic::AtomicBool,
     incarnation: u64,
     pub(crate) runs_history: Mutex<crate::runs::HistoryCache>,
     pub(crate) write_seq: std::sync::atomic::AtomicU64,
@@ -429,6 +438,9 @@ impl Engine {
         let database = match open_database(&db_path, &config) {
             Ok(db) => db,
             Err(redb::DatabaseError::DatabaseAlreadyOpen) => fail!("lock_held", "the database is open elsewhere"),
+            Err(redb::DatabaseError::Storage(redb::StorageError::Io(e))) if fsx::refused_by_system(&e) => {
+                fail!(UNREADABLE, "{REDB_FILE} cannot be read now: {e}")
+            }
             Err(e) => {
                 let reason = match e {
                     redb::DatabaseError::Storage(redb::StorageError::Corrupted(_)) => "redb_corrupt",
@@ -480,7 +492,8 @@ impl Engine {
                 .map(|v| v.value().to_vec());
             verified = recorded
                 .filter(|_| clean.as_deref() == Some("true"))
-                .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok());
+                .and_then(|bytes| serde_json::from_slice::<Json>(&bytes).ok())
+                .filter(|record| record["rule"] == VERIFIED_RULE);
             if clean.as_deref() == Some("false") {
                 findings.push(finding(
                     "",
@@ -507,6 +520,7 @@ impl Engine {
             instance_id,
             opened_ms: now_ms(),
             integrity: Mutex::new(integrity),
+            undecided: std::sync::atomic::AtomicBool::new(false),
             incarnation: NEXT_INCARNATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             runs_history: Mutex::new(crate::runs::HistoryCache::default()),
             write_seq: std::sync::atomic::AtomicU64::new(1),
@@ -642,6 +656,12 @@ impl Engine {
                 }
             })?;
             findings.extend(log_findings.iter().cloned());
+            if log_findings.iter().any(|f| f.kind == SEGMENT_NOT_READ) {
+                self.undecided.store(true, std::sync::atomic::Ordering::Release);
+                self.integrity.lock().unwrap_or_else(|p| p.into_inner())["openCheck"][log_id.name()] =
+                    json!("undecided");
+                continue;
+            }
             let retired_below = log.manifest().retired_below;
             let mut reanchor = false;
             for (k, (i, cp)) in checkpoints.iter().enumerate() {
@@ -710,6 +730,41 @@ impl Engine {
         Ok((stale, findings))
     }
 
+    fn refills(&self, logs: &Logs, db: &Database, lost: &[usize]) -> Result<Vec<Refill>> {
+        let read = db.begin_read()?;
+        let table = read.open_table(db::CHECKPOINT)?;
+        let mut refills = Vec::new();
+        let mut filled_to = LogId::ALL.map(|_| u64::MAX);
+        for (index, projector) in self.projectors.iter().enumerate() {
+            let mut applied = LogId::ALL.map(|_| None);
+            let mut new_version = false;
+            for (applied, log) in applied.iter_mut().zip(LogId::ALL) {
+                if projector.reads(log) {
+                    let cp = db::read_checkpoint(&table, &Self::checkpoint_name(projector.as_ref(), log))?;
+                    new_version |= cp
+                        .as_ref()
+                        .is_some_and(|cp| cp.projector_schema_version != projector.version());
+                    *applied = Some(cp.map_or(0, |cp| cp.last_sequence_id));
+                }
+            }
+            let refill = match (lost.contains(&index), new_version) {
+                (true, _) => Refill::Lost,
+                (false, true) => Refill::NewVersion,
+                (false, false) => Refill::No,
+            };
+            for (filled_to, applied) in filled_to.iter_mut().zip(applied) {
+                if let Some(applied) = applied {
+                    *filled_to = (*filled_to).min(if refill == Refill::No { applied } else { 0 });
+                }
+            }
+            refills.push(refill);
+        }
+        for (log, filled_to) in LogId::ALL.into_iter().zip(filled_to) {
+            logs.peek(log).ensure_readable(filled_to)?;
+        }
+        Ok(refills)
+    }
+
     fn replay(&self, open_findings: &[Finding], verified: Option<&Json>) -> Result<Vec<Finding>> {
         let mut logs = self.lock_logs()?;
         self.with_db(|db| {
@@ -726,31 +781,16 @@ impl Engine {
             } else {
                 ReplayReadings::Complete
             };
+            let refills = self.refills(&logs, db, &lost)?;
             let txn = begin(db)?;
             for f in findings.iter().filter(|f| is_loss(&f.kind)) {
                 keep_finding(&txn, f, false)?;
             }
-            for (index, projector) in self.projectors.iter().enumerate() {
-                let mut version_changed = false;
-                {
-                    let table = txn.open_table(db::CHECKPOINT)?;
-                    for log in LogId::ALL {
-                        if !projector.reads(log) {
-                            continue;
-                        }
-                        if let Some(cp) = db::read_checkpoint(&table, &Self::checkpoint_name(projector.as_ref(), log))?
-                            && cp.projector_schema_version != projector.version()
-                        {
-                            version_changed = true;
-                        }
-                    }
-                }
-                if lost.contains(&index) {
-                    projector.reset(&txn)?;
-                } else if version_changed {
-                    projector.reset_for_version_change(&txn)?;
-                } else {
-                    continue;
+            for (projector, refill) in self.projectors.iter().zip(refills) {
+                match refill {
+                    Refill::Lost => projector.reset(&txn)?,
+                    Refill::NewVersion => projector.reset_for_version_change(&txn)?,
+                    Refill::No => continue,
                 }
                 let mut table = txn.open_table(db::CHECKPOINT)?;
                 for log in LogId::ALL {
@@ -961,7 +1001,7 @@ impl Engine {
         })?;
         let findings = self.findings.lock().unwrap().clone();
         Ok(json!({
-            "state": if persisted_loss || findings.iter().any(|f| is_loss(&f.kind)) {
+            "state": if persisted_loss || findings.iter().any(|f| is_loss(&f.kind) || f.kind == SEGMENT_NOT_READ) {
                 "degraded"
             } else {
                 "ready"
@@ -1123,7 +1163,7 @@ impl Engine {
             .collect();
         let fresh: Vec<Finding> = found
             .iter()
-            .filter(|f| !known.contains(&finding_key(f)))
+            .filter(|f| is_loss(&f.kind) && !known.contains(&finding_key(f)))
             .cloned()
             .collect();
         if !fresh.is_empty() {
@@ -1200,15 +1240,17 @@ impl Engine {
         if let Some(db) = closing.database() {
             let txn = begin_alone(db)?;
             db::set_meta(&txn, "clean_shutdown", "true")?;
-            let checkpoints = checkpoint_digest(&txn.open_table(db::CHECKPOINT)?)?;
-            let mut recorded = serde_json::Map::new();
-            for id in LogId::ALL {
-                if let Some(fingerprint) = closing.logs.peek(id).verified_fingerprint() {
-                    recorded.insert(id.name().to_string(), Json::String(fingerprint));
+            if !self.undecided.load(std::sync::atomic::Ordering::Acquire) {
+                let checkpoints = checkpoint_digest(&txn.open_table(db::CHECKPOINT)?)?;
+                let mut recorded = serde_json::Map::new();
+                for id in LogId::ALL {
+                    if let Some(fingerprint) = closing.logs.peek(id).verified_fingerprint() {
+                        recorded.insert(id.name().to_string(), Json::String(fingerprint));
+                    }
                 }
+                let record = json!({ "logs": recorded, "checkpoints": checkpoints, "closedAt": now_ms(), "rule": VERIFIED_RULE });
+                db::set_meta(&txn, VERIFIED_GENERATION_META, &record.to_string())?;
             }
-            let record = json!({ "logs": recorded, "checkpoints": checkpoints, "closedAt": now_ms() });
-            db::set_meta(&txn, VERIFIED_GENERATION_META, &record.to_string())?;
             txn.commit()?;
         }
         closing.finish();

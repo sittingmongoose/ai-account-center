@@ -9,6 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const STEP_BYTES: u64 = 8 << 20;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
+pub fn refused_by_system(error: &std::io::Error) -> bool {
+    error.raw_os_error().is_some()
+}
+
 pub fn real_dir_exists(path: &Path) -> Result<bool> {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return Ok(false);

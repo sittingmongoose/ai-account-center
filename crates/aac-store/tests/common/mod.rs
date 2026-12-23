@@ -46,3 +46,50 @@ pub fn find(dir: &Path, suffix: &str) -> Vec<PathBuf> {
     out.sort();
     out
 }
+
+pub struct Unreadable {
+    #[cfg(unix)]
+    files: Vec<PathBuf>,
+    #[cfg(windows)]
+    _held: Vec<fs::File>,
+}
+
+impl Unreadable {
+    pub fn hold(files: &[PathBuf]) -> Unreadable {
+        assert!(!files.is_empty());
+        #[cfg(unix)]
+        {
+            set_mode(files, 0);
+            Unreadable { files: files.to_vec() }
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let touched = std::time::SystemTime::now();
+            let hold = |path: &PathBuf| {
+                let file = fs::OpenOptions::new().write(true).open(path).unwrap();
+                file.set_modified(touched).unwrap();
+                drop(file);
+                fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap()
+            };
+            Unreadable {
+                _held: files.iter().map(hold).collect(),
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_mode(files: &[PathBuf], mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    for path in files {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        set_mode(&self.files, 0o600);
+    }
+}
