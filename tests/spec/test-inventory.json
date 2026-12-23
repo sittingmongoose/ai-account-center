@@ -705,9 +705,10 @@
     },
     {
       "file": "crates/aac-files/src/windows_acl.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
     },
     {
       "file": "crates/aac-files/src/zoneinfo.rs",
