@@ -200,7 +200,7 @@ pub struct SeenUse {
     pub after_ms: i64,
 }
 
-fn ambient_window<'a>(reading: &'a AmbientReading, matches: fn(&str) -> bool) -> Option<&'a AmbientWindow> {
+fn ambient_window(reading: &AmbientReading, matches: fn(&str) -> bool) -> Option<&AmbientWindow> {
     reading.windows.iter().find(|window| matches(&window.key))
 }
 

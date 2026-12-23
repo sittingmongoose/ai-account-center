@@ -163,9 +163,9 @@ fn collapse_used_rows(rows: Vec<Value>, now: i64) -> Vec<Value> {
     rows.into_iter()
         .enumerate()
         .filter(|(index, row)| {
-            let Some(at) = row["lastUsedAtMs"].as_i64() else {
+            if row["lastUsedAtMs"].as_i64().is_none() {
                 return true;
-            };
+            }
             let Some(kind) = used_row_kind(row, now) else {
                 return true;
             };
