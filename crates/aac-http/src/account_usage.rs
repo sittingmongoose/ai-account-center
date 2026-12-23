@@ -390,7 +390,7 @@ pub(crate) fn prepared(
     source: &str,
     generation: &Arc<Generation>,
 ) -> Result<Arc<aac_views::home::fed::Dashboard>, Decline> {
-    feeds.dashboard(source, &generation.id)
+    feeds.dashboard_of(source, generation, true)
 }
 
 pub(crate) fn prepared_batch(
@@ -398,7 +398,7 @@ pub(crate) fn prepared_batch(
     source: &str,
     generation: &Arc<Generation>,
 ) -> Result<Arc<aac_views::home::fed::Dashboard>, Decline> {
-    feeds.dashboard_batch(source, &generation.id)
+    feeds.dashboard_of(source, generation, false)
 }
 
 #[cfg(test)]
