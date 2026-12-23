@@ -523,11 +523,12 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
             (Some(window_start_date), None)
         };
 
-        if effective_limit.is_none() && base_remaining.is_none() {
+        let agg = ledgers.get(key_name);
+        let exhausted = agg.is_some_and(|a| a.exhausted_until.is_some());
+        if effective_limit.is_none() && base_remaining.is_none() && !exhausted {
             continue;
         }
 
-        let agg = ledgers.get(key_name);
         let used_usd: f64 = match (agg, spend_since_date) {
             (Some(a), Some(since)) => a
                 .daily_cost
@@ -537,13 +538,10 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
                 .sum(),
             _ => 0.0,
         };
-        let exhausted = agg.is_some_and(|a| a.exhausted_until.is_some());
-        let remaining_usd = if exhausted {
-            0.0
-        } else if let Some(base) = base_remaining {
-            (base - used_usd).max(0.0)
+        let remaining_usd = if let Some(base) = base_remaining {
+            Some((base - used_usd).max(0.0))
         } else {
-            (effective_limit.unwrap_or(0.0) - used_usd).max(0.0)
+            effective_limit.map(|limit| (limit - used_usd).max(0.0))
         };
         let limit_out = effective_limit.map(round2);
         let used_out: Option<f64> = if exhausted {
@@ -551,11 +549,15 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         } else if base_remaining.is_some()
             && let Some(lim) = effective_limit
         {
-            Some(round2((lim - remaining_usd).max(used_usd)))
+            remaining_usd.map(|remaining| round2((lim - remaining).max(used_usd)))
         } else {
             Some(round2(used_usd))
         };
-        let remaining_out = round2(remaining_usd);
+        let remaining_out = if exhausted {
+            None
+        } else {
+            remaining_usd.map(round2)
+        };
         let emit_reset = configured_reset_day.is_some() && effective_limit.is_some();
         let reset_at = emit_reset.then(|| cycle_end.format("%Y-%m-%dT%H:%M:%SZ").to_string());
 
@@ -571,6 +573,10 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         window.insert("unit".into(), json!("USD"));
         window.insert("kind".into(), json!("balance"));
         window.insert("remaining".into(), json!(remaining_out));
+        window.insert("estimated".into(), json!(!exhausted));
+        if exhausted {
+            window.insert("exhausted".into(), json!(true));
+        }
         if rollover_months == 0
             && let Some(ref exp) = reset_at
         {
@@ -819,6 +825,7 @@ mod tests {
         assert_eq!(claude_win["limit"], 200.0);
         assert_eq!(claude_win["used"], 13.0);
         assert_eq!(claude_win["remaining"], 187.0);
+        assert_eq!(claude_win["estimated"], true);
         assert_eq!(claude_win["resetAt"], "2027-01-01T00:00:00Z");
         assert_eq!(claude_win["expiresAt"], "2027-01-01T00:00:00Z");
 
@@ -1019,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_reported_window_wins_and_exhaustion_zeroes_remaining() {
+    fn provider_reported_window_wins_and_exhaustion_leaves_remaining_unknown() {
         let dir = tempdir().ok();
         let Some(dir) = dir else {
             panic!("tempdir failed");
@@ -1099,7 +1106,25 @@ mod tests {
         let Some(claude_win) = claude_win else {
             panic!("missing exhausted claude api_credits");
         };
-        assert_eq!(claude_win["remaining"], 0.0);
-        assert!(claude_win["used"].is_null());
+        assert_eq!(
+            claude_win,
+            &json!({
+                "key": "api_credits",
+                "label": "API credits",
+                "usedPercent": null,
+                "remainingPercent": null,
+                "resetAt": "2027-01-01T00:00:00Z",
+                "windowMinutes": null,
+                "used": null,
+                "limit": 200.0,
+                "unit": "USD",
+                "kind": "balance",
+                "remaining": null,
+                "estimated": false,
+                "exhausted": true,
+                "expiresAt": "2027-01-01T00:00:00Z"
+            }),
+            "{claude_win}"
+        );
     }
 }
