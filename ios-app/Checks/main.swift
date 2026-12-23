@@ -95,6 +95,21 @@ func checkCommands() {
     precondition(newDocument != first && session.request != next)
 }
 
+func checkPageControls() {
+    precondition(PageControl(message: ["action": "address"]) == .address)
+    for other: Any in ["address", ["action": "start", "generation": 1], ["action": "Address"], ["action": 1],
+                       ["address": true], [String: Any](), NSNull()] {
+        precondition(PageControl(message: other) == nil)
+    }
+    precondition(PageControl.offered("address") == [.address])
+    precondition(PageControl.offered("later address") == [.address])
+    for silent: Any? in [nil, "", "addresses", "Address", 1, NSNull()] {
+        precondition(PageControl.offered(silent).isEmpty)
+    }
+    precondition(PageLayout(offering: [.address]) == .wholeGlass)
+    precondition(PageLayout(offering: []) == .aboveBar)
+}
+
 func checkCaptureCadence() {
     var camera = CaptureCadence()
     precondition(camera.take().isEmpty)
@@ -1620,6 +1635,7 @@ checkFold()
 try checkOrigins()
 try checkDashboardData()
 checkCommands()
+checkPageControls()
 checkCaptureCadence()
 checkDisplay()
 checkEyes()

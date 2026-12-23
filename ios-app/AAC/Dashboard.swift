@@ -50,6 +50,7 @@ final class Dashboard: NSObject, ObservableObject {
     @Published private(set) var failure: String?
     @Published private(set) var cameraOn = false
     @Published private(set) var sceneCovers = false
+    @Published private(set) var layout = PageLayout.awaited
 
     private weak var browser: WKWebView?
     private weak var metal: DisplayView?
@@ -71,11 +72,14 @@ final class Dashboard: NSObject, ObservableObject {
     private var cameraMount = CameraMount()
     private var gestures = false
     private var revision = 0
+    private var visit = 0
     private let cameraAllowed: Binding<Bool>
+    private let change: () -> Void
 
-    init(origin: DashboardOrigin, cameraAllowed: Binding<Bool>) {
+    init(origin: DashboardOrigin, cameraAllowed: Binding<Bool>, change: @escaping () -> Void) {
         self.origin = origin
         self.cameraAllowed = cameraAllowed
+        self.change = change
         super.init()
         for change in [UIAccessibility.voiceOverStatusDidChangeNotification, UIAccessibility.switchControlStatusDidChangeNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(assistanceChanged), name: change, object: nil)
@@ -130,6 +134,11 @@ final class Dashboard: NSObject, ObservableObject {
         failure = nil
         loading = true
         browser?.load(URLRequest(url: origin.url))
+    }
+
+    func changeAddress() {
+        shutdown()
+        change()
     }
 
     func finishNotice() {
@@ -345,6 +354,7 @@ final class Dashboard: NSObject, ObservableObject {
 extension Dashboard: WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         guard message.name == Self.handler, message.webView === browser, trusted, trustedFrame(message.frameInfo) else { return }
+        if PageControl(message: message.body) == .address { return changeAddress() }
         if let command = LandscapeMessage(message.body) {
             metal?.receive(command)
             return
@@ -419,6 +429,15 @@ extension Dashboard: WKNavigationDelegate {
         session = TrackingSession()
         committed = true
         deliverHinge()
+        visit += 1
+        askForLayout(visit: visit)
+    }
+
+    private func askForLayout(visit: Int) {
+        browser?.callAsyncJavaScript(PageControl.question, in: nil, in: .defaultClient) { [weak self] answer in
+            guard let self, self.visit == visit, self.failure == nil else { return }
+            self.layout = PageLayout(offering: PageControl.offered(try? answer.get()))
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

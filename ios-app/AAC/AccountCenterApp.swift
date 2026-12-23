@@ -154,6 +154,7 @@ private struct ServerSetup: View {
             .ignoresSafeArea()
         }
         .environment(\.colorScheme, .dark)
+        .toolbarColorScheme(.dark, for: .statusBar)
     }
 
     private func open() {
@@ -171,16 +172,18 @@ private struct DashboardView: View {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var dashboard: Dashboard
     @State private var collapsed = false
-    let change: () -> Void
 
     init(origin: DashboardOrigin, cameraAllowed: Binding<Bool>, change: @escaping () -> Void) {
-        _dashboard = StateObject(wrappedValue: Dashboard(origin: origin, cameraAllowed: cameraAllowed))
-        self.change = change
+        _dashboard = StateObject(wrappedValue: Dashboard(origin: origin, cameraAllowed: cameraAllowed, change: change))
     }
+
+    private var showsBar: Bool { dashboard.layout == .aboveBar && !dashboard.sceneCovers }
+    private var pageHoldsTheClock: Bool { dashboard.layout == .wholeGlass && dashboard.failure == nil }
 
     var body: some View {
         VStack(spacing: 0) {
             DashboardBrowser(dashboard: dashboard)
+                .ignoresSafeArea(edges: showsBar ? [] : .all)
                 .overlay {
                     if let failure = dashboard.failure {
                         ContentUnavailableView {
@@ -189,21 +192,37 @@ private struct DashboardView: View {
                             Text(failure)
                         } actions: {
                             Button("Try again", action: dashboard.reload).buttonStyle(.borderedProminent)
-                            Button("Change address", action: editAddress)
+                            Button("Change address", action: dashboard.changeAddress)
                         }
                         .background(.background)
                     } else if dashboard.loading {
-                        ProgressView("Connecting…")
-                            .padding(24)
-                            .background(.regularMaterial, in: .rect(cornerRadius: 18))
+                        VStack(spacing: 18) {
+                            ProgressView("Connecting…")
+                            Button("Change address", action: dashboard.changeAddress)
+                                .buttonStyle(.bordered)
+                        }
+                        .padding(24)
+                        .background(.regularMaterial, in: .rect(cornerRadius: 18))
                     }
                 }
-                .ignoresSafeArea(edges: dashboard.sceneCovers ? .all : [])
-            if !dashboard.sceneCovers {
+                .overlay(alignment: .bottom) {
+                    if dashboard.cameraOn, !dashboard.sceneCovers, !showsBar {
+                        Button(action: dashboard.stopCamera) {
+                            Label("Stop camera", systemImage: "video.slash.fill")
+                                .padding(.horizontal, 18)
+                                .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(.red)
+                        .background(.regularMaterial, in: .capsule)
+                    }
+                }
+            if showsBar {
                 Divider()
                 bar
             }
         }
+        .toolbarColorScheme(pageHoldsTheClock ? .dark : nil, for: .statusBar)
         .statusBarHidden(dashboard.sceneCovers)
         .onChange(of: scenePhase, initial: true) { dashboard.phaseChanged(scenePhase) }
         .onDisappear { dashboard.shutdown() }
@@ -241,7 +260,7 @@ private struct DashboardView: View {
                         .contentShape(Rectangle())
                 }
             } else {
-                control("Change address", icon: "slider.horizontal.3", action: editAddress)
+                control("Change address", icon: "slider.horizontal.3", action: dashboard.changeAddress)
                 Text(dashboard.origin.address)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -268,11 +287,6 @@ private struct DashboardView: View {
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-    }
-
-    private func editAddress() {
-        dashboard.shutdown()
-        change()
     }
 }
 
