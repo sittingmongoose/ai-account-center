@@ -14,6 +14,7 @@ import { signFactory } from './silk-sign.js';
 import { glassAt, signNames } from './lettering.js';
 
 const lamp = { width:20, height:24, cap:12.3, paper:9.8, foot:6.54, name:3.35, amount:-3.1, tassel:15, face:4.65, gap:1.9, y:18.9, edge:10 };
+const posts = { side:42, clear:2 };
 const closest = .35;
 const { smoothstep } = THREE.MathUtils;
 
@@ -75,7 +76,8 @@ function hanging(kit,stand,signs) {
       places = xs.map((x,i) => ({ x:x+centred+shift,size:sizes[i],rise:(i%2 ? storey : 0)+rises[i]-lower[i] }));
       hoist = storey+Math.max(...rises)*(1+lamp.cap/lamp.tassel);
     }
-    return { places:places.map(({ x,size,rise },i) => ({ x,grow:size/base[i],lift:rise-hoist })),hoist,largest:Math.max(...places.map(({ size }) => size)) };
+    const edge = Math.max(...places.map(({ x,size }) => Math.abs(x)+size*lamp.width/2));
+    return { places:places.map(({ x,size,rise },i) => ({ x,grow:size/base[i],lift:rise-hoist })),hoist,largest:Math.max(...places.map(({ size }) => size)),side:Math.max(posts.side,edge+posts.clear) };
   };
 }
 
@@ -143,22 +145,23 @@ function rigging(root,count,depth) {
     ropes.setMatrixAt(i,link.matrix);
     ropes.instanceMatrix.needsUpdate = true;
   }
-  let height,extension,foot;
-  const anchor = (p,x) => p.set(x,height+34.7+.00076*x*x,-extension);
+  let height,extension,foot,half;
+  const anchor = (p,x) => p.set(x,height+34.7+.00076*(posts.side*x/half)**2,-extension);
   const a = new THREE.Vector3(), b = new THREE.Vector3();
-  const step = 84/spans;
-  return (i,x,top,h,reach,base) => {
-    if (h!==height || extension!==reach || foot!==base) {
+  return (i,x,top,h,reach,base,side) => {
+    if (h!==height || extension!==reach || foot!==base || half!==side) {
       foot=base;
+      half=side;
       extension=reach;
       height=h;
       let k=count*2;
+      const step=2*half/spans;
       for (let j=0;j<spans;j++) {
-        const start=-42+step*j;
+        const start=-half+step*j;
         connect(k++,anchor(a,start),anchor(b,start+step),1.84);
       }
       const cap=height+36;
-      for (const p of [-42,42]) {
+      for (const p of [-half,half]) {
         const depthAt=y=>-foot-(extension-foot)*Math.min(1,y/cap);
         function post(low,high,radius) {
           const near=depthAt(low),far=depthAt(high);
@@ -231,8 +234,8 @@ export function lanterns(kit) {
   const top = new THREE.Vector3();
   const arrange = hanging(kit,stand,signs);
   let clock = 0, reveal = 1, tilt = .31;
-  let { places,hoist:raise } = arrange({ freed:0,boom:0,elevation:0,tilt });
-  let tabletop=false, setback=0, turn=0;
+  let { places,hoist:raise,side } = arrange({ freed:0,boom:0,elevation:0,tilt });
+  let tabletop=false, setback=0, foot=0, turn=0;
   const outward=new THREE.Vector3(), upright=new THREE.Matrix4();
   const covered=i=>turn<0 ? i>0 : i<count-1;
   const facing=i=>turn-(covered(i) ? .45*Math.asin(Math.sin(turn)) : 0);
@@ -262,8 +265,9 @@ export function lanterns(kit) {
   function place() {
     const hoist=elevation()+raise;
     const c=Math.cos(stand.rotation.y),s=Math.sin(stand.rotation.y);
-    const boom=setback;
-    supports.set(c,s,boom,36+hoist);
+    const boom=setback,wider=side/posts.side;
+    supports.set(c*wider,s*wider,boom/wider,36+hoist);
+    sockets.value=foot/wider;
     signs.forEach(({slot,sign},i) => {
       const {x:along,grow,lift}=places[i];
       const wind=clock*1.31+i*.43;
@@ -285,7 +289,7 @@ export function lanterns(kit) {
       top.x+=sign.position.x*slot.scale.x;
       top.y += sign.position.y*slot.scale.y;
       top.z-=boom;
-      connect(i,along,top,hoist,boom,sockets.value);
+      connect(i,along,top,hoist,boom,foot,side);
       const ignition=(.48+.52*rise)*(1+.026*Math.sin(2.8*clock+i*2.74)+.012*Math.sin(5.9*clock+i*2.74));
       sign.children[0].material.uniforms.heat.value = ignition*(.61+.14*slot.scale.x);
       lamps[i].level=ignition*(.39+1.16*slot.scale.x)*size;
@@ -316,8 +320,8 @@ export function lanterns(kit) {
     setback=creased ? clearance(pane,opening,big) : 0-(kit.phase.heroStep ?? 0);
     let hung=hang(setback);
     if (creased && hung.largest>big) hung=hang(setback=Math.max(setback,clearance(pane,opening,hung.largest)));
-    ({ places,hoist:raise }=hung);
-    sockets.value=split ? 14 : setback;
+    ({ places,hoist:raise,side }=hung);
+    foot=split ? 14 : setback;
     place();
   });
   place();
