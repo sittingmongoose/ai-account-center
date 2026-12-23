@@ -4984,6 +4984,13 @@
       ]
     },
     {
+      "file": "web-dashboard/tests/browser/upgrade/start-again.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/browser/upgrade/upgrade.check.mjs",
       "kind": "HTTP",
       "evidence": [
