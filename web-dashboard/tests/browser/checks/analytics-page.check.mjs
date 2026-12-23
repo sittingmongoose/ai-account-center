@@ -1,5 +1,5 @@
 import { checkRecordedRequestFailures, recordRequestFailures } from '../request-failures.mjs';
-import { analyticsRequestContext } from '../rust-home-builder.mjs';
+import { analyticsRequestContext, analyticsSceneAsked } from '../rust-home-builder.mjs';
 import { analyticsFixture } from '../device/analytics-fixture.mjs';
 import { dashboard as richDashboard } from '../accounts-fixture.mjs';
 
@@ -42,7 +42,7 @@ export async function serveView(t, payloadFor) {
 	await t.page.route((u) => new URL(u).pathname === '/api/views/analytics', async (r) => {
 		const request = r.request();
 		const payload = await payloadFor(new URL(request.url()), request);
-		const answer = await t.app.rustAnalytics(payload, analyticsRequestContext(request));
+		const answer = await t.app.rustAnalytics(payload, analyticsRequestContext(request), analyticsSceneAsked(request.headers()));
 		if (!answer) {
 			await r.fulfill({ status: 503, headers: { 'retry-after': '1' }, json: { error: 'the kit\'s composer refused this answer', code: 'analytics_view_unavailable' } });
 			return;
@@ -263,6 +263,44 @@ export const tests = {
 		await t.page.waitForFunction(() => window.__aacLastAnalytics !== window.__beforeAnalyticsRefresh);
 		await t.equal('the scope button remains expanded', await scope.getAttribute('aria-expanded'), 'true');
 		await t.check('its scope list remains visible', await t.page.locator('.ax-page .scope-lines').isVisible());
+	},
+
+	async 'analytics: the scenes\' numbers are asked for only while a scene is open, and kept for one opened offline'(t) {
+		await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'block' });
+		await stubData(t);
+		await t.app.signIn();
+		const asked = [];
+		t.page.on('request', (request) => {
+			if (new URL(request.url()).pathname === '/api/views/analytics') asked.push(analyticsSceneAsked(request.headers()));
+		});
+		const chart = () => {
+			const dialog = document.querySelector('.hx[open]');
+			return !!dialog?.querySelector('[data-ui="value"]')?.textContent && [...dialog.querySelectorAll('[data-ui="exhibit"] option')].some((o) => o.value === 'trend');
+		};
+		const plain = () => window.__aacLastAnalytics?.version === 7 && !window.__aacLastAnalytics.spatial;
+		const close = async () => {
+			await t.page.locator('.hx[open] [data-ui="exit"]').click();
+			await t.page.locator('.hx').waitFor({ state: 'detached' });
+		};
+		await openAnalytics(t);
+		await t.check('the page alone asks for no scene numbers', asked.length > 0 && !asked.includes(true) && await t.page.evaluate(plain), JSON.stringify(asked));
+		await t.page.locator('.holo-entry:visible').click();
+		await t.until('the opened scene draws its charts', chart, null, { timeout: 15000, hard: true });
+		await t.equal('its one read asked for the numbers', asked.filter(Boolean).length, 1);
+		await close();
+		await t.page.getByRole('button', { name: 'Refresh', exact: true }).click();
+		await t.until('the next refresh leaves the scene numbers out', plain, null, { timeout: 15000, hard: true });
+		await t.equal('and did not ask for them', asked.at(-1), false);
+		const isView = (url) => new URL(url).pathname === '/api/views/analytics';
+		await t.page.route(isView, (route) => route.abort('internetdisconnected'));
+		await recordRequestFailures(t, async () => {
+			await t.page.locator('.holo-entry:visible').click();
+			await t.until('a scene opened offline draws the kept charts', chart, null, { timeout: 15000, hard: true });
+			await close();
+			await t.check('the page has its newer numbers back', await t.page.evaluate(plain));
+		}, (request, event) => event.error === 'net::ERR_INTERNET_DISCONNECTED' && isView(request.url()));
+		await checkRecordedRequestFailures(t, 'only the reads tried while offline failed');
+		await t.noConsoleErrors('console: only the reads tried while offline', { allow: [/ERR_INTERNET_DISCONNECTED/] });
 	},
 
 	async 'analytics: a second open shows the kept numbers before any data read answers, says so, then shows current ones'(t) {

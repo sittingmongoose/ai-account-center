@@ -16,6 +16,7 @@ pub struct Feed {
     pub loading: RwSignal<String>,
     pub fresh: RwSignal<String>,
     pub chrome: RwSignal<String>,
+    pub scene: RwSignal<String>,
     pub(crate) controller: RwSignal<u64>,
 }
 
@@ -41,6 +42,7 @@ impl Feed {
             loading: RwSignal::new(String::new()),
             fresh: RwSignal::new(String::new()),
             chrome: RwSignal::new(String::new()),
+            scene: RwSignal::new(String::new()),
             controller: RwSignal::new(0),
         }
     }
@@ -54,6 +56,7 @@ impl Feed {
                 "analytics-loading" => self.loading.try_set(json),
                 "analytics-fresh" => self.fresh.try_set(json),
                 "chrome" => self.chrome.try_set(json),
+                "analytics-scene" => self.scene.try_set(json),
                 _ => None,
             };
         });
@@ -62,6 +65,17 @@ impl Feed {
     pub fn act(&self, kind: &str, value: &str) -> bool {
         let id = self.controller.try_get_untracked().unwrap_or(0);
         controller_for(id).is_some_and(|c| c.act(kind, value, None))
+    }
+
+    pub fn open_scene(&self, open: bool) {
+        let id = self.controller.try_get_untracked().unwrap_or(0);
+        if let Some(c) = controller_for(id) {
+            c.scene(open);
+        }
+    }
+
+    pub fn scene_drawn(&self) -> bool {
+        self.scene.with(|scene| scene == "true")
     }
 
     pub fn refresh_then(&self, done: crate::refreshing::Done) -> bool {
@@ -171,14 +185,20 @@ impl Host for Browser {
         js_sys::Date::now()
     }
 
-    fn get(&self, path: &str, context: Option<String>) -> LocalFuture<Option<Reply>> {
+    fn get(&self, path: &str, context: Option<String>, scene: bool) -> LocalFuture<Option<Reply>> {
         let path = path.to_string();
         let signal = self.lifetime.as_ref().map(web_sys::AbortController::signal);
         Box::pin(async move {
             let method = if context.is_some() { "POST" } else { "GET" };
-            let reply = crate::api::send_dashboard(method, &path, context, &[], signal.as_ref())
-                .await
-                .ok()?;
+            let headers: &[(&str, &str)] = if scene {
+                &[("x-aac-analytics-scene", "1")]
+            } else {
+                &[]
+            };
+            let reply =
+                crate::api::send_dashboard(method, &path, context, headers, signal.as_ref())
+                    .await
+                    .ok()?;
             let retry_after = reply
                 .headers
                 .iter()

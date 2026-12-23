@@ -6,6 +6,7 @@ pub const DEFAULT_INTERVAL_SECONDS: u32 = 60;
 pub const SIDE_SETTLE_MS: f64 = 250.0;
 pub const LAYOUT_SETTLE_MS: f64 = 150.0;
 pub const SAVE_EVERY_MS: f64 = 30_000.0;
+pub const SCENE_WAIT_MS: f64 = 2_000.0;
 pub const SAVED_MAX_AGE_MS: f64 = 7.0 * 24.0 * 3_600_000.0;
 pub const SAVED_MAX_CHARS: usize = 2_500_000;
 pub const ANALYTICS_VIEW_VERSION: u64 = 7;

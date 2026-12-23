@@ -117,6 +117,33 @@ fn restored_answer(candidate: &Value, dashboard: &Value) -> Value {
     answer
 }
 
+fn draws_scene(answer: &Value) -> bool {
+    answer["view"].get("spatial").is_some()
+}
+
+fn scene_copy(entry: &Value) -> Option<Value> {
+    if !draws_scene(entry) {
+        return entry
+            .get(SCENE_COPY)
+            .filter(|kept| draws_scene(kept))
+            .cloned();
+    }
+    let mut copy = entry.clone();
+    copy.as_object_mut()?.remove(SCENE_COPY);
+    Some(copy)
+}
+
+fn without_scene(entry: &Value) -> Value {
+    let mut plain = entry.clone();
+    if let Some(entry) = plain.as_object_mut() {
+        entry.remove(SCENE_COPY);
+    }
+    if let Some(view) = plain["view"].as_object_mut() {
+        view.remove("spatial");
+    }
+    plain
+}
+
 pub type LocalFuture<T> = Pin<Box<dyn Future<Output = T>>>;
 
 #[derive(Clone, Debug, Default)]
@@ -128,7 +155,7 @@ pub struct Reply {
 
 pub trait Host {
     fn now(&self) -> f64;
-    fn get(&self, path: &str, context: Option<String>) -> LocalFuture<Option<Reply>>;
+    fn get(&self, path: &str, context: Option<String>, scene: bool) -> LocalFuture<Option<Reply>>;
     fn later(&self, ms: f64, run: Box<dyn FnOnce()>) -> u64;
     fn cancel(&self, id: u64);
     fn spawn(&self, task: LocalFuture<()>);
@@ -174,8 +201,17 @@ impl Fail {
     }
 }
 
-const TIMERS: [&str; 7] = [
-    "poll", "retry", "layout", "tick", "interval", "side", "save",
+const SCENE_COPY: &str = "scene";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Scene {
+    Closed,
+    Waiting,
+    Drawing,
+}
+
+const TIMERS: [&str; 8] = [
+    "poll", "retry", "layout", "tick", "interval", "side", "save", "scene",
 ];
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -202,6 +238,8 @@ struct St {
     last_size: String,
     waiting_since: Option<f64>,
     restored: bool,
+    scene: Scene,
+    set_aside: Option<(Value, bool)>,
     fetching: bool,
     read_error: Option<String>,
     read_error_range: String,
@@ -268,6 +306,8 @@ impl Analytics {
                 last_size: String::new(),
                 waiting_since: None,
                 restored: false,
+                scene: Scene::Closed,
+                set_aside: None,
                 fetching: false,
                 read_error: None,
                 read_error_range: String::new(),
@@ -338,11 +378,16 @@ impl Analytics {
         true
     }
 
-    async fn read(&self, path: &str, context: Option<String>) -> Result<Value, Box<Fail>> {
+    async fn read(
+        &self,
+        path: &str,
+        context: Option<String>,
+        scene: bool,
+    ) -> Result<Value, Box<Fail>> {
         if self.gone() {
             return Err(Box::new(Fail::dropped()));
         }
-        let reply = self.host().get(path, context).await;
+        let reply = self.host().get(path, context, scene).await;
         if self.gone() {
             return Err(Box::new(Fail::dropped()));
         }
@@ -400,8 +445,8 @@ impl Analytics {
         let platform = self.0.platform.clone();
         let dash_path = format!("/api/accounts/dashboard?platform={platform}&refresh={force}");
         let (next, prefs) = join(
-            self.read(&dash_path, None),
-            self.read("/api/accounts/preferences", None),
+            self.read(&dash_path, None, false),
+            self.read("/api/accounts/preferences", None, false),
         )
         .await;
         self.0.st.borrow_mut().reading = false;
@@ -491,46 +536,198 @@ impl Analytics {
         api_range_for(self.host().wall(), &page, self.now())
     }
 
-    fn restore(&self) -> bool {
-        if self.0.st.borrow().answer.is_some() || !self.host().has_storage() {
-            return false;
+    fn kept_answer(&self, pick: fn(&Value) -> Option<Value>) -> Option<(Value, Value)> {
+        if !self.host().has_storage() {
+            return None;
         }
-        let Ok(kept) = serde_json::from_str::<Value>(
-            &self
-                .host()
-                .load(ANALYTICS_SAVED_KEY)
-                .unwrap_or_else(|| "null".into()),
-        ) else {
-            return false;
-        };
+        let mut kept: Value = serde_json::from_str(&self.host().load(ANALYTICS_SAVED_KEY)?).ok()?;
         if kept["v"].as_u64() != Some(2)
             || kept["platform"].as_str() != Some(self.0.platform.as_str())
-            || !kept["views"].is_object()
         {
-            return false;
+            return None;
         }
-        let key = self.range_key();
-        let candidate = &kept["views"][key.as_str()];
-        if !valid_kept(candidate) {
-            return false;
-        }
+        let candidate = pick(kept["views"].get(self.range_key())?).filter(valid_kept)?;
         let now = self.now();
-        let Some(at) = finite(candidate["facts"].get("asOf")) else {
+        let at = finite(candidate["facts"].get("asOf"))?;
+        if now - at > SAVED_MAX_AGE_MS || at - now > 60_000.0 {
+            return None;
+        }
+        Some((
+            restored_answer(&candidate, &kept["dashboard"]),
+            kept["dashboard"].take(),
+        ))
+    }
+
+    fn restore(&self) -> bool {
+        if self.0.st.borrow().answer.is_some() {
+            return false;
+        }
+        let Some((mut answer, dashboard)) = self.kept_answer(|entry| Some(entry.clone())) else {
             return false;
         };
-        if now - at > SAVED_MAX_AGE_MS || at - now > 60_000.0 {
-            return false;
+        if let Some(answer) = answer.as_object_mut() {
+            answer.remove(SCENE_COPY);
         }
         let mut s = self.0.st.borrow_mut();
-        s.answer = Some(restored_answer(candidate, &kept["dashboard"]));
+        s.answer = Some(answer);
         s.restored = true;
         if s.dashboard.is_none()
-            && kept["dashboard"]["schemaVersion"].as_u64() == Some(1)
-            && kept["dashboard"]["accounts"].is_array()
+            && dashboard["schemaVersion"].as_u64() == Some(1)
+            && dashboard["accounts"].is_array()
         {
-            s.dashboard = Some(analytics_dashboard(kept["dashboard"].clone()));
+            s.dashboard = Some(analytics_dashboard(dashboard));
         }
         true
+    }
+
+    fn restore_scene(&self) {
+        {
+            let s = self.0.st.borrow();
+            if s.scene != Scene::Waiting || s.answer.as_ref().is_none_or(draws_scene) {
+                return;
+            }
+        }
+        let Some((answer, _)) = self.kept_answer(scene_copy).filter(|(a, _)| draws_scene(a)) else {
+            return;
+        };
+        {
+            let mut s = self.0.st.borrow_mut();
+            let restored = std::mem::replace(&mut s.restored, true);
+            s.set_aside = s.answer.replace(answer).map(|held| (held, restored));
+        }
+        self.render_head();
+    }
+
+    fn push_scene(&self, scene: Scene) {
+        self.clear("scene");
+        self.0.st.borrow_mut().scene = scene;
+        self.push("analytics-scene", (scene == Scene::Drawing).to_string());
+    }
+
+    fn scene_answered(&self) {
+        if self.0.st.borrow().scene == Scene::Waiting {
+            self.push_scene(Scene::Drawing);
+        }
+    }
+
+    fn draw_what_is_kept(&self) {
+        self.restore_scene();
+        self.render("static");
+        self.scene_answered();
+    }
+
+    pub fn scene(&self, open: bool) {
+        let (scene, draws, restored) = {
+            let s = self.0.st.borrow();
+            if s.stopped {
+                return;
+            }
+            (
+                s.scene,
+                s.answer.as_ref().is_none_or(draws_scene),
+                s.restored,
+            )
+        };
+        if open == (scene != Scene::Closed) {
+            return;
+        }
+        if !open {
+            self.push_scene(Scene::Closed);
+            self.put_back();
+            return;
+        }
+        if draws {
+            self.push_scene(Scene::Drawing);
+            return;
+        }
+        self.push_scene(Scene::Waiting);
+        if restored {
+            self.draw_what_is_kept();
+        } else {
+            self.arm("scene", SCENE_WAIT_MS, |me| me.draw_what_is_kept());
+        }
+        let me = self.clone();
+        self.spawn(async move { me.read_scene().await });
+    }
+
+    fn put_back(&self) {
+        let put_back = {
+            let mut s = self.0.st.borrow_mut();
+            let held = s.set_aside.take();
+            let put_back = held.is_some();
+            if let Some((answer, restored)) = held {
+                s.answer = Some(answer);
+                s.restored = restored;
+            }
+            put_back
+        };
+        if put_back {
+            self.render_head();
+            self.render("static");
+        }
+    }
+
+    async fn read_scene(&self) {
+        let unread = {
+            let s = self.0.st.borrow();
+            s.restored || s.dashboard.is_none()
+        };
+        if unread {
+            self.read_side(false, false).await;
+        }
+        loop {
+            let (page, composed_key) = {
+                let s = self.0.st.borrow();
+                (
+                    s.page.clone(),
+                    composition_key(s.dashboard.as_ref(), &self.host().display_zone()),
+                )
+            };
+            let result = self.read_view(false, true).await;
+            let moved = {
+                let s = self.0.st.borrow();
+                let current = !s.restored && s.answer.as_ref().is_some_and(draws_scene);
+                if s.scene == Scene::Closed || current || s.stopped || s.ended {
+                    return;
+                }
+                s.page != page
+            };
+            if moved {
+                continue;
+            }
+            match result {
+                Ok(answer) if valid_answer(&answer) => {
+                    self.adopt(answer, composed_key, page.sizes.json(), "static");
+                    self.scene_answered();
+                    if !self.timer("save") {
+                        self.arm("save", SAVE_EVERY_MS, |me| me.save(true));
+                    }
+                }
+                _ => self.draw_what_is_kept(),
+            }
+            return;
+        }
+    }
+
+    fn adopt(&self, answer: Value, composed_key: String, sizes: Value, mode: &str) {
+        let zone = self.host().display_zone();
+        let drops_scene =
+            !draws_scene(&answer) && self.0.st.borrow().answer.as_ref().is_some_and(draws_scene);
+        if drops_scene && self.timer("save") {
+            self.save(true);
+        }
+        {
+            let mut s = self.0.st.borrow_mut();
+            s.answer = Some(answer);
+            s.restored = false;
+            s.set_aside = None;
+            s.dashboard_dirty = composition_key(s.dashboard.as_ref(), &zone) != composed_key;
+            s.answer_composition_key = Some(composed_key);
+            s.composed_sizes = Some(sizes);
+            s.read_error = None;
+        }
+        self.render_head();
+        self.render(mode);
     }
 
     fn save(&self, force: bool) {
@@ -565,31 +762,38 @@ impl Analytics {
         else {
             return;
         };
-        let mut views = Map::new();
-        if let Some(kept) = self
+        let kept = self
             .host()
             .load(ANALYTICS_SAVED_KEY)
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-            && kept["v"].as_u64() == Some(2)
-            && kept["platform"].as_str() == Some(self.0.platform.as_str())
-            && let Some(old) = kept["views"].as_object()
-            && let Some((key, value)) = old
-                .iter()
-                .find(|(key, value)| **key != preset && valid_kept(value))
+            .filter(|kept| {
+                kept["v"].as_u64() == Some(2)
+                    && kept["platform"].as_str() == Some(self.0.platform.as_str())
+            })
+            .unwrap_or_default();
+        let mut current = answer;
+        if !draws_scene(&current)
+            && let Some(copy) = scene_copy(&kept["views"][&preset])
         {
-            views.insert(key.clone(), restored_answer(value, &kept["dashboard"]));
+            current[SCENE_COPY] = copy;
         }
-        views.insert(preset.clone(), answer);
-        let mut out = Map::new();
-        out.insert("v".into(), json!(2));
-        out.insert("platform".into(), json!(self.0.platform));
-        out.insert("views".into(), Value::Object(views));
-        if let Some(d) = dashboard {
-            out.insert("dashboard".into(), d);
-        }
-        let mut record = Value::Object(out);
-        let keep = |data: &Value| {
-            let json = data.to_string();
+        let older = kept["views"].as_object().and_then(|views| {
+            let (key, value) = views
+                .iter()
+                .find(|(key, value)| **key != preset && valid_kept(value))?;
+            Some((key.clone(), restored_answer(value, &kept["dashboard"])))
+        });
+        let keep = |current: &Value, older: Option<&(String, Value)>| {
+            let mut views = Map::new();
+            if let Some((key, value)) = older {
+                views.insert(key.clone(), value.clone());
+            }
+            views.insert(preset.clone(), current.clone());
+            let mut record = json!({"v": 2, "platform": self.0.platform, "views": views});
+            if let Some(d) = &dashboard {
+                record["dashboard"] = d.clone();
+            }
+            let json = record.to_string();
             if json.encode_utf16().count() <= SAVED_MAX_CHARS
                 && self.host().keep(ANALYTICS_SAVED_KEY, &json)
             {
@@ -598,43 +802,25 @@ impl Analytics {
             }
             false
         };
-        if keep(&record) {
+        if keep(&current, older.as_ref()) {
             return;
         }
-        let Some(views) = record["views"].as_object_mut() else {
-            return;
-        };
-        let older = views.keys().find(|k| **k != preset).cloned();
-        if let Some(other) = older.as_deref()
-            && views
-                .get_mut(other)
-                .and_then(|entry| entry["view"].as_object_mut())
-                .and_then(|view| view.remove("spatial"))
-                .is_some()
-            && keep(&record)
-        {
-            return;
-        }
-        let current = record["views"][&preset]["view"]
-            .as_object_mut()
-            .and_then(|view| view.remove("spatial"));
-        if current.is_some() && keep(&record) {
-            return;
-        }
-        if let Some(other) = older {
-            record["views"].as_object_mut().unwrap().remove(&other);
-            if let Some(block) = current {
-                record["views"][&preset]["view"]["spatial"] = block;
-                if keep(&record) {
-                    return;
-                }
-                record["views"][&preset]["view"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("spatial");
-            }
-            keep(&record);
-        }
+        let plain = without_scene(&current);
+        let older_plain = older
+            .as_ref()
+            .map(|(key, value)| (key.clone(), without_scene(value)));
+        let mut attempts = vec![
+            (&current, older.as_ref()),
+            (&current, older_plain.as_ref()),
+            (&plain, older_plain.as_ref()),
+            (&current, None),
+            (&plain, None),
+        ];
+        attempts.dedup();
+        attempts
+            .into_iter()
+            .skip(1)
+            .any(|(current, older)| keep(current, older));
     }
 
     fn render(&self, mode: &str) {
@@ -745,7 +931,7 @@ impl Analytics {
         });
     }
 
-    async fn read_view(&self, force: bool) -> Result<Value, Box<Fail>> {
+    async fn read_view(&self, force: bool, scene: bool) -> Result<Value, Box<Fail>> {
         let now = self.now();
         let (page, dashboard) = {
             let s = self.0.st.borrow();
@@ -782,6 +968,7 @@ impl Analytics {
             .read(
                 &format!("/api/views/analytics?{query}"),
                 Some(context.to_string()),
+                scene,
             )
             .await?;
         if r.as_object().is_some_and(|o| o.contains_key("head")) {
@@ -789,6 +976,10 @@ impl Analytics {
         } else {
             Err(Box::new(Fail::other("Unsupported analytics response.")))
         }
+    }
+
+    fn scene_open(&self) -> bool {
+        self.0.st.borrow().scene != Scene::Closed
     }
 
     fn spawn_refresh(&self, force: bool, mode: &'static str, opts: Opts) {
@@ -814,7 +1005,14 @@ impl Analytics {
                     .is_some_and(|a| a["facts"]["key"].as_str() != Some(range));
         }
         self.render_fresh();
-        let result = self.read_view(force).await;
+        let asked = self.scene_open();
+        let mut result = self.read_view(force, asked).await;
+        if !asked && self.scene_open() && self.generation() == turn && result.is_ok() {
+            let again = self.read_view(false, true).await;
+            if again.as_ref().is_ok_and(valid_answer) {
+                result = again;
+            }
+        }
         let mut s = self.0.st.borrow_mut();
         if s.generation == turn {
             s.fetching = false;
@@ -879,19 +1077,9 @@ impl Analytics {
         let zone = self.host().display_zone();
         match result {
             Ok(r) if valid_answer(&r) => {
-                {
-                    let mut s = self.0.st.borrow_mut();
-                    s.answer = Some(r);
-                    s.restored = false;
-                    s.dashboard_dirty =
-                        composition_key(s.dashboard.as_ref(), &zone) != composed_key;
-                    s.answer_composition_key = Some(composed_key);
-                    s.composed_sizes = Some(sizes_at_read);
-                    s.read_error = None;
-                }
-                self.render_head();
-                self.render(mode);
+                self.adopt(r, composed_key, sizes_at_read, mode);
                 self.save(false);
+                self.scene_answered();
                 self.0.st.borrow_mut().poll_fails = 0;
                 self.loading(false, "");
                 return;
@@ -910,7 +1098,7 @@ impl Analytics {
                 s.dashboard_dirty = true;
             }
         }
-        self.render("static");
+        self.draw_what_is_kept();
         let code = error.payload["code"].as_str().unwrap_or("");
         let after = error.retry_after.clone().unwrap_or_default();
         let retry = error.status == 503

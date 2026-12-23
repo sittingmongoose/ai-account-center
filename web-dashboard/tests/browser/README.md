@@ -124,8 +124,9 @@ launcher and the default Home fixtures.
 The kit seeds an unavailable Cursor account in its isolated home and opens Details through the public Rust route.
 
 **Analytics served by Rust.** The page reads `POST /api/views/analytics` with a JSON body; the kit's Rust
-service answers that route for made-up data through its private fixture read, `t.app.rustAnalytics(payload, context)`
-(the same process that serves Home; `t.app.rustAnalyticsStats()` counts it). Without the binary those checks cannot compose a view; the page falls back to the server's own
+service answers that route for made-up data through its private fixture read, `t.app.rustAnalytics(payload, context, scene)`
+(the same process that serves Home; `t.app.rustAnalyticsStats()` counts it). `scene` says whether the request asked for
+the scenes' numbers (`analyticsSceneAsked(headers)`). Without the binary those checks cannot compose a view; the page falls back to the server's own
 (empty) answer.
 The large-account check forwards the request to the real public Rust route with a header limit matching the observed public failure.
 
