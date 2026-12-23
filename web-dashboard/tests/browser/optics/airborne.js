@@ -191,14 +191,14 @@ export function airView(kind,device,scale=1) {
     },
     besideTheLand(names,close,clocks) {
       const nodes=named(names),width=gl.drawingBufferWidth,height=gl.drawingBufferHeight,lip=1.2;
-      const {material}=scene.getObjectByName('Glass shoreline');
+      const edge=scene.getObjectByName('Glass shoreline');
       let open=0,shown=0;
       settle(clocks[0],close);
       for (const clock of clocks) {
         render(clock,close);
         const before=drawn(nodes,clock,close,({rear})=>rear>=1),behind=drawn(nodes,clock,close,({rear})=>rear<1);
         const seen=[false,true].map(depthWrite=>{
-          material.depthWrite=depthWrite;
+          edge.traverse(({material})=>{ material.depthWrite=depthWrite; });
           return {whole:pixels(clock,close),bare:without(nodes,()=>pixels(clock,close))};
         });
         for (let row=Math.ceil(height/2);row<height;row++) for (let column=0;column<width;column++) {
