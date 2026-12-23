@@ -53,7 +53,7 @@ persistence and per-host cancel through an SSH recorder that opens no sockets.
 
 ```sh
 cargo test --locked --offline -p aac-http --lib app_updates -j 2
-cargo test --locked --offline -p aac-http --test app_updates -j 2
+cargo test --locked --offline -p aac-http --test it app_updates:: -j 2
 python3 -B tests/unit/app-updates/app_update_agent_worker_test.py
 ```
 

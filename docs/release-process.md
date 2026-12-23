@@ -115,7 +115,7 @@ pin and an older pinned Windows agent through the real transport client.
 
 ```sh
 cargo test --locked -p aac-xtask --test build_parity
-cargo test --locked -j2 -p aac-http --test app_updates fixture_transport_and_service_api
+cargo test --locked -j2 -p aac-http --test it app_updates::fixture_transport_and_service_api
 ```
 
 Keep the admission guard in place for every installer request.

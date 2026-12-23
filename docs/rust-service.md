@@ -976,10 +976,10 @@ Lane H fixture tests use synthetic installers and closed recorders in Rust (both
 targets compile only on Unix, `#![cfg(unix)]`, and the Linux-hosted dashboard
 transport/app-update tests in both targets are marked
 `#[cfg_attr(not(target_os = "linux"), ignore = ...)]`):
-`cargo test --locked -p aac-http --test app_updates` exercises the public
+`cargo test --locked -p aac-http --test it app_updates::` exercises the public
 app-updates owner over the L5 transport with a synthetic SSH recorder
 (`fixture_transport_and_service_api`, ignored outside Linux), and
-`cargo test --locked -p aac-http --test native_public_collection` contains three
+`cargo test --locked -p aac-http --test it native_public_collection::` contains three
 Linux-only `public_transport_fixture` tests (ignored outside Linux) plus four
 Unix-wide tests: `the_public_boot_serves_accounts_recheck_and_app_jobs_without_the_worker`
 runs with `AAC_AGENT_TRANSPORT=off` and exercises Accounts, Re-check, lifecycle
