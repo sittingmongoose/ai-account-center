@@ -48,7 +48,9 @@ fn parse_card(line: &str) -> Option<GraphicsCard> {
 }
 
 fn reported(field: &str) -> Option<&str> {
-    (!field.starts_with('[')).then_some(field)
+    let unknown =
+        field.starts_with('[') || field.eq_ignore_ascii_case("N/A") || field.eq_ignore_ascii_case("Not Supported");
+    (!unknown).then_some(field)
 }
 
 fn whole(field: &str) -> Option<i64> {

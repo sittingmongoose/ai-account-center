@@ -3563,6 +3563,112 @@ mod tests {
     }
 
     #[test]
+    fn a_withdrawn_cards_long_reason_is_kept_by_the_reader_and_stays_out_of_the_status_json() {
+        const NOW: i64 = 1_700_000_000_000;
+        let writer = "vm.lead";
+        let reason = format!("Jared via Grok: {}", "words ".repeat(664));
+        let card_bytes = |local: &str, state: &str, reason: Option<&str>| {
+            let mut doc = json!({
+                "schema": "agent-reports/card@1",
+                "id": format!("vm.lead--{local}"),
+                "writer": writer,
+                "seq": 2,
+                "writtenAt": "2023-11-14T22:13:20Z",
+                "askedAt": "2023-11-14T22:13:20Z",
+                "title": "Answer the question",
+                "kind": "action",
+                "state": state,
+            });
+            if let Some(reason) = reason {
+                doc["reason"] = json!(reason);
+            }
+            serde_json::to_vec(&doc).expect("card fixture")
+        };
+        let open_id = "vm.lead--open";
+        let closed_id = "vm.lead--closed";
+        let (open_doc, open_sha) = aac_status::share::report::parse_report_file(
+            "card",
+            &card_bytes("open", "open", None),
+            writer,
+            open_id,
+        )
+        .expect("an open card");
+        let (closed_doc, closed_sha) = aac_status::share::report::parse_report_file(
+            "card",
+            &card_bytes("closed", "withdrawn", Some(&reason)),
+            writer,
+            closed_id,
+        )
+        .expect("a withdrawn card with a 4000-unit reason");
+        assert_eq!(closed_doc["reason"], reason);
+        let wire = json!({
+            "state": "ok", "scannedAt": NOW, "complete": true, "problems": [],
+            "threads": [], "tasks": [],
+            "cards": [
+                {
+                    "file": format!("writers/{writer}/cards/{closed_id}.json"),
+                    "writer": writer,
+                    "doc": closed_doc,
+                    "sha256": closed_sha,
+                    "firstSeenAt": NOW - 1_000,
+                    "writtenAtMs": NOW - 1_000,
+                    "problem": null,
+                },
+                {
+                    "file": format!("writers/{writer}/cards/{open_id}.json"),
+                    "writer": writer,
+                    "doc": open_doc,
+                    "sha256": open_sha,
+                    "firstSeenAt": NOW - 1_000,
+                    "writtenAtMs": NOW - 1_000,
+                    "problem": null,
+                },
+            ],
+        });
+        let answers = json!([]);
+        let history_problem = V::Null;
+        let zone = ZoneFacts {
+            from: NOW - 2 * 86_400_000,
+            to: NOW + 86_400_000,
+            offsets: vec![[NOW - 2 * 86_400_000, 0]],
+        }
+        .zone()
+        .expect("the fixture zone proves");
+        let (clock, day) = zone.words(NOW).expect("clock and day");
+        let facts = FactsSource::OwnedZone(zone);
+        let ctx = FactsCtx::new(&facts, NOW, clock, day, [None, None]).expect("facts");
+        let i = Inputs {
+            reports: ReportsInput::Wire(&wire),
+            registry: RegistryInput::Wire(&NULL),
+            scan_stamps: [None, None],
+            parts: Parts {
+                entries: vec![
+                    ("answers", &answers),
+                    ("answerHistoryProblem", &history_problem),
+                ],
+            },
+            ctx,
+            now: NOW,
+            owner_cards: OnceCell::new(),
+            trace: RefCell::new(TraceRecorder::recording()),
+        };
+        let cards = cards_compose(&i).expect("cards compose");
+        assert_eq!(cards["open"].as_array().map(Vec::len), Some(1));
+        assert_eq!(cards["open"][0]["id"], open_id);
+        assert!(
+            cards["answered"]
+                .as_array()
+                .is_none_or(|rows| rows.is_empty()),
+            "{cards}"
+        );
+        let text = serde_json::to_string(&cards).expect("cards serialize");
+        assert!(
+            !text.contains(&reason),
+            "the withdrawn reason reached the Status JSON"
+        );
+    }
+
+    #[test]
     fn an_unavailable_window_shows_no_freshness_beside_a_fresh_sibling() {
         const NOW: i64 = 1_700_000_000_000;
         let sample = json!({

@@ -27,8 +27,8 @@ folder, as the dashboard's owner set it, and `aac-usage rules` includes them.
 - `claude-signins.json`, `claude-signins.md`: when each Claude Code sign-in on each computer ends,
   how its automatic renewal went and anything only a person can do (a CAPTCHA), written by the
   server's Rust renewal job after each run. `staleAfterSeconds` old means the job stopped.
-- `machines.json`, `machines.md`: CPU busy %, cores, load, free and total memory and the main
-  disk on every computer, read about every minute whether or not anyone has the dashboard open.
+- `machines.json`, `machines.md`: CPU busy %, cores, load, free and total memory, the main
+  disk and graphics cards on every computer, read about every minute whether or not anyone has the dashboard open.
   Each machine, and each of its CPU, memory and disk readings, has `readAt` and `stale` (read
   more than `staleAfterSeconds` ago); a reading kept from an earlier pass after a failed read
   keeps its own older `readAt`, and the read problem is listed. A stale number is old, not
@@ -92,7 +92,7 @@ aac-usage --account gmail        accounts whose label, email or profile contains
 aac-usage --json                 usage.json after the same filters
 aac-usage history --provider claude --hours 6
 aac-usage signins [--account me]  when each Claude Code sign-in ends and how its renewal went
-aac-usage machines [--machine mac]  CPU, memory and disk on every computer, read every minute
+aac-usage machines [--machine mac]  CPU, memory, disk and graphics cards on every computer, read every minute
 aac-usage rules | install-rules  the agent rules block, or write it into this computer's rules files (files managed by an agent core are left as they are)
 ```
 
