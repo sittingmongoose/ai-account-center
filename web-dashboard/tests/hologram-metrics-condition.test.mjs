@@ -88,3 +88,21 @@ test('KitSource/AccountCenterApp.swift keeps writing the existing metrics keys u
     'guard JSONSerialization.isValidJSONObject(row) else { return }'
   ]);
 });
+
+test('KitSource/AccountCenterApp.swift measures a tour with the controls at rest as in use and keeps the texts a viewer has to read', () => {
+  const install = body(source, '    private func installImmersion() {');
+  assert.equal(lines(install)[1], 'guard studio, !measuring else { return }');
+  const quiet = source.slice(source.indexOf('    private var allowsQuiet: Bool {'), source.indexOf('    private func installImmersion() {'));
+  assert.equal(count(quiet, '!instructsTheViewer'), 1);
+  assert.equal(count(source, 'private var instructsTheViewer: Bool { tourFinished || (!suite.isEmpty && checking && !endurance) }'), 1);
+  assert.equal(count(source, 'private var tourFinished = false { didSet { scheduleControls() } }'), 1);
+  const tour = body(source, '    func start() {');
+  ordered(tour, [
+    'select(next)',
+    'guard presentCount > 0, !Task.isCancelled else { fail("Presentation timeout"); return }\n                scheduleControls()\n',
+    'let first = CACurrentMediaTime()',
+    'titleView.accessibilityIdentifier = "done"',
+    'tourFinished = true'
+  ]);
+  ordered(body(source, '    func log(_ fields: Message) {'), ['row["controlsFaded"] = controlsFaded']);
+});

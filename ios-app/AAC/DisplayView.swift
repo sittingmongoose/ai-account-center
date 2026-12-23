@@ -235,14 +235,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private func open() {
         let engine = DisplayEngine()
         self.engine = engine
-        let layer = CAMetalLayer()
-        layer.device = device
-        layer.pixelFormat = .rgba16Float
-        layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
-        // https://developer.apple.com/documentation/quartzcore/calayer/isopaque requires opaque content over the whole bounds
-        layer.isOpaque = true
-        layer.maximumDrawableCount = 3
-        layer.framebufferOnly = true
+        let layer = DisplaySurface.composedByTheSystem(on: device)
         self.layer.addSublayer(layer)
         surface = layer
         setNeedsLayout()
