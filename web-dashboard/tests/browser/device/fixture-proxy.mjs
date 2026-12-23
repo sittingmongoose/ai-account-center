@@ -251,7 +251,7 @@ const server = http.createServer((req, res) => {
 				if (pathname === '/api/views/details') {
 					const view = await rustHome.details({ ...input, id: url.searchParams.get('id') ?? '' });
 					res.writeHead(view ? 200 : 404, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-					res.end(JSON.stringify(view ?? { error: 'No account view is available.' }));
+					res.end(JSON.stringify(view ?? { error: 'No account view is available.', reason: rustHome.stats.detailsDecline }));
 					return;
 				}
 				const reply = await rustHome.reply(input);

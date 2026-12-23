@@ -180,7 +180,7 @@ export default (ctx) => {
 					};
 					if (gone()) return;
 					const view = await builder.details(input);
-					await serve(route, view ? { json: view } : { status: 404, json: { error: 'No account view is available.' } });
+					await serve(route, view ? { json: view } : { status: 404, json: { error: 'No account view is available.', reason: builder.stats.detailsDecline } });
 				});
 				}
 				const offered = apiPath === '/api/accounts/dashboard' ? builder.offered(json) : json;
