@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { writeLayerDepth } from './layered-depth.js';
 import { scenery } from './scenery.js';
+import { stormLight } from './farm-clock.js';
 import { farmGround, tractorPose, turnout } from './farm-ground.js';
 import { shelterbelts } from './farm-horizon.js';
 import { farmGrain, farmShade, fieldDepth, fieldLight, fieldNoise, fieldPerspective } from './farm-light.js';
@@ -12,24 +13,12 @@ import { inFunnelScour } from './squall-field.js';
 
 const med = '#define M mediump\nM float m(float x){return x;}\nM vec3 m3(vec3 x){return x;}\n';
 
-const strike={lead:'2.1',every:'17.9',flash:['14.','6.'],echo:['.4','11.','6.29']};
-
-export function stormFlash(seconds) {
-  const age=THREE.MathUtils.euclideanModulo(seconds+Number(strike.lead),Number(strike.every));
-  const [fall,peak]=strike.flash.map(Number),[share,fade,second]=strike.echo.map(Number);
-  return Math.exp(-fall*Math.abs(age-peak))+share*Math.exp(-fade*Math.abs(age-second));
-}
-
-const wind = prairieWind+fieldLight+harvestShade+`
+const wind = prairieWind+fieldLight+harvestShade+stormLight+`
   uniform float span,towerHeight,evenShade;
   float bridleway(vec2 p) {
     if (any(bvec3(p.y<=7.,p.y>=102.,abs(p.x-17.6+.391*(p.y-8.))>9.8))) return 0.;
     float bend=17.6+6.8*cos((p.y-9.)*.094)-.391*(p.y-8.)+1.14*sin(.238*p.y), rut=abs(p.x-bend);
     return (.54*(1.-smoothstep(.09,.52,abs(rut-.93)))+.46*(1.-smoothstep(.69,1.84,rut)))*smoothstep(7.,14.,p.y)*(1.-smoothstep(73.,102.,p.y));
-  }
-  float stormLight(float t){
-    float flash=mod(t+${strike.lead},${strike.every});
-    return exp(-${strike.flash[0]}*abs(flash-${strike.flash[1]}))+${strike.echo[0]}*exp(-${strike.echo[1]}*abs(flash-${strike.echo[2]}));
   }
   float shadow(vec2 p,float height){
     vec2 d=p-vec2(-3.,-2.), sun=vec2(.878,.479);

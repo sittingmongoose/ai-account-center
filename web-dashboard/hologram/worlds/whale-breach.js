@@ -174,7 +174,8 @@ export function whaleBreach(kit,light) {
   const spot=new THREE.Vector3(),inverse=new THREE.Matrix4(),size=new THREE.Vector3(),turned=new THREE.Quaternion(),upward=new THREE.Vector3(0,1,0),nose=new THREE.Vector3(),day=new THREE.Vector3();
   const night=[[1.1,.76,.44],[.24,.34,.5],[.05,.25,.26]],noon=[[1.92,1.74,1.45],[.5,.6,.74],[.15,.28,.32]],dusk=[2.2,1.06,.5];
   const height=u=>u+.88*sin(2*PI*u)/(2*PI),pace=part=>height(flown(part));
-  const bodies=[[[-.9,0,0,.24],[0,0,0,.34],[.9,0,0,.24]],[[.3,0,-.7,.16],[.3,0,.7,.16]]],flown=part=>min(1,part*whole/flight),tilt=new THREE.Euler(),attitude=new THREE.Quaternion(),about=new THREE.Quaternion(0,1,0,0);
+  const torso=[[-.9,0,0,.24],[0,0,0,.34],[.9,0,0,.24]],flippers=[[.3,0,-.7,.16],[.3,0,.7,.16]],flukes=[[-1.15,.1,-.28,.06],[-1.15,.1,.28,.06]];
+  const bodies=[torso,flippers,flukes],flown=part=>min(1,part*whole/flight),tilt=new THREE.Euler(),attitude=new THREE.Quaternion(),about=new THREE.Quaternion(0,1,0,0);
   function pose(part,course) {
     const u=flown(part),tip=smoothstep(u,.24,.86);
     attitude.setFromEuler(tilt.set(degToRad(15-170*smoothstep(u,.04,.76)),degToRad(lerp(42,10,tip)),degToRad(74-78*tip),'YZX'));
@@ -186,7 +187,7 @@ export function whaleBreach(kit,light) {
     return smoothstep(turned,landed-handover,landed+handover)*(1-smoothstep(turned,cleared-handover,cleared+handover));
   }
   const path=leapingPath(kit,courses,{span:whole,size:scale,gap,bodies,pace,pose,sink:.3,early:.1,preferred:()=>portside()>.5 ? port : starboard,low:[.04,.88]});
-  const reach=max(...bodies.flat().map(([x,,z,radius])=>hypot(x,z)+radius))*scale+gap,[rising,landing]=[.14,.74].map(pace);
+  const reach=max(...torso.map(([x,,,radius])=>abs(x)+radius))*scale+gap,[rising,landing]=[.14,.74].map(pace);
   const up=new THREE.Vector3(),down=new THREE.Vector3(),places=courses.map(()=>({x:0,z:0,radius:0,share:0}));
   kit.phase.leaping=glass=>{
     const aside=portside();

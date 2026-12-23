@@ -5,7 +5,8 @@ import { groundHeight } from './farm-relief.js';
 import { shineOnFrame } from './frame-flight.js';
 import { granary } from './granary.js';
 import { stormTractor } from './storm-tractor.js';
-import { stormFlash, wheat } from './wheat.js';
+import { stormFlash } from './farm-clock.js';
+import { wheat } from './wheat.js';
 
 export function prairie(kit) {
   const span = Math.max(0,kit.exhibit.items.length-1)*5.2;

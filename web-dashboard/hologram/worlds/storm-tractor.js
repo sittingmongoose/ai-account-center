@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { assemble, craft, loft, unlit } from './craft.js';
 import { layers } from './crossing.js';
+import { stormFlash } from './farm-clock.js';
 import { farmMesh, glass, metal, plank, tire } from './farm-mesh.js';
 import { tractorPose } from './farm-ground.js';
 import { farmBench, groundHeight } from './farm-relief.js';
@@ -9,7 +10,6 @@ import { glassAcross, glassUp, seenAt, sincePicture, timedPath, visitor } from '
 import { catwalkLamp } from './granary.js';
 import { scenery } from './scenery.js';
 import { funnelAxisAt, funnelFadeAt, funnelPath, funnelWidthAt } from './squall-field.js';
-import { stormFlash } from './wheat.js';
 
 const {PI,atan2,cos,exp,floor,hypot,log,max,min,sin,sqrt}=Math;
 const {degToRad,lerp,radToDeg,smoothstep}=THREE.MathUtils;
@@ -255,7 +255,7 @@ export function stormTractor(kit) {
     farm=kit.root.getObjectByName('Wind damage');
     whole=farm.geometry;
     yard=emptied(whole);
-    kit.release?.(()=>yard.dispose());
+    kit.release?.(()=>{ whole.dispose(); yard.dispose(); });
     shade=groundShade();
     kit.root.add(shade.mesh);
     machine=craft('Tractor in the storm',scenery('prairie/tractor',solid),light,{clear:true,depthWrite:true,inSmoke:true});

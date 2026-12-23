@@ -5,6 +5,7 @@ import {
   crankStart as CRANK0, crankRatio, crank as crankAt, pumpAngle, drive, steering,
 } from './farm-wind.js';
 import { pumpBench, pumpGround } from './farm-relief.js';
+import { stormLight } from './farm-clock.js';
 import { fieldLight } from './farm-light.js';
 import { layers } from './crossing.js';
 
@@ -381,7 +382,7 @@ void main() {
 }
 `;
 
-const solidFS = `
+const solidFS = stormLight+`
 #define M mediump
 uniform float seconds;
 varying vec3 vN, vP, vRest, vView;
@@ -411,8 +412,7 @@ void main() {
   else base *= 0.78 + 0.22 * smoothstep(0., 1.2, vP.y);
   const vec3 S = vec3(-0.787766, 0.512522, -0.341681);
   float sunb = sunbreak(vP.xz, seconds);
-  float flash = mod(seconds + 2.1, 17.9);
-  float bolt = exp(-14. * abs(flash - 6.)) + 0.4 * exp(-11. * abs(flash - 6.29));
+  float bolt = stormLight(seconds);
   vec3 boltDir = normalize(vec3(0.35, 0.75, -0.55));
   vec3 L = vec3(0.38, 0.46, 0.6) * (0.85 + 0.5 * N.y) + vec3(2.55, 1.55, 0.72) * max(dot(N, S), 0.) * sunb
     + vec3(0.16, 0.09, 0.03) * max(-N.y, 0.) + bolt * vec3(0.5, 0.65, 1.05) * (0.3 + 0.7 * clamp(dot(N, boltDir), 0., 1.));
@@ -444,12 +444,11 @@ void main() {
 }
 `;
 
-const shadowFS = `
+const shadowFS = stormLight+`
 uniform float seconds;
 varying float vEdge, vH, vRise;
 void main() {
-  float flash = mod(seconds + 2.1, 17.9);
-  float bolt = exp(-14. * abs(flash - 6.)) + 0.4 * exp(-11. * abs(flash - 6.29));
+  float bolt = stormLight(seconds);
   float edge = clamp(vEdge, -1., 1.);
     float a = 0.5 * (1. - 0.38 * edge * edge) * exp(-max(0., vH) * 0.028) * (1. - 0.3 * bolt);
   gl_FragColor = vec4(vec3(0.1, 0.065, 0.045), clamp(a*vRise,0.,a));
