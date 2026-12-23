@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { createWorld } from '../hologram/stage.js';
 import { defaults } from '../hologram/projection.js';
 import { scenePacket } from '../../ios-app/Renderer/packet.js';
+import { programFor } from '../../ios-app/Renderer/programs.js';
 import { gunzipSync } from 'node:zlib';
 import { readFileSync } from 'node:fs';
 import { exhibit } from './browser/optics/samples.js';
@@ -137,7 +138,7 @@ test('proven closed solids enable FrontSide culling with WebGL and Metal packet 
   assert.ok(hand.matrixWorld.determinant() > 0);
   const handPacket = packetMeshDraws([hand], dial.passes[0].camera);
   assert.equal(handPacket.length, 1);
-  assert.equal(handPacket[0].key, 'p31ae176447a8ab72');
+  assert.equal(handPacket[0].key, programFor(hand).key);
   assert.equal(handPacket[0].cull, 1);
   assert.equal(handPacket[0].flipped, 0);
 
@@ -164,8 +165,9 @@ test('proven closed solids enable FrontSide culling with WebGL and Metal packet 
     }
   }
   const chaletPacket = packetMeshDraws(solids, alpine.passes[0].camera);
-  assert.equal(chaletPacket.length, 2);
-  assert.ok(chaletPacket.every(d => d.key === 'p291123fb75cbeb21' && d.cull === 1 && d.flipped === 0));
+  assert.deepEqual(solids.map(mesh => programFor(mesh).defines), [{ SNOW: 1 }, { SNOW: 1 }]);
+  assert.deepEqual(chaletPacket.map(({ key, cull, flipped }) => ({ key, cull, flipped })),
+    solids.map(mesh => ({ key: programFor(mesh).key, cull: 1, flipped: 0 })));
 });
 
 test('negative transform handedness flips Metal winding flag while keeping FrontSide cull', t => {
