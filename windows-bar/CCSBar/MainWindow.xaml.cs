@@ -613,7 +613,7 @@ public partial class MainWindow : Window
 
 
     internal static QuotaWindow[] UsageWindows(DashboardAccount account) => Formatting.VisibleWindows(account)
-        .Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance")
+        .Where(window => !Formatting.IsMoney(window) && window.Key != "session_reset_allowance")
         .Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window) && !window.Key.StartsWith("addon-", StringComparison.Ordinal))
         .ToArray();
 
@@ -635,10 +635,9 @@ public partial class MainWindow : Window
         }
         if (provider == "codex")
             return new() { new("5h", "5-hour", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "five_hour")), new("week", "Weekly", a => Formatting.CodexPrimaryWindows(a).FirstOrDefault(w => w.Key == "seven_day")) };
-        var rated = accounts.Where(account => account.Status != "no_quota").ToArray();
+        var rated = accounts.Where(account => account.Status is not ("no_quota" or "needs_sign_in")).ToArray();
         if (rated.Length == 0) return new();
-        var meters = rated.SelectMany(Meters).ToArray();
-        if (meters.Length == 0 && rated.Any(account => account.Status is "error" or "unavailable" && account.Windows.Count == 0))
+        if (!rated.SelectMany(Meters).Any() && rated.Any(account => account.Status is "error" or "unavailable"))
             return AgyQuotaKeys.Select(item => new Column(item.Key, item.Caption, account => AntigravityWindow(account, item.Key))).ToList();
         var legacy = rated.Where(account => !account.UsesAgyQuota).ToArray();
         var legacyColumns = AntigravityColumns(legacy, false, new HashSet<string>(StringComparer.Ordinal));
@@ -652,11 +651,9 @@ public partial class MainWindow : Window
         var marked = accounts.Where(account => account.UsesAgyQuota).SelectMany(Meters).ToArray();
         var legacy = accounts.Where(account => !account.UsesAgyQuota).SelectMany(Meters).ToArray();
         var keys = marked.Concat(legacy).Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
-        bool noCli = keys.Count == 0 && accounts.Any(account => account.Status != "needs_sign_in");
         bool hasLegacy = AntigravityKeys.Any(item => keys.Contains(item.Key));
-        bool failedWithoutMeters = keys.Count == 0 && accounts.Any(account => account.Status is "error" or "unavailable" && account.Windows.Count == 0);
-        var canonical = agy ? AgyQuotaKeys.Where(item => failedWithoutMeters || hasLegacy || keys.Contains(item.Key))
-            : AntigravityKeys.Where(_ => noCli || hasLegacy);
+        var canonical = agy ? AgyQuotaKeys.Where(item => hasLegacy || keys.Contains(item.Key))
+            : AntigravityKeys.Where(_ => keys.Count == 0 || hasLegacy);
         var columns = canonical
             .Select(item => new Column(item.Key, item.Caption, account => AntigravityWindow(account, item.Key))).ToList();
         var included = columns.Select(column => column.Key).ToHashSet(StringComparer.Ordinal);
@@ -804,9 +801,10 @@ public partial class MainWindow : Window
         identity.Children.Add(RowMeta(account, OpenText(account.Id)));
         identity.ToolTip = Ui.Tip(string.Join(" · ", new[] { account.Email ?? account.Label, Formatting.PlanLabel(account.Plan, account.Provider), account.ProvenanceLabel, account.SampledAt is null ? "" : "sampled " + Formatting.Relative(account.SampledAt ?? account.FetchedAt) }.Where(part => !string.IsNullOrEmpty(part))));
         Grid.SetColumn(identity, 2); grid.Children.Add(identity);
-        if (account.Status == "needs_sign_in" && !Meters(account).Any())
+        if (account.Status == "needs_sign_in" && (columns.Count == 0 || !Meters(account).Any()))
         {
             var quiet = Ui.Text(account.Message is { Length: > 0 } && account.Message.Length < 90 ? account.Message : "Sign-in required", 12, "Ink3", trim: true);
+            quiet.Uid = "sign-in:" + account.Id;
             quiet.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(quiet, Ui.MeterColumn(0)); Grid.SetColumnSpan(quiet, Math.Max(1, columns.Count) * 2 - 1); grid.Children.Add(quiet);
         }
@@ -867,11 +865,12 @@ public partial class MainWindow : Window
             };
         }
         if (provider == "antigravity" && account.Status == "no_quota") return null;
-        if (provider == "antigravity" && !account.UsesAgyQuota && !column.LegacyEligible) return null;
+        var answered = account.Status is "ok" or "cached";
+        if (provider == "antigravity" && answered && !account.UsesAgyQuota && !column.LegacyEligible) return null;
         var window = column.Pick(account);
         if (window is null)
         {
-            if (provider != "antigravity" || (account.UsesAgyQuota && account.Status is "ok" or "cached")) return null;
+            if (provider != "antigravity" || (account.UsesAgyQuota && answered)) return null;
             var label = AntigravityMissingLabel(account, column.Key);
             return MutedMeter(key, column.Key.StartsWith("cli-", StringComparison.Ordinal) ? AntigravityCliLabel : column.Caption, label);
         }
@@ -938,8 +937,8 @@ public partial class MainWindow : Window
     private static string MeterTip(DashboardAccount account, QuotaWindow window)
     {
         var parts = new List<string> { Formatting.WindowLabel(account, window) };
-        if (window.Unlimited) parts.Add("Unlimited");
-        else if (window.Enabled == false) parts.Add("Disabled");
+        if (window.Enabled == false) parts.Add("Disabled");
+        else if (window.Unlimited) parts.Add("Unlimited");
         else if (window.DisplayPercent is double used)
         {
             var text = Formatting.Percent(used) + " used";
@@ -1124,9 +1123,24 @@ public partial class MainWindow : Window
             identity.Children.Add(metaText);
         }
         Grid.SetColumn(identity, 2); grid.Children.Add(identity);
-        if (windows.Length == 0)
+        QuotaWindow[] unlimitedMoney = windows.Length > 0 ? [] : Formatting.VisibleWindows(representative).Where(Formatting.IsUnlimitedMoney).Take(3).ToArray();
+        if (unlimitedMoney.Length > 0)
+        {
+            var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            foreach (var window in unlimitedMoney)
+            {
+                var line = new StackPanel { Orientation = Orientation.Horizontal, ToolTip = Ui.Tip(Formatting.WindowLabel(representative, window) + " · " + (window.ResetAt is null ? "No reset reported" : Formatting.ResetLong(window.ResetAt))) };
+                var label = Ui.Text(ShortLabel(provider, window), 12, "Ink2", FontWeights.Medium); label.Margin = new Thickness(0, 0, 8, 0);
+                var amount = Ui.Text(ReportedAmount(window) is { } reported ? reported + " · Unlimited" : "Unlimited", 12, "Ink", FontWeights.SemiBold);
+                amount.Uid = "row-money:" + representative.Id + "|" + window.Key;
+                line.Children.Add(label); line.Children.Add(amount); lines.Children.Add(line);
+            }
+            Grid.SetColumn(lines, 4); Grid.SetColumnSpan(lines, meterCount * 2 - 1); grid.Children.Add(lines);
+        }
+        else if (windows.Length == 0)
         {
             var empty = Ui.Text(representative.Message is { Length: > 0 and < 120 } ? representative.Message : representative.Status == "needs_sign_in" ? "Sign-in required" : "Usage unavailable", 12, "Ink3", trim: true);
+            empty.Uid = "row-note:" + representative.Id;
             empty.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(empty, 4); Grid.SetColumnSpan(empty, meterCount * 2 - 1); grid.Children.Add(empty);
         }
@@ -1391,17 +1405,19 @@ public partial class MainWindow : Window
                 var label = Ui.Text(Formatting.WindowLabel(account, window), 12.5, "Ink2", trim: true); Grid.SetColumn(label, 2); row.Children.Add(label);
                 var rollup = Formatting.IsResetPackRollup(account, window);
                 var apiCredits = Formatting.IsApiCredits(window);
-                var value = Ui.Text((rollup ? Formatting.ResetPackRollupValue(window) : apiCredits ? Formatting.ApiCreditsValue(window) : null) ?? AmountValue(window), 12.5, "Ink", FontWeights.SemiBold); Grid.SetColumn(value, 3); row.Children.Add(value);
+                var value = Ui.Text((rollup ? Formatting.ResetPackRollupValue(window) : apiCredits ? Formatting.ApiCreditsValue(window) : null) ?? AmountValue(window), 12.5, "Ink", FontWeights.SemiBold); value.Uid = "amount:" + account.Id + "|" + window.Key; Grid.SetColumn(value, 3); row.Children.Add(value);
                 var subParts = new List<string>();
+                if (Formatting.IsUnlimitedMoney(window)) subParts.Add("Unlimited");
                 var allowance = window.Key == "session_reset_allowance";
                 var refill = Formatting.ClearsText(window);
                 if (rollup) { var packs = Formatting.ResetPackRollupDetail(window); if (packs.Length > 0) subParts.Add(packs); }
                 else if (apiCredits) { var credits = Formatting.ApiCreditsDetail(window); if (credits.Length > 0) subParts.Add(credits); }
                 else if (window.ExpiresAt is not null || (window.Kind is "balance" && !allowance)) subParts.Add(Formatting.Expiration(window.ExpiresAt));
+                if (window.ResetAt is not null && !allowance && !rollup && !apiCredits) subParts.Add(Formatting.ResetLong(window.ResetAt));
                 if (refill.Length > 0) subParts.Add(refill);
                 if (allowance && Formatting.NextAvailable(window.ResetAt) is { Length: > 0 } next) subParts.Add(next);
                 if (window.Status == "cached") subParts.Add("Cached · " + Formatting.WindowSample(window.SampledAt));
-                if (subParts.Count > 0) { var sub = Ui.Text(string.Join(" · ", subParts), 11.5, "Ink3", trim: true); Grid.SetRow(sub, 1); Grid.SetColumn(sub, 2); Grid.SetColumnSpan(sub, 2); row.Children.Add(sub); }
+                if (subParts.Count > 0) { var sub = Ui.Text(string.Join(" · ", subParts), 11.5, "Ink3", trim: true); sub.Uid = "amount-sub:" + account.Id + "|" + window.Key; Grid.SetRow(sub, 1); Grid.SetColumn(sub, 2); Grid.SetColumnSpan(sub, 2); row.Children.Add(sub); }
                 var line = new Border { Child = row, Padding = new Thickness(0, 6, 0, 6), BorderBrush = Theme.Brush("Rule"), BorderThickness = new Thickness(0, i == 0 ? 0 : 1, 0, 0) };
                 list.Children.Add(line);
             }
@@ -1421,12 +1437,17 @@ public partial class MainWindow : Window
     private static string AmountValue(QuotaWindow window)
     {
         if (window.Enabled == false) return "Disabled";
-        if (window.Unlimited) return "Unlimited";
+        if (window.Unlimited && !Formatting.IsMoney(window)) return "Unlimited";
+        return ReportedAmount(window) ?? "Unavailable";
+    }
+
+    private static string? ReportedAmount(QuotaWindow window)
+    {
         if (window.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0) return Formatting.Amount(remaining, window.Unit) + " left";
         if (window.Used is double used && window.Limit is double limit) return Formatting.Amount(used, null) + " of " + Formatting.Amount(limit, window.Unit);
         if (window.Used is double spent && double.IsFinite(spent)) return Formatting.Amount(spent, window.Unit) + " used";
-        if (window.DisplayPercent is double percent) return Formatting.Percent(percent) + " used";
-        return "Unavailable";
+        if (!window.Unlimited && window.DisplayPercent is double percent) return Formatting.Percent(percent) + " used";
+        return null;
     }
 
     private static void AddDetailFooter(StackPanel panel, DashboardAccount account)
