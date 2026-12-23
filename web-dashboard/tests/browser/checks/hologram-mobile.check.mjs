@@ -1,11 +1,13 @@
 import {
   fixture, enter, settled, select, field, click, canvas, card, text, chosen, press, openPage, onPage, nextReading,
 } from './hologram.check.mjs';
+import { allowRecordedRequestFailures, recordRequestFailures } from '../request-failures.mjs';
 
 export const audio = true;
 
 const portrait = { width: 390, height: 844 };
 const tap = (t, key) => t.page.locator(field(key)).tap();
+const cutOff = (request, { error }) => request.url().endsWith('.mp3') && error === 'net::ERR_ABORTED';
 
 async function sceneRegion(t) {
   const bounds = await t.page.locator(canvas).boundingBox();
@@ -62,6 +64,7 @@ async function checkControls(t, width, height) {
 
 export const tests = {
   async 'Hologram mobile portrait keeps sound and navigation usable from 320 to 390 px'(t) {
+    allowRecordedRequestFailures(t);
     await fixture(t, 'home', { width: 320, height: 568 });
     await enter(t);
     for (const [width, height] of [[320, 568], [365, 740], [390, 844]]) {
@@ -70,8 +73,10 @@ export const tests = {
       const sound = t.page.locator(field('sound'));
       await tap(t, 'sound');
       await t.equal(`${width} px speaker offers mute after a tap`, await sound.getAttribute('aria-label'), 'Mute sound');
-      await tap(t, 'sound');
-      await t.equal(`${width} px speaker returns to muted`, await sound.getAttribute('aria-pressed'), 'false');
+      await recordRequestFailures(t, async () => {
+        await tap(t, 'sound');
+        await t.equal(`${width} px speaker returns to muted`, await sound.getAttribute('aria-pressed'), 'false');
+      }, cutOff);
       if (t.args.shots && width !== 365) {
         await t.shot('hologram-mobile-' + width, 'Judge icon separation, scene clearance and reading legibility above the home indicator');
       }
