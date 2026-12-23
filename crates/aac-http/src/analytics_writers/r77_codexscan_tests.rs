@@ -3149,9 +3149,9 @@ fn r84_real_size_check(count: u32) {
             assert!(peak <= R84_CENTRAL_PEAK_KIB, "{count}: {measure}");
         }
     }
-    lab.import_an_older_version_began(now, count);
 }
 
+#[cfg(target_os = "linux")]
 const OLDER_IMPORT_FILES: usize = 54_000;
 
 #[cfg(target_os = "linux")]
@@ -3167,66 +3167,58 @@ impl Lab {
         }
     }
 
-    fn import_an_older_version_began(&self, now: i64, count: u32) {
-        let mut older = self.r84_cache();
-        assert!(
-            older.encode_as_older_versions().is_err(),
-            "{count}: the older form passes its limit"
-        );
-        let prints = older.fingerprints.get_mut(self.kind).expect("prints");
-        prints.sort_unstable_keys();
-        prints.truncate(OLDER_IMPORT_FILES);
-        let held: HashSet<Arc<str>> = prints.keys().cloned().collect();
-        older.rows.retain(|row| held.contains(&row.file));
-        older.srows.retain(|row| held.contains(&row.file));
-        self.imported().save(
-            &older
+    fn save_the_import_as_an_older_version(&self) {
+        let import = self.imported();
+        let saved = import.saved().expect("the import saved its place");
+        let cache = scan_state::Cache::decode(&saved).expect("saved import");
+        import.save(
+            &cache
                 .encode_as_older_versions()
                 .expect("the older form holds this many files"),
         );
-        drop((older, held));
-        self.finish_import(now);
-        assert_eq!(
-            self.hour_input(R84_SETTLED_HOUR),
-            u64::from(count) * 20,
-            "{count}: the live and the imported computer each hold every file once"
-        );
     }
 
-    fn finish_import(&self, now: i64) {
+    fn import_files(&self, now: i64) {
         let import = self.imported();
         let started = std::time::Instant::now();
         let mut passes = Vec::new();
+        let mut older = false;
         while !import.done() {
+            if !older && self.imported_files() >= OLDER_IMPORT_FILES {
+                self.save_the_import_as_an_older_version();
+                older = true;
+            }
             let mut peaks = Vec::with_capacity(3);
             r84_reset_peak();
             let pass = import.pass(now + passes.len() as i64 * 2 * MINUTE, &mut || {
                 peaks.push(r84_peak_kib());
                 r84_reset_peak();
             });
-            assert!(pass.request <= scan_state::REQUEST_BYTES);
-            assert!(
-                peaks.iter().all(|peak| *peak <= R84_CENTRAL_PEAK_KIB),
-                "pass {}: {peaks:?} KiB",
-                passes.len()
-            );
-            passes.push((
+            println!(
+                "import pass {}: request {} B, answer {} B, by ledger {}, complete {}, [request, scanner, save] {peaks:?} KiB",
+                passes.len(),
                 pass.request,
                 pass.answer,
                 pass.by_ledger,
-                pass.complete,
-                peaks,
-            ));
-            assert!(
-                passes.len() < usize::from(history::MAX_ATTEMPTS),
-                "{passes:?}"
+                pass.complete
             );
+            assert!(pass.request <= scan_state::REQUEST_BYTES);
+            passes.push(peaks);
+            assert!(passes.len() < usize::from(history::MAX_ATTEMPTS));
         }
         println!(
-            "import: {} passes in {:.1} s, (request B, answer B, by ledger, complete, [request, scanner, save] KiB) {passes:?}",
+            "import: {} passes in {:.1} s",
             passes.len(),
             started.elapsed().as_secs_f64()
         );
+        assert!(older, "no pass held {OLDER_IMPORT_FILES} files");
+        let peak = passes.iter().flatten().max().copied();
+        assert!(peak <= Some(R84_CENTRAL_PEAK_KIB), "{peak:?} KiB");
+    }
+
+    fn imported_files(&self) -> usize {
+        let read_from_the_store = self.hour_input(R84_SETTLED_HOUR) / 10;
+        usize::try_from(read_from_the_store).expect("files")
     }
 }
 
@@ -3244,10 +3236,10 @@ fn r84_folder_bytes(path: &std::path::Path) -> u64 {
 }
 
 #[cfg(target_os = "linux")]
-fn r84_real_size_alone(test: &str, count: u32) {
+fn r84_real_size_alone(test: &str, check: impl FnOnce()) {
     const CHILD: &str = "AAC_R84_REAL_SIZE_CHILD";
     if let Some(evidence) = std::env::var_os(CHILD) {
-        r84_real_size_check(count);
+        check();
         std::fs::write(evidence, b"passed").expect("record the completed real-size child");
         return;
     }
@@ -3270,7 +3262,25 @@ fn r84_settled_omp_at_67k_real_sizes_through_the_central() {
             module_path!(),
             "::r84_settled_omp_at_67k_real_sizes_through_the_central"
         ),
-        67_500,
+        || r84_real_size_check(67_500),
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_import_of_67_500_real_size_files_continues_one_an_older_version_began() {
+    r84_real_size_alone(
+        concat!(
+            module_path!(),
+            "::an_import_of_67_500_real_size_files_continues_one_an_older_version_began"
+        ),
+        || {
+            let mut lab = Lab::new();
+            lab.kind = "omp";
+            lab.r84_real_size_sessions(67_500);
+            lab.import_files(at(R84_NOW));
+            assert_eq!(lab.imported_files(), 67_500);
+        },
     );
 }
 

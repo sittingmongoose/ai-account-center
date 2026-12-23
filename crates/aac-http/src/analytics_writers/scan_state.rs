@@ -3312,12 +3312,12 @@ impl Cache {
         for state in states.values_mut().filter_map(Value::as_object_mut) {
             state.shift_remove("settledLedger");
         }
-        for part in [
-            serde_json::to_vec(&self.rows)?,
-            serde_json::to_vec(&self.srows)?,
-            serde_json::to_vec(&states)?,
+        for hashed in [
+            measure_json(&self.rows, true)?.1,
+            measure_json(&self.srows, true)?.1,
+            measure_json(&states, true)?.1,
         ] {
-            hash.update(digest(&part));
+            hash.update(hashed.unwrap_or_default());
         }
         Ok(hash.finalize().into())
     }

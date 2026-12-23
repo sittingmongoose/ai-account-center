@@ -618,17 +618,42 @@ pub fn rows_report(args: &RowsReportArgs<'_>) -> Value {
     }
     let (cells, future) = past_cells(read, limit);
     future_dated += future;
-    let newest = cells
-        .iter()
-        .filter_map(|c| c["hour"].as_str().and_then(parse_instant))
-        .fold(0i64, i64::max);
+    let hours = cells.iter().filter_map(|c| c["hour"].as_str().and_then(parse_instant));
+    let (mut report, publishes) = rows_header(args, hours, !cells.is_empty() || !messages.is_empty(), future_dated);
+    report.insert("cells".into(), Value::Array(cells));
+    report.insert("sessions".into(), Value::Array(sessions_of(&sessions, limit)));
+    if !messages.is_empty() && publishes {
+        messages.truncate(crate::contract::MAX_MESSAGES);
+        report.insert("messages".into(), Value::Array(messages));
+    }
+    report.insert("kind".into(), json!(args.kind));
+    Value::Object(report)
+}
+
+pub fn scanner_rows_report(
+    args: &RowsReportArgs<'_>,
+    rows: ScannerReportRows,
+) -> Result<crate::contract::Report, serde_json::Error> {
+    let hours = rows.cells.iter().filter_map(|cell| parse_instant(&cell.hour));
+    let (mut header, _) = rows_header(args, hours, !rows.cells.is_empty(), rows.future_dated);
+    header.insert("kind".into(), json!(args.kind));
+    let mut report: crate::contract::Report = serde_json::from_value(Value::Object(header))?;
+    report.sessions = rows.sessions?;
+    report.cells = rows.cells;
+    Ok(report)
+}
+
+fn rows_header(
+    args: &RowsReportArgs<'_>,
+    hours: impl Iterator<Item = i64> + Clone,
+    has_usage: bool,
+    future_dated: u64,
+) -> (Map<String, Value>, bool) {
+    let newest = hours.clone().fold(0i64, i64::max);
     let read_at = args.now.min(args.read_at.max(newest));
-    let oldest = cells
-        .iter()
-        .filter_map(|c| c["hour"].as_str().and_then(parse_instant))
-        .fold(read_at, i64::min);
+    let oldest = hours.fold(read_at, i64::min);
     let complete = args.complete && args.kind == "backfill";
-    let state = if !cells.is_empty() || !messages.is_empty() {
+    let state = if has_usage {
         if complete { "ok" } else { "partial" }
     } else if complete {
         "no_usage"
@@ -661,14 +686,7 @@ pub fn rows_report(args: &RowsReportArgs<'_>) -> Value {
         }
         report.insert("counts".into(), Value::Object(counts));
     }
-    report.insert("cells".into(), Value::Array(cells));
-    report.insert("sessions".into(), Value::Array(sessions_of(&sessions, limit)));
-    if !messages.is_empty() && (state == "ok" || state == "partial") {
-        messages.truncate(crate::contract::MAX_MESSAGES);
-        report.insert("messages".into(), Value::Array(messages));
-    }
-    report.insert("kind".into(), json!(args.kind));
-    Value::Object(report)
+    (report, matches!(state, "ok" | "partial"))
 }
 
 fn div_ceil(a: i64, b: i64) -> i64 {

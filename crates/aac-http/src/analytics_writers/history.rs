@@ -303,31 +303,33 @@ impl<'a> Source<'a> {
         now: i64,
         pricing: &dyn collect::Pricing,
     ) -> Result<()> {
-        let worker = collect::worker_from_rows(
+        let rows = collect::scanner_rows_for_report(
             &rows.iter().collect::<Vec<_>>(),
             &sessions.iter().collect::<Vec<_>>(),
-            self.computer,
             now,
             pricing,
         );
-        let mut value = report::rows_report(&report::RowsReportArgs {
-            computer: self.computer,
-            tool: self.tool,
-            data: &[worker],
-            kind: "backfill",
-            read_at: now,
-            complete,
-            unreadable_records,
-            cause,
-            now,
-        });
-        if value["state"] == "scanning"
+        let mut imported = report::scanner_rows_report(
+            &report::RowsReportArgs {
+                computer: self.computer,
+                tool: self.tool,
+                data: &[],
+                kind: "backfill",
+                read_at: now,
+                complete,
+                unreadable_records,
+                cause,
+                now,
+            },
+            rows,
+        )?;
+        if imported.state == "scanning"
             && (cause == Some("read_failed") || unreadable_records.is_some())
         {
-            value["state"] = json!("unreadable");
-            value["cause"] = json!("read_failed");
+            imported.state = "unreadable".into();
+            imported.cause = Some("read_failed".into());
         }
-        commit_report(store, value)?;
+        commit(store, imported)?;
         if complete {
             self.mark(store, "done", None, now)?;
             store.set_meta(&self.marker(), &self.epoch.to_string())?;
@@ -617,34 +619,39 @@ impl Job {
 }
 
 pub(super) fn commit_report(store: &Engine, value: Value) -> Result<()> {
-    for mut validated in report::contract_reports(&[value])? {
-        let sessions = std::mem::take(&mut validated.sessions);
-        let total = sessions.chunks(contract::MAX_SESSIONS).len().max(1);
-        let mut cells = std::mem::take(&mut validated.cells);
-        for index in 0..total {
-            let mut part = validated.clone();
-            part.cells = std::mem::take(&mut cells);
-            let from = index * contract::MAX_SESSIONS;
-            part.sessions =
-                sessions[from..(from + contract::MAX_SESSIONS).min(sessions.len())].to_vec();
-            if index + 1 < total {
-                part.state = "partial".into();
-                part.complete = false;
-                part.cover_from = None;
-                if let Some(counts) = part.counts.as_mut() {
-                    counts.unreadable_records = None;
-                }
-            }
-            let imported = activity::ingest(store, &[part])?;
-            if imported.accepted != 1 || !imported.refused.is_empty() {
-                return Err(aac_store::error::Error::new(
-                    "invalid",
-                    "Historical usage report refused",
-                ));
-            }
-        }
+    for validated in report::contract_reports(&[value])? {
+        commit(store, validated)?;
     }
     Ok(())
+}
+
+fn commit(store: &Engine, mut report: contract::Report) -> Result<()> {
+    let mut sessions = std::mem::take(&mut report.sessions).into_iter();
+    let mut cells = std::mem::take(&mut report.cells);
+    loop {
+        let mut part = report.clone();
+        part.cells = std::mem::take(&mut cells);
+        part.sessions = sessions.by_ref().take(contract::MAX_SESSIONS).collect();
+        let last = sessions.len() == 0;
+        if !last {
+            part.state = "partial".into();
+            part.complete = false;
+            part.cover_from = None;
+            if let Some(counts) = part.counts.as_mut() {
+                counts.unreadable_records = None;
+            }
+        }
+        let imported = activity::ingest(store, &[part])?;
+        if imported.accepted != 1 || !imported.refused.is_empty() {
+            return Err(aac_store::error::Error::new(
+                "invalid",
+                "Historical usage report refused",
+            ));
+        }
+        if last {
+            return Ok(());
+        }
+    }
 }
 
 #[cfg(test)]
