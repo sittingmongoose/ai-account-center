@@ -6,6 +6,7 @@ import AVFoundation
 import WebKit
 import CryptoKit
 import Darwin
+import Synchronization
 
 @MainActor
 final class RecordShelf: NSObject, WKURLSchemeHandler {
@@ -53,30 +54,36 @@ final class RecordShelf: NSObject, WKURLSchemeHandler {
 
 import Vision
 
-final class WideCost: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
+final class WideCost: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, Sendable {
+    private struct Ledger {
+        var due = 0.0
+        var spec = [Int]()
+        var results = [[Double]]()
+        var failures = 0
+    }
     private let data = DispatchQueue(label:"comparison.wide.data", qos:.userInitiated)
     private let deviceQueue = DispatchQueue(label:"comparison.wide.input", qos:.userInitiated)
-    private let lock = NSLock()
-    private let face = VNDetectFaceLandmarksRequest()
-    private let hand = VNDetectHumanHandPoseRequest()
-    private var session: AVCaptureSession?
-    private var due = 0.0
-    private var count = 0
-    private var mode = 0
-    private var spec = [Int]()
-    private var results = [[Double]]()
-    private var failures = 0
-    func start(_ mode: Int, _ size: Int32, rate: Int32, primary: Bool) {
+    private let mode: Int
+    private let session = Mutex<AVCaptureSession?>(nil)
+    private let ledger = Mutex(Ledger())
+    init(_ mode: Int) {
         self.mode = mode
-        hand.maximumHandCount = 2
+        super.init()
+    }
+    func start(_ size: Int32, rate: Int32, primary: Bool) {
         deviceQueue.async { [self] in
-            do { try activate(size, rate: rate, primary: primary) } catch { lock.withLock { failures += 1 } }
+            do {
+                try session.withLock {
+                    $0 = try assemble(size, rate: rate, primary: primary)
+                    $0?.startRunning()
+                }
+            } catch { ledger.withLock { $0.failures += 1 } }
         }
     }
     func stop() {
-        deviceQueue.async { [self] in session?.stopRunning(); session = nil }
+        deviceQueue.async { [self] in session.withLock { $0?.stopRunning(); $0 = nil } }
     }
-    private func activate(_ size:Int32, rate: Int32, primary: Bool) throws {
+    private func assemble(_ size:Int32, rate: Int32, primary: Bool) throws -> sending AVCaptureSession {
         guard let device = primary ? ARFaceTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera
                 : AVCaptureDevice.default(.builtInInnerUltraWideCamera,for:.video,position:.front) else { throw CocoaError(.fileReadUnknown) }
         let capture = AVCaptureSession()
@@ -106,16 +113,20 @@ final class WideCost: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @u
             }
         }
         capture.commitConfiguration()
-        session = capture
-        capture.startRunning()
+        return capture
     }
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
         let t = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sample))
         guard let image = CMSampleBufferGetImageBuffer(sample) else { return }
-        count += 1
+        let face = VNDetectFaceLandmarksRequest()
+        let hand = VNDetectHumanHandPoseRequest()
+        hand.maximumHandCount = 2
         let start = CACurrentMediaTime()
-        let useHand = mode >= 2 && t >= due
-        if useHand { due = t + 0.060 }
+        let useHand = mode >= 2 && ledger.withLock { ledger in
+            guard t >= ledger.due else { return false }
+            ledger.due = t + 0.060
+            return true
+        }
         var requests = [VNRequest]()
         if mode != 0 && (mode != 3 || useHand) { requests.append(face) }
         if useHand { requests.append(hand) }
@@ -128,69 +139,80 @@ final class WideCost: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @u
         let finish = CACurrentMediaTime()
         let faces = requests.isEmpty ? 0 : face.results?.count ?? 0
         let hands = useHand ? hand.results?.count ?? 0 : 0
-        lock.withLock {
-            if spec.isEmpty { spec = [CVPixelBufferGetWidth(image),CVPixelBufferGetHeight(image),Int(connection.videoRotationAngle)] }
-            if failed { failures += 1 }
-            results.append([(start-t)*1000,(finish-t)*1000,(finish-start)*1000,Double(faces),Double(hands),useHand ? 1 : 0,requests.isEmpty ? 0 : 1])
+        let view = [CVPixelBufferGetWidth(image),CVPixelBufferGetHeight(image),Int(connection.videoRotationAngle)]
+        ledger.withLock {
+            if $0.spec.isEmpty { $0.spec = view }
+            if failed { $0.failures += 1 }
+            $0.results.append([(start-t)*1000,(finish-t)*1000,(finish-start)*1000,Double(faces),Double(hands),useHand ? 1 : 0,requests.isEmpty ? 0 : 1])
         }
     }
     func report() -> [String:Any] {
-        lock.withLock {
-            let rows = results
-            results.removeAll(keepingCapacity:true)
-            let busy = rows.filter { $0[6] == 1 }
-            let together = rows.filter { $0[5] == 1 }
-            let faced = busy.filter { $0[3] > 0 }
-            func percentile(_ a:[[Double]],_ slot:Int,_ share:Int) -> Double { a.isEmpty ? 0 : a.map { $0[slot] }.sorted()[a.count*share/100] }
-            var fields: [String:Any] = ["wideView":spec,"wideFrames":rows.count,"widePoses":busy.count,"wideHands":together.count,"wideError":failures,"wideAge":percentile(rows,0,50),"wideDone":percentile(busy,1,50),"wideCost":percentile(busy,2,50),"wideBoth":percentile(together,2,50),"wideAge95":percentile(rows,0,95),"wideDone95":percentile(busy,1,95),"wideCost95":percentile(busy,2,95),
-            "wideSeen":rows.reduce(0) { $0+$1[3]+$1[4] }]
-            fields["wideFaceFrames"] = faced.count
-            if !faced.isEmpty {
-                fields["wideFaceDone"] = percentile(faced,1,50)
-                fields["wideFaceDone95"] = percentile(faced,1,95)
-                fields["wideFaceCost"] = percentile(faced,2,50)
-                fields["wideFaceCost95"] = percentile(faced,2,95)
-            }
-            return fields
+        let (rows, spec, failures) = ledger.withLock { ledger in
+            defer { ledger.results.removeAll(keepingCapacity:true) }
+            return (ledger.results, ledger.spec, ledger.failures)
         }
+        let busy = rows.filter { $0[6] == 1 }
+        let together = rows.filter { $0[5] == 1 }
+        let faced = busy.filter { $0[3] > 0 }
+        func percentile(_ a:[[Double]],_ slot:Int,_ share:Int) -> Double { a.isEmpty ? 0 : a.map { $0[slot] }.sorted()[a.count*share/100] }
+        var fields: [String:Any] = ["wideView":spec,"wideFrames":rows.count,"widePoses":busy.count,"wideHands":together.count,"wideError":failures,"wideAge":percentile(rows,0,50),"wideDone":percentile(busy,1,50),"wideCost":percentile(busy,2,50),"wideBoth":percentile(together,2,50),"wideAge95":percentile(rows,0,95),"wideDone95":percentile(busy,1,95),"wideCost95":percentile(busy,2,95),
+        "wideSeen":rows.reduce(0) { $0+$1[3]+$1[4] }]
+        fields["wideFaceFrames"] = faced.count
+        if !faced.isEmpty {
+            fields["wideFaceDone"] = percentile(faced,1,50)
+            fields["wideFaceDone95"] = percentile(faced,1,95)
+            fields["wideFaceCost"] = percentile(faced,2,50)
+            fields["wideFaceCost95"] = percentile(faced,2,95)
+        }
+        return fields
     }
 }
 
 
-final class InsideReadout: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate, @unchecked Sendable {
+final class InsideReadout: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureDepthDataOutputDelegate, Sendable {
+    private struct Reading {
+        var captures = 0
+        var depthCount = 0
+        var depthInfo = [String:any Sendable]()
+        var started = 0.0
+        var times = [Double]()
+        var last = [Double]()
+        var sizes = [Int]()
+    }
     private let data = DispatchQueue(label:"demo.field")
     private let enough = DispatchSemaphore(value:0)
-    private var captures = 0
-    private var depthCount = 0
-    private var depthInfo = [String:Any]()
-    private var started = 0.0
+    private let reading = Mutex(Reading())
     func depthDataOutput(_ output: AVCaptureDepthDataOutput, didOutput depth: AVDepthData, timestamp: CMTime, connection:AVCaptureConnection) {
-        depthCount += 1
-        if depthCount == 1 { started = timestamp.seconds }
         let map = depth.depthDataMap
-        depthInfo["count"] = depthCount
-        depthInfo["elapsed"] = timestamp.seconds - started
-        depthInfo["absolute"] = depth.depthDataAccuracy == .absolute
-        depthInfo["high"] = depth.depthDataQuality == .high
-        depthInfo["pixels"] = [CVPixelBufferGetWidth(map), CVPixelBufferGetHeight(map)]
+        var info: [String:any Sendable] = ["absolute": depth.depthDataAccuracy == .absolute, "high": depth.depthDataQuality == .high,
+                                           "pixels": [CVPixelBufferGetWidth(map), CVPixelBufferGetHeight(map)]]
         if let calibration = depth.cameraCalibrationData {
             let K = calibration.intrinsicMatrix
             let size = calibration.intrinsicMatrixReferenceDimensions
-            depthInfo["K"] = [Double(K[0].x), Double(K[1].y), Double(K[2].x), Double(K[2].y), Double(size.width), Double(size.height)]
+            info["K"] = [Double(K[0].x), Double(K[1].y), Double(K[2].x), Double(K[2].y), Double(size.width), Double(size.height)]
+        }
+        reading.withLock { reading in
+            reading.depthCount += 1
+            if reading.depthCount == 1 { reading.started = timestamp.seconds }
+            info["count"] = reading.depthCount
+            info["elapsed"] = timestamp.seconds - reading.started
+            reading.depthInfo.merge(info) { _, new in new }
         }
     }
-    private var times = [Double]()
-    private var last = [Double]()
-    private var sizes = [Int]()
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
-        captures += 1
-        times.append(CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer)))
-        if let image = CMSampleBufferGetImageBuffer(sampleBuffer) {
-            sizes = [CVPixelBufferGetWidth(image), CVPixelBufferGetHeight(image)]
-        }
+        let time = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(sampleBuffer))
+        let size = CMSampleBufferGetImageBuffer(sampleBuffer).map { [CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)] }
+        var intrinsics: [Double]?
         if let values = CMGetAttachment(sampleBuffer, key:kCMSampleBufferAttachmentKey_CameraIntrinsicMatrix, attachmentModeOut:nil) as? Data, values.count >= MemoryLayout<matrix_float3x3>.size {
             let K = values.withUnsafeBytes { $0.loadUnaligned(as:matrix_float3x3.self) }
-            last = [Double(K[0].x), Double(K[1].y), Double(K[2].x), Double(K[2].y)]
+            intrinsics = [Double(K[0].x), Double(K[1].y), Double(K[2].x), Double(K[2].y)]
+        }
+        let captures = reading.withLock { reading in
+            reading.captures += 1
+            reading.times.append(time)
+            if let size { reading.sizes = size }
+            if let intrinsics { reading.last = intrinsics }
+            return reading.captures
         }
         if captures == 20 { enough.signal() }
     }
@@ -257,13 +279,12 @@ final class InsideReadout: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         result["multiCam"] = selected.isMultiCamSupported
         result["depth"] = selected.supportedDepthDataFormats.count
         result["requested"] = [width,height,rate]
-        data.sync {
-            result["count"] = captures
-            result["size"] = sizes
-            result["intrinsics"] = last
-            result["depthInfo"] = depthInfo
-            if times.count >= 10 { result["elapsed"] = times.last! - times[times.count-10] }
-        }
+        let read = data.sync { reading.withLock { $0 } }
+        result["count"] = read.captures
+        result["size"] = read.sizes
+        result["intrinsics"] = read.last
+        result["depthInfo"] = read.depthInfo
+        if read.times.count >= 10 { result["elapsed"] = read.times.last! - read.times[read.times.count-10] }
         return String(decoding:try JSONSerialization.data(withJSONObject:result),as:UTF8.self)
     }
 }
@@ -4132,9 +4153,9 @@ final class DemoController: UIViewController {
             if let mode = Int(config["LANDSCAPE_WIDE"] ?? "") {
                 guard config["LANDSCAPE_TRACK"] != "1", AVCaptureDevice.authorizationStatus(for:.video) == .authorized else { fail("No camera"); return }
                 guard config["LANDSCAPE_WIDE_CAMERA"] != "primary" || (config["LANDSCAPE_ARMS"] ?? "").split(separator:",").allSatisfy({ $0 == "off" }) else { fail("Primary camera probe needs LANDSCAPE_ARMS off"); return }
-                let feed = WideCost()
+                let feed = WideCost(mode)
                 wideCost = feed
-                feed.start(mode,Int32(config["LANDSCAPE_PIXELS"] ?? "") ?? 1024, rate: Int32(config["LANDSCAPE_WIDE_RATE"] ?? "") ?? 30,
+                feed.start(Int32(config["LANDSCAPE_PIXELS"] ?? "") ?? 1024, rate: Int32(config["LANDSCAPE_WIDE_RATE"] ?? "") ?? 30,
                            primary: config["LANDSCAPE_WIDE_CAMERA"] == "primary")
             }
             defer { wideCost?.stop() }

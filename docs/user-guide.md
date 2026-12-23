@@ -618,7 +618,7 @@ to what they cover:
 | --- | --- |
 | `zsh macos-landscapes/checks/bundle/tools.zsh` | How the scripts find Bun and Xcode |
 | `zsh macos-landscapes/checks/bundle/start.zsh` | The start check at the end of an install |
-| `zsh macos-landscapes/checks/bundle/install.zsh <disk image> <earlier signed app>` | The install and its undo, in temporary folders, also when it is stopped after any step. It opens the app three times and needs an unlocked screen |
+| `zsh macos-landscapes/checks/bundle/install.zsh <disk image> <earlier signed app>` | The install and its undo, in temporary folders, also from another volume and when it is stopped after any step. It opens the app four times and needs an unlocked screen |
 | `sh macos-landscapes/checks/rigid-motion.sh` | Head tracking, without a build |
 | `bun KitSource/stage.mjs && zsh macos-landscapes/checks/metal.zsh <built app>` | The checks of the build once more, on an app that is already built |
 | `zsh ios-app/Checks/app.zsh` | The iPhone app without its scenes: which addresses and links open, what the page may ask for, the web data of each address, head tracking, hand gestures and the change between the page and a scene |

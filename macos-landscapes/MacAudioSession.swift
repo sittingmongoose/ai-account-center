@@ -1,9 +1,10 @@
 import CoreAudio
 import Foundation
+import Synchronization
 
 let AVAudioSessionRouteChangeReasonKey = "AVAudioSessionRouteChangeReasonKey"
 
-final class AVAudioSession: @unchecked Sendable {
+final class AVAudioSession: Sendable {
     struct Category: RawRepresentable, Hashable, Sendable {
         let rawValue: String
         static let ambient = Category(rawValue: "AVAudioSessionCategoryAmbient")
@@ -54,37 +55,24 @@ final class AVAudioSession: @unchecked Sendable {
         var sampleRate = 0.0
         var period = 0.0
     }
-    private let lock = NSLock()
-    private var requests = Requests()
+    private let requests = Mutex(Requests())
 
-    private func read<T>(_ value: (Requests) -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return value(requests)
-    }
-
-    private func write(_ change: (inout Requests) -> Void) {
-        lock.lock()
-        change(&requests)
-        lock.unlock()
-    }
-
-    var category: Category { read(\.category) }
-    var mode: Mode { read(\.mode) }
-    var categoryOptions: CategoryOptions { read(\.options) }
-    var preferredSampleRate: Double { read(\.sampleRate) }
-    var preferredIOBufferDuration: TimeInterval { read(\.period) }
+    var category: Category { requests.withLock { $0.category } }
+    var mode: Mode { requests.withLock { $0.mode } }
+    var categoryOptions: CategoryOptions { requests.withLock { $0.options } }
+    var preferredSampleRate: Double { requests.withLock { $0.sampleRate } }
+    var preferredIOBufferDuration: TimeInterval { requests.withLock { $0.period } }
 
     func setCategory(_ category: Category, mode: Mode, options: CategoryOptions) throws {
-        write { $0.category = category; $0.mode = mode; $0.options = options }
+        requests.withLock { $0.category = category; $0.mode = mode; $0.options = options }
     }
 
     func setPreferredSampleRate(_ rate: Double) throws {
-        write { $0.sampleRate = rate }
+        requests.withLock { $0.sampleRate = rate }
     }
 
     func setPreferredIOBufferDuration(_ duration: TimeInterval) throws {
-        write { $0.period = duration }
+        requests.withLock { $0.period = duration }
     }
 
     func setActive(_ active: Bool) throws {}

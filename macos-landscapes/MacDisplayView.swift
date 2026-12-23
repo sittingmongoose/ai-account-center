@@ -55,7 +55,7 @@ struct MacPanel {
 }
 
 @MainActor
-final class MacDisplayView: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
+final class MacDisplayView: NSView, @MainActor CAMetalDisplayLinkDelegate {
     private let device = MTLCreateSystemDefaultDevice()
     var nativeRate = false
     private var scheduledFPS = 0

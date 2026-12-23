@@ -1,21 +1,34 @@
 import CoreVideo
 import Foundation
+import Synchronization
 
-private final class RecognitionProbe: @unchecked Sendable {
+private final class RecognitionProbe: Sendable {
+    private struct Seen {
+        var blockedCamera = false
+        var calls = 0
+        var frames = [MacCameraFrame]()
+    }
+
     let entered = DispatchSemaphore(value: 0)
     let release = DispatchSemaphore(value: 0)
     let camera = DispatchSpecificKey<Bool>()
-    var blockedCamera = false
-    var calls = 0
-    var facesAfterGap: Int?
-    var frames = [MacCameraFrame]()
+    private let facesAfterGap: Int?
+    private let seen = Mutex(Seen())
+    var blockedCamera: Bool { seen.withLock { $0.blockedCamera } }
+    var calls: Int { seen.withLock { $0.calls } }
+    var frames: [MacCameraFrame] { seen.withLock { $0.frames } }
+
+    init(facesAfterGap: Int? = nil) {
+        self.facesAfterGap = facesAfterGap
+    }
 
     func detect(_ buffer: CVPixelBuffer, _ fov: Float) -> (Int, [MacFace]) {
-        calls += 1
+        let calls = seen.withLock { $0.calls += 1; return $0.calls }
         if calls == 1 {
-            blockedCamera = DispatchQueue.getSpecific(key: camera) == true
+            let blocked = DispatchQueue.getSpecific(key: camera) == true
+            seen.withLock { $0.blockedCamera = blocked }
             entered.signal()
-            if !blockedCamera { precondition(release.wait(timeout: .now() + 5) == .success) }
+            if !blocked { precondition(release.wait(timeout: .now() + 5) == .success) }
         }
         let w = CVPixelBufferGetWidth(buffer), h = CVPixelBufferGetHeight(buffer)
         let face = MacFace(CGPoint(x: 210, y: 180), CGPoint(x: 270, y: 180), width: w, height: h, fieldOfView: fov)!
@@ -27,7 +40,7 @@ private final class RecognitionProbe: @unchecked Sendable {
 
     func receive(_ frame: MacCameraFrame) {
         precondition(DispatchQueue.getSpecific(key: camera) == true)
-        frames.append(frame)
+        seen.withLock { $0.frames.append(frame) }
     }
 }
 
@@ -47,6 +60,7 @@ extension Checks {
             }
         }
         precondition(CVPixelBufferUnlockBaseAddress(buffer, []) == kCVReturnSuccess)
+        let picture = CVReadOnlyPixelBuffer(unsafeBuffer: buffer)
         for (intervening, reset) in [(0, false), (1, false), (8, false), (0, true)] {
             let probe = RecognitionProbe()
             let processor = MacFrameProcessor(search: probe.detect)
@@ -54,7 +68,7 @@ extension Checks {
             func submit(_ index: Int) {
                 let time = 1 + Double(index) / 30
                 processor.queue.sync {
-                    processor.submit(buffer, at: time, fieldOfView: 48, receive: probe.receive)
+                    processor.submit(picture, at: time, fieldOfView: 48, receive: probe.receive)
                 }
             }
             func finish() {
@@ -92,14 +106,13 @@ extension Checks {
             precondition(probe.frames.map(\.timestamp) == expected.map { 1 + Double($0) / 30 })
         }
         for faces in [2, 1] {
-            let probe = RecognitionProbe()
-            probe.facesAfterGap = faces
+            let probe = RecognitionProbe(facesAfterGap: faces)
             let processor = MacFrameProcessor(search: probe.detect)
             processor.queue.setSpecific(key: probe.camera, value: true)
             probe.release.signal()
             for time in [1.0, 1.03, 1.23] {
                 processor.queue.sync {
-                    processor.submit(buffer, at: time, fieldOfView: 48, receive: probe.receive)
+                    processor.submit(picture, at: time, fieldOfView: 48, receive: probe.receive)
                 }
                 let drained = DispatchSemaphore(value: 0)
                 processor.finish { drained.signal() }
