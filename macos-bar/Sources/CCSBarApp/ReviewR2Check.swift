@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import CCSBarCore
 
+@MainActor
 private func nativeToolTips(in view: NSView) -> [String] {
   var tips: [String] = []
   if let tip = view.toolTip, !tip.isEmpty { tips.append(tip) }

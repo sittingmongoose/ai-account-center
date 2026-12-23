@@ -141,7 +141,7 @@ extension AccountQuotaWindow {
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
     if isOff {
-      switch kind {
+      switch kind ?? "" {
       case "balance":
         parts.append(Self.offWord)
       case "spend":
@@ -155,7 +155,7 @@ extension AccountQuotaWindow {
       case "extra_usage":
         if let limit, limit.isFinite {
           parts.append("Limit \(quantity(limit))")
-        } else if let used, used.isFinite, used >= 0, unit?.isEmpty == false {
+        } else if let used, used.isFinite, used >= 0, !(unit ?? "").isEmpty {
           parts.append("\(quantity(used)) used")
         }
       default:
@@ -184,8 +184,8 @@ extension AccountQuotaWindow {
   public var showsMoneyGlance: Bool {
     guard isMoney, !isApiCredits else { return false }
     if isOff || isUnlimitedMoney { return true }
-    func known(_ value: Double?) -> Bool { value?.isFinite == true }
-    switch kind {
+    let known: (Double?) -> Bool = { $0?.isFinite == true }
+    switch kind ?? "" {
     case "balance": return known(remaining) || known(used)
     case "spend": return known(used)
     case "extra_usage": return known(used) || meterUsedPercent != nil
