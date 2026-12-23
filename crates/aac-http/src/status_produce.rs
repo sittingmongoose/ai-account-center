@@ -3511,7 +3511,7 @@ mod flicker_tests {
 
     fn utc_zone(now: u64) -> ZoneFacts {
         let now = clamp_i64(now);
-        let span = 30 * 86_400_000;
+        let span = 365 * 86_400_000;
         ZoneFacts {
             from: now - span,
             to: now + span,
