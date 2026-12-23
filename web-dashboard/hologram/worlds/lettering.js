@@ -2,7 +2,7 @@ import { Quaternion, Vector3 } from 'three';
 import { measuredSide, viewerTravel } from '../eye.js';
 
 const breaks = / · | |(?=@)|(?<=[._-])(?=\p{L})/gu;
-const tooLong = 1e4, anotherRow = 1e2, worthARow = .9;
+const tooLong = 1e4, anotherRow = 1e2, worthARow = .9, tooSmall = 1.2;
 function parting(mark, before, after) {
   if (mark === ' · ') return 0;
   if (mark) return /\d$/u.test(before) || /^\d/u.test(after) ? anotherRow / 5 : .3;
@@ -92,9 +92,12 @@ export function shareOut(parts, width, height) {
       if (!open.length) return split;
     }
   };
-  const worth = split => split.reduce((least, { letters }) => Math.min(least, letters), Infinity) * worthARow ** split.reduce((sum, { rows }) => sum + rows, 0);
+  const worth = split => {
+    const letters = Math.min(...split.map(part => part.letters)), rows = split.reduce((sum, part) => sum + part.rows, 0);
+    return letters < tooSmall ? letters - tooSmall : letters * worthARow ** rows;
+  };
   const every = splits.reduce((made, choices) => made.flatMap(before => choices.map(choice => [...before, choice])), [[]]);
-  return every.map(settle).reduce((best, split) => worth(split) > worth(best) * 1.001 ? split : best)
+  return every.map(settle).reduce((best, split) => worth(split) - worth(best) > .001 ? split : best)
     .map((part, i) => ({ ...part, height: part.rows * part.letters / parts[i].size }));
 }
 

@@ -129,15 +129,20 @@ function home(view, kept) {
   return exhibits;
 }
 
-function agendaItems(agenda) {
+function agendaItems(agenda, groups) {
+  const services = new Map(groups.map(group => [group.provider, group.label]));
   const items = [];
   let day;
   for (const row of [...list(agenda?.a), ...list(agenda?.b)]) {
     if (row.kind === 'day') {
       day = detail(row.day, row.hint);
     } else {
-      items.push(card([row.provider, row.who, row.what], detail(row.who, row.what),
-        detail(day, row.time, row.rel), detail(row.provider, runs(row.now), row.tip)));
+      const { who: owner, what: series } = row, provider = services.get(row.provider);
+      items.push({
+        ...card([row.provider, owner, series], detail(provider, owner, series), detail(day, row.time, row.rel),
+          detail(sentence(runs(row.now)), row.tip)),
+        owner, provider, series,
+      });
     }
   }
   return items;
@@ -266,7 +271,7 @@ function analytics(view, kept) {
     };
   }));
   add(exhibits, 'info-quota', 'Quota and next reset', quota, view.quota?.sub);
-  add(exhibits, 'info-agenda', 'Upcoming resets and expiries', agendaItems(view.agenda));
+  add(exhibits, 'info-agenda', 'Upcoming resets and expiries', agendaItems(view.agenda, groups));
   const decks = [];
   fallback(decks, usage);
   exhibits.push(...decks.filter(e => !numeric.has(e.id.slice(5))));
