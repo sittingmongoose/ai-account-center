@@ -152,8 +152,22 @@ enum PreviewRenderer {
     try png.write(to: URL(fileURLWithPath: output), options: .atomic)
   }
 
+  private static func recognitionSnapshot(_ view: NSView) throws -> NSBitmapImageRep {
+    let bounds = view.bounds
+    let scale: CGFloat = 2
+    guard bounds.width > 0, bounds.height > 0,
+      let rep = NSBitmapImageRep(bitmapDataPlanes: nil,
+        pixelsWide: Int((bounds.width * scale).rounded(.up)),
+        pixelsHigh: Int((bounds.height * scale).rounded(.up)),
+        bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+        colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw BarClientError.decoding }
+    rep.size = bounds.size
+    view.cacheDisplay(in: bounds, to: rep)
+    return rep
+  }
+
   static func recognizedText(_ host: NSView) throws -> [String] {
-    let rep = try snapshot(host)
+    let rep = try recognitionSnapshot(host)
     guard let image = rep.cgImage else { return [] }
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate

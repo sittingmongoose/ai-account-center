@@ -272,6 +272,7 @@ public static partial class Checks
                     && foreignBefore.Contains(", kept: panel is opening") && InOrder(foreignBefore, "panel deactivated, foreground", "panel opened inactive");
                 report.Notes["foreign_focus_change_queued_before_the_first_frame_keeps_the_panel"] = foreignBefore;
 
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
                 var afterPanel = FreshPanel(fixture); extra.Add(afterPanel);
                 Task? afterChange = null;
                 afterPanel.ContentRendered += (_, _) =>
@@ -332,16 +333,26 @@ public static partial class Checks
 
                 var chosenPanel = FreshPanel(fixture); extra.Add(chosenPanel);
                 var outsideChosen = false;
-                chosenPanel.ContentRendered += (_, _) =>
+                var chosenReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                chosenPanel.ContentRendered += async (_, _) =>
                 {
-                    SetActiveWindow(Handle(chosenPanel));
-                    var panelWasActive = chosenPanel.IsActive;
-                    SetActiveWindow(Handle(outside));
-                    outsideChosen = panelWasActive && outside.IsActive;
+                    try
+                    {
+                        SetActiveWindow(Handle(chosenPanel));
+                        chosenPanel.Activate();
+                        await Drained(chosenPanel);
+                        var panelWasActive = chosenPanel.IsActive;
+                        outside.Activate();
+                        await Drained(outside);
+                        outsideChosen = panelWasActive && outside.IsActive;
+                        await Drained(chosenPanel);
+                        chosenReady.TrySetResult();
+                    }
+                    catch (Exception error) { chosenReady.TrySetException(error); }
                 };
                 lines.Next();
                 chosenPanel.ShowPanel();
-                await Drained(chosenPanel);
+                await chosenReady.Task;
                 var chosen = lines.Next();
                 var afterChoice = chosen.Split(" | ").SkipWhile(line => !line.StartsWith("panel deactivated,")).ToArray();
                 report.Checks["focus_change_after_the_first_frame_hides_the_panel"] = outsideChosen && !chosenPanel.IsVisible;
