@@ -305,7 +305,8 @@ public static partial class Checks
                 window.ApplyDashboardSample(fixture);
                 var planLine = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>().Any(block => block.Text == "No Antigravity quota on this plan");
                 var cells = Walk(window.ContentPanel).OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact && meter.Key.StartsWith("r2|", StringComparison.Ordinal)).ToArray();
-                report.Checks[$"r2_old_plan_key_{status}_read"] = !window.IsStale && !planLine && cells.Length == 4
+                var expectedCells = status is "ok" or "cached" ? 0 : 4;
+                report.Checks[$"r2_old_plan_key_{status}_read"] = !window.IsStale && !planLine && cells.Length == expectedCells
                     && cells.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
             }
             foreach (var setup in new[] { true, false })
