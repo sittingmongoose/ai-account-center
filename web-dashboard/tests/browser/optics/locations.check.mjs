@@ -1,8 +1,10 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defaults, defaultEye } from '../../../hologram/eye.js';
+import { askedBy } from './asked.mjs';
 
 const names=['ring','heat','skyline','columns','beams','ribbon','deck','stack'];
+const asked={cost:askedBy('scenes',names),glass:askedBy('references',names),still:askedBy('world',names,'all')};
 const root=fileURLToPath(new URL('../../../../',import.meta.url));
 const build="import { bundle } from './scripts/bundle-hologram.mjs';process.stdout.write(await bundle('web-dashboard/hologram','../tests/browser/optics/locations.js'));";
 let script;
@@ -15,7 +17,7 @@ async function locationPage(t){
 
 
 export const tests=Object.fromEntries(names.map(name=>['Folded rendering cost for '+name,async t=>{
-  if (!t.args.scenes || t.args.scenes!=='all' && !String(t.args.scenes).split(',').includes(name)) return;
+  if (!await asked.cost(t,name)) return;
   await locationPage(t);
   const scales=String(t.args.scales||'1,.84,.72').split(',').map(Number);
   const count=Math.min(240,Math.max(12,Number(t.args.batch||36)));
@@ -36,7 +38,7 @@ for(const name of names)tests['Live shadow and frozen surface agreement in '+nam
 };
 
 for(const name of names)tests['Frozen folded frames and a returning eye in '+name]=async t=>{
-  if(t.args.world&&t.args.world!==name)return;
+  if (!await asked.still(t,name)) return;
   await locationPage(t);
   const [x,y,z,opening,yaw,clock]=String(t.args.station||'0,400,450,133,0,7.61').split(',').map(Number);
   const station={eye:{x,y,z},opening,yaw,clock};
@@ -52,7 +54,7 @@ for(const name of names)tests['Frozen folded frames and a returning eye in '+nam
 };
 
 for(const name of names)tests['Folded rendering cost of each glass reference for '+name]=async t=>{
-  if (!t.args.references || t.args.references!=='all' && !String(t.args.references).split(',').includes(name)) return;
+  if (!await asked.glass(t,name)) return;
   await locationPage(t);
   const looks=['none','today','rim','lattice','margin'];
   const scale=Number(t.args.scale||.6), rounds=Math.max(1,Number(t.args.rounds||5));
