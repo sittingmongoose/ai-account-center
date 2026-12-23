@@ -533,6 +533,10 @@ struct StudioMenuItem {
         self.dismissAfter = dismissAfter
         self.action = action
     }
+
+    var isOn: Bool {
+        if case .value(_, true) = accessory { true } else { false }
+    }
 }
 
 @MainActor
@@ -1538,19 +1542,7 @@ final class DemoController: UIViewController {
         select(newIndex)
     }
     func resetLegacyExperiments() {
-        var changed = false
-        if looks.glassLook == "lattice" {
-            looks.glassLook = LandscapeLooks.foldedGlass
-            changed = true
-        }
-        if !looks.depthLooksOn.isDisjoint(with: LandscapeLooks.legacyDepthLookKeys) {
-            looks.depthLooksOn.subtract(LandscapeLooks.legacyDepthLookKeys)
-            changed = true
-        }
-        if changed {
-            plan()
-            updateButtons()
-        }
+        for experiment in legacyExperiments() where experiment.isOn { experiment.action?() }
     }
     func presentMenu(_ root: UIViewController) {
         guard presentedViewController == nil else { return }
@@ -1627,9 +1619,7 @@ final class DemoController: UIViewController {
         if evenTravel { count += 1 }
         if freshPose { count += 1 }
         if unpacedFrames { count += 1 }
-        if looks.glassLook == "lattice" { count += 1 }
-        count += looks.depthLooksOn.intersection(LandscapeLooks.legacyDepthLookKeys).count
-        return count
+        return count + legacyExperiments().count(where: \.isOn)
     }
     func viewSummary() -> String {
         let fold = displayMode == "auto" ? "Auto (\(stage == "duo" ? "Folded" : "Flat"))" : (displayMode == "duo" ? "Folded" : "Flat")
@@ -1891,7 +1881,7 @@ final class DemoController: UIViewController {
                 }
             )
         ]
-        let legacyCount = (looks.glassLook == "lattice" ? 1 : 0) + looks.depthLooksOn.intersection(LandscapeLooks.legacyDepthLookKeys).count
+        let legacyCount = legacyExperiments().count(where: \.isOn)
         let legacyEntry = [
             StudioMenuItem(
                 id: "Advanced.LegacyExperiments",
@@ -1910,6 +1900,21 @@ final class DemoController: UIViewController {
         ]
     }
     func legacyExperimentsSections() -> [StudioMenuSection] {
+        let items = legacyExperiments()
+        var sections = [StudioMenuSection(header: "Experimental Looks", footer: "Kept off the everyday menu for testing compatibility.", items: items)]
+        if items.contains(where: \.isOn) {
+            sections.append(StudioMenuSection(items: [
+                StudioMenuItem(
+                    id: "Legacy.Reset",
+                    title: "Reset experimental looks",
+                    symbol: "arrow.uturn.backward",
+                    action: { [weak self] in self?.resetLegacyExperiments() }
+                )
+            ]))
+        }
+        return sections
+    }
+    func legacyExperiments() -> [StudioMenuItem] {
         var items = LandscapeLooks.legacyGlassLooks.map { option in
             let on = looks.glassLook == option.key
             return StudioMenuItem(
@@ -1947,19 +1952,7 @@ final class DemoController: UIViewController {
                 setTravel(travelSetting == .steady ? .usual : .steady)
             }
         ))
-        let hasLegacy = steady || looks.glassLook == "lattice" || !looks.depthLooksOn.isDisjoint(with: LandscapeLooks.legacyDepthLookKeys)
-        var sections = [StudioMenuSection(header: "Experimental Looks", footer: "Kept off the everyday menu for testing compatibility.", items: items)]
-        if hasLegacy {
-            sections.append(StudioMenuSection(items: [
-                StudioMenuItem(
-                    id: "Legacy.Reset",
-                    title: "Reset experimental looks",
-                    symbol: "arrow.uturn.backward",
-                    action: { [weak self] in self?.resetLegacyExperiments() }
-                )
-            ]))
-        }
-        return sections
+        return items
     }
     func trackingMenuSections() -> [StudioMenuSection] {
         let cameraItem = StudioMenuItem(

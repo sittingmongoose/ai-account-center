@@ -32,6 +32,16 @@ test('Mac and Duo benchmarks use the same staged lean clock for fixed input and 
   }
 });
 
+test('the Mac build runs every kit check, and the release instructions name every check that runs by hand', () => {
+  const build = read('macos-landscapes/build.zsh') + read('macos-landscapes/checks/verify.zsh');
+  const guide = read('docs/user-guide.md');
+  const list = folder => readdirSync(new URL(folder, root), { recursive: true }).map(file => folder + file.replaceAll('\\', '/'));
+  const kit = list('KitSource/Checks/').filter(file => !build.includes(file));
+  const scripts = list('macos-landscapes/checks/').filter(file => /\.z?sh$/.test(file)
+    && !build.includes(file.replace('macos-landscapes', '$mac')) && !guide.includes(file));
+  assert.deepEqual([...kit, ...scripts], []);
+});
+
 test('a folded tour records the actual reserved scene area alongside each device geometry', () => {
   for (const host of [read('KitSource/AccountCenterApp.swift'), read('macos-landscapes/MacTour.swift')]) {
     assert.ok(host.includes('"sceneBounds": size'), 'log the same scene size used for layout');
@@ -64,6 +74,16 @@ test('Mac Follow cannot redirect through a picker, shortcut, phone launch or ben
   assert.match(mac, /tracker\.configureHands\(handsOn\)/);
   assert.match(mac, /tracker\.configureHands\(allowHands\)/);
   assert.match(mac, /info\["trackingSource"\] = "mac"/);
+});
+
+test('Mac Follow runs only while somebody can see the display', () => {
+  assert.match(mac, /if audience\.canWatch && !waitingForPanel && NSApp\.isActive && window\.isVisible && window\.isKeyWindow \{\s+controller\.resume\(\)\s+\} else \{\s+controller\.suspend\(\)/);
+  assert.equal(mac.match(/controller\??\.resume\(\)/g).length, 1);
+});
+
+test('the Mac app calls itself everywhere by the name that System Settings lists', () => {
+  const name = read('macos-landscapes/Info.plist').match(/<key>CFBundleName<\/key>\s*<string>([^<]+)</)[1];
+  assert.deepEqual(mac.match(/"[^"\n]*\bLandscapes\b[^"\n]*"/g).filter(text => !text.includes(name)), []);
 });
 
 test('standalone Duo and iPhone launches retain local tracking and camera diagnostics without the Mac bridge', () => {
