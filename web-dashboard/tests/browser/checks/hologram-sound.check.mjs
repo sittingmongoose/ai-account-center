@@ -222,10 +222,11 @@ export const tests = {
     await volume('No further presentation is needed for normal music after failure', .76);
     await onPage(t, ['settings', 'audio'], () => t.page.locator(field('ambience')).check());
     await waitPlan(t, 'Environment retries in the same scene', { ambience: true });
-    await strike(13);
+    await load(t, 'The storm recording is ready after the retry', () => strike(13));
     await volume('The matching storm recording lowers the music during the crack', .76 * .55);
     await t.equal('One song plays through failure and retry', await t.page.evaluate(() => window.hologramContexts.at(-1)
       .recordings.filter(voice => voice.channels === 2 && voice.duration > 1).length), 1);
+    await wake(t);
     await click(t, 'exit');
     await closed(t, 'Crater Cove closes the shared audio graph', 1);
   },
