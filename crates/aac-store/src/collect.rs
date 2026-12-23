@@ -151,7 +151,7 @@ fn routing<'a>(row: &'a ScanRow, provider: &'a Option<String>) -> &'a str {
     provider.as_deref().unwrap_or(&row.kind)
 }
 
-fn listed(unlogged: [f64; 4], rates: Rates) -> f64 {
+pub fn listed(unlogged: [f64; 4], rates: Rates) -> f64 {
     let [input, output, write, read] = unlogged;
     (input / 1_000_000.0) * rates.input
         + (output / 1_000_000.0) * rates.output

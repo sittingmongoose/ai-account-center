@@ -2984,10 +2984,18 @@ pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
 }
 
 fn session_ev_from_row(txn: &WriteTransaction, key: &[u8; 8], row: &SessionRow) -> Result<SessEv> {
+    session_ev(&mut |kind, id| dict_text(txn, kind, id), key, row)
+}
+
+fn session_ev(
+    names: &mut dyn FnMut(u8, u32) -> Result<Option<String>>,
+    key: &[u8; 8],
+    row: &SessionRow,
+) -> Result<SessEv> {
     Ok(SessEv {
         k: session_hex(key).unwrap_or_default(),
         hs: row.hs.clone(),
-        c: dict_text(txn, K_COMPUTER, row.c)?.unwrap_or_default(),
+        c: names(K_COMPUTER, row.c)?.unwrap_or_default(),
         f: row.f,
         l: row.l,
         p: row
@@ -2995,8 +3003,8 @@ fn session_ev_from_row(txn: &WriteTransaction, key: &[u8; 8], row: &SessionRow) 
             .iter()
             .map(|p| {
                 Ok(PartEv {
-                    r: dict_text(txn, K_ROUTE, p.r)?.unwrap_or_default(),
-                    m: dict_text(txn, K_MODEL, p.m)?.unwrap_or_default(),
+                    r: names(K_ROUTE, p.r)?.unwrap_or_default(),
+                    m: names(K_MODEL, p.m)?.unwrap_or_default(),
                     i: p.i,
                     o: p.o,
                     cw: p.cw,

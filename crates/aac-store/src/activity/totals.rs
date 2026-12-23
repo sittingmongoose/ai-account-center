@@ -441,3 +441,67 @@ fn every_hour_is_recorded(source: &SourceDay) -> bool {
             .is_some_and(|recorded| recorded.0 >= requests && recorded.1 >= tokens)
     })
 }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub computer: String,
+    pub tool: String,
+    pub read_at: u64,
+    pub messages: u64,
+}
+
+pub fn noted_refusals(db: &impl ReadableDatabase) -> Result<Vec<Refusal>> {
+    let read = db.begin_read()?;
+    let dict = read.open_table(ACT_DICT)?;
+    let mut names = Names::new(&dict);
+    let mut noted = Vec::new();
+    for item in read.open_table(ACT_SCAN)?.iter()? {
+        let (key, row) = item?;
+        let row: ReadRow = db::unpack(row.value())?;
+        if let Some(messages) = row.counts.and_then(|counts| counts.future_dated) {
+            noted.push(Refusal {
+                computer: names.get(K_COMPUTER, db::be_u32(key.value(), 0))?,
+                tool: names.get(K_TOOL, db::be_u32(key.value(), 4))?,
+                read_at: row.at,
+                messages,
+            });
+        }
+    }
+    Ok(noted)
+}
+
+pub fn last_closed_day(db: &impl ReadableDatabase) -> Result<Option<u32>> {
+    closed_through(&db.begin_read()?.open_table(ACT_DAY_CLOSED)?)
+}
+
+pub fn hour_days(db: &impl ReadableDatabase) -> Result<Option<(u32, u32)>> {
+    let read = db.begin_read()?;
+    let (hours, messages) = (read.open_table(ACT_HOUR)?, read.open_table(ACT_MSG)?);
+    let mut days = Vec::new();
+    for table in [&hours, &messages] {
+        for item in [table.first()?, table.last()?].into_iter().flatten() {
+            days.push(db::be_u32(item.0.value(), 0));
+        }
+    }
+    Ok(days
+        .iter()
+        .min()
+        .zip(days.iter().max())
+        .map(|(first, last)| (*first, *last)))
+}
+
+pub fn listed_sessions(db: &impl ReadableDatabase) -> Result<Vec<(String, SessEv)>> {
+    let read = db.begin_read()?;
+    let dict = read.open_table(ACT_DICT)?;
+    let mut names = Names::new(&dict);
+    let mut listed = Vec::new();
+    for item in read.open_table(ACT_SESSION)?.iter()? {
+        let (key, row) = item?;
+        let tool = names.get(K_TOOL, db::be_u32(key.value(), 0))?;
+        let session: [u8; 8] = key.value()[4..12].try_into().unwrap();
+        let row: SessionRow = db::unpack(row.value())?;
+        let mut text = |kind, id| names.opt(kind, id);
+        listed.push((tool, session_ev(&mut text, &session, &row)?));
+    }
+    Ok(listed)
+}

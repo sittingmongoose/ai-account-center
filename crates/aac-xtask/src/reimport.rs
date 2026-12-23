@@ -109,9 +109,18 @@ fn parse(args: &[String]) -> Result<Options> {
     Ok(o)
 }
 
-struct Pricer {
+pub(crate) struct Pricer {
     resolver: Mutex<aac_views::pricing::Resolver>,
     resolved: Mutex<HashMap<(String, Option<String>), PricingResolution>>,
+}
+
+impl Pricer {
+    pub(crate) fn new(ccs_home: &std::path::Path) -> Pricer {
+        Pricer {
+            resolver: Mutex::new(aac_views::pricing::Resolver::new(ccs_home)),
+            resolved: Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 impl Pricing for Pricer {
@@ -276,10 +285,7 @@ pub fn run(args: &[String]) -> Result<()> {
         })
         .collect();
 
-    let pricing = Pricer {
-        resolver: Mutex::new(aac_views::pricing::Resolver::new(&ccs_home)),
-        resolved: Mutex::new(HashMap::new()),
-    };
+    let pricing = Pricer::new(&ccs_home);
     let mut worker = collect::worker_from_rows(&rows, &srows, &o.computer, now, &pricing);
     let (list, future) = collect::report_messages(&msgs, now, &pricing);
     if list.len() > contract::MAX_MESSAGES {
