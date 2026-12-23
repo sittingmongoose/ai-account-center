@@ -3799,6 +3799,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "tests/unit/scripts/github/gh-test.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "tests/unit/scripts/github/push-ci-workflow.test.ts",
       "kind": "table",
       "evidence": [

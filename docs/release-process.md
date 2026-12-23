@@ -46,7 +46,14 @@ are retired.
 
 [Push CI](../.github/workflows/push-ci.yml) validates current product source and
 pinned Leptos inputs on every push to `main`, on trusted pull requests and on
-demand through `workflow_dispatch` for any branch. To check a branch before
+demand through `workflow_dispatch` for any branch. GitHub mails the account that
+started a run when it ends red, so experiments go through
+[scripts/github/gh-test](../scripts/github/gh-test): its run is green whenever the
+experiment was carried out, and the outcome is in the `RESULT` lines it prints and
+in its exit code (0 passed, 1 failed, 2 not carried out). Before a head is checked
+for landing, `scripts/github/gh-test fu-<name> --push-ci --logs <folder>` rehearses
+every Push CI job except the gate on that exact head, and every job must be
+`PASSED`. The rehearsal writes no status and does not replace the check. To check a branch before
 landing, push it as `ci/<name>`: the [CI request workflow](../.github/workflows/ci-request.yml)
 runs on `ci/**` pushes and dispatches Push CI and docs parity on that same ref
 with the workflow token, so the pre-land checks are triggered by the bot rather
