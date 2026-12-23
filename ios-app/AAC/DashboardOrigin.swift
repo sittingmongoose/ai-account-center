@@ -84,3 +84,12 @@ struct DashboardOrigin: Equatable {
         host.hasPrefix("[") && host.hasSuffix("]") ? String(host.dropFirst().dropLast()) : host
     }
 }
+
+enum LinkDestination {
+    case browser, nowhere
+
+    init(_ url: URL) {
+        let opens = url.scheme?.lowercased() == "https" && url.host?.isEmpty == false && url.user == nil && url.password == nil
+        self = opens ? .browser : .nowhere
+    }
+}

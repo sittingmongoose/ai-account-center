@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const read = name => readFileSync(new URL('../../ios-app/AAC/' + name, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
+const dashboard = read('Dashboard.swift');
+const lines = text => text.split('\n').map(line => line.trim());
+const body = opening => {
+  const start = dashboard.indexOf(opening);
+  return start < 0 ? '' : dashboard.slice(start, dashboard.indexOf('\n    }\n', start));
+};
+const windows = body('private func openWindow(');
+
+test('a script gets its new window from the same place as a link', () => {
+  const asks = /openWindow\(url, askedBy: action\.sourceFrame\)/;
+  assert.match(body('func webView(_ webView: WKWebView, createWebViewWith configuration'), asks, 'window.open reaches nobody');
+  assert.match(body('func webView(_ webView: WKWebView, decidePolicyFor action'), asks);
+  assert.deepEqual(lines(dashboard).filter(line => /prompt = \.external/.test(line)), ['case .browser: prompt = .external(url)']);
+  assert.match(windows, /guard trusted, source\.isMainFrame, source\.webView === browser, prompt == nil/);
+});
