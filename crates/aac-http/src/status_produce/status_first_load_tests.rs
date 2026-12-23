@@ -58,9 +58,11 @@ async fn first_answer_shows_saved_pins_with_true_age_and_names_unanswered_machin
             }]
         }]
     });
-    std::fs::write(
-        ccs.join("status/pinned-threads.json"),
-        serde_json::to_vec(&saved).unwrap(),
+    aac_files::share::write_atomically(
+        &ccs.join("status"),
+        "pinned-threads.json",
+        &serde_json::to_string(&saved).unwrap(),
+        0o600,
     )
     .unwrap();
     let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
@@ -95,6 +97,112 @@ async fn first_answer_shows_saved_pins_with_true_age_and_names_unanswered_machin
         texts
             .iter()
             .any(|text| text.contains("on the Mac") && text.contains("has not answered yet")),
+        "{texts:?}"
+    );
+}
+
+fn pin_row(id: &str, title: &str) -> Json {
+    json!({
+        "id": id,
+        "title": title,
+        "pinnedAt": "2026-11-28T01:00:00.000Z",
+        "pinOrderKey": "a0"
+    })
+}
+
+fn saved_empty_file(now: u64, pinned: Option<(&str, &str)>) -> Json {
+    let machines: Vec<Json> = aac_status::computers::machine_ids()
+        .into_iter()
+        .map(|machine| {
+            let rows = pinned
+                .filter(|(only, _)| *only == machine)
+                .map(|(_, id)| vec![pin_row(id, "Saved pin")])
+                .unwrap_or_default();
+            json!({
+                "machine": machine,
+                "readAtMs": now - 3 * 86_400_000,
+                "notShown": 0,
+                "pinned": rows
+            })
+        })
+        .collect();
+    json!({"version": 1, "machines": machines})
+}
+
+async fn first_view_with_saved(now: u64, saved: Json) -> Json {
+    let scratch = tempfile::tempdir().unwrap();
+    let ccs = scratch.path().join("ccs");
+    let reports = scratch.path().join("reports");
+    std::fs::create_dir_all(ccs.join("status")).unwrap();
+    std::fs::create_dir_all(&reports).unwrap();
+    aac_files::share::write_atomically(
+        &ccs.join("status"),
+        "pinned-threads.json",
+        &serde_json::to_string(&saved).unwrap(),
+        0o600,
+    )
+    .unwrap();
+    let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+    stop_background_collects(&produce);
+    let limits = Limits::new();
+    let zone = zone_facts(now);
+    let (bytes, _) = produce
+        .view_async(Some(&limits), now, "UTC", &zone)
+        .await
+        .expect("the first answer composes");
+    view_pinned(&bytes).clone()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saved_empty_lists_still_say_they_are_saved_and_their_true_age() {
+    let now = 1_795_000_000_000_u64;
+    let pinned = first_view_with_saved(now, saved_empty_file(now, None)).await;
+    assert_eq!(pinned["counts"]["pinned"], json!(0), "{pinned}");
+    let texts: Vec<&str> = pinned["machineProblems"]
+        .as_array()
+        .expect("machine problems")
+        .iter()
+        .filter_map(|row| row["text"].as_str())
+        .collect();
+    assert_eq!(
+        texts.len(),
+        aac_status::computers::machine_ids().len(),
+        "{pinned}"
+    );
+    assert!(
+        texts
+            .iter()
+            .all(|text| text.contains("saved list read 3 days ago")),
+        "{texts:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_pin_and_six_saved_empty_lists_each_say_they_are_saved() {
+    let now = 1_795_000_000_000_u64;
+    let pinned =
+        first_view_with_saved(now, saved_empty_file(now, Some(("vm", "saved-only-pin")))).await;
+    assert_eq!(pinned["counts"]["pinned"], json!(1), "{pinned}");
+    assert_eq!(
+        pinned["updates"][0]["id"],
+        json!("saved-only-pin"),
+        "{pinned}"
+    );
+    let texts: Vec<&str> = pinned["machineProblems"]
+        .as_array()
+        .expect("machine problems")
+        .iter()
+        .filter_map(|row| row["text"].as_str())
+        .collect();
+    assert_eq!(
+        texts.len(),
+        aac_status::computers::machine_ids().len(),
+        "{pinned}"
+    );
+    assert!(
+        texts
+            .iter()
+            .all(|text| text.contains("saved list read 3 days ago")),
         "{texts:?}"
     );
 }

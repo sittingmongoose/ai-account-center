@@ -15,6 +15,7 @@ pub struct Live {
     pub failed_since_ms: RwSignal<Option<f64>>,
     pub loading: RwSignal<bool>,
     refreshed: RwSignal<Vec<crate::refreshing::Done>>,
+    again: RwSignal<bool>,
 }
 
 impl Live {
@@ -33,16 +34,17 @@ impl Live {
     pub fn reload(&self) {
         let live = *self;
         if live.loading.try_get_untracked().unwrap_or(true) {
+            let _ = live.again.try_update(|again| *again = true);
             return;
         }
         live.loading.set(true);
         spawn_local(async move {
-            let result = fetch_status().await;
-            if live.loading.try_get_untracked().is_none() {
-                return;
-            }
-            crate::ui::reconcile_overlay_focus(|| {
-                match result {
+            loop {
+                let result = fetch_status().await;
+                if live.loading.try_get_untracked().is_none() {
+                    return;
+                }
+                crate::ui::reconcile_overlay_focus(|| match result {
                     Ok(view) => {
                         let now = js_sys::Date::now();
                         live.view.set(Some(view));
@@ -57,15 +59,19 @@ impl Live {
                         }
                         live.error.set(Some(error));
                     }
+                });
+                if live.again.try_update(std::mem::take).unwrap_or(false) {
+                    continue;
                 }
                 live.loading.set(false);
-            });
-            for done in live
-                .refreshed
-                .try_update(std::mem::take)
-                .unwrap_or_default()
-            {
-                done.finished();
+                for done in live
+                    .refreshed
+                    .try_update(std::mem::take)
+                    .unwrap_or_default()
+                {
+                    done.finished();
+                }
+                return;
             }
         });
     }
@@ -104,6 +110,7 @@ pub fn start() -> Live {
         failed_since_ms: RwSignal::new(None),
         loading: RwSignal::new(false),
         refreshed: RwSignal::new(Vec::new()),
+        again: RwSignal::new(false),
     };
     live.reload();
 

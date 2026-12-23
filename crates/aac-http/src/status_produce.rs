@@ -61,7 +61,7 @@ use aac_status::produce::{Collected, ReadProblem, next_problem};
 use aac_views::decline::Decline;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value as Json, json};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -78,6 +78,20 @@ const GIB: f64 = 1_073_741_824.0;
 const HINT_GAP_MS: u64 = 5_000;
 const PINNED_CACHE_FILE: &str = "pinned-threads.json";
 const PINNED_CACHE_CAP: u64 = 16 * 1024 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShownComputer {
+    Waiting,
+    Saved,
+    Failed,
+    Settled,
+}
+
+impl ShownComputer {
+    fn publishes_answer_now(self) -> bool {
+        matches!(self, Self::Waiting | Self::Saved | Self::Failed)
+    }
+}
 
 const REPORTS: &str = "status-reports";
 const QUOTA: &str = "status-quota";
@@ -141,14 +155,9 @@ type BrowserStateReader = Arc<
 >;
 
 #[cfg(test)]
-type SideReadsOverride = Arc<
-    dyn Fn() -> futures_util::future::BoxFuture<
-            'static,
-            (
-                Result<SimlockReading, (String, bool)>,
-                Result<Vec<BrowserMachine>, (String, bool)>,
-            ),
-        > + Send
+type SimlockReaderOverride = Arc<
+    dyn Fn() -> futures_util::future::BoxFuture<'static, Result<SimlockReading, (String, bool)>>
+        + Send
         + Sync,
 >;
 
@@ -159,12 +168,6 @@ type StreamedBrowserResult = Result<
     )>,
     (String, bool),
 >;
-
-enum BrowserPass {
-    Streamed(StreamedBrowserResult),
-    #[cfg(test)]
-    Rows(Result<Vec<BrowserMachine>, (String, bool)>),
-}
 
 struct MachineReadings {
     samples: BTreeMap<String, Collected<Sample>>,
@@ -222,6 +225,12 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+fn test_clock_seed() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    4_000_000_000_000_000_u64 + NEXT.fetch_add(1, Ordering::Relaxed) * 1_000_000
 }
 
 fn clamp_i64(value: u64) -> i64 {
@@ -325,7 +334,10 @@ struct State {
     pinned_gen: u64,
     sources_gen: u64,
     zone: Option<RequestZone>,
-    hinted_at: u64,
+    hinted_at: Option<tokio::time::Instant>,
+    hint_pending: bool,
+    hint_timer: u64,
+    hint_token: u64,
 }
 
 struct PublishSnapshot {
@@ -434,7 +446,10 @@ impl State {
             pinned_gen: 0,
             sources_gen: 0,
             zone: default_zone,
-            hinted_at: 0,
+            hinted_at: None,
+            hint_pending: false,
+            hint_timer: 0,
+            hint_token: 0,
         }
     }
 
@@ -546,6 +561,8 @@ pub(crate) struct Produce {
     #[cfg(test)]
     publish_entered: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
+    pin_cache_writes: AtomicU64,
+    #[cfg(test)]
     zone_checks: Arc<std::sync::atomic::AtomicU64>,
     #[cfg(test)]
     before_commit: Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
@@ -584,7 +601,7 @@ pub(crate) struct Produce {
     #[cfg(test)]
     hold_side_reads: AtomicBool,
     #[cfg(test)]
-    side_reads_override: Mutex<Option<SideReadsOverride>>,
+    simlock_override: Mutex<Option<SimlockReaderOverride>>,
     #[cfg(test)]
     collect_test_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
@@ -622,6 +639,9 @@ impl Produce {
             published_tx,
             published_rx,
             compose: StatusCompose::default(),
+            #[cfg(test)]
+            clock: AtomicU64::new(test_clock_seed()),
+            #[cfg(not(test))]
             clock: AtomicU64::new(0),
             last_collect: AtomicU64::new(0),
             last_pins_collect: AtomicU64::new(0),
@@ -644,6 +664,8 @@ impl Produce {
             publish_panic_once: AtomicBool::new(false),
             #[cfg(test)]
             publish_entered: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(test)]
+            pin_cache_writes: AtomicU64::new(0),
             zone_checked_day: AtomicU64::new(0),
             #[cfg(test)]
             zone_checks: Arc::new(std::sync::atomic::AtomicU64::new(0)),
@@ -684,7 +706,7 @@ impl Produce {
             #[cfg(test)]
             hold_side_reads: AtomicBool::new(false),
             #[cfg(test)]
-            side_reads_override: Mutex::new(None),
+            simlock_override: Mutex::new(None),
             #[cfg(test)]
             collect_test_gate: tokio::sync::Mutex::new(()),
             #[cfg(test)]
@@ -1108,9 +1130,19 @@ impl Produce {
             return;
         }
         let owner = Arc::clone(self);
-        let on_update = move |pins: &Pins, _machine: &str, saved_changed: bool| {
-            owner.apply_pin_progress(pins, saved_changed);
-        };
+        let saved_any = Arc::new(AtomicBool::new(false));
+        let saved_flag = Arc::clone(&saved_any);
+        let on_update =
+            move |pins: &Pins, _machine: &str, publish_now: bool, saved_changed: bool| {
+                if saved_changed {
+                    saved_flag.store(true, Ordering::Relaxed);
+                }
+                if publish_now {
+                    owner.apply_pin_progress(pins);
+                } else {
+                    owner.update_pin_progress(pins);
+                }
+            };
         #[cfg(test)]
         let row_reader = self
             .pin_row_override
@@ -1132,6 +1164,9 @@ impl Produce {
         };
         #[cfg(not(test))]
         let pins = read_pins(rows, local, previous, self.agents.as_ref(), on_update).await;
+        if saved_any.load(Ordering::Relaxed) {
+            self.save_pins_cache(&pins);
+        }
         self.last_pins_collect.store(now, Ordering::Relaxed);
         self.push_owned_pins(&pins, now);
         let mut state = self.state();
@@ -1142,19 +1177,30 @@ impl Produce {
         state.sources_gen = state.sources_gen.wrapping_add(1);
     }
 
-    fn apply_pin_progress(self: &Arc<Self>, pins: &Pins, saved_changed: bool) {
-        {
-            let mut state = self.state();
-            state.pins = Arc::new(pins.clone());
-            state.pinned_dirty = true;
-            state.sources_dirty = true;
-            state.pinned_gen = state.pinned_gen.wrapping_add(1);
-            state.sources_gen = state.sources_gen.wrapping_add(1);
-        }
-        if saved_changed {
-            self.save_pins_cache(pins);
-        }
+    fn update_pin_progress(&self, pins: &Pins) {
+        let mut state = self.state();
+        state.pins = Arc::new(pins.clone());
+        state.pinned_dirty = true;
+        state.sources_dirty = true;
+        state.pinned_gen = state.pinned_gen.wrapping_add(1);
+        state.sources_gen = state.sources_gen.wrapping_add(1);
+    }
+
+    fn apply_pin_progress(self: &Arc<Self>, pins: &Pins) {
+        self.update_pin_progress(pins);
         self.trigger_publish();
+    }
+
+    fn update_browsers_progress(
+        &self,
+        rows: Vec<BrowserMachine>,
+        problems: Vec<ReadProblem>,
+        now: i64,
+    ) {
+        let mut state = self.state();
+        state.browsers = Collected::succeeded(rows, now).with_problems(problems);
+        state.sources_dirty = true;
+        state.sources_gen = state.sources_gen.wrapping_add(1);
     }
 
     fn apply_browsers_progress(
@@ -1163,13 +1209,7 @@ impl Produce {
         problems: Vec<ReadProblem>,
         now: i64,
     ) {
-        {
-            let mut state = self.state();
-            state.browsers = Collected::succeeded(rows, now).with_problems(problems);
-            state.sources_dirty = true;
-            state.sources_gen = state.sources_gen.wrapping_add(1);
-        }
-        self.request_machines_share_write();
+        self.update_browsers_progress(rows, problems, now);
         self.trigger_publish();
     }
 
@@ -1230,6 +1270,8 @@ impl Produce {
             use std::os::unix::fs::PermissionsExt;
             let _ = std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
         }
+        #[cfg(test)]
+        self.pin_cache_writes.fetch_add(1, Ordering::Relaxed);
         let _ = aac_files::share::write_atomically(&directory, PINNED_CACHE_FILE, &text, 0o600);
     }
 
@@ -1271,17 +1313,6 @@ impl Produce {
             (Some(host), Some(alias)) => read_remote(host, &alias, cancel).await,
             _ => Err("No ssh host is configured for this machine.".to_owned()),
         }
-    }
-
-    #[cfg(test)]
-    async fn read_machine_results(
-        &self,
-        reads: Vec<MachineRead>,
-        deadline_ms: u64,
-        concurrency: usize,
-    ) -> Vec<(String, Result<Sample, String>)> {
-        self.read_machine_results_with(reads, deadline_ms, concurrency, |_, _| {})
-            .await
     }
 
     async fn read_machine_results_with(
@@ -1404,6 +1435,7 @@ impl Produce {
         let finished = self
             .read_machine_results_with(reads, deadline_ms, concurrency, move |machine, result| {
                 let mut state = owner.state();
+                let shown = shown_machine_state(state.machines.get(&machine));
                 let before = state
                     .machines
                     .get(&machine)
@@ -1415,8 +1447,9 @@ impl Produce {
                 state.sources_dirty = true;
                 state.sources_gen = state.sources_gen.wrapping_add(1);
                 drop(state);
-                owner.request_machines_share_write();
-                owner.trigger_publish();
+                if shown.publishes_answer_now() {
+                    owner.trigger_publish();
+                }
             })
             .await;
         let mut finished_ids: std::collections::HashSet<String> =
@@ -1477,7 +1510,7 @@ impl Produce {
         let workers_for_browsers = cached_workers.clone();
         #[cfg(test)]
         let override_read = self
-            .side_reads_override
+            .simlock_override
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .clone();
@@ -1485,13 +1518,12 @@ impl Produce {
             let owner = Arc::clone(self);
             async move {
                 #[cfg(test)]
-                if let Some(read) = override_read {
-                    let (simlock_result, rows_result) = read().await;
-                    return (simlock_result, BrowserPass::Rows(rows_result));
-                }
-                #[cfg(test)]
                 let simlock_owner = Arc::clone(&owner);
                 let simlock_fut = async move {
+                    #[cfg(test)]
+                    if let Some(read) = override_read {
+                        return read().await;
+                    }
                     #[cfg(test)]
                     {
                         let mut held = false;
@@ -1532,14 +1564,13 @@ impl Produce {
                     )
                     .await
                 };
-                let (simlock_result, browsers_result) = tokio::join!(simlock_fut, browsers_fut);
-                (simlock_result, BrowserPass::Streamed(browsers_result))
+                tokio::join!(simlock_fut, browsers_fut)
             }
         };
         let pins_fut = self.collect_pins_locked(&rows, &local, now);
-        let ((simlock_result, browser_pass), ()) = tokio::join!(sides_fut, pins_fut);
-        let browser_failure = match browser_pass {
-            BrowserPass::Streamed(Ok(Some((fleet, states)))) => {
+        let ((simlock_result, browsers_result), ()) = tokio::join!(sides_fut, pins_fut);
+        let browser_failure = match browsers_result {
+            Ok(Some((fleet, states))) => {
                 if let Ok(reading) = &simlock_result {
                     let fresh_workers = reading.workers.clone();
                     let workers = fresh_workers.or(cached_workers);
@@ -1562,18 +1593,8 @@ impl Produce {
                     None
                 }
             }
-            BrowserPass::Streamed(Ok(None)) => None,
-            BrowserPass::Streamed(Err(failure)) => Some(failure),
-            #[cfg(test)]
-            BrowserPass::Rows(Ok(rows)) => {
-                let mut state = self.state();
-                let merged = browsers::merge_rows(state.browsers.data.as_deref(), rows, now_i64);
-                let problems = browsers::problems(&merged);
-                state.browsers = Collected::succeeded(merged, now_i64).with_problems(problems);
-                None
-            }
-            #[cfg(test)]
-            BrowserPass::Rows(Err(failure)) => Some(failure),
+            Ok(None) => None,
+            Err(failure) => Some(failure),
         };
         {
             let mut state = self.state();
@@ -2090,7 +2111,7 @@ impl Produce {
         any_changed
     }
 
-    fn publish_once_and_hint(&self, prewarm_compose: bool) {
+    fn publish_once_and_hint(self: &Arc<Self>, prewarm_compose: bool) {
         if self.publish(None, prewarm_compose) {
             self.hint();
         }
@@ -2247,24 +2268,77 @@ impl Produce {
         crate::status_answers_route::history_json(&answers.answers, &answers.sends, limit)
     }
 
-    fn hint(&self) {
-        let now = now_ms();
+    fn hint(self: &Arc<Self>) {
+        let now = tokio::time::Instant::now();
+        let gap = Duration::from_millis(HINT_GAP_MS);
+        let mut send_now = false;
+        let mut trailing = None;
+        {
+            let mut state = self.state();
+            match state.hinted_at {
+                Some(sent) if now.saturating_duration_since(sent) < gap => {
+                    state.hint_pending = true;
+                    if state.hint_timer == 0 {
+                        state.hint_token = state.hint_token.wrapping_add(1).max(1);
+                        state.hint_timer = state.hint_token;
+                        trailing = Some((state.hint_token, sent + gap));
+                    }
+                }
+                _ => {
+                    state.hinted_at = Some(now);
+                    state.hint_pending = false;
+                    state.hint_timer = 0;
+                    send_now = true;
+                }
+            }
+        }
+        if send_now {
+            self.send_status_hint();
+        }
+        if let Some((token, deadline)) = trailing {
+            let owner = Arc::clone(self);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    tokio::time::sleep_until(deadline).await;
+                    owner.flush_hint(token);
+                });
+            } else {
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                std::thread::spawn(move || {
+                    std::thread::sleep(remaining);
+                    owner.flush_hint(token);
+                });
+            }
+        }
+    }
+
+    fn flush_hint(&self, token: u64) {
         let send = {
             let mut state = self.state();
-            if now.saturating_sub(state.hinted_at) < HINT_GAP_MS {
+            if state.hint_timer != token {
                 false
             } else {
-                state.hinted_at = now;
-                true
+                state.hint_timer = 0;
+                if state.hint_pending {
+                    state.hint_pending = false;
+                    state.hinted_at = Some(tokio::time::Instant::now());
+                    true
+                } else {
+                    false
+                }
             }
         };
         if send {
-            let generation = self.next_generation(now);
-            self.feeds.publish_event(json!({
-                "event": "status-changed",
-                "generation": generation,
-            }));
+            self.send_status_hint();
         }
+    }
+
+    fn send_status_hint(&self) {
+        let generation = self.next_generation(now_ms());
+        self.feeds.publish_event(json!({
+            "event": "status-changed",
+            "generation": generation,
+        }));
     }
 }
 
@@ -2770,6 +2844,14 @@ async fn read_remote(host: HostOs, alias: &str, cancel: RunCancel) -> Result<Sam
         .ok_or_else(|| "The machine answered without a reading.".to_owned())
 }
 
+fn shown_machine_state(machine: Option<&Collected<Sample>>) -> ShownComputer {
+    match machine {
+        Some(machine) if machine.error.is_some() => ShownComputer::Failed,
+        Some(machine) if machine.data.is_some() => ShownComputer::Settled,
+        _ => ShownComputer::Waiting,
+    }
+}
+
 fn apply_machine(
     before: Collected<Sample>,
     result: Result<Sample, String>,
@@ -2874,7 +2956,23 @@ fn browser_rows_for_one(
     browsers::parse_slots_with_workers(&raw, workers)
 }
 
-fn merge_browser_rows(all: &mut Vec<BrowserMachine>, rows: Vec<BrowserMachine>, now: i64) {
+fn browser_fleet_computers(fleet: &Json) -> HashSet<String> {
+    fleet["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(status_tools::fleet_computer)
+        .map(str::to_owned)
+        .collect()
+}
+
+fn merge_browser_rows(
+    all: &mut Vec<BrowserMachine>,
+    rows: Vec<BrowserMachine>,
+    allowed: &HashSet<String>,
+    now: i64,
+) {
+    all.retain(|row| allowed.contains(&row.machine));
     let merged = browsers::merge_rows(Some(all.as_slice()), rows, now);
     for row in merged {
         if let Some(existing) = all.iter_mut().find(|held| held.machine == row.machine) {
@@ -2890,6 +2988,43 @@ fn merge_browser_rows(all: &mut Vec<BrowserMachine>, rows: Vec<BrowserMachine>, 
             .position(|id| *id == row.machine)
             .unwrap_or(usize::MAX)
     });
+}
+
+fn pending_browser_problems(
+    all: &[BrowserMachine],
+    pending: &[(String, String)],
+    now: i64,
+) -> Vec<ReadProblem> {
+    pending
+        .iter()
+        .filter(|(computer, _)| {
+            all.iter()
+                .find(|row| row.machine == *computer)
+                .is_none_or(|row| {
+                    row.read_at.flatten().is_none()
+                        && row.error.is_none()
+                        && row.problem.as_ref().is_none_or(Option::is_none)
+                })
+        })
+        .map(|(_, label)| ReadProblem {
+            item: label.clone(),
+            reason: "browser-check state has not answered yet.".to_owned(),
+            since: now,
+        })
+        .collect()
+}
+
+fn shown_browser_state(rows: Option<&[BrowserMachine]>, computer: &str) -> ShownComputer {
+    let Some(row) = rows.and_then(|rows| rows.iter().find(|row| row.machine == computer)) else {
+        return ShownComputer::Waiting;
+    };
+    if row.error.is_some() {
+        ShownComputer::Failed
+    } else if row.read_at.flatten().is_some() {
+        ShownComputer::Settled
+    } else {
+        ShownComputer::Waiting
+    }
 }
 
 async fn read_browsers_streaming(
@@ -2916,6 +3051,7 @@ async fn read_browsers_streaming(
     };
     let now_secs = now_ms() as f64 / 1000.0;
     let machines = fleet["machines"].as_array().cloned().unwrap_or_default();
+    let allowed = browser_fleet_computers(&fleet);
     if let Some(reason) = fleet_error {
         let mut states = BTreeMap::new();
         for machine in &machines {
@@ -2930,9 +3066,9 @@ async fn read_browsers_streaming(
         let rows = browsers::parse_slots_with_workers(&raw, workers)
             .map_err(|reason| (reason.to_owned(), false))?;
         let mut all = produce.state().browsers.data.clone().unwrap_or_default();
-        merge_browser_rows(&mut all, rows, now_i64);
+        merge_browser_rows(&mut all, rows, &allowed, now_i64);
         let problems = browsers::problems(&all);
-        produce.apply_browsers_progress(all, problems, now_i64);
+        produce.update_browsers_progress(all, problems, now_i64);
         return Ok(None);
     }
     use futures_util::stream::{FuturesUnordered, StreamExt};
@@ -3009,22 +3145,21 @@ async fn read_browsers_streaming(
         )
         .map_err(|reason| (reason.to_owned(), false))?;
         let mut all = produce.state().browsers.data.clone().unwrap_or_default();
-        merge_browser_rows(&mut all, rows, now_i64);
+        let shown = shown_browser_state(Some(&all), &computer);
+        merge_browser_rows(&mut all, rows, &allowed, now_i64);
         let mut problems = browsers::problems(&all);
-        for (_, label) in &pending_labels {
-            problems.push(ReadProblem {
-                item: label.clone(),
-                reason: "browser-check state has not answered yet.".to_owned(),
-                since: now_i64,
-            });
+        problems.extend(pending_browser_problems(&all, &pending_labels, now_i64));
+        if shown.publishes_answer_now() {
+            produce.apply_browsers_progress(all, problems, now_i64);
+        } else {
+            produce.update_browsers_progress(all, problems, now_i64);
         }
-        produce.apply_browsers_progress(all, problems, now_i64);
         applied = true;
     }
     if !applied {
         let all = produce.state().browsers.data.clone().unwrap_or_default();
         let problems = browsers::problems(&all);
-        produce.apply_browsers_progress(all, problems, now_i64);
+        produce.update_browsers_progress(all, problems, now_i64);
     }
     Ok(Some((fleet, states)))
 }
@@ -3042,10 +3177,11 @@ async fn finish_browser_rows_with_simlock(
         status_tools::browser_slots_json(fleet, local, states, simlock, now_ms() as f64 / 1000.0);
     let rows = browsers::parse_slots_with_workers(&raw, workers)
         .map_err(|reason| (reason.to_owned(), false))?;
+    let allowed = browser_fleet_computers(fleet);
     let mut all = produce.state().browsers.data.clone().unwrap_or_default();
-    merge_browser_rows(&mut all, rows, now_i64);
+    merge_browser_rows(&mut all, rows, &allowed, now_i64);
     let problems = browsers::problems(&all);
-    produce.apply_browsers_progress(all, problems, now_i64);
+    produce.update_browsers_progress(all, problems, now_i64);
     Ok(())
 }
 
@@ -3238,7 +3374,7 @@ async fn read_pins<U>(
     on_update: U,
 ) -> Pins
 where
-    U: FnMut(&Pins, &str, bool),
+    U: FnMut(&Pins, &str, bool, bool),
 {
     let agents = agents.cloned();
     read_pins_streaming(
@@ -3276,7 +3412,7 @@ async fn read_pins_streaming<F, U>(
 ) -> Pins
 where
     F: Fn(String, Option<HostOs>, Option<String>, bool) -> PinReadFuture + Send + Sync,
-    U: FnMut(&Pins, &str, bool),
+    U: FnMut(&Pins, &str, bool, bool),
 {
     use futures_util::StreamExt;
     use futures_util::stream::FuturesUnordered;
@@ -3301,10 +3437,31 @@ where
         });
     }
     while let Some((machine, outcome)) = pending.next().await {
+        let shown = pin_shown(pins.machines.get(&machine));
         let saved_changed = apply_pin_outcome(&mut pins, rows, &machine, outcome);
-        on_update(&pins, &machine, saved_changed);
+        on_update(&pins, &machine, shown.publishes_answer_now(), saved_changed);
     }
     pins
+}
+
+fn pin_shown(machine: Option<&PinMachine>) -> ShownComputer {
+    let Some(machine) = machine else {
+        return ShownComputer::Waiting;
+    };
+    if let Some((code, _)) = &machine.problem {
+        return if code == "not_read" {
+            ShownComputer::Waiting
+        } else {
+            ShownComputer::Failed
+        };
+    }
+    if machine.saved {
+        ShownComputer::Saved
+    } else if machine.last_good.is_some() {
+        ShownComputer::Settled
+    } else {
+        ShownComputer::Waiting
+    }
 }
 
 fn apply_pin_outcome(
@@ -3381,8 +3538,8 @@ fn rebuild_pins(rows: &[(String, String, Option<String>)], pins: &mut Pins) {
             });
             continue;
         }
-        if let Some(read) = &state.last_good {
-            if state.saved && state.last_good_at.is_some() && !read.pinned.is_empty() {
+        if state.last_good.is_some() {
+            if state.saved && state.last_good_at.is_some() {
                 problems.push(aac_status::pinned::MachineProblemIn {
                     machine: machine.clone(),
                     code: "saved".to_owned(),
@@ -3646,9 +3803,17 @@ mod flicker_tests {
         }
     }
 
+    pub(super) fn stop_background_reads(produce: &Arc<Produce>) {
+        produce.last_collect.store(u64::MAX, Ordering::Relaxed);
+        produce
+            .last_machines_collect
+            .store(u64::MAX, Ordering::Relaxed);
+        produce.last_pins_collect.store(u64::MAX, Ordering::Relaxed);
+    }
+
     fn utc_zone(now: u64) -> ZoneFacts {
         let now = clamp_i64(now);
-        let span = 365 * 86_400_000;
+        let span = 30 * 86_400_000;
         ZoneFacts {
             from: now - span,
             to: now + span,
@@ -3714,6 +3879,7 @@ mod flicker_tests {
         let feeds = Feeds::new();
         let answers = AnswersOwned::new(ccs.clone(), reports);
         let produce = Produce::new(feeds, Arc::clone(&answers), ccs);
+        stop_background_reads(&produce);
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
@@ -3781,6 +3947,7 @@ mod flicker_tests {
         let feeds = Feeds::new();
         let answers = AnswersOwned::new(ccs.clone(), reports);
         let produce = Produce::new(feeds, Arc::clone(&answers), ccs);
+        stop_background_reads(&produce);
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
@@ -3849,13 +4016,10 @@ mod flicker_tests {
         let feeds = Feeds::new();
         let answers = AnswersOwned::new(ccs.clone(), reports);
         let produce = Produce::new(feeds, Arc::clone(&answers), ccs);
+        stop_background_reads(&produce);
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
-        produce
-            .last_machines_collect
-            .store(u64::MAX, Ordering::Relaxed);
-        produce.last_collect.store(u64::MAX, Ordering::Relaxed);
 
         produce.after_scan(scan_with_thread("vm.sf", now)).await;
         produce
@@ -3948,6 +4112,7 @@ mod flicker_tests {
         let feeds = Feeds::new();
         let answers = AnswersOwned::new(ccs.clone(), reports);
         let produce = Produce::new(feeds, Arc::clone(&answers), ccs);
+        stop_background_reads(&produce);
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
@@ -3991,6 +4156,7 @@ mod flicker_tests {
         std::fs::create_dir_all(&reports).unwrap();
 
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        stop_background_reads(&produce);
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
@@ -4060,6 +4226,7 @@ mod flicker_tests {
         );
 
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        stop_background_reads(&produce);
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
@@ -4092,6 +4259,7 @@ mod flicker_tests {
         std::fs::create_dir_all(&reports).unwrap();
 
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        stop_background_reads(&produce);
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
@@ -4161,7 +4329,7 @@ mod flicker_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod low_tests {
-    use super::flicker_tests::scan_with_thread;
+    use super::flicker_tests::{scan_with_thread, stop_background_reads};
     use super::*;
 
     async fn wait_for(mut cond: impl FnMut() -> bool) {
@@ -4273,6 +4441,7 @@ mod low_tests {
     async fn publish_running_is_cleared_when_a_publish_panics() {
         let (_scratch, ccs, reports) = scratch();
         let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        stop_background_reads(&produce);
         let now = 1_795_000_000_000_u64;
         produce.after_scan(scan_with_thread("vm.l1", now)).await;
         assert!(produce.current_published().is_some(), "seed generation");
@@ -4355,6 +4524,7 @@ mod low_tests {
         let (_scratch, ccs, reports) = scratch();
         let feeds = Feeds::new();
         let produce = Produce::new(feeds.clone(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        stop_background_reads(&produce);
         let now = 1_795_000_000_000_u64;
         produce.after_scan(scan_with_thread("vm.l4", now)).await;
         let seed_data = r#"{"reports":{"threads":[],"tasks":[],"cards":[],"problems":[]}}"#;
@@ -4400,6 +4570,7 @@ mod low_tests {
         let (_scratch, ccs, reports) = scratch();
         let feeds = Feeds::new();
         let produce = Produce::new(feeds.clone(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        stop_background_reads(&produce);
         let now = 1_795_000_000_000_u64;
         produce.after_scan(scan_with_thread("vm.l3", now)).await;
         let gens = match produce.current_published() {
@@ -4529,6 +4700,7 @@ mod low_tests {
         let (_scratch, ccs, reports) = scratch();
         let feeds = Feeds::new();
         let produce = Produce::new(feeds.clone(), AnswersOwned::new(ccs.clone(), reports), ccs);
+        stop_background_reads(&produce);
         let now = 1_795_000_000_000_u64;
         produce.after_scan(scan_with_thread("vm.prop", now)).await;
         let gens = match produce.current_published() {
@@ -4657,40 +4829,61 @@ mod machine_deadline_tests {
             .unwrap_or_else(|p| p.into_inner()) = Some(hook);
     }
 
-    fn browser_rows_with_graphics() -> Vec<BrowserMachine> {
-        let raw = json!({"rows": [
-            {"machine": {"name": "vm"}, "state": {
-                "gpu_util": 3,
-                "graphics": aac_status::produce::graphics::parse_cards("Quadro P1000, 3, 4096, 3412, 44"),
-            }},
-        ]});
-        browsers::parse_slots_with_workers(&raw, None).expect("browser rows")
+    fn browser_fleet_for_vm() -> Json {
+        json!({"machines": [{"name": "vm", "label": "Ubuntu VM", "hostnames": ["vm"]}]})
     }
 
-    fn set_side_reads_rows(produce: &Arc<Produce>, rows: Vec<BrowserMachine>) {
+    fn browser_state_with_graphics() -> status_tools::BrowserState {
+        status_tools::BrowserState {
+            caps: json!({"max_browsers": 4, "max_recordings": 1}),
+            browsers: Vec::new(),
+            records: Vec::new(),
+            graphics: aac_status::produce::graphics::parse_cards("Quadro P1000, 3, 4096, 3412, 44"),
+            mem_gb: Some(8.0),
+            display_problem: None,
+            p1000: false,
+            intel: false,
+        }
+    }
+
+    fn unavailable_simlock(produce: &Arc<Produce>) {
         *produce
-            .side_reads_override
+            .simlock_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(move || {
-            let rows = rows.clone();
-            Box::pin(async move {
-                (
-                    Err(("Simlock state is unavailable.".to_owned(), false)),
-                    Ok(rows),
-                )
-            })
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(|| {
+            Box::pin(async { Err(("Simlock state is unavailable.".to_owned(), false)) })
         }));
     }
 
-    async fn wait_for_share_writer(produce: &Arc<Produce>) {
-        wait_for_message(
-            || {
-                !produce
-                    .machine_share_queue
+    fn set_browser_side_reads(produce: &Arc<Produce>, state: status_tools::BrowserState) {
+        *produce
+            .browser_fleet_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(browser_fleet_for_vm());
+        let state = Arc::new(Mutex::new(Some(state)));
+        *produce
+            .browser_state_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(move |computer, _| {
+            let state = if computer == "vm" {
+                state
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .running
-            },
+                    .take()
+                    .ok_or_else(|| "the fixture browser state was read twice".to_owned())
+            } else {
+                Err("the fixture browser fleet only lists vm".to_owned())
+            };
+            Box::pin(async move { state })
+        }));
+        unavailable_simlock(produce);
+    }
+
+    async fn wait_for_share_writer(produce: &Arc<Produce>) {
+        let mut events = produce.machine_share_events.subscribe();
+        wait_watch(
+            &mut events,
+            |event| !event.running,
             "the machine share writer did not finish",
         )
         .await;
@@ -4708,14 +4901,6 @@ mod machine_deadline_tests {
             .iter()
             .find(|row| row["id"] == id)
             .expect("a machines.json row for every computer")
-    }
-
-    fn share_write_pending(produce: &Arc<Produce>) -> bool {
-        produce
-            .machine_share_queue
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .pending
     }
 
     struct SideReadsRelease<'a>(&'a AtomicBool);
@@ -4737,10 +4922,10 @@ mod machine_deadline_tests {
     }
 
     async fn wait_for_message(mut cond: impl FnMut() -> bool, message: &str) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while !cond() {
             assert!(tokio::time::Instant::now() < deadline, "{message}");
-            tokio::time::sleep(Duration::from_millis(5)).await;
+            tokio::task::yield_now().await;
         }
     }
 
@@ -4749,7 +4934,7 @@ mod machine_deadline_tests {
         pred: impl FnMut(&T) -> bool,
         message: &str,
     ) -> T {
-        *tokio::time::timeout(Duration::from_secs(30), rx.wait_for(pred))
+        *tokio::time::timeout(Duration::from_secs(5), rx.wait_for(pred))
             .await
             .expect(message)
             .expect("the watch channel closed before the event arrived")
@@ -4890,7 +5075,7 @@ mod machine_deadline_tests {
         let pass_produce = Arc::clone(&produce);
         let pass = tokio::spawn(async move {
             pass_produce
-                .read_machine_results(
+                .read_machine_results_with(
                     vec![(
                         "vm".to_owned(),
                         Some(HostOs::Linux),
@@ -4899,6 +5084,7 @@ mod machine_deadline_tests {
                     )],
                     PASS_DEADLINE_MS,
                     1,
+                    |_, _| {},
                 )
                 .await
         });
@@ -5036,14 +5222,16 @@ mod machine_deadline_tests {
         set_probe(&produce, fast_probe());
         let release_side_reads = SideReadsRelease(&produce.hold_side_reads);
         produce.hold_side_reads.store(true, Ordering::Release);
+        let mut share_events = produce.machine_share_events.subscribe();
         produce.maybe_collect();
         assert!(
             produce.collecting.load(Ordering::Acquire),
             "the Status collect did not start"
         );
         let machines_file = share.join("machines.json");
-        wait_for_message(
-            || machines_file.is_file(),
+        wait_watch(
+            &mut share_events,
+            |event| event.requests >= 1 && !event.running,
             "machines.json was not published while the Simlock and browser routes were held",
         )
         .await;
@@ -5112,11 +5300,6 @@ mod machine_deadline_tests {
         produce.collect_machines_running().await;
         wait_for_share_writer(&produce).await;
         let machines_file = share.join("machines.json");
-        wait_for_message(
-            || machines_file.is_file(),
-            "machines.json was not published",
-        )
-        .await;
         let text = std::fs::read_to_string(&machines_file).expect("read machines.json");
         let doc: Json = serde_json::from_str(&text).expect("parse machines.json");
         let row = |id: &str| {
@@ -5148,15 +5331,10 @@ mod machine_deadline_tests {
         set_probe(&produce, fast_probe());
         produce.collect_machines_running().await;
         wait_for_share_writer(&produce).await;
-        set_side_reads_rows(&produce, browser_rows_with_graphics());
+        set_browser_side_reads(&produce, browser_state_with_graphics());
         produce.collect_running().await;
         wait_for_share_writer(&produce).await;
         let machines_file = share.join("machines.json");
-        wait_for_message(
-            || machines_file.is_file(),
-            "the browser pass did not request the machines.json write",
-        )
-        .await;
         let doc = read_machines_json(&machines_file);
         let row = machine_row(&doc, "vm");
         assert_eq!(row["gpus"][0]["name"], "Quadro P1000");
@@ -5176,7 +5354,7 @@ mod machine_deadline_tests {
         set_probe(&first, fast_probe());
         first.collect_machines_running().await;
         wait_for_share_writer(&first).await;
-        set_side_reads_rows(&first, browser_rows_with_graphics());
+        set_browser_side_reads(&first, browser_state_with_graphics());
         first.collect_running().await;
         wait_for_share_writer(&first).await;
         let machines_file = share.join("machines.json");
@@ -5198,7 +5376,7 @@ mod machine_deadline_tests {
             .pins_reader_override
             .lock()
             .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
-        set_side_reads_rows(&second, browser_rows_with_graphics());
+        set_browser_side_reads(&second, browser_state_with_graphics());
         second.collect_running().await;
         wait_for_share_writer(&second).await;
         assert_eq!(
@@ -5243,25 +5421,35 @@ mod machine_deadline_tests {
             .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
         let entered = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
-        let rows = browser_rows_with_graphics();
+        let state = Arc::new(Mutex::new(Some(browser_state_with_graphics())));
+        *produce
+            .browser_fleet_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(browser_fleet_for_vm());
         let entered_closure = Arc::clone(&entered);
         let release_closure = Arc::clone(&release);
         *produce
-            .side_reads_override
+            .browser_state_override
             .lock()
-            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(move || {
-            let rows = rows.clone();
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(move |computer, _| {
+            let state = if computer == "vm" {
+                state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                    .ok_or_else(|| "the fixture browser state was read twice".to_owned())
+            } else {
+                Err("the fixture browser fleet only lists vm".to_owned())
+            };
             let entered = Arc::clone(&entered_closure);
             let release = Arc::clone(&release_closure);
             Box::pin(async move {
                 entered.notify_one();
                 release.notified().await;
-                (
-                    Err(("Simlock state is unavailable.".to_owned(), false)),
-                    Ok(rows),
-                )
+                state
             })
         }));
+        unavailable_simlock(&produce);
         let browser_produce = Arc::clone(&produce);
         let browser = tokio::spawn(async move { browser_produce.collect_running().await });
         entered.notified().await;
@@ -5270,11 +5458,6 @@ mod machine_deadline_tests {
         produce.collect_machines_running().await;
         wait_for_share_writer(&produce).await;
         let machines_file = share.join("machines.json");
-        wait_for_message(
-            || machines_file.is_file(),
-            "the machine pass did not write machines.json",
-        )
-        .await;
         let first_doc = read_machines_json(&machines_file);
         let first_read_at = machine_row(&first_doc, "vm")["readAt"]
             .as_str()
@@ -5306,6 +5489,160 @@ mod machine_deadline_tests {
         assert!(vm["cpu"]["busyPercent"].is_number(), "{final_doc}");
         assert_eq!(vm["gpus"][0]["name"], "Quadro P1000");
         assert_eq!(vm["gpus"][0]["busyPercent"], 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn collect_running_streams_browser_rows_then_finishes_them_with_simlock() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        configure_share(&produce, &root);
+        *produce
+            .pins_reader_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(Pins::default));
+        *produce
+            .browser_fleet_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(json!({"machines": [
+            {"name": "vm", "label": "Ubuntu VM", "hostnames": ["vm"]},
+            {"name": "mac", "label": "Mac", "hostnames": ["mac"]}
+        ]}));
+        let (vm_tx, vm_rx) = tokio::sync::oneshot::channel();
+        let (mac_tx, mac_rx) = tokio::sync::oneshot::channel();
+        let receivers = Arc::new(Mutex::new(HashMap::from([
+            ("vm".to_owned(), vm_rx),
+            ("mac".to_owned(), mac_rx),
+        ])));
+        *produce
+            .browser_state_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(move |computer, _| {
+            let receiver: Option<
+                tokio::sync::oneshot::Receiver<Result<status_tools::BrowserState, String>>,
+            > = receivers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .remove(&computer);
+            Box::pin(async move {
+                match receiver {
+                    Some(receiver) => receiver
+                        .await
+                        .unwrap_or_else(|_| Err("browser answer was cancelled".to_owned())),
+                    None => Err("extra browser answer".to_owned()),
+                }
+            })
+        }));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gateway = json!({
+            "daemon": {"health": "running", "mode": "gateway"},
+            "capacity": {
+                "ios": {"running": 0, "reserved": 0, "maxRunning": 6},
+                "android": {"running": 0, "reserved": 0, "maxRunning": 5},
+                "global": {"running": 0, "reserved": 0, "maxRunning": 7}
+            },
+            "workers": [
+                {
+                    "id": "w-vm",
+                    "label": "vm",
+                    "connection": "connected",
+                    "capacity": {
+                        "ios": {"running": 0, "reserved": 0, "maxRunning": 1},
+                        "android": {"running": 0, "reserved": 0, "maxRunning": 1},
+                        "global": {"running": 0, "reserved": 0, "maxRunning": 1}
+                    }
+                },
+                {
+                    "id": "w-mac",
+                    "label": "mac",
+                    "connection": "connected",
+                    "capacity": {
+                        "ios": {"running": 0, "reserved": 0, "maxRunning": 2},
+                        "android": {"running": 0, "reserved": 0, "maxRunning": 2},
+                        "global": {"running": 0, "reserved": 0, "maxRunning": 2}
+                    }
+                }
+            ],
+            "devices": [],
+            "leases": []
+        });
+        let entered_closure = Arc::clone(&entered);
+        let release_closure = Arc::clone(&release);
+        *produce
+            .simlock_override
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(Arc::new(move || {
+            let entered = Arc::clone(&entered_closure);
+            let release = Arc::clone(&release_closure);
+            let gateway = gateway.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                release.notified().await;
+                parse_simlock_reading(gateway, false)
+            })
+        }));
+        let browser_state = |max: i64| status_tools::BrowserState {
+            caps: json!({"max_browsers": max, "max_recordings": 0}),
+            browsers: Vec::new(),
+            records: Vec::new(),
+            graphics: None,
+            mem_gb: Some(8.0),
+            display_problem: None,
+            p1000: false,
+            intel: false,
+        };
+        produce.collecting.store(true, Ordering::Release);
+        let collect = {
+            let produce = Arc::clone(&produce);
+            tokio::spawn(async move { produce.collect_running().await })
+        };
+        tokio::time::timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .expect("collect_running did not start the Simlock read");
+        vm_tx.send(Ok(browser_state(2))).unwrap();
+        wait_for_message(
+            || {
+                produce
+                    .state()
+                    .browsers
+                    .data
+                    .as_deref()
+                    .is_some_and(|rows| rows.iter().any(|row| row.machine == "vm"))
+            },
+            "the vm browser row did not stream while Simlock was still waiting",
+        )
+        .await;
+        assert!(produce.collecting.load(Ordering::Acquire));
+        mac_tx.send(Ok(browser_state(3))).unwrap();
+        wait_for_message(
+            || {
+                produce
+                    .state()
+                    .browsers
+                    .data
+                    .as_deref()
+                    .is_some_and(|rows| rows.iter().any(|row| row.machine == "mac"))
+            },
+            "the mac browser row did not stream while Simlock was still waiting",
+        )
+        .await;
+        assert!(
+            produce.collecting.load(Ordering::Acquire),
+            "the browser stream must finish before the Simlock join releases the pass"
+        );
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(5), collect)
+            .await
+            .expect("collect_running finished after Simlock answered")
+            .expect("collect_running panicked");
+        let state = produce.state();
+        assert_eq!(state.simlock_workers, Some(vec!["vm", "mac"]));
+        assert!(state.simlock.error.is_none(), "{:?}", state.simlock);
+        let rows = state.browsers.data.as_deref().unwrap_or_default();
+        assert_eq!(rows.len(), 2);
+        assert!(
+            rows.iter().all(|row| row.phones.is_some()),
+            "the Simlock finish did not add phone counts to the streamed browser rows: {rows:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5506,41 +5843,37 @@ mod machine_deadline_tests {
         .expect("the publisher-hold wait task ended early")
         .expect("the Status publisher did not enter its test hold");
         let stop = Arc::new(AtomicBool::new(false));
+        let mut share_events = produce.machine_share_events.subscribe();
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
-        wait_for_message(
-            || write_count.load(Ordering::SeqCst) >= 1,
+        wait_watch(
+            &mut share_events,
+            |event| event.passes >= 1 && event.requests >= 1 && !event.running,
             "the first machine share write did not finish behind the held Status publisher",
         )
         .await;
-        wait_for_message(
-            || !produce.collecting_machines.load(Ordering::Acquire),
-            "the first machine pass kept its guard after committing the machine state",
-        )
-        .await;
-        wait_for_share_writer(&produce).await;
-        let first_writes = write_count.load(Ordering::SeqCst);
         assert!(
-            (1..=2).contains(&first_writes),
-            "one machine pass wrote {first_writes} machine files instead of one or two"
+            !produce.collecting_machines.load(Ordering::Acquire),
+            "the first machine pass kept its guard after committing the machine state"
+        );
+        let first_writes = write_count.load(Ordering::SeqCst);
+        assert_eq!(
+            first_writes, 1,
+            "one machine pass wrote {first_writes} machine files instead of one"
         );
         let first_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
         produce
             .jobs_now_override
             .store(first_stamp + COLLECT_EVERY_MS, Ordering::SeqCst);
-        wait_for_message(
-            || {
-                produce.machine_collects.load(Ordering::SeqCst) >= 2
-                    && write_count.load(Ordering::SeqCst) > first_writes
-            },
+        wait_watch(
+            &mut share_events,
+            |event| event.passes >= 2 && event.requests >= 2 && !event.running,
             "the next machine share write did not finish while the Status publisher was held",
         )
         .await;
-        wait_for_share_writer(&produce).await;
-        let total_writes = write_count.load(Ordering::SeqCst);
-        assert!(
-            total_writes - first_writes <= 2,
-            "the second machine pass wrote {} machine files instead of at most two",
-            total_writes - first_writes
+        assert_eq!(
+            write_count.load(Ordering::SeqCst),
+            2,
+            "two machine passes wrote a different number of machine files"
         );
         assert!(
             produce.machine_collects.load(Ordering::SeqCst) >= 2,
@@ -5601,7 +5934,7 @@ mod machine_deadline_tests {
             }),
         );
         let mut share_events = produce.machine_share_events.subscribe();
-        let requests_per_pass = aac_status::computers::machine_ids().len() as u64 + 1;
+        let requests_per_pass = 1;
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
         tokio::time::timeout(Duration::from_secs(30), entered_rx)
@@ -5616,7 +5949,7 @@ mod machine_deadline_tests {
         .await;
         assert_eq!(
             first_release.requests_at_release, requests_per_pass,
-            "the first machine pass did not queue one share write per answer before releasing its guard"
+            "the first machine pass did not queue its share write before releasing its guard"
         );
         assert!(
             !produce.collecting_machines.load(Ordering::Acquire),
@@ -5635,16 +5968,11 @@ mod machine_deadline_tests {
         assert_eq!(
             second_release.requests_at_release,
             requests_per_pass * 2,
-            "the second machine pass did not queue its share writes before releasing its guard"
+            "the second machine pass did not queue its share write before releasing its guard"
         );
         wait_watch(
             &mut share_events,
-            |event| event.requests >= requests_per_pass * 2,
-            "the second machine pass did not queue its share writes",
-        )
-        .await;
-        wait_for_message(
-            || share_write_pending(&produce),
+            |event| event.requests >= requests_per_pass * 2 && event.pending,
             "the second machine sample was not queued behind the stuck share writer",
         )
         .await;
@@ -5657,20 +5985,21 @@ mod machine_deadline_tests {
             "the stuck share writer stopped the third machine sample",
         )
         .await;
-        wait_for_message(
-            || share_write_pending(&produce),
+        wait_watch(
+            &mut share_events,
+            |event| event.requests >= requests_per_pass * 3 && event.pending,
             "the third machine sample was not queued behind the stuck share writer",
         )
         .await;
         assert_eq!(
             third_release.requests_at_release,
             requests_per_pass * 3,
-            "the third machine pass did not queue its share writes before releasing its guard"
+            "the third machine pass did not queue its share write before releasing its guard"
         );
         let queued = wait_watch(
             &mut share_events,
             |event| event.requests >= requests_per_pass * 3,
-            "the third machine pass did not queue its share writes",
+            "the third machine pass did not queue its share write",
         )
         .await;
         assert!(
@@ -5783,10 +6112,10 @@ mod machine_deadline_tests {
                     let released = hook_release
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .recv_timeout(Duration::from_secs(90));
+                        .recv_timeout(Duration::from_secs(5));
                     assert!(
                         released.is_ok(),
-                        "the burst machine share write was not released within 90 seconds"
+                        "the burst machine share write was not released within 5 seconds"
                     );
                 }
             }),
@@ -5798,7 +6127,7 @@ mod machine_deadline_tests {
         };
         let mut started = Vec::new();
         while started.len() < machine_ids.len() {
-            let machine = tokio::time::timeout(Duration::from_secs(30), started_rx.recv())
+            let machine = tokio::time::timeout(Duration::from_secs(5), started_rx.recv())
                 .await
                 .expect("all seven machine probes started")
                 .expect("the machine probe start channel stayed open");
@@ -5817,20 +6146,20 @@ mod machine_deadline_tests {
                 .send(Ok(fixture_sample()))
                 .expect("the machine probe was still waiting");
         }
-        tokio::time::timeout(Duration::from_secs(30), entered_rx)
+        tokio::time::timeout(Duration::from_secs(5), entered_rx)
             .await
             .expect("the first machine share write entered its hold")
             .expect("the first machine share write hook signal was dropped");
-        tokio::time::timeout(Duration::from_secs(30), pass)
+        tokio::time::timeout(Duration::from_secs(5), pass)
             .await
             .expect("the burst machine pass finished")
             .expect("the burst machine pass task panicked");
         drop(release_writer);
         wait_for_share_writer(&produce).await;
         let writes = write_starts.load(Ordering::SeqCst);
-        assert!(
-            (1..=2).contains(&writes),
-            "a burst of seven machine answers wrote {writes} machine files instead of at most two"
+        assert_eq!(
+            writes, 1,
+            "a burst of seven machine answers wrote {writes} machine files instead of one"
         );
         let text = std::fs::read_to_string(share.join("machines.json"))
             .expect("read machines.json after the burst drain");
@@ -5846,6 +6175,62 @@ mod machine_deadline_tests {
         assert!(
             rows.iter().all(|row| row["readAt"].is_string()),
             "the burst finished with an unread machine row: {text}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_settled_machine_pass_publishes_and_writes_the_share_once_at_the_end() {
+        let (_scratch, root, produce) = produce_in_scratch();
+        configure_share(&produce, &root);
+        set_probe(&produce, fast_probe());
+        let write_count = Arc::new(AtomicU64::new(0));
+        let hook_count = Arc::clone(&write_count);
+        set_share_write_hook(
+            &produce,
+            Arc::new(move || {
+                hook_count.fetch_add(1, Ordering::SeqCst);
+            }),
+        );
+        produce.collect_machines_running().await;
+        wait_for_message(
+            || {
+                !produce.publish_running.load(Ordering::Acquire)
+                    && !produce.publish_requested.load(Ordering::Acquire)
+            },
+            "the first machine pass publish did not finish",
+        )
+        .await;
+        wait_for_share_writer(&produce).await;
+        let first_writes = write_count.load(Ordering::SeqCst);
+        assert_eq!(first_writes, 1);
+        let mut published = produce.published_rx.clone();
+        let before = *published.borrow_and_update();
+        let mut share_events = produce.machine_share_events.subscribe();
+        let requests_before = share_events.borrow().requests;
+        produce.collect_machines_running().await;
+        wait_watch(
+            &mut share_events,
+            |event| event.requests >= requests_before + 1 && !event.running,
+            "the settled machine pass did not write its share once",
+        )
+        .await;
+        wait_for_message(
+            || {
+                !produce.publish_running.load(Ordering::Acquire)
+                    && !produce.publish_requested.load(Ordering::Acquire)
+            },
+            "the settled machine pass publish did not finish",
+        )
+        .await;
+        assert_eq!(
+            *published.borrow(),
+            before + 1,
+            "a settled machine pass must publish once at the end"
+        );
+        assert_eq!(
+            write_count.load(Ordering::SeqCst),
+            first_writes + 1,
+            "a settled machine pass must write machines.json once"
         );
     }
 
@@ -6175,7 +6560,7 @@ mod pins_tests {
                         .map_err(|_| "shape".to_owned())
                 })
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
         )
         .await;
         assert_eq!(local_calls.load(Ordering::SeqCst), 0);
@@ -6218,7 +6603,7 @@ mod pins_tests {
                     })
                 }
             },
-            |_, _, _| {},
+            |_, _, _, _| {},
         )
         .await;
         assert_eq!(local_calls2.load(Ordering::SeqCst), 1);
@@ -6634,28 +7019,6 @@ mod pins_tests {
         assert_eq!(produce.background_collects.load(Ordering::SeqCst), 4);
     }
 
-    async fn wait_for_message(mut cond: impl FnMut() -> bool, message: &str) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
-        while !cond() {
-            assert!(tokio::time::Instant::now() < deadline, "{message}");
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }
-
-    async fn wait_for_share_writer(produce: &Arc<Produce>) {
-        wait_for_message(
-            || {
-                !produce
-                    .machine_share_queue
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .running
-            },
-            "the machine share writer did not finish",
-        )
-        .await;
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn jobs_read_the_machines_every_minute_without_a_status_view() {
         let scratch = tempfile::tempdir().unwrap();
@@ -6729,29 +7092,17 @@ mod pins_tests {
         produce
             .jobs_now_override
             .store(second_now, Ordering::SeqCst);
-        wait_for_message(
-            || {
-                produce.machine_collects.load(Ordering::SeqCst) >= 2
-                    && write_count.load(Ordering::SeqCst) > first_writes
-            },
-            "the jobs loop did not publish the machines again a minute later without a Status view",
-        )
-        .await;
-        wait_for_message(
-            || !produce.collecting_machines.load(Ordering::Acquire),
-            "the second jobs machine pass stayed held",
-        )
-        .await;
-        wait_for_share_writer(&produce).await;
-        let second_writes = write_count.load(Ordering::SeqCst) - first_writes;
-        assert!(
-            (1..=2).contains(&second_writes),
-            "one jobs machine pass wrote {second_writes} machine files instead of one or two"
-        );
+        while write_count.load(Ordering::SeqCst) < 2 {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the jobs loop did not publish the machines again a minute later without a Status view"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(
-            produce.machine_collects.load(Ordering::SeqCst),
+            write_count.load(Ordering::SeqCst),
             2,
-            "the real jobs scheduler did not run exactly the two due machine passes"
+            "the real jobs scheduler did not publish exactly the two due machine passes"
         );
         let second: serde_json::Value = serde_json::from_slice(
             &std::fs::read(share.join("machines.json"))
@@ -6936,3 +7287,7 @@ mod status_machine_stream_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod status_browser_stream_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod status_hint_tests;

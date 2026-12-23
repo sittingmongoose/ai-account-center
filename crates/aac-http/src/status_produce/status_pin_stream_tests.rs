@@ -122,6 +122,20 @@ async fn wait_for_view(
 
 type PinReceiver = oneshot::Receiver<Result<PinsRead, String>>;
 
+async fn wait_until(mut want: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if want() {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the expected state did not arrive"
+        );
+        tokio::task::yield_now().await;
+    }
+}
+
 fn row_reader(receivers: Arc<Mutex<HashMap<String, PinReceiver>>>) -> super::PinRowReader {
     Arc::new(move |machine| -> super::PinReadFuture {
         let receiver = receivers
@@ -160,9 +174,11 @@ async fn each_machines_pins_appear_as_it_answers_and_an_unpinned_thread_stays_go
     std::fs::create_dir_all(ccs.join("status")).unwrap();
     std::fs::create_dir_all(&reports).unwrap();
     let now = super::now_ms();
-    std::fs::write(
-        ccs.join("status/pinned-threads.json"),
-        serde_json::to_vec(&saved_file(now)).unwrap(),
+    aac_files::share::write_atomically(
+        &ccs.join("status"),
+        "pinned-threads.json",
+        &serde_json::to_string(&saved_file(now)).unwrap(),
+        0o600,
     )
     .unwrap();
     let produce = Produce::new(
@@ -246,9 +262,11 @@ async fn each_machines_pins_appear_as_it_answers_and_an_unpinned_thread_stays_go
     assert_eq!(pinned_ids(&after_mac), vec!["pin-keep"], "{after_mac}");
     collect.await.unwrap();
 
-    let saved: Json =
-        serde_json::from_slice(&std::fs::read(ccs.join("status/pinned-threads.json")).unwrap())
-            .unwrap();
+    let saved: Json = serde_json::from_slice(
+        &aac_files::read_bounded(&ccs.join("status/pinned-threads.json"), 16 * 1024 * 1024)
+            .unwrap(),
+    )
+    .unwrap();
     let machines = saved["machines"].as_array().unwrap();
     let saved_ids: Vec<&str> = machines
         .iter()
@@ -268,6 +286,108 @@ async fn each_machines_pins_appear_as_it_answers_and_an_unpinned_thread_stays_go
         pinned_ids(&restarted_view),
         vec!["pin-keep"],
         "{restarted_view}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_settled_pin_pass_publishes_at_the_end_and_writes_its_cache_once() {
+    let scratch = tempfile::tempdir().unwrap();
+    let ccs = scratch.path().join("ccs");
+    let reports = scratch.path().join("reports");
+    std::fs::create_dir_all(&ccs).unwrap();
+    std::fs::create_dir_all(&reports).unwrap();
+    let produce = Produce::new(Feeds::new(), AnswersOwned::new(ccs.clone(), reports), ccs);
+    stop_background_collects(&produce);
+    let immediate: super::PinRowReader = Arc::new(|machine| -> super::PinReadFuture {
+        Box::pin(async move {
+            Ok(PinsRead {
+                pinned: vec![pin(&format!("pin-{machine}"), "Settled", "a0")],
+                not_shown: 0,
+            })
+        })
+    });
+    *produce
+        .pin_row_override
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(immediate);
+    produce.collect_pins().await;
+    wait_until(|| {
+        !produce
+            .publish_running
+            .load(std::sync::atomic::Ordering::Acquire)
+            && !produce
+                .publish_requested
+                .load(std::sync::atomic::Ordering::Acquire)
+    })
+    .await;
+    let after_first_cache = produce
+        .pin_cache_writes
+        .load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(
+        after_first_cache, 1,
+        "the first pin pass wrote its cache once"
+    );
+    let mut published = produce.published_rx.clone();
+    let before = *published.borrow_and_update();
+
+    let rows = super::computers_rows();
+    let mut senders = HashMap::new();
+    let mut receivers = HashMap::new();
+    for (machine, _, _) in &rows {
+        let (sender, receiver) = oneshot::channel();
+        senders.insert(machine.clone(), sender);
+        receivers.insert(machine.clone(), receiver);
+    }
+    *produce
+        .pin_row_override
+        .lock()
+        .unwrap_or_else(|p| p.into_inner()) = Some(row_reader(Arc::new(Mutex::new(receivers))));
+    let collect = {
+        let produce = Arc::clone(&produce);
+        tokio::spawn(async move {
+            produce.collect_pins().await;
+        })
+    };
+    let first_machine = rows[0].0.clone();
+    senders
+        .remove(&first_machine)
+        .unwrap()
+        .send(Ok(PinsRead {
+            pinned: vec![pin("pin-new", "New on one computer", "a0")],
+            not_shown: 0,
+        }))
+        .unwrap();
+    wait_until(|| {
+        produce
+            .state()
+            .pins
+            .merged
+            .iter()
+            .any(|row| row.id == "pin-new")
+    })
+    .await;
+    assert_eq!(
+        *published.borrow(),
+        before,
+        "a settled computer's pin answer must wait for the end of the pass"
+    );
+    for (machine, sender) in senders {
+        sender
+            .send(Ok(PinsRead {
+                pinned: Vec::new(),
+                not_shown: 0,
+            }))
+            .unwrap_or_else(|_| panic!("the pin answer for {machine} was not received"));
+    }
+    collect.await.expect("the pin pass finishes");
+    let after = *published.borrow();
+    assert_eq!(after, before + 1, "a regular pin pass publishes once");
+    assert_eq!(
+        produce
+            .pin_cache_writes
+            .load(std::sync::atomic::Ordering::Relaxed),
+        after_first_cache + 1,
+        "a regular pin pass writes pinned-threads.json once, not once per answer"
     );
 }
 

@@ -746,6 +746,11 @@ impl Feeds {
         self.publish(event);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_events(&self) -> broadcast::Receiver<Bytes> {
+        self.events.subscribe()
+    }
+
     pub(crate) fn stream(&self) -> Body {
         let receiver = self.events.subscribe();
         let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
