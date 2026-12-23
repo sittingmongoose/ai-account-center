@@ -621,7 +621,7 @@ to what they cover:
 | `zsh macos-landscapes/checks/bundle/install.zsh <disk image> <earlier signed app>` | The install and its undo, in temporary folders, also when it is stopped after any step. It opens the app three times and needs an unlocked screen |
 | `sh macos-landscapes/checks/rigid-motion.sh` | Head tracking, without a build |
 | `bun KitSource/stage.mjs && zsh macos-landscapes/checks/metal.zsh <built app>` | The checks of the build once more, on an app that is already built |
-| `zsh ios-app/Checks/app.zsh` | The iPhone app without its scenes: which addresses and links open, what the page may ask for, the web data of each address, head tracking and hand gestures |
+| `zsh ios-app/Checks/app.zsh` | The iPhone app without its scenes: which addresses and links open, what the page may ask for, the web data of each address, head tracking, hand gestures and the change between the page and a scene |
 | `zsh ios-app/Checks/metal.zsh` | The iPhone app's scenes on the graphics chip: shaders, the order of the passes, sharpness, shadows and the change between pictures. It needs the graphics chip for itself |
 
 For the iPhone app, open `ios-app/AAC.xcodeproj` in Xcode, choose your team under

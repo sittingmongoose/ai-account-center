@@ -6,10 +6,10 @@ const read = path => readFileSync(new URL('../../' + path, import.meta.url), 'ut
 const lines = source => source.split('\n').map(line => line.trim());
 const opacity = source => lines(source).filter(line => /\bisOpaque\b|Opaque\(|"opaque"/.test(line));
 
-test('the system composes every hologram picture and no path writes the layer opacity afterwards', () => {
+test('a hologram picture starts out composed over the page and is opaque only while it stands alone in front', () => {
   const view = read('ios-app/AAC/DisplayView.swift');
   assert.deepEqual(opacity(read('ios-app/AAC/Metal/DisplaySurface.swift')), ['layer.isOpaque = false']);
-  assert.deepEqual(opacity(view), ['browser.isOpaque = false']);
+  assert.deepEqual(opacity(view), ['browser.isOpaque = false', 'display.surface?.isOpaque = cover.isInFront']);
   assert.equal(view.includes('CAMetalLayer()'), false);
   const start = view.indexOf('private func open()');
   const body = view.slice(start, view.indexOf('\n    }\n', start));
