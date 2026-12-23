@@ -2,6 +2,8 @@
 const SCREEN = { width: 466, height: 678 };
 const CLEAR = 8;
 const TAP = 44;
+const SMALL_TAP = 38;
+const CAMERA = 82 + 10;
 const OPEN = { pill: [24, 108], activity: 204, clock: 116 };
 const FOLDED = { pill: [26, 146], activity: 242, clock: 168 };
 const POSES = [
@@ -9,8 +11,8 @@ const POSES = [
   { name: 'open landscape, strip left', w: 951, h: 669, safe: '0,0,34,84', side: 'left', status: OPEN },
   { name: 'open landscape, strip not reported yet', w: 951, h: 669, safe: '0,0,0,0', side: 'right', status: OPEN },
   { name: 'folded upright', w: 466, h: 678, safe: '0,84,34,0', side: 'right', status: FOLDED, shot: 'folded-upright' },
-  { name: 'folded on its side, strip right', w: 678, h: 466, safe: '0,84,34,0', side: 'right', status: null },
-  { name: 'folded on its side, strip left', w: 678, h: 466, safe: '0,0,34,84', side: 'left', status: null },
+  { name: 'folded on its side, strip right', w: 678, h: 466, safe: '0,84,34,0', side: 'right', status: null, camera: 'lower' },
+  { name: 'folded on its side, strip left', w: 678, h: 466, safe: '0,0,34,84', side: 'left', status: null, camera: 'upper' },
 ];
 
 async function open(t, pose) {
@@ -85,8 +87,8 @@ for (const pose of POSES)
     const g = await t.page.evaluate(geometry);
     const controls = [...g.tabs, ...g.tools];
     await t.check(
-      `${pose.name}: the rail, on the strip's side, with its five tabs and three menu buttons`,
-      g.chrome === 'rail' && g.side === pose.side && g.tabs.length === 5 && g.tools.length === 3,
+      `${pose.name}: the rail, on the strip's side, with its five tabs and four menu buttons`,
+      g.chrome === 'rail' && g.side === pose.side && g.tabs.length === 5 && g.tools.length === 4,
       JSON.stringify({ chrome: g.chrome, side: g.side, tabs: g.tabs.length, tools: g.tools.length })
     );
     if (pose.status) {
@@ -109,14 +111,20 @@ for (const pose of POSES)
         );
       }
     } else {
-      await t.equal(`${pose.name}: no status in a sideways strip, so the rail starts 12 pt down`, g.reserve, 12);
+      const start = pose.camera === 'upper' ? CAMERA : 12;
+      await t.equal(
+        `${pose.name}: no status in a sideways strip and the camera at its ${pose.camera} end, so the rail starts ${start} pt down`,
+        g.reserve,
+        start
+      );
     }
-    const bottom = g.h - Math.max(Number(pose.safe.split(',')[2]), 10);
-    const small = controls.filter((c) => c.h < TAP - 0.5);
+    const bottom = g.h - (pose.camera === 'lower' ? CAMERA : Math.max(Number(pose.safe.split(',')[2]), 10));
+    const tap = pose.camera ? SMALL_TAP : TAP;
+    const small = controls.filter((c) => c.h < tap - 0.5);
     const off = controls.filter((c) => c.y < -0.5 || c.b > bottom + 0.5);
     await t.check(
-      `${pose.name}: all eight controls are on screen above the home indicator, at ${TAP} pt or more`,
-      controls.length === 8 && small.length === 0 && off.length === 0,
+      `${pose.name}: all nine controls are on screen above ${pose.camera === 'lower' ? 'the camera' : 'the home indicator'}, at ${tap} pt or more`,
+      controls.length === 9 && small.length === 0 && off.length === 0,
       [...small, ...off].map(where).join('; ') || `last ends at ${Math.round(controls.at(-1)?.b)} of ${bottom}`
     );
     await t.check(

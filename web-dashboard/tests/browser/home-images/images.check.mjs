@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { notRun } from '../asked.mjs';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const DUO_SCREEN = { width: 466, height: 678 };
@@ -39,7 +40,7 @@ export const tests = Object.fromEntries(
 			[
 				`home ${f.name} ${theme}`,
 				async (t) => {
-					if (only(t) && !only(t).test(`home-${f.name}-${theme}`)) return;
+					if (only(t) && !only(t).test(`home-${f.name}-${theme}`)) return notRun(t, `only=home-${f.name}-${theme}`);
 					await prepare(t, f, theme);
 					await t.goto(`/app/home?safe=${f.safe}`, { settleMs: 300 });
 					await t.until('Home drawn', () => document.querySelectorAll('.hrow').length >= 8 && document.querySelectorAll('.hcard').length >= 6, null, { timeout: 60000, hard: true });

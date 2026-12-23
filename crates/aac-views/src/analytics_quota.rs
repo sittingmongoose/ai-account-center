@@ -195,7 +195,14 @@ pub struct Series {
 /// `historyOf`: one merged history per account and window key, from every series with that key (a renamed label is
 /// the same window). An unavailable sample stays `None`; a duplicate keeps the real reading.
 pub fn history_of(series: &[Series], key: &str) -> Vec<Sample> {
-    let mut merged: Vec<Sample> = Vec::new();
+    readings(series, key)
+        .into_iter()
+        .map(|(sample, _)| sample)
+        .collect()
+}
+
+pub(crate) fn readings(series: &[Series], key: &str) -> Vec<(Sample, bool)> {
+    let mut merged: Vec<(Sample, bool)> = Vec::new();
     for window in series.iter().filter(|s| s.key == key) {
         for point in &window.points {
             let Some(t) = ecma::parse_instant(&point.sampled_at) else {
@@ -204,18 +211,20 @@ pub fn history_of(series: &[Series], key: &str) -> Vec<Sample> {
             let ok = matches!(point.status.as_str(), "ok" | "cached");
             let v = if ok { point.used } else { None };
             let reset = ecma::parse_instant(&point.reset_at);
-            match merged.iter_mut().find(|sample| sample.t == t) {
-                None => merged.push(Sample { t, v, reset }),
-                Some(current) => {
+            let cached = point.status == "cached";
+            match merged.iter_mut().find(|(sample, _)| sample.t == t) {
+                None => merged.push((Sample { t, v, reset }, cached)),
+                Some((current, was_cached)) => {
                     if current.v.is_none() && v.is_some() {
                         current.v = v;
                         current.reset = reset;
+                        *was_cached = cached;
                     }
                 }
             }
         }
     }
-    merged.sort_by_key(|sample| sample.t);
+    merged.sort_by_key(|(sample, _)| sample.t);
     merged
 }
 

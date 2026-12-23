@@ -135,6 +135,7 @@ pub fn HomePage() -> impl IntoView {
     crate::frame::mark_ready_when(Page::Home, move || !waiting.get());
     view! {
         <div class="page home" class:motion=motion>
+            <crate::hologram::Stage page=Page::Home/>
             <Show when=move || waiting.get()><PageSplash name="Home"/></Show>
             {move || match state.get() {
                 HomeState::Waiting => None,

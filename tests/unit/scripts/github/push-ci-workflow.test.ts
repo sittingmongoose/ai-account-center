@@ -714,6 +714,31 @@ describe('push ci workflow policy', () => {
     expect(jobs['rust-tests'].steps.some((candidate) => candidate.uses?.startsWith('actions/download-artifact@'))).toBe(false);
   });
 
+  test('the workspace tests leave out exactly the server tests that read the built page', () => {
+    const serverTests = fs.readFileSync(path.join(repoRoot, 'crates/aac-xtask/tests/dev_server.rs'), 'utf8');
+    const readThePage = serverTests
+      .split('#[test]')
+      .slice(1)
+      .map((text) => text.slice(0, text.indexOf('\n}')))
+      .filter((body) => body.includes('read_packaged('))
+      .map((body) => body.match(/fn (\w+)\(/)![1]);
+    const commandsOf = (job: string) => jobs[job].steps.map((candidate) => candidate.run ?? '').join('\n');
+    const leftOut = [...commandsOf('rust-tests').matchAll(/--skip (\S+)/g)].map(([, name]) => name);
+    expect(readThePage.length).toBeGreaterThan(0);
+    expect(leftOut.toSorted()).toEqual(readThePage.toSorted());
+    expect(commandsOf('rust-dist-tests')).toMatch(/cargo test -p aac-xtask --locked --test dev_server$/m);
+  });
+
+  test('the workspace tests can bundle the scenes of the page they stage', () => {
+    const stager = fs.readFileSync(path.join(repoRoot, 'crates/aac-xtask/src/ui.rs'), 'utf8');
+    const steps = jobs['rust-tests'].steps;
+    const tooling = steps.findIndex((candidate) => candidate.uses === './.github/actions/setup-js');
+    const workspaceTests = steps.findIndex((candidate) => candidate.run?.includes('cargo test --workspace'));
+    expect(stager).toContain('Command::new("bun")');
+    expect(tooling).toBeGreaterThanOrEqual(0);
+    expect(workspaceTests).toBeGreaterThan(tooling);
+  });
+
   test('ships one dashboard build and no native modules', () => {
     const buildSteps = jobs.build.steps.map((candidate) => candidate.run ?? candidate.uses ?? '');
     const build = buildSteps.findIndex((entry) => entry.includes('bun run build:all'));
@@ -723,6 +748,40 @@ describe('push ci workflow policy', () => {
     expect(source).not.toContain('bun run store:build');
     expect(source).not.toContain('bun run status:build');
     expect(source).not.toContain('*.node');
+  });
+
+  test('installs every program the dashboard tests call before the build job validates the page', () => {
+    const validation = fs.readFileSync(path.join(repoRoot, 'crates/aac-xtask/src/ui.rs'), 'utf8');
+    const [, list] = validation.match(/const TEST_PROGRAMS[^=]*= &\[([^;]*)\];/)!;
+    const packages = Object.fromEntries(
+      [...list.matchAll(/\("([^"]+)", "([^"]+)"\)/g)].map(([, program, name]) => [program, name])
+    );
+    expect(Object.keys(packages)).toContain('glslangValidator');
+    const testSources = ['web-dashboard/tests', 'scripts/hologram/metal'].flatMap((folder) =>
+      fs
+        .readdirSync(path.join(repoRoot, folder))
+        .filter((name) => name.endsWith('.mjs'))
+        .map((name) => fs.readFileSync(path.join(repoRoot, folder, name), 'utf8'))
+    );
+    const called = Object.keys(packages).filter((program) =>
+      testSources.some((text) => text.includes(`'${program}'`))
+    );
+    expect(called).toEqual(Object.keys(packages));
+
+    const steps = jobs.build.steps.map((candidate) => candidate.run ?? '');
+    const install = steps.findIndex((entry) => entry.includes('apt-get install'));
+    const validate = steps.findIndex((entry) => entry.includes('scripts/test-copied-dist.sh'));
+    expect(install).toBeGreaterThan(-1);
+    expect(validate).toBeGreaterThan(install);
+    const installed = new Map(
+      steps[install].split(/\s+/).map((word) => word.split('=') as [string, string | undefined])
+    );
+    for (const program of called) {
+      expect([...installed.keys()], `${program} for the dashboard tests`).toContain(packages[program]);
+    }
+    for (const compiler of ['glslang-tools', 'spirv-cross', 'spirv-tools']) {
+      expect(installed.get(compiler), `${compiler} decides the counted shader operations`).toMatch(/^\d/);
+    }
   });
 
   test('keeps the in-checkout Bun cache out of every git-listed scan', () => {

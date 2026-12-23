@@ -1,11 +1,13 @@
 //! The Rust packager and release verifier run against isolated WebAssembly and shell inputs.
 //! The independent fixture captures the legacy builder's output at 05f967a77.
+use aac_sw::policy::page_identity;
 use aac_xtask::{build, bundle, ui};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
 const WASM_HEADER: [u8; 8] = [0, 97, 115, 109, 1, 0, 0, 0];
-const WORKER: &str = "var BUILD_ID = '__AAC_BUILD_ID__';\nvar PRECACHE = [/*__AAC_PRECACHE__*/];";
+const WORKER: &str = "var BUILD_ID = '__AAC_BUILD_ID__';\nvar PRECACHE = [/*__AAC_PRECACHE__*/];\nvar PAGE_ID = '__AAC_PAGE_ID__';";
+const PAGE: &str = "<link href='{{CSS}}'><script src='{{PKG}}/aac_web.js' data-aac-page=\"{{PAGE_ID}}\"></script><p>{{PKG}}/aac_web_bg.wasm</p>";
 const WORKER_PATH: &str = "web-dashboard/public/sw.js";
 const LOCK: &str = concat!(
     "version = 4\n",
@@ -33,11 +35,7 @@ fn fixture() -> tempfile::TempDir {
         "[package]\nname='fixture'\nversion='0.1.0'\n",
     );
     write(&leptos, "Cargo.lock", LOCK);
-    write(
-        &leptos,
-        "index.html",
-        "<link href='{{CSS}}'><script src='{{PKG}}/aac_web.js'></script><p>{{PKG}}/aac_web_bg.wasm</p>",
-    );
+    write(&leptos, "index.html", PAGE);
     write(&leptos, "style/app.css", "body{color:red;}\n".repeat(100));
     for font in ["MartianMono.ttf", "OFL-MartianMono.txt"] {
         write(&leptos, &format!("fonts/{font}"), font);
@@ -282,7 +280,21 @@ fn whole_ui_package_matches_the_legacy_builder() {
         );
         assert_eq!(build::sha(&variant), row["sha256"]);
     }
+    let page = fs::read_to_string(output.join("app/index.html")).expect("page");
+    let id = page_identity(&page).expect("page identity");
+    let legacy_page = page.replace(&format!(" data-aac-page=\"{id}\""), "");
+    let source = root.join("web-dashboard/leptos/index.html");
+    let legacy_source = PAGE.replace(" data-aac-page=\"{{PAGE_ID}}\"", "");
+    fs::write(&source, legacy_source).expect("legacy page source");
     let mut stable = original.clone();
+    stable["source"] = ui::leptos_fingerprint(root).expect("legacy source");
+    fs::write(&source, PAGE).expect("page source");
+    let row = stable["files"]
+        .as_array_mut()
+        .and_then(|rows| rows.iter_mut().find(|row| row["path"] == "app/index.html"))
+        .expect("page row");
+    row["bytes"] = json!(legacy_page.len());
+    row["sha256"] = json!(build::sha(legacy_page.as_bytes()));
     stable.as_object_mut().expect("manifest").remove("shell");
     stable
         .as_object_mut()
@@ -353,6 +365,158 @@ fn shell_changes_roll_the_worker_while_the_runtime_stays_addressed_by_wasm() {
 }
 
 #[test]
+fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_packages() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let output = root.join("dist/ui");
+    write(
+        root,
+        "scripts/bundle-hologram.mjs",
+        include_bytes!("../../../scripts/bundle-hologram.mjs"),
+    );
+    write(
+        root,
+        "web-dashboard/leptos/index.html",
+        include_bytes!("../../../web-dashboard/leptos/index.html"),
+    );
+    let source = root.join("web-dashboard/hologram");
+    write(&source, "index.js", "export const render = () => 1;");
+    write(
+        &source,
+        "landscapes.js",
+        "export const bindScenery = () => 1;",
+    );
+    let mut recordings = Vec::new();
+    for kind in [
+        "skyline", "columns", "ribbon", "heat", "stack", "deck", "ring", "beams",
+    ] {
+        recordings.extend([format!("score-{kind}.mp3"), format!("field-{kind}.mp3")]);
+    }
+    recordings.push("touch.mp3".to_owned());
+    let mut addresses = Vec::new();
+    for name in &recordings {
+        let bytes = name.repeat(128);
+        write(&source, &format!("recordings/{name}"), &bytes);
+        addresses.push(format!(
+            "/pkg/{}/{name}",
+            &build::sha(bytes.as_bytes())[..12]
+        ));
+    }
+    write(
+        &source,
+        "audio.js",
+        format!("export const soundscape = () => {};", json!(addresses)),
+    );
+    write(&source, "worlds/artwork.js", "export const artwork = {};");
+    write(
+        &source,
+        "worlds/sculpture-format.js",
+        include_bytes!("../../../web-dashboard/hologram/worlds/sculpture-format.js"),
+    );
+    write(&source, "stage.js", "export const createStage = () => 1;");
+    write(
+        &source,
+        "scenery.js",
+        include_bytes!("../../../web-dashboard/hologram/scenery.js"),
+    );
+    write(
+        &source,
+        "detector.js",
+        "export const createDetector = () => 2;",
+    );
+    for model in ["detector", "landmarks"] {
+        let folder = source.join("models").join(model);
+        write(
+            &folder,
+            "model.json",
+            r#"{"modelTopology":{},"weightsManifest":[{"paths":["weights.bin"],"weights":[{"dtype":"float32","shape":[1]}]}]}"#,
+        );
+        write(&folder, "weights.bin", [1, 2, 3, 4]);
+    }
+    let build = || {
+        let manifest = ui::package_ui(root).expect("bundle");
+        bundle::verify(&output).expect("verify");
+        ui::validate_stamps(root).expect("validate without node_modules");
+        let worker = fs::read_to_string(output.join("sw.js")).expect("worker");
+        let page = fs::read_to_string(output.join("app/index.html")).expect("page");
+        for path in &addresses {
+            assert!(!worker.contains(path));
+            assert!(page.contains(path));
+            assert!(!page.contains(&format!("href=\"{path}\"")));
+            assert!(output.join(&path[1..]).is_file());
+        }
+        let paths = ["hologram", "detector", "landscapes", "scenery", "acoustics"].map(|name| {
+            let file = manifest["files"]
+                .as_array()
+                .expect("files")
+                .iter()
+                .filter_map(|row| row["path"].as_str())
+                .find(|path| path.ends_with(&format!("/{name}.mjs")))
+                .expect("module");
+            let hash = build::sha(&fs::read(output.join(file)).expect("bundled module"));
+            assert_eq!(file, format!("pkg/{}/{name}.mjs", &hash[..12]));
+            assert!(!worker.contains(file));
+            assert!(page.contains(file));
+            assert!(!page.contains(&format!("href=\"/{file}\"")));
+            file.to_string()
+        });
+        (manifest, paths)
+    };
+    let original = build();
+    assert_eq!(build(), original);
+    let index = "web-dashboard/leptos/index.html";
+    let page = fs::read_to_string(root.join(index)).expect("template");
+    let meta = r#"<meta name="aac-landscape-recordings" content='{{RECORDINGS}}' />"#;
+    let reordered = format!("{meta}{}", page.replace(meta, ""));
+    write(root, index, reordered);
+    let error = ui::package_ui(root).expect_err("the music must not replace the runtime ID");
+    assert!(error.to_string().contains("first package URL"), "{error}");
+    bundle::verify(&output).expect("rejected page keeps working package");
+    write(root, index, page);
+    let path = &addresses[0][1..];
+    let music = fs::read(output.join(path)).expect("packaged song");
+    write(&output, path, vec![0; music.len()]);
+    assert!(bundle::verify(&output).is_err());
+    write(&output, path, music);
+    let recording = format!("recordings/{}", recordings[0]);
+    write(&source, &recording, vec![1; 2048]);
+    assert!(ui::validate_stamps(root).is_err());
+    assert!(ui::package_ui(root).is_err());
+    bundle::verify(&output).expect("unchanged audio on a failed replacement");
+    write(&source, &recording, recordings[0].repeat(128));
+    let shard = "models/landmarks/weights.bin";
+    write(&source, shard, [4, 3, 2, 1]);
+    assert!(ui::validate_stamps(root).is_err());
+    let updated = build();
+    assert_eq!(original.0["buildId"], updated.0["buildId"]);
+    assert_ne!(original.0["shellBuildId"], updated.0["shellBuildId"]);
+    assert_eq!(original.1[0], updated.1[0]);
+    assert_ne!(original.1[1], updated.1[1]);
+    let size = |name: &str| {
+        bundle::verify(&output).expect("verify")[name]
+            .as_u64()
+            .expect("size")
+    };
+    let (total, install) = (size("totalSize"), size("installSize"));
+    let text: String = (0..1024_u32)
+        .map(|n| build::sha(&n.to_le_bytes()))
+        .collect();
+    let scene = format!("export const render = () => '{text}';");
+    write(&source, "index.js", scene);
+    let updated = build();
+    assert!(size("totalSize") > total + 30_000);
+    assert!(size("installSize") < install + 1_000);
+    write(&source, shard, [1]);
+    assert!(ui::package_ui(root).is_err());
+    bundle::verify(&output).expect("failed bundle keeps previous copy");
+    write(&source, shard, [4, 3, 2, 1]);
+    ui::validate_stamps(root).expect("source restored");
+    write(&output, &updated.1[1], "export default 1;");
+    assert!(bundle::verify(&output).is_err());
+    assert!(ui::validate_stamps(root).is_err());
+}
+
+#[test]
 fn invalid_build_inputs_preserve_the_existing_package() {
     for (relative, bad, diagnostic) in [
         (
@@ -364,6 +528,11 @@ fn invalid_build_inputs_preserve_the_existing_package() {
             WORKER_PATH,
             "var BUILD_ID = 'already-stamped';",
             "placeholder exactly once",
+        ),
+        (
+            "web-dashboard/leptos/index.html",
+            "<link href='{{CSS}}'><script src='{{PKG}}/aac_web.js'></script>",
+            "carry its identity",
         ),
         (
             "web-dashboard/leptos/pkg/aac_web_bg.wasm",
@@ -427,6 +596,12 @@ fn release_verifier_rejects_damaged_packaged_files() {
         .as_str()
         .expect("variant");
     let retired_wasm = format!("pkg/{id}/ccs_account_dashboard_bg.wasm");
+    let versioned_module = format!("pkg/{id}/extra.mjs");
+    let page = fs::read_to_string(output.join("app/index.html")).expect("page");
+    let page_id = page_identity(&page).expect("page identity");
+    let foreign_worker = fs::read_to_string(output.join("sw.js"))
+        .expect("worker")
+        .replace(page_id, "000000000000");
 
     for (path, replacement, message) in [
         (variant, Some("corrupt variant"), "precompressed"),
@@ -438,6 +613,11 @@ fn release_verifier_rejects_damaged_packaged_files() {
         ),
         ("pkg/aac_web_bg.wasm", Some("unversioned"), "unversioned"),
         (
+            "extra.wasm",
+            Some("second runtime"),
+            "only its WebAssembly runtime",
+        ),
+        (
             "app/index.html",
             Some("<script src='/pkg/000000000000/aac_web.js'></script>"),
             "versioned WebAssembly runtime",
@@ -445,7 +625,17 @@ fn release_verifier_rejects_damaged_packaged_files() {
         ("index.html", Some("<canvas></canvas>"), "retired Slint app"),
         (&retired_wasm, Some("retired wasm"), "retired Slint app"),
         ("sw.js", Some(WORKER), "stamped shell build id"),
+        (
+            "sw.js",
+            Some(&foreign_worker),
+            "identity of the packaged page",
+        ),
         ("extra.mjs", Some("export {};"), "download the whole app"),
+        (
+            &versioned_module,
+            Some("export {};"),
+            "neither installed nor one of the hologram's",
+        ),
         (
             "bridge.js",
             Some("export default 0;"),

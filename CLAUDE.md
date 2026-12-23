@@ -8,7 +8,8 @@ Preserve history, original author metadata, copyright notices and LICENSE.
 
 The product owns account usage and limits, reset claims, sign-in health,
 dashboard authentication, existing profiles (add, remove, sign in again),
-Analytics, explicit app-update jobs and native Mac/Windows bars. It does not
+Analytics, explicit app-update jobs, native Mac/Windows bars and the hologram view
+with its iPhone app and Mac landscapes app. It does not
 switch accounts: account switching (Codex activation and auto-switch,
 Antigravity activation and auto-switch) was removed on 2026-11-14, because the
 agents pick their own accounts. Rust owns the public dashboard listener, CLI, collection,
@@ -48,7 +49,8 @@ or API routing product.
 | Dashboard listener, CLI and native owners | `crates/`, `config/` |
 | Dashboard | `web-dashboard/leptos/`, `web-dashboard/public/` |
 | Build/package verification | `crates/aac-xtask/src/ui.rs`, `crates/aac-xtask/src/bundle.rs` |
-| Native clients | `macos-bar/`, `windows-bar/` |
+| Native clients | `macos-bar/`, `windows-bar/`, `ios-app/`, `macos-landscapes/` |
+| Hologram view and its Metal renderer | `web-dashboard/hologram/`, `ios-app/Renderer/`, `ios-app/AAC/Metal/`, `scripts/hologram/`, `KitSource/` |
 | Collectors and updates | `crates/aac-agent/`, `crates/aac-http/`, `crates/aac-providers/` |
 | Container | `docker/Dockerfile`, `docker/compose.yaml` |
 

@@ -1287,7 +1287,7 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
     );
 }
 
-fn compose_status_for_test(
+pub(super) fn compose_status_for_test(
     reports_state: Arc<CompactAgentReportsState>,
     quota_json: &Json,
     now: i64,

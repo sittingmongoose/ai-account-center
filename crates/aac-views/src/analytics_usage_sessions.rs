@@ -78,6 +78,31 @@ fn whole_note(state: &PageState, data: &ActivityData, zone: &Zone, now: i64) -> 
     ))
 }
 
+pub(crate) fn recent_sessions<'a>(
+    data: &'a ActivityData,
+    state: &PageState,
+) -> (usize, Vec<(&'a Value, i64)>) {
+    let mut sample: Vec<(&Value, i64)> = Vec::new();
+    for s in &data.session_sample {
+        let provider = s.get("provider").and_then(Value::as_str).unwrap_or("");
+        if !valid_provider(provider) || !picked(state, provider) {
+            continue;
+        }
+        let Some(last) = s
+            .get("lastActivity")
+            .and_then(Value::as_str)
+            .and_then(ecma::parse_instant)
+        else {
+            continue;
+        };
+        sample.push((s, last));
+    }
+    sample.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let count = sample.len();
+    sample.truncate(SESS_SHOWN);
+    (count, sample)
+}
+
 /// `sessionsView`: the summary stats, one row per provider, and the sample table.
 pub fn sessions_view(
     data: &ActivityData,
@@ -118,24 +143,9 @@ pub fn sessions_view(
     let sessionless = all
         .iter()
         .any(|s| data.tools(&s.provider).iter().any(|t| t == "jsonl"));
-    let mut sample: Vec<(&Value, i64)> = Vec::new();
-    for s in &data.session_sample {
-        let provider = s.get("provider").and_then(Value::as_str).unwrap_or("");
-        if !valid_provider(provider) || !picked(state, provider) {
-            continue;
-        }
-        let Some(last) = s
-            .get("lastActivity")
-            .and_then(Value::as_str)
-            .and_then(ecma::parse_instant)
-        else {
-            continue;
-        };
-        sample.push((s, last));
-    }
-    sample.sort_by_key(|a| std::cmp::Reverse(a.1));
+    let (sample_count, sample) = recent_sessions(data, state);
     let mut listed: Vec<Value> = Vec::new();
-    for (s, last) in sample.iter().take(SESS_SHOWN) {
+    for (s, last) in &sample {
         let names: Vec<String> = s
             .get("models")
             .and_then(Value::as_array)
@@ -208,11 +218,11 @@ pub fn sessions_view(
     } else {
         "Continued from Session stats".to_owned()
     };
-    let recent_foot = if sample.len() > listed.len() {
+    let recent_foot = if sample_count > listed.len() {
         if data.sessions_truncated
             && data
                 .session_total
-                .is_some_and(|total| total > sample.len() as f64)
+                .is_some_and(|total| total > sample_count as f64)
         {
             format!(
                 "Most recent {} of {} sessions in this range",
@@ -224,7 +234,7 @@ pub fn sessions_view(
             format!(
                 "Most recent {} of {} sessions in this range",
                 listed.len(),
-                sample.len()
+                sample_count
             )
         }
     } else {
