@@ -540,7 +540,7 @@ fn report_header(
     report.insert("cause".into(), json!(cause));
     if future_dated > 0 {
         let existing = counts.get("futureDated").map(count).unwrap_or(0);
-        counts.insert("futureDated".into(), json!(existing.max(future_dated)));
+        counts.insert("futureDated".into(), json!(existing.saturating_add(future_dated)));
     }
     if !counts.is_empty() {
         report.insert("counts".into(), Value::Object(counts));

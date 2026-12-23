@@ -1126,7 +1126,7 @@ fn stage_tool_messages(
         groups.entry(mirror).or_default().push(msg);
     }
     if groups.is_empty() {
-        return Vec::new();
+        return (Vec::new(), 0);
     }
     let computer = source["host"].as_str().unwrap_or_default().to_owned();
     let tool = source["tool"].as_str().unwrap_or_default().to_owned();
@@ -3846,6 +3846,11 @@ mod tests {
         })
     }
 
+    fn early_in_an_hour() -> i64 {
+        const HOUR: i64 = 3_600_000;
+        (aac_store::engine::now_ms() as i64).div_euclid(HOUR) * HOUR - 3 * HOUR + 60_000
+    }
+
     fn land_codex(
         engine: &Arc<aac_store::engine::Engine>,
         home: &Path,
@@ -3903,7 +3908,7 @@ mod tests {
             )
             .expect("open store"),
         );
-        let clock = aac_store::engine::now_ms() as i64 - 3 * 3_600_000;
+        let clock = early_in_an_hour();
         let ahead = clock + 10 * 60_000;
         let answer = late_answer("file", ahead);
         let source = land_codex(&engine, dir.path(), clock, &answer);
@@ -3957,7 +3962,7 @@ mod tests {
             )
             .expect("open store"),
         );
-        let clock = aac_store::engine::now_ms() as i64 - 3 * 3_600_000;
+        let clock = early_in_an_hour();
         let mut answer = late_answer("file", clock - 1_000);
         let messages = answer["messages"].as_array_mut().expect("messages");
         for (key, at) in [
@@ -4159,7 +4164,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .flat_map(|(host, found)| {
                 found
                     .iter()
-                    .map(|f| (host.clone(), f.kind, f.tool.clone(), f.count))
+                    .map(move |f| (host.clone(), f.kind, f.tool.clone(), f.count))
             })
             .collect();
         if clock_ahead {

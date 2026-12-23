@@ -3264,7 +3264,13 @@ mod flicker_tests {
         use crate::usage_findings::Judged;
         use aac_status::usage_findings::FindingKind;
 
-        let (_scratch, _root, produce) = produce_in_scratch();
+        let scratch = tempfile::tempdir().expect("scratch");
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).expect("ccs folder");
+        std::fs::create_dir_all(&reports).expect("reports folder");
+        let answers = AnswersOwned::new(ccs.clone(), reports);
+        let produce = Produce::new(Feeds::new(), answers, ccs);
         let live = Arc::new(Live::default());
         let now = 1_795_000_000_000_u64;
         let since = clamp_i64(now) - 60_000;
