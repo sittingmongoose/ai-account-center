@@ -39,7 +39,7 @@ impl Unavailable {
                 "The Central Logins switch file cannot be read, so no Codex login is read."
             }
             Unavailable::Unpinned => {
-                "This profile has no step-3 account pin in logins-step3.json, so no login is read for it."
+                "This profile has no step-3 account pin, so AAC does not read it now. Reload and remove it; add it again if you want it."
             }
             Unavailable::PinOnly => {
                 "Pinned in step 3 but missing from the profile list. Repair it through Add account or remove it."
@@ -620,11 +620,9 @@ mod tests {
     fn unpinned_and_pin_only_unavailable_rows_match_actual_state_without_invented_usage() {
         let unpinned = unavailable_row("work", Unavailable::Unpinned, None, None);
         assert_eq!(unpinned["status"], "unavailable");
-        assert!(
-            unpinned["message"]
-                .as_str()
-                .expect("message")
-                .contains("no step-3 account pin")
+        assert_eq!(
+            unpinned["message"],
+            "This profile has no step-3 account pin, so AAC does not read it now. Reload and remove it; add it again if you want it."
         );
         assert!(
             !unpinned["message"]

@@ -628,6 +628,7 @@ where
         }
         return Err(RemoveError::Failed);
     }
+    let _ = std::fs::remove_dir(root.join("codex-instances").join(name));
     Ok(())
 }
 
@@ -1079,13 +1080,39 @@ mod tests {
         std::fs::create_dir_all(&removed_folder).unwrap();
         let fp = review(&ccs, "removed", false).unwrap();
         remove(&ccs, &owners, "removed", &fp).unwrap();
+        assert!(!removed_folder.exists());
+        pin_step3(
+            &ccs,
+            &owners,
+            "removed",
+            &"d".repeat(64),
+            "newowner@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        pin_step3(
+            &ccs,
+            &owners,
+            "filled",
+            &"e".repeat(64),
+            "filled@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        let filled = ccs.join("codex-instances/filled");
+        std::fs::create_dir_all(&filled).unwrap();
+        std::fs::write(filled.join("notes"), b"keep").unwrap();
+        let fp = review(&ccs, "filled", false).unwrap();
+        remove(&ccs, &owners, "filled", &fp).unwrap();
         assert_eq!(
             pin_step3(
                 &ccs,
                 &owners,
-                "removed",
-                &"d".repeat(64),
-                "newowner@example.test",
+                "filled",
+                &"f".repeat(64),
+                "filled2@example.test",
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
