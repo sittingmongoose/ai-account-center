@@ -1,4 +1,6 @@
-import { controlsHidden, controlsShown, emerged, fullest, keepCalm, mate, mateCentre } from './fixtures/hologram-flights.mjs';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { controlsHidden, controlsShown, emerged, fullest, keepCalm, mate, mateCentre, shown } from './fixtures/hologram-flights.mjs';
 
 keepCalm([
   {kind:'skyline',name:'Night airship',starts:[46,54,62],jolt:1,least:8},
@@ -12,3 +14,16 @@ keepCalm([
   {kind:'columns',name:'Tractor in the storm',starts:[42,50,57],turns:[-195,-67,60],jolt:1,least:3.5},
   {kind:'heat',name:'Breaching whale',starts:[49.5,57,72.5,76,79.5],turns:[-195,-67,60],spots:emerged,jolt:3},
 ]);
+
+test('The airship warms the frame as softly as its searchlight comes and goes',t=>{
+  const {rig,show,follow}=shown(t,{kind:'skyline'}),levels=[],second=60,lap=32;
+  show(30,0,0);
+  for (let i=0;i<=lap*second;i++) {
+    follow(30+i/second,0,0,1000/second);
+    levels.push(rig().phase.lamps[0].level);
+  }
+  const most=Math.max(...levels.slice(1).map((level,i)=>Math.abs(level-levels[i])));
+  assert.equal(Math.min(...levels),0);
+  assert.ok(Math.max(...levels)>1.6,'the airship never warms the frame');
+  assert.ok(most<=.05,`its light on the frame changes by ${most.toFixed(2)} in one picture`);
+});
