@@ -307,8 +307,17 @@ mod tests {
     #[tokio::test]
     async fn a_status_read_waits_a_few_milliseconds_then_declines_busy() {
         let limits = Limits::new();
-        let running = Arc::new(AtomicUsize::new(0));
-        let hold = held(&limits, Pool::Status, STATUS_PERMITS, &running).await;
+        let mut permits = Vec::new();
+        for _ in 0..STATUS_PERMITS {
+            permits.push(
+                limits
+                    .status
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("a status permit"),
+            );
+        }
         tokio::time::pause();
         let started = tokio::time::Instant::now();
         assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
@@ -318,7 +327,7 @@ mod tests {
             elapsed <= Duration::from_millis(20),
             "the wait is a few ms, not the hold: {elapsed:?}"
         );
-        hold.release().await;
+        drop(permits);
         let waited = tokio::time::timeout(
             Duration::from_secs(10),
             limits.blocking_for(Pool::Status, Duration::from_millis(500), || Ok(7)),
