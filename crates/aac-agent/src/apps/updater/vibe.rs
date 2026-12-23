@@ -47,7 +47,7 @@ impl AppUpdater for Vibe {
 
     fn current<'a>(
         &'a self,
-        cx: &'a Context,
+        _: &'a Context,
         install: &'a Installed,
     ) -> BoxFuture<'a, Option<AppRow>> {
         Box::pin(async move {

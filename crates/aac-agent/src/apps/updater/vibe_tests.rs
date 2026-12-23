@@ -5,7 +5,7 @@ use super::{
     vibe::{PYPI, PYPI_MAX, PYPI_TIMEOUT},
 };
 #[cfg(windows)]
-use super::{Native, tests::context, vibe};
+use super::{common::Native, tests::context, vibe};
 use crate::apps::vibe::PROGRAMS;
 use serde_json::{Value, json};
 use std::{
