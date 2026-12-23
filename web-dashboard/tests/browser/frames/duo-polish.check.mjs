@@ -111,7 +111,15 @@ const railGeometry = () => {
   };
 };
 
-async function railColumns(t, label, g, scrim = false) {
+const sheetCurveEnd = () => {
+  const sheet = document.querySelector('.sheet');
+  return sheet.getBoundingClientRect().y + parseFloat(getComputedStyle(sheet).borderTopLeftRadius);
+};
+
+const withoutSheetSmoothing = (rows, curveEnd) => rows.filter(({ y }) => y !== Math.floor(curveEnd) - 1);
+
+async function railColumns(t, label, g, curveEnd = null) {
+  const scrim = curveEnd !== null;
   const inner = g.side === 'left' ? Math.floor(g.rail.r) - 6 : Math.ceil(g.rail.x) + 5;
   const edge = g.side === 'left' ? Math.ceil(g.rail.r) - 1 : Math.floor(g.rail.x);
   const surface = await column(t, inner, g.h);
@@ -125,7 +133,7 @@ async function railColumns(t, label, g, scrim = false) {
     !s,
     s ? `at y=${s.y} ${s.above} turns ${s.below} (x=${inner})` : `${hex(surface[0].c)} at x=${inner}`
   );
-  const l = find(line);
+  const l = find(scrim ? withoutSheetSmoothing(line, curveEnd) : line);
   await t.check(
     `${label}: the rail's edge line runs unbroken from the top edge`,
     !l,
@@ -167,7 +175,8 @@ for (const pose of RAIL_POSES)
       await t.page.locator('.c2-row').first().click();
       await t.page.waitForSelector('.sheet-close');
       await t.page.waitForTimeout(400);
-      const under = await railColumns(t, `${pose.name} ${theme} under an open sheet`, g, true);
+      const curveEnd = await t.page.evaluate(sheetCurveEnd);
+      const under = await railColumns(t, `${pose.name} ${theme} under an open sheet`, g, curveEnd);
       const dim = Math.min(...under.slice(2, Math.max(4, pose.reserve - 2)).map(({ c }) => contrast([255, 255, 255], c)));
       await t.check(
         `${pose.name} ${theme} under an open sheet: white status glyphs keep 7:1`,
