@@ -165,6 +165,7 @@ export function lanterns(kit) {
   let tabletop=false, setback=0, turn=0;
   const outward=new THREE.Vector3(), upright=new THREE.Matrix4();
   const covered=i=>turn<0 ? i>0 : i<count-1;
+  const facing=i=>turn-(covered(i) ? .45*Math.asin(Math.sin(turn)) : 0);
   function towardGlass({camera}) {
     outward.set(0,0,1).applyQuaternion(camera.quaternion).transformDirection(upright.copy(kit.root.matrixWorld).invert());
     return Math.atan2(outward.x,outward.z);
@@ -201,7 +202,8 @@ export function lanterns(kit) {
       const rise = THREE.MathUtils.smootherstep(reveal,.05*i,.76+.05*i);
       const arm=34.7+.00076*slot.position.x**2-slot.position.y-6*(1-rise)*slot.scale.y;
       const drift=arm*Math.sin(swing);
-      sign.rotation.set(-tilt,twist+turn*(covered(i) ? .55 : 1)+(back ? Math.PI : 0),back?-swing:swing,'YXZ');
+      const toward=facing(i)+(back ? Math.PI : 0);
+      sign.rotation.set(-tilt,twist+toward,swing*Math.cos(toward),'YXZ');
       sign.scale.setScalar(.34+.66*rise);
       sign.position.x=drift/slot.scale.x;
       sign.position.y=6*(1-rise)+(hoist+arm*(1-Math.cos(swing)))/slot.scale.y;
@@ -232,8 +234,9 @@ export function lanterns(kit) {
     const overhead=split ? THREE.MathUtils.smoothstep(slope,2.4,5.5)*Math.cos(opening) : 0;
     stand.rotation.y=tabletop ? lanternYaw(yaw,config)-yaw : 0;
     const [pane]=kit.phase.passes ?? [];
-    turn=pane && displayWindow(config) ? towardGlass(pane)-stand.rotation.y : 0;
-    back = !tabletop && eye.z < 0;
+    const windowed=pane && displayWindow(config);
+    turn=windowed ? towardGlass(pane)-stand.rotation.y : 0;
+    back = !tabletop && !windowed && eye.z < 0;
     tilt = tabletop ? THREE.MathUtils.clamp(.58*Math.atan(slope),.23,.69-.245*overhead)
       : THREE.MathUtils.clamp(Math.atan2(eye.y-19,Math.hypot(eye.x,eye.z)),0,.59);
     setback=split && kit.phase.passes?.length===2 ? clearance(kit.phase.passes[0],opening) : 0-(kit.phase.heroStep ?? 0);
