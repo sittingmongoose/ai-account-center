@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { foldedWorld } from './fixtures/hologram-fold.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { heightField } from './fixtures/hologram-ground.mjs';
+import { proportionalInk, windows } from './fixtures/hologram-letters.mjs';
+import { caption } from '../hologram/inscription.js';
 
 const seats=[
   [130.851,{x:17.143,y:228.392,z:138.96}],
@@ -253,3 +255,31 @@ test('the full date and total clear the dunes and cliff faces across the side ap
     assert.ok(clearance.has('Painted dunes'));
   }
 });
+
+for(const [name,[config,pane]] of Object.entries(windows)) {
+  test(`the canyon's signs stand still in the ${name} while only the head moves`,t=>{
+    proportionalInk(t);
+    const {stage,scene,size}=foldedWorld(t,exhibit('stack'),13,'cinematic',{},undefined,caption);
+    Object.assign(size,pane);
+    stage.resize();
+    const {x,y,z}=config.seat,labels=scene.getObjectsByProperty('name','Survey label');
+    assert.equal(labels.length,9);
+    const boards=(closeup,turn,[side=0,rise=0,back=0]=[])=>{
+      const view={inspect:closeup>0,angle:THREE.MathUtils.degToRad(turn)};
+      stage.frame(config,{x:x+side,y:y+rise,z:z+back},1,46,true,0,view);
+      scene.updateMatrixWorld(true);
+      return labels.map(({matrixWorld})=>matrixWorld.toArray());
+    };
+    for(const closeup of [0,1]) {
+      const inspection={progress:closeup,target:closeup,sea:0,opening:false};
+      boards(closeup,0);
+      stage.entryPose={...stage.entryPose,inspection};
+      for(const turn of [0,-30,45]) {
+        const seated=boards(closeup,turn);
+        for(const head of [[-60,46],[60,-46],[0,0,-150],[0,0,200]]) {
+          assert.deepEqual(boards(closeup,turn,head),seated,JSON.stringify({closeup,turn,head}));
+        }
+      }
+    }
+  });
+}

@@ -64,28 +64,42 @@ const cover = (one, other, slack) => [...sides(one), ...sides(other)].every(axis
 });
 
 export function printed(t, chart, [config, pane], chosen = 0) {
-  const { stage, scene, display, size } = foldedWorld(t, chart, chosen, 'cinematic', {}, undefined, caption);
+  const { stage, scene, display, size, passes } = foldedWorld(t, chart, chosen, 'cinematic', {}, undefined, caption);
   Object.assign(size, pane);
   stage.resize();
-  return ({ turn = 0, closeup = 0, clock = 46 } = {}) => {
+  const ray = new THREE.Raycaster(), way = new THREE.Vector3();
+  const hides = (scenery, { position }) => place => {
+    ray.set(position, way.copy(place).sub(position).normalize());
+    ray.far = position.distanceTo(place);
+    return scenery.some(mesh => {
+      const hits = [];
+      THREE.Mesh.prototype.raycast.call(mesh, ray, hits);
+      return hits.length > 0;
+    });
+  };
+  return ({ turn = 0, closeup = 0, clock = 46, behind } = {}) => {
     const show = () => stage.frame(config, config.seat ?? viewer, 1, clock, true, 0, { inspect: closeup > 0, angle: THREE.MathUtils.degToRad(turn) });
     show();
     stage.entryPose = { ...stage.entryPose, inspection: { progress: closeup, target: closeup > 0 ? 1 : 0, sea: 0, opening: false } };
     show();
     scene.updateMatrixWorld(true);
-    const signs = [];
+    const scenery = behind ? scene.getObjectsByProperty('name', behind) : [];
+    assert.ok(!behind || scenery.length > 0, `${behind} is not in the scene`);
+    const signs = [], hidden = hides(scenery, passes()[0].camera);
     scene.traverse(node => {
       const image = node.isMesh && node.material.map?.image;
       if (!image?.lines?.length || node.material.opacity < .3 || !seen(node)) return;
       const { width, height } = node.geometry.parameters;
-      const spot = (x, y) => {
-        const [u, v] = display(node.localToWorld(new THREE.Vector3((x / image.width - .5) * width, (.5 - y / image.height) * height, 0)));
+      const place = (x, y) => node.localToWorld(new THREE.Vector3((x / image.width - .5) * width, (.5 - y / image.height) * height, 0));
+      const spot = (...at) => {
+        const [u, v] = display(place(...at));
         return [u * size.width, v * size.height];
       };
       const lines = image.lines.map(({ text, x, y, width: wide, pixels, align }) => {
         const left = align === 'left' ? x : align === 'right' ? x - wide : x - wide / 2, middle = left + wide / 2;
-        const corners = [[left, -.36], [left + wide, -.36], [left + wide, .36], [left, .36]].map(([at, share]) => spot(at, y + share * pixels));
-        return { text, points: apart(spot(middle, y - pixels / 2), spot(middle, y + pixels / 2)), corners, across: span(corners, 0), down: span(corners, 1) };
+        const ends = [[left, -.36], [left + wide, -.36], [left + wide, .36], [left, .36]].map(([at, share]) => [at, y + share * pixels]);
+        const corners = ends.map(end => spot(...end));
+        return { text, points: apart(spot(middle, y - pixels / 2), spot(middle, y + pixels / 2)), corners, across: span(corners, 0), down: span(corners, 1), hidden: ends.some(end => hidden(place(...end))) };
       });
       signs.push({ sign: node.parent, lines });
     });
