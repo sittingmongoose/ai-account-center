@@ -71,11 +71,17 @@ refused() {
 }
 
 mkdir "$work/temporary"
-for home in empty link locked stopped jammed broken interrupted closed undeletable open foreign; do mkdir -p "$work/$home/System" "$work/$home/Applications"; done
+for home in empty distant link locked stopped jammed broken interrupted closed undeletable open foreign; do mkdir -p "$work/$home/System" "$work/$home/Applications"; done
 
 accepted empty "a first install leaves one app"
 installed=$(contents "$work/empty/System/$name.app")
 refused empty "the same build is not installed twice" "does not follow build"
+
+mkdir "$work/shelf" "$work/elsewhere"
+cp -c "$image" "$work/shelf/"
+diskutil image create from --volumeName "$name" "$work/shelf" "$work/shelf.dmg" > "$work/log" 2>&1
+diskutil image attach --readOnly --nobrowse --mountPoint "$work/elsewhere" "$work/shelf.dmg" > "$work/log" 2>&1
+image=$work/elsewhere/${image:t} accepted distant "a disk image on another volume installs too"
 
 for home in link locked stopped; do
   cp -cR "$earlier" "$work/$home/Applications/$name.app"
