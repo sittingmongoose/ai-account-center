@@ -1038,9 +1038,9 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn child_pids(parent: u32) -> Result<Vec<u32>, String> {
+    fn child_pids(parent: u32, since: &str) -> Result<Vec<u32>, String> {
         let script = format!(
-            "Get-CimInstance Win32_Process -Filter \"ParentProcessId = {parent}\" | Select-Object -ExpandProperty ProcessId"
+            "$cutoff = [datetime]::Parse('{since}', [System.Globalization.CultureInfo]::InvariantCulture); Get-CimInstance Win32_Process -Filter \"ParentProcessId = {parent}\" | Where-Object {{ $created = if ($_.CreationDate -is [datetime]) {{ $_.CreationDate }} else {{ [datetime]$_.CreationDate }}; $created -ge $cutoff }} | Select-Object -ExpandProperty ProcessId"
         );
         let mut command = std::process::Command::new("powershell.exe");
         command
@@ -1062,7 +1062,7 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn kill_abandoned_descendants(parent: u32, children: &[u32]) {
+    fn kill_abandoned_descendants(parent: u32, since: &str, children: &[u32]) {
         for child in children {
             let pid_text = child.to_string();
             let mut command = std::process::Command::new("taskkill");
@@ -1077,7 +1077,7 @@ mod tests {
                 "the abandoned-descendant kill did not finish within 10 seconds",
             );
         }
-        let left = child_pids(parent).unwrap_or_else(|error| panic!("{error}"));
+        let left = child_pids(parent, since).unwrap_or_else(|error| panic!("{error}"));
         assert!(
             left.is_empty(),
             "abandoned descendant(s) still alive after cleanup: {left:?}"
@@ -1453,6 +1453,73 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn the_abandoned_descendant_probe_skips_children_older_than_the_try() {
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let parent_file = scratch.path().join("probe-parent.pid");
+        let child_file = scratch.path().join("probe-child.pid");
+        let staged = scratch.path().join("probe-child.pid.tmp");
+        let parent_path = parent_file.to_string_lossy().replace('\'', "''");
+        let child_path = child_file.to_string_lossy().replace('\'', "''");
+        let staged_path = staged.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "[System.IO.File]::WriteAllText('{parent_path}', $PID); $p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 120' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{staged_path}', $p.Id); Move-Item -Force '{staged_path}' '{child_path}'; Wait-Process -Id $p.Id"
+        );
+        let mut helper = std::process::Command::new("powershell.exe");
+        helper
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut helper = helper.spawn().expect("spawn the probe helper");
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let (parent, child) = loop {
+            if let (Some(parent), Some(child)) =
+                (written_pid(&parent_file), written_pid(&child_file))
+            {
+                break (parent, child);
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the probe helper did not publish its parent and child within 30 seconds"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let _child_fixture = FixtureProcess(child);
+        let _parent_fixture = FixtureProcess(parent);
+        let script = format!(
+            "(Get-CimInstance Win32_Process -Filter \"ProcessId = {child}\").CreationDate.AddSeconds(1).ToString('o')"
+        );
+        let mut command = std::process::Command::new("powershell.exe");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(&script)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        let after = command_stdout_capped(
+            &mut command,
+            "the child creation time probe did not finish within 10 seconds",
+        )
+        .expect("the child creation time probe failed");
+        let after = String::from_utf8_lossy(&after).trim().to_owned();
+        let unscoped = child_pids(parent, "2000-01-01T00:00:00")
+            .expect("the unscoped probe should find the child");
+        assert!(
+            unscoped.contains(&child),
+            "the probe did not find a child created after the cutoff: {unscoped:?}"
+        );
+        let scoped =
+            child_pids(parent, &after).expect("the scoped probe should complete without children");
+        assert!(
+            !scoped.contains(&child),
+            "the probe matched a child created before the cutoff: {scoped:?}"
+        );
+        let _ = helper.kill();
+        let _ = helper.wait();
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn run_sync_kills_a_descendant_in_its_job() {
         let mut last_budget = 0;
         let mut tries = 0;
@@ -1475,11 +1542,15 @@ mod tests {
                 "-Command".to_owned(),
                 script,
             ];
+            let since = chrono::Local::now()
+                .format("%Y-%m-%dT%H:%M:%S%.6f%:z")
+                .to_string();
             let result = run_sync(Path::new("powershell.exe"), &args, budget, 1024);
             let Some(pid) = written_pid(&pid_file) else {
                 if let Some(parent) = written_pid(&parent_file) {
-                    let children = child_pids(parent).unwrap_or_else(|error| panic!("{error}"));
-                    kill_abandoned_descendants(parent, &children);
+                    let children =
+                        child_pids(parent, &since).unwrap_or_else(|error| panic!("{error}"));
+                    kill_abandoned_descendants(parent, &since, &children);
                     assert!(
                         children.is_empty(),
                         "run_sync returned while a child of its helper was still alive: {children:?}"
