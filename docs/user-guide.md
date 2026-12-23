@@ -88,7 +88,8 @@ browser with WebGL 2, and nothing of it loads before the first opening.
 - **Sound** starts muted. Settings > Sound has separate switches for music, surroundings and touch
   sounds.
 - **Animation.** Under Settings, Always keeps rain, boats and lights moving, At the start plays only the
-  opening and Off stops them. A device set to reduce motion shows still scenes.
+  opening and Off stops them. A device set to reduce motion shows still scenes. After four and a half
+  hours in the same scene the picture goes out of focus for a second and the scene begins anew.
 - **iPhone Duo.** On the half-folded display the scene stands across both halves and bends with the
   hinge. Settings > Calibration rings shows whether the depth lines up with your eyes; its bar has the
   camera, a slider for the view from each side and, under More, the eyes, the sides and the grid. Fine

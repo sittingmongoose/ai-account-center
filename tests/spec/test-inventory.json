@@ -5902,6 +5902,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/hologram-long-show.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/hologram-mac-webcam.test.mjs",
       "kind": "internal",
       "evidence": [],

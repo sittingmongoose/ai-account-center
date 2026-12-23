@@ -30,6 +30,8 @@ import { subjectBody } from './subject.js';
 import { lanterns } from './worlds/lanterns.js';
 import { recess } from './recess.js';
 import { viewSpace } from './worlds/scene-view.js';
+import { pathPace } from './window-eye.js';
+import { sceneClock } from './scene-clock.js';
 
 const builders = {
   skyline,
@@ -422,6 +424,8 @@ export function createWorld(view) {
   let pose = {}, departure, pendingSea, strip, seatY, seatZ;
   let direction = 1, start = 1, current = 0, cut = 0, dissolve = 0, defocus = 0, partingTone = 0;
   let blendPending=false, retainField=false;
+  const sceneTime = sceneClock();
+  let seen;
   const toneOf = world => THREE.MathUtils.lerp(Number(!!world?.cinematic), partingTone, Math.max(0,dissolve));
   const finishExit = () => {
     if (departure) partingTone = departure.tone;
@@ -450,6 +454,8 @@ export function createWorld(view) {
   function resize() {
     size = view.measure(quality);
   }
+
+  const moving = () => Boolean(transition || flight || inspect.changing || model?.hours?.changing);
 
   function pickable() {
     return !inspect.progress && size && !outgoing && current > 0.15 ? model : null;
@@ -524,7 +530,11 @@ export function createWorld(view) {
       focus.phase.settledInset = settledInset;
       focus.phase.settledScale = worldScale(config, focus, angle, lift, spread, 1, settledInset, limit);
     }
-    let changed = detail>0 || wasClose>0 || sea>0 || wasSea>0 || angle !== pose.angle || lift !== pose.lift || spread !== pose.spread;
+    const turned = angle !== (pose.angle ?? 0) || lift !== (pose.lift ?? 0) || spread !== (pose.spread ?? 0);
+    const leaning = eye && seen?.distanceTo(eye) > pathPace * delta;
+    if (eye) seen = (seen ?? new THREE.Vector3()).copy(eye);
+    if (!exit) clock = sceneTime.advance(clock, delta, t === 1 && effects && !!model, !turned && !leaning && !moving());
+    let changed = detail>0 || wasClose>0 || sea>0 || wasSea>0 || turned;
     const seat=config.seat;
     changed ||= strip!==config.stripMm || seatY!==seat?.y || seatZ!==seat?.z;
     strip=config.stripMm;
@@ -598,6 +608,10 @@ export function createWorld(view) {
     dissolve = !cut || !effects || !passes.length ? 0 : exit ? exit.cover>0 ? exit.cover : -1 : Math.max(0,1-current/.15);
     if (detail || location?.holding) location?.incline(passes);
     defocus = exit && dissolve ? THREE.MathUtils.smootherstep(exit.played,exit.cover>0 ? 0 : .63,.957) : 0;
+    if (passes.length && sceneTime.renewing) {
+      ({ dissolve, defocus } = sceneTime);
+      partingTone = Number(!!model.cinematic);
+    }
     retainField = !exit && blendPending && dissolve>0;
     if (!exit) blendPending=false;
     view.begin(size, passes, dirty, dissolve, defocus, retainField, config);
@@ -652,16 +666,17 @@ export function createWorld(view) {
     get soundPan() { return (outgoing ?? model)?.phase.soundPan; },
     get soundLevels() { return (outgoing ?? model)?.phase.soundLevels; },
     get supportsExtended() { return view.supportsExtended; },
-    get changing() { return Boolean(transition || flight || inspect.changing || model?.hours?.changing || model?.phase.held && model.phase.unsettled); },
+    get changing() { return moving() || sceneTime.renewing || Boolean(model?.phase.held && model.phase.unsettled); },
     get settled() { return !!model && current===1 && !outgoing && !this.changing; },
     get exitPose() { return outgoing && !model ? {cut,direction,current,blendPending,tone:departure.tone,sea:anchoredSea(outgoing) ? departure.rawSea : undefined} : null; },
     get pagePose() { return model?.kind==='beams' && !inspect.progress && !this.changing ? this.entryPose : null; },
     get entryPose() {
       return model && !outgoing && !transition && !flight && !model.hours?.changing
-        ? {cut, direction, current, tone: partingTone, inspection: inspect.state} : null;
+        ? {cut, direction, current, tone: partingTone, inspection: inspect.state, time: sceneTime.state} : null;
     },
     set entryPose(pose) {
       ({cut, direction, current, tone: partingTone, sea: pendingSea}=pose);
+      if (pose.time) sceneTime.state=pose.time;
       blendPending=!!pose.blendPending;
       inspect.resume(model,pose.inspection);
       progress=undefined;

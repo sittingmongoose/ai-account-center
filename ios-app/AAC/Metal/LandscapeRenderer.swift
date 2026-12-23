@@ -337,7 +337,7 @@ final class LandscapeRenderer {
             let shownEye = scene.shownEye
             let shownGrowth = scene.shownGrowth
             #endif
-            let amount = input.progress < 0.4 ? commands.forProperty("dissolve") : nil
+            let amount = commands.forProperty("dissolve")
             let remaining = amount?.isNumber == true ? Float(amount?.toDouble() ?? 0) : 0
             let defocus = remaining != 0 ? Float(commands.forProperty("defocus")?.toDouble() ?? 0) : 0
             if remaining > 0, let mixedSlot, outgoing?.matches(input.regions, height: input.outputHeight) == true,
