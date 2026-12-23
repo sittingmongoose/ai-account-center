@@ -161,7 +161,8 @@ fn collapse_used_rows(rows: Vec<Value>, now: i64) -> Vec<Value> {
     rows.into_iter()
         .enumerate()
         .filter(|(index, row)| {
-            used_row_kind(row, now).is_none_or(|kind| best.get(&kind).is_some_and(|best| best.0 == *index))
+            row["lastUsedAtMs"].as_i64().is_none()
+                || used_row_kind(row, now).is_none_or(|kind| best.get(&kind).is_some_and(|best| best.0 == *index))
         })
         .map(|(_, row)| row)
         .collect()
