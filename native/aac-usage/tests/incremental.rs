@@ -730,18 +730,133 @@ fn keep_as_the_central_does(store: &mut serde_json::Map<String, Value>, answered
 
 #[test]
 fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
-    twelve_thousand_settled_claude_files(None);
+    twelve_thousand_settled_claude_files(None, Index::Warm);
 }
 
 #[test]
 fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages_after_a_cut_first_answer() {
-    twelve_thousand_settled_claude_files(Some(262_144));
+    twelve_thousand_settled_claude_files(Some(262_144), Index::Warm);
+}
+
+#[test]
+fn twelve_thousand_settled_claude_files_are_confirmed_without_a_scan_index() {
+    twelve_thousand_settled_claude_files(None, Index::Lost);
+}
+
+#[test]
+fn twelve_thousand_settled_claude_files_are_confirmed_in_a_new_ccs_home() {
+    twelve_thousand_settled_claude_files(None, Index::NewHome);
+}
+
+#[test]
+fn in_a_new_ccs_home_only_the_grown_file_sends_what_was_settled_before_messages() {
+    let home = tempfile::tempdir().expect("home");
+    let sessions = home.path().join(".omp/agent/sessions");
+    fs::create_dir_all(&sessions).expect("sessions");
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    let settled_before = now - 3 * 86_400_000;
+    let turn = |input: u64, at: i64| {
+        json!({"type":"message","id":format!("turn-{input}"),"timestamp":aac_usage::util::iso_from_ms(at),
+            "message":{"role":"assistant","model":"gpt-6","provider":"openai",
+                "usage":{"input":input,"output":1,"cacheRead":0,"cacheWrite":0}}})
+        .to_string()
+            + "\n"
+    };
+    let old = now - 10 * 86_400_000;
+    let still = sessions.join("2026-11-20T10-00-00_still.jsonl");
+    let grown = sessions.join("2026-11-20T10-00-00_grown.jsonl");
+    for (path, input) in [(&still, 10), (&grown, 20)] {
+        fs::write(path, turn(input, old)).expect("session");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open session")
+            .set_modified(UNIX_EPOCH + Duration::from_millis(old as u64))
+            .expect("old session");
+    }
+    let scan_in = |ccs: &Path, prints: Value| -> Value {
+        let env = Env::from([
+            ("CCS_HOME".into(), ccs.to_string_lossy().into_owned()),
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let request = json!({"kinds":["omp"],"minDateMs":0,"messages":true,"fingerprints":prints});
+        let request = protocol::parse_request(request.to_string().as_bytes()).expect("request");
+        serde_json::from_slice(&protocol::scan_persistent_owned_bytes(request, home.path(), &env)).expect("answer")
+    };
+    let inputs = |answer: &Value| -> Vec<u64> {
+        let mut inputs: Vec<u64> = answer["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|message| message["i"].as_u64())
+            .collect();
+        inputs.sort_unstable();
+        inputs
+    };
+    let slot = now as u64 / aac_usage::collector::SETTLED_CHECK_MS;
+    let first_ccs = tempfile::tempdir().expect("first ccs");
+    let first = scan_in(
+        first_ccs.path(),
+        json!({"_store":{"settledBefore":{"omp":settled_before},"settledSlot":slot}}),
+    );
+    assert_eq!(inputs(&first), [10, 20]);
+    let mut settled = first["kinds"]["omp"]["fingerprints"]
+        .as_object()
+        .expect("prints")
+        .clone();
+    for print in settled.values_mut() {
+        let fields = print.as_object_mut().expect("print");
+        fields.remove("msgThrough");
+        fields.remove("msgHead");
+        fields.insert("settledCheckedSlot".into(), json!(legacy_settled_slot()));
+        assert!(aac_usage::collector::settled_print(print, settled_before), "{print}");
+    }
+
+    let mut body = fs::read_to_string(&grown).expect("grown session");
+    body.push_str(&turn(21, now - 60_000));
+    fs::write(&grown, body).expect("grow");
+    let new_ccs = tempfile::tempdir().expect("new ccs");
+    let answer = scan_in(
+        new_ccs.path(),
+        json!({"_store":{
+            "settledBefore":{"omp":settled_before},
+            "settledSlot":slot,
+            "settledPacked":{"omp":protocol::pack_settled(&settled).expect("pack")}
+        }}),
+    );
+    assert_eq!(inputs(&answer), [20, 21], "{answer}");
+    let still_file = first["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["i"] == 10))
+        .and_then(|row| row["f"].as_str())
+        .expect("the row of the file that stays as it was");
+    assert!(
+        answer["rows"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row| row["f"] != still_file)),
+        "{answer}"
+    );
+    let still_print = &answer["kinds"]["omp"]["fingerprints"][still_file];
+    assert_eq!(still_print["settledCheckedSlot"], legacy_settled_slot(), "{answer}");
+    assert_eq!(still_print["recorded"], true, "{answer}");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Index {
+    Warm,
+    Lost,
+    NewHome,
 }
 
 struct WholeRun {
     pages: Vec<usize>,
     last: Value,
     messages: Vec<Value>,
+    replaced: std::collections::BTreeSet<String>,
     store: serde_json::Map<String, Value>,
 }
 
@@ -774,7 +889,7 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
-fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
+fn twelve_thousand_settled_claude_files(first_cap: Option<usize>, index: Index) {
     use std::io::Write;
 
     const AGENT_BODY_CAP: usize = 8_389_552;
@@ -852,6 +967,7 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
             pages: Vec::new(),
             last: Value::Null,
             messages: Vec::new(),
+            replaced: std::collections::BTreeSet::new(),
             store: start.clone(),
         };
         let mut first_cap = first_cap;
@@ -868,6 +984,13 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
             keep_as_the_central_does(&mut run.store, &answer["kinds"]["claude"]["fingerprints"]);
             run.messages
                 .extend(answer["messages"].as_array().into_iter().flatten().cloned());
+            run.replaced.extend(
+                answer["kinds"]["claude"]["replacedFiles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|file| file.as_str().map(str::to_owned)),
+            );
             if !unfinished_claude(&answer) && answer["messagesCut"] != true {
                 run.last = answer;
                 return run;
@@ -922,13 +1045,31 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
 
     let warmed = |name: &str| {
         let ccs = tempfile::tempdir().expect(name);
-        copy_folder(setup_ccs.path(), ccs.path());
+        if index != Index::NewHome {
+            copy_folder(setup_ccs.path(), ccs.path());
+        }
+        if index == Index::Lost {
+            fs::remove_dir_all(ccs.path().join("analytics-scan-index-v1")).expect("lose the scan index");
+        }
         ccs
     };
     let without_ccs = warmed("messages=false ccs");
     let with_ccs = warmed("messages=true ccs");
     let without_msgs = whole_run(without_ccs.path(), false, first_cap, &settled_map);
     let with_msgs = whole_run(with_ccs.path(), true, first_cap, &settled_map);
+
+    for (messages, run) in [(false, &without_msgs), (true, &with_msgs)] {
+        let settled = run
+            .replaced
+            .iter()
+            .filter(|file| settled_map.contains_key(*file))
+            .count();
+        assert_eq!(
+            (settled, run.replaced.len()),
+            (0, 1),
+            "{index:?} messages={messages}: (settled files, all files) answered as changed, only the active one is"
+        );
+    }
 
     let without_bytes: usize = without_msgs.pages.iter().sum();
     let with_bytes: usize = with_msgs.pages.iter().sum();
@@ -938,6 +1079,22 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
         with_msgs.pages,
         without_msgs.pages
     );
+    let msgs = with_msgs.messages.clone();
+    let once_confirmed = |ccs: &Path, messages: bool, run: WholeRun| {
+        if index != Index::NewHome {
+            return run;
+        }
+        let next = whole_run(ccs, messages, None, &run.store);
+        assert_eq!(next.messages, Vec::<Value>::new(), "messages={messages} sent again");
+        assert!(
+            next.replaced.is_empty(),
+            "messages={messages} answered as changed again"
+        );
+        assert_eq!(next.pages.len(), 1, "messages={messages} took more than one answer");
+        next
+    };
+    let without_msgs = once_confirmed(without_ccs.path(), false, without_msgs);
+    let with_msgs = once_confirmed(with_ccs.path(), true, with_msgs);
     let without_store = without_message_cursors(&without_msgs.store);
     let with_store = without_message_cursors(&with_msgs.store);
     let differing: Vec<&String> = without_store
@@ -971,7 +1128,6 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
     );
 
     assert_eq!(with_msgs.last["kinds"]["claude"]["settledPacked"], true);
-    let msgs = &with_msgs.messages;
     assert_eq!(
         msgs.len(),
         1,
