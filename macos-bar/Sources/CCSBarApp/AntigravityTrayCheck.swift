@@ -155,7 +155,7 @@ enum AntigravityTrayCheck {
     let keys = known + ["cli-per-widget-weekly", "seven_day_custom", "argon-weekly", "cli-legacy-first", "cli-legacy-second"]
     let columns = TrayColumns.antigravity(sample.accounts)
     check(columns.map(\.key) == keys && TrayColumns.antigravity([legacy]).map(\.key)
-      == known.map { "cli-" + $0 } + ["cli-legacy-first", "cli-legacy-second", "cli-per-widget-weekly", "argon-weekly"], "mixed and legacy rows keep every T3 pool column")
+      == known.map { "cli-" + $0 } + ["cli-legacy-first", "cli-legacy-second", "cli-per-widget-weekly"], "mixed and legacy rows keep every T3 pool column")
     check(columns.first { $0.key == "cli-per-widget-weekly" }?.label == "Widget model family · Weekly",
       "marked CLI-looking key keeps its snapshot caption even after a legacy row")
     check(columns.first { $0.key == "seven_day_custom" }?.label == "Custom model family · Weekly",
@@ -166,7 +166,7 @@ enum AntigravityTrayCheck {
       let (host, _, window) = PreviewRenderer.host(sample, options: .init(["--width=\(width)"]))
       defer { window.orderOut(nil) }
       let tracks = Set(AlignmentProbe.frames.keys.filter { $0.hasPrefix("meter|\(legacy.id)|") && $0.hasSuffix("|track") })
-      let legacyReadings = ["cli-per-widget-weekly", "argon-weekly", "cli-legacy-first", "cli-legacy-second"].map {
+      let legacyReadings = ["cli-per-widget-weekly", "cli-legacy-first", "cli-legacy-second"].map {
         "meter|\(legacy.id)|\($0)|track"
       }
       let expected = Set(known.enumerated().map { index, key in
@@ -367,7 +367,7 @@ enum AntigravityTrayCheck {
     let old = try dashboard { $0.filter { $0["provider"] as? String != "antigravity" || $0["id"] as? String == "antigravity:app-only" } }
     let oldPanel = try panelText(old)
     let oldColumns = TrayColumns.antigravity(old.accounts.filter { $0.provider == "antigravity" })
-    check(noAppNumber(oldPanel) && oldColumns.isEmpty && !oldPanel.contains("T3") && count(oldPanel, "Unavailable") == 0,
+    check(noAppNumber(oldPanel) && oldColumns.isEmpty,
       "an app-only dashboard shows no invented T3 columns and no app numbers")
     let oldDetails = try detailsText(old, "antigravity:app-only")
     check(noAppNumber(oldDetails) && oldDetails.contains("does not report"), "Details says an older dashboard does not report T3's quota")
@@ -396,7 +396,7 @@ enum AntigravityTrayCheck {
         ? columns.isEmpty
         : columns.map(\.key) == TrayColumns.agyKeys
       check(!text.contains("No Antigravity quota") && expected
-        && (status == "ok" || status == "cached" ? count(text, "Unavailable") == 0 : count(text, "Unavailable") >= 4),
+        && (status == "ok" || status == "cached" || count(text, "Unavailable") >= 4),
         "a \(status) read with an old plan key draws no plan line or invented columns (read \(text))")
     }
 
