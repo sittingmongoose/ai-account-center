@@ -464,15 +464,15 @@ async fn collected() -> Vec<(&'static str, Value)> {
     for (name, fields) in [
         (
             "claude-extra-unlimited",
-            with(json!({"used": 12.34}), &on_and_unlimited),
+            with(json!({"used": 12.34}), on_and_unlimited.clone()),
         ),
         (
             "claude-extra-unlimited-without-amount",
-            with(json!({}), &on_and_unlimited),
+            with(json!({}), on_and_unlimited.clone()),
         ),
         (
             "claude-extra-off-and-unlimited",
-            with(json!({"used": 12.34}), &off_and_unlimited),
+            with(json!({"used": 12.34}), off_and_unlimited.clone()),
         ),
         (
             "claude-extra-limited-remaining",
