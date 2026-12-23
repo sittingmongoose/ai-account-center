@@ -14,7 +14,7 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
-use aac_http::public_auth::{DashboardAuth, HubCache, PublicPeer};
+use aac_http::public_auth::{DashboardAuth, HubCache, PublicPeer, WEBSOCKET_RECHECK_INTERVAL};
 use axum::{
     Router,
     extract::Request,
@@ -1521,9 +1521,9 @@ async fn websocket_events_redaction_role_isolation_and_logout_close() {
         .unwrap();
     assert_eq!(logout.status(), StatusCode::OK);
 
-    let closed = tokio::time::timeout(Duration::from_secs(30), plain_ws.next())
+    let closed = tokio::time::timeout(WEBSOCKET_RECHECK_INTERVAL / 2, plain_ws.next())
         .await
-        .expect("logged-out socket must close");
+        .expect("logged-out socket must close before the periodic recheck");
     assert!(
         matches!(closed, None | Some(Ok(Message::Close(_))) | Some(Err(_))),
         "expected closed plain socket, got {closed:?}"

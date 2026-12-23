@@ -3456,14 +3456,13 @@ mod flicker_tests {
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
-        produce.publish_delay_ms.store(budget / 2, Ordering::SeqCst);
-
+        const BUDGET_MARGIN: Duration = Duration::from_millis(500);
         let read = tokio::time::timeout(
-            Duration::from_millis(budget) + Duration::from_secs(30),
+            Duration::from_millis(budget) + BUDGET_MARGIN,
             produce.view_async(Some(&limits), now, "Etc/UTC", &zone),
         )
         .await
-        .expect("the read must wait for the first pass, not hit the route deadline")
+        .expect("the read must wait for the first pass within the route budget and its 500 ms timer margin")
         .expect("the first pass must answer the read");
         assert!(!read.0.is_empty());
         produce.publish_delay_ms.store(0, Ordering::SeqCst);
@@ -4131,7 +4130,7 @@ mod machine_deadline_tests {
             .stderr(std::process::Stdio::null());
         command_status_capped(
             &mut command,
-            "the kill -0 liveness probe did not finish within 1 second",
+            "the kill -0 liveness probe did not finish within 30 seconds",
         )
     }
 
@@ -4146,7 +4145,7 @@ mod machine_deadline_tests {
             .stderr(std::process::Stdio::null());
         let _ = command_status_capped(
             &mut command,
-            "the machine child fixture kill did not finish within 1 second",
+            "the machine child fixture kill did not finish within 30 seconds",
         );
     }
 
@@ -4171,7 +4170,7 @@ mod machine_deadline_tests {
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "the machine probe child did not write its pid within 1 second"
+                "the machine probe child did not write its pid within 30 seconds"
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }

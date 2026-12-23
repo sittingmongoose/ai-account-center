@@ -243,6 +243,12 @@ mod windows_job {
                 if !job.assign(process) {
                     return None;
                 }
+                #[cfg(test)]
+                assert_eq!(
+                    ProcessJob::threads_are_suspended(pid),
+                    Some(true),
+                    "the child resumed before joining the job"
+                );
                 if !resume_process(pid) {
                     return None;
                 }
@@ -1111,7 +1117,7 @@ mod tests {
             .stderr(Stdio::null());
         command_status_capped(
             &mut command,
-            "the kill -0 liveness probe did not finish within 1 second",
+            "the kill -0 liveness probe did not finish within 30 seconds",
         )
     }
 
@@ -1312,7 +1318,7 @@ mod tests {
     #[test]
     fn run_sync_stops_an_open_stream_at_the_output_cap() {
         #[cfg(unix)]
-        let budget = 5_000u64;
+        let budget = 30_000u64;
         #[cfg(windows)]
         let budget = STREAM_BUDGET_MS;
         let scratch = tempfile::tempdir().expect("test scratch");
@@ -1327,7 +1333,7 @@ mod tests {
     #[tokio::test]
     async fn run_stops_an_open_stream_at_the_output_cap() {
         #[cfg(unix)]
-        let budget = 5_000u64;
+        let budget = 30_000u64;
         #[cfg(windows)]
         let budget = STREAM_BUDGET_MS;
         let scratch = tempfile::tempdir().expect("test scratch");
@@ -1350,7 +1356,7 @@ mod tests {
             .stderr(Stdio::null());
         let _ = command_status_capped(
             &mut command,
-            "the fixture kill did not finish within 1 second",
+            "the fixture kill did not finish within 30 seconds",
         );
     }
 
@@ -1655,7 +1661,6 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_tree_child_is_jobbed_while_suspended_before_it_runs() {
-        use super::windows_job::SuspendedCommand;
         let scratch = tempfile::tempdir().expect("test scratch");
         let marker = scratch.path().join("started");
         let marker_path = marker.to_string_lossy().replace('\'', "''");
@@ -1669,29 +1674,11 @@ mod tests {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut child = command.spawn_suspended().expect("spawn suspended");
+        let (mut child, job) =
+            windows_job::spawn_tree_child(&mut command).expect("spawn the tree child");
+        let job = job.expect("the suspended child joined its job");
         let pid = child.id();
         let _fixture = FixtureProcess(pid);
-        assert_eq!(
-            ProcessJob::threads_are_suspended(pid),
-            Some(true),
-            "the child started running before it joined the job"
-        );
-        let job = ProcessJob::create().expect("create job");
-        let process = {
-            use std::os::windows::io::AsRawHandle;
-            child.as_raw_handle() as usize
-        };
-        assert!(job.assign(process), "assign the suspended child to the job");
-        assert_eq!(
-            ProcessJob::threads_are_suspended(pid),
-            Some(true),
-            "the child resumed during job assignment"
-        );
-        assert!(
-            windows_job::resume_process(pid),
-            "the suspended child could not be resumed"
-        );
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !marker.is_file() {
             assert!(

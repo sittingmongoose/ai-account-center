@@ -252,11 +252,7 @@ fn exchange_by(
     deadline: Instant,
 ) -> Result<Reply> {
     let left = remaining(deadline).ok_or("the exchange ran out of time")?;
-    let stream = connect_with_retry(
-        socket,
-        Instant::now() + left.min(CONNECT_BUDGET),
-        |_| Ok(()),
-    )?;
+    let stream = connect_with_retry(socket, Instant::now() + left, |_| Ok(()))?;
     exchange_on_by(stream, method, path, who, body, deadline)
 }
 

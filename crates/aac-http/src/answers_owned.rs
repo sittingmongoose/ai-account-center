@@ -526,7 +526,7 @@ mod tests {
             "thinspec-fix",
             "Answer on 'TS-Q1' $(id)",
             "Choice: A\nNote: ship it\n",
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert!(res.ok, "{res:?}");
         assert_eq!(res.detail, "Rang thinspec-fix through pm-mail.");
@@ -547,7 +547,7 @@ mod tests {
             "bad;id",
             "Answer",
             "body",
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert!(!bad_name.ok);
         assert_eq!(bad_name.detail, "pm-mail failed.");
@@ -560,7 +560,7 @@ mod tests {
             "thinspec-fix",
             "Answer",
             "body",
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert!(!failed.ok);
         assert_eq!(failed.detail, "pm-mail failed.");

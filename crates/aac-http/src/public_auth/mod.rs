@@ -59,6 +59,8 @@ pub use hub::HubCache;
 
 const STOP_DEADLINE: Duration = Duration::from_millis(4500);
 const STOP_RELEASE_RESERVE: Duration = Duration::from_millis(500);
+/// Interval between periodic WebSocket session rechecks.
+pub const WEBSOCKET_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 fn owner_stop_budget(deadline: Duration, elapsed: Duration) -> Duration {
     deadline
@@ -2337,9 +2339,9 @@ mod tests {
         )
         .await;
         assert!(revoke.starts_with("HTTP/1.1 200"), "{revoke}");
-        let close = tokio::time::timeout(Duration::from_secs(30), socket.next())
+        let close = tokio::time::timeout(WEBSOCKET_RECHECK_INTERVAL / 2, socket.next())
             .await
-            .unwrap()
+            .expect("the revoked socket must close before the periodic recheck")
             .unwrap()
             .unwrap();
         let Message::Close(Some(frame)) = close else {
@@ -2404,6 +2406,14 @@ mod tests {
             .unwrap()
     }
 
+    async fn socket_close(socket: &mut SessionSocket) -> Message {
+        tokio::time::timeout(WEBSOCKET_RECHECK_INTERVAL / 2, socket.next())
+            .await
+            .expect("expected a WebSocket close before the periodic recheck")
+            .unwrap()
+            .unwrap()
+    }
+
     fn expect_signed_out(message: Message) {
         let Message::Close(Some(frame)) = message else {
             panic!("expected sign-out close, received another message");
@@ -2451,7 +2461,7 @@ mod tests {
         };
         let event: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(event["job"]["verification"]["userCode"], "fixture-code");
-        let message = socket_message(&mut signed_out).await;
+        let message = socket_close(&mut signed_out).await;
         assert!(
             !matches!(&message, Message::Text(text) if text.contains("fixture-code")),
             "signed-out socket received the later verification code"
@@ -2484,7 +2494,7 @@ mod tests {
             )
             .await;
             assert_eq!(action.lines().next(), Some("HTTP/1.1 200 OK"), "{route}");
-            expect_signed_out(socket_message(&mut expired_socket).await);
+            expect_signed_out(socket_close(&mut expired_socket).await);
         }
         auth.events().publish(DashboardEvent::StatusChanged {});
         for _ in 0..3 {
@@ -2528,7 +2538,7 @@ mod tests {
             } else {
                 auth.events().publish(DashboardEvent::StatusChanged {});
             }
-            expect_signed_out(socket_message(&mut socket).await);
+            expect_signed_out(socket_close(&mut socket).await);
         }
         handle.abort();
         let _ = handle.await;
