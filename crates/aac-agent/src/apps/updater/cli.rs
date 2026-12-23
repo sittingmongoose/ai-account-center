@@ -391,7 +391,7 @@ fn effective_folders(host: &Host) -> Vec<PathBuf> {
     unique(folders)
 }
 
-async fn strays(cx: &Context, found: &[PathBuf], managed: &Path) -> Vec<Value> {
+pub(super) async fn strays(cx: &Context, found: &[PathBuf], managed: &Path) -> Vec<Value> {
     let host = &cx.host;
     let mut seen = std::collections::HashSet::from([real(managed)]);
     let mut copies = Vec::new();
@@ -474,7 +474,7 @@ fn current_block(install: &Installed) -> Option<&'static str> {
     None
 }
 
-fn blocked_current(
+pub(super) fn blocked_current(
     install: &Installed,
     before: Option<&str>,
     attempted: bool,

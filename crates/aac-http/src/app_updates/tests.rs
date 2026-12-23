@@ -225,7 +225,7 @@ fn a_valid_legacy_progress_result_survives_a_cut_short_older_agent_reply() {
             }
         }),
     );
-    job.finish_host(host, None, false, false, false);
+    job.finish_host(host, None, false, ADDITIONS.len());
     let archived = recorded_row(&job, host, RETIRED_APP_UPDATE);
     assert_eq!(archived["status"], "failed");
     assert_eq!(archived["appLabel"], "Antigravity ACP (T3)");
@@ -263,7 +263,7 @@ fn completed_rows_survive_connection_loss_and_malformed_terminal_replacements() 
             {"appId":"codex-desktop","platform":"windows","status":"unknown","messageCode":"host_timeout"}
         ]}),
     };
-    job.finish_host(host, Some(&final_), false, false, false);
+    job.finish_host(host, Some(&final_), false, ADDITIONS.len());
     assert_eq!(job.results.len(), 12);
     assert_eq!(job.results[0]["status"], "updated");
     job.finish();
@@ -343,6 +343,13 @@ fn mistral_vibe_rows_normalize_and_restore() {
             "3.2.3",
             "This installation has no supported unattended updater.",
         ),
+        (
+            "vibe_newest_unknown",
+            "unknown",
+            "3.2.3",
+            "3.2.3",
+            "Unknown: PyPI could not be asked for the newest Mistral Vibe version, and uv installed nothing newer.",
+        ),
     ] {
         let input = vibe_row(host, code, status, before, after);
         let row = rows::normalize(host, "mistral-vibe", &input)
@@ -394,6 +401,23 @@ fn mistral_vibe_update_words_stay_with_mistral_vibe_and_its_updated_rows() {
     assert!(rows::normalize(host, "grok-build", &other_app).is_none());
     let not_updated = vibe_row(host, "vibe_updated", "current", "3.2.4", "3.2.4");
     assert!(rows::normalize(host, "mistral-vibe", &not_updated).is_none());
+    let known = vibe_row(host, "vibe_newest_unknown", "current", "3.2.4", "3.2.4");
+    assert!(rows::normalize(host, "mistral-vibe", &known).is_none());
+}
+
+#[test]
+fn the_vibe_copy_t3_runs_instead_stays_in_the_row_and_its_saved_record() {
+    let host = hosts().find(|host| host.id == "ubuntu").expect("Ubuntu");
+    let mut row = vibe_row(host, "current", "current", "3.2.8", "3.2.8");
+    row["diagnostics"] = json!({"cause": "none", "owner": {"manager": "uv",
+        "executable": "~/.local/bin/vibe-acp", "t3Executable": "~/.t3/tools/mistral-vibe"}});
+    let public = rows::normalize(host, "mistral-vibe", &row).expect("a valid Vibe row");
+    assert_eq!(public["status"], "current");
+    assert_eq!(
+        public["diagnostics"]["owner"]["t3Executable"],
+        "~/.t3/tools/mistral-vibe"
+    );
+    assert_eq!(rows::restore(host, "mistral-vibe", &public), public);
 }
 
 #[test]
@@ -572,7 +596,7 @@ fn an_agent_from_before_grok_build_owes_its_own_update_on_those_rows_only() {
         id: "release-76-agent".into(),
         value: json!({"results": release_76_retained_results(host)}),
     };
-    job.finish_host(host, Some(&event), false, true, true);
+    job.finish_host(host, Some(&event), false, 0);
     assert_eq!(job.results.len(), 13);
     for (app, label) in [
         ("grok-build", "Grok Build"),
@@ -614,7 +638,7 @@ fn an_agent_from_before_mistral_vibe_owes_its_own_update_on_that_row_only() {
         id: "release-77-agent".into(),
         value: json!({"results": release_77_retained_results(host)}),
     };
-    job.finish_host(host, Some(&event), false, false, true);
+    job.finish_host(host, Some(&event), false, 1);
     assert_eq!(job.results.len(), 13);
     let at = job
         .has(host, "mistral-vibe")
@@ -653,7 +677,7 @@ fn a_result_without_mistral_vibe_owes_an_agent_update_only_after_the_agent_refus
         id: "terminal".into(),
         value: json!({"results": release_77_retained_results(host)}),
     };
-    job.finish_host(host, Some(&event), false, false, false);
+    job.finish_host(host, Some(&event), false, ADDITIONS.len());
     assert_eq!(message_of(&job, host, "mistral-vibe"), UNSUPPORTED_RESULT);
     let mut job = Job::new("vibe-capability".into(), clock());
     let event = Event::Result {
@@ -661,7 +685,7 @@ fn a_result_without_mistral_vibe_owes_an_agent_update_only_after_the_agent_refus
         id: "terminal".into(),
         value: json!({"results": release_77_retained_results(host), "supportsMistralVibe": true}),
     };
-    job.finish_host(host, Some(&event), false, false, true);
+    job.finish_host(host, Some(&event), false, 1);
     assert_eq!(message_of(&job, host, "mistral-vibe"), UNSUPPORTED_RESULT);
     let mut job = Job::new("vibe-progress".into(), clock());
     job.event(
@@ -673,7 +697,7 @@ fn a_result_without_mistral_vibe_owes_an_agent_update_only_after_the_agent_refus
         id: "terminal".into(),
         value: json!({"results": release_77_retained_results(host)}),
     };
-    job.finish_host(host, Some(&event), false, false, true);
+    job.finish_host(host, Some(&event), false, 1);
     assert_eq!(message_of(&job, host, "mistral-vibe"), UNSUPPORTED_RESULT);
 }
 
@@ -688,7 +712,7 @@ fn a_result_that_names_only_some_apps_stays_an_unsupported_result() {
             {"appId":"omp","platform":host.os,"status":"current","messageCode":"current","version":"1.2.3","manager":"native"}
         ]}),
     };
-    job.finish_host(host, Some(&event), false, false, false);
+    job.finish_host(host, Some(&event), false, ADDITIONS.len());
     let at = job.has(host, "grok-build").expect("row");
     assert_eq!(
         job.results[at]["message"],
@@ -708,7 +732,12 @@ fn finished_by(job: &mut Job, host: Host, results: Vec<Value>, older: bool) {
         id: "terminal".into(),
         value: json!({ "results": results }),
     };
-    job.finish_host(host, Some(&event), false, older, older);
+    job.finish_host(
+        host,
+        Some(&event),
+        false,
+        if older { 0 } else { ADDITIONS.len() },
+    );
 }
 
 fn message_of(job: &Job, host: Host, app: &str) -> Value {
@@ -806,7 +835,7 @@ fn a_terminal_app_catalog_disqualifies_the_legacy_fallback_without_progress() {
         id: "terminal".into(),
         value: json!({"results": release_76_retained_results(host), "supportsGrokBuild": true}),
     };
-    job.finish_host(host, Some(&event), false, true, true);
+    job.finish_host(host, Some(&event), false, 0);
     assert_eq!(message_of(&job, host, "grok-build"), UNSUPPORTED_RESULT);
 }
 
@@ -1579,7 +1608,7 @@ fn a_mistral_vibe_retry_record_keeps_release_76_and_77_views_and_loads_whole() {
         json!({"alexis": ["omp", "grok-build"]})
     );
     assert_eq!(
-        saved["release80"]["job"]["scope"],
+        saved["withMistralVibe"]["job"]["scope"],
         json!({"alexis": ["omp", "grok-build", "mistral-vibe"]})
     );
     assert_eq!(saved["job"]["results"].as_array().expect("rows").len(), 1);
@@ -1804,6 +1833,74 @@ fn a_release_77_retry_fixture_loads_both_supported_apps() {
         retry_scope(&loaded).map(Value::Object),
         Some(json!({"alexis": ["omp", "grok-build"]}))
     );
+}
+
+fn dec23_dashboard_record(root: &std::path::Path, state: &str, with_full_scope: bool) {
+    let writer =
+        storage::Writer::claim(root, "01234567-0123-4123-8123-0123456789ab").expect("job lease");
+    let mut job = Job::new("01234567-0123-4123-8123-0123456789ab".into(), clock());
+    for host in hosts() {
+        for app in rows::app_ids().filter(|app| *app != "mistral-vibe") {
+            if (host.id, app) != ("ubuntu", "zcode") {
+                job.results
+                    .push(rows::blank(host, app, "current", "current"));
+            }
+        }
+    }
+    writer.save(&job).expect("save");
+    drop(writer);
+    let read = |name: &str| -> Value {
+        serde_json::from_slice(
+            &aac_files::read_bounded(&root.join(name), 1024 * 1024).expect("saved bytes"),
+        )
+        .expect("saved JSON")
+    };
+    let without_vibe = |scope: &mut Value| {
+        for apps in scope.as_object_mut().expect("scope").values_mut() {
+            apps.as_array_mut()
+                .expect("apps")
+                .retain(|app| app != "mistral-vibe");
+        }
+    };
+    let mut legacy = read("dashboard-job.json");
+    without_vibe(&mut legacy["fullScope"]);
+    legacy["job"]["state"] = json!(state);
+    let mut expanded = read("dashboard-job-expanded.json");
+    expanded
+        .as_object_mut()
+        .expect("record")
+        .remove("withMistralVibe");
+    without_vibe(&mut expanded["fullScope"]);
+    if !with_full_scope {
+        expanded["fullScope"] = Value::Null;
+    }
+    for path in ["/job", "/release77/job"] {
+        let view = expanded.pointer_mut(path).expect("view");
+        view["expectedResults"] = json!(hosts().count() * 11);
+        view["state"] = json!(state);
+    }
+    write_saved_job(root, "dashboard-job.json", &legacy);
+    expanded["legacyDigest"] = json!(aac_core::sha256_hex(
+        aac_files::read_bounded(&root.join("dashboard-job.json"), 1024 * 1024).expect("legacy")
+    ));
+    write_saved_job(root, "dashboard-job-expanded.json", &expanded);
+}
+
+#[test]
+fn a_record_from_before_mistral_vibe_loads_and_retries_only_its_own_apps() {
+    for with_full_scope in [true, false] {
+        let dir = tempfile::tempdir().expect("fixture root");
+        dec23_dashboard_record(dir.path(), "running", with_full_scope);
+        let loaded = storage::load(dir.path()).expect("the earlier record loads");
+        assert_eq!(loaded.state, "failed", "{with_full_scope}");
+        assert_eq!(loaded.expected_results, Some(77), "{with_full_scope}");
+        assert_eq!(loaded.results.len(), 77, "{with_full_scope}");
+        assert_eq!(
+            retry_scope(&loaded).map(Value::Object),
+            Some(json!({"ubuntu": ["zcode"]})),
+            "{with_full_scope}"
+        );
+    }
 }
 
 #[test]

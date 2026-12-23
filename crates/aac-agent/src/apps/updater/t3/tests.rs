@@ -983,8 +983,12 @@ fn job_finished_and_agent_job_finished_fail_closed() {
         (catalog.len(), dashboard.len(), release_76.len()),
         (13, 12, 12)
     );
-    let mut release_79 = dashboard.clone();
-    release_79.push(aac_providers::RETIRED_APP_UPDATE);
+    let release_79: Vec<&str> = dashboard
+        .iter()
+        .copied()
+        .filter(|app| *app != "mistral-vibe")
+        .chain([aac_providers::RETIRED_APP_UPDATE])
+        .collect();
     journal(Some(release_79.clone()), &release_79, &[], "ubuntu");
     assert!(
         finished_agent_job(root.path(), job_id).is_some(),

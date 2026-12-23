@@ -29,7 +29,6 @@ const PAGE_ATTEMPTS: u32 = 3;
 const ASAR_HEADER_LIMIT: u64 = 16 * 1024 * 1024;
 const UNIT_SECONDS: u64 = 600;
 const NPM_SECONDS: u64 = 300;
-const SETTINGS_LIMIT: u64 = 4 * 1024 * 1024;
 const COPY_LIMIT: usize = 4;
 
 const PACKAGES: [(&str, &str); PARTS] = [
@@ -1019,27 +1018,16 @@ fn copies_of(roots: &[PathBuf], adapter: Adapter) -> Copies {
 
 fn t3_consumers(host: &Host) -> [Vec<Consumer>; PARTS] {
     let mut found: [Vec<Consumer>; PARTS] = Default::default();
-    let settings = host.home.join(".t3/userdata/settings.json");
-    let Some(settings) = read_json(&settings, SETTINGS_LIMIT) else {
-        return found;
-    };
-    let Some(instances) = settings["providerInstances"].as_object() else {
-        return found;
-    };
     let on_path = path_consumers(host);
     let stem = |command: &str| {
         Path::new(command)
             .file_stem()
             .map(|stem| stem.to_string_lossy().to_lowercase())
     };
-    for instance in instances.values() {
-        if instance.get("enabled") == Some(&Value::Bool(false)) {
-            continue;
-        }
-        let config = instance.get("config").filter(|config| config.is_object());
-        let command_path = config.and_then(|config| config["commandPath"].as_str());
-        let args: Vec<&str> = config
-            .and_then(|config| config["commandArgs"].as_array())
+    for config in &crate::apps::t3_provider_configs(host) {
+        let command_path = config["commandPath"].as_str();
+        let args: Vec<&str> = config["commandArgs"]
+            .as_array()
             .map(|args| args.iter().take(16).filter_map(Value::as_str).collect())
             .unwrap_or_default();
         let node = command_path

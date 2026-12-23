@@ -12,6 +12,7 @@ pub(crate) mod windows_task;
 mod cli;
 mod desktop;
 mod grok;
+mod release;
 mod retired;
 mod t3;
 mod vibe;
@@ -21,6 +22,8 @@ mod zcode;
 mod grok_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod vibe_tests;
 
 pub(crate) use common::{CommandOutput, CommandSpec, Diagnostics, Downloaded, Fingerprint};
 pub(crate) use grok::version_output as grok_version_line;

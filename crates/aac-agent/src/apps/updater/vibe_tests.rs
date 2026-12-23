@@ -1,0 +1,588 @@
+use super::{
+    CommandOutput, Context, Platform, Process, ProcessTable, Shared, UpdateFailure, attempt,
+    shared,
+    tests::{FakeSystem, host},
+    updater,
+    vibe::{PYPI, PYPI_MAX, PYPI_TIMEOUT},
+};
+use crate::apps::vibe::PROGRAMS;
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::time::Instant;
+
+const OLD: &str = "3.2.4";
+const NEW: &str = "3.2.8";
+const UPGRADE: &str = "--color never tool upgrade --python cpython-3.14+gil mistral-vibe";
+const PYTHON: &str = "--color never python install cpython-3.14";
+
+type Answer = Result<&'static str, UpdateFailure>;
+type Break = fn(&mut Rig);
+
+struct Rig {
+    root: tempfile::TempDir,
+    platform: Platform,
+    path: Vec<PathBuf>,
+    list: Answer,
+    bin_dir: Option<UpdateFailure>,
+    upgrades: Vec<(Option<UpdateFailure>, &'static str)>,
+    python: Option<UpdateFailure>,
+    versions: HashMap<PathBuf, &'static str>,
+    pypi: Result<Vec<u8>, UpdateFailure>,
+    running: Result<Vec<PathBuf>, UpdateFailure>,
+}
+
+fn program(path: &Path) {
+    std::fs::create_dir_all(path.parent().expect("folder")).expect("folder");
+    std::fs::write(path, path.to_string_lossy().as_bytes()).expect("program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    }
+}
+
+fn pypi(version: &str) -> Vec<u8> {
+    json!({"info": {"name": "mistral-vibe", "version": version}})
+        .to_string()
+        .into_bytes()
+}
+
+fn no_python() -> UpdateFailure {
+    UpdateFailure {
+        output: "error: no Python 3.14 interpreter found".into(),
+        exit_code: Some(2),
+        ..UpdateFailure::failed()
+    }
+}
+
+fn list(version: &str) -> &'static str {
+    match version {
+        OLD => "black v26.1.0\n- black\nmistral-vibe v3.2.4\n- vibe\n- vibe-acp\n",
+        NEW => "mistral-vibe v3.2.8\n- vibe\n- vibe-acp\n- vibe-app-server\n",
+        _ => "mistral-vibe v3.2.6\n- vibe\n- vibe-acp\n",
+    }
+}
+
+impl Rig {
+    fn new(platform: Platform, listed: &str) -> Self {
+        let root = tempfile::tempdir().expect("root");
+        let mut rig = Self {
+            root,
+            platform,
+            path: Vec::new(),
+            list: Ok(list(listed)),
+            bin_dir: None,
+            upgrades: Vec::new(),
+            python: None,
+            versions: HashMap::new(),
+            pypi: Ok(pypi(NEW)),
+            running: Ok(Vec::new()),
+        };
+        program(&rig.user_bin("uv"));
+        for name in PROGRAMS {
+            program(&rig.bin(name));
+        }
+        rig.path = vec![rig.bin("vibe").parent().expect("bin").to_path_buf()];
+        rig
+    }
+
+    fn without_uv_vibe(platform: Platform) -> Self {
+        let mut rig = Self::new(platform, NEW);
+        rig.list = Ok("black v26.1.0\n- black\nmistral-vibe-helper v3.2.8\n- helper\n");
+        std::fs::remove_dir_all(rig.home().join("uv-bin")).expect("no uv programs");
+        rig.path = Vec::new();
+        rig
+    }
+
+    fn home(&self) -> PathBuf {
+        self.root.path().join("home")
+    }
+
+    fn named(&self, folder: &Path, name: &str) -> PathBuf {
+        folder.join(if self.platform == Platform::Windows {
+            format!("{name}.exe")
+        } else {
+            name.to_owned()
+        })
+    }
+
+    fn bin(&self, name: &str) -> PathBuf {
+        self.named(&self.home().join("uv-bin"), name)
+    }
+
+    fn user_bin(&self, name: &str) -> PathBuf {
+        self.named(&self.home().join(".local/bin"), name)
+    }
+
+    fn t3_instance(&self, instance: Value) {
+        let folder = self.home().join(".t3/userdata");
+        std::fs::create_dir_all(&folder).expect("folder");
+        std::fs::write(
+            folder.join("settings.json"),
+            json!({"providerInstances": {"one": instance}}).to_string(),
+        )
+        .expect("settings");
+    }
+
+    fn shown(&self, path: &Path) -> String {
+        shared::display_path(&host(self.root.path(), self.platform), path)
+    }
+
+    async fn run(self) -> Ran {
+        let uv = self.user_bin("uv");
+        let bin = self.home().join("uv-bin");
+        let state = Mutex::new((self.list, self.upgrades.into_iter()));
+        let (bin_dir, python, versions) = (self.bin_dir, self.python, self.versions);
+        let system = FakeSystem::answering(move |spec| {
+            let said = |text: String| Ok(CommandOutput { stdout: text });
+            let words: Vec<String> = spec.argv[1..]
+                .iter()
+                .map(|word| word.to_string_lossy().into_owned())
+                .collect();
+            let words = words.join(" ");
+            if Path::new(&spec.argv[0]) != uv {
+                assert_eq!(words, "--version", "{:?}", spec.argv);
+                return versions
+                    .get(Path::new(&spec.argv[0]))
+                    .map(|version| CommandOutput {
+                        stdout: format!("vibe {version}\n"),
+                    })
+                    .ok_or_else(UpdateFailure::failed);
+            }
+            let mut state = state.lock().expect("state");
+            match words.as_str() {
+                "--color never tool list" => state.0.clone().map(|text| CommandOutput {
+                    stdout: text.to_owned(),
+                }),
+                "--color never tool dir --bin" => match &bin_dir {
+                    Some(error) => Err(error.clone()),
+                    None => said(format!("{}\n", bin.display())),
+                },
+                PYTHON => python.clone().map_or_else(|| said(String::new()), Err),
+                UPGRADE => {
+                    let (error, listed) = state.1.next().expect("an upgrade the test planned");
+                    state.0 = Ok(listed);
+                    error.map_or_else(|| said(String::new()), Err)
+                }
+                other => panic!("uv was asked for {other:?}"),
+            }
+        });
+        *system.fetched.lock().expect("fetched") = Some(self.pypi);
+        *system.process_table.lock().expect("processes") = self.running.map(|programs| {
+            ProcessTable::new(
+                (1..)
+                    .zip(programs)
+                    .map(|(pid, exe)| Process {
+                        pid,
+                        exe: exe.to_string_lossy().into_owned(),
+                        ..Default::default()
+                    })
+                    .collect(),
+            )
+        });
+        let mut owner = Arc::into_inner(host(self.root.path(), self.platform)).expect("only owner");
+        owner.path = self.path;
+        let cx = Context::new(
+            self.platform,
+            Arc::new(owner),
+            system.clone(),
+            Arc::new(Shared::default()),
+            Instant::now() + Duration::from_secs(120),
+            self.root.path().join("stage"),
+            self.root.path().join("state"),
+            || false,
+            |_| {},
+        );
+        let updater = updater("mistral-vibe").expect("Mistral Vibe has an updater");
+        let row = attempt(updater, &cx).await.to_value();
+        let changes = system
+            .runs
+            .lock()
+            .expect("runs")
+            .iter()
+            .map(|argv| {
+                argv[1..]
+                    .iter()
+                    .map(|word| word.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .filter(|words| words == UPGRADE || words == PYTHON)
+            .collect();
+        let fetches = system.fetches.lock().expect("fetches").clone();
+        Ran {
+            row,
+            changes,
+            fetches,
+        }
+    }
+}
+
+struct Ran {
+    row: Value,
+    changes: Vec<String>,
+    fetches: Vec<(String, u64, u64)>,
+}
+
+impl Ran {
+    fn is(&self, status: &str, code: &str, before: Option<&str>, after: Option<&str>) {
+        assert_eq!(
+            (
+                self.row["status"].as_str(),
+                self.row["messageCode"].as_str(),
+                self.row["previousVersion"].as_str(),
+                self.row["version"].as_str(),
+            ),
+            (Some(status), Some(code), before, after),
+            "{}",
+            self.row
+        );
+    }
+
+    fn untouched(&self) {
+        assert!(self.changes.is_empty(), "{:?}", self.changes);
+        assert_eq!(self.row["updateAttempted"], false, "{}", self.row);
+    }
+}
+
+#[tokio::test]
+async fn an_older_vibe_updates_through_uv_and_the_newest_one_is_left_alone() {
+    for platform in [Platform::Ubuntu, Platform::Mac, Platform::Windows] {
+        let mut rig = Rig::new(platform, OLD);
+        rig.upgrades = vec![(None, list(NEW))];
+        let ran = rig.run().await;
+        ran.is("updated", "vibe_updated", Some(OLD), Some(NEW));
+        assert_eq!(ran.changes, [UPGRADE]);
+        assert_eq!(ran.row["manager"], "uv");
+        assert_eq!(ran.row["updateAttempted"], true);
+        assert_eq!(ran.row["diagnostics"]["tool"], "uv");
+
+        let ran = Rig::new(platform, NEW).run().await;
+        ran.is("current", "current", Some(NEW), Some(NEW));
+        ran.untouched();
+        assert_eq!(
+            ran.fetches,
+            [(PYPI.to_owned(), PYPI_MAX, PYPI_TIMEOUT.as_secs())]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_uv_that_exits_well_without_changing_the_version_is_not_an_update() {
+    for (after, code, version) in [
+        (list(OLD), "update_failed", Some(OLD)),
+        (list("3.2.6"), "update_failed", Some("3.2.6")),
+        (
+            "mistral-vibe v3.1.9\n- vibe\n",
+            "version_went_down",
+            Some("3.1.9"),
+        ),
+        ("mistral-vibe vbanana\n- vibe\n", "version_unknown", None),
+        ("black v26.1.0\n- black\n", "version_unknown", None),
+    ] {
+        let mut rig = Rig::new(Platform::Ubuntu, OLD);
+        rig.upgrades = vec![(None, after)];
+        let ran = rig.run().await;
+        ran.is("failed", code, Some(OLD), version);
+        assert_eq!(ran.row["updateAttempted"], true);
+    }
+}
+
+#[tokio::test]
+async fn without_an_answer_from_pypi_the_row_says_so_and_names_no_newest_version() {
+    for answer in [
+        Err(UpdateFailure::failed()),
+        Err(UpdateFailure::new("timeout")),
+        Ok(b"<html>".to_vec()),
+        Ok(pypi("latest")),
+        Ok(b"{\"info\":{}}".to_vec()),
+    ] {
+        let mut rig = Rig::new(Platform::Ubuntu, OLD);
+        rig.pypi = answer.clone();
+        rig.upgrades = vec![(None, list(OLD))];
+        let ran = rig.run().await;
+        ran.is("unknown", "vibe_newest_unknown", Some(OLD), Some(OLD));
+        assert_eq!(ran.changes, [UPGRADE]);
+
+        let mut rig = Rig::new(Platform::Ubuntu, OLD);
+        rig.pypi = answer;
+        rig.upgrades = vec![(None, list(NEW))];
+        let ran = rig.run().await;
+        ran.is("updated", "vibe_updated", Some(OLD), Some(NEW));
+        assert_eq!(ran.row["diagnostics"]["notes"], json!(["pypi_unavailable"]));
+    }
+}
+
+#[tokio::test]
+async fn a_failed_upgrade_is_tried_once_more_after_installing_python() {
+    let mut rig = Rig::new(Platform::Ubuntu, OLD);
+    rig.upgrades = vec![(Some(no_python()), list(OLD)), (None, list(NEW))];
+    let ran = rig.run().await;
+    ran.is("updated", "vibe_updated", Some(OLD), Some(NEW));
+    assert_eq!(ran.changes, [UPGRADE, PYTHON, UPGRADE]);
+
+    let mut rig = Rig::new(Platform::Ubuntu, OLD);
+    rig.upgrades = vec![
+        (Some(no_python()), list(OLD)),
+        (Some(no_python()), list(OLD)),
+    ];
+    let ran = rig.run().await;
+    ran.is("failed", "update_failed", Some(OLD), Some(OLD));
+    assert_eq!(ran.changes, [UPGRADE, PYTHON, UPGRADE]);
+    assert_eq!(
+        ran.row["diagnostics"]["output"],
+        "error: no Python 3.14 interpreter found"
+    );
+
+    let mut rig = Rig::new(Platform::Ubuntu, OLD);
+    rig.upgrades = vec![(Some(no_python()), list(OLD))];
+    rig.python = Some(UpdateFailure {
+        output: "error: offline".into(),
+        ..UpdateFailure::failed()
+    });
+    let ran = rig.run().await;
+    ran.is("failed", "update_failed", Some(OLD), Some(OLD));
+    assert_eq!(ran.changes, [UPGRADE, PYTHON]);
+    assert_eq!(
+        ran.row["diagnostics"]["output"],
+        "error: no Python 3.14 interpreter found"
+    );
+}
+
+#[tokio::test]
+async fn a_step_that_runs_out_of_time_ends_the_update_there() {
+    let late = || UpdateFailure::new("timeout");
+    let mut rig = Rig::new(Platform::Ubuntu, OLD);
+    rig.upgrades = vec![(Some(late()), list(OLD))];
+    let ran = rig.run().await;
+    ran.is("failed", "timeout", Some(OLD), Some(OLD));
+    assert_eq!(ran.changes, [UPGRADE]);
+
+    let mut rig = Rig::new(Platform::Ubuntu, OLD);
+    rig.upgrades = vec![(Some(no_python()), list(OLD))];
+    rig.python = Some(late());
+    let ran = rig.run().await;
+    ran.is("failed", "timeout", Some(OLD), Some(OLD));
+    assert_eq!(ran.changes, [UPGRADE, PYTHON]);
+
+    let mut rig = Rig::new(Platform::Ubuntu, OLD);
+    rig.list = Err(late());
+    let ran = rig.run().await;
+    ran.is("unknown", "check_timeout", None, None);
+    ran.untouched();
+
+    let mut rig = Rig::new(Platform::Ubuntu, OLD);
+    rig.bin_dir = Some(late());
+    let ran = rig.run().await;
+    ran.is("unknown", "check_timeout", None, None);
+    ran.untouched();
+}
+
+#[tokio::test]
+async fn an_install_uv_cannot_describe_stays_unknown() {
+    let cases: [(&str, Break); 4] = [
+        ("uv_tool_list_failed", |rig| {
+            rig.list = Err(UpdateFailure::failed());
+        }),
+        ("version_unparsed", |rig| {
+            rig.list = Ok("mistral-vibe vbanana\n- vibe\n");
+        }),
+        ("uv_tool_dir_failed", |rig| {
+            rig.bin_dir = Some(UpdateFailure::failed());
+        }),
+        ("vibe_acp_missing", |rig| {
+            std::fs::remove_file(rig.bin("vibe-acp")).expect("no vibe-acp");
+        }),
+    ];
+    for (reason, broken) in cases {
+        let mut rig = Rig::new(Platform::Ubuntu, OLD);
+        broken(&mut rig);
+        let ran = rig.run().await;
+        ran.is("unknown", "readiness_unknown", None, None);
+        assert_eq!(ran.row["diagnostics"]["reason"], reason);
+        ran.untouched();
+    }
+}
+
+#[tokio::test]
+async fn a_computer_without_vibe_gets_nothing_installed() {
+    let ran = Rig::without_uv_vibe(Platform::Ubuntu).run().await;
+    ran.is("not_installed", "not_installed", None, None);
+    ran.untouched();
+
+    let rig = Rig::without_uv_vibe(Platform::Ubuntu);
+    std::fs::remove_file(rig.user_bin("uv")).expect("no uv");
+    let ran = rig.run().await;
+    ran.is("not_installed", "not_installed", None, None);
+    ran.untouched();
+
+    for with_uv in [true, false] {
+        let mut rig = Rig::without_uv_vibe(Platform::Ubuntu);
+        if !with_uv {
+            std::fs::remove_file(rig.user_bin("uv")).expect("no uv");
+        }
+        let registry = rig.home().join(".t3/tools/mistral-vibe/3.2.1");
+        program(&registry.join("vibe-acp"));
+        rig.path = vec![registry];
+        let ran = rig.run().await;
+        ran.is("not_installed", "not_installed", None, None);
+        ran.untouched();
+    }
+}
+
+#[tokio::test]
+async fn a_vibe_from_another_installer_is_named_and_left_alone() {
+    for with_uv in [true, false] {
+        for place in ["home/.local/bin", "system/opt/homebrew/bin"] {
+            let mut rig = Rig::without_uv_vibe(Platform::Ubuntu);
+            if !with_uv {
+                std::fs::remove_file(rig.user_bin("uv")).expect("no uv");
+            }
+            let copy = rig.root.path().join(place).join("vibe");
+            program(&copy);
+            rig.path = vec![copy.parent().expect("folder").to_path_buf()];
+            let shown = rig.shown(&copy);
+            let ran = rig.run().await;
+            ran.is("failed", "unsupported", None, None);
+            assert_eq!(ran.row["diagnostics"]["owner"]["executable"], shown);
+            ran.untouched();
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_older_vibe_ahead_on_path_needs_action() {
+    for (version, first, status, code) in [
+        (Some("3.2.0"), true, "action_required", "older_copy_first"),
+        (None, true, "unknown", "readiness_unknown"),
+        (Some(NEW), true, "current", "current"),
+        (Some("3.2.0"), false, "current", "current"),
+    ] {
+        let mut rig = Rig::new(Platform::Ubuntu, NEW);
+        let copy = rig.home().join("pip/vibe");
+        program(&copy);
+        rig.versions
+            .extend(version.map(|version| (copy.clone(), version)));
+        let folder = copy.parent().expect("folder").to_path_buf();
+        rig.path.insert(if first { 0 } else { 1 }, folder);
+        let shown = rig.shown(&copy);
+        let ran = rig.run().await;
+        ran.is(status, code, Some(NEW), Some(NEW));
+        ran.untouched();
+        assert_eq!(
+            ran.row["strays"],
+            json!([{"location": "other", "version": version, "shadows": first}])
+        );
+        let owner = &ran.row["diagnostics"]["owner"];
+        assert_eq!(owner["firstOnPath"].as_str(), first.then_some(&*shown));
+    }
+}
+
+#[tokio::test]
+async fn a_vibe_running_from_uvs_folder_blocks_only_windows() {
+    for name in PROGRAMS {
+        let mut rig = Rig::new(Platform::Windows, OLD);
+        rig.running = Ok(vec![rig.bin(name)]);
+        let ran = rig.run().await;
+        ran.is("action_required", "in_use", Some(OLD), Some(OLD));
+        assert_eq!(ran.row["diagnostics"]["cause"], "in_use");
+        ran.untouched();
+
+        let mut rig = Rig::new(Platform::Ubuntu, OLD);
+        rig.running = Ok(vec![rig.bin(name)]);
+        rig.upgrades = vec![(None, list(NEW))];
+        let ran = rig.run().await;
+        ran.is("updated", "vibe_updated", Some(OLD), Some(NEW));
+    }
+
+    let mut rig = Rig::new(Platform::Windows, OLD);
+    rig.running = Ok(vec![
+        rig.bin("claude"),
+        rig.named(&rig.home().join(".t3/tools/mistral-vibe/3.2.1"), "vibe-acp"),
+    ]);
+    rig.upgrades = vec![(None, list(NEW))];
+    let ran = rig.run().await;
+    ran.is("updated", "vibe_updated", Some(OLD), Some(NEW));
+
+    let mut rig = Rig::new(Platform::Windows, NEW);
+    rig.running = Ok(vec![rig.bin("vibe-acp")]);
+    let ran = rig.run().await;
+    ran.is("current", "current", Some(NEW), Some(NEW));
+    ran.untouched();
+
+    let mut rig = Rig::new(Platform::Windows, OLD);
+    rig.running = Err(UpdateFailure::failed());
+    let ran = rig.run().await;
+    ran.is("unknown", "readiness_unknown", Some(OLD), Some(OLD));
+    ran.untouched();
+}
+
+#[tokio::test]
+async fn another_vibe_t3_runs_is_said_in_the_details_only() {
+    let own = "own vibe-acp";
+    let other = "other vibe-acp";
+    for (instance, said) in [
+        (json!({"config": {"agentId": "mistral-vibe"}}), "registry"),
+        (
+            json!({"config": {"source": "registry", "agentId": "mistral-vibe", "commandPath": other}}),
+            other,
+        ),
+        (
+            json!({"config": {"source": "local", "commandPath": other}}),
+            other,
+        ),
+        (
+            json!({"config": {"source": "registry", "agentId": "mistral-vibe", "commandPath": own}}),
+            "",
+        ),
+        (
+            json!({"config": {"source": "local", "commandPath": own}}),
+            "",
+        ),
+        (
+            json!({"config": {"source": "local", "commandPath": "vibe-acp"}}),
+            "",
+        ),
+        (
+            json!({"enabled": false, "config": {"agentId": "mistral-vibe"}}),
+            "",
+        ),
+        (
+            json!({"displayName": "Mistral Vibe notes", "config": {"agentId": "devin"}}),
+            "",
+        ),
+    ] {
+        let rig = Rig::new(Platform::Ubuntu, NEW);
+        let copy = rig.home().join("elsewhere/vibe-acp");
+        program(&copy);
+        let mut instance = instance.clone();
+        let command = instance["config"]["commandPath"]
+            .as_str()
+            .map(str::to_owned);
+        if let Some(path) = match command.as_deref() {
+            Some(word) if word == own => Some(rig.bin("vibe-acp")),
+            Some(word) if word == other => Some(copy.clone()),
+            _ => None,
+        } {
+            instance["config"]["commandPath"] = json!(path);
+        }
+        rig.t3_instance(instance.clone());
+        let expected = match said {
+            "" => None,
+            "registry" => Some(rig.shown(&rig.home().join(".t3/tools/mistral-vibe"))),
+            _ => Some(rig.shown(&copy)),
+        };
+        let ran = rig.run().await;
+        ran.is("current", "current", Some(NEW), Some(NEW));
+        assert_eq!(
+            ran.row["diagnostics"]["owner"]["t3Executable"].as_str(),
+            expected.as_deref(),
+            "{instance}"
+        );
+    }
+}

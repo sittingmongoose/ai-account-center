@@ -294,6 +294,9 @@ fn diagnostics_words(row: &Value) -> String {
             }
             words.push(word);
         }
+        if !text(owner, "t3Executable").is_empty() {
+            words.push(format!("T3 runs {} instead", text(owner, "t3Executable")));
+        }
         if !text(owner, "target").is_empty() {
             words.push(if text(owner, "target") == "t3-offer" {
                 "target from T3's offer".into()
@@ -893,6 +896,34 @@ mod tests {
         assert_eq!(ubuntu.items[0].result, "Updated to 3.2.4");
         assert_eq!(ubuntu.items[1].key, "ubuntu|current");
         assert_eq!(ubuntu.items[1].app, "Mistral Vibe");
+    }
+
+    #[test]
+    fn a_vibe_row_says_which_other_copy_t3_runs() {
+        let tip = |owner: Value| {
+            let job = json!({"state": "completed", "results": [
+                { "platform": "ubuntu", "appId": "mistral-vibe", "appLabel": "Mistral Vibe",
+                  "status": "current", "version": "3.2.8",
+                  "diagnostics": { "cause": "none", "owner": owner } }
+            ]});
+            let view = update_results(&job, &clock(1_763_121_600_000.0));
+            view.hosts
+                .iter()
+                .find(|host| host.id == "ubuntu")
+                .unwrap()
+                .items[0]
+                .tip
+                .clone()
+        };
+        let uv = "~/.local/bin/vibe-acp";
+        let other = tip(json!({"executable": uv, "t3Executable": "~/.t3/tools/mistral-vibe"}));
+        assert!(
+            other.contains("T3 runs ~/.t3/tools/mistral-vibe instead"),
+            "{other}"
+        );
+        let same = tip(json!({ "executable": uv }));
+        assert!(same.contains("uses ~/.local/bin/vibe-acp"), "{same}");
+        assert!(!same.contains("T3 runs"), "{same}");
     }
 
     #[test]

@@ -15,7 +15,7 @@ use aac_transport::{CallOptions, CancellationToken};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::HashSet,
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, LazyLock},
     time::Duration,
@@ -114,13 +114,36 @@ struct Job {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     scope: Option<Map<String, Value>>,
     #[serde(skip)]
-    newer_agents: HashSet<&'static str>,
-    #[serde(skip)]
-    vibe_agents: HashSet<&'static str>,
+    known_additions: HashMap<&'static str, usize>,
 }
 
-const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
-const SINCE_RELEASE_80: [&str; 1] = ["mistral-vibe"];
+struct Addition {
+    app: &'static str,
+    supported: &'static str,
+    record: &'static str,
+}
+
+const ADDITIONS: [Addition; 2] = [
+    Addition {
+        app: "grok-build",
+        supported: "supportsGrokBuild",
+        record: "release77",
+    },
+    Addition {
+        app: "mistral-vibe",
+        supported: "supportsMistralVibe",
+        record: "withMistralVibe",
+    },
+];
+
+fn addition(app: &str) -> Option<usize> {
+    ADDITIONS.iter().position(|added| added.app == app)
+}
+
+fn added_after(known: usize, app: &str) -> bool {
+    addition(app).is_some_and(|at| at >= known)
+}
+
 const RETIRED_SINCE_RELEASE_77: [&str; 1] = ["cursor-cli"];
 const ANTIGRAVITY_CLI: &str = "antigravity-cli";
 
@@ -141,8 +164,7 @@ impl Job {
             results: vec![],
             expected_results: Some(expected_results()),
             scope: None,
-            newer_agents: HashSet::new(),
-            vibe_agents: HashSet::new(),
+            known_additions: HashMap::new(),
         }
     }
 
@@ -168,8 +190,7 @@ impl Job {
             results: vec![],
             expected_results: Some(expected),
             scope: Some(scope),
-            newer_agents: HashSet::new(),
-            vibe_agents: HashSet::new(),
+            known_additions: HashMap::new(),
         }
     }
 
@@ -239,18 +260,9 @@ impl Job {
                 {
                     return;
                 }
-                if id
-                    .as_str()
-                    .is_some_and(|app| SINCE_RELEASE_77.contains(&app))
-                {
-                    self.newer_agents.insert(host.id);
-                }
-                if id
-                    .as_str()
-                    .is_some_and(|app| SINCE_RELEASE_80.contains(&app))
-                {
-                    self.newer_agents.insert(host.id);
-                    self.vibe_agents.insert(host.id);
+                if let Some(at) = id.as_str().and_then(addition) {
+                    let known = self.known_additions.entry(host.id).or_default();
+                    *known = (*known).max(at + 1);
                 }
                 if let Some(state) = self.owned_host(host) {
                     if state["currentApp"] != *id || state["phase"] != data["phase"] {
@@ -291,14 +303,16 @@ impl Job {
         }
     }
 
-    fn has_newer_agent(&self, host: Host, terminal: Option<&Event>) -> bool {
-        self.newer_agents.contains(host.id)
-            || matches!(terminal, Some(Event::Result { value, .. }) if value["supportsGrokBuild"] == true || value["supportsMistralVibe"] == true)
-    }
-
-    fn has_vibe_agent(&self, host: Host, terminal: Option<&Event>) -> bool {
-        self.vibe_agents.contains(host.id)
-            || matches!(terminal, Some(Event::Result { value, .. }) if value["supportsMistralVibe"] == true)
+    fn additions_known(&self, host: Host, terminal: Option<&Event>) -> usize {
+        let seen = self.known_additions.get(host.id).copied().unwrap_or(0);
+        let reported = match terminal {
+            Some(Event::Result { value, .. }) => ADDITIONS
+                .iter()
+                .rposition(|added| value[added.supported] == true)
+                .map_or(0, |at| at + 1),
+            _ => 0,
+        };
+        seen.max(reported)
     }
 
     fn finish_host(
@@ -306,11 +320,9 @@ impl Job {
         host: Host,
         terminal: Option<&Event>,
         timeout: bool,
-        older_grok: bool,
-        older_vibe: bool,
+        accepted: usize,
     ) {
-        let older_grok = older_grok && !self.has_newer_agent(host, terminal);
-        let older_vibe = older_vibe && !self.has_vibe_agent(host, terminal);
+        let known = accepted.max(self.additions_known(host, terminal));
         match terminal {
             Some(Event::Result { value, .. }) if value["fallback"] == "python" => {
                 self.fill(host, "failed", "host_unavailable")
@@ -340,9 +352,7 @@ impl Job {
                     } else if app == RETIRED_APP_UPDATE {
                         self.results.extend(valid);
                     } else {
-                        let code = if (older_grok && SINCE_RELEASE_77.contains(&app))
-                            || (older_vibe && SINCE_RELEASE_80.contains(&app))
-                        {
+                        let code = if added_after(known, app) {
                             "agent_update_required"
                         } else {
                             "helper_invalid"
@@ -371,16 +381,16 @@ impl Job {
         self.host_done(host);
     }
 
-    fn finish_call(&mut self, host: Host, call: &HostCall, older_grok: bool, older_vibe: bool) {
-        let newer = self.has_newer_agent(host, call.event());
-        let vibe_ready = self.has_vibe_agent(host, call.event());
-        let older_grok = older_grok && !newer;
-        let older_vibe = older_vibe && !vibe_ready;
-        if older_grok || older_vibe {
-            self.owe_agent_update(host, older_grok, older_vibe);
+    fn finish_call(&mut self, host: Host, call: &HostCall, accepted: usize) {
+        let reported = self.additions_known(host, call.event());
+        let known = accepted.max(reported);
+        for app in self.apps(host) {
+            if added_after(known, app) {
+                self.owe_app_agent_update(host, app);
+            }
         }
         if let Some(message) = call.setup_message() {
-            let message = if newer && call.refused("invalid app update request") {
+            let message = if reported > 0 && call.refused("invalid app update request") {
                 "helper_invalid"
             } else {
                 message
@@ -388,17 +398,7 @@ impl Job {
             self.fill(host, "failed", message);
             self.host_done(host);
         } else {
-            self.finish_host(host, call.event(), call.timed_out(), older_grok, older_vibe);
-        }
-    }
-
-    fn owe_agent_update(&mut self, host: Host, older_grok: bool, older_vibe: bool) {
-        for app in self.apps(host) {
-            if (older_grok && SINCE_RELEASE_77.contains(&app))
-                || (older_vibe && SINCE_RELEASE_80.contains(&app))
-            {
-                self.owe_app_agent_update(host, app);
-            }
+            self.finish_host(host, call.event(), call.timed_out(), known);
         }
     }
 
@@ -826,7 +826,7 @@ impl AppUpdates {
                 })
                 .collect::<Vec<_>>();
             for host in missing {
-                active.job.finish_host(host, None, false, false, false);
+                active.job.finish_host(host, None, false, ADDITIONS.len());
             }
             active.job.finish();
             if active.save_checkpoint() {
@@ -893,27 +893,26 @@ impl AppUpdates {
             return;
         }
         let mut call = self.call_host(host, &id, &cancel, started, &wanted).await;
-        let mut asked = wanted.clone();
-        let mut older_vibe = false;
-        let mut older_grok = false;
-        if call.refused("invalid app update request")
-            && asked
-                .iter()
-                .any(|app| SINCE_RELEASE_80.contains(&app.as_str()))
-            && !self
+        let mut accepted = ADDITIONS.len();
+        for (at, added) in ADDITIONS.iter().enumerate().rev() {
+            if !call.refused("invalid app update request") {
+                break;
+            }
+            let known = self
                 .active
                 .lock()
                 .await
                 .as_ref()
-                .is_some_and(|active| active.job.has_vibe_agent(host, call.event()))
-        {
-            older_vibe = true;
-            let retained: Vec<String> = asked
-                .iter()
-                .filter(|app| !SINCE_RELEASE_80.contains(&app.as_str()))
-                .cloned()
-                .collect();
-            if retained.is_empty() || cancel.is_cancelled() {
+                .map_or(0, |active| active.job.additions_known(host, call.event()));
+            if known > at {
+                break;
+            }
+            if !wanted.iter().any(|app| app == added.app) {
+                continue;
+            }
+            accepted = at;
+            wanted.retain(|app| app != added.app);
+            if wanted.is_empty() || cancel.is_cancelled() {
                 let cancelled = cancel.is_cancelled();
                 self.change(|job| {
                     if cancelled {
@@ -926,40 +925,7 @@ impl AppUpdates {
                 .await;
                 return;
             }
-            asked = retained;
-            call = self.call_host(host, &id, &cancel, started, &asked).await;
-        }
-        if call.refused("invalid app update request")
-            && asked
-                .iter()
-                .any(|app| SINCE_RELEASE_77.contains(&app.as_str()))
-            && !self
-                .active
-                .lock()
-                .await
-                .as_ref()
-                .is_some_and(|active| active.job.has_newer_agent(host, call.event()))
-        {
-            older_grok = true;
-            let retained: Vec<String> = asked
-                .iter()
-                .filter(|app| !SINCE_RELEASE_77.contains(&app.as_str()))
-                .cloned()
-                .collect();
-            if retained.is_empty() || cancel.is_cancelled() {
-                let cancelled = cancel.is_cancelled();
-                self.change(|job| {
-                    if cancelled {
-                        job.fill(host, "skipped", "skipped_cancelled");
-                    } else {
-                        job.fill(host, "failed", "agent_update_required");
-                    }
-                    job.host_done(host);
-                })
-                .await;
-                return;
-            }
-            call = self.call_host(host, &id, &cancel, started, &retained).await;
+            call = self.call_host(host, &id, &cancel, started, &wanted).await;
         }
         if !call.admitted && cancel.is_cancelled() {
             self.change(|job| {
@@ -976,7 +942,7 @@ impl AppUpdates {
             if cli_guard == Ok(false) && call.admitted {
                 job.owe_app_agent_update(host, ANTIGRAVITY_CLI);
             }
-            job.finish_call(host, &call, older_grok, older_vibe);
+            job.finish_call(host, &call, accepted);
         })
         .await;
     }

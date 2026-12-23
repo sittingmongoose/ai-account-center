@@ -1,5 +1,5 @@
 use super::{
-    Job, RETIRED_APP_UPDATE, RETIRED_SINCE_RELEASE_77, SINCE_RELEASE_77, SINCE_RELEASE_80, clock,
+    ADDITIONS, Job, RETIRED_APP_UPDATE, RETIRED_SINCE_RELEASE_77, added_after, clock,
     expected_results, host_progress, hosts,
     lease::{self, Activity, Lease},
     rows,
@@ -99,14 +99,16 @@ impl Writer {
             (saved["job"]["id"] == job.id && saved["job"]["startedAt"] == job.started_at)
                 .then(|| sha256_hex(&bytes))
         });
-        let expanded = encode(&json!({
+        let mut views = json!({
             "legacyDigest": sha256_hex(&bytes),
             "previousLegacyDigest": previous,
             "fullScope": full_scope,
-            "job": release_76_view(&recorded),
-            RELEASE_77: {"job": release_77_view(&recorded)},
-            RELEASE_80: {"job": recorded},
-        }))?;
+            "job": view_knowing(&recorded, 0),
+        });
+        for (at, added) in ADDITIONS.iter().enumerate() {
+            views[added.record] = json!({"job": view_knowing(&recorded, at + 1)});
+        }
+        let expanded = encode(&views)?;
         if bytes.len() > LEGACY_CAP || expanded.len() > EXPANDED_CAP {
             return Err(Failure::new(
                 Cause::OutputTooLarge,
@@ -174,9 +176,6 @@ fn legacy_projection(job: &Job) -> Job {
     legacy
 }
 
-const RELEASE_77: &str = "release77";
-const RELEASE_80: &str = "release80";
-
 fn legacy_projection_app(app: &str) -> bool {
     rows::legacy(app) && rows::app_known(app)
 }
@@ -208,16 +207,8 @@ fn active_scope_size(scope: &Map<String, Value>) -> usize {
         .count()
 }
 
-fn release_76_view(job: &Job) -> Job {
-    view_without(job, &[&SINCE_RELEASE_77, &SINCE_RELEASE_80])
-}
-
-fn release_77_view(job: &Job) -> Job {
-    view_without(job, &[&SINCE_RELEASE_80])
-}
-
-fn view_without(job: &Job, excluded: &[&[&str]]) -> Job {
-    let newer = |app: &str| excluded.iter().any(|apps| apps.contains(&app));
+fn view_knowing(job: &Job, known: usize) -> Job {
+    let newer = |app: &str| added_after(known, app);
     let mut view = job.clone();
     view.results
         .retain(|row| row["appId"].as_str().is_none_or(|app| !newer(app)));
@@ -335,26 +326,25 @@ fn valid_digest(value: &Value) -> Option<&str> {
 }
 
 fn decode_expanded(expanded: Value) -> Option<(Job, bool)> {
-    let id = expanded["job"]["id"].clone();
-    let tier = |key: &str, origin: Origin| {
-        expanded
-            .get(key)
-            .filter(|newer| newer["job"]["id"] == id)
-            .and_then(|newer| {
-                let recovered = expanded
-                    .get("fullScope")
-                    .filter(|scope| !scope.is_null())
-                    .and_then(|scope| {
-                        let mut with_scope = newer.clone();
-                        with_scope["fullScope"] = scope.clone();
-                        decode(with_scope, origin)
-                    });
-                recovered.or_else(|| decode(newer.clone(), origin))
-            })
-    };
-    tier(RELEASE_80, Origin::Release80)
-        .or_else(|| tier(RELEASE_77, Origin::Release77))
-        .or_else(|| decode(expanded, Origin::Release76))
+    let id = &expanded["job"]["id"];
+    ADDITIONS
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(at, added)| Some((at + 1, expanded.get(added.record)?)))
+        .filter(|(_, newer)| newer["job"]["id"] == *id)
+        .find_map(|(known, newer)| {
+            let recovered = expanded
+                .get("fullScope")
+                .filter(|scope| !scope.is_null())
+                .and_then(|scope| {
+                    let mut with_scope = newer.clone();
+                    with_scope["fullScope"] = scope.clone();
+                    decode(with_scope, Origin::Expanded(known))
+                });
+            recovered.or_else(|| decode(newer.clone(), Origin::Expanded(known)))
+        })
+        .or_else(|| decode(expanded, Origin::Expanded(0)))
 }
 
 fn merge_checkpoints(mut full: Job, newer: Job) -> Job {
@@ -446,22 +436,20 @@ pub(super) fn load_with_checkpoint(root: &Path, mut checkpoint: impl FnMut()) ->
 
 #[derive(Clone, Copy, PartialEq)]
 enum Origin {
-    Release80,
-    Release77,
-    Release76,
+    Expanded(usize),
     Legacy,
 }
 
-fn release_76_scope(raw: &Value, origin: Origin) -> Option<Map<String, Value>> {
+fn recorded_scope(raw: &Value, origin: Origin) -> Option<Map<String, Value>> {
     let legacy = origin == Origin::Legacy;
+    let known = match origin {
+        Origin::Expanded(known) => known,
+        Origin::Legacy => 0,
+    };
     let saved_hosts = raw["hosts"].as_object();
     let apps = json!(
         rows::app_ids()
-            .filter(|app| {
-                !SINCE_RELEASE_77.contains(app)
-                    && !SINCE_RELEASE_80.contains(app)
-                    && (!legacy || rows::legacy(app))
-            })
+            .filter(|app| !added_after(known, app) && (!legacy || rows::legacy(app)))
             .chain((!legacy).then_some(RETIRED_APP_UPDATE))
             .collect::<Vec<_>>()
     );
@@ -490,7 +478,7 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
     let started_at = date(&raw["startedAt"])?;
     let full_scope = saved
         .get("fullScope")
-        .filter(|_| origin != Origin::Release76);
+        .filter(|_| origin != Origin::Expanded(0));
     let retry_scope = saved.get("retryScope").filter(|_| origin == Origin::Legacy);
     let has_recorded_scope =
         origin == Origin::Legacy && (full_scope.is_some() || retry_scope.is_some());
@@ -516,10 +504,8 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
             (Some(scope), retired, true)
         }
         (None, None, None) if empty => (Some(Map::new()), 0, false),
-        (None, None, None) if matches!(origin, Origin::Release77 | Origin::Release80) => {
-            (None, 0, false)
-        }
-        (None, None, None) => (Some(release_76_scope(raw, origin)?), 0, true),
+        (None, None, None) if origin == Origin::Expanded(ADDITIONS.len()) => (None, 0, false),
+        (None, None, None) => (Some(recorded_scope(raw, origin)?), 0, true),
         _ => return None,
     };
     let raw_results = raw["results"]
@@ -592,7 +578,7 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         .filter(owns_host)
         .find(|host| raw["activePlatform"] == host.id)
         .map(|host| host.id.into());
-    let scope = if matches!(origin, Origin::Release77 | Origin::Release80)
+    let scope = if !matches!(origin, Origin::Expanded(0) | Origin::Legacy)
         && full_scope.is_some()
         && scoped_results == catalog_results
     {
@@ -619,8 +605,7 @@ fn decode(saved: Value, origin: Origin) -> Option<(Job, bool)> {
         results,
         expected_results,
         scope,
-        newer_agents: Default::default(),
-        vibe_agents: Default::default(),
+        known_additions: Default::default(),
     };
     Some((job, has_recorded_scope))
 }

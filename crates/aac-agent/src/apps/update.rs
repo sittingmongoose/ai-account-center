@@ -695,7 +695,7 @@ impl Journal {
             .into_iter()
             .filter(|app| match recorded {
                 Some(apps) => apps.iter().any(|saved| saved.as_str() == *app),
-                None => !SINCE_RELEASE_77.contains(app) && !SINCE_RELEASE_80.contains(app),
+                None => !SINCE_RELEASE_77.contains(app),
             })
             .collect()
     }
@@ -760,8 +760,7 @@ impl Journal {
 }
 
 const RETIRED: [&str; 1] = ["cursor-cli"];
-const SINCE_RELEASE_77: [&str; 1] = ["grok-build"];
-const SINCE_RELEASE_80: [&str; 1] = ["mistral-vibe"];
+const SINCE_RELEASE_77: [&str; 2] = ["grok-build", "mistral-vibe"];
 
 pub(crate) fn finished_ubuntu_job(raw: &[u8]) -> Option<String> {
     let journal = serde_json::from_slice::<Journal>(raw).ok()?;

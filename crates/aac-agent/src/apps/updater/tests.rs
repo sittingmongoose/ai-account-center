@@ -29,26 +29,6 @@ impl FakeSystem {
             process_table: Mutex::new(Ok(ProcessTable::default())),
         })
     }
-
-    pub(crate) fn with_fetch(self: Arc<Self>, body: Vec<u8>) -> Arc<Self> {
-        *self.fetched.lock().expect("fetched") = Some(Ok(body));
-        self
-    }
-
-    pub(crate) fn with_fetch_timeout(self: Arc<Self>) -> Arc<Self> {
-        *self.fetched.lock().expect("fetched") = Some(Err(UpdateFailure::new("timeout")));
-        self
-    }
-
-    pub(crate) fn with_processes(self: Arc<Self>, table: ProcessTable) -> Arc<Self> {
-        *self.process_table.lock().expect("processes") = Ok(table);
-        self
-    }
-
-    pub(crate) fn with_processes_failed(self: Arc<Self>) -> Arc<Self> {
-        *self.process_table.lock().expect("processes") = Err(UpdateFailure::failed());
-        self
-    }
 }
 
 impl System for FakeSystem {
