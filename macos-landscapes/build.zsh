@@ -91,7 +91,7 @@ hosts=(${hosts:#*/MacFaceTracker.swift} "$work/MacFaceTracker.swift")
 swift=(xcrun -sdk macosx swiftc -swift-version 6 -parse-as-library -j 1 -target "$target" -module-cache-path "$work/Modules")
 "$swift[@]" -O -module-name UIKit -emit-module -emit-module-path "$work/shim/UIKit.swiftmodule" \
   -emit-library -static -o "$work/shim/libUIKit.a" "$mac/shim/UIKit.swift"
-shared=("$src"/Metal/*.swift "$src"/LandscapeK5.swift(N) "$src/Tracking.swift" "$src/LandscapeLooks.swift")
+shared=("$src"/Metal/*.swift "$src/Tracking.swift" "$src/LandscapeLooks.swift")
 platform=("$src"/{HandGestures,HandVision,NativeSound,StudioAudio,ReferenceLeanClock}.swift)
 shared=(${shared:#*/MetalGradeDisplay.swift})
 bridge="$src/DuoMixer.h"
