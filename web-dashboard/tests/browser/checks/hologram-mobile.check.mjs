@@ -132,6 +132,7 @@ export const tests = {
       document.querySelector('.hx[open] [data-ui=chartName]')?.textContent === title,
     next, { timeout: 20000, hard: true });
     await t.equal('The card still offers Stop tour after advancing', await t.page.locator(field('leave')).innerText(), 'Stop tour');
+    await t.equal('Close-up stays away until the tour ends', await t.page.locator(field('closeup')).isVisible(), false);
     await tap(t, 'before');
     await t.equal('Manual navigation returns to the first chart', await text(t, 'chartName'), first);
     await t.equal('Tour can be started again', await t.page.locator(field('tour')).getAttribute('aria-pressed'), 'false');
@@ -142,6 +143,10 @@ export const tests = {
     await press(t, 'tour');
     await tap(t, 'leave');
     await t.equal('Stop tour on the card ends it', await t.page.locator(field('tour')).getAttribute('aria-pressed'), 'false');
+    await t.until('The keyboard stands on Close-up', () => document.activeElement.dataset.ui === 'closeup');
+    const reading = await text(t, 'fullLabel');
+    await t.page.keyboard.press('ArrowRight');
+    await t.check('An arrow key leads to the next reading', await text(t, 'fullLabel') !== reading, reading);
     await settled(t, 'skyline');
   },
 

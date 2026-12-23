@@ -1,3 +1,4 @@
+import { renew } from './assist.js';
 import { hourInterval, hourRange, readingState, weekdays } from './guides.js';
 import { inkCount } from './layout.js';
 
@@ -105,8 +106,9 @@ function element(tag, text, className) {
 
 export const lettered = name => name.split(/(?=@)/).flatMap((part, i) => i ? [element('wbr'), part] : [part]);
 
-function row(name, detail, value, pick) {
+function row(id, name, detail, value, pick) {
   const button = element('button', null, 'hx-row');
+  button.value = id;
   const label = element('span');
   label.append(...lettered(name));
   if (detail) label.append(element('small', detail));
@@ -116,12 +118,14 @@ function row(name, detail, value, pick) {
 }
 
 function choices(box, options, chosen, pick) {
-  if (box.children.length !== options.length) box.replaceChildren(...options.map(() => element('button')));
-  options.forEach((option, i) => {
-    const button = box.children[i];
-    button.textContent = option;
-    button.onclick = () => pick(i);
-  });
+  if (box.children.length !== options.length || options.some((option, i) => box.children[i].value !== option)) {
+    renew(box, options.map(option => {
+      const button = element('button', option);
+      button.value = option;
+      return button;
+    }), chosen);
+  }
+  options.forEach((_, i) => { box.children[i].onclick = () => pick(i); });
   mark(box, option => option === chosen);
 }
 
@@ -157,18 +161,18 @@ export function chartList({ chartList: box, looks, look }, select) {
       const worded = ({ scenes }) => scenes[0].kind === 'deck';
       const split = sources.some(worded) && !sources.every(worded);
       buttons = new Map();
-      box.replaceChildren(...[['Charts', sources.filter(s => !worded(s))], ['Other numbers', sources.filter(worded)]].flatMap(([title, list]) => [
+      renew(box, [['Charts', sources.filter(s => !worded(s))], ['Other numbers', sources.filter(worded)]].flatMap(([title, list]) => [
         ...split && list.length ? [element('h3', title)] : [],
         ...list.map(({ source, scenes }) => {
           const count = scenes[0].items.length;
-          const button = row(scenes.find(e => !e.sourceId)?.label ?? scenes[0].label, '', count + (count === 1 ? ' reading' : ' readings'), () => {
+          const button = row(source, scenes.find(e => !e.sourceId)?.label ?? scenes[0].label, '', count + (count === 1 ? ' reading' : ' readings'), () => {
             const { scenes: now } = looksOf(source);
             select((now.find(e => e === current) ?? now.find(e => e.kind === current?.kind) ?? now[0]).id);
           });
           buttons.set(source, button);
           return button;
         }),
-      ]));
+      ]), chart?.sourceId || chart?.id);
     }
     for (const { source, scenes } of sources) buttons.get(source).setAttribute('aria-current', String(scenes.includes(chart)));
     const { scenes = [] } = looksOf(chart?.sourceId || chart?.id) ?? {};
@@ -185,7 +189,7 @@ export function chartList({ chartList: box, looks, look }, select) {
 }
 
 export function readingList({ list, facets, about }, { tint, select }) {
-  let shown, rows = new Map(), heads = [], places = [], current, rested = 0;
+  let shown, listed, rows = new Map(), heads = [], places = [], current, rested = 0;
   const settle = top => {
     list.scrollTop = top;
     rested = list.scrollTop;
@@ -215,31 +219,31 @@ export function readingList({ list, facets, about }, { tint, select }) {
     }
     const visible = facet ? [chosen] : groups;
     const key = JSON.stringify([chart?.id, visible.map(group => [group.title, group.rows.map(({ item: i, name, detail }) => [i.id, name, detail, i.text, i.share, i.state, tint(i)])])]);
-    const renewed = key !== shown, top = list.scrollTop;
+    const renewed = key !== shown, turned = chart?.id !== listed, top = list.scrollTop;
+    listed = chart?.id;
     if (renewed) {
-      const focused = [...rows].find(([, { button }]) => button === document.activeElement)?.[0];
       shown = key;
       rows = new Map();
       heads = [];
-      list.replaceChildren(...visible.flatMap(group => {
+      renew(list, visible.flatMap(group => {
         const head = !facet && groups.length > 1 && group.title && { title: element('h3', group.title), place: group.place };
         if (head) heads.push(head);
-        return [...head ? [head.title] : [], ...group.rows.map(({ item: i, name, detail }) => {
-          const button = row(name, detail, i.share || i.text, () => select(i.id));
+        return [...head ? [head.title] : [], ...group.rows.flatMap(({ item: i, name, detail }) => {
+          const button = row(i.id, name, detail, i.share || i.text, () => select(i.id));
           button.dataset.state = i.state ?? 'measured';
           button.style.setProperty('--mark', tint(i));
           rows.set(i.id, { button, head });
-          return button;
+          return i === item ? [button, about] : [button];
         })];
-      }));
-      rows.get(focused)?.button.focus({ preventScroll: true });
+      }), item?.id);
     }
     for (const [id, { button }] of rows) button.setAttribute('aria-current', String(id === item?.id));
     current = rows.get(item?.id);
     if (!current) return;
     const { button } = current;
     const stood = button.offsetTop, resting = list.scrollTop === rested;
-    button.after(about);
+    if (button.nextElementSibling !== about) button.after(about);
+    if (turned) return open();
     list.scrollTop = renewed ? top : list.scrollTop + button.offsetTop - stood;
     if (resting) rested = list.scrollTop;
   }

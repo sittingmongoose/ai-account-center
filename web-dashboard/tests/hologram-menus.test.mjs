@@ -6,7 +6,7 @@ import { createMenus } from '../hologram/menus.js';
 import { measures, sideways, upright } from './fixtures/calibration-page.mjs';
 import { Part, pageStandIn } from './fixtures/page-parts.mjs';
 
-function sheet(t) {
+function sheet(t, chart = () => 'Weekly usage') {
   pageStandIn(t);
   const dialog = new Part('dialog'), scene = new Part(), changes = [];
   scene.className = 'hx-ui';
@@ -17,7 +17,7 @@ function sheet(t) {
   scene.append(settings, more);
   pages.settings.append(tuning);
   dialog.append(scene, ui.sheet, ...Object.values(pages));
-  const menus = createMenus({ dialog, ui, pages }, { title: page => page === 'readings' ? 'Weekly usage' : '', changed: page => changes.push(page), signal: undefined });
+  const menus = createMenus({ dialog, ui, pages }, { title: page => page === 'readings' ? chart() : '', changed: page => changes.push(page), signal: undefined });
   const shown = () => Object.keys(pages).filter(name => !pages[name].hidden && menus.page);
   return { dialog, scene, ui, menus, settings, tuning, more, changes, shown };
 }
@@ -60,6 +60,30 @@ test('the list carries the name of its chart and says how fresh it is', t => {
   menus.close();
   menus.open('more');
   assert.equal(ui.fresh.hidden, true);
+});
+
+test('an open page takes the name of what it shows now, and an unchanged name is left alone', t => {
+  let chart = 'Weekly usage';
+  const { ui, menus } = sheet(t, () => chart);
+  menus.open('readings');
+  const { nodes } = ui.heading;
+  menus.refresh();
+  assert.equal(ui.heading.nodes, nodes);
+  chart = '5-hour usage';
+  menus.refresh();
+  assert.equal(ui.heading.textContent, '5-hour usage');
+  menus.close();
+  menus.refresh();
+  assert.equal(ui.heading.textContent, '');
+});
+
+test('the keyboard goes to the next button in reach when the one that opened the menu has left', t => {
+  const { menus, settings, more } = sheet(t);
+  settings.focus();
+  settings.click();
+  settings.hidden = true;
+  menus.close();
+  assert.ok(document.activeElement === more);
 });
 
 test('the keyboard mark appears with the first key and leaves with the first touch', t => {

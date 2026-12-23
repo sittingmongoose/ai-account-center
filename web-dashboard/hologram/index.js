@@ -90,7 +90,7 @@ export function open(page, action) {
   let inspecting=false, checking=false, followed=false, raiseCount=0;
   let stage, animation, idleTimer, lastTime, pointer, signature, chart, selected, failed;
   let elapsed = 0, duration = 1600;
-  let status = '', target, suspended = false;
+  let status = '', suspended = false;
   let clock = 0, soundAngle = 0, lastAmbient = 0, lastAction = 0;
   let tourTimer, tourStep = false, cameraManipulating = false, inMotion = false;
   const fingers = new Map();
@@ -499,7 +499,7 @@ export function open(page, action) {
     sound.place(scoreFor(next));
     ui.tour.disabled = !next || ui.after.disabled;
     ui.expand.disabled = !next;
-    ui.closeup.hidden = !next;
+    controls.offer(!!next);
     if (reason === 'selection') {
       lastAction = performance.now();
       sound.cue('tap', direction);
@@ -522,7 +522,7 @@ export function open(page, action) {
     if (!stays && (reason !== 'refresh' || !next)) setCloseup(false);
     dialog.dataset.kind = chart?.kind || 'empty';
     const renewed = ['entry', 'exhibit', 'style', 'filter'].includes(reason);
-    if (renewed) menus.refresh();
+    menus.refresh();
     if (renewed && !stays) replay(reason === 'filter' ? 920 : reason === 'entry' ? 2150 : 1800);
     else invalidate();
   }
@@ -849,5 +849,6 @@ export function open(page, action) {
     dialog.dataset.grid = ui.grid.value;
     invalidate();
   };
+  ui.grid.onchange();
   return { update: readings.update, health: readings.health, show, dispose };
 }

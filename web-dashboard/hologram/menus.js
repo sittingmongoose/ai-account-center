@@ -1,3 +1,5 @@
+import { hold, write } from './assist.js';
+
 const titles = {
   readings: 'Readings', charts: 'Charts', more: 'More', style: 'Style', detail: 'Details', filters: 'Filters',
   settings: 'Settings', audio: 'Sound', picture: 'Picture', tuning: 'Fine tuning',
@@ -5,12 +7,13 @@ const titles = {
 
 export function createMenus({ dialog, ui, pages }, { title, changed, signal }) {
   let trail = [], opener;
+  const heading = page => title(page) || titles[page] || '';
 
   function show() {
     const page = trail.at(-1);
     for (const [name, element] of Object.entries(pages)) element.hidden = name !== page;
     ui.back.hidden = trail.length < 2;
-    ui.heading.textContent = title(page) || titles[page] || '';
+    ui.heading.textContent = heading(page);
     ui.sheet.hidden = ui.curtain.hidden = !page;
     ui.fresh.hidden = page !== 'readings';
     dialog.dataset.sheet = page ?? '';
@@ -34,7 +37,7 @@ export function createMenus({ dialog, ui, pages }, { title, changed, signal }) {
     if (!trail.length) return;
     trail = [];
     show();
-    opener?.focus({ preventScroll: true });
+    hold(opener);
     opener = null;
   }
 
@@ -50,6 +53,6 @@ export function createMenus({ dialog, ui, pages }, { title, changed, signal }) {
   return {
     open, back, close,
     get page() { return trail.at(-1); },
-    refresh() { if (trail.length) ui.heading.textContent = title(trail.at(-1)) || titles[trail.at(-1)]; },
+    refresh() { write(ui.heading, heading(trail.at(-1))); },
   };
 }

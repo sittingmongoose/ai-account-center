@@ -1,3 +1,4 @@
+import { write } from './assist.js';
 import { aged, catalogue, historyId } from './catalog.js';
 import { pigment } from './layout.js';
 import { compareWindows, acceptedShares } from './guides.js';
@@ -60,7 +61,7 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
     const trouble = analytics ? load?.error || (fresh?.stale || fresh?.failed) && (fresh.note || 'Not up to date')
       : load || lead && (lead === 'Updated' ? aged(age) : lead !== 'Refreshing') && join(lead, age);
     const overdue = chart?.items.filter(i => i !== item && i.overdue).length;
-    ui.fresh.textContent = analytics ? join(range, state) : load || join([lead, age].filter(Boolean).join(' '), fresh?.statusMore);
+    write(ui.fresh, analytics ? join(range, state) : load || join([lead, age].filter(Boolean).join(' '), fresh?.statusMore));
     ui.stale.textContent = trouble || (overdue ? overdue + (overdue === 1 ? ' reading is' : ' readings are') + ' not up to date' : '');
     ui.fresh.classList.toggle('hx-warn', Boolean(trouble));
   }
@@ -108,6 +109,8 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
     ui.state.dataset.state = item?.state ?? '';
     ui.dot.style.backgroundColor = item ? tint(item) : 'transparent';
     amount(item?.text || '');
+    write(ui.spokenChart, chart?.label || '');
+    write(ui.spokenReading, item ? readingTitle(chart, item) + ', ' + item.text : '');
     ui.fullValue.textContent = item?.exact || item?.text || '';
     ui.fullNote.textContent = join(condition(item), chart?.unit === 'USD' ? 'Estimated cost' : chart?.unit === 'tokens' && 'Tokens', item?.note);
     ui.exhibitNote.textContent = chart?.note || '';

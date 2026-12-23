@@ -52,7 +52,7 @@ function panel(t, options={}) {
     'fresh', 'stale', 'range', 'provider', 'measure', 'split', 'cache', 'focus', 'compare', 'before', 'after',
     'chartOpen', 'chartName', 'chartCount', 'readingOpen', 'replay', 'empty', 'name', 'origin', 'state', 'dot', 'value',
     'fullLabel', 'fullValue', 'fullNote', 'exhibitNote', 'note', 'account', 'inspect', 'list', 'facets', 'about',
-    'chartList', 'looks', 'look',
+    'chartList', 'looks', 'look', 'spokenChart', 'spokenReading',
   ];
   const ui = Object.fromEntries(fields.map(name => [name, new Part()]));
   for (const name of ['range', 'provider', 'measure']) new Part('label').append(ui[name]);
@@ -238,6 +238,25 @@ test('quota detail selection follows the account when its position, label and re
   assert.equal(ui.value.textContent, '0%');
   ui.focus.onclick();
   assert.deepEqual(actions, [['analytics-focus', account]]);
+});
+
+test('a new reading is spoken once, unchanged numbers and freshness stay silent', t => {
+  const { ui, chart, update } = panel(t);
+  const spoken = ['spokenChart', 'spokenReading', 'fresh'];
+  const listen = act => {
+    const before = spoken.map(key => ui[key].nodes);
+    act();
+    return spoken.filter((key, i) => ui[key].nodes !== before[i]).map(key => ui[key].textContent);
+  };
+  const daily = lanes('daily'), data = numeric(initial, daily, lanes('trend'));
+  assert.deepEqual(listen(() => update(data)).slice(0, 2), ['daily', 'Claude · Nov 24, 1']);
+  assert.deepEqual(listen(() => chart.step(1)), ['Codex · Nov 24, 2']);
+  assert.deepEqual(listen(() => update(data)), []);
+  assert.deepEqual(listen(() => chart.health('{}', '{}', '{}')), []);
+  Object.assign(daily, { max: 4 });
+  Object.assign(daily.items[1], { value: 3, text: '3' });
+  assert.deepEqual(listen(() => update(numeric(initial, daily, lanes('trend')))), ['Codex · Nov 24, 3']);
+  assert.deepEqual(listen(() => chart.travel(1)), ['trend', 'Claude · Nov 24, 1']);
 });
 
 test('cached overage displays both states in the short and expanded reading', t => {

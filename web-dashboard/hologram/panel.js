@@ -1,3 +1,5 @@
+import { keepKeyboard } from './assist.js';
+
 const icons = {
   lens: 'M17 10A7 7 0 1 1 3 10A7 7 0 0 1 17 10M15 15L21 21 M7 10H13 M10 7V13',
   overview: 'M17 10A7 7 0 1 1 3 10A7 7 0 0 1 17 10M15 15L21 21 M7 10H13',
@@ -139,6 +141,7 @@ export function panel(page) {
           <button data-ui="leave" hidden>${icon('pause')}<span data-caption></span></button>
           ${button('moreOpen', 'more', 'More')}
         </div>
+        <p class="sr" aria-live="polite"><span data-ui="spokenChart"></span> <span data-ui="spokenReading"></span></p>
         <button class="hx-reading" data-ui="readingOpen" aria-haspopup="dialog">
           <i data-ui="dot"></i><span><span data-ui="name"></span><small><span data-ui="origin"></span><span data-ui="state"></span></small></span><b data-ui="value"></b>${icon('menu')}
         </button>
@@ -236,7 +239,7 @@ export function panel(page) {
         <p class="hx-fine" data-ui="stats" hidden></p>
       </div>
       <div data-page="tuning">
-        <div class="hx-tiles">${tile('reset', 'undo', 'Back to the recommended values', 'Undoes every change on this page')}</div>
+        <div class="hx-tiles">${tile('reset', 'undo', 'Back to the recommended values', 'Resets the fold, the eyes, the camera and the screen')}</div>
         <div data-ui="foldOptions">
           ${segments('mode', 'Fold', 'Automatic bends the scene together with the phone', [['auto', 'Automatic'], ['duo', 'Folded'], ['flat', 'Flat']])}
           <p data-ui="hingeHint"></p>
@@ -329,6 +332,20 @@ export function panel(page) {
     el.querySelector('[data-caption]').textContent = caption;
     if (hint) el.querySelector('small').textContent = hint;
   };
+  let present = false;
+  function arrange() {
+    const running = lasting.find(name => dialog.dataset[name] === 'true');
+    ui.closeup.hidden = !present || !!running;
+    ui.leave.hidden = !running;
+    if (!running) return;
+    relabel(ui.leave, actions[running][2], actions[running][3]);
+    word(ui.leave, actions[running][2]);
+    ui.leave.onclick = () => ui[running].onclick();
+  }
+  function offer(reading) {
+    present = reading;
+    arrange();
+  }
   function toggle(key, active) {
     const el = ui[key];
     if (key === 'sound') {
@@ -342,13 +359,7 @@ export function panel(page) {
     relabel(el, active ? ending : caption, active ? stop : glyph);
     word(el, active ? ending : caption);
     dialog.dataset[key] = String(active);
-    const running = lasting.find(name => dialog.dataset[name] === 'true');
-    ui.closeup.hidden = !!running;
-    ui.leave.hidden = !running;
-    if (!running) return;
-    relabel(ui.leave, actions[running][2], actions[running][3]);
-    word(ui.leave, actions[running][2]);
-    ui.leave.onclick = () => ui[running].onclick();
+    arrange();
   }
   function amount(text = ui.value.textContent) {
     const { value, readingOpen } = ui;
@@ -360,5 +371,6 @@ export function panel(page) {
     }
   }
   for (const key of Object.keys(actions)) toggle(key, false);
-  return { dialog, ui, pages, choose, toggle, amount, word };
+  keepKeyboard(dialog);
+  return { dialog, ui, pages, choose, toggle, offer, amount, word };
 }
