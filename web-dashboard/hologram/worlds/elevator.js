@@ -195,16 +195,28 @@ export function postPicking(body,{mast,rail,signRise}) {
 
 const swivelBar=.11;
 
-export function signRack(T,kit,count) {
+const plate={wide:9.66,deck:5.26,across:9.87,rise:4.71};
+
+function zigzag(across,rise,turn) {
+  const aside=2*turn(rise/across), sideways=Math.min(1,aside), upward=Math.min(1,2-aside);
+  const pace=Math.max(.5/Math.max(across,rise),Math.min((1-sideways)/(across*(3+sideways)),1/rise));
+  return {pace,sideways,upward};
+}
+
+export function signRack(T,kit,count,sign,legible) {
   const {phase}=kit;
   const right=new T.Vector3(), up=new T.Vector3(), normal=new T.Vector3();
   const rotation=new T.Matrix4();
   const reach=5.2*Math.max(0,count-2);
-  const center=new T.Vector3(),span=new T.Vector3();
-  const seat=new T.Vector3(), fromRight=new T.Vector3(),fromNormal=new T.Vector3(),fromSpan=new T.Vector3();
-  let height=35,scale=1,aspect=1;
-  const wall=new T.Vector3(),floor=new T.Vector3(),corner=new T.Vector3();
-  function fitSides(){
+  const center=new T.Vector3(),span=new T.Vector3(),storey=new T.Vector3();
+  const seat=new T.Vector3(), fromRight=new T.Vector3(),fromNormal=new T.Vector3(),fromSpan=new T.Vector3(),fromCenter=new T.Vector3();
+  const turn=ratio=>T.MathUtils.smoothstep(ratio,1.5,3);
+  const early=(from,to,share)=>T.MathUtils.lerp(from,to,T.MathUtils.clamp(2*share-(Math.abs(to)<Math.abs(from)),0,1));
+  let height=35,scale=1,wide=1,lift=0,aside=0;
+  const wall=new T.Vector3(),floor=new T.Vector3(),steep=new T.Vector3(),corner=new T.Vector3();
+  const boards=Array.from({length:count},(_,i)=>({along:10.4*i-5.2*(count-1),level:count>1 ? i%2-.5 : 0}));
+  const placed=(target,{along,level})=>target.copy(center).addScaledVector(span,along).addScaledVector(storey,level);
+  function fitGlass(){
     const {root}=kit;
     const passes=phase.passes;
     const eye=passes[0].camera.position;
@@ -212,21 +224,25 @@ export function signRack(T,kit,count) {
     floor.setFromMatrixColumn(passes[1].camera.matrixWorld,2);
     wall.divideScalar(eye.dot(wall));
     floor.divideScalar(eye.dot(floor));
+    steep.setFromMatrixColumn(passes[0].camera.matrixWorld,1);
     const width=readingWidthMm(phase.config)*passes[0].unitsPerMm;
-    let left=-Infinity,rightmost=Infinity;
-    for(let i=0;i<count;i++) for(let j=0;j<4;j++){
-      corner.copy(center).addScaledVector(span,10.4*i-5.2*(count-1))
-        .addScaledVector(right,(j&1?4.83:-4.83)*scale)
-        .addScaledVector(up,(j&2?2.25:-2.28)*scale*aspect).applyMatrix4(root.matrixWorld);
+    const top=(passes[0].farMm-(phase.reservedTop||0)-1.2)*passes[0].unitsPerMm;
+    let left=-Infinity,rightmost=Infinity,over=0;
+    for(const board of boards) for(let j=0;j<4;j++){
+      placed(corner,board)
+        .addScaledVector(right,(j&1?.5:-.5)*plate.wide*scale)
+        .addScaledVector(up,(j&2?2.25:-2.28)*scale*sign.tall).applyMatrix4(root.matrixWorld);
       const depth=Math.min(corner.dot(wall),corner.dot(floor));
       const room=.48*width*(1-depth);
       const shift=eye.x*depth-corner.x;
       left=Math.max(left,shift-room);
       rightmost=Math.min(rightmost,shift+room);
+      const near=corner.dot(wall);
+      over=Math.max(over,corner.dot(steep)-near*eye.dot(steep)-top*(1-near));
     }
     const x=T.MathUtils.clamp(0,left,rightmost);
-    if(x){
-      center.applyMatrix4(root.matrixWorld);
+    if(x || over){
+      center.applyMatrix4(root.matrixWorld).addScaledVector(steep,-over);
       center.x+=x;
       root.worldToLocal(center);
     }
@@ -245,11 +261,15 @@ export function signRack(T,kit,count) {
     const eye=pass.camera.position;
     const near=(pass.nearMm+1.2)*unitsPerMm,far=(pass.farMm-(phase.reservedTop||0)-1.2)*unitsPerMm;
     const zoom=root.matrixWorld.getMaxScaleOnAxis();
-    const step=Math.min(1.27*zoom,.92*width/(10.4*count),.97*(far-near)/(5.26*count));
-    const unit=step/Math.max(Math.abs(a),Math.abs(b));
-    const dx=10.4*unit*b, dy=5.26*unit*a;
-    const half=2.42*step+.5*(count-1)*Math.abs(dy);
-    const limit=.47*width-4.88*step-.5*(count-1)*Math.abs(dx);
+    const deck=plate.deck*sign.tall, {pace,sideways,upward}=zigzag(Math.abs(b),Math.abs(a),turn), pairs=+(count>1);
+    const columns=1+(count-1)*pace*Math.abs(b)+pairs*sideways, rows=1+(count-1)*pace*Math.abs(a)+pairs*upward;
+    corner.set(0,.5*(near+far)*c,-.5*(near+far)*s);
+    const step=Math.min(Math.max(1.27,legible(root.worldToLocal(corner)))*zoom,.92*width/(10.4*columns),.97*(far-near)/(deck*rows));
+    const dx=10.4*step*pace*b, dy=deck*step*pace*a;
+    lift=Math.sign(b)*upward*(deck*step+Math.abs(dy));
+    aside=-Math.sign(a)*sideways*(10.4*step+Math.abs(dx));
+    const heights=boards.map(({along,level})=>along/10.4*dy+level*lift);
+    const limit=.47*width-4.88*step-Math.max(...boards.map(({along,level})=>Math.abs(along/10.4*dx+level*aside)));
     center.set(-3,height+9/zoom,-2).applyMatrix4(root.matrixWorld);
     const distance=eye.y*s+eye.z*c;
     const focus=T.MathUtils.clamp((center.y*s+center.z*c)/distance,.001,.58);
@@ -257,10 +277,13 @@ export function signRack(T,kit,count) {
     const ridge=forward+((29.8*phase.towerHeight.value-height)*zoom-9)*s+.4*step;
     const depth=Math.min(.58,focus+Math.max(0,ridge)/distance);
     const u=T.MathUtils.clamp((center.x-focus*eye.x)/(1-focus),-limit,limit);
-    const v=T.MathUtils.clamp(((center.y-focus*eye.y)*c-(center.z-focus*eye.z)*s)/(1-focus),near+half,far-half);
+    const v=T.MathUtils.clamp(((center.y-focus*eye.y)*c-(center.z-focus*eye.z)*s)/(1-focus),
+      near+.46*deck*step-Math.min(...heights),far-.46*deck*step-Math.max(...heights));
     center.set(u,v*c,-v*s).lerp(eye,depth);
     root.worldToLocal(center);
     span.copy(right).multiplyScalar(dx).addScaledVector(up,dy).multiplyScalar((1-depth)/(10.4*zoom));
+    lift*=(1-depth)/zoom;
+    aside*=(1-depth)/zoom;
     scale=step*(1-depth)/zoom;
   }
   kit.prepareView(eye=>{
@@ -268,23 +291,28 @@ export function signRack(T,kit,count) {
     seat.copy(eye);
     const tilt=eye.y/Math.max(1,Math.hypot(eye.x+3,eye.z+2));
     height=34+9*(1-T.MathUtils.smoothstep(tilt,.15,.66))+28*(phase.towerHeight.value-1);
+    wide=1;
+    for(const side of [-1,1]) wide=Math.max(wide,legible(corner.set(-3+5.2*side*(count-1),height,-2)));
+    height+=2.28*(wide*sign.tall-1);
     const blend=phase.passes?.length===2 ? phase.config.stripMm>0 ? 1 : T.MathUtils.smootherstep(phase.closeup||0,0,.38) : 0;
-    aspect=1;
     if(blend<1){
-      scale=1;
       normal.set(eye.x+3,eye.y-height,eye.z+2);
       const distance=normal.length();
       normal.normalize();
       right.set(normal.z,0,-normal.x).normalize();
       up.crossVectors(normal,right);
-      const step=Math.max(Math.abs(right.x)/.969,Math.abs(up.x)/.412);
-      const spacing=Math.max(0,(1+reach*Math.abs(normal.x)/distance)/Math.max(.005,step)-1);
-      center.set(-3,height,-2);
+      const size=wide*(1+reach*Math.abs(normal.x)/distance), deck=.49*sign.tall*size;
+      const {pace,sideways,upward}=zigzag(Math.abs(right.x)/(.969*size),Math.abs(up.x)/deck,turn), spacing=Math.max(1,pace)-1;
       span.set(1,0,0).addScaledVector(right,spacing*right.x).addScaledVector(up,spacing*up.x);
-      aspect-=.16*(1-blend)*T.MathUtils.smoothstep(Math.abs(up.x),.29*Math.abs(right.x),.43*Math.abs(right.x)+.0001);
+      lift=10.4*Math.sign(right.x)*upward*(deck+(1+spacing)*Math.abs(up.x));
+      aside=-10.4*Math.sign(up.x)*sideways*(.969*size+(1+spacing)*Math.abs(right.x));
+      center.set(-3,height,-2).addScaledVector(up,(count>1 ? .5*Math.abs(lift) : 0)+spacing*Math.abs(up.x)*5.2*(count-1));
+      scale=wide;
     }
     if(blend===1) onWall(phase.passes[0]);
     else if(blend>0){
+      const from={lift,aside};
+      fromCenter.copy(center);
       fromRight.copy(right);
       fromNormal.copy(normal);
       fromSpan.copy(span);
@@ -293,35 +321,40 @@ export function signRack(T,kit,count) {
       normal.lerp(fromNormal,1-blend).normalize();
       up.crossVectors(normal,right).normalize();
       normal.crossVectors(right,up);
-      center.x+=(1-blend)*(-3-center.x);
-      center.y+=(1-blend)*(height-center.y);
-      center.z+=(1-blend)*(-2-center.z);
+      center.lerp(fromCenter,1-blend);
       span.lerp(fromSpan,1-blend);
-      scale=1+blend*(scale-1);
+      lift=early(from.lift,lift,blend);
+      aside=early(from.aside,aside,blend);
+      scale=wide+blend*(scale-wide);
       const axis=fromRight.subVectors(seat,center);
       const depth=span.dot(normal)/Math.max(1,axis.dot(normal));
-      const across=Math.abs(span.dot(right)-axis.dot(right)*depth);
-      const rise=Math.abs(span.dot(up)-axis.dot(up)*depth);
-      const room=10.4*Math.max(across/9.87,rise/(4.71*aspect))/(1+reach*Math.abs(depth));
-      scale=Math.min(scale,room);
-      fitSides();
+      const across=span.dot(right)-axis.dot(right)*depth, rise=span.dot(up)-axis.dot(up)*depth;
+      for(const [i,one] of boards.entries()) for(const other of boards.slice(i+1)){
+        const along=other.along-one.along, level=other.level-one.level;
+        const room=Math.max(Math.abs(across*along+aside*level)/plate.across,Math.abs(rise*along+lift*level)/(plate.rise*sign.tall));
+        scale=Math.min(scale,room/(1+reach*Math.abs(depth)));
+      }
     }
+    storey.copy(up).multiplyScalar(lift).addScaledVector(right,aside);
+    if(blend<1 && phase.passes?.length===2) fitGlass();
     rotation.makeBasis(right,up,normal);
   });
-  return (board,silo,uniforms)=>{
+  return (board,silo,uniforms,i)=>{
     board.quaternion.setFromRotationMatrix(rotation);
-    board.scale.set(scale,scale*aspect,scale);
-    board.position.copy(center).addScaledVector(span,silo.position.x+3).sub(silo.position);
+    board.scale.setScalar(scale);
+    placed(board.position,boards[i]).sub(silo.position);
     if(phase.closeup>0){
       const delta=seat.y-board.position.y;
       const fraction=T.MathUtils.smootherstep(phase.closeup,0,.63);
-      const ratio=1+fraction*(T.MathUtils.clamp((seat.y-height)/Math.max(.01,delta),.2,3)-1);
+      const odd=boards[i].level+.5, deck=height+.67*up.y*(lift*odd-Math.min(0,lift))+.18*Math.abs(aside)*odd;
+      const ratio=1+fraction*(T.MathUtils.clamp((seat.y-deck)/Math.max(.01,delta),.2,3)-1);
       board.position.add(silo.position).sub(seat).multiplyScalar(ratio).add(seat).sub(silo.position);
       board.scale.multiplyScalar(ratio);
     }
-    uniforms.mast.value.copy(board.position).addScaledVector(normal,-.112*board.scale.x).addScaledVector(up,-(.63+1.59*T.MathUtils.smootherstep(phase.closeup||0,0,.38))*board.scale.x);
+    uniforms.mast.value.copy(board.position).addScaledVector(normal,-.112*board.scale.x)
+      .addScaledVector(up,-(.63+1.59*T.MathUtils.smootherstep(phase.closeup||0,0,.38))*sign.tall*board.scale.x);
     uniforms.mast.value.y/=phase.towerHeight.value;
-    const turn=2*T.MathUtils.smoothstep(right.x,-.5,.5)-1;
-    uniforms.rail.value.set((1-Math.abs(turn))*swivelBar,0,0).addScaledVector(right,2.22*turn).multiplyScalar(board.scale.x);
+    const facing=2*T.MathUtils.smoothstep(right.x,-.5,.5)-1;
+    uniforms.rail.value.set((1-Math.abs(facing))*swivelBar,0,0).addScaledVector(right,2.22*facing).multiplyScalar(board.scale.x);
   };
 }

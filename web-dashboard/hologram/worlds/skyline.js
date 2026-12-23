@@ -1,6 +1,7 @@
 import { keepInWindow, prepareLayout } from './scene-view.js';
 import { signFade } from './sign-fade.js';
 import { connectLeader } from './leader.js';
+import { legible, lettersOf, rowsOf, wrapped } from './lettering.js';
 import * as THREE from 'three';
 import { architecture } from './architecture.js';
 import { artwork } from './artwork.js';
@@ -19,29 +20,24 @@ import { streetProjection } from './city-depth.js';
 import { scenicDepth } from './scenic-depth.js';
 import { reflections } from './mirror.js';
 
-const lineRoom=30;
+const rowRoom=17, nameSize=.83, limitSize=.82, amountSize=.86, resting=.846;
 
-function lines(words) {
-  if (words.length<=lineRoom) return words;
-  const pairs=[...words.matchAll(/ · |(?=@)/gu)].map(({index,0:mark})=>[words.slice(0,index),words.slice(index+mark.length)]);
-  const longest=rows=>Math.max(...rows.map(row=>row.length));
-  return pairs.reduce((best,pair)=>longest(pair)<longest(best) ? pair : best,[words]).join('\n');
-}
-
-export function towerNames(items) {
+export function towerNames(items,title='') {
+  const told=words=>title.toLowerCase().startsWith(words.toLowerCase());
   const rows=items.map(item=>{
     const parts=item.label.split(' · ');
     const service=item.provider || (item.accountId ? parts[0] : '');
     const owner=item.owner || (item.accountId ? parts[1] : '') || '';
-    const window=item.series || (item.accountId ? parts.slice(2).join(' · ') : item.label);
+    const window=(item.series || (item.accountId ? parts.slice(2).join(' · ') : item.label)).split(' · ');
     return { service, owner, window };
   });
   const initials=rows.map(row=>row.owner.split('@')[0]);
   const names=rows.map(({service,owner,window},i)=>{
     const duplicate=rows.some((row,j)=>i!==j && initials[i]===initials[j] && owner!==row.owner);
     const who=duplicate ? owner : initials[i];
-    const heading=[service,window].filter(Boolean).join(' · ');
-    return { name:who || heading, window:who ? heading : '' };
+    const heading=[service,...window].filter(Boolean).join(' · ');
+    const limit=[...told(service) || service===owner ? [] : [service],...window.filter(part=>!told(part))].filter(Boolean).join(' · ');
+    return { name:who || heading, window:who ? limit : '' };
   });
   const repeated=names.map(({name,window})=>name+'\0'+window);
   return names.map(({name,window},i)=>({
@@ -56,19 +52,25 @@ function placard(kit, building, item, label, centered, signs) {
   const sign = Math.sign(building.position.x);
   const group = new THREE.Group();
   group.name = 'Skyline reading';
-  const legend = kit.label(lines(label.name),15.6,2.3,{size:.83,weight:660,shadow:true,fit:true});
+  const name = wrapped(label.name,rowRoom), limit = wrapped(label.window,rowRoom);
+  const nameHeight = 2.3*rowsOf(name), limitHeight = label.window ? 2.1*rowsOf(limit) : 0;
+  const added = nameHeight-2.3+(label.window ? limitHeight-2.1 : 0), plate = (label.window ? 9.05 : 7.05)+added;
+  const reading = readingText(item.text,item);
+  const letters = Math.min(lettersOf(name,15.6,nameHeight,nameSize,'shadow'),resting*lettersOf(reading,14,4.4,amountSize,'shadow'),
+    label.window ? lettersOf(limit,15.6,limitHeight,limitSize,'shadow') : Infinity);
+  const legend = kit.label(name,15.6,nameHeight,{size:nameSize,weight:660,shadow:true,fit:true});
   if (label.window) {
-    const duration = kit.label(lines(label.window),15.6,2.1,{size:.82,weight:630,color:'#c3e2ff',shadow:true,fit:true});
-    duration.position.y = 1.69;
+    const duration = kit.label(limit,15.6,limitHeight,{size:limitSize,weight:630,color:'#c3e2ff',shadow:true,fit:true});
+    duration.position.y = .64+limitHeight/2;
     group.add(duration);
   }
-  const amount = kit.label(readingText(item.text,item),14,4.4,{size:.86,weight:680,shadow:true,fit:true});
-  amount.scale.setScalar(active ? 1 : .846);
+  const amount = kit.label(reading,14,4.4,{size:amountSize,weight:680,shadow:true,fit:true});
+  amount.scale.setScalar(active ? 1 : resting);
   kit.onSelection?.(id=>{
     active = id === item.id;
-    amount.scale.setScalar(active ? 1 : .846);
+    amount.scale.setScalar(active ? 1 : resting);
   });
-  legend.position.y = label.window ? 3.93 : 1.86;
+  legend.position.y = (label.window ? .68+limitHeight : .71)+nameHeight/2;
   amount.position.y = -1.36;
   group.add(legend,amount);
   for (const ink of group.children) {
@@ -78,11 +80,11 @@ function placard(kit, building, item, label, centered, signs) {
     ink.userData.overlay = true;
     kit.pick(ink,item);
   }
-  const glass=new THREE.Mesh(new THREE.PlaneGeometry(16.1,label.window ? 9.05 : 7.05),
-    artwork.night.nameplate(architecture));
+  const glass=new THREE.Mesh(new THREE.PlaneGeometry(16.1,plate),
+    artwork.night.nameplate(architecture,1.8*(plate-added)/plate));
   glass.name='Rain glass';
   glass.userData.overlay=glass.userData.light=true;
-  glass.position.set(0,label.window ? .8 : -.2,-.04);
+  glass.position.set(0,(label.window ? .8 : -.2)+added/2,-.04);
   glass.renderOrder=24;
   kit.pick(glass,item);
   group.add(glass);
@@ -162,7 +164,10 @@ function placard(kit, building, item, label, centered, signs) {
     }
     else view.copy(eye).applyMatrix4(kit.root.matrixWorld);
     const framed = keepInWindow(kit,group,glass.geometry.parameters,glass.position,1/6);
-    if (!framed) group.lookAt(view);
+    if (!framed) {
+      group.scale.setScalar(legible(kit,group.position,letters));
+      group.lookAt(view);
+    }
     if (framed) glass.material.uniforms.opacity.value = .95*shown;
     const fold = (table || config?.stripMm>0) && passes?.length===2;
     if (fold) {
@@ -217,7 +222,7 @@ export function skyline(kit) {
   rain(kit,shelter);
   for (const name of ['Rain garden','Arcade light pools','Boulevard shadows','Sunburst court','Boulevard mist','Distant boulevard']) kit.root.getObjectByName(name).userData.floods=true;
   for (const name of ['Boulevard','Distant boulevard','Rain garden','Sunburst court']) kit.root.getObjectByName(name).userData.beneath=true;
-  const labels = towerNames(items);
+  const labels = towerNames(items,kit.exhibit.label);
   const signs=artwork.night.skylineSigns(architecture);
   items.forEach((item,i) => {
     placard(kit,towers[i],item,labels[i],towers[i].position.x===0,signs);
