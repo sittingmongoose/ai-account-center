@@ -2,6 +2,7 @@ use crate::reset::{Grant, Identity, Result, Snapshot};
 use crate::reset_inventory::provider_words;
 use crate::reset_rules::Rules;
 use aac_num::ecma::parse_instant;
+use aac_num::zai_windows::{ResetPackKind, is_weekly_reset_pack, is_weekly_window};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 
@@ -199,69 +200,153 @@ pub struct SeenUse {
     pub after_ms: i64,
 }
 
-fn ambient_window<'a>(reading: &'a AmbientReading, key: &str) -> Option<&'a AmbientWindow> {
-    reading.windows.iter().find(|window| window.key == key)
+fn ambient_window<'a>(reading: &'a AmbientReading, matches: fn(&str) -> bool) -> Option<&'a AmbientWindow> {
+    reading.windows.iter().find(|window| matches(&window.key))
+}
+
+fn weekly_window(reading: &AmbientReading) -> Option<&AmbientWindow> {
+    ambient_window(reading, is_weekly_window)
+}
+
+fn weekly_packs(reading: &AmbientReading) -> Option<&AmbientWindow> {
+    ambient_window(reading, is_weekly_reset_pack)
+}
+
+pub(crate) struct ReadingFields<'a> {
+    pub(crate) plan: &'a str,
+    pub(crate) weekly_used: f64,
+    pub(crate) weekly_reset_ms: i64,
+    pub(crate) pack_left: f64,
+    pub(crate) pack_total: f64,
+    pub(crate) pack_expiry_ms: Option<i64>,
+}
+
+pub(crate) fn fields(reading: &AmbientReading) -> Option<ReadingFields<'_>> {
+    let plan = reading.plan.as_deref().filter(|plan| !plan.is_empty())?;
+    let week = weekly_window(reading)?;
+    let packs = weekly_packs(reading)?;
+    Some(ReadingFields {
+        plan,
+        weekly_used: week.used_pct?,
+        weekly_reset_ms: week.reset_at_ms?,
+        pack_left: packs.remaining?,
+        pack_total: packs.limit?,
+        pack_expiry_ms: packs.expires_at_ms,
+    })
+}
+
+pub(crate) fn from_fields(
+    sampled_at_ms: i64,
+    plan: &str,
+    weekly_used: f64,
+    weekly_reset_ms: i64,
+    pack_left: f64,
+    pack_total: f64,
+    pack_expiry_ms: Option<i64>,
+) -> AmbientReading {
+    AmbientReading {
+        sampled_at_ms,
+        plan: Some(plan.to_owned()),
+        windows: vec![
+            AmbientWindow {
+                key: aac_num::zai_windows::weekly_window_key(),
+                used_pct: Some(weekly_used),
+                reset_at_ms: Some(weekly_reset_ms),
+                expires_at_ms: None,
+                remaining: None,
+                limit: None,
+            },
+            AmbientWindow {
+                key: ResetPackKind::Weekly.key(),
+                used_pct: None,
+                reset_at_ms: None,
+                expires_at_ms: pack_expiry_ms,
+                remaining: Some(pack_left),
+                limit: Some(pack_total),
+            },
+        ],
+    }
 }
 
 pub fn complete_reading(reading: &AmbientReading) -> bool {
-    if reading.plan.as_deref().is_none_or(|plan| plan.is_empty()) {
-        return false;
-    }
-    let week = ambient_window(reading, "tokens-6-1");
-    let packs = ambient_window(reading, "reset-packs-weekly");
-    week.is_some_and(|window| window.used_pct.is_some() && window.reset_at_ms.is_some())
-        && packs.is_some_and(|window| window.remaining.is_some() && window.limit.is_some())
+    fields(reading).is_some()
 }
 
 pub fn seen_use(previous: &AmbientReading, current: &AmbientReading) -> Option<SeenUse> {
     if current.sampled_at_ms <= previous.sampled_at_ms {
         return None;
     }
-    let before_plan = previous.plan.as_deref().filter(|plan| !plan.is_empty())?;
-    let after_plan = current.plan.as_deref().filter(|plan| !plan.is_empty())?;
-    if before_plan != after_plan {
+    let before = fields(previous)?;
+    let after = fields(current)?;
+    if before.plan != after.plan {
         return None;
     }
-    let (before_week, after_week) = (
-        ambient_window(previous, "tokens-6-1")?,
-        ambient_window(current, "tokens-6-1")?,
-    );
-    before_week.used_pct?;
-    after_week.used_pct?;
-    let old_reset = before_week.reset_at_ms?;
-    let new_reset = after_week.reset_at_ms?;
-    let used_at_ms = new_reset.checked_sub(WEEK_MS)?;
-    if used_at_ms >= old_reset {
+    let used_at_ms = after.weekly_reset_ms.checked_sub(WEEK_MS)?;
+    if used_at_ms >= before.weekly_reset_ms {
         return None;
     }
-    let before_ms = previous.sampled_at_ms;
-    let after_ms = current.sampled_at_ms;
-    if used_at_ms < before_ms.saturating_sub(CLOCK_SLACK_MS) || used_at_ms > after_ms.saturating_add(CLOCK_SLACK_MS) {
+    if used_at_ms < previous.sampled_at_ms.saturating_sub(CLOCK_SLACK_MS)
+        || used_at_ms > current.sampled_at_ms.saturating_add(CLOCK_SLACK_MS)
+    {
         return None;
     }
-    let (before_packs, after_packs) = (
-        ambient_window(previous, "reset-packs-weekly")?,
-        ambient_window(current, "reset-packs-weekly")?,
-    );
-    let before_left = before_packs.remaining?;
-    before_packs.limit?;
-    let after_left = after_packs.remaining?;
-    after_packs.limit?;
-    if before_left < 1.0 {
+    if before.pack_left < 1.0 {
         return None;
     }
-    if after_left + 1.0 != before_left && after_left != 0.0 {
+    if after.pack_left + 1.0 != before.pack_left && after.pack_left != 0.0 {
         return None;
     }
-    let expiry = before_packs.expires_at_ms?;
-    if expiry <= after_ms {
+    let expiry = before.pack_expiry_ms?;
+    if expiry <= current.sampled_at_ms {
         return None;
     }
     Some(SeenUse {
         used_at_ms,
-        before_ms,
-        after_ms,
+        before_ms: previous.sampled_at_ms,
+        after_ms: current.sampled_at_ms,
     })
+}
+
+pub(crate) enum Step {
+    Ignore,
+    Keep,
+    Store(Option<SeenUse>),
+}
+
+pub(crate) fn step(previous: Option<&AmbientReading>, current: &AmbientReading) -> Step {
+    if !complete_reading(current) {
+        return Step::Ignore;
+    }
+    let Some(previous) = previous else {
+        return Step::Store(None);
+    };
+    if current.sampled_at_ms <= previous.sampled_at_ms {
+        return Step::Ignore;
+    }
+    let (Some(before), Some(after)) = (fields(previous), fields(current)) else {
+        return Step::Store(None);
+    };
+    if before.plan != after.plan {
+        return Step::Store(None);
+    }
+    let within_week = current.sampled_at_ms < after.weekly_reset_ms;
+    if after.weekly_reset_ms == before.weekly_reset_ms {
+        if after.pack_left < before.pack_left && before.pack_left >= 1.0 && within_week {
+            return Step::Keep;
+        }
+        return Step::Store(None);
+    }
+    if let Some(seen) = seen_use(previous, current) {
+        return Step::Store(Some(seen));
+    }
+    let possible_press = after
+        .weekly_reset_ms
+        .checked_sub(WEEK_MS)
+        .is_some_and(|press| press < before.weekly_reset_ms);
+    if possible_press && before.pack_left >= 1.0 && after.pack_left == before.pack_left && within_week {
+        return Step::Keep;
+    }
+    Step::Store(None)
 }
 
 pub(super) struct Zai;

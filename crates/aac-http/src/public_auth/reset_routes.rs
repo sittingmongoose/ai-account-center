@@ -277,9 +277,13 @@ fn zai_used(db: &Path, account: &str) -> Value {
     if !account.starts_with("zai:") {
         return json!([]);
     }
-    aac_status::reset::Store::open(db)
-        .and_then(|store| store.zai_used_inventory(account))
-        .unwrap_or_else(|_| json!([]))
+    match aac_status::reset::Store::open(db).and_then(|store| store.zai_used_inventory(account)) {
+        Ok(rows) => rows,
+        Err(error) => {
+            crate::analytics_writers::warn_zai_storage_once(db, error);
+            json!([])
+        }
+    }
 }
 
 const SAFE_REASONS: &[&str] = &[
@@ -797,75 +801,31 @@ mod tests {
         assert_eq!(safe_reason("no-fable-usage"), Some("no-fable-usage"));
     }
 
-    #[test]
-    fn used_zai_lines_are_read_without_a_live_inventory() {
-        use aac_status::reset::Store;
-        use aac_status::reset_zai::{AmbientReading, AmbientWindow};
-        let root = tempfile::tempdir().unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let db = root.path().join("claims.sqlite");
-        let mut store = Store::open(&db).unwrap();
+    #[tokio::test]
+    async fn used_zai_lines_are_read_without_a_live_inventory() {
+        use crate::analytics_writers::zai_fixture::{
+            EXPIRY, Lab, NEW_RESET_MS, OLD_RESET_MS, PRESS_S, feed, store_path,
+        };
+        let lab = Lab::new();
         let route = "zai:acct:00000001";
-        let now = 1_795_098_400_000_i64;
-        let press = now + 10_000;
-        let before = AmbientReading {
-            sampled_at_ms: now,
-            plan: Some("pro".into()),
-            windows: vec![
-                AmbientWindow {
-                    key: "tokens-6-1".into(),
-                    used_pct: Some(100.),
-                    reset_at_ms: Some(now + 5 * 86_400_000),
-                    expires_at_ms: None,
-                    remaining: None,
-                    limit: None,
-                },
-                AmbientWindow {
-                    key: "reset-packs-weekly".into(),
-                    used_pct: None,
-                    reset_at_ms: None,
-                    expires_at_ms: Some(now + 30 * 86_400_000),
-                    remaining: Some(1.),
-                    limit: Some(1.),
-                },
-            ],
-        };
-        let after = AmbientReading {
-            sampled_at_ms: now + 23_000,
-            plan: Some("pro".into()),
-            windows: vec![
-                AmbientWindow {
-                    key: "tokens-6-1".into(),
-                    used_pct: Some(0.),
-                    reset_at_ms: Some(press + 7 * 86_400_000),
-                    expires_at_ms: None,
-                    remaining: None,
-                    limit: None,
-                },
-                AmbientWindow {
-                    key: "reset-packs-weekly".into(),
-                    used_pct: None,
-                    reset_at_ms: None,
-                    expires_at_ms: None,
-                    remaining: Some(0.),
-                    limit: Some(0.),
-                },
-            ],
-        };
-        assert!(store.observe_zai_reading(route, &before).unwrap().is_none());
-        let seen = store
-            .observe_zai_reading(route, &after)
-            .unwrap()
-            .expect("seen use");
-        assert_eq!(seen.used_at_ms, press);
+        let before = lab
+            .row(
+                route,
+                PRESS_S - 37,
+                100,
+                OLD_RESET_MS,
+                json!([{"recordId": 1, "grantType": "GLOBAL", "expireTime": EXPIRY, "available": true}]),
+            )
+            .await;
+        let after = lab
+            .row(route, PRESS_S + 23, 0, NEW_RESET_MS, json!([]))
+            .await;
+        feed(&lab.ccs, &[before, after]);
+        let db = store_path(&lab.ccs);
         let used = zai_used(&db, route);
         let rows = used.as_array().unwrap();
         assert_eq!(rows.len(), 1, "{used}");
-        assert_eq!(rows[0]["lastUsedAtMs"], press);
+        assert_eq!(rows[0]["lastUsedAtMs"], PRESS_S * 1000);
         assert_eq!(rows[0]["lastUsedSource"], "seen");
         assert!(
             zai_used(&db, "claude:fixture")

@@ -67,11 +67,7 @@ fn codex_banked(key: &str) -> bool {
 }
 
 fn zai_pack(key: &str) -> Option<&str> {
-    match key {
-        "reset-packs-5h" => Some("5h"),
-        "reset-packs-weekly" => Some("weekly"),
-        _ => None,
-    }
+    aac_num::zai_windows::reset_pack_kind(key).map(aac_num::zai_windows::ResetPackKind::short)
 }
 
 /// reset-rows.mjs `resetsMode`.
@@ -921,8 +917,8 @@ mod tests {
 
         let zai = json!({
             "id":"zai:fixture","provider":"zai","windows":[
-                {"key":"reset-packs-5h","remaining":4_500_000_000_u64,"used":5_000_000_000_u64},
-                {"key":"reset-packs-weekly","remaining":9_007_199_254_740_992_u64,"used":2}
+                {"key": aac_num::zai_windows::ResetPackKind::FiveHour.key(), "remaining":4_500_000_000_u64,"used":5_000_000_000_u64},
+                {"key": aac_num::zai_windows::ResetPackKind::Weekly.key(), "remaining":9_007_199_254_740_992_u64,"used":2}
             ]
         });
         let rows = reset_rows_of(acc(&zai), &wins(&zai)).expect("Z.ai rows");
@@ -952,13 +948,10 @@ mod tests {
         assert_eq!(rows[0].refills, "Eligible Codex usage windows");
         assert_eq!(rows[0].expires_at_ms, Some(1_794_840_420_000.0));
 
-        let zai: Value = serde_json::from_str(
-            r#"{"id":"zai:a","provider":"zai","windows":[
-              {"key":"reset-packs-5h","kind":"balance","remaining":2,"used":1,"limit":3,"unit":"packs","expiresAt":"2026-11-11T15:47:00Z"},
-              {"key":"reset-packs-weekly","kind":"balance","remaining":0,"used":0,"limit":0,"unit":"packs"}
-            ]}"#,
-        )
-        .expect("zai");
+        let zai = json!({"id":"zai:a","provider":"zai","windows":[
+          {"key": aac_num::zai_windows::ResetPackKind::FiveHour.key(), "kind":"balance","remaining":2,"used":1,"limit":3,"unit":"packs","expiresAt":"2026-11-11T15:47:00Z"},
+          {"key": aac_num::zai_windows::ResetPackKind::Weekly.key(), "kind":"balance","remaining":0,"used":0,"limit":0,"unit":"packs"}
+        ]});
         let rows = reset_rows_of(acc(&zai), &wins(&zai)).expect("rows");
         let seen: Vec<(&str, &str, u64)> = rows
             .iter()
@@ -968,7 +961,20 @@ mod tests {
             seen,
             vec![("5-hour quota", "ready", 2), ("5-hour quota", "used", 1)]
         );
-        assert!(rows.iter().all(|r| r.key.starts_with("zai:a|reset-packs-")));
+        assert_eq!(
+            rows[0].key,
+            format!(
+                "zai:a|{}",
+                aac_num::zai_windows::ResetPackKind::FiveHour.key()
+            )
+        );
+        assert_eq!(
+            rows[1].key,
+            format!(
+                "zai:a|{}|used",
+                aac_num::zai_windows::ResetPackKind::FiveHour.key()
+            )
+        );
         assert!(is_reset_window(acc(&zai), &wins(&zai)[0]));
         assert!(!is_reset_window(
             acc(&json!({"id":"z","provider":"zai"})),

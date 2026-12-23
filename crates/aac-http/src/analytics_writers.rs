@@ -40,6 +40,10 @@ mod scan_print;
 mod scan_state;
 #[cfg(test)]
 mod whole_file_evidence_tests;
+#[cfg(test)]
+pub(crate) mod zai_fixture;
+#[cfg(test)]
+mod zai_seen_tests;
 
 const TICK_MS: u64 = 15_000;
 const FIRST_PASS_MS: u64 = 20_000;
@@ -282,7 +286,19 @@ fn zai_ambient_from_account(row: &Value) -> Option<aac_status::reset_zai::Ambien
     })
 }
 
-fn detect_zai_uses(accounts: &[Value], ccs_dir: &Path) {
+static ZAI_STORAGE_REPORTED: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+pub(crate) fn warn_zai_storage_once(db: &Path, error: &str) {
+    let Ok(mut reported) = ZAI_STORAGE_REPORTED.lock() else {
+        return;
+    };
+    if reported.insert(db.to_path_buf()) {
+        tracing::warn!(error, "Z.ai seen-use storage unavailable");
+    }
+}
+
+pub(crate) fn detect_zai_uses(accounts: &[Value], ccs_dir: &Path) {
     let readings: Vec<(&str, aac_status::reset_zai::AmbientReading)> = accounts
         .iter()
         .filter(|row| {
@@ -306,11 +322,18 @@ fn detect_zai_uses(accounts: &[Value], ccs_dir: &Path) {
             let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
         }
     }
-    let Ok(mut store) = aac_status::reset::Store::open(&dir.join("claims.sqlite")) else {
-        return;
+    let db = dir.join("claims.sqlite");
+    let mut store = match aac_status::reset::Store::open(&db) {
+        Ok(store) => store,
+        Err(error) => {
+            warn_zai_storage_once(&db, error);
+            return;
+        }
     };
     for (account, reading) in &readings {
-        let _ = store.observe_zai_reading(account, reading);
+        if let Err(error) = store.observe_zai_reading(account, reading) {
+            warn_zai_storage_once(&db, error);
+        }
     }
 }
 

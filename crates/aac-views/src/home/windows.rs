@@ -170,7 +170,7 @@ fn zai_pack_like(desc: &str) -> bool {
 
 /// `/^reset-packs-(?:5h|weekly)$/`.
 pub fn reset_pack_summary(key: &str) -> bool {
-    key == "reset-packs-5h" || key == "reset-packs-weekly"
+    aac_num::zai_windows::is_reset_pack(key)
 }
 
 /// visible-usage.mjs `visibleUsageWindows`.

@@ -28,6 +28,7 @@ pub mod ecma;
 pub mod intl;
 pub mod py;
 pub mod view;
+pub mod zai_windows;
 
 /// `f64::trunc` without `std`: the integer part, keeping the sign (`-0.5` gives `-0`).
 pub fn trunc(x: f64) -> f64 {
