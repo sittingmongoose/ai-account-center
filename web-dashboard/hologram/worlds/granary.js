@@ -15,10 +15,9 @@ const alloys = [
 
 function enamel() {
   const face = new THREE.BufferGeometry();
-  face.setAttribute('position', new THREE.Float32BufferAttribute([
-    -4.22,-2.28,0, 4.22,-2.28,0, 4.83,-1.72,0, 4.83,1.97,0,
-    4.56,2.25,0, -4.56,2.25,0, -4.83,1.97,0, -4.83,-1.72,0,
-  ],3));
+  const outline = [[-4.22,-2.28],[4.22,-2.28],[4.83,-1.72],[4.83,1.97],[4.56,2.25],[-4.56,2.25],[-4.83,1.97],[-4.83,-1.72]];
+  face.setAttribute('position', new THREE.Float32BufferAttribute(outline.flatMap(([x,y]) => [x,y,0]),3));
+  face.setAttribute('enamel', new THREE.Float32BufferAttribute(outline.flat(),2));
   face.setIndex([0,1,2,0,2,3,0,3,4,0,4,5,0,5,6,0,6,7]);
   return face;
 }
@@ -28,9 +27,10 @@ function nameplate(face,focused) {
     uniforms: { focused },
     transparent: true, blending: THREE.NoBlending, depthWrite: true,
     vertexShader: `
+      attribute vec2 enamel;
       varying vec2 panel;
       void main(){
-        panel=position.xy;
+        panel=enamel;
         gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
       }
     `,
