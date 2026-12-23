@@ -13,7 +13,8 @@ import { gustUmbrella } from './gust-umbrella.js';
 import { signFactory } from './silk-sign.js';
 import { glassAt, signNames } from './lettering.js';
 
-const lamp = { width:20, height:24, cap:12.3, foot:6.54, name:3.35, amount:-3.1, tassel:15, face:4.65, gap:1.9, y:18.9, edge:10 };
+const lamp = { width:20, height:24, cap:12.3, paper:9.8, foot:6.54, name:3.35, amount:-3.1, tassel:15, face:4.65, gap:1.9, y:18.9, edge:10 };
+const closest = .35;
 const { smoothstep } = THREE.MathUtils;
 
 function hanging(kit,stand,signs) {
@@ -25,15 +26,29 @@ function hanging(kit,stand,signs) {
     const left = Math.min(...xs.map((x,i) => x-sizes[i]*lamp.width/2)), right = Math.max(...xs.map((x,i) => x+sizes[i]*lamp.width/2));
     return { xs:xs.map(x => x-(left+right)/2),width:right-left };
   }
-  function within(room,sizes,base,width) {
-    const capped = most => sizes.map((size,i) => Math.max(Math.min(size,most),Math.min(size,base[i])));
-    let low = 0, high = Math.max(...sizes);
-    if (width(sizes)<=room) return sizes;
+  function largest(plan) {
+    let low = 0, high = 1;
     for (let i=0;i<9;i++) {
-      const most = (low+high)/2;
-      if (width(capped(most))<=room) low = most; else high = most;
+      const middle = (low+high)/2;
+      if (plan(middle).fits) low = middle; else high = middle;
     }
-    return capped(low);
+    return plan(low);
+  }
+  function spread({ needed,base,gaps,room,above,storeys }) {
+    const small = Math.min(...base), big = Math.max(...base), readable = needed.map(size => Math.max(size,small)), most = Math.max(...readable);
+    function plan(ease,share) {
+      const sizes = readable.map(size => Math.min(size,Math.max(small,share*most))).map((size,i) => size+ease*Math.max(0,base[i]-size));
+      const rises = sizes.map(size => Math.max(0,size-big)*lamp.tassel), spare = sizes.map((size,i) => above-rises[i]-size*lamp.cap);
+      const pairs = sizes.slice(1).map((size,i) => i%2 ? [sizes[i],size] : [size,sizes[i]]);
+      const [free,close] = [([high,low]) => (high+low)/2*lamp.height,([high,low]) => high*lamp.paper+low*lamp.cap].map(rise => Math.max(0,...pairs.map(rise)));
+      const storey = 1+close+ease*(free-close);
+      const raised = Math.max(0,Math.min(storeys,...spare.filter((_,i) => i%2).map(space => space/storey)));
+      const { xs,width } = row(sizes,gaps.map(gap => gap*(closest+ease*(1-closest))),raised);
+      return { sizes,rises,xs,storey:raised*storey,fits:width<=room && sizes.every((size,i) => size<=base[i] || spare[i]>=0) };
+    }
+    const roomy = plan(1,1);
+    if (roomy.fits) return roomy;
+    return plan(0,1).fits ? largest(ease => plan(ease,1)) : largest(share => plan(0,share));
   }
   return function arrange({ freed,boom,elevation,tilt }) {
     const u = Math.sin(tilt), v = Math.cos(tilt), base = slots.map(({ scale }) => scale.x), big = Math.max(...base);
@@ -49,18 +64,16 @@ function hanging(kit,stand,signs) {
     for (let round=0;round<3;round++) {
       const seen = places.map(({ x,size,rise }) => least(x,rise,size)), middle = at(0,0,0,0);
       if (!middle || seen.includes(null)) break;
-      const needed = seen.map(({ least,points },i) => Math.max(base[i],least/(points*signs[i].sign.userData.letters)));
+      const needed = seen.map(({ least,points },i) => least/(points*signs[i].sign.userData.letters));
       const room = (middle.left+middle.right-2*lamp.edge/middle.points)/Math.max(.001,1-closeup);
-      const highest = raised => (middle.above-raised+big*lamp.tassel)/(raised*lamp.height+lamp.tassel+lamp.cap);
-      const raised = smoothstep(row(needed,gaps,0).width/room,.9,1)*smoothstep(highest(1)/big,.9,1);
-      const sizes = within(room,needed.map((size,i) => Math.max(base[i],Math.min(size,highest(raised)))),base,sizes => row(sizes,gaps,raised).width);
-      const { xs } = row(sizes,gaps,raised), centred = closeup*(slots[chosen].position.x-xs[chosen]);
-      const storey = raised*(Math.max(...sizes.map((_,i) => half(sizes)(i,1)))*lamp.height+1);
+      const highest = (middle.above-1+big*lamp.tassel)/(lamp.height+lamp.tassel+lamp.cap);
+      const storeys = smoothstep(row(needed.map((size,i) => Math.max(size,base[i])),gaps,0).width/room,.9,1)*smoothstep(highest/big,.9,1);
+      const { sizes,rises,xs,storey } = spread({ needed,base,gaps,room,above:middle.above,storeys }), centred = closeup*(slots[chosen].position.x-xs[chosen]);
       const spare = side => Math.max(0,...seen.map((glass,i) => sizes[i]*lamp.width/2+lamp.edge/glass.points-glass[side]-(side==='left' ? 1 : -1)*(xs[i]+centred-places[i].x)));
-      const shift = (1-closeup)*(spare('left')-spare('right')), taller = sizes.map(size => Math.max(0,size-big));
+      const shift = (1-closeup)*(spare('left')-spare('right'));
       const lower = sizes.map((size,i) => Math.max(0,Math.min((size-base[i])*lamp.cap,(big-size)*lamp.foot)));
-      places = xs.map((x,i) => ({ x:x+centred+shift,size:sizes[i],rise:(i%2 ? storey : 0)+taller[i]*lamp.tassel-lower[i] }));
-      hoist = storey+Math.max(...taller)*(lamp.tassel+lamp.cap);
+      places = xs.map((x,i) => ({ x:x+centred+shift,size:sizes[i],rise:(i%2 ? storey : 0)+rises[i]-lower[i] }));
+      hoist = storey+Math.max(...rises)*(1+lamp.cap/lamp.tassel);
     }
     return { places:places.map(({ x,size,rise },i) => ({ x,grow:size/base[i],lift:rise-hoist })),hoist,largest:Math.max(...places.map(({ size }) => size)) };
   };

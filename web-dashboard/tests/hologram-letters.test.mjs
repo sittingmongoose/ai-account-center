@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as THREE from 'three';
 import { catalogue } from '../hologram/catalog.js';
-import { rowsOf, signNames, wrapped } from '../hologram/worlds/lettering.js';
+import { listing, plate } from '../hologram/listing.js';
+import { rowsOf, shareOut, signNames, wrapped } from '../hologram/worlds/lettering.js';
 import { pageOf } from '../hologram/stage.js';
 import { signFrame } from '../hologram/worlds/lagoon-signs.js';
 import { crowd, homeOf } from './fixtures/account-crowd.mjs';
@@ -27,11 +29,20 @@ const wide = { ...weekly, id: 'wide-letters', items: weekly.items.slice(0, 3).ma
 const lantern = (id, label, rows) => [{ id, label, kind: 'deck', items: rows.map(([label, text], i) => ({ id: `${id}-${i}`, label, text })) }, 0];
 const totals = lantern('info-kpis', 'Usage totals', [['Total tokens', '14.82B'], ['Estimated cost', '$12,745.95'], ['Active days', '71'], ['Longest streak', '32 days'], ['Cache savings', '$98,310.44']]);
 const sessions = lantern('info-recent', 'Recent sessions', [1, 2, 3, 4, 5].map(n => [`Codex · account-center-${n}${n}`, `Dec 2${n} · 8.41M · $11.83`]));
-const resets = lantern('info-agenda', 'Upcoming resets and expiries', [
-  ['Claude · studio.main.box · Weekly', 'Dec 24, 8:41 PM · resets in 2d 3h'], ['Claude · studio.north.lab · Weekly', 'Dec 25, 1:59 AM · resets in 2d 7h'],
-  ['Antigravity · Claude and GPT models · 5-hour', 'Dec 25, 10:14 AM · resets in 2d 15h'], ['Codex · workspace.owner · Banked reset', 'Dec 28, 6:20 PM · expires in 6d 0h'],
-  ['Cursor · north.office · On-demand', 'Jan 1, 12:00 AM · resets in 9d 5h'],
-]);
+const table = name => JSON.parse(readFileSync(new URL(`../../config/tables/${name}.json`, import.meta.url), 'utf8'));
+const services = Object.entries(table('providers').providers), antigravity = new Map(table('antigravity-columns').columns.map(({ key, label }) => [key, label]));
+const resetsOf = accounts => {
+  const groups = services.map(([provider, { label, longLabel }]) => ({ provider, label: longLabel, rows: accounts.filter(account => account.provider.toLowerCase() === label.toLowerCase()) }));
+  const lines = groups.flatMap(({ provider, rows }) => rows.flatMap(({ owner, meters }) => meters.map(({ key, label, used }) => ({
+    kind: 'line', time: '12:40 AM', provider, who: owner, what: (antigravity.get('cli-' + key) ?? label) + ' limit resets', now: [{ text: `now ${used}% used` }], tip: 'Dec 26, 12:40 AM · in 2d 19h',
+  }))));
+  return catalogue('analytics', { version: 7, usage: {}, quota: { groups }, agenda: { a: [{ kind: 'day', day: 'Sat, Dec 26', hint: 'in 3 days' }, ...lines] } }).find(({ id }) => id === 'info-agenda');
+};
+const resets = resetsOf(crowd), secondLongest = resets.items.findIndex(({ label }) => label.includes(antigravity.get('cli-3p-5h')));
+const bothWeekly = { key: '', label: antigravity.get('cli-gemini-weekly') + ' and ' + antigravity.get('gemini-weekly'), used: 37 };
+const oneEach = [...new Map([...crowd].reverse().map(account => [account.provider, account])).values()].filter(({ meters }) => meters.length);
+const longest = resetsOf(['Claude', 'Codex', 'Antigravity', 'Cursor', 'Muse Code'].map(provider => oneEach.find(account => account.provider === provider))
+  .map(account => ({ ...account, meters: account.provider === 'Antigravity' ? [bothWeekly] : account.meters.slice(-1) })));
 const pair = lantern('info-cache', 'Cache details', sessions[0].items.slice(0, 2).map(({ label, text }) => [label, text]));
 
 const covers = catalogue('analytics', { version: 7, usage: {
@@ -63,7 +74,7 @@ const hours = heatView => ({ ...exhibit('heat'), heatView, items: exhibit('heat'
 const worlds = {
   'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1], [skyline(twins[0]), 0]],
   farm: [...nearby, [twins[0], 0], [twins[0], 5]],
-  'row of lanterns': [totals, sessions, resets, pair, ...coverage, [twins[1], 0], [twins[1], 5]],
+  'row of lanterns': [totals, sessions, [resets, secondLongest], [resets, secondLongest + 5], [resets, resets.items.length - 1], [longest, 0], [longest, 2], pair, ...coverage, [twins[1], 0], [twins[1], 5]],
   volcano: [[shares, 0], [longShares, 0], [longShares, 1], [longestShares, 0], [cacheRing, 0]],
   Alps: [[trend, 0], [trend, 11], [trend, 22]],
   'lighthouse dial': [[hours('dial'), 0], [hours('dial'), 80]],
@@ -152,7 +163,7 @@ test('the date on a canyon sign of three rows keeps clear of the metal rim', t =
 });
 
 const chosenLantern = ({ parent }) => parent.scale.x === Math.max(...parent.parent.children.filter(node => node.userData.motionId).map(node => node.scale.x));
-for (const [world, charts, whole] of [['farm', nearby], ['row of lanterns', [totals, sessions, resets, pair], chosenLantern]]) {
+for (const [world, charts, whole] of [['farm', nearby], ['row of lanterns', [totals, sessions, [resets, secondLongest], [longest, 2], pair], chosenLantern]]) {
   test(`every line in the ${world} is at least 11 points high when the viewer steps closer on the half folded Duo`, t => {
     proportionalInk(t);
     const glass = phonePositions['half folded Duo'];
@@ -162,6 +173,39 @@ for (const [world, charts, whole] of [['farm', nearby], ['row of lanterns', [tot
     }
   });
 }
+
+const lanternsOf = signs => [...new Set(signs.map(({ sign }) => sign))].map(sign => {
+  const at = new THREE.Vector3().setFromMatrixPosition(sign.matrixWorld), size = new THREE.Vector3().setFromMatrixScale(sign.matrixWorld).x;
+  return { x: at.x, y: at.y, size };
+});
+test('the chosen lantern is the largest where there is room, and gives its extra size away where longer names need it', t => {
+  proportionalInk(t);
+  const sizes = (chart, position, chosen) => lanternsOf(printed(t, chart, phonePositions[position], chosen)()).map(({ size }) => size);
+  const [chart] = totals, roomy = sizes(chart, 'open Duo', 2), narrow = sizes(resets, 'closed Duo on its side', secondLongest + 2);
+  assert.ok(roomy.every((size, i) => i === 2 || size < .7 * roomy[2]), roomy.join(' '));
+  assert.ok(narrow[2] < Math.min(narrow[0], narrow[1]), narrow.join(' '));
+});
+
+for (const position of ['closed Duo', 'closed Duo on its side', 'iPhone']) {
+  test(`the lanterns with the longest names swing without touching each other on the ${position}`, t => {
+    proportionalInk(t);
+    const look = printed(t, resets, phonePositions[position], secondLongest + 2), paper = { side: 9.94, top: 12.32, bottom: 9.8 };
+    for (let clock = 46; clock < 58; clock += .8) {
+      const lanterns = lanternsOf(look({ clock }));
+      lanterns.forEach((one, i) => lanterns.slice(i + 1).forEach(other => {
+        const [high, low] = one.y > other.y ? [one, other] : [other, one];
+        assert.ok(Math.abs(one.x - other.x) > paper.side * (one.size + other.size) || high.y - low.y > paper.bottom * high.size + paper.top * low.size, `two lanterns touch at ${clock.toFixed(1)}`);
+      }));
+    }
+  });
+}
+
+test('a lantern saves rows only while its letters stay large enough', () => {
+  const split = ({ label, text }) => shareOut([[label, 3.28], [text, 5.2]].map(([words, most]) => ({ words, most, size: .84 })), 15.7, 12.7);
+  const smallest = parts => Math.min(...parts.map(({ letters }) => letters));
+  assert.ok(smallest(split(longest.items[2])) > 1.1);
+  assert.deepEqual(split({ label: 'Input cost', text: '$253.57' }).map(({ rows }) => rows), [1, 1]);
+});
 
 test('a lantern with a whole paragraph stays on the glass and leaves its neighbours readable', t => {
   proportionalInk(t);
@@ -219,6 +263,21 @@ for (const [world, chartFor] of Object.entries(signed)) {
     assert.deepEqual(named('pat@example.com', 'pat@example.org'), ['pat@example.com', ...short, 'pat@example.org']);
     assert.deepEqual(named('pat@example.com', 'pat@example.com'), ['1 · pat', ...short, '2 · pat']);
     assert.deepEqual(named('pat@example.com', 'joe@example.org'), ['pat', ...short, 'joe']);
+  });
+}
+
+for (const [accounts, chart] of Object.entries({ 'a crowd of accounts': resets, 'one address at every service': resetsOf(oneEach.map(account => ({ ...account, owner: 'pat@example.com' }))) })) {
+  test(`with ${accounts} an upcoming reset has the same name on its sign, its card and in the list, and shares it with no other account`, () => {
+    const words = (...texts) => texts.filter(Boolean).join(' · ').split(' · ').map(word => word.split('@')[0]).sort().join(' · ');
+    const listed = new Map(listing(chart).groups.flatMap(({ title, rows }) => rows.map(({ item, name }) => [item, words(title, name)])));
+    const signs = signNames(chart), holders = new Map();
+    chart.items.forEach((item, i) => {
+      const sign = signs[i].title, card = plate(chart, item), [, [service, owner]] = JSON.parse(item.id), holder = service + ' ' + owner;
+      assert.equal(holders.get(sign) ?? holder, holder, `"${sign}" names two accounts`);
+      holders.set(sign, holder);
+      assert.equal(words(card.name, card.about), words(sign));
+      assert.equal(listed.get(item), words(sign));
+    });
   });
 }
 
