@@ -2972,27 +2972,30 @@ fn a_cut_legacy_reread_of_a_long_log_finishes_under_the_agent_frame_and_message_
 #[test]
 fn a_cut_legacy_reread_of_a_print_without_a_change_stamp_checks_its_messages_and_finishes() {
     let home = tempfile::tempdir().unwrap();
-    fs::write(fixture(home.path()), distinct_rollout(6)).unwrap();
-    let delivered = drive_codex(home.path(), None, |_| None, AGENT_FRAME_BYTES, 8);
-    let mut stored = delivered.last;
-    let key = only_key(&stored);
-    stored["kinds"]["codex"]["fingerprints"][&key]
-        .as_object_mut()
-        .unwrap()
-        .remove("changeStamp");
-    stamp_older_classifier(&mut stored);
-    let cap = one_message_cap(home.path(), &stored, 1);
-    let first = codex_page(home.path(), Some(&stored), Some(4), cap);
-    println!("{}", pass_summary(1, &first));
-    settle_change_stamp();
-    let drive = drive_codex(home.path(), Some(first.clone()), |_| Some(4), cap, 12);
-    println!("passes {} cap {cap}", drive.passes + 1);
-    let mut sent = message_keys(&first);
-    sent.extend(drive.sent);
-    let unique: std::collections::HashSet<&String> = sent.iter().collect();
-    assert_eq!(unique.len(), sent.len(), "{sent:?}");
-    assert!(sent.iter().all(|key| delivered.sent.contains(key)));
-    assert_eq!(print(&drive.last)["msgThrough"], print(&drive.last)["size"]);
+    let path = fixture(home.path());
+    fs::write(&path, distinct_rollout(6)).unwrap();
+    let meta = fs::metadata(&path).unwrap();
+    let (_, stamp) = aac_usage::fsx::identity_and_change_stamp(&path, &meta).unwrap();
+    aac_usage::with_fixture_clock(|| {
+        aac_usage::set_fixture_unix_ns(stamp);
+        let delivered = drive_codex(home.path(), None, |_| None, AGENT_FRAME_BYTES, 8);
+        let mut stored = delivered.last;
+        assert!(print(&stored).get("changeStamp").is_none(), "{stored}");
+        stamp_older_classifier(&mut stored);
+        let cap = one_message_cap(home.path(), &stored, 1);
+        let first = codex_page(home.path(), Some(&stored), Some(4), cap);
+        println!("{}", pass_summary(1, &first));
+        aac_usage::advance_fixture_clock(Duration::from_millis(75));
+        let drive = drive_codex(home.path(), Some(first.clone()), |_| Some(4), cap, 12);
+        println!("passes {} cap {cap}", drive.passes + 1);
+        let mut sent = message_keys(&first);
+        sent.extend(drive.sent);
+        let unique: std::collections::HashSet<&String> = sent.iter().collect();
+        assert_eq!(unique.len(), sent.len(), "{sent:?}");
+        assert!(sent.iter().all(|key| delivered.sent.contains(key)));
+        assert_eq!(print(&drive.last)["msgThrough"], print(&drive.last)["size"]);
+        assert!(print(&drive.last).get("changeStamp").is_some(), "{}", drive.last);
+    });
 }
 
 #[test]

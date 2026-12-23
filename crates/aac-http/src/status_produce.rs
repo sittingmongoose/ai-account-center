@@ -141,9 +141,21 @@ struct MachineShareQueue {
     pending: Option<MachineShareWrite>,
 }
 
+#[cfg(test)]
+#[derive(Clone, Copy, Default)]
+struct MachineShareEvent {
+    requests: u64,
+    running: bool,
+    pending: bool,
+    passes: u64,
+    requests_at_release: u64,
+}
+
 struct MachineShareWriterGuard<'a> {
     queue: &'a Mutex<MachineShareQueue>,
     generation: u64,
+    #[cfg(test)]
+    events: &'a tokio::sync::watch::Sender<MachineShareEvent>,
 }
 
 impl Drop for MachineShareWriterGuard<'_> {
@@ -151,6 +163,11 @@ impl Drop for MachineShareWriterGuard<'_> {
         let mut queue = self.queue.lock().unwrap_or_else(|p| p.into_inner());
         if queue.running && queue.generation == self.generation {
             queue.running = false;
+            #[cfg(test)]
+            self.events.send_modify(|event| {
+                event.running = false;
+                event.pending = queue.pending.is_some();
+            });
         }
     }
 }
@@ -283,10 +300,38 @@ struct PublisherCache {
     login_attention: crate::public_auth::native_owners::LoginAttention,
 }
 
-struct CollectingGuard<'a>(&'a AtomicBool);
+struct CollectingGuard<'a> {
+    flag: &'a AtomicBool,
+    #[cfg(test)]
+    machine_share_events: Option<&'a tokio::sync::watch::Sender<MachineShareEvent>>,
+}
+
+impl<'a> CollectingGuard<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        Self {
+            flag,
+            #[cfg(test)]
+            machine_share_events: None,
+        }
+    }
+
+    #[cfg(test)]
+    fn watching(mut self, events: &'a tokio::sync::watch::Sender<MachineShareEvent>) -> Self {
+        self.machine_share_events = Some(events);
+        self
+    }
+}
+
 impl Drop for CollectingGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        self.flag.store(false, Ordering::Release);
+        #[cfg(test)]
+        if let Some(events) = self.machine_share_events {
+            events.send_modify(|event| {
+                event.passes += 1;
+                event.requests_at_release = event.requests;
+            });
+        }
     }
 }
 
@@ -469,6 +514,8 @@ pub(crate) struct Produce {
     #[cfg(test)]
     machine_collects: AtomicU64,
     #[cfg(test)]
+    machine_share_events: tokio::sync::watch::Sender<MachineShareEvent>,
+    #[cfg(test)]
     hold_side_reads: AtomicBool,
     #[cfg(test)]
     collect_test_gate: tokio::sync::Mutex<()>,
@@ -559,6 +606,8 @@ impl Produce {
             #[cfg(test)]
             machine_collects: AtomicU64::new(0),
             #[cfg(test)]
+            machine_share_events: tokio::sync::watch::channel(MachineShareEvent::default()).0,
+            #[cfg(test)]
             hold_side_reads: AtomicBool::new(false),
             #[cfg(test)]
             collect_test_gate: tokio::sync::Mutex::new(()),
@@ -633,13 +682,20 @@ impl Produce {
                 .lock()
                 .unwrap_or_else(|p| p.into_inner());
             queue.pending = Some(MachineShareWrite { readings, now });
-            if queue.running {
+            let generation = if queue.running {
                 None
             } else {
                 queue.running = true;
                 queue.generation = queue.generation.wrapping_add(1);
                 Some(queue.generation)
-            }
+            };
+            #[cfg(test)]
+            self.machine_share_events.send_modify(|event| {
+                event.requests += 1;
+                event.running = queue.running;
+                event.pending = queue.pending.is_some();
+            });
+            generation
         };
         let Some(generation) = generation else {
             return;
@@ -657,6 +713,8 @@ impl Produce {
         let _guard = MachineShareWriterGuard {
             queue: &self.machine_share_queue,
             generation,
+            #[cfg(test)]
+            events: &self.machine_share_events,
         };
         loop {
             let write = {
@@ -665,9 +723,21 @@ impl Produce {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
                 match queue.pending.take() {
-                    Some(write) => write,
+                    Some(write) => {
+                        #[cfg(test)]
+                        self.machine_share_events.send_modify(|event| {
+                            event.running = queue.running;
+                            event.pending = false;
+                        });
+                        write
+                    }
                     None => {
                         queue.running = false;
+                        #[cfg(test)]
+                        self.machine_share_events.send_modify(|event| {
+                            event.running = false;
+                            event.pending = false;
+                        });
                         break;
                     }
                 }
@@ -906,7 +976,7 @@ impl Produce {
         {
             return;
         }
-        let _guard = CollectingGuard(&self.collecting_pins);
+        let _guard = CollectingGuard::new(&self.collecting_pins);
         let rows = computers_rows();
         let local = local_machine();
         let now = now_ms();
@@ -1069,16 +1139,18 @@ impl Produce {
     }
 
     async fn collect_machines_reserved(self: &Arc<Self>) {
-        let guard = CollectingGuard(&self.collecting_machines);
+        let guard = CollectingGuard::new(&self.collecting_machines);
         #[cfg(test)]
         if self.machine_probe().is_none() && !self.ccs_dir.join("machine-probes.test").is_file() {
             return;
         }
         #[cfg(test)]
+        let guard = guard.watching(&self.machine_share_events);
+        #[cfg(test)]
         self.machine_collects.fetch_add(1, Ordering::SeqCst);
         let rows = computers_rows();
         let local = local_machine();
-        let now = now_ms();
+        let now = self.jobs_clock();
         let mut reads = Vec::new();
         for (machine, os, alias) in &rows {
             reads.push((
@@ -1133,8 +1205,8 @@ impl Produce {
                 graphics: graphics_readings(state.browsers.data.as_deref().unwrap_or_default()),
             }
         };
-        drop(guard);
         self.request_machines_share_write(readings, now_i64);
+        drop(guard);
         self.trigger_publish();
     }
 
@@ -1160,7 +1232,7 @@ impl Produce {
     }
 
     async fn collect_running(self: &Arc<Self>) {
-        let _guard = CollectingGuard(&self.collecting);
+        let _guard = CollectingGuard::new(&self.collecting);
         let rows = computers_rows();
         let local = local_machine();
         let now = now_ms();
@@ -4079,6 +4151,27 @@ mod machine_deadline_tests {
         }
     }
 
+    async fn wait_watch<T: Copy>(
+        rx: &mut tokio::sync::watch::Receiver<T>,
+        pred: impl FnMut(&T) -> bool,
+        message: &str,
+    ) -> T {
+        *tokio::time::timeout(Duration::from_secs(30), rx.wait_for(pred))
+            .await
+            .expect(message)
+            .expect("the watch channel closed before the event arrived")
+    }
+
+    async fn recv_gate(
+        rx: &mut tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<()>>,
+        message: &str,
+    ) -> tokio::sync::oneshot::Sender<()> {
+        tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .expect(message)
+            .expect(message)
+    }
+
     #[cfg(unix)]
     fn shell_quoted(path: &Path) -> String {
         let text = path.to_string_lossy();
@@ -4248,38 +4341,77 @@ mod machine_deadline_tests {
         (scratch, root, produce)
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn machine_pass_ends_inside_its_deadline_with_one_probe_hung() {
         let (_scratch, _root, produce) = produce_in_scratch();
         produce
             .machine_pass_deadline_ms
             .store(120, Ordering::SeqCst);
         produce.machine_probe_concurrency.store(3, Ordering::SeqCst);
+        produce
+            .jobs_now_override
+            .store(1_795_000_000_000, Ordering::SeqCst);
         set_probe(&produce, fast_probe());
         produce.collect_machines_running().await;
         let first_nas1 = produce.state().machines["nas1"]
             .as_of
             .expect("the first nas1 machine read time");
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        let probe: MachineProbeOverride = Arc::new(|machine, _, _, _, _| {
+        let before = 1_795_000_060_000_u64;
+        produce.jobs_now_override.store(before, Ordering::SeqCst);
+        let nas1_cancel = Arc::new(Mutex::new(None));
+        let nas1_cancelled_at = Arc::new(Mutex::new(None::<tokio::time::Instant>));
+        let probe_cancel = Arc::clone(&nas1_cancel);
+        let probe_cancelled_at = Arc::clone(&nas1_cancelled_at);
+        let probe: MachineProbeOverride = Arc::new(move |machine, _, _, _, cancel| {
+            let probe_cancel = Arc::clone(&probe_cancel);
+            let probe_cancelled_at = Arc::clone(&probe_cancelled_at);
             let future: futures_util::future::BoxFuture<'static, Result<Sample, String>> =
                 if machine == "nas1" {
-                    Box::pin(std::future::pending::<Result<Sample, String>>())
+                    *probe_cancel.lock().unwrap_or_else(|p| p.into_inner()) = Some(cancel.clone());
+                    Box::pin(async move {
+                        cancel.cancelled().await;
+                        {
+                            let mut held =
+                                probe_cancelled_at.lock().unwrap_or_else(|p| p.into_inner());
+                            *held = Some(tokio::time::Instant::now());
+                        }
+                        std::future::pending::<Result<Sample, String>>().await
+                    })
                 } else {
                     Box::pin(async { Ok::<Sample, String>(fixture_sample()) })
                 };
             future
         });
         set_probe(&produce, probe);
-        let before = now_ms();
-        let started = std::time::Instant::now();
+        let started = tokio::time::Instant::now();
         tokio::time::timeout(Duration::from_secs(2), produce.collect_machines_running())
             .await
             .expect("the machine pass did not return within its own test timeout");
         let elapsed = started.elapsed();
-        assert!(
-            elapsed < Duration::from_millis(700),
+        assert_eq!(
+            elapsed,
+            Duration::from_millis(120),
             "the machine pass took {elapsed:?} with a 120 ms deadline"
+        );
+        let cancel = nas1_cancel
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .expect("the hung nas1 probe never received a cancel handle");
+        assert!(
+            cancel.is_cancelled(),
+            "the machine pass returned without cancelling the hung probe"
+        );
+        assert_eq!(
+            cancel.deadline(),
+            Some(started + Duration::from_millis(120)),
+            "the hung probe did not receive the 120 ms hard deadline"
+        );
+        let cancelled_at = *nas1_cancelled_at.lock().unwrap_or_else(|p| p.into_inner());
+        assert_eq!(
+            cancelled_at,
+            Some(started + Duration::from_millis(96)),
+            "the hung probe was not cancelled at the 96 ms active deadline"
         );
         let state = produce.state();
         let nas1 = &state.machines["nas1"];
@@ -4292,8 +4424,9 @@ mod machine_deadline_tests {
         );
         let mac = &state.machines["mac"];
         assert!(mac.error.is_none(), "a fresh machine has an error: {mac:?}");
-        assert!(
-            mac.as_of.is_some_and(|at| at >= clamp_i64(before)),
+        assert_eq!(
+            mac.as_of,
+            Some(clamp_i64(before)),
             "a fresh machine kept its old read time: {mac:?}"
         );
         assert_ne!(mac.as_of, nas1.as_of);
@@ -4410,7 +4543,7 @@ mod machine_deadline_tests {
         assert!(row("nas1").get("gpus").is_some_and(Json::is_null));
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test(start_paused = true)]
     async fn slow_machine_probes_respect_the_bound_and_passes_do_not_overlap() {
         let (_scratch, _root, produce) = produce_in_scratch();
         produce
@@ -4420,6 +4553,8 @@ mod machine_deadline_tests {
         let starts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let most_active = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (entered_tx, mut entered_rx) =
+            tokio::sync::mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
         let probe_starts = Arc::clone(&starts);
         let probe_active = Arc::clone(&active);
         let probe_most = Arc::clone(&most_active);
@@ -4427,18 +4562,48 @@ mod machine_deadline_tests {
             let starts = Arc::clone(&probe_starts);
             let active = Arc::clone(&probe_active);
             let most_active = Arc::clone(&probe_most);
+            let entered = entered_tx.clone();
             Box::pin(async move {
                 starts.fetch_add(1, Ordering::SeqCst);
                 let now = active.fetch_add(1, Ordering::SeqCst) + 1;
                 most_active.fetch_max(now, Ordering::SeqCst);
-                tokio::time::sleep(Duration::from_millis(35)).await;
+                let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+                let _ = entered.send(release_tx);
+                let _ = release_rx.await;
                 active.fetch_sub(1, Ordering::SeqCst);
                 Ok::<Sample, String>(fixture_sample())
             })
         });
         set_probe(&produce, probe);
-        produce.collect_machines_running().await;
         let machine_count = aac_status::computers::machine_ids().len();
+        let bounded = {
+            let produce = Arc::clone(&produce);
+            tokio::spawn(async move { produce.collect_machines_running().await })
+        };
+        let gate_one = recv_gate(&mut entered_rx, "the first machine probe never entered").await;
+        let gate_two =
+            recv_gate(&mut entered_rx, "the machine probes did not overlap at all").await;
+        tokio::task::yield_now().await;
+        assert_eq!(
+            active.load(Ordering::SeqCst),
+            2,
+            "machine probes exceeded the bound: {}",
+            active.load(Ordering::SeqCst)
+        );
+        assert!(
+            entered_rx.try_recv().is_err(),
+            "machine probes exceeded the bound"
+        );
+        let _ = gate_one.send(());
+        let _ = gate_two.send(());
+        for _ in 2..machine_count {
+            let gate = recv_gate(&mut entered_rx, "a remaining machine probe never entered").await;
+            let _ = gate.send(());
+        }
+        tokio::time::timeout(Duration::from_secs(2), bounded)
+            .await
+            .expect("the bounded machine pass did not finish")
+            .expect("the bounded machine pass task panicked");
         assert_eq!(starts.load(Ordering::SeqCst), machine_count);
         assert!(
             most_active.load(Ordering::SeqCst) <= 2,
@@ -4454,20 +4619,33 @@ mod machine_deadline_tests {
             let produce = Arc::clone(&produce);
             tokio::spawn(async move { produce.collect_machines_running().await })
         };
-        wait_for_message(
-            || starts.load(Ordering::SeqCst) > 0,
+        let gate = recv_gate(
+            &mut entered_rx,
             "the first machine pass never started a probe",
         )
         .await;
         produce.collect_machines_running().await;
+        assert!(
+            active.load(Ordering::SeqCst) >= 1,
+            "the first machine pass exited its probes before the overlap check finished"
+        );
         assert_eq!(
             produce.machine_collects.load(Ordering::SeqCst),
             2,
             "a second machine pass entered while the first was running"
         );
-        tokio::time::timeout(Duration::from_secs(30), first)
+        let _ = gate.send(());
+        for _ in 1..machine_count {
+            let next = recv_gate(
+                &mut entered_rx,
+                "a probe in the first machine pass never entered",
+            )
+            .await;
+            let _ = next.send(());
+        }
+        tokio::time::timeout(Duration::from_secs(2), first)
             .await
-            .expect("the first machine pass did not finish within 30 seconds")
+            .expect("the first machine pass did not finish")
             .expect("the first machine pass task panicked");
         assert_eq!(starts.load(Ordering::SeqCst), machine_count);
         assert_eq!(produce.machine_collects.load(Ordering::SeqCst), 2);
@@ -4556,26 +4734,29 @@ mod machine_deadline_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_stuck_machine_share_write_does_not_stop_sampling_or_pile_up() {
         let (_scratch, root, produce) = produce_in_scratch();
-        configure_share(&produce, &root);
+        let share = configure_share(&produce, &root);
         set_probe(&produce, fast_probe());
         produce.skip_background_pins.store(true, Ordering::Release);
         produce.jobs_tick_ms.store(20, Ordering::SeqCst);
         let write_starts = Arc::new(AtomicU64::new(0));
-        let writer_entered = Arc::new(AtomicBool::new(false));
-        let block_next = Arc::new(AtomicBool::new(true));
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let entered_tx = Arc::new(Mutex::new(Some(entered_tx)));
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let release_writer = SendUnitOnDrop(Some(release_tx));
         let release_rx = Arc::new(Mutex::new(release_rx));
         let hook_starts = Arc::clone(&write_starts);
-        let hook_entered = Arc::clone(&writer_entered);
-        let hook_block = Arc::clone(&block_next);
+        let hook_entered = Arc::clone(&entered_tx);
         let hook_release = Arc::clone(&release_rx);
         set_share_write_hook(
             &produce,
             Arc::new(move || {
                 hook_starts.fetch_add(1, Ordering::SeqCst);
-                if hook_block.swap(false, Ordering::SeqCst) {
-                    hook_entered.store(true, Ordering::Release);
+                if let Some(entered) = hook_entered
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .take()
+                {
+                    let _ = entered.send(());
                     let released = hook_release
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
@@ -4587,25 +4768,45 @@ mod machine_deadline_tests {
                 }
             }),
         );
+        let mut share_events = produce.machine_share_events.subscribe();
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
-        wait_for_message(
-            || writer_entered.load(Ordering::Acquire),
-            "the first machine share writer never entered its test hold",
-        )
-        .await;
-        wait_for_message(
-            || !produce.collecting_machines.load(Ordering::Acquire),
+        tokio::time::timeout(Duration::from_secs(30), entered_rx)
+            .await
+            .expect("the first machine share writer never entered its test hold")
+            .expect("the first machine share writer dropped its entry signal");
+        let first_release = wait_watch(
+            &mut share_events,
+            |event| event.passes >= 1,
             "the machine pass guard stayed held behind the stuck share writer",
         )
         .await;
+        assert_eq!(
+            first_release.requests_at_release, 1,
+            "the first machine pass released its guard before queueing its share write"
+        );
+        assert!(
+            !produce.collecting_machines.load(Ordering::Acquire),
+            "the machine pass guard stayed held behind the stuck share writer"
+        );
         let first_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
         produce
             .jobs_now_override
             .store(first_stamp + COLLECT_EVERY_MS, Ordering::SeqCst);
-        wait_for_message(
-            || produce.machine_collects.load(Ordering::SeqCst) >= 2,
+        let second_release = wait_watch(
+            &mut share_events,
+            |event| event.passes >= 2,
             "the stuck share writer stopped the second machine sample",
+        )
+        .await;
+        assert_eq!(
+            second_release.requests_at_release, 2,
+            "the second machine pass released its guard before queueing its share write"
+        );
+        wait_watch(
+            &mut share_events,
+            |event| event.requests >= 2,
+            "the second machine pass did not queue a share write",
         )
         .await;
         wait_for_message(
@@ -4615,11 +4816,11 @@ mod machine_deadline_tests {
         .await;
         let second_queued = queued_share_write_time(&produce);
         let second_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
-        produce
-            .jobs_now_override
-            .store(second_stamp + COLLECT_EVERY_MS, Ordering::SeqCst);
-        wait_for_message(
-            || produce.machine_collects.load(Ordering::SeqCst) >= 3,
+        let third_now = second_stamp + COLLECT_EVERY_MS;
+        produce.jobs_now_override.store(third_now, Ordering::SeqCst);
+        let third_release = wait_watch(
+            &mut share_events,
+            |event| event.passes >= 3,
             "the stuck share writer stopped the third machine sample",
         )
         .await;
@@ -4629,21 +4830,60 @@ mod machine_deadline_tests {
         )
         .await;
         assert_eq!(
+            third_release.requests_at_release, 3,
+            "the third machine pass released its guard before queueing its share write"
+        );
+        let queued = wait_watch(
+            &mut share_events,
+            |event| event.requests >= 3,
+            "the third machine pass did not queue a share write",
+        )
+        .await;
+        assert!(
+            !produce.collecting_machines.load(Ordering::Acquire),
+            "the third machine pass kept its guard behind the stuck share writer"
+        );
+        assert_eq!(queued.requests, 3);
+        assert!(queued.running);
+        assert!(queued.pending);
+        assert_eq!(
             write_starts.load(Ordering::SeqCst),
             1,
             "blocked machine share writes piled up behind the writer"
         );
         drop(release_writer);
-        wait_for_message(
-            || write_starts.load(Ordering::SeqCst) == 2,
-            "the newest queued machine share write did not run after the writer released",
+        wait_watch(
+            &mut share_events,
+            |event| !event.running && !event.pending,
+            "the machine share writer did not drain after release",
         )
         .await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(
             write_starts.load(Ordering::SeqCst),
             2,
             "superseded machine share writes were not coalesced"
+        );
+        let text = std::fs::read_to_string(share.join(MACHINES_JSON))
+            .expect("read machines.json after the share writer drained");
+        let doc: Json = serde_json::from_str(&text)
+            .expect("parse machines.json after the share writer drained");
+        let expected_stamp = iso_at(clamp_i64(third_now));
+        assert_eq!(
+            doc["generatedAt"].as_str(),
+            Some(expected_stamp.as_str()),
+            "the drained share write did not publish the newest machine pass: {text}"
+        );
+        let rows = doc["machines"]
+            .as_array()
+            .expect("machines.json machine rows");
+        assert!(
+            !rows.is_empty(),
+            "machines.json has no machine rows: {text}"
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row["readAt"].as_str() == Some(expected_stamp.as_str())),
+            "the drained share write published a superseded machine sample: {text}"
         );
         stop.store(true, Ordering::Release);
         tokio::time::timeout(Duration::from_secs(30), jobs)
@@ -4663,7 +4903,7 @@ mod machine_deadline_tests {
         produce
             .last_machines_collect
             .store(start, Ordering::Relaxed);
-        let losing_reservation = CollectingGuard(&produce.collecting_machines);
+        let losing_reservation = CollectingGuard::new(&produce.collecting_machines);
         produce.collecting_machines.store(true, Ordering::Release);
         produce.collect_machines().await;
         assert_eq!(
@@ -5499,11 +5739,11 @@ mod pins_tests {
             .as_str()
             .expect("the first machines.json had no generatedAt")
             .to_owned();
-        let window_start = iso_at(i64::try_from(now_ms()).unwrap());
         let first_stamp = produce.last_machines_collect.load(Ordering::Relaxed);
+        let second_now = first_stamp + COLLECT_EVERY_MS;
         produce
             .jobs_now_override
-            .store(first_stamp + COLLECT_EVERY_MS, Ordering::SeqCst);
+            .store(second_now, Ordering::SeqCst);
         while write_count.load(Ordering::SeqCst) < 2 {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -5516,7 +5756,6 @@ mod pins_tests {
             2,
             "the real jobs scheduler did not publish exactly the two due machine passes"
         );
-        let window_end = iso_at(i64::try_from(now_ms()).unwrap());
         let second: serde_json::Value = serde_json::from_slice(
             &std::fs::read(share.join("machines.json"))
                 .expect("the second machines.json was not readable"),
@@ -5529,9 +5768,10 @@ mod pins_tests {
             second_generated, first_generated,
             "the second machines.json kept the first publication's generatedAt"
         );
-        assert!(
-            second_generated >= window_start.as_str() && second_generated <= window_end.as_str(),
-            "the second machines.json generatedAt {second_generated} is outside the second pass window {window_start}..{window_end}"
+        assert_eq!(
+            second_generated,
+            iso_at(clamp_i64(second_now)),
+            "the second machines.json was not generated at the second pass time"
         );
         stop.store(true, Ordering::Release);
         tokio::time::timeout(Duration::from_secs(5), jobs)
