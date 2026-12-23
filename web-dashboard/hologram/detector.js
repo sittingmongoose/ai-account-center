@@ -33,7 +33,48 @@ function guardFences(gpu) {
 	};
 }
 
-export async function createDetector(signal, onError) {
+function compileOnly(on) {
+	tf.env().set('ENGINE_COMPILE_ONLY', on);
+	tf.env().set('WEBGL_CPU_FORWARD', on);
+}
+
+async function buildPrograms(mesh, gpu, signal, onProgress, { videoWidth, videoHeight }) {
+	const { gl, pollFence, parallelCompilationExtension: parallel } = gpu;
+	const backend = tf.backend();
+	let built = 0;
+	async function finishPrograms() {
+		const programs = Object.values(backend.binaryCache);
+		while (built < programs.length && !signal.aborted) {
+			if (parallel && !gl.getProgramParameter(programs[built].webGLProgram, parallel.COMPLETION_STATUS_KHR)) {
+				await tf.nextFrame();
+			} else {
+				built++;
+				onProgress();
+			}
+		}
+	}
+	gpu.pollFence = async fence => {
+		await finishPrograms();
+		return pollFence(fence);
+	};
+	tf.engine().startScope();
+	compileOnly(true);
+	try {
+		const picture = tf.zeros([videoHeight, videoWidth, 3]);
+		await mesh.detector.detectFaces(picture, false);
+		signal.throwIfAborted();
+		await mesh.faceLandmark({ xCenter: 0.5, yCenter: 0.5, width: 1, height: 1, rotation: 0 }, picture);
+		signal.throwIfAborted();
+	} finally {
+		compileOnly(false);
+		tf.engine().endScope();
+		gpu.pollFence = pollFence;
+	}
+	await backend.checkCompileCompletionAsync();
+	backend.getUniformLocations();
+}
+
+export async function createDetector(signal, onError, onProgress, camera) {
 	const previous = available;
 	let release;
 	available = new Promise(resolve => { release = resolve; });
@@ -83,6 +124,7 @@ export async function createDetector(signal, onError) {
 			runtime: 'tfjs', maxFaces: 1, refineLandmarks: false, detectorModelUrl, landmarkModelUrl,
 		});
 		signal.throwIfAborted();
+		await buildPrograms(mesh, gpu, signal, onProgress, camera);
 		if (gl.isContextLost()) throw contextError();
 		return {
 			estimateFaces: video => mesh.estimateFaces(video, { flipHorizontal: false, staticImageMode: false }),

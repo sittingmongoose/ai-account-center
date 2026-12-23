@@ -272,7 +272,7 @@ export function createTracker({ onPose, onStatus, onError, distanceMm = () => 38
 		const module = await window.aacLoadDetector();
 		if (signal.aborted) return;
 		watchStream();
-		detector = await module.createDetector(signal, fail);
+		detector = await module.createDetector(signal, fail, watchStream, video);
 		if (signal.aborted) {
 			releaseDetector();
 			return;

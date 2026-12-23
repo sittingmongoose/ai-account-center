@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as tf from '@tensorflow/tfjs-core';
+import { MathBackendWebGL, setWebGLContext } from '@tensorflow/tfjs-backend-webgl';
 import { createDetector } from '../hologram/detector.js';
 import { createTracker } from '../hologram/tracker.js';
 import { createMotion } from '../hologram/pose.js';
@@ -45,54 +46,141 @@ function localModels(t) {
 	};
 }
 
+const camera = { videoWidth: 640, videoHeight: 480 };
+
+function graphicsDevice(t, pollsPerProgram = 0) {
+	const detectors = [];
+	const device = {
+		textures: new Set(), programs: new Map(), lost: false, linked: 0, blocked: 0,
+		async start(...options) {
+			detectors.push(await createDetector(...options, camera));
+			return detectors.at(-1);
+		},
+	};
+	const make = kind => () => {
+		const item = {};
+		device[kind].add(item);
+		return item;
+	};
+	const finished = program => device.lost || !(device.programs.get(program) > 0);
+	const calls = {
+		TEXTURE0: 0,
+		canvas: new EventTarget(),
+		isContextLost: () => device.lost,
+		getError: () => 'NO_ERROR',
+		checkFramebufferStatus: () => 'FRAMEBUFFER_COMPLETE',
+		getExtension: () => ({ COMPLETION_STATUS_KHR: 'COMPLETION_STATUS_KHR' }),
+		getParameter: name => name === 'MAX_TEXTURE_IMAGE_UNITS' ? 16 : 16384,
+		getShaderParameter: () => true,
+		getAttribLocation: () => 0,
+		clientWaitSync: () => 'CONDITION_SATISFIED',
+		createTexture: make('textures'),
+		deleteTexture: texture => device.textures.delete(texture),
+		linkProgram(program) {
+			device.linked++;
+			device.programs.set(program, pollsPerProgram);
+		},
+		deleteProgram: program => device.programs.delete(program),
+		getProgramParameter(program, name) {
+			if (name === 'COMPLETION_STATUS_KHR') {
+				if (finished(program)) return true;
+				device.programs.set(program, device.programs.get(program) - 1);
+				return false;
+			}
+			if (!finished(program)) device.blocked++;
+			return true;
+		},
+	};
+	const gl = new Proxy(calls, {
+		get: (_, name) => calls[name] ?? (/^[A-Z0-9_]+$/.test(name) ? name : () => ({})),
+	});
+	setWebGLContext(2, gl);
+	tf.registerBackend('webgl', () => new MathBackendWebGL(), 2);
+	t.after(() => {
+		detectors.forEach(detector => detector.dispose());
+		tf.removeBackend('webgl');
+	});
+	replace(t, 'window', { location: { origin: 'null' }, aacHologramModel: localModels(t) });
+	return Object.assign(device, { gl });
+}
+
+function assertReleased(device) {
+	assert.equal(tf.engine().state.numTensors, 0);
+	assert.equal(device.textures.size, 0);
+	assert.equal(device.programs.size, 0);
+}
+
 test('TFJS loads both pinned graphs from offline blobs, handles context loss and releases every tensor', async t => {
 	const controller = new AbortController();
 	await assert.rejects(createDetector(controller.signal, assert.fail), /WebGL/);
-	const buffers = new Set();
+	const device = graphicsDevice(t);
 	const errors = [];
-	let lost = false;
-	const gl = { canvas: new EventTarget(), isContextLost: () => lost };
-	const gpu = { gl, pollFence: async fence => assert.ok(fence.isFencePassed()) };
-	class TestDevice extends tf.KernelBackend {
-		getGPGPUContext() { return gpu; }
-		write() {
-			const buffer = {};
-			buffers.add(buffer);
-			return buffer;
-		}
-		disposeData(buffer) { return buffers.delete(buffer); }
-		dispose() { assert.equal(buffers.size, 0); }
-	}
-	tf.registerBackend('webgl', () => new TestDevice());
-	t.after(() => tf.removeBackend('webgl'));
-	replace(t, 'window', { location: { origin: 'null' }, aacHologramModel: localModels(t) });
 	for (let cycle = 0; cycle < 2; cycle++) {
-		lost = false;
-		const detector = await createDetector(controller.signal, e => errors.push(e));
+		device.lost = false;
+		const detector = await device.start(controller.signal, e => errors.push(e), () => {});
 		assert.equal(tf.getBackend(), 'webgl');
 		assert.equal(tf.env().get('WEBGL_CPU_FORWARD'), false);
-		assert.equal(buffers.size, 216);
+		assert.equal(tf.engine().state.numTensors, 216);
 		detector.reset();
-		lost = true;
-		gl.canvas.dispatchEvent(new Event('webglcontextlost'));
-		await assert.rejects(gpu.pollFence({ isFencePassed: () => false }), /graphics context/);
+		const { pollFence } = tf.backend().getGPGPUContext();
+		device.lost = true;
+		device.gl.canvas.dispatchEvent(new Event('webglcontextlost'));
+		await assert.rejects(pollFence({ isFencePassed: () => false }), /graphics context/);
 		detector.dispose();
-		assert.equal(buffers.size, 0);
-		gl.canvas.dispatchEvent(new Event('webglcontextlost'));
+		assertReleased(device);
+		device.gl.canvas.dispatchEvent(new Event('webglcontextlost'));
 		assert.equal(errors.length, cycle + 1);
 		assert.match(errors.at(-1).message, /graphics context/);
 	}
-	lost = false;
+	device.lost = false;
 	const load = window.aacHologramModel;
 	window.aacHologramModel = async name => {
 		const url = await load(name);
 		if (name === 'detector') URL.revokeObjectURL(url);
 		return url;
 	};
-	await assert.rejects(createDetector(controller.signal, assert.fail));
-	assert.equal(buffers.size, 0);
+	await assert.rejects(device.start(controller.signal, assert.fail, assert.fail));
+	assertReleased(device);
 	window.aacHologramModel = async () => 'https://example.invalid/model.json';
-	await assert.rejects(createDetector(controller.signal, assert.fail), /local face model/);
+	await assert.rejects(device.start(controller.signal, assert.fail, assert.fail), /local face model/);
+});
+
+test('both models are built while the detector loads without holding up the page, and the first picture finds them ready', async t => {
+	const device = graphicsDevice(t, 3);
+	let finished = 0;
+	const detector = await device.start(new AbortController().signal, assert.fail, () => finished++);
+	assert.equal(device.blocked, 0);
+	const { videoWidth: width, videoHeight: height } = camera;
+	const shapesWithoutDevice = tf.env().get('WEBGL_CPU_FORWARD');
+	tf.env().set('WEBGL_CPU_FORWARD', true);
+	t.after(() => tf.env().set('WEBGL_CPU_FORWARD', shapesWithoutDevice));
+	await detector.estimateFaces({ width, height, data: new Uint8Array(width * height * 4) });
+	assert.ok(device.blocked < 10, `The first picture held up the page for ${device.blocked} programs.`);
+	assert.ok(device.linked > 200);
+	assert.equal(finished, device.linked - device.blocked);
+});
+
+test('stopping while programs are built ends at the next one, releases everything and frees the way for the next start', async t => {
+	const device = graphicsDevice(t, 3);
+	const controller = new AbortController();
+	let finished = 0;
+	await assert.rejects(device.start(controller.signal, assert.fail, () => {
+		if (++finished === 10) controller.abort();
+	}), { name: 'AbortError' });
+	assert.equal(finished, 10);
+	assertReleased(device);
+	const next = await device.start(new AbortController().signal, assert.fail, () => {});
+	next.dispose();
+	assertReleased(device);
+});
+
+test('a graphics context lost while programs are built is reported and releases everything', async t => {
+	const device = graphicsDevice(t, 3);
+	let finished = 0;
+	await assert.rejects(device.start(new AbortController().signal, assert.fail, () => {
+		if (++finished === 10) device.lost = true;
+	}), /graphics context/);
+	assertReleased(device);
 });
 
 function face({ x = 0, y = 0, z = 0, yaw = 0, roll = 0, distance = 380 } = {}) {
@@ -360,9 +448,39 @@ test('a slow first download of the detector is waited for, and the camera is wat
 	assert.equal(r.stops, 1);
 });
 
+test('a detector that gets ready slowly is waited for while it advances, and the camera is watched after it', async t => {
+	const r = rig(t);
+	const ready = Promise.withResolvers();
+	let advance;
+	r.module.createDetector = (signal, onError, onProgress) => {
+		advance = onProgress;
+		return ready.promise;
+	};
+	const starting = r.tracker.start();
+	await new Promise(setImmediate);
+	for (let step = 0; step < 10; step++) {
+		r.advance(11999);
+		advance?.();
+	}
+	assert.deepEqual(r.errors, []);
+	assert.equal(r.statuses.at(-1), 'Loading local face tracking');
+	ready.resolve(r.detector);
+	await starting;
+	assert.ok((await r.settle()).valid);
+	r.advance(12000);
+	assert.match(r.errors[0].message, /stalled/);
+	assert.equal(r.stops, 1);
+});
+
 for (const [step, hang] of [
 	['a camera that never starts to play', r => { r.video.play = () => new Promise(() => {}); }],
 	['a detector that never gets ready', r => { r.module.createDetector = () => new Promise(() => {}); }],
+	['a detector that stops half way', r => {
+		r.module.createDetector = (signal, onError, onProgress) => {
+			onProgress?.();
+			return new Promise(() => {});
+		};
+	}],
 ]) {
 	test(step + ' ends after 12 seconds and releases the camera', async t => {
 		const r = rig(t);
