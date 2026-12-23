@@ -3,6 +3,7 @@ use crate::{
     build::{Result, read_json, sha},
     ui,
 };
+use aac_sw::policy::is_scene_file;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -171,6 +172,13 @@ fn verify_hologram(
         )?;
     }
     verify_recordings(dir, page, originals, &mut modules)?;
+    require(
+        originals
+            .iter()
+            .filter(|path| is_scene_file(&format!("/{path}")))
+            .eq(modules.keys()),
+        "A packaged module is neither installed nor one of the hologram's.",
+    )?;
     Ok(modules)
 }
 

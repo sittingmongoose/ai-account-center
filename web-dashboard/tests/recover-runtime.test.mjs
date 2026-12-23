@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const page = readFileSync(new URL('../leptos/index.html', import.meta.url), 'utf8');
-const begin = page.indexOf('const recoverRuntime = async () => {');
-const end = page.indexOf('\n      };', begin) + '\n      };'.length;
-assert.ok(begin > 0 && end > begin, 'index.html defines recoverRuntime');
-const source = page.slice(begin, end);
+const defined = (name) => {
+  const begin = page.indexOf(`const ${name} = async `);
+  const end = page.indexOf('\n      };', begin) + '\n      };'.length;
+  assert.ok(begin > 0 && end > begin, `index.html defines ${name}`);
+  return page.slice(begin, end);
+};
+const source = defined('sceneFile') + defined('recoverRuntime');
 
 const ORIGIN = 'http://127.0.0.1:4000';
 const LEGACY_GLUE = 'export default async function init() {}\nexport function hostLabelsJson() { return "[]"; }\n';
@@ -36,38 +40,40 @@ function generation(id, { glue = LEGACY_GLUE, modules = [], hologram = [] } = {}
   };
 }
 
-async function recover(generations) {
+async function recover(generations, { stored = new Map(), server = async () => ({ ok: false }) } = {}) {
   const started = [];
-  let installed = null;
+  let installed = null, load = null;
   const caches = {
     keys: async () => generations.map((g) => `aac-shell-${g.id}`),
     open: async (name) => generations.find((g) => `aac-shell-${g.id}` === name),
+    match: async (address) => stored.get(new URL(address).pathname),
   };
   const cachedModules = (cache) => {
-    const load = async (address) => {
-      if (!(await cache.match(address))?.ok) throw new Error('A retained dependency is missing: ' + address);
-      return { default: async ({ module_or_path }) => { started.push(module_or_path); } };
+    const prepare = async (address) => {
+      const response = await cache.match(ORIGIN + address);
+      if (!response?.ok) throw new Error('A retained dependency is missing: ' + address);
+      return response.text();
     };
-    load.prepare = async (address) => {
-      if (!(await cache.match(address))?.ok) throw new Error('A retained dependency is missing: ' + address);
-      return 'blob:' + address;
-    };
+    const load = async (address) => ({
+      source: await prepare(address), default: async ({ module_or_path }) => { started.push(module_or_path); },
+    });
+    load.prepare = prepare;
     return load;
   };
   const make = new Function(
     'window', 'caches', 'location', 'WebAssembly', 'cachedModules', 'retainedStyle', 'installControllers',
-    'startPage', 'history', 'document', 'settle', 'console',
+    'startPage', 'history', 'document', 'settle', 'console', 'fetch',
     `let glue = null;\n${source}\nreturn recoverRuntime;`,
   );
   const recoverRuntime = make(
     { caches }, caches, { origin: ORIGIN, search: '', hash: '' },
     { compile: async (bytes) => 'wasm:' + new TextDecoder().decode(bytes) },
-    cachedModules, async () => {}, async (_modules, retained) => { installed = [...(retained ?? [])].sort(); },
+    cachedModules, async () => {}, async (modules, retained) => { load = modules; installed = [...(retained ?? [])].sort(); },
     'analytics', { state: null, replaceState() {} }, { querySelector: () => null, getElementById: () => null },
-    { resolve() {} }, { warn() {} },
+    { resolve() {} }, { warn() {} }, (address) => server(new URL(address).pathname),
   );
   const ok = await recoverRuntime();
-  return { ok, started, installed };
+  return { ok, started, installed, load };
 }
 
 test('an older runtime missing frame-analytics.mjs is passed over for the next complete generation', async () => {
@@ -107,29 +113,41 @@ test('a runtime from J-02a on ignores page modules its copy still holds', async 
   assert.deepEqual(result.installed, []);
 });
 
-test('a saved hologram uses the modules named by its own page and skips incomplete generations', async () => {
-  const hologram = ['/pkg/010101010101/hologram.mjs', '/pkg/020202020202/detector.mjs'];
-  const saved = { glue: SELF_CONTAINED_GLUE, hologram };
-  const result = await recover([
-    generation('aaaaaaaaaaaa', { ...saved, modules: [hologram[0]] }),
-    generation('bbbbbbbbbbbb', { ...saved, modules: [hologram[1]] }),
-    generation('cccccccccccc', { ...saved, modules: [...hologram, '/pkg/030303030303/detector.mjs'] }),
-  ]);
+const sceneNames = ['hologram', 'detector', 'landscapes', 'scenery', 'acoustics'];
+const code = (name) => `export const scene = '${name}';`;
+const hologram = sceneNames.map((name) => `/pkg/${createHash('sha256').update(code(name)).digest('hex').slice(0, 12)}/${name}.mjs`);
+
+test('a saved app starts without its scene files and opens each from the server, else from an intact saved copy', async () => {
+  const saved = generation('cccccccccccc', { glue: SELF_CONTAINED_GLUE, hologram });
+  const [controller, detector, landscapes, scenery, acoustics] = hologram;
+  const asked = [];
+  const result = await recover([saved], {
+    stored: new Map([
+      [controller, new Response('an older copy')], [landscapes, new Response(code('landscapes'))], [scenery, new Response('damaged')],
+    ]),
+    server: async (path) => {
+      asked.push(path);
+      if (path === landscapes) throw new TypeError('offline');
+      const name = { [controller]: 'hologram', [detector]: 'detector' }[path];
+      return name ? new Response(code(name)) : new Response('Not found', { status: 404 });
+    },
+  });
   assert.deepEqual(result.started, ['wasm:cccccccccccc']);
-  assert.deepEqual(result.installed, hologram);
+  assert.deepEqual(result.installed, [...hologram].sort());
+  assert.deepEqual(asked, [], 'a start needs no scene file');
+  assert.equal((await result.load(controller)).source, code('hologram'));
+  assert.equal((await result.load(detector)).source, code('detector'));
+  assert.equal((await result.load(landscapes)).source, code('landscapes'));
+  await assert.rejects(result.load(scenery), /A retained dependency is missing/);
+  await assert.rejects(result.load(acoustics), /A retained dependency is missing/);
+  assert.deepEqual(asked, hologram);
 });
 
-test('a saved split presentation never mixes an incomplete score or gallery with another shell', async () => {
-  const hologram=['hologram','detector','landscapes','scenery','acoustics'].map((name,i)=>'/pkg/'+String(i+1).repeat(12)+'/'+name+'.mjs');
-  const saved={glue:SELF_CONTAINED_GLUE,hologram};
-  for(const path of hologram) {
-    const result=await recover([
-      generation('aaaaaaaaaaaa',{...saved,modules:hologram.filter(p=>p!==path)}),
-      generation('bbbbbbbbbbbb',{...saved,modules:hologram}),
-    ]);
-    assert.deepEqual(result.started,['wasm:bbbbbbbbbbbb']);
-    assert.deepEqual(result.installed,hologram);
-  }
+test('a saved page that names only some of its scene modules is passed over', async () => {
+  const saved = { glue: SELF_CONTAINED_GLUE };
+  const partial = generation('aaaaaaaaaaaa', { ...saved, hologram: hologram.slice(0, 4) });
+  const result = await recover([partial, generation('bbbbbbbbbbbb', { ...saved, hologram })]);
+  assert.deepEqual(result.started, ['wasm:bbbbbbbbbbbb']);
 });
 
 test('fresh and saved hologram loaders defer both imports and share the local detector for model requests', async () => {

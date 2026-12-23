@@ -8,9 +8,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::{
-    Cache, CacheQueryOptions, CacheStorage, ExtendableEvent, ExtendableMessageEvent, FetchEvent,
-    Request, RequestCache, RequestInit, RequestMode, Response, ResponseInit, ResponseType,
-    ServiceWorkerGlobalScope, Url,
+    AbortController, AbortSignal, Cache, CacheQueryOptions, CacheStorage, ClientQueryOptions,
+    ClientType, ExtendableEvent, ExtendableMessageEvent, FetchEvent, Request, RequestCache,
+    RequestInit, RequestMode, Response, ResponseInit, ResponseType, ServiceWorkerGlobalScope, Url,
 };
 
 struct Worker {
@@ -19,11 +19,7 @@ struct Worker {
     runtime: Option<String>,
     stylesheet: Option<String>,
     selected: RefCell<Option<Promise>>,
-}
-
-struct RetainedCopy {
-    cache: Cache,
-    modules: Vec<(String, Response)>,
+    scene_downloads: RefCell<AbortController>,
 }
 
 type Shared = Rc<Worker>;
@@ -153,10 +149,7 @@ fn precacheable(address: &str, response: &JsValue) -> bool {
     )
 }
 
-async fn recording_matches(address: &str, response: &Response) -> JsResult<bool> {
-    if !address.ends_with(".mp3") || !policy::hologram_asset(address) {
-        return Ok(true);
-    }
+async fn matches_its_address(path: &str, response: &Response) -> JsResult<bool> {
     let bytes = wait(response.clone()?.array_buffer()?).await?;
     let digest = scope()
         .crypto()?
@@ -164,15 +157,54 @@ async fn recording_matches(address: &str, response: &Response) -> JsResult<bool>
         .digest_with_str_and_buffer_source("SHA-256", bytes.unchecked_ref())?;
     let hash = js_sys::Uint8Array::new(&wait(digest).await?);
     let id = (0..6).fold(0_u64, |n, i| n << 8 | u64::from(hash.get_index(i)));
-    Ok(u64::from_str_radix(&address[5..17], 16) == Ok(id))
+    Ok(u64::from_str_radix(&path[5..17], 16) == Ok(id))
 }
 
-async fn usable_recording(path: &str, saved: &JsValue) -> bool {
-    truthy(saved)
-        && precacheable(path, saved)
-        && recording_matches(path, saved.unchecked_ref())
+async fn intact_scene(path: &str, response: &JsValue) -> bool {
+    truthy(response)
+        && precacheable(path, response)
+        && matches_its_address(path, response.unchecked_ref())
             .await
             .unwrap_or(false)
+}
+
+async fn download_scene(path: &str, cache: RequestCache, stop: &AbortSignal) -> JsResult<Response> {
+    let init = RequestInit::new();
+    init.set_cache(cache);
+    init.set_signal(Some(stop));
+    let request = Request::new_with_str_and_init(path, &init)?;
+    let response = wait(scope().fetch_with_request(&request)).await?;
+    Ok(response.unchecked_into())
+}
+
+fn out_of_room(refusal: &JsValue) -> bool {
+    Reflect::get(refusal, &"name".into())
+        .is_ok_and(|name| name.as_string().as_deref() == Some("QuotaExceededError"))
+}
+
+async fn cache_names() -> JsResult<Vec<String>> {
+    let names: Array = wait(caches()?.keys()).await?.unchecked_into();
+    Ok(names.iter().filter_map(|name| name.as_string()).collect())
+}
+
+async fn saved_page(cache: &Cache) -> JsResult<Option<String>> {
+    let page = wait(cache.match_with_str("/")).await?;
+    if !truthy(&page) || !precacheable("/", &page) {
+        return Ok(None);
+    }
+    Ok(wait(page.unchecked_ref::<Response>().text()?)
+        .await?
+        .as_string())
+}
+
+async fn open_windows() -> JsResult<u32> {
+    let windows = ClientQueryOptions::new();
+    windows.set_type(ClientType::Window);
+    windows.set_include_uncontrolled(true);
+    let found: Array = wait(scope().clients().match_all_with_options(&windows))
+        .await?
+        .unchecked_into();
+    Ok(found.length())
 }
 
 fn facts<'a>(method: &'a str, url: &Url, pathname: &'a str) -> RequestFacts<'a> {
@@ -235,31 +267,15 @@ impl Worker {
         found.await.unwrap_or(false)
     }
 
-    async fn retained_copy(&self) -> JsResult<Option<RetainedCopy>> {
-        let names: Array = wait(caches()?.keys()).await?.unchecked_into();
-        let names: Vec<String> = names.iter().filter_map(|n| n.as_string()).collect();
-        'copies: for name in policy::prior_shell_caches(&names, &self.cache) {
+    async fn retained_copy(&self) -> JsResult<JsValue> {
+        for name in policy::prior_shell_caches(&cache_names().await?, &self.cache) {
             let cache = self.open(name).await?;
-            let page = wait(cache.match_with_str("/")).await?;
-            if !truthy(&page) || !precacheable("/", &page) {
-                continue;
-            }
-            let copy = page.unchecked_ref::<Response>().clone()?;
-            let html = wait(copy.text()?).await?.as_string().unwrap_or_default();
-            let Some(pkg) = policy::runtime_path(&html) else {
+            let Some(pkg) = saved_page(&cache)
+                .await?
+                .and_then(|html| policy::runtime_path(&html))
+            else {
                 continue;
             };
-            let Some(assets) = policy::hologram_assets(&html) else {
-                continue;
-            };
-            let mut modules = Vec::new();
-            for path in assets {
-                let response = wait(cache.match_with_str(path)).await?;
-                if !truthy(&response) || !precacheable(path, &response) {
-                    continue 'copies;
-                }
-                modules.push((path.to_owned(), response.unchecked_into()));
-            }
             let script = wait(cache.match_with_str(&format!("{pkg}/aac_web.js"))).await?;
             let wasm = wait(cache.match_with_str(&format!("{pkg}/aac_web_bg.wasm"))).await?;
             if truthy(&script)
@@ -267,42 +283,70 @@ impl Worker {
                 && truthy(&wasm)
                 && precacheable("aac_web_bg.wasm", &wasm)
             {
-                return Ok(Some(RetainedCopy { cache, modules }));
+                return Ok(cache.into());
             }
         }
-        Ok(None)
+        Ok(JsValue::UNDEFINED)
     }
 
-    async fn retain_previous_modules(&self, cache: &Cache) -> JsResult<()> {
-        if !self
-            .precache
+    async fn scene_file(self: &Shared, path: &str) -> JsResult<JsValue> {
+        let stop = self.scene_downloads.borrow().signal();
+        let store = self.open(policy::SCENE_STORE).await.ok();
+        if let Some(store) = &store
+            && let Ok(saved) = wait(store.match_with_str(path)).await
+            && intact_scene(path, &saved).await
+        {
+            return Ok(saved);
+        }
+        let mut answer = download_scene(path, RequestCache::Default, &stop).await?;
+        let mut intact = intact_scene(path, &answer).await;
+        if answer.ok() && !intact {
+            answer = download_scene(path, RequestCache::Reload, &stop).await?;
+            intact = intact_scene(path, &answer).await;
+        }
+        if intact && let Some(store) = store {
+            let _ = wait(store.put_with_str(path, &answer.clone()?)).await;
+        }
+        Ok(answer.into())
+    }
+
+    fn stop_scene_downloads(&self) {
+        if let Ok(next) = AbortController::new() {
+            self.scene_downloads.replace(next).abort();
+        }
+    }
+
+    async fn keep_only_scenes(&self, needed: &[String]) -> JsResult<()> {
+        if !cache_names()
+            .await?
             .iter()
-            .any(|path| policy::hologram_asset(path))
+            .any(|name| name == policy::SCENE_STORE)
         {
             return Ok(());
         }
-        let keys: Array = wait(cache.keys()).await?.unchecked_into();
+        let store = self.open(policy::SCENE_STORE).await?;
+        let keys: Array = wait(store.keys()).await?.unchecked_into();
         for key in keys.iter() {
             let request: &Request = key.unchecked_ref();
-            let url = Url::new(&request.url())?;
-            let path = url.pathname();
-            if url.origin() == own_origin()
-                && policy::hologram_asset(&path)
-                && (!url.search().is_empty() || !self.precache.contains(&path))
-            {
-                wait(cache.delete_with_request(request)).await?;
-            }
-        }
-        if let Some(previous) = self.retained_copy().await? {
-            for (path, response) in previous.modules {
-                if !self.precache.contains(&path)
-                    && recording_matches(&path, &response).await.unwrap_or(false)
-                {
-                    wait(cache.put_with_str(&path, &response)).await?;
-                }
+            if !needed.contains(&Url::new(&request.url())?.pathname()) {
+                wait(store.delete_with_request(request)).await?;
             }
         }
         Ok(())
+    }
+
+    async fn drop_scenes_of_closed_releases(&self, older: &[&str]) -> JsResult<()> {
+        let mut releases = vec![self.cache.as_str()];
+        if open_windows().await? > 1 {
+            releases.extend(older);
+        }
+        let mut needed = Vec::new();
+        for release in releases {
+            if let Some(html) = saved_page(&self.open(release).await?).await? {
+                needed.extend(policy::scene_files(&html).map(str::to_owned));
+            }
+        }
+        self.keep_only_scenes(&needed).await
     }
 
     fn launch_cache(self: &Shared) -> Promise {
@@ -321,10 +365,7 @@ impl Worker {
                 if worker.copy_complete().await {
                     Ok(worker.open(&worker.cache).await?.into())
                 } else {
-                    worker
-                        .retained_copy()
-                        .await
-                        .map(|copy| copy.map_or(JsValue::UNDEFINED, |copy| copy.cache.into()))
+                    worker.retained_copy().await
                 }
             };
             Ok(chosen.await.unwrap_or(JsValue::UNDEFINED))
@@ -577,97 +618,14 @@ impl Worker {
         }
     }
 
-    async fn forget_empty_launch(&self) {
-        let Some(latest) = self.selected.borrow().clone() else {
-            return;
-        };
-        if wait(latest.clone())
-            .await
-            .is_ok_and(|cache| !truthy(&cache))
-            && self
-                .selected
-                .borrow()
-                .as_ref()
-                .is_some_and(|p| Object::is(p, &latest))
-        {
-            self.selected.borrow_mut().take();
-        }
-    }
-
-    async fn installed_recording(self: &Shared, path: &str) -> JsResult<JsValue> {
-        let owner = self.open(&self.cache).await?;
-        let saved = wait(owner.match_with_str(path)).await?;
-        if usable_recording(path, &saved).await {
-            return Ok(saved);
-        }
-
-        let selected = wait(self.launch_cache()).await?;
-        let fallback = if truthy(&selected) {
-            wait(selected.unchecked_ref::<Cache>().match_with_str(path)).await?
-        } else {
-            JsValue::UNDEFINED
-        };
-        self.restore_recording(path, &owner, fallback).await
-    }
-
-    async fn restore_recording(
-        &self,
-        path: &str,
-        owner: &Cache,
-        fallback: JsValue,
-    ) -> JsResult<JsValue> {
-        let recording = if usable_recording(path, &fallback).await {
-            fallback.unchecked_into::<Response>()
-        } else {
-            self.fetch_verified(path).await?
-        };
-        if wait(owner.put_with_str(path, &recording.clone()?))
-            .await
-            .is_ok()
-        {
-            self.forget_empty_launch().await;
-        }
-        Ok(recording.into())
-    }
-
     async fn cache_first(
         self: &Shared,
         event: &ExtendableEvent,
         request: &Request,
     ) -> JsResult<JsValue> {
-        let url = Url::new(&request.url())?;
-        let path = url.pathname();
-        let query = url.search();
-        let retry = policy::hologram_asset(&path)
-            && query
-                .strip_prefix("?retry=")
-                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        if no_store(request) && path.ends_with(".mp3") && policy::hologram_asset(&path) {
-            return wait(scope().fetch_with_request(request)).await;
-        }
-        if path.ends_with(".mp3")
-            && (query.is_empty() || retry)
-            && policy::hologram_asset(&path)
-            && self.precache.contains(&path)
-        {
-            return self.installed_recording(&path).await;
-        }
-        let mut cached = self.match_cached(&Key::Request(request), false).await?;
-        if !truthy(&cached) && retry {
-            let canonical = on_origin(&path, &url)?;
-            cached = self.match_cached(&Key::Address(&canonical), false).await?;
-        }
+        let cached = self.match_cached(&Key::Request(request), false).await?;
         if truthy(&cached) {
-            if !path.ends_with(".mp3")
-                || !policy::hologram_asset(&path)
-                || usable_recording(&path, &cached).await
-            {
-                return Ok(cached);
-            }
-            let cache: Cache = wait(self.launch_cache()).await?.unchecked_into();
-            return self
-                .restore_recording(&path, &cache, JsValue::UNDEFINED)
-                .await;
+            return Ok(cached);
         }
         let response: Response = wait(scope().fetch_with_request(request))
             .await?
@@ -688,6 +646,8 @@ impl Worker {
         let worker = self.clone();
         let answer = match decision {
             Route::Passthrough => return,
+            Route::Scene if no_store(&request) => return,
+            Route::Scene => future_to_promise(async move { worker.scene_file(&pathname).await }),
             Route::CacheFirst => {
                 future_to_promise(async move { worker.cache_first(&extendable, &request).await })
             }
@@ -701,23 +661,21 @@ impl Worker {
         let _ = event.respond_with(&answer);
     }
 
-    async fn fetch_verified(&self, address: &str) -> JsResult<Response> {
+    async fn precache_one(self: &Shared, cache: Cache, address: String) -> JsResult<JsValue> {
         let init = RequestInit::new();
-        let cache_mode = if policy::is_script_address(address) || address.ends_with(".mp3") {
+        let cache_mode = if policy::is_script_address(&address) {
             RequestCache::Reload
         } else {
             RequestCache::NoCache
         };
         init.set_cache(cache_mode);
-        let request = Request::new_with_str_and_init(address, &init)?;
+        let request = Request::new_with_str_and_init(&address, &init)?;
         let response = wait(scope().fetch_with_request(&request)).await?;
-        if !precacheable(address, &response)
-            || !recording_matches(address, response.unchecked_ref()).await?
-        {
-            return Err(error(&policy::incomplete_copy(address)));
+        if !precacheable(&address, &response) {
+            return Err(error(&policy::incomplete_copy(&address)));
         }
         let typed: Response = response.unchecked_into();
-        if policy::is_page_address(address) {
+        if policy::is_page_address(&address) {
             let html = wait(typed.clone()?.text()?)
                 .await?
                 .as_string()
@@ -727,18 +685,17 @@ impl Worker {
                 self.runtime.as_deref(),
                 self.stylesheet.as_deref(),
             ) {
-                return Err(error(&mismatch.message(address)));
-            }
-            if !policy::hologram_matches_copy(&html, &self.precache) {
-                return Err(error(&policy::incomplete_copy(address)));
+                return Err(error(&mismatch.message(&address)));
             }
         }
-        Ok(typed)
-    }
-
-    async fn precache_one(self: &Shared, cache: Cache, address: String) -> JsResult<JsValue> {
-        let typed = self.fetch_verified(&address).await?;
-        wait(cache.put_with_str(&address, &typed)).await
+        let again = typed.clone()?;
+        match wait(cache.put_with_str(&address, &typed)).await {
+            Err(refusal) if out_of_room(&refusal) => {
+                self.keep_only_scenes(&[]).await?;
+                wait(cache.put_with_str(&address, &again)).await
+            }
+            stored => stored,
+        }
     }
 
     async fn precache(self: &Shared) -> JsResult<JsValue> {
@@ -757,9 +714,7 @@ impl Worker {
                     }))
                 })
                 .collect();
-            let done = wait(Promise::all(&downloads)).await?;
-            self.retain_previous_modules(&cache).await?;
-            Ok::<JsValue, JsValue>(done)
+            wait(Promise::all(&downloads)).await
         };
         match all.await {
             Ok(done) => Ok(done),
@@ -773,8 +728,7 @@ impl Worker {
     }
 
     async fn drop_pages_where_modules_belong(&self) -> JsResult<()> {
-        let names: Array = wait(caches()?.keys()).await?.unchecked_into();
-        for name in names.iter().filter_map(|n| n.as_string()) {
+        for name in cache_names().await? {
             if !policy::is_shell_cache(&name) {
                 continue;
             }
@@ -802,9 +756,10 @@ impl Worker {
         let _ = self.drop_pages_where_modules_belong().await;
         if self.copy_complete().await {
             let storage = caches()?;
-            let names: Array = wait(storage.keys()).await?.unchecked_into();
-            let names: Vec<String> = names.iter().filter_map(|n| n.as_string()).collect();
-            let drops: Array = policy::older_shell_caches(&names, &self.cache)
+            let names = cache_names().await?;
+            let older = policy::older_shell_caches(&names, &self.cache);
+            let _ = self.drop_scenes_of_closed_releases(&older).await;
+            let drops: Array = older
                 .into_iter()
                 .map(|name| JsValue::from(storage.delete(name)))
                 .collect();
@@ -824,6 +779,7 @@ impl Worker {
         if kind.as_deref() != Some(policy::ACTIVATE_NOW) {
             return;
         }
+        self.stop_scene_downloads();
         let worker = self.clone();
         let done = future_to_promise(async move {
             if worker.copy_complete().await {
@@ -858,6 +814,7 @@ pub fn start(build_id: JsValue, precache: JsValue) -> Result<(), JsValue> {
         stylesheet: policy::installed_stylesheet(&precache),
         precache,
         selected: RefCell::new(None),
+        scene_downloads: RefCell::new(AbortController::new()?),
     });
     let fetch = worker.clone();
     listen("fetch", move |event| fetch.on_fetch(event.unchecked_into()))?;

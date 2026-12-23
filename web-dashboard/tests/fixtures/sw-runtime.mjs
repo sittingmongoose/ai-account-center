@@ -19,7 +19,7 @@ export function runtimeSource() {
 	return runtime.toString('utf8');
 }
 
-export const workerGlobals = () => ({ TextDecoder, TextEncoder, atob, console, crypto: webcrypto });
+export const workerGlobals = () => ({ AbortController, TextDecoder, TextEncoder, atob, console, crypto: webcrypto });
 
 export function offlinePage() {
 	const source = fs.readFileSync(new URL('../../../crates/aac-sw/src/policy.rs', import.meta.url), 'utf8');

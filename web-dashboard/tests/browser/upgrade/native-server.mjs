@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
+import { Transform } from 'node:stream';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homeSubstitutes } from './home-recovery.mjs';
 import { stampPriorRenderer } from './renderer-fixture.mjs';
@@ -290,7 +291,18 @@ for (const [name, envKey] of [
 await Promise.all(started.map(({ name, child, port: p }) => waitForHealth(name, child, p)));
 
 const homeReads = homeSubstitutes(JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/home-view.json'), 'utf8')));
-const state = { oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, shortSong: false, homeFixture: false };
+const state = {
+  oldWorker: false, uiVersion: 'current', delayClassicMs: 0, failPath: null, sceneFault: null, bytesPerSecond: 0, homeFixture: false,
+};
+let delivered = [];
+let lineFree = 0;
+const atLineSpeed = (bytesPerSecond) => new Transform({
+  transform(chunk, _encoding, done) {
+    const now = performance.now();
+    lineFree = Math.max(lineFree, now) + (chunk.length * 1000) / bytesPerSecond;
+    setTimeout(done, lineFree - now, null, chunk);
+  },
+});
 const isApiPath = (pathname) => /^\/(?:api|v0)(?:\/|$)|^\/ws$/i.test(pathname);
 
 function readJsonBody(req) {
@@ -317,7 +329,7 @@ function readJsonBody(req) {
   });
 }
 
-function forwardHttp(req, res, targetPort, { stripCookie = false, omitContentType = false } = {}) {
+function forwardHttp(req, res, targetPort, { stripCookie = false, omitContentType = false, record = null } = {}) {
   const headers = { ...req.headers };
   if (stripCookie) delete headers.cookie;
   const upstream = http.request(
@@ -326,7 +338,8 @@ function forwardHttp(req, res, targetPort, { stripCookie = false, omitContentTyp
       const responseHeaders = { ...upstreamRes.headers };
       if (omitContentType) delete responseHeaders['content-type'];
       if (!res.headersSent) res.writeHead(upstreamRes.statusCode || 502, responseHeaders);
-      upstreamRes.pipe(res);
+      if (record) upstreamRes.on('data', (chunk) => { record.bytes += chunk.length; });
+      (state.bytesPerSecond ? upstreamRes.pipe(atLineSpeed(state.bytesPerSecond)) : upstreamRes).pipe(res);
     }
   );
   upstream.on('error', () => {
@@ -408,14 +421,15 @@ const server = http.createServer(async (req, res) => {
   if (pathname === '/__upgrade/control') {
     if (req.method === 'GET') {
       res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-      res.end(JSON.stringify({ ...state, builds }));
+      res.end(JSON.stringify({ ...state, builds, delivered }));
       return;
     }
     if (req.method === 'POST') {
       try {
         const body = await readJsonBody(req);
         if (typeof body.oldWorker === 'boolean') state.oldWorker = body.oldWorker;
-        if (typeof body.shortSong === 'boolean') state.shortSong = body.shortSong;
+        if (body.sceneFault === null || typeof body.sceneFault?.path === 'string') state.sceneFault = body.sceneFault;
+        if (typeof body.bytesPerSecond === 'number' && body.bytesPerSecond >= 0) state.bytesPerSecond = body.bytesPerSecond;
         if (typeof body.homeFixture === 'boolean') state.homeFixture = body.homeFixture;
         if (typeof body.uiVersion === 'string') state.uiVersion = body.uiVersion;
         if (typeof body.delayClassicMs === 'number' && Number.isFinite(body.delayClassicMs) && body.delayClassicMs >= 0) {
@@ -426,7 +440,8 @@ const server = http.createServer(async (req, res) => {
           state.omitContentTypePath = body.omitContentTypePath;
         }
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify({ ...state, builds }));
+        res.end(JSON.stringify({ ...state, builds, delivered }));
+        delivered = [];
       } catch {
         res.writeHead(400, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
         res.end(JSON.stringify({ error: 'Invalid control payload.' }));
@@ -435,10 +450,20 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (state.shortSong && req.method === 'GET' && /^\/pkg\/[a-f0-9]{12}\/score-heat\.mp3$/.test(pathname) &&
-      currentManifest.files.some(file => '/' + file.path === pathname)) {
-    const bytes = fs.readFileSync(path.join(uiDir, pathname)).subarray(0, -1024);
-    res.writeHead(200, { 'content-type': 'audio/mpeg', 'content-length': bytes.length, 'cache-control': 'no-store' });
+  if (req.method === 'GET' && pathname === state.sceneFault?.path) {
+    delivered.push({ path: pathname, bytes: 0, fault: state.sceneFault.kind });
+    if (state.sceneFault.kind === 'silent') return;
+    if (state.sceneFault.kind === 'missing') {
+      res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+      res.end('Not found.');
+      return;
+    }
+    const bytes = fs.readFileSync(path.join(builds[state.uiVersion].dir, pathname)).subarray(0, -1024);
+    res.writeHead(200, {
+      'content-type': pathname.endsWith('.mp3') ? 'audio/mpeg' : 'text/javascript; charset=utf-8',
+      'content-length': bytes.length,
+      'cache-control': 'no-store',
+    });
     res.end(bytes);
     return;
   }
@@ -480,9 +505,12 @@ const server = http.createServer(async (req, res) => {
       res.end(`Unknown or unconfigured UI version: ${state.uiVersion}`);
       return;
     }
+    const record = { path: pathname, bytes: 0 };
+    delivered.push(record);
     forwardHttp(req, res, targetPort, {
       stripCookie: targetPort !== mainPort,
       omitContentType: req.method === 'GET' && pathname === state.omitContentTypePath,
+      record,
     });
   };
 

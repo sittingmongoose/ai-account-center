@@ -375,6 +375,7 @@ dependencies = [
  "aac-files",
  "aac-num",
  "aac-store",
+ "aac-sw",
  "aac-test-support",
  "aac-views",
  "axum",

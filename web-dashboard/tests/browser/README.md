@@ -16,7 +16,8 @@ browser-check run web-dashboard/tests/browser/upgrade                 # service-
 `CCS_HOME` with real loopback test login (never real account data), with service workers allowed. `native-server.mjs`
 (Node standard library only) sits on one origin so a browser keeps one service-worker scope and session cookie while
 switching between an older build and the newer build (`dist/ui`), replaying the frozen previous release's worker and
-cached classic page (`upgrade/fixtures/previous`, never edited), delaying classic routes, or failing one asset path.
+cached classic page (`upgrade/fixtures/previous`, never edited), delaying classic routes, failing one asset path,
+serving one hologram file as missing, silent or cut short, or slowing the line. It reports what it delivered.
 
 - `reload.check.mjs`: installs an older built Leptos app (a derived copy of `dist/ui` with flipped runtime and shell
   build ids served by `aac-http --public`), lets the app register `/sw.js`, switches the server to the newer `dist/ui`
@@ -29,6 +30,8 @@ cached classic page (`upgrade/fixtures/previous`, never edited), delaying classi
 - `consistent.check.mjs`: opt-in cross-version regressions taking retained, genuine packaged UIs served unmodified by
   `aac-http --public` (their wasm SHA-256 is verified against their manifest):
   `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`.
+- `hologram.check.mjs`: a visitor who never opens the hologram downloads none of it, an opened one plays offline and
+  updates fetch only its changed files, and neither a faulty hologram file nor a full storage holds up an update.
 - `captions.check.mjs`: synthetic Analytics KPI caption bounds at 382, 390 and 466 CSS pixels, including the Duo rail.
 
 ## What a run does

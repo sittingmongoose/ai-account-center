@@ -102,11 +102,35 @@
             } else window.aacLoadHologram = controller;
             window.aacLoadDetector = loader(detector, false);
             window.aacHologramModel = async name => (await window.aacLoadDetector()).aacHologramModel(name);
+            window.aacKeepScenes = opened => keepScenes(retained, opened).catch(() => {});
           } else {
+            delete window.aacKeepScenes;
             delete window.aacLoadHologram;
             delete window.aacLoadDetector;
             delete window.aacHologramModel;
           }
+        }
+      };
+      const isStored = async path => {
+        const saved = await caches.match(path);
+        await saved?.body.cancel();
+        return !!saved;
+      };
+      const keepScenes = async (modules, opened) => {
+        const workers = navigator.serviceWorker;
+        if (!workers) return;
+        if (opened) localStorage.setItem('aac-keeps-scenes', '1');
+        if (!localStorage.getItem('aac-keeps-scenes')) return;
+        const registration = await workers.ready;
+        if (!workers.controller) await new Promise(ready => workers.addEventListener('controllerchange', ready, { once: true }));
+        const recordings = JSON.parse(document.querySelector('meta[name="aac-landscape-recordings"]').content);
+        for (const path of [...modules, ...recordings]) {
+          if (await isStored(path)) continue;
+          if (navigator.connection?.saveData || registration.installing || registration.waiting) return;
+          const response = await fetch(path);
+          if (!response.ok) return;
+          await response.arrayBuffer();
+          if (!await isStored(path)) return localStorage.removeItem('aac-keeps-scenes');
         }
       };
       const cachedModules = cache => {
@@ -159,6 +183,15 @@
         load.discard = discard;
         return load;
       };
+      const sceneFile = async address => {
+        const served = await fetch(address).catch(() => null);
+        if (served?.ok) return served;
+        const saved = await caches.match(address);
+        if (!saved) return;
+        const digest = await crypto.subtle.digest('SHA-256', await saved.clone().arrayBuffer());
+        const hash = Array.from(new Uint8Array(digest, 0, 6), byte => byte.toString(16).padStart(2, '0')).join('');
+        if (address.includes(`/pkg/${hash}/`)) return saved;
+      };
       const retainedStyle = async (cache, address) => {
         const response = await cache.match(address);
         if (!response?.ok) throw new Error('A retained stylesheet is missing.');
@@ -208,15 +241,9 @@
             css ??= paths.find(path => path.origin === location.origin && path.pathname === '/app/app.css' && /^\?v=[a-f0-9]{12}$/.test(path.search))?.href;
             if (!css || (!assets.length && pkg === current) || assets.length !== required.length) continue;
             try {
-              if (assets.length) {
-                for (const name of required) {
-                  const path = assets.find(address => address.endsWith('/' + name + '.mjs'));
-                  const response = path && await cache.match(path);
-                  if (!response?.ok || /text\/html/i.test(response.headers.get('content-type') ?? '')) throw new Error('Incomplete saved hologram.');
-                }
-              }
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
-              const modules = cachedModules(cache);
+              const modules = cachedModules({ match: address =>
+                assets.includes(new URL(address).pathname) ? sceneFile(address) : cache.match(address) });
               const selfContained = /\bexport function aacNoPageModules\(/.test(await js.text());
               const retained = new Set(assets);
               for (const address of selfContained ? [] : ['/time-format.mjs', '/frame-analytics.mjs']) {
@@ -263,6 +290,7 @@
         await installControllers();
         await init({ module_or_path: module });
         settle.resolve(globalThis.aacWasm);
+        setTimeout(() => window.aacKeepScenes?.(), 4000);
       } catch (error) {
         if (!await recoverRuntime().catch(() => false)) {
           settle.reject(error);
