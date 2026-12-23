@@ -108,16 +108,23 @@ function changingDashboard(call) {
 }
 
 async function stubChanging(t) {
-	const reads = { dashboard: 0 };
+	const reads = { dashboard: 0, fallbackNext: false };
+	const antigravity = { schemaVersion: 1, hostId: 'ubuntu', profiles: [] };
 	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 	const answer = () => ({ ...changingDashboard(++reads.dashboard), server: { version: '', commit: null, views: ['home'] } });
 	await t.page.route((u) => new URL(u).pathname === '/api/accounts/dashboard', (r) => r.fulfill({ json: answer() }));
 	await t.page.route((u) => new URL(u).pathname === '/api/views/home', async (r) => {
 		const request = r.request();
+		const dashboard = answer();
+		if (reads.fallbackNext) {
+			reads.fallbackNext = false;
+			await r.fulfill({ json: { schemaVersion: 1, dashboard, profiles: homeProfiles().profiles, antigravity, view: null } });
+			return;
+		}
 		const json = await t.app.homeView({
-			dashboard: answer(),
+			dashboard,
 			profiles: homeProfiles().profiles,
-			antigravity: { schemaVersion: 1, hostId: 'ubuntu', profiles: [] },
+			antigravity,
 			contextHeader: request.headers()['x-aac-home-context'],
 			platform: new URL(request.url()).searchParams.get('platform') ?? 'mac',
 		});
@@ -190,6 +197,30 @@ export const tests = {
 		await judge(t, 'home', r, { updates: reads.dashboard - before });
 		await t.check('home: a meter turned Unavailable mid-run', r.naMax > r.naAtArm, `Unavailable meters: ${r.naAtArm} at the start, at most ${r.naMax}`);
 		await t.check('home: the Unavailable meter got its reading back on the next read', r.naRestored, JSON.stringify({ naAtArm: r.naAtArm, naMax: r.naMax }));
+	},
+
+	async 'home: a fallback Home response keeps the drawn page'(t) {
+		await idleContext(t);
+		await t.page.addInitScript(instrument);
+		await t.app.signIn();
+		const reads = await stubChanging(t);
+		await t.goto('/app/home?e2e&motion', { settleMs: 300 });
+		await t.until('Home drawn', () => document.querySelectorAll('.home .hrow').length >= 8, null, { timeout: 60000, hard: true });
+		await t.page.waitForTimeout(1000);
+		await scrollAndFocus(t, '.hrow');
+		await t.page.evaluate(() => window.__flashArm());
+		const before = reads.dashboard;
+		const refreshIdle = () => t.until('the refresh button is idle', () => !document.querySelector('.chrome .refresh-btn')?.classList.contains('refreshing'), null, { timeout: 10000, hard: true });
+		reads.fallbackNext = true;
+		const fallback = t.page.waitForResponse((response) => new URL(response.url()).pathname === '/api/views/home');
+		await Promise.all([fallback, t.page.evaluate(() => document.querySelector('.chrome .refresh-btn')?.click())]);
+		await refreshIdle();
+		const good = t.page.waitForResponse((response) => new URL(response.url()).pathname === '/api/views/home');
+		await Promise.all([good, t.page.evaluate(() => document.querySelector('.chrome .refresh-btn')?.click())]);
+		await refreshIdle();
+		await t.until('Home is drawn after the good refresh', () => document.querySelectorAll('.home .hrow').length >= 8, null, { timeout: 10000, hard: true });
+		const r = await t.page.evaluate(() => window.__flashRead());
+		await judge(t, 'home', r, { updates: reads.dashboard - before });
 	},
 
 	async 'film desktop home: idle while readings change, for a recording'(t) {
