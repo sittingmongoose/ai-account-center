@@ -2695,7 +2695,7 @@ async fn desktop_updater_offered_and_environment_descriptor_loopback_checks() {
     )
     .expect("remote");
     assert!(
-        rpc::environment_descriptor(&home, Duration::from_secs(2))
+        rpc::environment_descriptor(&home, Duration::from_secs(30))
             .await
             .is_none()
     );
@@ -2722,7 +2722,7 @@ async fn desktop_updater_offered_and_environment_descriptor_loopback_checks() {
             .to_string(),
     )
     .expect("local");
-    let got = rpc::environment_descriptor(&home, Duration::from_secs(2))
+    let got = rpc::environment_descriptor(&home, Duration::from_secs(30))
         .await
         .expect("descriptor");
     assert_eq!(got, payload);

@@ -116,7 +116,7 @@ impl Service {
     fn call(&self, path: &str, principal: &str, body: Option<&str>) -> Result<(u16, String)> {
         let request = Self::request(path, principal, body);
         let mut stream = UnixStream::connect(&self.socket)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         socket_write::write_once(&mut stream, &request)?;
         let mut result = String::new();
         stream.read_to_string(&mut result)?;

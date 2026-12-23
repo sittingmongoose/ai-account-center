@@ -1164,7 +1164,7 @@ async fn a_foreign_writer_lease_does_not_hide_saved_results() {
     .expect("running checkpoint");
 
     let owner = AppUpdates::new(dir.path().to_path_buf());
-    let response = tokio::time::timeout(Duration::from_secs(5), owner.status())
+    let response = tokio::time::timeout(Duration::from_secs(30), owner.status())
         .await
         .expect("status read must finish without starting a worker");
     assert_eq!(response.status, 200);

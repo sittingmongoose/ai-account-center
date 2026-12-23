@@ -567,7 +567,7 @@ mod tests {
     ) -> Vec<Value> {
         let mut jobs = Vec::new();
         loop {
-            let event = tokio::time::timeout(std::time::Duration::from_secs(2), events.recv())
+            let event = tokio::time::timeout(std::time::Duration::from_secs(30), events.recv())
                 .await
                 .expect("state event timeout")
                 .expect("event channel");

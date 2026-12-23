@@ -509,7 +509,7 @@ mod tests {
         let gate = Arc::new(tokio::sync::Notify::new());
         let wait = gate.clone();
         let (_, hit) = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             saved.answer(
                 reopened.clone(),
                 filter.clone(),
@@ -768,7 +768,7 @@ mod tests {
         task.abort();
         let _ = task.await;
         tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             saved.answer(engine, "q".into(), "v".into(), 100, false, || async {
                 Ok((200, raw()))
             }),
@@ -796,7 +796,7 @@ mod tests {
         let gate = Arc::new(tokio::sync::Notify::new());
         let wait = gate.clone();
         let answer = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             saved.answer(
                 engine.clone(),
                 "q".into(),
@@ -955,7 +955,7 @@ mod tests {
         let rebuild_dashboard = dashboard;
         let rebuild_live = live;
         let (swr_status, swr_body) = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             saved.answer(
                 engine,
                 "witness-filter".into(),

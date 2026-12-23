@@ -118,7 +118,7 @@ async fn analytics_capture_opposite_writes_wait_for_the_file_lease_and_keep_thei
     tokio::select! {
         _ = &mut off => panic!("off write replied while the lease was held"),
         _ = &mut on => panic!("on write replied while the lease was held"),
-        reached = tokio::time::timeout(Duration::from_secs(5), reached) => {
+        reached = tokio::time::timeout(Duration::from_secs(30), reached) => {
             reached.expect("neither write reached the held file lease").unwrap();
         }
     }

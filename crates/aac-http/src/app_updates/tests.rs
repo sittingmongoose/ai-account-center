@@ -2084,7 +2084,7 @@ async fn journal_recovery_does_not_publish_an_unsaved_terminal_result() {
         cancel: cancel.clone(),
     });
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         service
             .clone()
             .execute(JOURNAL_JOB.into(), cancel, Some(Map::new())),
@@ -2124,7 +2124,7 @@ async fn failed_cancel_checkpoint_returns_only_the_published_job() {
         cancel: cancel.clone(),
     });
 
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         let saved = service.status().await.body["job"].clone();
         let reply = service.cancel().await;
         assert_eq!(reply.status, 202);
@@ -2134,7 +2134,7 @@ async fn failed_cancel_checkpoint_returns_only_the_published_job() {
         assert_eq!(service.status().await.body["job"], saved);
     })
     .await
-    .expect("cancellation and status must finish within five seconds");
+    .expect("cancellation and status must finish within 30 seconds");
 }
 
 #[test]

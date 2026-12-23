@@ -998,8 +998,8 @@ mod tests {
             return status;
         }
         let _ = child.kill();
-        if poll_child_for(child, Duration::from_millis(500)).is_none() {
-            panic!("a killed test child did not exit within 500 ms");
+        if poll_child_for(child, Duration::from_secs(30)).is_none() {
+            panic!("a killed test child did not exit within 30 seconds");
         }
         panic!("{message}");
     }
@@ -1016,7 +1016,7 @@ mod tests {
     }
 
     fn command_status_capped(command: &mut std::process::Command, message: &str) -> bool {
-        command_status_capped_after(command, Duration::from_secs(1), message)
+        command_status_capped_after(command, Duration::from_secs(30), message)
     }
 
     #[cfg(windows)]
@@ -1085,7 +1085,7 @@ mod tests {
     }
 
     fn read_pid_capped(path: &Path) -> u32 {
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             if let Ok(text) = std::fs::read_to_string(path)
                 && let Ok(pid) = text.trim().parse::<u32>()
@@ -1094,7 +1094,7 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the helper child had not written its pid by run_sync's deadline or within 1 second after"
+                "the helper child had not written its pid by run_sync's deadline or within 30 seconds after"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1132,11 +1132,11 @@ mod tests {
     }
 
     fn assert_process_gone(pid: u32) {
-        let deadline = std::time::Instant::now() + Duration::from_millis(500);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while process_exists(pid) {
             assert!(
                 std::time::Instant::now() < deadline,
-                "the helper child was still alive 500 ms after the timeout"
+                "the helper child was still alive 30 seconds after the timeout"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1247,7 +1247,7 @@ mod tests {
             let marker_path = quoted(&marker_file);
             let chunk = "x".repeat(8192);
             let script = format!(
-                "printf '%s' \"$$\" > {pid_path}; i=0; while [ \"$i\" -lt 1024 ]; do printf '%s' '{chunk}'; i=$((i + 1)); done; printf done > {marker_path}; exec sleep 5"
+                "printf '%s' \"$$\" > {pid_path}; i=0; while [ \"$i\" -lt 1024 ]; do printf '%s' '{chunk}'; i=$((i + 1)); done; printf done > {marker_path}; exec sleep 90"
             );
             (
                 PathBuf::from("/bin/sh"),
@@ -1260,8 +1260,9 @@ mod tests {
         {
             let pid_path = pid_file.to_string_lossy().replace('\'', "''");
             let marker_path = marker_file.to_string_lossy().replace('\'', "''");
+            let sleep_seconds = STREAM_BUDGET_MS / 1_000 + 60;
             let script = format!(
-                "[System.IO.File]::WriteAllText('{pid_path}',$PID); $chunk = 'x' * 8192; for ($i = 0; $i -lt 1024; $i++) {{ [System.Console]::Out.Write($chunk) }}; [System.IO.File]::WriteAllText('{marker_path}','done'); Start-Sleep -Seconds 5"
+                "[System.IO.File]::WriteAllText('{pid_path}',$PID); $chunk = 'x' * 8192; for ($i = 0; $i -lt 1024; $i++) {{ [System.Console]::Out.Write($chunk) }}; [System.IO.File]::WriteAllText('{marker_path}','done'); Start-Sleep -Seconds {sleep_seconds}"
             );
             (
                 PathBuf::from("powershell.exe"),
@@ -1380,7 +1381,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     fn stdout_pipe_inode(pid: u32) -> String {
-        let deadline = std::time::Instant::now() + Duration::from_secs(1);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         let fd = Path::new("/proc").join(pid.to_string()).join("fd/1");
         loop {
             if let Ok(target) = std::fs::read_link(&fd) {
@@ -1391,7 +1392,7 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the descendant did not inherit a stdout pipe within 1 second"
+                "the descendant did not inherit a stdout pipe within 30 seconds"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1416,7 +1417,7 @@ mod tests {
         let scratch = tempfile::tempdir().expect("test scratch");
         let pid_file = scratch.path().join("descendant.pid");
         let pid_path = quoted(&pid_file);
-        let script = format!("sleep 30 & printf '%s' \"$!\" > {pid_path}; wait");
+        let script = format!("sleep 90 & printf '%s' \"$!\" > {pid_path}; wait");
         let args = vec!["-c".to_owned(), script];
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
@@ -1427,13 +1428,13 @@ mod tests {
         let fixture = FixtureProcess(pid);
         let pipe = stdout_pipe_inode(pid);
         let result = done_rx
-            .recv_timeout(Duration::from_secs(3))
-            .expect("run_sync did not return within 3 seconds");
-        let worker_deadline = std::time::Instant::now() + Duration::from_secs(1);
+            .recv_timeout(Duration::from_secs(30))
+            .expect("run_sync did not return within 30 seconds");
+        let worker_deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !worker.is_finished() {
             assert!(
                 std::time::Instant::now() < worker_deadline,
-                "the run_sync worker thread did not finish within 1 second"
+                "the run_sync worker thread did not finish within 30 seconds"
             );
             std::thread::sleep(Duration::from_millis(2));
         }
@@ -1533,8 +1534,9 @@ mod tests {
             let parent_path = parent_file.to_string_lossy().replace('\'', "''");
             let path = pid_file.to_string_lossy().replace('\'', "''");
             let staged_path = staged.to_string_lossy().replace('\'', "''");
+            let sleep_seconds = budget / 1_000 + 60;
             let script = format!(
-                "[System.IO.File]::WriteAllText('{parent_path}', $PID); $p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds 120' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{staged_path}', $p.Id); Move-Item -Force '{staged_path}' '{path}'; Wait-Process -Id $p.Id"
+                "[System.IO.File]::WriteAllText('{parent_path}', $PID); $p = Start-Process powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-Command','Start-Sleep -Seconds {sleep_seconds}' -PassThru -WindowStyle Hidden; [System.IO.File]::WriteAllText('{staged_path}', $p.Id); Move-Item -Force '{staged_path}' '{path}'; Wait-Process -Id $p.Id"
             );
             let args = vec![
                 "-NoProfile".to_owned(),

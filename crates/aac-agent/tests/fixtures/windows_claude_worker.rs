@@ -12,7 +12,7 @@ fn main() -> io::Result<ExitCode> {
         let ready = root.join("starting");
         fs::write(&ready, format!("{parent}\n{}", process::id()))?;
         fs::rename(ready, root.join("ready"))?;
-        let until = Instant::now() + Duration::from_secs(15);
+        let until = Instant::now() + Duration::from_secs(90);
         while !root.join("release").exists() {
             if Instant::now() >= until {
                 return Ok(ExitCode::FAILURE);
