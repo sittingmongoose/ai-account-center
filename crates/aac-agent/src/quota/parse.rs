@@ -487,7 +487,7 @@ fn zai(p: &Value) -> Value {
         );
     };
     let mut windows = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     for (index, item) in limits.iter().take(30).enumerate() {
         let kind = match item["type"].as_str() {
             Some("TIME_LIMIT") => "Requests",
@@ -553,9 +553,6 @@ fn zai(p: &Value) -> Value {
             .unwrap_or("")
             .to_lowercase()
             .replace("_limit", "");
-        let count_key = count
-            .map(aac_num::py::repr)
-            .unwrap_or_else(|| "None".into());
         let unit_key = match unit_value {
             Value::Null => "None".into(),
             Value::Number(n) => n.to_string(),
@@ -565,10 +562,7 @@ fn zai(p: &Value) -> Value {
                 return proof::fallback();
             }
         };
-        let mut key = format!("{meter}-{unit_key}-{count_key}");
-        if !seen.insert(key.clone()) {
-            key.push_str(&format!("-{index}"));
-        }
+        let key = aac_num::zai_windows::window_key(&meter, &unit_key, count, index, &mut seen);
         let used = api_number(&item["currentValue"]);
         let limit = api_number(&item["usage"]);
         let ratio = used
@@ -691,9 +685,17 @@ pub(super) fn packs(p: &Value, now: i64) -> Value {
         proof::reject();
         return Value::Null;
     };
-    for (field, prefix, label) in [
-        ("fiveHourResets", "5h", "5-hour"),
-        ("weekResets", "weekly", "Weekly"),
+    for (field, kind, label) in [
+        (
+            "fiveHourResets",
+            aac_num::zai_windows::ResetPackKind::FiveHour,
+            "5-hour",
+        ),
+        (
+            "weekResets",
+            aac_num::zai_windows::ResetPackKind::Weekly,
+            "Weekly",
+        ),
     ] {
         let Some(rows) = p["data"][field].as_array() else {
             continue;
@@ -737,7 +739,7 @@ pub(super) fn packs(p: &Value, now: i64) -> Value {
             }
         }
         let mut w = window(
-            &format!("reset-packs-{prefix}"),
+            &kind.key(),
             &format!("{label} reset packs"),
             None,
             &Value::Null,
@@ -1212,8 +1214,14 @@ mod packs_clock_tests {
         let outcome = proof::scope(|| packs(&payload(), 1_763_200_000));
         let windows = outcome.as_array().expect("pack windows");
         assert_eq!(windows.len(), 2);
-        assert_eq!(windows[0]["key"], json!("reset-packs-5h"));
+        assert_eq!(
+            windows[0]["key"],
+            json!(aac_num::zai_windows::ResetPackKind::FiveHour.key())
+        );
         assert_eq!(windows[0]["remaining"], json!(1));
-        assert_eq!(windows[1]["key"], json!("reset-packs-weekly"));
+        assert_eq!(
+            windows[1]["key"],
+            json!(aac_num::zai_windows::ResetPackKind::Weekly.key())
+        );
     }
 }

@@ -41,6 +41,9 @@ pub struct Grant {
     pub provider_words: Option<String>,
     pub resets_left: u32,
     pub expires_at_ms: Option<f64>,
+    pub last_used_at_ms: Option<f64>,
+    #[serde(deserialize_with = "nullable")]
+    pub last_used_source: String,
     pub claimable: bool,
     pub claim_blocked_reason: Option<String>,
 }
@@ -170,6 +173,8 @@ pub struct Row {
     pub recorded: Phase,
     pub sampled_at_ms: Option<f64>,
     pub sampled: String,
+    pub last_used_at_ms: Option<f64>,
+    pub last_used_seen: bool,
 }
 
 pub const UNKNOWN_NOTE: &str =
@@ -324,7 +329,9 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
         .map(|g| {
             let unknown = g.kind == "unknown" || refill_words(&g.kind).is_none();
             let reason = g.claim_blocked_reason.clone().unwrap_or_default();
-            let phase = if provider == "zai" && g.expires_at_ms.is_some_and(|e| e <= now_ms) {
+            let phase = if g.last_used_at_ms.is_some() {
+                Phase::Used
+            } else if provider == "zai" && g.expires_at_ms.is_some_and(|e| e <= now_ms) {
                 Phase::Expired
             } else if g.resets_left == 0 {
                 Phase::Used
@@ -377,11 +384,41 @@ pub fn rows_from_inventory(inv: &Inventory, provider: &str, now_ms: f64) -> Vec<
                 recorded: phase,
                 sampled_at_ms: None,
                 sampled: String::new(),
+                last_used_at_ms: g.last_used_at_ms,
+                last_used_seen: g.last_used_source == "seen",
             }
         })
         .collect();
+    rows = collapse_history_used(rows);
     sort_rows(&mut rows);
     rows
+}
+
+fn collapse_history_used(rows: Vec<Row>) -> Vec<Row> {
+    let mut newest: std::collections::HashMap<String, (usize, f64)> =
+        std::collections::HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(at) = row.last_used_at_ms.filter(|_| row.phase == Phase::Used) else {
+            continue;
+        };
+        let replace = newest.get(&row.refills).is_none_or(|(_, best)| at > *best);
+        if replace {
+            newest.insert(row.refills.clone(), (index, at));
+        }
+    }
+    rows.into_iter()
+        .enumerate()
+        .filter(|(index, row)| {
+            row.last_used_at_ms
+                .filter(|_| row.phase == Phase::Used)
+                .is_none_or(|_| {
+                    newest
+                        .get(&row.refills)
+                        .is_some_and(|(best, _)| *best == *index)
+                })
+        })
+        .map(|(_, row)| row)
+        .collect()
 }
 
 fn reading_phase(r: &ReadingRow, at_ms: Option<f64>) -> Phase {
@@ -424,6 +461,8 @@ pub fn rows_from_reading(rows: &[ReadingRow], now_ms: f64) -> Vec<Row> {
                 recorded: reading_phase(r, r.sampled_at_ms),
                 sampled_at_ms: r.sampled_at_ms,
                 sampled: r.sampled.clone(),
+                last_used_at_ms: None,
+                last_used_seen: false,
             }
         })
         .collect();
@@ -515,7 +554,7 @@ pub fn summary(rows: &[Row], mode: &str, day: &dyn Fn(f64) -> String) -> (String
         format!("{} saved, not usable yet.", plural(c.not_yet, one, many))
     } else if c.unknown > 0 {
         format!("No {one} AAC can use.")
-    } else if !rows.is_empty() {
+    } else if !rows.is_empty() && !history_only_used(rows) {
         format!("No {many} left.")
     } else {
         format!("No {many} listed.")
@@ -554,6 +593,13 @@ pub fn summary(rows: &[Row], mode: &str, day: &dyn Fn(f64) -> String) -> (String
         rest.push("Use them in Z.ai; AAC lists them but can't use them from here.".into());
     }
     (lead, rest.join(" "))
+}
+
+fn history_only_used(rows: &[Row]) -> bool {
+    !rows.is_empty()
+        && rows
+            .iter()
+            .all(|row| row.phase == Phase::Used && row.last_used_at_ms.is_some())
 }
 
 pub fn head_end(rows: &[Row]) -> Option<(u128, String)> {
@@ -905,7 +951,7 @@ pub async fn check(account: &str, attempt_key: &str) -> Answer<ClaimResult> {
     answer(send("POST", &format!("{}/check", base(account)), Some(body)).await)
 }
 
-fn date_with(ms: f64, time: bool) -> String {
+fn date_with(ms: f64, time: bool, with_year: bool) -> String {
     let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms));
     if date.get_time().is_nan() {
         return String::new();
@@ -916,6 +962,9 @@ fn date_with(ms: f64, time: bool) -> String {
     };
     set("month", "short");
     set("day", "numeric");
+    if with_year {
+        set("year", "numeric");
+    }
     if time {
         set("hour", "numeric");
         set("minute", "2-digit");
@@ -924,11 +973,42 @@ fn date_with(ms: f64, time: bool) -> String {
 }
 
 pub fn when(ms: f64) -> String {
-    date_with(ms, true)
+    date_with(ms, true, false)
 }
 
 pub fn day(ms: f64) -> String {
-    date_with(ms, false)
+    date_with(ms, false, false)
+}
+
+fn year_of(ms: f64) -> u32 {
+    js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(ms)).get_full_year()
+}
+
+fn current_year() -> u32 {
+    js_sys::Date::new_0().get_full_year()
+}
+
+pub fn used_day_with(
+    ms: f64,
+    year_of: impl Fn(f64) -> u32,
+    current_year: impl Fn() -> u32,
+    format: impl Fn(f64, bool) -> String,
+) -> String {
+    format(ms, year_of(ms) != current_year())
+}
+
+pub fn used_day(ms: f64) -> String {
+    used_day_with(ms, year_of, current_year, |ms, with_year| {
+        date_with(ms, false, with_year)
+    })
+}
+
+pub fn used_text(ms: f64, seen: bool, format_time: impl Fn(f64) -> String) -> String {
+    format!(
+        "{} {}",
+        if seen { "Seen used" } else { "Last used" },
+        format_time(ms)
+    )
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -988,10 +1068,22 @@ fn rows_for_load(
         Load::Ready(inventory) if inventory.status == "ok" || inventory.status == "unsupported" => {
             (rows_from_inventory(inventory, provider, now), false)
         }
-        _ => {
-            let rows = rows_from_reading(reading_rows, now);
-            let last_reported =
-                !rows.is_empty() && reading_stands_in_for_inventory(load, mode, reading_live);
+        source => {
+            let mut rows = rows_from_reading(reading_rows, now);
+            if let Load::Ready(inventory) = source {
+                for row in rows_from_inventory(inventory, provider, now) {
+                    if row.phase == Phase::Used
+                        && row.last_used_at_ms.is_some()
+                        && !rows.iter().any(|existing| existing.key == row.key)
+                    {
+                        rows.push(row);
+                    }
+                }
+                sort_rows(&mut rows);
+            }
+            let last_reported = !rows.is_empty()
+                && !history_only_used(&rows)
+                && reading_stands_in_for_inventory(load, mode, reading_live);
             (rows, last_reported)
         }
     }
@@ -1012,16 +1104,27 @@ fn sample_of(row: &Row) -> Option<(f64, &str)> {
         .filter(|(_, words)| !words.is_empty())
 }
 
+fn has_own_sample(row: &Row) -> bool {
+    !(row.last_used_at_ms.is_some() && row.sampled_at_ms.is_none())
+}
+
 pub fn samples_differ(rows: &[Row]) -> bool {
-    rows.windows(2)
-        .any(|pair| sample_of(&pair[0]).map(|(at, _)| at) != sample_of(&pair[1]).map(|(at, _)| at))
+    let sampled: Vec<&Row> = rows.iter().filter(|row| has_own_sample(row)).collect();
+    sampled
+        .windows(2)
+        .any(|pair| sample_of(pair[0]).map(|(at, _)| at) != sample_of(pair[1]).map(|(at, _)| at))
 }
 
 pub fn last_reported_head(rows: &[Row]) -> String {
     if samples_differ(rows) {
         return REPORTED_APART.into();
     }
-    last_reported_words(rows.first().and_then(sample_of).map(|(_, words)| words))
+    last_reported_words(
+        rows.iter()
+            .filter(|row| has_own_sample(row))
+            .find_map(sample_of)
+            .map(|(_, words)| words),
+    )
 }
 
 pub fn row_reported_words(row: &Row) -> String {
@@ -1053,7 +1156,7 @@ pub fn last_reported_summary(rows: &[Row], mode: &str) -> String {
         )
     } else if c.unknown > 0 {
         format!("No {one} AAC can use when last reported.")
-    } else if !rows.is_empty() {
+    } else if !rows.is_empty() && !history_only_used(rows) {
         format!("No {many} left when last reported.")
     } else {
         format!("No {many} listed.")
@@ -1476,6 +1579,8 @@ mod inventory_read_note_tests {
             recorded: phase,
             sampled_at_ms: None,
             sampled: String::new(),
+            last_used_at_ms: None,
+            last_used_seen: false,
         };
         assert_eq!(
             last_reported_summary(&[row(Phase::Ready, 2), row(Phase::Used, 0)], ""),
@@ -2817,6 +2922,9 @@ fn ResetRow(
 ) -> impl IntoView {
     let spent = row.phase.spent();
     let now = js_sys::Date::now();
+    let last_used = row
+        .last_used_at_ms
+        .map(|at| used_text(at, row.last_used_seen, used_day));
     let expires = row.expires_at_ms.map(when).filter(|s| !s.is_empty());
     let until = row
         .expires_at_ms
@@ -2837,9 +2945,15 @@ fn ResetRow(
         <tr class:spent=spent class:unknown=row.unknown data-probe=probe>
             <td class="w">{row_word(row.phase, last_reported)}{left.map(|t| view! { <small>{t}</small> })}</td>
             <td>{row.refills.clone()}{(!row.note.is_empty()).then(|| view! { <small>{row.note.clone()}</small> })}
-                {reported.map(|words| view! { <small class="tnum" data-probe="reset-row-reported">{words}</small> })}</td>
+                {last_used.map(|words| view! { <small class="tnum" data-probe="reset-last-used">{words}</small> })}
+                {reported.map(|words| view! { <small class="tnum" data-probe="reset-row-reported">{words}</small> })}
+            </td>
             <td class="r nw">
-                {match expires { Some(t) => view! { <span>{t}</span> }.into_any(), None => view! { <span class="q3">"No expiry given"</span> }.into_any() }}
+                {match expires {
+                    Some(t) => view! { <span>{t}</span> }.into_any(),
+                    None if spent => view! { <span></span> }.into_any(),
+                    None => view! { <span class="q3">"No expiry given"</span> }.into_any(),
+                }}
                 {until.map(|t| view! { <small>{t}</small> })}
                 {grant_key.map(|gk| {
                     let gk2 = gk.clone();
@@ -3193,6 +3307,111 @@ mod tests {
         let mut nokey = inventory(vec![grant("weekly", 1, Some(3.0), true, None)]);
         nokey.grants[0].grant_key.clear();
         assert!(!rows_from_inventory(&nokey, "claude", NOW)[0].claimable);
+    }
+
+    #[test]
+    fn a_used_zai_pack_shows_the_recorded_last_used_time() {
+        let i = inventory(vec![serde_json::json!({
+            "grantKey": "k", "kind": "weekly", "label": "Weekly reset pack",
+            "refillsText": "Starts a new 7-day week and clears the 5-hour window. The monthly limit stays as it is.",
+            "providerWords": null, "resetsLeft": 0, "expiresAtMs": null, "lastUsedAtMs": NOW + DAY,
+            "lastUsedSource": "claim",
+            "claimable": false, "claimBlockedReason": "grant-unavailable"
+        })]);
+        let rows = rows_from_inventory(&i, "zai", NOW + 5.0 * DAY);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].phase, Phase::Used);
+        assert_eq!(rows[0].last_used_at_ms, Some(NOW + DAY));
+        assert_eq!(
+            used_text(
+                rows[0].last_used_at_ms.unwrap(),
+                rows[0].last_used_seen,
+                fake_day
+            ),
+            "Last used day+1"
+        );
+        assert!(rows[0].note.contains("7-day week"));
+        assert_eq!(
+            summary(&rows, "zai-local", &fake_day).0,
+            "No reset packs listed."
+        );
+    }
+
+    #[test]
+    fn used_zai_lines_show_when_the_list_is_read_only_or_cannot_be_read() {
+        for reason in ["provider-read-only", "reset-inventory-unavailable"] {
+            let load = Load::Ready(inv(
+                &serde_json::json!({
+                    "status": "unavailable",
+                    "reason": reason,
+                    "grants": [{
+                        "grantKey": "k", "kind": "weekly", "label": "Weekly reset pack",
+                        "refillsText": "Starts a new 7-day week and clears the 5-hour window. The monthly limit stays as it is.",
+                        "providerWords": null, "resetsLeft": 0, "expiresAtMs": null,
+                        "lastUsedAtMs": NOW + DAY, "lastUsedSource": "seen",
+                        "claimable": false, "claimBlockedReason": "grant-unavailable"
+                    }]
+                })
+                .to_string(),
+            ));
+            for live in [true, false] {
+                let (rows, last_reported) =
+                    rows_for_load(&load, "zai", "zai", &[], NOW + 5.0 * DAY, live);
+                assert_eq!(rows.len(), 1, "{reason} live={live}");
+                assert_eq!(rows[0].phase, Phase::Used, "{reason} live={live}");
+                assert_eq!(rows[0].last_used_at_ms, Some(NOW + DAY));
+                assert!(rows[0].last_used_seen);
+                assert_eq!(
+                    summary(&rows, if live { "zai" } else { "zai-local" }, &fake_day).0,
+                    if live {
+                        "No reset cards listed."
+                    } else {
+                        "No reset packs listed."
+                    },
+                    "{reason} live={live}"
+                );
+                assert!(!last_reported, "{reason} live={live}");
+                assert!(
+                    head_end(&rows).is_some_and(|(_, tail)| tail.contains("1 used")),
+                    "{reason} live={live}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_seen_used_zai_pack_says_seen_used_and_uses_the_year_when_needed() {
+        let i = inventory(vec![serde_json::json!({
+            "grantKey": "k", "kind": "weekly", "label": "Weekly reset pack",
+            "refillsText": "Starts a new 7-day week and clears the 5-hour window. The monthly limit stays as it is.",
+            "providerWords": null, "resetsLeft": 0, "expiresAtMs": null, "lastUsedAtMs": NOW + DAY,
+            "lastUsedSource": "seen",
+            "claimable": false, "claimBlockedReason": "grant-unavailable"
+        })]);
+        let rows = rows_from_inventory(&i, "zai", NOW + 5.0 * DAY);
+        assert!(rows[0].last_used_seen);
+        assert_eq!(
+            used_text(
+                rows[0].last_used_at_ms.unwrap(),
+                rows[0].last_used_seen,
+                fake_day
+            ),
+            "Seen used day+1"
+        );
+        let same_year = used_day_with(
+            NOW,
+            |_| 2026,
+            || 2026,
+            |_, with_year| (if with_year { "Dec 5, 2026" } else { "Dec 5" }).to_string(),
+        );
+        assert_eq!(same_year, "Dec 5");
+        let earlier_year = used_day_with(
+            NOW,
+            |_| 2025,
+            || 2026,
+            |_, with_year| (if with_year { "Dec 5, 2025" } else { "Dec 5" }).to_string(),
+        );
+        assert_eq!(earlier_year, "Dec 5, 2025");
     }
 
     #[test]

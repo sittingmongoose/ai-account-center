@@ -229,6 +229,8 @@ public sealed class QuotaWindow
     public string? SampledAt { get; set; }
     public double? Remaining { get; set; }
     public string? ExpiresAt { get; set; }
+    public bool? Exhausted { get; set; }
+    public bool? Estimated { get; set; }
     public bool Unlimited { get; set; }
     public bool? Enabled { get; set; }
     public bool? ResetPassed { get; set; }
@@ -349,6 +351,7 @@ public static class Formatting
 
     public static string ApiCreditsValue(QuotaWindow window)
     {
+        if (window.Exhausted == true) return "Exhausted";
         if (window.Enabled == false) return "Disabled";
         if (window.Unlimited) return "Unlimited";
         if (window.Remaining is double left && double.IsFinite(left) && left >= 0)
@@ -373,6 +376,7 @@ public static class Formatting
     public static string ApiCreditsDetail(QuotaWindow window, DateTimeOffset? now = null)
     {
         var parts = new List<string>();
+        if (window.Estimated == true) parts.Add("Estimate");
         bool hasRemaining = window.Remaining is double left && double.IsFinite(left) && left >= 0;
         if (hasRemaining && window.Used is double used && double.IsFinite(used) && used > 0)
             parts.Add(CreditQuantity(used, window.Unit) + " used");
