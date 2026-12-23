@@ -613,7 +613,7 @@ public partial class MainWindow : Window
 
 
     internal static QuotaWindow[] Meters(DashboardAccount account) => Formatting.VisibleWindows(account)
-        .Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance")
+        .Where(window => window.Kind is not ("balance" or "extra_usage" or "spend") && window.Key != "session_reset_allowance" && !window.Unlimited)
         .Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window) && !window.Key.StartsWith("addon-", StringComparison.Ordinal))
         .ToArray();
 
@@ -858,6 +858,7 @@ public partial class MainWindow : Window
                 _ => null,
             };
         }
+        if (provider == "antigravity" && account.Status == "no_quota") return null;
         if (provider == "antigravity" && !account.UsesAgyQuota && !column.LegacyEligible) return null;
         var window = column.Pick(account);
         if (window is null)
@@ -1043,7 +1044,8 @@ public partial class MainWindow : Window
 
     private static string StatusWord(DashboardAccount account) => account.Status switch
     {
-        "ok" => "Live", "cached" => "Cached", "needs_sign_in" => "Sign-in needed", "error" => "Refresh failed", _ => "Unavailable"
+        "ok" => "Live", "cached" => "Cached", "needs_sign_in" => "Sign-in needed", "error" => "Refresh failed",
+        "no_quota" => "No quota", _ => "Unavailable"
     };
 
     private static string Period(QuotaWindow window)

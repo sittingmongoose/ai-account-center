@@ -1140,6 +1140,30 @@ public static partial class Checks
             && MainWindow.AntigravityMissingLabel(account, "cli-gemini-weekly") == "Unavailable";
         report.Checks["antigravity_app_reading_cannot_explain_missing_extra_pool"] =
             MainWindow.AntigravityMissingLabel(account, extra.Key) == "Unavailable";
+        var unlimited = new DashboardAccount { Id = "agy-unlimited", Provider = "antigravity", Status = "ok", QuotaMethod = "agy-usage" };
+        unlimited.Windows.AddRange([
+            new QuotaWindow { Key = "gemini-5h", Label = "Gemini Models · 5-hour", UsedPercent = 5, WindowMinutes = 300, Unlimited = true },
+            new QuotaWindow { Key = "gemini-weekly", Label = "Gemini Models · Weekly", UsedPercent = 32, WindowMinutes = 10080 },
+        ]);
+        var limited = new DashboardAccount { Id = "agy-limited", Provider = "antigravity", Status = "ok", QuotaMethod = "agy-usage" };
+        limited.Windows.AddRange([
+            new QuotaWindow { Key = "gemini-5h", Label = "Gemini Models · 5-hour", UsedPercent = 5, WindowMinutes = 300 },
+            new QuotaWindow { Key = "gemini-weekly", Label = "Gemini Models · Weekly", UsedPercent = 32, WindowMinutes = 10080 },
+        ]);
+        report.Checks["antigravity_unlimited_pool_is_not_a_tray_meter"] =
+            MainWindow.Columns("antigravity", [unlimited]).Select(column => column.Key).SequenceEqual(new[] { "gemini-weekly" })
+            && MainWindow.Meters(unlimited).Select(window => window.Key).SequenceEqual(new[] { "gemini-weekly" })
+            && Formatting.VisibleWindows(unlimited).Any(window => window.Key == "gemini-5h")
+            && MainWindow.Columns("antigravity", [limited]).Select(column => column.Key)
+                .SequenceEqual(new[] { "gemini-5h", "gemini-weekly" })
+            && MainWindow.Meters(limited).First(window => window.Key == "gemini-5h").DisplayPercent == 5;
+        var noQuotaMarked = new DashboardAccount { Id = "agy-no-quota", Provider = "antigravity", Status = "no_quota", QuotaMethod = "agy-usage" };
+        var failedMarked = new DashboardAccount { Id = "agy-failed-lone", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
+        report.Checks["antigravity_failed_lone_marked_row_gets_canonical_columns"] =
+            MainWindow.Columns("antigravity", [failedMarked]).Select(column => column.Key)
+                .SequenceEqual(new[] { "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly" });
+        report.Checks["antigravity_no_quota_lone_marked_row_has_no_columns"] =
+            MainWindow.Columns("antigravity", [noQuotaMarked]).Count == 0;
     }
 
     private static AccountDashboard AgyExtraPoolsFixture()
@@ -1285,6 +1309,28 @@ public static partial class Checks
             report.Checks["antigravity_agy_failed_first_read_shows_unavailable"] = !window.IsStale
                 && failedAgyMeters.Select(meter => meter.Key).SequenceEqual(keys.Select(key => "agy-failed|" + key))
                 && failedAgyMeters.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
+
+            var noQuotaMarked = new DashboardAccount { Id = "agy-no-quota", Provider = "antigravity", Status = "no_quota", QuotaMethod = "agy-usage" };
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { agy.Accounts[0], noQuotaMarked } });
+            var noQuotaMeters = Walk(window.ContentPanel).OfType<Meter>()
+                .Where(meter => meter.Kind == MeterKind.Compact && meter.Key.StartsWith(noQuotaMarked.Id + "|", StringComparison.Ordinal)).ToArray();
+            var noQuotaMeta = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>()
+                .FirstOrDefault(block => block.Uid == "account-meta:" + noQuotaMarked.Id);
+            var noQuotaMetaText = noQuotaMeta is null ? ""
+                : new System.Windows.Documents.TextRange(noQuotaMeta.ContentStart, noQuotaMeta.ContentEnd).Text;
+            report.Checks["antigravity_no_quota_marked_row_stays_blank"] = !window.IsStale
+                && noQuotaMeters.Length == 0
+                && noQuotaMetaText.Contains("No quota", StringComparison.Ordinal)
+                && Walk(window.ContentPanel).OfType<Meter>().Any(meter => meter.Kind == MeterKind.Compact
+                    && meter.Key == agy.Accounts[0].Id + "|gemini-5h" && meter.Target == 21);
+
+            var failedBesideLive = new DashboardAccount { Id = "agy-failed-beside", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { agy.Accounts[0], failedBesideLive } });
+            var failedBesideMeters = Walk(window.ContentPanel).OfType<Meter>()
+                .Where(meter => meter.Kind == MeterKind.Compact && meter.Key.StartsWith(failedBesideLive.Id + "|", StringComparison.Ordinal)).ToArray();
+            report.Checks["antigravity_failed_marked_row_keeps_unavailable_cells"] = !window.IsStale
+                && failedBesideMeters.Length == 4
+                && failedBesideMeters.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
 
             var legacyWeekly = new DashboardAccount { Id = "legacy-weekly", Provider = "antigravity", Status = "ok" };
             legacyWeekly.Windows.Add(new() { Key = "cli-gemini-weekly", Label = "Gemini Models · Weekly", UsedPercent = 63, WindowMinutes = 10080 });

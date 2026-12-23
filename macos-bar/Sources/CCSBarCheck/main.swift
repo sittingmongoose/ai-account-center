@@ -1283,6 +1283,33 @@ private func checkAntigravityColumns() throws {
     "The Not reported cell's text and tooltip")
   try expect(AntigravityMissingCell.unavailable.text == "Unavailable",
     "The muted cell text is the spec's exact string")
+  let unlimitedPool = try account("agy-unlimited", windows: [
+    window("gemini-5h", "Gemini Models · 5-hour", ["usedPercent": 5, "windowMinutes": 300, "unlimited": true]),
+    window("gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 32, "windowMinutes": 10080]),
+  ], status: "ok", quotaMethod: "agy-usage")
+  let limitedPool = try account("agy-limited", windows: [
+    window("gemini-5h", "Gemini Models · 5-hour", ["usedPercent": 5, "windowMinutes": 300, "unlimited": false]),
+    window("gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 32, "windowMinutes": 10080]),
+  ], status: "ok", quotaMethod: "agy-usage")
+  try expect(unlimitedPool.visibleWindows.contains { $0.key == "gemini-5h" }
+    && !unlimitedPool.visibleWindows.contains { $0.isMeter }
+    && TrayColumns.antigravity([unlimitedPool]).map(\.key) == ["gemini-weekly"]
+    && unlimitedPool.fiveHourWindow == nil && unlimitedPool.glanceMeters.map(\.key) == ["gemini-weekly"],
+    "An unlimited pool is an amount, not a tray column or meter")
+  try expect(TrayColumns.antigravity([limitedPool]).map(\.key) == ["gemini-5h", "gemini-weekly"]
+    && limitedPool.fiveHourWindow?.meterUsedPercent == 5,
+    "The same pool stays a column and reading while it is limited")
+  let noQuotaMarked = try account("agy-no-quota", status: "no_quota", quotaMethod: "agy-usage")
+  let noQuotaLegacy = try account("agy-no-quota-legacy", status: "no_quota")
+  let failedMarked = try account("agy-failed-marked", status: "error", quotaMethod: "agy-usage")
+  try expect(TrayColumns.antigravity([noQuotaMarked]).isEmpty
+    && noQuotaMarked.antigravityMissingCell("gemini-5h") == .blank
+    && noQuotaLegacy.antigravityMissingCell("cli-gemini-5h") == .blank
+    && AntigravityMissingCell.blank.text.isEmpty
+    && TrayColumns.antigravity([failedMarked]).map(\.key)
+      == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+    && failedMarked.antigravityMissingCell("gemini-5h") == .unavailable,
+    "A no-quota row is blank with no invented columns; a lone failed marked row keeps Unavailable columns")
 }
 
 

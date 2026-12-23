@@ -22,7 +22,10 @@ extension AccountQuotaWindow {
     return nil
   }
 
-  public var isMeter: Bool { key != "session_reset_allowance" && !["balance", "extra_usage", "spend"].contains(kind ?? "rate_limit") }
+  public var isMeter: Bool {
+    key != "session_reset_allowance" && !["balance", "extra_usage", "spend"].contains(kind ?? "rate_limit")
+      && unlimited != true
+  }
 
   public var isFable: Bool { key == "seven_day_fable" }
 
@@ -385,11 +388,13 @@ public enum TrayColumns {
 }
 
 public enum AntigravityMissingCell: Sendable, Equatable {
+  case blank
   case notReported
   case unavailable
 
   public var text: String {
     switch self {
+    case .blank: return ""
     case .notReported: return "Not reported"
     case .unavailable: return "Unavailable"
     }
@@ -397,6 +402,8 @@ public enum AntigravityMissingCell: Sendable, Equatable {
 
   public var help: String {
     switch self {
+    case .blank:
+      return ""
     case .notReported:
       return "Google reports no such quota for this account."
     case .unavailable:
@@ -414,6 +421,7 @@ extension DashboardAccount {
   }
 
   public func antigravityMissingCell(_ columnKey: String) -> AntigravityMissingCell {
+    if provider == "antigravity", status == "no_quota" { return .blank }
     if !TrayColumns.antigravityKeys.contains(columnKey), !TrayColumns.agyKeys.contains(columnKey),
       status == "ok", antigravityCLILive {
       return .notReported
@@ -629,7 +637,8 @@ public enum TrayFormat {
   }
 
   public static func statusWord(_ status: String) -> String {
-    ["ok": "Live", "cached": "Cached", "needs_sign_in": "Sign-in needed", "error": "Refresh failed"][status] ?? "Unavailable"
+    ["ok": "Live", "cached": "Cached", "needs_sign_in": "Sign-in needed", "error": "Refresh failed",
+     "no_quota": "No quota"][status] ?? "Unavailable"
   }
 }
 

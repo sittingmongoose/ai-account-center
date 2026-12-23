@@ -147,6 +147,7 @@ struct AccountRow: View {
       if let sampled = AccountFormatting.date(account.sampledAt ?? account.fetchedAt) { parts.append(TrayFormat.relative(sampled)) }
     }
     if account.status == "cached" && AccountFormatting.date(account.sampledAt ?? account.fetchedAt) == nil { parts.append("Cached") }
+    if account.status == "no_quota" { parts.append("No quota") }
     if account.status == "error" { parts.append("Refresh failed") }
     if account.status == "unavailable" { parts.append("Usage unavailable") }
     return Text(parts.joined(separator: " · "))
@@ -182,7 +183,9 @@ struct AccountRow: View {
         Color.clear.frame(height: 1)
       }
     default:
-      if !account.usesAgyQuota && !layout.legacyAntigravityKeys.contains(column) {
+      if account.provider == "antigravity" && account.antigravityMissingCell(column) == .blank {
+        Color.clear.frame(height: 1)
+      } else if !account.usesAgyQuota && !layout.legacyAntigravityKeys.contains(column) {
         Color.clear.frame(height: 1)
       } else if let window = account.antigravityWindow(for: column) {
         meter(window)

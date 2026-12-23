@@ -590,3 +590,126 @@ fn a_reading_from_a_t3_sign_in_on_another_computer_fills_its_home_row() -> Resul
     );
     Ok(())
 }
+
+#[test]
+fn a_lone_failed_marked_row_keeps_canonical_columns_unavailable() -> Result<(), String> {
+    let section = agy_home_accounts(json!([{
+        "id": "marked-failed", "provider": "antigravity", "status": "error",
+        "quotaMethod": "agy-usage", "windows": []
+    }]))?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|column| (column.key.as_str(), column.short_label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("gemini-5h", "Gemini 5hr"),
+            ("gemini-weekly", "Gemini wk"),
+            ("3p-5h", "Claude GPT 5hr"),
+            ("3p-weekly", "Claude GPT wk"),
+        ]
+    );
+    assert_eq!(section.rows[0].cells.len(), 4);
+    for cell in &section.rows[0].cells {
+        assert_eq!(cell.na_text, "Unavailable", "{cell:?}");
+        assert!(!cell.has_value, "{cell:?}");
+        assert_eq!(cell.value_text, "", "{cell:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn lone_healthy_or_no_quota_marked_rows_keep_no_columns() -> Result<(), String> {
+    for status in ["ok", "cached", "no_quota", "needs_sign_in"] {
+        let section = agy_home_accounts(json!([{
+            "id": "marked-empty", "provider": "antigravity", "status": status,
+            "quotaMethod": "agy-usage", "windows": []
+        }]))?;
+        assert!(
+            section.columns.is_empty(),
+            "status {status} must not invent columns"
+        );
+        assert_eq!(section.rows.len(), 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_no_quota_marked_row_stays_blank_beside_a_live_row() -> Result<(), String> {
+    let section = agy_home_accounts(json!([
+        {
+            "id": "live", "provider": "antigravity", "status": "ok",
+            "quotaMethod": "agy-usage", "windows": [{
+                "key": "gemini-5h", "label": "Gemini Models · 5-hour",
+                "usedPercent": 21, "windowMinutes": 300
+            }]
+        },
+        {
+            "id": "no-quota", "provider": "antigravity", "status": "no_quota",
+            "quotaMethod": "agy-usage", "windows": []
+        }
+    ]))?;
+    assert_eq!(
+        section
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-5h"]
+    );
+    let live = section
+        .rows
+        .iter()
+        .find(|row| row.id == "live")
+        .ok_or("live row")?;
+    assert_eq!(live.cells[0].value_text, "21");
+    let none = section
+        .rows
+        .iter()
+        .find(|row| row.id == "no-quota")
+        .ok_or("no-quota row")?;
+    assert_eq!(none.cells.len(), 1);
+    let cell = &none.cells[0];
+    assert!(cell.key.is_empty(), "{cell:?}");
+    assert_eq!(cell.na_text, "", "{cell:?}");
+    assert!(!cell.has_value, "{cell:?}");
+    Ok(())
+}
+
+#[test]
+fn an_unlimited_pool_is_not_a_home_meter_column() -> Result<(), String> {
+    let accounts = |unlimited: bool| {
+        json!([{
+            "id": "marked", "provider": "antigravity", "status": "ok",
+            "quotaMethod": "agy-usage", "windows": [
+                {"key": "gemini-5h", "label": "Gemini Models · 5-hour",
+                 "usedPercent": 21, "windowMinutes": 300, "unlimited": unlimited},
+                {"key": "gemini-weekly", "label": "Gemini Models · Weekly",
+                 "usedPercent": 32, "windowMinutes": 10080}
+            ]
+        }])
+    };
+    let hidden = agy_home_accounts(accounts(true))?;
+    assert_eq!(
+        hidden
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-weekly"]
+    );
+    assert_eq!(hidden.rows[0].cells.len(), 1);
+    assert_eq!(hidden.rows[0].cells[0].value_text, "32");
+    let shown = agy_home_accounts(accounts(false))?;
+    assert_eq!(
+        shown
+            .columns
+            .iter()
+            .map(|column| column.key.as_str())
+            .collect::<Vec<_>>(),
+        ["gemini-5h", "gemini-weekly"]
+    );
+    assert_eq!(shown.rows[0].cells[0].value_text, "21");
+    Ok(())
+}

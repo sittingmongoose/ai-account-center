@@ -856,12 +856,22 @@ fn antigravity_section(
         .iter()
         .flatten()
         .any(|w| w.key().is_some_and(windows::antigravity_canonical));
+    let failed_marked_without_meters = meters.iter().flatten().next().is_none()
+        && accounts.iter().copied().any(|account| {
+            antigravity::uses_agy(account)
+                && (is_str(account.get("status"), "error")
+                    || is_str(account.get("status"), "unavailable"))
+        });
     let mut columns = Vec::new();
     if agy {
         columns.extend(
             antigravity::AGY_COLUMNS
                 .into_iter()
-                .filter(|(key, _, _)| canonical || marked.iter().any(|(k, _)| k == key))
+                .filter(|(key, _, _)| {
+                    canonical
+                        || failed_marked_without_meters
+                        || marked.iter().any(|(k, _)| k == key)
+                })
                 .map(|(key, label, short_label)| ColumnView {
                     key: key.into(),
                     label: label.into(),

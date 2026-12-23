@@ -177,6 +177,80 @@ enum AntigravityTrayCheck {
     check(failedAgyKeys == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"] && unavailableCells == 4,
       "a failed first agy read shows four Unavailable cells (read \(unavailableCells), keys \(failedAgyKeys))")
 
+    func markedWithStatus(_ status: String) throws -> AccountDashboard {
+      try dashboard { rows in
+        let keys = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+        let labels = ["Gemini Models · 5-hour", "Gemini Models · Weekly",
+          "Claude and GPT models · 5-hour", "Claude and GPT models · Weekly"]
+        return rows.filter { $0["provider"] as? String == "antigravity" }.prefix(1).flatMap { row -> [[String: Any]] in
+          var live = row
+          live["status"] = "ok"
+          live["quotaMethod"] = "agy-usage"
+          live["isActive"] = false
+          live["windows"] = zip(keys, labels).enumerated().map { index, pair -> [String: Any] in
+            ["key": pair.0, "label": pair.1, "kind": "rate_limit", "usedPercent": 21 + index * 11,
+              "windowMinutes": index.isMultiple(of: 2) ? 300 : 10080]
+          }
+          var other = live
+          other["id"] = "antigravity:other-status"
+          other["email"] = NSNull()
+          other["label"] = status == "no_quota" ? "Quota-free plan" : "Failed plan"
+          other["status"] = status
+          other["windows"] = [[String: Any]]()
+          return [live, other]
+        }
+      }
+    }
+    func unlimitedMarked(_ unlimited: Bool) throws -> AccountDashboard {
+      try dashboard { rows in
+        rows.filter { $0["provider"] as? String == "antigravity" }.prefix(1).map { row -> [String: Any] in
+          var row = row
+          row["status"] = "ok"
+          row["quotaMethod"] = "agy-usage"
+          row["isActive"] = false
+          row["windows"] = [
+            ["key": "gemini-5h", "label": "Gemini Models · 5-hour", "kind": "rate_limit",
+              "usedPercent": 5, "windowMinutes": 300, "unlimited": unlimited],
+            ["key": "gemini-weekly", "label": "Gemini Models · Weekly", "kind": "rate_limit",
+              "usedPercent": 32, "windowMinutes": 10080],
+          ]
+          return row
+        }
+      }
+    }
+    let unlimitedSample = try unlimitedMarked(true)
+    let unlimitedKeys = TrayColumns.antigravity(unlimitedSample.accounts).map(\.key)
+    let unlimitedPanel = try panelText(unlimitedSample)
+    check(unlimitedKeys == ["gemini-weekly"] && unlimitedSample.accounts[0].fiveHourWindow == nil
+      && !unlimitedSample.accounts[0].visibleWindows.contains { $0.key == "gemini-5h" && $0.isMeter }
+      && unlimitedPanel.contains("32%") && !unlimitedPanel.contains("5%"),
+      "an unlimited pool is not a tray column or reading (keys \(unlimitedKeys), read \(unlimitedPanel))")
+    let limitedSample = try unlimitedMarked(false)
+    let limitedKeys = TrayColumns.antigravity(limitedSample.accounts).map(\.key)
+    let limitedPanel = try panelText(limitedSample)
+    check(limitedKeys == ["gemini-5h", "gemini-weekly"] && limitedSample.accounts[0].fiveHourWindow?.meterUsedPercent == 5
+      && limitedPanel.contains("5%") && limitedPanel.contains("32%"),
+      "the same pool stays a tray column and reading while it is limited (keys \(limitedKeys))")
+    let noQuotaSample = try markedWithStatus("no_quota")
+    let noQuotaAccount = noQuotaSample.accounts[1]
+    check(noQuotaAccount.antigravityMissingCell("gemini-5h") == .blank
+      && TrayColumns.antigravity([noQuotaAccount]).isEmpty
+      && noQuotaSample.accounts[0].antigravityMissingCell("gemini-5h") == .unavailable,
+      "a no-quota account has blank missing cells and no invented columns")
+    let noQuotaPanel = try panelText(noQuotaSample)
+    check(count(noQuotaPanel, "Unavailable") == 0 && count(noQuotaPanel, "No quota") >= 1
+      && ["21%", "32%", "43%", "54%"].allSatisfy(noQuotaPanel.contains),
+      "a no-quota marked row leaves its cells blank beside a live agy row (read \(noQuotaPanel))")
+    let failedMixedSample = try markedWithStatus("error")
+    let failedAccount = failedMixedSample.accounts[1]
+    check(TrayColumns.antigravity([failedAccount]).map(\.key) == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+      && failedAccount.antigravityMissingCell("gemini-5h") == .unavailable,
+      "a lone failed marked account keeps four Unavailable columns")
+    let failedMixedPanel = try panelText(failedMixedSample)
+    check(count(failedMixedPanel, "Unavailable") == 4
+      && ["21%", "32%", "43%", "54%"].allSatisfy(failedMixedPanel.contains),
+      "a failed marked row keeps four Unavailable cells beside a live agy row (read \(count(failedMixedPanel, "Unavailable")) Unavailable)")
+
     let mixedAgy = try dashboard { rows in
       rows.filter { $0["provider"] as? String == "antigravity" }.prefix(2).enumerated().map { index, row in
         var row = row
