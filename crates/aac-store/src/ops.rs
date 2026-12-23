@@ -186,6 +186,7 @@ pub fn dispatch(slot: &Slot, method: &str, args: &str) -> Result<String> {
             }
             let a: RestoreArgs = parse(args)?;
             let _opener = slot.one_opener();
+            slot.admit_opener()?;
             if slot.engine().is_some() {
                 fail!("already_open", "close the store before a restore");
             }
@@ -438,6 +439,9 @@ mod tests {
         assert_eq!(late.set_meta("late", "x").err().map(|e| e.code), Some("closed"));
         drop(late);
         assert_eq!(open_slot(&slot, &args).err().map(|e| e.code), Some("closed"));
+        let restore = json!({ "dir": home, "backupDir": home.join("backup") }).to_string();
+        let refused = dispatch(&slot, "restore", &restore);
+        assert_eq!(refused.err().map(|e| e.code), Some("closed"));
         let next = open_slot(&Slot::default(), &args).expect("the folder opens again");
         next.close().expect("close");
         drop(next);

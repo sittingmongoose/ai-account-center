@@ -6,7 +6,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-const STEP_BYTES: u64 = 8 << 20;
+pub(crate) const STEP_BYTES: u64 = 8 << 20;
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub fn refused_by_system(error: &std::io::Error) -> bool {

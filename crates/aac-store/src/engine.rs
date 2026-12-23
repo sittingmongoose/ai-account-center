@@ -541,7 +541,7 @@ impl Engine {
         let initial_file_rev = crate::runs::read_file_rev(&engine)?;
         engine.note_runs_file_rev(initial_file_rev);
         merge_findings(&mut findings, replay_findings);
-        let kept = engine.with_db(|db| kept_findings(db))?;
+        let kept = engine.with_db(kept_findings)?;
         let ledgered: Vec<String> = kept.iter().filter(|(_, l)| *l).map(|(f, _)| finding_key(f)).collect();
         merge_findings(&mut findings, kept.into_iter().map(|(f, _)| f));
         let loss: Vec<_> = findings
@@ -601,7 +601,7 @@ impl Engine {
     fn check_checkpoints(
         &self,
         logs: &mut Logs,
-        db: &Database,
+        db: &Db<'_>,
         open_findings: &[Finding],
         verified: Option<&Json>,
     ) -> Result<(Vec<usize>, Vec<Finding>)> {
@@ -730,7 +730,7 @@ impl Engine {
         Ok((stale, findings))
     }
 
-    fn refills(&self, logs: &Logs, db: &Database, lost: &[usize]) -> Result<Vec<Refill>> {
+    fn refills(&self, logs: &Logs, db: &Db<'_>, lost: &[usize]) -> Result<Vec<Refill>> {
         let read = db.begin_read()?;
         let table = read.open_table(db::CHECKPOINT)?;
         let mut refills = Vec::new();
@@ -1264,7 +1264,6 @@ impl Engine {
         };
         let _job = self.gate.job()?;
         let id = format!("{}-{}", iso_compact(now_ms()), fsx::random_hex(2));
-        fsx::private_dir(&primary.join("sets"))?;
         let staging = Staging::new(primary, &id)?;
         let ask = || self.gate.ask();
         let mut files: Vec<Json> = Vec::new();
@@ -1373,6 +1372,7 @@ impl Engine {
             &staging.join("backup.json"),
             serde_json::to_string_pretty(&manifest)?.as_bytes(),
         )?;
+        ask()?;
         staging.publish(primary, &id)?;
         prune_backups(primary, keep_daily, keep_with_redb, &ask)?;
 
@@ -1505,7 +1505,7 @@ fn keep_finding(txn: &WriteTransaction, f: &Finding, ledgered: bool) -> Result<(
     Ok(())
 }
 
-fn kept_findings(db: &Database) -> Result<Vec<(Finding, bool)>> {
+fn kept_findings(db: &Db<'_>) -> Result<Vec<(Finding, bool)>> {
     let read = db.begin_read()?;
     let table = read.open_table(db::FINDING)?;
     let mut out = Vec::new();

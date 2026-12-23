@@ -7,7 +7,9 @@ use crate::fail;
 use crate::log::Finding;
 use crate::msgpack;
 use crate::pack::{Cursor, put_varint};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction};
+use redb::{
+    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1084,7 +1086,7 @@ fn apply_activity_event(txn: &WriteTransaction, event: &Event) -> Result<Vec<Fin
     Ok(Vec::new())
 }
 
-fn readings_messages_due(db: &redb::Database, through_ms: u64) -> Result<bool> {
+fn readings_messages_due(db: &Db<'_>, through_ms: u64) -> Result<bool> {
     let read = db.begin_read()?;
     let pending = read.open_table(ACT_MSG_REPLAY)?;
     Ok(pending
@@ -3833,17 +3835,16 @@ struct ReimportMsgsEv<'a> {
 }
 
 pub fn hour_totals(engine: &Engine, computer: &str, tool: &str, from_h: u32, to_h: u32) -> Result<HourTotals> {
-    engine.with_db(|db| read_hour_totals(&**db, computer, tool, from_h..=to_h))
+    engine.with_db(|db| read_hour_totals(&db.begin_read()?, computer, tool, from_h..=to_h))
 }
 
 fn read_hour_totals(
-    db: &impl ReadableDatabase,
+    read: &ReadTransaction,
     computer: &str,
     tool: &str,
     range: std::ops::RangeInclusive<u32>,
 ) -> Result<HourTotals> {
     let mut totals = HourTotals::default();
-    let read = db.begin_read()?;
     let rev = read.open_table(ACT_DICT_REV)?;
     let (Some(c), Some(t)) = (
         db::lookup_id(&rev, K_COMPUTER, computer)?,
@@ -3954,16 +3955,15 @@ fn prepare_reimport(report: &Report, from_h: u32, to_h: u32) -> Result<Prepared<
 }
 
 fn reimport_preview(
-    db: Option<&impl ReadableDatabase>,
+    read: Option<&ReadTransaction>,
     p: &Prepared<'_>,
     from_h: u32,
     to_h: u32,
 ) -> Result<ReimportResult> {
-    let Some(db) = db else {
+    let Some(read) = read else {
         return Ok(preview_against_empty(p, from_h, to_h));
     };
     let report = p.checked.report;
-    let read = db.begin_read()?;
     let rev = read.open_table(ACT_DICT_REV)?;
     let (Some(c), Some(t)) = (
         db::lookup_id(&rev, K_COMPUTER, &report.computer)?,
@@ -4076,7 +4076,8 @@ pub fn preview_reimport_hours(
 ) -> Result<ReimportResult> {
     let p = prepare_reimport(report, from_h, to_h)?;
     let db = engine::open_read_only(dir)?;
-    reimport_preview(db.as_ref(), &p, from_h, to_h)
+    let read = db.map(|db| db.begin_read()).transpose()?;
+    reimport_preview(read.as_ref(), &p, from_h, to_h)
 }
 
 pub fn reimport_hours(
@@ -4088,10 +4089,10 @@ pub fn reimport_hours(
 ) -> Result<ReimportResult> {
     let p = prepare_reimport(report, from_h, to_h)?;
     if dry_run {
-        return engine.with_db(|db| reimport_preview(Some(&**db), &p, from_h, to_h));
+        return engine.with_db(|db| reimport_preview(Some(&db.begin_read()?), &p, from_h, to_h));
     }
     let mut logs = engine.lock_logs()?;
-    let mut result = engine.with_db(|db| reimport_preview(Some(&**db), &p, from_h, to_h))?;
+    let mut result = engine.with_db(|db| reimport_preview(Some(&db.begin_read()?), &p, from_h, to_h))?;
     result.dry_run = false;
     if result.messages_added == 0 {
         return Ok(result);

@@ -6,7 +6,7 @@ use crate::fail;
 use crate::log::Finding;
 use crate::msgpack;
 use crate::pack;
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
+use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 

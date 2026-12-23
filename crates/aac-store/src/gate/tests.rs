@@ -903,20 +903,40 @@ fn every_public_function_that_can_write_is_in_the_table() {
 }
 
 #[test]
-fn only_the_gate_starts_a_write_transaction_on_the_store() {
-    let functions = functions();
-    let starting: Vec<_> = functions
-        .iter()
-        .filter(|(_, all)| all.iter().any(|one| one.body.contains("begin_write(")))
-        .map(|((module, name), _)| format!("{module}::{name}"))
-        .collect();
-    assert_eq!(
-        starting,
-        [
-            "scoreboard_inputs::open",
-            "scoreboard_inputs::put",
-            "scoreboard_inputs::rewrite"
-        ],
-        "only the scoreboard's scratch database is its own"
-    );
+fn work_that_waited_for_the_database_is_refused_when_the_store_closes_meanwhile() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = open(root.path());
+    let alone = engine.gate.database_alone().unwrap();
+    let (asked, has_asked) = mpsc::channel();
+    *engine.gate.on_ask.lock().unwrap() = Some(Box::new(move || asked.send(()).unwrap()));
+    std::thread::scope(|scope| {
+        let read = scope.spawn(|| engine.with_db(|db| db.begin_read().map(|_| ())));
+        has_asked.recv().unwrap();
+        engine.gate.refuse();
+        drop(alone);
+        assert!(read.join().unwrap().is_err_and(|error| error.code == "closed"));
+    });
+}
+
+#[test]
+fn a_close_during_any_step_of_a_backup_with_a_large_database_is_final() {
+    fn database_bytes(root: &Path) -> u64 {
+        fs::metadata(root.join("store").join("aac.redb")).unwrap().len()
+    }
+    fn stops(name: &'static str, prepare: fn(&Engine, &Path)) -> usize {
+        let backup = Writer {
+            name,
+            prepare,
+            write: |engine, root| engine.backup(&backup_roots(root)[..1], true, 1, 1).map(|_| ()),
+        };
+        (1..).take_while(|nth| close_at_ask(&backup, *nth)).count()
+    }
+    let small = stops("engine::backup of a small database", |_, root| {
+        assert!(database_bytes(root) < crate::fsx::STEP_BYTES);
+    });
+    let large = stops("engine::backup of a large database", |engine, root| {
+        analytics_cache::put(engine, "gate/large", &vec![1; 5 << 20]).unwrap();
+        assert!(database_bytes(root) > crate::fsx::STEP_BYTES);
+    });
+    assert!(large > small, "{large} stops, {small} with a small database");
 }

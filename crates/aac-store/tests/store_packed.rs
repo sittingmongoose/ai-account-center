@@ -4,7 +4,7 @@ use aac_store::db;
 use aac_store::engine::Engine;
 use aac_store::ops;
 use common::{copy_dir, find, temp_dir};
-use redb::{ReadableDatabase, ReadableTable};
+use redb::ReadableTable;
 use serde_json::{Value as Json, json};
 use std::fs;
 use std::path::Path;
