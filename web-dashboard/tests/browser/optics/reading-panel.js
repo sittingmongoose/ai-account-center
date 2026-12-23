@@ -29,7 +29,8 @@ function lines(el) {
 }
 
 export async function readingPanel(kind, mode, name) {
-  const { dialog, ui, amount } = panel('analytics');
+  const { dialog, ui, amount, offer } = panel('analytics');
+  offer(true);
   Object.assign(dialog.dataset, { kind, mode, motion: 'settled', aligned: 'true' });
   document.body.append(dialog);
   dialog.showModal();

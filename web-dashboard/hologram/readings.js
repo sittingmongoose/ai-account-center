@@ -1,6 +1,7 @@
+import { write } from './assist.js';
 import { aged, catalogue, historyId } from './catalog.js';
 import { pigment } from './layout.js';
-import { compareWindows, acceptedShares } from './guides.js';
+import { compareWindows, acceptedShares, readingText } from './guides.js';
 import { chartList, condition, inked, lettered, plate, readingList, readingTitle } from './listing.js';
 
 const join = (...parts) => parts.filter(Boolean).join(' · ');
@@ -44,7 +45,7 @@ function forAccount(exhibits, account) {
 export function createReadings(page, panel, { render, action, inspect, dark, prepare, signal }) {
   const { ui, choose, amount, word } = panel;
   const analytics = page === 'analytics';
-  let exhibits = [], view = {}, chart, item, fresh, load, head, scope;
+  let exhibits = [], view = {}, latest = view, kept = false, chart, item, fresh, load, head, scope;
   let pendingFocus, revision=0;
   const selected = new Map();
   let first = true;
@@ -60,9 +61,15 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
     const trouble = analytics ? load?.error || (fresh?.stale || fresh?.failed) && (fresh.note || 'Not up to date')
       : load || lead && (lead === 'Updated' ? aged(age) : lead !== 'Refreshing') && join(lead, age);
     const overdue = chart?.items.filter(i => i !== item && i.overdue).length;
-    ui.fresh.textContent = analytics ? join(range, state) : load || join([lead, age].filter(Boolean).join(' '), fresh?.statusMore);
+    write(ui.fresh, analytics ? join(range, state) : load || join([lead, age].filter(Boolean).join(' '), fresh?.statusMore));
     ui.stale.textContent = trouble || (overdue ? overdue + (overdue === 1 ? ' reading is' : ' readings are') + ' not up to date' : '');
     ui.fresh.classList.toggle('hx-warn', Boolean(trouble));
+  }
+
+  function outdated() {
+    const { statusLead: lead, stale, updating } = fresh;
+    if (analytics ? stale && updating : lead === 'Refreshing') return kept;
+    return Boolean(analytics ? stale : lead === 'Offline');
   }
 
   function filters() {
@@ -108,6 +115,8 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
     ui.state.dataset.state = item?.state ?? '';
     ui.dot.style.backgroundColor = item ? tint(item) : 'transparent';
     amount(item?.text || '');
+    write(ui.spokenChart, chart?.label || '');
+    write(ui.spokenReading, item ? readingTitle(chart, item) + ', ' + readingText(item.text, item) : '');
     ui.fullValue.textContent = item?.exact || item?.text || '';
     ui.fullNote.textContent = join(condition(item), chart?.unit === 'USD' ? 'Estimated cost' : chart?.unit === 'tokens' && 'Tokens', item?.note);
     ui.exhibitNote.textContent = chart?.note || '';
@@ -182,6 +191,57 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
       action('analytics-' + key, account);
     };
   }
+  function accept() {
+    const version = ++revision;
+    const next = latest;
+    const originals = catalogue(page, next, kept);
+    const upcoming = (analytics ? originals : compareWindows(originals)).map(inked).flatMap(source => {
+      if (source.id === 'donut') return [acceptedShares(source,next.usage)];
+      if (source.kind !== 'columns' || source.unit !== '%' || !source.items.length) return [source];
+      const skyline = {
+        ...source, kind: 'skyline', look: 'Skyline', sourceId: source.id, id: source.id + '-skyline', label: source.label + ' · Skyline',
+        note: join('The lights reach the usage level. Red floors mark usage over the limit.', source.note),
+      };
+      const storm = { ...source, look: 'Storm' };
+      return analytics ? [storm, skyline] : [skyline, storm];
+    });
+    const filter = JSON.stringify([next.state, next.usage?.head?.custom && next.usage.head.date]);
+    const reason = first ? 'entry' : filter !== scope ? 'filter' : 'refresh';
+    if (prepare && reason === 'refresh' && !pendingFocus && item) {
+      const candidate = upcoming.find(e => e.id === chart.id && e.kind === chart.kind);
+      if (candidate?.items.some(i => i.id === item.id)) {
+        const ready = prepare(candidate, item.id);
+        if (ready) {
+          ready.then(apply, apply);
+          return;
+        }
+      }
+    }
+    apply();
+    function apply() {
+      if (version !== revision || signal?.aborted) return;
+      const history = historyAccount(chart, exhibits);
+      const account = history || item?.accountId;
+      view = next;
+      exhibits = upcoming;
+      scope = filter;
+      const accepted = pendingFocus && view.quota?.focus?.find(f => f.id === pendingFocus.account);
+      const focus = accepted && (pendingFocus.compare == null || accepted.compare === pendingFocus.compare)
+        && forAccount(exhibits, accepted.id);
+      const retained = exhibits.find(e => e.id === chart?.id);
+      const quota = account && analytics && (exhibits.find(e => e.id === 'quota' && e.items.some(i => i.accountId === account))
+        || exhibits.find(e => e.id === 'info-quota'));
+      const target = focus || (retained ?? forAccount(exhibits, history) ?? (quota || undefined)
+        ?? exhibits.find(e => e.items.some(i => i.value > 0)) ?? exhibits.find(e => e.items.length) ?? exhibits[0]);
+      if (analytics && target && account) {
+        const matching = target.items.find(i => i.accountId === account);
+        if (matching) selected.set(target.sourceId || target.id, matching.id);
+      }
+      if (target?.items.length) first = false;
+      if (focus) pendingFocus = undefined;
+      exhibit(target, focus && reason === 'refresh' ? 'exhibit' : reason);
+    }
+  }
   return {
     select, step, travel, turnTo, refresh,
     reveal(page) { lists[page]?.open(); },
@@ -190,55 +250,8 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
       return i < 0 || n < 2 ? [] : [exhibits[(i+1)%n], exhibits[(i+n-1)%n]];
     },
     update(raw) {
-      const version = ++revision;
-      const next = decode(raw);
-      const originals = catalogue(page, next);
-      const upcoming = (analytics ? originals : compareWindows(originals)).map(inked).flatMap(source => {
-        if (source.id === 'donut') return [acceptedShares(source,next.usage)];
-        if (source.kind !== 'columns' || source.unit !== '%' || !source.items.length) return [source];
-        const skyline = {
-          ...source, kind: 'skyline', look: 'Skyline', sourceId: source.id, id: source.id + '-skyline', label: source.label + ' · Skyline',
-          note: join('The lights reach the usage level. Red floors mark usage over the limit.', source.note),
-        };
-        const storm = { ...source, look: 'Storm' };
-        return analytics ? [storm, skyline] : [skyline, storm];
-      });
-      const filter = JSON.stringify([next.state, next.usage?.head?.custom && next.usage.head.date]);
-      const reason = first ? 'entry' : filter !== scope ? 'filter' : 'refresh';
-      if (prepare && reason === 'refresh' && !pendingFocus && item) {
-        const candidate = upcoming.find(e => e.id === chart.id && e.kind === chart.kind);
-        if (candidate?.items.some(i => i.id === item.id)) {
-          const ready = prepare(candidate, item.id);
-          if (ready) {
-            ready.then(apply, apply);
-            return;
-          }
-        }
-      }
-      apply();
-      function apply() {
-        if (version !== revision || signal?.aborted) return;
-        const history = historyAccount(chart, exhibits);
-        const account = history || item?.accountId;
-        view = next;
-        exhibits = upcoming;
-        scope = filter;
-        const accepted = pendingFocus && view.quota?.focus?.find(f => f.id === pendingFocus.account);
-        const focus = accepted && (pendingFocus.compare == null || accepted.compare === pendingFocus.compare)
-          && forAccount(exhibits, accepted.id);
-        const retained = exhibits.find(e => e.id === chart?.id);
-        const quota = account && analytics && (exhibits.find(e => e.id === 'quota' && e.items.some(i => i.accountId === account))
-          || exhibits.find(e => e.id === 'info-quota'));
-        const target = focus || (retained ?? forAccount(exhibits, history) ?? (quota || undefined)
-          ?? exhibits.find(e => e.items.some(i => i.value > 0)) ?? exhibits.find(e => e.items.length) ?? exhibits[0]);
-        if (analytics && target && account) {
-          const matching = target.items.find(i => i.accountId === account);
-          if (matching) selected.set(target.sourceId || target.id, matching.id);
-        }
-        if (target?.items.length) first = false;
-        if (focus) pendingFocus = undefined;
-        exhibit(target, focus && reason === 'refresh' ? 'exhibit' : reason);
-      }
+      latest = decode(raw);
+      accept();
     },
     health(freshJson, loadJson, headJson) {
       fresh = decode(freshJson);
@@ -246,6 +259,9 @@ export function createReadings(page, panel, { render, action, inspect, dark, pre
       head = decode(headJson);
       if (load?.error) pendingFocus = undefined;
       status();
+      if (outdated() === kept) return;
+      kept = !kept;
+      if (exhibits.length) accept();
     },
   };
 }

@@ -27,8 +27,15 @@ export class Part {
   get textContent() { return this.nodes.map(node => node.textContent ?? node).join(''); }
   set textContent(text) { this.replaceChildren(String(text)); }
 
+  contains(part) {
+    for (let at = part; at; at = at.parentElement) if (at === this) return true;
+    return false;
+  }
+
   detach() {
-    if (this.parentElement) this.parentElement.nodes = this.parentElement.nodes.filter(node => node !== this);
+    if (!this.parentElement) return;
+    if (this.contains(document.activeElement)) document.activeElement = null;
+    this.parentElement.nodes = this.parentElement.nodes.filter(node => node !== this);
     this.parentElement = null;
   }
 
@@ -70,6 +77,8 @@ export class Part {
   getAttribute(name) { return this.#attributes.get(name) ?? null; }
 
   matches(selector) {
+    if (selector.includes(', ')) return selector.split(', ').some(part => this.matches(part));
+    if (/^\w+$/.test(selector)) return this.tag === selector;
     if (selector.startsWith('.')) return this.className.split(' ').includes(selector.slice(1));
     const [, name, value] = selector.match(/^\[([\w-]+)(?:=(\w+))?\]$/);
     const own = name.startsWith('data-') ? this.dataset[name.slice(5)] : this.getAttribute(name);
@@ -81,7 +90,10 @@ export class Part {
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
 
-  focus() { document.activeElement = this; }
+  focus() {
+    for (let at = this; at; at = at.parentElement) if (at.hidden || at.disabled) return;
+    if (this.tag === 'button' || this.tabIndex === -1) document.activeElement = this;
+  }
   addEventListener(type, run) { this.#listeners.push({ type, run }); }
   send(type, target = this) {
     for (const listener of this.#listeners) if (listener.type === type) listener.run({ type, target });

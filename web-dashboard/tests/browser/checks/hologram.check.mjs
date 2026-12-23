@@ -130,8 +130,8 @@ async function settled(t, kind) {
     const dialog = document.querySelector('.hx[open]');
     const shown = [...dialog.querySelectorAll('.hx-top button, .hx-dock button, .hx-dock .hx-choice')].filter(el => el.checkVisibility());
     const running = dialog.dataset.tour === 'true' || dialog.dataset.expand === 'true';
-    return dialog.scrollWidth <= dialog.clientWidth
-      && [...names, running ? 'leave' : 'closeup'].every(name => shown.some(el => el.dataset.ui === name))
+    const offered = name => shown.some(el => el.dataset.ui === name);
+    return dialog.scrollWidth <= dialog.clientWidth && names.every(offered) && offered('leave') === running && offered('closeup') !== running
       && shown.every(el => {
         const box = el.getBoundingClientRect();
         return box.top >= 0 && box.left >= 0 && box.bottom <= innerHeight + 1 && box.right <= innerWidth + 1;
@@ -164,7 +164,7 @@ export const tests = {
     await look(t, 'usage', 'Material, reading labels, contact shadows and separation of usage windows');
     const paperLines = () => t.page.locator('.hx-grid').evaluate(el => getComputedStyle(el).backgroundImage !== 'none');
     await t.equal('The grid is off at first', await chosen(t, 'grid'), 'off');
-    await t.equal('The paper lines of the page are drawn at first', await paperLines(), true);
+    await t.equal('The page draws no paper lines at first', await paperLines(), false);
     await press(t, 'replay');
     await t.moving(canvas);
     await settled(t, 'columns');
