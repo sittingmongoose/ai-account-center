@@ -16,6 +16,9 @@ keepClear(views.flatMap(view=>[
   {...beside(view),guest:`whale behind the land of the ${view} view`,from:landward,often:0},
 ]));
 
+const risingBeside={dial:[[0,50],[0,55],[0,60]],day:[[0,40],[0,45]],map:[[0,40],[0,50]],city:[[0,20],[0,40],[0,50]]};
+keepClear(views.map(view=>({...beside(view),guest:`tail of the whale rising in the ${view} view`,from:risingBeside[view]})));
+
 const busyMornings=({items,max,...chart})=>({...chart,max,items:items.map(item=>({...item,value:item.col<12 && item.col%7===item.row ? max : 0}))});
 for (const view of ['dial','day']) test(`Guests know the tallest hour of every weekday in the ${view} view, whichever weekday is chosen first`,t=>{
   const chart={...busyMornings(exhibit('heat')),heatView:view},weekdays=[0,1,2,3,4,5,6].map(row=>chart.items.findIndex(item=>item.row===row));
