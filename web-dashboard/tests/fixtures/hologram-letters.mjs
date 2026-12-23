@@ -63,10 +63,21 @@ const cover = (one, other, slack) => [...sides(one), ...sides(other)].every(axis
   return Math.min(b, d) - Math.max(a, c) > slack;
 });
 
-export function printed(t, chart, [config, pane], chosen = 0) {
+export function posed(t, chart, [config, pane], chosen = 0) {
   const { stage, scene, display, size, passes } = foldedWorld(t, chart, chosen, 'cinematic', {}, undefined, caption);
   Object.assign(size, pane);
   stage.resize();
+  return { scene, display, size, passes, show({ turn = 0, closeup = 0, clock = 46 }) {
+    const draw = () => stage.frame(config, config.seat ?? viewer, 1, clock, true, 0, { inspect: closeup > 0, angle: THREE.MathUtils.degToRad(turn) });
+    draw();
+    stage.entryPose = { ...stage.entryPose, inspection: { progress: closeup, target: closeup > 0 ? 1 : 0, sea: 0, opening: false } };
+    draw();
+    scene.updateMatrixWorld(true);
+  } };
+}
+
+export function printed(t, chart, glass, chosen = 0) {
+  const { scene, display, size, passes, show } = posed(t, chart, glass, chosen);
   const ray = new THREE.Raycaster(), way = new THREE.Vector3();
   const hides = (scenery, { position }) => place => {
     ray.set(position, way.copy(place).sub(position).normalize());
@@ -77,12 +88,8 @@ export function printed(t, chart, [config, pane], chosen = 0) {
       return hits.length > 0;
     });
   };
-  return ({ turn = 0, closeup = 0, clock = 46, behind } = {}) => {
-    const show = () => stage.frame(config, config.seat ?? viewer, 1, clock, true, 0, { inspect: closeup > 0, angle: THREE.MathUtils.degToRad(turn) });
-    show();
-    stage.entryPose = { ...stage.entryPose, inspection: { progress: closeup, target: closeup > 0 ? 1 : 0, sea: 0, opening: false } };
-    show();
-    scene.updateMatrixWorld(true);
+  return ({ behind, ...pose } = {}) => {
+    show(pose);
     const scenery = behind ? scene.getObjectsByProperty('name', behind) : [];
     assert.ok(!behind || scenery.length > 0, `${behind} is not in the scene`);
     const signs = [], hidden = hides(scenery, passes()[0].camera);
