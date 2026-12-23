@@ -28,7 +28,7 @@ import os
 import sys
 from pathlib import Path
 
-RULE_SHARED_BEGIN = "top26-shared-f5d1ceb89a91a9d66715f4b4688455fb16ec4a1b4f0878b112497ce5c4d42a18-begin"
+RULE_SHARED_BEGIN = "top26-shared-f30116249b331ee7d7ac060df029704048b1d1ef9d38442e473ce57ca2a5b7e7-begin"
 import hashlib
 import json
 import os
@@ -208,6 +208,8 @@ if os.name == "nt":
     from ctypes import wintypes
 
     _WIN_TOKEN_QUERY = 0x0008
+    _WIN_TOKEN_ADJUST_DEFAULT = 0x0080
+    _WIN_TOKEN_OWNER = 4
     _WIN_ERROR_SUCCESS = 0
     _WIN_SE_FILE_OBJECT = 1
     _WIN_OWNER_SECURITY_INFORMATION = 0x00000001
@@ -289,6 +291,9 @@ if os.name == "nt":
     _win_advapi32.OpenProcessToken.argtypes = [ctypes.c_void_p, wintypes.DWORD,
                                                 ctypes.POINTER(ctypes.c_void_p)]
     _win_advapi32.OpenProcessToken.restype = wintypes.BOOL
+    _win_advapi32.SetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int,
+                                                   ctypes.c_void_p, wintypes.DWORD]
+    _win_advapi32.SetTokenInformation.restype = wintypes.BOOL
     _win_advapi32.GetTokenInformation.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p,
                                                    wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
     _win_advapi32.GetTokenInformation.restype = wintypes.BOOL
@@ -351,6 +356,21 @@ if os.name == "nt":
                 raise _win_last_error()
             user = ctypes.cast(data, ctypes.POINTER(_WIN_TOKEN_USER)).contents.User
             return user.Sid, data
+        finally:
+            _win_kernel32.CloseHandle(token)
+
+    def _win_use_user_as_new_object_owner():
+        user, user_data = _win_current_user_sid()
+        token = ctypes.c_void_p()
+        if not _win_advapi32.OpenProcessToken(
+                _win_kernel32.GetCurrentProcess(),
+                _WIN_TOKEN_QUERY | _WIN_TOKEN_ADJUST_DEFAULT,
+                ctypes.byref(token)):
+            return
+        try:
+            owner = ctypes.c_void_p(user)
+            _win_advapi32.SetTokenInformation(
+                token, _WIN_TOKEN_OWNER, ctypes.byref(owner), ctypes.sizeof(owner))
         finally:
             _win_kernel32.CloseHandle(token)
 
@@ -560,6 +580,7 @@ if os.name == "nt":
             raise ValueError("History must be private to its owner at %s" % path)
 
     rule_private_windows = _windows_rule_private
+    _win_use_user_as_new_object_owner()
 
 def rule_meta(info):
     return info.st_dev, info.st_ino, info.st_nlink, stat.S_IMODE(info.st_mode)
@@ -1393,7 +1414,7 @@ def rule_home_name(path):
     rule_require(path.is_absolute() and ".." not in path.parts, f"Use an absolute name at {path}")
     return physical / path.relative_to(declared) if path.is_relative_to(declared) else path
 
-RULE_SHARED_END = "top26-shared-f5d1ceb89a91a9d66715f4b4688455fb16ec4a1b4f0878b112497ce5c4d42a18-end"
+RULE_SHARED_END = "top26-shared-f30116249b331ee7d7ac060df029704048b1d1ef9d38442e473ce57ca2a5b7e7-end"
 
 
 BEGIN = RULE_STARTS["aac-usage rules"]

@@ -550,18 +550,18 @@ fn projection_markdown_and_readers_show_allowlisted_reset_ineligible_reason() {
     );
     assert!(!native.contains("raw_provider_secret"), "{native}");
 
-    #[cfg(unix)]
     {
         let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts/agent-usage/aac-usage");
-        let output = std::process::Command::new("python3")
+        let python = if cfg!(windows) { "python" } else { "python3" };
+        let output = std::process::Command::new(python)
             .arg("-I")
             .arg(&reader)
             .arg("--dir")
             .arg(folder.path())
             .env_remove("AAC_USAGE_DIR")
             .output()
-            .expect("python3 runs the portable reader");
+            .expect("python runs the portable reader");
         let portable = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{portable}");
         assert!(

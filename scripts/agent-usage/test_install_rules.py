@@ -17,7 +17,7 @@ WRITER = HERE / "aac-usage"
 PINNED = Path("/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/top26")
 LAYOUT_PATH = Path(os.environ.get("AAC_LAYOUT_JSON", PINNED / "layout.json"))
 CASES_PATH = Path(os.environ.get("AAC_LAYOUT_CASES", PINNED / "layout-cases.json"))
-SHARED_SHA = "f5d1ceb89a91a9d66715f4b4688455fb16ec4a1b4f0878b112497ce5c4d42a18"
+SHARED_SHA = "f30116249b331ee7d7ac060df029704048b1d1ef9d38442e473ce57ca2a5b7e7"
 LAYOUT_SHA = "db791d4ac0a0c3dba6aad99dc09a39896294c7d846eb658d8103a80951fa5d9e"
 CASES_SHA = "7f9c88a2937ea44ed54aee8cbb149694c5d757c504d853e04e5fc2c6c237eb35"
 SLOT = "aac-usage rules"
@@ -483,6 +483,49 @@ class TestWindows(CliCase):
         self.assertEqual(python_result["backup"], python_result["done"])
         backup = home / HISTORY / "00000000000000000001" / "backup.json"
         self.assertTrue(LIB["rule_private"](backup, False)[1])
+
+    def test_windows_new_history_and_rule_file_owned_by_user(self):
+        if os.name != "nt":
+            return
+        home = self.home / "owned"
+        shutil.rmtree(home, ignore_errors=True)
+        (home / ".claude").mkdir(parents=True)
+        env = {"USERPROFILE": str(home), "HOME": str(home), "PATH": os.environ.get("PATH", os.defpath)}
+        proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"], env=env,
+                              capture_output=True, timeout=60)
+        out = proc.stdout.decode()
+        err = proc.stderr.decode()
+        self.assertEqual(proc.returncode, 0, out + err)
+        import ctypes
+        user, user_data = LIB["_win_current_user_sid"]()
+        adv = LIB["_win_advapi32"]
+        k32 = LIB["_win_kernel32"]
+        for rel in (HISTORY, HISTORY + "/00000000000000000001", ".claude/CLAUDE.md"):
+            path = home / rel
+            handle = k32.CreateFileW(str(path), 0x00020080, 7, None, 3, 0x02200000, None)
+            self.assertNotIn(handle, (None, LIB["_WIN_INVALID_HANDLE_VALUE"]))
+            owner = ctypes.c_void_p()
+            descriptor = ctypes.c_void_p()
+            try:
+                status = adv.GetSecurityInfo(ctypes.c_void_p(handle), LIB["_WIN_SE_FILE_OBJECT"],
+                                             LIB["_WIN_OWNER_SECURITY_INFORMATION"],
+                                             ctypes.byref(owner), None, None, None,
+                                             ctypes.byref(descriptor))
+                self.assertEqual(status, 0)
+                self.assertTrue(adv.EqualSid(owner, ctypes.c_void_p(user)), rel)
+            finally:
+                if descriptor.value:
+                    k32.LocalFree(descriptor)
+                k32.CloseHandle(handle)
+
+    def test_duplicate_receipt_search_uses_newest_active(self):
+        history = SimpleNamespace(active=[("same", [["/a", "old", "older"]]),
+                                          ("same", [["/a", "old", "newest"]])])
+        first = LIB["RuleHistory"].undo_rows(history, "same")
+        self.assertEqual(first, [["/a", "newest", "old"]])
+        history.active.pop()
+        second = LIB["RuleHistory"].undo_rows(history, "same")
+        self.assertEqual(second, [["/a", "older", "old"]])
 
     def test_windows_loose_home_directory_refuses_both_writers_without_writes(self):
         if os.name != "nt":
