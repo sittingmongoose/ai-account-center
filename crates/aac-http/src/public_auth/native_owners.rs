@@ -257,7 +257,7 @@ fn drop_accounted_desktop_rows(
 #[cfg(test)]
 #[test]
 fn a_successful_account_reading_drops_only_its_own_desktop_sign_in_row() {
-    let machines = Map::from([(
+    let machines: Map<String, Value> = Map::from([(
         "windows".into(),
         json!([{
             "name": "Claude Desktop work",
