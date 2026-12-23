@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { askedBy } from './asked.mjs';
+import { askedBy } from '../asked.mjs';
 
 const scenes = ['skyline', 'columns', 'ribbon', 'ring', 'stack', 'deck', 'beams', 'heat'];
 const asked = askedBy('scenes', scenes, 'all');

@@ -4317,6 +4317,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/asked-checks.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "web-dashboard/tests/boot-order.test.mjs",
       "kind": "internal",
       "evidence": [],

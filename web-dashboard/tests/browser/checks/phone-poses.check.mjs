@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { notRun } from '../asked.mjs';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
 const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos');
@@ -808,7 +809,7 @@ export const tests = {
 	},
 
 	async 'phone poses: an Accounts card opens Details'(t) {
-		if (t.args.homeDetails !== '1') return;
+		if (t.args.homeDetails !== '1') return notRun(t, 'homeDetails=1');
 		await poseContext(t, POSE.iphonePortrait);
 		await t.app.open({ page: 'accounts', query: `safe=${POSE.iphonePortrait.safe}` });
 		await t.until('Accounts drew a card', () => !!document.querySelector('.route:not([hidden]) .acc-item[data-row] .acc-row'), null, { timeout: 45000, hard: true });
