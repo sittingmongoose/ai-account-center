@@ -2607,15 +2607,7 @@ fn read_sorted(dir: &Path) -> Result<Vec<PathBuf>, String> {
     for entry in entries {
         paths.push(entry.map_err(io_string)?.path());
     }
-    paths.sort_by(|first, second| {
-        if cfg!(windows) {
-            path_text(first)
-                .to_lowercase()
-                .cmp(&path_text(second).to_lowercase())
-        } else {
-            first.as_os_str().cmp(second.as_os_str())
-        }
-    });
+    paths.sort_by_key(|path| path_text(path));
     Ok(paths)
 }
 

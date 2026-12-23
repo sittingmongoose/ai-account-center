@@ -616,16 +616,32 @@ fn portable_rules_text(snapshot_dir: &std::path::Path) -> String {
 }
 
 fn status_word_for(output: &str, marker_path: &std::path::Path) -> String {
-    let marker = marker_path.display().to_string().replace('\\', "/");
+    let mut markers = vec![marker_path.display().to_string()];
+    let canonical = marker_path
+        .parent()
+        .zip(marker_path.file_name())
+        .and_then(|(parent, name)| {
+            std::fs::canonicalize(parent)
+                .ok()
+                .map(|resolved| resolved.join(name).display().to_string())
+        });
+    if let Some(shown) = canonical {
+        markers.push(shown.clone());
+        markers.push(shown.trim_start_matches("\\\\?\\").to_string());
+    }
+    let markers: Vec<String> = markers
+        .into_iter()
+        .map(|marker| marker.replace('\\', "/"))
+        .collect();
     output
         .lines()
         .find_map(|line| {
             let shown = line.replace('\\', "/");
-            shown
-                .split_whitespace()
-                .next()
-                .filter(|_| shown.contains(&marker))
-                .map(str::to_string)
+            let word = shown.split_whitespace().next()?;
+            markers
+                .iter()
+                .any(|marker| shown.contains(marker))
+                .then(|| word.to_string())
         })
         .unwrap_or_default()
 }
@@ -1758,9 +1774,14 @@ fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
             .collect::<Vec<_>>()
             .join("\n")
             + "\n";
-        lines
-            .replace(&home.display().to_string(), "<home>")
-            .replace('\\', "/")
+        let shown = home.display().to_string();
+        let mut text = lines.replace(&shown, "<home>");
+        if let Ok(resolved) = std::fs::canonicalize(home) {
+            let resolved = resolved.display().to_string();
+            text = text.replace(&resolved, "<home>");
+            text = text.replace(resolved.trim_start_matches("\\\\?\\"), "<home>");
+        }
+        text.replace('\\', "/")
     };
     assert_eq!(
         normalized(&native_out, &native_home),
