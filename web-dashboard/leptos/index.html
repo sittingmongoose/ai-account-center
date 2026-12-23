@@ -2,6 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <link rel="modulepreload" href="{{PKG}}/aac_web.js" data-aac-page="{{PAGE_ID}}" />
+    <script>(window.aacRuntimeDownload=fetch('{{PKG}}/aac_web_bg.wasm')).catch(()=>{})</script>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -23,10 +25,33 @@
     <script>addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__aacInstallPrompt=e;dispatchEvent(new Event('aac-install'))});addEventListener('appinstalled',function(){window.__aacInstallPrompt=null;dispatchEvent(new Event('aac-install'))});</script>
 
     <noscript><style>#aac-boot{display:none}</style></noscript>
+    <style>
+      .start-message {
+        box-sizing: border-box;
+        min-height: 100dvh;
+        padding: calc(24px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)))
+          calc(16px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px))
+          calc(16px + env(safe-area-inset-left, 0px));
+        background: var(--bg, #ECF0F3);
+        color: var(--ink, #15202B);
+        font: 15px/1.5 system-ui, sans-serif;
+      }
+      .start-message button {
+        display: block;
+        min-height: 44px;
+        margin-top: 16px;
+        padding: 0 18px;
+        border: 1px solid;
+        border-radius: 10px;
+        background: none;
+        color: inherit;
+        font: inherit;
+      }
+    </style>
     <link rel="stylesheet" href="/status-bar.css" />
     <link rel="stylesheet" href="{{CSS}}" />
-    <link rel="modulepreload" href="{{PKG}}/aac_web.js" />
-    <link rel="preload" href="{{PKG}}/aac_web_bg.wasm" as="fetch" type="application/wasm" crossorigin />
+    <meta name="aac-landscape-recordings" content='{{RECORDINGS}}' />
+    <meta name="aac-app-controls" content="address" />
   </head>
   <body>
     <noscript><main class="start-message">This page needs JavaScript.</main></noscript>
@@ -53,29 +78,99 @@
         get exports() { return glue; },
         ready: new Promise((resolve, reject) => { settle.resolve = resolve; settle.reject = reject; }),
       });
-      const installControllers = async (loadModule = address => import(address), retained = new Set()) => {
+      const installControllers = async (loadModule = address => import(address), retained = new Set(['{{HOLOGRAM}}', '{{DETECTOR}}', '{{LANDSCAPES}}', '{{SCENERY}}', '{{ACOUSTICS}}'])) => {
         if (!/[?&]embed=1(&|$)/.test(location.search)) {
           const loader = (path, early) => {
             let tries = 0;
-            let pending = null;
-            const load = () => {
+            let pending = null, current;
+            const acquire = () => {
+              if (pending) return pending;
               const p = loadModule(tries++ ? `${path}?retry=${tries}` : path);
-              p.catch(() => { if (pending === p) pending = null; });
+              p.then(module => { if (pending === p) current = module; },
+                () => { if (pending === p) pending = null; });
               return (pending = p);
             };
-            if (early && navigator.onLine !== false) load();
-            return () => pending ?? load();
+            acquire.discard = module => {
+              if (!pending || current !== module) return;
+              current = undefined;
+              pending = null;
+              loadModule.discard?.(path);
+            };
+            if (early && navigator.onLine !== false) acquire();
+            return acquire;
           };
           if (retained.has('/frame-analytics.mjs')) window.aacLoadAnalytics = loader('/frame-analytics.mjs', startPage === 'analytics');
           if (retained.has('/time-format.mjs')) window.aacLoadTimeFormat = loader('/time-format.mjs', startPage === 'home' || startPage === 'accounts');
+          const hologram = [...retained].find(path => path.endsWith('/hologram.mjs'));
+          const detector = [...retained].find(path => path.endsWith('/detector.mjs'));
+          for (const key of ['aacLoadLandscapes', 'aacLoadScenery', 'aacLoadAcoustics']) delete window[key];
+          if (hologram && detector) {
+            const controller = loader(hologram, false);
+            const extra = ['landscapes', 'scenery', 'acoustics'].map(name =>
+              [...retained].find(path => path.endsWith('/' + name + '.mjs')));
+            if (extra.every(Boolean)) {
+              const [landscapes, scenery, acoustics] = extra.map(path => loader(path, false));
+              window.aacLoadLandscapes = landscapes;
+              window.aacLoadScenery = scenery;
+              window.aacLoadAcoustics = acoustics;
+              window.aacLoadHologram = async () => {
+                const viewer = await controller();
+                if (typeof viewer.open !== 'function' || typeof viewer.prepare !== 'function') {
+                  controller.discard(viewer);
+                  throw new Error('Incomplete hologram controller.');
+                }
+                await viewer.prepare(acoustics, landscapes, scenery);
+                return viewer;
+              };
+            } else window.aacLoadHologram = controller;
+            window.aacLoadDetector = loader(detector, false);
+            window.aacHologramModel = async name => (await window.aacLoadDetector()).aacHologramModel(name);
+            window.aacKeepScenes = opened => keepScenes(retained, opened).catch(() => {});
+          } else {
+            delete window.aacKeepScenes;
+            delete window.aacLoadHologram;
+            delete window.aacLoadDetector;
+            delete window.aacHologramModel;
+          }
         }
+      };
+      const isStored = async path => {
+        const saved = await caches.match(path);
+        await saved?.body.cancel();
+        return !!saved;
+      };
+      const storeScenes = async (modules, workers) => {
+        const registration = await workers.ready;
+        if (!workers.controller) await new Promise(ready => workers.addEventListener('controllerchange', ready, { once: true }));
+        const recordings = JSON.parse(document.querySelector('meta[name="aac-landscape-recordings"]').content);
+        for (const path of [...modules, ...recordings]) {
+          if (await isStored(path)) continue;
+          if (navigator.connection?.saveData || registration.installing || registration.waiting) return;
+          const response = await fetch(path);
+          if (!response.ok) return;
+          await response.arrayBuffer();
+          if (!await isStored(path)) return localStorage.removeItem('aac-keeps-scenes');
+        }
+      };
+      let storing = null;
+      const keepScenes = async (modules, opened) => {
+        const workers = navigator.serviceWorker;
+        if (!workers) return;
+        if (opened) localStorage.setItem('aac-keeps-scenes', '1');
+        if (!localStorage.getItem('aac-keeps-scenes')) return;
+        storing ??= storeScenes(modules, workers).finally(() => { storing = null; });
+        await storing;
       };
       const cachedModules = cache => {
         const ready = new Map(), building = new Set();
-        const moduleUrl = async address => {
+        const moduleKey = address => {
           const url = new URL(address, location.origin);
           url.search = '';
           if (url.origin !== location.origin) throw new Error('A retained module must be same-origin.');
+          return url.href;
+        };
+        const moduleUrl = async address => {
+          const url = new URL(moduleKey(address));
           if (ready.has(url.href)) return ready.get(url.href);
           if (building.has(url.href)) throw new Error('A retained module has an unsupported import cycle.');
           building.add(url.href);
@@ -96,9 +191,34 @@
             return blob;
           } finally { building.delete(url.href); }
         };
-        const load = async address => import(await moduleUrl(address));
+        const discard = (address, imported) => {
+          const key = moduleKey(address);
+          const blob = ready.get(key);
+          if (!blob || (imported && imported !== blob)) return;
+          ready.delete(key);
+          URL.revokeObjectURL(blob);
+        };
+        const load = async address => {
+          const blob = await moduleUrl(address);
+          try {
+            return await import(blob);
+          } catch (error) {
+            discard(address, blob);
+            throw error;
+          }
+        };
         load.prepare = moduleUrl;
+        load.discard = discard;
         return load;
+      };
+      const sceneFile = async address => {
+        for (const source of [() => caches.match(address), () => fetch(address)]) {
+          const bytes = await source().then(file => file?.ok ? file.arrayBuffer() : null).catch(() => null);
+          if (!bytes) continue;
+          const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes), 0, 6);
+          const hash = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
+          if (address.includes(`/pkg/${hash}/`)) return new Response(bytes);
+        }
       };
       const retainedStyle = async (cache, address) => {
         const response = await cache.match(address);
@@ -128,34 +248,44 @@
           for (const url of paths) {
             if (url.origin !== location.origin || !/^\/pkg\/[a-f0-9]{12}\/aac_web_bg\.wasm$/.test(url.pathname)) continue;
             const pkg = url.pathname.slice(0, -'/aac_web_bg.wasm'.length);
-            if (pkg === current) continue;
             const js = await cache.match(pkg + '/aac_web.js');
             const wasm = await cache.match(url.href);
             if (!js?.ok || !wasm?.ok || /text\/html/i.test(js.headers.get('content-type') ?? '')) continue;
-            let css;
+            let css, release = '', assets = [], required = [];
             for (const key of keys) {
               const page = await cache.match(key);
               if (!/text\/html/i.test(page?.headers.get('content-type') ?? '')) continue;
               const html = await page.text();
               if (!html.includes(pkg + '/aac_web.js')) continue;
+              release = html;
+              required = html.includes('aacLoadLandscapes') ? ['hologram', 'detector', 'landscapes', 'scenery', 'acoustics']
+                : html.includes('aacLoadHologram') ? ['hologram', 'detector'] : [];
               const href = /href=["'](\/app\/app\.css\?v=[a-f0-9]{12})["']/.exec(html)?.[1];
-              if (href && await cache.match(href)) { css = href; break; }
+              if (href && await cache.match(href)) {
+                css = href;
+                assets = [...html.matchAll(/['"](\/pkg\/[a-f0-9]{12}\/(?:hologram|detector|landscapes|scenery|acoustics)\.mjs)['"]/g)].map(match => match[1]);
+                break;
+              }
             }
             css ??= paths.find(path => path.origin === location.origin && path.pathname === '/app/app.css' && /^\?v=[a-f0-9]{12}$/.test(path.search))?.href;
-            if (!css) continue;
+            const complete = assets.length === required.length &&
+              required.every(name => assets.some(path => path.endsWith(`/${name}.mjs`)));
+            if (!css || (!assets.length && pkg === current) || !complete) continue;
             try {
               const module = await WebAssembly.compile(await wasm.arrayBuffer());
-              const modules = cachedModules(cache);
+              const modules = cachedModules({ match: address =>
+                assets.includes(new URL(address).pathname) ? sceneFile(address) : cache.match(address) });
               const selfContained = /\bexport function aacNoPageModules\(/.test(await js.text());
-              const retained = new Set();
+              const retained = new Set(assets);
               for (const address of selfContained ? [] : ['/time-format.mjs', '/frame-analytics.mjs']) {
                 await modules.prepare(address);
                 retained.add(address);
               }
               const preload = document.querySelector('link[rel="modulepreload"]');
-              if (preload) preload.href = pkg + '/aac_web.js';
-              const wasmPreload = document.querySelector('link[rel="preload"][as="fetch"]');
-              if (wasmPreload) wasmPreload.href = pkg + '/aac_web_bg.wasm';
+              preload.href = pkg + '/aac_web.js';
+              preload.dataset.aacPage = /data-aac-page="([a-f0-9]{12})"/.exec(release)?.[1] ?? '';
+              document.querySelector('meta[name="aac-landscape-recordings"]').content =
+                /name="aac-landscape-recordings" content='([^']*)'/.exec(release)?.[1] ?? '[]';
               const runtime = await modules(pkg + '/aac_web.js');
               const { default: init } = runtime;
               glue = runtime;
@@ -178,27 +308,79 @@
         }
         return false;
       };
+      const reaches = (worker, ...states) => new Promise(resolve => {
+        const look = () => { if (states.includes(worker.state)) resolve(); };
+        worker.addEventListener('statechange', look);
+        look();
+      });
+      const renewsItsCopy = worker => new Promise(resolve => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data }) => resolve(data);
+        worker.postMessage({ type: 'renew-copy' }, [port2]);
+      });
+      const renewSavedApp = async registration => {
+        await registration.update().catch(() => {});
+        const update = registration.installing;
+        if (update) await reaches(update, 'installed', 'activating', 'activated', 'redundant');
+        const { active, waiting } = registration;
+        const next = waiting ?? active;
+        const renewed = !!next && (next === update || await renewsItsCopy(next));
+        if (!waiting) return renewed;
+        for (const worker of [active, waiting]) worker?.postMessage({ type: 'activate-now' });
+        await reaches(waiting, 'activated', 'redundant');
+        return waiting.state === 'activated';
+      };
+      const fetchAnew = async () => {
+        const registration = await navigator.serviceWorker?.getRegistration();
+        if (registration && await renewSavedApp(registration)) return;
+        const program = ['aac_web.js', 'aac_web_bg.wasm'].map(name => '{{PKG}}/' + name);
+        for (const file of [...program, '{{CSS}}']) await (await fetch(file, { cache: 'reload' })).arrayBuffer();
+      };
+      const startAgain = async ({ target }) => {
+        target.disabled = true;
+        try {
+          const served = await fetch(location.href, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+          if (served.ok) await Promise.race([fetchAnew(), new Promise(late => setTimeout(late, 30000))]);
+        } catch {  }
+        location.reload();
+      };
+      const startNotice = () => {
+        const button = (label, press) => {
+          const made = document.createElement('button');
+          made.textContent = label;
+          made.onclick = press;
+          return made;
+        };
+        const app = window.webkit?.messageHandlers?.aacHologram;
+        const notice = document.createElement('main');
+        notice.className = 'start-message';
+        notice.append(
+          'This page could not start. Reload it, or update the browser.',
+          button('Reload', startAgain),
+          ...app ? [button('Change dashboard address', () => app.postMessage({ action: 'address' }))] : [],
+        );
+        return notice;
+      };
       try {
-        const wasm = fetch('{{PKG}}/aac_web_bg.wasm').then(async response => {
+        const wasm = window.aacRuntimeDownload.then(async response => {
           if (!response.ok) throw new Error('The runtime download failed.');
           if (WebAssembly.compileStreaming) {
             try { return await WebAssembly.compileStreaming(response.clone()); } catch {  }
           }
           return WebAssembly.compile(await response.arrayBuffer());
         });
+        delete window.aacRuntimeDownload;
         const [module, glueModule] = await Promise.all([wasm, import('{{PKG}}/aac_web.js')]);
         const { default: init } = glueModule;
         glue = glueModule;
         await installControllers();
         await init({ module_or_path: module });
         settle.resolve(globalThis.aacWasm);
+        setTimeout(() => window.aacKeepScenes?.(), 4000);
       } catch (error) {
         if (!await recoverRuntime().catch(() => false)) {
           settle.reject(error);
-          const message = document.createElement('main');
-          message.className = 'start-message';
-          message.textContent = 'This page could not start. Reload it, or update the browser.';
-          document.body.replaceChildren(message);
+          document.body.replaceChildren(startNotice());
         }
       }
     </script>

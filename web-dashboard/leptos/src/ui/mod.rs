@@ -4,6 +4,7 @@ mod controls;
 pub mod device;
 mod focus_order;
 mod icons;
+pub mod iphone_app;
 pub mod meter;
 mod overlay;
 mod parts;

@@ -62,6 +62,51 @@ for (const staged of [providerTable, 'crates/aac-views/src/home/windows.rs']) {
   });
 }
 
+posixTest('UI tests use the staged lock offline and stop if its dependencies cannot be restored', () => {
+  withHookFixture(({ dir, write, git, env }) => {
+    write('bin/bun', `#!/bin/sh
+case "$*" in
+  'install --offline --frozen-lockfile --ignore-scripts')
+    grep -qx staged bun.lock || exit 72
+    if [ "$FAIL_INSTALL" = 1 ]; then exit 73; fi
+    mkdir -p node_modules
+    echo staged > node_modules/installed ;;
+  'run ui:validate')
+    grep -qx staged node_modules/installed || exit 74
+    test "$(git log -1 --format=%s)" = fixture || exit 76
+    test "$(git show :bun.lock)" = staged || exit 77
+    git diff --quiet -- bun.lock || exit 78 ;;
+  *) exit 75 ;;
+esac
+`, 0o755);
+    write('package.json', '{}');
+    write('bun.lock', 'staged\n');
+    git('add', '--', 'package.json', 'bun.lock');
+    write('bun.lock', 'unstaged\n');
+    write('node_modules/installed', 'working\n');
+    const validate = (fail: string) => spawnSync('sh', [hook], {
+      cwd: dir, env: { ...env, FAIL_INSTALL: fail }, encoding: 'utf8',
+    });
+    expect(validate('1').status).toBe(73);
+    expect(validate('0').status).toBe(0);
+    write('.git/shallow', git('rev-parse', 'HEAD') + '\n');
+    expect(git('rev-parse', '--is-shallow-repository')).toBe('true');
+    env.GIT_INDEX_FILE = path.join(dir, 'other-index');
+    fs.copyFileSync(path.join(dir, '.git/index'), env.GIT_INDEX_FILE);
+    write('bun.lock', 'primary\n');
+    git('add', '--', 'bun.lock');
+    const alternate = (...args: string[]) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env }).trim();
+    write('bun.lock', 'staged\n');
+    alternate('add', '--', 'bun.lock');
+    write('bun.lock', 'working\n');
+    expect(validate('0').status).toBe(0);
+    expect(git('show', ':bun.lock')).toBe('primary');
+    expect(alternate('show', ':bun.lock')).toBe('staged');
+    expect(fs.readFileSync(path.join(dir, 'bun.lock'), 'utf8')).toBe('working\n');
+    expect(fs.readFileSync(path.join(dir, 'node_modules/installed'), 'utf8')).toBe('working\n');
+  });
+});
+
 posixTest('validates the staged provider table through a real commit', () => {
   withHookFixture(({ dir, write, git, env }) => {
     const working = '{"window":"old"}\n';

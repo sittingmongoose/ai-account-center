@@ -1,0 +1,58 @@
+{
+  "seconds": 8,
+  "scenes": [
+    {
+      "kind": "skyline",
+      "clock": 22,
+      "turn": 0.045,
+      "detail": true
+    },
+    {
+      "kind": "heat",
+      "clock": 9,
+      "turn": 0.056,
+      "select": 36,
+      "tap": 4.1
+    },
+    {
+      "kind": "columns",
+      "clock": 7,
+      "turn": -0.053,
+      "detail": true
+    },
+    {
+      "kind": "stack",
+      "clock": 22,
+      "turn": 0.11,
+      "select": 18,
+      "tap": 3.4
+    },
+    {
+      "kind": "beams",
+      "clock": 10,
+      "turn": 0.047,
+      "detail": true
+    },
+    {
+      "kind": "ribbon",
+      "clock": 6,
+      "turn": -0.082,
+      "detail": true
+    },
+    {
+      "kind": "deck",
+      "clock": 0,
+      "turn": 0.078,
+      "select": 1,
+      "tap": 2.7,
+      "spread": true
+    },
+    {
+      "kind": "ring",
+      "clock": 7.8,
+      "turn": -0.22,
+      "select": 1,
+      "tap": 5.6
+    }
+  ]
+}

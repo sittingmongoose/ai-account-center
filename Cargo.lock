@@ -298,6 +298,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.11.1",
+ "tempfile",
  "zstd",
 ]
 
@@ -359,6 +360,8 @@ dependencies = [
  "aac-presentation",
  "aac-providers",
  "aac-status",
+ "chrono",
+ "chrono-tz",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -373,6 +376,7 @@ dependencies = [
  "aac-files",
  "aac-num",
  "aac-store",
+ "aac-sw",
  "aac-test-support",
  "aac-views",
  "axum",

@@ -127,7 +127,9 @@ elif mode == "signal-supervisor":
         os.write(2, err)
     sys.exit(code)
 elif mode == "execute":
-    os.execv("/bin/sh", ["/bin/sh", "-c", argv[-1]])
+    remote = subprocess.Popen(["/bin/sh", "-c", argv[-1]], start_new_session=True)
+    os.closerange(0, 3)
+    sys.exit(remote.wait())
 elif mode == "missing-python":
     shell = scenario.get("shell", "/bin/sh")
     rewritten = argv[-1].replace("/usr/bin/python3", str(root / "missing-python3"), 1)

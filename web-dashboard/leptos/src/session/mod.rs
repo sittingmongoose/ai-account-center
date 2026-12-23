@@ -743,6 +743,9 @@ pub fn SignIn() -> impl IntoView {
                 {move || view.with(|v| v.transport_note.clone()).filter(|n| !n.is_empty()).map(|n| view! { <p class="signin-note q3">{n}</p> })}
                 <p class="signin-note q3">{move || session_line(view.with(|v| v.session_hours))}</p>
                 <p class="signin-note q3">"The Mac and Windows trays stay signed in with their own device tokens"</p>
+                {iphone_app::holds_this_page().then(|| view! {
+                    <button type="button" class="btn" on:click=|_| iphone_app::change_address()>"Change dashboard address"</button>
+                })}
             </form>
         </div>
     }.into_any()

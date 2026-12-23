@@ -3,6 +3,7 @@ use crate::event::Event;
 use crate::fail;
 use crate::frame::{self, Problem};
 use crate::fsx;
+use crate::gate::Ask;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::fs::{self, File};
@@ -68,6 +69,11 @@ pub struct SegmentEntry {
     pub compressed: bool,
     pub state: String,
     pub loss: Option<String>,
+}
+
+pub struct Retirement {
+    pub gone: Vec<SegmentEntry>,
+    digest: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -937,14 +943,7 @@ impl Log {
         fsx::sync_dir(&self.dir)
     }
 
-    pub fn retire_through(&mut self, through_start: u64) -> Result<Vec<SegmentEntry>> {
-        let keep: Vec<SegmentEntry> = self
-            .manifest
-            .segments
-            .iter()
-            .filter(|s| s.start_seq > through_start)
-            .cloned()
-            .collect();
+    pub fn retirement(&self, through_start: u64, ask: Ask<'_>) -> Result<Retirement> {
         let gone: Vec<SegmentEntry> = self
             .manifest
             .segments
@@ -952,11 +951,9 @@ impl Log {
             .filter(|s| s.start_seq <= through_start)
             .cloned()
             .collect();
-        if gone.is_empty() {
-            return Ok(gone);
-        }
         let mut digest = self.base_digest();
         for entry in &gone {
+            ask()?;
             let (bytes, frames, _) = self.segment_frames(entry);
             for f in frames {
                 let event = Event::decode(
@@ -966,6 +963,15 @@ impl Log {
                 digest = digest.map(|d| crate::db::chain_digest(&d, event.sequence_id, &event.event_id));
             }
         }
+        Ok(Retirement { gone, digest })
+    }
+
+    pub fn retire(&mut self, retirement: Retirement) -> Result<()> {
+        let Retirement { gone, digest } = retirement;
+        let Some(last) = gone.last() else {
+            return Ok(());
+        };
+        self.manifest.segments.retain(|s| s.start_seq > last.start_seq);
         self.manifest.retired_digest = digest;
         self.manifest.retired_below = gone
             .iter()
@@ -973,43 +979,43 @@ impl Log {
             .max()
             .unwrap_or(0)
             .max(self.manifest.retired_below);
-        self.manifest.segments = keep;
         self.write_manifest()?;
         for s in &gone {
             let _ = fs::remove_file(self.dir.join(sealed_name(s.start_seq, s.end_seq)));
             let _ = fs::remove_file(self.dir.join(zst_name(s.start_seq, s.end_seq)));
         }
-        fsx::sync_dir(&self.dir)?;
-        Ok(gone)
+        fsx::sync_dir(&self.dir)
     }
 
-    pub fn verify_sealed(&mut self) -> Result<Vec<Finding>> {
+    pub fn verify_sealed(&mut self, ask: Ask<'_>) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
-        let mut changed = false;
-        for i in 0..self.manifest.segments.len() {
-            let entry = self.manifest.segments[i].clone();
+        let mut degraded = Vec::new();
+        for (i, entry) in self.manifest.segments.iter().enumerate() {
             if entry.state != "sealed" {
                 continue;
             }
-            let problem = match read_segment_bytes(&self.dir, &entry) {
+            ask()?;
+            let problem = match read_segment_bytes(&self.dir, entry) {
                 Ok(b) if fsx::sha256_hex(&b) != entry.raw_sha256 => Some("hash mismatch"),
-                Ok(b) if sealed_frames(&entry, &b).is_none() => Some(SEALED_INCOMPLETE),
+                Ok(b) if sealed_frames(entry, &b).is_none() => Some(SEALED_INCOMPLETE),
                 Ok(_) => None,
                 Err(_) => Some("hash mismatch"),
             };
             if let Some(problem) = problem {
-                self.manifest.segments[i].state = "degraded".into();
-                self.manifest.segments[i].loss = Some(problem.into());
+                degraded.push((i, problem));
                 findings.push(Finding::new(
                     &self.name,
                     "segment_degraded",
                     problem,
                     Some((entry.start_seq, entry.end_seq)),
                 ));
-                changed = true;
             }
         }
-        if changed {
+        if !degraded.is_empty() {
+            for (i, problem) in degraded {
+                self.manifest.segments[i].state = "degraded".into();
+                self.manifest.segments[i].loss = Some(problem.into());
+            }
             self.write_manifest()?;
         }
         Ok(findings)

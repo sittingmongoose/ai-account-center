@@ -452,6 +452,6 @@ tests['duo diagnostics: decisions identify the inset trigger'] = async (t) => {
   await t.page.locator('button[aria-label="Account"]:visible').click();
   await t.expectDialog(() => t.page.getByRole('menuitem', { name: /Device info/ }).click(), {
     accept: true,
-    text: /reserve 0 \[insets\]/,
+    text: /reserve 0 end 0 \[insets\]/,
   });
 };

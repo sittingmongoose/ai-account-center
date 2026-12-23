@@ -7,13 +7,13 @@
 //! is marked with the hatch band, never filled with zeros.
 
 use crate::analytics_charts::{Tick, TickRange, x_ticks};
-use crate::analytics_stats::{Activity, BlockRange, Bucket, Provider, TINY, buckets};
+use crate::analytics_stats::{BlockRange, Bucket, Provider, TINY, buckets};
 use crate::analytics_time::{D, WEEK};
 use crate::analytics_trend::{TrendInput, TrendPaths, trend_geometry, trend_paths};
 use crate::analytics_usage::{
     ActivityData, PageRange, PageState, TYPES, by_provider_order, step_word,
 };
-use crate::analytics_usage_head::{and_list, money_text, not_logged, rows_in, tokc, tokx};
+use crate::analytics_usage_head::{activity_in, and_list, money_text, not_logged, tokc, tokx};
 use crate::analytics_usage_tokens::prov_name;
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
@@ -76,7 +76,7 @@ pub fn trend_view(
     zone: &Zone,
     style: intl::Style,
 ) -> R<Value> {
-    let activity = filtered_activity(data, range, &state.prov);
+    let activity = activity_in(data, range, &state.prov);
     let block = BlockRange {
         a2: range.a2,
         b: range.b,
@@ -471,12 +471,6 @@ pub fn trend_view(
     }))
 }
 
-fn filtered_activity(data: &ActivityData, range: &PageRange, provider: &str) -> Activity {
-    let mut activity = data.activity();
-    activity.hours = rows_in(data, range, provider);
-    activity
-}
-
 /// The trend's eleven path strings for the same plot (the view adds them once the page is served).
 pub fn trend_paths_for(
     data: &ActivityData,
@@ -485,7 +479,7 @@ pub fn trend_paths_for(
     size: Option<(f64, f64)>,
     zone: &Zone,
 ) -> R<TrendPaths> {
-    let activity = filtered_activity(data, range, &state.prov);
+    let activity = activity_in(data, range, &state.prov);
     let block = BlockRange {
         a2: range.a2,
         b: range.b,

@@ -16,7 +16,7 @@ workspace = true
 # takes this crate with `default-features = false`: Home's word layer and the JavaScript facts it
 # reads are then wasm-safe and the page builds the same words the server's parity tests prove.
 default = ["server"]
-server = ["dep:aac-core", "dep:aac-status"]
+server = ["dep:aac-core", "dep:aac-status", "dep:chrono", "dep:chrono-tz"]
 
 [dependencies]
 aac-api.workspace = true
@@ -25,6 +25,8 @@ aac-num.workspace = true
 aac-presentation.workspace = true
 aac-providers.workspace = true
 aac-status = { workspace = true, optional = true }
+chrono = { version = "0.4", default-features = false, features = ["std"], optional = true }
+chrono-tz = { workspace = true, optional = true }
 serde.workspace = true
 # preserve_order: objects keep JavaScript insertion order; float_roundtrip: every number parses
 # to the double JSON.parse reads (both are the M3 read-route settings of aac-http/aac-status).

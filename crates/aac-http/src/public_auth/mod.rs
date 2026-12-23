@@ -899,24 +899,25 @@ pub(crate) async fn run_public_at(
             let _ = task.await;
         }
     };
-    let owners = async {
-        match &owner_host {
-            Some(host) => {
-                tokio::join!(host.stop_public(), host.stop(), renewal_stop);
-            }
-            None => renewal_stop.await,
+    let owners = async |stop_by: std::time::Instant| match &owner_host {
+        Some(host) => {
+            tokio::join!(host.stop_public(), host.stop_by(stop_by), renewal_stop);
         }
+        None => renewal_stop.await,
     };
     let stop_signal_at = *signalled_at.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(stop_signal_at) = stop_signal_at {
         let elapsed = stop_signal_at.elapsed();
         let budget = owner_stop_budget(STOP_DEADLINE, elapsed);
-        if tokio::time::timeout(budget, owners).await.is_err() {
+        if tokio::time::timeout(budget, owners(std::time::Instant::now() + budget))
+            .await
+            .is_err()
+        {
             tracing::warn!("dashboard.stop.owners_late");
             exit_with_owners_still_stopping(&auth, claim.as_ref(), elapsed + budget);
         }
     } else {
-        owners.await;
+        owners(crate::store_host::unhurried_stop()).await;
     }
     auth.flush();
     if let Some(claim) = &claim {
@@ -1990,6 +1991,156 @@ mod tests {
         assert!(stderr.contains("did not stop within 1000 ms"), "{stderr}");
         let store_lock = std::fs::File::open(home.path().join("store.lock")).unwrap();
         store_lock.try_lock().expect("the store lock is free");
+    }
+
+    #[cfg(unix)]
+    const STOP_CHILD: &str = "AAC_TEST_STORE_STOP_ROOT";
+    #[cfg(unix)]
+    const STOP_WORK: &str = "AAC_TEST_STORE_STOP_WORK";
+
+    #[cfg(unix)]
+    fn work_on_the_store_until_the_stop(root: &std::path::Path, work: &str) {
+        let host = loop {
+            match crate::analytics_storage::host(root) {
+                Some(host) => break host,
+                None => std::thread::sleep(Duration::from_millis(5)),
+            }
+        };
+        host.wait_ready();
+        let engine = host.analytics_engine().unwrap();
+        aac_store::analytics_cache::put(&engine, "test/saved", b"before the stop").unwrap();
+        drop(host);
+        match work {
+            "idle" => {
+                drop(engine);
+                println!("\nstore work started");
+            }
+            "holds" => {
+                println!("\nstore work started");
+                loop {
+                    std::thread::park();
+                }
+            }
+            "scans" => {
+                let _ = aac_store::analytics_cache::rewrite(
+                    &engine,
+                    |scan| -> aac_store::error::Result<()> {
+                        scan.insert("test/half-written", b"during the stop")?;
+                        println!("\nstore work started");
+                        loop {
+                            scan.read("test/saved", |_| ())?;
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    },
+                );
+            }
+            other => panic!("unknown Store work {other}"),
+        }
+    }
+
+    #[cfg(unix)]
+    fn stop_a_dashboard_whose_store(work: &str, test: &str) {
+        use std::io::BufRead;
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(root) = std::env::var_os(STOP_CHILD) {
+            let root = PathBuf::from(root);
+            let ccs = root.join("ccs");
+            std::thread::spawn(move || {
+                work_on_the_store_until_the_stop(&ccs, &std::env::var(STOP_WORK).unwrap());
+            });
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let stopped = runtime.block_on(run_public_at(
+                &["127.0.0.1:0".parse().unwrap()],
+                root.join("ccs"),
+                false,
+                true,
+            ));
+            runtime.shutdown_background();
+            stopped.unwrap();
+            return;
+        }
+        let scratch = crate::private_root::private_root("store-stop").unwrap();
+        let root = scratch.path().canonicalize().unwrap();
+        for dir in ["ccs", "home", "reports", "registry", "run"] {
+            std::fs::create_dir(root.join(dir)).unwrap();
+            std::fs::set_permissions(root.join(dir), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let name = format!("public_auth::tests::{test}");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &name, "--nocapture", "--test-threads=1"])
+            .env(STOP_CHILD, &root)
+            .env(STOP_WORK, work)
+            .env("CCS_HOME", root.join("ccs"))
+            .env("HOME", root.join("home"))
+            .env("AAC_AGENT_REPORTS_DIR", root.join("reports"))
+            .env("AAC_PM_MAIL_REGISTRY_DIR", root.join("registry"))
+            .env("AAC_RUST_RUN_DIR", root.join("run"))
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        let started = said.any(|line| line.unwrap() == "store work started");
+        let asked = std::time::Instant::now();
+        if started {
+            assert!(
+                std::process::Command::new("/bin/kill")
+                    .args(["-TERM", &child.id().to_string()])
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let heard = std::thread::spawn(move || said.map_while(Result::ok).collect::<Vec<_>>());
+        let ended = child.wait_with_output().unwrap();
+        let took = asked.elapsed();
+        let heard = heard.join().unwrap().join("\n");
+        let stderr = String::from_utf8_lossy(&ended.stderr);
+        assert!(started, "the Store work never started\n{heard}\n{stderr}");
+        assert!(ended.status.success(), "{:?}\n{stderr}", ended.status);
+        println!("a dashboard whose Store {work} stopped in {took:?}");
+        assert!(took < STOP_DEADLINE, "the stop took {took:?}\n{stderr}");
+        let store = root.join("ccs/store");
+        let reopened = aac_store::ops::open_engine(&store.to_string_lossy(), None, None).unwrap();
+        let findings: Vec<String> = reopened
+            .findings
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|finding| finding.kind.clone())
+            .collect();
+        assert!(
+            findings.is_empty(),
+            "the stop left the Store open: {findings:?}\n{stderr}"
+        );
+        let read = |key: &str| aac_store::analytics_cache::get(&reopened, key).unwrap();
+        assert_eq!(read("test/saved").as_deref(), Some(&b"before the stop"[..]));
+        assert_eq!(read("test/half-written"), None);
+        reopened.close().unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stop_during_a_scan_that_writes_closes_the_store() {
+        stop_a_dashboard_whose_store("scans", "a_stop_during_a_scan_that_writes_closes_the_store");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stop_while_work_holds_the_store_closes_it() {
+        stop_a_dashboard_whose_store("holds", "a_stop_while_work_holds_the_store_closes_it");
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_stop_of_an_idle_store_closes_it() {
+        stop_a_dashboard_whose_store("idle", "a_stop_of_an_idle_store_closes_it");
     }
 
     #[test]

@@ -692,7 +692,7 @@ impl Projector for RunsProjector {
         project_event(txn, event, false)?;
         Ok(Vec::new())
     }
-    fn finish_replay(&self, db: &redb::Database) -> Result<()> {
+    fn finish_replay(&self, db: &crate::engine::Db<'_>) -> Result<()> {
         crate::scoreboard_agg::ensure_migrated(db)
     }
     fn reset(&self, txn: &WriteTransaction) -> Result<()> {

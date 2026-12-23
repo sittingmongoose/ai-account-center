@@ -481,8 +481,9 @@ fn modes(dir: &Path) {
         }
     }
 }
+const PAGE_ID: &str = "aaaaaaaaaaaa";
 fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
-    let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html>/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-runtime.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
+    let assets=[("bridge.js",fs::read(root().join("web-dashboard/public/bridge.js")).expect("fixture")),("app/index.html",format!("<html data-aac-page=\"{PAGE_ID}\">/pkg/{id}/aac_web.js /pkg/{id}/aac_web_bg.wasm</html>").into_bytes()),("app/app.css",b"body{}".to_vec()),("app/MartianMono.ttf",b"font".to_vec()),("app/OFL-MartianMono.txt",b"license".to_vec()),("sw-runtime.js",b"route".to_vec()),("status-bar.css",b"body{}".to_vec()),("icon.png",b"png".to_vec()),("manifest.webmanifest",json!({"name":"AI Account Center","short_name":"AAC","start_url":"/","display":"standalone","icons":[{"src":"/icon.png","sizes":"192x192"}]}).to_string().into_bytes())];
     for (f, b) in assets {
         let p = dir.join(f);
         fs::create_dir_all(p.parent().expect("fixture")).expect("fixture");
@@ -497,7 +498,7 @@ fn ui_fixture(dir: &Path, id: &str, shell: &str) -> Value {
     fs::write(
         dir.join("sw.js"),
         format!(
-            "var BUILD_ID = '{shell}';\nvar PRECACHE = {};",
+            "var BUILD_ID = '{shell}';\nvar PRECACHE = {};\nvar PAGE_ID = '{PAGE_ID}';",
             serde_json::to_string(&list).expect("fixture")
         ),
     )
@@ -566,7 +567,7 @@ fn stamped_dashboard(root: &Path, dir: &Path) -> Value {
     fs::write(
         dir.join("sw.js"),
         format!(
-            "var BUILD_ID = '{shell_id}';\nvar PRECACHE = {};",
+            "var BUILD_ID = '{shell_id}';\nvar PRECACHE = {};\nvar PAGE_ID = '{PAGE_ID}';",
             serde_json::to_string(&list).expect("precache")
         ),
     )
@@ -684,7 +685,7 @@ fn bundle_complete_fixture_oracle() {
     fs::write(
         dir.join("sw.js"),
         format!(
-            "var BUILD_ID = '{shell}';\nvar PRECACHE = {};",
+            "var BUILD_ID = '{shell}';\nvar PRECACHE = {};\nvar PAGE_ID = '{PAGE_ID}';",
             serde_json::to_string(&oversized_list).expect("fixture")
         ),
     )
@@ -752,6 +753,43 @@ fn bundle_complete_fixture_oracle() {
     );
     fs::write(pkg.join("aac_web_bg.wasm"), b"corrupt").expect("fixture");
     assert!(bundle::verify(&dir).is_err());
+}
+
+#[test]
+fn the_size_limit_counts_every_download_of_an_install() {
+    let dir = scratch();
+    let hash = sha(&[0, 97, 115, 109, 1, 0, 0, 0]);
+    let mut seed = 123_456_789u32;
+    let mut noise = |len: usize| {
+        (0..len)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                (seed % 256) as u8
+            })
+            .collect::<Vec<_>>()
+    };
+    let text: String = noise(48 * 1024)
+        .iter()
+        .map(|byte| char::from(32 + byte % 95))
+        .collect();
+    let mut verify = |photo: usize| {
+        fs::write(dir.join("photo.webp"), noise(photo)).expect("fixture");
+        let mut manifest = ui_fixture(&dir, &hash[..12], "123456789abc");
+        let page = dir.join("app/index.html");
+        let html = fs::read_to_string(&page).expect("fixture");
+        fs::write(&page, html + &text).expect("fixture");
+        manifest["files"] = json!(aac_xtask::ui::packaged_files(&dir).expect("fixture"));
+        fs::write(dir.join("ui-build-manifest.json"), manifest.to_string()).expect("fixture");
+        modes(&dir);
+        bundle::verify(&dir)
+    };
+    let limit = 4 * 1024 * 1024;
+    let sizes = verify(limit - 300 * 1024).expect("a page for each of its six routes fits");
+    assert!(sizes["totalSize"].as_u64() < sizes["installSize"].as_u64());
+    let error = verify(limit - 150 * 1024).expect_err("only one copy of the page fits");
+    assert!(error.to_string().starts_with("Bundle too large"), "{error}");
 }
 
 #[test]

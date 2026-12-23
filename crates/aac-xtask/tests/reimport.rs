@@ -114,6 +114,7 @@ fn run_cli(cli_args: &[String]) -> std::process::Output {
         .arg("reimport-hours")
         .args(cli_args)
         .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .output()
         .expect("run aac-xtask reimport-hours")
 }
@@ -506,6 +507,7 @@ fn run_real_scanner(home: &Path, request: &serde_json::Value) -> serde_json::Val
         .stderr(std::process::Stdio::piped())
         .env("CCS_HOME", cache.path())
         .env_remove("CODEX_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .env(if cfg!(windows) { "USERPROFILE" } else { "HOME" }, home);
     let mut child = cmd.spawn().expect("spawn aac-usage-scan");
     child
