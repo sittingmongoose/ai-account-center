@@ -116,9 +116,12 @@ test('Selections keep the same ruler, carrier travel, feet and caption proportio
         near(name.scale.x,name.scale.y);
         near(price.scale.x,price.scale.y);
         if(values.length===9 && i===0) near(price.scale.x,1);
-        near(price.position.x,end+6.03*price.scale.x);
-        assert.ok(name.position.x+9.55*name.scale.x< -15*ratio);
-        assert.ok(price.position.x+4.71*price.scale.x<=reaches.value[i]+1e-6);
+        const {width}=price.geometry.parameters, overhang=width-9.42;
+        assert.ok(values[i]==null ? overhang>2 : overhang===0);
+        near(price.position.x,end+(1.32+width/2)*price.scale.x);
+        assert.ok(name.position.x+name.geometry.parameters.width*name.scale.x/2< -15*ratio);
+        assert.ok(price.position.x+width*price.scale.x/2<=reaches.value[i]+overhang+1e-6);
+        assert.ok(price.position.x<reaches.value[i]);
         plates.push(name.matrixWorld.toArray(),price.matrixWorld.toArray());
         const {section}=mesh.geometry.attributes;
         let left=Infinity,right=-Infinity,ticks=0;

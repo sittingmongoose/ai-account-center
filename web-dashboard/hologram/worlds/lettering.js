@@ -40,6 +40,8 @@ export function lettersOf(words, width, height, size, look = 'bare', secondary =
   return Math.min(size * row, fits(words), secondary ? Math.min(underline * row, fits(secondary)) : Infinity);
 }
 
+export const widthOf = (words, height, size, look = 'bare') => (widestRow(words) * size + margins[look]) * height / rowsOf(words);
+
 export function shareOut(parts, width, height) {
   const splits = parts.map(({ words, most }) => {
     const widest = Math.min(64, words.length), rooms = Array.from({ length: Math.max(0, widest - 3) }, (_, i) => wrapped(words, widest - i));

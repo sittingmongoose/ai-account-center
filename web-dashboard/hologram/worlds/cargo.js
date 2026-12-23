@@ -6,19 +6,20 @@ import { imprint, scenerySet } from './scenery.js';
 import { portLight, shadows, surface, faces, transferReach } from './port-light.js';
 import { transferMotion, berthDeck } from './port-channel.js';
 import { readingText } from '../guides.js';
+import { neededScale, widthOf } from './lettering.js';
 
-const signHeight = 2.59, signWidth = 19.1, costWidth = 9.42, tagOffset = 6.03;
-const signBase = 1.78, modelCentre = -25.7;
+const signHeight = 2.59, signWidth = 19.1, costWidth = 9.42, lettering = .71;
+const signBase = 1.78, nameGap = 1.15, priceGap = 1.32;
 const {start,run,divisions} = berthDeck;
 const fullLift=16.9, minimumPlateMm=1;
-const nameSpan=start-modelCentre+signWidth/2, priceSpan=tagOffset+costWidth/2;
+const nameSpan=nameGap+signWidth, priceSpan=priceGap+costWidth;
+const roadside=38.8, shortestBars=.55;
 
 function equalAreaFit(room,bar,plate) {
   return room<=0 ? 0 : Math.min(1,2*room/(plate+Math.sqrt(plate*plate+4*bar*room)));
 }
 
 const stackInset=.1, latchHeight=3.29, latchDepth=.05, stackRoof=latchHeight+latchDepth/2;
-const clearance=start-modelCentre-signWidth/2;
 const {length:pierLength,pitch:postPitch,last:lastPost} = berthDeck;
 
 function berthWindow(config) {
@@ -60,7 +61,8 @@ function harborScale(kit,batch,config,limit,detail,lift,angle) {
   const required=mm=>{
     const size=minimumPlateMm/(mm*signHeight);
     const fit=berthFit(batch,size,size);
-    const width=mm*Math.max(priceSpan*size+(start+run)*fit,nameSpan*size-start*fit);
+    const tags=batch.endpoints.map((end,i)=>(priceGap+batch.prices[i])*size+end*fit);
+    const width=mm*Math.max(priceSpan*size+(start+run)*fit,batch.nameSpan*size-start*fit,...tags);
     const rise=minimumPlateMm*Math.hypot(Math.sin(angle),slope);
     const guard=mm*(stackRoof-signCentre)*Math.hypot(measuredSide,view.far)/view.low;
     return mm*edge*Math.abs(Math.sin(angle))+Math.abs(Math.cos(angle))*(width+guard)+rise;
@@ -80,16 +82,46 @@ function berthFit(batch,size,minimum) {
   let fit=size*size;
   for(let i=0;i<batch.endpoints.length;i++) {
     const end=batch.endpoints[i];
-    if(end<0) fit=Math.max(fit,(priceSpan*minimum-batch.reaches[i])/-end);
+    if(end<0) fit=Math.max(fit,((priceGap+batch.prices[i])*minimum-batch.outer[i])/-end);
   }
   return Math.min(1,fit);
+}
+
+const facing=({seat},at,z)=>Math.atan2(seat.y-at,seat.z-z);
+const site=new THREE.Vector3(), upright=new THREE.Vector3();
+function legible(kit,x,y,z,tilt) {
+  const letters=lettering*signHeight;
+  const needed=rise=>neededScale(kit,site.set(x,y,z).addScaledVector(upright,rise),letters,upright);
+  upright.set(0,Math.cos(tilt),-Math.sin(tilt));
+  return (needed(letters/3)+needed(-letters/3))/2;
+}
+
+function openReadings(kit,batch) {
+  const {lane,names,prices,endpoints}=batch, edge=lane*(endpoints.length-1)/2, at=batch.hoist.value+signBase;
+  const [left,right]=[start,start+run].map(x=>[-edge,edge].map(z=>legible(kit,x,at,z,facing(batch,at,z))));
+  let fit=1;
+  endpoints.forEach((end,i)=>{
+    const z=lane*i-edge, cap=.9*lane*Math.sin(facing(batch,at,z))/signHeight, along=edge ? lane*i/(2*edge) : 0;
+    const [name,price]=[left,right].map(([far,near])=>THREE.MathUtils.lerp(far,near,along));
+    const plates=batch.open[i]={cap,name:Math.min(cap,name),price:Math.min(cap,THREE.MathUtils.lerp(name,price,(end-start)/run))};
+    fit=Math.min(fit,(roadside-nameGap-names[i]*plates.name)/-start);
+    if(end>0) fit=Math.min(fit,(roadside-priceGap-prices[i]*plates.price)/end);
+  });
+  return Math.max(shortestBars,fit);
+}
+
+function openBerth(batch,i,fit) {
+  const {cap,name,price}=batch.open[i], {names,prices,endpoints}=batch;
+  const plates={name:Math.min(Math.max(1,name),(roadside+start*fit-nameGap)/names[i]),
+    price:Math.min(Math.max(1,price),(roadside-endpoints[i]*fit-priceGap)/prices[i])};
+  return {...plates,cap,gap:nameGap,offset:priceGap+prices[i]*plates.price/2};
 }
 
 function fitReadings(kit,batch) {
   const {config,closeup=0,inspectionAngle=0}=kit.phase;
   const window=batch.aperture=berthWindow(config);
   const view=batch.view=closeup<.8 && window;
-  if(!view) return 1;
+  if(!view) return openReadings(kit,batch);
   const signCentre=view.mount=mountHeight(view,batch.lane);
   const {half,slope,low,near,far}=view;
   const angle=closeup?inspectionAngle:0;
@@ -121,14 +153,14 @@ function fitReadings(kit,batch) {
   const cone=Math.max(0,view.xMax-start*plate*plate)/(view.sight+signCentre-stackRoof);
   const guard=cone*(stackRoof-signCentre);
   const guarded=equalAreaFit(room-guard*across,-start*across,signWidth*across+rise);
-  const size=Math.max(minimum,Math.min(plate,guarded));
+  const bars=spareBars(kit,batch,m,Math.max(minimum,Math.min(plate,guarded))**2,guard,cone);
   let needed=minimum*minimum,available=1;
   for(let i=0;i<kit.exhibit.items.length;i++) {
     const end=batch.endpoints[i];
-    const span=costWidth*minimum-batch.reaches[i];
+    const span=batch.prices[i]*minimum-batch.outer[i];
     const z=batch.lane*i-edge;
     const radius=signHeight*batch.faces*minimum/2;
-    if(end<0) needed=Math.max(needed,(priceSpan*minimum-batch.reaches[i])/-end);
+    if(end<0) needed=Math.max(needed,((priceGap+batch.prices[i])*minimum-batch.outer[i])/-end);
     for(const part of batch.silhouettes) {
       const offset=part.z-z;
       const reach=offset>0?view.zMax-z:z-view.zMin;
@@ -143,13 +175,13 @@ function fitReadings(kit,batch) {
       else available=Math.min(available,THREE.MathUtils.lerp(1,Math.max(0,extra),weight));
     }
   }
-  const fit=Math.min(1,Math.max(needed,Math.min(size*size,available)));
-  const ratio=THREE.MathUtils.lerp(fit,1,THREE.MathUtils.smootherstep(closeup,0,.8));
+  const fit=Math.min(1,Math.max(needed,Math.min(bars,available)));
+  const ratio=closeup ? THREE.MathUtils.lerp(fit,openReadings(kit,batch),THREE.MathUtils.smootherstep(closeup,0,.8)) : fit;
   view.cone=Math.max(0,view.xMax-start*ratio)/(view.sight+signCentre-stackRoof);
   return ratio;
 }
 
-function plateLimit(batch,m,z,side,base,span,tilt,guard,sweep) {
+function plateLimit(batch,m,z,side,base,width,span,tilt,guard,sweep) {
   const {view,faces}=batch;
   const {half,floorY,floorZ,normalY,normalZ,height}=view;
   const sin=Math.sin(tilt), cos=Math.cos(tilt);
@@ -164,18 +196,56 @@ function plateLimit(batch,m,z,side,base,span,tilt,guard,sweep) {
     const rise=radius*Math.abs((edge*m[4]+y*m[5]+d*m[6])*cos-b*sin);
     const limit=room/Math.max(Number.EPSILON,a*span+rise);
     if(!a) return limit;
-    return Math.min(limit,(room-a*guard)/(a*((side>0?costWidth:signWidth)+sweep*radius*Math.abs(cos))+rise));
+    return Math.min(limit,(room-a*guard)/(a*(width+sweep*radius*Math.abs(cos))+rise));
   }
   const left=Math.max(plane(-1,floorY,floorZ),plane(-1,normalY,normalZ));
   const right=Math.max(plane(1,floorY,floorZ),plane(1,normalY,normalZ));
   return Math.min(left,right);
 }
 
+function leanBack({view,lane},z,tilt) {
+  const fan=(Math.max(view.zMax-z,z-view.zMin)+lane/2)/view.sight;
+  const room=lane*.98/signHeight;
+  if(Math.sin(tilt)+fan*Math.abs(Math.cos(tilt))>room) {
+    const limit=(room*fan-Math.sqrt(1+fan*fan-room*room))/(1+fan*fan);
+    tilt=Math.acos(Math.sign(Math.cos(tilt))*Math.max(0,limit));
+  }
+  return {tilt,cap:room/(Math.sin(tilt)+Math.abs(Math.cos(tilt))*fan)};
+}
+
+function spareBars(kit,batch,m,ample,guard,cone) {
+  const {view,lane,names,prices,outer,endpoints}=batch, shortest=shortestBars*ample;
+  const edge=lane*(endpoints.length-1)/2, at=batch.hoist.value+view.mount;
+  const content={given:1,most:1}, boards=[];
+  function weigh(side,end,deck,width,gap,z,...air) {
+    const {tilt}=leanBack(batch,z,facing(batch,at,z)), span=gap+width;
+    const room=fit=>Math.min((deck-side*end*fit)/span,plateLimit(batch,m,z,side,end*fit,width,span,tilt,...air));
+    const given=room(ample), most=room(shortest);
+    if(Math.min(given,most)>=1) return;
+    const needed=Math.min(1,legible(kit,end*shortest+side*(gap+width/2),at,z,tilt));
+    boards.push({given:given/needed,most:most/needed});
+  }
+  endpoints.forEach((end,i)=>{
+    const z=lane*i-edge;
+    if(names[i]>signWidth) weigh(-1,start,pierLength/2,names[i],nameGap,z,guard,cone);
+    if(prices[i]>costWidth) weigh(1,end,outer[i],prices[i],priceGap,z,0,0);
+  });
+  if(!boards.length) return ample;
+  let spared=0, enough=1;
+  for(let i=0;i<10;i++) {
+    const part=(spared+enough)/2, share=({given,most})=>THREE.MathUtils.lerp(given,most,part);
+    const worst=boards.reduce((least,board)=>share(board)<share(least) ? board : least,content);
+    if(worst.most>worst.given) spared=part;
+    else enough=part;
+  }
+  return THREE.MathUtils.lerp(ample,shortest,spared);
+}
+
 function avoidHardware(batch,z,base,fit,tilt,price,cap) {
   const {view}=batch;
   const signCentre=view.mount;
   const radius=Math.min(price*batch.faces,cap)*signHeight/2;
-  const clearance=(tagOffset-costWidth/2)*price;
+  const clearance=priceGap*price;
   let rake=Math.abs(Math.cos(tilt)),gap=0;
   for(const obstacle of batch.silhouettes) {
     const delta=obstacle.z-z;
@@ -198,18 +268,11 @@ function avoidHardware(batch,z,base,fit,tilt,price,cap) {
   return {gap,angle:Math.acos(Math.sign(Math.cos(tilt))*rake)};
 }
 
-function faceBerth(batch,m,z,tilt,fit,end,reach) {
-  const {view,lane}=batch;
+function faceBerth(batch,m,z,aim,fit,i) {
+  const {view}=batch, end=batch.endpoints[i], outer=batch.outer[i], nameWidth=batch.names[i], priceWidth=batch.prices[i];
   const signCentre=view.mount;
-  const fan=(Math.max(view.zMax-z,z-view.zMin)+lane/2)/view.sight;
-  const room=lane*.98/signHeight;
-  const cosine=Math.abs(Math.cos(tilt));
-  if(Math.sin(tilt)+fan*cosine>room) {
-    const limit=(room*fan-Math.sqrt(1+fan*fan-room*room))/(1+fan*fan);
-    tilt=Math.acos(Math.sign(Math.cos(tilt))*Math.max(0,limit));
-  }
+  const {tilt,cap}=leanBack(batch,z,aim);
   const rake=Math.abs(Math.cos(tilt)),rise=signHeight/2*rake*batch.faces;
-  const cap=room/(Math.sin(tilt)+rake*fan);
   const width=pierLength/2+start*fit;
   const {cone}=view;
   let barrier=cone*(stackRoof-signCentre)-stackInset*fit;
@@ -227,24 +290,28 @@ function faceBerth(batch,m,z,tilt,fit,end,reach) {
     barrier=Math.max(barrier,limit*THREE.MathUtils.smoothstep(overlap,-radius,0));
   }
   const minimum=minimumPlateMm/(m[5]*signHeight);
-  const name=Math.max(minimum,Math.min(1,width/nameSpan,(width-barrier)/(signWidth+cone*rise),
-    plateLimit(batch,m,z,-1,start*fit,nameSpan,tilt,barrier,cone)));
-  const gap=Math.max(clearance*name,barrier+cone*rise*name);
-  const distance=reach-end*fit;
-  const desired=Math.min(1,distance/priceSpan,plateLimit(batch,m,z,1,end*fit,priceSpan,tilt,0,0));
+  const name=Math.max(minimum,Math.min(1,width/(nameGap+nameWidth),(width-barrier)/(nameWidth+cone*rise),
+    plateLimit(batch,m,z,-1,start*fit,nameWidth,nameGap+nameWidth,tilt,barrier,cone)));
+  const gap=Math.max(nameGap*name,barrier+cone*rise*name);
+  const distance=outer-end*fit;
+  const span=priceGap+priceWidth;
+  const desired=Math.min(1,distance/span,plateLimit(batch,m,z,1,end*fit,priceWidth,span,tilt,0,0));
   const {gap:padding,angle:priceTilt}=avoidHardware(batch,z,end*fit,fit,tilt,desired,cap);
-  const allowed=Math.min(distance,costWidth*plateLimit(batch,m,z,1,end*fit,costWidth,priceTilt,0,0));
-  const inset=Math.max(0,Math.min(padding,allowed-costWidth*minimum));
-  const price=Math.max(minimum,Math.min(desired,(distance-inset)/costWidth,
-    plateLimit(batch,m,z,1,end*fit,priceSpan,priceTilt,inset,0)));
-  const offset=Math.max(tagOffset*price,costWidth*price/2+inset);
+  const allowed=Math.min(distance,priceWidth*plateLimit(batch,m,z,1,end*fit,priceWidth,priceWidth,priceTilt,0,0));
+  const inset=Math.max(0,Math.min(padding,allowed-priceWidth*minimum));
+  const price=Math.max(minimum,Math.min(desired,(distance-inset)/priceWidth,
+    plateLimit(batch,m,z,1,end*fit,priceWidth,span,priceTilt,inset,0)));
+  const offset=Math.max((priceGap+priceWidth/2)*price,priceWidth*price/2+inset);
   return {tilt,cap,name,gap,price,priceTilt,offset};
 }
 
+const plateWidth=(words,least)=>Math.max(least,widthOf(words,signHeight,lettering,'plate'));
+const nameWidthOf=item=>plateWidth(item.label,signWidth), priceWidthOf=item=>plateWidth(readingText(item.text,item),costWidth);
+
 export function berthSigns(label,item,chosen) {
-  const model = label(item.label,signWidth,signHeight,{align:'right',background:chosen?'#164659':'#0d202c',weight:680});
-  const cost = label(readingText(item.text,item),costWidth,signHeight,{
-    background:chosen?'#f8eac8':'#0d202c',color:chosen?'#10242e':'#fff5d9',weight:740,fit:true,
+  const model = label(item.label,nameWidthOf(item),signHeight,{align:'right',size:lettering,background:chosen?'#164659':'#0d202c',weight:680,fit:true});
+  const cost = label(readingText(item.text,item),priceWidthOf(item),signHeight,{
+    size:lettering,background:chosen?'#f8eac8':'#0d202c',color:chosen?'#10242e':'#fff5d9',weight:740,fit:true,
   });
   return [model,cost];
 }
@@ -274,19 +341,21 @@ export function metalwork(kit) {
   const hoists = [new THREE.Vector4(),new THREE.Vector4()];
   const hoist = {value:0, fraction:0};
   const seat = new THREE.Vector3();
-  const plates=[berthPlate(signWidth),berthPlate(costWidth)];
-  let opening=0,side;
-  function letter(front) {
-    if(front===side) return;
-    side=front;
-    for (const plate of plates) {
-      const {position}=plate.attributes;
-      for(let i=2;i<6;i++) position.setY(i,signHeight*(.5-front));
-      position.needsUpdate=true;
-      plate.setDrawRange(front===0 ? 6 : 0,front===0 || front===1 ? 6 : 12);
-    }
+  const plates=new Map();
+  let opening=0,side=1;
+  function letter(plate) {
+    const {position}=plate.attributes;
+    for(let i=2;i<6;i++) position.setY(i,signHeight*(.5-side));
+    position.needsUpdate=true;
+    plate.setDrawRange(side===0 ? 6 : 0,side===0 || side===1 ? 6 : 12);
   }
-  letter(1);
+  function plateOf(width) {
+    if(!plates.has(width)) {
+      plates.set(width,berthPlate(width));
+      letter(plates.get(width));
+    }
+    return plates.get(width);
+  }
   kit.animate?.(t=>{opening=THREE.MathUtils.smootherstep(t,0,.68);});
   prepareLayout(kit,eye=>{
     const tabletop=kit.phase.folded && kit.phase.config?.tabletop;
@@ -297,7 +366,10 @@ export function metalwork(kit) {
     const front=THREE.MathUtils.smoothstep(across,-.18,.018);
     const rear=THREE.MathUtils.smoothstep(-across,-.18,.018);
     batch.faces=front+rear;
-    letter(front/batch.faces);
+    if(front/batch.faces!==side) {
+      side=front/batch.faces;
+      plates.forEach(letter);
+    }
     hoist.fraction=tabletop ? opening*(1-THREE.MathUtils.smoothstep(kit.phase.closeup||0,0,.8)) : 0;
     hoist.value=fullLift*hoist.fraction;
     material.uniforms.berthScale.value=fitReadings(kit,batch);
@@ -377,7 +449,7 @@ export function metalwork(kit) {
     }
     return { box, mount, transforms, colors, sections, fixed };
   }
-  return Object.assign(batch,{endpoints:[],silhouettes:[],noise,shadow,ends,reaches,setback,material,hoist,hoists,seat,plates});
+  return Object.assign(batch,{endpoints:[],names:[],prices:[],outer:[],open:[],nameSpan,silhouettes:[],noise,shadow,ends,reaches,setback,material,hoist,hoists,seat,plateOf});
 }
 
 const cargoPaint = [0xba3824,0x167591,0xffae34,0x287e69,0x204882,0xeb602e,0xdcd6b4,0x842e34];
@@ -434,16 +506,16 @@ function valueLength(kit,item) {
 }
 
 function priceTagClear(kit,i,from,to) {
-  const items = kit.exhibit.items, reach = costWidth/2+3;
+  const items = kit.exhibit.items, air = 3;
   return [items[i-1],items[i+1]].every(next=>{
     if(!next) return true;
-    const tag = start+valueLength(kit,next)+tagOffset;
-    return to < tag-reach || from > tag+reach;
+    const tag = start+valueLength(kit,next)+priceGap;
+    return to < tag-air || from > tag+priceWidthOf(next)+air;
   });
 }
 
-function workingReach(end) {
-  const tag = end+tagOffset+costWidth/2;
+function workingReach(end,priceWidth) {
+  const tag = end+priceGap+priceWidth;
   const post = postPitch*Math.ceil((tag+lastPost)/postPitch)-lastPost;
   return Math.min(pierLength/2,post+pierLength/2-lastPost);
 }
@@ -531,9 +603,12 @@ export function berth(kit,batch,pierBase,item,i,z) {
   let chosen = item.id === kit.selected;
   const missing = unmeasured(item);
   const length = valueLength(kit,item);
-  const reach = workingReach(start+length);
+  const nameWidth = batch.names[i] = nameWidthOf(item), priceWidth = batch.prices[i] = priceWidthOf(item);
+  const reach = workingReach(start+length,priceWidth);
+  batch.nameSpan = Math.max(batch.nameSpan,nameGap+nameWidth);
   batch.endpoints[i] = start+length;
   batch.reaches[i] = reach;
+  batch.outer[i] = reach+priceWidth-costWidth;
   const base = moor(pierBase,reach);
   const {box,mount,transforms,colors,sections} = batch(null,base);
   sections[base.deck] += i;
@@ -578,7 +653,7 @@ export function berth(kit,batch,pierBase,item,i,z) {
   const masts=transforms.length;
   const deck=base.deck/3*16;
   const pierTop=transforms[deck+13]+transforms[deck+5]/2;
-  for(const x of [modelCentre,end+tagOffset]) box(x,(signBase+pierTop)/2,0,.14,signBase-pierTop,.14,brass);
+  for(const x of [start-nameGap-nameWidth/2,end+priceGap+priceWidth/2]) box(x,(signBase+pierTop)/2,0,.14,signBase-pierTop,.14,brass);
   const mesh = mount('Mooring berth',row,3);
   const cast = mesh.raycast;
   mesh.raycast = (ray,hits)=>{
@@ -600,23 +675,22 @@ export function berth(kit,batch,pierBase,item,i,z) {
   }
   const signs = berthSigns(kit.label,item,chosen);
   const [model,cost] = signs;
-  signs.forEach((sign,i)=>{
+  for(const [sign,width] of [[model,nameWidth],[cost,priceWidth]]) {
     const original=sign.geometry;
     kit.release(()=>original.dispose());
-    sign.geometry=batch.plates[i];
-  });
-  model.position.set(modelCentre,signBase,0);
-  cost.position.set(end+tagOffset,signBase,0);
+    sign.geometry=batch.plateOf(width);
+  }
+  model.position.set(start-nameGap-nameWidth/2,signBase,0);
+  cost.position.set(end+priceGap+priceWidth/2,signBase,0);
   row.add(model,cost);
   kit.prepareView(()=>{
     const eye = batch.seat;
     const fit=mesh.material.uniforms.berthScale.value;
     const signCentre=batch.view?.mount??signBase;
     model.position.y=cost.position.y=signCentre;
-    const aim=Math.atan2(eye.y-batch.hoist.value-signCentre,eye.z-z);
-    const layout=batch.view && faceBerth(batch,kit.root.matrixWorld.elements,z,aim,fit,end,reach);
-    const price=layout?.price??1;
-    const tag=layout?.offset??tagOffset;
+    const aim=facing(batch,batch.hoist.value+signCentre,z);
+    const layout=batch.view ? faceBerth(batch,kit.root.matrixWorld.elements,z,aim,fit,i) : openBerth(batch,i,fit);
+    const {name,price,cap:room,tilt=aim,priceTilt=tilt}=layout;
     const resized=fit!==scale;
     const raised=row.position.y!==batch.hoist.value;
     if(resized) {
@@ -625,27 +699,23 @@ export function berth(kit,batch,pierBase,item,i,z) {
       if(carrierStart<masts) mesh.geometry.attributes.section.needsUpdate=true;
       reveal(fraction);
     }
-    priceOffset=tag;
+    priceOffset=layout.offset;
     if(raised) {
       row.position.y=batch.hoist.value;
       telescope();
     }
-    const tilt=layout?.tilt??aim;
-    const room=layout?.cap??.9*batch.lane*Math.sin(tilt)/signHeight;
-    const plate=layout?.name??1;
-    model.position.x=layout ? start*scale-layout.gap-signWidth*Math.min(plate,room)/2
-      : modelCentre+signWidth*(1-Math.min(1,room))/2;
+    model.position.x=start*scale-layout.gap-nameWidth*Math.min(name,room)/2;
     const seen=kit.phase.captions??1;
     for(const sign of signs) {
       sign.material.opacity=seen;
-      const cap=sign===model?plate:price;
+      const cap=sign===model?name:price;
       const size=Math.min(cap,room);
       sign.scale.set(size,Math.min(batch.faces*cap,room),size);
-      sign.rotation.x=sign===cost && layout ? -layout.priceTilt : -tilt;
+      sign.rotation.x=sign===cost ? -priceTilt : -tilt;
     }
     seatSigns(raised||resized);
   });
-  let fraction, offset = 0, scale = 1, priceOffset = tagOffset;
+  let fraction, offset = 0, scale = 1, priceOffset = priceGap+priceWidth/2;
   function seatSigns(dirty) {
     cost.position.x = (start+length*(fraction??1))*scale+priceOffset;
     const mounted=batch.view && model.layers.isEnabled(0);

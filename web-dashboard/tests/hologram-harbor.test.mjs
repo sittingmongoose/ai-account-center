@@ -444,6 +444,8 @@ test('taps keep row order, uploads and signs stable through reveal and on a shor
   }
 });
 
+const valueUnder = tag=>tag.position.x-1.32-tag.geometry.parameters.width/2;
+
 test('the port preserves spend and endpoint picks for every berth',()=>{
   const {rows,hit,frame} = dock([100,73.5,.0001,0,null,35,21.4,95,4]);
   assert.equal(rows.size,9);
@@ -452,7 +454,7 @@ test('the port preserves spend and endpoint picks for every berth',()=>{
     for(const [row,item] of rows) {
       const [mesh,model,cost] = row.children;
       const z = row.position.z;
-      const end = cost.position.x-6.03;
+      const end = valueUnder(cost);
       const boxes = bodies(mesh);
       assert.equal(model.name,item.label);
       assert.equal(cost.name,item.text);
@@ -629,7 +631,7 @@ test('the same clock and shared pose reproduce the working cranes, tug, water an
   assert.notDeepEqual(tug.position,home);
   assert.deepEqual(ship.position,berth);
   for(const [i,row] of [...rows.keys()].entries()) {
-    near(steel.ends.value[i],row.children[2].position.x-6.03);
+    near(steel.ends.value[i],valueUnder(row.children[2]));
   }
   root.rotation.y = .32;
   root.scale.setScalar(.61);
