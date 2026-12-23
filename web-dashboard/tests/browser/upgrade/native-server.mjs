@@ -5,6 +5,7 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { homeSubstitutes } from './home-recovery.mjs';
+import { readLivePages } from './live-pages.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const port = Number(process.argv[2]);
@@ -19,6 +20,9 @@ const httpBin = path.join(repo, 'dist', 'native', `aac-http${ext}`);
 const uiDir = process.env.AAC_UPGRADE_UI_DIR
   ? path.resolve(process.env.AAC_UPGRADE_UI_DIR)
   : path.join(repo, 'dist', 'ui');
+const liveUiDir = process.env.AAC_UPGRADE_LIVE_UI
+  ? path.resolve(process.env.AAC_UPGRADE_LIVE_UI)
+  : '';
 const OLD = path.join(__dirname, 'fixtures', 'previous');
 const OLD_STAMP = 'f52e1a7c6000';
 
@@ -215,9 +219,11 @@ const olderUiDir = process.env.AAC_UPGRADE_OLDER_UI
 const olderManifest = process.env.AAC_UPGRADE_OLDER_UI
   ? readManifest(olderUiDir)
   : buildOlderUi(uiDir, olderUiDir);
+const liveManifest = liveUiDir ? readLivePages(liveUiDir, process.env.AAC_UPGRADE_LIVE_COMMIT).manifest : null;
 
 const buildSummary = (dir, m) => ({
   dir,
+  commit: m.commit ?? null,
   buildId: m.buildId,
   shellBuildId: m.shellBuildId,
   wasmPath: m.wasm?.path ?? `pkg/${m.buildId}/aac_web_bg.wasm`,
@@ -228,6 +234,7 @@ const builds = {
   older: buildSummary(olderUiDir, olderManifest),
 };
 builds.second = builds.older;
+if (liveUiDir) builds.live = buildSummary(liveUiDir, liveManifest);
 
 const backends = {};
 
@@ -262,6 +269,7 @@ const started = [
   await startStaticBackend('older', olderUiDir),
 ];
 backends.second = backends.older;
+if (liveUiDir) started.push(await startStaticBackend('live', liveUiDir));
 
 for (const [name, envKey] of [
   ['previous', 'AAC_UPGRADE_PREVIOUS_UI'],
