@@ -14,7 +14,7 @@ function analytics(accounts) {
   view.quota.focus = [];
   view.quota.groups = [...new Set(shown.map(account => account.provider))].map(label => ({
     label, rows: shown.filter(account => account.provider === label).map(({ id, owner, plan, meters: [{ label: win, used }] }) => ({
-      id, label: owner, plan, win, hasValue: true, valueText: String(used), next: 'resets Thu 4:00 PM' })),
+      id, label: owner, plan, win, hasValue: true, valueText: String(used), next: 'resets Tue 9:00 AM' })),
   }));
   view.spatial = { version: 1, snapshot: 'ae'.repeat(32), exhibits: [
     quotaOf(accounts),
@@ -39,7 +39,7 @@ export function bend(angleDegrees) {
   window.dispatchEvent(new CustomEvent('aac-native-hinge', { detail: window.aacNativeHinge }));
 }
 
-export async function openScene({ page = 'home', accounts = 21, safe = [0, 0, 0, 0], fold = null, app = true, rail = false, turn = 0 }) {
+export async function openScene({ page = 'home', crowds = 1, safe = [0, 0, 0, 0], fold = null, app = true, rail = false, turn = 0 }) {
   const root = document.documentElement;
   const sent = [], heard = [], idle = () => {};
   ['top', 'right', 'bottom', 'left'].forEach((side, i) => root.style.setProperty('--safe-' + side, safe[i] + 'px'));
@@ -57,7 +57,7 @@ export async function openScene({ page = 'home', accounts = 21, safe = [0, 0, 0,
   await prepare(async () => ({ soundscape: () => ({
     cue: idle, cancelGestures: idle, stop: idle, pause: idle, place: idle, focus: idle, frame: (clock, playing) => heard.push(playing),
   }) }), async () => ({ bindScenery: () => () => stage }), async () => ({}));
-  const people = accounts > crowd.length ? twice(crowd) : crowd;
+  const people = crowds > 1 ? twice(crowd) : crowd;
   const scene = open(page, idle);
   scene.update(JSON.stringify(page === 'home' ? homeOf(people) : analytics(people)));
   scene.health(JSON.stringify(page === 'home' ? { statusLead: 'Updated', statusStrong: 'just now', statusMore: 'cached readings' } : {}), page === 'home' ? '' : '{}', '{}');

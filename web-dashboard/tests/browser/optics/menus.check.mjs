@@ -38,11 +38,11 @@ async function throughPages(t, look) {
   }
 }
 
-async function everyPage(t, pose, page, accounts) {
-  await open(t, pose, { page, accounts });
+async function everyPage(t, pose, page, crowds) {
+  await open(t, pose, { page, crowds });
   const found = [];
   await throughPages(t, async () => found.push(...await t.page.evaluate(safe => window.menus.faults(safe), poses[pose].safe ?? [0, 0, 0, 0])));
-  await t.equal(`${page} with ${accounts} accounts: every page fits, keeps its words and reaches every row`, found, []);
+  await t.equal(`${page} with ${['a crowd', 'twice the crowd'][crowds - 1]} of accounts: every page fits, keeps its words and reaches every row`, found, []);
 }
 
 const rings = t => t.page.evaluate(() => {
@@ -53,8 +53,8 @@ const ground = t => t.page.evaluate(() => ['::before', '::after'].map(part => ge
 
 export const tests = {
   ...Object.fromEntries(Object.keys(poses).map(pose => ['Scene menus on the ' + pose, async t => {
-    await everyPage(t, pose, 'home', 21);
-    await everyPage(t, pose, 'analytics', 42);
+    await everyPage(t, pose, 'home', 1);
+    await everyPage(t, pose, 'analytics', 2);
   }])),
   ...Object.fromEntries(['light', 'dark'].map(theme => [`Every word can be read in each style on a ${theme} page`, async t => {
     await open(t, 'closed Duo');
@@ -179,7 +179,7 @@ export const tests = {
     }
   },
   'A list opened by touch starts at the chosen account and its provider button leads there': async t => {
-    await open(t, 'closed Duo', { accounts: 42 });
+    await open(t, 'closed Duo', { crowds: 2 });
     await press(t, '[data-ui=chartOpen]');
     await t.page.evaluate(() => [...document.querySelectorAll('.hx[open] [data-ui=chartList] .hx-row')].find(row => row.textContent.startsWith('Weekly usage')).click());
     await press(t, '[data-ui=done]');
