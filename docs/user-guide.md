@@ -394,8 +394,9 @@ rollback.
 
 [`macos-landscapes/`](../macos-landscapes/) is a separate full-screen app with the eight landscapes
 alone. It shows sample readings and connects to no dashboard. **Follow** tracks your head with the
-Mac's camera, and the pictures stay on the Mac. The Landscape and View menus list every scene and
-control with its key.
+Mac's camera, and the pictures stay on the Mac. The camera stops while another app is in front, the
+screen is locked or the display sleeps, and Follow goes on when you return. The Landscape and View
+menus list every scene and control with its key.
 
 ## Update apps, Retry failed and Cancel
 

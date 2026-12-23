@@ -36,11 +36,12 @@ final class MacRootView: NSView {
 
 @MainActor
 final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, MacMenuOwner {
-    private static let name = "AAC Landscapes"
+    static let name = "AAC Landscapes"
     private var window: LandscapeWindow?
     private var controller: DemoController?
     private var menu: MacMenu?
     private var waitingForPanel = false
+    private lazy var audience = MacAudience { [weak self] in self?.updateFocus() }
 
     var menuState: MacMenuState? { controller?.menuState }
     func act(_ action: MacAction) { controller?.act(action) }
@@ -59,7 +60,7 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         guard let panel = panel() else {
-            Self.fail("Open the MacBook display to view Landscapes.")
+            Self.fail("Open the MacBook display to view \(Self.name).")
             return
         }
         let view = MacDisplayView(panel: panel)
@@ -119,7 +120,7 @@ final class MacLandscapeApp: NSObject, NSApplicationDelegate, NSWindowDelegate, 
 
     private func updateFocus() {
         guard let controller, let window else { return }
-        if !waitingForPanel && NSApp.isActive && window.isVisible && window.isKeyWindow {
+        if audience.canWatch && !waitingForPanel && NSApp.isActive && window.isVisible && window.isKeyWindow {
             controller.resume()
         } else {
             controller.suspend()

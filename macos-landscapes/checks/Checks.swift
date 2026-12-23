@@ -15,6 +15,7 @@ enum Checks {
         try MainActor.assumeIsolated {
             try credits(root)
             menu()
+            audience()
         }
         submissionBudget()
         cameraFormats()

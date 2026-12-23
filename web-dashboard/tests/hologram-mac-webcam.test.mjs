@@ -76,6 +76,16 @@ test('Mac Follow cannot redirect through a picker, shortcut, phone launch or ben
   assert.match(mac, /info\["trackingSource"\] = "mac"/);
 });
 
+test('Mac Follow runs only while somebody can see the display', () => {
+  assert.match(mac, /if audience\.canWatch && !waitingForPanel && NSApp\.isActive && window\.isVisible && window\.isKeyWindow \{\s+controller\.resume\(\)\s+\} else \{\s+controller\.suspend\(\)/);
+  assert.equal(mac.match(/controller\??\.resume\(\)/g).length, 1);
+});
+
+test('the Mac app calls itself everywhere by the name that System Settings lists', () => {
+  const name = read('macos-landscapes/Info.plist').match(/<key>CFBundleName<\/key>\s*<string>([^<]+)</)[1];
+  assert.deepEqual(mac.match(/"[^"\n]*\bLandscapes\b[^"\n]*"/g).filter(text => !text.includes(name)), []);
+});
+
 test('standalone Duo and iPhone launches retain local tracking and camera diagnostics without the Mac bridge', () => {
   const app = read('KitSource/AccountCenterApp.swift');
   assert.equal(app.match(/FaceLink|PhoneTracking|LANDSCAPE_FACE_LINK/g), null);

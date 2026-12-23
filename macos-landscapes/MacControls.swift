@@ -10,7 +10,7 @@ final class MacControls: ObservableObject {
     @Published var tracking = false
     @Published var requesting = false
     @Published var hands = true
-    @Published var status = "Opening Landscapes…"
+    @Published var status = "Opening \(MacLandscapeApp.name)…"
     @Published var rate = ""
     @Published var peak = 0
     @Published var nativeRate = false { didSet { owner?.plan() } }

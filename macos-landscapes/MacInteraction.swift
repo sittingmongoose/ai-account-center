@@ -136,7 +136,7 @@ extension DemoController {
             guard let self, camera.answer(token, allowed: granted) else { return }
             controls?.requesting = false
             if !granted {
-                status("Camera access is off. Allow Landscapes in System Settings › Privacy & Security › Camera.")
+                status("Camera access is off. Allow \(MacLandscapeApp.name) in System Settings › Privacy & Security › Camera.")
             } else {
                 tracker = MacFaceTracker(collectDiagnostics: config["AAC_MAC_OUT"] != nil)
                 activateCamera()
