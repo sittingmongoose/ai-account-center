@@ -40,9 +40,9 @@ export async function openStyles(kind,device='Duo',scale=1) {
       stage.set(chart,selected,from,dark,'entry');
       view.show(clock,{delta:500});
       const stays=stage.set(chart,selected,to,dark,'style')===true;
-      for (let i=0;i<=steps;i++) {
+      for (let i=0;i<=steps && i/steps<=last;i++) {
         view.show(clock,{t:stays ? 1 : i/steps,delta:1000/60});
-        if (i/steps<first || i/steps>last) continue;
+        if (i/steps<first) continue;
         const data=new Uint8Array(4*gl.drawingBufferWidth*gl.drawingBufferHeight);
         gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,data);
         const mean=[0,0,0];
