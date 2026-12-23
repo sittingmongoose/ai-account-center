@@ -15,7 +15,6 @@ async function analytics(t, width = 669, height = 951, safe = '82,0,34,0', home 
     hasTouch: true,
     serviceWorkers: 'block',
   });
-  await t.page.route((u) => u.pathname === '/api/views/analytics', () => {});
   const side = {
     '/api/accounts/dashboard': { schemaVersion: 1, updatedAt: new Date().toISOString(), accounts: [], settings: {} },
     '/api/accounts/preferences': { timeZone: 'UTC' },
@@ -27,11 +26,7 @@ async function analytics(t, width = 669, height = 951, safe = '82,0,34,0', home 
       .getByRole('link', { name: 'Analytics', exact: true })
       .filter({ visible: true })
       .click();
-  await t.page.waitForSelector('.ax-page', { state: 'attached' });
-  await t.page.evaluate(
-    (json) => dispatchEvent(new CustomEvent('aac-analytics', { detail: { key: 'analytics', json } })),
-    JSON.stringify(read('analytics-view.json'))
-  );
+  await t.page.waitForSelector('.cbm-row', { state: 'attached' });
   await t.page.waitForSelector('.prov-btn');
 }
 async function pose(t, width, height, padding) {
@@ -502,9 +497,14 @@ tests['duo portals: an open exact-token explanation follows a live model update'
   model.types[0].tip = '32,022,028 tokens';
   model.tipIn = model.tipIn.replaceAll('32,022,027', '32,022,028');
   model.tokTip = model.tokTip.replaceAll('333,816,956', '333,816,957');
-  await t.page.evaluate(
-    (json) => dispatchEvent(new CustomEvent('aac-analytics', { detail: { key: 'analytics', json } })),
-    JSON.stringify(view)
+  await t.page.route((u) => u.pathname === '/api/views/analytics', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...(await response.json()), view } });
+  });
+  await t.page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await t.until(
+    'the live update reaches the open model',
+    () => document.querySelector('.pop .md-type [data-tip]')?.getAttribute('data-tip') !== '32,022,027 tokens'
   );
   await frames(t);
   const current = await t.page.evaluate(() => ({
