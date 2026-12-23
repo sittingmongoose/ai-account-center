@@ -1,4 +1,3 @@
-use aac_usage::discover;
 use aac_usage::{discover::Env, protocol};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -36,7 +35,10 @@ fn unix_permissions_protected_search_candidate_is_one_named_permission_failure_n
         assert_eq!(failed[0]["cause"], "permission_denied");
         let origin = failed[0]["origin"].as_str().unwrap();
         assert!(matches!(origin, "signature" | "experiment"));
-        assert_eq!(failed[0]["root"], discover::root_id(kind, origin, &backup, home.path()));
+        assert_eq!(
+            failed[0]["root"],
+            aac_usage::discover::root_id(kind, origin, &backup, home.path())
+        );
     }
 }
 
