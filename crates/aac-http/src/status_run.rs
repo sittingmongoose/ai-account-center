@@ -138,13 +138,118 @@ mod unix_process_group {
 mod windows_job {
     use std::time::Duration;
 
-    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
+    };
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
         JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
         QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
     };
+    use windows_sys::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME};
+
+    const CREATE_SUSPENDED: u32 = 0x0000_0004;
+
+    fn for_each_process_thread(pid: u32, mut visit: impl FnMut(u32) -> bool) {
+        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0) };
+        if snapshot.is_null() || snapshot == INVALID_HANDLE_VALUE {
+            return;
+        }
+        let mut entry = THREADENTRY32 {
+            dwSize: std::mem::size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        let mut more = unsafe { Thread32First(snapshot, &mut entry) } != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid && !visit(entry.th32ThreadID) {
+                break;
+            }
+            more = unsafe { Thread32Next(snapshot, &mut entry) } != 0;
+        }
+        let _ = unsafe { CloseHandle(snapshot) };
+    }
+
+    pub(super) fn resume_process(pid: u32) -> bool {
+        let mut matched = false;
+        let mut resumed = false;
+        for_each_process_thread(pid, |thread_id| {
+            matched = true;
+            let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread_id) };
+            if thread.is_null() {
+                return true;
+            }
+            if unsafe { ResumeThread(thread) } != u32::MAX {
+                resumed = true;
+            }
+            let _ = unsafe { CloseHandle(thread) };
+            true
+        });
+        matched && resumed
+    }
+
+    pub(super) trait SuspendedCommand {
+        type Child;
+        fn spawn_suspended(&mut self) -> std::io::Result<Self::Child>;
+        fn child_pid(child: &Self::Child) -> Option<u32>;
+        fn child_process(child: &Self::Child) -> Option<usize>;
+    }
+
+    impl SuspendedCommand for std::process::Command {
+        type Child = std::process::Child;
+
+        fn spawn_suspended(&mut self) -> std::io::Result<Self::Child> {
+            use std::os::windows::process::CommandExt;
+            self.creation_flags(CREATE_SUSPENDED);
+            self.spawn()
+        }
+
+        fn child_pid(child: &Self::Child) -> Option<u32> {
+            Some(child.id())
+        }
+
+        fn child_process(child: &Self::Child) -> Option<usize> {
+            use std::os::windows::io::AsRawHandle;
+            Some(child.as_raw_handle() as usize)
+        }
+    }
+
+    impl SuspendedCommand for tokio::process::Command {
+        type Child = tokio::process::Child;
+
+        fn spawn_suspended(&mut self) -> std::io::Result<Self::Child> {
+            self.creation_flags(CREATE_SUSPENDED);
+            self.spawn()
+        }
+
+        fn child_pid(child: &Self::Child) -> Option<u32> {
+            child.id()
+        }
+
+        fn child_process(child: &Self::Child) -> Option<usize> {
+            child.raw_handle().map(|handle| handle as usize)
+        }
+    }
+
+    pub(super) fn spawn_tree_child<C: SuspendedCommand>(
+        command: &mut C,
+    ) -> std::io::Result<(C::Child, Option<ProcessJob>)> {
+        let child = command.spawn_suspended()?;
+        let job = C::child_pid(&child)
+            .zip(C::child_process(&child))
+            .and_then(|(pid, process)| {
+                let job = ProcessJob::create()?;
+                if !job.assign(process) {
+                    return None;
+                }
+                if !resume_process(pid) {
+                    return None;
+                }
+                Some(job)
+            });
+        Ok((child, job))
+    }
 
     pub(super) struct ProcessJob {
         handle: usize,
@@ -187,7 +292,7 @@ mod windows_job {
             let _ = unsafe { TerminateJobObject(self.handle(), 1) };
         }
 
-        fn active_processes(&self) -> Option<u32> {
+        pub(super) fn active_processes(&self) -> Option<u32> {
             let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
             let mut used = 0_u32;
             let ok = unsafe {
@@ -216,6 +321,33 @@ mod windows_job {
 
         pub(super) fn wait_empty_for(&self, duration: Duration) -> bool {
             self.wait_empty_until(std::time::Instant::now() + duration)
+        }
+
+        #[cfg(test)]
+        pub(super) fn threads_are_suspended(pid: u32) -> Option<bool> {
+            use windows_sys::Win32::System::Threading::SuspendThread;
+            let mut found = false;
+            let mut all = true;
+            for_each_process_thread(pid, |thread_id| {
+                let thread = unsafe { OpenThread(THREAD_SUSPEND_RESUME, 0, thread_id) };
+                if thread.is_null() {
+                    all = false;
+                    return true;
+                }
+                found = true;
+                let previous = unsafe { SuspendThread(thread) };
+                if previous == u32::MAX {
+                    all = false;
+                } else {
+                    all &= previous > 0;
+                    if unsafe { ResumeThread(thread) } == u32::MAX {
+                        all = false;
+                    }
+                }
+                let _ = unsafe { CloseHandle(thread) };
+                true
+            });
+            found.then_some(all)
         }
 
         pub(super) async fn wait_empty_until_async(&self, deadline: tokio::time::Instant) -> bool {
@@ -351,30 +483,29 @@ struct SyncTreeChild {
 }
 
 #[cfg(unix)]
-fn sync_tree_child(child: std::process::Child) -> Option<SyncTreeChild> {
-    Some(SyncTreeChild {
+fn sync_tree_child(command: &mut std::process::Command) -> std::io::Result<Option<SyncTreeChild>> {
+    let child = command.spawn()?;
+    Ok(Some(SyncTreeChild {
         pid: child.id(),
         child,
         cleaned: false,
-    })
+    }))
 }
 
 #[cfg(windows)]
-fn sync_tree_child(mut child: std::process::Child) -> Option<SyncTreeChild> {
-    use std::os::windows::io::AsRawHandle;
-    let process = child.as_raw_handle() as usize;
-    let job = ProcessJob::create().filter(|job| job.assign(process));
-    if job.is_none() {
+fn sync_tree_child(command: &mut std::process::Command) -> std::io::Result<Option<SyncTreeChild>> {
+    let (mut child, job) = windows_job::spawn_tree_child(command)?;
+    let Some(job) = job else {
         let _ = child.kill();
         let _ = child.wait();
-        return None;
-    }
-    Some(SyncTreeChild {
+        return Ok(None);
+    };
+    Ok(Some(SyncTreeChild {
         pid: child.id(),
         child,
-        job,
+        job: Some(job),
         cleaned: false,
-    })
+    }))
 }
 
 impl SyncTreeChild {
@@ -459,8 +590,9 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    let child = match command.spawn() {
-        Ok(child) => child,
+    let mut tree = match sync_tree_child(&mut command) {
+        Ok(Some(tree)) => tree,
+        Ok(None) => return Run::default(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Run {
                 missing: true,
@@ -468,9 +600,6 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
             };
         }
         Err(_) => return Run::default(),
-    };
-    let Some(mut tree) = sync_tree_child(child) else {
-        return Run::default();
     };
     let Some(child_stdout) = tree.child.stdout.take() else {
         tree.cleanup(hard_deadline);
@@ -572,39 +701,40 @@ struct AsyncTreeChild {
 }
 
 #[cfg(unix)]
-fn async_tree_child(
-    child: tokio::process::Child,
-) -> Result<AsyncTreeChild, Box<tokio::process::Child>> {
+async fn async_tree_child(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<Option<AsyncTreeChild>> {
+    let mut child = command.spawn()?;
     let Some(pid) = child.id() else {
-        return Err(Box::new(child));
+        let _ = child.kill().await;
+        return Ok(None);
     };
-    Ok(AsyncTreeChild {
+    Ok(Some(AsyncTreeChild {
         child,
         pid,
         cleaned: false,
-    })
+    }))
 }
 
 #[cfg(windows)]
-fn async_tree_child(
-    child: tokio::process::Child,
-) -> Result<AsyncTreeChild, Box<tokio::process::Child>> {
+async fn async_tree_child(
+    command: &mut tokio::process::Command,
+) -> std::io::Result<Option<AsyncTreeChild>> {
+    let (mut child, job) = windows_job::spawn_tree_child(command)?;
+    let Some(job) = job else {
+        let _ = child.kill().await;
+        return Ok(None);
+    };
     let Some(pid) = child.id() else {
-        return Err(Box::new(child));
+        let _ = child.kill().await;
+        return Ok(None);
     };
-    let Some(process) = child.raw_handle().map(|handle| handle as usize) else {
-        return Err(Box::new(child));
-    };
-    let job = ProcessJob::create().filter(|job| job.assign(process));
-    if job.is_none() {
-        return Err(Box::new(child));
-    }
-    Ok(AsyncTreeChild {
+    Ok(Some(AsyncTreeChild {
         child,
         pid,
-        job,
+        job: Some(job),
         cleaned: false,
-    })
+    }))
 }
 
 impl AsyncTreeChild {
@@ -690,8 +820,9 @@ async fn run_unlocked(
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
-    let child = match command.spawn() {
-        Ok(child) => child,
+    let mut tree = match async_tree_child(&mut command).await {
+        Ok(Some(tree)) => tree,
+        Ok(None) => return Run::default(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             return Run {
                 missing: true,
@@ -703,13 +834,6 @@ async fn run_unlocked(
                 code: None,
                 ..Run::default()
             };
-        }
-    };
-    let mut tree = match async_tree_child(child) {
-        Ok(tree) => tree,
-        Err(mut child) => {
-            let _ = child.kill().await;
-            return Run::default();
         }
     };
     let Some(mut child_stdout) = tree.child.stdout.take() else {
@@ -1455,6 +1579,68 @@ mod tests {
         assert!(!slow.missing);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn a_tree_child_is_jobbed_while_suspended_before_it_runs() {
+        use super::windows_job::SuspendedCommand;
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let marker = scratch.path().join("started");
+        let marker_path = marker.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "[System.IO.File]::WriteAllText('{marker_path}','ran'); Start-Sleep -Seconds 120"
+        );
+        let mut command = std::process::Command::new("powershell.exe");
+        command
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(script)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = command.spawn_suspended().expect("spawn suspended");
+        let pid = child.id();
+        let _fixture = FixtureProcess(pid);
+        assert_eq!(
+            ProcessJob::threads_are_suspended(pid),
+            Some(true),
+            "the child started running before it joined the job"
+        );
+        let job = ProcessJob::create().expect("create job");
+        let process = {
+            use std::os::windows::io::AsRawHandle;
+            child.as_raw_handle() as usize
+        };
+        assert!(job.assign(process), "assign the suspended child to the job");
+        assert_eq!(
+            ProcessJob::threads_are_suspended(pid),
+            Some(true),
+            "the child resumed during job assignment"
+        );
+        assert!(
+            windows_job::resume_process(pid),
+            "the suspended child could not be resumed"
+        );
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        while !marker.is_file() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the resumed child did not run within 30 seconds"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            job.active_processes().is_some_and(|count| count >= 1),
+            "the running child is not accounted to the job"
+        );
+        job.terminate();
+        assert!(
+            job.wait_empty_until(std::time::Instant::now() + Duration::from_secs(30)),
+            "the job did not empty within 30 seconds after termination"
+        );
+        assert!(
+            poll_child_for(&mut child, Duration::from_secs(30)).is_some(),
+            "the terminated child was not reaped within 30 seconds"
+        );
+    }
     #[cfg(windows)]
     #[test]
     fn the_windows_child_environment_carries_programdata() {
