@@ -327,12 +327,29 @@ export const tests = {
 		await t.equal('the page\'s first read asks for no scene numbers', reads[0], 'page');
 		await sceneNumbersKept(t);
 		await t.equal('one read brought them', reads.filter((read) => read === 'scene').length, 1);
+		reads.length = 0;
+		await openAnalytics(t);
+		await composedForItsBoxes(t);
+		await t.page.waitForTimeout(6500);
+		await t.equal('a second visit reads for the page alone', reads.filter((read) => read !== 'page').join(), '');
+		await t.page.click('.prov-btn');
+		await t.page.click('.pick-row:has-text("Codex")');
+		await t.until('Codex picked', () => document.querySelector('.prov-btn')?.textContent.includes('Codex'), null, { timeout: 15000, hard: true });
 		await t.page.route(isView, (route) => route.abort('internetdisconnected'));
 		await recordRequestFailures(t, async () => {
+			await t.page.locator('.holo-entry:visible').click();
+			await t.until('the scene draws its charts offline', sceneCharts, null, { timeout: 15000, hard: true });
+			await t.until('and says that they are for all providers', () =>
+				/^Offline · data for All providers from /.test(document.querySelector('.hx[open] [data-ui="stale"]')?.textContent ?? ''), null, { timeout: 5000 });
+			await t.page.locator('.hx[open] [data-ui="exit"]').click();
+			await t.page.locator('.hx').waitFor({ state: 'detached' });
+			await t.check('the page is back on Codex', await t.page.evaluate(() => document.querySelector('.prov-btn').textContent.includes('Codex')));
 			await t.goto('/app/analytics?e2e', { settleMs: 0 });
 			await t.page.locator('.ax-page .kpi').first().waitFor({ timeout: 30000 });
 			await t.page.locator('.holo-entry:visible').click();
-			await t.until('the scene draws its charts offline', sceneCharts, null, { timeout: 15000, hard: true });
+			await t.until('a page loaded offline draws the scene\'s charts too', sceneCharts, null, { timeout: 15000, hard: true });
+			await t.until('and names no other choice', () =>
+				/^Offline · data from /.test(document.querySelector('.hx[open] [data-ui="stale"]')?.textContent ?? ''), null, { timeout: 5000 });
 		}, (request, event) => event.error === 'net::ERR_INTERNET_DISCONNECTED' && isView(request.url()));
 		await checkRecordedRequestFailures(t, 'only the reads tried while offline failed');
 		await t.noConsoleErrors('console: only the reads tried while offline', { allow: [/ERR_INTERNET_DISCONNECTED/] });

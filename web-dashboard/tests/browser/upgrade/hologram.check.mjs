@@ -167,16 +167,20 @@ async function checkRenderer(t, label, build, prior) {
 }
 
 async function resumeWhileEditing(page, current) {
+  await page.evaluate(() => {
+    const input = document.getElementById('kit-hologram-note') ?? document.createElement('textarea');
+    input.id = 'kit-hologram-note';
+    if (!input.isConnected) document.body.append(input);
+    input.focus();
+  });
+  await resume(page, current);
+}
+
+async function resume(page, current) {
   const home = new URL('/app/home', page.url()).href;
   const [response] = await Promise.all([
     page.waitForResponse(r => r.url() === home && r.request().resourceType() === 'fetch', { timeout: 10000 }),
-    page.evaluate(() => {
-      const input = document.getElementById('kit-hologram-note') ?? document.createElement('textarea');
-      input.id = 'kit-hologram-note';
-      if (!input.isConnected) document.body.append(input);
-      input.focus();
-      document.dispatchEvent(new Event('visibilitychange'));
-    }),
+    page.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))),
   ]);
   if (response.status() !== 200 || !(await response.text()).includes(`data-aac-page="${current.page}"`)) {
     throw new Error('The resumed tab did not receive the updated page fingerprint');
@@ -414,6 +418,26 @@ export const tests = {
     } finally {
       if (deferred) await t.app.leavePage(() => deferred.close(), deferred);
     }
+  },
+
+  async 'a return to an open Hologram leaves it playing, and the first return after closing it runs the update'(t) {
+    const { next } = await startRelease(t, 'priorRenderer');
+    await openScene(t, 'Before the update');
+    const opened = await t.page.evaluate(() => performance.timeOrigin);
+    await t.app.control({ uiVersion: 'current' });
+    await resume(t.page, next);
+    await t.until('the complete update is only offered', () => !!document.querySelector('.new-build button.primary'),
+      null, { timeout: 45000, hard: true });
+    await t.check('the open scene keeps playing', await t.page.evaluate(started =>
+      performance.timeOrigin === started && !!document.querySelector('.hx[open] [data-ui="value"]')?.textContent, opened));
+    await closeScene(t);
+    await t.app.leavePage(() => Promise.all([
+      t.page.waitForEvent('load', { timeout: 30000 }),
+      resume(t.page, next),
+    ]));
+    await checkRenderedHome(t, 'the return after closing renders Home', { timeout: 20000, hard: true });
+    await t.equal('the return after closing runs the update', await t.page.evaluate(() =>
+      document.querySelector('link[rel="modulepreload"]').dataset.aacPage), next.page);
   },
 
   async 'Hologram loads from the dashboard alone, and an update that cannot fetch its detector keeps the saved one'(t) {

@@ -142,9 +142,12 @@ The Analytics page (W3) is built like the concept's `app-analytics.js`. Four pur
 `leptos/src/analytics/controller.rs` (once `public/frame-analytics.mjs`, J-02a) reads the served view
 (`/api/views/analytics`, with the dashboard beside it) and hands it to the page (`analytics/feed.rs` signals).
 The answer carries the scenes' numbers (`view.spatial`) only when the request's `x-aac-analytics-scene: 1` header asks
-for them. The page sends it while a scene is open, and once it has been quiet for five seconds if the saved copy does
-not hold the range's numbers from this visit. That copy keeps a range's last such answer beside its newest one, for a
-scene opened offline. Page state lives in
+for them. The page sends it while a scene is open, and once it has been quiet for five seconds if the saved copy holds no
+such numbers for the range and provider from the last day and the browser's data saver is off. That copy keeps a range's
+last such answer beside its newest one, for a scene opened offline; the freshness line names its provider choice when the
+page has another one. One read owns the page at a time: a newer one replaces it, for the visible answer and the saved
+one. An opened scene shares a read that will bring its numbers and replaces any other; a pressed Refresh that was
+replaced asks once more. Page state lives in
 `public/analytics-page.mjs` (`createAnalyticsPage`): range, custom days, provider, the trend toggles, donut and
 heatmap modes, the Cost by model sort, the open donut legend groups, open focus rows, compare and collapsed groups.
 Kinds:

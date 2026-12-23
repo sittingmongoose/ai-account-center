@@ -31,7 +31,8 @@ serving one hologram file as missing, silent or cut short, or slowing the line. 
   `aac-http --public` (their wasm SHA-256 is verified against their manifest):
   `browser-check run web-dashboard/tests/browser/upgrade --set previousUi=/path/to/c281-ui --set fix1Ui=/path/to/fix1-ui`.
 - `hologram.check.mjs`: a visitor who never opens the hologram downloads none of it, an opened one plays offline and
-  updates fetch only its changed files, and neither a faulty hologram file nor a full storage holds up an update.
+  updates fetch only its changed files, neither a faulty hologram file nor a full storage holds up an update, and a
+  return to an open scene waits with the update until it is closed.
 - `start-again.check.mjs`: when the page's program does not arrive, the notice itself offers Reload and, inside the
   iPhone app, the way to the address screen; Reload has the worker save a damaged copy anew, also beside a second tab,
   and keeps it while the server is out of reach or a network's sign-in page answers in its place. With

@@ -247,6 +247,12 @@ impl Host for Browser {
         document().visibility_state() != web_sys::VisibilityState::Hidden
     }
 
+    fn saves_data(&self) -> bool {
+        js_sys::Reflect::get(&window().navigator(), &"connection".into())
+            .and_then(|connection| js_sys::Reflect::get(&connection, &"saveData".into()))
+            .is_ok_and(|saves| saves.is_truthy())
+    }
+
     fn reduced_motion(&self) -> bool {
         self.headless
             || self

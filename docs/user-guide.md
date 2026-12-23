@@ -67,10 +67,14 @@ The dashboard serves five pages (`/`, `/analytics`, `/accounts`, `/status`,
 The **Hologram** button in the header of Home and Analytics opens the same readings as 3D scenes.
 Each chart stands in one of eight landscapes: a city in the rain, a container port, a lighthouse
 coast, a volcanic cove, Kyoto, a prairie with a tornado, a canyon and a snowy mountain. It needs a
-browser with WebGL 2, and nothing of it loads before the first opening. That opening downloads about
+browser with WebGL 2, and none of its files load before the first opening. That opening downloads about
 5 MB for the scenes. The browser then fetches the music and the face detector in the background, about
-28 MB more, and keeps everything, so the view and its sound also work without a connection. With the
-browser's data saver on, it fetches only what you use. An update downloads only the files that changed.
+28 MB more, and keeps everything, so the view and its sound also work without a connection. An update
+downloads only the files that changed. So that the charts open offline too, Analytics reads its page once
+more with their numbers after five quiet seconds, unless the browser holds such numbers for the same range
+and provider from the last day. With the browser's data saver on, neither happens in the background: it
+fetches only what you use. Offline, a scene may only have the numbers of another provider choice; its status
+line then names that choice, such as **data for All providers**.
 
 - **Charts and readings.** Swipe up or down for another chart and tap an object for its reading, or
   use the arrow buttons. Every scene writes **Cached** before a reading saved earlier and **Partial**
