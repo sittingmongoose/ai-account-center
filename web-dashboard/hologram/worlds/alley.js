@@ -130,7 +130,7 @@ function architecture(env) {
         c+=wet*sheen*(1.-.71*alley);
         c*=1.-.31*alley;
         c+=vec3(.053,.125,.186)*sky*skyLight*(.41*alley+.93*temple)*(.34+.66*rim);
-        c+=vec3(.49,.197,.053)*skyLight*shrine*pow(1.-abs(n.y),5.);
+        c+=vec3(.49,.197,.053)*skyLight*shrine*pow(1.-min(1.,abs(n.y)),5.);
         c=c*occlusion+bounce*(.33+.61*max(0.,-n.y))*(.62+.45*arc);
         c+=localLight*temple*(.23+.57*rim)*(.55+.45*grainy);
       } else if(kind<2.5){
