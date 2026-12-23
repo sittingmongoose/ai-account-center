@@ -96,23 +96,24 @@ async function nextLaunch(t, build) {
   return null;
 }
 
-async function offlineLaunch(t, origin, address, label, expectedBuildId = null) {
+async function offlineLaunches(t, origin, addresses, label, expectedBuildId = null) {
   return t.app.offline(async () => {
-    await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
-    await offlineSignIn(t.page, 20000);
-    const result = await t.page.evaluate(() => ({
-      frame: window.__aacFrame === true,
-      path: location.pathname,
-      buildId:
-        /\/pkg\/([a-f0-9]{12})\//.exec(document.querySelector('link[rel="modulepreload"]')?.getAttribute('href') || '')?.[1] ??
-        null,
-      text: document.body.innerText.slice(0, 160),
-    }));
-    await t.check(`${label}: ${address} opens the offline Sign in page`, result.frame, JSON.stringify(result));
-    if (expectedBuildId) {
-      await t.equal(`${label}: ${address} runs the expected build (no stale shell)`, result.buildId, expectedBuildId);
+    for (const address of addresses) {
+      await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
+      await offlineSignIn(t.page, 20000);
+      const result = await t.page.evaluate(() => ({
+        frame: window.__aacFrame === true,
+        path: location.pathname,
+        buildId:
+          /\/pkg\/([a-f0-9]{12})\//.exec(document.querySelector('link[rel="modulepreload"]')?.getAttribute('href') || '')?.[1] ??
+          null,
+        text: document.body.innerText.slice(0, 160),
+      }));
+      await t.check(`${label}: ${address} opens the offline Sign in page`, result.frame, JSON.stringify(result));
+      if (expectedBuildId) {
+        await t.equal(`${label}: ${address} runs the expected build (no stale shell)`, result.buildId, expectedBuildId);
+      }
     }
-    return result;
   });
 }
 
@@ -171,9 +172,7 @@ export const tests = {
     const active = await nextLaunch(t, builds.current.shellBuildId);
     await t.check('the next launch activates it', !!active, JSON.stringify(active));
     await t.equal('with its own copy whole, the older copy goes', JSON.stringify(active?.names ?? []), JSON.stringify([newCache]));
-    for (const address of ['/', '/app/accounts', '/analytics']) {
-      await offlineLaunch(t, origin, address, 'next launch, offline', builds.current.buildId);
-    }
+    await offlineLaunches(t, origin, ['/', '/app/accounts', '/analytics'], 'next launch, offline', builds.current.buildId);
     await t.shot('upgrade-offline-next-launch', 'The first launch after the update, offline: the frame from the new copy (offline sign-in card).');
   },
 
@@ -342,7 +341,7 @@ export const tests = {
     await t.equal('one address fails: the install fails', await installOutcome(t), 'redundant');
     const names = await t.page.evaluate(() => caches.keys());
     await t.equal('the installed copy stays and no partial copy is kept', JSON.stringify(names), JSON.stringify([OLD_CACHE]));
-    await offlineLaunch(t, origin, '/', 'after the failed update, offline');
+    await offlineLaunches(t, origin, ['/'], 'after the failed update, offline');
     await t.goto('/__upgrade/ready');
     await t.app.control({ failPath: null });
     await t.equal('the next try installs', await installOutcome(t), 'installed');
