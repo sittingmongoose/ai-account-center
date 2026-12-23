@@ -1851,6 +1851,27 @@ fn a_scene_replaced_before_its_save_is_still_kept_for_offline() {
 }
 
 #[test]
+fn a_scene_left_for_another_range_before_its_save_is_still_kept_for_offline() {
+    let (w, c) = on_the_page();
+    c.scene(true);
+    w.settle();
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", T0, "kept")));
+    c.act("analytics-range", "90d", None);
+    w.settle();
+    w.answer_nth(VIEW, 2, ok(scene_answer("90d", T0, "longer")));
+    assert_eq!(w.snapshot(), "longer");
+    c.scene(false);
+    c.act("analytics-range", "7d", None);
+    w.settle();
+    w.answer_nth(VIEW, 3, ok(answer("7d", T0, &["later"])));
+    w.offline();
+    c.scene(true);
+    w.settle();
+    assert_eq!(w.snapshot(), "kept");
+    c.stop();
+}
+
+#[test]
 fn a_kept_scene_gives_way_before_an_ordinary_range_does() {
     for (scene_chars, kept) in [(10, true), (SAVED_MAX_CHARS, false)] {
         let (w, c) = make();

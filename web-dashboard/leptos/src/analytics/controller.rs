@@ -787,8 +787,10 @@ impl Analytics {
 
     fn adopt(&self, answer: Value, composed_key: String, sizes: Value, mode: &str) {
         let zone = self.host().display_zone();
-        let drops_scene =
-            !draws_scene(&answer) && self.0.st.borrow().answer.as_ref().is_some_and(draws_scene);
+        let drops_scene = self.0.st.borrow().answer.as_ref().is_some_and(|shown| {
+            let same_range = shown["facts"]["key"] == answer["facts"]["key"];
+            draws_scene(shown) && !(same_range && draws_scene(&answer))
+        });
         if drops_scene && self.timer("save") {
             self.save(true);
         }
