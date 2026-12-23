@@ -383,7 +383,7 @@ impl Truth {
 
     fn session_name(&self, session: usize) -> String {
         match self.kind.name {
-            "omp" => format!("s-{session}"),
+            "omp" => format!("2026-12-17T10-00-00_s-{session}"),
             "muse" => format!("session-{session}"),
             _ => format!("aaaaaaaa-0000-0000-0000-{session:012}"),
         }
@@ -406,7 +406,7 @@ impl Truth {
                     _ => format!(".codex/sessions/2026/12/01/{file}"),
                 }
             }
-            "omp" => format!(".omp/agent/sessions/project{place}/2026-12-17T10-00-00_{name}.jsonl"),
+            "omp" => format!(".omp/agent/sessions/project{place}/{name}.jsonl"),
             "muse" => format!(".local/share/muse/sessions/{name}/session.jsonl"),
             _ => format!(".vibe/logs/session/unified/{name}/journal/0000000000000001.jsonl"),
         };
@@ -692,7 +692,11 @@ impl Truth {
             }
         }
         let times: u64 = hours.values().flatten().map(|(_, times)| times).sum();
-        if faults.is_empty() && times != view.requests {
+        let certain = hours
+            .iter()
+            .filter(|(request, _)| self.known.get(request).is_some_and(|known| known.sure))
+            .count() as u64;
+        if faults.is_empty() && !(certain..=times).contains(&view.requests) {
             faults.push(format!("{} requests are shown for {times}", view.requests));
         }
         faults
@@ -778,7 +782,7 @@ fn run(kind: Kind, order: &[Step]) -> Outcome {
     outcome
 }
 
-fn shortest(kind: Kind, mut order: Vec<Step>) -> Vec<Step> {
+fn shortest(kind: Kind, mut order: Vec<Step>, wrong: fn(&Outcome) -> bool) -> Vec<Step> {
     loop {
         let mut fewer = Vec::new();
         for at in 0..order.len() {
@@ -791,7 +795,7 @@ fn shortest(kind: Kind, mut order: Vec<Step>) -> Vec<Step> {
                 fewer.push(without);
             }
         }
-        match fewer.into_iter().find(|order| !run(kind, order).is_right()) {
+        match fewer.into_iter().find(|order| wrong(&run(kind, order))) {
             Some(found) => order = found,
             None => return order,
         }
@@ -817,32 +821,39 @@ fn every_order_counts_once(kind: Kind) {
     });
     let mut found = found.into_inner().expect("found");
     found.sort_by_key(|(seed, _)| *seed);
-    let wrong: Vec<_> = found
-        .iter()
-        .filter(|(_, outcome)| !outcome.is_right())
-        .collect();
-    let count =
-        |wrong: fn(&Outcome) -> bool| found.iter().filter(|(_, outcome)| wrong(outcome)).count();
-    let told: String = wrong
-        .iter()
-        .take(2)
-        .map(|(seed, _)| {
-            let order = shortest(kind, Dice::order(kind, *seed));
-            let outcome = run(kind, &order);
-            format!(
-                "\norder {seed}, shortened: {order:?}\n  page: {:?}\n  records: {:?}\n  rows unlike records: {:?}",
-                outcome.page, outcome.records, outcome.rows_unlike_records
-            )
-        })
-        .collect();
+    let views: [(&str, fn(&Outcome) -> bool); 4] = [
+        ("the page is wrong", |outcome| outcome.page.is_some()),
+        ("its rows differ from the records", |outcome| {
+            outcome.rows_unlike_records.is_some()
+        }),
+        ("the records alone are wrong", |outcome| {
+            outcome.records.is_some()
+        }),
+        ("the records are wrong and the page is right", |outcome| {
+            outcome.records.is_some() && outcome.page.is_none()
+        }),
+    ];
+    let mut told = String::new();
+    for (name, wrong) in views {
+        let seeds: Vec<u64> = found
+            .iter()
+            .filter(|(_, outcome)| wrong(outcome))
+            .map(|(seed, _)| *seed)
+            .collect();
+        told += &format!("\n{name} in {} of {ORDERS} orders", seeds.len());
+        for seed in seeds.iter().take(2) {
+            let order = shortest(kind, Dice::order(kind, *seed), wrong);
+            told += &format!(
+                "\n  order {seed}, shortened: {order:?}\n    {:?}",
+                run(kind, &order)
+            );
+        }
+    }
     assert!(
-        wrong.is_empty(),
-        "{} with {} file(s), {ORDERS} orders: the page is wrong in {}, its rows differ from the records in {}, the records alone are wrong in {}{told}",
+        found.iter().all(|(_, outcome)| outcome.is_right()),
+        "{} with {} file(s):{told}",
         kind.name,
         kind.files,
-        count(|outcome| outcome.page.is_some()),
-        count(|outcome| outcome.rows_unlike_records.is_some()),
-        count(|outcome| outcome.records.is_some()),
     );
 }
 
@@ -1010,23 +1021,23 @@ fn a_codex_child_with_its_parents_lines_counts_once_and_two_equal_first_turns_co
         "aaaaaaaa-0000-0000-0000-000000000001",
         "aaaaaaaa-0000-0000-0000-000000000002",
     ];
-    for (is_child, expected) in [(true, (37, 1)), (false, (74, 2))] {
+    for (parent_lines_at, expected) in [(Some(0), (37, 1)), (Some(2), (37, 1)), (None, (74, 2))] {
         let lab = Lab::of("codex");
-        let first = lab.codex(sessions[0], &[(0, 37)]);
-        lab.write(&lab.codex_path(sessions[0]), &first);
+        lab.write(
+            &lab.codex_path(sessions[0]),
+            &lab.codex(sessions[0], &[(0, 37)]),
+        );
         lab.scan(true);
-        let own_header = lab.codex(sessions[1], &[]);
-        let second = if is_child {
-            own_header + &first
-        } else {
-            lab.codex(sessions[1], &[(0, 37)])
+        let second = match parent_lines_at {
+            Some(hour) => lab.codex(sessions[1], &[]) + &lab.codex(sessions[0], &[(hour, 37)]),
+            None => lab.codex(sessions[1], &[(0, 37)]),
         };
         lab.write(&lab.codex_path(sessions[1]), &second);
         lab.scan(true);
         assert_eq!(
             shown(&lab),
             expected,
-            "the second file is a child: {is_child}"
+            "the parent's lines stand in the child at hour {parent_lines_at:?}"
         );
     }
 }

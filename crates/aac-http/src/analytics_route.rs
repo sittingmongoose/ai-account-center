@@ -623,6 +623,80 @@ mod tests {
         assert_eq!(days, [("2026-11-17", 1_600_000), ("2026-11-18", 800_000)]);
     }
 
+    #[test]
+    fn a_price_that_comes_later_changes_the_estimates_and_never_a_logged_cost() {
+        let root = tempfile::tempdir().expect("fixture root");
+        let store = root.path().join("store");
+        let engine = aac_store::ops::open_engine(store.to_str().expect("store path"), None, None)
+            .expect("open fixture store");
+        let engine = Arc::new(engine);
+        let now = aac_store::engine::now_ms() as i64;
+        let at = (now.div_euclid(3_600_000) - 26) * 3_600_000;
+        let iso = |at: i64| aac_store::usage::iso(at);
+        let message = |key: u64, model: &str, input: u64, output: u64, logged: Option<f64>| {
+            json!({"at": iso(at + key as i64), "key": format!("{key:016x}"), "route": "",
+                "modelRaw": model, "inputTokens": input, "outputTokens": output,
+                "cacheCreationTokens": 0, "cacheReadTokens": 0, "loggedCostUsd": logged,
+                "costUsd": logged.unwrap_or(9.0),
+                "fallbackCostUsd": if logged.is_some() { 0.0 } else { 9.0 }})
+        };
+        let cell = |model: &str, input: u64, output: u64, logged: f64, listed: f64, events: u64| {
+            json!({"hour": iso(at), "sessionKey": Value::Null, "route": "", "modelRaw": model,
+                "inputTokens": input, "outputTokens": output, "cacheCreationTokens": 0,
+                "cacheReadTokens": 0, "loggedCostUsd": logged, "costUsd": logged + listed,
+                "fallbackCostUsd": listed, "events": events})
+        };
+        aac_store::ops::call(
+            &engine,
+            "activityIngest",
+            &json!({"reports": [{
+                "schema": "aac.usage-report.v1", "computer": "ubuntu", "tool": "omp",
+                "readAt": iso(now), "state": "ok", "complete": true,
+                "coverFrom": iso(now - 30 * 86_400_000),
+                "cells": [
+                    cell("partly-logged-9", 1_500_000, 100_000, 0.5, 9.0, 2),
+                    cell("wholly-logged-9", 1_000_000, 0, 0.25, 0.0, 1),
+                ],
+                "messages": [
+                    message(1, "partly-logged-9", 1_000_000, 100_000, None),
+                    message(2, "partly-logged-9", 500_000, 0, Some(0.5)),
+                    message(3, "wholly-logged-9", 1_000_000, 0, Some(0.25)),
+                ],
+            }]})
+            .to_string(),
+        )
+        .expect("ingest");
+        let cost = |model: &str| {
+            let answer = compose(
+                Arc::clone(&engine),
+                root.path(),
+                None,
+                &crate::analytics_live::Live::default(),
+                Some("range=7d&tz=UTC"),
+                now,
+            )
+            .expect("compose");
+            let models = answer["activity"]["models"].as_array().expect("models");
+            let row = models.iter().find(|row| row["model"] == model);
+            let cost = row.expect("the model")["estimatedCostUsd"].as_f64();
+            (cost.expect("a cost") * 1e6).round() / 1e6
+        };
+        assert_eq!(cost("wholly-logged-9"), 0.25);
+        let listed = |model: &str| json!({"id": model, "cost": {"input": 2, "output": 8}});
+        let providers = json!({"maker": {"id": "maker", "models": {
+            "partly-logged-9": listed("partly-logged-9"),
+            "wholly-logged-9": listed("wholly-logged-9"),
+        }}});
+        aac_views::pricing::RegistryCache::new(root.path().join("models-dev-registry-cache.json"))
+            .write(providers.as_object().expect("providers"), now as f64);
+        assert_eq!(cost("wholly-logged-9"), 0.25, "a logged cost stays");
+        assert_eq!(
+            cost("partly-logged-9"),
+            0.5 + 2.0 + 0.8,
+            "the logged request keeps its cost and the other takes the new price"
+        );
+    }
+
     fn encoded(result: Answer, query: &str) -> Value {
         let (_, bytes) = encode(result, Some(query)).expect("encode");
         serde_json::from_slice(&bytes).expect("json")
