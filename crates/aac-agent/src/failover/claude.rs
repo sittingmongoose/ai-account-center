@@ -136,6 +136,14 @@ fn desktop_selectors(id: &str) -> [String; 2] {
     ]
 }
 
+fn desktop_bound(id: &str, is_default: bool, named: bool) -> Vec<String> {
+    let mut bound = desktop_selectors(id).to_vec();
+    if is_default || named {
+        bound.extend(desktop_selectors("default"));
+    }
+    bound
+}
+
 fn named_default(root: &Path) -> bool {
     root.file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("Claude"))
@@ -234,35 +242,50 @@ fn desktop_candidates_with(
         out.incomplete.extend(families.map(String::from));
     }
     for (profile_index, profile) in profiles.iter().take(MAX_SOURCES).enumerate() {
-        let (Some(id), Some(launcher)) = (
-            profile["id"].as_str().filter(|id| matches(SAFE_NAME, id)),
-            profile["windows"].as_object().filter(|o| !o.is_empty()),
-        ) else {
-            continue;
-        };
-        let address = match proof::scope_opt(|| email(&profile["email"], false)) {
-            Some(Some(address)) => address,
-            Some(None) => continue,
-            None => {
-                out.incomplete.extend(desktop_selectors(id));
-                continue;
+        let selected = profile_index == 0 && claude_profile.is_some();
+        let raw_id = profile["id"].as_str();
+        let Some(launcher) = profile["windows"].as_object().filter(|o| !o.is_empty()) else {
+            if selected {
+                let fallback = raw_id.unwrap_or("default");
+                out.incomplete.extend(desktop_selectors(fallback));
             }
+            continue;
         };
         let is_default = launcher.get("isDefault") == Some(&json!(true));
         let supplied = launcher.get("profilePath");
+        let named = supplied.and_then(Value::as_str).is_some_and(|path| {
+            path.trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|last| last.eq_ignore_ascii_case("Claude"))
+        });
+        let Some(id) = raw_id.filter(|id| matches(SAFE_NAME, id)) else {
+            let fallback = raw_id.unwrap_or("default");
+            out.incomplete
+                .extend(desktop_bound(fallback, is_default, named));
+            continue;
+        };
+
+        let address = match proof::scope_opt(|| email(&profile["email"], false)) {
+            Some(Some(address)) => address,
+            Some(None) | None => {
+                out.incomplete.extend(desktop_bound(id, is_default, named));
+                continue;
+            }
+        };
         let mut root = match supplied {
             None => desktop::windows_profile_path(id, home, is_default),
             Some(Value::String(s)) if s.chars().count() <= 4096 && Path::new(s).is_absolute() => {
                 desktop::resolve_windows_profile_root(Path::new(s), home)
             }
-            Some(_) => continue,
+            Some(_) => {
+                out.incomplete.extend(desktop_bound(id, is_default, named));
+                continue;
+            }
         };
         root = files::lexical(&root);
         if supplied.is_some() {
-            let mut bound = desktop_selectors(id).to_vec();
-            if is_default || named_default(&root) {
-                bound.extend(desktop_selectors("default"));
-            }
+            let bound = desktop_bound(id, is_default, named_default(&root));
             match checked_profile_root(&root, None) {
                 Err(()) => out.incomplete.extend(bound.clone()),
                 Ok(Some(canonical)) => {
@@ -339,6 +362,7 @@ fn desktop_candidates_with(
                 });
             }
             out.sign_in_needed.retain(|s| !selectors.contains(s));
+            out.incomplete.extend(selectors.iter().cloned());
         }
     }
     out
@@ -371,13 +395,19 @@ fn desktop_root(
     out: &mut Desktop,
 ) {
     if path_key(&desktop::resolve_windows_profile_root(root, home)) != path_key(root) {
+        out.incomplete.extend(selectors.iter().cloned());
         return;
     }
     let is_configured = configured.contains(&path_key(root));
     let root = match checked_profile_root(root, (!is_configured).then_some(home)) {
         Ok(Some(canonical)) if is_configured => canonical,
         Ok(Some(_)) => root.to_path_buf(),
-        Ok(None) => return,
+        Ok(None) => {
+            if is_configured {
+                out.incomplete.extend(selectors.iter().cloned());
+            }
+            return;
+        }
         Err(()) => {
             out.incomplete.extend(selectors.iter().cloned());
             return;
@@ -399,6 +429,7 @@ fn desktop_root(
         Ok((account, cache)) => {
             let entries = desktop::eligible_entries(&account, &cache, true, None, 0.0);
             if path_key(&desktop::resolve_windows_profile_root(&root, home)) != path_key(&root) {
+                out.incomplete.extend(selectors.iter().cloned());
                 return;
             }
             match desktop_cache_state(&account, &cache) {
@@ -2296,5 +2327,130 @@ mod tests {
             );
             assert!(!out.to_string().contains("provider_secret_text"));
         }
+    }
+
+    #[test]
+    fn desktop_discovery_reports_skipped_configured_profiles_as_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        write(
+            &home.join(".ccs/claude-desktop-profiles.json"),
+            json!({
+                "version": 1,
+                "profiles": [
+                    {"id":"bad id","email":"bad@example.test","windows":{"isDefault":false}},
+                    {"id":"work","email":"not-an-email","windows":{"isDefault":true}}
+                ]
+            }),
+        );
+        let out = proof::scope(|| {
+            desktop_candidates_with(home, &home.join(".ccs"), None, discovery_fixture_cache)
+        });
+        assert!(out.rows.is_empty(), "{:?}", out.rows);
+        let mut incomplete = out.incomplete;
+        incomplete.sort();
+        incomplete.dedup();
+        assert_eq!(
+            incomplete,
+            vec![
+                "claude-desktop-profile:bad id",
+                "claude-desktop-profile:default",
+                "claude-desktop-profile:work",
+                "claude-profile:bad id",
+                "claude-profile:default",
+                "claude-profile:work",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_moved_desktop_root_on_entry_marks_its_selectors_incomplete() {
+        fn unavailable_decrypt(
+            _: &Path,
+        ) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>
+        {
+            Err(crate::claude_usage::Unavailable::new("unavailable"))
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let legacy =
+            home.join("AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
+        let current = home.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc");
+        std::fs::create_dir_all(&current).unwrap();
+        let selectors = vec![
+            "claude-profile:default".to_owned(),
+            "claude-desktop-profile:default".to_owned(),
+        ];
+        let mut out = Desktop::default();
+        desktop_root(
+            home,
+            &legacy,
+            &selectors,
+            None,
+            "default",
+            &[],
+            unavailable_decrypt,
+            &mut out,
+        );
+        assert!(out.rows.is_empty());
+        let mut want = selectors;
+        want.sort();
+        let mut got = out.incomplete;
+        got.sort();
+        got.dedup();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_desktop_root_moved_during_decrypt_marks_its_selectors_incomplete() {
+        thread_local! {
+            static MOVED_ROOT: std::cell::RefCell<Option<PathBuf>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        fn moving_decrypt(
+            _: &Path,
+        ) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>
+        {
+            MOVED_ROOT.with(|target| {
+                if let Some(path) = target.borrow().as_ref() {
+                    std::fs::create_dir_all(path).unwrap();
+                }
+            });
+            Ok((
+                "11111111-1111-1111-1111-111111111111".into(),
+                serde_json::Map::new(),
+            ))
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let legacy =
+            home.join("AppData/Local/Packages/Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
+        let current = home.join("AppData/Local/Claude-Data/claude_pzs8sxrjxfjjc");
+        write(&legacy.join("config.json"), json!({}));
+        write(&legacy.join("Local State"), json!({}));
+        let selectors = vec![
+            "claude-profile:default".to_owned(),
+            "claude-desktop-profile:default".to_owned(),
+        ];
+        MOVED_ROOT.with(|target| *target.borrow_mut() = Some(current));
+        let mut out = Desktop::default();
+        desktop_root(
+            home,
+            &legacy,
+            &selectors,
+            None,
+            "default",
+            &[path_key(&legacy)],
+            moving_decrypt,
+            &mut out,
+        );
+        MOVED_ROOT.with(|target| *target.borrow_mut() = None);
+        assert!(out.rows.is_empty());
+        let mut want = selectors;
+        want.sort();
+        let mut got = out.incomplete;
+        got.sort();
+        got.dedup();
+        assert_eq!(got, want);
     }
 }
