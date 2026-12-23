@@ -9,8 +9,8 @@ function standing(root) {
   const home = root.matrixWorld.clone().invert(), site = new Matrix4(), solids = [], blocks = [];
   root.traverseVisible(node => {
     const { geometry, material, userData } = node;
-    if (!node.isMesh || geometry.isInstancedBufferGeometry || material.transparent && !material.depthWrite || material.visible === false) return;
-    if (userData.overlay || userData.roams && !userData.track || userData.text !== undefined) return;
+    if (!node.isMesh || geometry.isInstancedBufferGeometry || material.visible === false || userData.overlay || userData.text !== undefined) return;
+    if (!userData.track && (userData.roams || material.transparent && !material.depthWrite)) return;
     if (userData.blocks) return blocks.push(...userData.blocks());
     const matrix = new Matrix4().multiplyMatrices(home, node.matrixWorld);
     if (userData.track) solids.push({ geometry: userData.track(), matrix });

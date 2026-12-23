@@ -61,6 +61,11 @@ export function dayChart({phase,root},front,fallback) {
   return {markerDepth};
 }
 
+function roofs(tops,width,depth) {
+  const corners=tops.flatMap(([x,z,y])=>[[-1,-1],[-1,1],[1,1],[1,1],[1,-1],[-1,-1]].flatMap(([u,v])=>[x+u*width/2,y,z+v*depth/2]));
+  return new THREE.BufferGeometry().setAttribute('position',new THREE.Float32BufferAttribute(corners,3));
+}
+
 export function hourGlass(kit,light,first) {
   const {exhibit,root}=kit;
   const mode=exhibit.heatView ?? 'day';
@@ -70,12 +75,16 @@ export function hourGlass(kit,light,first) {
   const maximum=exhibit.items.reduce((m,i)=>known(i)?Math.max(m,i.value):m,exhibit.max||0);
   const shape=prism();
   const limit=one?24:168;
+  const base=one?singleBase:.66;
+  const ratioOf=i=>known(i)?i.value/(maximum||1):-1;
+  const heightOf=i=>Math.max(0,ratioOf(i))*spans[mode];
   const readings=new THREE.InstancedBufferAttribute(new Float32Array(limit*4),4);
   shape.setAttribute('reading',readings);
   const field=new THREE.InstancedMesh(shape,glass(kit,mode,light),limit);
   field.name={day:'Hourly totals',map:'Weekly totals',city:'City blocks',dial:'Day clock'}[mode];
   field.userData.unlit=true;
   field.userData.touchCenter=.5;
+  field.userData.track=()=>roofs(exhibit.items.map(i=>[...hourPosition(mode,i.col,i.row),base+minimum+heightOf(i)]),width,depth);
   field.renderOrder=8;
   const cells=[];
   const draw=[];
@@ -94,7 +103,7 @@ export function hourGlass(kit,light,first) {
       transforms[offset+5]=minimum+fill;
       transforms[offset+10]=span;
       transforms[offset+12]=cell.x;
-      transforms[offset+13]=one?singleBase:.66;
+      transforms[offset+13]=base;
       transforms[offset+14]=cell.z;
       readings.setXYZW(count,cell.ratio,cell.focus,cell.state,cell.cached);
       field.userData.cells[count++]=cell.item;
@@ -113,10 +122,9 @@ export function hourGlass(kit,light,first) {
     for(const i of exhibit.items) {
       if(one && i.row!==item.row) continue;
       const [x,z]=hourPosition(mode,i.col,i.row);
-      const ratio=known(i)?i.value/(maximum||1):-1;
       const state={projected:1,partial:2,over:3}[i.state] ?? 0;
       const delay=.53*(i.col+(one?0:i.row*.5))/(one?23:26);
-      cells.push({item:i,x,z,delay,ratio,state,height:Math.max(0,ratio)*spans[mode],
+      cells.push({item:i,x,z,delay,ratio:ratioOf(i),state,height:heightOf(i),
         focus:Number(i.id===item.id),cached:Number(Boolean(i.cached||i.state==='cached'))});
     }
     draw.splice(0,draw.length,...cells);

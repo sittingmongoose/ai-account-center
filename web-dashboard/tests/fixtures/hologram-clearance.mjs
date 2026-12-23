@@ -87,8 +87,8 @@ const shown=node=>{
   for (let up=node;up;up=up.parent) if (!up.visible) return false;
   return true;
 };
-const measured='Alpine ridge';
-const solid=({isMesh,name,geometry,material,userData})=>isMesh && !geometry.isInstancedBufferGeometry && (!material.transparent || name===measured) && material.visible!==false
+const measured=new Set(['Alpine ridge','Day clock','Hourly totals','Weekly totals','City blocks']);
+const solid=({isMesh,name,geometry,material,userData})=>isMesh && !geometry.isInstancedBufferGeometry && (!material.transparent || measured.has(name)) && material.visible!==false
   && !userData.overlay && !userData.roams && userData.text===undefined;
 const still=new THREE.Matrix4(),column=new THREE.Vector3();
 const scales=place=>[0,4,8].map(k=>column.fromArray(place.elements,k).length());
