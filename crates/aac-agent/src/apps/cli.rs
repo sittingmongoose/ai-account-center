@@ -255,10 +255,8 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     struct Answers(&'static str);
 
-    #[cfg(unix)]
     impl Probe for Answers {
         async fn run(&self, _: &Path, _: &[OsString], _: u64) -> ProbeResult {
             ProbeResult::Output(self.0.into())
@@ -313,7 +311,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn agy_inventory_skips_a_managed_symlink_before_probing() {
+    async fn unix_symlink_agy_inventory_skips_a_managed_symlink_before_probing() {
         let dir = tempfile::tempdir().expect("fixture root");
         let root = dir.path();
         let managed = root
@@ -382,7 +380,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn grok_build_joins_the_inventory_only_through_its_standard_entry() {
+    async fn unix_symlink_grok_build_joins_the_inventory_only_through_its_standard_entry() {
         let root = tempfile::tempdir().expect("root");
         let download = root
             .path()
@@ -414,7 +412,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_probed_grok_build_takes_only_its_own_version_line() {
         let root = tempfile::tempdir().expect("root");

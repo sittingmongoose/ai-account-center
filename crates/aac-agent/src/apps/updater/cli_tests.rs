@@ -187,7 +187,7 @@ fn found(detection: Detection) -> Installed {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn managed_codex_wins_over_an_earlier_path_copy_and_names_the_stray() {
+async fn unix_symlink_managed_codex_wins_over_an_earlier_path_copy_and_names_the_stray() {
     let root = tempfile::tempdir().expect("root");
     let root = root.path();
     let release = root.join("home/.codex/packages/standalone/releases/0.60.0/bin/codex");
@@ -233,7 +233,7 @@ async fn managed_codex_wins_over_an_earlier_path_copy_and_names_the_stray() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_stray_later_on_path_does_not_shadow_and_an_unreadable_one_blocks_current() {
+async fn unix_symlink_a_stray_later_on_path_does_not_shadow_and_an_unreadable_one_blocks_current() {
     let root = tempfile::tempdir().expect("root");
     let root = root.path();
     let release = root.join("home/.local/share/claude/versions/2.1.0");
@@ -290,7 +290,7 @@ async fn the_agy_launcher_shim_is_never_the_ubuntu_install() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_t3_managed_agy_symlink_is_never_probed_and_the_next_cli_is_selected() {
+async fn unix_symlink_a_t3_managed_agy_symlink_is_never_probed_and_the_next_cli_is_selected() {
     let root = tempfile::tempdir().expect("fixture root");
     let root = root.path();
     let managed =
@@ -383,7 +383,7 @@ async fn windows_path_outside_home_skips_case_variant_t3_managed_agy() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn mac_custom_t3_home_skips_case_variant_ownership() {
+async fn unix_symlink_mac_custom_t3_home_skips_case_variant_ownership() {
     let dir = tempfile::tempdir().expect("fixture root");
     let root = dir.path();
     let managed =
@@ -439,7 +439,7 @@ async fn perform_cli_update_refuses_a_managed_agy_without_starting_it() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_global_npm_codex_under_a_posix_prefix_is_npm_managed() {
+async fn unix_symlink_a_global_npm_codex_under_a_posix_prefix_is_npm_managed() {
     let root = tempfile::tempdir().expect("root");
     let root = root.path();
     let package = root.join("prefix/lib/node_modules/@openai/codex");
@@ -664,7 +664,6 @@ fn muse_update_busy_needs_a_live_holder() {
     assert!(muse_update_busy(root.path()));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_native_update_runs_the_cli_updater_and_reports_the_new_version() {
     let root = tempfile::tempdir().expect("root");
@@ -701,13 +700,12 @@ async fn a_native_update_runs_the_cli_updater_and_reports_the_new_version() {
         "omp"
     );
     let ran = fake.ran();
-    assert!(
-        ran.iter()
-            .any(|argv| argv == &[path.to_string_lossy().into_owned(), "update".to_owned()])
-    );
+    assert!(ran.iter().any(|argv| {
+        argv.get(1).is_some_and(|word| word == "update")
+            && argv.first().is_some_and(|word| Path::new(word) == path)
+    }));
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn a_failed_updater_is_failed_with_both_versions_the_installed_one() {
     let root = tempfile::tempdir().expect("root");
@@ -738,7 +736,6 @@ async fn a_failed_updater_is_failed_with_both_versions_the_installed_one() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn the_same_version_after_the_updater_is_current_and_a_stale_marker_goes() {
     let root = tempfile::tempdir().expect("root");
@@ -763,7 +760,6 @@ async fn the_same_version_after_the_updater_is_current_and_a_stale_marker_goes()
     assert!(!marker.exists());
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn muse_outside_its_fixed_launcher_is_unsupported_and_never_downloads() {
     let root = tempfile::tempdir().expect("root");
@@ -783,7 +779,6 @@ async fn muse_outside_its_fixed_launcher_is_unsupported_and_never_downloads() {
     );
 }
 
-#[cfg(unix)]
 #[tokio::test]
 async fn muse_runs_metas_installer_under_bash_with_upgrade_mode() {
     let root = tempfile::tempdir().expect("root");

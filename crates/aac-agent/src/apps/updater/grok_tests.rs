@@ -172,7 +172,7 @@ fn pair(row: &Value, left: &str, right: &str) -> (Option<String>, Option<String>
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_migrated_grok_build_on_ubuntu_is_found_inside_its_own_folder() {
+async fn unix_symlink_a_migrated_grok_build_on_ubuntu_is_found_inside_its_own_folder() {
     let root = tempfile::tempdir().expect("root");
     let download = migrated(root.path());
     let version = Arc::new(Mutex::new(NEW.to_owned()));
@@ -293,7 +293,7 @@ async fn without_grok_build_the_row_is_not_installed_on_three_platforms() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn grok_build_updates_and_keeps_its_version_when_there_is_nothing_new() {
+async fn unix_symlink_grok_build_updates_and_keeps_its_version_when_there_is_nothing_new() {
     let root = tempfile::tempdir().expect("root");
     migrated(root.path());
     let version = Arc::new(Mutex::new(OLD.to_owned()));
@@ -328,7 +328,7 @@ async fn grok_build_updates_and_keeps_its_version_when_there_is_nothing_new() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_grok_build_version_that_went_down_is_a_failure_with_both_versions() {
+async fn unix_symlink_a_grok_build_version_that_went_down_is_a_failure_with_both_versions() {
     let root = tempfile::tempdir().expect("root");
     migrated(root.path());
     let version = Arc::new(Mutex::new(NEW.to_owned()));
@@ -351,8 +351,8 @@ async fn a_grok_build_version_that_went_down_is_a_failure_with_both_versions() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_grok_update_that_cannot_reach_its_source_fails_with_its_exit_status_and_no_vendor_text()
-{
+async fn unix_symlink_a_grok_update_that_cannot_reach_its_source_fails_with_its_exit_status_and_no_vendor_text()
+ {
     let root = tempfile::tempdir().expect("root");
     migrated(root.path());
     let version = Arc::new(Mutex::new(OLD.to_owned()));
@@ -384,7 +384,7 @@ async fn a_grok_update_that_cannot_reach_its_source_fails_with_its_exit_status_a
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_version_that_is_not_grok_builds_own_is_an_unknown_not_a_version() {
+async fn unix_symlink_a_version_that_is_not_grok_builds_own_is_an_unknown_not_a_version() {
     let root = tempfile::tempdir().expect("root");
     migrated(root.path());
     for stdout in [
