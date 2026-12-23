@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defaults, defaultEye } from '../../../hologram/eye.js';
-import { askedBy } from './asked.mjs';
+import { askedBy } from '../asked.mjs';
 
 const names=['ring','heat','skyline','columns','beams','ribbon','deck','stack'];
 const asked={cost:askedBy('scenes',names),glass:askedBy('references',names),still:askedBy('world',names,'all')};

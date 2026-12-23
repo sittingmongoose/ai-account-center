@@ -2,23 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { tests as locations } from './browser/optics/locations.check.mjs';
 import { tests as parallax } from './browser/optics/parallax.check.mjs';
+import { attempt } from './fixtures/check-outcome.mjs';
 
 const kit = Object.entries({ ...locations, ...parallax });
-const measuring = new Error('The test opened its page.');
-
-async function outcome(run, args) {
-  const open = () => { throw measuring; };
-  const notes = [];
-  const t = { args, goto: open, page: { route: open },
-    record: async (name, ok, detail, options) => { notes.push(options); } };
-  try {
-    await run(t);
-  } catch (error) {
-    if (error === measuring) return 'measures';
-    return error.message;
-  }
-  return notes.some(({ notice, note }) => notice && /^Not run\./.test(note)) ? 'says that it did not run' : 'ends without a word';
-}
+const outcome = async (run, args) => (await attempt(run, args)).outcome;
 
 async function outcomes(args) {
   const rows = [];
