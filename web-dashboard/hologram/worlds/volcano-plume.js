@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { imprint } from './scenery.js';
 import { turbulenceField, volumeJitter } from './squall-field.js';
 
+export const fadeBand = '.159';
 export const ventPosition = new THREE.Vector3(-20,42,-88);
 export const charge = new THREE.Vector3(38,23,-8);
 
@@ -172,7 +173,7 @@ vec2 marchRange(float t0,float t1,float stride,float s0) {
 void main() {
   M float visible=reveal;
   #ifndef STEAM
-    visible*=1.-smoothstep(ceiling-.159,ceiling,cap.x/cap.y);
+    visible*=1.-smoothstep(ceiling-${fadeBand},ceiling,cap.x/cap.y);
   #endif
   if (visible<=0.) discard;
   vec3 ray = normalize(entry-(eye-origin)/unit);
