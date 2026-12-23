@@ -3,16 +3,74 @@ use crate::contract::Report;
 use crate::engine::{self, Config, Engine};
 use crate::error::Result;
 use crate::fail;
-use crate::{capture, runs, usage};
+use crate::{capture, fsx, runs, usage};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 const META_VALUE_MAX: usize = 16 * 1024;
 const META_KEY_MAX: usize = 128;
 
-pub type Slot = Mutex<Option<Arc<Engine>>>;
+#[derive(Default)]
+pub struct Slot {
+    engine: Mutex<Option<Arc<Engine>>>,
+    opener: Mutex<()>,
+    retired: AtomicBool,
+}
+
+impl Slot {
+    pub fn new(engine: Option<Arc<Engine>>) -> Self {
+        Self {
+            engine: Mutex::new(engine),
+            ..Self::default()
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Option<Arc<Engine>>> {
+        self.engine.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn one_opener(&self) -> MutexGuard<'_, ()> {
+        self.opener.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn engine(&self) -> Option<Arc<Engine>> {
+        self.held().clone()
+    }
+
+    pub fn take(&self) -> Option<Arc<Engine>> {
+        self.held().take()
+    }
+
+    pub fn take_once_opened(&self) -> Option<Arc<Engine>> {
+        let _opener = self.one_opener();
+        self.take()
+    }
+
+    pub fn retire(&self) {
+        self.retired.store(true, Ordering::Release);
+    }
+
+    fn admit_opener(&self) -> Result<()> {
+        if self.retired.load(Ordering::Acquire) {
+            fail!("closed", "the store is closing for good");
+        }
+        Ok(())
+    }
+
+    fn keep(&self, engine: Arc<Engine>) -> Result<Arc<Engine>> {
+        let mut held = self.held();
+        if let Err(closed) = self.admit_opener() {
+            drop(held);
+            engine.close()?;
+            return Err(closed);
+        }
+        *held = Some(Arc::clone(&engine));
+        Ok(engine)
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,35 +149,30 @@ pub fn open_engine_with(
     )
 }
 
-pub fn open_slot(slot: &Slot, args: &str) -> Result<()> {
+pub fn open_slot(slot: &Slot, args: &str) -> Result<Arc<Engine>> {
     let a: OpenArgs = parse(args)?;
-    if slot.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
-        fail!("already_open", "the store is already open");
+    let _opener = slot.one_opener();
+    slot.admit_opener()?;
+    if let Some(engine) = slot.engine() {
+        fsx::real_dir_exists(Path::new(&a.dir))?;
+        if !fsx::same_dir(&engine.dir, Path::new(&a.dir)) {
+            fail!("already_open", "another store is already open");
+        }
+        return Ok(engine);
     }
-    let engine = open_engine_with(&a.dir, a.cache_bytes, a.retention_days, a.activity_retention_days)?;
-    let mut guard = slot.lock().unwrap_or_else(|p| p.into_inner());
-    if guard.is_some() {
-        drop(guard);
-        let _ = engine.close();
-        fail!("already_open", "the store is already open");
-    }
-    *guard = Some(Arc::new(engine));
-    Ok(())
+    slot.keep(Arc::new(open_engine_with(
+        &a.dir,
+        a.cache_bytes,
+        a.retention_days,
+        a.activity_retention_days,
+    )?))
 }
 
 pub fn dispatch(slot: &Slot, method: &str, args: &str) -> Result<String> {
     let answer = match method {
-        "open" => {
-            open_slot(slot, args)?;
-            let engine = slot.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(Arc::clone);
-            match engine {
-                Some(engine) => engine.status()?,
-                None => fail!("closed", "the store is not open"),
-            }
-        }
+        "open" => open_slot(slot, args)?.status()?,
         "close" => {
-            let engine = slot.lock().unwrap_or_else(|p| p.into_inner()).take();
-            if let Some(engine) = engine {
+            if let Some(engine) = slot.take_once_opened() {
                 engine.close()?;
             }
             json!({ "closed": true })
@@ -132,18 +185,16 @@ pub fn dispatch(slot: &Slot, method: &str, args: &str) -> Result<String> {
                 backup_dir: String,
             }
             let a: RestoreArgs = parse(args)?;
-            if slot.lock().unwrap_or_else(|p| p.into_inner()).is_some() {
+            let _opener = slot.one_opener();
+            if slot.engine().is_some() {
                 fail!("already_open", "close the store before a restore");
             }
             engine::restore(&PathBuf::from(a.dir), &PathBuf::from(a.backup_dir))?
         }
-        _ => {
-            let engine = match slot.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-                Some(e) => Arc::clone(e),
-                None => fail!("closed", "the store is not open"),
-            };
-            call(&engine, method, args)?
-        }
+        _ => match slot.engine() {
+            Some(engine) => call(&engine, method, args)?,
+            None => fail!("closed", "the store is not open"),
+        },
     };
     Ok(answer.to_string())
 }
@@ -361,4 +412,72 @@ pub fn call(engine: &Engine, method: &str, args: &str) -> Result<Json> {
         }
         _ => fail!("invalid", "unknown method {method}"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_retired_slot_closes_the_store_an_opener_brings_late() {
+        let home = std::env::temp_dir().join(format!(
+            "aac-store-retired-slot-{}-{}",
+            std::process::id(),
+            fsx::random_hex(8)
+        ));
+        let args = json!({ "dir": home }).to_string();
+        let slot = Slot::default();
+        let opening = slot.one_opener();
+        slot.retire();
+        assert!(slot.take().is_none());
+        let late = Arc::new(open_engine_with(&home.to_string_lossy(), None, None, None).expect("open"));
+        let kept = slot.keep(Arc::clone(&late));
+        assert_eq!(kept.err().map(|e| e.code), Some("closed"));
+        drop(opening);
+        assert!(slot.engine().is_none());
+        assert_eq!(late.set_meta("late", "x").err().map(|e| e.code), Some("closed"));
+        drop(late);
+        assert_eq!(open_slot(&slot, &args).err().map(|e| e.code), Some("closed"));
+        let next = open_slot(&Slot::default(), &args).expect("the folder opens again");
+        next.close().expect("close");
+        drop(next);
+        std::fs::remove_dir_all(home).expect("remove the store home");
+    }
+
+    #[test]
+    fn a_close_call_takes_the_store_an_opener_is_still_bringing() {
+        let home = tempfile::tempdir().expect("store home");
+        let slot = Slot::default();
+        let opening = slot.one_opener();
+        let (closed, answer) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let slot = &slot;
+            scope.spawn(move || closed.send(dispatch(slot, "close", "{}")).expect("answer"));
+            assert!(
+                answer.recv_timeout(std::time::Duration::from_millis(300)).is_err(),
+                "the close answered before the opener was done"
+            );
+            let dir = home.path().join("store");
+            let engine = slot
+                .keep(Arc::new(open_engine(&dir.to_string_lossy(), None, None).expect("open")))
+                .expect("kept");
+            drop(opening);
+            answer.recv().expect("close answered").expect("closed");
+            assert_eq!(engine.set_meta("late", "x").err().map(|e| e.code), Some("closed"));
+            assert!(slot.engine().is_none());
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_the_open_store_is_refused() {
+        let home = tempfile::tempdir().expect("store home");
+        let (dir, link) = (home.path().join("store"), home.path().join("link"));
+        let slot = Slot::default();
+        open_slot(&slot, &json!({ "dir": dir }).to_string()).expect("open");
+        std::os::unix::fs::symlink(&dir, &link).expect("link");
+        let refused = open_slot(&slot, &json!({ "dir": link }).to_string());
+        assert_eq!(refused.err().map(|e| e.code), Some("unsafe_path"));
+        open_slot(&slot, &json!({ "dir": dir }).to_string()).expect("the folder itself");
+    }
 }
