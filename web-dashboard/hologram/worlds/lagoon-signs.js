@@ -14,9 +14,10 @@ export function centralSigns(current,unit,print) {
 
 export function outerSigns(item,base,print) {
   const color='#'+base.clone().lerp(new THREE.Color(0xffffff),.61).getHexString();
-  const width=Math.min(17.8,Math.max(9.1,item.label.length*1.33+1.2,item.share.length*1.84+1));
+  const share=readingText(item.share,item);
+  const width=Math.min(17.8,Math.max(9.1,item.label.length*1.33+1.2,share.length*1.84+1));
   print(item.label,width,2.39,1.34,{size:.9,weight:680});
-  print(item.share,width,2.84,-1.19,{size:.94,weight:740,color});
+  print(share,width,2.84,-1.19,{size:.94,weight:740,color});
   return width;
 }
 

@@ -47,6 +47,8 @@ const accountsOf = owners => catalogue('analytics', { version: 7, usage: {}, quo
 const crowdedNames = ['lighthouse.keeper@example.com', 'ferry.office@example.com', 'tide.table@example.net', 'old.mill', 'north.pier@example.org', 'lighthouse.keeper@example.org'];
 const twins = [limitsOf(crowdedNames), accountsOf(crowdedNames)];
 
+const shares = exhibit('ring');
+
 const interval = (id, at, series, text, value) => ({ id, at, end: at + 1, value, text, series, label: `Partial · Dec ${at + 10}, 10:41 PM to 11:41 PM`, state: 'partial' });
 const trend = { id: 'trend', kind: 'ribbon', unit: 'USD', max: 100, items: [...Array(12).keys()].flatMap(at => [
   interval(`claude-${at}`, at, 'Claude · studio.main.box', '$1,245.38', 20 + 6 * at), interval(`codex-${at}`, at, 'Codex · north.office', '$98.31', 70 - 5 * at),
@@ -209,6 +211,14 @@ test('every limit of an account carries the same number, and equal limits of one
   assert.deepEqual(said([reading('a', '5-hour'), reading('a', 'Weekly'), reading('b', 'Weekly')]), [['1 · pat', 'Claude · 5-hour'], ['1 · pat', 'Claude · Weekly'], ['2 · pat', 'Claude · Weekly']]);
   assert.deepEqual(said([reading('a', 'Weekly'), reading('b', 'Weekly', 'Codex')]), [['pat', 'Claude · Weekly'], ['pat', 'Codex · Weekly']]);
   assert.deepEqual(said([reading('a', 'Monthly'), reading('a', 'Monthly')]), [['pat', '1 · Claude · Monthly'], ['pat', '2 · Claude · Monthly']]);
+});
+
+test('the signs beside the chosen share say Partial or Cached exactly when their own reading is', t => {
+  proportionalInk(t);
+  const said = (...states) => printed(t, { ...shares, items: shares.items.map((item, i) => ({ ...item, state: states[i] ?? 'measured' })) }, phonePositions.iPhone)()
+    .flatMap(({ lines }) => lines.map(({ text }) => text)).filter(text => text.endsWith('%'));
+  assert.deepEqual(said('measured', 'partial', 'cached'), ['41%', 'Partial 22%', 'Cached 13%']);
+  assert.deepEqual(said('partial'), ['41%', '22%', '13%']);
 });
 
 test('a sign leaves out what the title of its chart already says, and nothing else', () => {
