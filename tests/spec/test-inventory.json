@@ -7072,6 +7072,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "web-dashboard/tests/rust-home-builder-kit.test.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
       "file": "web-dashboard/tests/sheet-close.test.mjs",
       "kind": "internal",
       "evidence": [],
