@@ -103,7 +103,7 @@ for(const {kind} of reel.scenes) tests['Dark surround across views in '+kind]=as
     await t.check(kind+' retains light and detail inside the aperture',!unreadable.length,JSON.stringify(unreadable));
     await t.check(kind+' keeps readings in overview and clears selection during inspection',rows.some(r=>r.readings>0)&&rows.every(r=>!r.inspect||r.readings===0));
     await t.check(kind+' outputs a native 1878 by 2670 image with highlight support',rows[0].pixels[2]===1878&&rows[0].pixels[3]===2670&&rows.every(r=>r.hdr));
-    await t.check(kind+' completes timed renders with a resident memory measurement',timing.batches.every(b=>b.submit>0&&b.complete>=b.submit)&&after.highWaterKiB>=loaded.rssKiB);
+    await t.check(kind+' completes timed renders with a resident memory measurement',timing.batches.every(b=>b.submit>0&&b.complete>=b.submit)&&after.highWaterKiB>=loaded.rssKiB,JSON.stringify({batches:timing.batches,before,loaded,after}));
     if(t.args.shots) {
       const {width,height}=rows.find(r=>r.crop).crop;
       await t.page.setViewportSize({width,height});

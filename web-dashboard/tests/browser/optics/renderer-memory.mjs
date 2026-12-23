@@ -27,6 +27,16 @@ while ($null -ne ($line = [Console]::ReadLine())) {
 }
 `;
 
+export function keepPeaks(read) {
+  const peaks = new Map();
+  return async pid => {
+    const { rssKiB, highWaterKiB } = await read(pid);
+    const peak = Math.max(highWaterKiB, peaks.get(pid) ?? 0);
+    peaks.set(pid, peak);
+    return { rssKiB, highWaterKiB: peak };
+  };
+}
+
 export function createMemoryReader() {
   let read, close = async () => {};
   if (process.platform === 'linux') {
@@ -53,10 +63,11 @@ export function createMemoryReader() {
   } else {
     throw Error('Renderer peak memory measurement is unavailable on ' + process.platform);
   }
+  const peakKept = keepPeaks(read);
   return {
     read(pid) {
       assert.ok(Number.isSafeInteger(pid) && pid > 0 && pid <= 0x7fffffff, 'Invalid renderer PID');
-      return read(pid);
+      return peakKept(pid);
     },
     close,
   };
