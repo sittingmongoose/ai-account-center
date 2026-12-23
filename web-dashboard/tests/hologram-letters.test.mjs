@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
 import { catalogue } from '../hologram/catalog.js';
 import { rowsOf, signNames, wrapped } from '../hologram/worlds/lettering.js';
 import { pageOf } from '../hologram/stage.js';
+import { signFrame } from '../hologram/worlds/lagoon-signs.js';
 import { crowd, homeOf } from './fixtures/account-crowd.mjs';
 import { exhibit } from './browser/optics/samples.js';
 import { assertReadable, phonePositions, printed, proportionalInk, windows } from './fixtures/hologram-letters.mjs';
@@ -47,7 +49,10 @@ const accountsOf = owners => catalogue('analytics', { version: 7, usage: {}, quo
 const crowdedNames = ['lighthouse.keeper@example.com', 'ferry.office@example.com', 'tide.table@example.net', 'old.mill', 'north.pier@example.org', 'lighthouse.keeper@example.org'];
 const twins = [limitsOf(crowdedNames), accountsOf(crowdedNames)];
 
-const shares = exhibit('ring');
+const shares = exhibit('ring'), datedNames = ['claude-opus-5-6-20261104', 'gpt-6.1-codex-max', 'gemini-3.5-pro-preview', 'claude-sonnet-5-6-20261104'];
+const longShares = { ...shares, items: shares.items.map((item, i) => ({ ...item, label: datedNames[i] ?? item.label, state: 'partial' })) };
+const longestShares = { ...shares, items: shares.items.map(item => ({ ...item, label: datedNames[3] })) };
+const cacheRing = { ...shares, id: 'cache', items: shares.items.slice(0, 4).map(({ share, ...item }) => ({ ...item, text: '316,074,274', state: 'partial' })) };
 
 const interval = (id, at, series, text, value) => ({ id, at, end: at + 1, value, text, series, label: `Partial · Dec ${at + 10}, 10:41 PM to 11:41 PM`, state: 'partial' });
 const trend = { id: 'trend', kind: 'ribbon', unit: 'USD', max: 100, items: [...Array(12).keys()].flatMap(at => [
@@ -59,6 +64,7 @@ const worlds = {
   'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1], [skyline(twins[0]), 0]],
   farm: [...nearby, [twins[0], 0], [twins[0], 5]],
   'row of lanterns': [totals, sessions, resets, pair, ...coverage, [twins[1], 0], [twins[1], 5]],
+  volcano: [[shares, 0], [longShares, 0], [longShares, 1], [longestShares, 0], [cacheRing, 0]],
   Alps: [[trend, 0], [trend, 11], [trend, 22]],
   'lighthouse dial': [[hours('dial'), 0], [hours('dial'), 80]],
   'lighthouse day': [[hours('day'), 80]],
@@ -219,6 +225,36 @@ test('the signs beside the chosen share say Partial or Cached exactly when their
     .flatMap(({ lines }) => lines.map(({ text }) => text)).filter(text => text.endsWith('%'));
   assert.deepEqual(said('measured', 'partial', 'cached'), ['41%', 'Partial 22%', 'Cached 13%']);
   assert.deepEqual(said('partial'), ['41%', '22%', '13%']);
+});
+
+const platesOf = ([{ sign }]) => {
+  let root = sign;
+  while (root.parent) root = root.parent;
+  return root.getObjectByName('Lagoon callouts').material.uniforms.panels.value.filter(plate => plate.z);
+};
+const evenShares = { ...longShares, items: longShares.items.slice(0, 5).map(item => ({ ...item, value: 20, share: '20.0%' })) };
+for (const position of ['closed Duo on its side', 'iPhone']) {
+  test(`the plates of the volcano stay readable, whole and apart on the ${position}, however far the island is turned`, t => {
+    proportionalInk(t);
+    const glass = phonePositions[position];
+    for (const [chart, chosen] of [[shares, 0], [longShares, 1], [longestShares, 0], [evenShares, 2]]) {
+      const look = printed(t, chart, glass, chosen);
+      for (let turn = -180; turn < 180; turn += 15) {
+        const signs = look({ turn }), where = `${chart.items[chosen].label}, turned ${turn}`;
+        assertReadable(signs, { least: 9, size: glass[1], top: glass[1].top, bottom: glass[1].bottom, where });
+        const plates = platesOf(signs);
+        assert.equal(plates.length, 3, where);
+        plates.forEach((one, i) => plates.slice(i + 1).forEach(other => assert.ok(Math.abs(one.x - other.x) >= one.z + other.z || Math.abs(one.y - other.y) >= one.w + other.w, `${where}: a plate lies on another`)));
+      }
+    }
+  });
+}
+
+test('the half folded Duo fits the signs of the volcano on its two panes by size, so they keep their distance from the crater', t => {
+  proportionalInk(t);
+  const look = printed(t, shares, phonePositions['half folded Duo']), { x: distance } = signFrame(new THREE.Vector3(0, 0, 1), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector2());
+  const farthest = Math.max(...Array.from({ length: 24 }, (_, i) => platesOf(look({ turn: 15 * i })).map(({ x }) => Math.abs(x))).flat());
+  assert.ok(farthest > .99 * distance, `${farthest.toFixed(1)} of ${distance}`);
 });
 
 test('a sign leaves out what the title of its chart already says, and nothing else', () => {

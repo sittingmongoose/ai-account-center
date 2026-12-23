@@ -153,4 +153,4 @@ export function neededScale(kit, position, letters, upright) {
   return glass ? glass.least / (glass.points * letters) : 0;
 }
 
-export const legible = (kit, position, letters) => Math.max(1, neededScale(kit, position, letters));
+export const legible = (kit, position, letters, upright) => Math.max(1, neededScale(kit, position, letters, upright));
