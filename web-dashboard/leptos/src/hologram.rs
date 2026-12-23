@@ -25,7 +25,7 @@ impl Mode {
         ctx.toast(
             "error",
             "Hologram unavailable",
-            "The 3D view could not start. Check WebGL and your saved app copy.",
+            "The 3D view could not start. Check your connection and WebGL, then reload the page.",
             5500,
         );
     }

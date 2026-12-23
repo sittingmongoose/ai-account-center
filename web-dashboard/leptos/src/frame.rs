@@ -578,6 +578,9 @@ async fn hand_over(ctx: FrameCtx, served: &str) {
         let seen = CONTROLLER_CHANGES.with(|c| c.get());
         let message = js_sys::Object::new();
         let _ = js_sys::Reflect::set(&message, &"type".into(), &"activate-now".into());
+        if let Some(active) = registration.as_ref().and_then(|r| r.active()) {
+            let _ = active.post_message(&message);
+        }
         if waiting.post_message(&message).is_ok() {
             let mut waited = 0;
             while CONTROLLER_CHANGES.with(|c| c.get()) == seen

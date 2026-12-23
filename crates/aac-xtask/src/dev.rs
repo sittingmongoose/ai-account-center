@@ -62,11 +62,7 @@ impl PackagedUi {
     }
 
     fn route(&self, path: &str) -> Option<Response> {
-        let name = if FRAME_ROUTES.contains(&path) {
-            "app/index.html"
-        } else {
-            path.strip_prefix('/')?
-        };
+        let name = ui::packaged_file(path)?;
         let bytes = self.files.get(name)?.clone();
         Some(
             (

@@ -15,6 +15,7 @@ pub const START_URL_PATHNAME: &str = "/";
 pub const CACHEABLE_STATUS: u16 = 200;
 /// The cache name prefix for one build; every cache this worker reads or drops starts with it.
 pub const CACHE_NAME_PREFIX: &str = "aac-shell-";
+pub(crate) const SCENE_STORE: &str = "aac-shell-scenes";
 /// The message the frame's Reload posts to a waiting worker (frame.rs `hand_over`).
 pub const ACTIVATE_NOW: &str = "activate-now";
 /// The content type of the bare offline page.
@@ -60,6 +61,8 @@ pub enum Route {
     NetworkFirst,
     /// The content-addressed runtime under `/pkg/<buildId>/`: immutable, so the cache answers first.
     CacheFirst,
+    /// A scene file of the hologram: the store all releases share first, checked against the hash in its address.
+    Scene,
 }
 
 /// The request facts every routing decision reads.
@@ -171,11 +174,23 @@ fn is_versioned_pkg(pathname: &str) -> bool {
     })
 }
 
+/// Whether this pathname is a scene file of the hologram, which no install downloads.
+pub fn is_scene_file(pathname: &str) -> bool {
+    is_versioned_pkg(pathname) && (pathname.ends_with(".mjs") || pathname.ends_with(".mp3"))
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn scene_files(html: &str) -> impl Iterator<Item = &str> {
+    html.split(['"', '\'']).filter(|text| is_scene_file(text))
+}
+
 /// How the worker answers a request: anything cross-origin or not a GET passes through, as do the never-cached
 /// paths whatever the method; the versioned runtime is cache-first and the rest of the shell network-first.
 pub fn route(request: &RequestFacts<'_>) -> Route {
     if request.method != "GET" || !request.same_origin || is_never_cached(request.pathname) {
         Route::Passthrough
+    } else if is_scene_file(request.pathname) {
+        Route::Scene
     } else if is_versioned_pkg(request.pathname) {
         Route::CacheFirst
     } else {
@@ -353,7 +368,7 @@ pub(crate) fn precacheable(
     if !cacheable || redirected {
         return false;
     }
-    if address.ends_with(".mp3") && hologram_asset(address) {
+    if address.ends_with(".mp3") {
         return content_type.is_some_and(|s| s.trim().eq_ignore_ascii_case("audio/mpeg"));
     }
     if is_script_address(address) {
@@ -414,83 +429,6 @@ pub fn stylesheet_in(html: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-#[cfg(any(test, target_arch = "wasm32"))]
-const HOLOGRAM_MODULES: [&str; 5] = [
-    "hologram.mjs",
-    "detector.mjs",
-    "landscapes.mjs",
-    "scenery.mjs",
-    "acoustics.mjs",
-];
-
-#[cfg(any(test, target_arch = "wasm32"))]
-const AUDIO_KINDS: [&str; 8] = [
-    "skyline", "columns", "ribbon", "heat", "stack", "deck", "ring", "beams",
-];
-
-#[cfg(any(test, target_arch = "wasm32"))]
-fn recording_name(name: &str) -> bool {
-    if name == "touch.mp3" {
-        return true;
-    }
-    name.strip_prefix("score-")
-        .or_else(|| name.strip_prefix("field-"))
-        .and_then(|s| s.strip_suffix(".mp3"))
-        .is_some_and(|kind| AUDIO_KINDS.contains(&kind))
-}
-
-#[cfg(any(test, target_arch = "wasm32"))]
-fn package_asset(path: &str) -> bool {
-    path.starts_with("/pkg/")
-        && path
-            .split(['?', '#'])
-            .next()
-            .is_some_and(|p| p.ends_with(".mjs") || p.ends_with(".mp3"))
-}
-
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn hologram_asset(path: &str) -> bool {
-    is_versioned_pkg(path)
-        && (HOLOGRAM_MODULES.contains(&&path[18..]) || recording_name(&path[18..]))
-}
-
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn hologram_assets(html: &str) -> Option<Vec<&str>> {
-    let assets: Vec<_> = html
-        .split(['"', '\''])
-        .filter(|p| package_asset(p))
-        .collect();
-    let recorded = html.contains("aac-landscape-recordings");
-    let required = if html.contains("aacLoadLandscapes") {
-        &HOLOGRAM_MODULES[..]
-    } else if recorded {
-        return None;
-    } else if !assets.is_empty() || html.contains("aacLoadHologram") {
-        &HOLOGRAM_MODULES[..2]
-    } else {
-        return Some(assets);
-    };
-    let media = if recorded {
-        AUDIO_KINDS.len() * 2 + 1
-    } else {
-        0
-    };
-    if assets.len() != required.len() + media || !assets.iter().all(|p| hologram_asset(p)) {
-        return None;
-    }
-    let names: std::collections::BTreeSet<_> = assets.iter().map(|p| &p[18..]).collect();
-    (names.len() == assets.len() && required.iter().all(|name| names.contains(name)))
-        .then_some(assets)
-}
-
-#[cfg(any(test, target_arch = "wasm32"))]
-pub(crate) fn hologram_matches_copy(html: &str, precache: &[String]) -> bool {
-    hologram_assets(html).is_some_and(|assets| {
-        precache.iter().filter(|p| package_asset(p)).count() == assets.len()
-            && assets.iter().all(|p| precache.iter().any(|a| a == p))
-    })
-}
-
 /// Whether a downloaded page belongs to the copy this worker installs: it names the precache list's runtime and
 /// stylesheet. A worker whose list names neither refuses every page.
 pub fn page_matches_copy(
@@ -509,7 +447,7 @@ pub fn page_matches_copy(
 
 /// Whether a cache belongs to this app (only those are read, swept or dropped).
 pub fn is_shell_cache(name: &str) -> bool {
-    name.starts_with(CACHE_NAME_PREFIX)
+    name.starts_with(CACHE_NAME_PREFIX) && name != SCENE_STORE
 }
 
 /// The older builds' caches, in their order: every shell cache but this build's own.
@@ -1083,93 +1021,62 @@ mod tests {
     }
 
     #[test]
-    fn pages_and_saved_copies_require_both_matching_hologram_modules() {
-        let page = "new Set(['/pkg/aaaaaaaaaaaa/hologram.mjs','/pkg/bbbbbbbbbbbb/detector.mjs'])";
-        let paths = vec![
-            "/pkg/bbbbbbbbbbbb/detector.mjs".to_string(),
-            "/pkg/aaaaaaaaaaaa/hologram.mjs".to_string(),
-        ];
-        assert!(hologram_matches_copy(page, &paths));
-        assert!(!hologram_matches_copy(page, &paths[..1]));
-        assert!(!hologram_matches_copy(
-            &page.replace("bbbb", "cccc"),
-            &paths
-        ));
-        assert!(!hologram_matches_copy("legacy", &paths));
-        assert!(hologram_matches_copy("legacy", &[]));
-        assert!(hologram_assets(&page.replace("detector", "hologram")).is_none());
-        assert!(hologram_assets(&page.replace("bbbb", "xxxx")).is_none());
-    }
-
-    #[test]
-    fn offline_recordings_bind_the_exact_music_fields_and_gestures_to_their_own_page() {
-        let mut paths = HOLOGRAM_MODULES
-            .map(|name| format!("/pkg/aaaaaaaaaaaa/{name}"))
-            .to_vec();
-        for kind in AUDIO_KINDS {
-            for prefix in ["score", "field"] {
-                paths.push(format!("/pkg/bbbbbbbbbbbb/{prefix}-{kind}.mp3"));
-            }
-        }
-        paths.push("/pkg/cccccccccccc/touch.mp3".into());
-        let page = format!("aacLoadLandscapes aac-landscape-recordings {paths:?}");
-        assert!(hologram_matches_copy(&page, &paths));
-        assert!(hologram_assets(&page.replace("aac-landscape-recordings", "")).is_none());
-        assert!(hologram_assets(&page.replace("score-ring", "score-stack")).is_none());
-        assert!(hologram_assets(&page.replace("field-heat", "score-deck")).is_none());
-        assert!(hologram_assets(&page.replace("touch.mp3", "touch.mp3?try=1")).is_none());
-        assert!(hologram_assets(&page.replace("touch.mp3", "tap.mp3")).is_none());
-        assert!(!hologram_matches_copy(&page, &paths[..paths.len() - 1]));
-        assert!(!hologram_matches_copy(
-            &page.replace("cccc", "77dd"),
-            &paths
-        ));
-        assert!(!precacheable(&paths[5], true, false, Some("text/html")));
-        assert!(!precacheable(
-            &paths[5],
-            true,
-            false,
-            Some("text/javascript")
-        ));
-        assert!(precacheable(&paths[5], true, false, Some("audio/mpeg")));
-    }
-
-    #[test]
-    fn split_hologram_requires_one_immutable_path_per_module_in_page_and_cache() {
-        let paths = HOLOGRAM_MODULES.map(|name| format!("/pkg/aaaaaaaaaaaa/{name}"));
-        let page = format!("aacLoadHologram aacLoadLandscapes {paths:?}");
-        assert!(hologram_matches_copy(&page, &paths));
-        assert!(hologram_matches_copy(
-            &format!("aacLoadHologram {:?}", &paths[..2]),
-            &paths[..2]
-        ));
-        assert!(!hologram_matches_copy(
-            &format!("aacLoadLandscapes {:?}", &paths[..2]),
-            &paths[..2]
-        ));
-        assert!(!hologram_matches_copy(
-            &page.replace("aacLoadLandscapes", ""),
-            &paths
-        ));
-        for path in &paths {
-            assert!(!hologram_matches_copy(&page.replace(path, ""), &paths));
-            assert!(!hologram_matches_copy(
-                &page.replace(path, &path.replace("aaaaaaaaaaaa", "bbbbbbbbbbbb")),
-                &paths
-            ));
-            assert!(!hologram_asset(&format!("{path}?retry=2")));
-        }
-        for extra in [
-            paths[0].as_str(),
-            "/pkg/aaaaaaaaaaaa/other.mjs",
-            "/pkg/latest/scenery.mjs",
+    fn a_page_names_its_own_scene_files_whatever_they_are_called() {
+        let page = r#"<link href="/pkg/0123456789ab/aac_web.js"><meta content='["/pkg/bbbbbbbbbbbb/score-heat.mp3"]'>
+            new Set(['/pkg/aaaaaaaaaaaa/hologram.mjs', '/pkg/cccccccccccc/later.mjs', '/bridge.mjs'])"#;
+        assert_eq!(
+            scene_files(page).collect::<Vec<_>>(),
+            [
+                "/pkg/bbbbbbbbbbbb/score-heat.mp3",
+                "/pkg/aaaaaaaaaaaa/hologram.mjs",
+                "/pkg/cccccccccccc/later.mjs",
+            ]
+        );
+        assert_eq!(scene_files("legacy '/time-format.mjs'").count(), 0);
+        for scene in [
+            "/pkg/aaaaaaaaaaaa/hologram.mjs",
+            "/pkg/bbbbbbbbbbbb/touch.mp3",
         ] {
-            let mut duplicate = paths.to_vec();
-            duplicate.push(extra.into());
-            assert!(!hologram_matches_copy(&page, &duplicate));
-            assert!(hologram_assets(&format!("{page} '{extra}'")).is_none());
+            assert_eq!(route(&same(scene)), Route::Scene, "{scene}");
         }
-        assert!(hologram_assets(&page.replace("scenery.mjs", "acoustics.mjs")).is_none());
+        for other in [
+            "/pkg/0123456789ab/aac_web.js",
+            "/pkg/0123456789ab/aac_web_bg.wasm",
+            "/pkg/latest/hologram.mjs",
+            "/pkg/AAAAAAAAAAAA/hologram.mjs",
+            "/frame-analytics.mjs",
+            "/touch.mp3",
+        ] {
+            assert_ne!(route(&same(other)), Route::Scene, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_recording_stands_for_itself_only_as_audio() {
+        let song = "/pkg/bbbbbbbbbbbb/score-heat.mp3";
+        for mime in [None, Some("text/html"), Some("text/javascript")] {
+            assert!(!precacheable(song, true, false, mime), "{mime:?}");
+        }
+        assert!(precacheable(song, true, false, Some("audio/mpeg")));
+    }
+
+    #[test]
+    fn the_scene_store_belongs_to_no_release() {
+        let names = [
+            "aac-shell-000000000001",
+            SCENE_STORE,
+            "aac-shell-00000000000a",
+        ]
+        .map(String::from);
+        assert!(!is_shell_cache(SCENE_STORE));
+        assert_eq!(
+            older_shell_caches(&names, "aac-shell-00000000000a"),
+            ["aac-shell-000000000001"]
+        );
+        assert_eq!(
+            prior_shell_caches(&names, "aac-shell-00000000000a").collect::<Vec<_>>(),
+            ["aac-shell-000000000001"]
+        );
     }
 
     #[test]

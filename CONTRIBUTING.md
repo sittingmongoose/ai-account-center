@@ -18,6 +18,11 @@ The final build preserves internal tail calls and normalizes import/indirect
 boundaries for the iOS WebKit pointer-authentication bug;
 see [browser requirements](web-dashboard/README.md#build).
 
+The page tests, and with them `bun run ui:validate`, also start `ffmpeg`, `glslangValidator`, `spirv-cross`,
+`spirv-opt`, `spirv-dis` and `spirv-val`. On Ubuntu 26.04 install them with
+`sudo apt install ffmpeg glslang-tools spirv-cross spirv-tools`; on macOS and Windows the Vulkan SDK contains the
+five shader programs. The shader tests' operation limits were measured with glslang 16.2.0 and SPIRV-Tools 2026.1.
+
 ```bash
 git clone https://github.com/sittingmongoose/ai-account-center.git
 cd ai-account-center

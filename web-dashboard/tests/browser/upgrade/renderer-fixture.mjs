@@ -31,8 +31,8 @@ export function stampPriorRenderer(dir) {
   const html = read('app/index.html');
   const pageId = /data-aac-page="([a-f0-9]{12})"/.exec(html)?.[1];
   const page = html.replace(`data-aac-page="${pageId}"`, 'data-aac-page="{{PAGE_ID}}"');
-  if (stamp(page) !== pageId || !page.includes(original) || !precache.includes(original)) {
-    throw new Error('Expected a content-stamped page and precached Hologram renderer');
+  if (stamp(page) !== pageId || !page.includes(original) || precache.includes(original)) {
+    throw new Error('Expected a content-stamped page that alone names the Hologram renderer');
   }
   const recordings = /<meta name="aac-landscape-recordings"[^>]+>/.exec(page)?.[0];
   if (!recordings?.includes('/score-skyline.mp3')) throw new Error('Missing scene recordings');
@@ -46,12 +46,9 @@ export function stampPriorRenderer(dir) {
   writeFileSync(join(dir, 'app/index.html'), changed.replace('{{PAGE_ID}}', stamp(changed)));
   manifest.shell.sha256 = shellDigest(dir, manifest, template);
   manifest.shellBuildId = manifest.shell.sha256.slice(0, 12);
-  const paths = JSON.parse(precache.replace(original, prior));
-  const packages = paths.filter(path => path.startsWith('/pkg/')).sort();
-  const sorted = paths.map(path => path.startsWith('/pkg/') ? packages.shift() : path);
   writeFileSync(join(dir, 'sw.js'), template
     .replace('__AAC_BUILD_ID__', manifest.shellBuildId)
-    .replace('[/*__AAC_PRECACHE__*/]', JSON.stringify(sorted)));
+    .replace('[/*__AAC_PRECACHE__*/]', precache));
   for (const file of manifest.files) {
     if (![prior, 'app/index.html', 'sw.js'].includes(file.path)) continue;
     const bytes = readFileSync(join(dir, file.path));

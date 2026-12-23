@@ -26,7 +26,8 @@ builder checks both locks and the wasm-pack version before it replaces the packa
 (WebKit bug 325447 crashed iOS 27 on tail calls). The builder stages `public/` into `dist/ui/`, the runtime into
 `pkg/<buildId>/` (named after the wasm's hash, cached forever), `app/index.html` (the frame page, naming that
 runtime and its stylesheet by content), `app/app.css` and the mono font, stamps the service worker with the shell
-build id and the whole app it must download before replacing an installed copy (`aac-xtask build ui`), writes `.br` and `.gz` copies and records it all in `ui-build-manifest.json`. A machine that sets
+build id and the whole app, without the [hologram's files](#hologram-files), that it must download before replacing
+an installed copy (`aac-xtask build ui`), writes `.br` and `.gz` copies and records it all in `ui-build-manifest.json`. A machine that sets
 `AAC_NO_LOCAL_RUST_BUILD=1` (the shared VM) refuses to build; build on a build host. Use the existing AI Account
 Center server and session-cookie authentication. Do not serve the page as file:// or configure a cross-origin API
 URL.
@@ -37,7 +38,9 @@ all entry pages name the precached runtime and stylesheet; only a complete repla
 the person presses "New version · Reload" (the frame asks the waiting worker to take over, then reloads once). A failed
 update leaves the old copy usable. The entry page also recovers a retained runtime if a previously installed worker
 saved newer HTML before its wasm arrived. Recovery loads that retained generation's controllers, module imports,
-stylesheet and font dependencies directly from its cache, so an older runtime receives matching view data. Supported `/app/<tab>/` bookmarks use their canonical cached address
+stylesheet and font dependencies directly from its cache, so an older runtime receives matching view data. That
+runtime's hologram files come from the server, or from the saved copy that matches their hash.
+Supported `/app/<tab>/` bookmarks use their canonical cached address
 offline; unknown `/app/*` paths and assets do not get that fallback.
 
 ## Data and controls
@@ -137,16 +140,27 @@ offline; unknown `/app/*` paths and assets do not get that fallback.
 
 ## Performance
 
-The frame downloads about 1.3 MB on a cold start (1 MB of it the brotli wasm) and draws Home in about half a second on
+The frame downloads about 1.5 MB on a cold start (1.3 MB of it the brotli wasm) and draws Home in about half a second on
 the kit's test server; the retired Slint app downloaded about 3.9 MB and drew after about 1.5 s (Leptos finish
 measurements, `share/ai-account-center/2026-11-14-leptos-finish/`). Each tab reads only its own data, its module loads
 on first use, and nothing loops while idle.
 
+## Hologram files
+
+The view's five modules and 17 recordings are no part of the dashboard's installation or its updates. The first
+opening downloads the four modules the scenes need, about 5.3 MB. After the first picture, `aacKeepScenes` in
+`leptos/index.html` fetches the detector and the recordings one after another, about 27.6 MB. It stops for the
+browser's data saver, for a waiting update and at the storage limit.
+
+The service worker checks each file against the hash in its address and keeps it in `aac-shell-scenes`, so the view
+also works offline. A file with an unchanged address stays there across updates. When a new version takes over, it
+removes what neither its own page nor a tab still open on an older version needs. An update that lacks room empties
+this store, and a scene that cannot be stored plays from the server.
+
 ## Landscape audio
 
 Landscapes starts muted. The player can enable music, environmental sounds and interactions separately.
-The service worker saves all 17 recordings for offline use, about 24.6 MiB in addition to the dashboard
-and artwork. Playback opens the audio context on demand and decodes only the enabled channels for the
+Playback opens the audio context on demand and decodes only the enabled channels for the
 current scene. The speaker button closes the mixer and restores the previous channel choices on the next tap.
 
 The build uses the checked-in recordings. To change them, run these commands from the project root with
@@ -167,8 +181,10 @@ describes the timing and listening checks.
 
 ## Validation
 
-Put `ffmpeg` on the test machine's PATH. The audio tests decode the packaged recordings to check
-their timing, channel balance, cue boundaries and loop joins.
+Put `ffmpeg`, `glslangValidator`, `spirv-cross`, `spirv-opt`, `spirv-dis` and `spirv-val` on the test machine's PATH
+([how to install them](../CONTRIBUTING.md#source-setup)). The audio tests decode the packaged recordings to check
+their timing, channel balance, cue boundaries and loop joins. The shader tests compile the scenes' shaders, validate
+them and count their operations.
 
 ```sh
 node --test web-dashboard/tests/*.test.mjs

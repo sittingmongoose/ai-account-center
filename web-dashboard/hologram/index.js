@@ -330,7 +330,7 @@ export function open(page, action) {
     ui.depthTools.hidden = !on;
   }
 
-  let awaitingAlignment = false;
+  let awaitingAlignment = false, shown = false;
   function draw(now) {
     animation = null;
     if (!active() || !stage) return;
@@ -392,6 +392,10 @@ export function open(page, action) {
       awaitingAlignment = false;
       output.resume(stage.supportsExtended);
       if (ui.notice.textContent === misaligned) say('');
+    }
+    if (!shown) {
+      shown = true;
+      window.aacKeepScenes?.(true);
     }
     if (!metal) sound.frame(stage.soundTime ?? clock, live || (!noMotion() && ui.fx.value === 'intro' && elapsed < duration), inspecting, soundAngle, stage.soundPan, stage.soundLevels, stage.soundKind);
     const moving = elapsed < duration;

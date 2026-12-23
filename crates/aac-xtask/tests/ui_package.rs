@@ -428,7 +428,7 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
         let worker = fs::read_to_string(output.join("sw.js")).expect("worker");
         let page = fs::read_to_string(output.join("app/index.html")).expect("page");
         for path in &addresses {
-            assert!(worker.contains(path));
+            assert!(!worker.contains(path));
             assert!(page.contains(path));
             assert!(!page.contains(&format!("href=\"{path}\"")));
             assert!(output.join(&path[1..]).is_file());
@@ -443,7 +443,7 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
                 .expect("module");
             let hash = build::sha(&fs::read(output.join(file)).expect("bundled module"));
             assert_eq!(file, format!("pkg/{}/{name}.mjs", &hash[..12]));
-            assert!(worker.contains(file));
+            assert!(!worker.contains(file));
             assert!(page.contains(file));
             assert!(!page.contains(&format!("href=\"/{file}\"")));
             file.to_string()
@@ -480,6 +480,20 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
     assert_ne!(original.0["shellBuildId"], updated.0["shellBuildId"]);
     assert_eq!(original.1[0], updated.1[0]);
     assert_ne!(original.1[1], updated.1[1]);
+    let size = |name: &str| {
+        bundle::verify(&output).expect("verify")[name]
+            .as_u64()
+            .expect("size")
+    };
+    let (total, install) = (size("totalSize"), size("installSize"));
+    let text: String = (0..1024_u32)
+        .map(|n| build::sha(&n.to_le_bytes()))
+        .collect();
+    let scene = format!("export const render = () => '{text}';");
+    write(&source, "index.js", scene);
+    let updated = build();
+    assert!(size("totalSize") > total + 30_000);
+    assert!(size("installSize") < install + 1_000);
     write(&source, shard, [1]);
     assert!(ui::package_ui(root).is_err());
     bundle::verify(&output).expect("failed bundle keeps previous copy");
@@ -565,6 +579,7 @@ fn release_verifier_rejects_damaged_packaged_files() {
         .as_str()
         .expect("variant");
     let retired_wasm = format!("pkg/{id}/ccs_account_dashboard_bg.wasm");
+    let versioned_module = format!("pkg/{id}/extra.mjs");
 
     for (path, replacement, message) in [
         (variant, Some("corrupt variant"), "precompressed"),
@@ -589,6 +604,11 @@ fn release_verifier_rejects_damaged_packaged_files() {
         (&retired_wasm, Some("retired wasm"), "retired Slint app"),
         ("sw.js", Some(WORKER), "stamped shell build id"),
         ("extra.mjs", Some("export {};"), "download the whole app"),
+        (
+            &versioned_module,
+            Some("export {};"),
+            "neither installed nor one of the hologram's",
+        ),
         (
             "bridge.js",
             Some("export default 0;"),

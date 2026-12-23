@@ -1,5 +1,6 @@
 //! Deterministic Leptos packaging and source validation.
 use crate::build::{Result, execute, mode, read_json, sha, write_json};
+use aac_sw::policy::is_scene_file;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -331,6 +332,15 @@ pub(crate) const FRAME_ROUTES: &[&str] = &[
     "/app/scoreboard",
 ];
 
+pub(crate) fn packaged_file(address: &str) -> Option<&str> {
+    let path = address.split_once('?').map_or(address, |(path, _)| path);
+    if FRAME_ROUTES.contains(&path) {
+        Some("app/index.html")
+    } else {
+        path.strip_prefix('/')
+    }
+}
+
 /// Canonical pages and sorted requestable assets for the service worker.
 pub fn precache_list(files: &[String], css: &[u8]) -> Vec<String> {
     let mut out: Vec<_> = FRAME_ROUTES
@@ -345,6 +355,7 @@ pub fn precache_list(files: &[String], css: &[u8]) -> Vec<String> {
                 && ![".d.ts", ".txt", ".md", ".br", ".gz"]
                     .iter()
                     .any(|ext| p.ends_with(ext))
+                && !is_scene_file(&format!("/{p}"))
         })
         .cloned()
         .collect();
@@ -1163,7 +1174,7 @@ mod tests {
     }
 
     #[test]
-    fn soundtrack_package_binds_all_seventeen_independent_recordings_to_the_shell() -> Result<()> {
+    fn soundtrack_package_names_seventeen_recordings_and_installs_none() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
         let dest = root.join("web-dashboard/hologram/recordings");
@@ -1179,7 +1190,7 @@ mod tests {
             let cache = precache_list(&files.keys().cloned().collect::<Vec<_>>(), b"");
             assert_eq!(files.len(), 17);
             assert_eq!(list.len(), files.len());
-            assert!(list.iter().all(|p| cache.contains(p)));
+            assert_eq!(cache, FRAME_ROUTES);
             Ok(list)
         };
         let a = pack()?;
