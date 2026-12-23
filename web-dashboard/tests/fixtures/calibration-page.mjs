@@ -9,9 +9,9 @@ export function put(t, name, value) {
   t.after(() => before ? Object.defineProperty(globalThis, name, before) : delete globalThis[name]);
 }
 
-export function measures(t, { size = upright, app = true, hinge, crease = 0.5, heightFraction = 1, turn = ++turns } = {}) {
+export function measures(t, { size = upright, app = true, hinge, crease = 0.5, heightFraction = 1, lying = 'portrait-primary' } = {}) {
   const native = angleDegrees => ({ metal: 1, heightFraction, crease, aspect: size.width / size.height, angleDegrees });
-  put(t, 'screen', { orientation: { angle: turn } });
+  put(t, 'screen', { orientation: { angle: ++turns, type: lying } });
   put(t, 'window', Object.assign(new EventTarget(), { innerWidth: size.width, innerHeight: size.height }));
   if (app) put(t, 'webkit', { messageHandlers: { aacHologram: { postMessage() {} } } });
   if (app) window.aacNativeHinge = native(hinge);

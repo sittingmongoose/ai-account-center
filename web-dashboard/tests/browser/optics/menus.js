@@ -39,11 +39,11 @@ export function bend(angleDegrees) {
   window.dispatchEvent(new CustomEvent('aac-native-hinge', { detail: window.aacNativeHinge }));
 }
 
-export async function openScene({ page = 'home', crowds = 1, safe = [0, 0, 0, 0], fold = null, app = true, rail = false, turn = 0 }) {
+export async function openScene({ page = 'home', crowds = 1, safe = [0, 0, 0, 0], fold = null, app = true, rail = false, lying = 'portrait-primary' }) {
   const root = document.documentElement;
   const sent = [], heard = [], idle = () => {};
   ['top', 'right', 'bottom', 'left'].forEach((side, i) => root.style.setProperty('--safe-' + side, safe[i] + 'px'));
-  Object.defineProperty(screen.orientation, 'angle', { get: () => turn, configurable: true });
+  Object.defineProperty(screen.orientation, 'type', { get: () => lying, configurable: true });
   if (rail) {
     root.dataset.chrome = 'rail';
     root.style.setProperty('--rail-w', safe[1] + 'px');
