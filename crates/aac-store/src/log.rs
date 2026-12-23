@@ -89,20 +89,8 @@ impl SegmentEntry {
         }
     }
 
-    fn judge(&mut self, content: &Content) {
-        let (state, loss) = match content {
-            Content::AsSealed(_) => ("sealed", None),
-            Content::Damaged(_) | Content::Undecodable(_) => ("degraded", Some(HASH_MISMATCH.to_string())),
-            Content::Gone => ("missing", self.loss.take()),
-            Content::NotNow(_) if self.state == "missing" => ("sealed", None),
-            Content::NotNow(_) => return,
-        };
-        self.state = state.into();
-        self.loss = loss;
-    }
-
-    fn can_become_whole(&self) -> bool {
-        self.state == "missing" || self.loss.as_deref() == Some(HASH_MISMATCH)
+    fn is_named_by(&self, finding: &Finding) -> bool {
+        finding.range() == (Some(self.start_seq), Some(self.end_seq))
     }
 
     pub fn file_name(&self) -> String {
@@ -116,6 +104,7 @@ impl SegmentEntry {
 
 pub struct Retirement {
     pub gone: Vec<SegmentEntry>,
+    pub losses: Vec<Finding>,
     digest: Option<String>,
     pub waits_for: Option<String>,
 }
@@ -194,6 +183,7 @@ pub struct Log {
     active: Option<Active>,
     next_seq: u64,
     failed: bool,
+    next_start_checks: bool,
 }
 
 pub struct Scanned {
@@ -238,9 +228,9 @@ pub const SEGMENT_NOT_READ: &str = "segment_not_read";
 pub const SEGMENT_MISSING: &str = "segment_missing";
 pub const SEGMENT_DEGRADED: &str = "segment_degraded";
 pub const SEGMENT_UNREADABLE: &str = "segment_unreadable";
+const FILE_FINDINGS: [&str; 4] = [SEGMENT_NOT_READ, SEGMENT_MISSING, SEGMENT_DEGRADED, SEGMENT_UNREADABLE];
 const HASH_MISMATCH: &str = "hash mismatch";
 const SEALED_INCOMPLETE: &str = "sealed frames are damaged or incomplete";
-const ACK_LENGTH_LOSS: &str = "acknowledged length";
 
 pub fn scan(buf: &[u8]) -> Scan {
     let mut frames = Vec::new();
@@ -521,6 +511,7 @@ impl Log {
             active: None,
             next_seq: 1,
             failed: false,
+            next_start_checks: false,
         };
         log.reconcile(&mut findings)?;
         let seen = log.last_seq().map(|s| s + 1).unwrap_or(1);
@@ -561,16 +552,18 @@ impl Log {
                     entry.zst_bytes = fs::metadata(self.dir.join(&zst))?.len();
                 }
             }
+            entry.loss.take_if(|loss| *loss == HASH_MISMATCH);
+            let is_damaged = || matches!(entry.content(&self.dir), Content::Damaged(_) | Content::Undecodable(_));
+            let is_degraded = entry.loss.is_some() || (entry.state == "degraded" && is_damaged());
+            entry.state = if is_degraded { "degraded" } else { "sealed" }.into();
             if !exists(&entry.file_name()) {
-                entry.judge(&Content::Gone);
+                entry.state = "missing".into();
                 findings.push(Finding::new(
                     &self.name,
                     SEGMENT_MISSING,
                     entry.file_name(),
                     Some((entry.start_seq, entry.end_seq)),
                 ));
-            } else if entry.can_become_whole() {
-                entry.judge(&entry.content(&self.dir));
             }
         }
         self.manifest.segments = segments;
@@ -888,12 +881,16 @@ impl Log {
         let endpoints_hold = scanned.stop.is_none()
             && scanned.frames.first().map(|f| f.seq) == Some(active.start_seq)
             && scanned.frames.last().map(|f| f.seq) == Some(last);
-        let loss = (!length_matches && endpoints_hold).then(|| {
-            format!(
-                "{ACK_LENGTH_LOSS} {acknowledged} does not match the active file ({file_len} bytes); a record in {}..={last} was lost",
+        let loss = if !endpoints_hold {
+            Some(SEALED_INCOMPLETE.to_string())
+        } else if !length_matches {
+            Some(format!(
+                "acknowledged length {acknowledged} does not match the active file ({file_len} bytes); a record in {}..={last} was lost",
                 active.start_seq
-            )
-        });
+            ))
+        } else {
+            None
+        };
         fs::rename(
             self.dir.join(active_name(active.start_seq)),
             self.dir.join(sealed_name(active.start_seq, last)),
@@ -916,20 +913,13 @@ impl Log {
         self.write_manifest()
     }
 
-    pub fn length_loss_findings(&self) -> Vec<Finding> {
-        self.manifest
-            .segments
-            .iter()
-            .filter(|s| s.state == "degraded" && s.loss.as_deref().is_some_and(|l| l.starts_with(ACK_LENGTH_LOSS)))
-            .map(|s| {
-                Finding::new(
-                    &self.name,
-                    SEGMENT_DEGRADED,
-                    s.loss.clone().unwrap_or_default(),
-                    Some((s.start_seq, s.end_seq)),
-                )
-            })
-            .collect()
+    pub fn proven_losses(&self) -> Vec<Finding> {
+        let proven = |s: &SegmentEntry| {
+            let range = Some((s.start_seq, s.end_seq));
+            let loss = s.loss.clone()?;
+            Some(Finding::new(&self.name, SEGMENT_DEGRADED, loss, range))
+        };
+        self.manifest.segments.iter().filter_map(proven).collect()
     }
 
     pub fn compress_candidates(&self) -> Vec<(u64, PathBuf, String)> {
@@ -992,17 +982,23 @@ impl Log {
 
     pub fn retirement(&self, through_start: u64, ask: Ask<'_>) -> Result<Retirement> {
         let mut gone = Vec::new();
+        let mut losses = Vec::new();
         let mut waits_for = None;
         let mut digest = self.base_digest();
         for entry in self.manifest.segments.iter().filter(|s| s.start_seq <= through_start) {
             ask()?;
-            let (bytes, frames, _) = match self.segment_frames(entry) {
+            let (bytes, frames, loss) = match self.segment_frames(entry) {
                 Err(e) if e.code == UNREADABLE => {
                     waits_for = Some(e.message);
                     break;
                 }
-                frames => frames?,
+                Ok((_, _, None)) if entry.state != "sealed" => {
+                    waits_for = Some(format!("{} is back and is used from the next start", entry.file_name()));
+                    break;
+                }
+                read => read?,
             };
+            losses.extend(loss);
             for f in frames {
                 let event = Event::decode(
                     &frame::decode(&bytes[f.offset..], GENERATION, None)
@@ -1014,6 +1010,7 @@ impl Log {
         }
         Ok(Retirement {
             gone,
+            losses,
             digest,
             waits_for,
         })
@@ -1042,21 +1039,11 @@ impl Log {
 
     pub fn verify_sealed(&mut self, ask: Ask<'_>) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
-        let mut segments = self.manifest.segments.clone();
-        for entry in &mut segments {
-            if entry.state != "sealed" && !entry.can_become_whole() {
-                continue;
-            }
+        for entry in &self.manifest.segments {
             ask()?;
-            let content = entry.content(&self.dir);
-            entry.judge(&content);
-            let (kind, detail) = match content {
-                Content::AsSealed(bytes) if sealed_frames(entry, &bytes).is_some() => continue,
-                Content::AsSealed(_) => {
-                    entry.state = "degraded".into();
-                    entry.loss = Some(SEALED_INCOMPLETE.into());
-                    (SEGMENT_DEGRADED, SEALED_INCOMPLETE.into())
-                }
+            let (kind, detail) = match entry.content(&self.dir) {
+                Content::AsSealed(bytes) if entry.loss.is_some() || sealed_frames(entry, &bytes).is_some() => continue,
+                Content::AsSealed(_) => (SEGMENT_DEGRADED, SEALED_INCOMPLETE.into()),
                 Content::Damaged(_) | Content::Undecodable(_) => (SEGMENT_DEGRADED, HASH_MISMATCH.into()),
                 Content::Gone => (SEGMENT_MISSING, entry.file_name()),
                 Content::NotNow(cause) => (SEGMENT_NOT_READ, cause.message),
@@ -1068,15 +1055,31 @@ impl Log {
                 Some((entry.start_seq, entry.end_seq)),
             ));
         }
-        if segments != self.manifest.segments {
-            self.manifest.segments = segments;
-            self.write_manifest()?;
-        }
+        self.note_files(&findings)?;
         Ok(findings)
     }
 
+    pub fn note_files(&mut self, seen: &[Finding]) -> Result<()> {
+        let of_a_file = |f: &&Finding| f.log == self.name && FILE_FINDINGS.contains(&f.kind.as_str());
+        let mut marked = false;
+        for finding in seen.iter().filter(of_a_file) {
+            self.next_start_checks = true;
+            if [SEGMENT_DEGRADED, SEGMENT_UNREADABLE].contains(&finding.kind.as_str()) {
+                for entry in self.manifest.segments.iter_mut().filter(|s| s.is_named_by(finding)) {
+                    marked |= entry.state != "degraded";
+                    entry.state = "degraded".into();
+                }
+            }
+        }
+        if marked {
+            self.write_manifest()?;
+        }
+        Ok(())
+    }
+
     pub fn verified_fingerprint(&self) -> Option<String> {
-        if self.active.is_some()
+        if self.next_start_checks
+            || self.active.is_some()
             || self.manifest.active.is_some()
             || self.base_digest().is_none()
             || self
@@ -1149,26 +1152,15 @@ impl Log {
         Ok(())
     }
 
-    pub fn is_whole(&self, range: (Option<u64>, Option<u64>)) -> bool {
-        self.manifest
-            .segments
-            .iter()
-            .any(|s| (Some(s.start_seq), Some(s.end_seq)) == range && s.state == "sealed")
+    pub fn is_whole(&self, loss: &Finding) -> bool {
+        let segments = &self.manifest.segments;
+        segments.iter().any(|s| s.is_named_by(loss) && s.state == "sealed")
     }
 
-    pub fn holds(&self, sequence: u64) -> Result<bool> {
-        for entry in &self.manifest.segments {
-            if (entry.start_seq..=entry.end_seq).contains(&sequence) {
-                return Ok(self.segment_frames(entry)?.1.iter().any(|f| f.seq == sequence));
-            }
-        }
-        let Some(active) = &self.active else {
-            return Ok(false);
-        };
-        Ok(scan(&self.active_bytes(active)?)
-            .frames
-            .iter()
-            .any(|f| f.seq == sequence))
+    pub fn holds(&self, sequence: u64) -> bool {
+        let written = |a: &Active| a.start_seq <= sequence && a.last_seq >= Some(sequence);
+        let sealed = |s: &SegmentEntry| s.state == "sealed" && (s.start_seq..=s.end_seq).contains(&sequence);
+        self.active.as_ref().is_some_and(written) || self.manifest.segments.iter().any(sealed)
     }
 
     fn active_bytes(&self, active: &Active) -> Result<Vec<u8>> {
@@ -1186,9 +1178,6 @@ impl Log {
             let finding = Finding::new(&self.name, kind, detail, range);
             Ok((Vec::new(), Vec::new(), Some(finding)))
         };
-        if entry.state == "missing" {
-            return lost(SEGMENT_MISSING, "skipped".into());
-        }
         let (bytes, as_sealed) = match entry.content(&self.dir) {
             Content::AsSealed(bytes) => (bytes, true),
             Content::Damaged(bytes) => (bytes, false),
@@ -1196,34 +1185,17 @@ impl Log {
             Content::Gone => return lost(SEGMENT_MISSING, "skipped".into()),
             Content::NotNow(e) => return Err(e),
         };
-        if entry.state == "degraded"
-            && entry
-                .loss
-                .as_deref()
-                .is_some_and(|loss| loss.starts_with(ACK_LENGTH_LOSS))
-        {
-            let frames = salvage(&bytes).0;
-            let detail = entry.loss.clone().unwrap_or_default();
-            return Ok((
-                bytes,
-                frames,
-                Some(Finding::new(&self.name, SEGMENT_DEGRADED, detail, range)),
-            ));
-        }
-        if entry.state == "sealed" && as_sealed {
-            return Ok(match sealed_frames(entry, &bytes) {
-                Some(frames) => (bytes, frames, None),
-                None => {
-                    let frames = salvage(&bytes).0;
-                    let finding = Finding::new(&self.name, SEGMENT_DEGRADED, SEALED_INCOMPLETE, range);
-                    (bytes, frames, Some(finding))
-                }
-            });
-        }
-        let finding = (entry.state == "sealed")
-            .then(|| Finding::new(&self.name, SEGMENT_DEGRADED, "hash mismatch on read", range));
+        let loss = match entry.loss.as_deref() {
+            Some(loss) => loss,
+            None if !as_sealed => "hash mismatch on read",
+            None => match sealed_frames(entry, &bytes) {
+                Some(frames) => return Ok((bytes, frames, None)),
+                None => SEALED_INCOMPLETE,
+            },
+        };
         let frames = salvage(&bytes).0;
-        Ok((bytes, frames, finding))
+        let finding = Finding::new(&self.name, SEGMENT_DEGRADED, loss, range);
+        Ok((bytes, frames, Some(finding)))
     }
 
     fn each_frame(
@@ -1315,7 +1287,8 @@ impl Log {
             "retiredBelow": self.manifest.retired_below,
             "oldestMs": self.manifest.segments.first().map(|s| s.start_ms).or(self.active.as_ref().map(|a| a.start_ms)),
             "degraded": self.manifest.segments.iter().filter(|s| s.state != "sealed").map(|s| serde_json::json!({
-                "startSeq": s.start_seq, "endSeq": s.end_seq, "state": s.state, "loss": s.loss,
+                "startSeq": s.start_seq, "endSeq": s.end_seq, "state": s.state,
+                "loss": s.loss.as_deref().or((s.state == "degraded").then_some(HASH_MISMATCH)),
             })).collect::<Vec<_>>(),
             "writerClosed": self.failed,
         })
@@ -1326,7 +1299,6 @@ impl Log {
             .manifest
             .segments
             .iter()
-            .filter(|s| s.state != "missing")
             .map(|s| {
                 let name = if s.compressed {
                     zst_name(s.start_seq, s.end_seq)

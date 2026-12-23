@@ -232,7 +232,7 @@ pub struct Engine {
     pub instance_id: String,
     pub opened_ms: u64,
     pub integrity: Mutex<Json>,
-    undecided: std::sync::atomic::AtomicBool,
+    files_not_there: Mutex<Vec<Finding>>,
     incarnation: u64,
     pub(crate) runs_history: Mutex<crate::runs::HistoryCache>,
     pub(crate) write_seq: std::sync::atomic::AtomicU64,
@@ -518,7 +518,7 @@ impl Engine {
             instance_id,
             opened_ms: now_ms(),
             integrity: Mutex::new(integrity),
-            undecided: std::sync::atomic::AtomicBool::new(false),
+            files_not_there: Mutex::new(Vec::new()),
             incarnation: NEXT_INCARNATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             runs_history: Mutex::new(crate::runs::HistoryCache::default()),
             write_seq: std::sync::atomic::AtomicU64::new(1),
@@ -535,20 +535,21 @@ impl Engine {
         {
             *engine.measured_stats.lock().unwrap_or_else(|p| p.into_inner()) = Some(record);
         }
-        let (replay_findings, whole) = engine.replay(&findings, verified.as_ref())?;
+        let (replay_findings, read) = engine.replay(&findings, verified.as_ref())?;
         let initial_file_rev = crate::runs::read_file_rev(&engine)?;
         engine.note_runs_file_rev(initial_file_rev);
         merge_findings(&mut findings, replay_findings);
-        let kept = engine.with_db(kept_findings)?;
-        let ledgered: Vec<String> = kept.iter().filter(|(_, l)| *l).map(|(f, _)| finding_key(f)).collect();
-        let kept: Vec<Finding> = kept.into_iter().map(|(f, _)| f).collect();
-        let settled = engine.settled(&whole, &kept)?;
-        merge_findings(&mut findings, kept.into_iter().filter(|f| !settled.contains(f)));
-        let loss: Vec<_> = findings
-            .iter()
-            .filter(|f| is_loss(&f.kind) && !ledgered.contains(&finding_key(f)))
-            .cloned()
-            .collect();
+        let kept: Vec<Finding> = engine.with_db(kept_findings)?.into_iter().map(|(f, _)| f).collect();
+        let ended: Vec<Finding> = {
+            let logs = engine.lock_logs()?;
+            let ended_in = |id: &LogId| ended_losses(logs.peek(*id), &findings, &kept);
+            read.iter().flat_map(ended_in).collect()
+        };
+        merge_findings(&mut findings, kept.into_iter().filter(|f| !ended.contains(f)));
+        let losses: Vec<Finding> = findings.iter().filter(|f| is_loss(&f.kind)).cloned().collect();
+        let (not_there, findings): (Vec<Finding>, Vec<Finding>) =
+            findings.into_iter().partition(|f| f.kind == SEGMENT_NOT_READ);
+        *engine.files_not_there.lock().unwrap() = not_there;
         *engine.findings.lock().unwrap() = findings;
         let mut opened = Event::new(
             "store.opened",
@@ -560,66 +561,33 @@ impl Engine {
         );
         opened.idempotency_key = None;
         engine.commit(LogId::Ledger, |batch| batch.push(opened).map(|_| ()))?;
-        for group in loss.chunks(PROJECTOR_BATCH - 1) {
-            engine.commit(LogId::Ledger, |batch| {
+        engine.disclose(losses)?;
+        if !ended.is_empty() {
+            let payload = crate::msgpack::from_json(&json!({ "findings": serde_json::to_value(&ended)? }))?;
+            let cleared = Event::new("store.integrity_cleared", now_ms(), payload);
+            engine.commit(LogId::Ledger, |batch| batch.push(cleared))?;
+        }
+        Ok(engine)
+    }
+
+    pub(crate) fn disclose(&self, losses: Vec<Finding>) -> Result<()> {
+        let in_ledger: Vec<String> = self
+            .with_db(kept_findings)?
+            .into_iter()
+            .filter(|(_, ledgered)| *ledgered)
+            .map(|(f, _)| finding_key(&f))
+            .collect();
+        let fresh: Vec<&Finding> = losses.iter().filter(|f| !in_ledger.contains(&finding_key(f))).collect();
+        for group in fresh.chunks(PROJECTOR_BATCH - 1) {
+            self.commit(LogId::Ledger, |batch| {
                 for f in group {
-                    let event = Event::new(
-                        "store.integrity_detected",
-                        now_ms(),
-                        crate::msgpack::from_json(&serde_json::to_value(f)?)?,
-                    );
-                    batch.push(event)?;
+                    let payload = crate::msgpack::from_json(&serde_json::to_value(f)?)?;
+                    batch.push(Event::new("store.integrity_detected", now_ms(), payload))?;
                 }
                 Ok(())
             })?;
         }
-        engine.clear_findings(&settled)?;
-        Ok(engine)
-    }
-
-    fn settled(&self, whole: &[LogId], saved: &[Finding]) -> Result<Vec<Finding>> {
-        let logs = self.lock_logs()?;
-        let mut settled = Vec::new();
-        for id in whole {
-            let log = logs.peek(*id);
-            let faults: Vec<&Finding> = saved
-                .iter()
-                .filter(|f| f.log == id.name() && is_loss(&f.kind))
-                .collect();
-            for fault in &faults {
-                let causes = || {
-                    faults.iter().filter(|other| {
-                        other.kind != PROJECTION_MISSING
-                            && other.start_seq <= fault.end_seq
-                            && fault.start_seq <= other.end_seq
-                    })
-                };
-                let is_settled = match fault.end_seq {
-                    Some(end) if fault.kind == PROJECTION_MISSING => {
-                        causes().next().is_some() && causes().all(|cause| is_mended(log, cause)) && log.holds(end)?
-                    }
-                    _ => is_mended(log, fault),
-                };
-                if is_settled {
-                    settled.push((*fault).clone());
-                }
-            }
-        }
-        Ok(settled)
-    }
-
-    fn clear_findings(&self, cleared: &[Finding]) -> Result<()> {
-        if cleared.is_empty() {
-            return Ok(());
-        }
-        self.commit(LogId::Ledger, |batch| {
-            let payload = crate::msgpack::from_json(&json!({ "findings": serde_json::to_value(cleared)? }))?;
-            batch.push(Event::new("store.integrity_cleared", now_ms(), payload))
-        })?;
-        self.findings
-            .lock()
-            .unwrap()
-            .retain(|f| !cleared.iter().any(|c| finding_key(c) == finding_key(f)));
+        merge_findings(&mut self.findings.lock().unwrap(), losses);
         Ok(())
     }
 
@@ -704,17 +672,12 @@ impl Engine {
             })?;
             checked.findings.extend(log_findings.iter().cloned());
             if log_findings.iter().any(|f| f.kind == SEGMENT_NOT_READ) {
-                self.undecided.store(true, std::sync::atomic::Ordering::Release);
                 self.integrity.lock().unwrap_or_else(|p| p.into_inner())["openCheck"][log_id.name()] =
                     json!("undecided");
                 continue;
             }
             checked.read.push(log_id);
-            let whole = log_findings.is_empty() && log.manifest().segments.iter().all(|s| s.state == "sealed");
-            if whole {
-                checked.whole.push(log_id);
-            }
-            let returned = whole && base.is_some() && saved.iter().any(|f| is_mended(log, f));
+            let returned = base.is_some() && !ended_losses(log, &log_findings, &saved).is_empty();
             let retired_below = log.manifest().retired_below;
             for (k, (i, cp)) in checkpoints.iter().enumerate() {
                 if cp.last_sequence_id == 0 {
@@ -828,7 +791,6 @@ impl Engine {
                 lost,
                 mut findings,
                 read,
-                whole,
                 unanchored,
             } = self.check_checkpoints(&logs, db, open_findings, verified)?;
             let readings = if findings
@@ -844,6 +806,9 @@ impl Engine {
                 ReplayReadings::Complete
             };
             let refills = self.refills(&logs, db, &lost, &read)?;
+            for log_id in LogId::ALL {
+                logs.get(log_id).note_files(&findings)?;
+            }
             for log_id in unanchored {
                 logs.get(log_id).set_base_digest("")?;
             }
@@ -929,7 +894,7 @@ impl Engine {
             for projector in &self.projectors {
                 projector.finish_replay(db)?;
             }
-            Ok((findings, whole))
+            Ok((findings, read))
         })
     }
 
@@ -997,7 +962,7 @@ impl Engine {
             log.write_buffered(&events)?;
             #[cfg(feature = "parity-fixtures")]
             self.drill_checkpoint("append-synced");
-            merge_findings(&mut self.findings.lock().unwrap(), log.length_loss_findings());
+            merge_findings(&mut self.findings.lock().unwrap(), log.proven_losses());
             for (i, cp) in &checkpoints {
                 db::write_checkpoint(&txn, &Self::checkpoint_name(self.projectors[*i].as_ref(), log_id), cp)?;
             }
@@ -1061,9 +1026,11 @@ impl Engine {
             }
             Ok((checkpoints, meta))
         })?;
-        let findings = self.findings.lock().unwrap().clone();
+        let not_there = self.files_not_there.lock().unwrap().clone();
+        let mut findings = self.findings.lock().unwrap().clone();
+        merge_findings(&mut findings, not_there.iter().cloned());
         Ok(json!({
-            "state": if persisted_loss || findings.iter().any(|f| is_loss(&f.kind) || f.kind == SEGMENT_NOT_READ) {
+            "state": if persisted_loss || !not_there.is_empty() || findings.iter().any(|f| is_loss(&f.kind)) {
                 "degraded"
             } else {
                 "ready"
@@ -1177,7 +1144,7 @@ impl Engine {
                 {
                     log.seal()?;
                 }
-                noted.extend(log.length_loss_findings());
+                noted.extend(log.proven_losses());
                 for c in log.compress_candidates() {
                     candidates.push((id, c));
                 }
@@ -1215,60 +1182,14 @@ impl Engine {
                 found.append(&mut logs.get(id).verify_sealed(&|| self.gate.ask())?);
             }
         }
-        let known: Vec<String> = self
-            .findings
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|f| is_loss(&f.kind))
-            .map(finding_key)
-            .collect();
-        let fresh: Vec<Finding> = found
-            .iter()
-            .filter(|f| is_loss(&f.kind) && !known.contains(&finding_key(f)))
-            .cloned()
-            .collect();
-        if !fresh.is_empty() {
-            let events = fresh.clone();
-            self.commit(LogId::Ledger, |batch| {
-                for f in &events {
-                    batch.push(Event::new(
-                        "store.integrity_detected",
-                        now_ms(),
-                        crate::msgpack::from_json(&serde_json::to_value(f)?)?,
-                    ))?;
-                }
-                Ok(())
-            })?;
-            merge_findings(&mut self.findings.lock().unwrap(), fresh);
-        }
-        let not_read: Vec<Finding> = found.iter().filter(|f| f.kind == SEGMENT_NOT_READ).cloned().collect();
-        let mended: Vec<Finding> = {
-            let logs = self.lock_logs()?;
-            let mut findings = self.findings.lock().unwrap();
-            findings.retain(|f| f.kind != SEGMENT_NOT_READ);
-            findings
-                .iter()
-                .filter(|f| !found.iter().any(|g| (&g.log, g.range()) == (&f.log, f.range())))
-                .filter(|f| {
-                    LogId::ALL
-                        .iter()
-                        .any(|id| id.name() == f.log && is_mended(logs.peek(*id), f))
-                })
-                .cloned()
-                .collect()
-        };
-        if !not_read.is_empty() || !mended.is_empty() {
-            self.undecided.store(true, std::sync::atomic::Ordering::Release);
-        }
-        self.clear_findings(&mended)?;
-        merge_findings(&mut self.findings.lock().unwrap(), not_read);
+        let (damaged, not_there): (Vec<Finding>, Vec<Finding>) =
+            found.iter().cloned().partition(|f| f.kind == SEGMENT_DEGRADED);
+        self.disclose(damaged)?;
+        let read_everything = not_there.is_empty();
+        *self.files_not_there.lock().unwrap() = not_there;
         let checked_at = now_ms().to_string();
         self.set_meta("last_verify_try_ms", &checked_at)?;
-        if !found
-            .iter()
-            .any(|f| [SEGMENT_NOT_READ, SEGMENT_MISSING].contains(&f.kind.as_str()))
-        {
+        if read_everything {
             self.set_meta("last_verify_ms", &checked_at)?;
         }
         for known in self.findings.lock().unwrap().iter().filter(|f| is_loss(&f.kind)) {
@@ -1322,25 +1243,24 @@ impl Engine {
         let logs = &mut closing.logs;
         logs.readings.seal()?;
         logs.ledger.seal()?;
-        let mut noted = logs.readings.length_loss_findings();
-        noted.extend(logs.ledger.length_loss_findings());
+        let mut noted = logs.readings.proven_losses();
+        noted.extend(logs.ledger.proven_losses());
         #[cfg(feature = "parity-fixtures")]
         self.drill_checkpoint("maintain-sealed");
         merge_findings(&mut self.findings.lock().unwrap(), noted);
         if let Some(db) = closing.database() {
             let txn = begin_alone(db)?;
             db::set_meta(&txn, "clean_shutdown", "true")?;
-            if !self.undecided.load(std::sync::atomic::Ordering::Acquire) {
-                let checkpoints = checkpoint_digest(&txn.open_table(db::CHECKPOINT)?)?;
-                let mut recorded = serde_json::Map::new();
-                for id in LogId::ALL {
-                    if let Some(fingerprint) = closing.logs.peek(id).verified_fingerprint() {
-                        recorded.insert(id.name().to_string(), Json::String(fingerprint));
-                    }
+            let checkpoints = checkpoint_digest(&txn.open_table(db::CHECKPOINT)?)?;
+            let mut recorded = serde_json::Map::new();
+            for id in LogId::ALL {
+                if let Some(fingerprint) = closing.logs.peek(id).verified_fingerprint() {
+                    recorded.insert(id.name().to_string(), Json::String(fingerprint));
                 }
-                let record = json!({ "logs": recorded, "checkpoints": checkpoints, "closedAt": now_ms(), "rule": VERIFIED_RULE });
-                db::set_meta(&txn, VERIFIED_GENERATION_META, &record.to_string())?;
             }
+            let record =
+                json!({ "logs": recorded, "checkpoints": checkpoints, "closedAt": now_ms(), "rule": VERIFIED_RULE });
+            db::set_meta(&txn, VERIFIED_GENERATION_META, &record.to_string())?;
             txn.commit()?;
         }
         closing.finish();
@@ -1376,9 +1296,6 @@ impl Engine {
                 let mut from_pool = std::collections::HashSet::new();
                 for entry in &log.manifest().segments {
                     ask()?;
-                    if entry.state == "missing" {
-                        fail!("backup_unverified", "live segment is missing");
-                    }
                     match entry.content(log.dir()) {
                         Content::AsSealed(_) => {}
                         Content::NotNow(cause) => match entry.content(&pool) {
@@ -1570,16 +1487,32 @@ struct Checked {
     lost: Vec<usize>,
     findings: Vec<Finding>,
     read: Vec<LogId>,
-    whole: Vec<LogId>,
     unanchored: Vec<LogId>,
 }
 
 const PROJECTION_MISSING: &str = "projection_missing_events";
 
-fn is_mended(log: &Log, fault: &Finding) -> bool {
-    fault.log == log.name
-        && [SEGMENT_MISSING, SEGMENT_DEGRADED, SEGMENT_UNREADABLE].contains(&fault.kind.as_str())
-        && log.is_whole(fault.range())
+fn ended_losses(log: &Log, now: &[Finding], saved: &[Finding]) -> Vec<Finding> {
+    let losses = || saved.iter().filter(|f| f.log == log.name && is_loss(&f.kind));
+    let file_is_whole = |loss: &Finding| {
+        [SEGMENT_MISSING, SEGMENT_DEGRADED, SEGMENT_UNREADABLE].contains(&loss.kind.as_str())
+            && log.is_whole(loss)
+            && !now
+                .iter()
+                .any(|f| (&f.log, f.range()) == (&loss.log, loss.range()) && is_loss(&f.kind))
+    };
+    let has_ended = |loss: &&Finding| {
+        let mut causes = losses()
+            .filter(|f| f.kind != PROJECTION_MISSING && f.start_seq <= loss.end_seq && loss.start_seq <= f.end_seq)
+            .peekable();
+        match loss.end_seq {
+            Some(end) if loss.kind == PROJECTION_MISSING => {
+                causes.peek().is_some() && causes.all(file_is_whole) && log.holds(end)
+            }
+            _ => file_is_whole(loss),
+        }
+    };
+    losses().filter(has_ended).cloned().collect()
 }
 
 pub(crate) fn forget_findings(txn: &WriteTransaction, cleared: &Json) -> Result<()> {
