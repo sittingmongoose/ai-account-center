@@ -112,8 +112,9 @@ describe('workflow execution safety', () => {
         const pushCiOtherRunners: Record<string, string> = {
           'windows-tests': 'windows-latest',
           'windows-store-tests': 'windows-latest',
+          'windows-agent-tests': 'windows-latest',
           'windows-native-tests': 'windows-latest',
-          'mac-signin-tests': 'macos-latest',
+          'mac-tests': 'macos-latest',
         };
         const runner = file === 'push-ci.yml' && pushCiOtherRunners[name]
           ? pushCiOtherRunners[name]

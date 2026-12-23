@@ -269,7 +269,11 @@ const source = fs.readFileSync(path.join(workflowDirectory, 'push-ci.yml'), 'utf
 const workflow = Bun.YAML.parse(source) as Workflow;
 const jobs = workflow.jobs;
 const sourceJobs = Object.entries(jobs).filter(([name]) => name !== 'ci-gate');
-const preLandJob = 'mac-signin-tests';
+const preLandJob = 'mac-tests';
+const appUpdates = [
+  'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
+  'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
+];
 const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
 function commandsOf(job: Job): string {
@@ -578,7 +582,7 @@ describe('push ci workflow policy', () => {
     );
     for (const [name, job] of Object.entries(jobs)) {
       expect(job['runs-on'], `${name} runner`).toBe(
-        name === 'mac-signin-tests' ? 'macos-latest' : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
+        name === 'mac-tests' ? 'macos-latest' : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
       );
     }
   });
@@ -1314,14 +1318,15 @@ describe('push ci workflow coverage', () => {
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
   });
 
-  test('the sign-in tests run on a Mac and gate the result', () => {
-    const mac = jobs['mac-signin-tests'];
+  test('the sign-in and app update tests run on a Mac and gate the result', () => {
+    const mac = jobs['mac-tests'];
     expect(mac['runs-on']).toBe('macos-latest');
-    expect(jobs['ci-gate'].needs).toContain('mac-signin-tests');
+    expect(jobs['ci-gate'].needs).toContain('mac-tests');
     expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual([
       'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
       'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+      ...appUpdates,
     ]);
   });
 
@@ -1669,15 +1674,17 @@ describe('the commands each job runs', () => {
       'cargo test --locked -p aac-files --no-fail-fast',
     ],
     'windows-store-tests': ['cargo build --locked -p aac-xtask', 'cargo test --locked -p aac-store --no-fail-fast'],
+    'windows-agent-tests': appUpdates,
     'windows-native-tests': [
       `${scanner} --no-run`,
       `${scanner} --no-fail-fast --test agy_paging`,
       `${scanner} --no-fail-fast --lib "\${tests[@]}"`,
     ],
-    'mac-signin-tests': [
+    'mac-tests': [
       'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
       'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+      ...appUpdates,
     ],
   };
 

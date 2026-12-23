@@ -839,6 +839,49 @@ jobs:
           TMP: ${{ runner.temp }}
         run: cargo test --locked -p aac-store --no-fail-fast
 
+  windows-agent-tests:
+    needs: [landed]
+    if: >-
+      needs.landed.outputs.proven != 'true' &&
+      (github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association))
+    runs-on: windows-latest
+    name: windows-agent-tests
+    timeout-minutes: 45
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
+      - name: Restore the Windows test libraries
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/src
+            target
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
+
+      - name: Test the agent's app updates on Windows
+        run: |
+          cargo test --locked -p aac-agent --lib apps:: --no-fail-fast
+
+      - name: Test the whole Update all run on Windows
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast
+
   windows-native-tests:
     needs: [landed]
     if: >-
@@ -917,12 +960,12 @@ jobs:
             native/aac-usage/target
           key: ${{ steps.cache.outputs.cache-primary-key }}
 
-  mac-signin-tests:
+  mac-tests:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && github.ref != 'refs/heads/main')
     runs-on: macos-latest
-    name: mac-signin-tests
+    name: mac-tests
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: '0'
@@ -950,9 +993,18 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks
 
+      - name: Test the agent's app updates on the Mac
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --locked -p aac-agent --lib apps:: --no-fail-fast
+
+      - name: Test the whole Update all run on the Mac
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast
+
   ci-gate:
     if: always()
-    needs: [landed, validate, build, copied-dist, test, rust-tests, rust-feature-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests, windows-store-tests, windows-native-tests, mac-signin-tests]
+    needs: [landed, validate, build, copied-dist, test, rust-tests, rust-feature-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests, windows-store-tests, windows-agent-tests, windows-native-tests, mac-tests]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'CI Gate (untrusted fork, not run)' || 'CI Gate' }}
@@ -981,8 +1033,8 @@ jobs:
               continue
             elif [ "$result" = "skipped" ] && [ "$proven" = "true" ]; then
               echo "[i] $name did not run: this commit already carries both land gate marks"
-            elif [ "$pair" = "mac-signin-tests=skipped" ] && [ "$EVENT_NAME" != "workflow_dispatch" ]; then
-              echo "[i] mac-signin-tests did not run on $EVENT_NAME: the land check before main requires it"
+            elif [ "$pair" = "mac-tests=skipped" ] && [ "$EVENT_NAME" != "workflow_dispatch" ]; then
+              echo "[i] mac-tests did not run on $EVENT_NAME: the land check before main requires it"
             else
               echo "[X] $name did not succeed (result: $result)"
               missing=1
