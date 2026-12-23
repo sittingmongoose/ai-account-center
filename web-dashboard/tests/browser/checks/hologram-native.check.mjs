@@ -1,4 +1,5 @@
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
+import { scanningEverywhere } from './analytics-page.check.mjs';
 import {
   fixture, enter, select, field, canvas, wake, text, chosen, press, pick, openPage, onPage,
 } from './hologram.check.mjs';
@@ -651,7 +652,7 @@ export const tests = {
   },
 
   async 'Hologram native Analytics stands still behind its scene and is whole when it closes'(t) {
-    await fixture(t, 'analytics', phone);
+    await fixture(t, 'analytics', { ...phone, usage: scanningEverywhere });
     await t.until('The sign for numbers still being read turns on the page', signTurns, null, { hard: true });
     await t.page.evaluate(installBridge, false);
     for (const metal of [1, 0]) {

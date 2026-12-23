@@ -127,7 +127,7 @@ async function overlaps(t) {
 
 const viewState = (t) => t.page.evaluate(() => window.__aacLastAnalytics?.state ?? null);
 
-const scanningEverywhere = (range) => {
+export const scanningEverywhere = (range) => {
 	const answer = analyticsFixture({ range, accounts: ACCOUNTS });
 	(answer.activity.sources || []).forEach((source, i) => { if (source.tool !== 'cursor' && i % 2 === 0) source.state = 'scanning'; });
 	answer.activity.refreshing = true;

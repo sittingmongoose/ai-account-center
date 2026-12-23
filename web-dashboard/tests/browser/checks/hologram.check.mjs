@@ -82,7 +82,8 @@ function eveningWorkload(ms, rand) {
   return (.085 + .47 * morning + 1.34 * evening) * (.79 + .39 * rand());
 }
 
-async function fixture(t, page, { width = 669, height = 869, theme = 'light', reducedMotion = 'no-preference', timezoneId, scale = 1, phone = true } = {}) {
+async function fixture(t, page, { width = 669, height = 869, theme = 'light', reducedMotion = 'no-preference', timezoneId, scale = 1, phone = true,
+  usage = range => analyticsFixture({ range, accounts: ACCOUNTS, hourlyPattern: t.args.coastalWeek ? eveningWorkload : undefined }) } = {}) {
   await t.newContext({ viewport: { width, height }, serviceWorkers: 'block', isMobile: phone, hasTouch: phone, deviceScaleFactor: scale, reducedMotion, timezoneId });
   if (t.args.gallery) await gallery(t.page);
   await t.page.addInitScript(value => localStorage.setItem('aac-theme', value), theme);
@@ -106,8 +107,7 @@ async function fixture(t, page, { width = 669, height = 869, theme = 'light', re
     });
   } else {
     await t.app.stub('/api/accounts/dashboard', DASHBOARD);
-    await serveView(t, url => analyticsFixture({ range: url.searchParams.get('range') || '7d', accounts: ACCOUNTS,
-      hourlyPattern: t.args.coastalWeek ? eveningWorkload : undefined }));
+    await serveView(t, url => usage(url.searchParams.get('range') || '7d'));
   }
   await t.goto('/app/' + page + '?e2e&motion&safe=' + (t.args.insets || '0,0,34,0'), { settleMs: 300 });
   await t.page.locator(page === 'home' ? '.home :is(.hrow, .hcard)' : '.ax-page .kpi').first().waitFor({ timeout: 30000 });
