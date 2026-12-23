@@ -1668,7 +1668,7 @@ describe('the commands each job runs', () => {
       'cargo test --locked --lib -p aac-http --no-fail-fast',
       'cargo test --locked -p aac-files --no-fail-fast',
     ],
-    'windows-store-tests': ['cargo test --locked -p aac-store --no-fail-fast'],
+    'windows-store-tests': ['cargo build --locked -p aac-xtask', 'cargo test --locked -p aac-store --no-fail-fast'],
     'windows-native-tests': [
       `${scanner} --no-run`,
       `${scanner} --no-fail-fast --test agy_paging`,
@@ -1699,7 +1699,7 @@ describe('the commands each job runs', () => {
 
   test('a job in parts has all of its parts, and every one of its test commands takes only its part', () => {
     const inParts = sourceJobs.filter(([, job]) => job.strategy?.matrix?.part);
-    expect(inParts.map(([name]) => name)).toEqual(['copied-dist', 'rust-tests', 'windows-tests']);
+    expect(inParts.map(([name]) => name)).toEqual(['copied-dist', 'rust-tests', 'windows-tests', 'windows-store-tests']);
     for (const [name, job] of inParts) {
       const parts = job.strategy!.matrix!.part;
       expect(parts, name).toEqual(parts.map((_, index) => index + 1));

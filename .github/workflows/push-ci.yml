@@ -155,7 +155,7 @@ jobs:
       (github.event_name != 'pull_request' ||
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association))
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 30
     name: copied-dist (${{ matrix.part }})
     strategy:
       fail-fast: false
@@ -794,8 +794,12 @@ jobs:
       (github.event_name != 'pull_request' ||
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association))
     runs-on: windows-latest
-    name: windows-store-tests
-    timeout-minutes: 59
+    name: windows-store-tests (${{ matrix.part }})
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -822,8 +826,15 @@ jobs:
           key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
 
-      - name: Test aac-store on Windows
+      - name: Build the splitter and set it aside
+        shell: bash
+        run: |
+          cargo build --locked -p aac-xtask
+          cp target/debug/aac-xtask.exe "$RUNNER_TEMP/aac-xtask.exe"
+
+      - name: Test this part of aac-store on Windows
         env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: ${{ runner.temp }}\aac-xtask test-part ${{ matrix.part }}/2
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
         run: cargo test --locked -p aac-store --no-fail-fast

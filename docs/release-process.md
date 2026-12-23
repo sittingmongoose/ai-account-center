@@ -99,7 +99,7 @@ are skipped, except that a job whose libraries are not in the build cache yet co
 and saves them. In every other case (a mark is missing, failed or set by someone else,
 GitHub does not answer, or the run is not a push to `main`) every job runs in full and
 CI Gate accepts no skipped job.
-The Rust workspace tests, the Windows server tests and the dashboard tests run in parts
+The Rust workspace tests, the Windows server and Store tests and the dashboard tests run in parts
 side by side (`aac-xtask test-part 1/2` as cargo's runner, `ui-validate --part 1/2`). A
 test's part follows from its name alone, so the parts together are always the whole.
 Every job is meant to end within 30 minutes on a slow runner.
