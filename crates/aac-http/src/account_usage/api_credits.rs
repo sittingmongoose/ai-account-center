@@ -1156,7 +1156,7 @@ mod tests {
 
     #[test]
     fn a_newer_manual_amount_after_a_timed_exhaustion_mark_ends_exhausted() {
-        let cases: [(&str, Option<&str>, &str, bool, f64, bool); 6] = [
+        let cases = [
             (
                 "after mark",
                 Some("2026-12-10T04:15:00Z"),
