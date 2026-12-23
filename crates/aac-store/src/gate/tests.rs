@@ -799,6 +799,7 @@ fn a_close_during_any_step_of_any_writer_is_final() {
 }
 
 struct Function {
+    owner: Option<String>,
     signature: String,
     body: String,
     public: bool,
@@ -808,6 +809,7 @@ type Functions = BTreeMap<(String, String), Vec<Function>>;
 
 fn functions() -> Functions {
     let header = regex::Regex::new(r"(?m)^( *)(pub(?:\(crate\))? )?(?:const )?fn ([a-z0-9_]+)").unwrap();
+    let block = regex::Regex::new(r"(?m)^impl.*[ >]([A-Z][A-Za-z0-9_]*)(?:<[^>{]*>)? \{$").unwrap();
     let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut found = Functions::new();
     for entry in fs::read_dir(sources).unwrap() {
@@ -818,14 +820,20 @@ fn functions() -> Functions {
         }
         let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
         let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
+        let blocks: Vec<_> = block.captures_iter(text).collect();
         for header in header.captures_iter(text) {
-            let rest = &text[header.get(0).unwrap().start()..];
+            let start = header.get(0).unwrap().start();
+            let rest = &text[start..];
+            let owner = blocks
+                .iter()
+                .rfind(|block| !header[1].is_empty() && block.get(0).unwrap().start() < start);
             let end = rest.find(&format!("\n{}}}", &header[1])).unwrap_or(rest.len());
             let (signature, body) = rest[..end].split_once('{').unwrap_or((&rest[..end], ""));
             found
                 .entry((module.clone(), header[3].to_owned()))
                 .or_default()
                 .push(Function {
+                    owner: owner.map(|block| block[1].to_owned()),
                     signature: signature.to_owned(),
                     body: body.to_owned(),
                     public: header.get(2).is_some_and(|word| word.as_str() == "pub "),
@@ -922,4 +930,33 @@ fn only_the_gate_starts_a_write_transaction_on_the_store() {
         ],
         "only the scoreboard's scratch database is its own"
     );
+}
+
+#[test]
+fn every_producer_the_registry_names_is_a_function_of_the_store() {
+    let functions = functions();
+    let path = regex::Regex::new(r"(?:([a-z0-9_]+)::)?(?:([A-Z][A-Za-z0-9]*)::)?([a-z0-9_]+)").unwrap();
+    let registry: Json = serde_json::from_str(include_str!("../../registry.json")).unwrap();
+    for event in registry["events"].as_array().unwrap() {
+        let producer = event["producer"].as_str().unwrap();
+        let named: Vec<_> = path
+            .captures_iter(producer)
+            .filter(|named| named[0].contains("::"))
+            .collect();
+        assert!(!named.is_empty(), "{} names no producer: {producer}", event["type"]);
+        for named in named {
+            let exists = functions.iter().any(|((module, name), all)| {
+                *name == named[3]
+                    && named.get(1).is_none_or(|wanted| wanted.as_str() == module)
+                    && all
+                        .iter()
+                        .any(|one| one.owner.as_deref() == named.get(2).map(|wanted| wanted.as_str()))
+            });
+            assert!(
+                exists,
+                "{} names {}, which the store does not have",
+                event["type"], &named[0]
+            );
+        }
+    }
 }
