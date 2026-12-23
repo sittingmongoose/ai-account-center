@@ -138,6 +138,10 @@ async function stubChanging(t) {
 	return reads;
 }
 
+const drawnMotionEnds = (t) => t.page.evaluate(() => Promise.all(document.getAnimations()
+	.filter((motion) => Number.isFinite(motion.effect?.getComputedTiming().endTime))
+	.map((motion) => motion.finished.catch(() => {}))));
+
 async function idle(t, seconds, label) {
 	await t.page.evaluate(() => window.__flashArm());
 	await t.mark(`${label}: armed, idle ${seconds} s`);
@@ -217,7 +221,7 @@ export const tests = {
 		const reads = await stubChanging(t);
 		await t.goto('/app/home?e2e&motion', { settleMs: 300 });
 		await t.until('Home drawn', () => document.querySelectorAll('.home .hrow').length >= 8, null, { timeout: 60000, hard: true });
-		await t.page.waitForTimeout(1000);
+		await drawnMotionEnds(t);
 		await scrollAndFocus(t, '.hrow');
 		await t.page.evaluate(() => window.__flashArm());
 		const before = reads.dashboard;

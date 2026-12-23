@@ -18,6 +18,35 @@ function nextHomeView(t) {
 
 const homeDom = (t) => t.page.evaluate(() => document.querySelector('.route:not([hidden]) .home')?.outerHTML ?? '');
 
+const homeShown = (t) => t.page.evaluate(() => {
+	const home = document.querySelector('.route:not([hidden]) .home');
+	const words = (selector) => [...home.querySelectorAll(selector)].map((element) => element.textContent.trim());
+	return {
+		meters: words('.um-num'),
+		ages: [...words('.hmeta'), ...words('.hsampled')].filter((line) => / ago|just now/.test(line)),
+		refusal: home.querySelector('.hstate.w-crit')?.textContent.trim() ?? '',
+		header: document.querySelector('.status-line')?.textContent.trim() ?? '',
+	};
+});
+
+function answeringAccounts(now) {
+	const dashboard = homeAccounts(now);
+	for (const account of dashboard.accounts) {
+		const { fetchedAt, sampledAt } = dashboard.accounts[0];
+		Object.assign(account, { status: 'ok', message: null, fetchedAt, sampledAt });
+	}
+	return dashboard;
+}
+
+function withOtherNumbers(dashboard) {
+	for (const quota of dashboard.accounts.flatMap((account) => account.windows)) {
+		if (typeof quota.usedPercent !== 'number') continue;
+		quota.usedPercent = quota.usedPercent < 50 ? quota.usedPercent + 31 : quota.usedPercent - 31;
+		quota.remainingPercent = 100 - quota.usedPercent;
+	}
+	return dashboard;
+}
+
 async function homeIn(t, { width, height, mobile }, dashboard = homeAccounts(NOW - 90_000)) {
 	await t.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.page.clock.setFixedTime(new Date(NOW));
@@ -176,56 +205,116 @@ export const tests = {
 		await t.check('home server view refusal flow: the Rust builder refused no Home read and missed no context', stats.refused === 0 && stats.noContext === 0 && stats.failed === 0, JSON.stringify(stats));
 	},
 
-	async 'home server view: a 503 keeps the drawn Home and a first load prepares'(t) {
+	async 'home server view: while Home cannot be answered its rows stay with their true age'(t) {
 		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
-		await homeIn(t, { width: 1440, height: 900, mobile: false });
-		const view = (u) => new URL(u).pathname === '/api/views/home';
-		let fail = true;
-		const handler = (route) => fail
-			? route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } })
-			: route.fallback();
-		await t.page.route(view, handler);
+		const LATER = NOW + 12 * 60_000;
+		await homeIn(t, { width: 1440, height: 900, mobile: false }, answeringAccounts(NOW));
+		const first = await homeShown(t);
+		await t.check('the drawn Home is live', first.header.endsWith('· live'), first.header);
+		await t.check('the drawn rows are two minutes old', first.ages.every((age) => /\b2m ago/.test(age)), first.ages.join(' | '));
+		const failing = new Set(['/api/views/home']);
+		const fails = (u) => failing.has(new URL(u).pathname);
+		const refuse = (route) => route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } });
+		await t.app.stub('/api/accounts/dashboard', withOtherNumbers(answeringAccounts(LATER)));
+		await t.page.route(fails, refuse);
 		try {
-			const answered = t.page.waitForResponse((r) => view(r.url()) && r.status() === 503);
-			await Promise.all([answered, pressRefresh(t, 1440)]);
-			await t.until('the drawn Home stays after a 503', () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 15000, hard: true });
-			await t.check('a 503 keeps the drawn rows and shows no refusal', await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8 && !document.querySelector('.route:not([hidden]) .home .hstate.w-crit')));
-			fail = false;
+			await t.page.clock.setFixedTime(new Date(LATER));
+			for (const also of [null, '/api/accounts/dashboard']) {
+				const what = also ? 'nothing is answered' : 'only Home is unanswered';
+				if (also) failing.add(also);
+				await Promise.all([t.page.waitForResponse((r) => fails(r.url())), pressRefresh(t, 1440)]);
+				await t.until(`${what}: the header says since when`, () => /\b13m ago/.test(document.querySelector('.status-line')?.textContent ?? ''), null, { timeout: 15000, hard: true });
+				const kept = await homeShown(t);
+				await t.check(`${what}: the header does not call it live`, kept.header.endsWith('13m ago · old reading'), kept.header);
+				await t.equal(`${what}: the drawn numbers stay`, kept.meters, first.meters);
+				await t.check(`${what}: every row says its true age`, kept.ages.length === first.ages.length && kept.ages.every((age) => /\b14m ago/.test(age)), kept.ages.join(' | '));
+				await t.equal(`${what}: no refusal over the drawn rows`, kept.refusal, '');
+			}
+			await t.shot('kept-home', 'Home keeping its rows while it cannot be answered: 14 minutes old, header says old reading');
+			failing.clear();
 			await pressRefresh(t, 1440);
-			await t.until('the next reading fills the drawn Home', () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 15000, hard: true });
+			await t.until('the next reading moves the meters', (before) => {
+				const meters = [...document.querySelectorAll('.route:not([hidden]) .home .um-num')].map((m) => m.textContent.trim());
+				return meters.length > 0 && meters.join('|') !== before;
+			}, first.meters.join('|'), { timeout: 15000, hard: true });
+			const next = await homeShown(t);
+			await t.check('the next reading is live again', next.header.endsWith('· live'), next.header);
+			await t.check('the next reading brings its own ages', next.ages.every((age) => /\b2m ago/.test(age)), next.ages.join(' | '));
 		} finally {
-			await t.page.unroute(view, handler);
+			await t.page.unroute(fails, refuse);
 		}
-		await t.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
-		await t.app.signIn();
-		await t.app.stub('/api/accounts/dashboard', homeAccounts(NOW - 90_000));
-		await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+		await t.app.provokedRequests([/\/api\/views\/home/, /\/api\/accounts\/dashboard/], 'the synthetic 503');
+		await t.noConsoleErrors('console: only the 503', { allow: [/status of 503/] });
+	},
+
+	async 'home server view: a first load prepares through one 503 and names one that lasts'(t) {
+		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
+		const view = (u) => new URL(u).pathname === '/api/views/home';
+		const refuse = (route) => route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } });
+		const firstVisit = async (handler) => {
+			await t.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+			await t.app.signIn();
+			await t.app.stub('/api/accounts/dashboard', homeAccounts(NOW - 90_000));
+			await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
+			await t.page.route(view, handler);
+			await t.goto('/app/home?e2e', { settleMs: 300 });
+		};
+		const drawn = () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8;
+
 		let failedOnce = false;
 		let release;
 		const held = new Promise((resolve) => { release = resolve; });
-		const firstLoad = async (route) => {
+		const once = async (route) => {
 			if (!failedOnce) {
 				failedOnce = true;
-				await route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } });
+				await refuse(route);
 				return;
 			}
 			await held;
 			await route.fallback();
 		};
-		await t.page.route(view, firstLoad);
 		try {
-			await t.goto('/app/home?e2e', { settleMs: 300 });
+			await firstVisit(once);
 			await t.until('a first load 503 prepares Home', () => !!document.querySelector('.route:not([hidden]) .home .page-splash'), null, { timeout: 15000, hard: true });
 			await t.check('a first load 503 has no empty Home and no refusal', await t.page.evaluate(() => document.querySelectorAll('.route:not([hidden]) .home .hrow, .route:not([hidden]) .home .hcard, .route:not([hidden]) .home .hstate.w-crit').length) === 0);
 			release();
-			await t.until('the first load comes back by itself', () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 15000, hard: true });
+			await t.until('the first load comes back by itself', drawn, null, { timeout: 15000, hard: true });
 			await t.check('the preparing state is gone', await t.page.evaluate(() => !document.querySelector('.route:not([hidden]) .home .page-splash')));
 		} finally {
 			release();
-			await t.page.unroute(view, firstLoad);
+			await t.page.unroute(view, once);
 		}
+
+		let asked = 0;
+		const always = (route) => { asked++; return refuse(route); };
+		await firstVisit(always);
+		await t.until('a 503 that lasts is named', () => !!document.querySelector('.route:not([hidden]) .home .hstate.w-crit'), null, { timeout: 15000, hard: true });
+		const named = await homeShown(t);
+		await t.equal('the page says why and that it tries again', named.refusal, 'Home could not be read. Synthetic unreadable Home. It tries again by itself.');
+		await t.check('it no longer prepares', await t.page.evaluate(() => !document.querySelector('.route:not([hidden]) .home .page-splash')));
+		await t.check('it does not ask without end', asked <= 3, `Home was asked ${asked} times`);
+		await t.shot('first-load-unanswered', 'A first load of Home that cannot be answered says why');
+		await t.page.unroute(view, always);
+		await pressRefresh(t, 1440);
+		await t.until('Home is drawn once it is answered', drawn, null, { timeout: 15000, hard: true });
+		await t.equal('the reason is gone', (await homeShown(t)).refusal, '');
 		await t.app.provokedRequests([/\/api\/views\/home/], 'the synthetic 503');
 		await t.noConsoleErrors('console: only the 503', { allow: [/status of 503/] });
+	},
+
+	async 'home server view: an account list that cannot be read says so under its own accounts'(t) {
+		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
+		const problem = 'The Codex account list cannot be read. These accounts come from the last list that could be read.';
+		const dashboard = homeAccounts(NOW - 90_000);
+		for (const account of dashboard.accounts.filter((a) => a.provider === 'codex')) Object.assign(account, { listProblem: problem, message: problem });
+		for (const [label, size] of [['desktop 1440', { width: 1440, height: 900, mobile: false }], ['phone 390', { width: 390, height: 844, mobile: true }]]) {
+			await homeIn(t, size, dashboard);
+			const feet = await t.page.evaluate(() => [...document.querySelectorAll('.route:not([hidden]) .home .hfoot')].map((foot) => foot.innerText.replace(/\s+/g, ' ').trim()));
+			await t.equal(`${label}: only the Codex accounts carry the reason`, feet, [problem]);
+			await t.page.locator('.route:not([hidden]) .home .hfoot').scrollIntoViewIfNeeded();
+			await t.shot(`list-problem-${label.replace(' ', '-')}`, `Home naming an account list that cannot be read (${label})`);
+			await t.audit(`home list problem (${label})`);
+		}
 	},
 
 	async 'home stub: a context closed mid-stub-fetch is let go and the kit goes on'(t) {
