@@ -107,21 +107,20 @@ echo "[i] Running CI-parity local checks..."
 cargo run --locked -q -p aac-xtask -- check personal
 bun run build:all
 bun run ui:validate
-if [[ "${AAC_STORE_RUST:-on}" == "off" ]]; then
-  echo "[!] AAC_STORE_RUST=off: skipping the history store's Rust checks."
-elif command -v cargo >/dev/null 2>&1; then
-  bun run store:check
-else
-  echo "[!] cargo is not installed: skipping the history store's Rust checks."
-fi
+run_release_check() {
+  local toggle="$1" enabled="$2" check="$3"
+  shift 3
+  if [[ "$enabled" == "off" ]]; then
+    echo "[!] ${toggle}=off: skipping $check."
+  elif command -v cargo >/dev/null 2>&1; then
+    "$@"
+  else
+    echo "[!] cargo is not installed: skipping $check."
+  fi
+}
 
-if [[ "${AAC_STATUS_RUST:-on}" == "off" ]]; then
-  echo "[!] AAC_STATUS_RUST=off: skipping the status readers' Rust checks."
-elif command -v cargo >/dev/null 2>&1; then
-  bun run status:check
-else
-  echo "[!] cargo is not installed: skipping the status readers' Rust checks."
-fi
+run_release_check AAC_STORE_RUST "${AAC_STORE_RUST:-on}" "the history store's Rust checks" bun run store:check
+run_release_check AAC_STATUS_RUST "${AAC_STATUS_RUST:-on}" "the status readers' Rust checks" bun run status:check
 
 if [[ "${AAC_LEPTOS_RUST:-on}" == "off" ]]; then
   echo "[!] AAC_LEPTOS_RUST=off: skipping the Leptos clippy check."

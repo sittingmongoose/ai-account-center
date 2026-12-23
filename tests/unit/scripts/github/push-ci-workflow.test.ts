@@ -1127,6 +1127,7 @@ describe('push ci workflow coverage', () => {
     ['the slow bucket', 'bun run test:slow'],
     ['the workspace tests', 'cargo test --workspace --locked'],
     ['the history store checks', 'bun run store:check'],
+    ['the status readers checks', 'bun run status:check'],
     ['personal details', 'check personal'],
     ['the test inventory', 'check inventory'],
     ['the usage scanner crate', '--manifest-path native/aac-usage/Cargo.toml'],
@@ -1144,6 +1145,72 @@ describe('push ci workflow coverage', () => {
 
   test.each(required)('main runs %s', (_label, command) => {
     expect(everything).toContain(command);
+  });
+
+  test('both release-check crate checks use the isolated cache restored before them', () => {
+    const job = jobs['store-check'];
+    const steps = job.steps;
+    const names = steps.map((candidate) => candidate.name);
+    const cacheAt = names.indexOf('Restore release check cache');
+    expect(cacheAt).toBeGreaterThan(-1);
+    const cache = steps[cacheAt];
+    expect(String(cache.uses)).toStartWith('actions/cache/restore@');
+    expect(cache).not.toHaveProperty('if');
+    expect(cache).not.toHaveProperty('continue-on-error');
+    const settings = cache.with as Record<string, unknown>;
+    expect(Object.keys(settings).sort()).toEqual(['key', 'path', 'restore-keys']);
+    expect(
+      String(settings.path)
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+    ).toEqual([
+      '~/.cargo/registry/index',
+      '~/.cargo/registry/cache',
+      '~/.cargo/git/db',
+      'target/release-check',
+    ]);
+    const hashedInputs =
+      "hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/aac-store/rust-toolchain.toml', 'crates/aac-status/rust-toolchain.toml', 'scripts/release-check.toml')";
+    const key = String(settings.key).match(
+      /^\$\{\{\s*runner\.os\s*\}\}-release-check-v1-\$\{\{\s*hashFiles\(([^)]*)\)\s*\}\}-\$\{\{\s*github\.run_id\s*\}\}$/
+    );
+    expect(key).not.toBeNull();
+    const inputs = (key?.[1] ?? '').split(',').map((input) => input.trim().replace(/^'(.*)'$/, '$1'));
+    expect(inputs.sort()).toEqual(
+      [
+        'Cargo.lock',
+        'Cargo.toml',
+        'crates/aac-status/rust-toolchain.toml',
+        'crates/aac-store/rust-toolchain.toml',
+        'rust-toolchain.toml',
+        'scripts/release-check.toml',
+      ].sort()
+    );
+    expect(
+      String(settings['restore-keys'])
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+    ).toEqual([
+      '${{ runner.os }}-release-check-v1-${{ ' + hashedInputs + ' }}-',
+      '${{ runner.os }}-release-check-v1-',
+    ]);
+    const saveAt = names.indexOf('Save release check cache');
+    expect(saveAt).toBeGreaterThan(cacheAt);
+    expect(steps[saveAt].with?.path).toBe(settings.path);
+    for (const crate of ['store', 'status']) {
+      const checks = steps.flatMap((candidate, at) =>
+        typeof candidate.run === 'string' && candidate.run.includes(`${crate}:check`) ? [at] : []
+      );
+      expect(checks.length).toBeGreaterThan(0);
+      for (const check of checks) {
+        expect(check).toBeGreaterThan(cacheAt);
+        expect(check).toBeLessThan(saveAt);
+        expect(steps[check]).not.toHaveProperty('if');
+        expect(steps[check]).not.toHaveProperty('continue-on-error');
+      }
+    }
   });
 
   test('the packaged-build targets run after the build', () => {
