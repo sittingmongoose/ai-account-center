@@ -34,12 +34,15 @@ URL.
 
 The installed worker serves its own cached app version until a complete replacement activates, and keeps that
 copy intact during ordinary network reads. The explicit no-store build probe still reads the server. Installation checks that
-all entry pages name the precached runtime and stylesheet; only a complete replacement can activate, on the next launch or when
+every entry page is this build's own, by the identity stamped into the page and the worker, and names the precached runtime
+and stylesheet; only a complete replacement can activate, on the next launch or when
 the person presses "New version · Reload" (the frame asks the waiting worker to take over, then reloads once). A failed
-update leaves the old copy usable. The entry page also recovers a retained runtime if a previously installed worker
+update leaves the old copy usable. When a page cannot start, its notice offers Reload: the worker downloads the whole copy
+again and puts it in place only once all of it is right. Until that succeeds nothing saved changes, the server answers
+first and every start tries again. The entry page also recovers a retained runtime if a previously installed worker
 saved newer HTML before its wasm arrived. Recovery loads that retained generation's controllers, module imports,
 stylesheet and font dependencies directly from its cache, so an older runtime receives matching view data. That
-runtime's hologram files come from the server, or from the saved copy that matches their hash.
+runtime's hologram files come from the saved copy, or else from the server, and only if they match their hash.
 Supported `/app/<tab>/` bookmarks use their canonical cached address
 offline; unknown `/app/*` paths and assets do not get that fallback.
 
@@ -153,9 +156,10 @@ opening downloads the four modules the scenes need, about 5.3 MB. After the firs
 browser's data saver, for a waiting update and at the storage limit.
 
 The service worker checks each file against the hash in its address and keeps it in `aac-shell-scenes`, so the view
-also works offline. A file with an unchanged address stays there across updates. When a new version takes over, it
-removes what neither its own page nor a tab still open on an older version needs. An update that lacks room empties
-this store, and a scene that cannot be stored plays from the server.
+also works offline. An answer from the server that does not match its address never reaches the page. A file with an
+unchanged address stays there across updates. When a new version takes over, it notes beside the files what each tab
+still open on an older version needs and removes the rest; a tab's files go at the first start after it is closed. An
+update that lacks room empties this store, and a scene that cannot be stored plays from the server.
 
 ## Landscape audio
 

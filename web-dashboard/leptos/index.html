@@ -308,13 +308,31 @@
         }
         return false;
       };
-      const dropSavedApp = async () => {
-        for (const name of 'caches' in window ? await caches.keys() : []) {
-          if (!name.startsWith('aac-shell-')) continue;
-          const saved = await caches.open(name);
-          for (const key of await saved.keys()) await saved.delete(key);
-        }
-        for (const worker of await navigator.serviceWorker?.getRegistrations() ?? []) await worker.unregister();
+      const reaches = (worker, ...states) => new Promise(resolve => {
+        const look = () => { if (states.includes(worker.state)) resolve(); };
+        worker.addEventListener('statechange', look);
+        look();
+      });
+      const renewsItsCopy = worker => new Promise(resolve => {
+        const { port1, port2 } = new MessageChannel();
+        port1.onmessage = ({ data }) => resolve(data);
+        worker.postMessage({ type: 'renew-copy' }, [port2]);
+      });
+      const renewSavedApp = async registration => {
+        await registration.update().catch(() => {});
+        const update = registration.installing;
+        if (update) await reaches(update, 'installed', 'activating', 'activated', 'redundant');
+        const { active, waiting } = registration;
+        const next = waiting ?? active;
+        const renewed = !!next && (next === update || await renewsItsCopy(next));
+        if (!waiting) return renewed;
+        for (const worker of [active, waiting]) worker?.postMessage({ type: 'activate-now' });
+        await reaches(waiting, 'activated', 'redundant');
+        return waiting.state === 'activated';
+      };
+      const fetchAnew = async () => {
+        const registration = await navigator.serviceWorker?.getRegistration();
+        if (registration && await renewSavedApp(registration)) return;
         const program = ['aac_web.js', 'aac_web_bg.wasm'].map(name => '{{PKG}}/' + name);
         for (const file of [...program, '{{CSS}}']) await (await fetch(file, { cache: 'reload' })).arrayBuffer();
       };
@@ -322,7 +340,7 @@
         target.disabled = true;
         try {
           const served = await fetch(location.href, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-          if (served.ok) await dropSavedApp();
+          if (served.ok) await Promise.race([fetchAnew(), new Promise(late => setTimeout(late, 30000))]);
         } catch {  }
         location.reload();
       };

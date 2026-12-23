@@ -3,7 +3,7 @@ use crate::{
     build::{Result, read_json, sha},
     ui,
 };
-use aac_sw::policy::is_scene_file;
+use aac_sw::policy::{is_scene_file, page_identity};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -288,6 +288,10 @@ pub fn verify(dir: &Path) -> Result<Value> {
     require(
         sw.matches(&format!("'{shell}'")).count() == 1 && !sw.contains("__AAC_BUILD_ID__"),
         "The packaged sw.js must carry the stamped shell build id.",
+    )?;
+    require(
+        page_identity(&page).is_some_and(|id| sw.matches(&format!("'{id}'")).count() == 1),
+        "The packaged sw.js must carry the identity of the packaged page.",
     )?;
     let web = read_json(&dir.join("manifest.webmanifest")).unwrap_or(Value::Null);
     require(

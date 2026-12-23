@@ -2,15 +2,16 @@
 
 use crate::policy::{self, Lookup, RequestFacts, ResponseFacts, Route};
 use js_sys::{Array, Error, Function, Object, Promise, Reflect};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::{JsFuture, future_to_promise};
 use web_sys::{
-    AbortController, AbortSignal, Cache, CacheQueryOptions, CacheStorage, ClientQueryOptions,
-    ClientType, ExtendableEvent, ExtendableMessageEvent, FetchEvent, Request, RequestCache,
-    RequestInit, RequestMode, Response, ResponseInit, ResponseType, ServiceWorkerGlobalScope, Url,
+    AbortController, AbortSignal, Cache, CacheQueryOptions, CacheStorage, Client,
+    ClientQueryOptions, ClientType, ExtendableEvent, ExtendableMessageEvent, FetchEvent,
+    MessagePort, Request, RequestCache, RequestInit, RequestMode, Response, ResponseInit,
+    ResponseType, ServiceWorkerGlobalScope, Url,
 };
 
 struct Worker {
@@ -18,8 +19,12 @@ struct Worker {
     precache: Vec<String>,
     runtime: Option<String>,
     stylesheet: Option<String>,
+    page: Option<String>,
     selected: RefCell<Option<Promise>>,
-    scene_downloads: RefCell<AbortController>,
+    renewal: RefCell<Option<Promise>>,
+    server_first: Cell<bool>,
+    reloading: RefCell<Option<String>>,
+    downloads: RefCell<AbortController>,
 }
 
 type Shared = Rc<Worker>;
@@ -160,12 +165,16 @@ async fn matches_its_address(path: &str, response: &Response) -> JsResult<bool> 
     Ok(u64::from_str_radix(&path[5..17], 16) == Ok(id))
 }
 
-async fn intact_scene(path: &str, response: &JsValue) -> bool {
-    truthy(response)
-        && precacheable(path, response)
-        && matches_its_address(path, response.unchecked_ref())
+async fn intact_scene(path: &str, saved: &JsValue) -> bool {
+    truthy(saved)
+        && precacheable(path, saved)
+        && matches_its_address(path, saved.unchecked_ref())
             .await
             .unwrap_or(false)
+}
+
+async fn wrong_scene(path: &str, answer: &Response) -> bool {
+    answer.ok() && !matches_its_address(path, answer).await.unwrap_or(false)
 }
 
 async fn download_scene(path: &str, cache: RequestCache, stop: &AbortSignal) -> JsResult<Response> {
@@ -187,24 +196,61 @@ async fn cache_names() -> JsResult<Vec<String>> {
     Ok(names.iter().filter_map(|name| name.as_string()).collect())
 }
 
+async fn text_of(response: &JsValue) -> JsResult<Option<String>> {
+    Ok(wait(response.unchecked_ref::<Response>().text()?)
+        .await?
+        .as_string())
+}
+
 async fn saved_page(cache: &Cache) -> JsResult<Option<String>> {
     let page = wait(cache.match_with_str("/")).await?;
     if !truthy(&page) || !precacheable("/", &page) {
         return Ok(None);
     }
-    Ok(wait(page.unchecked_ref::<Response>().text()?)
-        .await?
-        .as_string())
+    text_of(&page).await
 }
 
-async fn open_windows() -> JsResult<u32> {
+async fn scene_store() -> JsResult<Option<Cache>> {
+    let names = cache_names().await?;
+    if !names.iter().any(|name| name == policy::SCENE_STORE) {
+        return Ok(None);
+    }
+    let store = wait(caches()?.open(policy::SCENE_STORE)).await?;
+    Ok(Some(store.unchecked_into()))
+}
+
+async fn stored_paths(store: &Cache) -> JsResult<Vec<(Request, String)>> {
+    let keys: Array = wait(store.keys()).await?.unchecked_into();
+    keys.iter()
+        .map(|key| {
+            let request: Request = key.unchecked_into();
+            let path = Url::new(&request.url())?.pathname();
+            Ok((request, path))
+        })
+        .collect()
+}
+
+async fn keep_only(store: &Cache, needed: &[String]) -> JsResult<()> {
+    for (request, path) in stored_paths(store).await? {
+        if !needed.contains(&path) {
+            wait(store.delete_with_request(&request)).await?;
+        }
+    }
+    Ok(())
+}
+
+fn window_id(window: &JsValue) -> String {
+    js_sys::encode_uri_component(&window.unchecked_ref::<Client>().id()).into()
+}
+
+async fn open_windows() -> JsResult<Vec<String>> {
     let windows = ClientQueryOptions::new();
     windows.set_type(ClientType::Window);
     windows.set_include_uncontrolled(true);
     let found: Array = wait(scope().clients().match_all_with_options(&windows))
         .await?
         .unchecked_into();
-    Ok(found.length())
+    Ok(found.iter().map(|window| window_id(&window)).collect())
 }
 
 fn facts<'a>(method: &'a str, url: &Url, pathname: &'a str) -> RequestFacts<'a> {
@@ -290,7 +336,7 @@ impl Worker {
     }
 
     async fn scene_file(self: &Shared, path: &str) -> JsResult<JsValue> {
-        let stop = self.scene_downloads.borrow().signal();
+        let stop = self.downloads.borrow().signal();
         let store = self.open(policy::SCENE_STORE).await.ok();
         if let Some(store) = &store
             && let Ok(saved) = wait(store.match_with_str(path)).await
@@ -299,54 +345,90 @@ impl Worker {
             return Ok(saved);
         }
         let mut answer = download_scene(path, RequestCache::Default, &stop).await?;
-        let mut intact = intact_scene(path, &answer).await;
-        if answer.ok() && !intact {
+        if wrong_scene(path, &answer).await {
             answer = download_scene(path, RequestCache::Reload, &stop).await?;
-            intact = intact_scene(path, &answer).await;
+            if wrong_scene(path, &answer).await {
+                return Err(error(policy::WRONG_SCENE));
+            }
         }
-        if intact && let Some(store) = store {
+        if precacheable(path, &answer)
+            && let Some(store) = store
+        {
             let _ = wait(store.put_with_str(path, &answer.clone()?)).await;
         }
         Ok(answer.into())
     }
 
-    fn stop_scene_downloads(&self) {
+    fn stop_downloads(&self) {
         if let Ok(next) = AbortController::new() {
-            self.scene_downloads.replace(next).abort();
+            self.downloads.replace(next).abort();
         }
     }
 
-    async fn keep_only_scenes(&self, needed: &[String]) -> JsResult<()> {
-        if !cache_names()
-            .await?
-            .iter()
-            .any(|name| name == policy::SCENE_STORE)
-        {
+    async fn scenes_of(&self, release: &str) -> JsResult<Option<Vec<String>>> {
+        let page = saved_page(&self.open(release).await?).await?;
+        Ok(page.map(|html| policy::scene_files(&html).map(str::to_owned).collect()))
+    }
+
+    async fn keep_scenes_for(
+        &self,
+        store: &Cache,
+        older: &[&str],
+        windows: &[String],
+    ) -> JsResult<()> {
+        let Some(mut needed) = self.scenes_of(&self.cache).await? else {
             return Ok(());
+        };
+        for release in older {
+            needed.extend(self.scenes_of(release).await?.unwrap_or_default());
         }
-        let store = self.open(policy::SCENE_STORE).await?;
-        let keys: Array = wait(store.keys()).await?.unchecked_into();
-        for key in keys.iter() {
-            let request: &Request = key.unchecked_ref();
-            if !needed.contains(&Url::new(&request.url())?.pathname()) {
-                wait(store.delete_with_request(request)).await?;
+        for note in windows.iter().map(|id| policy::window_note(id)) {
+            let noted = wait(store.match_with_str(&note)).await?;
+            if truthy(&noted) {
+                let scenes = text_of(&noted).await?.unwrap_or_default();
+                needed.extend(policy::scene_files(&scenes).map(str::to_owned));
+                needed.push(note);
             }
         }
-        Ok(())
+        keep_only(store, &needed).await
     }
 
-    async fn drop_scenes_of_closed_releases(&self, older: &[&str]) -> JsResult<()> {
-        let mut releases = vec![self.cache.as_str()];
-        if open_windows().await? > 1 {
-            releases.extend(older);
-        }
-        let mut needed = Vec::new();
-        for release in releases {
-            if let Some(html) = saved_page(&self.open(release).await?).await? {
-                needed.extend(policy::scene_files(&html).map(str::to_owned));
+    async fn hand_scenes_over(&self, replaced: &[&str]) -> JsResult<()> {
+        let Some(store) = scene_store().await? else {
+            return Ok(());
+        };
+        let reloading = self.reloading.borrow().clone();
+        let mut windows = open_windows().await?;
+        windows.retain(|id| Some(id) != reloading.as_ref());
+        let mut scenes = String::new();
+        for release in replaced {
+            for scene in self.scenes_of(release).await?.unwrap_or_default() {
+                scenes += &format!("'{scene}' ");
             }
         }
-        self.keep_only_scenes(&needed).await
+        let noted = stored_paths(&store).await?;
+        for note in windows.iter().map(|id| policy::window_note(id)) {
+            if !noted.iter().any(|(_, path)| *path == note) {
+                let scenes = Response::new_with_opt_str(Some(&scenes))?;
+                let _ = wait(store.put_with_str(&note, &scenes)).await;
+            }
+        }
+        self.keep_scenes_for(&store, &[], &windows).await
+    }
+
+    async fn drop_scenes_of_closed_windows(&self) -> JsResult<JsValue> {
+        if let Some(store) = scene_store().await?
+            && stored_paths(&store)
+                .await?
+                .iter()
+                .any(|(_, path)| policy::is_window_note(path))
+        {
+            let names = cache_names().await?;
+            let older = policy::older_shell_caches(&names, &self.cache);
+            let windows = open_windows().await?;
+            self.keep_scenes_for(&store, &older, &windows).await?;
+        }
+        Ok(JsValue::UNDEFINED)
     }
 
     fn launch_cache(self: &Shared) -> Promise {
@@ -563,7 +645,9 @@ impl Worker {
         request: &Request,
         timeout_ms: u32,
     ) -> JsResult<JsValue> {
-        if policy::reads_installed_copy(self.precache.len(), no_store(request)) {
+        if policy::reads_installed_copy(self.precache.len(), no_store(request))
+            && !self.server_first.get()
+        {
             let cached = self.cached_shell(request).await?;
             if truthy(&cached) {
                 return Ok(cached);
@@ -624,12 +708,15 @@ impl Worker {
         request: &Request,
     ) -> JsResult<JsValue> {
         let cached = self.match_cached(&Key::Request(request), false).await?;
-        if truthy(&cached) {
+        if truthy(&cached) && !self.server_first.get() {
             return Ok(cached);
         }
-        let response: Response = wait(scope().fetch_with_request(request))
-            .await?
-            .unchecked_into();
+        let answer = wait(scope().fetch_with_request(request)).await;
+        let usable = |answer: &JsValue| answer.unchecked_ref::<Response>().ok();
+        if truthy(&cached) && !answer.as_ref().is_ok_and(usable) {
+            return Ok(cached);
+        }
+        let response: Response = answer?.unchecked_into();
         self.store_for(event, request, &response)?;
         Ok(response.into())
     }
@@ -652,7 +739,16 @@ impl Worker {
                 future_to_promise(async move { worker.cache_first(&extendable, &request).await })
             }
             Route::NetworkFirst => {
-                let timeout = policy::navigation_timeout_ms(navigates(&request));
+                let navigation = navigates(&request);
+                if navigation {
+                    let worker = self.clone();
+                    let dropped = async move { worker.drop_scenes_of_closed_windows().await };
+                    keep_alive(&extendable, &settled(future_to_promise(dropped)));
+                    if self.server_first.get() {
+                        keep_alive(&extendable, &settled(self.renewed_copy()));
+                    }
+                }
+                let timeout = policy::navigation_timeout_ms(navigation);
                 future_to_promise(async move {
                     worker.network_first(&extendable, &request, timeout).await
                 })
@@ -661,38 +757,45 @@ impl Worker {
         let _ = event.respond_with(&answer);
     }
 
-    async fn precache_one(self: &Shared, cache: Cache, address: String) -> JsResult<JsValue> {
+    async fn download(&self, address: &str, renewal: Option<&AbortSignal>) -> JsResult<Response> {
         let init = RequestInit::new();
-        let cache_mode = if policy::is_script_address(&address) {
+        let past_the_browser_cache = renewal.is_some() || policy::is_script_address(address);
+        init.set_cache(if past_the_browser_cache {
             RequestCache::Reload
         } else {
             RequestCache::NoCache
-        };
-        init.set_cache(cache_mode);
-        let request = Request::new_with_str_and_init(&address, &init)?;
+        });
+        if let Some(stop) = renewal {
+            init.set_signal(Some(stop));
+        }
+        let request = Request::new_with_str_and_init(address, &init)?;
         let response = wait(scope().fetch_with_request(&request)).await?;
-        if !precacheable(&address, &response) {
-            return Err(error(&policy::incomplete_copy(&address)));
+        if !precacheable(address, &response) {
+            return Err(error(&policy::incomplete_copy(address)));
         }
         let typed: Response = response.unchecked_into();
-        if policy::is_page_address(&address) {
-            let html = wait(typed.clone()?.text()?)
-                .await?
-                .as_string()
-                .unwrap_or_default();
+        if policy::is_page_address(address) {
+            let html = text_of(&typed.clone()?.into()).await?.unwrap_or_default();
             if let Err(mismatch) = policy::page_matches_copy(
                 &html,
                 self.runtime.as_deref(),
                 self.stylesheet.as_deref(),
+                self.page.as_deref(),
             ) {
-                return Err(error(&mismatch.message(&address)));
+                return Err(error(&mismatch.message(address)));
             }
         }
-        let again = typed.clone()?;
-        match wait(cache.put_with_str(&address, &typed)).await {
+        Ok(typed)
+    }
+
+    async fn save(&self, cache: &Cache, address: &str, file: &Response) -> JsResult<JsValue> {
+        let again = file.clone()?;
+        match wait(cache.put_with_str(address, file)).await {
             Err(refusal) if out_of_room(&refusal) => {
-                self.keep_only_scenes(&[]).await?;
-                wait(cache.put_with_str(&address, &again)).await
+                if let Some(store) = scene_store().await? {
+                    keep_only(&store, &[]).await?;
+                }
+                wait(cache.put_with_str(address, &again)).await
             }
             stored => stored,
         }
@@ -710,7 +813,8 @@ impl Worker {
                 .map(|address| {
                     let (worker, cache, address) = (self.clone(), cache.clone(), address.clone());
                     JsValue::from(future_to_promise(async move {
-                        worker.precache_one(cache, address).await
+                        let file = worker.download(&address, None).await?;
+                        worker.save(&cache, &address, &file).await
                     }))
                 })
                 .collect();
@@ -725,6 +829,43 @@ impl Worker {
                 Err(failure)
             }
         }
+    }
+
+    async fn renew(self: &Shared, stop: AbortSignal) -> JsResult<JsValue> {
+        let downloads: Array = self
+            .precache
+            .iter()
+            .map(|address| {
+                let (worker, address, stop) = (self.clone(), address.clone(), stop.clone());
+                JsValue::from(future_to_promise(async move {
+                    let file = worker.download(&address, Some(&stop)).await?;
+                    wait(file.clone()?.array_buffer()?).await?;
+                    Ok(file.into())
+                }))
+            })
+            .collect();
+        let files: Array = wait(Promise::all(&downloads)).await?.unchecked_into();
+        let cache = self.open(&self.cache).await?;
+        for (address, file) in self.precache.iter().zip(files.iter()) {
+            self.save(&cache, address, file.unchecked_ref()).await?;
+        }
+        *self.selected.borrow_mut() = None;
+        Ok(JsValue::TRUE)
+    }
+
+    fn renewed_copy(self: &Shared) -> Promise {
+        if let Some(running) = self.renewal.borrow().as_ref() {
+            return running.clone();
+        }
+        let (worker, stop) = (self.clone(), self.downloads.borrow().signal());
+        let renewal = future_to_promise(async move {
+            let renewed = worker.renew(stop).await;
+            worker.server_first.set(renewed.is_err());
+            *worker.renewal.borrow_mut() = None;
+            renewed
+        });
+        *self.renewal.borrow_mut() = Some(renewal.clone());
+        renewal
     }
 
     async fn drop_pages_where_modules_belong(&self) -> JsResult<()> {
@@ -758,7 +899,7 @@ impl Worker {
             let storage = caches()?;
             let names = cache_names().await?;
             let older = policy::older_shell_caches(&names, &self.cache);
-            let _ = self.drop_scenes_of_closed_releases(&older).await;
+            let _ = self.hand_scenes_over(&older).await;
             let drops: Array = older
                 .into_iter()
                 .map(|name| JsValue::from(storage.delete(name)))
@@ -776,17 +917,29 @@ impl Worker {
         let kind = Reflect::get(&data, &"type".into())
             .ok()
             .and_then(|t| t.as_string());
-        if kind.as_deref() != Some(policy::ACTIVATE_NOW) {
-            return;
-        }
-        self.stop_scene_downloads();
         let worker = self.clone();
-        let done = future_to_promise(async move {
-            if worker.copy_complete().await {
-                return wait(scope().skip_waiting()?).await;
+        let done = match kind.as_deref() {
+            Some(policy::ACTIVATE_NOW) => {
+                *self.reloading.borrow_mut() = event.source().map(|page| window_id(&page));
+                self.stop_downloads();
+                future_to_promise(async move {
+                    if worker.copy_complete().await {
+                        return wait(scope().skip_waiting()?).await;
+                    }
+                    Ok(JsValue::UNDEFINED)
+                })
             }
-            Ok(JsValue::UNDEFINED)
-        });
+            Some(policy::RENEW_COPY) => {
+                let port: MessagePort = event.ports().get(0).unchecked_into();
+                let renewal = self.renewed_copy();
+                future_to_promise(async move {
+                    let renewed = wait(renewal).await.is_ok();
+                    port.post_message(&renewed.into())?;
+                    Ok(JsValue::UNDEFINED)
+                })
+            }
+            _ => return,
+        };
         keep_alive(event.unchecked_ref(), &done);
     }
 }
@@ -798,11 +951,12 @@ fn listen(kind: &str, handler: impl FnMut(JsValue) + 'static) -> JsResult<()> {
     Ok(())
 }
 
-/// Starts the worker for one build: `build_id` is the shell hash the build stamped into sw.js and `precache` every
-/// address the installed app needs offline (empty for an unstamped development worker). Throws for a build id that is
-/// not 12 lowercase hex digits, so a broken stamp never installs.
+/// Starts the worker for one build: `build_id` is the shell hash the build stamped into sw.js, `precache` every
+/// address the installed app needs offline (empty for an unstamped development worker) and `page` the identity of the
+/// page that must stand at each of the app's own addresses. Throws for a build id that is not 12 lowercase hex digits,
+/// so a broken stamp never installs.
 #[wasm_bindgen]
-pub fn start(build_id: JsValue, precache: JsValue) -> Result<(), JsValue> {
+pub fn start(build_id: JsValue, precache: JsValue, page: JsValue) -> Result<(), JsValue> {
     let cache = policy::cache_name(&build_id.as_string().unwrap_or_default()).map_err(error)?;
     let precache: Vec<String> = Array::from(&precache)
         .iter()
@@ -812,9 +966,13 @@ pub fn start(build_id: JsValue, precache: JsValue) -> Result<(), JsValue> {
         cache,
         runtime: policy::installed_runtime(&precache),
         stylesheet: policy::installed_stylesheet(&precache),
+        page: page.as_string(),
         precache,
         selected: RefCell::new(None),
-        scene_downloads: RefCell::new(AbortController::new()?),
+        renewal: RefCell::new(None),
+        server_first: Cell::new(false),
+        reloading: RefCell::new(None),
+        downloads: RefCell::new(AbortController::new()?),
     });
     let fetch = worker.clone();
     listen("fetch", move |event| fetch.on_fetch(event.unchecked_into()))?;
