@@ -332,6 +332,8 @@ public static partial class Checks
                 report.Notes["foreign_show_and_activate_after_the_first_frame_hides_the_panel"] = "shown active=" + shownAfter.IsActive + " | " + showAfter;
 
                 var chosenPanel = FreshPanel(fixture); extra.Add(chosenPanel);
+                var chosenOutside = new Window { Width = 320, Height = 320, Left = -3800, Top = -4200, ShowInTaskbar = false };
+                extra.Add(chosenOutside);
                 var outsideChosen = false;
                 var chosenReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 chosenPanel.ContentRendered += async (_, _) =>
@@ -342,9 +344,10 @@ public static partial class Checks
                         chosenPanel.Activate();
                         await Drained(chosenPanel);
                         var panelWasActive = chosenPanel.IsActive;
-                        outside.Activate();
-                        await Drained(outside);
-                        outsideChosen = panelWasActive && outside.IsActive;
+                        chosenOutside.Show();
+                        chosenOutside.Activate();
+                        await Drained(chosenOutside);
+                        outsideChosen = panelWasActive && chosenOutside.IsActive;
                         await Drained(chosenPanel);
                         chosenReady.TrySetResult();
                     }
@@ -357,7 +360,7 @@ public static partial class Checks
                 var afterChoice = chosen.Split(" | ").SkipWhile(line => !line.StartsWith("panel deactivated,")).ToArray();
                 report.Checks["focus_change_after_the_first_frame_hides_the_panel"] = outsideChosen && !chosenPanel.IsVisible;
                 report.Notes["focus_change_after_the_first_frame_hides_the_panel"] = chosen;
-                report.Checks["panel_does_not_take_focus_back_from_a_window_chosen_after_it_was_visible"] = outsideChosen && outside.IsActive
+                report.Checks["panel_does_not_take_focus_back_from_a_window_chosen_after_it_was_visible"] = outsideChosen && chosenOutside.IsActive
                     && afterChoice.Length > 0 && !afterChoice.Skip(1).Any(line => line.StartsWith("panel opened") || line.StartsWith("panel activate"));
 
                 var clickedPanel = FreshPanel(fixture); extra.Add(clickedPanel);
