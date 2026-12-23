@@ -1045,6 +1045,12 @@ in `crates/aac-store/src/collect.rs`; `build_activity_reports_owned` and `rows_r
 remote host's clock, a bad log line) moved the source's settle line past now and froze every live
 write for that source.
 
+"Now" is the time that computer's answer arrived, not the start of the pass. A message up to 24 hours
+ahead (`CLOCK_WAIT_MS`) stays in the message outbox and is stored once its time comes; it holds up no
+other message. One further ahead, or without a usable time, key, count or cost, is refused and named
+in the log, because the scanner's position has already passed it. The pass also hands Status what it
+found per computer and tool (`crates/aac-http/src/usage_findings.rs`: what, how many, since when).
+
 **Quality flags.** A cell or session may carry `quality` words from `QUALITY_FLAGS`, kept with it for
 good (cell value format 2; format 1 values read as clean). `outputIncludesReasoningTwice`: the output
 count holds the reasoning tokens twice and cannot be split (12.8); input and cached input are exact.

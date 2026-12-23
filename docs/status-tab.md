@@ -355,7 +355,8 @@ with no good reading yet has no row; the registry's `detail` names it.
 detail, cpu: { cores, load1, busyPct }, memory: { availableGb, totalGb }, disk: [ { mount, freeGb, totalGb } ],
 browsers: { running, max }, recordings: { running, max }, gpuPct, sessions: [ { id, url, owner, recording,
 ageSeconds } ], slotsSource, warnings: [ "Disk 17.7 GB free, under the 50 GB floor" ] }`. Floors: 50 GB disk, 6 GB memory (the
-shared machine rules). GB here is GiB (as `free -g` and `df -h`). `unreachable` keeps the last good reading with its
+shared machine rules). A finding of the usage pass is a warning too ("Clock ahead since 4:12 PM: 3 Codex usage records
+will be counted when their time comes") and goes when a later pass no longer finds it. GB here is GiB (as `free -g` and `df -h`). `unreachable` keeps the last good reading with its
 time in `detail`. Windows has no load average (`load1: null`). Session URLs are host and path only (a file URL shows its
 path); query strings and fragments are never shown. `browsers`, `recordings`, `gpuPct` and `sessions` come from
 `browser-check` (null or empty when it has no row for that machine); `slotsSource` is that source's `SourceRef`, apart
