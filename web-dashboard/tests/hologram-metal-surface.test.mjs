@@ -18,6 +18,31 @@ test('the system composes every hologram picture and no path writes the layer op
   assert.ok(start >= 0 && created >= 0 && created < attached);
 });
 
+test('the last hologram picture stays on the glass until the page has painted itself', () => {
+  const view = read('ios-app/AAC/DisplayView.swift');
+  const body = (opening, from = 0) => {
+    const start = view.indexOf(opening, from);
+    assert.ok(start >= 0, opening);
+    return view.slice(start, view.indexOf('\n    }\n', start));
+  };
+  const picture = view.indexOf('final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {');
+  assert.deepEqual(lines(view).filter(line => /\bisHidden = /.test(line)), [
+    'display.isHidden = true',
+    'if cover.fillsTheGlass { display.isHidden = false } else { clearTheGlassOnceThePageIsPainted() }',
+    'isHidden = true',
+    'func leaveTheGlass() { isHidden = true }'
+  ], 'a pause, an inactive app or a stop never takes the picture away');
+  assert.doesNotMatch(body('private func suspend() {'), /isHidden|dropPicture|removeFromSuperlayer/);
+  assert.deepEqual(lines(view).filter(line => line.includes('.leaveTheGlass()')), ['self.display.leaveTheGlass()']);
+  const leaving = body('private func clearTheGlassOnceThePageIsPainted() {');
+  assert.ok(leaving.indexOf('browser.callAsyncJavaScript(Self.painted') < leaving.indexOf('guard let self, !self.cover.fillsTheGlass'));
+  assert.ok(leaving.indexOf('guard let self, !self.cover.fillsTheGlass') < leaving.indexOf('self.display.leaveTheGlass()'));
+  const turned = body('override func layoutSubviews() {', picture);
+  assert.ok(turned.indexOf('turnWithTheGlass(surface)') >= 0);
+  assert.ok(turned.indexOf('turnWithTheGlass(surface)') < turned.indexOf('surface.drawableSize = pixels'));
+  assert.match(body('private func open()'), /layer\.contentsGravity = \.resizeAspectFill\n/);
+});
+
 test('each hologram picture is opaque at every point, so composing it lets nothing through', () => {
   const shader = read('ios-app/AAC/Metal/MetalFinish.metal');
   const start = shader.indexOf('fragment half4 finishShaded(');
