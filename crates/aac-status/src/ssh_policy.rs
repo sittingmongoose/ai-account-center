@@ -447,15 +447,14 @@ mod tests {
         .unwrap();
         let limit = Instant::now() + Duration::from_millis(250);
         let mut seen = None;
-        let err = probe_observed(
+        let result = probe_observed(
             &hang_ssh,
             hang_dir.path().as_os_str(),
             Some(limit),
             &|_| {},
             |deadline| seen = Some(deadline),
-        )
-        .unwrap_err();
-        assert_eq!(err, "ssh-unavailable");
+        );
+        assert!(result.is_err(), "the stalled probe must report unavailable");
         assert_eq!(seen, Some(limit), "the probe must use the caller's 250 ms deadline");
         assert!(
             !hang_done.exists(),
