@@ -29,6 +29,8 @@ public static partial class Checks
     {
         var report = new CheckReport();
         await ReviewR2Checks(report);
+        StartupArgumentChecks(report);
+        await StartupArgumentRefusalChecks(report);
         var windowFields = typeof(MainWindow).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
         report.Checks["tray_window_has_no_cards_section"] = windowFields.All(field => !field.Name.Contains("TrayCards", StringComparison.Ordinal))
             && !typeof(Checks).Assembly.GetTypes().Any(type => type.Name.Contains("TrayCard", StringComparison.Ordinal));
@@ -355,6 +357,68 @@ public static partial class Checks
         var began = System.Diagnostics.Stopwatch.StartNew();
         var timeout = await StartupTask.ReadProcess(Child("Start-Sleep -Seconds 30"), TimeSpan.FromMilliseconds(200));
         report.Checks["r2_startup_deadline_covers_reads_and_exit"] = timeout is null && began.Elapsed < TimeSpan.FromSeconds(5);
+    }
+
+    private static void StartupArgumentChecks(CheckReport report)
+    {
+        bool Accepts(params string[] args) => StartupArguments.Validate(args) is null;
+        string? Refuses(params string[] args) => StartupArguments.Validate(args);
+        report.Checks["tray_arguments_accept_every_installed_option"] =
+            Accepts() && Accepts("--background") && Accepts("--configure-stdin")
+            && Accepts("--check", "checks.json") && Accepts("--check-live", "live.json")
+            && Accepts("--render-fixture", "render") && Accepts("--render-fixture", "render", "light")
+            && Accepts("--render-fixture", "render", "dark")
+            && Accepts("--render-proof", "panel.png") && Accepts("--e2e", "pair", "shots");
+        report.Checks["tray_arguments_refuse_unknown_or_extra_options"] =
+            Refuses("--check-tray-cards")?.Contains("--check-tray-cards", StringComparison.Ordinal) == true
+            && Refuses("--background", "--evil")?.Contains("--evil", StringComparison.Ordinal) == true
+            && Refuses("--check", "checks.json", "--evil")?.Contains("--evil", StringComparison.Ordinal) == true
+            && Refuses("--configure-stdin", "extra")?.Contains("extra", StringComparison.Ordinal) == true
+            && Refuses("--render-fixture", "render", "--evil")?.Contains("--evil", StringComparison.Ordinal) == true
+            && Refuses("--e2e", "pair")?.Contains("--e2e", StringComparison.Ordinal) == true
+            && Refuses("--render-proof")?.Contains("--render-proof", StringComparison.Ordinal) == true
+            && Refuses("--check")?.Contains("--check", StringComparison.Ordinal) == true;
+    }
+
+    private static async Task StartupArgumentRefusalChecks(CheckReport report)
+    {
+        var entry = System.Reflection.Assembly.GetEntryAssembly()?.Location ?? "";
+        var host = Environment.ProcessPath ?? "";
+        var info = new System.Diagnostics.ProcessStartInfo
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            info.FileName = host;
+            info.ArgumentList.Add(entry);
+        }
+        else info.FileName = host;
+        info.ArgumentList.Add("--check-tray-cards");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        System.Diagnostics.Process? process = null;
+        var exited = false;
+        var code = 0;
+        var error = "";
+        try
+        {
+            process = System.Diagnostics.Process.Start(info);
+            if (process is null) throw new InvalidOperationException();
+            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(deadline.Token)).WaitAsync(deadline.Token);
+            exited = true;
+            code = process.ExitCode;
+            error = await stderr;
+        }
+        catch (OperationCanceledException)
+        {
+            try { process?.Kill(entireProcessTree: true); } catch { }
+        }
+        catch { }
+        finally { process?.Dispose(); }
+        report.Checks["tray_unknown_flag_prints_its_name_and_exits_nonzero"] =
+            exited && code != 0 && error.Contains("--check-tray-cards", StringComparison.Ordinal);
     }
 
     private static async Task<bool> MockServer()

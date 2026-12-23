@@ -3439,6 +3439,9 @@ private func checkReviewR2() async throws {
   }
   let app = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("CCSBar")
   guard FileManager.default.isExecutableFile(atPath: app.path) else { throw CheckFailure(description: "Run swift build before native view checks") }
+  let refused = try refusedCommand(app, arguments: ["--check-tray-cards"], timeout: 10)
+  try expect(refused.finished && refused.status != 0 && refused.message.contains("--check-tray-cards"),
+    "An unknown flag must print its name and exit non-zero before the app starts (finished: \(refused.finished), status: \(refused.status), message: \(refused.message))")
   let process = Process()
   process.executableURL = app
   process.arguments = ["--check-review-r2"]
@@ -3558,6 +3561,70 @@ private func checkAntigravityCLIOnly() throws {
   if !failed.isEmpty { throw CheckFailure(description: failed.joined(separator: "; ")) }
 }
 
+private func refusedCommand(_ executable: URL, arguments: [String], timeout: TimeInterval)
+  -> (finished: Bool, status: Int32, message: String) {
+  let process = Process()
+  process.executableURL = executable
+  process.arguments = arguments
+  let pipe = Pipe()
+  process.standardError = pipe
+  let exited = DispatchSemaphore(value: 0)
+  process.terminationHandler = { _ in exited.signal() }
+  do { try process.run() } catch { return (false, -1, "") }
+  var finished = exited.wait(timeout: .now() + timeout) == .success
+  if !finished {
+    process.terminate()
+    finished = exited.wait(timeout: .now() + 5) == .success
+  }
+  let message = finished ? String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) : ""
+  return (finished, finished ? process.terminationStatus : -1, message)
+}
+
+private func checkTrayCommandLine() throws {
+  let valid: [([String], TrayLaunch)] = [
+    ([], .gui),
+    (["--check-review-r2"], .reviewR2),
+    (["--check-signin"], .checkSignIn),
+    (["--check-menu-bar-prefs"], .checkMenuBarPrefs),
+    (["--check-native-tooltips", "fixture.json"], .checkNativeTooltips("fixture.json")),
+    (["--check-hover-occlusion", "fixture.json"], .checkHoverOcclusion("fixture.json")),
+    (["--check-meter-geometry", "fixture.json"], .checkMeterGeometry("fixture.json")),
+    (["--check-native-packs", "fixture.json", "packs.png"], .checkNativePacks("fixture.json", "packs.png")),
+    (["--self-test", "fixture.json"], .selfTest("fixture.json")),
+    (["--toggle-test", "fixture.json"], .toggleTest("fixture.json")),
+    (["--render-preview", "fixture.json", "panel.png"], .renderPreview("fixture.json", "panel.png", [])),
+    (["--render-preview", "fixture.json", "panel.png", "--dark", "--settings", "--plain", "--connect",
+      "--width=760", "--details=alpha", "--signin=first-run", "--hover=alpha", "--reduce-transparency",
+      "--increase-contrast"],
+     .renderPreview("fixture.json", "panel.png", ["--dark", "--settings", "--plain", "--connect",
+      "--width=760", "--details=alpha", "--signin=first-run", "--hover=alpha", "--reduce-transparency",
+      "--increase-contrast"])),
+    (["--e2e", "http://127.0.0.1:3901"], .e2e(["http://127.0.0.1:3901"])),
+    (["--e2e", "http://127.0.0.1:3901", "main"], .e2e(["http://127.0.0.1:3901", "main"])),
+    (["--click-at", "10", "20"], .clickAt(10, 20)),
+  ]
+  for (arguments, expected) in valid {
+    guard case .success(let parsed) = TrayCommandLine.parse(arguments), parsed == expected else {
+      throw CheckFailure(description: "\(arguments) must parse as \(expected)")
+    }
+  }
+  let refused: [([String], String)] = [
+    (["--check-tray-cards"], "--check-tray-cards"),
+    (["--launch"], "--launch"),
+    (["--self-test"], "--self-test"),
+    (["--check-signin", "--old-flag"], "--old-flag"),
+    (["--render-preview", "fixture.json", "panel.png", "--old-flag"], "--old-flag"),
+    (["--render-preview", "fixture.json", "panel.png", "--width=wide"], "--width=wide"),
+    (["--e2e", "http://127.0.0.1:3901", "main", "--old-flag"], "--old-flag"),
+    (["--click-at", "10", "x"], "--click-at"),
+  ]
+  for (arguments, needle) in refused {
+    guard case .failure(let error) = TrayCommandLine.parse(arguments), error.description.contains(needle) else {
+      throw CheckFailure(description: "\(arguments) must be refused with \(needle)")
+    }
+  }
+}
+
 private func checkNoTrayCards() throws {
   let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -3578,6 +3645,8 @@ if CommandLine.arguments.contains("--check-live") {
 do {
   try checkNoTrayCards()
   print("PASS tray menu has no cards section or status cards read")
+  try checkTrayCommandLine()
+  print("PASS tray command line accepts every known option and refuses unknown flags")
   try await checkReviewR2()
   print("PASS review R2 transport, sign-out and native views")
   try await checkSessionAndQueries()
