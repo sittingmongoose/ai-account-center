@@ -1081,8 +1081,9 @@ fn rows_for_load(
                 }
                 sort_rows(&mut rows);
             }
-            let last_reported =
-                !rows.is_empty() && reading_stands_in_for_inventory(load, mode, reading_live);
+            let last_reported = !rows.is_empty()
+                && !history_only_used(&rows)
+                && reading_stands_in_for_inventory(load, mode, reading_live);
             (rows, last_reported)
         }
     }
@@ -3369,9 +3370,8 @@ mod tests {
                     },
                     "{reason} live={live}"
                 );
-                if !live {
-                    assert!(last_reported, "{reason}");
-                }
+                assert!(!last_reported, "{reason} live={live}");
+                assert!(!last_reported_head(&rows).contains("time unknown"));
             }
         }
     }

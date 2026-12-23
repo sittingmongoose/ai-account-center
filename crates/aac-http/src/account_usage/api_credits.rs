@@ -367,6 +367,8 @@ fn subtract_months_date(
 struct LedgerAggregate {
     daily_cost: HashMap<NaiveDate, f64>,
     exhausted_until: Option<DateTime<Utc>>,
+    exhausted_at: Option<DateTime<Utc>>,
+    exhausted_time_unknown: bool,
 }
 
 fn load_ledgers(dir: &Path, now: DateTime<Utc>) -> Option<HashMap<String, LedgerAggregate>> {
@@ -394,6 +396,7 @@ fn load_ledgers(dir: &Path, now: DateTime<Utc>) -> Option<HashMap<String, Ledger
     for path in files {
         let doc = read_bounded_json(&path)?;
         let obj = doc.as_object()?;
+        let ex_at = obj.get("exhaustedAt").and_then(Value::as_object);
         if let Some(ex_map) = obj.get("exhaustedUntil").and_then(Value::as_object) {
             for (key_name, val) in ex_map {
                 if let Some(until) = parse_rfc3339_utc(Some(val))
@@ -402,6 +405,20 @@ fn load_ledgers(dir: &Path, now: DateTime<Utc>) -> Option<HashMap<String, Ledger
                     let agg = out.entry(key_name.clone()).or_default();
                     if agg.exhausted_until.is_none_or(|cur| until > cur) {
                         agg.exhausted_until = Some(until);
+                    }
+                    match ex_at
+                        .and_then(|map| map.get(key_name))
+                        .and_then(|value| parse_rfc3339_utc(Some(value)))
+                        .filter(|at| *at <= now)
+                    {
+                        Some(mark_at) if !agg.exhausted_time_unknown => {
+                            if agg.exhausted_at.is_none_or(|cur| mark_at > cur) {
+                                agg.exhausted_at = Some(mark_at);
+                            }
+                        }
+                        _ => {
+                            agg.exhausted_time_unknown = true;
+                        }
                     }
                 }
             }
@@ -524,7 +541,16 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
         };
 
         let agg = ledgers.get(key_name);
-        let exhausted = agg.is_some_and(|a| a.exhausted_until.is_some());
+        let mark = agg.is_some_and(|a| a.exhausted_until.is_some());
+        let manual_wins = mark
+            && base_remaining.is_some()
+            && manual_as_of.is_some_and(|as_of| {
+                agg.is_some_and(|a| {
+                    !a.exhausted_time_unknown
+                        && a.exhausted_at.is_some_and(|mark_at| as_of > mark_at)
+                })
+            });
+        let exhausted = mark && !manual_wins;
         if effective_limit.is_none() && base_remaining.is_none() && !exhausted {
             continue;
         }
@@ -1126,5 +1152,192 @@ mod tests {
             }),
             "{claude_win}"
         );
+    }
+
+    #[test]
+    fn a_newer_manual_amount_after_a_timed_exhaustion_mark_ends_exhausted() {
+        let cases: [(&str, Option<&str>, &str, bool, f64, bool); 6] = [
+            (
+                "after mark",
+                Some("2026-12-10T04:15:00Z"),
+                "2026-12-10T12:00:00Z",
+                false,
+                150.0,
+                true,
+            ),
+            (
+                "before mark",
+                Some("2026-12-10T04:15:00Z"),
+                "2026-12-10T04:00:00Z",
+                true,
+                0.0,
+                false,
+            ),
+            (
+                "mark without a time",
+                None,
+                "2026-12-10T12:00:00Z",
+                true,
+                0.0,
+                false,
+            ),
+            (
+                "mark time in the future",
+                Some("2026-12-11T00:00:00Z"),
+                "2026-12-10T12:00:00Z",
+                true,
+                0.0,
+                false,
+            ),
+            (
+                "mark time unreadable",
+                Some("not a time"),
+                "2026-12-10T12:00:00Z",
+                true,
+                0.0,
+                false,
+            ),
+            (
+                "exactly at mark time",
+                Some("2026-12-10T12:00:00Z"),
+                "2026-12-10T12:00:00Z",
+                true,
+                0.0,
+                false,
+            ),
+        ];
+        for (label, exhausted_at, manual_as_of, want_exhausted, want_remaining, want_estimated) in
+            cases
+        {
+            let dir = tempdir().expect("tempdir");
+            let ledger_dir = dir.path().join("api-credits-ledger");
+            std::fs::create_dir_all(&ledger_dir).expect("ledger");
+            let config = json!({
+                "version": 1,
+                "accounts": [{
+                    "keyName": "codex_me",
+                    "accountId": "codex:me",
+                    "provider": "codex",
+                    "email": "owner@example.test",
+                    "monthlyLimitUsd": 200.0,
+                    "manualRemainingUsd": 150.0,
+                    "manualAsOf": manual_as_of,
+                    "rolloverMonths": 0,
+                    "resetDayOfMonth": 1
+                }]
+            });
+            std::fs::write(
+                dir.path().join("api-credits-config.json"),
+                serde_json::to_vec(&config).expect("config"),
+            )
+            .expect("write config");
+            let mut ledger = json!({
+                "version": 1,
+                "host": "odroid",
+                "accounts": {},
+                "exhaustedUntil": {"codex_me": "2027-01-01T00:00:00Z"}
+            });
+            if let Some(at) = exhausted_at {
+                ledger["exhaustedAt"] = json!({"codex_me": at});
+            }
+            std::fs::write(
+                ledger_dir.join("odroid.json"),
+                serde_json::to_vec(&ledger).expect("ledger"),
+            )
+            .expect("write ledger");
+            let credits = load_from_dir(dir.path(), utc_ms("2026-12-10T18:00:00Z"));
+            let mut target = row("codex:me", "codex", "owner@example.test");
+            credits.attach_row(&mut target);
+            let Some(window) = target["windows"]
+                .as_array()
+                .and_then(|windows| windows.iter().find(|w| w["key"] == API_CREDITS_KEY))
+            else {
+                panic!("{label}: missing api_credits: {target}");
+            };
+            assert_eq!(
+                window["exhausted"] == json!(true),
+                want_exhausted,
+                "{label}: {window}"
+            );
+            assert_eq!(
+                window["remaining"],
+                json!(want_remaining),
+                "{label}: {window}"
+            );
+            assert_eq!(
+                window["estimated"],
+                json!(want_estimated),
+                "{label}: {window}"
+            );
+            if !want_exhausted {
+                assert!(window.get("exhausted").is_none(), "{label}: {window}");
+            }
+        }
+    }
+
+    #[test]
+    fn several_running_marks_use_the_latest_time_and_one_without_a_time_is_unknown() {
+        for (second_has_time, manual_as_of, want_exhausted) in [
+            (true, "2026-12-10T04:45:00Z", true),
+            (true, "2026-12-10T06:00:00Z", false),
+            (false, "2026-12-10T12:00:00Z", true),
+        ] {
+            let dir = tempdir().expect("tempdir");
+            let ledger_dir = dir.path().join("api-credits-ledger");
+            std::fs::create_dir_all(&ledger_dir).expect("ledger");
+            let config = json!({
+                "version": 1,
+                "accounts": [{
+                    "keyName": "codex_me",
+                    "accountId": "codex:me",
+                    "provider": "codex",
+                    "email": "owner@example.test",
+                    "monthlyLimitUsd": 200.0,
+                    "manualRemainingUsd": 150.0,
+                    "manualAsOf": manual_as_of,
+                    "rolloverMonths": 0,
+                    "resetDayOfMonth": 1
+                }]
+            });
+            std::fs::write(
+                dir.path().join("api-credits-config.json"),
+                serde_json::to_vec(&config).expect("config"),
+            )
+            .expect("config write");
+            std::fs::write(
+                ledger_dir.join("odroid.json"),
+                serde_json::to_vec(&json!({
+                    "version": 1, "host": "odroid", "accounts": {},
+                    "exhaustedUntil": {"codex_me": "2027-01-01T00:00:00Z"},
+                    "exhaustedAt": {"codex_me": "2026-12-10T04:00:00Z"}
+                }))
+                .expect("ledger"),
+            )
+            .expect("odroid ledger");
+            let mut second = json!({
+                "version": 1, "host": "ubuntuserver", "accounts": {},
+                "exhaustedUntil": {"codex_me": "2027-01-01T00:00:00Z"}
+            });
+            if second_has_time {
+                second["exhaustedAt"] = json!({"codex_me": "2026-12-10T05:00:00Z"});
+            }
+            std::fs::write(
+                ledger_dir.join("ubuntuserver.json"),
+                serde_json::to_vec(&second).expect("ledger"),
+            )
+            .expect("ubuntuserver ledger");
+            let credits = load_from_dir(dir.path(), utc_ms("2026-12-10T18:00:00Z"));
+            let mut target = row("codex:me", "codex", "owner@example.test");
+            credits.attach_row(&mut target);
+            let window = target["windows"]
+                .as_array()
+                .and_then(|windows| windows.iter().find(|w| w["key"] == API_CREDITS_KEY))
+                .expect("api_credits");
+            assert_eq!(
+                window["exhausted"] == json!(true),
+                want_exhausted,
+                "{second_has_time} {manual_as_of}: {window}"
+            );
+        }
     }
 }
