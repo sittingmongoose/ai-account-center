@@ -142,6 +142,22 @@ function agendaItems(agenda) {
   return items;
 }
 
+const coverageTitles = {
+  terminal: ['Usage', 'From the CLI logs'],
+  wallet: ['Cost', 'Estimated, not a bill'],
+  users: ['Activity', 'All accounts together'],
+  layers: ['Cost per type', 'How it is worked out'],
+  clock: ['Hours', 'Shown in local time'],
+  database: ['History', 'Kept in AAC'],
+  download: ['Older usage', 'Importing from the logs'],
+  info: ['Note', 'Not everything is counted'],
+};
+
+function coverageCard({ icon, text }) {
+  const title = text && coverageTitles[icon];
+  return title ? card(icon, ...title, text) : card(icon, 'Coverage', text);
+}
+
 function usageDetails(exhibits, usage, recentKeys) {
   const { head = {}, providers = {}, sessions = {}, included = {}, cbm = {}, cache = {} } = usage;
   const context = detail(head.date, usage.cached && 'Cached', usage.statusNote, head.updateNote);
@@ -196,9 +212,9 @@ function usageDetails(exhibits, usage, recentKeys) {
       : card(key, key, detail(side.tok, side.cost), detail(side.tip, percent(side.share), side.note), cached));
   }
   add(exhibits, 'info-cache', 'Cache details', cacheItems, detail(cache.sub, cache.note, context));
-  const scope = list(usage.scope).map(line => card(line.icon, 'Coverage', line.text));
-  const read = detail(`${head.scope || ''}${head.read || ''}`.trim(), head.readTip, context);
-  if (read) scope.unshift(card('read', 'Usage logs', read, undefined, cached));
+  const scope = list(usage.scope).map(coverageCard);
+  const logs = detail(`${head.scope || ''}${head.read || ''}`.trim(), head.readTip, context);
+  if (logs) scope.unshift(card('read', 'Logs last read', sentence(head.read), logs, cached));
   add(exhibits, 'info-scope', 'What this page covers', scope);
 }
 
