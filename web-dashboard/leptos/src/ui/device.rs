@@ -192,6 +192,10 @@ pub fn rail_reserve(width: f64, height: f64, _insets: Insets) -> f64 {
     }
 }
 
+pub fn band_reserve(chrome: &str) -> f64 {
+    if chrome == "band" { 132.0 } else { 0.0 }
+}
+
 pub fn browser_owns_strip(screen_width: f64, screen_height: f64, width: f64, height: f64) -> bool {
     let folded_short_side = 466.0;
     let strip_width = 44.0;
@@ -497,10 +501,7 @@ pub fn start(embed: bool) {
                     0.0
                 }),
             );
-            let _ = style.set_property(
-                "--band-reserve",
-                &px(if chrome == "band" { 112.0 } else { 0.0 }),
-            );
+            let _ = style.set_property("--band-reserve", &px(band_reserve(chrome)));
             let current = (width, height, insets, chrome, side);
             if geometry.replace(Some(current)) != Some(current)
                 && let Ok(event) = web_sys::Event::new(LAYOUT_EVENT)
@@ -897,6 +898,19 @@ mod tests {
         );
         assert_eq!(rail_reserve(678.0, 466.0, right), 12.0);
         assert_eq!(rail_reserve(678.0, 466.0, left), 12.0);
+    }
+
+    #[test]
+    fn open_upright_the_corner_holds_all_the_glass_ios_wants_dark_for_its_clock() {
+        let ios_shade_from_the_right_edge = 130.0;
+        let reserve = band_reserve("band");
+        assert!(
+            reserve > ios_shade_from_the_right_edge,
+            "{reserve} leaves light glass under the shade iOS lays behind its clock"
+        );
+        for elsewhere in ["rail", "phone", "desk", "none"] {
+            assert_eq!(band_reserve(elsewhere), 0.0, "{elsewhere}");
+        }
     }
 
     #[test]
