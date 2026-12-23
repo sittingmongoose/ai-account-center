@@ -205,6 +205,22 @@ impl Fail {
     }
 }
 
+struct Asked {
+    result: Result<Value, Box<Fail>>,
+    range: String,
+    numbers: bool,
+    composed_key: String,
+    sizes: Value,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Out {
+    Nothing,
+    Undecided,
+    Page,
+    Numbers,
+}
+
 const SCENE_COPY: &str = "scene";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -224,6 +240,7 @@ struct Opts {
     poll: bool,
     side: Option<bool>,
     announce: Option<bool>,
+    numbers: bool,
 }
 
 struct St {
@@ -237,6 +254,8 @@ struct St {
     reading: bool,
     ended: bool,
     generation: u64,
+    forced: u64,
+    out: Out,
     poll_fails: u32,
     last_samples: Option<usize>,
     last_size: String,
@@ -245,7 +264,6 @@ struct St {
     scene: Scene,
     set_aside: Option<(Value, bool)>,
     scene_ranges: HashSet<String>,
-    fetching: bool,
     read_error: Option<String>,
     read_error_range: String,
     range_read: bool,
@@ -306,6 +324,8 @@ impl Analytics {
                 reading: false,
                 ended: false,
                 generation: 0,
+                forced: 0,
+                out: Out::Nothing,
                 poll_fails: 0,
                 last_samples: None,
                 last_size: String::new(),
@@ -314,7 +334,6 @@ impl Analytics {
                 scene: Scene::Closed,
                 set_aside: None,
                 scene_ranges: HashSet::new(),
-                fetching: false,
                 read_error: None,
                 read_error_range: String::new(),
                 range_read: false,
@@ -343,6 +362,21 @@ impl Analytics {
     }
     fn generation(&self) -> u64 {
         self.0.st.borrow().generation
+    }
+    fn take_turn(&self, force: bool) -> u64 {
+        let mut s = self.0.st.borrow_mut();
+        s.generation += 1;
+        s.out = if force { Out::Page } else { Out::Undecided };
+        if force {
+            s.forced = s.generation;
+        }
+        s.generation
+    }
+    fn owns(&self, turn: u64) -> bool {
+        self.generation() == turn && !self.gone()
+    }
+    fn must_ask_again(&self, turn: u64) -> bool {
+        self.0.st.borrow().forced == turn && !self.gone()
     }
 
     fn clear(&self, name: &'static str) {
@@ -528,7 +562,7 @@ impl Analytics {
                 answer,
                 now: self.now(),
                 restored: s.restored,
-                fetching: s.fetching,
+                fetching: s.out != Out::Nothing,
                 range_read: s.range_read,
                 online: s.online,
                 read_error: s.read_error.as_deref(),
@@ -623,7 +657,7 @@ impl Analytics {
     }
 
     pub fn scene(&self, open: bool) {
-        let (scene, draws, restored) = {
+        let (scene, draws, restored, unread, out) = {
             let s = self.0.st.borrow();
             if s.stopped {
                 return;
@@ -632,6 +666,8 @@ impl Analytics {
                 s.scene,
                 s.answer.as_ref().is_none_or(draws_scene),
                 s.restored,
+                s.restored || s.dashboard.is_none(),
+                s.out,
             )
         };
         if open == (scene != Scene::Closed) {
@@ -644,16 +680,31 @@ impl Analytics {
         }
         if draws {
             self.push_scene(Scene::Drawing);
-            return;
-        }
-        self.push_scene(Scene::Waiting);
-        if restored {
-            self.draw_what_is_kept();
         } else {
-            self.arm("scene", SCENE_WAIT_MS, |me| me.draw_what_is_kept());
+            self.push_scene(Scene::Waiting);
+            if restored {
+                self.draw_what_is_kept();
+            } else {
+                self.arm("scene", SCENE_WAIT_MS, |me| me.draw_what_is_kept());
+            }
         }
-        let me = self.clone();
-        self.spawn(async move { me.read_scene().await });
+        let brings_numbers = match out {
+            Out::Nothing => draws,
+            Out::Undecided | Out::Numbers => true,
+            Out::Page => false,
+        };
+        if !brings_numbers {
+            self.spawn_refresh(
+                false,
+                "static",
+                Opts {
+                    side: Some(unread),
+                    silent: true,
+                    numbers: true,
+                    ..Opts::default()
+                },
+            );
+        }
     }
 
     fn put_back(&self) {
@@ -673,86 +724,27 @@ impl Analytics {
         }
     }
 
-    async fn read_scene(&self) {
-        let unread = {
-            let s = self.0.st.borrow();
-            s.restored || s.dashboard.is_none()
-        };
-        if unread {
-            self.read_side(false, false).await;
-        }
-        loop {
-            let (page, composed_key) = {
-                let s = self.0.st.borrow();
-                (
-                    s.page.clone(),
-                    composition_key(s.dashboard.as_ref(), &self.host().display_zone()),
-                )
-            };
-            let result = self.read_view(false, true).await;
-            let moved = {
-                let s = self.0.st.borrow();
-                let current = !s.restored && s.answer.as_ref().is_some_and(draws_scene);
-                if s.scene == Scene::Closed || current || s.stopped || s.ended {
-                    return;
-                }
-                s.page != page
-            };
-            if moved {
-                continue;
-            }
-            match result {
-                Ok(answer) if valid_answer(&answer) => {
-                    self.adopt(answer, composed_key, page.sizes.json(), "static");
-                    self.scene_answered();
-                    if !self.timer("save") {
-                        self.arm("save", SAVE_EVERY_MS, |me| me.save(true));
-                    }
-                }
-                _ => self.draw_what_is_kept(),
-            }
-            return;
-        }
-    }
-
     fn read_scene_when_quiet(&self) {
         self.clear("quiet");
         self.arm("quiet", SCENE_QUIET_MS, |me| {
             let range = me.range_key();
             let wanted = {
                 let s = me.0.st.borrow();
-                let quiet = s.shown && !s.fetching && !s.reading && s.scene == Scene::Closed;
-                quiet && !s.scene_ranges.contains(&range)
+                let quiet = s.shown && s.out == Out::Nothing && !s.reading;
+                quiet && s.scene == Scene::Closed && !s.scene_ranges.contains(&range)
             };
             if wanted && me.host().visible() && me.host().has_storage() {
-                let task = me.clone();
-                me.spawn(async move { task.read_scene_for_offline().await });
+                me.spawn_refresh(
+                    false,
+                    "morph",
+                    Opts {
+                        poll: true,
+                        numbers: true,
+                        ..Opts::default()
+                    },
+                );
             }
         });
-    }
-
-    async fn read_scene_for_offline(&self) {
-        let (turn, sizes, composed_key) = {
-            let s = self.0.st.borrow();
-            (
-                s.generation,
-                s.page.sizes.json(),
-                composition_key(s.dashboard.as_ref(), &self.host().display_zone()),
-            )
-        };
-        let range = self.range_key();
-        let result = self.read_view(false, true).await;
-        if self.generation() != turn || self.gone() {
-            return;
-        }
-        if let Ok(answer) = result
-            && valid_answer(&answer)
-        {
-            self.0.st.borrow_mut().scene_ranges.insert(range);
-            self.adopt(answer, composed_key, sizes, "morph");
-            self.save(true);
-            self.scene_answered();
-        }
     }
 
     fn adopt(&self, answer: Value, composed_key: String, sizes: Value, mode: &str) {
@@ -764,11 +756,6 @@ impl Analytics {
         }
         {
             let mut s = self.0.st.borrow_mut();
-            if draws_scene(&answer)
-                && let Some(range) = answer["facts"]["key"].as_str()
-            {
-                s.scene_ranges.insert(range.to_string());
-            }
             s.answer = Some(answer);
             s.restored = false;
             s.set_aside = None;
@@ -972,7 +959,11 @@ impl Analytics {
             return;
         }
         self.arm("poll", ms, |me| {
-            if me.0.st.borrow().shown {
+            let unread = {
+                let s = me.0.st.borrow();
+                s.shown && s.out == Out::Nothing
+            };
+            if unread {
                 me.spawn_refresh(
                     false,
                     "morph",
@@ -1041,38 +1032,34 @@ impl Analytics {
         self.spawn(async move { me.refresh(force, mode, opts).await });
     }
 
-    async fn analytics_read(
-        &self,
-        turn: u64,
-        force: bool,
-        quiet: bool,
-        range: &str,
-        composed_key: &mut String,
-    ) -> Result<Value, Box<Fail>> {
-        {
+    async fn ask(&self, turn: u64, force: bool, quiet: bool, numbers: bool) -> Asked {
+        let range = self.range_key();
+        let (composed_key, sizes) = {
             let mut s = self.0.st.borrow_mut();
-            s.fetching = true;
-            *composed_key = composition_key(s.dashboard.as_ref(), &self.host().display_zone());
-            s.range_read = !quiet
+            s.out = if numbers { Out::Numbers } else { Out::Page };
+            s.range_read = (!quiet || s.range_read)
                 && s.answer
                     .as_ref()
-                    .is_some_and(|a| a["facts"]["key"].as_str() != Some(range));
-        }
+                    .is_some_and(|a| a["facts"]["key"].as_str() != Some(range.as_str()));
+            (
+                composition_key(s.dashboard.as_ref(), &self.host().display_zone()),
+                s.page.sizes.json(),
+            )
+        };
         self.render_fresh();
-        let asked = self.scene_open();
-        let mut result = self.read_view(force, asked).await;
-        if !asked && self.scene_open() && self.generation() == turn && result.is_ok() {
-            let again = self.read_view(false, true).await;
-            if again.as_ref().is_ok_and(valid_answer) {
-                result = again;
-            }
-        }
+        let result = self.read_view(force, numbers).await;
         let mut s = self.0.st.borrow_mut();
         if s.generation == turn {
-            s.fetching = false;
+            s.out = Out::Nothing;
             s.range_read = false;
         }
-        result
+        Asked {
+            result,
+            range,
+            numbers,
+            composed_key,
+            sizes,
+        }
     }
 
     async fn refresh(&self, force: bool, mode: &'static str, opts: Opts) {
@@ -1083,56 +1070,56 @@ impl Analytics {
         let side = opts.side.unwrap_or(!(opts.silent || opts.poll));
         let announce = opts.announce.unwrap_or(force);
         let quiet = (opts.silent || opts.poll) && !force;
-        let turn = {
-            let mut s = self.0.st.borrow_mut();
-            s.generation += 1;
-            s.generation
-        };
+        let mut turn = self.take_turn(force);
         if !quiet {
             self.loading(true, "");
-        }
-        let range = self.range_key();
-        let sizes_at_read = {
+            let range = self.range_key();
             let mut s = self.0.st.borrow_mut();
-            if !quiet && s.read_error.is_some() && s.read_error_range != range {
+            if s.read_error.is_some() && s.read_error_range != range {
                 s.read_error = None;
             }
-            s.page.sizes.json()
-        };
-        let mut composed_key = String::new();
-        if force || side {
-            self.0.st.borrow_mut().fetching = true;
-            self.render_fresh();
         }
-        let stale = |me: &Analytics| me.generation() != turn || me.gone();
-        let drop_stale = |me: &Analytics| {
-            let mut s = me.0.st.borrow_mut();
-            if s.generation == turn {
-                s.fetching = false;
+        if force || side {
+            self.render_fresh();
+            self.read_side(force, force || announce).await;
+            if !self.owns(turn) {
+                if !self.must_ask_again(turn) {
+                    return;
+                }
+                turn = self.take_turn(force);
             }
-        };
-        let result = if force || side {
-            self.read_side(force, if force { true } else { announce })
-                .await;
-            if stale(self) {
-                drop_stale(self);
+        }
+        let numbers = opts.numbers || self.scene_open();
+        let mut asked = self.ask(turn, force, quiet, numbers).await;
+        while !self.owns(turn) {
+            if !self.must_ask_again(turn) {
                 return;
             }
-            self.analytics_read(turn, force, quiet, &range, &mut composed_key)
-                .await
-        } else {
-            self.analytics_read(turn, force, quiet, &range, &mut composed_key)
-                .await
-        };
-        if self.generation() != turn || self.gone() {
-            return;
+            turn = self.take_turn(force);
+            asked = self.ask(turn, false, quiet, self.scene_open()).await;
         }
+        let Asked {
+            result,
+            range,
+            numbers,
+            composed_key,
+            sizes,
+        } = asked;
         self.arm_interval();
         let zone = self.host().display_zone();
         match result {
             Ok(r) if valid_answer(&r) => {
-                self.adopt(r, composed_key, sizes_at_read, mode);
-                self.save(false);
+                if numbers || draws_scene(&r) {
+                    self.0.st.borrow_mut().scene_ranges.insert(range);
+                }
+                self.adopt(r, composed_key, sizes, mode);
+                if !opts.numbers {
+                    self.save(false);
+                } else if !self.scene_open() {
+                    self.save(true);
+                } else if !self.timer("save") {
+                    self.arm("save", SAVE_EVERY_MS, |me| me.save(true));
+                }
                 self.scene_answered();
                 self.read_scene_when_quiet();
                 self.0.st.borrow_mut().poll_fails = 0;

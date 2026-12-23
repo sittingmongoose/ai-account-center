@@ -242,7 +242,10 @@ fn dashboard(ids: &[&str]) -> Value {
 
 fn answer(key: &str, as_of: f64, rows: &[&str]) -> Value {
     json!({
-        "view": {"version": 7, "usage": {"trend": {"paths": {"totalLine": "M0 0L1 1"}}}, "rows": rows},
+        "view": {
+            "version": 7, "state": {"prov": "all"}, "rows": rows,
+            "usage": {"trend": {"paths": {"totalLine": "M0 0L1 1"}}, "picker": {"label": "All providers"}},
+        },
         "head": {"title": "Usage"},
         "facts": {"key": key, "updatedAt": "2026-05-28T20:00:00Z", "asOf": as_of, "readAt": as_of, "rangeFrom": as_of - 7.0 * 86_400_000.0, "activity": {"totals": {}}},
     })
@@ -1208,6 +1211,11 @@ fn scene_answer(key: &str, as_of: f64, snapshot: &str) -> Value {
 }
 
 impl World {
+    fn kept_scene(&self) -> Value {
+        let kept: Value = serde_json::from_str(&self.load_kept()).unwrap();
+        let entry = &kept["views"]["7d"];
+        scene_copy(entry).unwrap_or_default()["view"]["spatial"]["snapshot"].clone()
+    }
     fn asked(&self) -> Vec<bool> {
         self.requests
             .borrow()
@@ -1342,6 +1350,86 @@ fn a_filter_changed_while_the_scene_waits_is_the_one_it_opens_with() {
     w.answer_nth(VIEW, 2, ok(scene_answer("7d", T0, "after the filter")));
     assert_eq!(w.drawn(), Some(json!(true)));
     assert_eq!(w.snapshot(), "after the filter");
+    assert_eq!(w.asked(), [false, true, true], "one read for each choice");
+    c.stop();
+}
+
+#[test]
+fn a_scene_opened_again_shows_and_keeps_the_newest_opening() {
+    for order in [["older", "newer"], ["newer", "older"]] {
+        let (w, c) = on_the_page();
+        c.scene(true);
+        w.settle();
+        c.scene(false);
+        c.act("analytics-refresh", "", None);
+        w.settle();
+        c.scene(true);
+        w.settle();
+        assert_eq!(w.asked(), [false, true, false, true]);
+        for name in order {
+            let n = if name == "older" { 1 } else { 3 };
+            w.answer_nth(VIEW, n, ok(scene_answer("7d", T0 + n as f64, name)));
+        }
+        assert_eq!(w.snapshot(), "newer", "{order:?}");
+        w.run(SAVE_EVERY_MS);
+        assert_eq!(w.kept_scene(), "newer", "{order:?}");
+        w.answer_nth(VIEW, 2, ok(answer("7d", T0 + 2.0, &["pressed"])));
+        assert_eq!(w.snapshot(), "newer", "{order:?}");
+        w.answer_nth(VIEW, 4, ok(scene_answer("7d", T0 + 4.0, "pressed")));
+        assert_eq!(w.snapshot(), "pressed", "the pressed refresh still counts");
+        c.stop();
+    }
+}
+
+#[test]
+fn a_pressed_refresh_that_a_filter_overtook_still_brings_its_readings() {
+    let (w, c) = on_the_page();
+    c.act("analytics-refresh", "", None);
+    w.settle();
+    assert!(c.act("analytics-split", "true", None));
+    w.settle();
+    w.answer_nth(VIEW, 2, ok(answer("7d", T0, &["filter"])));
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["filter"]));
+    w.answer_nth(VIEW, 1, ok(answer("7d", T0, &["before the filter"])));
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["filter"]));
+    w.answer_nth(VIEW, 3, ok(answer("7d", T0, &["pressed"])));
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["pressed"]));
+    assert_eq!(w.asked(), [false; 4]);
+    c.stop();
+}
+
+#[test]
+fn a_scene_opened_while_the_page_still_reads_its_accounts_shares_that_read() {
+    let (w, c) = seeded();
+    c.show();
+    w.settle();
+    c.scene(true);
+    c.scene(false);
+    c.scene(true);
+    w.settle();
+    w.answer_nth("/api/accounts/dashboard", 0, ok(dashboard(&["codex:a"])));
+    w.answer_nth("/api/accounts/preferences", 0, ok(json!({})));
+    assert_eq!(w.count("/api/accounts/dashboard"), 1);
+    assert_eq!(w.asked(), [true]);
+    w.answer_nth(VIEW, 0, ok(scene_answer("7d", w.now.get(), "shared")));
+    assert_eq!(w.snapshot(), "shared");
+    c.stop();
+}
+
+#[test]
+fn a_poll_leaves_an_opening_that_is_still_out_its_answer() {
+    let (w, c) = make();
+    let mut busy = answer("7d", T0, &["codex:a"]);
+    busy["facts"]["activity"] = json!({"status": "loading"});
+    w.route(VIEW, ok(busy));
+    c.show();
+    w.settle();
+    w.routes.borrow_mut().retain(|(path, _)| path != VIEW);
+    c.scene(true);
+    w.run(4_000.0);
+    assert_eq!(w.asked(), [false, true]);
+    w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "slow")));
+    assert_eq!(w.snapshot(), "slow");
     c.stop();
 }
 
@@ -1443,22 +1531,41 @@ fn a_page_that_never_opened_a_scene_still_draws_its_charts_offline() {
 }
 
 #[test]
-fn a_first_scene_opened_after_the_quiet_read_draws_at_once() {
+fn a_first_scene_opened_during_the_quiet_read_takes_its_answer() {
     let (w, c) = on_the_page();
     w.run(SCENE_QUIET_MS);
     c.scene(true);
     w.settle();
     assert_eq!(w.drawn(), Some(json!(false)));
+    assert_eq!(w.asked(), [false, true], "the read already out serves it");
     w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "quiet")));
-    assert_eq!(
-        w.drawn(),
-        Some(json!(true)),
-        "the read already out serves it"
-    );
+    assert_eq!(w.drawn(), Some(json!(true)));
+    assert_eq!(w.snapshot(), "quiet");
+    w.run(SAVE_EVERY_MS);
+    assert_eq!(w.kept_scene(), "quiet");
     c.scene(false);
     c.scene(true);
     assert_eq!(w.drawn(), Some(json!(true)));
-    assert_eq!(w.asked(), [false, true, true]);
+    assert_eq!(w.asked(), [false, true]);
+    c.stop();
+}
+
+#[test]
+fn a_failed_quiet_read_says_nothing() {
+    let (w, c) = on_the_page();
+    w.run(SCENE_QUIET_MS);
+    let refused = Reply {
+        status: 500,
+        text: json!({"error": "Busy."}).to_string(),
+        retry_after: None,
+    };
+    w.answer_nth(VIEW, 1, refused);
+    assert_eq!(w.last("analytics-fresh").unwrap()["shown"], false);
+    assert_eq!(
+        w.last("analytics-loading"),
+        Some(json!({"loading": false, "error": ""}))
+    );
+    assert_eq!(w.last("analytics").unwrap()["rows"], json!(["codex:a"]));
     c.stop();
 }
 
@@ -1529,6 +1636,8 @@ fn a_quiet_read_that_a_newer_read_overtook_is_made_again() {
     w.settle();
     w.answer_nth(VIEW, 1, ok(scene_answer("7d", w.now.get(), "before")));
     assert_eq!(w.snapshot(), Value::Null, "the older filter is not drawn");
+    c.save(true);
+    assert_eq!(w.kept_scene(), Value::Null, "nor kept");
     w.answer_nth(VIEW, 2, ok(answer("7d", w.now.get(), &["codex:a"])));
     w.run(SCENE_QUIET_MS);
     assert_eq!(w.asked(), [false, true, false, true]);
