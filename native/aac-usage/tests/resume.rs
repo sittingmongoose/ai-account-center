@@ -657,11 +657,15 @@ fn persistent_step_at_chunk_clock(
     let after_deadline = std::rc::Rc::new(std::cell::Cell::new(0usize));
     let counter = after_deadline.clone();
     let done = aac_usage::with_fixture_clock(|| {
-        aac_usage::read::seam::with_before_chunk(
-            move |deadline| {
-                aac_usage::advance_fixture_clock(Duration::from_millis(10));
-                if aac_usage::fixture_clock_now() >= deadline {
-                    counter.set(counter.get() + 1);
+        aac_usage::read::seam::with_chunk_hook(
+            move |chunk| match chunk {
+                aac_usage::read::seam::Chunk::Before(_) => {
+                    aac_usage::advance_fixture_clock(Duration::from_millis(10));
+                }
+                aac_usage::read::seam::Chunk::Read(deadline) => {
+                    if aac_usage::fixture_clock_now() >= deadline {
+                        counter.set(counter.get() + 1);
+                    }
                 }
             },
             || persistent_step(home, env, prints, totals, deadline_ms, None).0,
@@ -715,9 +719,9 @@ fn a_giant_archive_resume_stops_inside_a_one_second_deadline() {
         !done,
         "the 1000 ms deadline cuts the giant resume before the archive ends"
     );
-    assert!(
-        after_deadline <= 1,
-        "at most one chunk is read after the deadline, read {after_deadline}"
+    assert_eq!(
+        after_deadline, 0,
+        "no chunk is read after the deadline, read {after_deadline}"
     );
     assert!(
         saved_through(&prints) > before,
@@ -786,9 +790,9 @@ fn a_big_single_frame_resume_stops_inside_a_two_second_deadline() {
 
     let (done, after_deadline) = persistent_step_at_chunk_clock(home.path(), &env, &mut prints, &mut totals, 2_000);
     assert!(!done, "the 2000 ms deadline cuts the resume before the frame ends");
-    assert!(
-        after_deadline <= 1,
-        "at most one chunk is read after the deadline, read {after_deadline}"
+    assert_eq!(
+        after_deadline, 0,
+        "no chunk is read after the deadline, read {after_deadline}"
     );
     assert!(
         saved_through(&prints) > before,
