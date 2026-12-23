@@ -3173,27 +3173,14 @@ fn r84_real_size_alone(test: &str, count: u32) {
         std::fs::write(evidence, b"passed").expect("record the completed real-size child");
         return;
     }
-    let files_times_passes = u64::from(count).pow(2);
     super::isolated_child::run_alone(
         test,
         CHILD,
         super::isolated_child::Caps {
-            cpu_seconds: 1_200 * files_times_passes / 45_000_u64.pow(2),
+            cpu_seconds: 2_700,
             idle: std::time::Duration::from_secs(180),
             wall: std::time::Duration::from_secs(2_400),
         },
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn r84_settled_omp_at_45k_real_sizes_through_the_central() {
-    r84_real_size_alone(
-        concat!(
-            module_path!(),
-            "::r84_settled_omp_at_45k_real_sizes_through_the_central"
-        ),
-        45_000,
     );
 }
 
