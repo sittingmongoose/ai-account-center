@@ -162,13 +162,15 @@ tests['Desktop calibrated independent motion, pivot, sky and display faults, sky
     && !skyPass(result.pixels) && fault.rigid <= LIMITS.rigidErrP90Px, compact(fault));
 };
 
-tests['Desktop calibrated sky hangs on the wall behind the last scenery'] = async t => {
-  const wall = -260;
-  const judge = async options => skyPass((await measureCase(t, options.mode ?? 'valid', options)).result.pixels);
-  await t.check('A sky painted on the wall passes for that wall', await judge({ wall, judged: wall }));
-  await t.check('A sky painted on the wall fails as a sky at infinity', !await judge({ wall }));
-  await t.check('A sky at infinity fails for the wall', !await judge({ judged: wall }));
-  await t.check('A sky that rides with the glass fails for the wall', !await judge({ mode: 'skyOnly', judged: wall }));
+const wall = -260;
+for (const [name, options, passes] of [
+  ['A sky painted on the wall passes for that wall', { wall, judged: wall }, true],
+  ['A sky painted on the wall fails as a sky at infinity', { wall }, false],
+  ['A sky at infinity fails for the wall', { judged: wall }, false],
+  ['A sky that rides with the glass fails for the wall', { mode: 'skyOnly', judged: wall }, false],
+]) tests['Desktop calibrated sky on the wall behind the last scenery: ' + name] = async t => {
+  const { result } = await measureCase(t, options.mode ?? 'valid', options);
+  await t.check(name, skyPass(result.pixels) === passes);
 };
 
 tests['Desktop calibrated independent motion, pivot, sky and display faults, cameraDrift'] = async t => {

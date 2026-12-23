@@ -39,33 +39,31 @@ async function open(t,kind,device) {
 export const tests={};
 for(const [kind,flyers] of Object.entries(aloft)) for(const device of ['Duo','Mac']) {
   const layers=weather[kind] ?? [];
-  tests['In the air over the border in '+kind+' on the '+device]=async t=>{
-    await open(t,kind,device);
-    try {
-      for(const [name,wanted] of [...layers.map(name=>[name,all]),...Object.entries(flyers)]) for(const [i,view] of ['wide','close'].entries()) {
+  for(const [name,wanted] of [...layers.map(name=>[name,all]),...Object.entries(flyers)]) for(const [i,view] of ['wide','close'].entries())
+    tests[name+' in the air over the border in '+kind+' on the '+device+', '+view]=async t=>{
+      await open(t,kind,device);
+      try {
         const {pixels,painted,stray,frames}=await t.page.evaluate(([name,close,clocks])=>window.air.border([name],close,clocks),[name,view==='close',moments]);
         const id=name+' '+view,least=layers.includes(name) ? Math.floor(frames/3) : 1,sum=Object.values(pixels).reduce((a,b)=>a+b);
         console.log(JSON.stringify({kind,device,id,painted,stray,sum}));
         for(const edge of wanted[device][i]) await t.check(id+' paints the '+edges[edge]+' border',painted[edges[edge]]>=least,JSON.stringify(painted));
         await t.check(id+' paints nothing there from behind the glass',stray<=.002*sum,JSON.stringify({stray,sum}));
+      } finally {
+        await t.page.evaluate(()=>window.air.close());
       }
-    } finally {
-      await t.page.evaluate(()=>window.air.close());
-    }
-  };
-  if(device==='Mac') tests['The land edge hides nothing in front of the glass in '+kind]=async t=>{
-    await open(t,kind,device);
-    try {
-      for(const name of [...layers,...Object.keys(flyers)]) for(const view of ['wide','close']) {
-        const {open,shown}=await t.page.evaluate(([name,close,clocks])=>window.air.besideTheLand([name],close,clocks),[name,view==='close',moments]);
-        console.log(JSON.stringify({kind,view,name,open,shown}));
-        if(layers.includes(name)) await t.check(name+' '+view+' falls beside the land',open>0);
-        await t.check(name+' '+view+' stays in front beside the land',shown>=.95*open,JSON.stringify({open,shown}));
+    };
+  if(device==='Mac') for(const name of [...layers,...Object.keys(flyers)]) for(const view of ['wide','close'])
+    tests['The land edge hides nothing of '+name+' in front of the glass in '+kind+', '+view]=async t=>{
+      await open(t,kind,device);
+      try {
+        const {open:free,shown}=await t.page.evaluate(([name,close,clocks])=>window.air.besideTheLand([name],close,clocks),[name,view==='close',moments]);
+        console.log(JSON.stringify({kind,view,name,open:free,shown}));
+        if(layers.includes(name)) await t.check(name+' '+view+' falls beside the land',free>0);
+        await t.check(name+' '+view+' stays in front beside the land',shown>=.95*free,JSON.stringify({open:free,shown}));
+      } finally {
+        await t.page.evaluate(()=>window.air.close());
       }
-    } finally {
-      await t.page.evaluate(()=>window.air.close());
-    }
-  };
+    };
   if(layers.length) tests['Weather fills the opening in '+kind+' on the '+device]=async t=>{
     await open(t,kind,device);
     try {
