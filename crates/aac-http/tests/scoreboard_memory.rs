@@ -1,6 +1,7 @@
 #![doc = "Scoreboard compose peak heap regression."]
 #![cfg(unix)]
-use crate::support;
+#[path = "support/private_root.rs"]
+mod support;
 
 use flate2::read::GzDecoder;
 use serde_json::{Value, json};

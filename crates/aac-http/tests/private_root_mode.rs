@@ -2,7 +2,8 @@
 //! folder has to be owner-only from `mkdir` on. A binary of its own because `umask` belongs to the process, and
 //! the check must not race the fixtures that spawn services in `socket.rs`.
 #![cfg(unix)]
-use crate::support;
+#[path = "support/private_root.rs"]
+mod support;
 
 use std::error::Error;
 use std::os::unix::fs::PermissionsExt;

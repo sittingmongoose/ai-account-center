@@ -1805,13 +1805,13 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/it/account_reads.rs",
+      "file": "crates/aac-http/tests/allocator.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/it/allocator.rs",
+      "file": "crates/aac-http/tests/it/account_reads.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -1878,6 +1878,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/tests/it/main.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/tests/it/native_collection.rs",
       "kind": "internal",
       "evidence": [],
@@ -1893,12 +1899,6 @@
     },
     {
       "file": "crates/aac-http/tests/it/one_hop_compression_304.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "crates/aac-http/tests/it/private_root_mode.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -1930,12 +1930,6 @@
       ]
     },
     {
-      "file": "crates/aac-http/tests/it/scoreboard_memory.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-http/tests/it/socket.rs",
       "kind": "table",
       "evidence": [
@@ -1957,6 +1951,18 @@
     },
     {
       "file": "crates/aac-http/tests/it/usage_cli.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/tests/private_root_mode.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/tests/scoreboard_memory.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

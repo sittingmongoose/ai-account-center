@@ -527,26 +527,26 @@ fn a_silent_listener_is_not_ready_past_the_deadline_and_costs_one_deadline_not_t
 
 #[test]
 fn a_fixture_that_binds_a_socket_takes_its_root_from_the_short_private_root() -> Result<()> {
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("it");
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let plain_root = ["tempfile", "::", "tempdir()"].concat();
     let mut checked = 0;
-    for entry in fs::read_dir(&tests)? {
-        let file = entry?.path();
-        if file.extension().and_then(|ext| ext.to_str()) != Some("rs") {
-            continue;
+    for folder in [tests.clone(), tests.join("it")] {
+        for entry in fs::read_dir(folder)? {
+            let file = entry?.path();
+            if file.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+                continue;
+            }
+            let source = fs::read_to_string(&file)?;
+            if !source.contains("UnixListener::bind(") {
+                continue;
+            }
+            checked += 1;
+            assert!(
+                !source.contains(&plain_root),
+                "{} binds a Unix socket from a plain temp root, which a long TMPDIR breaks",
+                file.display()
+            );
         }
-        let source = fs::read_to_string(&file)?;
-        if !source.contains("UnixListener::bind(") {
-            continue;
-        }
-        checked += 1;
-        assert!(
-            !source.contains(&plain_root),
-            "{} binds a Unix socket from a plain temp root, which a long TMPDIR breaks",
-            file.display()
-        );
     }
     assert!(checked >= 1, "the socket fixtures moved: nothing checked");
     Ok(())
