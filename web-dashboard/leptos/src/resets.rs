@@ -3371,7 +3371,10 @@ mod tests {
                     "{reason} live={live}"
                 );
                 assert!(!last_reported, "{reason} live={live}");
-                assert!(!last_reported_head(&rows).contains("time unknown"));
+                assert!(
+                    head_end(&rows).is_some_and(|(_, tail)| tail.contains("1 used")),
+                    "{reason} live={live}"
+                );
             }
         }
     }
