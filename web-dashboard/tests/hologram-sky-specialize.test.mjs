@@ -168,9 +168,7 @@ test('firmament specializes into 4 single-sampler shaders, skips dead daylight t
   dummy.dispose();
 });
 
-test('all 4 specialized sky shaders compile cleanly through glslangValidator with matching UBO layouts', t => {
-  const check = spawnSync('glslangValidator', ['--version'], { encoding: 'utf8' });
-  if (check.error) t.skip('glslangValidator unavailable');
+test('all 4 specialized sky shaders compile cleanly through glslangValidator with matching UBO layouts', () => {
   const dummy = new THREE.DataTexture(new Uint8Array(4), 1, 1);
   const sky = firmament({ acquire: () => dummy });
   const keys = new Set();
@@ -187,6 +185,7 @@ test('all 4 specialized sky shaders compile cleanly through glslangValidator wit
         '-H', '-V', '-R', '--sdub', 'AACUniforms', '0', '0', '--aml', '-Os', '--lto', '-l',
         'shader.vert', 'shader.frag',
       ], { cwd, encoding: 'utf8' });
+      assert.ifError(res.error);
       assert.equal(res.status, 0, `${kind}: ${res.stdout}${res.stderr}`);
       const parts = res.stdout.split(/^\/\/ Module Version/m);
       const parseUbo = text => {
