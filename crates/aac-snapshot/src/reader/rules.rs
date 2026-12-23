@@ -9,6 +9,38 @@ pub(super) fn printed(folder: Option<&Path>) -> String {
     text_with(folder, true)
 }
 
+fn inline_code(text: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        if c == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    if text.starts_with('`') || text.ends_with('`') {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
+fn powershell_quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}') {
+            out.push(c);
+            out.push(c);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn text_with(folder: Option<&Path>, mapped: bool) -> String {
     let command = folder.map(|p| {
         let path = p.join(if cfg!(windows) {
@@ -17,12 +49,18 @@ fn text_with(folder: Option<&Path>, mapped: bool) -> String {
             "aac-usage"
         });
         let text = path.display().to_string();
-        if mapped { ascii(&text) } else { text }
+        if cfg!(windows) {
+            format!("& '{}'", powershell_quote(&text))
+        } else {
+            format!("'{}'", text.replace('\'', "'\\''"))
+        }
     });
     let cmd = match command {
-        Some(p) if cfg!(windows) => format!("& '{}'`", p.replace('\'', "''")),
-        Some(p) => format!("'{}'`", p.replace('\'', "'\\''")),
-        None => "aac-usage` (<folder> is the shared folder the dashboard writes to)".into(),
+        Some(command) => inline_code(&command),
+        None => format!(
+            "{} (<folder> is the shared folder the dashboard writes to)",
+            inline_code("aac-usage")
+        ),
     };
     let entries = folder
         .and_then(|p| load(p, "locations.json").ok())
@@ -36,7 +74,19 @@ fn text_with(folder: Option<&Path>, mapped: bool) -> String {
             (!name.is_empty()
                 && !place.is_empty()
                 && name.chars().chain(place.chars()).all(|c| c >= ' '))
-            .then(|| format!("`{place}` on {name}"))
+            .then(|| {
+                let (name, place) = if mapped {
+                    (ascii(name), ascii(place))
+                } else {
+                    (name.to_owned(), place.to_owned())
+                };
+                let label = if name.contains('`') {
+                    inline_code(&name)
+                } else {
+                    name
+                };
+                format!("{} on {label}", inline_code(&place))
+            })
         })
         .collect::<Vec<_>>();
     include_str!("rules.txt")

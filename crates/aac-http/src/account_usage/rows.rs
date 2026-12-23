@@ -486,10 +486,13 @@ mod tests {
             "status":"ok","plan":"Max",
             "sampledAt":"2026-12-20T10:00:00Z","fetchedAt":"2026-12-20T10:00:00Z",
             "windows":[{"key":"five_hour","label":"5-hour limit","usedPercent":42}],
-            "claudeDesktop":{"host":"alexis"}
+            "claudeDesktop":{"host":"alexis","profiles":["work"]}
         });
         let row = claude(&profile, Desktop::Windows, Some(&raw), None).unwrap();
-        assert_eq!(row["claudeDesktop"], json!({"host":"alexis"}));
+        assert_eq!(
+            row["claudeDesktop"],
+            json!({"host":"alexis","profiles":["work"]})
+        );
         let mut code = raw;
         code.as_object_mut().unwrap().remove("claudeDesktop");
         assert!(

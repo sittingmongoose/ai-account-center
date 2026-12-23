@@ -143,7 +143,7 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
         "rollback_failed" => match field(payload, "rollbackState") {
             "unpinned" => plain(
                 "Saved partially",
-                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload and remove it; add it again if you want it.",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account first; if it is the default account, it cannot be removed here. Add it again if you want it.",
             ),
             "stillPinned" => plain(
                 "Saved partially",
@@ -330,6 +330,10 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
                 "{} is already used by another account, or by one in the trash.",
                 if name.is_empty() { "That name" } else { name }
             ),
+        ),
+        "name_quarantined" => plain(
+            "Name kept in quarantine",
+            "That name belongs to a saved login AAC keeps in quarantine, so it cannot be reused. Restore Central Logins step 3 to recover it, or choose another name.",
         ),
         "duplicate_key" => plain(
             "Key already saved",
@@ -755,6 +759,12 @@ mod tests {
             .body,
             "Work is already used by another account, or by one in the trash."
         );
+        let quarantined = error_text(
+            Failure::answered(409.0, &json!({ "code": "name_quarantined" })),
+            Ctx::default(),
+        );
+        assert_eq!(quarantined.title, "Name kept in quarantine");
+        assert!(quarantined.body.contains("quarantine"));
         assert_eq!(
             error_text(
                 Failure::answered(409.0, &json!({ "code": "key_rejected" })),
@@ -1073,7 +1083,7 @@ mod tests {
         for (state, expected) in [
             (
                 Some("unpinned"),
-                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload and remove it; add it again if you want it.",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account first; if it is the default account, it cannot be removed here. Add it again if you want it.",
             ),
             (
                 Some("stillPinned"),

@@ -104,6 +104,12 @@ pub trait FailoverDeps: Send + Sync {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClaudeDesktop {
+    host: String,
+    profiles: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 struct SavedReading {
     reading: UsageReading,
@@ -111,7 +117,7 @@ struct SavedReading {
     source_host_key: Option<String>,
     candidate: UsageCandidate,
     fallback: bool,
-    claude_desktop: bool,
+    claude_desktop: Option<ClaudeDesktop>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -221,12 +227,55 @@ fn windows_claude_source_key(target: &UsageFailoverTarget, host: &UsageHost) -> 
         .then(|| aac_core::sha256_hex(host.key()))
 }
 
-fn claude_desktop_candidate(target: &UsageFailoverTarget, candidate: &UsageCandidate) -> bool {
-    target.provider == "claude"
-        && candidate
-            .selectors
-            .iter()
-            .any(|selector| selector.starts_with("claude-desktop-profile:"))
+fn claude_desktop_provenance(
+    target: &UsageFailoverTarget,
+    host: &UsageHost,
+    candidate: &UsageCandidate,
+) -> Option<ClaudeDesktop> {
+    if target.provider != "claude" {
+        return None;
+    }
+    let mut profiles: Vec<String> = candidate
+        .selectors
+        .iter()
+        .filter_map(|selector| selector.strip_prefix("claude-desktop-profile:"))
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .map(str::to_owned)
+        .collect();
+    profiles.sort();
+    profiles.dedup();
+    profiles.truncate(64);
+    if profiles.is_empty() {
+        return None;
+    }
+    let host = super::producer::source_host(&host.platform, host.ssh_host.as_deref()).0;
+    Some(ClaudeDesktop { host, profiles })
+}
+
+fn saved_claude_desktop(value: Option<&Value>) -> Option<ClaudeDesktop> {
+    let value = value?.as_object()?;
+    let host = value.get("host")?.as_str()?.trim();
+    if host.is_empty() || host.len() > 64 {
+        return None;
+    }
+    let mut profiles: Vec<String> = value
+        .get("profiles")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .take(64)
+        .map(str::to_owned)
+        .collect();
+    profiles.sort();
+    profiles.dedup();
+    if profiles.is_empty() {
+        return None;
+    }
+    Some(ClaudeDesktop {
+        host: host.to_owned(),
+        profiles,
+    })
 }
 
 fn response_is_rate_limited(response: &Value) -> bool {
@@ -453,10 +502,7 @@ impl FailoverCoordinator {
                                     .filter(|key| hex_digest(key))
                                     .map(str::to_owned),
                                 fallback: saved.get("fallback") == Some(&json!(true)),
-                                claude_desktop: matches!(
-                                    saved.get("claudeDesktop"),
-                                    Some(Value::Bool(true))
-                                ),
+                                claude_desktop: saved_claude_desktop(saved.get("claudeDesktop")),
                             });
                         }
                     }
@@ -502,8 +548,9 @@ impl FailoverCoordinator {
             if let Some(key) = &s.source_host_key {
                 value["sourceHostKey"] = json!(key);
             }
-            if s.claude_desktop {
-                value["claudeDesktop"] = json!(true);
+            if let Some(claude) = &s.claude_desktop {
+                value["claudeDesktop"] =
+                    json!({"host": claude.host, "profiles": claude.profiles});
             }
             value
         });
@@ -1495,7 +1542,11 @@ impl FailoverCoordinator {
                     host: primaries[0].0.host.clone(),
                     source_host_key: windows_claude_source_key(target, &primaries[0].0),
                     fallback: false,
-                    claude_desktop: claude_desktop_candidate(target, &primaries[0].1),
+                    claude_desktop: claude_desktop_provenance(
+                        target,
+                        &primaries[0].0,
+                        &primaries[0].1,
+                    ),
                 });
                 state.fresh = Some(template.get("status").and_then(Value::as_str) == Some("ok"));
                 if state.fresh == Some(true) {
@@ -1837,7 +1888,7 @@ impl FailoverCoordinator {
                 host: host.host.clone(),
                 source_host_key: windows_claude_source_key(target, host),
                 fallback,
-                claude_desktop: claude_desktop_candidate(target, candidate),
+                claude_desktop: claude_desktop_provenance(target, host, candidate),
             });
             state.fresh = Some(reading.status == "ok");
             if state.fresh == Some(true) {
@@ -2081,8 +2132,10 @@ impl FailoverCoordinator {
         } else {
             result.as_object_mut().map(|m| m.remove("host"));
         }
-        if target.provider == "claude" && saved.claude_desktop {
-            result["claudeDesktop"] = json!({"host": saved.host});
+        if target.provider == "claude"
+            && let Some(claude) = &saved.claude_desktop
+        {
+            result["claudeDesktop"] = json!({"host": claude.host, "profiles": claude.profiles});
         } else {
             result.as_object_mut().map(|m| m.remove("claudeDesktop"));
         }
@@ -2385,7 +2438,7 @@ mod tests {
                 source_host_key: None,
                 candidate,
                 fallback: false,
-                claude_desktop: false,
+                claude_desktop: None,
             }),
             ..Default::default()
         }
@@ -4062,7 +4115,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("ccs");
         let root = dir.path().canonicalize().expect("ccs");
         let primary = UsageHost {
-            host: "alexis".into(),
+            host: "windows".into(),
             platform: "windows".into(),
             ssh_host: Some("alexis-windows".into()),
         };
@@ -4104,14 +4157,19 @@ mod tests {
         fixture.sample("alexis-windows", 30);
         let first = coordinator.collect(&target, &template).await;
         assert_eq!(first["status"], "ok", "{first}");
-        assert_eq!(first["host"], "alexis", "{first}");
-        assert_eq!(first["claudeDesktop"], json!({"host":"alexis"}), "{first}");
+        assert!(first.get("host").is_none(), "{first}");
+        assert_eq!(first["source"], "Verified quota on Windows", "{first}");
+        assert_eq!(
+            first["claudeDesktop"],
+            json!({"host":"alexis","profiles":["default"]}),
+            "{first}"
+        );
 
         let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
         let restored = restarted.peek(&target, &template);
         assert_eq!(
             restored["claudeDesktop"],
-            json!({"host":"alexis"}),
+            json!({"host":"alexis","profiles":["default"]}),
             "{restored}"
         );
 
@@ -4138,6 +4196,80 @@ mod tests {
         );
         assert_eq!(fallback["windows"][0]["usedPercent"], 52.0, "{fallback}");
         assert!(fallback.get("claudeDesktop").is_none(), "{fallback}");
+    }
+
+    #[tokio::test]
+    async fn only_the_desktop_profile_really_read_clears_its_step() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let root = dir.path().canonicalize().expect("ccs");
+        let (fixture, mut target, template) = windows_claude_setup(&root);
+        target.account_id = "claude:work".into();
+        target.primary_sources[0].host.ssh_host = Some("jared-windows".into());
+        target.primary_sources[0].selector = "claude-desktop-profile:work".into();
+        target.primary_sources[0].claude_profile =
+            Some(json!({"id":"work","email":"owner@example.test"}));
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let profile = json!({"id":"work","email":"owner@example.test","windows":{}});
+        let checked_at =
+            aac_num::ecma::to_iso_string(1_796_220_000_000_i64 - 60_000).expect("checked time");
+        let step_is_kept = |read: &Value| {
+            let row = crate::account_usage::rows::claude(
+                &profile,
+                crate::account_usage::Desktop::Windows,
+                Some(read),
+                None,
+            )
+            .expect("row");
+            let machines = serde_json::Map::from_iter([(
+                "windows".to_owned(),
+                json!([{"name":"Claude Desktop work","provider":"claude",
+                    "email":"owner@example.test","machine":"windows","state":"unavailable",
+                    "checkedAt":checked_at,
+                    "error":aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP}]),
+            )]);
+            crate::public_auth::native_owners::drop_accounted_desktop_rows(machines, &[row])
+                ["windows"]
+                .as_array()
+                .expect("rows")
+                .len()
+                == 1
+        };
+        let work =
+            windows_claude_candidate("1", &["claude-desktop-profile:work", "claude-profile:work"]);
+        fixture.inventory("jared-windows", std::slice::from_ref(&work), &[]);
+        fixture.sample("jared-windows", 30);
+        let own = coordinator.collect(&target, &template).await;
+        assert_eq!(own["status"], "ok", "{own}");
+        assert_eq!(
+            own["claudeDesktop"],
+            json!({"host":"windows","profiles":["work"]}),
+            "{own}"
+        );
+        assert!(
+            !step_is_kept(&own),
+            "own profile read clears its step: {own}"
+        );
+
+        fixture.advance();
+        let other = windows_claude_candidate("3", &DEFAULT_ROOT);
+        fixture.inventory(
+            "jared-windows",
+            std::slice::from_ref(&other),
+            &["claude-desktop-profile:work", "claude-profile:work"],
+        );
+        fixture.sample("jared-windows", 52);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(fallback["status"], "ok", "{fallback}");
+        assert_eq!(fallback["windows"][0]["usedPercent"], 52.0, "{fallback}");
+        assert_eq!(
+            fallback["claudeDesktop"],
+            json!({"host":"windows","profiles":["default"]}),
+            "{fallback}"
+        );
+        assert!(
+            step_is_kept(&fallback),
+            "the work profile was not read, yet its step is gone: {fallback}"
+        );
     }
 
     #[tokio::test]

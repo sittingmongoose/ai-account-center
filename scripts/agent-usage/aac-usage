@@ -681,34 +681,55 @@ def cmd_history(args):
             print("  %s  %s" % (time, ", ".join(values)))
 
 
-def run_cmd(explicit=None, mapped=False):
+def inline_code(text):
+    longest = run = 0
+    for character in text:
+        if character == "`":
+            run += 1
+            if run > longest:
+                longest = run
+        else:
+            run = 0
+    fence = "`" * (longest + 1)
+    if text.startswith("`") or text.endswith("`"):
+        return fence + " " + text + " " + fence
+    return fence + text + fence
+
+
+def powershell_quote(text):
+    return text.replace("'", "''").replace("\u2018", "\u2018\u2018").replace("\u2019", "\u2019\u2019")
+
+
+def run_cmd(explicit=None):
     folder = snapshot_folder(explicit)
     if folder is None:
-        return ("python <folder>\\aac-usage`" if os.name == "nt" else "python3 <folder>/aac-usage`") + \
-            " (<folder> is the shared folder the dashboard writes to)"
+        command = "python <folder>\\aac-usage" if os.name == "nt" else "python3 <folder>/aac-usage"
+        return inline_code(command) + " (<folder> is the shared folder the dashboard writes to)"
     reader = folder / "aac-usage"
     raw = str(reader)
     if os.name == "nt":
-        text = ascii(raw) if mapped else raw
-        powershell = "python '%s'" % text.replace("'", "''")
-        bash_path = raw.replace("\\", "/")
-        bash_text = ascii(bash_path) if mapped else bash_path
-        bash = "python '%s'" % bash_text.replace("'", "'\\''")
-        return "%s` in PowerShell (from Git Bash: `%s`)" % (powershell, bash)
-    text = ascii(raw) if mapped else raw
-    return "python3 '%s'`" % text.replace("'", "'\\''")
+        powershell = "python '%s'" % powershell_quote(raw)
+        bash = "python '%s'" % raw.replace("\\", "/").replace("'", "'\\''")
+        return "%s in PowerShell (from Git Bash: %s)" % (inline_code(powershell), inline_code(bash))
+    return inline_code("python3 '%s'" % raw.replace("'", "'\\''"))
 
 
 def rules_text(kind="other", explicit=None, mapped=False):
-    cmd = run_cmd(explicit, mapped)
+    cmd = run_cmd(explicit)
     places = locations(snapshot_folder(explicit))
-    where = " (%s)" % ", ".join("`%s` on %s" % (path, name) for name, path in places) if places else ""
+    def place_text(entry):
+        where, place = entry
+        if mapped:
+            where, place = ascii(where), ascii(place)
+        label = inline_code(where) if "`" in where else where
+        return "%s on %s" % (inline_code(place), label)
+    where = " (%s)" % ", ".join(place_text(entry) for entry in places) if places else ""
     lines = [
         "# AI account usage",
         "",
         "AI Account Center publishes how much quota is left on every AI account the dashboard tracks (Claude, Codex, "
         "Antigravity, Muse, Cursor, Kimi Code, Qwen, Z.ai/GLM, OpenCode), refreshed every minute, in a shared "
-        "folder" + where + ". Run it here as `" + cmd + "; below, `aac-usage` means that command.",
+        "folder" + where + ". Run it here as " + cmd + "; below, `aac-usage` means that command.",
         "",
         "- `aac-usage` lists every account (provider, label, email, AAC profile, computer, plan, ACTIVE flag) with each "
         "window's used %, reset time, burn rate (%/h over the last 5 and 15 minutes, 1, 6 and 24 hours) and when it will "
@@ -976,7 +997,11 @@ def main(argv=None):
     if args.cmd == "history":
         cmd_history(args)
     elif args.cmd == "rules":
-        print(rules_text(args.kind, args.dir, mapped=True), end="")
+        text = rules_text(args.kind, args.dir, mapped=True)
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout.buffer.write(text.encode("utf-8"))
+        else:
+            sys.stdout.write(text)
     elif args.cmd == "install-rules":
         cmd_install_rules(args)
     elif args.cmd == "signins":

@@ -214,11 +214,20 @@ fn desktop_profile_from_row_name(name: &str) -> Option<&str> {
     }
 }
 
-fn drop_accounted_desktop_rows(
-    mut machines: Map<String, Value>,
-    accounts: &[Value],
-) -> Map<String, Value> {
-    let fresh: Vec<(String, String, String)> = accounts
+struct DesktopAccountProof {
+    host: String,
+    email: String,
+    profiles: Vec<String>,
+    sampled_at: i64,
+}
+
+fn timestamp_ms(value: Option<&Value>) -> Option<i64> {
+    let text = value?.as_str()?;
+    aac_views::js::parse_date(text).ok().flatten()
+}
+
+fn desktop_account_proofs(accounts: &[Value]) -> Vec<DesktopAccountProof> {
+    accounts
         .iter()
         .filter_map(|row| {
             if row.get("provider").and_then(Value::as_str) != Some("claude")
@@ -226,19 +235,39 @@ fn drop_accounted_desktop_rows(
             {
                 return None;
             }
-            let host = row
-                .get("claudeDesktop")
-                .and_then(Value::as_object)
-                .and_then(|read| read.get("host"))
-                .and_then(Value::as_str)?;
+            let read = row.get("claudeDesktop")?.as_object()?;
+            let host = read.get("host")?.as_str()?.trim();
+            if host.is_empty() {
+                return None;
+            }
+            let profiles: Vec<String> = read
+                .get("profiles")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if profiles.is_empty() {
+                return None;
+            }
             let email = row.get("email").and_then(Value::as_str)?;
-            let profile = row
-                .get("capabilities")
-                .and_then(|caps| caps.get("claudeProfileId"))
-                .and_then(Value::as_str)?;
-            Some((host.to_owned(), email.to_owned(), profile.to_owned()))
+            let sampled_at = timestamp_ms(row.get("sampledAt"))?;
+            Some(DesktopAccountProof {
+                host: host.to_owned(),
+                email: email.to_owned(),
+                profiles,
+                sampled_at,
+            })
         })
-        .collect();
+        .collect()
+}
+
+pub(crate) fn drop_accounted_desktop_rows(
+    mut machines: Map<String, Value>,
+    accounts: &[Value],
+) -> Map<String, Value> {
+    let fresh = desktop_account_proofs(accounts);
     if fresh.is_empty() {
         return machines;
     }
@@ -267,79 +296,135 @@ fn drop_accounted_desktop_rows(
             else {
                 return true;
             };
-            !fresh
-                .iter()
-                .any(|(fresh_host, fresh_email, fresh_profile)| {
-                    fresh_host == row_host
-                        && fresh_email.eq_ignore_ascii_case(email)
-                        && fresh_profile == profile
-                })
+            let Some(checked_at) = timestamp_ms(row.get("checkedAt")) else {
+                return true;
+            };
+            !fresh.iter().any(|proof| {
+                proof.host == row_host
+                    && proof.email.eq_ignore_ascii_case(email)
+                    && proof.profiles.iter().any(|id| id == profile)
+                    && proof.sampled_at > checked_at
+            })
         });
     }
     machines
 }
 
 #[cfg(test)]
-#[test]
-fn a_desktop_account_reading_drops_only_that_computers_profile_step() {
-    let row = |name: &str, email: &str, host: &str| {
-        json!({
-            "name": name, "provider": "claude", "email": email,
-            "machine": host, "platform": "windows",
-            "state": "unavailable",
-            "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+fn desktop_step_row(name: &str, email: &str, host: &str, checked_at: Option<&str>) -> Value {
+    let mut row = json!({
+        "name": name, "provider": "claude", "email": email,
+        "machine": host, "platform": "windows",
+        "state": "unavailable",
+        "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+    });
+    if let Some(checked_at) = checked_at {
+        row["checkedAt"] = json!(checked_at);
+    }
+    row
+}
+
+#[cfg(test)]
+fn desktop_reading_row(
+    status: &str,
+    host: &str,
+    profiles: &[&str],
+    email: &str,
+    sampled_at: Option<&str>,
+) -> Value {
+    let mut row = json!({
+        "provider": "claude", "status": status, "email": email,
+        "platform": "windows",
+        "capabilities": {
+            "claudeProfileId": profiles.first().copied().unwrap_or("account-row-id"),
+            "claudePlatforms": []
+        }
+    });
+    if !profiles.is_empty() {
+        row["claudeDesktop"] = json!({"host": host, "profiles": profiles});
+    }
+    if let Some(sampled_at) = sampled_at {
+        row["sampledAt"] = json!(sampled_at);
+    }
+    row
+}
+
+#[cfg(test)]
+fn machine_names(value: &Map<String, Value>) -> std::collections::BTreeSet<String> {
+    value
+        .iter()
+        .flat_map(|(host, rows)| {
+            rows.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |row| Some(format!("{host}:{}", row["name"].as_str()?)))
         })
-    };
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn a_desktop_account_reading_drops_only_the_profiles_its_computer_really_read() {
+    let checked_at = Some("2026-12-20T09:00:00Z");
+    let sampled_at = Some("2026-12-20T09:01:00Z");
     let machines = Map::from_iter([
         (
             "windows".to_owned(),
             json!([
-                row("Claude Desktop work", "work@example.test", "windows"),
-                row("Claude Desktop other", "work@example.test", "windows")
+                desktop_step_row(
+                    "Claude Desktop work",
+                    "work@example.test",
+                    "windows",
+                    checked_at
+                ),
+                desktop_step_row(
+                    "Claude Desktop other",
+                    "work@example.test",
+                    "windows",
+                    checked_at
+                )
             ]),
         ),
         (
             "alexis".to_owned(),
             json!([
-                row("Claude Desktop work", "work@example.test", "alexis"),
-                row("Claude Desktop other", "work@example.test", "alexis")
+                desktop_step_row(
+                    "Claude Desktop work",
+                    "work@example.test",
+                    "alexis",
+                    checked_at
+                ),
+                desktop_step_row(
+                    "Claude Desktop other",
+                    "work@example.test",
+                    "alexis",
+                    checked_at
+                )
             ]),
         ),
         (
             "mac".to_owned(),
-            json!([row("Claude Desktop work", "work@example.test", "mac")]),
+            json!([desktop_step_row(
+                "Claude Desktop work",
+                "work@example.test",
+                "mac",
+                checked_at
+            )]),
         ),
     ]);
-    let account = |status: &str, host: Option<&str>, profile: &str, email: &str| {
-        let mut row = json!({
-            "provider": "claude", "status": status, "email": email,
-            "platform": "windows",
-            "capabilities": {"claudeProfileId": profile, "claudePlatforms": []}
-        });
-        if let Some(host) = host {
-            row["claudeDesktop"] = json!({"host": host});
-        }
-        row
-    };
-    let names = |value: &Map<String, Value>| -> std::collections::BTreeSet<String> {
-        value
-            .iter()
-            .flat_map(|(host, rows)| {
-                rows.as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(move |row| Some(format!("{host}:{}", row["name"].as_str()?)))
-            })
-            .collect()
-    };
-    let before = names(&machines);
-    assert_eq!(before.len(), 5);
+    assert_eq!(machine_names(&machines).len(), 5);
     let dropped = drop_accounted_desktop_rows(
         machines.clone(),
-        &[account("ok", Some("alexis"), "work", "work@example.test")],
+        &[desktop_reading_row(
+            "ok",
+            "alexis",
+            &["work"],
+            "work@example.test",
+            sampled_at,
+        )],
     );
     assert_eq!(
-        names(&dropped),
+        machine_names(&dropped),
         std::collections::BTreeSet::from([
             "alexis:Claude Desktop other".to_owned(),
             "mac:Claude Desktop work".to_owned(),
@@ -349,35 +434,86 @@ fn a_desktop_account_reading_drops_only_that_computers_profile_step() {
     );
     let dropped = drop_accounted_desktop_rows(
         machines.clone(),
-        &[account("ok", Some("alexis"), "other", "work@example.test")],
-    );
-    assert!(!names(&dropped).contains("alexis:Claude Desktop other"));
-    assert!(names(&dropped).contains("alexis:Claude Desktop work"));
-    let dropped = drop_accounted_desktop_rows(
-        machines.clone(),
-        &[account("ok", Some("alexis"), "work", "WORK@example.test")],
-    );
-    assert_eq!(names(&dropped).len(), 4);
-    let dropped = drop_accounted_desktop_rows(
-        machines.clone(),
-        &[account("ok", Some("mac"), "work", "work@example.test")],
-    );
-    assert!(!names(&dropped).contains("mac:Claude Desktop work"));
-    assert!(names(&dropped).contains("alexis:Claude Desktop work"));
-    for accounts in [
-        vec![account("ok", None, "work", "work@example.test")],
-        vec![account(
-            "cached",
-            Some("alexis"),
-            "work",
+        &[desktop_reading_row(
+            "ok",
+            "alexis",
+            &["other"],
             "work@example.test",
+            sampled_at,
         )],
-        vec![account("ok", Some("alexis"), "work", "other@example.test")],
-        vec![account(
-            "unavailable",
-            Some("alexis"),
-            "work",
+    );
+    assert!(!machine_names(&dropped).contains("alexis:Claude Desktop other"));
+    assert!(machine_names(&dropped).contains("alexis:Claude Desktop work"));
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[desktop_reading_row(
+            "ok",
+            "alexis",
+            &["work"],
+            "WORK@example.test",
+            sampled_at,
+        )],
+    );
+    assert_eq!(machine_names(&dropped).len(), 4);
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[desktop_reading_row(
+            "ok",
+            "mac",
+            &["work"],
             "work@example.test",
+            sampled_at,
+        )],
+    );
+    assert!(!machine_names(&dropped).contains("mac:Claude Desktop work"));
+    assert!(machine_names(&dropped).contains("alexis:Claude Desktop work"));
+    let mut wrong_profile = desktop_reading_row(
+        "ok",
+        "alexis",
+        &["default"],
+        "work@example.test",
+        sampled_at,
+    );
+    wrong_profile["capabilities"]["claudeProfileId"] = json!("work");
+    assert_eq!(
+        drop_accounted_desktop_rows(machines.clone(), &[wrong_profile]),
+        machines
+    );
+    for accounts in [
+        vec![desktop_reading_row(
+            "ok",
+            "alexis",
+            &[],
+            "work@example.test",
+            sampled_at,
+        )],
+        vec![desktop_reading_row(
+            "cached",
+            "alexis",
+            &["work"],
+            "work@example.test",
+            sampled_at,
+        )],
+        vec![desktop_reading_row(
+            "ok",
+            "alexis",
+            &["work"],
+            "other@example.test",
+            sampled_at,
+        )],
+        vec![desktop_reading_row(
+            "unavailable",
+            "alexis",
+            &["work"],
+            "work@example.test",
+            sampled_at,
+        )],
+        vec![desktop_reading_row(
+            "ok",
+            "alexis",
+            &["work"],
+            "work@example.test",
+            None,
         )],
     ] {
         assert_eq!(
@@ -385,6 +521,52 @@ fn a_desktop_account_reading_drops_only_that_computers_profile_step() {
             machines
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn a_desktop_reading_clears_a_step_only_when_taken_after_it_was_found() {
+    let machines = Map::from_iter([(
+        "alexis".to_owned(),
+        json!([
+            desktop_step_row(
+                "Claude Desktop work",
+                "work@example.test",
+                "alexis",
+                Some("2026-12-20T09:00:00Z")
+            ),
+            desktop_step_row("Claude Desktop other", "work@example.test", "alexis", None),
+            desktop_step_row(
+                "Claude Desktop bad",
+                "work@example.test",
+                "alexis",
+                Some("not-a-time")
+            )
+        ]),
+    )]);
+    let names = |sampled_at: Option<&str>, profiles: &[&str]| {
+        machine_names(&drop_accounted_desktop_rows(
+            machines.clone(),
+            &[desktop_reading_row(
+                "ok",
+                "alexis",
+                profiles,
+                "work@example.test",
+                sampled_at,
+            )],
+        ))
+    };
+    assert_eq!(names(Some("2026-12-20T08:59:59Z"), &["work"]).len(), 3);
+    assert_eq!(names(Some("2026-12-20T09:00:00Z"), &["work"]).len(), 3);
+    let after = names(Some("2026-12-20T09:00:01Z"), &["work", "other", "bad"]);
+    assert_eq!(
+        after,
+        std::collections::BTreeSet::from([
+            "alexis:Claude Desktop bad".to_owned(),
+            "alexis:Claude Desktop other".to_owned(),
+        ])
+    );
+    assert_eq!(names(None, &["work", "other", "bad"]).len(), 3);
 }
 
 #[cfg(test)]
