@@ -32,6 +32,12 @@ const resets = lantern('info-agenda', 'Upcoming resets and expiries', [
 ]);
 const pair = lantern('info-cache', 'Cache details', sessions[0].items.slice(0, 2).map(({ label, text }) => [label, text]));
 
+const covers = catalogue('analytics', { version: 7, usage: {
+  head: { scope: 'CLI usage logs · local time (EST) · read ', read: '12m ago', readTip: 'Logs last read Nov 30, 6:58 PM.' },
+  scope: ['terminal', 'wallet', 'users', 'layers', 'clock', 'database', 'download', 'info', 'info'].map(icon => ({ icon, text: 'Usage from the programs on every computer, read once a minute. '.repeat(3).trim() })),
+} }).find(chart => chart.id === 'info-scope');
+const coverage = [0, 5].map(start => [{ ...covers, items: covers.items.slice(start, start + 5) }, 0]);
+
 const interval = (id, at, series, text, value) => ({ id, at, end: at + 1, value, text, series, label: `Partial · Dec ${at + 10}, 10:41 PM to 11:41 PM`, state: 'partial' });
 const trend = { id: 'trend', kind: 'ribbon', unit: 'USD', max: 100, items: [...Array(12).keys()].flatMap(at => [
   interval(`claude-${at}`, at, 'Claude · studio.main.box', '$1,245.38', 20 + 6 * at), interval(`codex-${at}`, at, 'Codex · north.office', '$98.31', 70 - 5 * at),
@@ -41,7 +47,7 @@ const hours = heatView => ({ ...exhibit('heat'), heatView, items: exhibit('heat'
 const worlds = {
   'night city': [[skyline(chartOf('home-antigravity')), 0], [skyline(weekly), weekly.items.length - 1], [skyline(chartOf('home-codex')), chartOf('home-codex').items.length - 1], [skyline(wide), 1]],
   farm: nearby,
-  'row of lanterns': [totals, sessions, resets, pair],
+  'row of lanterns': [totals, sessions, resets, pair, ...coverage],
   Alps: [[trend, 0], [trend, 11], [trend, 22]],
   'lighthouse dial': [[hours('dial'), 0], [hours('dial'), 80]],
   'lighthouse day': [[hours('day'), 80]],

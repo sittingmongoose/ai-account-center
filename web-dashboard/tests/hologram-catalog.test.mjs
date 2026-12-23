@@ -165,6 +165,18 @@ test('Analytics preserves the full numeric extension and adds the server-formatt
   assert.equal(new Set(items(result).map(i => i.id)).size, items(result).length);
 });
 
+test('a coverage lantern shows a short title and keeps its whole sentence for the reading panel', () => {
+  for (const view of analytics.values()) {
+    const { scope, head } = view.usage, [read, ...cards] = byId(catalogue('analytics', view), 'info-scope').items;
+    assert.deepEqual(cards.map(card => card.note), scope.map(line => line.text));
+    for (const { label, text } of cards) assert.ok(label !== 'Coverage' && label.length <= 14 && text.length <= 24, `${label}: ${text}`);
+    assert.equal(read.text.toLowerCase(), head.read);
+    assert.ok(read.note.startsWith(head.scope + head.read) && read.note.includes(head.readTip));
+  }
+  const [other] = byId(catalogue('analytics', { version: 7, usage: { scope: [{ icon: 'compass', text: 'A line of a newer kind.' }] } }), 'info-scope').items;
+  assert.deepEqual([other.label, other.text, other.note], ['Coverage', 'A line of a newer kind.', undefined]);
+});
+
 test('Kyoto keeps the selected session when matching rows move between recent lists', () => {
   const sessions = Array.from({ length: 7 }, (_, i) => ({
     tool: 'Claude', models: 'Same model', tokens: String(10 + i), cost: '$1.00', when: 'Now',
