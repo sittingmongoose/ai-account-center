@@ -48,13 +48,3 @@ body::after {
 :root[data-status-embedded='1'] body::after,
 :root[data-chrome='none'] body::before,
 :root[data-chrome='none'] body::after { display: none; }
-
-.start-message {
-  box-sizing: border-box;
-  min-height: 100dvh;
-  padding: calc(24px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)))
-    calc(16px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px))
-    calc(16px + env(safe-area-inset-left, 0px));
-  background: var(--bg, #ECF0F3);
-  color: var(--ink, #15202B);
-}

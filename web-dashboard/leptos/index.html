@@ -25,6 +25,29 @@
     <script>addEventListener('beforeinstallprompt',function(e){e.preventDefault();window.__aacInstallPrompt=e;dispatchEvent(new Event('aac-install'))});addEventListener('appinstalled',function(){window.__aacInstallPrompt=null;dispatchEvent(new Event('aac-install'))});</script>
 
     <noscript><style>#aac-boot{display:none}</style></noscript>
+    <style>
+      .start-message {
+        box-sizing: border-box;
+        min-height: 100dvh;
+        padding: calc(24px + max(env(safe-area-inset-top, 0px), var(--safe-top, 0px)))
+          calc(16px + env(safe-area-inset-right, 0px)) calc(24px + env(safe-area-inset-bottom, 0px))
+          calc(16px + env(safe-area-inset-left, 0px));
+        background: var(--bg, #ECF0F3);
+        color: var(--ink, #15202B);
+        font: 15px/1.5 system-ui, sans-serif;
+      }
+      .start-message button {
+        display: block;
+        min-height: 44px;
+        margin-top: 16px;
+        padding: 0 18px;
+        border: 1px solid;
+        border-radius: 10px;
+        background: none;
+        color: inherit;
+        font: inherit;
+      }
+    </style>
     <link rel="stylesheet" href="/status-bar.css" />
     <link rel="stylesheet" href="{{CSS}}" />
     <meta name="aac-landscape-recordings" content='{{RECORDINGS}}' />
@@ -274,6 +297,41 @@
         }
         return false;
       };
+      const dropSavedApp = async () => {
+        for (const name of 'caches' in window ? await caches.keys() : []) {
+          if (!name.startsWith('aac-shell-')) continue;
+          const saved = await caches.open(name);
+          for (const key of await saved.keys()) await saved.delete(key);
+        }
+        for (const worker of await navigator.serviceWorker?.getRegistrations() ?? []) await worker.unregister();
+        const program = ['aac_web.js', 'aac_web_bg.wasm'].map(name => '{{PKG}}/' + name);
+        for (const file of [...program, '{{CSS}}']) await (await fetch(file, { cache: 'reload' })).arrayBuffer();
+      };
+      const startAgain = async ({ target }) => {
+        target.disabled = true;
+        try {
+          const served = await fetch(location.href, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+          if (served.ok) await dropSavedApp();
+        } catch {  }
+        location.reload();
+      };
+      const startNotice = () => {
+        const button = (label, press) => {
+          const made = document.createElement('button');
+          made.textContent = label;
+          made.onclick = press;
+          return made;
+        };
+        const app = window.webkit?.messageHandlers?.aacHologram;
+        const notice = document.createElement('main');
+        notice.className = 'start-message';
+        notice.append(
+          'This page could not start. Reload it, or update the browser.',
+          button('Reload', startAgain),
+          ...app ? [button('Change dashboard address', () => app.postMessage({ action: 'address' }))] : [],
+        );
+        return notice;
+      };
       try {
         const wasm = window.aacRuntimeDownload.then(async response => {
           if (!response.ok) throw new Error('The runtime download failed.');
@@ -293,10 +351,7 @@
       } catch (error) {
         if (!await recoverRuntime().catch(() => false)) {
           settle.reject(error);
-          const message = document.createElement('main');
-          message.className = 'start-message';
-          message.textContent = 'This page could not start. Reload it, or update the browser.';
-          document.body.replaceChildren(message);
+          document.body.replaceChildren(startNotice());
         }
       }
     </script>
