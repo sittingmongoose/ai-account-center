@@ -434,7 +434,7 @@ async fn finish_session(
     job: &mut Job,
     process_handle: &mut Option<Handle>,
     mut state: State,
-    code: Option<ErrorCode>,
+    mut code: Option<ErrorCode>,
     finish: Finish,
     clock: &Clock,
     events: &mpsc::UnboundedSender<SessionEvent>,
@@ -443,39 +443,14 @@ async fn finish_session(
         mut stopped,
         exited,
     } = finish;
-    if !exited {
-        let confirmed = if let Some(handle) = process_handle.as_mut() {
-            handle.kill();
-            let bound = std::time::Duration::from_millis(
-                (crate::signin_session::process::KILL_GRACE_MS
-                    + crate::signin_session::antigravity_driver::KILL_GRACE_MS)
-                    / 2,
-            );
-            let deadline = tokio::time::Instant::now() + bound;
-            loop {
-                match tokio::time::timeout_at(deadline, handle.events.recv()).await {
-                    Ok(Some(ProcessEvent::Exit(_, _))) => break true,
-                    Ok(Some(ProcessEvent::Data(_))) => continue,
-                    Ok(None) => break false,
-                    Err(_) => {
-                        let mut found = false;
-                        while let Ok(event) = handle.events.try_recv() {
-                            if matches!(event, ProcessEvent::Exit(_, _)) {
-                                found = true;
-                                break;
-                            }
-                        }
-                        break found;
-                    }
-                }
-            }
-        } else {
-            true
-        };
-        if !confirmed {
-            state = State::Failed;
-            stopped = false;
-        }
+    if !exited
+        && let Some(handle) = process_handle.as_mut()
+        && !handle.stop().await
+        && state == State::Cancelled
+    {
+        state = State::Failed;
+        code = Some(ErrorCode::StillRunning);
+        stopped = false;
     }
     job.verification = None;
     job.error = code.map(|code: ErrorCode| json!({"code": code.word(), "message": code.message()}));
@@ -572,6 +547,8 @@ mod tests {
                 let _ = self.tx.send(ProcessEvent::Exit(Some(0), None));
             }
         }
+
+        fn force(&self) {}
     }
 
     fn fake_spawner_with_exit(exit_on_kill: bool) -> (Spawner, Arc<tokio::sync::Mutex<Fake>>) {
@@ -879,7 +856,7 @@ mod tests {
         assert!(!stopped, "an unconfirmed stop is not a cancel");
         let last = jobs.last().unwrap();
         assert_eq!(last["state"], "failed");
-        assert_eq!(last["error"], Value::Null);
+        assert_eq!(last["error"]["code"], "still_running");
         let result = result.expect("the unconfirmed stop ends with a result");
         assert_eq!(result["job"]["state"], "failed");
         assert_eq!(result["installPending"], false);

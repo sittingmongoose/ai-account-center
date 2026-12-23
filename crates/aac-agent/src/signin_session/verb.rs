@@ -455,7 +455,7 @@ fn cancel(journal: &Journal, job_id: &str) -> Result<Value, Failure> {
 
 #[cfg(unix)]
 fn kill_and_verify(journal: &Journal, entry: &Entry) {
-    use crate::signin_session::process::{group_alive, process_alive, signal_group};
+    use crate::signin_session::process::{STOP_ANSWER, group_alive, process_alive, signal_group};
     let mut current = entry.clone();
     let wait_until = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
     while current.relay_pid.is_none() && std::time::Instant::now() < wait_until {
@@ -473,11 +473,11 @@ fn kill_and_verify(journal: &Journal, entry: &Entry) {
     }
     if group_alive(relay) {
         signal_group(relay, nix::sys::signal::Signal::SIGTERM);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_500);
+        let deadline = std::time::Instant::now() + STOP_ANSWER;
         while group_alive(relay) && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
-        if group_alive(relay) {
+        if !current.has_relay() && group_alive(relay) {
             signal_group(relay, nix::sys::signal::Signal::SIGKILL);
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_000);
             while group_alive(relay) && std::time::Instant::now() < deadline {
@@ -615,9 +615,10 @@ pub async fn run_session(
     let mut last_job = entry.job.clone();
     let mut stopped = false;
     let mut terminal: Option<Value> = None;
+    let mut controls_open = true;
     loop {
         tokio::select! {
-            control = controls.recv() => {
+            control = controls.recv(), if controls_open => {
                 match control {
                     Some(Control::Cancel { cancel: true }) => {
                         handle.request_stop(State::Cancelled, None);
@@ -627,6 +628,7 @@ pub async fn run_session(
                     }
                     Some(Control::Cancel { cancel: false }) => {}
                     None => {
+                        controls_open = false;
                         handle.request_stop(State::Failed, Some(ErrorCode::ServerRestarted));
                     }
                 }

@@ -9,7 +9,10 @@ use crate::{
 use aac_core::signin::{ErrorCode, restarted_placeholder, valid_code, valid_job_id};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 const RETENTION_MS: i64 = 600_000;
 const ISSUED_LIMIT: usize = 512;
@@ -44,9 +47,31 @@ struct Record {
 }
 
 #[derive(Default)]
-pub(super) struct Jobs(Mutex<IndexMap<String, Option<Record>>>);
+pub(super) struct Jobs(
+    Mutex<IndexMap<String, Option<Record>>>,
+    Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+);
 
 impl Jobs {
+    async fn turn(&self, provider: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let turn = self
+            .1
+            .lock()
+            .ok()?
+            .entry(provider.to_owned())
+            .or_default()
+            .clone();
+        Some(turn.lock_owned().await)
+    }
+
+    fn cancel_requested(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|jobs| {
+            jobs.get(id)
+                .and_then(Option::as_ref)
+                .is_some_and(|record| record.stop_requested)
+        })
+    }
+
     pub(super) fn running(&self, secure: bool) -> Vec<DashboardSignInJob> {
         let Ok(jobs) = self.0.lock() else {
             return Vec::new();
@@ -450,6 +475,7 @@ impl Jobs {
         initial: DashboardSignInJob,
     ) {
         let id = initial.id.clone();
+        let _turn = self.turn(&initial.provider).await;
         let root = native.agents.root().to_owned();
         let command = flow.prepare(&native.agents, &id).await;
         let (mut job, install) = match command {
@@ -471,17 +497,11 @@ impl Jobs {
                 Err(err) => failure(job, err),
             };
         }
-        let cancelled = self
-            .0
-            .lock()
-            .ok()
-            .and_then(|jobs| {
-                jobs.get(&id)
-                    .and_then(Option::as_ref)
-                    .map(|record| record.stop_requested)
-            })
-            .unwrap_or(false);
-        if job.state != "succeeded" && cancelled {
+        let unconfirmed = job
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code == ErrorCode::StillRunning.word());
+        if job.state != "succeeded" && !unconfirmed && self.cancel_requested(&id) {
             job.state = "cancelled".into();
             job.error = None;
             job.verification = None;
@@ -568,7 +588,15 @@ impl Jobs {
                     if let Some(terminal) = terminal(&frame["value"], &initial) {
                         return terminal;
                     }
+                    if frame["value"]["conflict"].is_object() {
+                        return (failure(initial, ErrorCode::StillRunning), false);
+                    }
                     break;
+                }
+                Some("fallback")
+                    if frame["reason"] == "transport" && self.cancel_requested(&initial.id) =>
+                {
+                    return (failure(initial, ErrorCode::StillRunning), false);
                 }
                 _ => break,
             }
@@ -665,5 +693,193 @@ mod tests {
         assert_eq!(verified.account_id, initial.account_id);
         done.account_id = Some("codex:other".into());
         assert!(terminal(&json!({"job":done,"installPending":true}), &initial).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    mod front_door {
+        use super::super::*;
+        use crate::public_auth::{DashboardEvents, HubCache};
+        use std::time::Duration;
+
+        const FAKE_AGENT: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" = --version ]; then
+  echo '{"name":"aac-agent","version":"test1","protocol":1,"target":"x86_64-unknown-linux-gnu"}'
+  exit
+fi
+IFS= read -r request
+case $request in *'"action":"start"'*) ;; *) exit 1 ;; esac
+id=$(printf '%s' "$request" | sed -n 's/.*"jobId":"\(job_[0-9a-f]*\)".*/\1/p')
+result() { printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$id" "$1"; }
+job() {
+  printf '{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"add","accountId":null,"profileName":"fixture","platform":"ubuntu","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":false}' "$id" "$1" "$2"
+}
+if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
+  result '{"conflict":{"code":"job_running","jobId":null}}'
+  exit
+fi
+echo $$ > "$here/running"
+printf '{"type":"progress","protocol":1,"id":"%s","data":%s}\n' "$id" "$(job waiting null)"
+IFS= read -r control
+if [ -f "$here/unconfirmed" ]; then
+  result "$(job failed '{"code":"still_running","message":"fixture"}')"
+  exit
+fi
+sleep 1
+printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"cancelled","reason":null,"detail":"fixture","retry":{"kind":"never"},"at":null}}\n' "$id"
+exit 1
+"#;
+
+        struct FrontDoor {
+            package: tempfile::TempDir,
+            _root: tempfile::TempDir,
+            native: NativeOwners,
+            jobs: Arc<Jobs>,
+            _owners: super::super::super::Jobs,
+            events: tokio::sync::broadcast::Receiver<DashboardEvent>,
+        }
+
+        impl FrontDoor {
+            fn open() -> Self {
+                use std::os::unix::fs::PermissionsExt;
+                let folder = tempfile::tempdir().unwrap();
+                let root = folder.path().canonicalize().unwrap();
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let package = tempfile::tempdir().unwrap();
+                let computers = json!({"ubuntu":{"label":"Ubuntu","os":"linux"}}).to_string();
+                let agent = package.path().join("fake-agent");
+                aac_test_support::write_executable(&agent, FAKE_AGENT, 0o755).unwrap();
+                let catalog = json!({"artifacts":[{
+                    "target":"x86_64-unknown-linux-gnu","version":"test1","file":"fake-agent",
+                    "sha256":aac_core::sha256_hex(FAKE_AGENT.as_bytes())
+                }]});
+                for (file, text) in [
+                    (root.join("computers.json"), computers.clone()),
+                    (
+                        package.path().join("web-dashboard/public/computers.json"),
+                        computers,
+                    ),
+                    (
+                        package.path().join("config/agent-artifacts.json"),
+                        catalog.to_string(),
+                    ),
+                ] {
+                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    std::fs::write(&file, text).unwrap();
+                }
+                let (sender, events) = tokio::sync::broadcast::channel(64);
+                let agents = Agents::with_default(root.clone(), true)
+                    .with_fixture_package(package.path().to_path_buf());
+                let (native, owners) = NativeOwners::start(
+                    root,
+                    super::super::super::Groups {
+                        writes: true,
+                        lifecycle: true,
+                        ..Default::default()
+                    },
+                    HubCache::default(),
+                    DashboardEvents(sender),
+                    Default::default(),
+                    Arc::new(agents),
+                )
+                .unwrap();
+                let jobs = native.lifecycle_jobs.clone().unwrap();
+                Self {
+                    package,
+                    _root: folder,
+                    native,
+                    jobs,
+                    _owners: owners,
+                    events,
+                }
+            }
+
+            async fn start(&self) -> String {
+                let flow = Flow::Codex {
+                    name: "fixture".into(),
+                    add: true,
+                    cli: "/fixture/codex".into(),
+                };
+                let reply = self.jobs.clone().start(self.native.clone(), flow);
+                assert_eq!(reply.status(), 202);
+                let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()["job"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+
+            fn cancel(&self, id: &str) {
+                let reply = self.jobs.cancel(&self.native, id.to_owned(), true);
+                assert_eq!(reply.status(), 200);
+            }
+
+            async fn next(&mut self, id: &str) -> (String, Option<String>) {
+                loop {
+                    let event = tokio::time::timeout(Duration::from_secs(60), self.events.recv())
+                        .await
+                        .expect("sign-in event")
+                        .unwrap();
+                    if let DashboardEvent::SigninJob { job } = event
+                        && job.id == id
+                        && job.state != "starting"
+                    {
+                        return (job.state, job.error.map(|error| error.code));
+                    }
+                }
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_sign_in_started_right_after_a_cancel_waits_for_the_first_end() {
+            let mut door = FrontDoor::open();
+            let first = door.start().await;
+            assert_eq!(door.next(&first).await, ("waiting".into(), None));
+            door.cancel(&first);
+            let second = door.start().await;
+            assert_eq!(door.next(&second).await, ("waiting".into(), None));
+            door.cancel(&second);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn an_unconfirmed_stop_is_not_reported_as_cancelled() {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("unconfirmed"), "").unwrap();
+            let id = door.start().await;
+            assert_eq!(door.next(&id).await, ("waiting".into(), None));
+            door.cancel(&id);
+            assert_eq!(door.next(&id).await, ("cancelled".into(), None));
+            assert_eq!(
+                door.next(&id).await,
+                ("failed".into(), Some("still_running".into()))
+            );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_confirmed_stop_stays_cancelled() {
+            let mut door = FrontDoor::open();
+            let id = door.start().await;
+            assert_eq!(door.next(&id).await, ("waiting".into(), None));
+            door.cancel(&id);
+            assert_eq!(door.next(&id).await, ("cancelled".into(), None));
+            assert_eq!(door.next(&id).await, ("cancelled".into(), None));
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_tool_of_an_earlier_dashboard_is_named_as_still_running() {
+            let mut door = FrontDoor::open();
+            std::fs::write(
+                door.package.path().join("running"),
+                std::process::id().to_string(),
+            )
+            .unwrap();
+            let id = door.start().await;
+            assert_eq!(
+                door.next(&id).await,
+                ("failed".into(), Some("still_running".into()))
+            );
+        }
     }
 }

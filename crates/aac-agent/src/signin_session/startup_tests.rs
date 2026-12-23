@@ -2,7 +2,7 @@
 use crate::signin_session::process::{Command, ProcessEvent, spawn};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 struct KillGroupOnExit(AtomicU32);
 
@@ -40,7 +40,7 @@ async fn a_stop_before_the_cli_has_its_session_reaches_the_cli_pid() {
             "_original_killpg = os.killpg\n",
             "_calls = []\n",
             "def _killpg(group, signal):\n",
-            "    if not _calls:\n",
+            "    if len(_calls) < 2:\n",
             "        _calls.append(True)\n",
             "        raise ProcessLookupError\n",
             "    return _original_killpg(group, signal)\n",
@@ -75,22 +75,20 @@ async fn a_stop_before_the_cli_has_its_session_reaches_the_cli_pid() {
     }
     let pid: u32 = ready.trim().parse().expect("CLI pid");
     guard.arm(pid);
-    let started = Instant::now();
     handle.kill();
-    let mut exited = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-    while !exited {
+    let mut exited = None;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while exited.is_none() {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         match tokio::time::timeout(remaining, handle.events.recv()).await {
-            Ok(Some(ProcessEvent::Exit(_, _))) => exited = true,
+            Ok(Some(ProcessEvent::Exit(code, _))) => exited = code,
             Ok(Some(ProcessEvent::Data(_))) => continue,
             Ok(None) | Err(_) => break,
         }
     }
-    assert!(exited, "the relay did not exit after the stop");
-    assert!(
-        started.elapsed() < Duration::from_millis(500),
-        "the stop waited for the forced kill instead of signalling the pid: {:?}",
-        started.elapsed()
+    assert_eq!(
+        exited,
+        Some(256 - nix::sys::signal::Signal::SIGHUP as i32),
+        "the CLI was not ended by the first signal of the stop"
     );
 }

@@ -1,11 +1,8 @@
 //! The sign-in CLI process layer, ported from `signin-process.ts` (CONTRACT-registry-lifecycle
 //! 6.6). Fixed argv, no shell, the complete environment and nothing else, stdio never inherited.
 //!
-//! With `pty: true` the CLI runs on the same fixed Python relay the TypeScript server uses:
-//! it allocates the pseudo-terminal, turns echo off, relays bytes and forwards SIGTERM to the
-//! CLI's own session, SIGKILL one second later. The child is the leader of a new process
-//! group (`detached: true` / `process_group(0)`), and `kill` signals the whole group: SIGTERM,
-//! then SIGKILL after the two-second grace.
+//! With `pty: true` the CLI runs on a fixed Python relay that alone ends it:
+//! it allocates the pseudo-terminal, turns echo off and relays bytes.
 //!
 //! The relay, its decoder and the command fields exist for the unix spawn only; on
 //! Windows `spawn` refuses before any child starts, so those pieces are unused there.
@@ -16,15 +13,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::mpsc;
 
-pub(crate) const KILL_GRACE_MS: u64 = 2_000;
+pub(crate) const STOP_GRACE: std::time::Duration = std::time::Duration::from_millis(1_000);
+pub(crate) const STOP_ANSWER: std::time::Duration =
+    std::time::Duration::from_millis(STOP_GRACE.as_millis() as u64 * 3 / 2);
 /// The relay interpreter (`PTY_PYTHON`).
 pub const PTY_PYTHON: &str = "/usr/bin/python3";
 
-/// Fixed relay program (`PTY_RELAY_PROGRAM`); its argv after `-c <program>` is the CLI argv.
-/// Byte-for-byte the TypeScript server's relay, so signal and echo semantics are the proven ones.
+/// Fixed relay program (`PTY_RELAY_PROGRAM`); its argv after `-c <program>` is the stop grace in
+/// seconds, then the CLI argv.
 pub const PTY_RELAY_PROGRAM: &str = concat!(
-    "import os, pty, select, signal, sys, termios\n",
-    "argv = sys.argv[1:]\n",
+    "import fcntl, os, pty, select, signal, struct, sys, termios\n",
+    "grace = float(sys.argv[1])\n",
+    "argv = sys.argv[2:]\n",
     "handoff = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)\n",
     "signal.pthread_sigmask(signal.SIG_BLOCK, handoff)\n",
     "pid, fd = pty.fork()\n",
@@ -41,7 +41,6 @@ pub const PTY_RELAY_PROGRAM: &str = concat!(
     "    except Exception:\n",
     "        os._exit(127)\n",
     "try:\n",
-    "    import fcntl, struct\n",
     "    fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack('HHHH', 40, 160, 0, 0))\n",
     "except Exception:\n",
     "    pass\n",
@@ -58,34 +57,61 @@ pub const PTY_RELAY_PROGRAM: &str = concat!(
     "def force(signum, frame):\n",
     "    signal_child(signal.SIGKILL)\n",
     "stopping = []\n",
-    "def stop(signum, frame):\n",
+    "def stop(signum=None, frame=None):\n",
+    "    if stopping:\n",
+    "        return\n",
+    "    stopping.append(True)\n",
+    "    signal.setitimer(signal.ITIMER_REAL, grace)\n",
+    "    signal_child(signal.SIGHUP)\n",
     "    signal_child(signal.SIGTERM)\n",
-    "    if not stopping:\n",
-    "        stopping.append(True)\n",
-    "        signal.signal(signal.SIGALRM, force)\n",
-    "        signal.setitimer(signal.ITIMER_REAL, 1)\n",
+    "    os.dup2(nowhere, 1)\n",
+    "def relay_output():\n",
+    "    try:\n",
+    "        data = os.read(fd, 4096)\n",
+    "    except OSError:\n",
+    "        data = b''\n",
+    "    try:\n",
+    "        os.write(1, data)\n",
+    "    except OSError:\n",
+    "        stop()\n",
+    "    return bool(data)\n",
+    "nowhere = os.open(os.devnull, os.O_WRONLY)\n",
+    "wake, waker = os.pipe()\n",
+    "os.set_blocking(waker, False)\n",
+    "signal.set_wakeup_fd(waker, warn_on_full_buffer=False)\n",
+    "signal.signal(signal.SIGCHLD, lambda signum, frame: None)\n",
+    "signal.signal(signal.SIGALRM, force)\n",
     "for name in handoff:\n",
     "    signal.signal(name, stop)\n",
     "signal.pthread_sigmask(signal.SIG_UNBLOCK, handoff)\n",
     "source = sys.stdin.fileno()\n",
-    "watch = [fd, source]\n",
+    "watch = [fd, source, wake]\n",
     "while True:\n",
+    "    ended, status = os.waitpid(pid, os.WNOHANG)\n",
+    "    if ended:\n",
+    "        break\n",
     "    ready, _, _ = select.select(watch, [], [])\n",
-    "    if fd in ready:\n",
-    "        try:\n",
-    "            data = os.read(fd, 4096)\n",
-    "        except OSError:\n",
-    "            data = b''\n",
-    "        if not data:\n",
-    "            break\n",
-    "        os.write(1, data)\n",
+    "    if wake in ready:\n",
+    "        os.read(wake, 4096)\n",
+    "    if fd in ready and not relay_output():\n",
+    "        watch.remove(fd)\n",
     "    if source in ready:\n",
     "        data = os.read(source, 4096)\n",
     "        if data:\n",
-    "            os.write(fd, data)\n",
+    "            try:\n",
+    "                os.write(fd, data)\n",
+    "            except OSError:\n",
+    "                pass\n",
     "        else:\n",
     "            watch.remove(source)\n",
-    "_, status = os.waitpid(pid, 0)\n",
+    "            stop()\n",
+    "if stopping:\n",
+    "    signal_child(signal.SIGKILL)\n",
+    "unread_pty_reads = (1 << 20) // 4096\n",
+    "while fd in watch and unread_pty_reads and select.select([fd], [], [], 0)[0]:\n",
+    "    unread_pty_reads -= 1\n",
+    "    if not relay_output():\n",
+    "        break\n",
     "sys.exit(os.waitstatus_to_exitcode(status))\n",
 );
 
@@ -124,8 +150,10 @@ pub enum ProcessEvent {
 
 /// The group-kill side of a handle (`kill`). Implementations must be idempotent.
 pub trait Killer: Send + Sync {
-    /// SIGTERM to the process group, then SIGKILL after the grace; no-op once exited.
+    /// Ask the process to stop; no-op once exited.
     fn kill(&self);
+    /// SIGKILL the group of a child without a relay; no-op for a relay and once exited.
+    fn force(&self);
 }
 
 /// A spawned sign-in process (`SignInProcessHandle`): output events, input writes and kill.
@@ -150,17 +178,42 @@ impl Handle {
         self.pid
     }
 
-    /// SIGTERM to the process group, then SIGKILL after a short grace period.
+    /// Ask the process to stop, once.
     pub fn kill(&self) {
         if !self.killed.swap(true, Ordering::SeqCst) {
             self.killer.kill();
         }
+    }
+
+    pub(crate) async fn stop(&mut self) -> bool {
+        self.kill();
+        let asked = tokio::time::Instant::now();
+        if self.ended_by(asked + STOP_GRACE).await {
+            return true;
+        }
+        self.killer.force();
+        self.ended_by(asked + STOP_ANSWER).await
+    }
+
+    async fn ended_by(&mut self, deadline: tokio::time::Instant) -> bool {
+        let ended = async {
+            while let Some(event) = self.events.recv().await {
+                if matches!(event, ProcessEvent::Exit(..)) {
+                    return true;
+                }
+            }
+            false
+        };
+        tokio::time::timeout_at(deadline, ended)
+            .await
+            .unwrap_or(false)
     }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
         self.kill();
+        self.killer.force();
     }
 }
 
@@ -176,6 +229,8 @@ impl Killer for CountingKiller {
     fn kill(&self) {
         self.kills.fetch_add(1, Ordering::SeqCst);
     }
+
+    fn force(&self) {}
 }
 
 /// A fake handle for the runner's unit tests (the TS tests' FakeProcess shape).
@@ -239,6 +294,7 @@ pub fn spawn(command: &Command) -> Handle {
     let (event_tx, events) = mpsc::unbounded_channel();
     let (input_tx, mut input_rx) = mpsc::unbounded_channel::<String>();
     let exited = Arc::new(AtomicBool::new(false));
+    let stopping = Arc::new(AtomicBool::new(false));
 
     let mut build = tokio::process::Command::new(if command.pty {
         PTY_PYTHON
@@ -246,7 +302,11 @@ pub fn spawn(command: &Command) -> Handle {
         &command.file
     });
     if command.pty {
-        build.arg("-c").arg(PTY_RELAY_PROGRAM).arg(&command.file);
+        build
+            .arg("-c")
+            .arg(PTY_RELAY_PROGRAM)
+            .arg(STOP_GRACE.as_secs_f64().to_string())
+            .arg(&command.file);
     }
     build.args(&command.args);
     build.env_clear();
@@ -256,7 +316,7 @@ pub fn spawn(command: &Command) -> Handle {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .process_group(0)
-        .kill_on_drop(true);
+        .kill_on_drop(!command.pty);
 
     let child = match build.spawn() {
         Ok(child) => child,
@@ -277,10 +337,6 @@ pub fn spawn(command: &Command) -> Handle {
         }
     };
     let pid = child.id();
-    let killer = Arc::new(GroupKiller {
-        pid,
-        exited: exited.clone(),
-    });
     let mut child = child;
     let stdin = child.stdin.take();
     let stdout = child.stdout.take();
@@ -344,15 +400,32 @@ pub fn spawn(command: &Command) -> Handle {
         })
     });
 
+    let killer = Arc::new(GroupKiller {
+        pid,
+        relay: command.pty,
+        exited: exited.clone(),
+        stopping: stopping.clone(),
+        readers: [&out_reader, &err_reader]
+            .into_iter()
+            .flatten()
+            .map(tokio::task::JoinHandle::abort_handle)
+            .collect(),
+    });
+
     tokio::spawn(async move {
         let status = child.wait().await;
+        if stopping.load(Ordering::SeqCst)
+            && let Some(pid) = pid
+        {
+            signal_group(pid, nix::sys::signal::Signal::SIGKILL);
+        }
+        exited.store(true, Ordering::SeqCst);
         if let Some(reader) = out_reader {
             let _ = reader.await;
         }
         if let Some(reader) = err_reader {
             let _ = reader.await;
         }
-        exited.store(true, Ordering::SeqCst);
         let code = status.ok().and_then(|s| s.code());
         let _ = event_tx.send(ProcessEvent::Exit(code, None));
     });
@@ -414,32 +487,43 @@ pub(crate) fn spawned_handle(
 struct NoChild;
 impl Killer for NoChild {
     fn kill(&self) {}
+    fn force(&self) {}
 }
 
 #[cfg(unix)]
-struct GroupKiller {
-    pid: Option<u32>,
-    exited: Arc<AtomicBool>,
+pub(crate) struct GroupKiller {
+    pub(crate) pid: Option<u32>,
+    pub(crate) relay: bool,
+    pub(crate) exited: Arc<AtomicBool>,
+    pub(crate) stopping: Arc<AtomicBool>,
+    pub(crate) readers: Vec<tokio::task::AbortHandle>,
+}
+
+#[cfg(unix)]
+impl GroupKiller {
+    fn signal(&self, signal: nix::sys::signal::Signal) {
+        if let Some(pid) = self.pid
+            && !self.exited.load(Ordering::SeqCst)
+        {
+            signal_group(pid, signal);
+        }
+    }
 }
 
 #[cfg(unix)]
 impl Killer for GroupKiller {
     fn kill(&self) {
-        if self.exited.load(Ordering::SeqCst) {
-            return;
+        self.stopping.store(true, Ordering::SeqCst);
+        self.signal(nix::sys::signal::Signal::SIGTERM);
+        for reader in &self.readers {
+            reader.abort();
         }
-        let Some(pid) = self.pid.and_then(|p| i32::try_from(p).ok()) else {
-            return;
-        };
-        let group = nix::unistd::Pid::from_raw(pid);
-        let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGTERM);
-        let exited = self.exited.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(KILL_GRACE_MS));
-            if !exited.load(Ordering::SeqCst) {
-                let _ = nix::sys::signal::killpg(group, nix::sys::signal::Signal::SIGKILL);
-            }
-        });
+    }
+
+    fn force(&self) {
+        if !self.relay {
+            self.signal(nix::sys::signal::Signal::SIGKILL);
+        }
     }
 }
 
