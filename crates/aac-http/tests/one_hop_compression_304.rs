@@ -3,6 +3,9 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/saved_reading.rs"]
+mod saved_reading;
+
 use flate2::read::GzDecoder;
 use reqwest::{Client, StatusCode, header};
 use serde_json::{Value, json};
@@ -134,6 +137,14 @@ async fn start_fixture_server() -> RunningServer {
         .to_string(),
     );
 
+    write_private(
+        &ccs.join("account-usage-accounts.json"),
+        &json!({"version":2,"accounts":[saved_reading::source()]}).to_string(),
+    );
+    let now = i64::try_from(aac_store::engine::now_ms()).unwrap();
+    let sampled_at = aac_num::ecma::to_iso_string(now - 7_200_000).unwrap();
+    saved_reading::save(&ccs, &sampled_at, now).unwrap();
+
     let package = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")
         .canonicalize()
@@ -264,7 +275,7 @@ async fn start_fixture_server() -> RunningServer {
                 .await
                 .map(|b| serde_json::from_slice(&b).unwrap_or(Value::Null))
                 .unwrap_or(Value::Null);
-            if body["refreshing"] != true {
+            if body["refreshing"] != true && !body.to_string().contains("refresh_pending") {
                 settled = true;
                 break;
             }

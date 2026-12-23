@@ -2,6 +2,9 @@
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
 
+#[path = "support/saved_reading.rs"]
+mod saved_reading;
+
 use futures_util::StreamExt;
 use reqwest::{Client, Response, StatusCode, header};
 use serde_json::{Value, json};
@@ -9,7 +12,7 @@ use std::{
     fmt::Write as _, fs, os::unix::fs::PermissionsExt, path::Path, process::Stdio, time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
 };
 
@@ -793,6 +796,245 @@ else:
     );
 }
 
+struct HomeDashboard {
+    child: tokio::process::Child,
+    client: Client,
+    base: String,
+    context: Value,
+}
+
+impl HomeDashboard {
+    async fn start(root: &Path) -> Self {
+        let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        drop(socket);
+        let package = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap();
+        let path = std::env::join_paths([root, Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ai-account-center"))
+            .args(["dashboard", "--no-open", "--host", "127.0.0.1", "--port"])
+            .arg(address.port().to_string())
+            .envs(
+                [
+                    "CCS_HOME",
+                    "CCS_DIR",
+                    "HOME",
+                    "CODEX_HOME",
+                    "CLAUDE_CONFIG_DIR",
+                ]
+                .map(|key| (key, root)),
+            )
+            .env("AAC_RUST_GROUP_HOME", "on")
+            .env("AAC_RUST_GROUP_COLLECTION", "on")
+            .env("AAC_RUST_GROUP_RENEWAL", "off")
+            .env("AAC_AGENT_TRANSPORT", "off")
+            .env("AAC_AGENT_PACKAGE_ROOT", package)
+            .env("AAC_CURSOR_BILLING_ENABLED", "0")
+            .env("AAC_STORE_SHARE_BACKUP_DIR", "off")
+            .env("AAC_STATUS_DOORBELL", "off")
+            .env("AAC_AGENT_REPORTS_DIR", root.join("reports"))
+            .env("AAC_PM_MAIL_REGISTRY_DIR", root.join("mail"))
+            .env("PATH", path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(line) = output.next_line().await.unwrap() {
+                if line == format!("aac-http public listening on {address}") {
+                    return;
+                }
+            }
+            panic!("public fixture exited before listening");
+        })
+        .await
+        .unwrap();
+        let base = format!("http://{address}");
+        let client = Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let cases: Value =
+            serde_json::from_str(include_str!("../../../tests/spec/views/home/cases.json"))
+                .unwrap();
+        Self {
+            child,
+            client,
+            base,
+            context: cases["cases"][0]["ctx"].clone(),
+        }
+    }
+
+    fn context(&self, platform: &str) -> String {
+        let mut context = self.context.clone();
+        context["platform"] = json!(platform);
+        url::form_urlencoded::byte_serialize(context.to_string().as_bytes())
+            .collect::<String>()
+            .replace('+', "%20")
+    }
+
+    async fn read(&self, platform: &str, path: &str) -> Value {
+        let reply = self
+            .client
+            .get(format!("{}{path}", self.base))
+            .header("x-aac-home-context", self.context(platform))
+            .send()
+            .await
+            .unwrap();
+        json_reply(reply, StatusCode::OK, true).await
+    }
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(target_os = "linux"),
+    ignore = "the fixture is a Linux-hosted dashboard; elsewhere that OS's own computer is the dashboard's (vm-ssh placement), so its aliased Mac is no longer remote"
+)]
+async fn a_start_answers_every_page_while_a_computer_is_slow() {
+    for saved in [true, false] {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path().canonicalize().unwrap();
+        file(
+            &root,
+            "account-usage-accounts.json",
+            json!({"version":2,"accounts":[
+                {"id":"cursor:usage","provider":"cursor","platform":"ubuntu","label":"Fixture",
+                 "credential":{"kind":"discover"}},
+                saved_reading::source()
+            ]}),
+        );
+        file(
+            &root,
+            "claude-desktop-profiles.json",
+            json!({"version":1,"profiles":[{
+                "id":"fixture-mac","email":"fixture@example.invalid",
+                "mac":{"launcherName":"Claude Fixture",
+                    "launcherPath":"/Applications/Claude Fixture.app",
+                    "profilePath":"/Users/fixture/Library/Application Support/Claude-fixture",
+                    "sshHost":host_alias("mac")}
+            }]}),
+        );
+        let sampled_at = saved.then(|| {
+            let now = i64::try_from(aac_store::engine::now_ms()).unwrap();
+            let sampled_at = aac_num::ecma::to_iso_string(now - 7_200_000).unwrap();
+            saved_reading::save(&root, &sampled_at, now).unwrap();
+            sampled_at
+        });
+        file(
+            &root,
+            "config.yaml",
+            json!({"agentTransportSsh":{"identityFile":root.join("fixture-key"),
+                "knownHostsFile":root.join("fixture-known-hosts")}}),
+        );
+        for name in ["fixture-key", "fixture-known-hosts"] {
+            fs::write(root.join(name), "fixture").unwrap();
+            fs::set_permissions(root.join(name), fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        fs::create_dir(root.join("run")).unwrap();
+        fs::set_permissions(root.join("run"), fs::Permissions::from_mode(0o700)).unwrap();
+        let pipes = [root.join("asked"), root.join("slow-computer")];
+        let made = Command::new("mkfifo").args(&pipes).status().await.unwrap();
+        assert!(made.success());
+        let [asked, answer] = pipes.map(|pipe| {
+            let both_ends = fs::OpenOptions::new().read(true).write(true).open(pipe);
+            both_ends.unwrap()
+        });
+        let mut asked = tokio::net::unix::pipe::Receiver::from_file(asked).unwrap();
+        aac_test_support::write_executable(
+            root.join("ssh"),
+            r#"#!/bin/sh
+[ "$1" = -G ] && exit 0
+root=$(dirname "$0")
+case "$*" in
+*'$1/plan-usage-history.json'*) mkdir "$root/once" 2>/dev/null || exit 1
+    echo asked >"$root/asked"
+    exec cat "$root/slow-computer" ;;
+esac
+exit 1
+"#,
+            0o700,
+        )
+        .unwrap();
+
+        let mut dashboard = HomeDashboard::start(&root).await;
+        let account = |shown: &Value, id: &str| {
+            shown["accounts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap()
+                .clone()
+        };
+        let as_saved = |shown: &Value, unread: &[&str]| {
+            let measured = account(shown, "zai:usage");
+            match &sampled_at {
+                Some(at) => {
+                    assert_eq!(measured["status"], "cached", "{measured}");
+                    assert_eq!(measured["cacheReason"], "refresh_pending", "{measured}");
+                    assert_eq!(measured["sampledAt"], json!(at), "{measured}");
+                    assert_eq!(measured["windows"][0]["usedPercent"], 25, "{measured}");
+                }
+                None => {
+                    assert_eq!(measured["status"], "unavailable", "{measured}");
+                    assert_eq!(measured["windows"], json!([]), "{measured}");
+                }
+            }
+            for id in unread {
+                let unread = account(shown, id);
+                assert_eq!(unread["status"], "unavailable", "{unread}");
+                assert_eq!(unread["windows"], json!([]), "{unread}");
+            }
+        };
+        let first = dashboard.read("mac", "/api/views/home?platform=mac").await;
+        let unread = ["cursor:usage", "claude:fixture-mac"];
+        as_saved(&first["dashboard"], &unread);
+        let mut line = [0; 6];
+        tokio::time::timeout(Duration::from_secs(10), asked.read_exact(&mut line))
+            .await
+            .expect("the first collection asks the slow computer")
+            .unwrap();
+        for (platform, unread) in [("mac", &unread[..]), ("windows", &unread[..1])] {
+            let home = dashboard
+                .read(platform, &format!("/api/views/home?platform={platform}"))
+                .await;
+            assert_eq!(home["view"]["version"], 3, "{}", home["decline"]);
+            as_saved(&home["dashboard"], unread);
+            as_saved(
+                &dashboard
+                    .read(
+                        platform,
+                        &format!("/api/accounts/dashboard?platform={platform}"),
+                    )
+                    .await,
+                unread,
+            );
+            let at = home["dashboard"]["updatedAt"].as_str().unwrap();
+            for id in ["zai:usage", "cursor:usage"] {
+                let query = url::form_urlencoded::Serializer::new(String::new())
+                    .append_pair("platform", platform)
+                    .append_pair("id", id)
+                    .append_pair("at", at)
+                    .finish();
+                let view = dashboard
+                    .read(platform, &format!("/api/views/details?{query}"))
+                    .await;
+                assert_eq!(view["id"], id);
+                let measured = saved && id == "zai:usage";
+                assert_eq!(view["meters"] != json!([]), measured, "{view}");
+                assert_eq!(view["state"] == "Unavailable", !measured, "{view}");
+            }
+        }
+        dashboard.child.kill().await.unwrap();
+        drop(answer);
+    }
+}
+
 #[tokio::test]
 async fn home_details_serves_the_dashboard_generation_without_inventing_usage() {
     let fixture = tempfile::tempdir().unwrap();
@@ -805,62 +1047,12 @@ async fn home_details_serves_the_dashboard_generation_without_inventing_usage() 
              "credential":{"kind":"discover"}}
         ]}),
     );
-    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = socket.local_addr().unwrap();
-    drop(socket);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ai-account-center"))
-        .args(["dashboard", "--no-open", "--host", "127.0.0.1", "--port"])
-        .arg(address.port().to_string())
-        .envs(
-            [
-                "CCS_HOME",
-                "CCS_DIR",
-                "HOME",
-                "CODEX_HOME",
-                "CLAUDE_CONFIG_DIR",
-            ]
-            .map(|key| (key, &root)),
-        )
-        .env("AAC_RUST_GROUP_HOME", "on")
-        .env("AAC_RUST_GROUP_COLLECTION", "on")
-        .env("AAC_RUST_GROUP_RENEWAL", "off")
-        .env("AAC_AGENT_TRANSPORT", "off")
-        .env("AAC_CURSOR_BILLING_ENABLED", "0")
-        .env("AAC_STORE_SHARE_BACKUP_DIR", "off")
-        .env("AAC_STATUS_DOORBELL", "off")
-        .env("AAC_AGENT_REPORTS_DIR", root.join("reports"))
-        .env("AAC_PM_MAIL_REGISTRY_DIR", root.join("mail"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while let Some(line) = output.next_line().await.unwrap() {
-            if line == format!("aac-http public listening on {address}") {
-                return;
-            }
-        }
-        panic!("public fixture exited before listening");
-    })
-    .await
-    .unwrap();
-    let base = format!("http://{address}");
-    let client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .unwrap();
-    let cases: Value =
-        serde_json::from_str(include_str!("../../../tests/spec/views/home/cases.json")).unwrap();
-    let context = &cases["cases"][0]["ctx"];
-    let context = url::form_urlencoded::byte_serialize(context.to_string().as_bytes())
-        .collect::<String>()
-        .replace('+', "%20");
+    let mut dashboard = HomeDashboard::start(&root).await;
+    let HomeDashboard { client, base, .. } = &dashboard;
+    let context = &dashboard.context("mac");
     let home = client
         .get(format!("{base}/api/views/home?platform=mac&refresh=true"))
-        .header("x-aac-home-context", &context)
+        .header("x-aac-home-context", context)
         .send()
         .await
         .unwrap();
@@ -875,7 +1067,7 @@ async fn home_details_serves_the_dashboard_generation_without_inventing_usage() 
             .finish();
         client
             .get(format!("{base}/api/views/details?{query}"))
-            .header("x-aac-home-context", &context)
+            .header("x-aac-home-context", context)
     };
     let reply = details("cursor:usage", at).send().await.unwrap();
     assert_eq!(reply.status(), StatusCode::OK);
@@ -889,7 +1081,7 @@ async fn home_details_serves_the_dashboard_generation_without_inventing_usage() 
         assert_eq!(reply.status(), StatusCode::NOT_FOUND);
         assert_eq!(reply.headers()[header::CACHE_CONTROL], "no-store");
     }
-    child.kill().await.unwrap();
+    dashboard.child.kill().await.unwrap();
 }
 
 #[tokio::test]

@@ -25,6 +25,15 @@ const PASSING_FAILURES: &[&str] = &[
 
 const REFUSALS: &[&str] = &["needs_sign_in", "no_quota"];
 
+const ENDINGS: &[&str] = &[
+    "needs_sign_in",
+    "account_mismatch",
+    "identity_mismatch",
+    "plan_mismatch",
+    "team_mismatch",
+    "inactive_subscription",
+];
+
 pub(super) const STILL_READING: &str =
     "The first usage read after the start is still running; showing the last saved reading.";
 
@@ -52,6 +61,18 @@ pub(super) fn grade(sample: Option<&Value>, failure: Option<&str>) -> Grade {
         Grade::Failed
     } else {
         Grade::Rejected
+    }
+}
+
+pub(super) fn login_refused(sample: Option<&Value>, failure: Option<&str>) -> bool {
+    grade(sample, failure) == Grade::Refused || failure.is_some_and(|code| ENDINGS.contains(&code))
+}
+
+pub(super) fn not_asked_yet(row: &mut Value) {
+    if row["status"] == "ok" {
+        row["status"] = json!("cached");
+        row["cacheReason"] = json!("refresh_pending");
+        row["message"] = json!(STILL_READING);
     }
 }
 

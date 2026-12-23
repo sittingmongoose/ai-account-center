@@ -3,9 +3,8 @@ use super::{
 };
 use crate::{
     account_usage::{
-        AccountUsageCache,
+        AccountUsageCache, LiveReadings,
         producer::{Asking, CompanionInputs, Producer},
-        sampler::Showing,
     },
     agent_transport::Agents,
     collection::Collection,
@@ -603,10 +602,10 @@ impl NativeOwners {
     #[cfg(unix)]
     pub(crate) async fn private_share_sample(
         &self,
-        cache: &AccountUsageCache,
+        live: LiveReadings<'_>,
         signins: &ClaudeSignInRenewalReader,
     ) -> Option<Value> {
-        self.usage.as_ref()?.share_sample(cache, signins).await
+        self.usage.as_ref()?.share_sample(live, signins).await
     }
 
     fn start_login_activity(&self, jobs: &mut Jobs) {
@@ -1038,23 +1037,22 @@ impl Usage {
                 self.cache.clone(),
                 cancel,
                 |asking| self.clone().collect_companions(sampling.clone(), asking),
-                |cache, showing| {
+                |cache| {
                     let owner = self.clone();
                     let sampling = sampling.clone();
                     async move {
                         owner.publish();
-                        if showing == Showing::Saved {
+                        let Some(live) = cache.live() else {
                             return;
-                        }
+                        };
                         if let Some(host) = sampling.status.upgrade() {
-                            host.record_status_sample(&cache).await;
+                            host.record_status_sample(live).await;
                             #[cfg(unix)]
                             if sampling.store {
-                                super::native_reads::publish_usage(&host, &cache, super::now())
-                                    .await;
+                                super::native_reads::publish_usage(&host, live, super::now()).await;
                             }
                         }
-                        if let Some(payload) = owner.share_sample(&cache, &sampling.signins).await {
+                        if let Some(payload) = owner.share_sample(live, &sampling.signins).await {
                             sampling.publish_share(&owner.root, payload).await;
                         }
                     }
@@ -1064,12 +1062,12 @@ impl Usage {
     }
     async fn share_sample(
         self: &Arc<Self>,
-        cache: &AccountUsageCache,
+        live: LiveReadings<'_>,
         signins: &ClaudeSignInRenewalReader,
     ) -> Option<Value> {
         let now = super::now();
         let timestamp = super::storage::iso(now)?;
-        let accounts = cache.merged_accounts(&timestamp, now).ok()?;
+        let accounts = live.merged_accounts(&timestamp, now).ok()?;
         let active = crate::usage_snapshot::sample_active(&self.root, accounts.len());
         let report = active
             .then(|| signins.read())

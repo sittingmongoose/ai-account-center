@@ -250,13 +250,13 @@ fn backfill_sources(
 
 fn quota_pass(
     engine: &aac_store::engine::Engine,
-    snapshot: Option<&Value>,
+    snapshot: Option<&crate::account_usage::LiveSnapshot>,
     ccs_dir: &Path,
     state: &mut QuotaState,
     now: i64,
 ) {
     let dashboards: Vec<Value> = snapshot
-        .and_then(|doc| doc["dashboards"].as_array())
+        .and_then(|live| live.value()["dashboards"].as_array())
         .into_iter()
         .flatten()
         .map(|entry| {
@@ -1821,7 +1821,7 @@ async fn migrate_files(
 
 pub(crate) async fn analytics_jobs(
     store: Arc<StoreHost>,
-    dashboard: impl Fn(i64) -> Option<Value> + Send + Sync + 'static,
+    dashboard: impl Fn(i64) -> Option<crate::account_usage::LiveSnapshot> + Send + Sync + 'static,
     agents: Arc<crate::agent_transport::Agents>,
     ccs_dir: PathBuf,
     live: Arc<crate::analytics_live::Live>,

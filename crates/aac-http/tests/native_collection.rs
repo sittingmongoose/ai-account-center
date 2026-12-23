@@ -1,6 +1,8 @@
 //! The native boot publishes its own dashboard without an HTTP feed producer.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
+#[path = "support/saved_reading.rs"]
+mod saved_reading;
 #[path = "support/private_root.rs"]
 mod support;
 
@@ -74,10 +76,7 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
     let dir = support::private_root("aac-nc-").unwrap();
     let root = fs::canonicalize(dir.path()).unwrap();
     let (folder, input) = fixture_boot(&root);
-    let measured_source = json!({
-        "id":"zai:usage","provider":"zai","platform":"ubuntu","label":"Measured fixture",
-        "credential":{"kind":"discover"},
-    });
+    let measured_source = saved_reading::source();
     private_file(
         &root,
         "account-usage-accounts.json",
@@ -87,43 +86,9 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
             measured_source
         ]}),
     );
-    let binding = json!([
-        "zai:usage",
-        "zai",
-        "ubuntu",
-        null,
-        measured_source["credential"]
-    ])
-    .to_string();
-    let key = aac_core::sha256_hex(aac_views::js_json::write(&json!([
-        root,"zai","zai:usage",binding,
-        [{"host":"ubuntu","platform":"ubuntu","sshHost":null,"selector":"discover"}],
-        null,null
-    ])));
-    let identity = json!({"kind":"zai-credential","key":"b".repeat(64)});
-    let candidate = json!({
-        "locator":"c".repeat(64),"revision":"d".repeat(64),"selectors":["discover"],
-        "identity":identity,"email":null,"plan":"Fixture"
-    });
-    let observation = root.join("account-usage-failover");
-    fs::create_dir(&observation).unwrap();
-    fs::set_permissions(&observation, fs::Permissions::from_mode(0o700)).unwrap();
     let now = aac_core::UtcMs::now().unwrap().get() as i64;
     let sampled_at = aac_num::ecma::to_iso_string(now - 2000).unwrap();
-    let reading = json!({
-        "status":"ok","email":null,"plan":"Fixture","fetchedAt":sampled_at,"sampledAt":sampled_at,
-        "windows":[{"key":"hourly","label":"Hourly","usedPercent":25,"remainingPercent":75}]
-    });
-    private_file(
-        &observation,
-        &format!("{key}.json"),
-        &json!({"version":1,"key":key,"identity":identity,"primary":candidate,
-            "saved":{"candidate":candidate,"host":"nas1","fallback":true,"reading":reading},
-            "nextAttempt":now+60_000,"fresh":true,"freshUntil":now+60_000,
-            "primaryFailure":null,"primarySignIn":[],"observedPlan":null,"observedPlanAt":null,
-            "observedPlanPeer":null
-        }),
-    );
+    saved_reading::save(&root, &sampled_at, now).unwrap();
     private_file(
         &root,
         "account-refresh-settings.json",
@@ -155,7 +120,10 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
         }),
         published: Arc::new(move |cache| {
             observed
-                .send(cache.hub_dashboards("2026-01-01T00:00:00.000Z", 0))
+                .send((
+                    cache.hub_dashboards("2026-01-01T00:00:00.000Z", 0),
+                    cache.live().is_some(),
+                ))
                 .unwrap();
         }),
     };
@@ -173,9 +141,16 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
             .unwrap()
             .unwrap()
     };
-    let saved = report().await;
-    assert_eq!(saved[0]["accounts"][1]["windows"][0]["usedPercent"], 25);
-    let dashboards = report().await;
+    let (saved, recorded) = report().await;
+    assert!(!recorded, "nothing records a saved view");
+    let shown = &saved[0]["accounts"][1];
+    assert_eq!(shown["windows"][0]["usedPercent"], 25);
+    assert_eq!(shown["status"], "cached", "nobody was asked yet: {shown}");
+    assert_eq!(shown["cacheReason"], "refresh_pending");
+    assert_eq!(shown["sampledAt"], sampled_at);
+    assert_eq!(shown["fetchedAt"], sampled_at);
+    let (dashboards, recorded) = report().await;
+    assert!(recorded, "a completed collection is recorded");
     assert_eq!(dashboards.len(), 2);
     assert_eq!(dashboards[0], dashboards[1]);
     let dashboard = &dashboards[0];
@@ -197,6 +172,8 @@ async fn native_boot_builds_all_selectors_from_private_settings_without_a_feed()
     assert_eq!(measured["host"], "nas1");
     assert_eq!(measured["windows"][0]["usedPercent"], 25);
     let observations = cache
+        .live()
+        .expect("a completed collection")
         .store_observations(&sampled_at, now, i64::MIN)
         .unwrap();
     assert_eq!(observations.len(), 2);
@@ -295,8 +272,11 @@ async fn binary_serves_the_native_accounts_route_without_generation_headers() {
     private_file(
         &root,
         "account-usage-accounts.json",
-        &json!({"version":2,"accounts":[]}),
+        &json!({"version":2,"accounts":[saved_reading::source()]}),
     );
+    let now = aac_core::UtcMs::now().unwrap().get() as i64;
+    let sampled_at = aac_num::ecma::to_iso_string(now - 2000).unwrap();
+    saved_reading::save(&root, &sampled_at, now).unwrap();
     let socket = folder.join("http.sock");
     let mut child = Command::new(env!("CARGO_BIN_EXE_aac-http"))
         .arg("--native-collection")
@@ -313,13 +293,14 @@ async fn binary_serves_the_native_accounts_route_without_generation_headers() {
     let response = loop {
         if socket.exists() && UnixStream::connect(&socket).is_ok() {
             let answer = exchange(&socket, "GET", path, admin(), "");
-            if answer.starts_with("HTTP/1.1 200") {
+            let collected = answer.contains(r#""status":"ok""#);
+            if answer.starts_with("HTTP/1.1 200") && collected {
                 break answer;
             }
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "native dashboard never became ready"
+            "the first collection was never shown"
         );
         tokio::time::sleep(Duration::from_millis(25)).await;
     };
@@ -344,7 +325,10 @@ async fn binary_serves_the_native_accounts_route_without_generation_headers() {
         .starts_with("HTTP/1.1 400")
     );
     let dashboard: Value = serde_json::from_str(body).unwrap();
-    assert_eq!(dashboard["accounts"], json!([]));
+    let accounts = dashboard["accounts"].as_array().unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0]["windows"][0]["usedPercent"], 25);
+    assert_eq!(accounts[0]["sampledAt"], sampled_at);
     drop(stdin);
     assert!(
         tokio::time::timeout(Duration::from_secs(5), child.wait())

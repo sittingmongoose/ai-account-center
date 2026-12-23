@@ -2266,7 +2266,7 @@ async fn serve_inner(
         tokio::spawn(async move {
             crate::analytics_writers::analytics_jobs(
                 writers_host,
-                move |now| analytics_snapshot(&writers_cache, &writers_feeds, now),
+                move |now| recorded_snapshot(&writers_cache, &writers_feeds, now),
                 writers_agents,
                 writers_ccs,
                 writers_live,
@@ -2338,23 +2338,24 @@ async fn serve_inner(
                             }
                         }
                     },
-                    |cache, showing| {
+                    |cache| {
                         (native.published)(&cache);
-                        if showing == crate::account_usage::sampler::Showing::Live
+                        if let Some(live) = cache.live()
                             && let Some(produce) = &status_produce
                             && let Some(usage) = samples
                                 .lock()
                                 .unwrap_or_else(|poison| poison.into_inner())
-                                .project(&root, &cache)
+                                .project(&root, live)
                         {
                             produce.set_usage(Some(usage));
                         }
                         let owner = lifecycle_owner.as_ref();
                         let share = share.as_ref();
                         async move {
-                            if let (Some(owner), Some((writer, signins))) = (owner, share)
+                            if let (Some(live), Some(owner), Some((writer, signins))) =
+                                (cache.live(), owner, share)
                                 && let Some(payload) =
-                                    owner.private_share_sample(&cache, signins).await
+                                    owner.private_share_sample(live, signins).await
                             {
                                 writer.accept_native(payload);
                             }
@@ -2395,20 +2396,56 @@ async fn serve_inner(
     served
 }
 
+fn fed_snapshot(feeds: &crate::feed::Feeds) -> Option<serde_json::Value> {
+    let generation = feeds.latest("analytics-dashboard").ok()?;
+    serde_json::from_str(generation.data_text()?).ok()
+}
+
 fn analytics_snapshot(
     cache: &crate::account_usage::AccountUsageCache,
     feeds: &crate::feed::Feeds,
     now: i64,
 ) -> Option<serde_json::Value> {
-    crate::analytics_route::snapshot(cache, now).or_else(|| {
-        let generation = feeds.latest("analytics-dashboard").ok()?;
-        serde_json::from_str(generation.data_text()?).ok()
-    })
+    crate::analytics_route::snapshot(cache, now).or_else(|| fed_snapshot(feeds))
+}
+
+fn recorded_snapshot(
+    cache: &crate::account_usage::AccountUsageCache,
+    feeds: &crate::feed::Feeds,
+    now: i64,
+) -> Option<crate::account_usage::LiveSnapshot> {
+    crate::analytics_route::live_snapshot(cache, now)
+        .or_else(|| fed_snapshot(feeds).map(crate::account_usage::LiveSnapshot::from_feed))
 }
 
 #[cfg(test)]
 mod dto_tests {
     use super::*;
+
+    #[test]
+    fn the_quota_recorder_waits_for_a_live_collection_or_the_owners_feed() {
+        use crate::account_usage::{AccountUsageCache, Desktop, Showing};
+        let now = 1_795_280_400_000;
+        let cache = AccountUsageCache::default();
+        let feeds = Feeds::new();
+        let publish = |generation, showing| {
+            cache
+                .publish(
+                    Desktop::Mac,
+                    false,
+                    generation,
+                    serde_json::json!({"schemaVersion":1,"updatedAt":"","accounts":[]}),
+                    serde_json::json!({"order":{},"epochs":{}}),
+                    showing,
+                )
+                .expect("fixture dashboard")
+        };
+        assert!(publish(1, Showing::Saved));
+        assert!(recorded_snapshot(&cache, &feeds, now).is_none());
+        assert!(publish(2, Showing::Live));
+        assert!(recorded_snapshot(&cache, &feeds, now).is_some());
+    }
+
     #[test]
     fn store_binding_identity_is_checked_before_any_open() -> Result<(), Box<dyn std::error::Error>>
     {

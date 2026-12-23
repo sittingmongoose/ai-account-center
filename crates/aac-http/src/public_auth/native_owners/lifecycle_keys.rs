@@ -657,7 +657,7 @@ fn adoption_source(root: &Path, row_id: &str) -> Result<Source, Failure> {
     })
 }
 
-fn migrate_wallet_session(native: &NativeOwners, from_account: &str, to_account: &str) {
+async fn migrate_wallet_session(native: &NativeOwners, from_account: &str, to_account: &str) {
     use aac_files::web_session::{
         Surface, delete_for_account_with_owners, load_for_account, save_with_owners,
     };
@@ -680,10 +680,12 @@ fn migrate_wallet_session(native: &NativeOwners, from_account: &str, to_account:
     if let Some(usage) = &native.usage {
         usage
             .producer
-            .clear_web_session_cache(Surface::OpencodeWallet, Some(from_account));
+            .forget_web_session(Surface::OpencodeWallet, Some(from_account))
+            .await;
         usage
             .producer
-            .clear_web_session_cache(Surface::OpencodeWallet, Some(to_account));
+            .forget_web_session(Surface::OpencodeWallet, Some(to_account))
+            .await;
     }
 }
 
@@ -804,7 +806,7 @@ async fn replace(
         return Err(Failure::Rejected);
     }
     if let Some(old_row_id) = adopt_from {
-        migrate_wallet_session(native, old_row_id, &source.id);
+        migrate_wallet_session(native, old_row_id, &source.id).await;
     }
     let reading = reading.into_inner().map_err(|_| Failure::Write)?;
     let info = key_receipt(secret, &source.platform);

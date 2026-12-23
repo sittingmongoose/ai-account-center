@@ -298,7 +298,14 @@ mod tests {
                 )
                 .expect("fixture generation");
                 cache
-                    .publish(desktop, secure, 10, sample.dashboard, sample.facts)
+                    .publish(
+                        desktop,
+                        secure,
+                        10,
+                        sample.dashboard,
+                        sample.facts,
+                        crate::account_usage::Showing::Live,
+                    )
                     .expect("fixture publish");
             }
         }
@@ -1051,13 +1058,19 @@ mod tests {
         for row in shown(refusing, due_again).await {
             assert_eq!(row.1, "needs_sign_in", "{row:?}");
         }
-        let (restarted, _) = started(false, due_again);
-        for row in shown(restarted.saved_view(), due_again).await {
-            assert_eq!(
-                row.1, "needs_sign_in",
-                "a refused key still says so: {row:?}"
-            );
-            assert_eq!(row.2, None, "its reading does not come back: {row:?}");
+        let (failing, _) = started(true, due_again);
+        for row in shown(failing, due_again).await {
+            assert_eq!(row.2, None, "an outage brings nothing back: {row:?}");
+        }
+        for restart in 1..=2 {
+            let (restarted, _) = started(false, due_again);
+            for row in shown(restarted.saved_view(), due_again).await {
+                assert_eq!(
+                    row.1, "needs_sign_in",
+                    "a refused key still says so after restart {restart}: {row:?}"
+                );
+                assert_eq!(row.2, None, "its reading does not come back: {row:?}");
+            }
         }
 
         registry(&root, json!([]));

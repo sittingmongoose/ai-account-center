@@ -1,4 +1,5 @@
 use super::codex_instances::Computers;
+use super::observations::{Ending, Login};
 use super::reading::{self, Grade};
 use super::{FallbackComputer, Producer, identity_key, rows, valid_candidate};
 use crate::antigravity_runtime::{RegistryRead, read_registry};
@@ -224,6 +225,11 @@ impl Producer {
         .unwrap_or(true)
     }
 
+    async fn end_account(&self, account: &Account, key: &str, ending: Ending<'_>, now: i64) {
+        let at = super::now_at_least(now);
+        self.end_reading(key, &account.identity, ending, at).await;
+    }
+
     async fn antigravity_search<'a>(
         &self,
         account: &Account,
@@ -233,8 +239,16 @@ impl Producer {
     ) -> Option<Search<'a>> {
         let mut best = None;
         for computer in computers {
+            let there = Login {
+                computer: Some(&computer.id),
+                own: false,
+            };
             let inventory = self.fallback_inventory(computer, "antigravity").await;
             let Some(login) = login(inventory, account) else {
+                if super::inventory_whole(inventory) {
+                    self.end_account(account, key, Ending::SignedOut(there), now)
+                        .await;
+                }
                 continue;
             };
             let (sample, failure) = self
@@ -244,11 +258,9 @@ impl Producer {
                 return Some(Search::NoQuota(computer));
             }
             let grade = reading::grade(sample.as_ref(), failure.as_deref());
-            if grade == Grade::Refused {
-                self.forget_observation(key.to_owned(), &account.identity, now, |host| {
-                    host["id"] == computer.id.as_str()
-                })
-                .await;
+            if reading::login_refused(sample.as_ref(), failure.as_deref()) {
+                self.end_account(account, key, Ending::Refused(there), now)
+                    .await;
             }
             let limited = failure.as_deref() == Some("rate_limited");
             let found = Found {
@@ -302,11 +314,12 @@ impl Producer {
             }
             Grade::Refused if row["status"] == "no_quota" => {
                 let seen = reading::moment(&row["sampledAt"]);
-                self.refuse_account(key, &account.identity, now, seen).await;
+                self.end_account(account, &key, Ending::NoQuota { seen }, now)
+                    .await;
                 return row;
             }
             Grade::Refused => {
-                self.forget_observation(key, &account.identity, now, Value::is_null)
+                self.end_account(account, &key, Ending::Refused(Login::OWN), now)
                     .await;
                 return row;
             }
@@ -322,7 +335,8 @@ impl Producer {
         match search {
             Some(Search::NoQuota(computer)) => {
                 let seen = reading::moment(&row["sampledAt"]);
-                self.refuse_account(key, &account.identity, now, seen).await;
+                self.end_account(account, &key, Ending::NoQuota { seen }, now)
+                    .await;
                 return no_quota_row(&row, Some(computer));
             }
             Some(Search::Reading(found)) => {
@@ -880,6 +894,111 @@ mod tests {
             .await;
         assert_ne!(row["status"], "cached", "{row}");
         assert_eq!(row["windows"], json!([]), "{row}");
+    }
+
+    async fn assert_reading_stays_away(root: &Path, why: &str) {
+        for restart in 1..=2 {
+            let computers = Computers::new(root, down());
+            let saved = computers
+                .producer
+                .saved_view()
+                .antigravity_rows(&[quota_row("unavailable", None, 0.0)], now_ms())
+                .await[0]
+                .clone();
+            assert_ne!(saved["status"], "cached", "{why} {restart}: {saved}");
+            assert_eq!(saved["windows"], json!([]), "{why} {restart}: {saved}");
+        }
+    }
+
+    async fn read_on_the_1070ti(root: &Path) {
+        let row = Computers::new(
+            root,
+            signed_in(identity_key(EMAIL, SUBJECT), now_ms() - 60_000, 37.0),
+        )
+        .shown(quota_row("error", None, 0.0))
+        .await;
+        assert_eq!(row["status"], "ok", "{row}");
+    }
+
+    fn listing(incomplete: Value) -> Reply {
+        Arc::new(move |_, verb, _| {
+            assert_eq!(verb, "failover-inventory");
+            Ok(json!({"version":1,"action":"inventory","candidates":[],
+                "incompleteSelectors":incomplete}))
+        })
+    }
+
+    #[tokio::test]
+    async fn a_t3_sign_in_that_is_gone_takes_its_reading_with_it() {
+        let (_dir, root) = fixture_root();
+        read_on_the_1070ti(&root).await;
+        let row = Computers::new(&root, listing(json!([])))
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        assert_ne!(row["status"], "cached", "{row}");
+        let row = Computers::new(&root, down())
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        assert_ne!(row["status"], "cached", "{row}");
+        assert_reading_stays_away(&root, "signed out on the 1070ti").await;
+
+        for (why, reply) in [
+            ("unreachable", down()),
+            ("not fully listed", listing(json!(["t3"]))),
+        ] {
+            let (_dir, root) = fixture_root();
+            read_on_the_1070ti(&root).await;
+            for _ in 1..=2 {
+                let row = Computers::new(&root, reply.clone())
+                    .shown(quota_row("error", None, 0.0))
+                    .await;
+                assert_eq!(row["status"], "cached", "{why}: {row}");
+                assert_eq!(row["windows"][0]["usedPercent"], 37.0, "{why}: {row}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_vm_sign_in_is_not_covered_by_another_computers_reading_after_a_restart() {
+        let (_dir, root) = fixture_root();
+        read_on_the_1070ti(&root).await;
+        let row = Computers::new(&root, down())
+            .shown(quota_row("needs_sign_in", None, 0.0))
+            .await;
+        assert_eq!(row["status"], "needs_sign_in", "{row}");
+        assert_reading_stays_away(&root, "refused on the VM").await;
+
+        read_on_the_1070ti(&root).await;
+        let saved = Computers::new(&root, down())
+            .producer
+            .saved_view()
+            .antigravity_rows(&[quota_row("unavailable", None, 0.0)], now_ms())
+            .await[0]
+            .clone();
+        assert_eq!(saved["status"], "cached", "a newer answer counts: {saved}");
+    }
+
+    #[tokio::test]
+    async fn the_vms_own_reading_ends_when_its_sign_in_is_refused() {
+        let (_dir, root) = fixture_root();
+        let at = iso(now_ms() - 60_000);
+        Computers::new(&root, down())
+            .shown(quota_row("ok", Some(&at), 12.0))
+            .await;
+        Computers::new(&root, listing(json!([])))
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        let row = Computers::new(&root, down())
+            .shown(quota_row("error", None, 0.0))
+            .await;
+        assert_eq!(
+            row["windows"][0]["usedPercent"], 12.0,
+            "other computers' lists say nothing about the VM's: {row}"
+        );
+        Computers::new(&root, down())
+            .shown(quota_row("needs_sign_in", None, 0.0))
+            .await;
+        assert_reading_stays_away(&root, "refused").await;
     }
 
     fn replying(

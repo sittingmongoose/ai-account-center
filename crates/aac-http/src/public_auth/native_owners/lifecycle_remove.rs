@@ -492,7 +492,7 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
             });
         }
         save_registry(&writer, &entries).map_err(|_| Refusal::Failed)?;
-        forget_wallet_session(native, &source.id);
+        forget_wallet_session(native, &source.id).await;
         return Ok(());
     }
     let store = KeyStore { native, source };
@@ -526,12 +526,12 @@ async fn remove(native: &NativeOwners, source: &Source) -> Result<(), Refusal> {
     })
     .await?;
     if source.provider == "opencode-go" && key.is_some() {
-        forget_wallet_session(native, &source.id);
+        forget_wallet_session(native, &source.id).await;
     }
     Ok(())
 }
 
-fn forget_wallet_session(native: &NativeOwners, account: &str) {
+async fn forget_wallet_session(native: &NativeOwners, account: &str) {
     use aac_files::web_session::{Surface, delete_for_account_with_owners};
     if delete_for_account_with_owners(
         &native.owners,
@@ -549,7 +549,8 @@ fn forget_wallet_session(native: &NativeOwners, account: &str) {
     if let Some(usage) = &native.usage {
         usage
             .producer
-            .clear_web_session_cache(Surface::OpencodeWallet, Some(account));
+            .forget_web_session(Surface::OpencodeWallet, Some(account))
+            .await;
     }
 }
 

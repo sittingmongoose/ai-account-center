@@ -42,9 +42,16 @@ pub(crate) fn encode(result: Answer, query: Option<&str>) -> Result<(u16, Vec<u8
 }
 
 pub(crate) fn snapshot(cache: &crate::account_usage::AccountUsageCache, now: i64) -> Option<Value> {
-    let timestamp = aac_num::ecma::to_iso_string(now)?;
-    let dashboards = cache.labeled_dashboards(&timestamp, now);
-    (!dashboards.is_empty()).then(|| json!({ "dashboards": dashboards }))
+    cache.snapshot(&aac_num::ecma::to_iso_string(now)?, now)
+}
+
+pub(crate) fn live_snapshot(
+    cache: &crate::account_usage::AccountUsageCache,
+    now: i64,
+) -> Option<crate::account_usage::LiveSnapshot> {
+    cache
+        .live()?
+        .snapshot(&aac_num::ecma::to_iso_string(now)?, now)
 }
 
 pub(crate) fn capture_cwd(root: &Path) -> bool {

@@ -502,12 +502,14 @@ impl Producer {
                 .ok()
                 .flatten()
         });
-        if !force
-            && let Some(previous) = &previous
-            && let Some(checked) = previous["checkedAt"]
+        let recent = |previous: &Value| {
+            previous["checkedAt"]
                 .as_str()
                 .and_then(|stamp| aac_views::js::parse_date(stamp).ok().flatten())
-            && (0..600_000).contains(&now.saturating_sub(checked))
+                .is_some_and(|checked| (0..600_000).contains(&now.saturating_sub(checked)))
+        };
+        if let Some(previous) = &previous
+            && (self.saved_only || (!force && recent(previous)))
         {
             let mut cached = previous["account"].clone();
             cached["id"] = row["id"].clone();
@@ -515,18 +517,8 @@ impl Producer {
             return Some(cached);
         }
         if self.saved_only {
-            let Some(previous) = previous else {
-                row["message"] = json!("Cursor quota could not be read.");
-                return Some(row);
-            };
-            let mut saved = previous["account"].clone();
-            if matches!(saved["status"].as_str(), Some("ok" | "cached")) {
-                saved["status"] = json!("cached");
-                saved["message"] = json!(super::reading::STILL_READING);
-            }
-            saved["id"] = row["id"].clone();
-            saved["label"] = row["label"].clone();
-            return Some(saved);
+            row["message"] = json!("Cursor quota could not be read.");
+            return Some(row);
         }
         let at = aac_num::ecma::to_iso_string(now)?;
         let answer = if fingerprint.is_some() {

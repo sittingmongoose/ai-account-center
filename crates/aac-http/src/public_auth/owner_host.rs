@@ -288,10 +288,7 @@ impl OwnerHost {
         Ok(())
     }
 
-    pub(super) async fn record_status_sample(
-        &self,
-        cache: &crate::account_usage::AccountUsageCache,
-    ) {
+    pub(super) async fn record_status_sample(&self, live: crate::account_usage::LiveReadings<'_>) {
         #[cfg(feature = "parity-fixtures")]
         if std::env::var("AAC_RUST_CUT_FIXTURE_NO_STATUS_USAGE").as_deref() == Ok("1") {
             return;
@@ -300,7 +297,7 @@ impl OwnerHost {
             .usage_samples
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
-            .project(&self.root, cache);
+            .project(&self.root, live);
         let Some(usage) = usage else {
             return;
         };
@@ -701,7 +698,7 @@ impl OwnerHost {
         };
         tokio::spawn(crate::analytics_writers::analytics_jobs(
             store,
-            move |now| crate::analytics_route::snapshot(cache.as_ref()?, now),
+            move |now| crate::analytics_route::live_snapshot(cache.as_ref()?, now),
             agents,
             self.root.clone(),
             self.analytics_live.clone(),

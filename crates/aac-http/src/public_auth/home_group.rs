@@ -19,6 +19,7 @@ use std::sync::{Arc, Weak};
 use crate::home_fed::CONTEXT_HEADER;
 const UNREADABLE: &str = "Account usage could not be read safely.";
 const INVALID_QUERY: &str = "Select a valid desktop platform and refresh value.";
+const FIRST_DASHBOARD_WAIT: std::time::Duration = std::time::Duration::from_secs(12);
 
 pub(super) struct Home {
     host: Weak<OwnerHost>,
@@ -204,8 +205,12 @@ impl Home {
         let secure = access.secure_transport;
         let host = self.host.upgrade()?;
         let cache = host.public_owners().and_then(|owners| owners.usage_cache());
+        let now = aac_core::UtcMs::now().ok()?.get() as i64;
         let (dashboard, updated) = match cache.as_ref() {
-            Some(cache) => dashboard_of(cache, query.platform, secure, false).await?,
+            Some(cache) => {
+                let shown = cache.dashboard_at(desktop(query.platform), secure, &query.at, now)?;
+                (shown, query.at.clone())
+            }
             None => {
                 self.adopted_dashboard(access, query.platform, false)
                     .await?
@@ -214,7 +219,6 @@ impl Home {
         if updated != query.at {
             return None;
         }
-        let now = aac_core::UtcMs::now().ok()?.get() as i64;
         let dashboard = offered_views(dashboard);
         let root = self.root.clone();
         let antigravity =
@@ -301,7 +305,7 @@ impl Home {
         let host = self.host.upgrade()?;
         let cache = host.public_owners().and_then(|owners| owners.usage_cache());
         let (dashboard, updated) = if let Some(cache) = cache.as_ref() {
-            local_dashboard(cache, platform, secure, refresh).await?
+            dashboard_of(cache, platform, secure, refresh).await?
         } else {
             self.adopted_dashboard(access, platform, refresh).await?
         };
@@ -430,13 +434,11 @@ impl Home {
     }
 }
 
-async fn local_dashboard(
-    cache: &AccountUsageCache,
-    platform: &str,
-    secure: bool,
-    refresh: bool,
-) -> Option<(Value, String)> {
-    dashboard_of(cache, platform, secure, refresh).await
+fn desktop(platform: &str) -> crate::account_usage::Desktop {
+    match platform {
+        "windows" => crate::account_usage::Desktop::Windows,
+        _ => crate::account_usage::Desktop::Mac,
+    }
 }
 
 async fn dashboard_of(
@@ -445,31 +447,21 @@ async fn dashboard_of(
     secure: bool,
     trigger: bool,
 ) -> Option<(Value, String)> {
-    use crate::account_usage::Desktop;
-    let desktop = match platform {
-        "windows" => Desktop::Windows,
-        _ => Desktop::Mac,
-    };
+    let desktop = desktop(platform);
     if trigger {
         cache.request_refresh();
     }
-    if cache.generation(desktop, secure).is_none() {
-        if !trigger {
-            return None;
-        }
-        cache.request_refresh();
-        if !cache
-            .await_generation(desktop, secure, std::time::Duration::from_secs(12))
-            .await
-        {
-            return None;
-        }
+    if !cache
+        .await_generation(desktop, secure, FIRST_DASHBOARD_WAIT)
+        .await
+    {
+        return None;
     }
     let generation = cache
         .feeds
         .latest(&crate::account_usage::source(platform, secure))
         .ok()?;
-    let updated = aac_num::ecma::to_iso_string(generation.id.parse::<i64>().ok()? / 1000)?;
+    let updated = crate::account_usage::updated(&generation)?;
     let prepared = crate::account_usage::prepared(
         &cache.feeds,
         &crate::account_usage::source(platform, secure),
@@ -631,6 +623,57 @@ mod tests {
             .is_none(),
             "an oversized id is refused"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_page_that_comes_before_the_first_dashboard_gets_that_one() {
+        use crate::account_usage::{Desktop, Showing};
+        use std::time::Duration;
+        let cache = AccountUsageCache::default();
+        let started = tokio::time::Instant::now();
+        let selectors = [
+            ("mac", Desktop::Mac, false),
+            ("mac", Desktop::Mac, true),
+            ("windows", Desktop::Windows, false),
+            ("windows", Desktop::Windows, true),
+        ];
+        let mut pages = tokio::task::JoinSet::new();
+        for (platform, _, secure) in selectors {
+            for _ in 0..4 {
+                let cache = cache.clone();
+                pages.spawn(async move {
+                    let shown = dashboard_of(&cache, platform, secure, false).await;
+                    (shown, started.elapsed())
+                });
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        for (_, desktop, secure) in selectors {
+            cache
+                .publish(
+                    desktop,
+                    secure,
+                    1_798_000_000_000_000,
+                    json!({"schemaVersion":1,"updatedAt":"","accounts":[]}),
+                    json!({"order":{},"epochs":{}}),
+                    Showing::Saved,
+                )
+                .expect("fixture dashboard");
+        }
+        while let Some(page) = pages.join_next().await {
+            let (shown, waited) = page.expect("page");
+            let (dashboard, _) = shown.expect("the first dashboard, not an error");
+            assert_eq!(dashboard["accounts"], json!([]));
+            assert_eq!(waited, Duration::from_secs(3), "no page waits any longer");
+        }
+        assert!(
+            cache.request_refresh(),
+            "a page that only reads asks no provider"
+        );
+        let silent = AccountUsageCache::default();
+        let asked = tokio::time::Instant::now();
+        assert!(dashboard_of(&silent, "mac", false, false).await.is_none());
+        assert_eq!(asked.elapsed(), FIRST_DASHBOARD_WAIT, "the wait is bounded");
     }
 
     #[test]

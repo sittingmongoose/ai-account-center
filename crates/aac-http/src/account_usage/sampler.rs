@@ -1,5 +1,5 @@
 //! Native sampling loop for the shared dashboard cache.
-use super::{AccountUsageCache, Desktop};
+use super::{AccountUsageCache, Desktop, Showing};
 use aac_core::UtcMs;
 use aac_transport::CancellationToken;
 use serde_json::Value;
@@ -18,15 +18,6 @@ pub struct DashboardSample {
     pub facts: Value,
 }
 
-/// Where the readings of one publication come from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Showing {
-    /// The disk, before anyone was asked.
-    Saved,
-    /// A completed collection.
-    Live,
-}
-
 /// Show `saved` at once, then start the first collection. After every pass and its downstream
 /// publication, wait the configured refresh interval. A setting change replaces the pending wait.
 /// The source closure owns the providers' per-account holds and can omit a selector it cannot
@@ -42,7 +33,7 @@ pub async fn run<C, Collect, Saved, P, Publish>(
     C: FnMut(bool) -> Collect,
     Collect: Future<Output = Vec<DashboardSample>>,
     Saved: Future<Output = Vec<DashboardSample>>,
-    P: FnMut(AccountUsageCache, Showing) -> Publish,
+    P: FnMut(AccountUsageCache) -> Publish,
     Publish: Future<Output = ()>,
 {
     let mut generation = 0_u64;
@@ -52,11 +43,11 @@ pub async fn run<C, Collect, Saved, P, Publish>(
         () = cancel.cancelled() => return,
         samples = saved => samples,
     };
-    if store(&cache, &mut generation, samples) {
+    if store(&cache, &mut generation, samples, Showing::Saved) {
         tokio::select! {
             biased;
             () = cancel.cancelled() => return,
-            () = publish(cache.clone(), Showing::Saved) => {},
+            () = publish(cache.clone()) => {},
         }
     }
     loop {
@@ -70,11 +61,11 @@ pub async fn run<C, Collect, Saved, P, Publish>(
             () = cancel.cancelled() => return,
             samples = collect(forced) => samples,
         };
-        if store(&cache, &mut generation, samples) {
+        if store(&cache, &mut generation, samples, Showing::Live) {
             tokio::select! {
                 biased;
                 () = cancel.cancelled() => return,
-                () = publish(cache.clone(), Showing::Live) => {},
+                () = publish(cache.clone()) => {},
             }
         }
         let Some(next) = wait(&mut interval_ms, &cancel, &cache.refresh).await else {
@@ -84,7 +75,12 @@ pub async fn run<C, Collect, Saved, P, Publish>(
     }
 }
 
-fn store(cache: &AccountUsageCache, generation: &mut u64, samples: Vec<DashboardSample>) -> bool {
+fn store(
+    cache: &AccountUsageCache,
+    generation: &mut u64,
+    samples: Vec<DashboardSample>,
+    showing: Showing,
+) -> bool {
     let Some(now) = UtcMs::now().ok().map(UtcMs::get) else {
         return false;
     };
@@ -98,6 +94,7 @@ fn store(cache: &AccountUsageCache, generation: &mut u64, samples: Vec<Dashboard
                 *generation,
                 sample.dashboard,
                 sample.facts,
+                showing,
             )
             .unwrap_or(false);
     }
@@ -150,7 +147,7 @@ mod tests {
                 }]
             },
             async { Vec::new() },
-            move |cache, _| {
+            move |cache| {
                 let sent = sent.clone();
                 async move {
                     sent.send(cache.hub_dashboards("fixture", 0))
@@ -217,7 +214,11 @@ mod tests {
                 named("ok")
             },
             async { named("cached") },
-            move |cache, showing| {
+            move |cache| {
+                let showing = match cache.live() {
+                    Some(_) => Showing::Live,
+                    None => Showing::Saved,
+                };
                 let dashboards = json!(cache.hub_dashboards("fixture", 0)).to_string();
                 let status = ["ok", "cached"]
                     .into_iter()

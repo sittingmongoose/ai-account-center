@@ -2,6 +2,35 @@ use super::{Producer, reading};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+const MAX_ENTRIES: usize = 256;
+
+#[derive(Clone, Copy)]
+pub(super) struct Login<'a> {
+    pub(super) computer: Option<&'a str>,
+    pub(super) own: bool,
+}
+
+impl Login<'_> {
+    pub(super) const OWN: Login<'static> = Login {
+        computer: None,
+        own: true,
+    };
+
+    fn gave(self, host: &Value) -> bool {
+        match host["id"].as_str() {
+            Some(id) => self.computer == Some(id),
+            None => host.is_null() && self.own,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Ending<'a> {
+    Refused(Login<'a>),
+    SignedOut(Login<'a>),
+    NoQuota { seen: Option<i64> },
+}
+
 #[derive(Default)]
 pub(super) struct Observations {
     entries: tokio::sync::Mutex<BTreeMap<String, Entry>>,
@@ -14,11 +43,12 @@ struct Entry {
 
 fn order(record: &Value) -> Option<i64> {
     let saved = &record["saved"];
-    let sampled = reading::moment(&saved["reading"]["sampledAt"]);
+    let asked = reading::moment(&saved["reading"]["fetchedAt"])
+        .or_else(|| reading::moment(&saved["reading"]["sampledAt"]));
     let kept = saved["at"].as_i64();
-    match (sampled, kept) {
-        (Some(sampled), Some(kept)) => Some(sampled.min(kept)),
-        (sampled, kept) => sampled.or(kept),
+    match (asked, kept) {
+        (Some(asked), Some(kept)) => Some(asked.min(kept)),
+        (asked, kept) => asked.or(kept),
     }
     .or_else(|| record["primaryFailure"]["refusedAt"].as_i64())
 }
@@ -30,6 +60,43 @@ fn forgotten(key: &str, identity: &Value, refused_at: i64) -> Value {
         "primary":null,"saved":null,"nextAttempt":0,
         "primaryFailure":{"refusedAt":refused_at}
     })
+}
+
+fn after(
+    current: Option<&Value>,
+    ending: Ending<'_>,
+    key: &str,
+    identity: &Value,
+    at: i64,
+) -> Option<Value> {
+    if current.and_then(order).is_some_and(|kept| kept > at) {
+        return None;
+    }
+    if let Ending::NoQuota { seen } = ending {
+        let through = seen.into_iter().chain(sampled_through(current)).max();
+        let mut record = forgotten(key, identity, at);
+        record["primaryFailure"]["noQuota"] = json!({"through": through});
+        return Some(record);
+    }
+    let kept = current.filter(|record| {
+        record["saved"].is_object()
+            && record["identity"]["kind"] == identity["kind"]
+            && record["identity"]["key"] == identity["key"]
+    })?;
+    match ending {
+        Ending::Refused(login) if login.gave(&kept["saved"]["host"]) => {
+            Some(forgotten(key, identity, at))
+        }
+        Ending::SignedOut(login) if login.gave(&kept["saved"]["host"]) => {
+            Some(forgotten(key, identity, order(kept).unwrap_or(at)))
+        }
+        Ending::Refused(login) if login.own => {
+            let mut record = kept.clone();
+            record["primaryFailure"] = json!({"refusedAt": at});
+            Some(record)
+        }
+        _ => None,
+    }
 }
 
 fn sampled_through(record: Option<&Value>) -> Option<i64> {
@@ -60,6 +127,14 @@ impl Producer {
         .await
         .ok()
         .flatten();
+        if entries.len() >= MAX_ENTRIES
+            && let Some(old) = entries
+                .iter()
+                .find(|(_, entry)| entry.written)
+                .map(|(old, _)| old.clone())
+        {
+            entries.remove(&old);
+        }
         entries.insert(
             key.to_owned(),
             Entry {
@@ -99,7 +174,14 @@ impl Producer {
 
     pub(super) async fn saved_observation(&self, key: &str) -> Option<Value> {
         let mut entries = self.observations.entries.lock().await;
-        self.stored(&mut entries, key).await
+        let mut record = self.stored(&mut entries, key).await;
+        if self.saved_only
+            && let Some(record) = &mut record
+            && record["primaryFailure"]["refusedAt"].is_i64()
+        {
+            record["saved"] = Value::Null;
+        }
+        record
     }
 
     pub(super) async fn keep_observation(&self, key: String, mut record: Value) {
@@ -108,6 +190,7 @@ impl Producer {
         }
         let mut entries = self.observations.entries.lock().await;
         let current = self.stored(&mut entries, &key).await;
+        let current = current.filter(|current| current["identity"] == record["identity"]);
         let newer = match (order(&record), current.as_ref().and_then(order)) {
             (Some(new), Some(old)) => new >= old,
             (new, _) => new.is_some(),
@@ -124,57 +207,18 @@ impl Producer {
         self.write_pending(&mut entries).await;
     }
 
-    pub(super) async fn forget_observation(
+    pub(super) async fn end_reading(
         &self,
-        key: String,
+        key: &str,
         identity: &Value,
-        refused_at: i64,
-        from: impl Fn(&Value) -> bool,
+        ending: Ending<'_>,
+        at: i64,
     ) {
-        let refused_at = super::now_at_least(refused_at);
         let mut entries = self.observations.entries.lock().await;
-        let current = self.stored(&mut entries, &key).await;
-        let forget = current.as_ref().is_some_and(|record| {
-            record["saved"].is_object()
-                && from(&record["saved"]["host"])
-                && order(record).is_some_and(|at| at <= refused_at)
-        });
-        if forget {
-            let record = forgotten(&key, identity, refused_at);
+        let current = self.stored(&mut entries, key).await;
+        if let Some(record) = after(current.as_ref(), ending, key, identity, at) {
             entries.insert(
-                key,
-                Entry {
-                    record: Some(record),
-                    written: false,
-                },
-            );
-        }
-        self.write_pending(&mut entries).await;
-    }
-
-    pub(super) async fn refuse_account(
-        &self,
-        key: String,
-        identity: &Value,
-        refused_at: i64,
-        seen: Option<i64>,
-    ) {
-        let refused_at = super::now_at_least(refused_at);
-        let mut entries = self.observations.entries.lock().await;
-        let current = self.stored(&mut entries, &key).await;
-        if current
-            .as_ref()
-            .and_then(order)
-            .is_none_or(|at| at <= refused_at)
-        {
-            let through = seen
-                .into_iter()
-                .chain(sampled_through(current.as_ref()))
-                .max();
-            let mut record = forgotten(&key, identity, refused_at);
-            record["primaryFailure"]["noQuota"] = json!({"through": through});
-            entries.insert(
-                key,
+                key.to_owned(),
                 Entry {
                     record: Some(record),
                     written: false,
@@ -200,6 +244,30 @@ mod tests {
             "version":1,"key":key,"identity":null,"primary":null,
             "saved":{"at":at,"found":found,"hosts":[]},"nextAttempt":0
         })
+    }
+
+    #[tokio::test]
+    async fn memory_stays_bounded_and_the_disk_still_answers() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let producer = Producer::new(
+            dir.path().to_path_buf(),
+            super::super::tests::collection_owners(),
+        );
+        let key = |n: usize| format!("{n:064x}");
+        for n in 0..super::MAX_ENTRIES + 20 {
+            producer.saved_observation(&key(n)).await;
+        }
+        let held = producer.observations.entries.lock().await.len();
+        assert_eq!(held, super::MAX_ENTRIES);
+        let last = key(super::MAX_ENTRIES + 20);
+        producer
+            .keep_observation(last.clone(), memory(&last, 200, json!(["kept"])))
+            .await;
+        for n in 0..super::MAX_ENTRIES + 20 {
+            producer.saved_observation(&key(n)).await;
+        }
+        let kept = producer.saved_observation(&last).await.expect("on disk");
+        assert_eq!(kept["saved"]["found"], json!(["kept"]));
     }
 
     #[tokio::test]

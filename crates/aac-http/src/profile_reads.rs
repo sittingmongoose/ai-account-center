@@ -161,6 +161,7 @@ mod tests {
                     }]
                 }),
                 json!({"order": {}, "epochs": {iso: 1_767_225_600_000_i64}}),
+                crate::account_usage::Showing::Live,
             )
             .expect("publish the generation");
         let answer = answer(

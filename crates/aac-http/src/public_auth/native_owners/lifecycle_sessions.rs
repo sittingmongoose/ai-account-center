@@ -275,7 +275,8 @@ async fn handle_put(
     if let Some(usage) = &native.usage {
         usage
             .producer
-            .clear_web_session_cache(surface, wallet_account.as_deref());
+            .forget_web_session(surface, wallet_account.as_deref())
+            .await;
     }
     native.changed();
     super::no_store(response(
@@ -552,7 +553,8 @@ async fn handle_delete(native: &NativeOwners, surface: Surface, request: Request
             if let Some(usage) = &native.usage {
                 usage
                     .producer
-                    .clear_web_session_cache(surface, wallet_account.as_deref());
+                    .forget_web_session(surface, wallet_account.as_deref())
+                    .await;
             }
             native.changed();
             let mut out = json!({

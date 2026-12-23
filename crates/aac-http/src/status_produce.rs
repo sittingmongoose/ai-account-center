@@ -33,12 +33,12 @@ impl UsageSamples {
     pub(crate) fn project(
         &mut self,
         root: &Path,
-        cache: &crate::account_usage::AccountUsageCache,
+        live: crate::account_usage::LiveReadings<'_>,
     ) -> Option<UsageInput> {
         let now = i64::try_from(now_ms()).ok()?;
         let timestamp = chrono::DateTime::from_timestamp_millis(now)?
             .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let accounts = cache.merged_accounts(&timestamp, now).ok()?;
+        let accounts = live.merged_accounts(&timestamp, now).ok()?;
         self.0.add(&accounts, now);
         let event = aac_snapshot::SampleEvent {
             accounts,

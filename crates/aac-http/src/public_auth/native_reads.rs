@@ -5,15 +5,17 @@ const SERVICE: &str = r#"{"kind":"session","id":"front-door","role":"service"}"#
 
 pub(super) async fn publish_usage(
     host: &OwnerHost,
-    cache: &crate::account_usage::AccountUsageCache,
+    live: crate::account_usage::LiveReadings<'_>,
     now: i64,
 ) {
-    let Some(snapshot) = crate::analytics_route::snapshot(cache, now) else {
+    let Some(snapshot) =
+        aac_num::ecma::to_iso_string(now).and_then(|timestamp| live.snapshot(&timestamp, now))
+    else {
         return;
     };
     let body = json!({
         "generation": now.to_string(),
-        "data": snapshot,
+        "data": snapshot.value(),
         "facts": {},
     });
     let _ = host

@@ -15,7 +15,10 @@ pub mod sources;
 use crate::feed::{Feeds, Generation, HOME_DASHBOARD};
 use aac_views::decline::Decline;
 use serde_json::{Value, json};
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::{Arc, Mutex},
+};
 
 /// The dashboard's desktop selector. It names the view, even when a reading came from another host.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +51,15 @@ impl Desktop {
     }
 }
 
+/// Where the readings of one published dashboard come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Showing {
+    /// The disk, before anyone was asked.
+    Saved,
+    /// A completed collection.
+    Live,
+}
+
 /// The exact same immutable dashboard generations the private Home and Accounts routes render.
 /// Standalone producers publish a complete public dashboard DTO for each selector and transport.
 #[derive(Clone)]
@@ -56,6 +68,29 @@ pub struct AccountUsageCache {
     refresh: Arc<tokio::sync::Notify>,
     last_refresh: Arc<std::sync::atomic::AtomicU64>,
     published: Arc<tokio::sync::Notify>,
+    live: Arc<Mutex<HashSet<String>>>,
+    replaced: Arc<Mutex<HashMap<String, Arc<Generation>>>>,
+}
+
+/// The published dashboards that hold a completed collection. Whatever records a reading as
+/// new takes this, so a view of saved readings cannot reach it.
+#[derive(Clone, Copy)]
+pub struct LiveReadings<'a> {
+    cache: &'a AccountUsageCache,
+}
+
+/// One Analytics snapshot of live dashboards.
+pub(crate) struct LiveSnapshot(Value);
+
+impl LiveSnapshot {
+    /// The private feed only carries what `LiveReadings::snapshot` produced.
+    pub(crate) fn from_feed(snapshot: Value) -> Self {
+        Self(snapshot)
+    }
+
+    pub(crate) fn value(&self) -> &Value {
+        &self.0
+    }
 }
 
 impl Default for AccountUsageCache {
@@ -65,6 +100,8 @@ impl Default for AccountUsageCache {
             refresh: Arc::default(),
             last_refresh: Arc::default(),
             published: Arc::default(),
+            live: Arc::default(),
+            replaced: Arc::default(),
         }
     }
 }
@@ -73,6 +110,33 @@ impl AccountUsageCache {
     /// Publish one dashboard. Generation IDs must increase per selector, and a late generation
     /// cannot replace a more recent one. Date epochs and sort ranks use the existing Home contract.
     pub fn publish(
+        &self,
+        desktop: Desktop,
+        secure: bool,
+        generation: u64,
+        dashboard: Value,
+        facts: Value,
+        showing: Showing,
+    ) -> Result<bool, Decline> {
+        let held = self.put(desktop, secure, generation, dashboard, facts)?;
+        if held && showing == Showing::Live {
+            self.live_sources().insert(source(desktop.word(), secure));
+        }
+        Ok(held)
+    }
+
+    fn live_sources(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
+        self.live
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The readings of a completed collection. None while only saved readings are shown.
+    pub fn live(&self) -> Option<LiveReadings<'_>> {
+        (!self.live_sources().is_empty()).then_some(LiveReadings { cache: self })
+    }
+
+    fn put(
         &self,
         desktop: Desktop,
         secure: bool,
@@ -95,13 +159,58 @@ impl AccountUsageCache {
             "data": dashboard,
             "facts": facts,
         }));
+        let before = self.feeds.latest(&source).ok();
         let held = self.feeds.put_dashboard(&source, &body)?;
-        self.published.notify_one();
-        Ok(held["generation"] == generation)
+        let accepted = held["generation"] == generation;
+        if accepted && let Some(before) = before.filter(|before| before.id != generation) {
+            self.replaced_generations().insert(source, before);
+        }
+        self.published.notify_waiters();
+        Ok(accepted)
     }
 
-    /// Wait, bounded, for a selector's first generation after a refresh request. A cold
-    /// reader asks for one so the Accounts page does not answer before the first pass.
+    fn replaced_generations(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Generation>>> {
+        self.replaced
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The dashboard a page was given with this `updatedAt`: the one shown now or the one it
+    /// replaced, so a page opened just before a publication can still read its details.
+    pub(crate) fn dashboard_at(
+        &self,
+        desktop: Desktop,
+        secure: bool,
+        updated_at: &str,
+        now: i64,
+    ) -> Option<Value> {
+        let source = source(desktop.word(), secure);
+        let shown = |generation: &Arc<Generation>| {
+            updated(generation).is_some_and(|stamp| stamp == updated_at)
+        };
+        let latest = self.feeds.latest(&source).ok()?;
+        let bytes = if shown(&latest) {
+            prepared(&self.feeds, &source, &latest)
+                .ok()?
+                .render(updated_at, now)
+        } else {
+            let before = self
+                .replaced_generations()
+                .get(&source)
+                .filter(|before| shown(before))
+                .cloned()?;
+            aac_views::home::fed::prepare_dashboard(
+                before.payload_text()?.as_bytes(),
+                before.facts_payload_text()?.as_bytes(),
+            )
+            .ok()?
+            .render(updated_at, now)
+        };
+        serde_json::from_slice(&bytes).ok()
+    }
+
+    /// Wait, bounded, for a selector's first generation. A reader that comes before the first
+    /// publication after a start gets that one instead of an error. Every waiting reader wakes.
     pub async fn await_generation(
         &self,
         desktop: Desktop,
@@ -111,11 +220,10 @@ impl AccountUsageCache {
         let source = source(desktop.word(), secure);
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
+            let wait = self.published.notified();
             if self.feeds.latest(&source).is_ok() {
                 return true;
             }
-            let wait = self.published.notified();
-            tokio::pin!(wait);
             tokio::select! {
                 _ = wait => {}
                 _ = tokio::time::sleep_until(deadline) => {
@@ -187,7 +295,7 @@ impl AccountUsageCache {
             .parse::<u64>()
             .map_or(now.get(), |held| held.saturating_add(1))
             .max(now.get());
-        self.publish(desktop, secure, generation, dashboard, facts)
+        self.put(desktop, secure, generation, dashboard, facts)
     }
 
     /// Show a saved name and owner email at once: patch the display fields of the row
@@ -268,7 +376,7 @@ impl AccountUsageCache {
             .parse::<u64>()
             .map_or(now.get(), |held| held.saturating_add(1))
             .max(now.get());
-        self.publish(desktop, secure, generation, dashboard, facts)
+        self.put(desktop, secure, generation, dashboard, facts)
     }
 
     /// Generation to send to the private Home renderer. Both listeners share
@@ -300,73 +408,112 @@ impl AccountUsageCache {
     /// Cache-only dashboards in Mac then Windows order for the hub. The transport-neutral
     /// publications never offer secure sign-in actions to a different consumer.
     pub fn hub_dashboards(&self, updated_at: &str, now: i64) -> Vec<Value> {
+        self.rendered(updated_at, now, |_| true)
+            .into_iter()
+            .map(|(_, dashboard)| dashboard)
+            .collect()
+    }
+
+    fn rendered(
+        &self,
+        updated_at: &str,
+        now: i64,
+        wanted: impl Fn(&str) -> bool,
+    ) -> Vec<(Desktop, Value)> {
         [Desktop::Mac, Desktop::Windows]
             .into_iter()
             .filter_map(|desktop| {
                 let source = source(desktop.word(), false);
+                if !wanted(&source) {
+                    return None;
+                }
                 let generation = self.feeds.latest(&source).ok()?;
                 let bytes = prepared_batch(&self.feeds, &source, &generation)
                     .ok()?
                     .render(updated_at, now);
-                serde_json::from_slice(&bytes).ok()
+                Some((desktop, serde_json::from_slice(&bytes).ok()?))
             })
             .collect()
     }
 
-    /// The same generation named by platform, for the Analytics read's dashboard input.
-    pub fn labeled_dashboards(&self, updated_at: &str, now: i64) -> Vec<Value> {
-        [Desktop::Mac, Desktop::Windows]
-            .into_iter()
-            .filter_map(|desktop| {
-                let source = source(desktop.word(), false);
-                let generation = self.feeds.latest(&source).ok()?;
-                let bytes = prepared_batch(&self.feeds, &source, &generation)
-                    .ok()?
-                    .render(updated_at, now);
-                let dashboard = serde_json::from_slice::<Value>(&bytes).ok()?;
-                Some(json!({ "platform": desktop.word(), "dashboard": dashboard }))
-            })
-            .collect()
+    /// The dashboards shown now, named by platform, for the Analytics page.
+    pub(crate) fn snapshot(&self, updated_at: &str, now: i64) -> Option<Value> {
+        labeled(self.rendered(updated_at, now, |_| true))
     }
 
-    /// Choose the same unique accounts as the TS sampler: available wins, then the newer
-    /// `sampledAt`/`fetchedAt`, in first-seen order.
+    /// The unique accounts shown now, from saved or live readings.
     pub fn merged_accounts(&self, updated_at: &str, now: i64) -> Result<Vec<Value>, Decline> {
-        let dashboards = self.hub_dashboards(updated_at, now);
-        let mut indices = HashMap::new();
-        let mut rows: Vec<(Value, Option<i64>, bool)> = Vec::new();
-        for dashboard in dashboards {
-            let Some(accounts) = dashboard["accounts"].as_array() else {
-                return Err(Decline::Shape);
-            };
-            for account in accounts {
-                let key = crate::dashboard_observations::identity(account)?;
-                let measured = account["sampledAt"]
-                    .as_str()
-                    .or_else(|| account["fetchedAt"].as_str());
-                let measured = measured
-                    .map(aac_views::js::parse_date)
-                    .transpose()
-                    .map_err(|_| Decline::Date)?
-                    .flatten();
-                let available = account["status"] == "ok" || account["status"] == "cached";
-                match indices.entry(key) {
-                    std::collections::hash_map::Entry::Vacant(slot) => {
-                        slot.insert(rows.len());
-                        rows.push((account.clone(), measured, available));
-                    }
-                    std::collections::hash_map::Entry::Occupied(slot) => {
-                        let prior = &mut rows[*slot.get()];
-                        if (available && !prior.2)
-                            || (available == prior.2 && measured.is_some() && measured >= prior.1)
-                        {
-                            *prior = (account.clone(), measured, available);
-                        }
+        merged(self.hub_dashboards(updated_at, now))
+    }
+}
+
+fn labeled(dashboards: Vec<(Desktop, Value)>) -> Option<Value> {
+    let dashboards: Vec<Value> = dashboards
+        .into_iter()
+        .map(|(desktop, dashboard)| json!({ "platform": desktop.word(), "dashboard": dashboard }))
+        .collect();
+    (!dashboards.is_empty()).then(|| json!({ "dashboards": dashboards }))
+}
+
+/// Choose the same unique accounts as the TS sampler: available wins, then the newer
+/// `sampledAt`/`fetchedAt`, in first-seen order.
+fn merged(dashboards: Vec<Value>) -> Result<Vec<Value>, Decline> {
+    let mut indices = HashMap::new();
+    let mut rows: Vec<(Value, Option<i64>, bool)> = Vec::new();
+    for dashboard in dashboards {
+        let Some(accounts) = dashboard["accounts"].as_array() else {
+            return Err(Decline::Shape);
+        };
+        for account in accounts {
+            let key = crate::dashboard_observations::identity(account)?;
+            let measured = account["sampledAt"]
+                .as_str()
+                .or_else(|| account["fetchedAt"].as_str());
+            let measured = measured
+                .map(aac_views::js::parse_date)
+                .transpose()
+                .map_err(|_| Decline::Date)?
+                .flatten();
+            let available = account["status"] == "ok" || account["status"] == "cached";
+            match indices.entry(key) {
+                std::collections::hash_map::Entry::Vacant(slot) => {
+                    slot.insert(rows.len());
+                    rows.push((account.clone(), measured, available));
+                }
+                std::collections::hash_map::Entry::Occupied(slot) => {
+                    let prior = &mut rows[*slot.get()];
+                    if (available && !prior.2)
+                        || (available == prior.2 && measured.is_some() && measured >= prior.1)
+                    {
+                        *prior = (account.clone(), measured, available);
                     }
                 }
             }
         }
-        Ok(rows.into_iter().map(|row| row.0).collect())
+    }
+    Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+impl LiveReadings<'_> {
+    fn rendered(&self, updated_at: &str, now: i64) -> Vec<(Desktop, Value)> {
+        let live = self.cache.live_sources().clone();
+        self.cache
+            .rendered(updated_at, now, |source| live.contains(source))
+    }
+
+    /// The Analytics input that the quota sampler records.
+    pub(crate) fn snapshot(&self, updated_at: &str, now: i64) -> Option<LiveSnapshot> {
+        labeled(self.rendered(updated_at, now)).map(LiveSnapshot)
+    }
+
+    /// The unique accounts of the live dashboards.
+    pub fn merged_accounts(&self, updated_at: &str, now: i64) -> Result<Vec<Value>, Decline> {
+        merged(
+            self.rendered(updated_at, now)
+                .into_iter()
+                .map(|(_, dashboard)| dashboard)
+                .collect(),
+        )
     }
 
     /// The unique accounts as store observations (before projecting them).
@@ -383,6 +530,11 @@ impl AccountUsageCache {
 
 pub(crate) fn source(platform: &str, secure: bool) -> String {
     format!("{HOME_DASHBOARD}{platform}-{}", u8::from(secure))
+}
+
+/// The `updatedAt` a dashboard generation is shown with.
+pub(crate) fn updated(generation: &Generation) -> Option<String> {
+    aac_num::ecma::to_iso_string(generation.id.parse::<i64>().ok()? / 1000)
 }
 
 pub(crate) fn prepared(
@@ -434,7 +586,14 @@ mod tests {
         let cache = AccountUsageCache::default();
         let publish = |desktop, secure, generation, row| {
             cache
-                .publish(desktop, secure, generation, dashboard(row), facts())
+                .publish(
+                    desktop,
+                    secure,
+                    generation,
+                    dashboard(row),
+                    facts(),
+                    Showing::Live,
+                )
                 .expect("fixture dashboard")
         };
         assert!(publish(
@@ -457,6 +616,8 @@ mod tests {
         assert_eq!(pair[0]["accounts"][0]["source"], "Fixture Mac");
         assert_eq!(pair[1]["accounts"][0]["source"], "Fixture Windows");
         let observations = cache
+            .live()
+            .expect("live readings")
             .store_observations(ISO, TS, TS - 1000)
             .expect("observations");
         assert_eq!(observations.len(), 1);
@@ -494,6 +655,7 @@ mod tests {
                         10,
                         json!({"schemaVersion":1, "updatedAt":ISO, "accounts":rows.clone()}),
                         facts(),
+                        Showing::Live,
                     )
                     .expect("fixture dashboard");
             }
@@ -548,6 +710,87 @@ mod tests {
         assert_eq!(
             AccountUsageCache::default().rename("codex:fixture", Some(Some("X")), None),
             Ok(false)
+        );
+    }
+
+    #[test]
+    fn saved_readings_are_shown_but_never_reach_a_recorder() {
+        const LATER: u64 = 1 << 52;
+        let cache = AccountUsageCache::default();
+        let publish = |desktop, generation, showing| {
+            cache
+                .publish(
+                    desktop,
+                    false,
+                    generation,
+                    dashboard(row("cached", "saved", 25)),
+                    facts(),
+                    showing,
+                )
+                .expect("fixture dashboard")
+        };
+        assert!(cache.live().is_none(), "nothing is published yet");
+        assert!(publish(Desktop::Mac, 1, Showing::Saved));
+        assert!(publish(Desktop::Windows, 1, Showing::Saved));
+        assert_eq!(cache.hub_dashboards(ISO, TS).len(), 2, "both are shown");
+        assert!(cache.live().is_none(), "a saved view is not a collection");
+        assert_eq!(
+            cache.rename("codex:fixture", Some(Some("Work")), None),
+            Ok(true)
+        );
+        assert!(cache.live().is_none(), "a new name reads nothing");
+        assert!(crate::analytics_route::snapshot(&cache, TS).is_some());
+        assert!(crate::analytics_route::live_snapshot(&cache, TS).is_none());
+
+        assert!(publish(Desktop::Mac, LATER, Showing::Live));
+        let recorded = |cache: &AccountUsageCache| {
+            crate::analytics_route::live_snapshot(cache, TS)
+                .and_then(|live| live.value()["dashboards"].as_array().map(Vec::len))
+        };
+        assert_eq!(recorded(&cache), Some(1), "only what was collected");
+        assert!(publish(Desktop::Windows, LATER, Showing::Live));
+        assert_eq!(recorded(&cache), Some(2));
+    }
+
+    #[test]
+    fn a_page_can_open_the_details_of_the_dashboard_it_was_just_given() {
+        let cache = AccountUsageCache::default();
+        let start = 1_795_280_400_000_u64;
+        let at = |step: u64| {
+            aac_num::ecma::to_iso_string((start + step * 1000) as i64).expect("fixture time")
+        };
+        let publish = |step: u64, showing| {
+            cache
+                .publish(
+                    Desktop::Mac,
+                    false,
+                    (start + step * 1000) * 1000,
+                    dashboard(row("cached", &format!("step {step}"), 25)),
+                    facts(),
+                    showing,
+                )
+                .expect("fixture dashboard")
+        };
+        let source = |stamp: &str| {
+            cache
+                .dashboard_at(Desktop::Mac, false, stamp, TS)
+                .map(|shown| {
+                    assert_eq!(shown["updatedAt"], stamp, "{shown}");
+                    shown["accounts"][0]["source"].clone()
+                })
+        };
+        assert!(publish(1, Showing::Saved));
+        assert_eq!(source(&at(1)), Some(json!("step 1")));
+        assert!(publish(2, Showing::Live));
+        assert_eq!(source(&at(1)), Some(json!("step 1")), "the page's own view");
+        assert_eq!(source(&at(2)), Some(json!("step 2")));
+        assert!(publish(3, Showing::Live));
+        assert_eq!(source(&at(1)), None, "only the replaced one is kept");
+        assert_eq!(source(&at(2)), Some(json!("step 2")));
+        assert_eq!(source("stale"), None);
+        assert_eq!(
+            cache.dashboard_at(Desktop::Windows, false, &at(2), TS),
+            None
         );
     }
 }

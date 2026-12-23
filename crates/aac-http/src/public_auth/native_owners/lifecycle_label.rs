@@ -1417,7 +1417,14 @@ mod tests {
                 )
                 .unwrap();
                 cache
-                    .publish(desktop, secure, 10, sample.dashboard, sample.facts)
+                    .publish(
+                        desktop,
+                        secure,
+                        10,
+                        sample.dashboard,
+                        sample.facts,
+                        crate::account_usage::Showing::Live,
+                    )
                     .unwrap();
             }
         }
@@ -1588,7 +1595,14 @@ mod tests {
                 )
                 .unwrap();
                 cache
-                    .publish(desktop, secure, 10, sample.dashboard, sample.facts)
+                    .publish(
+                        desktop,
+                        secure,
+                        10,
+                        sample.dashboard,
+                        sample.facts,
+                        crate::account_usage::Showing::Live,
+                    )
                     .unwrap();
             }
         }

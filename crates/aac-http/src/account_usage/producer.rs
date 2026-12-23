@@ -24,6 +24,7 @@ use aac_files::{
 };
 use aac_transport::CancellationToken;
 use aac_views::decline::Decline;
+use observations::{Ending, Login};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
@@ -107,6 +108,7 @@ struct CodexFound<'a> {
     sample: Option<Value>,
     failure: Option<String>,
     grade: reading::Grade,
+    login_refused: bool,
 }
 
 impl<'a> CodexFound<'a> {
@@ -117,6 +119,7 @@ impl<'a> CodexFound<'a> {
     ) -> Self {
         use reading::Grade;
         let grade = reading::grade(sample.as_ref(), failure.as_deref());
+        let login_refused = reading::login_refused(sample.as_ref(), failure.as_deref());
         let claims_usage = sample
             .as_ref()
             .is_some_and(|reading| matches!(reading["status"].as_str(), Some("ok" | "cached")));
@@ -136,6 +139,7 @@ impl<'a> CodexFound<'a> {
             sample,
             failure,
             grade,
+            login_refused,
         }
     }
 
@@ -212,14 +216,6 @@ impl Producer {
             #[cfg(test)]
             ask_fixture: None,
         }
-    }
-
-    pub(crate) fn clear_web_session_cache(
-        &self,
-        surface: aac_files::web_session::Surface,
-        account: Option<&str>,
-    ) {
-        self.web_sessions.clear(surface, account);
     }
 
     #[cfg(test)]
@@ -375,6 +371,9 @@ impl Producer {
             if let Some(antigravity) = &antigravity {
                 rows.extend(antigravity.iter().cloned());
             }
+            if self.saved_only {
+                rows.iter_mut().for_each(reading::not_asked_yet);
+            }
             api_credits.attach_rows(&mut rows);
             for secure in [false, true] {
                 samples.push(dashboard::build(
@@ -407,7 +406,7 @@ impl Producer {
     ) where
         C: Fn(Asking) -> Inputs,
         Inputs: std::future::Future<Output = CompanionInputs>,
-        P: FnMut(AccountUsageCache, sampler::Showing) -> Publish,
+        P: FnMut(AccountUsageCache) -> Publish,
         Publish: std::future::Future<Output = ()>,
     {
         let root = self.root.clone();
@@ -642,6 +641,10 @@ impl Producer {
     ) -> Result<CodexFound<'a>, codex_instances::Unavailable> {
         use codex_instances::Unavailable;
         use reading::Grade;
+        let on = |computer: &'a FallbackComputer| Login {
+            computer: Some(&computer.id),
+            own: false,
+        };
         let mut unreadable = Vec::new();
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
@@ -652,8 +655,8 @@ impl Producer {
                         .read_primary_reply("ubuntu", Some(&computer.id), "codex", login, now)
                         .await;
                     let found = CodexFound::new(Some(computer), login, reply);
-                    if found.grade == Grade::Refused {
-                        self.forget_codex_last_good(pin, &computer.id, None, now)
+                    if found.login_refused {
+                        self.end_codex_reading(pin, Ending::Refused(on(computer)), now)
                             .await;
                     }
                     if found.grade == Grade::Fresh {
@@ -671,7 +674,10 @@ impl Producer {
                     });
                 }
                 Err(Unavailable::NotListed) => unreadable.push(computer.label.clone()),
-                Err(Unavailable::NoLogin) => {}
+                Err(Unavailable::NoLogin) => {
+                    self.end_codex_reading(pin, Ending::SignedOut(on(computer)), now)
+                        .await;
+                }
                 Err(why) => return Err(why),
             }
         }
@@ -698,6 +704,9 @@ impl Producer {
         computer
             .inventory
             .get_or_init(|| async {
+                if self.saved_only {
+                    return None;
+                }
                 let root = self.root.clone();
                 let id = computer.id.clone();
                 let route = tokio::task::spawn_blocking(move || {
@@ -751,22 +760,12 @@ impl Producer {
         self.keep_observation(key, record).await;
     }
 
-    async fn forget_codex_last_good(
-        &self,
-        pin: &CodexPin,
-        source: &str,
-        primary: Option<&str>,
-        now: i64,
-    ) {
-        let key = self.codex_identity_key(pin);
-        self.forget_observation(
-            key,
+    async fn end_codex_reading(&self, pin: &CodexPin, ending: Ending<'_>, now: i64) {
+        self.end_reading(
+            &self.codex_identity_key(pin),
             &codex_instances::identity(pin),
+            ending,
             now_at_least(now),
-            |host| match host["id"].as_str() {
-                Some(id) => id == source,
-                None => host.is_null() && primary == Some(source),
-            },
         )
         .await;
     }
@@ -884,6 +883,10 @@ impl Producer {
                 .unwrap_or(aac_status::computers::t3_codex_computer_id()),
         );
         let primary_host = (primary.0.as_str(), primary.1.as_str());
+        let own = Login {
+            computer: Some(primary_host.0),
+            own: true,
+        };
         let fallback = &OnceCell::new();
         let active = codex_instances::active(
             &inventory,
@@ -915,18 +918,17 @@ impl Producer {
                             self.read_primary_reply(platform, alias_ref, "codex", login, now)
                                 .await,
                         );
-                        if found.grade == Grade::Refused {
-                            self.forget_codex_last_good(
-                                pin,
-                                primary_host.0,
-                                Some(primary_host.0),
-                                now,
-                            )
-                            .await;
+                        if found.login_refused {
+                            self.end_codex_reading(pin, Ending::Refused(own), now).await;
                         }
                         Ok(found)
                     }
-                    Err(why @ (Unavailable::NoLogin | Unavailable::NotListed)) => Err(why),
+                    Err(Unavailable::NoLogin) => {
+                        self.end_codex_reading(pin, Ending::SignedOut(own), now)
+                            .await;
+                        Err(Unavailable::NoLogin)
+                    }
+                    Err(Unavailable::NotListed) => Err(Unavailable::NotListed),
                     Err(why) => {
                         return codex_instances::unavailable_row(
                             &name,
@@ -1370,6 +1372,17 @@ fn inventory_complete(inventory: &Option<Value>, selector: &str) -> bool {
                         .is_some_and(|prefix| selector.starts_with(prefix))
             })
         })
+}
+
+fn inventory_whole(inventory: &Option<Value>) -> bool {
+    inventory_complete(inventory, "")
+        && inventory
+            .as_ref()
+            .is_some_and(|raw| match &raw["incompleteSelectors"] {
+                Value::Null => true,
+                Value::Array(items) => items.is_empty(),
+                _ => false,
+            })
 }
 
 fn pick<'a>(inventory: &'a Option<Value>, provider: &str, selector: &str) -> Option<&'a Value> {
@@ -3324,6 +3337,205 @@ mod tests {
         seed_codex_reading(dir.path()).await;
         outage_rows(dir.path(), &[("work", 'a')], refused_on("nas1")).await;
         assert_seeded_reading(&unreachable_everywhere(dir.path()).await);
+    }
+
+    #[tokio::test]
+    async fn step3_codex_another_pin_or_a_damaged_file_costs_only_its_own_row() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let (seeded, _) = outage_rows(
+            dir.path(),
+            &[("work", 'a'), ("other", 'b')],
+            |host, verb, args| match (host, verb) {
+                ("ubuntu", "failover-inventory") => {
+                    outage_inventory(vec![outage_login('a', '1'), outage_login('b', '2')])
+                }
+                ("ubuntu", "failover-collect")
+                    if args["candidate"]["locator"] == "1".repeat(64) =>
+                {
+                    outage_collect(args, None, 24.0, "2026-11-29T13:00:00.000Z")
+                }
+                ("ubuntu", "failover-collect") => {
+                    outage_collect(args, None, 55.0, "2026-11-29T13:00:00.000Z")
+                }
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => panic!("unexpected {host} {verb}"),
+            },
+        )
+        .await;
+        assert_eq!(seeded[0]["windows"][0]["usedPercent"], 24.0);
+        assert_eq!(seeded[1]["windows"][0]["usedPercent"], 55.0);
+
+        let mut swapped = codex_fallback_producer(dir.path()).saved_view();
+        let (rows, _) = outage_pass(
+            &mut swapped,
+            &[("work", 'c'), ("other", 'b')],
+            |host, verb, _| panic!("saved_view asked {host} for {verb}"),
+        )
+        .await;
+        assert_eq!(
+            rows[0]["status"], "unavailable",
+            "another account: {}",
+            rows[0]
+        );
+        assert_eq!(rows[0]["windows"], json!([]));
+        assert_eq!(rows[1]["status"], "cached");
+        assert_eq!(rows[1]["windows"][0]["usedPercent"], 55.0);
+
+        let work_key = identity_key(
+            dir.path(),
+            "codex",
+            &json!({"kind":"codex-principal-v1","key":"a".repeat(64)}),
+        );
+        let work_file = dir
+            .path()
+            .join("account-usage-failover")
+            .join(format!("{work_key}.json"));
+        fs::write(&work_file, b"{corrupt json").expect("corrupt work file");
+        let mut damaged = codex_fallback_producer(dir.path()).saved_view();
+        let (rows, _) = outage_pass(
+            &mut damaged,
+            &[("work", 'a'), ("other", 'b')],
+            |host, verb, _| panic!("saved_view asked {host} for {verb}"),
+        )
+        .await;
+        assert_eq!(
+            rows[0]["status"], "unavailable",
+            "a damaged file: {}",
+            rows[0]
+        );
+        assert_eq!(rows[0]["windows"], json!([]));
+        assert_eq!(rows[1]["status"], "cached");
+        assert_eq!(rows[1]["windows"][0]["usedPercent"], 55.0);
+    }
+
+    async fn saved_codex_row(root: &Path) -> Value {
+        let mut restarted = codex_fallback_producer(root).saved_view();
+        let (rows, _) = outage_pass(&mut restarted, &[("work", 'a')], |host, verb, _| {
+            panic!("the saved view asked {host} for {verb}")
+        })
+        .await;
+        rows[0].clone()
+    }
+
+    async fn assert_codex_reading_stays_away(root: &Path, why: &str) {
+        for restart in 1..=2 {
+            let saved = saved_codex_row(root).await;
+            assert_eq!(saved["windows"], json!([]), "{why} {restart}: {saved}");
+            assert_ne!(saved["status"], "cached", "{why} {restart}: {saved}");
+            let failing = unreachable_everywhere(root).await;
+            assert_eq!(failing["windows"], json!([]), "{why} {restart}: {failing}");
+        }
+    }
+
+    #[tokio::test]
+    async fn step3_codex_signed_out_stays_signed_out_through_two_restarts() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        seed_codex_reading(dir.path()).await;
+        let (rows, _) = outage_rows(dir.path(), &[("work", 'a')], |_, verb, _| {
+            assert_eq!(verb, "failover-inventory");
+            outage_inventory(vec![])
+        })
+        .await;
+        assert_eq!(rows[0]["status"], "unavailable", "{}", rows[0]);
+        assert_codex_reading_stays_away(dir.path(), "signed out").await;
+
+        type Listing = fn(&str) -> Result<Value, &'static str>;
+        let kept_when: [(&str, Listing); 3] = [
+            ("its computer is unreachable", |host| match host {
+                "ubuntu" => Err("transport fixture unavailable"),
+                _ => outage_inventory(vec![]),
+            }),
+            ("its computer cannot list every login", |host| match host {
+                "ubuntu" => Ok(json!({"version":1,"action":"inventory","candidates":[],
+                    "incompleteSelectors":["t3"]})),
+                _ => outage_inventory(vec![]),
+            }),
+            ("nobody answers", |_| Err("transport fixture unavailable")),
+        ];
+        for (why, inventory) in kept_when {
+            let dir = tempfile::tempdir().expect("fixture root");
+            seed_codex_reading(dir.path()).await;
+            outage_rows(dir.path(), &[("work", 'a')], move |host, _, _| {
+                inventory(host)
+            })
+            .await;
+            assert_seeded_reading(&saved_codex_row(dir.path()).await);
+            let live = unreachable_everywhere(dir.path()).await;
+            assert_eq!(live["status"], "cached", "{why}: {live}");
+        }
+    }
+
+    #[tokio::test]
+    async fn step3_codex_reading_ends_with_each_definite_answer_and_no_passing_failure() {
+        let answer = |code: &'static str| {
+            move |host: &str, verb: &str, args: &Value| match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+                ("ubuntu", "failover-collect") => outage_collect(args, Some(code), 0.0, ""),
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        };
+        for code in [
+            "needs_sign_in",
+            "account_mismatch",
+            "team_mismatch",
+            "inactive_subscription",
+        ] {
+            let dir = tempfile::tempdir().expect("fixture root");
+            seed_codex_reading(dir.path()).await;
+            outage_rows(dir.path(), &[("work", 'a')], answer(code)).await;
+            assert_codex_reading_stays_away(dir.path(), code).await;
+        }
+        for code in [
+            "network_error",
+            "provider_error",
+            "source_changed",
+            "identity_unavailable",
+        ] {
+            let dir = tempfile::tempdir().expect("fixture root");
+            seed_codex_reading(dir.path()).await;
+            outage_rows(dir.path(), &[("work", 'a')], answer(code)).await;
+            assert_seeded_reading(&saved_codex_row(dir.path()).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn step3_codex_refused_on_the_t3_computer_is_not_shown_from_another_after_a_restart() {
+        let on_1070ti = |then: Result<f64, &'static str>| {
+            move |host: &str, verb: &str, args: &Value| match (host, verb) {
+                ("ubuntu", _) => Err("transport fixture unavailable"),
+                ("1070ti", "failover-inventory") => outage_inventory(vec![outage_login('a', '5')]),
+                ("1070ti", "failover-collect") => {
+                    outage_collect(args, None, then?, "2026-11-29T15:00:00.000Z")
+                }
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        };
+        let dir = tempfile::tempdir().expect("fixture root");
+        outage_rows(dir.path(), &[("work", 'a')], on_1070ti(Ok(57.0))).await;
+        assert_eq!(saved_codex_row(dir.path()).await["status"], "cached");
+        let (rows, _) = outage_rows(dir.path(), &[("work", 'a')], |host, verb, args| {
+            match (host, verb) {
+                ("ubuntu", "failover-inventory") => outage_inventory(vec![outage_login('a', '1')]),
+                ("ubuntu", "failover-collect") => {
+                    outage_collect(args, Some("needs_sign_in"), 0.0, "")
+                }
+                _ => panic!("unexpected call {host} {verb}"),
+            }
+        })
+        .await;
+        assert_eq!(rows[0]["status"], "needs_sign_in", "{}", rows[0]);
+        for _ in 1..=2 {
+            let saved = saved_codex_row(dir.path()).await;
+            assert_ne!(saved["status"], "cached", "{saved}");
+            assert_eq!(saved["windows"], json!([]), "{saved}");
+        }
+        let live = unreachable_everywhere(dir.path()).await;
+        assert_eq!(
+            live["source"], "Codex T3 login on 1070ti",
+            "the 1070ti's own login was never refused: {live}"
+        );
     }
 
     #[tokio::test]
