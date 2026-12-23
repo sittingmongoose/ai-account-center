@@ -2,6 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
+    <link rel="modulepreload" href="{{PKG}}/aac_web.js" data-aac-page="{{PAGE_ID}}" />
+    <script>(window.aacRuntimeDownload=fetch('{{PKG}}/aac_web_bg.wasm')).catch(()=>{})</script>
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -25,8 +27,6 @@
     <noscript><style>#aac-boot{display:none}</style></noscript>
     <link rel="stylesheet" href="/status-bar.css" />
     <link rel="stylesheet" href="{{CSS}}" />
-    <link rel="modulepreload" href="{{PKG}}/aac_web.js" data-aac-page="{{PAGE_ID}}" />
-    <link rel="preload" href="{{PKG}}/aac_web_bg.wasm" as="fetch" type="application/wasm" crossorigin />
     <meta name="aac-landscape-recordings" content='{{RECORDINGS}}' />
     <meta name="aac-app-controls" content="address" />
   </head>
@@ -252,8 +252,6 @@
               }
               const preload = document.querySelector('link[rel="modulepreload"]');
               if (preload) preload.href = pkg + '/aac_web.js';
-              const wasmPreload = document.querySelector('link[rel="preload"][as="fetch"]');
-              if (wasmPreload) wasmPreload.href = pkg + '/aac_web_bg.wasm';
               const runtime = await modules(pkg + '/aac_web.js');
               const { default: init } = runtime;
               glue = runtime;
@@ -277,13 +275,14 @@
         return false;
       };
       try {
-        const wasm = fetch('{{PKG}}/aac_web_bg.wasm').then(async response => {
+        const wasm = window.aacRuntimeDownload.then(async response => {
           if (!response.ok) throw new Error('The runtime download failed.');
           if (WebAssembly.compileStreaming) {
             try { return await WebAssembly.compileStreaming(response.clone()); } catch {  }
           }
           return WebAssembly.compile(await response.arrayBuffer());
         });
+        delete window.aacRuntimeDownload;
         const [module, glueModule] = await Promise.all([wasm, import('{{PKG}}/aac_web.js')]);
         const { default: init } = glueModule;
         glue = glueModule;
