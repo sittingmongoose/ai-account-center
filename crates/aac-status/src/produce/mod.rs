@@ -4,6 +4,7 @@ pub mod browsers;
 pub mod facts;
 pub mod graphics;
 pub mod machines;
+pub mod pin_lists;
 pub mod pinned_input;
 pub mod simlock;
 pub mod sources;
@@ -42,6 +43,8 @@ pub struct Collected<T> {
     pub missing: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problems: Option<Vec<ReadProblem>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -60,6 +63,7 @@ impl<T> Collected<T> {
             error: None,
             missing: None,
             problems: None,
+            waiting: Vec::new(),
         }
     }
 
@@ -71,6 +75,7 @@ impl<T> Collected<T> {
             error: None,
             missing: None,
             problems: None,
+            waiting: Vec::new(),
         }
     }
 
@@ -92,12 +97,19 @@ impl<T> Collected<T> {
             }),
             missing: Some(missing),
             problems: self.problems.clone(),
+            waiting: self.waiting.clone(),
         }
     }
 
     #[must_use]
     pub fn with_problems(mut self, problems: Vec<ReadProblem>) -> Self {
         self.problems = Some(problems);
+        self
+    }
+
+    #[must_use]
+    pub fn still_waiting_for(mut self, computers: Vec<String>) -> Self {
+        self.waiting = computers;
         self
     }
 }

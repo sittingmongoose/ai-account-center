@@ -36,7 +36,7 @@ async function pinsRead(t) {
 	await t.until('the server has read the pinned threads', () => {
 		const pinned = document.querySelector('.sec-pinned');
 		const message = pinned?.querySelector(':scope > .empty')?.textContent ?? '';
-		return !!(pinned?.querySelector('.c2-row') || message) && !/have not been read yet/.test(message);
+		return !!(pinned?.querySelector('.c2-row') || message) && !/have not been read yet|^Waiting for /.test(message);
 	}, null, { timeout: 90000, hard: true });
 }
 
