@@ -22,6 +22,7 @@ const MAINTAIN_EVERY_MS: u64 = 15 * MINUTE_MS;
 const BACKUP_EVERY_MS: u64 = DAY_MS;
 const REDB_BACKUP_EVERY_MS: u64 = 7 * DAY_MS;
 const VERIFY_EVERY_MS: u64 = 7 * DAY_MS;
+const VERIFY_AGAIN_MS: u64 = DAY_MS;
 const READY_WAIT: Duration = Duration::from_secs(2);
 const CLOSE_BUDGET: Duration = Duration::from_secs(20);
 const STORE_CLOSE_RESERVE: Duration = Duration::from_millis(700);
@@ -1056,10 +1057,14 @@ impl StoreHost {
         let last_verify = engine
             .get_meta("last_verify_ms")
             .map_err(|e| e.to_string())?;
+        let last_try = engine
+            .get_meta("last_verify_try_ms")
+            .map_err(|e| e.to_string())?;
         let last_backup = engine
             .get_meta("last_backup_ms")
             .map_err(|e| e.to_string())?;
-        let weekly = at - meta_ms(last_verify) >= VERIFY_EVERY_MS as i64;
+        let weekly = at - meta_ms(last_verify) >= VERIFY_EVERY_MS as i64
+            && at - meta_ms(last_try) >= VERIFY_AGAIN_MS as i64;
         ops::call(
             &engine,
             "maintain",
@@ -2320,6 +2325,96 @@ mod tests {
         );
     }
 
+    fn sealed_segment(dir: &std::path::Path) -> PathBuf {
+        std::fs::read_dir(dir.join("log").join("ledger"))
+            .expect("ledger folder")
+            .map(|entry| entry.expect("ledger entry").path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "seglog"))
+            .expect("a sealed segment")
+    }
+
+    struct HeldFile {
+        #[cfg(unix)]
+        path: PathBuf,
+        #[cfg(windows)]
+        _file: std::fs::File,
+    }
+
+    impl HeldFile {
+        fn hold(path: &std::path::Path) -> HeldFile {
+            #[cfg(unix)]
+            {
+                HeldFile::allow(path, 0);
+                HeldFile {
+                    path: path.to_path_buf(),
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                HeldFile {
+                    _file: std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0)
+                        .open(path)
+                        .expect("hold the segment"),
+                }
+            }
+        }
+
+        #[cfg(unix)]
+        fn allow(path: &std::path::Path, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                .expect("segment permissions");
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for HeldFile {
+        fn drop(&mut self) {
+            HeldFile::allow(&self.path, 0o600);
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_weekly_check_that_could_not_read_a_file_is_repeated_the_next_day() {
+        const HOUR_MS: u64 = 60 * MINUTE_MS;
+        let root = tempfile::tempdir().expect("scratch");
+        let (dir, holder) = holding_the_store_lock(root.path());
+        holder.close().expect("closed");
+        drop(holder);
+        let segment = sealed_segment(&dir);
+        let host = StoreHost::new(boot(dir));
+        host.open_at_boot();
+        let engine = host.engine().expect("engine");
+        let pass = |at: u64| {
+            engine
+                .set_meta("last_backup_ms", &at.to_string())
+                .expect("backed up");
+            host.job_pass(at);
+            let jobs: Value = serde_json::from_str(&host.jobs_json()).expect("jobs");
+            assert_eq!(jobs["jobs"]["lastErrorMs"], Value::Null, "{jobs}");
+            let meta = |key| engine.get_meta(key).expect("meta");
+            (meta("last_verify_try_ms"), meta("last_verify_ms"))
+        };
+        let state = || engine.status().expect("status")["state"].clone();
+        let held = HeldFile::hold(&segment);
+        let now = aac_store::engine::now_ms();
+        let (tried, finished) = pass(now);
+        assert!(tried.is_some());
+        assert_eq!(finished, None);
+        assert_eq!(state(), json!("degraded"));
+        drop(held);
+        assert_eq!(pass(now + HOUR_MS), (tried, None));
+        let (_, finished) = pass(now + 25 * HOUR_MS);
+        assert!(finished.is_some());
+        assert_eq!(state(), json!("ready"));
+        drop(engine);
+        host.close_engine().expect("closed");
+    }
+
     #[cfg(any(unix, windows))]
     #[test]
     fn a_log_that_cannot_be_read_keeps_the_boot_closed_and_opens_when_it_can() {
@@ -2328,29 +2423,8 @@ mod tests {
         holder.close().expect("closed");
         drop(holder);
         std::fs::remove_file(dir.join("aac.redb")).expect("a new database");
-        let ledger = dir.join("log").join("ledger");
-        let segment = std::fs::read_dir(&ledger)
-            .expect("ledger folder")
-            .map(|entry| entry.expect("ledger entry").path())
-            .find(|path| path.extension().is_some_and(|ext| ext == "seglog"))
-            .expect("a sealed segment");
-        #[cfg(unix)]
-        let allow = |mode: u32| {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&segment, std::fs::Permissions::from_mode(mode))
-                .expect("segment permissions");
-        };
-        #[cfg(unix)]
-        allow(0);
-        #[cfg(windows)]
-        let held = {
-            use std::os::windows::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(&segment)
-                .expect("hold the segment")
-        };
+        let segment = sealed_segment(&dir);
+        let held = HeldFile::hold(&segment);
         let host = StoreHost::new(boot(dir));
         host.open_at_boot();
         assert!(host.engine().is_none());
@@ -2366,9 +2440,6 @@ mod tests {
             error.contains(&name) && !error.contains(&*root.path().to_string_lossy()),
             "{error}"
         );
-        #[cfg(unix)]
-        allow(0o600);
-        #[cfg(windows)]
         drop(held);
         assert!(wait_for_open(&host), "{:?}", boot_status(&host));
         assert_eq!(boot_status(&host)["state"], json!("ready"));

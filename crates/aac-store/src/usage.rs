@@ -844,6 +844,9 @@ impl Projector for UsageProjector {
                     &event.payload,
                 ))]);
             }
+            "store.integrity_cleared" => {
+                crate::engine::forget_findings(txn, &msgpack::to_json(&event.payload))?;
+            }
             _ => {}
         }
         Ok(Vec::new())
@@ -2576,11 +2579,15 @@ pub fn retire_segments(engine: &Engine, now: u64, backed_up_through: Option<u64>
     };
     let retirement = log.retirement(through, &|| engine.gate.ask())?;
     let retired = retirement.gone.len();
+    let answer = json!({ "retired": retired, "waitsFor": retirement.waits_for });
+    if retired == 0 {
+        return Ok(answer);
+    }
     let payload = json!({ "log": "readings", "segments": retirement.gone.iter().map(|s| json!({"start_seq": s.start_seq, "end_seq": s.end_seq})).collect::<Vec<_>>() });
     let event = Event::new("store.segment_retired", now_ms(), msgpack::from_json(&payload)?);
     engine.commit_locked(&mut logs, LogId::Ledger, |batch| batch.push(event).map(|_| ()))?;
     logs.get(LogId::Readings).retire(retirement)?;
-    Ok(json!({ "retired": retired }))
+    Ok(answer)
 }
 
 pub fn iso(ms: i64) -> String {

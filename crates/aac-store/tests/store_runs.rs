@@ -3,7 +3,7 @@ mod common;
 use aac_store::engine::Engine;
 use aac_store::ops;
 use aac_store::runs;
-use common::{Unreadable, find, temp_dir};
+use common::{OpensButCannotBeRead, Unreadable, find, temp_dir};
 use redb::{ReadableDatabase, ReadableTable};
 use serde_json::{Value as Json, json};
 use std::fs;
@@ -3438,6 +3438,14 @@ fn finding_kinds(engine: &Engine) -> Vec<String> {
         .collect()
 }
 
+fn state(engine: &Engine) -> Json {
+    engine.status().unwrap()["state"].clone()
+}
+
+fn file_name(path: &Path) -> &str {
+    path.file_name().unwrap().to_str().unwrap()
+}
+
 fn refusal(store: &Path) -> aac_store::error::Error {
     match ops::open_engine(store.to_str().unwrap(), None, None) {
         Ok(_) => panic!("the store opened"),
@@ -3554,19 +3562,25 @@ fn tables_that_must_be_filled_wait_until_every_segment_can_be_read() {
         change(&store);
         let kept = store.join("aac.redb").exists().then(|| checkpoints(&store));
         let segment = sealed(&store)[1].clone();
-        let held = Unreadable::hold(std::slice::from_ref(&segment));
-        for _ in 0..2 {
+        let refused = |how: &str| {
             let error = refusal(&store);
-            assert_eq!(error.code, "unreadable", "{name}: {error}");
-            let file = segment.file_name().unwrap().to_str().unwrap();
-            assert!(error.message.starts_with(file), "{name}: {error}");
+            assert_eq!(error.code, "unreadable", "{name}, {how}: {error}");
+            assert!(error.message.starts_with(file_name(&segment)), "{name}, {how}: {error}");
             if let Some(kept) = &kept {
-                assert_eq!(&checkpoints(&store), kept, "{name}: the tables were touched");
+                assert_eq!(&checkpoints(&store), kept, "{name}, {how}: the tables were touched");
             }
-        }
+        };
+        let held = Unreadable::hold(std::slice::from_ref(&segment));
+        refused("held");
+        refused("still held");
+        drop(held);
+        let held = OpensButCannotBeRead::hold(&segment);
+        refused("opens but cannot be read");
         drop(held);
         let engine = open(&store);
         assert_eq!(query(&engine, json!({})), before, "{name}");
+        let kinds = finding_kinds(&engine);
+        assert!(!kinds.iter().any(|k| k == "unclean_shutdown"), "{name}: {kinds:?}");
         engine.close().unwrap();
         fs::remove_dir_all(store).unwrap();
     }
@@ -3585,10 +3599,217 @@ fn a_segment_that_is_gone_leaves_the_rest_usable_and_counts_again_when_it_is_bac
         engine.close().unwrap();
     }
     fs::rename(&aside, &segment).unwrap();
+    for check in ["full", "clean_close", "full"] {
+        let engine = open(&store);
+        assert_eq!(ledger_check(&engine), json!(check));
+        assert_eq!(query(&engine, json!({})), before);
+        assert_eq!(engine.status().unwrap()["logs"]["ledger"]["degraded"], json!([]));
+        assert_eq!(state(&engine), "ready", "{check}: {:?}", finding_kinds(&engine));
+        engine.close().unwrap();
+        drop(engine);
+        if check == "clean_close" {
+            fs::remove_file(store.join("aac.redb")).unwrap();
+        }
+    }
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn a_loss_that_is_still_there_stays_on_the_status_when_another_file_returns() {
+    let (store, _) = history("one-of-two-returns");
+    let gone = [sealed(&store)[1].clone(), sealed(&store)[3].clone()];
+    let aside = store.join("tmp-segment");
+    fs::rename(&gone[0], &aside).unwrap();
+    fs::remove_file(&gone[1]).unwrap();
+    let engine = open(&store);
+    assert_eq!(query(&engine, json!({})).len(), 2);
+    engine.close().unwrap();
+    drop(engine);
+    fs::rename(&aside, &gone[0]).unwrap();
+    for _ in 0..2 {
+        let engine = open(&store);
+        assert_eq!(query(&engine, json!({})).len(), 4);
+        assert_eq!(state(&engine), "degraded");
+        let kinds = finding_kinds(&engine);
+        assert!(kinds.iter().any(|k| k == "projection_missing_events"), "{kinds:?}");
+        engine.close().unwrap();
+    }
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn a_returned_file_that_cannot_be_read_yet_is_not_called_damaged() {
+    let (store, before) = history("returned-held");
+    let segment = sealed(&store)[1].clone();
+    let aside = store.join("tmp-segment");
+    fs::rename(&segment, &aside).unwrap();
+    let engine = open(&store);
+    assert_eq!(query(&engine, json!({})).len(), 4);
+    engine.close().unwrap();
+    drop(engine);
+    fs::rename(&aside, &segment).unwrap();
+    let held = Unreadable::hold(std::slice::from_ref(&segment));
+    for _ in 0..2 {
+        let engine = open(&store);
+        assert_eq!(ledger_check(&engine), json!("undecided"));
+        assert_eq!(query(&engine, json!({})).len(), 4);
+        assert_eq!(engine.status().unwrap()["logs"]["ledger"]["degraded"], json!([]));
+        let kinds = finding_kinds(&engine);
+        assert!(kinds.iter().any(|k| k == "segment_not_read"), "{kinds:?}");
+        assert!(!kinds.iter().any(|k| k == "segment_degraded"), "{kinds:?}");
+        engine.close().unwrap();
+    }
+    drop(held);
+    for check in ["full", "clean_close"] {
+        let engine = open(&store);
+        assert_eq!(ledger_check(&engine), json!(check));
+        assert_eq!(query(&engine, json!({})), before);
+        assert_eq!(state(&engine), "ready", "{check}: {:?}", finding_kinds(&engine));
+        engine.close().unwrap();
+    }
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn compressed_segments_are_kept_and_waited_for_like_the_others() {
+    let (store, before) = history("compressed-not-read");
+    let engine = open(&store);
+    engine.seal_and_compress(aac_store::engine::now_ms() + 2 * DAY).unwrap();
+    engine.close().unwrap();
+    drop(engine);
+    let compressed = find(&store.join("log/ledger"), ".zst");
+    assert!(compressed.len() >= 4, "{compressed:?}");
+    let held = Unreadable::hold(&compressed);
+    let engine = open(&store);
+    assert_eq!(ledger_check(&engine), json!("undecided"));
+    assert_eq!(query(&engine, json!({})), before);
+    engine.close().unwrap();
+    drop(engine);
+    fs::remove_file(store.join("aac.redb")).unwrap();
+    let error = refusal(&store);
+    assert_eq!(error.code, "unreadable", "{error}");
+    assert!(error.message.starts_with(file_name(&compressed[0])), "{error}");
+    drop(held);
     let engine = open(&store);
     assert_eq!(query(&engine, json!({})), before);
-    assert_eq!(engine.status().unwrap()["logs"]["ledger"]["degraded"], json!([]));
+    assert_eq!(state(&engine), "ready", "{:?}", finding_kinds(&engine));
     engine.close().unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn the_file_being_written_is_waited_for_when_it_cannot_be_read() {
+    let (store, before) = history("active-not-read");
+    let share = Share::new("active-not-read-writes");
+    share.run(
+        "vm.lead",
+        "later",
+        9,
+        T0 + 9000,
+        "gpt-6.1-sol",
+        None,
+        Some("codex"),
+        Some("build"),
+    );
+    let engine = open(&store);
+    assert_eq!(pass(&engine, &share, T0 + DAY, 100, true).1["recorded"], json!(1));
+    let grown = query(&engine, json!({}));
+    assert_eq!(grown.len(), before.len() + 1);
+    drop(engine);
+    let active = find(&store.join("log/ledger"), ".active");
+    let held = Unreadable::hold(&active);
+    for _ in 0..2 {
+        let error = refusal(&store);
+        assert_eq!(error.code, "unreadable", "{error}");
+        assert!(error.message.starts_with(file_name(&active[0])), "{error}");
+    }
+    drop(held);
+    let engine = open(&store);
+    assert_eq!(query(&engine, json!({})), grown);
+    let kinds = finding_kinds(&engine);
+    assert!(kinds.iter().any(|k| k == "unclean_shutdown"), "{kinds:?}");
+    assert_eq!(state(&engine), "ready", "{kinds:?}");
+    engine.close().unwrap();
+    fs::remove_dir_all(share.root).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn a_backup_calls_a_held_file_held_and_uses_the_copy_it_already_has() {
+    let (store, before) = history("backup-held");
+    let backups = temp_dir("backup-held-sets");
+    let segment = sealed(&store)[1].clone();
+    let engine = open(&store);
+    let backup = || {
+        ops::call(
+            &engine,
+            "backup",
+            &json!({ "roots": [backups], "withRedb": false }).to_string(),
+        )
+    };
+    let held = Unreadable::hold(std::slice::from_ref(&segment));
+    let error = backup().unwrap_err();
+    assert_eq!(error.code, "unreadable", "{error}");
+    assert!(error.message.starts_with(file_name(&segment)), "{error}");
+    drop(held);
+    backup().unwrap();
+    let held = Unreadable::hold(std::slice::from_ref(&segment));
+    let made = backup().unwrap();
+    drop(held);
+    let restored = temp_dir("backup-held-restored").join("store");
+    let set = backups.join("sets").join(made["id"].as_str().unwrap());
+    ops::dispatch(
+        &ops::Slot::new(None),
+        "restore",
+        &json!({ "dir": restored, "backupDir": set }).to_string(),
+    )
+    .unwrap();
+    let copy = open(&restored);
+    assert_eq!(query(&copy, json!({})), before);
+    copy.close().unwrap();
+
+    let mut damaged = fs::read(&segment).unwrap();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&segment, damaged).unwrap();
+    let error = backup().unwrap_err();
+    assert_eq!(error.message, "live segment does not match its sealed hash");
+    fs::remove_file(&segment).unwrap();
+    let error = backup().unwrap_err();
+    assert_eq!(error.message, "live segment is missing");
+    engine.close().unwrap();
+    fs::remove_dir_all(restored.parent().unwrap()).unwrap();
+    fs::remove_dir_all(backups).unwrap();
+    fs::remove_dir_all(store).unwrap();
+}
+
+#[test]
+fn the_weekly_check_says_a_file_is_gone_until_a_check_reads_it_again() {
+    let (store, before) = history("weekly-gone");
+    let segment = sealed(&store)[1].clone();
+    let aside = store.join("tmp-segment");
+    let engine = open(&store);
+    fs::rename(&segment, &aside).unwrap();
+    for _ in 0..2 {
+        let found = engine.verify().unwrap()["findings"].clone();
+        assert_eq!(found[0]["kind"], "segment_missing", "{found}");
+        assert_eq!(found[0]["detail"], json!(file_name(&segment)));
+        assert_eq!(found.as_array().unwrap().len(), 1, "{found}");
+        assert_eq!(state(&engine), "degraded");
+        assert_eq!(engine.get_meta("last_verify_ms").unwrap(), None);
+    }
+    fs::rename(&aside, &segment).unwrap();
+    assert_eq!(engine.verify().unwrap()["findings"], json!([]));
+    assert_eq!(state(&engine), "ready", "{:?}", finding_kinds(&engine));
+    assert!(engine.get_meta("last_verify_ms").unwrap().is_some());
+    engine.close().unwrap();
+    drop(engine);
+    for check in ["full", "clean_close"] {
+        let engine = open(&store);
+        assert_eq!(ledger_check(&engine), json!(check));
+        assert_eq!(query(&engine, json!({})), before);
+        assert_eq!(state(&engine), "ready", "{check}: {:?}", finding_kinds(&engine));
+        engine.close().unwrap();
+    }
     fs::remove_dir_all(store).unwrap();
 }
 
@@ -3607,8 +3828,18 @@ fn the_weekly_check_marks_a_damaged_segment_and_not_one_it_cannot_read() {
     let found = engine.verify().unwrap()["findings"].clone();
     assert_eq!(found[0]["kind"], "segment_not_read", "{found}");
     assert_eq!(marked(&engine), 0);
+    assert_eq!(state(&engine), "degraded");
+    assert_eq!(engine.get_meta("last_verify_ms").unwrap(), None);
+    engine.close().unwrap();
+    drop(engine);
+    let engine = open(&store);
+    assert_eq!(ledger_check(&engine), json!("undecided"));
+    let kinds = finding_kinds(&engine);
+    assert!(kinds.iter().any(|k| k == "segment_not_read"), "{kinds:?}");
     drop(held);
     assert_eq!(engine.verify().unwrap()["findings"], json!([]));
+    assert_eq!(state(&engine), "ready", "{:?}", finding_kinds(&engine));
+    assert!(engine.get_meta("last_verify_ms").unwrap().is_some());
 
     let whole = fs::read(&segment).unwrap();
     let mut damaged = whole.clone();
@@ -3621,6 +3852,7 @@ fn the_weekly_check_marks_a_damaged_segment_and_not_one_it_cannot_read() {
     fs::write(&segment, whole).unwrap();
     let engine = open(&store);
     assert_eq!(marked(&engine), 0, "a segment that matches its hash again is whole");
+    assert_eq!(state(&engine), "ready", "{:?}", finding_kinds(&engine));
     assert_eq!(query(&engine, json!({})), before);
     engine.close().unwrap();
     fs::remove_dir_all(store).unwrap();
@@ -3642,8 +3874,15 @@ fn a_manifest_or_database_that_cannot_be_read_now_is_not_replaced() {
         let engine = open(&store);
         let kinds = finding_kinds(&engine);
         assert!(
-            !kinds.iter().any(|k| k == "manifest_rebuilt" || k == "redb_quarantined"),
+            !kinds
+                .iter()
+                .any(|k| k == "manifest_rebuilt" || k == "redb_quarantined" || k == "unclean_shutdown"),
             "{file}: {kinds:?}"
+        );
+        assert_eq!(
+            ledger_check(&engine),
+            json!("clean_close"),
+            "{file}: the last close still counts"
         );
         assert_eq!(query(&engine, json!({})), before, "{file}");
         engine.close().unwrap();

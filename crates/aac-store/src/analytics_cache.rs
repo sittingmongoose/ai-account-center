@@ -32,6 +32,7 @@ pub fn answer_generation(engine: &Engine) -> Result<String> {
                 key.value(),
                 "clean_shutdown"
                     | "last_verify_ms"
+                    | "last_verify_try_ms"
                     | "last_compact_ms"
                     | "last_backup_ms"
                     | "last_share_backup_ms"

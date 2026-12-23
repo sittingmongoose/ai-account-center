@@ -3,7 +3,7 @@ mod common;
 use aac_store::db;
 use aac_store::engine::{Engine, now_ms};
 use aac_store::ops;
-use common::{copy_dir, find, temp_dir};
+use common::{Unreadable, copy_dir, find, temp_dir};
 use redb::{ReadableDatabase, ReadableTable};
 use serde_json::{Value as Json, json};
 use std::fs;
@@ -2290,4 +2290,79 @@ fn an_upgrade_preserves_30_day_burn_series_after_all_readings_retire() {
 
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&backups).unwrap();
+}
+
+#[test]
+fn one_unreadable_old_file_does_not_stop_the_check_the_compaction_or_the_backup() {
+    let dir = temp_dir("retention-held");
+    let backups = temp_dir("retention-held-sets");
+    let open_retained = |p: &Path| ops::open_engine(p.to_str().unwrap(), None, Some(30)).unwrap();
+    let today = (now_ms() as i64 / DAY) * DAY;
+    let engine = open_retained(&dir);
+    for day in [today - 4 * DAY, today - 3 * DAY, today - 2 * DAY, today - DAY] {
+        record(
+            &engine,
+            vec![obs(1, day, vec![window("five_hour", Some(10.0), Some(day + 5 * HOUR))])],
+        );
+        engine.lock_logs().unwrap().readings.seal().unwrap();
+    }
+    let maintain = |days: u64| {
+        let now = now_ms() + days * DAY as u64;
+        call(
+            &engine,
+            "maintain",
+            json!({ "nowMs": now, "verify": true, "compact": true }),
+        )
+    };
+    let backup = || call(&engine, "backup", json!({ "roots": [backups], "withRedb": true }));
+    let segments = || {
+        let mut all = find(&dir.join("log/readings"), ".seglog");
+        all.extend(find(&dir.join("log/readings"), ".zst"));
+        all.sort();
+        all
+    };
+    assert_eq!(maintain(2)["retired"]["retired"], json!(0));
+    backup();
+    engine
+        .with_db(|db| {
+            let txn = aac_store::engine::begin(db)?;
+            txn.open_table(db::META)?.remove("last_verify_ms")?;
+            txn.commit()?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(segments().len(), 4);
+    let blocking = segments()[1].clone();
+    let name = blocking.file_name().unwrap().to_str().unwrap().to_owned();
+    let held = Unreadable::hold(std::slice::from_ref(&blocking));
+    let answer = maintain(100);
+    assert_eq!(answer["retired"]["retired"], json!(1), "{answer:#}");
+    let waits_for = answer["retired"]["waitsFor"].as_str().unwrap();
+    assert!(waits_for.starts_with(&name), "{answer:#}");
+    assert_eq!(answer["verified"]["findings"][0]["kind"], "segment_not_read");
+    assert!(answer["compacted"].is_boolean(), "{answer:#}");
+    assert_eq!(engine.get_meta("last_verify_ms").unwrap(), None);
+    assert!(blocking.exists(), "a file that was not read is not deleted");
+    backup();
+    drop(held);
+    let answer = maintain(100);
+    assert_eq!(
+        answer["retired"],
+        json!({ "retired": 3, "waitsFor": null }),
+        "{answer:#}"
+    );
+    assert_eq!(answer["verified"]["findings"], json!([]));
+    assert!(engine.get_meta("last_verify_ms").unwrap().is_some());
+    engine.close().unwrap();
+    drop(engine);
+    let engine = open_retained(&dir);
+    assert_eq!(
+        engine.status().unwrap()["state"],
+        "ready",
+        "{:?}",
+        finding_kinds(&engine)
+    );
+    engine.close().unwrap();
+    fs::remove_dir_all(&backups).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
 }

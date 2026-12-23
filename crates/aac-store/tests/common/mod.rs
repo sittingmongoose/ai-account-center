@@ -93,3 +93,37 @@ impl Drop for Unreadable {
         set_mode(&self.files, 0o600);
     }
 }
+
+pub struct OpensButCannotBeRead {
+    #[cfg(unix)]
+    path: PathBuf,
+    #[cfg(windows)]
+    _locked: fs::File,
+}
+
+impl OpensButCannotBeRead {
+    pub fn hold(path: &Path) -> OpensButCannotBeRead {
+        #[cfg(unix)]
+        {
+            fs::rename(path, path.with_file_name("aside")).unwrap();
+            fs::create_dir(path).unwrap();
+            OpensButCannotBeRead {
+                path: path.to_path_buf(),
+            }
+        }
+        #[cfg(windows)]
+        {
+            let file = fs::OpenOptions::new().read(true).write(true).open(path).unwrap();
+            file.lock().unwrap();
+            OpensButCannotBeRead { _locked: file }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OpensButCannotBeRead {
+    fn drop(&mut self) {
+        fs::remove_dir(&self.path).unwrap();
+        fs::rename(self.path.with_file_name("aside"), &self.path).unwrap();
+    }
+}

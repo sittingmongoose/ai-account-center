@@ -71,8 +71,41 @@ pub struct SegmentEntry {
     pub loss: Option<String>,
 }
 
+pub enum Content {
+    AsSealed(Vec<u8>),
+    Damaged(Vec<u8>),
+    Undecodable(Error),
+    Gone,
+    NotNow(Error),
+}
+
 impl SegmentEntry {
-    fn file_name(&self) -> String {
+    pub fn content(&self, dir: &Path) -> Content {
+        let path = dir.join(self.file_name());
+        match stored_bytes(&path, self.compressed, self.raw_bytes) {
+            Ok(bytes) if fsx::sha256_hex(&bytes) == self.raw_sha256 => Content::AsSealed(bytes),
+            Ok(bytes) => Content::Damaged(bytes),
+            Err(e) => Content::refused(&path, e),
+        }
+    }
+
+    fn judge(&mut self, content: &Content) {
+        let (state, loss) = match content {
+            Content::AsSealed(_) => ("sealed", None),
+            Content::Damaged(_) | Content::Undecodable(_) => ("degraded", Some(HASH_MISMATCH.to_string())),
+            Content::Gone => ("missing", self.loss.take()),
+            Content::NotNow(_) if self.state == "missing" => ("sealed", None),
+            Content::NotNow(_) => return,
+        };
+        self.state = state.into();
+        self.loss = loss;
+    }
+
+    fn can_become_whole(&self) -> bool {
+        self.state == "missing" || self.loss.as_deref() == Some(HASH_MISMATCH)
+    }
+
+    pub fn file_name(&self) -> String {
         if self.compressed {
             zst_name(self.start_seq, self.end_seq)
         } else {
@@ -84,6 +117,7 @@ impl SegmentEntry {
 pub struct Retirement {
     pub gone: Vec<SegmentEntry>,
     digest: Option<String>,
+    pub waits_for: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -107,13 +141,25 @@ pub struct Manifest {
     pub retired_digest: Option<String>,
 }
 
-#[derive(Serialize, Clone, Debug)]
+#[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Finding {
     pub log: String,
     pub kind: String,
     pub detail: String,
     pub start_seq: Option<u64>,
     pub end_seq: Option<u64>,
+}
+
+impl Content {
+    fn refused(path: &Path, error: std::io::Error) -> Content {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            return Content::Gone;
+        }
+        match read_error(path, error) {
+            e if e.code == UNREADABLE => Content::NotNow(e),
+            e => Content::Undecodable(e),
+        }
+    }
 }
 
 impl Finding {
@@ -125,6 +171,10 @@ impl Finding {
             start_seq: range.map(|r| r.0),
             end_seq: range.map(|r| r.1),
         }
+    }
+
+    pub fn range(&self) -> (Option<u64>, Option<u64>) {
+        (self.start_seq, self.end_seq)
     }
 }
 
@@ -185,6 +235,9 @@ fn sealed_frames(entry: &SegmentEntry, bytes: &[u8]) -> Option<Vec<Scanned>> {
 
 pub const UNREADABLE: &str = "unreadable";
 pub const SEGMENT_NOT_READ: &str = "segment_not_read";
+pub const SEGMENT_MISSING: &str = "segment_missing";
+pub const SEGMENT_DEGRADED: &str = "segment_degraded";
+pub const SEGMENT_UNREADABLE: &str = "segment_unreadable";
 const HASH_MISMATCH: &str = "hash mismatch";
 const SEALED_INCOMPLETE: &str = "sealed frames are damaged or incomplete";
 const ACK_LENGTH_LOSS: &str = "acknowledged length";
@@ -391,20 +444,16 @@ fn encode_manifest(manifest: &Manifest) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-pub fn read_segment_bytes(dir: &Path, entry: &SegmentEntry) -> Result<Vec<u8>> {
-    let path = dir.join(entry.file_name());
-    let read = || {
-        if !entry.compressed {
-            return fs::read(&path);
-        }
-        let mut decoder = zstd::stream::read::Decoder::new(File::open(&path)?)?;
-        let mut out = Vec::with_capacity(entry.raw_bytes as usize);
-        (&mut decoder)
-            .take(SEGMENT_MAX_BYTES + 2 * frame::MAX_PAYLOAD as u64)
-            .read_to_end(&mut out)?;
-        Ok(out)
-    };
-    read().map_err(|e| read_error(&path, e))
+fn stored_bytes(path: &Path, compressed: bool, raw_bytes: u64) -> std::io::Result<Vec<u8>> {
+    if !compressed {
+        return fs::read(path);
+    }
+    let mut decoder = zstd::stream::read::Decoder::new(File::open(path)?)?;
+    let mut out = Vec::with_capacity(raw_bytes as usize);
+    (&mut decoder)
+        .take(SEGMENT_MAX_BYTES + 2 * frame::MAX_PAYLOAD as u64)
+        .read_to_end(&mut out)?;
+    Ok(out)
 }
 
 impl Log {
@@ -497,57 +546,31 @@ impl Log {
             let raw = sealed_name(entry.start_seq, entry.end_seq);
             let zst = zst_name(entry.start_seq, entry.end_seq);
             if entry.compressed {
-                if !exists(&zst) {
-                    entry.state = "missing".into();
-                    findings.push(Finding::new(
-                        &self.name,
-                        "segment_missing",
-                        zst.clone(),
-                        Some((entry.start_seq, entry.end_seq)),
-                    ));
-                } else if exists(&raw) {
+                if exists(&zst) && exists(&raw) {
                     fs::remove_file(self.dir.join(&raw))?;
                 }
             } else if exists(&raw) {
                 if exists(&zst) {
                     fs::remove_file(self.dir.join(&zst))?;
                 }
-            } else {
-                if exists(&zst) {
-                    let mut probe = entry.clone();
-                    probe.compressed = true;
-                    match read_segment_bytes(&self.dir, &probe) {
-                        Ok(bytes) if fsx::sha256_hex(&bytes) == entry.raw_sha256 => {
-                            entry.compressed = true;
-                            entry.zst_bytes = fs::metadata(self.dir.join(&zst))?.len();
-                        }
-                        Err(e) if e.code == UNREADABLE => return Err(e),
-                        _ => {
-                            entry.state = "missing".into();
-                            findings.push(Finding::new(
-                                &self.name,
-                                "segment_missing",
-                                raw.clone(),
-                                Some((entry.start_seq, entry.end_seq)),
-                            ));
-                        }
-                    }
-                } else {
-                    entry.state = "missing".into();
-                    findings.push(Finding::new(
-                        &self.name,
-                        "segment_missing",
-                        raw.clone(),
-                        Some((entry.start_seq, entry.end_seq)),
-                    ));
+            } else if exists(&zst) {
+                let mut probe = entry.clone();
+                probe.compressed = true;
+                if let Content::AsSealed(_) | Content::NotNow(_) = probe.content(&self.dir) {
+                    entry.compressed = true;
+                    entry.zst_bytes = fs::metadata(self.dir.join(&zst))?.len();
                 }
             }
-            let judged_gone = entry.state == "missing";
-            if exists(&entry.file_name()) && (judged_gone || entry.loss.as_deref() == Some(HASH_MISMATCH)) {
-                let whole =
-                    read_segment_bytes(&self.dir, entry).is_ok_and(|bytes| fsx::sha256_hex(&bytes) == entry.raw_sha256);
-                entry.state = if whole { "sealed" } else { "degraded" }.into();
-                entry.loss = (!whole).then(|| HASH_MISMATCH.into());
+            if !exists(&entry.file_name()) {
+                entry.judge(&Content::Gone);
+                findings.push(Finding::new(
+                    &self.name,
+                    SEGMENT_MISSING,
+                    entry.file_name(),
+                    Some((entry.start_seq, entry.end_seq)),
+                ));
+            } else if entry.can_become_whole() {
+                entry.judge(&entry.content(&self.dir));
             }
         }
         self.manifest.segments = segments;
@@ -567,25 +590,8 @@ impl Log {
                 fs::remove_file(self.dir.join(&name))?;
                 continue;
             }
-            let bytes = if kind == "zst" {
-                let probe = SegmentEntry {
-                    start_seq: start,
-                    end_seq: end,
-                    start_ms: 0,
-                    end_ms: 0,
-                    frames: 0,
-                    raw_bytes: SEGMENT_MAX_BYTES,
-                    raw_sha256: String::new(),
-                    zst_bytes: 0,
-                    compressed: true,
-                    state: "sealed".into(),
-                    loss: None,
-                };
-                read_segment_bytes(&self.dir, &probe)?
-            } else {
-                let path = self.dir.join(&name);
-                fs::read(&path).map_err(|e| read_error(&path, e))?
-            };
+            let path = self.dir.join(&name);
+            let bytes = stored_bytes(&path, kind == "zst", SEGMENT_MAX_BYTES).map_err(|e| read_error(&path, e))?;
             let entry = self.entry_from_bytes(start, end, &bytes, kind == "zst", findings)?;
             if Some(start) == active_start {
                 self.manifest.active = None;
@@ -664,7 +670,7 @@ impl Log {
             });
             findings.push(Finding::new(
                 &self.name,
-                "segment_degraded",
+                SEGMENT_DEGRADED,
                 entry.loss.clone().unwrap(),
                 Some((start, end_seq)),
             ));
@@ -918,7 +924,7 @@ impl Log {
             .map(|s| {
                 Finding::new(
                     &self.name,
-                    "segment_degraded",
+                    SEGMENT_DEGRADED,
                     s.loss.clone().unwrap_or_default(),
                     Some((s.start_seq, s.end_seq)),
                 )
@@ -985,17 +991,18 @@ impl Log {
     }
 
     pub fn retirement(&self, through_start: u64, ask: Ask<'_>) -> Result<Retirement> {
-        let gone: Vec<SegmentEntry> = self
-            .manifest
-            .segments
-            .iter()
-            .filter(|s| s.start_seq <= through_start)
-            .cloned()
-            .collect();
+        let mut gone = Vec::new();
+        let mut waits_for = None;
         let mut digest = self.base_digest();
-        for entry in &gone {
+        for entry in self.manifest.segments.iter().filter(|s| s.start_seq <= through_start) {
             ask()?;
-            let (bytes, frames, _) = self.segment_frames(entry)?;
+            let (bytes, frames, _) = match self.segment_frames(entry) {
+                Err(e) if e.code == UNREADABLE => {
+                    waits_for = Some(e.message);
+                    break;
+                }
+                frames => frames?,
+            };
             for f in frames {
                 let event = Event::decode(
                     &frame::decode(&bytes[f.offset..], GENERATION, None)
@@ -1003,12 +1010,17 @@ impl Log {
                 )?;
                 digest = digest.map(|d| crate::db::chain_digest(&d, event.sequence_id, &event.event_id));
             }
+            gone.push(entry.clone());
         }
-        Ok(Retirement { gone, digest })
+        Ok(Retirement {
+            gone,
+            digest,
+            waits_for,
+        })
     }
 
     pub fn retire(&mut self, retirement: Retirement) -> Result<()> {
-        let Retirement { gone, digest } = retirement;
+        let Retirement { gone, digest, .. } = retirement;
         let Some(last) = gone.last() else {
             return Ok(());
         };
@@ -1030,37 +1042,34 @@ impl Log {
 
     pub fn verify_sealed(&mut self, ask: Ask<'_>) -> Result<Vec<Finding>> {
         let mut findings = Vec::new();
-        let mut degraded = Vec::new();
-        for (i, entry) in self.manifest.segments.iter().enumerate() {
-            if entry.state != "sealed" {
+        let mut segments = self.manifest.segments.clone();
+        for entry in &mut segments {
+            if entry.state != "sealed" && !entry.can_become_whole() {
                 continue;
             }
             ask()?;
-            let problem = match read_segment_bytes(&self.dir, entry) {
-                Ok(b) if fsx::sha256_hex(&b) != entry.raw_sha256 => Some(HASH_MISMATCH),
-                Ok(b) if sealed_frames(entry, &b).is_none() => Some(SEALED_INCOMPLETE),
-                Ok(_) => None,
-                Err(e) if e.code == UNREADABLE => {
-                    findings.push(self.not_read(entry, e));
-                    None
+            let content = entry.content(&self.dir);
+            entry.judge(&content);
+            let (kind, detail) = match content {
+                Content::AsSealed(bytes) if sealed_frames(entry, &bytes).is_some() => continue,
+                Content::AsSealed(_) => {
+                    entry.state = "degraded".into();
+                    entry.loss = Some(SEALED_INCOMPLETE.into());
+                    (SEGMENT_DEGRADED, SEALED_INCOMPLETE.into())
                 }
-                Err(_) => Some(HASH_MISMATCH),
+                Content::Damaged(_) | Content::Undecodable(_) => (SEGMENT_DEGRADED, HASH_MISMATCH.into()),
+                Content::Gone => (SEGMENT_MISSING, entry.file_name()),
+                Content::NotNow(cause) => (SEGMENT_NOT_READ, cause.message),
             };
-            if let Some(problem) = problem {
-                degraded.push((i, problem));
-                findings.push(Finding::new(
-                    &self.name,
-                    "segment_degraded",
-                    problem,
-                    Some((entry.start_seq, entry.end_seq)),
-                ));
-            }
+            findings.push(Finding::new(
+                &self.name,
+                kind,
+                detail,
+                Some((entry.start_seq, entry.end_seq)),
+            ));
         }
-        if !degraded.is_empty() {
-            for (i, problem) in degraded {
-                self.manifest.segments[i].state = "degraded".into();
-                self.manifest.segments[i].loss = Some(problem.into());
-            }
+        if segments != self.manifest.segments {
+            self.manifest.segments = segments;
             self.write_manifest()?;
         }
         Ok(findings)
@@ -1126,12 +1135,40 @@ impl Log {
 
     pub fn ensure_readable(&self, after: u64) -> Result<()> {
         for entry in &self.manifest.segments {
-            if entry.end_seq > after && entry.state != "missing" {
-                let path = self.dir.join(entry.file_name());
-                File::open(&path).map_err(|e| read_error(&path, e))?;
+            if entry.end_seq <= after || entry.state == "missing" {
+                continue;
+            }
+            let path = self.dir.join(entry.file_name());
+            let read = File::open(&path).and_then(|mut file| std::io::copy(&mut file, &mut std::io::sink()));
+            if let Err(e) = read
+                && let Content::NotNow(e) = Content::refused(&path, e)
+            {
+                return Err(e);
             }
         }
         Ok(())
+    }
+
+    pub fn is_whole(&self, range: (Option<u64>, Option<u64>)) -> bool {
+        self.manifest
+            .segments
+            .iter()
+            .any(|s| (Some(s.start_seq), Some(s.end_seq)) == range && s.state == "sealed")
+    }
+
+    pub fn holds(&self, sequence: u64) -> Result<bool> {
+        for entry in &self.manifest.segments {
+            if (entry.start_seq..=entry.end_seq).contains(&sequence) {
+                return Ok(self.segment_frames(entry)?.1.iter().any(|f| f.seq == sequence));
+            }
+        }
+        let Some(active) = &self.active else {
+            return Ok(false);
+        };
+        Ok(scan(&self.active_bytes(active)?)
+            .frames
+            .iter()
+            .any(|f| f.seq == sequence))
     }
 
     fn active_bytes(&self, active: &Active) -> Result<Vec<u8>> {
@@ -1145,23 +1182,19 @@ impl Log {
 
     fn segment_frames(&self, entry: &SegmentEntry) -> Result<(Vec<u8>, Vec<Scanned>, Option<Finding>)> {
         let range = Some((entry.start_seq, entry.end_seq));
+        let lost = |kind, detail: String| {
+            let finding = Finding::new(&self.name, kind, detail, range);
+            Ok((Vec::new(), Vec::new(), Some(finding)))
+        };
         if entry.state == "missing" {
-            return Ok((
-                Vec::new(),
-                Vec::new(),
-                Some(Finding::new(&self.name, "segment_missing", "skipped", range)),
-            ));
+            return lost(SEGMENT_MISSING, "skipped".into());
         }
-        let bytes = match read_segment_bytes(&self.dir, entry) {
-            Ok(b) => b,
-            Err(e) if e.code == UNREADABLE => return Err(e),
-            Err(e) => {
-                return Ok((
-                    Vec::new(),
-                    Vec::new(),
-                    Some(Finding::new(&self.name, "segment_unreadable", e.message, range)),
-                ));
-            }
+        let (bytes, as_sealed) = match entry.content(&self.dir) {
+            Content::AsSealed(bytes) => (bytes, true),
+            Content::Damaged(bytes) => (bytes, false),
+            Content::Undecodable(e) => return lost(SEGMENT_UNREADABLE, e.message),
+            Content::Gone => return lost(SEGMENT_MISSING, "skipped".into()),
+            Content::NotNow(e) => return Err(e),
         };
         if entry.state == "degraded"
             && entry
@@ -1174,21 +1207,21 @@ impl Log {
             return Ok((
                 bytes,
                 frames,
-                Some(Finding::new(&self.name, "segment_degraded", detail, range)),
+                Some(Finding::new(&self.name, SEGMENT_DEGRADED, detail, range)),
             ));
         }
-        if entry.state == "sealed" && fsx::sha256_hex(&bytes) == entry.raw_sha256 {
+        if entry.state == "sealed" && as_sealed {
             return Ok(match sealed_frames(entry, &bytes) {
                 Some(frames) => (bytes, frames, None),
                 None => {
                     let frames = salvage(&bytes).0;
-                    let finding = Finding::new(&self.name, "segment_degraded", SEALED_INCOMPLETE, range);
+                    let finding = Finding::new(&self.name, SEGMENT_DEGRADED, SEALED_INCOMPLETE, range);
                     (bytes, frames, Some(finding))
                 }
             });
         }
         let finding = (entry.state == "sealed")
-            .then(|| Finding::new(&self.name, "segment_degraded", "hash mismatch on read", range));
+            .then(|| Finding::new(&self.name, SEGMENT_DEGRADED, "hash mismatch on read", range));
         let frames = salvage(&bytes).0;
         Ok((bytes, frames, finding))
     }
