@@ -12,19 +12,20 @@ export const devices={
   Unfolded:{css:[626,890],bars:[104,748],...upright},
   Closed:{css:[466,678],bars:[104,536],...upright},
   Phone:{css:[402,874],bars:[116,732],...upright},
+  Page:{css:[960,624],bars:[21,624],bare:true,...upright},
 };
 
 export const barsOf=(device,controls=false)=>controls && devices[device].controls || devices[device].bars;
 
 export function openDevice(kind,device,scale,observe,controls) {
-  const {css:[wide,tall],seat,config:shape}=devices[device],[top,bottom]=barsOf(device,controls);
+  const {css:[wide,tall],seat,bare,config:shape}=devices[device],[top,bottom]=barsOf(device,controls);
   const config={...defaults,auto:true,tabletop:true,gentle:true,reference:'margin',seat,...shape};
   if (!config.tabletop) delete config.seat;
-  const glass=tabletop();
-  const page=openPage(kind,`display:block;width:${wide*scale}px;height:${tall*scale}px`,(scene,passes,view,size,rig,...rest)=>{
+  const glass=bare ? null : tabletop();
+  const page=openPage(kind,`display:block;width:${wide*scale}px;height:${tall*scale}px`,glass ? (scene,passes,view,size,rig,...rest)=>{
     observe({scene,passes,rig});
     glass.update(scene,passes,view,size,rig,...rest);
-  });
+  } : undefined);
   const {stage,gl}=page,mount=gl.canvas.parentElement;
   mount.style.position='relative';
   mount.insertAdjacentHTML('beforeend',`<div class="hx-top" style="position:absolute;top:0;height:${top*scale}px"></div><div class="hx-dock" style="position:absolute;top:${bottom*scale}px;height:1px"></div>`);
