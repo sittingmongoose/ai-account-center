@@ -2,8 +2,7 @@
 //! fixtures in temporary folders. Each fails against a service without the store host
 //! (no `/internal/store/<method>` route, no engine behind `/api/store/status`).
 #![cfg(unix)]
-#[path = "support/private_root.rs"]
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use std::{
@@ -528,7 +527,9 @@ fn a_silent_listener_is_not_ready_past_the_deadline_and_costs_one_deadline_not_t
 
 #[test]
 fn a_fixture_that_binds_a_socket_takes_its_root_from_the_short_private_root() -> Result<()> {
-    let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let tests = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("it");
     let plain_root = ["tempfile", "::", "tempdir()"].concat();
     let mut checked = 0;
     for entry in fs::read_dir(&tests)? {

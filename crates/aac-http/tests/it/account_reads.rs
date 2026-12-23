@@ -1,8 +1,7 @@
 //! M3 part 3 account reads over the real private socket: the dashboard-session gate, file
 //! reads that answer only proven forms (503 otherwise), no writes, and the two compositions.
 #![cfg(unix)]
-#[path = "support/private_root.rs"]
-mod support;
+use crate::support;
 
 use serde_json::{Value, json};
 use std::{

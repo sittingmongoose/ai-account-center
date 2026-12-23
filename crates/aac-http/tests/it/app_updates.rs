@@ -12,7 +12,7 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
-const SOURCE: &str = include_str!("../../../tests/spec/agent/app-update-transport-fixture.py");
+const SOURCE: &str = include_str!("../../../../tests/spec/agent/app-update-transport-fixture.py");
 #[cfg(target_os = "linux")]
 fn host_alias(machine: &str) -> &'static str {
     if machine == "ubuntu" {
@@ -251,7 +251,15 @@ impl Drop for CapabilityConnectionHold {
 }
 
 #[cfg(target_os = "linux")]
+fn test_path(test: &str) -> String {
+    let module = module_path!();
+    let prefix = module.rsplit("::").next().unwrap_or(module);
+    format!("{prefix}::{test}")
+}
+
+#[cfg(target_os = "linux")]
 async fn run_transport_fixture(test: &str) {
+    let test = test_path(test);
     let dir = tempfile::tempdir().expect("fixture root");
     let root = dir.path().canonicalize().expect("canonical fixture root");
     let bin = root.join("worker");
@@ -299,7 +307,7 @@ async fn run_transport_fixture(test: &str) {
         .kill_on_drop(true)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .args(["--exact", test, "--nocapture"])
+        .args(["--exact", test.as_str(), "--nocapture"])
         .env_clear()
         .env("PATH", path)
         .env("HOME", &root)

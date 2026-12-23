@@ -842,7 +842,7 @@ async fn home_details_serves_the_dashboard_generation_without_inventing_usage() 
         .build()
         .unwrap();
     let cases: Value =
-        serde_json::from_str(include_str!("../../../tests/spec/views/home/cases.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../tests/spec/views/home/cases.json")).unwrap();
     let context = &cases["cases"][0]["ctx"];
     let context = url::form_urlencoded::byte_serialize(context.to_string().as_bytes())
         .collect::<String>()

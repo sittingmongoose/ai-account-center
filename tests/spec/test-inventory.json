@@ -1805,86 +1805,86 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/account_reads.rs",
+      "file": "crates/aac-http/tests/it/account_reads.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/allocator.rs",
+      "file": "crates/aac-http/tests/it/allocator.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/app_updates.rs",
+      "file": "crates/aac-http/tests/it/app_updates.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/boot_files.rs",
+      "file": "crates/aac-http/tests/it/boot_files.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/config_settings_routes.rs",
+      "file": "crates/aac-http/tests/it/config_settings_routes.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/contract_edge_and_hub.rs",
+      "file": "crates/aac-http/tests/it/contract_edge_and_hub.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/dashboard_log.rs",
+      "file": "crates/aac-http/tests/it/dashboard_log.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/g4_parity.rs",
+      "file": "crates/aac-http/tests/it/g4_parity.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/install_gate.rs",
+      "file": "crates/aac-http/tests/it/install_gate.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/kimi_history.rs",
+      "file": "crates/aac-http/tests/it/kimi_history.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/lifecycle.rs",
+      "file": "crates/aac-http/tests/it/lifecycle.rs",
       "kind": "table",
       "evidence": [
         "table"
       ]
     },
     {
-      "file": "crates/aac-http/tests/lifecycle_queue.rs",
+      "file": "crates/aac-http/tests/it/lifecycle_queue.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/native_collection.rs",
+      "file": "crates/aac-http/tests/it/native_collection.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/native_public_collection.rs",
+      "file": "crates/aac-http/tests/it/native_public_collection.rs",
       "kind": "helper",
       "evidence": [
         "helper",
@@ -1892,71 +1892,71 @@
       ]
     },
     {
-      "file": "crates/aac-http/tests/one_hop_compression_304.rs",
+      "file": "crates/aac-http/tests/it/one_hop_compression_304.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/private_root_mode.rs",
+      "file": "crates/aac-http/tests/it/private_root_mode.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/profile_reads.rs",
+      "file": "crates/aac-http/tests/it/profile_reads.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/public_auth_endpoints.rs",
+      "file": "crates/aac-http/tests/it/public_auth_endpoints.rs",
       "kind": "safety",
       "evidence": [
         "safety"
       ]
     },
     {
-      "file": "crates/aac-http/tests/read_numbers.rs",
+      "file": "crates/aac-http/tests/it/read_numbers.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/reset_http_invariants.rs",
+      "file": "crates/aac-http/tests/it/reset_http_invariants.rs",
       "kind": "helper",
       "evidence": [
         "helper"
       ]
     },
     {
-      "file": "crates/aac-http/tests/scoreboard_memory.rs",
+      "file": "crates/aac-http/tests/it/scoreboard_memory.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/socket.rs",
+      "file": "crates/aac-http/tests/it/socket.rs",
       "kind": "table",
       "evidence": [
         "table"
       ]
     },
     {
-      "file": "crates/aac-http/tests/status_produce_bytes.rs",
+      "file": "crates/aac-http/tests/it/status_produce_bytes.rs",
       "kind": "table",
       "evidence": [
         "table"
       ]
     },
     {
-      "file": "crates/aac-http/tests/store_host.rs",
+      "file": "crates/aac-http/tests/it/store_host.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/tests/usage_cli.rs",
+      "file": "crates/aac-http/tests/it/usage_cli.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

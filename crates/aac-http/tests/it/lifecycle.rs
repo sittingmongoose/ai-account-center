@@ -2,10 +2,8 @@
 //! Each one failed against the M3 service (7bc46ca90): no deadline or pool, no named declines,
 //! no build header, no short socket folder, no feeds or events.
 #![cfg(unix)]
-#[path = "support/socket_write.rs"]
-mod socket_write;
-#[path = "support/private_root.rs"]
-mod support;
+use crate::socket_write;
+use crate::support;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -265,7 +263,7 @@ fn every_decline_names_its_reason() -> Result<()> {
         (503, "shape".into(), read.clone())
     );
     let table: Value =
-        serde_json::from_str(include_str!("../../../tests/spec/views/home/cases.json"))?;
+        serde_json::from_str(include_str!("../../../../tests/spec/views/home/cases.json"))?;
     let case = table["cases"]
         .as_array()
         .ok_or("cases")?

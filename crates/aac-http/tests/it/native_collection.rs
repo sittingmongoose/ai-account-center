@@ -1,8 +1,7 @@
 //! The native boot publishes its own dashboard without an HTTP feed producer.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
-#[path = "support/private_root.rs"]
-mod support;
+use crate::support;
 
 use aac_http::{
     Boot, NativeAccountUsage,

@@ -418,7 +418,7 @@ route-contract replays (`m6-tray-parity.ts`, `m6-public-contract.ts`). The TypeS
 (`rust-lifecycle.mjs`, the `*-parity.ts` suites) went with `src/`; their Rust-side replacements cover
 the fed paths, the named declines, `facts-needed`, a restarted service holding no feed, an over-long
 socket root, and the deadline under a stuck read with the bound on blocking reads, in
-`crates/aac-http/tests/lifecycle.rs` (with an `LD_PRELOAD` slow-read shim on Linux, which needs `cc`).
+`crates/aac-http/tests/it/lifecycle.rs` (with an `LD_PRELOAD` slow-read shim on Linux, which needs `cc`).
 Keep-alive (20 requests, one connection), an in-place upgrade never attached and the startup sweep
 have no automated replacement yet.
 
@@ -724,7 +724,7 @@ below runs. `on` is accepted explicitly too. The group's parity and measurement 
   synthetic opens fixture declines the view (`shape`), so the memos' own cost is not in that number;
   they are bounded per generation. Evidence: `2026-11-13-rust-rewrite/MEASURE-qwen-lane-2-feed-rss.json`.
 
-The checks: `crates/aac-http/tests/lifecycle.rs` (the fed answer and its ETag, a missing, stale or unproven
+The checks: `crates/aac-http/tests/it/lifecycle.rs` (the fed answer and its ETag, a missing, stale or unproven
 generation, a late push, a restarted service), `aac_views::home::fed` and `js_json` unit tests,
 `crates/aac-views/tests/home_spec.rs` (every Home case through the fed path: equal or
 declined, and the memo gate at moved clocks — a minute, two hours, the next local midnight, past every reset),
@@ -763,7 +763,7 @@ same refusal on the TS path is `cap`).
 
 The checks: `home_producer.rs` unit tests (the change key, the facts, the envelope, the generation rules, and
 `tests/spec/home-producer-goldens.json` — the TS producer's own outputs for the 176 Home corpus cases and the
-large fixture, byte-equal or declined), `crates/aac-http/tests/lifecycle.rs`
+large fixture, byte-equal or declined), `crates/aac-http/tests/it/lifecycle.rs`
 (`home_inputs_produce_the_generations_the_ts_producer_pushes`: the socket producer's fed answer is byte-equal to
 the push path's, unchanged inputs name the same generations, a non-ASCII word declines `collation`, another
 principal is refused), and `tests/unit/web-server/home-feed.test.ts` (the producer branch sends the raw inputs,
@@ -816,7 +816,7 @@ With the group off nothing below runs and `GET /api/status` is today's handler.
 - **Stays in TS:** the answers writer and the POST, the process collectors, the pinned-threads collector, the
   usage listener, the WebSocket and the report captures into the store.
 
-The checks: `crates/aac-http/tests/lifecycle.rs` (the fed answer byte-equal to the envelope read with its ETag;
+The checks: `crates/aac-http/tests/it/lifecycle.rs` (the fed answer byte-equal to the envelope read with its ETag;
 a missing, stale or unproven generation; a late push; a restarted service), `status_fed.rs` unit tests,
 `tests/unit/web-server/status-feed.test.ts`, `tests/unit/web-server/status-owner-replace.test.ts`, and under
 `tests/spec`: `read-view-parity.ts` (the 21 raw Status

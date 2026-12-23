@@ -4,8 +4,7 @@
 //! Failed against the base (12b4a400c): a boot with `files` never started.
 #![cfg(unix)]
 #![allow(clippy::unwrap_used)]
-#[path = "support/private_root.rs"]
-mod support;
+use crate::support;
 
 use serde_json::{Map, Value, json};
 use std::{
@@ -111,7 +110,7 @@ fn health(socket: &Path) -> bool {
 
 fn owners() -> Map<String, Value> {
     let registry: Value =
-        serde_json::from_str(include_str!("../../../config/private-files.json")).unwrap();
+        serde_json::from_str(include_str!("../../../../config/private-files.json")).unwrap();
     registry["rows"]
         .as_array()
         .unwrap()
