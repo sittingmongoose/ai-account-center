@@ -3,10 +3,11 @@ import test from 'node:test';
 import * as THREE from 'three';
 import { createWorld } from '../hologram/stage.js';
 import { defaults } from '../hologram/projection.js';
+import { fadeBand } from '../hologram/worlds/volcano-plume.js';
 import { exhibit } from './browser/optics/samples.js';
 
-function cove(t,setup={}) {
-  const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:104,bottom:748};
+function cove(t,setup={},screen={}) {
+  const size={width:626,height:890,bufferWidth:1878,bufferHeight:2670,top:104,bottom:748,...screen};
   let scene,passes;
   const stage=createWorld({
     init(root){scene=root;},
@@ -69,6 +70,18 @@ test('close-up keeps the seated crater deep and grows it in place on its support
     assert.ok(grown>1.25*width,'close-up still magnifies the crater at '+[y,z,opening]);
     assert.ok(previous.distanceTo(landfall)<grown-width,'the shore moves less than the crater grows at '+[y,z,opening]);
     assert.ok(glide<(grown-width)/8,'the shore glides at '+[y,z,opening]);
+  }
+});
+
+test('glowing smoke keeps its whole height on the Duo and thins out before the edge of a wide window',t=>{
+  const seat={x:0,y:260,z:350};
+  for(const [width,height,kept] of [[626,890,true],[626,804,true],[412,932,true],[678,466,false],[720,408,false],[1280,720,false]]) {
+    const {scene,frame}=cove(t,{reference:'margin'},{width,height,bufferWidth:3*width,bufferHeight:3*height,top:.117*height,bottom:.84*height});
+    for(const opening of [107,125,145]) for(const inspect of [false,true]) {
+      frame(seat,opening,seat,inspect,16);
+      const gone=scene.getObjectByName('Eruption column').material.uniforms.ceiling.value,thins=gone-Number(fadeBand);
+      assert.ok(kept ? thins>1-1e-9 : gone<1+1e-9,`${width} x ${height}, opened to ${opening} degrees: the smoke thins out from ${thins} to ${gone} of the way up`);
+    }
   }
 });
 

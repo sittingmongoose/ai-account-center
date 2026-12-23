@@ -4,7 +4,7 @@ import { artwork } from './artwork.js';
 import { caldera } from './caldera.js';
 import { volcanoCone } from './volcano-cone.js';
 import { volcanoEruption, eruptionLight } from './volcano-eruption.js';
-import { volcanoPlume, ventPosition, charge } from './volcano-plume.js';
+import { volcanoPlume, ventPosition, charge, fadeBand } from './volcano-plume.js';
 import { volcanoPalms } from './volcano-palms.js';
 import { embers } from './volcano-embers.js';
 import { lavaBombs } from './lava-bombs.js';
@@ -18,6 +18,8 @@ import { layers } from './crossing.js';
 import { glassTop } from './scene-view.js';
 
 const vertical=new THREE.Vector3(0,1,0);
+const borderAboveToBeside=pane=>pane?.widthMm ? (pane.y+pane.height)/pane.heightMm*pane.widthMm/pane.width : 1;
+const endOfGlowingSmoke=pane=>1+Number(fadeBand)*THREE.MathUtils.smoothstep(borderAboveToBeside(pane),.5,.9);
 
 const sweepSlack=1e-6, sweepLow=new THREE.Vector3(), sweepHigh=new THREE.Vector3();
 const cells=256, span=16, blocks=cells/span, roundingSlack=1e-9;
@@ -407,7 +409,7 @@ export function volcanic(kit) {
         const high=(up*height-back*shear)*.754*48+back*reach*23;
         const size=THREE.MathUtils.clamp(space/high,.67,released ? 1.5 : 1);
         cloud.scale.multiplyScalar(1+(size-1)*relief);
-        if (!released) cloud.material.uniforms.ceiling.value=1-2*(far-ceiling)/far+1.3*(1-relief);
+        cloud.material.uniforms.ceiling.value=released ? endOfGlowingSmoke(phase.passes?.[0]) : 1-2*(far-ceiling)/far+1.3*(1-relief);
       }
     }
     mount.updateMatrix();
