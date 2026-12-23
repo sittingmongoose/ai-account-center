@@ -98,6 +98,7 @@ pub struct RecordNames {
 
 struct RecordName {
     observed_at: u64,
+    first_at: u64,
     first_session: [u8; 8],
     later_sessions: Vec<[u8; 8]>,
     counts: [u64; 4],
@@ -136,6 +137,7 @@ impl RecordNames {
             Entry::Vacant(slot) => {
                 slot.insert(RecordName {
                     observed_at,
+                    first_at: record.at,
                     first_session: session,
                     later_sessions: Vec::new(),
                     counts,
@@ -147,6 +149,7 @@ impl RecordNames {
                 held.recounted |= held.counts != counts;
                 let other = if observed_at < held.observed_at {
                     held.observed_at = observed_at;
+                    held.first_at = record.at;
                     std::mem::replace(&mut held.first_session, session)
                 } else {
                     session
@@ -170,6 +173,11 @@ impl RecordNames {
             Some(name) => session_hex(&name.first_session),
             None => record.s.clone(),
         }
+    }
+
+    pub fn first_at(&self, computer: &str, tool: &str, record: &MsgEv) -> u64 {
+        self.record(computer, tool, &session_bytes(Some(&record.k)))
+            .map_or(record.at, |name| name.first_at)
     }
 
     pub fn later_sessions(&self, computer: &str, tool: &str, record: &MsgEv) -> Vec<String> {

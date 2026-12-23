@@ -1,5 +1,6 @@
 use super::*;
 use aac_store::activity::totals;
+use aac_store::engine::LogId;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -602,22 +603,28 @@ fn days(lab: &Lab) -> std::ops::RangeInclusive<u32> {
 }
 
 fn records(lab: &Lab) -> View {
+    let names = {
+        let logs = lab.store.lock_logs().expect("logs");
+        let both = [LogId::Readings, LogId::Ledger].map(|id| logs.peek(id));
+        totals::RecordNames::read(&both).expect("names")
+    };
     let mut view = View::default();
-    lab.store
-        .with_db(|db| {
-            totals::each_source_day(&**db, days(lab), None, |source| {
-                for row in &source.recorded {
-                    *view.hours.entry(i64::from(row.h) * HOUR).or_default() += row.i;
-                    *view
-                        .sessions
-                        .entry(row.s.clone().unwrap_or_default())
-                        .or_default() += row.i;
-                    view.requests += row.ev.unwrap_or(0);
-                }
-                Ok(())
-            })
-        })
-        .expect("records");
+    let filed = lab.store.with_db(|db| {
+        for day in days(lab) {
+            for record in totals::day_records(&**db, day, "ubuntu", lab.kind)? {
+                let at = names.first_at("ubuntu", lab.kind, &record) as i64;
+                let session = names.first_session("ubuntu", lab.kind, &record);
+                *view.hours.entry(at.div_euclid(HOUR) * HOUR).or_default() += record.i;
+                *view
+                    .sessions
+                    .entry(session.unwrap_or_default())
+                    .or_default() += record.i;
+                view.requests += 1;
+            }
+        }
+        Ok(())
+    });
+    filed.expect("records");
     view
 }
 
@@ -703,26 +710,26 @@ impl Truth {
     }
 }
 
-fn read(lab: &Lab, read: Read) -> Result<Option<bool>, String> {
+fn read(lab: &Lab, read: Read) -> Result<bool, String> {
     match read {
         Read::Lost => {
             lab.answer_is_lost.set(true);
             lab.scan(true);
             lab.answer_is_lost.set(false);
-            Ok(None)
+            Ok(false)
         }
         Read::Cut { lines, parts } => {
             for _ in 0..parts {
                 if !lab.unfinished(&lab.scan_lines(true, Some(lines))) {
-                    return Ok(Some(true));
+                    return Ok(true);
                 }
             }
-            Ok(Some(false))
+            Ok(false)
         }
         Read::Whole => {
             for _ in 0..8 {
                 if !lab.unfinished(&lab.scan(true)) {
-                    return Ok(Some(true));
+                    return Ok(true);
                 }
             }
             Err("still reading after eight whole scans".into())
@@ -760,9 +767,7 @@ fn run(kind: Kind, order: &[Step]) -> Outcome {
                 return outcome;
             }
         };
-        if let Some(whole) = whole {
-            truth.learn(&lab, whole);
-        }
+        truth.learn(&lab, whole);
         let shown = truth.faults(&lab, &page(&lab));
         if !shown.is_empty() {
             outcome.page.get_or_insert((at, shown));
@@ -821,27 +826,31 @@ fn every_order_counts_once(kind: Kind) {
     });
     let mut found = found.into_inner().expect("found");
     found.sort_by_key(|(seed, _)| *seed);
-    let views: [(&str, fn(&Outcome) -> bool); 4] = [
-        ("the page is wrong", |outcome| outcome.page.is_some()),
-        ("its rows differ from the records", |outcome| {
+    let views: [(&str, usize, fn(&Outcome) -> bool); 4] = [
+        ("the page is wrong", 1, |outcome| outcome.page.is_some()),
+        ("its rows differ from the records", 1, |outcome| {
             outcome.rows_unlike_records.is_some()
         }),
-        ("the records alone are wrong", |outcome| {
-            outcome.records.is_some()
-        }),
-        ("the records are wrong and the page is right", |outcome| {
-            outcome.records.is_some() && outcome.page.is_none()
-        }),
+        (
+            "the records under their first time and session are wrong",
+            3,
+            |outcome| outcome.records.is_some(),
+        ),
+        (
+            "those records are wrong and the page is right",
+            1,
+            |outcome| outcome.records.is_some() && outcome.page.is_none(),
+        ),
     ];
     let mut told = String::new();
-    for (name, wrong) in views {
+    for (name, examples, wrong) in views {
         let seeds: Vec<u64> = found
             .iter()
             .filter(|(_, outcome)| wrong(outcome))
             .map(|(seed, _)| *seed)
             .collect();
         told += &format!("\n{name} in {} of {ORDERS} orders", seeds.len());
-        for seed in seeds.iter().take(2) {
+        for seed in seeds.iter().take(examples) {
             let order = shortest(kind, Dice::order(kind, *seed), wrong);
             told += &format!(
                 "\n  order {seed}, shortened: {order:?}\n    {:?}",
@@ -1094,6 +1103,34 @@ fn a_lost_answer_comes_again_and_an_answer_that_came_is_not_counted_again() {
             name,
             &[step(&[Edit::Add(0), Edit::Add(0)]), step(&[]), step(&[])],
         );
+    }
+}
+
+#[test]
+fn an_answer_lost_while_a_file_is_deleted_does_not_hold_up_the_tool() {
+    let lost = |edits: &[Edit]| Step {
+        edits: edits.to_vec(),
+        read: Read::Lost,
+    };
+    for name in ["claude", "codex", "omp"] {
+        for gone in [Edit::Delete(1), Edit::Move(1)] {
+            counts_once(
+                name,
+                &[
+                    step(&[Edit::Add(0), Edit::Add(1)]),
+                    lost(&[gone]),
+                    step(&[Edit::Add(0)]),
+                ],
+            );
+            counts_once(
+                name,
+                &[
+                    step(&[Edit::Add(0), Edit::Add(1)]),
+                    step(&[gone]),
+                    step(&[Edit::Add(0)]),
+                ],
+            );
+        }
     }
 }
 

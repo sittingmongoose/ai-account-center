@@ -201,6 +201,7 @@ struct Report {
     lines: BTreeMap<LineName, Line>,
     sessions: BTreeMap<(String, String), SessionLine>,
     twins: BTreeMap<String, usize>,
+    moved: BTreeMap<String, usize>,
     marked_rows: BTreeMap<String, usize>,
 }
 
@@ -289,6 +290,11 @@ impl Comparison<'_> {
                     record.e.clone(),
                     record.a.clone(),
                 );
+                if self.names.first_at(computer, tool, &record) / contract::HOUR_MS
+                    != record.at / contract::HOUR_MS
+                {
+                    *self.report.moved.entry(tool.clone()).or_default() += 1;
+                }
                 let rates = self.prices.rates(&record.r, &record.m);
                 groups.entry(name).or_default().requests.push(Request {
                     place: Place {
@@ -531,6 +537,12 @@ impl Report {
                 writeln!(
                     text,
                     "  records alike in time and counts under two ids: {twins}"
+                )?;
+            }
+            if let Some(moved) = self.moved.get(*tool) {
+                writeln!(
+                    text,
+                    "  records a later reading moved to another hour: {moved}"
                 )?;
             }
             if let Some(marked) = self.marked_rows.get(*tool) {
