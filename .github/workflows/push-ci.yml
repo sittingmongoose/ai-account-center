@@ -43,7 +43,7 @@ jobs:
       github.event_name != 'pull_request' ||
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
     runs-on: ubuntu-latest
-    timeout-minutes: 59
+    timeout-minutes: 45
     name: build
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
