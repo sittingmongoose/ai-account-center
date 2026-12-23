@@ -114,3 +114,29 @@ fn a_file_opened_in_part_while_it_is_saved_is_never_unreadable() {
         }
     });
 }
+
+#[test]
+fn an_outcome_no_replacement_explains_keeps_its_name() {
+    let dir = tempfile::tempdir().expect("folder");
+    let root = dir.path().canonicalize().expect("canonical folder");
+    let file = root.join("list.json");
+    fs::write(&file, b"0123456789").expect("file");
+    let short = ReadPolicy::capped(4);
+    let whole = ReadPolicy::capped(10);
+    assert!(matches!(read(&file, &short), Read::TooLarge));
+    assert!(matches!(read(&file, &whole), Read::Bytes(bytes, _) if bytes == b"0123456789"));
+    assert!(matches!(read(&root, &whole), Read::Directory));
+    assert!(matches!(read(&root.join("none"), &whole), Read::Absent));
+    let other = tempfile::tempdir().expect("other folder");
+    let elsewhere = ReadPolicy::capped(10).ancestors(Ancestors::NoLinkBelow(other.path()));
+    assert!(matches!(read(&file, &elsewhere), Read::Unproved));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let link = root.join("link.json");
+        std::os::unix::fs::symlink(&file, &link).expect("link");
+        assert!(matches!(read(&link, &whole), Read::Link));
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o000)).expect("mode");
+        assert!(matches!(read(&file, &whole), Read::Unreadable(_)));
+    }
+}

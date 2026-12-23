@@ -52,7 +52,7 @@ fn build_fed_with_numbers(input: DetailsInput, partial_quota_numbers: bool) -> R
     let zone = Fmt::proven_zone(&ctx.zone)?;
     let cx = Ctx {
         fmt: Fmt::fed(input.ranks, style, zone, ctx.now),
-        computers: super::server::computers()?,
+        computers: super::view::computers()?,
         updated_at: None,
         memo: None,
         partial_quota_numbers,
@@ -105,7 +105,7 @@ fn build_envelope(envelope: Envelope, id: &str) -> R<DetailsView> {
             Fmt::proven_zone(&ctx.zone)?,
             ctx.now,
         ),
-        computers: super::server::computers()?,
+        computers: super::view::computers()?,
         updated_at: None,
         memo: None,
         partial_quota_numbers: false,

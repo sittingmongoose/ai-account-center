@@ -776,6 +776,33 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_never_acts_on_a_kept_account_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        let account = named_key("ubuntu", None);
+        let (writer, _) = super::claim_registry_async(&root, &native.owners)
+            .await
+            .unwrap();
+        super::save_registry(&writer, std::slice::from_ref(&account)).unwrap();
+        drop(writer);
+        assert_eq!(sources::listed(&root).known().unwrap().sources.len(), 1);
+        let ask = || super::handle(&native, &account.id, removal(access(true, true)));
+        assert_eq!(ask().await.status(), 200);
+        let file = root.join("account-usage-accounts.json");
+        std::fs::write(&file, b"half a file").unwrap();
+        assert_eq!(sources::listed(&root).known().unwrap().sources.len(), 1);
+        assert_eq!(ask().await.status(), 500);
+        assert_eq!(std::fs::read(&file).unwrap(), b"half a file");
+        jobs.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_failed_removal_keeps_the_wallet_session_and_a_committed_one_deletes_it() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();

@@ -3235,13 +3235,6 @@
       ]
     },
     {
-      "file": "crates/aac-views/tests/home_aged.rs",
-      "kind": "table",
-      "evidence": [
-        "table"
-      ]
-    },
-    {
       "file": "crates/aac-views/tests/home_codex_five_unproven.rs",
       "kind": "table",
       "evidence": [
@@ -3250,6 +3243,13 @@
     },
     {
       "file": "crates/aac-views/tests/home_expired_antigravity.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
+      "file": "crates/aac-views/tests/home_kept.rs",
       "kind": "table",
       "evidence": [
         "table"

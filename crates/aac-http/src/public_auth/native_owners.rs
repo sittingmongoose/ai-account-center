@@ -1605,42 +1605,139 @@ mod companion_tests {
         );
     }
 
+    fn waiting(id: &str) -> Vec<u8> {
+        let host =
+            json!({"sshHost": "fixture", "launcherName": "Claude", "profilePath": "/fixture/new"});
+        json!({"version": 1, "profiles": [{
+            "id": id, "label": "New", "createdAt": "2026-12-01T00:00:00.000Z",
+            "mac": host, "windows": host,
+        }]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn signed_in(id: &str) -> Vec<u8> {
+        json!({"version": 1, "profiles": [{
+            "id": id, "email": format!("{id}@example.test"),
+            "mac": {"launcherName": "Claude", "launcherPath": "/Applications/Claude.app"},
+        }]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn told(rows: &[Value]) -> Vec<(&str, &str)> {
+        of(rows, "claude")
+            .into_iter()
+            .map(|row| (row["id"].as_str().unwrap(), problem(row)))
+            .collect()
+    }
+
     #[tokio::test]
-    async fn a_damaged_list_of_waiting_claude_accounts_keeps_them_and_says_why() {
+    async fn a_damaged_list_of_waiting_claude_accounts_speaks_only_of_the_waiting_ones() {
         let (_dir, root) = active_step3_root();
         let usage = reading_usage(&root);
         let file = root.join("accounts/claude-pending.json");
-        let host =
-            json!({"sshHost": "fixture", "launcherName": "Claude", "profilePath": "/fixture/new"});
-        let waiting = json!({"version": 1, "profiles": [{
-            "id": "new-one", "label": "New", "createdAt": "2026-12-01T00:00:00.000Z",
-            "mac": host, "windows": host,
-        }]});
-        write_private(&file, waiting.to_string().as_bytes());
-        let ids = |rows: &[Value]| {
-            of(rows, "claude")
-                .iter()
-                .map(|row| row["id"].clone())
-                .collect::<Vec<_>>()
-        };
-        let before = published(&usage, &root).await;
-        assert!(
-            ids(&before).contains(&json!("claude:new-one")),
-            "{before:?}"
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
         );
-        assert!(
-            of(&before, "claude")
-                .iter()
-                .all(|row| problem(row).is_empty())
+        write_private(&file, &waiting("new-one"));
+        let before = published(&usage, &root).await;
+        assert_eq!(
+            told(&before),
+            [("claude:one", ""), ("claude:new-one", "")],
+            "a readable list says nothing"
         );
         write_private(&file, b"half a file");
         let after = published(&usage, &root).await;
-        assert_eq!(ids(&after), ids(&before));
-        assert!(
-            of(&after, "claude")
-                .iter()
-                .all(|row| !problem(row).is_empty())
+        assert_eq!(
+            told(&after),
+            [
+                ("claude:one", ""),
+                (
+                    "claude:new-one",
+                    "The waiting Claude account list cannot be read. These accounts come from the last list that could be read."
+                )
+            ]
         );
+        let words = |rows: &[Value]| of(rows, "claude")[0]["message"].clone();
+        assert_eq!(
+            words(&after),
+            words(&before),
+            "a shown account keeps its own words"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_of_waiting_claude_accounts_never_read_denies_no_shown_account() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("accounts/claude-pending.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        let unread = [
+            ("claude:one", ""),
+            (
+                "claude:usage",
+                "The waiting Claude account list cannot be read, so its accounts are not shown.",
+            ),
+        ];
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), unread);
+        write_private(&file, br#"{"version":1,"profiles":[]}"#);
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), [("claude:one", "")]);
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(
+            told(&rows),
+            unread,
+            "a kept list of none names no accounts either"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_readable_again_shows_only_the_accounts_it_names_now() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("claude-desktop-profiles.json");
+        write_private(&file, &signed_in("one"));
+        published(&usage, &root).await;
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        let kept = told(&rows);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].0, "claude:one");
+        assert!(!kept[0].1.is_empty());
+        assert!(of(&rows, "codex").iter().all(|row| problem(row).is_empty()));
+        write_private(&file, &signed_in("two"));
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), [("claude:two", "")]);
+    }
+
+    #[tokio::test]
+    async fn an_account_list_damaged_since_the_start_says_so_and_stops_no_other_provider() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        write_private(&root.join("account-usage-accounts.json"), b"half a file");
+        let rows = published(&usage, &root).await;
+        let shown = of(&rows, "zai");
+        assert!(!shown.is_empty());
+        for row in shown {
+            assert_eq!(row["status"], "unavailable");
+            assert_eq!(row["windows"], json!([]));
+            assert!(
+                row["message"]
+                    .as_str()
+                    .is_some_and(|words| words.contains("could not be read")),
+                "{row}"
+            );
+        }
+        assert_eq!(of(&rows, "codex")[0]["id"], "codex:work");
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
     }
 
     #[tokio::test]

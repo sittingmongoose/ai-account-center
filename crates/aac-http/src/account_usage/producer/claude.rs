@@ -104,7 +104,10 @@ fn with_label(display: &Value, private: &Value) -> Value {
 static PENDING: LastReadable<Vec<Value>> = LastReadable::new();
 
 pub(super) fn pending(root: &std::path::Path) -> Listed<Vec<Value>, ()> {
-    PENDING.listed(root, |_| current_pending(root))
+    match PENDING.listed(root, |_| current_pending(root)) {
+        Listed::Held(none, failure) if none.is_empty() => Listed::Unknown(failure),
+        listed => listed,
+    }
 }
 
 pub(super) fn pending_removed(root: &std::path::Path) {

@@ -18,6 +18,40 @@ function nextHomeView(t) {
 
 const homeDom = (t) => t.page.evaluate(() => document.querySelector('.route:not([hidden]) .home')?.outerHTML ?? '');
 
+const homeWords = (t) => t.page.evaluate(() => {
+	const words = (selector) => [...document.querySelectorAll(`.route:not([hidden]) .home ${selector}`)]
+		.map((element, index) => ({ id: element.dataset.row ?? `card ${index}`, words: element.innerText.replace(/\s+/g, ' ').trim() }));
+	return { rows: words('.hrow'), cards: words('.hcard') };
+});
+
+const saysOf = (home, id) => [...home.rows, ...home.cards].find((entry) => entry.id === id)?.words ?? '';
+
+const servedWords = (view) => [
+	...view.sections.flatMap((section) => section.rows).map((row) => ({ id: row.id, meters: row.cells })),
+	...view.cards.map((card, index) => ({ id: `card ${index}`, meters: card.meters })),
+].flatMap(({ id, meters }) => meters.filter((meter) => meter.key)
+	.flatMap((meter) => (meter.hasValue ? [`${meter.valueText}%`] : [meter.naText, meter.naSub]))
+	.filter((word) => word).map((word) => ({ id, word })));
+
+const saysServed = (t, name, view) => t.until(name, (told) => {
+	const home = document.querySelector('.route:not([hidden]) .home');
+	const cards = [...home.querySelectorAll('.hcard')];
+	return told.every(({ id, word }) => (home.querySelector(`.hrow[data-row="${id}"]`) ?? cards[Number(id.slice('card '.length))])?.innerText.replace(/\s+/g, ' ').includes(word));
+}, servedWords(view), { timeout: 15000, hard: true });
+
+function keepMinuteTimers() {
+	const start = window.setInterval;
+	window.minuteTimers = [];
+	window.setInterval = (run, ms, ...rest) => {
+		if (ms === 60_000) window.minuteTimers.push(run);
+		return start(run, ms, ...rest);
+	};
+}
+
+const headerEnds = (t, name, end) => t.until(name, (words) => document.querySelector('.status-line')?.textContent.trim().endsWith(words), end, { timeout: 15000, hard: true });
+
+const homePath = (u) => new URL(u).pathname === '/api/views/home';
+
 const homeShown = (t) => t.page.evaluate(() => {
 	const home = document.querySelector('.route:not([hidden]) .home');
 	const words = (selector) => [...home.querySelectorAll(selector)].map((element) => element.textContent.trim());
@@ -47,9 +81,10 @@ function withOtherNumbers(dashboard) {
 	return dashboard;
 }
 
-async function homeIn(t, { width, height, mobile }, dashboard = homeAccounts(NOW - 90_000)) {
+async function homeIn(t, { width, height, mobile }, dashboard = homeAccounts(NOW - 90_000), prepare = null) {
 	await t.newContext({ viewport: { width, height }, isMobile: mobile, hasTouch: mobile, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.page.clock.setFixedTime(new Date(NOW));
+	if (prepare) await t.page.addInitScript(prepare);
 	await t.app.signIn();
 	await t.app.stub('/api/accounts/dashboard', dashboard);
 	await t.app.stub('/api/accounts/registry', { providers: [], accounts: [], jobs: [], trash: [] });
@@ -244,6 +279,100 @@ export const tests = {
 			await t.page.unroute(fails, refuse);
 		}
 		await t.app.provokedRequests([/\/api\/views\/home/, /\/api\/accounts\/dashboard/], 'the synthetic 503');
+		await t.noConsoleErrors('console: only the 503', { allow: [/status of 503/] });
+	},
+
+	async 'home server view: a kept Home says what the server says of the same reading at that time'(t) {
+		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
+		const refuse = (route) => route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } });
+		for (const [label, size] of [['desktop 1440', { width: 1440, height: 900, mobile: false }], ['phone 390', { width: 390, height: 844, mobile: true }]]) {
+			await homeIn(t, size, answeringAccounts(NOW));
+			for (const [span, minutes, passed] of [['10 minutes', 10, false], ['8 hours', 8 * 60, true], ['8 days', 8 * 24 * 60, true]]) {
+				await t.page.clock.setFixedTime(new Date(NOW + minutes * 60_000));
+				await t.page.route(homePath, refuse);
+				try {
+					await pressRefresh(t, size.width);
+					await headerEnds(t, `${label}, ${span}: Home is kept`, '· old reading');
+				} finally {
+					await t.page.unroute(homePath, refuse);
+				}
+				const kept = await homeWords(t);
+				if (span === '8 hours') await t.shot(`reset-passed-${label.replace(' ', '-')}`, `A 5-hour reset passed while Home was not answered (${label})`);
+				const reply = nextHomeView(t);
+				await pressRefresh(t, size.width);
+				await headerEnds(t, `${label}, ${span}: Home is answered`, '· live');
+				const told = servedWords((await reply).body.view);
+				await t.check(`${label}, ${span}: rows and cards are compared`, told.length >= 25, `${told.length} words`);
+				await t.equal(`${label}, ${span}: the kept Home says every word the server serves`, told.filter(({ id, word }) => !saysOf(kept, id).includes(word)), []);
+				await t.equal(`${label}, ${span}: the answer changes no word`, await homeWords(t), kept);
+				const claude = kept.rows.find((row) => row.id === 'claude:max-b').words;
+				await t.check(`${label}, ${span}: ${passed ? 'a passed reset has no number' : 'a reading before its reset has its number'}`, passed
+					? claude.includes('New reading pending') && !claude.includes('104%') && !claude.includes('over')
+					: claude.includes('104%') && !claude.includes('New reading pending'), claude);
+			}
+		}
+		await t.app.provokedRequests([/\/api\/views\/home/], 'the synthetic 503');
+		await t.noConsoleErrors('console: only the 503', { allow: [/status of 503/] });
+	},
+
+	async 'home server view: rows count their age while an answer is awaited'(t) {
+		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
+		const HOURS = 8 * 3_600_000;
+		for (const [label, asked] of [['a connection that hangs', true], ['a page that wakes', false]]) {
+			let release;
+			const held = new Promise((resolve) => { release = resolve; });
+			let waiting = 0;
+			const wait = async (route) => { waiting++; await held; await route.fallback(); };
+			await homeIn(t, { width: 1440, height: 900, mobile: false }, answeringAccounts(NOW), keepMinuteTimers);
+			await t.page.route(homePath, wait);
+			try {
+				if (asked) await Promise.all([t.page.waitForRequest((r) => homePath(r.url())), pressRefresh(t, 1440)]);
+				const before = await homeShown(t);
+				await t.check(`${label}: the drawn rows are two minutes old`, before.ages.length > 0 && before.ages.every((age) => /\b2m ago/.test(age)), before.ages.join(' | '));
+				await t.page.clock.setFixedTime(new Date(NOW + HOURS));
+				await t.check(`${label}: the page's own minute timers run`, await t.page.evaluate(() => {
+					for (const run of window.minuteTimers) run();
+					return window.minuteTimers.length > 0;
+				}));
+				await t.until(`${label}: every row says its true age`, () => {
+					const home = document.querySelector('.route:not([hidden]) .home');
+					const ages = [...home.querySelectorAll('.hmeta, .hsampled')].map((element) => element.textContent).filter((line) => / ago|just now/.test(line));
+					return ages.length > 0 && ages.every((age) => /\b8h 2m ago/.test(age));
+				}, null, { timeout: 15000, hard: true });
+				await t.check(`${label}: no answer has come`, waiting > 0, `${waiting} asked`);
+				const old = await homeWords(t);
+				release();
+				await headerEnds(t, `${label}: Home is answered`, '· live');
+				await t.equal(`${label}: the answer changes no word`, await homeWords(t), old);
+			} finally {
+				release();
+				await t.page.unroute(homePath, wait);
+			}
+		}
+	},
+
+	async 'home server view: an account the dashboard no longer names leaves the kept Home'(t) {
+		if (!fixtureBuilderOn(t)) { await t.check('the fixture builder runs with --set rustHome=1', true); return; }
+		const gone = 'claude:max-c';
+		const drawn = await homeIn(t, { width: 1440, height: 900, mobile: false }, answeringAccounts(NOW));
+		await saysServed(t, 'every served number is drawn', drawn.body.view);
+		const before = await homeWords(t);
+		await t.check('the account is drawn', before.rows.some((row) => row.id === gone));
+		const refuse = (route) => route.fulfill({ status: 503, json: { error: 'Synthetic unreadable Home.' } });
+		const dashboard = withOtherNumbers(answeringAccounts(NOW));
+		dashboard.accounts = dashboard.accounts.filter((account) => account.id !== gone);
+		await t.app.stub('/api/accounts/dashboard', dashboard);
+		await t.page.route(homePath, refuse);
+		try {
+			await pressRefresh(t, 1440);
+			await headerEnds(t, 'Home is kept', '· old reading');
+			await t.until('the removed account leaves', (id) => !document.querySelector(`.home .hrow[data-row="${id}"]`), gone, { timeout: 15000, hard: true });
+			const kept = await homeWords(t);
+			await t.equal('only the removed account is gone and no other word changes', kept, { ...before, rows: before.rows.filter((row) => row.id !== gone) });
+		} finally {
+			await t.page.unroute(homePath, refuse);
+		}
+		await t.app.provokedRequests([/\/api\/views\/home/], 'the synthetic 503');
 		await t.noConsoleErrors('console: only the 503', { allow: [/status of 503/] });
 	},
 

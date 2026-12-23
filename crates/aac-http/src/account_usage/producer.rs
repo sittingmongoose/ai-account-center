@@ -342,12 +342,16 @@ impl Producer {
         for (selected, desktop) in [Desktop::Mac, Desktop::Windows].into_iter().enumerate() {
             let mut rows = codex.clone();
             rows.extend(claude.iter().filter_map(|pair| pair[selected].clone()));
-            for profile in &disk.claude_pending {
-                let pending = rows::pending_claude(profile, desktop);
-                if !rows.iter().any(|row| row["id"] == pending["id"]) {
-                    rows.push(pending);
-                }
+            let mut waiting: Vec<Value> = disk
+                .claude_waiting
+                .iter()
+                .map(|profile| rows::pending_claude(profile, desktop))
+                .filter(|waiting| !rows.iter().any(|row| row["id"] == waiting["id"]))
+                .collect();
+            if let Some(problem) = &disk.waiting_problem {
+                rows::tell_list_problem(&mut waiting, "claude", problem, desktop);
             }
+            rows.append(&mut waiting);
             rows.extend(additional.iter().cloned());
             if let Some(antigravity) = &antigravity {
                 rows.extend(antigravity.iter().cloned());
@@ -1403,9 +1407,10 @@ struct Disk {
     source_problem: Option<(&'static str, &'static str)>,
     additional_problem: Option<String>,
     list_problems: Vec<(&'static str, String)>,
+    waiting_problem: Option<String>,
     claude: Vec<Value>,
     claude_private: Vec<Value>,
-    claude_pending: Vec<Value>,
+    claude_waiting: Vec<Value>,
     codex: Vec<SavedCodex>,
     logins_mode: codex_instances::Mode,
 }
@@ -1421,15 +1426,10 @@ impl Disk {
             Listed::Unknown(problem) => (sources::legacy(None).0, false, Some(problem)),
         };
         let manifest = crate::profile_reads::listed_manifest(root);
-        let pending = claude::pending(root);
+        let waiting = claude::pending(root);
         let codex = codex_list(root);
         let list_problems = [
-            (
-                "claude",
-                manifest
-                    .problem("Claude")
-                    .or_else(|| pending.problem("Claude")),
-            ),
+            ("claude", manifest.problem("Claude")),
             ("codex", codex.problem("Codex")),
         ]
         .into_iter()
@@ -1450,12 +1450,13 @@ impl Disk {
             source_problem,
             additional_problem,
             list_problems,
+            waiting_problem: waiting.problem("waiting Claude"),
             claude: manifest
                 .as_ref()
                 .map(|manifest| rows(&manifest.composed))
                 .unwrap_or_default(),
             claude_private: rows(&private),
-            claude_pending: pending.known().unwrap_or_default(),
+            claude_waiting: waiting.known().unwrap_or_default(),
             codex: codex.known().unwrap_or_default(),
             logins_mode: codex_instances::mode(Some(aac_files::login_rollback::read_switch(root))),
         }

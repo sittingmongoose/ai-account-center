@@ -6,17 +6,18 @@
 //! draws its own view (the progress line lives only in the browser).
 
 #![cfg_attr(not(feature = "server"), allow(dead_code))]
-pub mod aged;
 pub(crate) mod antigravity;
 pub mod details;
 #[cfg(feature = "server")]
 pub mod details_view;
 #[cfg(feature = "server")]
 pub mod fed;
+pub mod kept;
 pub mod memo;
 #[cfg(feature = "server")]
 mod server;
 mod signins;
+mod view;
 pub use aac_api::details::{API_CREDITS_KEY, API_CREDITS_LABEL};
 pub mod windows;
 
@@ -41,6 +42,7 @@ fn registry() -> impl Iterator<
 > {
     aac_providers::dashboard_providers().filter_map(|p| p.page.as_ref().map(|page| (p, page)))
 }
+const STALE_MS: i64 = 30 * 60_000;
 
 /// What every part of the build shares: the formatters and the computer registry.
 pub struct Ctx {
@@ -99,7 +101,12 @@ impl Ctx {
 
     /// view-model.mjs `relative` of a known time.
     pub fn relative_ms(&self, t: i64) -> String {
-        aged::ago(t, self.fmt.now)
+        let delta = self.fmt.now - t;
+        if delta < 10_000 {
+            "just now".into()
+        } else {
+            format!("{} ago", duration(delta))
+        }
     }
     /// `relative(value, now)` of a text field (`''` when it does not parse).
     pub fn relative(&self, v: Option<&str>) -> R<String> {
@@ -110,7 +117,12 @@ impl Ctx {
     }
     /// view-model.mjs `resetIn` of a known time.
     pub fn reset_in(&self, t: i64) -> String {
-        aged::reset_in(t, self.fmt.now)
+        let delta = t - self.fmt.now;
+        if delta <= 0 {
+            "reset due".into()
+        } else {
+            format!("resets in {}", duration(delta))
+        }
     }
     /// view-model.mjs `platformLabel`.
     pub fn platform_label(&self, id: Option<&str>) -> R<String> {
@@ -1091,7 +1103,7 @@ fn provider_cards(cx: &Ctx, accounts: &[Acc], hidden: &[&str]) -> R<Vec<CardView
                 .all(|w| strict_eq(w.get("expiresAt"), packs[0].get("expiresAt")));
         let sampled = sampled_at(account)?;
         let sampled_ms = sampled.map(parse_date).transpose()?.flatten();
-        let stale = sampled_ms.is_some_and(|t| aged::stale(t, cx.fmt.now));
+        let stale = sampled_ms.is_some_and(|t| cx.fmt.now - t > STALE_MS);
         let status = windows::status_word(account)?;
         let plan = kept_account(cx, account, memo::AccountPart::Plan, || {
             plan_label(
@@ -1298,11 +1310,17 @@ pub fn chrome_view_of(
             ..base
         };
     };
+    let delta = now - updated;
+    let strong = if delta < 10_000 {
+        "just now".to_string()
+    } else {
+        format!("{} ago", duration(delta))
+    };
     let cached = accounts.is_some_and(|accounts| any_row_cached(rows, data, accounts));
     let more = if cached { "cached readings" } else { "live" };
     ChromeView {
         status_lead: "Updated".into(),
-        status_strong: aged::ago(updated, now),
+        status_strong: strong,
         status_more: more.into(),
         status_tip: String::new(),
         ..base
