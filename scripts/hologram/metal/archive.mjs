@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { validateLayout } from './fields.mjs';
 
 const keyPattern = /^p[0-9a-f]{16}$/;
@@ -12,6 +13,10 @@ function uniqueRows(rows, member, label) {
   if (!Array.isArray(rows) || !rows.every(plain) ||
       new Set(rows.map(row => row[member])).size !== rows.length ||
       new Set(rows.map(row => row.name)).size !== rows.length) throw Error('Invalid ' + label);
+}
+
+export function archiveSeal({ digest, layouts, styles, metal }) {
+  return createHash('sha256').update(JSON.stringify([digest, layouts, styles, metal])).digest('hex');
 }
 
 export function archiveStages(metal) {
@@ -115,5 +120,6 @@ export function validateArchive(data, programs = null) {
     styled.add(key);
   }
   if (styled.size !== keys.size) throw Error('Archived programs lack styles: ' + [...keys].filter(key => !styled.has(key)).join(' '));
+  if (data.seal !== archiveSeal(data)) throw Error('The Metal archive is not what the bake wrote. Run node scripts/hologram/metal/bake.mjs');
   return stages;
 }

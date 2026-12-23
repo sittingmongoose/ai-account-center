@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { catalog, configurations, programDigest } from './catalog.mjs';
 import { compileProgram } from './compile.mjs';
-import { validateArchive } from './archive.mjs';
+import { archiveSeal, validateArchive } from './archive.mjs';
 
 const archive = new URL('../../../ios-app/Renderer/Landscapes.gz', import.meta.url);
 const programs = catalog();
@@ -23,6 +23,7 @@ if (process.argv.includes('--check')) {
   }
   const styles = configurations(layouts);
   const baked = {digest, layouts, styles, metal};
+  baked.seal = archiveSeal(baked);
   validateArchive(baked, programs);
   const data = gzipSync(JSON.stringify(baked), {level:9});
   writeFileSync(archive, data);
