@@ -99,6 +99,7 @@ impl Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aac_test_support::Heartbeat;
     use std::{sync::atomic::AtomicUsize, time::Duration};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -320,7 +321,9 @@ mod tests {
         }
         tokio::time::pause();
         let started = tokio::time::Instant::now();
+        let heartbeat = Heartbeat::start();
         assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
+        heartbeat.assert_never_blocked("the wait of a status read");
         let elapsed = started.elapsed();
         tokio::time::resume();
         assert!(

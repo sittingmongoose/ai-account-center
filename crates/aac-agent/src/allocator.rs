@@ -45,7 +45,8 @@ pub fn tune_mimalloc() {
     }
 }
 
-/// Scope that disables transparent huge pages on the scan worker thread and restores it on drop.
+/// Keeps transparent huge pages off for the whole process, and for every program it starts
+/// meanwhile, until it is dropped.
 #[cfg(target_os = "linux")]
 pub struct ScanThpGuard {
     changed: bool,
@@ -63,7 +64,8 @@ impl Drop for ScanThpGuard {
     }
 }
 
-/// Disable transparent huge pages for the current scan request only.
+/// Turn transparent huge pages off for the whole process while the returned guard lives. An agent
+/// process answers one request, so holding it for the scan reaches no other work.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 pub fn disable_thp_for_scan() -> ScanThpGuard {

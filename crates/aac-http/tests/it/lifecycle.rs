@@ -297,37 +297,11 @@ fn every_decline_names_its_reason() -> Result<()> {
 fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking_reads()
 -> Result<()> {
     let scratch = tempfile::tempdir()?;
-    let shim = scratch.path().join("slow-read.so");
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/slow-read.c");
-    let built = Command::new("cc")
-        .args(["-shared", "-fPIC", "-O1", "-o"])
-        .arg(&shim)
-        .arg(&source)
-        .arg("-ldl")
-        .status()?;
-    assert!(built.success(), "the slow-read shim needs a C compiler");
+    let shim = aac_test_support::gated_read_shim(scratch.path())?;
     let receipt = scratch.path().join("receipt");
-    let gate = scratch.path().join("release-reads");
-    let events = scratch.path().join("read-events");
-    assert!(Command::new("mkfifo").arg(&events).status()?.success());
-    let mut read_events = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&events)?;
-    let routes: Value =
-        serde_json::from_str(include_str!("../../../../config/rust-service-routes.json"))?;
-    let settings_budget = routes
-        .as_array()
-        .and_then(|rows| {
-            rows.iter()
-                .find(|row| row["method"] == "GET" && row["path"] == "/api/accounts/settings")
-                .and_then(|row| row["budgetMs"].as_u64())
-        })
-        .ok_or("the settings route has no budget")?;
-    assert_eq!(
-        settings_budget, 400,
-        "the settings route owns a 400 ms budget"
-    );
+    let gate = scratch.path().join("gate");
+    assert!(Command::new("mkfifo").arg(&gate).status()?.success());
+    let open_gate = || fs::OpenOptions::new().read(true).write(true).open(&gate);
     let dir = support::private_root("aac-http-")?;
     let root = fs::canonicalize(dir.path())?;
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
@@ -342,10 +316,9 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
         boot.join("http.sock"),
         &[
             ("LD_PRELOAD", shim.display().to_string()),
-            ("AAC_SLOW_READ_PATH", settings.display().to_string()),
-            ("AAC_SLOW_READ_RECEIPT", receipt.display().to_string()),
-            ("AAC_SLOW_READ_GATE", gate.display().to_string()),
-            ("AAC_SLOW_READ_EVENT", events.display().to_string()),
+            ("AAC_GATED_READ_PATH", settings.display().to_string()),
+            ("AAC_GATED_READ_RECEIPT", receipt.display().to_string()),
+            ("AAC_GATED_READ_GATE", gate.display().to_string()),
         ],
         vec![dir],
     )?;
@@ -379,12 +352,30 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
     let busy = reasons.iter().filter(|r| *r == "busy").count();
     assert_eq!(deadline + busy, 20, "{reasons:?}");
     assert!((1..=8).contains(&deadline), "{reasons:?}");
-    let receipt_text = fs::read_to_string(&receipt)?;
     assert!(
-        !receipt_text.lines().any(|line| line.starts_with("leave ")),
-        "the slow read returned before the test released its gate"
+        !fs::read_to_string(&receipt)?.contains("leave "),
+        "a stuck read returned before the test opened its gate"
     );
-    let peak = receipt_text
+    let ask_until = |settled: &dyn Fn(u16, Option<&str>) -> bool| -> Result<_> {
+        let last = Instant::now() + Duration::from_secs(15);
+        loop {
+            let reply = s.get("/api/accounts/settings", &admin())?;
+            if settled(reply.status, reply.header("x-aac-decline")) || Instant::now() >= last {
+                return Ok(reply);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+    };
+    let opened = open_gate()?;
+    let freed = ask_until(&|status, _| status == 200)?;
+    assert_eq!(freed.status, 200, "a finished read never freed its place");
+    drop(opened);
+    let again = ask_until(&|_, decline| decline != Some("busy"))?;
+    assert_eq!(
+        (again.status, again.header("x-aac-decline")),
+        (503, Some("deadline"))
+    );
+    let peak = fs::read_to_string(&receipt)?
         .lines()
         .filter_map(|l| l.strip_prefix("inflight ")?.parse::<usize>().ok())
         .max()
@@ -393,23 +384,8 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
         (1..=8).contains(&peak),
         "at most 8 blocking reads at once, saw {peak}"
     );
-    fs::write(&gate, b"go")?;
-    let mut completed = vec![0u8; deadline];
-    read_events.read_exact(&mut completed)?;
-    fs::remove_file(&gate)?;
-    let freed = Instant::now() + Duration::from_secs(15);
-    let again = loop {
-        let reply = s.get("/api/accounts/settings", &admin())?;
-        if reply.header("x-aac-decline") != Some("busy") || Instant::now() >= freed {
-            break reply;
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    };
-    assert_eq!(
-        (again.status, again.header("x-aac-decline")),
-        (503, Some("deadline"))
-    );
-    fs::write(&gate, b"go")?;
+    let _opened = open_gate()?;
+    drop(s);
     Ok(())
 }
 

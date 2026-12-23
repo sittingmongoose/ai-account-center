@@ -600,6 +600,7 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aac_test_support::Heartbeat;
     use tempfile::tempdir;
 
     fn utc_ms(iso: &str) -> i64 {
@@ -656,7 +657,9 @@ mod tests {
         let cold = Loader::new(cold_dir.path().to_path_buf());
         tokio::time::pause();
         let started = tokio::time::Instant::now();
+        let heartbeat = Heartbeat::start();
         let empty = cold.load_bounded(now_ms, Duration::ZERO).await;
+        heartbeat.assert_never_blocked("a zero wait with no cache");
         let waited = started.elapsed();
         tokio::time::resume();
         assert!(
@@ -676,7 +679,9 @@ mod tests {
         }
         tokio::time::pause();
         let started = tokio::time::Instant::now();
+        let heartbeat = Heartbeat::start();
         let cached = warm.load_bounded(now_ms, Duration::ZERO).await;
+        heartbeat.assert_never_blocked("a zero wait with a read in flight");
         let waited = started.elapsed();
         tokio::time::resume();
         assert!(

@@ -418,7 +418,7 @@ route-contract replays (`m6-tray-parity.ts`, `m6-public-contract.ts`). The TypeS
 (`rust-lifecycle.mjs`, the `*-parity.ts` suites) went with `src/`; their Rust-side replacements cover
 the fed paths, the named declines, `facts-needed`, a restarted service holding no feed, an over-long
 socket root, and the deadline under a stuck read with the bound on blocking reads, in
-`crates/aac-http/tests/it/lifecycle.rs` (with an `LD_PRELOAD` slow-read shim on Linux, which needs `cc`).
+`crates/aac-http/tests/it/lifecycle.rs` (with an `LD_PRELOAD` gated-read shim on Linux, which needs `cc`).
 Keep-alive (20 requests, one connection), an in-place upgrade never attached and the startup sweep
 have no automated replacement yet.
 

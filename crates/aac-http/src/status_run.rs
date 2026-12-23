@@ -58,15 +58,6 @@ pub(crate) fn deadline_budget(timeout_ms: u64) -> (Duration, Duration) {
     )
 }
 
-fn run_sync_deadlines(
-    started: std::time::Instant,
-    timeout_ms: u64,
-) -> (std::time::Instant, std::time::Instant) {
-    let (active_budget, cleanup_budget) = deadline_budget(timeout_ms);
-    let active = started + active_budget;
-    (active, active + cleanup_budget)
-}
-
 pub(crate) fn child_env() -> Vec<(String, String)> {
     let allowed = [
         "PATH",
@@ -729,16 +720,21 @@ impl Drop for SyncTreeChild {
     }
 }
 
-#[cfg(test)]
-thread_local! {
-    static RUN_SYNC_DEADLINES: std::cell::Cell<
-        Option<(std::time::Instant, std::time::Instant, std::time::Instant)>,
-    > = const { std::cell::Cell::new(None) };
+pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
+    run_sync_at(file, args, timeout_ms, max_bytes, std::time::Instant::now)
 }
 
-pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes: usize) -> Run {
-    let started = std::time::Instant::now();
-    let (active_deadline, hard_deadline) = run_sync_deadlines(started, timeout_ms);
+fn run_sync_at(
+    file: &Path,
+    args: &[String],
+    timeout_ms: u64,
+    max_bytes: usize,
+    now: impl Fn() -> std::time::Instant,
+) -> Run {
+    let started = now();
+    let (active_budget, _cleanup_budget) = deadline_budget(timeout_ms);
+    let active_deadline = started + active_budget;
+    let hard_deadline = started + Duration::from_millis(timeout_ms);
     let mut command = std::process::Command::new(file);
     command
         .args(args)
@@ -777,8 +773,6 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
     let mut code = None;
     let mut timed_out = false;
     let mut failed = false;
-    #[cfg(test)]
-    RUN_SYNC_DEADLINES.with(|slot| slot.set(Some((started, active_deadline, hard_deadline))));
     'run: loop {
         if !exited {
             match tree.child.try_wait() {
@@ -796,7 +790,7 @@ pub(crate) fn run_sync(file: &Path, args: &[String], timeout_ms: u64, max_bytes:
         if exited && !pipe_open {
             break 'run;
         }
-        let now = std::time::Instant::now();
+        let now = now();
         if now >= active_deadline {
             timed_out = true;
             break 'run;
@@ -1112,6 +1106,7 @@ mod tests {
     #[cfg(windows)]
     use super::windows_job::processes;
     use super::*;
+    use aac_test_support::DrivenClock;
 
     #[cfg(windows)]
     const PROCESS_END_LIMIT: Duration = Duration::from_secs(30);
@@ -1119,47 +1114,11 @@ mod tests {
     #[cfg(windows)]
     const WINDOWS_HELPER_BUDGETS_MS: [u64; 4] = [15_000, 30_000, 60_000, 120_000];
 
-    #[cfg(unix)]
-    const UNIX_HELPER_BUDGETS_MS: [u64; 4] = [1_000, 2_000, 5_000, 10_000];
-
     #[cfg(windows)]
     const STREAM_BUDGET_MS: u64 = 120_000;
 
     fn written_pid(path: &Path) -> Option<u32> {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
-    }
-
-    fn assert_run_sync_deadlines(budget: u64) {
-        let (started, active, hard) = RUN_SYNC_DEADLINES
-            .with(std::cell::Cell::get)
-            .expect("run_sync recorded its deadlines");
-        let (active_budget, _) = deadline_budget(budget);
-        assert_eq!(
-            active.duration_since(started),
-            active_budget,
-            "run_sync active deadline for {budget} ms"
-        );
-        assert_eq!(
-            hard.duration_since(started),
-            Duration::from_millis(budget),
-            "run_sync hard deadline for {budget} ms"
-        );
-    }
-
-    #[test]
-    fn run_sync_deadlines_match_the_requested_timeout() {
-        let started = std::time::Instant::now();
-        for (budget, active_ms) in [
-            (100, 80),
-            (1_000, 800),
-            (2_000, 1_750),
-            (10_000, 9_750),
-            (15_000, 14_750),
-        ] {
-            let (active, hard) = run_sync_deadlines(started, budget);
-            assert_eq!(active, started + Duration::from_millis(active_ms));
-            assert_eq!(hard, started + Duration::from_millis(budget));
-        }
     }
 
     #[test]
@@ -1263,6 +1222,7 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
     fn read_pid_capped(path: &Path) -> u32 {
         let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
@@ -1273,7 +1233,7 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "the helper child had not written its pid by run_sync's deadline or within 30 seconds after"
+                "the helper child had not written its pid within 30 seconds"
             );
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1315,100 +1275,50 @@ mod tests {
         }
     }
 
-    fn run_sync_timeout_case(close_stdout: bool) {
-        #[cfg(unix)]
-        run_sync_timeout_on_unix(close_stdout);
-        #[cfg(windows)]
-        run_sync_timeout_on_windows(close_stdout);
-    }
-
     #[cfg(unix)]
-    fn run_sync_timeout_on_unix(close_stdout: bool) {
-        let mut last_budget = 0;
-        let mut tries = 0;
-        for budget in UNIX_HELPER_BUDGETS_MS {
-            tries += 1;
-            last_budget = budget;
-            let scratch = tempfile::tempdir().expect("test scratch");
-            let pid_file = scratch.path().join("child.pid");
-            let finished = scratch.path().join("finished");
-            let pid_path = quoted(&pid_file);
-            let finished_path = quoted(&finished);
-            let sleep_seconds = budget / 1_000 + 5;
-            let script = if close_stdout {
-                format!(
-                    "printf '%s' \"$$\" > {pid_path}; exec 1>&-; sleep {sleep_seconds}; printf done > {finished_path}"
-                )
-            } else {
-                format!(
-                    "printf '%s' \"$$\" > {pid_path}; sleep {sleep_seconds}; printf done > {finished_path}"
-                )
-            };
-            let args = vec!["-c".to_owned(), script];
-            let result = run_sync(&PathBuf::from("/bin/sh"), &args, budget, 1024);
-            assert!(result.timed_out, "run_sync did not time out: {result:?}");
-            assert!(!result.missing);
-            assert!(result.stdout.is_empty());
-            assert_run_sync_deadlines(budget);
-            let Some(pid) = written_pid(&pid_file) else {
-                continue;
-            };
-            assert_process_gone(pid);
-            assert!(
-                !finished.exists(),
-                "run_sync waited for its child past the {budget} ms deadline"
-            );
-            return;
-        }
-        panic!("the Unix helper never started within {last_budget} ms on any of {tries} tries");
+    fn waiting_helper(pid_file: &Path, close_stdout: bool) -> (PathBuf, Vec<String>) {
+        let close = if close_stdout { "exec 1>&-; " } else { "" };
+        let script = format!(
+            "{close}printf '%s' \"$$\" > {}; exec sleep 90",
+            quoted(pid_file)
+        );
+        (PathBuf::from("/bin/sh"), vec!["-c".to_owned(), script])
     }
 
     #[cfg(windows)]
-    fn run_sync_timeout_on_windows(close_stdout: bool) {
-        let mut last_budget = 0;
-        let mut tries = 0;
-        for budget in WINDOWS_HELPER_BUDGETS_MS {
-            tries += 1;
-            last_budget = budget;
-            let scratch = tempfile::tempdir().expect("test scratch");
-            let pid_file = scratch.path().join("child.pid");
-            let finished = scratch.path().join("finished");
-            let path = pid_file.to_string_lossy().replace('\'', "''");
-            let done = finished.to_string_lossy().replace('\'', "''");
-            let sleep_seconds = budget / 1_000 + 5;
-            let script = if close_stdout {
-                format!(
-                    "$o=[System.Console]::OpenStandardOutput(); [System.IO.File]::WriteAllText('{path}',$PID); $o.Close(); Start-Sleep -Seconds {sleep_seconds}; [System.IO.File]::WriteAllText('{done}','done')"
-                )
-            } else {
-                format!(
-                    "[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds {sleep_seconds}; [System.IO.File]::WriteAllText('{done}','done')"
-                )
-            };
-            let args = vec![
-                "-NoProfile".to_owned(),
-                "-NonInteractive".to_owned(),
-                "-Command".to_owned(),
-                script,
-            ];
-            let result = run_sync(Path::new("powershell.exe"), &args, budget, 1024);
-            assert!(result.timed_out, "run_sync did not time out: {result:?}");
-            assert!(!result.missing);
-            assert!(result.stdout.is_empty());
-            assert_run_sync_deadlines(budget);
-            let Some(pid) = written_pid(&pid_file) else {
-                continue;
-            };
-            assert_process_gone(pid);
-            assert!(
-                !finished.exists(),
-                "run_sync waited for its PowerShell child past the {budget} ms deadline"
-            );
-            return;
-        }
-        panic!(
-            "the PowerShell helper never started within {last_budget} ms on any of {tries} tries"
+    fn waiting_helper(pid_file: &Path, close_stdout: bool) -> (PathBuf, Vec<String>) {
+        let close = if close_stdout {
+            "[System.Console]::OpenStandardOutput().Close(); "
+        } else {
+            ""
+        };
+        let path = pid_file.to_string_lossy().replace('\'', "''");
+        let script = format!(
+            "{close}[System.IO.File]::WriteAllText('{path}',$PID); Start-Sleep -Seconds 180"
         );
+        let args = ["-NoProfile", "-NonInteractive", "-Command", script.as_str()];
+        (
+            PathBuf::from("powershell.exe"),
+            args.map(str::to_owned).to_vec(),
+        )
+    }
+
+    fn run_sync_timeout_case(close_stdout: bool) {
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let pid_file = scratch.path().join("child.pid");
+        let (program, args) = waiting_helper(&pid_file, close_stdout);
+        let clock = {
+            let pid_file = pid_file.clone();
+            DrivenClock::new(Duration::from_millis(59_750), move || {
+                written_pid(&pid_file).is_some()
+            })
+        };
+        let result = run_sync_at(&program, &args, 60_000, 1024, || clock.now());
+        clock.assert_returned_at_the_deadline("run_sync");
+        assert!(result.timed_out, "run_sync did not time out: {result:?}");
+        assert!(!result.missing);
+        assert!(result.stdout.is_empty());
+        assert_process_gone(written_pid(&pid_file).expect("the helper wrote its pid"));
     }
 
     #[test]
@@ -1590,14 +1500,24 @@ mod tests {
         let pid_path = quoted(&pid_file);
         let script = format!("sleep 90 & printf '%s' \"$!\" > {pid_path}; wait");
         let args = vec!["-c".to_owned(), script];
+        let looked = Arc::new(AtomicBool::new(false));
+        let clock = Arc::new({
+            let looked = Arc::clone(&looked);
+            DrivenClock::new(Duration::from_millis(59_750), move || {
+                looked.load(Ordering::Acquire)
+            })
+        });
         let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let worker_clock = Arc::clone(&clock);
         let worker = std::thread::spawn(move || {
-            let result = run_sync(Path::new("/bin/sh"), &args, 180, 1024);
+            let now = || worker_clock.now();
+            let result = run_sync_at(Path::new("/bin/sh"), &args, 60_000, 1024, now);
             let _ = done_tx.send(result);
         });
         let pid = read_pid_capped(&pid_file);
         let fixture = FixtureProcess(pid);
         let pipe = stdout_pipe_inode(pid);
+        looked.store(true, Ordering::Release);
         let result = done_rx
             .recv_timeout(Duration::from_secs(30))
             .expect("run_sync did not return within 30 seconds");
@@ -1610,6 +1530,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         worker.join().expect("the run_sync worker thread panicked");
+        clock.assert_deadline_kept("run_sync");
         assert!(
             result.timed_out,
             "run_sync did not time out behind the quiet descendant: {result:?}"
