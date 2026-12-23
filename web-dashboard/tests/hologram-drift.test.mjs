@@ -13,7 +13,7 @@ import { leafLanes, windblownLeaves } from '../hologram/worlds/canyon-leaves.js'
 import { firstSwell, followingSwell, impactAge, wavePeriod } from '../hologram/worlds/coast-clock.js';
 import { drift } from '../hologram/worlds/drift.js';
 import { gulls } from '../hologram/worlds/port-gulls.js';
-import { channel, deckhouse, tugArc, tugTops } from '../hologram/worlds/tug-clock.js';
+import { channel, deckhouse, half, tugArc, tugTops } from '../hologram/worlds/tug-clock.js';
 import { embers } from '../hologram/worlds/volcano-embers.js';
 
 const read = (shader,names,globals) => program(names.map(name=>functionSource(shader,name)),globals);
@@ -163,6 +163,20 @@ test('Gulls trail the tug on its real course above the water',() => {
     channel(point,tugArc(t));
     if (y<13) assert.ok(Math.hypot(x-point.x,z-point.y)<20);
   }
+});
+
+test('A gull keeps its place in the wake while the tug begins another lap',() => {
+  const root = new THREE.Group(), point = new THREE.Vector2(), longest = 2**14, lap = 2*half;
+  gulls({root,phase:{time:{value:0}},prepareView(){}});
+  const sky = read(root.children[0].material.vertexShader,['wakeAt']);
+  let furthest = 0;
+  for (let laps=1; laps*lap<tugArc(longest); laps++) for (let step=-4; step<=4; step++) {
+    const begun = Math.fround(laps*lap), arc = Math.fround(begun+step*2**(Math.floor(Math.log2(begun))-23));
+    const [x,y] = sky.call('wakeAt',[arc,0]);
+    channel(point,arc);
+    furthest = Math.max(furthest,Math.hypot(x-point.x,y-point.y));
+  }
+  assert.ok(furthest<.01,`a gull is ${furthest.toFixed(2)} away from its place`);
 });
 
 test('The outline that the gulls keep clear of holds the whole tug',t => {

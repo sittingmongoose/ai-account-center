@@ -62,8 +62,8 @@ function gull(count) {
 
 const flight = `
   vec2 wakeAt(float arc,float beside){
-    float travel=mod(arc,${shaderFloat(2*half)}),side=travel<${shaderFloat(half)} ? 1. : -1.;
-    float along=mod(travel,${shaderFloat(half)}),turn=max(0.,along-${shaderFloat(straight)})/${shaderFloat(radius)},reach=${shaderFloat(radius)}+beside;
+    float travel=mod(arc,${shaderFloat(2*half)}),home=step(${shaderFloat(half)},travel),side=1.-2.*home,along=travel-home*${shaderFloat(half)};
+    float turn=max(0.,along-${shaderFloat(straight)})/${shaderFloat(radius)},reach=${shaderFloat(radius)}+beside;
     return vec2(${shaderFloat(channelCentre[0])}+side*(min(along,${shaderFloat(straight)})-${shaderFloat(straight/2)}+reach*sin(turn)),
       ${shaderFloat(channelCentre[1])}-side*reach*cos(turn));
   }
