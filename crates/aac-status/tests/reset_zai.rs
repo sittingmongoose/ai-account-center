@@ -576,6 +576,32 @@ fn panel_readings_alone_never_make_a_seen_use() {
 }
 
 #[test]
+fn only_the_newest_seen_line_is_kept_without_a_canonical_account() {
+    use aac_status::reset::Store;
+    let root = private_root();
+    let mut store = Store::open(&root.path().join("claims.sqlite")).unwrap();
+    let first_before = reading(BEFORE, "pro", 85., OLD_RESET, 1., 1., Some(EXPIRY));
+    let first_after = reading(AFTER, "pro", 0., NEW_RESET, 0., 0., None);
+    let regranted_at = PRESS + 3_600_000;
+    let regranted = reading(regranted_at, "pro", 0., NEW_RESET, 1., 1., Some(EXPIRY));
+    let second_press = regranted_at + 10_000;
+    let second_reset = second_press + 7 * 86_400_000;
+    let second_after = reading(regranted_at + 60_000, "pro", 0., second_reset, 0., 0., None);
+    assert!(store.observe_zai_reading(ROUTE, &first_before).unwrap().is_none());
+    assert!(store.observe_zai_reading(ROUTE, &first_after).unwrap().is_some());
+    assert!(store.observe_zai_reading(ROUTE, &regranted).unwrap().is_none());
+    let second = store
+        .observe_zai_reading(ROUTE, &second_after)
+        .unwrap()
+        .expect("second use");
+    assert_eq!(second.used_at_ms, second_press);
+    let rows = store.zai_used_inventory(ROUTE).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1, "{rows}");
+    assert_eq!(rows[0]["lastUsedAtMs"], second_press);
+    assert_eq!(rows[0]["lastUsedSource"], "seen");
+}
+
+#[test]
 fn used_rows_without_a_use_time_are_not_collapsed() {
     use aac_status::reset::Store;
     let root = private_root();

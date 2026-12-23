@@ -725,7 +725,7 @@ impl Store {
         let mut stmt =
             sql(db.prepare("SELECT grant_json,created FROM attempts WHERE lock_key=? AND outcome='claimed'"))?;
         let rows = sql(stmt.query_map([canonical], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))))?;
-        let slack = crate::reset_zai::CLOCK_SLACK_MS;
+        let slack = 120_000_i64;
         for row in rows {
             let (grant_json, created) = sql(row)?;
             let Ok(grant) = serde_json::from_str::<Grant>(&grant_json) else {
@@ -858,6 +858,7 @@ impl Store {
                 let key = hash(&format!("used:{account}:{at}:{index}"));
                 rows.push(public_used(grant, &key, *at, "seen"));
             }
+            let rows = collapse_used_rows(rows, i64::MAX);
             sql(tx.commit())?;
             return Ok(json!(rows));
         };
