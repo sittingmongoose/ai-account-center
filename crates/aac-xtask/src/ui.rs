@@ -332,6 +332,15 @@ pub(crate) const FRAME_ROUTES: &[&str] = &[
     "/app/scoreboard",
 ];
 
+pub(crate) fn packaged_file(address: &str) -> Option<&str> {
+    let path = address.split_once('?').map_or(address, |(path, _)| path);
+    if FRAME_ROUTES.contains(&path) {
+        Some("app/index.html")
+    } else {
+        path.strip_prefix('/')
+    }
+}
+
 /// Canonical pages and sorted requestable assets for the service worker.
 pub fn precache_list(files: &[String], css: &[u8]) -> Vec<String> {
     let mut out: Vec<_> = FRAME_ROUTES

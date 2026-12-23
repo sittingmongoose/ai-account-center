@@ -480,6 +480,20 @@ fn hologram_bundles_are_lazy_content_addressed_and_verified_without_installed_pa
     assert_ne!(original.0["shellBuildId"], updated.0["shellBuildId"]);
     assert_eq!(original.1[0], updated.1[0]);
     assert_ne!(original.1[1], updated.1[1]);
+    let size = |name: &str| {
+        bundle::verify(&output).expect("verify")[name]
+            .as_u64()
+            .expect("size")
+    };
+    let (total, install) = (size("totalSize"), size("installSize"));
+    let text: String = (0..1024_u32)
+        .map(|n| build::sha(&n.to_le_bytes()))
+        .collect();
+    let scene = format!("export const render = () => '{text}';");
+    write(&source, "index.js", scene);
+    let updated = build();
+    assert!(size("totalSize") > total + 30_000);
+    assert!(size("installSize") < install + 1_000);
     write(&source, shard, [1]);
     assert!(ui::package_ui(root).is_err());
     bundle::verify(&output).expect("failed bundle keeps previous copy");

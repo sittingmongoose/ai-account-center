@@ -351,28 +351,34 @@ pub fn verify(dir: &Path) -> Result<Value> {
         )?;
     }
     let mut total = 0;
-    let mut base = 0;
+    let mut install = 0;
     for f in &originals {
         let bytes = gzip(&fs::read(dir.join(f))?)?;
-        if let Some(max) = lazy.get(f) {
+        let requests = expected
+            .iter()
+            .filter(|address| ui::packaged_file(address) == Some(f.as_str()))
+            .count();
+        let downloads = if let Some(max) = lazy.get(f) {
             require(
                 bytes <= *max,
                 &format!("Bundle entry too large: {f} {bytes} bytes gzipped (max: {max} bytes)."),
             )?;
+            requests
         } else {
-            base += bytes;
-        }
+            requests.max(1)
+        };
+        install += bytes * downloads;
         total += bytes;
     }
     require(
-        base <= 4 * 1024 * 1024,
+        install <= 4 * 1024 * 1024,
         &format!(
-            "Bundle too large: {:.1}KB gzipped (max: 4096KB).",
-            base as f64 / 1024.0
+            "Bundle too large: an install downloads {:.1}KB gzipped (max: 4096KB).",
+            install as f64 / 1024.0
         ),
     )?;
     read_manifest_payload(dir, &m, &files)?;
-    Ok(serde_json::json!({"totalSize":total,"manifest":m}))
+    Ok(serde_json::json!({"totalSize":total,"installSize":install,"manifest":m}))
 }
 
 pub(crate) fn verify_precompressed(dir: &Path, m: &Value, files: &[String]) -> Result<()> {
