@@ -459,6 +459,7 @@ pub(super) mod tests {
         assert_eq!(kept[PROFILE].quota_key, named[PROFILE].quota_key);
     }
 
+    #[cfg(target_os = "linux")]
     pub(in crate::account_usage::producer) async fn row_with_other_computers_down(
         root: &Path,
         row: Value,

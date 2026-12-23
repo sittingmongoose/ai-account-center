@@ -298,6 +298,28 @@ export const tests = {
 		await t.until('Done closes the panel', () => !document.querySelector('.prov[data-provider="codex"] .flow'));
 	},
 
+	async 'accounts: Cancel shows what the dashboard answers about the sign-in tool'(t) {
+		const server = fakeServer({ cancelAnswer: { state: 'failed', error: { code: 'still_running' } } });
+		const flow = '.prov[data-provider="codex"] .flow';
+		await open(t, server);
+		const startAndCancel = async () => {
+			await t.page.click('[data-probe="add:codex"]');
+			await t.page.fill(`${flow} .field-input`, 'codex-3');
+			await t.page.click(`${flow} [data-probe="flow-submit:codex"]`);
+			await t.until('the code shows', () => document.querySelector('.prov[data-provider="codex"] .cb-text')?.textContent === 'ABCD-12345', null, { timeout: 15000, hard: true });
+			await t.page.click(`${flow} [data-probe="flow-cancel:codex"]`);
+		};
+		await startAndCancel();
+		await t.until('a tool that did not stop is named in the open panel', () => /did not finish[^]*The sign-in tool is still running or being stopped/.test(document.querySelector('.prov[data-provider="codex"] .flow')?.textContent || ''), null, { timeout: 5000 });
+		await t.equal('no message says it was cancelled', await t.page.$$eval('.toast', (els) => els.filter((el) => /Sign-in cancelled/.test(el.textContent)).length), 0);
+		await t.page.click(`${flow} [data-probe="flow-cancel:codex"]`);
+		await t.until('Close closes the panel', () => !document.querySelector('.prov[data-provider="codex"] .flow'), null, { timeout: 5000, hard: true });
+		server.s.cancelAnswer = { state: 'cancelled' };
+		await startAndCancel();
+		await t.until('a confirmed cancel closes the panel and says so', () => !document.querySelector('.prov[data-provider="codex"] .flow') && [...document.querySelectorAll('.toast')].some((el) => /Sign-in cancelled/.test(el.textContent)), null, { timeout: 5000 });
+		await t.equal('one cancel request each time', changes(server).filter((r) => /\/cancel$/.test(r.path)).length, 2);
+	},
+
 	async 'accounts: an API key is sent once and leaves the field at once'(t) {
 		const server = fakeServer();
 		await open(t, server);

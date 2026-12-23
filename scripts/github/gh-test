@@ -1,0 +1,268 @@
+#!/usr/bin/env python3
+import argparse
+import json
+import os
+import pathlib
+import re
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+
+REPO = "sittingmongoose/ai-account-center"
+POLL_SECONDS = int(os.environ.get("GH_TEST_POLL_SECONDS", 150))
+START_SECONDS = min(15, POLL_SECONDS)
+RUNNERS = {"linux": "ubuntu-latest", "windows": "windows-latest", "mac": "macos-latest"}
+LANE_MINUTES = float(os.environ.get("GH_TEST_MINUTES", 55))
+SETUP_MINUTES = 35
+LANE_RUNNER = pathlib.Path(__file__).resolve().parent / "lane-runner.py"
+PUSH_CI_SECTIONS = {"name", "on", "permissions", "concurrency", "jobs"}
+WORKFLOW = """name: {branch}
+
+on:
+  push:
+    branches: ['{branch}']
+
+permissions:
+  contents: read
+
+jobs:
+  lane:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [{runners}]
+    name: ${{{{ matrix.os }}}}
+    runs-on: ${{{{ matrix.os }}}}
+    timeout-minutes: {limit}
+    continue-on-error: true
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      RUST_BACKTRACE: '1'
+      AAC_BUILD_COMMIT: '{head}'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ${{{{ runner.os == 'Linux' && '~/.cargo/git/db' || '~/.cargo/registry/src' }}}}
+            target
+          key: ${{{{ runner.os }}}}-rust-tests-v2-${{{{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}}}-${{{{ github.run_id }}}}
+          restore-keys: |
+            ${{{{ runner.os }}}}-rust-tests-v2-${{{{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}}}-
+            ${{{{ runner.os }}}}-rust-tests-v2-
+      - name: Carry out the experiment and report its result
+        shell: bash
+        run: |
+          python=$(command -v python3 || command -v python)
+          "$python" .github/lane-runner.py {ticket} {minutes}
+"""
+KEEP_STEP = """      - name: Keep the folder {folder}
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: {name}-${{{{ matrix.os }}}}
+          path: {folder}
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 1
+"""
+
+
+def workflow_path(branch):
+    return f".github/workflows/{branch.replace('/', '-')}.yml"
+
+
+def refuse(reason):
+    print(reason, file=sys.stderr)
+    sys.exit(2)
+
+
+def git(*words, extra=None, stdin=None):
+    done = subprocess.run(["git", "-c", "safe.directory=*", *words], capture_output=True, text=True,
+                          input=stdin, env={**os.environ, **(extra or {})})
+    if done.returncode:
+        refuse(f"git {' '.join(words)} ended {done.returncode}: {done.stderr.strip()}")
+    return done.stdout.strip()
+
+
+def gh(*words):
+    done = subprocess.run(["gh", *words], capture_output=True, text=True)
+    return done.returncode, done.stdout, done.stderr
+
+
+def computers_of(job):
+    matrix = re.search(r"^      matrix:\n((?:        .*\n)+)", job, re.M)
+    if not matrix:
+        if re.search(r"^    strategy:", job, re.M):
+            refuse("push-ci.yml changed its shape: a job has a strategy without a readable matrix")
+        return 1
+    count = 1
+    for line in matrix.group(1).splitlines():
+        values = re.fullmatch(r"        [\w-]+: \[([^\[\]]+)\]", line)
+        if not values:
+            refuse(f"push-ci.yml changed its shape: cannot count the matrix line {line.strip()}")
+        count *= len(values.group(1).split(","))
+    return count
+
+
+def rehearsal(head, branch):
+    text = git("show", f"{head}:.github/workflows/push-ci.yml") + "\n"
+    sections = set(re.findall(r"^([\w-]+):", text, re.M))
+    if sections != PUSH_CI_SECTIONS:
+        refuse(f"push-ci.yml changed its shape: its sections are {', '.join(sorted(sections))}")
+    text = text[text.index("\njobs:\n") + 1:]
+    text, gates = re.subn(r"^  ci-gate:\n(?:(?:    .*)?\n)*", "", text, flags=re.M)
+    names = re.findall(r"^  ([\w-]+):$", text, re.M)
+    computers = sum(computers_of(job) for job in re.split(r"^  (?=[\w-]+:$)", text, flags=re.M)[1:])
+    text, marked = re.subn(r"^    runs-on: .*$", r"\g<0>\n    continue-on-error: true", text, flags=re.M)
+    text, pinned = re.subn(r"^( +)persist-credentials: false$", rf"\g<0>\n\1ref: {head}", text, flags=re.M)
+    if gates != 1 or not names or marked != len(names) or pinned < len(names):
+        refuse(f"push-ci.yml changed its shape: {gates} gates, {len(names)} other jobs, "
+                 f"{marked} runners, {pinned} checkouts")
+    return (f"name: {branch}\n\non:\n  push:\n    branches: ['{branch}']\n\n"
+            f"permissions:\n  contents: read\n\n{text}"), computers
+
+
+def push_lane(branch, head, files):
+    with tempfile.TemporaryDirectory() as folder:
+        index = {"GIT_INDEX_FILE": str(pathlib.Path(folder) / "index")}
+        git("read-tree", head, extra=index)
+        for path, text in files.items():
+            blob = git("hash-object", "-w", "--stdin", stdin=text)
+            git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", extra=index)
+        tree = git("write-tree", extra=index)
+    commit = git("commit-tree", tree, "-p", head, "-m", f"test lane {branch} for {head}")
+    git("push", "--force", "--no-verify", f"git@github.com:{REPO}.git", f"{commit}:refs/heads/{branch}")
+    return commit
+
+
+def find_run(branch, commit):
+    names = (branch, workflow_path(branch))
+    for _ in range(8):
+        time.sleep(START_SECONDS)
+        code, out, _ = gh("run", "list", "-R", REPO, "--branch", branch, "--limit", "5", "--json",
+                          "databaseId,headSha,workflowName")
+        if code == 0:
+            for run in json.loads(out):
+                if run["headSha"] == commit and run["workflowName"] in names:
+                    return str(run["databaseId"])
+    refuse("GitHub did not start the run within two minutes")
+
+
+def wait(run):
+    while True:
+        code, out, err = gh("run", "view", run, "-R", REPO, "--json", "status,conclusion,jobs")
+        if code == 0:
+            view = json.loads(out)
+            if view["status"] == "completed":
+                return view
+        else:
+            print(f"GitHub did not answer: {err.strip()[:200]}", flush=True)
+        time.sleep(POLL_SECONDS)
+
+
+def lane_result(log, ticket):
+    found = re.findall(rf"\blane-result-{ticket}: (\d+|-\d+|timeout)\s*$", log, re.M)
+    return found[-1] if found else None
+
+
+def bring_back(run, artifact, target):
+    code, _, err = gh("run", "download", run, "-R", REPO, "-n", artifact, "-D", str(target))
+    return None if code == 0 and target.is_dir() else err.strip() or "the folder was empty or missing"
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Run a bash script on GitHub's free computers against the committed HEAD of this checkout. "
+                    "Ends 0 only when the script passed on every computer, 1 when it did not, 2 when GitHub could "
+                    "not carry it out or the call was refused. The colour of the run on GitHub says only that it was carried out: "
+                    "quote the RESULT lines printed here. Logs are written next to --logs.")
+    parser.add_argument("name", help="your lane name, such as fu-pins")
+    parser.add_argument("script", nargs="?", help="bash script; runs in the checkout root")
+    parser.add_argument("--push-ci", action="store_true",
+                        help="instead of a script: every job of HEAD's push-ci.yml, unchanged, as a rehearsal. "
+                             "Every job must be PASSED on exactly the head that is to become main")
+    parser.add_argument("--on", default="linux", help="comma list of linux, windows, mac")
+    parser.add_argument("--logs", required=True, help="folder for the logs")
+    parser.add_argument("--keep", metavar="FOLDER",
+                        help="bring this folder of the checkout back into --logs, also when the script failed. "
+                             "Files lose their executable bit. Ends 2 when the script passed but the folder is missing")
+    args = parser.parse_args()
+    if not re.fullmatch(r"fu-[a-z0-9-]+", args.name):
+        refuse("the name must start with fu- and hold only small letters, digits and dashes")
+    if bool(args.script) == args.push_ci:
+        refuse("give either a script or --push-ci")
+    if args.keep and (args.push_ci or not re.fullmatch(r"(?!/)(?!.*\.\.)[\w./-]+", args.keep)):
+        refuse("--keep takes a folder inside the checkout, together with a script")
+    runners = [RUNNERS[word] for word in args.on.split(",")]
+    script = None if args.push_ci else pathlib.Path(args.script).read_text()
+    if git("status", "--porcelain", "--untracked-files=no"):
+        refuse("commit first: the run tests HEAD, and this checkout has uncommitted changes")
+    head = git("rev-parse", "HEAD")
+    ticket = secrets.token_hex(4)
+    branch = f"lane/{args.name}-{ticket}"
+    if args.push_ci:
+        workflow, expected = rehearsal(head, branch)
+        files = {workflow_path(branch): workflow}
+    else:
+        workflow, expected = WORKFLOW.format(branch=branch, runners=", ".join(runners), head=head, ticket=ticket,
+                                             minutes=LANE_MINUTES, limit=int(LANE_MINUTES) + SETUP_MINUTES), len(runners)
+        workflow += KEEP_STEP.format(folder=args.keep, name=f"kept-{ticket}") if args.keep else ""
+        files = {".github/lane.sh": script, ".github/lane-runner.py": LANE_RUNNER.read_text(),
+                 workflow_path(branch): workflow}
+    commit = push_lane(branch, head, files)
+    run = find_run(branch, commit)
+    print(f"head {head} run {run} https://github.com/{REPO}/actions/runs/{run}", flush=True)
+    view = wait(run)
+    logs = pathlib.Path(args.logs)
+    logs.mkdir(parents=True, exist_ok=True)
+    verdicts, missing = [], []
+    for job in view["jobs"]:
+        code, out, err = gh("run", "view", "-R", REPO, "--job", str(job["databaseId"]), "--log")
+        label = re.sub(r"[^\w.-]+", "-", job["name"])
+        target = logs / f"{args.name}-{run}-{label}.log"
+        target.write_text(out if code == 0 else err)
+        if args.push_ci:
+            result = {"success": "0", "failure": "1"}.get(job["conclusion"])
+        else:
+            result = lane_result(out, ticket) if code == 0 else None
+        verdict = "NOT CARRIED OUT" if result is None else "PASSED" if result == "0" else f"FAILED (exit {result})"
+        verdicts.append(verdict)
+        print(f"RESULT {job['name']}: {verdict}, log {target}")
+        for line in re.findall(r"test result: .*", out):
+            print("  " + line)
+        if args.keep:
+            target = logs / f"{args.name}-{run}-{label}-kept"
+            reason = bring_back(run, f"kept-{ticket}-{job['name']}", target)
+            print(f"KEPT {job['name']}: " + (f"nothing, {reason}" if reason else str(target)))
+            missing += [reason] if reason else []
+        if verdict != "PASSED":
+            failed = [line.split("\t")[-1] for line in out.splitlines()
+                      if re.search(r"FAILED|panicked at|error(\[|:)|##\[error\]", line)]
+            print("\n".join("  " + line[:300] for line in failed[:60]))
+    git("push", "--no-verify", f"git@github.com:{REPO}.git", f":refs/heads/{branch}")
+    if len(verdicts) < expected:
+        print(f"RESULT NOT CARRIED OUT: GitHub reported {len(verdicts)} of {expected} jobs")
+    if len(verdicts) < expected or "NOT CARRIED OUT" in verdicts:
+        sys.exit(2)
+    if "FAILED" in " ".join(verdicts):
+        sys.exit(1)
+    sys.exit(2 if missing else 0)
+
+
+main()

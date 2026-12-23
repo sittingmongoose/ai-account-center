@@ -64,6 +64,7 @@ type Job = {
   'runs-on': string;
   'timeout-minutes'?: number;
   env?: Record<string, string>;
+  strategy?: { matrix?: { shard?: string[] } };
   steps: Step[];
 };
 type Workflow = {
@@ -267,6 +268,8 @@ const source = fs.readFileSync(path.join(workflowDirectory, 'push-ci.yml'), 'utf
 const workflow = Bun.YAML.parse(source) as Workflow;
 const jobs = workflow.jobs;
 const sourceJobs = Object.entries(jobs).filter(([name]) => name !== 'ci-gate');
+const preLandJob = 'mac-signin-tests';
+const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
 function commandsOf(job: Job): string {
   return job.steps.map((step) => step.run ?? '').join('\n');
@@ -278,14 +281,15 @@ function step(jobName: string, stepName: string): Step {
   return found;
 }
 
-async function runGate(trusted: boolean, results: Record<string, string>) {
+async function runGate(trusted: boolean, results: Record<string, string>, eventName: string) {
   const gate = step('ci-gate', 'Verify every applicable job succeeded');
   const resultList = String(gate.env!.RESULTS).replace(
     /\$\{\{\s*needs\.([\w-]+)\.result\s*\}\}/g,
     (_, name: string) => results[name] ?? 'missing'
   );
+  const event = evalActionsTemplate(String(gate.env!.EVENT_NAME ?? ''), { 'github.event_name': eventName });
   return runChecked('bash', ['-c', gate.run!], {
-    env: { PATH: process.env.PATH ?? '', TRUSTED: String(trusted), RESULTS: resultList },
+    env: { PATH: process.env.PATH ?? '', TRUSTED: String(trusted), RESULTS: resultList, EVENT_NAME: String(event) },
     allowFailure: true,
     label: 'bash -c <ci-gate>',
   });
@@ -565,7 +569,9 @@ describe('push ci workflow policy', () => {
       /npm publish|semantic-release|gh release|docker\/build-push-action|action-gh-release/
     );
     for (const [name, job] of Object.entries(jobs)) {
-      expect(job['runs-on'], `${name} runner`).toMatch(/^(ubuntu|windows)-latest$/);
+      expect(job['runs-on'], `${name} runner`).toBe(
+        name === 'mac-signin-tests' ? 'macos-latest' : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
+      );
     }
   });
 
@@ -583,9 +589,11 @@ describe('push ci workflow policy', () => {
   });
 
   test('pull requests run source only for trusted authors, and checkouts keep no credentials', () => {
-    for (const [name, job] of sourceJobs) {
+    for (const [name, job] of everyEventJobs) {
       expect(job.if, `${name} must gate source execution`).toContain(trustedAuthorGate);
       expect(job.if, `${name} must still run on pushes`).toContain("github.event_name != 'pull_request'");
+    }
+    for (const [name, job] of sourceJobs) {
       for (const checkout of job.steps.filter((candidate) => candidate.uses?.startsWith('actions/checkout@'))) {
         expect(checkout.with?.['persist-credentials'], `${name} checkout`).toBe(false);
       }
@@ -599,15 +607,20 @@ describe('push ci workflow policy', () => {
     expect([...jobs['ci-gate'].needs!].sort()).toEqual(names);
 
     const allSuccess = Object.fromEntries(names.map((name) => [name, 'success']));
-    const pass = await runGate(true, allSuccess);
-    expect(pass.status, pass.detail).toBe(0);
-    for (const outcome of ['skipped', 'failure', 'cancelled']) {
-      const result = await runGate(true, { ...allSuccess, [names[0]]: outcome });
-      expect(result.status, `a trusted run with ${names[0]} ${outcome}: ${result.detail}`).toBe(1);
-      expect(result.stdout).toContain(names[0]);
+    for (const eventName of ['workflow_dispatch', 'push', 'pull_request']) {
+      const pass = await runGate(true, allSuccess, eventName);
+      expect(pass.status, pass.detail).toBe(0);
+      for (const name of names) {
+        for (const outcome of ['failure', 'cancelled', 'skipped']) {
+          const allowed = name === preLandJob && outcome === 'skipped' && eventName !== 'workflow_dispatch';
+          const result = await runGate(true, { ...allSuccess, [name]: outcome }, eventName);
+          expect(result.status, `${eventName} with ${name} ${outcome}: ${result.detail}`).toBe(allowed ? 0 : 1);
+          expect(result.stdout).toContain(`${name} did not ${allowed ? 'run' : 'succeed'}`);
+        }
+      }
     }
     const allSkipped = Object.fromEntries(names.map((name) => [name, 'skipped']));
-    const fork = await runGate(false, allSkipped);
+    const fork = await runGate(false, allSkipped, 'pull_request');
     expect(fork.status, `a reviewed-fork pull request: ${fork.detail}`).toBe(0);
   });
 
@@ -1186,6 +1199,7 @@ describe('push ci workflow coverage', () => {
     ['the slow bucket', 'bun run test:slow'],
     ['the workspace tests', 'cargo test --workspace --locked'],
     ['the history store checks', 'bun run store:check'],
+    ['the status readers checks', 'bun run status:check'],
     ['personal details', 'check personal'],
     ['the test inventory', 'check inventory'],
     ['the usage scanner crate', '--manifest-path native/aac-usage/Cargo.toml'],
@@ -1205,6 +1219,72 @@ describe('push ci workflow coverage', () => {
     expect(everything).toContain(command);
   });
 
+  test('both release-check crate checks use the isolated cache restored before them', () => {
+    const job = jobs['store-check'];
+    const steps = job.steps;
+    const names = steps.map((candidate) => candidate.name);
+    const cacheAt = names.indexOf('Restore release check cache');
+    expect(cacheAt).toBeGreaterThan(-1);
+    const cache = steps[cacheAt];
+    expect(String(cache.uses)).toStartWith('actions/cache/restore@');
+    expect(cache).not.toHaveProperty('if');
+    expect(cache).not.toHaveProperty('continue-on-error');
+    const settings = cache.with as Record<string, unknown>;
+    expect(Object.keys(settings).sort()).toEqual(['key', 'path', 'restore-keys']);
+    expect(
+      String(settings.path)
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+    ).toEqual([
+      '~/.cargo/registry/index',
+      '~/.cargo/registry/cache',
+      '~/.cargo/git/db',
+      'target/release-check',
+    ]);
+    const hashedInputs =
+      "hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/aac-store/rust-toolchain.toml', 'crates/aac-status/rust-toolchain.toml', 'scripts/release-check.toml')";
+    const key = String(settings.key).match(
+      /^\$\{\{\s*runner\.os\s*\}\}-release-check-v1-\$\{\{\s*hashFiles\(([^)]*)\)\s*\}\}-\$\{\{\s*github\.run_id\s*\}\}$/
+    );
+    expect(key).not.toBeNull();
+    const inputs = (key?.[1] ?? '').split(',').map((input) => input.trim().replace(/^'(.*)'$/, '$1'));
+    expect(inputs.sort()).toEqual(
+      [
+        'Cargo.lock',
+        'Cargo.toml',
+        'crates/aac-status/rust-toolchain.toml',
+        'crates/aac-store/rust-toolchain.toml',
+        'rust-toolchain.toml',
+        'scripts/release-check.toml',
+      ].sort()
+    );
+    expect(
+      String(settings['restore-keys'])
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+    ).toEqual([
+      '${{ runner.os }}-release-check-v1-${{ ' + hashedInputs + ' }}-',
+      '${{ runner.os }}-release-check-v1-',
+    ]);
+    const saveAt = names.indexOf('Save release check cache');
+    expect(saveAt).toBeGreaterThan(cacheAt);
+    expect(steps[saveAt].with?.path).toBe(settings.path);
+    for (const crate of ['store', 'status']) {
+      const checks = steps.flatMap((candidate, at) =>
+        typeof candidate.run === 'string' && candidate.run.includes(`${crate}:check`) ? [at] : []
+      );
+      expect(checks.length).toBeGreaterThan(0);
+      for (const check of checks) {
+        expect(check).toBeGreaterThan(cacheAt);
+        expect(check).toBeLessThan(saveAt);
+        expect(steps[check]).not.toHaveProperty('if');
+        expect(steps[check]).not.toHaveProperty('continue-on-error');
+      }
+    }
+  });
+
   test('the packaged-build targets run after the build', () => {
     const commands = commandsOf(jobs['rust-dist-tests']);
     expect(commands).toContain('cargo test');
@@ -1216,6 +1296,62 @@ describe('push ci workflow coverage', () => {
     expect(windows['runs-on']).toBe('windows-latest');
     expect(commandsOf(windows)).toContain('cargo test --locked --lib -p aac-http');
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
+  });
+
+  test('the Windows scanner and Store suites run on Windows runners and gate results', () => {
+    const gate = jobs['ci-gate'];
+    const results = String(step('ci-gate', 'Verify every applicable job succeeded').env?.RESULTS);
+    for (const name of ['windows-store-tests', 'windows-native-tests']) {
+      expect(jobs[name]?.['runs-on'], `${name} runner`).toBe('windows-latest');
+      expect(gate.needs, `${name} in ci-gate needs`).toContain(name);
+      expect(results, `${name} in ci-gate results`).toContain(`${name}=\${{ needs.${name}.result }}`);
+    }
+  });
+
+  test('the sign-in tests run on a Mac and gate the result', () => {
+    const mac = jobs['mac-signin-tests'];
+    expect(mac['runs-on']).toBe('macos-latest');
+    expect(jobs['ci-gate'].needs).toContain('mac-signin-tests');
+    expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual([
+      'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
+      'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
+      'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+    ]);
+  });
+
+  test('the Mac job runs in the land check and its rehearsal, never on main or a pull request', () => {
+    const runsOn = (eventName: string, ref: string, author = '') =>
+      truthy(
+        evalActionsExpr(String(jobs[preLandJob].if), {
+          'github.event_name': eventName,
+          'github.ref': ref,
+          'github.event.pull_request.author_association': author,
+        })
+      );
+    expect(runsOn('workflow_dispatch', 'refs/heads/ci/any-name'), 'the land check').toBe(true);
+    expect(runsOn('workflow_dispatch', 'refs/heads/main'), 'a dispatch on main').toBe(true);
+    expect(runsOn('push', 'refs/heads/lane/fu-any-name-0a1b2c3d'), 'the rehearsal').toBe(true);
+    expect(runsOn('push', 'refs/heads/main'), 'the push to main').toBe(false);
+    for (const author of ['OWNER', 'MEMBER', 'COLLABORATOR', 'CONTRIBUTOR', 'NONE']) {
+      expect(runsOn('pull_request', 'refs/pull/42/merge', author), `a pull request by ${author}`).toBe(false);
+    }
+  });
+
+  test('the Windows scanner and Store jobs pin their commands and shards', () => {
+    expect(commandsOf(jobs['windows-store-tests'])).toContain(
+      'cargo test --locked -p aac-store --no-fail-fast'
+    );
+    const native = jobs['windows-native-tests'];
+    expect(native.strategy?.matrix?.shard).toEqual(['scanners', 'agy-paging']);
+    const commands = commandsOf(native);
+    expect(commands).toContain('if [ "${{ matrix.shard }}" = "agy-paging" ]; then');
+    expect(commands).toContain(
+      'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast --test agy_paging'
+    );
+    expect(commands).toContain('tests+=(--test "$name")');
+    expect(commands).toContain(
+      'cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-fail-fast --lib "${tests[@]}"'
+    );
   });
 });
 
@@ -1705,7 +1841,7 @@ describe('required check names', () => {
   });
 
   test('the gate and docs names, docs condition, source conditions, and gate trust agree for every association and event', () => {
-    const sourceConditions = sourceJobs.map(
+    const sourceConditions = everyEventJobs.map(
       ([name, job]) => [`push-ci:${name}`, String(job.if)] as const
     );
     expect(sourceConditions.length).toBeGreaterThan(0);
@@ -1746,7 +1882,7 @@ describe('required check names', () => {
       ['docs-parity:docs-parity name', String(docsParityJob.name)],
       ['docs-parity:docs-parity if', String(docsParityJob.if)],
       ['push-ci:ci-gate TRUSTED', gateTrustedExpression],
-      ...sourceJobs.map(([name, job]) => [`push-ci:${name} if`, String(job.if)] as [string, string]),
+      ...everyEventJobs.map(([name, job]) => [`push-ci:${name} if`, String(job.if)] as [string, string]),
     ];
     const expected = [...trustedAssociations].sort();
     for (const [label, expression] of expressions) {
@@ -1885,7 +2021,7 @@ describe('land gate statuses', () => {
         );
       }
       expect(job.needs, `${gate.file}:${gate.jobKey} needs`).toEqual(
-        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests']
+        gate.needs ?? ['validate', 'build', 'test', 'rust-tests', 'rust-dist-tests', 'rust-memory', 'rust-native', 'store-check', 'windows-tests', 'windows-store-tests', 'windows-native-tests', 'mac-signin-tests']
       );
     }
     const docs = parsedWorkflow('docs-parity.yml');

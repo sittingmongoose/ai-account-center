@@ -334,6 +334,7 @@ fn capped_codex_upgrade_only_replaces_files_in_the_page(tight: bool) {
     let home = tempfile::tempdir().expect("home");
     let day = home.path().join(".codex/sessions/2026/12/01");
     fs::create_dir_all(&day).expect("rollout directory");
+    let mut newest_stamp = 0i128;
     for index in 0..20 {
         let id = format!("{index:08x}-7777-4777-8777-000000000077");
         let lines = [
@@ -344,7 +345,11 @@ fn capped_codex_upgrade_only_replaces_files_in_the_page(tight: bool) {
             }}}),
         ];
         let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
-        fs::write(day.join(format!("rollout-2026-12-01T10-00-00-{id}.jsonl")), body).expect("rollout");
+        let path = day.join(format!("rollout-2026-12-01T10-00-00-{id}.jsonl"));
+        fs::write(&path, body).expect("rollout");
+        let meta = fs::metadata(&path).expect("rollout meta");
+        let (_, stamp) = aac_usage::fsx::identity_and_change_stamp(&path, &meta).expect("rollout change stamp");
+        newest_stamp = newest_stamp.max(stamp);
     }
     let scan = |prior: &serde_json::Map<String, Value>, cap| {
         let frame = json!({
@@ -357,57 +362,64 @@ fn capped_codex_upgrade_only_replaces_files_in_the_page(tight: bool) {
         let page: Value = serde_json::from_slice(&bytes).expect("reply");
         (bytes.len(), page)
     };
-    std::thread::sleep(std::time::Duration::from_millis(75));
-    let (_, cold) = scan(&serde_json::Map::new(), 16 * 1024 * 1024);
-    assert_eq!(messages(&cold).len(), 20, "delivery before upgrade");
-    let mut legacy = cold["kinds"]["codex"]["fingerprints"]
-        .as_object()
-        .expect("cold prints")
-        .clone();
-    for print in legacy.values_mut() {
-        let parser = print["appendState"]["parser"].as_object_mut().expect("parser");
-        assert!(parser.remove("prefixHash").is_some());
-    }
-    let (full_len, full) = scan(&legacy, 16 * 1024 * 1024);
-    let full_kind = &full["kinds"]["codex"];
-    let upgraded = full_kind["fingerprints"].as_object().expect("full prints");
-    assert_eq!(upgraded.len(), 20);
-    assert_eq!(full_kind["replacedFiles"].as_array().expect("replacements").len(), 20);
-    assert!(messages(&full).is_empty());
-    let (key, print) = upgraded.iter().next().expect("first print");
-    let mut one_file = full.clone();
-    one_file["kinds"]["codex"]["fingerprints"] = json!({key: print});
-    one_file["kinds"]["codex"]["replacedFiles"] = json!([key]);
-    one_file["rows"].as_array_mut().expect("rows").truncate(1);
-    if let Some(rows) = one_file["srows"].as_array_mut() {
-        rows.truncate(1);
-    }
-    if let Some(sessions) = one_file["sessions"].as_object_mut() {
-        let first = sessions.keys().next().cloned();
-        sessions.retain(|key, _| Some(key) == first.as_ref());
-    }
-    let tight_cap = serde_json::to_vec(&one_file).expect("one file").len() + 80;
-    let cap = if tight { tight_cap } else { full_len / 2 };
-    {
-        let (_, page) = scan(&legacy, cap);
-        assert_eq!(page["truncated"], true);
-        let kind = &page["kinds"]["codex"];
-        assert_eq!(kind["partial"], true, "no progress at cap {cap}");
-        let prints = kind["fingerprints"].as_object().expect("page prints");
-        assert!(!prints.is_empty() && prints.len() < upgraded.len(), "cap {cap}");
-        if tight {
-            assert_eq!(prints.len(), 1, "tight cap {cap}");
-            assert!(prints.values().all(|print| print["readThrough"].is_null()));
+    aac_usage::with_fixture_clock(|| {
+        aac_usage::set_fixture_unix_ns(newest_stamp);
+        aac_usage::advance_fixture_clock(std::time::Duration::from_millis(75));
+        let (_, cold) = scan(&serde_json::Map::new(), 16 * 1024 * 1024);
+        assert_eq!(messages(&cold).len(), 20, "delivery before upgrade");
+        let mut legacy = cold["kinds"]["codex"]["fingerprints"]
+            .as_object()
+            .expect("cold prints")
+            .clone();
+        for print in legacy.values_mut() {
+            let parser = print["appendState"]["parser"].as_object_mut().expect("parser");
+            assert!(parser.remove("prefixHash").is_some());
         }
-        let replaced: BTreeSet<&str> = kind["replacedFiles"]
-            .as_array()
-            .expect("replacements")
-            .iter()
-            .map(|key| key.as_str().expect("replacement key"))
-            .collect();
-        assert_eq!(replaced, prints.keys().map(String::as_str).collect(), "cap {cap}");
-        assert!(messages(&page).is_empty());
-    }
+        let (full_len, full) = scan(&legacy, 16 * 1024 * 1024);
+        let full_kind = &full["kinds"]["codex"];
+        let upgraded = full_kind["fingerprints"].as_object().expect("full prints");
+        assert_eq!(upgraded.len(), 20);
+        assert_eq!(full_kind["replacedFiles"].as_array().expect("replacements").len(), 20);
+        assert!(messages(&full).is_empty());
+        let (key, print) = upgraded.iter().next().expect("first print");
+        let mut one_file = full.clone();
+        one_file["kinds"]["codex"]["fingerprints"] = json!({key: print});
+        one_file["kinds"]["codex"]["replacedFiles"] = json!([key]);
+        one_file["rows"].as_array_mut().expect("rows").truncate(1);
+        if let Some(rows) = one_file["srows"].as_array_mut() {
+            rows.truncate(1);
+        }
+        if let Some(sessions) = one_file["sessions"].as_object_mut() {
+            let first = sessions.keys().next().cloned();
+            sessions.retain(|key, _| Some(key) == first.as_ref());
+        }
+        let tight_cap = serde_json::to_vec(&one_file).expect("one file").len() + 80;
+        let cap = if tight { tight_cap } else { full_len / 2 };
+        {
+            let (_, page) = scan(&legacy, cap);
+            assert_eq!(page["truncated"], true);
+            let kind = &page["kinds"]["codex"];
+            assert_eq!(kind["partial"], true, "no progress at cap {cap}");
+            let prints = kind["fingerprints"].as_object().expect("page prints");
+            assert!(!prints.is_empty() && prints.len() < upgraded.len(), "cap {cap}");
+            if tight {
+                assert_eq!(prints.len(), 1, "tight cap {cap}");
+                assert!(
+                    prints
+                        .values()
+                        .all(|print| print.is_object() && print["readThrough"].is_null())
+                );
+            }
+            let replaced: BTreeSet<&str> = kind["replacedFiles"]
+                .as_array()
+                .expect("replacements")
+                .iter()
+                .map(|key| key.as_str().expect("replacement key"))
+                .collect();
+            assert_eq!(replaced, prints.keys().map(String::as_str).collect(), "cap {cap}");
+            assert!(messages(&page).is_empty());
+        }
+    });
 }
 
 #[test]

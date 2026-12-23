@@ -71,6 +71,9 @@ fn conversation(path: &Path, trajectory_ms: Option<i64>) -> Connection {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let connection = Connection::open(path).unwrap();
     connection
+        .execute_batch("PRAGMA synchronous = OFF; PRAGMA journal_mode = MEMORY;")
+        .unwrap();
+    connection
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS steps (idx INTEGER, metadata BLOB);
              CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (data BLOB);",

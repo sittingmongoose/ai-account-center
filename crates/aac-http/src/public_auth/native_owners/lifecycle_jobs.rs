@@ -6,10 +6,14 @@ use crate::{
         lifecycle, now, response, storage,
     },
 };
+use aac_agent::signin_session::process::STOP_ANSWER;
 use aac_core::signin::{ErrorCode, restarted_placeholder, valid_code, valid_job_id};
 use indexmap::IndexMap;
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 const RETENTION_MS: i64 = 600_000;
 const ISSUED_LIMIT: usize = 512;
@@ -44,9 +48,32 @@ struct Record {
 }
 
 #[derive(Default)]
-pub(super) struct Jobs(Mutex<IndexMap<String, Option<Record>>>);
+pub(super) struct Jobs(
+    Mutex<IndexMap<String, Option<Record>>>,
+    Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    tokio::sync::Notify,
+);
 
 impl Jobs {
+    async fn turn(&self, provider: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        let turn = self
+            .1
+            .lock()
+            .ok()?
+            .entry(provider.to_owned())
+            .or_default()
+            .clone();
+        Some(turn.lock_owned().await)
+    }
+
+    fn cancel_requested(&self, id: &str) -> bool {
+        self.0.lock().is_ok_and(|jobs| {
+            jobs.get(id)
+                .and_then(Option::as_ref)
+                .is_some_and(|record| record.stop_requested)
+        })
+    }
+
     pub(super) fn running(&self, secure: bool) -> Vec<DashboardSignInJob> {
         let Ok(jobs) = self.0.lock() else {
             return Vec::new();
@@ -94,6 +121,7 @@ impl Jobs {
         while jobs.len() > ISSUED_LIMIT {
             jobs.shift_remove_index(0);
         }
+        self.2.notify_waiters();
     }
 
     fn live(&self, id: &str) -> Option<Option<DashboardSignInJob>> {
@@ -168,7 +196,7 @@ impl Jobs {
                 if body.is_none_or(|body| !body.is_empty()) {
                     return lifecycle::invalid_action_body();
                 }
-                self.cancel(native, id, secure)
+                self.cancel(native, id, secure).await
             }
             Action::Code => {
                 if !secure {
@@ -190,36 +218,64 @@ impl Jobs {
         }
     }
 
-    fn cancel(&self, native: &NativeOwners, id: String, secure: bool) -> Reply {
-        let Ok(mut jobs) = self.0.lock() else {
-            return unknown();
-        };
-        let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
-            return unknown();
-        };
-        if finished(&record.job.state) {
-            return answer(record.job.clone(), secure);
-        }
-        record.stop_requested = true;
-        if record.installing {
-            return answer(record.job.clone(), secure);
-        }
-        let agents = native.agents.clone();
-        tokio::spawn(async move {
-            if !control(&agents, &id, json!({"cancel":true}), "cancelled").await {
-                let _ = journal(&agents, json!({"action":"cancel","jobId":id})).await;
+    async fn cancel(&self, native: &NativeOwners, id: String, secure: bool) -> Reply {
+        let first = {
+            let Ok(mut jobs) = self.0.lock() else {
+                return unknown();
+            };
+            let Some(record) = jobs.get_mut(&id).and_then(Option::as_mut) else {
+                return unknown();
+            };
+            if finished(&record.job.state) {
+                return answer(record.job.clone(), secure);
             }
-        });
-        record.job.state = "cancelled".into();
-        record.job.verification = None;
-        record.finished_at = Some(now());
-        if let Some(at) = storage::iso(now()) {
-            record.job.updated_at = at;
+            let first = !std::mem::replace(&mut record.stop_requested, true);
+            if record.installing {
+                return answer(record.job.clone(), secure);
+            }
+            first
+        };
+        if first {
+            let agents = native.agents.clone();
+            let id = id.clone();
+            tokio::spawn(async move {
+                if !control(&agents, &id, json!({"cancel":true}), "cancelled").await {
+                    let _ = journal(&agents, json!({"action":"cancel","jobId":id})).await;
+                }
+            });
         }
-        native.events.publish(DashboardEvent::SigninJob {
-            job: Box::new(record.job.clone()),
-        });
-        answer(record.job.clone(), secure)
+        let ended = tokio::time::timeout(STOP_ANSWER, self.end_of(&id)).await;
+        match ended.unwrap_or_else(|_| self.unconfirmed(native, &id)) {
+            Some(job) => answer(job, secure),
+            None => unknown(),
+        }
+    }
+
+    async fn end_of(&self, id: &str) -> Option<DashboardSignInJob> {
+        loop {
+            let published = self.2.notified();
+            let job = self.live(id).flatten()?;
+            if finished(&job.state) {
+                return Some(job);
+            }
+            published.await;
+        }
+    }
+
+    fn unconfirmed(&self, native: &NativeOwners, id: &str) -> Option<DashboardSignInJob> {
+        let mut jobs = self.0.lock().ok()?;
+        let record = jobs.get_mut(id)?.as_mut()?;
+        if !finished(&record.job.state) {
+            record.job = failure(record.job.clone(), ErrorCode::StillRunning);
+            record.finished_at = Some(now());
+            if let Some(at) = storage::iso(now()) {
+                record.job.updated_at = at;
+            }
+            native.events.publish(DashboardEvent::SigninJob {
+                job: Box::new(record.job.clone()),
+            });
+        }
+        Some(record.job.clone())
     }
 
     fn code(self: Arc<Self>, native: &NativeOwners, id: String, code: String) -> Reply {
@@ -450,6 +506,7 @@ impl Jobs {
         initial: DashboardSignInJob,
     ) {
         let id = initial.id.clone();
+        let _turn = self.turn(&initial.provider).await;
         let root = native.agents.root().to_owned();
         let command = flow.prepare(&native.agents, &id).await;
         let (mut job, install) = match command {
@@ -471,17 +528,11 @@ impl Jobs {
                 Err(err) => failure(job, err),
             };
         }
-        let cancelled = self
-            .0
-            .lock()
-            .ok()
-            .and_then(|jobs| {
-                jobs.get(&id)
-                    .and_then(Option::as_ref)
-                    .map(|record| record.stop_requested)
-            })
-            .unwrap_or(false);
-        if job.state != "succeeded" && cancelled {
+        let unconfirmed = job
+            .error
+            .as_ref()
+            .is_some_and(|error| error.code == ErrorCode::StillRunning.word());
+        if job.state != "succeeded" && !unconfirmed && self.cancel_requested(&id) {
             job.state = "cancelled".into();
             job.error = None;
             job.verification = None;
@@ -568,12 +619,23 @@ impl Jobs {
                     if let Some(terminal) = terminal(&frame["value"], &initial) {
                         return terminal;
                     }
+                    if frame["value"]["conflict"].is_object() {
+                        return (failure(initial, ErrorCode::StillRunning), false);
+                    }
                     break;
+                }
+                Some("failure") if frame["failure"]["cause"] == "cancelled" => {
+                    return (failure(initial, ErrorCode::WriteFailed), false);
                 }
                 _ => break,
             }
         }
-        (failure(initial, ErrorCode::WriteFailed), false)
+        let code = if self.cancel_requested(&initial.id) {
+            ErrorCode::StillRunning
+        } else {
+            ErrorCode::WriteFailed
+        };
+        (failure(initial, code), false)
     }
 }
 
@@ -665,5 +727,203 @@ mod tests {
         assert_eq!(verified.account_id, initial.account_id);
         done.account_id = Some("codex:other".into());
         assert!(terminal(&json!({"job":done,"installPending":true}), &initial).is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    mod front_door {
+        use super::super::*;
+        use crate::public_auth::{DashboardEvents, HubCache};
+        use std::time::Duration;
+
+        const FAKE_AGENT: &str = r#"#!/bin/sh
+here=$(dirname "$0")
+if [ "$1" = --version ]; then
+  echo '{"name":"aac-agent","version":"test1","protocol":1,"target":"x86_64-unknown-linux-gnu"}'
+  exit
+fi
+IFS= read -r request
+case $request in *'"action":"start"'*) ;; *) exit 1 ;; esac
+id=$(printf '%s' "$request" | sed -n 's/.*"jobId":"\(job_[0-9a-f]*\)".*/\1/p')
+result() { printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$id" "$1"; }
+job() {
+  printf '{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"add","accountId":null,"profileName":"fixture","platform":"ubuntu","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":false}' "$id" "$1" "$2"
+}
+if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
+  result '{"conflict":{"code":"job_running","jobId":null}}'
+  exit
+fi
+echo $$ > "$here/running"
+printf '{"type":"progress","protocol":1,"id":"%s","data":%s}\n' "$id" "$(job waiting null)"
+IFS= read -r control
+if [ -f "$here/silent" ]; then
+  exec sleep 100000
+fi
+if [ -f "$here/unconfirmed" ]; then
+  result "$(job failed '{"code":"still_running","message":"fixture"}')"
+  exit
+fi
+printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"cancelled","reason":null,"detail":"fixture","retry":{"kind":"never"},"at":null}}\n' "$id"
+exit 1
+"#;
+
+        struct FrontDoor {
+            package: tempfile::TempDir,
+            _root: tempfile::TempDir,
+            native: NativeOwners,
+            jobs: Arc<Jobs>,
+            _owners: super::super::super::Jobs,
+            events: tokio::sync::broadcast::Receiver<DashboardEvent>,
+        }
+
+        impl FrontDoor {
+            fn open() -> Self {
+                use std::os::unix::fs::PermissionsExt;
+                let folder = tempfile::tempdir().unwrap();
+                let root = folder.path().canonicalize().unwrap();
+                std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+                let package = tempfile::tempdir().unwrap();
+                let computers = json!({"ubuntu":{"label":"Ubuntu","os":"linux"}}).to_string();
+                let agent = package.path().join("fake-agent");
+                aac_test_support::write_executable(&agent, FAKE_AGENT, 0o755).unwrap();
+                let catalog = json!({"artifacts":[{
+                    "target":"x86_64-unknown-linux-gnu","version":"test1","file":"fake-agent",
+                    "sha256":aac_core::sha256_hex(FAKE_AGENT.as_bytes())
+                }]});
+                for (file, text) in [
+                    (root.join("computers.json"), computers.clone()),
+                    (
+                        package.path().join("web-dashboard/public/computers.json"),
+                        computers,
+                    ),
+                    (
+                        package.path().join("config/agent-artifacts.json"),
+                        catalog.to_string(),
+                    ),
+                ] {
+                    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                    std::fs::write(&file, text).unwrap();
+                }
+                let (sender, events) = tokio::sync::broadcast::channel(64);
+                let agents = Agents::with_default(root.clone(), true)
+                    .with_fixture_package(package.path().to_path_buf());
+                let (native, owners) = NativeOwners::start(
+                    root,
+                    super::super::super::Groups {
+                        writes: true,
+                        lifecycle: true,
+                        ..Default::default()
+                    },
+                    HubCache::default(),
+                    DashboardEvents(sender),
+                    Default::default(),
+                    Arc::new(agents),
+                )
+                .unwrap();
+                let jobs = native.lifecycle_jobs.clone().unwrap();
+                Self {
+                    package,
+                    _root: folder,
+                    native,
+                    jobs,
+                    _owners: owners,
+                    events,
+                }
+            }
+
+            async fn start(&self) -> String {
+                let flow = Flow::Codex {
+                    name: "fixture".into(),
+                    add: true,
+                    cli: "/fixture/codex".into(),
+                };
+                let reply = self.jobs.clone().start(self.native.clone(), flow);
+                assert_eq!(reply.status(), 202);
+                let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()["job"]["id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            }
+
+            async fn cancel(&self, id: &str) -> (String, Option<String>) {
+                let reply = self.jobs.cancel(&self.native, id.to_owned(), true).await;
+                assert_eq!(reply.status(), 200);
+                let bytes = axum::body::to_bytes(reply.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                let job: DashboardSignInJob = serde_json::from_slice(&bytes).unwrap();
+                (job.state, job.error.map(|error| error.code))
+            }
+
+            async fn next(&mut self, id: &str) -> (String, Option<String>) {
+                loop {
+                    let event = tokio::time::timeout(Duration::from_secs(60), self.events.recv())
+                        .await
+                        .expect("sign-in event")
+                        .unwrap();
+                    if let DashboardEvent::SigninJob { job } = event
+                        && job.id == id
+                        && job.state != "starting"
+                    {
+                        return (job.state, job.error.map(|error| error.code));
+                    }
+                }
+            }
+        }
+
+        const STILL_RUNNING: (&str, Option<&str>) = ("failed", Some("still_running"));
+        const CANCELLED: (&str, Option<&str>) = ("cancelled", None);
+
+        fn state(job: &(String, Option<String>)) -> (&str, Option<&str>) {
+            (&job.0, job.1.as_deref())
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_sign_in_started_right_after_a_cancel_waits_for_the_first_end() {
+            let mut door = FrontDoor::open();
+            std::fs::write(door.package.path().join("silent"), "").unwrap();
+            let first = door.start().await;
+            assert_eq!(door.next(&first).await, ("waiting".into(), None));
+            assert_eq!(state(&door.cancel(&first).await), STILL_RUNNING);
+            std::fs::remove_file(door.package.path().join("silent")).unwrap();
+            let second = door.start().await;
+            assert_eq!(door.next(&second).await, ("waiting".into(), None));
+            door.cancel(&second).await;
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_answers_what_the_stop_has_shown() {
+            for (tool, expected) in [
+                ("confirmed", CANCELLED),
+                ("unconfirmed", STILL_RUNNING),
+                ("silent", STILL_RUNNING),
+            ] {
+                let mut door = FrontDoor::open();
+                std::fs::write(door.package.path().join(tool), "").unwrap();
+                let id = door.start().await;
+                assert_eq!(door.next(&id).await, ("waiting".into(), None));
+                let (one, two) = tokio::join!(door.cancel(&id), door.cancel(&id));
+                assert_eq!(state(&one), expected, "{tool}");
+                assert_eq!(state(&two), expected, "{tool}, a second cancel");
+                assert_eq!(state(&door.next(&id).await), expected, "{tool}, the event");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_tool_of_an_earlier_dashboard_is_named_as_still_running() {
+            let mut door = FrontDoor::open();
+            std::fs::write(
+                door.package.path().join("running"),
+                std::process::id().to_string(),
+            )
+            .unwrap();
+            let id = door.start().await;
+            assert_eq!(
+                door.next(&id).await,
+                ("failed".into(), Some("still_running".into()))
+            );
+        }
     }
 }

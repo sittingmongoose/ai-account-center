@@ -11,6 +11,7 @@ use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefiniti
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 
 pub const ACTIVITY_PROJECTOR_VERSION: u32 = 4;
 pub const SETTLE_HOURS: u32 = 72;
@@ -2149,12 +2150,90 @@ fn ingest_prepared_messages(engine: &Engine, prepared: &[(usize, Prepared<'_>)])
     })
 }
 
-pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<usize>> {
-    let checked = report.check()?;
-    engine.commit(LogId::Ledger, |batch| {
-        let c = intern(batch.txn, K_COMPUTER, &report.computer)?;
-        let t = intern(batch.txn, K_TOOL, &report.tool)?;
-        let src = read_source(batch.txn, c, t)?;
+#[derive(Clone, Copy)]
+struct MessagePlace {
+    key: [u8; 8],
+    at: Option<u64>,
+}
+
+struct MessageDecision {
+    wins: Vec<bool>,
+    published: Vec<usize>,
+}
+
+pub struct PendingMessages<'r> {
+    checked: contract::Checked<'r>,
+    now_ms: u64,
+    places: Vec<MessagePlace>,
+}
+
+impl<'r> PendingMessages<'r> {
+    pub fn new(read: &'r Report) -> Result<Self> {
+        let now_ms = now_ms();
+        Ok(Self {
+            checked: read.check_at(now_ms)?,
+            now_ms,
+            places: Vec::new(),
+        })
+    }
+
+    pub fn place(&mut self, key: &str, at: &str) -> Result<()> {
+        if !contract::hex16_ok(key) {
+            fail!("invalid", "a message names a malformed key");
+        }
+        let at = self.checked.clock.message_at(at)?;
+        self.places.push(MessagePlace {
+            key: session_bytes(Some(key)),
+            at,
+        });
+        Ok(())
+    }
+
+    pub fn publish(
+        self,
+        engine: &Engine,
+        window: usize,
+        mut bodies: impl FnMut(Range<usize>) -> Result<Vec<contract::Message>>,
+    ) -> Result<Vec<usize>> {
+        if self.places.is_empty() {
+            return Ok(Vec::new());
+        }
+        let decision = engine.commit(LogId::Ledger, |batch| self.decide(batch.txn))?;
+        for (start, wins) in (0..).step_by(window.max(1)).zip(decision.wins.chunks(window.max(1))) {
+            let report = Report {
+                messages: bodies(start..start + wins.len())?,
+                ..self.checked.report.clone()
+            };
+            let checked = report.check_at(self.now_ms)?;
+            let places = &self.places[start..start + wins.len()];
+            if checked.message_ats.iter().ne(places.iter().map(|place| &place.at)) {
+                fail!("invalid", "the pending messages are not the ones that were decided on");
+            }
+            let selected: BTreeMap<&str, (usize, u64)> = report
+                .messages
+                .iter()
+                .zip(places)
+                .zip(wins)
+                .enumerate()
+                .filter_map(|(index, ((message, place), wins))| {
+                    let at = place.at.filter(|_| *wins)?;
+                    Some((message.key.as_str(), (index, at)))
+                })
+                .collect();
+            engine.commit(LogId::Ledger, |batch| {
+                let computer = intern(batch.txn, K_COMPUTER, &report.computer)?;
+                let tool = intern(batch.txn, K_TOOL, &report.tool)?;
+                push_scanner_messages(batch, &report, (computer, tool), &selected)
+            })?;
+        }
+        Ok(decision.published)
+    }
+
+    fn decide(&self, txn: &WriteTransaction) -> Result<MessageDecision> {
+        let (checked, report) = (&self.checked, self.checked.report);
+        let c = intern(txn, K_COMPUTER, &report.computer)?;
+        let t = intern(txn, K_TOOL, &report.tool)?;
+        let src = read_source(txn, c, t)?;
         let settle_h = src.settle_h;
         let read_h = (checked.read_at_ms / HOUR_MS) as u32;
         let live_window_start_h = (checked.read_at_ms.saturating_sub(31 * DAY_MS) / HOUR_MS) as u32;
@@ -2164,41 +2243,46 @@ pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<u
             None
         };
         let observed = match covered {
-            Some(_) => complete_coverage(batch.txn, c, t, &src, report)?.observed_at_by_hour,
+            Some(_) => complete_coverage(txn, c, t, &src, report)?.observed_at_by_hour,
             None => BTreeMap::new(),
         };
         let observed_later = |h: u32| observed.get(&h).is_some_and(|at| *at > checked.read_at_ms);
-        let mut days = BTreeMap::new();
-        for &at in checked.message_ats.iter().flatten() {
-            let day = (at / DAY_MS) as u32;
-            if let std::collections::btree_map::Entry::Vacant(entry) = days.entry(day) {
-                let hours = load_day(batch.txn, day, c, t)?
-                    .into_iter()
-                    .fold(0u32, |mask, cell| mask | (1 << cell.hour));
-                entry.insert(hours);
+        let mut days: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut winners: HashMap<[u8; 8], usize> = HashMap::new();
+        for (index, place) in self.places.iter().enumerate() {
+            let Some(at) = place.at else { continue };
+            let h = (at / HOUR_MS) as u32;
+            let hours = match days.entry(h / 24) {
+                std::collections::btree_map::Entry::Occupied(day) => *day.get(),
+                std::collections::btree_map::Entry::Vacant(day) => *day.insert(
+                    load_day(txn, h / 24, c, t)?
+                        .into_iter()
+                        .fold(0, |mask, cell| mask | (1 << cell.hour)),
+                ),
+            };
+            if hours & (1 << (h % 24)) != 0 {
+                winners.insert(place.key, index);
             }
         }
-        let selected = select_messages(&checked, |h| days[&(h / 24)] & (1 << (h % 24)) != 0);
-        push_scanner_messages(batch, report, (c, t), &selected)?;
-        Ok(checked
-            .message_ats
-            .iter()
-            .zip(&report.messages)
-            .enumerate()
-            .filter_map(|(index, (at, message))| {
-                let at = (*at)?;
-                let h = (at / HOUR_MS) as u32;
-                let published = selected
-                    .get(message.key.as_str())
-                    .is_some_and(|(winner, _)| index <= *winner);
-                let unpublishable = !published
-                    && (settle_h.is_some_and(|settle| h < settle)
-                        || h < live_window_start_h
-                        || covered.is_some_and(|(from, to)| h >= from && h <= to && !observed_later(h)));
-                (published || unpublishable).then_some(index)
-            })
-            .collect())
-    })
+        let mut decision = MessageDecision {
+            wins: Vec::with_capacity(self.places.len()),
+            published: Vec::new(),
+        };
+        for (index, place) in self.places.iter().enumerate() {
+            let winner = winners.get(&place.key).copied();
+            decision.wins.push(winner == Some(index));
+            let Some(at) = place.at else { continue };
+            let h = (at / HOUR_MS) as u32;
+            if winner.is_some_and(|winner| index <= winner)
+                || settle_h.is_some_and(|settle| h < settle)
+                || h < live_window_start_h
+                || covered.is_some_and(|(from, to)| h >= from && h <= to && !observed_later(h))
+            {
+                decision.published.push(index);
+            }
+        }
+        Ok(decision)
+    }
 }
 
 fn counts_row(c: &contract::Counts) -> CountsRow {

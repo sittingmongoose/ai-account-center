@@ -22,6 +22,12 @@ function withoutComments(workflow: string) {
   return workflow.replace(/^\s*#.*$/gm, '');
 }
 
+function neverRunsOnPullRequests(condition: string) {
+  const otherEventOnly =
+    /^\(?github\.event_name == '(?:push|workflow_dispatch|schedule)'(?: && [\w.]+ [!=]= '[^'|]*')*\)?$/;
+  return condition.split('||').every((alternative) => otherEventOnly.test(alternative.trim()));
+}
+
 function jobBlocks(workflow: string) {
   const jobs = workflow.slice(workflow.indexOf('\njobs:\n') + '\njobs:\n'.length);
   return [...jobs.matchAll(/^ {2}([\w-]+):\s*\n([\s\S]*?)(?=^ {2}[\w-]+:\s*\n|$(?![\s\S]))/gm)].map(
@@ -103,8 +109,14 @@ describe('workflow execution safety', () => {
           );
           continue;
         }
-        const runner = file === 'push-ci.yml' && name === 'windows-tests'
-          ? 'windows-latest'
+        const pushCiOtherRunners: Record<string, string> = {
+          'windows-tests': 'windows-latest',
+          'windows-store-tests': 'windows-latest',
+          'windows-native-tests': 'windows-latest',
+          'mac-signin-tests': 'macos-latest',
+        };
+        const runner = file === 'push-ci.yml' && pushCiOtherRunners[name]
+          ? pushCiOtherRunners[name]
           : 'ubuntu-latest';
         expect(source, `${file}:${name} must use ${runner}`).toMatch(
           new RegExp(`^\\s*runs-on: ${runner}\\s*$`, 'm')
@@ -136,6 +148,7 @@ describe('workflow execution safety', () => {
         const checksOut = (job.steps ?? []).some((candidate) => candidate.uses?.startsWith('actions/checkout@'));
         if (!checksOut) continue;
         const condition = String(job.if ?? '');
+        if (neverRunsOnPullRequests(condition)) continue;
         expect(condition, `${file}:${name} must gate checkout in its parsed if field`).toContain(
           trustedAuthorGate
         );
@@ -143,6 +156,26 @@ describe('workflow execution safety', () => {
           "github.event_name != 'pull_request'"
         );
       }
+    }
+  });
+
+  test('only a condition that names other events in every alternative counts as never running on pull requests', () => {
+    const dispatch = "github.event_name == 'workflow_dispatch'";
+    const branchPush = "(github.event_name == 'push' && github.ref != 'refs/heads/main')";
+    for (const condition of [dispatch, branchPush, `${dispatch} || ${branchPush}`]) {
+      expect(neverRunsOnPullRequests(condition), condition).toBe(true);
+    }
+    for (const condition of [
+      '',
+      'always()',
+      "github.event_name == 'pull_request'",
+      "github.event_name != 'push'",
+      `!${branchPush}`,
+      `${dispatch} || github.event_name == 'pull_request'`,
+      `${dispatch} || github.ref != 'refs/heads/main'`,
+      `${dispatch} == false`,
+    ]) {
+      expect(neverRunsOnPullRequests(condition), condition).toBe(false);
     }
   });
 

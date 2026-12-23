@@ -274,7 +274,7 @@ impl Central {
     }
 
     fn key_of(&self, path: &Path) -> String {
-        let lookup = aac_usage::util::filekey(self.kind, path);
+        let lookup = aac_usage::util::filekey(self.kind, &aac_usage::util::realpath(path));
         self.prints
             .iter()
             .find(|(_, print)| print["pathKey"] == lookup.as_str())
@@ -874,6 +874,7 @@ fn child_scan(home: &Path, request: &str) -> (Vec<u8>, u64, Duration) {
     (stdout, kib, started.elapsed())
 }
 
+#[cfg(target_os = "linux")]
 fn folder_bytes(path: &Path) -> u64 {
     fs::read_dir(path)
         .into_iter()
@@ -886,6 +887,7 @@ fn folder_bytes(path: &Path) -> u64 {
         .sum()
 }
 
+#[cfg(target_os = "linux")]
 fn omp_real_session(index: usize) -> (String, String, u64) {
     let mut state = (index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let mut next = || {
@@ -913,6 +915,7 @@ fn omp_real_session(index: usize) -> (String, String, u64) {
     (name, id, spread)
 }
 
+#[cfg(target_os = "linux")]
 fn omp_real_size_file(home: &Path, index: usize) -> PathBuf {
     let (name, id, spread) = omp_real_session(index);
     let path = home.join(".omp/agent/sessions").join(name);
@@ -930,6 +933,7 @@ fn omp_real_size_file(home: &Path, index: usize) -> PathBuf {
     path
 }
 
+#[cfg(target_os = "linux")]
 fn packed_per_print(prints: &Map<String, Value>) -> f64 {
     let sample: Map<String, Value> = prints.iter().take(4_000).map(|(k, v)| (k.clone(), v.clone())).collect();
     protocol::pack_settled(&sample).unwrap().len() as f64 / sample.len() as f64
@@ -937,7 +941,7 @@ fn packed_per_print(prints: &Map<String, Value>) -> f64 {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn settled_omp_at_real_sizes_fits_the_caps_and_the_scanner_budget() {
+fn linux_usr_bin_time_settled_omp_at_real_sizes_fits_the_caps_and_the_scanner_budget() {
     const BUDGET_KIB: u64 = 56 * 1024;
     const RELEASE_IDLE_KIB: u64 = 4_608;
     let idle = {

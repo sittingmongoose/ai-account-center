@@ -1,9 +1,19 @@
-#![cfg(unix)]
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::{
+    io::{self, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
 
-use std::io::{self, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+pub fn temp_root_without_links() -> PathBuf {
+    let given = std::env::temp_dir();
+    #[cfg(unix)]
+    let given = std::fs::canonicalize(given).expect("the temporary folder exists");
+    given
+}
 
+#[cfg(unix)]
 pub fn write_executable(
     path: impl AsRef<Path>,
     body: impl AsRef<[u8]>,

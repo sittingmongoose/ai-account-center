@@ -54,7 +54,7 @@ The route's own contract is covered by `aac-http`'s library tests: `cargo test -
 --lib public_auth::native_group` runs `the_deliverable_path_is_the_share_routes_contract`
 (the query and path refusals) and `media_and_deliverables_stream_beyond_the_private_envelope_cap`
 (range and HEAD requests past the private envelope cap). Confinement to the allowed roots is
-`cargo test -p aac-http --test socket bounded_file_reads`: traversal, dotfiles, control bytes,
+`cargo test -p aac-http --test it status_file_reads`: traversal, dotfiles, control bytes,
 absolute paths, a symlinked root and the reader's start/length window. The signed-out, session,
 device, hub and bar refusals for `/api/status/deliverable` are the `065-*` role fixtures in
 `tests/spec/contract/`, composed into `m0-composed-unix.json`, which
