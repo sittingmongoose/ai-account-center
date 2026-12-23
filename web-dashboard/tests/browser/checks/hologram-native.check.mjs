@@ -66,15 +66,18 @@ export async function waitPlan(t, label, expected) {
 
 const signTurns = () => document.getAnimations()
   .some(a => a.playState === 'running' && a.effect.getTiming().iterations === Infinity);
-const still = { moving: '', gliding: 0 };
-const behind = t => t.page.evaluate(() => {
-  const page = new Set([...document.querySelectorAll('body *')].filter(el => !el.closest('.hx')));
-  return {
-    moving: document.getAnimations().filter(a => a.playState === 'running' && page.has(a.effect.target))
-      .map(a => a.animationName ?? a.transitionProperty).join(', '),
-    gliding: [...page].filter(el => getComputedStyle(el).transitionDuration.split(', ').some(time => parseFloat(time))).length,
-  };
-});
+const watchPage = () => {
+  const glides = el => getComputedStyle(el).transitionDuration.split(', ').some(time => parseFloat(time));
+  const gliding = [...document.querySelectorAll('body *')].filter(el => !el.closest('.hx') && glides(el));
+  window.pageBehind = () => ({
+    turning: document.getAnimations().filter(a => a.playState === 'running' && !a.effect.target.closest('.hx')
+      && a.effect.getTiming().iterations === Infinity).map(a => a.animationName).join(', '),
+    restyled: gliding.filter(el => el.isConnected && !glides(el)).length,
+  });
+};
+const behind = t => t.page.evaluate(() => window.pageBehind());
+const still = { turning: '', restyled: 0 };
+const finished = () => document.getAnimations().every(a => a.playState === 'finished' || a.effect.target.closest('.hx'));
 
 const roomOnGlass = assistive => {
   const { size } = JSON.parse(window.metalTest.last('plan').layout);
@@ -660,11 +663,21 @@ export const tests = {
         return { entrances: entrances.length > 0, signs: document.getAnimations()
           .filter(a => a.effect.getTiming().iterations === Infinity).map(a => a.startTime) };
       });
+      await t.page.evaluate(watchPage);
       await t.check('Entrances of the page are half way when ' + scene + ' opens', began.entrances);
       await enter(t);
-      await t.equal('Nothing moves or glides behind ' + scene, await behind(t), still);
+      await t.equal('No sign turns behind ' + scene + ', and nothing else there is restyled', await behind(t), still);
+      await t.until('What was half way when ' + scene + ' opened has finished behind it', finished);
       await openPage(t, 'more');
-      await t.equal('Nothing moves or glides behind a menu of ' + scene, await behind(t), still);
+      await t.equal('No sign turns behind a menu of ' + scene, await behind(t), still);
+      await t.check('A sign in ' + scene + ' itself turns', await t.page.evaluate(() => {
+        const sign = document.querySelector('.hx').appendChild(document.createElement('i'));
+        sign.className = 'spin';
+        const [turn] = sign.getAnimations();
+        const turns = turn.playState === 'running';
+        sign.remove();
+        return turns;
+      }));
       await tap(t, 'done');
       await tap(t, 'exit');
       await t.page.locator('.hx').waitFor({ state: 'detached' });
@@ -686,11 +699,29 @@ export const tests = {
     await t.page.locator('.refresh-btn:visible').tap();
     await t.until('The refresh sign pulses while Home waits for its answer', signTurns, null, { hard: true });
     await t.page.evaluate(installBridge, false);
+    await t.page.evaluate(watchPage);
     await enter(t);
-    await t.equal('Nothing moves or glides behind the native scene under reduced motion', await behind(t), still);
+    await t.equal('No sign turns behind the native scene under reduced motion', await behind(t), still);
     await tap(t, 'exit');
     await t.page.locator('.hx').waitFor({ state: 'detached' });
     await t.until('The refresh sign pulses again once the scene is closed', signTurns, null, { hard: true });
+    answer();
+  },
+
+  async 'Hologram native Home shows a refresh that began behind the scene once the scene is closed'(t) {
+    await fixture(t, 'home', phone);
+    await t.page.evaluate(installBridge, false);
+    await enter(t);
+    await t.page.evaluate(watchPage);
+    let answer;
+    const held = new Promise(resolve => { answer = resolve; });
+    await t.page.route(url => url.pathname === '/api/views/home', route => held.then(() => route.fallback()));
+    await t.page.evaluate(() => [...document.querySelectorAll('.refresh-btn')].find(button => button.offsetParent).click());
+    await t.page.locator('.refresh-btn.refreshing').first().waitFor({ state: 'attached' });
+    await t.equal('The sign of a refresh that begins behind the scene does not turn there', await behind(t), still);
+    await tap(t, 'exit');
+    await t.page.locator('.hx').waitFor({ state: 'detached' });
+    await t.until('It turns once the scene is closed', signTurns, null, { hard: true });
     answer();
   },
 
