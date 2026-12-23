@@ -10,25 +10,27 @@ nonisolated final class DrawableHandover {
 
     private let queue: any MTLCommandQueue
     private let drawn: any MTLEvent
+    private let changesNothing: any MTLComputePipelineState
     private var sealed: UInt64 = 0
 
     init?(device: any MTLDevice) {
-        guard let queue = device.makeCommandQueue(), let drawn = device.makeEvent() else { return nil }
+        guard let queue = device.makeCommandQueue(), let drawn = device.makeEvent(),
+              let library = try? device.makeLibrary(source: "kernel void changesNothing() {}", options: nil),
+              let kernel = library.makeFunction(name: "changesNothing"),
+              let changesNothing = try? device.makeComputePipelineState(function: kernel) else { return nil }
         self.queue = queue
         self.drawn = drawn
+        self.changesNothing = changesNothing
     }
 
     func seal(_ drawable: any CAMetalDrawable) -> Picture? {
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = drawable.texture
-        pass.colorAttachments[0].loadAction = .load
-        pass.colorAttachments[0].storeAction = .store
-        pass.renderTargetWidth = 1
-        pass.renderTargetHeight = 1
         guard let commands = queue.makeCommandBuffer() else { return nil }
-        let number = sealed + 1
+        let number = sealed + 1, once = MTLSize(width: 1, height: 1, depth: 1)
         commands.encodeWaitForEvent(drawn, value: number)
-        guard let lastWriter = commands.makeRenderCommandEncoder(descriptor: pass) else { return nil }
+        guard let lastWriter = commands.makeComputeCommandEncoder() else { return nil }
+        lastWriter.useResource(drawable.texture, usage: .write)
+        lastWriter.setComputePipelineState(changesNothing)
+        lastWriter.dispatchThreadgroups(once, threadsPerThreadgroup: once)
         lastWriter.endEncoding()
         commands.present(drawable)
         sealed = number
