@@ -155,14 +155,16 @@ export function mariner(kit,light,first,ticks=[]) {
   }
   kit.prepareView(eye=>{
     place();
+    const seen=kit.phase.captions ?? 1;
     if (sign) {
+      sign.material.opacity=seen;
       kit.readout?.(point,up);
       sign.position.copy(point);
       sign.scale.setScalar(kit.phase.folded ? 1.45 : 1);
       if (!keepInWindow(kit,sign,sign.geometry.parameters) && !faceWindow(kit,sign)) sign.quaternion.setFromRotationMatrix(pose.lookAt(eye,point,up));
     }
     for (const tick of ticks) {
-      tick.material.opacity=sign?.visible ? THREE.MathUtils.smoothstep(clearance(eye,tick,sign),0,.3) : 1;
+      tick.material.opacity=seen*(sign?.visible ? THREE.MathUtils.smoothstep(clearance(eye,tick,sign),0,.3) : 1);
     }
   });
   kit.animate(t=>{ progress=t; place(); });

@@ -128,6 +128,11 @@ function pool() {
   return assemble([{shape:disc,color:'#ffd9a0',glow:.95,cover:(x,y,z)=>[0,strength[reach.findIndex(r=>Math.hypot(x,z)<r+.01)]]}]);
 }
 
+function burning(part) {
+  const lit=min(1,9*part,9*(1-part));
+  return lit*lit*(3-2*lit);
+}
+
 export function nightAirship(kit) {
   const light={sun:moon.toArray(),key:[.4,.52,.8],sky:[.15,.21,.36],ground:[.62,.34,.14],axis:[sin(tilt),cos(tilt),0]};
   const from=new THREE.Vector3(),target=new THREE.Vector3(),down=new THREE.Vector3(0,-1,0),inverse=new THREE.Matrix4();
@@ -143,7 +148,7 @@ export function nightAirship(kit) {
   }
   const aim=new THREE.Quaternion(),size=new THREE.Vector3();
   visitor(kit,build,{path:loop,period:32,share:.625,start:1-1.5/32,size:.2,hull:[[-.72,0,.3],[-.36,0,.3],[0,-.1,.45],[.36,0,.3],[.72,0,.3]],sun:moon,
-    lamp:{at:searchlight,color:[1,.72,.42],level:()=>1.7},
+    lamp:{at:searchlight,color:[1,.72,.42],level:(seconds,part)=>1.7*burning(part)},
     steer(node,{way,seconds}) {
       const {uniforms}=node.material;
       uniforms.turn.value=5.2*seconds;
@@ -151,8 +156,7 @@ export function nightAirship(kit) {
       node.rotation.set(.05*sin(.5*seconds),Math.atan2(-way.z,way.x),.3*Math.asin(way.y)+.02*sin(.37*seconds),'YXZ');
     },
     attend(node,{part,seconds,upright}) {
-      const lit=min(1,9*part,9*(1-part));
-      cone.material.uniforms.glow.value=spot.material.uniforms.glow.value=lit*lit*(3-2*lit);
+      cone.material.uniforms.glow.value=spot.material.uniforms.glow.value=burning(part);
       from.set(...searchlight).applyMatrix4(node.matrix);
       target.set(8*sin(.41*seconds),0,11+5*cos(.29*seconds)).applyQuaternion(upright).add(from).setY(.14);
       const reach=from.distanceTo(target);

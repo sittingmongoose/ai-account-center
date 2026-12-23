@@ -83,6 +83,7 @@ function subtitles(kit,mode,field) {
       mesh.position.copy(anchor);
       if(day) mesh.position.z=row.markerDepth(readingSeat,anchor.y);
       mesh.scale.setScalar(kit.period?.(mesh.position,viewUp,h)??scale);
+      if (mesh.material) mesh.material.opacity=kit.phase.captions??1;
       if (!faceWindow(kit,mesh)) mesh.quaternion.setFromRotationMatrix(orientation.lookAt(eye,mesh.position,viewUp));
     }
   });
