@@ -31,6 +31,7 @@ final class DashboardSurface: UIView {
     private func arrange(_ next: SceneCover) {
         cover = next
         bringSubviewToFront(cover.isInFront ? display : browser)
+        display.surface?.isOpaque = cover.isInFront
         sceneFillsTheGlass?(cover.fillsTheGlass)
         if cover.fillsTheGlass { display.isHidden = false } else { clearTheGlassOnceThePageIsPainted() }
     }
@@ -56,7 +57,7 @@ final class DashboardSurface: UIView {
 final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
     private let device = MTLCreateSystemDefaultDevice()
     private var engine: DisplayEngine?
-    private var surface: CAMetalLayer?
+    fileprivate var surface: CAMetalLayer?
     private var link: CAMetalDisplayLink?
     private var active = false
     private var paused = true
@@ -583,6 +584,7 @@ final class DisplayView: UIView, @preconcurrency CAMetalDisplayLinkDelegate {
 @MainActor
 final class DisplayView: UIView {
     let supported = false
+    let surface: CAMetalLayer? = nil
     let poseStatusOnly = false
     var emit: (([String: Any]) -> Void)?
     var covers: ((SceneCover) -> Void)?
