@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { settles } from '../settles.mjs';
 import { checkRenderedHome, offlineSignIn, renderedHome } from './home-checks.mjs';
 
-const SCENES = 'aac-shell-scenes';
+export const SCENES = 'aac-shell-scenes';
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 function modelDigest(name) {
@@ -47,7 +47,7 @@ async function checkModules(t, label) {
   }
 }
 
-function rendererBuild(build) {
+export function rendererBuild(build) {
   if (!build) throw new Error('Rebuild the dashboard with the Hologram page fingerprint before this check');
   const read = path => readFileSync(join(build.dir, path));
   const manifest = JSON.parse(read('ui-build-manifest.json'));
@@ -115,19 +115,19 @@ async function startRelease(t, uiVersion, { serviceWorkers = 'allow', prepare } 
   return { ...builds, prior: rendererBuild(builds.priorRenderer), next: rendererBuild(builds.current) };
 }
 
-async function openScene(t, label) {
+export async function openScene(t, label) {
   await t.page.locator('.holo-entry:visible').click();
   await t.until(`${label}: the scene opens`, () => !!document.querySelector('.hx[open] [data-ui="value"]')?.textContent,
     null, { timeout: 30000, hard: true });
   await t.painted('.hx[open] [data-ui="canvas"]');
 }
 
-async function closeScene(t) {
+export async function closeScene(t) {
   await t.page.locator('.hx[open] [data-ui="exit"]').click();
   await t.page.locator('.hx').waitFor({ state: 'detached' });
 }
 
-async function keepsScenes(t, label, build) {
+export async function keepsScenes(t, label, build) {
   await settles(t, `${label}: every scene file is stored`, async ({ name, scenes }) => {
     const keys = await (await caches.open(name)).keys();
     return scenes.every(path => keys.some(key => new URL(key.url).pathname === path));

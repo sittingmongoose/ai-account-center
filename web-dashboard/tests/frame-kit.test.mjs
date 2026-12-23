@@ -74,20 +74,20 @@ test('a recorded abort cannot excuse another request with the same URL and error
 	assert.equal(requestFailures.checkRecordedRequestFailures(t), false);
 });
 
-test('the upgrade plan omits four historical scenarios without the matching packaged UIs', () => {
+test('the upgrade plan omits the six historical scenarios without the matching packaged UIs', () => {
 	const skipped = [];
 	const reportSkip = (name, setting) => skipped.push({ name, setting });
 	try {
 		consistent.configureHistoricalTests?.({}, reportSkip);
-		assert.equal(skipped.length, 4);
+		assert.equal(skipped.length, 6);
 		assert.equal(skipped.filter(({ setting }) => setting === 'previousUi').length, 1);
-		assert.equal(skipped.filter(({ setting }) => setting === 'fix1Ui').length, 3);
+		assert.equal(skipped.filter(({ setting }) => setting === 'fix1Ui').length, 5);
 		assert.ok(skipped.every(({ name }) => !(name in consistent.tests)));
 		assert.ok('a replacement script missing its MIME leaves Home usable after repair and reload' in consistent.tests);
 
 		const previousOnly = [];
 		consistent.configureHistoricalTests({ previousUi: 'retained-ui' }, (name) => previousOnly.push(name));
-		assert.equal(previousOnly.length, 3);
+		assert.equal(previousOnly.length, 5);
 		assert.ok(skipped.find(({ setting }) => setting === 'previousUi').name in consistent.tests);
 	} finally {
 		consistent.configureHistoricalTests?.({ previousUi: 'retained-ui', fix1Ui: 'retained-ui' }, reportSkip);

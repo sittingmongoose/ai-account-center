@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { settles } from '../settles.mjs';
 import { checkRenderedHome, offlineSignIn, renderedHome } from './home-checks.mjs';
 import { harnessRequest } from './harness-request.mjs';
+import { handsOverByItself, handsOverOnReload } from './reload.check.mjs';
 
 const RECOVERY_ACCOUNT = 'claude.recovery@example.invalid';
 
@@ -250,6 +251,21 @@ historicalTest('two tabs keep replacement waiting; canonical trailing slash alia
     allow: expectedRefusal ? refused : [],
   });
 });
+
+for (const [way, handsOver] of [
+  ['on Reload', handsOverOnReload],
+  ['by itself on return', handsOverByItself],
+]) {
+  historicalTest(`a release taken back: the newer app with a saved scene hands over to the earlier one once, ${way}`, 'fix1Ui', async (t) => {
+    const earlier = readBuild(String(t.args.fix1Ui));
+    const keepsScene = earlier.files.some((file) => file.path.endsWith('/hologram.mjs'));
+    try {
+      await handsOver(t, 'current', 'fix1', { homeFixture: true, scene: true, keepsScene });
+    } finally {
+      await t.app.control({ homeFixture: false });
+    }
+  });
+}
 
 async function activateWaiting(page) {
   return page.evaluate(async () => {
