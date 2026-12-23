@@ -59,7 +59,7 @@ enum Checks {
     }
 
     static func surface() {
-        let layer = MacSurface.composedByTheWindowServer(on: MTLCreateSystemDefaultDevice())
+        let layer = DisplaySurface.composedByTheSystem(on: MTLCreateSystemDefaultDevice())
         precondition(!layer.isOpaque, "an opaque layer covering the display gets one refresh less for each picture")
         precondition(layer.maximumDrawableCount == 3 && layer.pixelFormat == .rgba16Float && layer.framebufferOnly)
     }

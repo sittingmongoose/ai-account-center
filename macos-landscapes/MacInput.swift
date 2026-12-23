@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import QuartzCore
 import simd
 
 enum MacLaunch {
@@ -87,19 +86,6 @@ struct MacControlFrames {
         let x = bounds.maxX - 22 - mixerWidth
         let y = x < title.maxX + 12 ? title.maxY + 8 : title.minY
         mixer = CGRect(x: x, y: y, width: mixerWidth, height: title.height)
-    }
-}
-
-enum MacSurface {
-    static func composedByTheWindowServer(on device: (any MTLDevice)?) -> CAMetalLayer {
-        let layer = CAMetalLayer()
-        layer.device = device
-        layer.pixelFormat = .rgba16Float
-        layer.colorspace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
-        layer.isOpaque = false
-        layer.maximumDrawableCount = 3
-        layer.framebufferOnly = true
-        return layer
     }
 }
 

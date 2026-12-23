@@ -264,7 +264,7 @@ final class MacDisplayView: NSView, @preconcurrency CAMetalDisplayLinkDelegate {
     private func open() {
         let engine = DisplayEngine()
         self.engine = engine
-        let layer = MacSurface.composedByTheWindowServer(on: device)
+        let layer = DisplaySurface.composedByTheSystem(on: device)
         self.layer?.addSublayer(layer)
         surface = layer
         needsLayout = true
