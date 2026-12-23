@@ -37,7 +37,13 @@ export async function startRustBuilder(binary, _repo) {
 		if (child.exitCode !== null || waited > 5000) throw new Error('the harness\'s aac-http did not start');
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
-	const stats = { built: 0, refused: 0, noContext: 0, failed: 0, details: 0, views: 0, viewsRefused: 0, viewsFailed: 0 };
+	const stats = { built: 0, refused: 0, noContext: 0, failed: 0, details: 0, views: 0, viewsRefused: 0, viewsFailed: 0, lastDecline: '', lastRefusal: null };
+	const noteRefusal = (request, reply, stage) => {
+		const wall = Date.now();
+		const decline = reply?.headers?.['x-aac-decline'] || `status ${reply?.status ?? 0}`;
+		stats.lastDecline = decline;
+		stats.lastRefusal = { at: new Date(wall).toISOString(), wall, request, stage, status: reply?.status ?? 0, decline };
+	};
 	const call = (target, { method = 'GET', principal = ADMIN, headers = {}, body = null } = {}) =>
 		new Promise((resolve) => {
 			const request = http.request(
@@ -126,10 +132,14 @@ export async function startRustBuilder(binary, _repo) {
 		return {
 			now,
 			updatedAt,
+			platformWord,
+			opens,
+			accounts: Array.isArray(dashboard?.accounts) ? dashboard.accounts.length : null,
+			profileCount: Array.isArray(profiles) ? profiles.length : null,
 			body: JSON.stringify({ platform: platformWord, secure: false, dashboard, opens, antigravity: antigravity ?? null }),
 		};
 	};
-	const answer = (input, mode, detailsId) => {
+	const answer = async (input, mode, detailsId) => {
 		const prepared = prepare(input);
 		const headers = {
 			'x-aac-home-answer': mode,
@@ -138,12 +148,20 @@ export async function startRustBuilder(binary, _repo) {
 			'x-aac-home-context': input.contextHeader ?? '',
 		};
 		if (detailsId !== undefined) headers['x-aac-details-id'] = detailsId;
-		return call('/internal/home-inputs', {
+		const request = {
+			method: 'PUT', path: '/internal/home-inputs', mode, detailsId: detailsId ?? null,
+			platform: prepared.platformWord, secure: false, now: prepared.now, updatedAt: prepared.updatedAt,
+			contextLength: (input.contextHeader ?? '').length, accounts: prepared.accounts, profiles: prepared.profileCount,
+			opens: prepared.opens.length,
+			antigravity: input.antigravity == null ? 'null' : typeof input.antigravity,
+		};
+		const reply = await call('/internal/home-inputs', {
 			method: 'PUT',
 			principal: FRONT_DOOR,
 			headers,
 			body: prepared.body,
 		});
+		return { reply, request };
 	};
 	const fallback = (input) => ({
 		schemaVersion: 1,
@@ -162,17 +180,17 @@ export async function startRustBuilder(binary, _repo) {
 				: dashboard;
 		},
 		async reply(input) {
-			const reply = await answer(input, 'home');
+			const { reply, request } = await answer(input, 'home');
 			if (reply.status === 200 && reply.json?.schemaVersion === 1) {
 				stats.built++;
-				stats.lastDecline = '';
 				return reply.json;
 			}
-			if (reply.status === 0 || reply.headers?.['x-aac-home-stage'] === 'produce') {
+			const stage = reply.headers?.['x-aac-home-stage'] || (reply.status === 0 ? 'network' : 'answer');
+			noteRefusal(request, reply, stage);
+			if (reply.status === 0 || stage === 'produce') {
 				stats.noContext++;
 			} else {
 				stats.refused++;
-				stats.lastDecline = reply.headers?.['x-aac-decline'] || `status ${reply.status}`;
 			}
 			return fallback(input);
 		},
@@ -181,12 +199,14 @@ export async function startRustBuilder(binary, _repo) {
 				stats.noContext++;
 				return null;
 			}
-			const reply = await answer(input, 'details', id);
+			const { reply, request } = await answer(input, 'details', id);
 			if (reply.status === 200 && reply.json && reply.json.id === id) {
 				stats.details++;
 				return reply.json;
 			}
-			if (reply.status === 0 || reply.headers?.['x-aac-home-stage'] === 'produce') {
+			const stage = reply.headers?.['x-aac-home-stage'] || (reply.status === 0 ? 'network' : 'answer');
+			noteRefusal(request, reply, stage);
+			if (reply.status === 0 || stage === 'produce') {
 				stats.noContext++;
 			} else {
 				stats.refused++;

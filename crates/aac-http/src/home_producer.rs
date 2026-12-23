@@ -279,19 +279,10 @@ struct Ensured {
 }
 
 impl HomeProducer {
-    pub(crate) fn produce(&self, feeds: &Feeds, inputs: &Inputs) -> Result<Value, Decline> {
-        let ensured = self.ensure(feeds, inputs)?;
-        Ok(serde_json::json!({
-            "dashboard": ensured.dashboard.id,
-            "opens": ensured.opens.id,
-            "antigravity": ensured.antigravity.id,
-        }))
-    }
-
     pub(crate) fn capture(&self, feeds: &Feeds, inputs: &Inputs) -> Result<Captured, Decline> {
         let ensured = self.ensure(feeds, inputs)?;
         let dashboard_view =
-            feeds.dashboard_of(&ensured.dashboard_source, &ensured.dashboard, false)?;
+            feeds.dashboard_of(&ensured.dashboard_source, &ensured.dashboard, true)?;
         Ok(Captured {
             dashboard: ensured.dashboard,
             dashboard_view,
@@ -515,31 +506,36 @@ mod tests {
             opens: json!([]),
             antigravity: json!({"schemaVersion": 1, "hostId": "ubuntu", "profiles": []}),
         };
-        let first = producer.produce(&feeds, &inputs).unwrap();
-        let second = producer.produce(&feeds, &inputs).unwrap();
+        let first = producer.capture(&feeds, &inputs).unwrap();
+        let second = producer.capture(&feeds, &inputs).unwrap();
         assert_eq!(
-            first, second,
+            first.dashboard.id, second.dashboard.id,
             "an unchanged input names the same generations"
         );
+        assert_eq!(first.opens.id, second.opens.id);
+        assert_eq!(first.antigravity.id, second.antigravity.id);
         let mut changed = inputs.dashboard.clone();
         changed["updatedAt"] = json!("y");
         let mut same_key = inputs.clone();
         same_key.dashboard = changed;
-        assert_eq!(producer.produce(&feeds, &same_key).unwrap(), first);
+        assert_eq!(
+            producer.capture(&feeds, &same_key).unwrap().dashboard.id,
+            first.dashboard.id
+        );
         let mut new_content = inputs.clone();
         new_content.dashboard["accounts"] = json!([{"id": "a", "windows": []}]);
-        let third = producer.produce(&feeds, &new_content).unwrap();
-        assert_ne!(third["dashboard"], first["dashboard"]);
-        assert_eq!(third["opens"], first["opens"]);
+        let third = producer.capture(&feeds, &new_content).unwrap();
+        assert_ne!(third.dashboard.id, first.dashboard.id);
+        assert_eq!(third.opens.id, first.opens.id);
         let held = feeds
-            .current("home-dashboard-mac-0", third["dashboard"].as_str().unwrap())
+            .current("home-dashboard-mac-0", &third.dashboard.id)
             .unwrap();
         assert!(matches!(
             held.prepared,
             crate::feed::Prepared::Dashboard(None)
         ));
         feeds
-            .dashboard("home-dashboard-mac-0", &held.id)
+            .dashboard_of("home-dashboard-mac-0", &held, true)
             .expect("the held dashboard prepares");
     }
 

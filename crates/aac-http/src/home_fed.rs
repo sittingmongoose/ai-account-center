@@ -1,9 +1,8 @@
-use crate::feed::{Feeds, Generation, HOME_ANTIGRAVITY, HOME_DASHBOARD, HOME_OPENS, Prepared};
+use crate::feed::{Generation, Prepared};
 use crate::home_producer::Captured;
 use aac_api::home::HomeContext;
 use aac_views::decline::Decline;
 use aac_views::home::fed;
-use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -18,18 +17,6 @@ pub(crate) const STAGE_HEADER: &str = "x-aac-home-stage";
 pub(crate) const NOW_HEADER: &str = "x-aac-now";
 pub(crate) const UPDATED_HEADER: &str = "x-aac-updated-at";
 pub(crate) const DETAILS_ID_HEADER: &str = "x-aac-details-id";
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Feed {
-    platform: String,
-    secure: bool,
-    now: i64,
-    updated_at: String,
-    dashboard: String,
-    opens: String,
-    antigravity: String,
-}
 
 pub(crate) fn uri_decode(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
@@ -124,61 +111,26 @@ pub(crate) struct Answer {
     pub(crate) etag: String,
 }
 
-pub(crate) fn answer(
-    feeds: &Feeds,
-    root: &Path,
-    feed: &str,
-    page: Option<&str>,
-    details: Option<&str>,
-) -> Result<Answer, Decline> {
-    let header: Feed = crate::json_object::from_slice(
-        feed.as_bytes(),
-        &[
-            "platform",
-            "secure",
-            "now",
-            "updatedAt",
-            "dashboard",
-            "opens",
-            "antigravity",
-        ],
-    )
-    .map_err(|_| Decline::Shape)?;
-    if header.platform != "mac" && header.platform != "windows" {
-        return Err(Decline::Shape);
-    }
-    let source = format!(
-        "{HOME_DASHBOARD}{}-{}",
-        header.platform,
-        u8::from(header.secure)
-    );
-    let captured = Captured {
-        dashboard: feeds.current(&source, &header.dashboard)?,
-        dashboard_view: feeds.dashboard(&source, &header.dashboard)?,
-        opens: feeds.current(HOME_OPENS, &header.opens)?,
-        antigravity: feeds.current(HOME_ANTIGRAVITY, &header.antigravity)?,
-    };
-    answer_captured(
-        root,
-        &captured,
-        &header.platform,
-        header.now,
-        &header.updated_at,
-        page,
-        details,
-    )
+pub(crate) struct AnswerRequest<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) captured: &'a Captured,
+    pub(crate) platform: &'a str,
+    pub(crate) now: i64,
+    pub(crate) updated_at: &'a str,
+    pub(crate) page: Option<&'a str>,
+    pub(crate) details: Option<&'a str>,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn answer_captured(
-    root: &Path,
-    captured: &Captured,
-    platform: &str,
-    now: i64,
-    updated_at: &str,
-    page: Option<&str>,
-    details: Option<&str>,
-) -> Result<Answer, Decline> {
+pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, Decline> {
+    let AnswerRequest {
+        root,
+        captured,
+        platform,
+        now,
+        updated_at,
+        page,
+        details,
+    } = request;
     if platform != "mac" && platform != "windows" {
         return Err(Decline::Shape);
     }
@@ -232,6 +184,7 @@ pub(crate) fn answer_captured(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::feed::Feeds;
     use crate::home_producer::{HomeProducer, Inputs};
     use std::collections::HashSet;
     use std::sync::{Arc, Barrier};
@@ -274,15 +227,15 @@ mod tests {
                         let captured = producer.capture(&feeds, &inputs)?;
                         ready_tx.send(index).expect("ready");
                         gate.wait();
-                        let answer = answer_captured(
-                            &root,
-                            &captured,
-                            "mac",
-                            1_794_650_400_000,
-                            "2026-11-14T12:00:00.000Z",
-                            None,
-                            None,
-                        )?;
+                        let answer = answer_captured(AnswerRequest {
+                            root: &root,
+                            captured: &captured,
+                            platform: "mac",
+                            now: 1_794_650_400_000,
+                            updated_at: "2026-11-14T12:00:00.000Z",
+                            page: None,
+                            details: None,
+                        })?;
                         result_tx.send((index, answer)).expect("answer");
                         Ok::<_, Decline>(())
                     })
@@ -331,7 +284,16 @@ mod tests {
         };
         assert_eq!(producer.capture(&feeds, &wrong).err(), Some(Decline::Shape));
         assert_eq!(
-            answer_captured(root.path(), &captured, "linux", now, updated, None, None).err(),
+            answer_captured(AnswerRequest {
+                root: root.path(),
+                captured: &captured,
+                platform: "linux",
+                now,
+                updated_at: updated,
+                page: None,
+                details: None,
+            })
+            .err(),
             Some(Decline::Shape)
         );
         let damaged = producer
@@ -344,7 +306,16 @@ mod tests {
             )
             .expect("stored damaged feed");
         assert_eq!(
-            answer_captured(root.path(), &damaged, "mac", now, updated, None, None).err(),
+            answer_captured(AnswerRequest {
+                root: root.path(),
+                captured: &damaged,
+                platform: "mac",
+                now,
+                updated_at: updated,
+                page: None,
+                details: None,
+            })
+            .err(),
             Some(Decline::Shape)
         );
         let bad_manifest = tempfile::tempdir().expect("bad root");
@@ -354,15 +325,15 @@ mod tests {
         )
         .expect("manifest");
         assert_eq!(
-            answer_captured(
-                bad_manifest.path(),
-                &captured,
-                "mac",
+            answer_captured(AnswerRequest {
+                root: bad_manifest.path(),
+                captured: &captured,
+                platform: "mac",
                 now,
-                updated,
-                None,
-                None
-            )
+                updated_at: updated,
+                page: None,
+                details: None,
+            })
             .err(),
             Some(Decline::Unsupported)
         );

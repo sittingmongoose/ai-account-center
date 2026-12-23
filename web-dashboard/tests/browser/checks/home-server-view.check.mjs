@@ -107,6 +107,7 @@ export const tests = {
 			await t.audit(`home server view (fixture ${label})`);
 		}
 		const stats = t.app.rustHome();
+		t.log(`home server view fixture: Rust builder ${JSON.stringify(stats)}`);
 		await t.check('the kit\'s Rust service refused nothing it was given', stats.refused === 0 && stats.failed === 0 && stats.noContext === 0, JSON.stringify(stats));
 	},
 
@@ -169,6 +170,9 @@ export const tests = {
 			await t.until(`${label}: Refresh draws the served view again`, () => document.querySelectorAll('.route:not([hidden]) .home .hrow').length >= 8, null, { timeout: 30000, hard: true });
 			await t.check(`${label}: the refusal is gone`, await t.page.evaluate(() => !document.querySelector('.route:not([hidden]) .home .hstate.w-crit')));
 		}
+		const stats = t.app.rustHome();
+		t.log(`home server view refusal flow: Rust builder ${JSON.stringify(stats)}`);
+		await t.check('home server view refusal flow: the Rust builder refused no Home read and missed no context', stats.refused === 0 && stats.noContext === 0 && stats.failed === 0, JSON.stringify(stats));
 	},
 
 	async 'home stub: a context closed mid-stub-fetch is let go and the kit goes on'(t) {
@@ -185,7 +189,10 @@ export const tests = {
 			});
 		}
 		const r = await homeIn(t, { width: 1440, height: 900, mobile: false });
-		await t.check('the kit goes on: the next page\'s Home is served', r?.status === 200 && r.body?.view?.version === 3, JSON.stringify(t.app.rustHome()));
+		const stats = t.app.rustHome();
+		t.log(`home stub closed read: Rust builder ${JSON.stringify(stats)}`);
+		await t.check('the kit goes on: the next page\'s Home is served', r?.status === 200 && r.body?.view?.version === 3, JSON.stringify(stats));
+		await t.check('the closed read and the next page left no refusal', stats.refused === 0 && stats.noContext === 0 && stats.failed === 0, JSON.stringify(stats));
 	},
 };
 

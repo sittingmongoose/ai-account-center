@@ -1162,181 +1162,91 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             let Ok(inputs) = serde_json::from_slice::<crate::home_producer::Inputs>(&bytes) else {
                 return decline(row.handler, Decline::Shape);
             };
-            if headers.contains_key(crate::home_fed::ANSWER_HEADER) {
-                let Some(mode) = one_header(&headers, crate::home_fed::ANSWER_HEADER) else {
-                    return decline(row.handler, Decline::Shape);
-                };
-                let details = match mode {
-                    "home" => false,
-                    "details" => true,
-                    _ => return decline(row.handler, Decline::Shape),
-                };
-                let Some(now) = one_header(&headers, crate::home_fed::NOW_HEADER)
-                    .and_then(|text| text.parse::<i64>().ok())
-                else {
-                    return decline(row.handler, Decline::Shape);
-                };
-                let Some(updated_at) =
-                    one_header(&headers, crate::home_fed::UPDATED_HEADER).map(str::to_owned)
-                else {
-                    return decline(row.handler, Decline::Shape);
-                };
-                let contexts = headers
-                    .get_all(crate::home_fed::CONTEXT_HEADER)
-                    .iter()
-                    .count();
-                if contexts > 1 {
-                    return decline(row.handler, Decline::Shape);
-                }
-                let page = one_header(&headers, crate::home_fed::CONTEXT_HEADER).map(str::to_owned);
-                let details_id =
-                    one_header(&headers, crate::home_fed::DETAILS_ID_HEADER).map(str::to_owned);
-                if details {
-                    let Some(id) = details_id.as_deref() else {
-                        return decline(row.handler, Decline::Shape);
-                    };
-                    if id.is_empty() || id.len() > 512 {
-                        return decline(row.handler, Decline::Shape);
-                    }
-                } else if headers.contains_key(crate::home_fed::DETAILS_ID_HEADER) {
-                    return decline(row.handler, Decline::Shape);
-                }
-                let root = shared.boot.ccs_dir.clone();
-                let feeds = shared.feeds.clone();
-                let producer = shared.producer.clone();
-                let platform = inputs.platform.clone();
-                let Ok((details, outcome)) = tokio::task::spawn_blocking(move || {
-                    let outcome = producer
-                        .capture(&feeds, &inputs)
-                        .map_err(|reason| ("produce", reason))
-                        .and_then(|captured| {
-                            crate::home_fed::answer_captured(
-                                &root,
-                                &captured,
-                                &platform,
-                                now,
-                                &updated_at,
-                                page.as_deref(),
-                                details_id.as_deref(),
-                            )
-                            .map_err(|reason| ("answer", reason))
-                        });
-                    (details, outcome)
-                })
-                .await
-                else {
-                    return decline(row.handler, Decline::Internal);
-                };
-                match outcome {
-                    Ok(answer) => {
-                        if details {
-                            crate::view_reply::respond_tagged(
-                                "details",
-                                1,
-                                answer.bytes,
-                                &answer.etag,
-                            )
-                        } else {
-                            crate::view_reply::respond_tagged(
-                                aac_views::home::fed::VIEW,
-                                aac_views::home::fed::VERSION,
-                                answer.bytes,
-                                &answer.etag,
-                            )
-                        }
-                    }
-                    Err((stage, reason)) => {
-                        let mut response = decline(row.handler, reason);
-                        response.headers_mut().insert(
-                            crate::home_fed::STAGE_HEADER,
-                            HeaderValue::from_static(stage),
-                        );
-                        response
-                    }
-                }
-            } else {
-                let feeds = shared.feeds.clone();
-                let producer = shared.producer.clone();
-                match shared
-                    .limits
-                    .blocking(row.pool, move || producer.produce(&feeds, &inputs))
-                    .await
-                {
-                    Ok(value) => Json(value).into_response(),
-                    Err(reason) => decline(row.handler, reason),
-                }
-            }
-        }
-        Handler::Details if req.headers().contains_key(crate::home_fed::FEED_HEADER) => {
-            let feed = one_header(req.headers(), crate::home_fed::FEED_HEADER).map(str::to_owned);
-            let contexts = req
-                .headers()
-                .get_all(crate::home_fed::CONTEXT_HEADER)
-                .iter()
-                .count();
-            let page =
-                one_header(req.headers(), crate::home_fed::CONTEXT_HEADER).map(str::to_owned);
-            let id = one_header(req.headers(), "x-aac-details-id").map(str::to_owned);
-            let query = req.uri().query().is_some();
-            let Ok(body) = to_bytes(req.into_body(), 0).await else {
+            let Some(mode) = one_header(&headers, crate::home_fed::ANSWER_HEADER) else {
                 return decline(row.handler, Decline::Shape);
             };
-            let (Some(feed), Some(id), false, true, true) =
-                (feed, id, query, body.is_empty(), contexts <= 1)
+            let details = match mode {
+                "home" => false,
+                "details" => true,
+                _ => return decline(row.handler, Decline::Shape),
+            };
+            let Some(now) = one_header(&headers, crate::home_fed::NOW_HEADER)
+                .and_then(|text| text.parse::<i64>().ok())
             else {
                 return decline(row.handler, Decline::Shape);
             };
-            if id.is_empty() || id.len() > 512 {
+            let Some(updated_at) =
+                one_header(&headers, crate::home_fed::UPDATED_HEADER).map(str::to_owned)
+            else {
+                return decline(row.handler, Decline::Shape);
+            };
+            let contexts = headers
+                .get_all(crate::home_fed::CONTEXT_HEADER)
+                .iter()
+                .count();
+            if contexts > 1 {
+                return decline(row.handler, Decline::Shape);
+            }
+            let page = one_header(&headers, crate::home_fed::CONTEXT_HEADER).map(str::to_owned);
+            let details_id =
+                one_header(&headers, crate::home_fed::DETAILS_ID_HEADER).map(str::to_owned);
+            if details {
+                let Some(id) = details_id.as_deref() else {
+                    return decline(row.handler, Decline::Shape);
+                };
+                if id.is_empty() || id.len() > 512 {
+                    return decline(row.handler, Decline::Shape);
+                }
+            } else if headers.contains_key(crate::home_fed::DETAILS_ID_HEADER) {
                 return decline(row.handler, Decline::Shape);
             }
             let root = shared.boot.ccs_dir.clone();
             let feeds = shared.feeds.clone();
-            match shared
-                .limits
-                .blocking(row.pool, move || {
-                    crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), Some(&id))
-                })
-                .await
-            {
+            let producer = shared.producer.clone();
+            let platform = inputs.platform.clone();
+            let Ok((details, outcome)) = tokio::task::spawn_blocking(move || {
+                let outcome = producer
+                    .capture(&feeds, &inputs)
+                    .map_err(|reason| ("produce", reason))
+                    .and_then(|captured| {
+                        crate::home_fed::answer_captured(crate::home_fed::AnswerRequest {
+                            root: &root,
+                            captured: &captured,
+                            platform: &platform,
+                            now,
+                            updated_at: &updated_at,
+                            page: page.as_deref(),
+                            details: details_id.as_deref(),
+                        })
+                        .map_err(|reason| ("answer", reason))
+                    });
+                (details, outcome)
+            })
+            .await
+            else {
+                return decline(row.handler, Decline::Internal);
+            };
+            match outcome {
                 Ok(answer) => {
-                    crate::view_reply::respond_tagged("details", 1, answer.bytes, &answer.etag)
+                    if details {
+                        crate::view_reply::respond_tagged("details", 1, answer.bytes, &answer.etag)
+                    } else {
+                        crate::view_reply::respond_tagged(
+                            aac_views::home::fed::VIEW,
+                            aac_views::home::fed::VERSION,
+                            answer.bytes,
+                            &answer.etag,
+                        )
+                    }
                 }
-                Err(reason) => decline(row.handler, reason),
-            }
-        }
-        Handler::Home if req.headers().contains_key(crate::home_fed::FEED_HEADER) => {
-            let feed = one_header(req.headers(), crate::home_fed::FEED_HEADER).map(str::to_owned);
-            let contexts = req
-                .headers()
-                .get_all(crate::home_fed::CONTEXT_HEADER)
-                .iter()
-                .count();
-            let page =
-                one_header(req.headers(), crate::home_fed::CONTEXT_HEADER).map(str::to_owned);
-            let query = req.uri().query().is_some();
-            let Ok(body) = to_bytes(req.into_body(), 0).await else {
-                return decline(row.handler, Decline::Shape);
-            };
-            let (Some(feed), false, true, true) = (feed, query, body.is_empty(), contexts <= 1)
-            else {
-                return decline(row.handler, Decline::Shape);
-            };
-            let root = shared.boot.ccs_dir.clone();
-            let feeds = shared.feeds.clone();
-            match shared
-                .limits
-                .blocking(row.pool, move || {
-                    crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), None)
-                })
-                .await
-            {
-                Ok(answer) => crate::view_reply::respond_tagged(
-                    aac_views::home::fed::VIEW,
-                    aac_views::home::fed::VERSION,
-                    answer.bytes,
-                    &answer.etag,
-                ),
-                Err(reason) => decline(row.handler, reason),
+                Err((stage, reason)) => {
+                    let mut response = decline(row.handler, reason);
+                    response.headers_mut().insert(
+                        crate::home_fed::STAGE_HEADER,
+                        HeaderValue::from_static(stage),
+                    );
+                    response
+                }
             }
         }
         Handler::Status if req.headers().contains_key("x-aac-owned") => {

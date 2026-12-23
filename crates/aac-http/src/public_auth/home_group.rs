@@ -4,7 +4,7 @@ use super::{DashboardAccess, DashboardPrincipal, Reply, header, service_error, s
 use crate::account_usage::AccountUsageCache;
 use crate::claude_open::open::ClaudeOpen;
 use crate::feed::Feeds;
-use crate::home_producer::{Captured, HomeProducer, Inputs};
+use crate::home_producer::{HomeProducer, Inputs};
 use aac_views::decline::Decline;
 use aac_views::home::fed;
 use axum::{
@@ -26,7 +26,29 @@ pub(super) struct Home {
     open: Arc<ClaudeOpen>,
     collection: lifecycle_host::Routes,
     feeds: Feeds,
-    producer: HomeProducer,
+    producer: Arc<HomeProducer>,
+}
+
+struct ReadRequest<'a> {
+    platform: &'static str,
+    refresh: bool,
+    page: Option<&'a str>,
+    validators: Option<&'a str>,
+    accept_gzip: bool,
+    head: bool,
+}
+
+struct FedRequest<'a> {
+    inputs: Inputs,
+    platform: &'a str,
+    now: i64,
+    updated_at: &'a str,
+    page: Option<&'a str>,
+    validators: Option<&'a str>,
+    accept_gzip: bool,
+    head: bool,
+    details: Option<&'a str>,
+    version: &'a str,
 }
 
 impl Home {
@@ -42,7 +64,7 @@ impl Home {
             open,
             collection,
             feeds: Feeds::new(),
-            producer: HomeProducer::default(),
+            producer: Arc::new(HomeProducer::default()),
         }
     }
 
@@ -230,19 +252,18 @@ impl Home {
             opens: self.open.open_pairs(),
             antigravity,
         };
-        let captured = self.producer.capture(&self.feeds, &inputs).ok()?;
-        self.fed(
-            captured,
-            query.platform,
+        self.fed(FedRequest {
+            inputs,
+            platform: query.platform,
             now,
-            &updated,
+            updated_at: &updated,
             page,
-            None,
+            validators: None,
             accept_gzip,
             head,
-            Some(&query.id),
-            "details@1",
-        )
+            details: Some(&query.id),
+            version: "details@1",
+        })
         .await
         .ok()
     }
@@ -271,12 +292,14 @@ impl Home {
         let reply = self
             .read(
                 access,
-                platform,
-                refresh,
-                page.as_deref(),
-                validators,
-                accept_gzip,
-                head,
+                ReadRequest {
+                    platform,
+                    refresh,
+                    page: page.as_deref(),
+                    validators,
+                    accept_gzip,
+                    head,
+                },
             )
             .await
             .map(set_no_store)
@@ -288,17 +311,15 @@ impl Home {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn read(
-        &self,
-        access: &DashboardAccess,
-        platform: &'static str,
-        refresh: bool,
-        page: Option<&str>,
-        validators: Option<&str>,
-        accept_gzip: bool,
-        head: bool,
-    ) -> Option<Reply> {
+    async fn read(&self, access: &DashboardAccess, request: ReadRequest<'_>) -> Option<Reply> {
+        let ReadRequest {
+            platform,
+            refresh,
+            page,
+            validators,
+            accept_gzip,
+            head,
+        } = request;
         let secure = access.secure_transport;
         let host = self.host.upgrade()?;
         let cache = host.public_owners().and_then(|owners| owners.usage_cache());
@@ -323,26 +344,23 @@ impl Home {
             opens: self.open.open_pairs(),
             antigravity,
         };
-        let reason = match self.producer.capture(&self.feeds, &inputs) {
+        let reason = match self
+            .fed(FedRequest {
+                inputs: inputs.clone(),
+                platform,
+                now,
+                updated_at: &updated,
+                page,
+                validators,
+                accept_gzip,
+                head,
+                details: None,
+                version: "home@3",
+            })
+            .await
+        {
+            Ok(answer) => return Some(answer),
             Err(decline) => Some(decline),
-            Ok(captured) => match self
-                .fed(
-                    captured,
-                    platform,
-                    now,
-                    &updated,
-                    page,
-                    validators,
-                    accept_gzip,
-                    head,
-                    None,
-                    "home@3",
-                )
-                .await
-            {
-                Ok(answer) => return Some(answer),
-                Err(decline) => Some(decline),
-            },
         };
         let dashboard_bytes = aac_views::js_json::write(&inputs.dashboard);
         Some(super::json_bytes(
@@ -376,36 +394,38 @@ impl Home {
         Some((dashboard, updated))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn fed(
-        &self,
-        captured: Captured,
-        platform: &str,
-        now: i64,
-        updated_at: &str,
-        page: Option<&str>,
-        validators: Option<&str>,
-        accept_gzip: bool,
-        head: bool,
-        details: Option<&str>,
-        version: &str,
-    ) -> Result<Reply, Decline> {
+    async fn fed(&self, request: FedRequest<'_>) -> Result<Reply, Decline> {
+        let FedRequest {
+            inputs,
+            platform,
+            now,
+            updated_at,
+            page,
+            validators,
+            accept_gzip,
+            head,
+            details,
+            version,
+        } = request;
         let root = self.root.clone();
+        let feeds = self.feeds.clone();
+        let producer = Arc::clone(&self.producer);
         let platform = platform.to_owned();
         let updated_at = updated_at.to_owned();
         let has_context = page.is_some();
         let page = page.map(str::to_owned);
         let details = details.map(str::to_owned);
         let answer = tokio::task::spawn_blocking(move || {
-            crate::home_fed::answer_captured(
-                &root,
-                &captured,
-                &platform,
+            let captured = producer.capture(&feeds, &inputs)?;
+            crate::home_fed::answer_captured(crate::home_fed::AnswerRequest {
+                root: &root,
+                captured: &captured,
+                platform: &platform,
                 now,
-                &updated_at,
-                page.as_deref(),
-                details.as_deref(),
-            )
+                updated_at: &updated_at,
+                page: page.as_deref(),
+                details: details.as_deref(),
+            })
         })
         .await
         .map_err(|_| Decline::Internal)??;
@@ -722,5 +742,101 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[tokio::test]
+    async fn home_read_answers_the_route_the_browser_uses() {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path().canonicalize().expect("canonical root");
+        let host = OwnerHost::new(root.clone(), false);
+        let agents = Arc::new(crate::agent_transport::Agents::with_default(
+            root.clone(),
+            true,
+        ));
+        let groups = crate::public_auth::native_owners::Groups::from_config(&json!({
+            "rustService": {"groups": {
+                "collection": true, "home": true, "lifecycle": false, "writes": false, "renewal": false
+            }}
+        }));
+        host.start_public(
+            groups,
+            crate::public_auth::HubCache::default(),
+            crate::public_auth::DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Arc::clone(&agents),
+        )
+        .expect("public owners");
+        let cache = host
+            .public_owners()
+            .and_then(|owners| owners.usage_cache())
+            .expect("usage cache");
+        cache
+            .publish(
+                crate::account_usage::Desktop::Mac,
+                false,
+                1,
+                json!({
+                    "schemaVersion": 1,
+                    "updatedAt": "2026-01-01T00:00:00.000Z",
+                    "accounts": [{
+                        "id": "claude:a", "provider": "claude", "label": "A",
+                        "status": "ok", "windows": []
+                    }]
+                }),
+                json!({"order": {"claude:a": 0}, "epochs": {}}),
+            )
+            .expect("dashboard published");
+        let remote = Arc::new(crate::claude_open::remote::AgentRemote::new(
+            Arc::clone(&agents),
+            root.clone(),
+        ));
+        let open = Arc::new(ClaudeOpen::new(root.clone(), remote, Box::new(|| true)));
+        let collection = lifecycle_host::Routes::new(&host);
+        let home = Home::new(&host, root.clone(), open, collection);
+        let now = 1_794_650_400_000_i64;
+        let context = aac_api::home::HomeContext {
+            now,
+            time_zone: "UTC".into(),
+            platform: "mac".into(),
+            interval_seconds: 60,
+            username: "fixture".into(),
+            host: "fixture".into(),
+            format_probe: aac_num::intl::probe(aac_num::intl::STYLES[0]),
+            zone: aac_api::home::HomeZone {
+                from: 0,
+                to: 4_102_444_800_000,
+                offsets: vec![[0, 0]],
+            },
+        };
+        let context = url::form_urlencoded::byte_serialize(
+            serde_json::to_string(&context).expect("context").as_bytes(),
+        )
+        .collect::<String>();
+        let reply = home
+            .read(
+                &access(
+                    true,
+                    DashboardPrincipal::Browser {
+                        username: "owner".into(),
+                    },
+                ),
+                ReadRequest {
+                    platform: "mac",
+                    refresh: false,
+                    page: Some(&context),
+                    validators: None,
+                    accept_gzip: false,
+                    head: false,
+                },
+            )
+            .await
+            .expect("Home answers");
+        assert_eq!(reply.status(), 200);
+        let body = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("body");
+        let value: Value = serde_json::from_slice(&body).expect("JSON");
+        assert_eq!(value["view"]["version"], 3);
+        assert_eq!(value["dashboard"]["accounts"][0]["id"], "claude:a");
+        host.stop_public().await;
     }
 }

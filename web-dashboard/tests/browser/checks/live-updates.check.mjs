@@ -146,6 +146,13 @@ async function idle(t, seconds, label) {
 	return t.page.evaluate(() => window.__flashRead());
 }
 
+async function builderStats(t, label) {
+	const stats = t.app.rustHome();
+	t.log(`${label}: Rust builder ${JSON.stringify(stats)}`);
+	await t.check(`${label}: the Rust builder refused no Home read and missed no context`, !stats || (stats.refused === 0 && stats.noContext === 0 && stats.failed === 0), JSON.stringify(stats));
+	return stats;
+}
+
 async function judge(t, label, r, { updates }) {
 	await t.check(`${label}: updates arrived during the idle period (${updates} reads)`, updates > 0, `reads during the idle: ${updates}`);
 	await t.equal(`${label}: no navigation or reload (documents started)`, r.docs, 0);
@@ -189,12 +196,14 @@ export const tests = {
 		const reads = await stubChanging(t);
 		await t.goto('/app/home?e2e&motion', { settleMs: 300 });
 		await t.until('Home drawn', () => document.querySelectorAll('.home .hrow').length >= 8, null, { timeout: 60000, hard: true });
+		await builderStats(t, 'home first drawn');
 		await t.page.waitForTimeout(3000);
 		await scrollAndFocus(t, '.hrow');
 		const before = reads.dashboard;
 		const first = await t.page.evaluate(() => [...document.querySelectorAll('.home .um')].map((m) => m.textContent).join('|'));
 		const r = await idle(t, seconds, 'home');
 		const last = await t.page.evaluate(() => [...document.querySelectorAll('.home .um')].map((m) => m.textContent).join('|'));
+		await builderStats(t, 'home after idle');
 		await t.check('home: the meters show the changed numbers', first !== last, 'the meters read the same before and after');
 		await judge(t, 'home', r, { updates: reads.dashboard - before });
 		await t.check('home: a meter turned Unavailable mid-run', r.naMax > r.naAtArm, `Unavailable meters: ${r.naAtArm} at the start, at most ${r.naMax}`);
@@ -221,6 +230,7 @@ export const tests = {
 		await Promise.all([good, t.page.evaluate(() => document.querySelector('.chrome .refresh-btn')?.click())]);
 		await refreshIdle();
 		await t.until('Home is drawn after the good refresh', () => document.querySelectorAll('.home .hrow').length >= 8, null, { timeout: 10000, hard: true });
+		await builderStats(t, 'home after overlap');
 		const r = await t.page.evaluate(() => window.__flashRead());
 		await judge(t, 'home', r, { updates: reads.dashboard - before });
 	},
