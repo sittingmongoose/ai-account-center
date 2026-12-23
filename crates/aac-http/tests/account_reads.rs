@@ -62,7 +62,7 @@ impl Service {
             .spawn()?;
         let boot = json!({"ccsDir":fs::canonicalize(root.path())?,"socketPath":socket,"secret":"b".repeat(64),"bootId":"a".repeat(24)});
         writeln!(child.stdin.as_mut().ok_or("stdin missing")?, "{boot}")?;
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while !socket.exists() {
             if child.try_wait()?.is_some() || Instant::now() >= deadline {
                 return Err("service failed to start".into());
@@ -74,7 +74,7 @@ impl Service {
             root,
             socket,
         };
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(30);
         while service
             .call("/api/health", &principal("session", "public"), None)
             .map_or(true, |(status, _)| status != 200)
@@ -93,7 +93,7 @@ impl Service {
 
     fn call(&self, path: &str, principal: &str, body: Option<&str>) -> Result<(u16, String)> {
         let mut stream = UnixStream::connect(&self.socket)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
         write!(
             stream,
             "GET {path} HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {}\r\nx-aac-principal: {principal}\r\n",

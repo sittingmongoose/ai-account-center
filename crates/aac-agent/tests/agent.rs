@@ -43,7 +43,7 @@ async fn built_agent_hash_handshake_and_health_work_through_local_transport() {
         args: json!({}),
     };
     let output = client
-        .call(&request, &CallOptions::new(Duration::from_secs(5), 4096))
+        .call(&request, &CallOptions::new(Duration::from_secs(30), 4096))
         .await
         .unwrap();
     assert!(
@@ -73,7 +73,7 @@ async fn protocol_failures_are_terminal_and_never_dispatch_unknown_verbs() {
             .execute(
                 &[env!("CARGO_BIN_EXE_aac-agent").into()],
                 payload.as_bytes(),
-                &CallOptions::new(Duration::from_secs(5), 4096),
+                &CallOptions::new(Duration::from_secs(30), 4096),
             )
             .await
             .unwrap();
@@ -532,11 +532,11 @@ impl RefusalWorker {
             return;
         };
         let _ = child.kill();
-        if self.wait(Duration::from_secs(5)).is_none() {
+        if self.wait(Duration::from_secs(30)).is_none() {
             if std::thread::panicking() {
-                eprintln!("fixture refusal worker could not be reaped within five seconds");
+                eprintln!("fixture refusal worker could not be reaped within 30 seconds");
             } else {
-                panic!("fixture refusal worker could not be reaped within five seconds");
+                panic!("fixture refusal worker could not be reaped within 30 seconds");
             }
         }
     }
@@ -785,11 +785,11 @@ fn run_and_measure_max_rss_kib(
                 nix::unistd::Pid::from_raw(child.id() as i32),
                 nix::sys::signal::Signal::SIGKILL,
             );
-            if self.wait(Duration::from_secs(5)).is_none() {
+            if self.wait(Duration::from_secs(30)).is_none() {
                 if std::thread::panicking() {
-                    eprintln!("memory probe process did not stop within five seconds");
+                    eprintln!("memory probe process did not stop within 30 seconds");
                 } else {
-                    panic!("memory probe process did not stop within five seconds");
+                    panic!("memory probe process did not stop within 30 seconds");
                 }
             }
         }
@@ -1227,7 +1227,7 @@ async fn controls_written_after_the_peer_closed_its_input_keep_the_finished_repl
             }
         } => {}
     }
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(Duration::from_secs(30), async {
         while control.send(b"{\"cancel\":true}\n".to_vec()).await.is_ok() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

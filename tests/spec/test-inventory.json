@@ -315,6 +315,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/signin.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/signin_session/jobs.rs",
       "kind": "safety",
       "evidence": [
@@ -893,6 +899,12 @@
     },
     {
       "file": "crates/aac-http/src/account_usage/producer/signin_state.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/account_usage/producer/tray_table.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4778,6 +4790,12 @@
     },
     {
       "file": "web-dashboard/tests/frame-seam.test.mjs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "web-dashboard/tests/kit-until.test.mjs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

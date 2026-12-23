@@ -188,7 +188,7 @@ fn reparse(meta: &std::fs::Metadata) -> bool {
         false
     }
 }
-fn plain_path(p: PathBuf) -> PathBuf {
+pub(crate) fn plain_path(p: PathBuf) -> PathBuf {
     let text = p.to_string_lossy();
     match text.strip_prefix(r"\\?\") {
         Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
@@ -370,19 +370,22 @@ pub(crate) fn unprotect(_: &[u8], _: Option<usize>) -> Option<Vec<u8>> {
     None
 }
 
+pub(crate) const KEY_UNREADABLE: &str = "desktop-key-unreadable";
+
 fn profile_key(root: &Path) -> Result<Vec<u8>, Unavailable> {
     let state = read_json(&root.join("Local State"))?;
+    let unreadable = || Unavailable::new(KEY_UNREADABLE);
     let wrapped = decode_base64(
         state
             .get("os_crypt")
             .and_then(Value::as_object)
-            .ok_or(Unavailable::new("unavailable"))?
-            .get("encrypted_key"),
-    )?;
+            .and_then(|crypt| crypt.get("encrypted_key")),
+    )
+    .map_err(|_| unreadable())?;
     if !wrapped.starts_with(b"DPAPI") || wrapped.len() <= 5 {
-        return Err(Unavailable::new("unavailable"));
+        return Err(unreadable());
     }
-    unprotect(&wrapped[5..], Some(32)).ok_or(Unavailable::new("unavailable"))
+    unprotect(&wrapped[5..], Some(32)).ok_or_else(unreadable)
 }
 
 pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>), Unavailable> {
@@ -393,7 +396,10 @@ pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>),
         .filter(|a| is_uuid(a))
         .ok_or(Unavailable::new("needs_sign_in"))?
         .to_owned();
-    let blob = decode_base64(config.get("oauth:tokenCacheV2"))?;
+    let blob = match config.get("oauth:tokenCacheV2") {
+        None | Some(Value::Null) => return Err(Unavailable::new("needs_sign_in")),
+        Some(value) => decode_base64(Some(value))?,
+    };
     let decoded = if cfg!(target_os = "macos") {
         if !blob.starts_with(b"v10") || blob.len() < 19 || (blob.len() - 3) % 16 != 0 {
             return Err(Unavailable::new("unavailable"));
@@ -406,10 +412,10 @@ pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>),
         super::keychain::aes128_cbc_decrypt(&key, &[b' '; 16], &blob[3..])
             .ok_or(Unavailable::new("unavailable"))?
     } else {
-        let key = profile_key(root)?;
         if !blob.starts_with(b"v10") || blob.len() < 31 {
             return Err(Unavailable::new("unavailable"));
         }
+        let key = profile_key(root)?;
         aes_gcm_open(&key, &blob[3..15], &blob[15..]).ok_or(Unavailable::new("unavailable"))?
     };
     if decoded.len() > MAX_BYTES {

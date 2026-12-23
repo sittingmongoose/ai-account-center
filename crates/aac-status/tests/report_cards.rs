@@ -23,7 +23,7 @@ fn parse(reason: &str) -> Result<(Json, String), String> {
 
 #[test]
 fn a_closed_card_keeps_a_long_relayed_reason_in_full() {
-    for reason in [format!("Jared via Grok: {}", "words ".repeat(664)), "🪁".repeat(2000)] {
+    for reason in [format!("Owner via Grok: {}", "words ".repeat(664)), "🪁".repeat(2000)] {
         let (view, _) = parse(&reason).expect("a reason of exactly 4000 UTF-16 units is valid");
         assert_eq!(view["reason"], reason);
         assert_eq!(view["state"], "withdrawn");

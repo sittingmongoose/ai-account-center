@@ -762,8 +762,6 @@ def _link_walk(path, root=None):
         if root is not None and parent == root:
             return
         current = parent
-        if root is None and not current.exists() and not current.is_symlink():
-            return
 
 
 def _check_link_path(path, root=None):
@@ -908,7 +906,7 @@ def rules_targets(home):
     for base, name, kind in ((".claude-t3", "CLAUDE.md", "claude"), (".codex-t3", "AGENTS.override.md", "other")):
         folder = home / base
         if folder.is_dir():
-            for child in sorted(folder.iterdir()):
+            for child in sorted(folder.iterdir(), key=str):
                 if child.is_dir() and (child / name).is_file():
                     targets.append((base, child / name, kind, False))
     return targets

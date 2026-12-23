@@ -1101,7 +1101,7 @@ fn codex_pin_rollback_failed_copy_follows_the_servers_rollback_state() {
     for (state, expected) in [
         (
             "unpinned",
-            "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
+            "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another one before you remove it.",
         ),
         (
             "stillPinned",
@@ -1165,7 +1165,7 @@ fn codex_remove_rollback_failed_copy_follows_the_servers_rollback_state() {
     for (state, expected) in [
         (
             "unpinned",
-            "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
+            "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another one before you remove it.",
         ),
         (
             "restored",

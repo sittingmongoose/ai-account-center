@@ -143,7 +143,7 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
         "rollback_failed" => match field(payload, "rollbackState") {
             "unpinned" => plain(
                 "Saved partially",
-                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another one before you remove it.",
             ),
             "stillPinned" => plain(
                 "Saved partially",
@@ -1073,7 +1073,7 @@ mod tests {
         for (state, expected) in [
             (
                 Some("unpinned"),
-                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another account first.",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload, remove it, and add it again; if it is the only account, add another one before you remove it.",
             ),
             (
                 Some("stillPinned"),

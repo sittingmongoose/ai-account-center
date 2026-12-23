@@ -1,43 +1,32 @@
 import SwiftUI
 import AppKit
+import CCSBarCore
 
 @main
 enum CCSBarMain {
   @MainActor static func main() {
-    let arguments = CommandLine.arguments
-    if arguments.count == 2, arguments[1] == "--check-review-r2" { ReviewR2Check.run() }
-    if arguments.count == 3, arguments[1] == "--check-native-tooltips" {
-      PreviewRenderer.checkNativeTooltips(input: arguments[2])
+    let command: TrayLaunch
+    switch TrayCommandLine.parse(Array(CommandLine.arguments.dropFirst())) {
+    case .success(let launch): command = launch
+    case .failure(let error):
+      fputs("\(error)\n", stderr)
+      exit(1)
     }
-    if arguments.count == 3, arguments[1] == "--check-hover-occlusion" {
-      HoverOcclusionCheck.run(input: arguments[2])
-    }
-    if arguments.count >= 4, arguments[1] == "--render-preview" {
-      PreviewRenderer.render(input: arguments[2], output: arguments[3], options: Array(arguments.dropFirst(4)))
-    }
-    if arguments.count == 4, arguments[1] == "--check-native-packs" {
-      PreviewRenderer.checkNativePacks(input: arguments[2], output: arguments[3])
-    }
-    if arguments.count == 3, arguments[1] == "--check-meter-geometry" {
-      PreviewRenderer.checkMeterGeometry(input: arguments[2])
-    }
-    if arguments.count == 2, arguments[1] == "--check-menu-bar-prefs" {
-      PreviewRenderer.checkMenuBarPrefs()
-    }
-    if arguments.count == 3, arguments[1] == "--self-test" {
-      PanelSelfTest.run(input: arguments[2])
-    }
-    if arguments.count == 2, arguments[1] == "--check-signin" {
-      SignInCheck.run()
-    }
-    if arguments.count >= 3, arguments[1] == "--e2e" {
-      TrayE2E.run(arguments: Array(arguments.dropFirst(2)))
-    }
-    if arguments.count == 3, arguments[1] == "--toggle-test" {
-      PanelToggleTest.run(input: arguments[2])
-    }
-    if arguments.count == 4, arguments[1] == "--click-at",
-      let x = Double(arguments[2]), let y = Double(arguments[3]) {
+    switch command {
+    case .gui: break
+    case .reviewR2: ReviewR2Check.run()
+    case .checkSignIn: SignInCheck.run()
+    case .checkMenuBarPrefs: PreviewRenderer.checkMenuBarPrefs()
+    case .checkNativeTooltips(let input): PreviewRenderer.checkNativeTooltips(input: input)
+    case .checkHoverOcclusion(let input): HoverOcclusionCheck.run(input: input)
+    case .checkMeterGeometry(let input): PreviewRenderer.checkMeterGeometry(input: input)
+    case .checkNativePacks(let input, let output): PreviewRenderer.checkNativePacks(input: input, output: output)
+    case .renderPreview(let input, let output, let options):
+      PreviewRenderer.render(input: input, output: output, options: options)
+    case .selfTest(let input): PanelSelfTest.run(input: input)
+    case .toggleTest(let input): PanelToggleTest.run(input: input)
+    case .e2e(let arguments): TrayE2E.run(arguments: arguments)
+    case .clickAt(let x, let y):
       PanelToggleTest.clickOnce(at: CGPoint(x: x, y: y))
       exit(0)
     }

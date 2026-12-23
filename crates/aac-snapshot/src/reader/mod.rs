@@ -275,19 +275,24 @@ fn pretty(v: &Value) -> Result<String, String> {
         })
         .map_err(|e| e.to_string())
 }
-/// Encode non-ASCII scalars using Python terminal backslash escapes.
+/// Encode non-ASCII characters as the portable Python reader prints them:
+/// common punctuation as ASCII, every other scalar as a Python backslash escape.
 pub fn ascii(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         let n = c as u32;
         if c.is_ascii() {
             out.push(c);
-        } else if n <= 255 {
-            out.push_str(&format!("\\x{n:02x}"));
-        } else if n <= 65535 {
-            out.push_str(&format!("\\u{n:04x}"));
         } else {
-            out.push_str(&format!("\\U{n:08x}"));
+            match c {
+                '\u{00b7}' | '\u{2013}' | '\u{2014}' => out.push('-'),
+                '\u{2018}' | '\u{2019}' => out.push('\''),
+                '\u{201c}' | '\u{201d}' => out.push('"'),
+                '\u{2026}' => out.push_str("..."),
+                _ if n <= 255 => out.push_str(&format!("\\x{n:02x}")),
+                _ if n <= 65535 => out.push_str(&format!("\\u{n:04x}")),
+                _ => out.push_str(&format!("\\U{n:08x}")),
+            }
         }
     }
     out

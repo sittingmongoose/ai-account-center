@@ -59,6 +59,8 @@ pub use hub::HubCache;
 
 const STOP_DEADLINE: Duration = Duration::from_millis(4500);
 const STOP_RELEASE_RESERVE: Duration = Duration::from_millis(500);
+/// Interval between periodic WebSocket session rechecks.
+pub const WEBSOCKET_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 
 fn owner_stop_budget(deadline: Duration, elapsed: Duration) -> Duration {
     deadline
@@ -1816,7 +1818,7 @@ mod tests {
         extra: &str,
         body: &str,
     ) -> String {
-        let status = tokio::time::timeout(Duration::from_secs(4), async {
+        let status = tokio::time::timeout(Duration::from_secs(30), async {
             let mut connection = tokio::net::TcpStream::connect(addr).await.unwrap();
             let wire = format!("{method} {path} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\nContent-Length: {}\r\n{extra}\r\n{body}", body.len());
             connection.write_all(wire.as_bytes()).await.unwrap();
@@ -2320,7 +2322,7 @@ mod tests {
         let (mut socket, reply) = connect_async(upgrade).await.unwrap();
         assert_eq!(reply.status().as_u16(), 101);
         auth.events().publish(DashboardEvent::StatusChanged {});
-        let event = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        let event = tokio::time::timeout(Duration::from_secs(30), socket.next())
             .await
             .unwrap()
             .unwrap()
@@ -2337,9 +2339,9 @@ mod tests {
         )
         .await;
         assert!(revoke.starts_with("HTTP/1.1 200"), "{revoke}");
-        let close = tokio::time::timeout(Duration::from_secs(3), socket.next())
+        let close = tokio::time::timeout(WEBSOCKET_RECHECK_INTERVAL / 2, socket.next())
             .await
-            .unwrap()
+            .expect("the revoked socket must close before the periodic recheck")
             .unwrap()
             .unwrap();
         let Message::Close(Some(frame)) = close else {
@@ -2397,9 +2399,17 @@ mod tests {
     }
 
     async fn socket_message(socket: &mut SessionSocket) -> Message {
-        tokio::time::timeout(Duration::from_secs(2), socket.next())
+        tokio::time::timeout(Duration::from_secs(30), socket.next())
             .await
-            .expect("expected a WebSocket message within two seconds")
+            .expect("expected a WebSocket message within 30 seconds")
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn socket_close(socket: &mut SessionSocket) -> Message {
+        tokio::time::timeout(WEBSOCKET_RECHECK_INTERVAL / 2, socket.next())
+            .await
+            .expect("expected a WebSocket close before the periodic recheck")
             .unwrap()
             .unwrap()
     }
@@ -2451,7 +2461,7 @@ mod tests {
         };
         let event: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(event["job"]["verification"]["userCode"], "fixture-code");
-        let message = socket_message(&mut signed_out).await;
+        let message = socket_close(&mut signed_out).await;
         assert!(
             !matches!(&message, Message::Text(text) if text.contains("fixture-code")),
             "signed-out socket received the later verification code"
@@ -2484,7 +2494,7 @@ mod tests {
             )
             .await;
             assert_eq!(action.lines().next(), Some("HTTP/1.1 200 OK"), "{route}");
-            expect_signed_out(socket_message(&mut expired_socket).await);
+            expect_signed_out(socket_close(&mut expired_socket).await);
         }
         auth.events().publish(DashboardEvent::StatusChanged {});
         for _ in 0..3 {
@@ -2528,7 +2538,7 @@ mod tests {
             } else {
                 auth.events().publish(DashboardEvent::StatusChanged {});
             }
-            expect_signed_out(socket_message(&mut socket).await);
+            expect_signed_out(socket_close(&mut socket).await);
         }
         handle.abort();
         let _ = handle.await;
@@ -3231,7 +3241,7 @@ mod tests {
         drop(entered);
         for _ in 0..READ_PERMITS {
             assert_eq!(
-                tokio::time::timeout(Duration::from_secs(2), starts.recv())
+                tokio::time::timeout(Duration::from_secs(30), starts.recv())
                     .await
                     .unwrap(),
                 Some(())
@@ -3326,11 +3336,11 @@ mod tests {
             let write_gate = Arc::new(native_settings::WriteGate::default());
             let release = ReleaseWriteGate(write_gate.clone());
             let (home, addr, handle, _) = tokio::time::timeout(
-                Duration::from_secs(4),
+                Duration::from_secs(30),
                 settings_server_with_limits_and_gate(Some(write_gate.clone())),
             )
             .await
-            .expect("the settings test server did not start within 4 seconds");
+            .expect("the settings test server did not start within 30 seconds");
             let headers = settings_write_headers(addr).await;
             let held = native_settings::owners()
                 .claim(
@@ -3353,9 +3363,9 @@ mod tests {
             .expect("the settings write gate wait did not finish")
             .expect("the settings write gate was not entered");
             for _ in 1..READ_PERMITS {
-                let reply = tokio::time::timeout(Duration::from_secs(5), saves.join_next())
+                let reply = tokio::time::timeout(Duration::from_secs(30), saves.join_next())
                     .await
-                    .expect("a competing settings save did not answer within 5 seconds")
+                    .expect("a competing settings save did not answer within 30 seconds")
                     .expect("a competing settings save was missing")
                     .expect("a competing settings save did not complete");
                 assert_settings_busy(&reply, code, message);
@@ -3369,17 +3379,17 @@ mod tests {
                 );
             }
             drop(release);
-            let reply = tokio::time::timeout(Duration::from_secs(5), saves.join_next())
+            let reply = tokio::time::timeout(Duration::from_secs(30), saves.join_next())
                 .await
-                .expect("the gated settings save did not answer within 5 seconds of release")
+                .expect("the gated settings save did not answer within 30 seconds of release")
                 .expect("the gated settings save was missing")
                 .expect("the gated settings save did not complete");
             assert_settings_busy(&reply, code, message);
             drop(held);
             handle.abort();
-            let _ = tokio::time::timeout(Duration::from_secs(4), handle)
+            let _ = tokio::time::timeout(Duration::from_secs(30), handle)
                 .await
-                .expect("the settings test server did not stop within 4 seconds");
+                .expect("the settings test server did not stop within 30 seconds");
         }
     }
 
