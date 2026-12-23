@@ -209,6 +209,41 @@ function finger({ stays = true } = {}) {
   return { user, taps, run, drag, tap: (wait = 0) => user.tap({ x: 0.4, y: 0.6 }, clock += wait) };
 }
 
+test('fingers that rest during a drag or a spread keep their grip, however long', () => {
+  const held = (kind, stays, rest) => {
+    const { user, run } = finger({ stays });
+    let clock = 1000, state;
+    const at = part => {
+      user.accept(kind, { x: kind === 'pinch' ? 0.5 + part : 0.5, y: 0.5, span: 0.25 + part / 2, time: clock }, true);
+      state = user.sample(clock, 16, false);
+    };
+    const wait = ms => { for (const end = clock + ms; clock < end;) state = user.sample(clock += 16, 16, false); };
+    for (let step = 0; step <= 15; step++, clock += 16) at(step / 100);
+    wait(rest);
+    for (let step = 16; step <= 30; step++, clock += 16) at(step / 100);
+    wait(320);
+    at(0.3);
+    wait(320);
+    return { angle: state.angle, spread: state.spread, grabbing: state.grabbing };
+  };
+  for (const stays of [true, false]) for (const kind of ['pinch', 'pair']) {
+    const without = held(kind, stays, 0);
+    assert.ok(kind === 'pinch' ? without.angle > 1.7 && without.grabbing : without.spread > 0.4 && without.spread < 0.6);
+    for (const rest of [300, 400, 500, 5000]) assert.deepEqual(held(kind, stays, rest), without, kind + ' after ' + rest + ' ms');
+  }
+});
+
+test('a camera hand that is lost for longer than 365 ms lets go, even when no picture was drawn meanwhile', () => {
+  for (const [gap, turned] of [[360, true], [370, false]]) {
+    const { user, at } = controls();
+    at(0, 'pinch', 0.4);
+    user.accept('pinch', { x: 0.6, y: 0.47, time: gap });
+    let state;
+    for (let time = gap; time < gap + 320; time += 16) state = user.sample(time, 16, false);
+    assert.equal(state.angle > 1, turned);
+  }
+});
+
 test('a scene turned with a finger stays where it was left on the native display and swings back in a browser', () => {
   for (const direction of [-1, 1]) {
     const native = finger(), browser = finger({ stays: false });
