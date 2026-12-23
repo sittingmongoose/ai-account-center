@@ -5,7 +5,6 @@ use crate::account_usage::AccountUsageCache;
 use crate::claude_open::open::ClaudeOpen;
 use crate::feed::Feeds;
 use crate::home_producer::{HomeProducer, Inputs};
-use crate::profile_reads::ReadFailure;
 use aac_views::decline::Decline;
 use aac_views::home::fed;
 use axum::{
@@ -240,12 +239,11 @@ impl Home {
         let now = aac_core::UtcMs::now().ok()?.get() as i64;
         let dashboard = offered_views(dashboard);
         let root = self.root.clone();
-        let Ok(Ok(antigravity)) =
-            tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
-                .await
-        else {
-            return None;
-        };
+        let antigravity = tokio::task::spawn_blocking(move || {
+            crate::profile_reads::shown_antigravity_inventory(&root)
+        })
+        .await
+        .ok()?;
         let inputs = Inputs {
             platform: query.platform.into(),
             secure,
@@ -332,12 +330,11 @@ impl Home {
         let now = aac_core::UtcMs::now().ok()?.get() as i64;
         let dashboard = offered_views(dashboard);
         let root = self.root.clone();
-        let Ok(Ok(antigravity)) =
-            tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
-                .await
-        else {
-            return None;
-        };
+        let antigravity = tokio::task::spawn_blocking(move || {
+            crate::profile_reads::shown_antigravity_inventory(&root)
+        })
+        .await
+        .ok()?;
         let inputs = Inputs {
             platform: platform.into(),
             secure,
@@ -361,8 +358,7 @@ impl Home {
             .await
         {
             Ok(answer) => return Some(answer),
-            Err(ReadFailure::NotNow) => return None,
-            Err(ReadFailure::Refused(decline)) => Some(decline),
+            Err(decline) => Some(decline),
         };
         let dashboard_bytes = aac_views::js_json::write(&inputs.dashboard);
         Some(super::json_bytes(
@@ -396,7 +392,7 @@ impl Home {
         Some((dashboard, updated))
     }
 
-    async fn fed(&self, request: FedRequest<'_>) -> Result<Reply, ReadFailure> {
+    async fn fed(&self, request: FedRequest<'_>) -> Result<Reply, Decline> {
         let FedRequest {
             inputs,
             platform,
@@ -430,7 +426,7 @@ impl Home {
             })
         })
         .await
-        .map_err(|_| ReadFailure::Refused(Decline::Internal))??;
+        .map_err(|_| Decline::Internal)??;
         if !has_context {
             let raw_len = answer.bytes.len();
             let etag = crate::compress::weak_etag_sha1(&answer.bytes);
@@ -542,16 +538,12 @@ fn legacy(
     root: &std::path::Path,
     decline: Option<Decline>,
 ) -> Option<Vec<u8>> {
-    let manifest = match crate::profile_reads::desktop_manifest(root) {
-        Ok(manifest) => manifest,
-        Err(_) => return None,
-    };
-    let composed = crate::profile_reads::compose_manifest(manifest.as_deref())?;
+    let manifest = crate::profile_reads::shown_manifest(root);
     let opens = match fed::prepare_opens(&aac_views::js_json::write(&inputs.opens)) {
         Ok(opens) => opens,
         Err(_) => return None,
     };
-    let profiles = match fed::profiles_with_opens(&composed, &opens) {
+    let profiles = match fed::profiles_with_opens(&manifest.composed, &opens) {
         Ok(profiles) => profiles,
         Err(_) => return None,
     };
@@ -804,7 +796,8 @@ mod tests {
                         "sampledAt": "2026-01-01T00:00:00.000Z",
                         "fetchedAt": "2026-01-01T00:00:00.000Z",
                         "providerLabel": "Claude", "capabilities": {},
-                        "status": "ok", "windows": []
+                        "status": "ok", "windows": [],
+                        "listProblem": "The Claude account list cannot be read."
                     }]
                 }),
                 json!({"order": {"claude:a": 0}, "epochs": {}}),
@@ -859,6 +852,13 @@ mod tests {
         let value: Value = serde_json::from_slice(&body).expect("JSON");
         assert_eq!(value["view"]["version"], 3, "{value}");
         assert_eq!(value["dashboard"]["accounts"][0]["id"], "claude:a");
+        let foot = &value["view"]["sections"][0]["foot"];
+        assert_eq!(foot["shown"], true, "{foot}");
+        assert_eq!(foot["warn"], true, "{foot}");
+        assert_eq!(
+            foot["runs"][0]["text"],
+            "The Claude account list cannot be read."
+        );
         #[cfg(target_os = "linux")]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -868,7 +868,7 @@ mod tests {
             std::fs::write(&file, b"not json").expect("broken registry");
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
                 .expect("private mode");
-            let refused = home
+            let reply = home
                 .read(
                     &access(
                         true,
@@ -885,8 +885,49 @@ mod tests {
                         head: false,
                     },
                 )
-                .await;
-            assert!(refused.is_none(), "an unreadable registry is not a view");
+                .await
+                .expect("Home answers beside a damaged Antigravity list");
+            assert_eq!(reply.status(), 200);
+            let body = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
+                .await
+                .expect("body");
+            let value: Value = serde_json::from_slice(&body).expect("JSON");
+            assert_eq!(value["view"]["version"], 3, "{value}");
+            assert_ne!(value["dashboard"]["accounts"], json!([]), "{value}");
+
+            let manifest = root.join("claude-desktop-profiles.json");
+            std::fs::write(&manifest, b"not json").expect("broken Claude list");
+            std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600))
+                .expect("private mode");
+            for (page, shows) in [(context.as_str(), true), ("unreadable", false)] {
+                let reply = home
+                    .read(
+                        &access(
+                            true,
+                            DashboardPrincipal::Browser {
+                                username: "owner".into(),
+                            },
+                        ),
+                        ReadRequest {
+                            platform: "mac",
+                            refresh: false,
+                            page: Some(page),
+                            validators: None,
+                            accept_gzip: false,
+                            head: false,
+                        },
+                    )
+                    .await
+                    .expect("Home answers beside a damaged Claude list");
+                assert_eq!(reply.status(), 200);
+                let body = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .expect("body");
+                let value: Value = serde_json::from_slice(&body).expect("JSON");
+                assert_ne!(value["dashboard"]["accounts"], json!([]), "{value}");
+                assert_eq!(value["view"]["version"] == 3, shows, "{value}");
+                assert_eq!(value["decline"].is_string(), !shows, "{value}");
+            }
         }
         host.stop_public().await;
     }

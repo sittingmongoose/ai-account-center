@@ -1,7 +1,7 @@
 use super::codex_instances::Computers;
 use super::reading::{self, Grade};
 use super::{FallbackComputer, Producer, identity_key, rows, valid_candidate};
-use crate::antigravity_runtime::{RegistryRead, read_registry};
+use crate::antigravity_runtime::listed;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -29,23 +29,22 @@ pub(super) struct Account {
 }
 
 fn accounts(root: &Path) -> BTreeMap<String, Account> {
-    match read_registry(root) {
-        RegistryRead::Available(state) => state
-            .profiles
-            .iter()
-            .map(|profile| {
-                (
-                    profile.id.clone(),
-                    Account {
-                        email: profile.email.clone(),
-                        identity: json!({"kind": KIND, "key": profile.identity_key}),
-                        quota_key: profile.identity_key.clone(),
-                    },
-                )
-            })
-            .collect(),
-        RegistryRead::Absent | RegistryRead::Unreadable => BTreeMap::new(),
-    }
+    listed(root)
+        .known()
+        .unwrap_or_default()
+        .profiles
+        .into_iter()
+        .map(|profile| {
+            (
+                profile.id,
+                Account {
+                    email: profile.email,
+                    identity: json!({"kind": KIND, "key": profile.identity_key}),
+                    quota_key: profile.identity_key,
+                },
+            )
+        })
+        .collect()
 }
 
 fn reading_of(row: &Value) -> Value {
@@ -445,6 +444,19 @@ pub(super) mod tests {
         std::fs::write(&credential_file, credential).expect("test fixture");
         private(&credential_file, 0o600);
         (dir, root)
+    }
+
+    #[test]
+    fn a_damaged_list_still_names_the_accounts_whose_saved_numbers_are_shown() {
+        let (_dir, root) = fixture_root();
+        let named = super::accounts(&root);
+        assert_eq!(named.keys().collect::<Vec<_>>(), [PROFILE]);
+        let damaged = root.join("antigravity-profiles/registry-000000000002.json");
+        std::fs::write(&damaged, b"half a file").expect("test fixture");
+        private(&damaged, 0o600);
+        let kept = super::accounts(&root);
+        assert_eq!(kept.keys().collect::<Vec<_>>(), [PROFILE]);
+        assert_eq!(kept[PROFILE].quota_key, named[PROFILE].quota_key);
     }
 
     pub(in crate::account_usage::producer) async fn row_with_other_computers_down(

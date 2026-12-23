@@ -1,6 +1,6 @@
 use crate::feed::{Generation, Prepared};
 use crate::home_producer::Captured;
-use crate::profile_reads::ReadFailure;
+use crate::profile_reads::Manifest;
 use aac_api::home::HomeContext;
 use aac_views::decline::Decline;
 use aac_views::home::fed;
@@ -47,7 +47,7 @@ pub(crate) fn context(text: &str, platform: &str) -> Result<HomeContext, Decline
 }
 
 struct Profiles {
-    manifest: Option<Vec<u8>>,
+    manifest: Arc<Manifest>,
     opens: [u8; 32],
     profiles: Arc<Value>,
     text: Arc<Vec<u8>>,
@@ -63,14 +63,14 @@ struct Rows {
 }
 
 fn profiles(
-    manifest: Option<Vec<u8>>,
+    manifest: Arc<Manifest>,
     opens: &Generation,
     held: &fed::Opens,
-) -> Result<Rows, ReadFailure> {
+) -> Result<Rows, Decline> {
     if let Ok(kept) = PROFILES.lock()
         && let Some(kept) = kept.as_ref()
         && kept.opens == opens.digest
-        && kept.manifest == manifest
+        && kept.manifest.bytes == manifest.bytes
     {
         return Ok(Rows {
             profiles: kept.profiles.clone(),
@@ -78,12 +78,10 @@ fn profiles(
             digest: kept.digest,
         });
     }
-    let composed = crate::profile_reads::compose_manifest(manifest.as_deref())
-        .ok_or(ReadFailure::Refused(Decline::Unsupported))?;
-    let rows = Arc::new(fed::profiles_with_opens(&composed, held)?);
+    let rows = Arc::new(fed::profiles_with_opens(&manifest.composed, held)?);
     let text = Arc::new(aac_views::js_json::write(&rows));
     let mut hash = Sha256::new();
-    match &manifest {
+    match &manifest.bytes {
         Some(bytes) => {
             hash.update(b"manifest");
             hash.update(bytes);
@@ -122,7 +120,7 @@ pub(crate) struct AnswerRequest<'a> {
     pub(crate) details: Option<&'a str>,
 }
 
-pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, ReadFailure> {
+pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, Decline> {
     let AnswerRequest {
         root,
         captured,
@@ -133,17 +131,17 @@ pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, Read
         details,
     } = request;
     if platform != "mac" && platform != "windows" {
-        return Err(ReadFailure::Refused(Decline::Shape));
+        return Err(Decline::Shape);
     }
     let (Prepared::Opens(opens), Prepared::Antigravity(antigravity)) =
         (&captured.opens.prepared, &captured.antigravity.prepared)
     else {
-        return Err(ReadFailure::Refused(Decline::Internal));
+        return Err(Decline::Internal);
     };
-    let opens = opens.as_ref().map_err(|d| ReadFailure::Refused(*d))?;
-    let antigravity = antigravity.as_ref().map_err(|d| ReadFailure::Refused(*d))?;
+    let opens = opens.as_ref().map_err(|d| *d)?;
+    let antigravity = antigravity.as_ref().map_err(|d| *d)?;
     let context = page.map(|text| context(text, platform)).transpose()?;
-    let manifest = crate::profile_reads::desktop_manifest(root)?;
+    let manifest = crate::profile_reads::shown_manifest(root);
     let rows = profiles(manifest, &captured.opens, opens)?;
     let manifest_digest = rows.digest;
     let request = fed::Request {
@@ -156,8 +154,9 @@ pub(crate) fn answer_captured(request: AnswerRequest<'_>) -> Result<Answer, Read
         updated_at,
     };
     let bytes = match details {
-        Some(id) => serde_json::to_vec(&fed::details(request, id)?)
-            .map_err(|_| ReadFailure::Refused(Decline::Internal))?,
+        Some(id) => {
+            serde_json::to_vec(&fed::details(request, id)?).map_err(|_| Decline::Internal)?
+        }
         None => fed::respond(request)?,
     };
     let mut hash = Sha256::new();
@@ -270,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn home_answers_refuse_damaged_feed_wrong_platform_and_bad_manifest() {
+    fn home_refuses_a_damaged_feed_and_a_wrong_platform_and_shows_accounts_beside_a_bad_manifest() {
         let root = tempfile::tempdir().expect("root");
         let feeds = Feeds::new();
         let producer = HomeProducer::default();
@@ -294,7 +293,7 @@ mod tests {
                 details: None,
             })
             .err(),
-            Some(ReadFailure::Refused(Decline::Shape))
+            Some(Decline::Shape)
         );
         let damaged = producer
             .capture(
@@ -316,7 +315,7 @@ mod tests {
                 details: None,
             })
             .err(),
-            Some(ReadFailure::Refused(Decline::Shape))
+            Some(Decline::Shape)
         );
         let bad_manifest = tempfile::tempdir().expect("bad root");
         std::fs::write(
@@ -324,19 +323,19 @@ mod tests {
             b"not json",
         )
         .expect("manifest");
-        assert_eq!(
-            answer_captured(AnswerRequest {
-                root: bad_manifest.path(),
-                captured: &captured,
-                platform: "mac",
-                now,
-                updated_at: updated,
-                page: None,
-                details: None,
-            })
-            .err(),
-            Some(ReadFailure::Refused(Decline::Unsupported))
-        );
+        let shown = answer_captured(AnswerRequest {
+            root: bad_manifest.path(),
+            captured: &captured,
+            platform: "mac",
+            now,
+            updated_at: updated,
+            page: None,
+            details: None,
+        })
+        .expect("Home answers beside a damaged Claude list");
+        let shown: Value = serde_json::from_slice(&shown.bytes).expect("JSON");
+        assert_eq!(shown["dashboard"]["accounts"][0]["id"], "acct-good");
+        assert_eq!(shown["profiles"], serde_json::json!([]));
     }
 
     #[test]

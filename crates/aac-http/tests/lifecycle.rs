@@ -825,17 +825,13 @@ fn home_declines_a_missing_or_unproven_answer() -> Result<()> {
     );
     let manifest = s.root.join("claude-desktop-profiles.json");
     fs::write(&manifest, b"not json")?;
+    let beside_damage = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
+    assert_eq!(beside_damage.status, 200);
+    let shown: Value = serde_json::from_str(&beside_damage.body)?;
     assert_eq!(
-        named(home_answer(
-            &s,
-            &inputs,
-            Some("home"),
-            now,
-            updated,
-            &context,
-            None
-        )?),
-        (503, Some("unsupported".to_owned()))
+        shown["dashboard"]["accounts"].as_array().map(Vec::len),
+        dashboard["accounts"].as_array().map(Vec::len),
+        "a damaged Claude list hides no account"
     );
     let forbidden = s.call(
         "PUT",

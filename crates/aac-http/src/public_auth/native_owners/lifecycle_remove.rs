@@ -199,7 +199,7 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
                     return Err(Refusal::Running);
                 }
                 remove(&native, &source).await?;
-                native.changed();
+                native.removed(&source.id).await;
                 Ok(())
             })
             .await
@@ -315,7 +315,7 @@ async fn remove_saved(
     .await
     {
         Ok(Ok(())) => {
-            native.changed();
+            native.removed(id).await;
             removed_reply()
         }
         Ok(Err(reason)) => saved_error(reason, true),
@@ -638,13 +638,17 @@ mod tests {
     }
 
     fn removal(access: DashboardAccess) -> Request {
+        removal_with(access, "{}")
+    }
+
+    fn removal_with(access: DashboardAccess, body: &str) -> Request {
         Request::builder()
             .method(Method::POST)
             .uri("/api/accounts/opencode-go:acct:52f3251b/remove")
             .header(axum::http::header::CONTENT_TYPE, "application/json")
-            .header(axum::http::header::CONTENT_LENGTH, "2")
+            .header(axum::http::header::CONTENT_LENGTH, body.len())
             .extension(access)
-            .body(axum::body::Body::from("{}"))
+            .body(axum::body::Body::from(body.to_owned()))
             .unwrap()
     }
 
@@ -718,6 +722,57 @@ mod tests {
             sources::Sources::V2(rows) => rows.iter().any(|row| row.id == id),
             sources::Sources::Legacy => false,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_account_stays_away_when_its_list_breaks_before_the_next_reading() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        let going = named_key("ubuntu", None);
+        let staying = Source {
+            id: "opencode-go:acct:aaaaaaaa".into(),
+            credential: Credential::AacKey {
+                key_id: "aaaaaaaa".into(),
+            },
+            ..named_key("ubuntu", None)
+        };
+        let (writer, _) = super::claim_registry_async(&root, &native.owners)
+            .await
+            .unwrap();
+        super::save_registry(&writer, &[going.clone(), staying.clone()]).unwrap();
+        drop(writer);
+        let kept = || {
+            sources::listed(&root).known().map(|list| {
+                list.sources
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(kept(), Some(vec![going.id.clone(), staying.id.clone()]));
+
+        let mut body = "{}".to_owned();
+        for step in ["confirmation", "removed"] {
+            let reply =
+                super::handle(&native, &going.id, removal_with(access(true, true), &body)).await;
+            assert_eq!(reply.status(), 200);
+            let answer: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(reply.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            assert!(!answer[step].is_null(), "{answer}");
+            body = serde_json::json!({"confirmationToken": answer["confirmation"]["token"]})
+                .to_string();
+        }
+        std::fs::write(root.join("account-usage-accounts.json"), b"half a file").unwrap();
+        assert_eq!(kept(), Some(vec![staying.id]));
+        jobs.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
