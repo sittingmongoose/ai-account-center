@@ -7,7 +7,7 @@ finish() {
   rm -rf "${work:?}"
 }
 trap finish EXIT
-trap 'exit 130' HUP INT TERM
+trap 'set +e; exit 130' HUP INT TERM
 
 cat > "$work/main.swift" <<'SWIFT'
 import AppKit

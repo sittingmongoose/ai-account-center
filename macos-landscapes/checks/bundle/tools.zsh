@@ -4,7 +4,7 @@ tools=${0:A:h:h:h}/tools.zsh
 work=$(mktemp -d "${TMPDIR:-/tmp}/AACLandscapes.tools.XXXXXXXX")
 work=${work:A}
 trap 'rm -rf "${work:?}"' EXIT
-trap 'exit 130' HUP INT TERM
+trap 'set +e; exit 130' HUP INT TERM
 
 for file in home/.bun/bin/bun own/bun none/xcrun; do
   mkdir -p "$work/${file:h}"

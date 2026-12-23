@@ -13,14 +13,17 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/$program.install.XXXXXXXX")
 work=${work:A}
 opened=
 finish() {
-  local volume
+  local disk
   if [[ -n $opened ]]; then kill "$opened"; fi
-  for volume in "$work"/temporary/*/volume(N/); do diskutil eject force "$volume" > /dev/null || true; done
+  pkill -f "$work/attaching/" || true
+  for disk in $(hdiutil info | awk -v here="$work/" '/^image-path/ {ours = index($0, here)} ours && /^\/dev\/disk/ {print $1; ours = 0}'); do
+    diskutil eject force "$disk" > /dev/null || true
+  done
   chmod -R u+w "$work"
   rm -rf "${work:?}"
 }
 trap finish EXIT
-trap 'exit 130' HUP INT TERM
+trap 'set +e; exit 130' HUP INT TERM
 
 fail() {
   print -u2 -r -- "FAIL $1"
@@ -29,15 +32,25 @@ fail() {
 }
 
 contents() {
-  (cd "$1" && find . -path "./${2:-/}" -prune -o \( -type l -exec stat -f '%N -> %Y' {} + \) -o \( -type f -exec shasum -a 256 {} + \) | LC_ALL=C sort)
+  (cd "$1" && find . -path "./${2:-/}" -prune -o -type d -print -o \( -type l -exec stat -f '%N -> %Y' {} + \) -o \( -type f -exec shasum -a 256 {} + \) | LC_ALL=C sort)
 }
 
 put() {
-  HOME=$1 TMPDIR=$work/temporary zsh "$mac/release.zsh" --install "$image" "$1/System" > "$work/log" 2>&${errors:-1}
+  HOME=$1 TMPDIR=$work/temporary perl -e 'setpgrp; $ENV{INSTALL} = $$; exec @ARGV' zsh "$mac/release.zsh" --install "$image" "$1/System" > "$work/log" 2>&${errors:-1}
 }
 
 tidy() {
   [[ -z $(print -rl -- "$work/temporary"/*(DN)) ]] || fail "$1: temporary files are left"
+  [[ $(hdiutil info) != *"$work/temporary/"* ]] || fail "$1: a disk image is still attached"
+}
+
+interrupted() {
+  local before=$(contents "$work/$1") code=0
+  put "$work/$1" || code=$?
+  if (( ! code )); then return 1; fi
+  (( code == 130 )) || fail "$2: ended with $code"
+  [[ $(contents "$work/$1") == $before ]] || fail "$2: what was there before changed"
+  tidy "$2"
 }
 
 accepted() {
@@ -58,19 +71,76 @@ refused() {
 }
 
 mkdir "$work/temporary"
-for home in empty link locked broken interrupted closed undeletable open foreign; do mkdir -p "$work/$home/System" "$work/$home/Applications"; done
+for home in empty link locked stopped jammed broken interrupted closed undeletable open foreign; do mkdir -p "$work/$home/System" "$work/$home/Applications"; done
 
 accepted empty "a first install leaves one app"
 installed=$(contents "$work/empty/System/$name.app")
 refused empty "the same build is not installed twice" "does not follow build"
 
-for home in link locked; do
+for home in link locked stopped; do
   cp -cR "$earlier" "$work/$home/Applications/$name.app"
   ln -s "$work/$home/Applications/$name.app" "$work/$home/System/$name.app"
 done
 accepted link "the app replaces a link and the copy behind it"
 chmod u-w "$work/locked/Applications"
 refused locked "a swap that stops halfway is undone" "ermission denied"
+
+mkdir "$work/attaching" "$work/steps" "$work/steps/compiled"
+cat > "$work/attaching/main.swift" <<'SWIFT'
+import DiskArbitration
+import Foundation
+
+let install = pid_t(ProcessInfo.processInfo.environment["INSTALL"]!)!
+let session = DASessionCreate(nil)!
+let volume = [kDADiskDescriptionVolumeNameKey: CommandLine.arguments[1]] as CFDictionary
+DARegisterDiskAppearedCallback(session, volume, { _, _ in
+    kill(-install, SIGINT)
+    exit(0)
+}, nil)
+DASessionSetDispatchQueue(session, .main)
+dispatchMain()
+SWIFT
+xcrun -sdk macosx swiftc -module-cache-path "$work/Modules" "$work/attaching/main.swift" -o "$work/attaching/interrupt"
+cat > "$work/attaching/diskutil" <<'TOOL'
+#!/bin/zsh -f
+path=($path[2,-1])
+if [[ "$1 $2" == "image attach" ]]; then
+  "${0:h}/interrupt" "${${0:h:h}:t}" &
+fi
+exec diskutil "$@"
+TOOL
+diskutil image create from --volumeName "${work:t}" "$work/attaching" "$work/awaited.dmg" > "$work/log" 2>&1
+cat > "$work/steps/diskutil" <<'TOOL'
+#!/bin/zsh -f
+path=($path[2,-1])
+print -r -- "${0:t} $@" >> "$STEPS"
+"${0:t}" "$@"
+result=$?
+if (( $(wc -l < "$STEPS") == STOP )); then kill -INT -- -$INSTALL; fi
+exit $result
+TOOL
+cat > "$work/steps/xcrun" <<'TOOL'
+#!/bin/zsh -f
+path=($path[2,-1])
+ready=${0:h}/compiled/${@[-1]:t}
+if [[ $1 == --find ]]; then exec xcrun "$@"; fi
+if [[ ! -e $ready ]]; then xcrun "${(@)@[1,-2]}" "$ready"; fi
+cp "$ready" "$@[-1]"
+TOOL
+chmod +x "$work/attaching/diskutil" "$work/steps"/*(.)
+for tool in cp ditto mkdir mktemp mv rm; do ln "$work/steps/diskutil" "$work/steps/$tool"; done
+
+image=$work/awaited.dmg PATH=$work/attaching:$PATH interrupted stopped "stopped while the disk image is attached" ||
+  fail "nothing stopped the install while the disk image was attached"
+print -r -- "PASS an install that is stopped while the disk image is attached leaves nothing behind"
+export STEPS=$work/taken STOP=1
+while
+  : > "$STEPS"
+  PATH=$work/steps:$PATH interrupted stopped "stopped after step $STOP"
+do (( STOP++ )); done
+[[ $(sed -n ${STOP}p "$STEPS") == (diskutil|rm)* ]] || fail "nothing stopped the install after $(sed -n ${STOP}p "$STEPS")"
+[[ $(contents "$work/stopped/System/$name.app") == $installed ]] || fail "the last install differs from the first"
+print -r -- "PASS an install that is stopped after any of its $(( STOP - 1 )) steps leaves nothing behind"
 
 mkdir "$work/unopenable"
 cp -cR "$work/empty/System/$name.app" "$work/unopenable/"
@@ -108,3 +178,12 @@ opened=
 cp -cR "$earlier" "$work/foreign/System/$name.app"
 codesign --force --sign - --timestamp=none "$work/foreign/System/$name.app" 2> "$work/log"
 refused foreign "an app from another signer is left alone" "macOS would ask for the camera again"
+
+mkdir "$work/jamming"
+print -rl -- '#!/bin/zsh -f' 'if [[ $@[-1] == */ ]]; then exit 1; fi' '/bin/mv "$@"' \
+  'if [[ $@[-1] == */System/*.app ]]; then kill -INT -- -$INSTALL; fi' > "$work/jamming/mv"
+chmod +x "$work/jamming/mv"
+cp -cR "$earlier" "$work/jammed/System/$name.app"
+if PATH=$work/jamming:$PATH put "$work/jammed"; then fail "nothing stopped the install after the swap"; fi
+[[ $(contents "$work/jammed/System"/.$program.<->) == $(contents "$earlier") ]] || fail "an undo that cannot move the new app away: the app before it changed"
+print -r -- "PASS an undo that cannot move the new app away keeps the one before it"
