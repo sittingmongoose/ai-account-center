@@ -870,7 +870,9 @@ export const tests = {
 	async 'accounts: a full run of twelve apps on seven computers fits a phone and a desktop'(t) {
 		const job = updateJob({ everyComputer: true });
 		const broken = job.results.find((r) => r.platform === 'alexis' && r.appId === 'mistral-vibe');
+		const [words, ...commands] = broken.message.split('\n');
 		await t.equal('the run has 84 rows', job.results.length, 84);
+		await t.equal('the broken row names two commands', commands.length, 2);
 		for (const [width, height, phone] of [[390, 844, true], [1440, 900, false]]) {
 			const at = `${width} px`;
 			await open(t, fakeServer({ update: job }), { width, height, phone });
@@ -886,13 +888,18 @@ export const tests = {
 			await t.check(`${at}: every cell says what the run reported`, bad.length === 0, bad.slice(0, 6).join('; '));
 			await t.check(`${at}: nothing is cut off, broken, spilled or overlapping`, !!m && !m.cut.length && !m.broken.length && !m.spill.length && !m.overlap && !m.sideways, m && JSON.stringify([m.cut, m.broken, m.spill, m.overlap, m.sideways]));
 			await t.page.evaluate(() => [...document.querySelectorAll('.ut-item')].find((i) => i.querySelector('.ut-app')?.textContent.trim() === 'Mistral Vibe').querySelector('button.ut-row').click());
-			await t.until(`${at}: Mistral Vibe's details give both repair commands in full`, (message) => [...document.querySelectorAll('.ut-details li')].some((li) => li.textContent.startsWith('Alexis PC') && li.textContent.includes(message)), broken.message, { timeout: 5000 });
+			await t.until(`${at}: Mistral Vibe's details say it is broken and give both repair commands on their own lines`, ({ words, commands }) => [...document.querySelectorAll('.ut-details li')].some((li) => li.textContent.startsWith('Alexis PC') && li.textContent.includes(words) && [...li.querySelectorAll('.ut-cmd')].map((c) => c.textContent).join('|') === commands.join('|')), { words, commands }, { timeout: 5000 });
 			await t.until(`${at}: the details have stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
 			await t.check(`${at}: the details stay inside the page`, await t.page.evaluate(() => {
 				const ul = document.querySelector('.ut-details');
 				return ul.scrollWidth <= ul.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
 			}));
 			await t.page.evaluate(() => document.querySelector('.ut-details').scrollIntoView({ block: 'end' }));
+			for (const [i, command] of commands.entries()) {
+				await t.page.click(`.ut-cmd >> nth=${i}`);
+				await t.equal(`${at}: one press selects command ${i + 1} and nothing else`, await t.page.evaluate(() => getSelection().toString().trim()), command);
+			}
+			await t.page.evaluate(() => getSelection().removeAllRanges());
 			await t.shot(`update-apps-84-rows-${width}`, `84 rows at ${width} px with Mistral Vibe's repair commands open`);
 		}
 	},

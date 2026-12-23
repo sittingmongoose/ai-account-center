@@ -379,7 +379,7 @@ fn mistral_vibe_rows_normalize_and_restore() {
         assert_eq!(row["version"], Value::Null);
         assert_eq!(
             row["message"],
-            "Mistral Vibe is broken: uv lost it during an update. Close Vibe, then repair it with two commands. First: uv python install cpython-3.14 Second: uv tool install --python cpython-3.14+gil --force mistral-vibe"
+            "Mistral Vibe is broken: uv lost it during an update. Close Vibe, then run these two commands, one after the other.\nuv python install cpython-3.14\nuv tool install --python cpython-3.14+gil --force mistral-vibe"
         );
         assert_eq!(rows::restore(host, "mistral-vibe", &row), row);
     }

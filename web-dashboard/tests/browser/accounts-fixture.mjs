@@ -45,7 +45,7 @@ export function dashboard({ rich = false, loginsStep3 = false } = {}) {
 
 const APPS = [['claude-code', 'Claude Code'], ['claude-desktop', 'Claude Desktop'], ['codex-cli', 'Codex CLI'], ['codex-desktop', 'Codex Desktop'], ['antigravity-cli', 'Antigravity CLI'], ['muse-code', 'Muse Code'], ['omp', 'OMP'], ['zcode', 'ZCode'], ['t3-code', 'T3 Code'], ['t3-acp-adapters', 'T3 ACP adapters'], ['grok-build', 'Grok Build'], ['mistral-vibe', 'Mistral Vibe']];
 const CATALOG = 'The new models are not registered yet. Open Muse once on this computer, then run Update apps again.';
-const BROKEN_VIBE = 'Mistral Vibe is broken: uv lost it during an update. Close Vibe, then repair it with two commands. First: uv python install cpython-3.14 Second: uv tool install --python cpython-3.14+gil --force mistral-vibe';
+const BROKEN_VIBE = 'Mistral Vibe is broken: uv lost it during an update. Close Vibe, then run these two commands, one after the other.\nuv python install cpython-3.14\nuv tool install --python cpython-3.14+gil --force mistral-vibe';
 const CONTRACT = {
 	'windows|codex-desktop': { status: 'updated', previousVersion: '26.1101.9.0', version: '26.1113.36452.0', message: 'Updated: it closed, installed the update and reopened.' },
 	'nas1|t3-code': { status: 'updated', previousVersion: '', version: '0.1.10-nightly.20261113.4616', message: 'Updated; the T3 server restart is scheduled about 30 seconds after this update job finishes.' },

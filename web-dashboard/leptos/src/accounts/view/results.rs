@@ -570,11 +570,14 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                             .iter()
                             .filter(|part| part.is_object())
                             .collect();
+                        let mut lines = text(row, "message").lines();
+                        let message = lines.next().unwrap_or_default();
+                        let commands = lines.map(str::to_string).collect();
                         let tip = if text(row, "status") == "held" {
                             held_tip(row)
                         } else {
                             [
-                                text(row, "message").to_string(),
+                                message.to_string(),
                                 held_offer(row),
                                 if !parts.is_empty() {
                                     parts
@@ -623,6 +626,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                             tone: tone.into(),
                             running: false,
                             tip,
+                            commands,
                         }
                     })
                     .collect();
@@ -668,6 +672,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                                     format!(" ({took} so far)")
                                 }
                             ),
+                            ..Default::default()
                         });
                     } else if live {
                         items.push(UpdItem {
@@ -681,6 +686,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                             tone: "run".into(),
                             running: true,
                             tip: String::new(),
+                            ..Default::default()
                         });
                     } else if rows.is_empty() {
                         let waiting = running && text(&host, "state") == "waiting";
@@ -695,6 +701,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                             tone: String::new(),
                             running: false,
                             tip: String::new(),
+                            ..Default::default()
                         });
                     }
                 } else if rows.is_empty() {
@@ -730,6 +737,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                         },
                         running: state == "run",
                         tip: String::new(),
+                        ..Default::default()
                     });
                 } else if running
                     && order
@@ -745,6 +753,7 @@ pub fn update_results(job: &Value, clock: &Clock) -> Update {
                         tone: "run".into(),
                         running: true,
                         tip: String::new(),
+                        ..Default::default()
                     });
                 }
                 UpdHost {
@@ -896,6 +905,33 @@ mod tests {
         assert_eq!(ubuntu.items[0].result, "Updated to 3.2.4");
         assert_eq!(ubuntu.items[1].key, "ubuntu|current");
         assert_eq!(ubuntu.items[1].app, "Mistral Vibe");
+    }
+
+    #[test]
+    fn a_broken_vibe_row_keeps_its_commands_apart_from_its_words() {
+        let job = json!({"state": "completed", "results": [
+            { "platform": "ubuntu", "appId": "mistral-vibe", "appLabel": "Mistral Vibe",
+              "status": "failed", "previousVersion": "3.2.4",
+              "message": "Broken. Run these.\nuv python install a\nuv tool install b",
+              "diagnostics": { "cause": "unknown", "exitCode": 2 } },
+            { "platform": "ubuntu", "appId": "omp", "appLabel": "OMP",
+              "status": "current", "message": "Already current." }
+        ]});
+        let view = update_results(&job, &clock(1_763_121_600_000.0));
+        let ubuntu = view.hosts.iter().find(|host| host.id == "ubuntu").unwrap();
+        let broken = &ubuntu.items[0];
+        assert_eq!(
+            broken.commands,
+            ["uv python install a", "uv tool install b"]
+        );
+        assert!(
+            broken.tip.starts_with("Broken. Run these."),
+            "{}",
+            broken.tip
+        );
+        assert!(!broken.tip.contains("uv "), "{}", broken.tip);
+        assert_eq!(ubuntu.items[1].tip, "Already current.");
+        assert!(ubuntu.items[1].commands.is_empty());
     }
 
     #[test]

@@ -323,6 +323,7 @@ pub struct UpdItem {
     pub running: bool,
     #[serde(deserialize_with = "nullable")]
     pub tip: String,
+    pub commands: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]

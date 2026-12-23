@@ -571,12 +571,12 @@ pub fn UpdateCard(page: Page) -> impl IntoView {
                         let app2 = r.app.clone();
                         let app3 = r.app.clone();
                         let is_open = Memo::new(move |_| expanded.with(|e| e.contains(&app)));
-                        let details: Vec<(String, String)> = r.cells.iter().enumerate().filter_map(|(i, c)| {
+                        let details: Vec<(String, String, Vec<String>)> = r.cells.iter().enumerate().filter_map(|(i, c)| {
                             let c = c.as_ref()?;
                             let words = full_words(c);
                             if words.is_empty() { return None; }
                             let host = hosts.with_untracked(|h| h.get(i).map(|h| h.label.clone()).unwrap_or_default());
-                            Some((host, words))
+                            Some((host, words, c.commands.clone()))
                         }).collect();
                         let has_details = !details.is_empty();
                         view! {
@@ -608,7 +608,11 @@ pub fn UpdateCard(page: Page) -> impl IntoView {
                                 </button>
                                 <Show when=move || is_open.get()>
                                     <ul class="ut-details">
-                                        {details.iter().map(|(host, tip)| view! { <li><b>{host.clone()}</b>" "{tip.clone()}</li> }).collect_view()}
+                                        {details.iter().map(|(host, tip, commands)| view! {
+                                            <li><b>{host.clone()}</b>" "{tip.clone()}
+                                                {commands.iter().map(|command| view! { <code class="ut-cmd">{command.clone()}</code> }).collect_view()}
+                                            </li>
+                                        }).collect_view()}
                                     </ul>
                                 </Show>
                             </div>
