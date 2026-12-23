@@ -1415,6 +1415,129 @@ def rule_home_name(path):
 
 RULE_SHARED_END = "top26-shared-069219217385bce22e9e3a9e256e0a0ea08f145df66cea13ad44b94c566bda41-end"
 
+RULE_SKIP_LIST_BEGIN = "top-section-skip-list-dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2-begin"
+import json
+import os
+from pathlib import Path, PurePosixPath, PureWindowsPath
+
+GEMINI = ".gemini/GEMINI.md"
+ANTIGRAVITY = ".gemini/config/GEMINI.md"
+
+
+def config_home():
+    if os.environ.get("T3SP_CONFIG_HOME"):
+        return Path(os.environ["T3SP_CONFIG_HOME"])
+    if os.name == "nt":
+        return Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "t3-superpowers"
+    return Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "t3-superpowers"
+
+
+def refuse(source, problem):
+    raise SystemExit(f"{source} can't be used, so nothing that depends on it was changed: {problem}")
+
+
+def leads_nowhere(path):
+    return os.path.lexists(path) and not os.path.exists(path)
+
+
+def read_settings(path):
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8-sig"))
+    except FileNotFoundError:
+        dead_link = next(filter(leads_nowhere, (path, *path.parents)), None)
+        if dead_link:
+            refuse(path, f"{dead_link} is a link to something that isn't there")
+        return {}
+    except (OSError, ValueError) as error:
+        refuse(path, error)
+    if not isinstance(settings, dict):
+        refuse(path, "it holds no settings, only " + type(settings).__name__)
+    return settings
+
+
+def machine():
+    return read_settings(config_home() / "machine.json")
+
+
+def named_mail_folder():
+    mail = machine().get("mail")
+    if mail is not None and not (isinstance(mail, str) and mail):
+        refuse(config_home() / "machine.json", f"it names {mail!r} as the mail folder")
+    return mail and Path(mail)
+
+
+def on_disk(path):
+    there, missing = Path(os.path.realpath(path)), []
+    while not os.path.exists(there) and there != there.parent:
+        there, missing = there.parent, [there.name, *missing]
+    return there, missing
+
+
+def name_on_disk(path):
+    folder, missing = on_disk(path.parent)
+    return folder, [*missing, path.name]
+
+
+def ignores_case(folder):
+    named = next((p for p in (folder, *folder.parents) if p.name.swapcase() != p.name), None)
+    other = named and named.with_name(named.name.swapcase())
+    return bool(other) and os.path.exists(other) and os.path.samefile(named, other)
+
+
+def same_place(one, other):
+    (folder, names), (other_folder, other_names) = one, other
+    if not os.path.exists(folder) or not os.path.exists(other_folder):
+        return one == other
+    if not os.path.samefile(folder, other_folder):
+        return False
+    return names == other_names or ignores_case(folder) and [n.casefold() for n in names] == [n.casefold() for n in other_names]
+
+
+def same_file_name(path, other):
+    return path.name.casefold() == other.name.casefold() and same_place(name_on_disk(path), name_on_disk(other))
+
+
+def is_own_file(home, relative):
+    path, without_links = home / relative, Path(os.path.realpath(home)) / relative
+    return os.path.isfile(path) and Path(os.path.realpath(path)) == without_links and os.stat(path).st_nlink < 2
+
+
+def skipped_files(source, settings):
+    names, places = settings.get("skip_files"), []
+    if names is None:
+        return places
+    if not isinstance(names, list):
+        refuse(source, "skip_files is not a list")
+    for name in names:
+        whole = isinstance(name, str) and "\0" not in name and (name.startswith("~") or any(system(name).is_absolute() for system in (PurePosixPath, PureWindowsPath)))
+        if not whole:
+            refuse(source, f"skip_files names {name!r}, which is neither a full path nor starts with ~/")
+        try:
+            path = Path(name).expanduser()
+        except RuntimeError as error:
+            refuse(source, f"skip_files names {name!r}: {error}")
+        if os.path.isdir(path):
+            refuse(source, f"skip_files names {name!r}, which is a folder; name the files in it")
+        places.append(path)
+    return places
+
+
+def rule_file_guard(home, *mail_folders):
+    machine_file, named = config_home() / "machine.json", named_mail_folder()
+    skipped = skipped_files(machine_file, machine())
+    for folder in (*([named] if named else []), *mail_folders):
+        if not os.path.isdir(folder):
+            refuse(folder, f"the mail folder can't be reached, and its settings.json may name files that must stay as they are; if it is gone for good, take \"mail\" out of {machine_file}")
+        skipped += skipped_files(folder / "settings.json", read_settings(folder / "settings.json"))
+
+    def may_write(path):
+        if any(same_place(on_disk(path), on_disk(skip)) for skip in skipped):
+            return False
+        return not same_file_name(path, home / ANTIGRAVITY) or same_file_name(path, home / GEMINI) or is_own_file(home, ANTIGRAVITY)
+
+    return may_write
+RULE_SKIP_LIST_END = "top-section-skip-list-dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2-end"
+
 
 BEGIN = RULE_STARTS["aac-usage rules"]
 END = RULE_ENDS["aac-usage rules"]
@@ -2214,13 +2337,16 @@ def _route_status(text, enrolled):
     return None, ""
 
 
-def _install_phase(home, explicit):
+def _install_phase(home, explicit, may_write):
     enrolled = _enrollment(home)
     report = []
     entries = []
     for root, path, kind, create in rules_targets(home):
         if not (home / root).is_dir():
             report.append(("skip", path, "(no %s here)" % root))
+            continue
+        if not may_write(path):
+            report.append(("skip", path, "(listed in skip_files)"))
             continue
         if not create and not path.is_file():
             continue
@@ -2352,12 +2478,13 @@ def _print_install(plan, applied, blocked_note):
 def cmd_install_rules(args):
     home = Path.home().resolve()
     explicit = getattr(args, "dir", None)
+    may_write = rule_file_guard(home, *filter(os.path.isdir, [Path(__file__).resolve().parent.parent / "Inbox"]))
     failed = False
     digest = None
     applied = False
     blocked_note = "not written"
     try:
-        plan = _install_phase(home, explicit)
+        plan = _install_phase(home, explicit, may_write)
     except (OSError, ValueError) as error:
         print("error     %s (%s)" % (home, _error_text(error)))
         print("Cursor keeps user rules in its settings: paste `aac-usage rules` into Settings > Rules > User Rules.")
@@ -2383,7 +2510,7 @@ def cmd_install_rules(args):
         fingerprint = plan["fingerprint"]
 
         def validate():
-            rule_require(_install_phase(home, explicit)["fingerprint"] == fingerprint,
+            rule_require(_install_phase(home, explicit, may_write)["fingerprint"] == fingerprint,
                          "Targets, guides or notes changed since preflight")
 
         try:

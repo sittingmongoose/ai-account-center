@@ -18,6 +18,9 @@ PINNED = Path("/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/to
 LAYOUT_PATH = Path(os.environ.get("AAC_LAYOUT_JSON", PINNED / "layout.json"))
 CASES_PATH = Path(os.environ.get("AAC_LAYOUT_CASES", PINNED / "layout-cases.json"))
 SHARED_SHA = "069219217385bce22e9e3a9e256e0a0ea08f145df66cea13ad44b94c566bda41"
+SKIP_LIST_SHA = "dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2"
+SKIP_CASES_PATH = HERE / "skip-list-cases.json"
+SKIP_CASES_SHA = "bb9ca449e45c8d65f5c526a169ea0caec5e37a20b7ccae5ac1dc0215b4bdbdce"
 LAYOUT_SHA = "db791d4ac0a0c3dba6aad99dc09a39896294c7d846eb658d8103a80951fa5d9e"
 CASES_SHA = "7f9c88a2937ea44ed54aee8cbb149694c5d757c504d853e04e5fc2c6c237eb35"
 SLOT = "aac-usage rules"
@@ -98,6 +101,13 @@ class TestEmbedded(unittest.TestCase):
         start = raw.index(b"\n", start) + 1
         stop = raw.index(b'RULE_SHARED_END = "')
         self.assertEqual(hashlib.sha256(raw[start:stop]).hexdigest(), SHARED_SHA)
+
+    def test_embedded_skip_list_hash(self):
+        raw = WRITER.read_bytes()
+        start = raw.index(b'RULE_SKIP_LIST_BEGIN = "')
+        start = raw.index(b"\n", start) + 1
+        stop = raw.index(b'RULE_SKIP_LIST_END = "')
+        self.assertEqual(hashlib.sha256(raw[start:stop]).hexdigest(), SKIP_LIST_SHA)
 
     def test_layout_constants_when_pinned_present(self):
         if not LAYOUT_PATH.exists():
@@ -831,6 +841,203 @@ class TestWindows(CliCase):
                 self.assertEqual(after, before)
                 self.assertTrue(one.samefile(two))
                 self.assertFalse(lib["RuleHistory"](root).active)
+
+
+class TestSkipList(unittest.TestCase):
+    def setUp(self):
+        raw = SKIP_CASES_PATH.read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), SKIP_CASES_SHA)
+        self.cases = json.loads(raw)
+        self.lib = load_writer()
+
+    def _subst(self, value, home, mail):
+        if isinstance(value, str):
+            return value.replace("{home}", str(home)).replace("{mail}", str(mail))
+        if isinstance(value, list):
+            return [self._subst(item, home, mail) for item in value]
+        if isinstance(value, dict):
+            return {key: self._subst(item, home, mail) for key, item in value.items()}
+        return value
+
+    def _disk_kind(self, folder):
+        probe = folder / "CaseProbe"
+        probe.write_text("x", encoding="utf-8")
+        return "ignores case" if (folder / "caseprobe").exists() else "tells case apart"
+
+    def test_skip_list_cases(self):
+        keys = ("HOME", "USERPROFILE", "XDG_CONFIG_HOME", "APPDATA", "T3SP_CONFIG_HOME", "TMPDIR")
+        saved = {key: os.environ.get(key) for key in keys}
+        try:
+            for case in self.cases:
+                with tempfile.TemporaryDirectory() as folder:
+                    root = Path(folder).resolve()
+                    if case.get("disk") and self._disk_kind(root) != case["disk"]:
+                        continue
+                    home, mail = root / "home", root / "mail"
+                    home.mkdir()
+                    mail.mkdir()
+                    (home / "notes").mkdir()
+                    for rel in (".claude/CLAUDE.md", ".gemini/GEMINI.md"):
+                        path = home / rel
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_text("own\n", encoding="utf-8")
+                    (home / ".omp/agent").mkdir(parents=True)
+                    for step in case.get("make", []):
+                        kind = step[0]
+                        if kind == "link":
+                            path = home / step[1]
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            os.symlink(home / step[2], path)
+                        elif kind == "remove":
+                            (home / step[1]).unlink()
+                        elif kind == "linked folder":
+                            os.symlink(home / step[2], home / step[1], target_is_directory=True)
+                        elif kind == "second name":
+                            link = home / step[1]
+                            link.parent.mkdir(parents=True, exist_ok=True)
+                            os.link(home / step[2], link)
+                        else:
+                            raise AssertionError(step)
+                    for key in keys:
+                        os.environ.pop(key, None)
+                    os.environ["HOME"] = str(home)
+                    os.environ["USERPROFILE"] = str(home)
+                    os.environ["TMPDIR"] = str(root)
+                    settings_in = case.get("settings_in")
+                    if settings_in is None:
+                        config = root / "config"
+                        os.environ["T3SP_CONFIG_HOME"] = str(config)
+                    elif settings_in == "the folder the system names":
+                        if os.name == "nt":
+                            base = root / "appdata"
+                            os.environ["APPDATA"] = str(base)
+                            config = base / "t3-superpowers"
+                        else:
+                            base = root / "xdg"
+                            os.environ["XDG_CONFIG_HOME"] = str(base)
+                            config = base / "t3-superpowers"
+                    elif settings_in == "the home folder":
+                        config = (home / "AppData/Roaming/t3-superpowers" if os.name == "nt"
+                                  else home / ".config/t3-superpowers")
+                    elif settings_in == "a linked folder":
+                        target = root / "config-real"
+                        target.mkdir(parents=True)
+                        config = root / "config-link"
+                        os.symlink(target, config, target_is_directory=True)
+                        os.environ["T3SP_CONFIG_HOME"] = str(config)
+                    elif settings_in == "a dead link":
+                        config = root / "config-dead"
+                        os.symlink(root / "missing", config, target_is_directory=True)
+                        os.environ["T3SP_CONFIG_HOME"] = str(config)
+                    else:
+                        raise AssertionError(settings_in)
+                    if settings_in != "a dead link":
+                        config.mkdir(parents=True, exist_ok=True)
+                        machine = config / "machine.json"
+                        if "machine" in case:
+                            machine.write_text(json.dumps(self._subst(case["machine"], home, mail)),
+                                               encoding="utf-8")
+                        elif "machine_text" in case:
+                            machine.write_bytes(self._subst(case["machine_text"], home, mail).encode("utf-8"))
+                        elif case.get("machine_is") == "a folder":
+                            machine.mkdir()
+                        elif case.get("machine_is") == "a dead link":
+                            os.symlink(root / "missing", machine)
+                    if "mail_settings" in case:
+                        (mail / "settings.json").write_text(
+                            json.dumps(self._subst(case["mail_settings"], home, mail)), encoding="utf-8")
+                    elif "mail_settings_text" in case:
+                        (mail / "settings.json").write_bytes(
+                            self._subst(case["mail_settings_text"], home, mail).encode("utf-8"))
+                    writers = [Path(item) for item in self._subst(case.get("writer_names", []), home, mail)]
+                    refused = case.get("refused_naming")
+                    if refused is not None:
+                        with self.assertRaises(SystemExit, msg=case["case"]) as caught:
+                            self.lib["rule_file_guard"](home, *writers)
+                        self.assertIn(os.path.normpath(self._subst(refused, home, mail)),
+                                      str(caught.exception), case["case"])
+                        self.assertFalse((home / ".omp/agent/AGENTS.md").exists(), case["case"])
+                        continue
+                    may_write = self.lib["rule_file_guard"](home, *writers)
+                    written = set(case["written"])
+                    left = set(case["left_alone"])
+                    for rel in (".claude/CLAUDE.md", ".gemini/GEMINI.md", ".omp/agent/AGENTS.md"):
+                        allowed = may_write(home / rel)
+                        if rel in written:
+                            self.assertTrue(allowed, (case["case"], rel))
+                        elif rel in left:
+                            self.assertFalse(allowed, (case["case"], rel))
+                        else:
+                            self.fail((case["case"], rel))
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+    def test_cli_uses_inbox_beside_own_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            home = root / "home"
+            (home / ".claude").mkdir(parents=True)
+            claude = home / ".claude/CLAUDE.md"
+            claude.write_bytes(b"# Mine\n")
+            gemini = home / ".gemini/GEMINI.md"
+            gemini.parent.mkdir()
+            gemini.write_bytes(b"# Mine\n")
+            snapshot = root / "aac-usage"
+            snapshot.mkdir()
+            shutil.copy2(WRITER, snapshot / "aac-usage")
+            inbox = root / "Inbox"
+            inbox.mkdir()
+            (inbox / "settings.json").write_text(
+                json.dumps({"skip_files": [str(claude)]}), encoding="utf-8")
+            config = root / "config"
+            config.mkdir()
+            env = {"HOME": str(home), "USERPROFILE": str(home), "PATH": os.defpath,
+                   "TMPDIR": str(root), "LC_ALL": "C.UTF-8", "T3SP_CONFIG_HOME": str(config)}
+            proc = subprocess.run([sys.executable, "-IB", str(snapshot / "aac-usage"), "install-rules"],
+                                  env=env, capture_output=True, timeout=60)
+            out = proc.stdout.decode()
+            self.assertEqual(proc.returncode, 0, out + proc.stderr.decode())
+            self.assertIn("skip      %s (listed in skip_files)" % LIB["_listed_text"](claude), out)
+            self.assertEqual(claude.read_bytes(), b"# Mine\n")
+            self.assertTrue(gemini.read_bytes().decode().startswith(OPENING))
+
+    def test_cli_leaves_listed_file_and_reports_skip(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder).resolve()
+            home = root / "home"
+            (home / ".claude").mkdir(parents=True)
+            claude = home / ".claude/CLAUDE.md"
+            claude.write_bytes(b"# Mine\n")
+            gemini = home / ".gemini/GEMINI.md"
+            gemini.parent.mkdir()
+            gemini.write_bytes(b"# Mine\n")
+            config = root / "config"
+            config.mkdir()
+            (config / "machine.json").write_text(
+                json.dumps({"skip_files": [str(claude)]}), encoding="utf-8")
+            env = {"HOME": str(home), "USERPROFILE": str(home), "PATH": os.defpath,
+                   "TMPDIR": str(root), "LC_ALL": "C.UTF-8", "T3SP_CONFIG_HOME": str(config)}
+            proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"],
+                                  env=env, capture_output=True, timeout=60)
+            out = proc.stdout.decode()
+            self.assertEqual(proc.returncode, 0, out + proc.stderr.decode())
+            self.assertIn("skip      %s (listed in skip_files)" % LIB["_listed_text"](claude), out)
+            self.assertEqual(claude.read_bytes(), b"# Mine\n")
+            self.assertTrue(gemini.read_bytes().decode().startswith(OPENING))
+            (config / "machine.json").write_text(json.dumps({"skip_files": [".claude/CLAUDE.md"]}),
+                                                 encoding="utf-8")
+            before = tree(home)
+            proc = subprocess.run([sys.executable, "-IB", str(WRITER), "install-rules"],
+                                  env=env, capture_output=True, timeout=60)
+            out, err = proc.stdout.decode(), proc.stderr.decode()
+            self.assertNotIn("Traceback", out + err)
+            self.assertNotEqual(proc.returncode, 0, out + err)
+            self.assertIn("machine.json can't be used, so nothing that depends on it was changed", out + err)
+            self.assertEqual(tree(home), before)
 
 
 class TestWriterDirectoryAcl(unittest.TestCase):

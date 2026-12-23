@@ -3234,6 +3234,420 @@ struct GroupPrint {
     members: Vec<(String, bool, String)>,
 }
 
+const SKIP_GEMINI: &str = ".gemini/GEMINI.md";
+const SKIP_ANTIGRAVITY: &str = ".gemini/config/GEMINI.md";
+
+#[derive(Clone, Debug)]
+struct RuleFileGuard {
+    home: PathBuf,
+    skipped: Vec<PathBuf>,
+}
+
+fn skip_refuse(source: &Path, problem: impl std::fmt::Display) -> String {
+    format!(
+        "{} can't be used, so nothing that depends on it was changed: {}",
+        path_text(source),
+        problem
+    )
+}
+
+fn config_home_from(home: &Path, get: impl Fn(&str) -> Option<std::ffi::OsString>) -> PathBuf {
+    let nonempty = |key: &str| get(key).filter(|value| !value.is_empty());
+    if let Some(value) = nonempty("T3SP_CONFIG_HOME") {
+        return PathBuf::from(value);
+    }
+    let base = if cfg!(windows) {
+        nonempty("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData/Roaming"))
+    } else {
+        nonempty("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join(".config"))
+    };
+    base.join("t3-superpowers")
+}
+
+fn config_home_for(home: &Path) -> PathBuf {
+    config_home_from(home, |key| std::env::var_os(key))
+}
+
+fn skip_leads_nowhere(path: &Path) -> bool {
+    lexists(path) && !path.exists()
+}
+
+fn skip_value_type(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "NoneType",
+        Value::Bool(_) => "bool",
+        Value::Number(number) if number.is_i64() || number.is_u64() => "int",
+        Value::Number(_) => "float",
+        Value::String(_) => "str",
+        Value::Array(_) => "list",
+        Value::Object(_) => "dict",
+    }
+}
+
+fn skip_value_repr(value: &Value) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+fn skip_read_settings(path: &Path) -> Result<serde_json::Map<String, Value>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let mut current = Some(path);
+            while let Some(candidate) = current {
+                if skip_leads_nowhere(candidate) {
+                    return Err(skip_refuse(
+                        path,
+                        format!(
+                            "{} is a link to something that isn't there",
+                            path_text(candidate)
+                        ),
+                    ));
+                }
+                current = candidate.parent().filter(|parent| *parent != candidate);
+            }
+            return Ok(serde_json::Map::new());
+        }
+        Err(error) => return Err(skip_refuse(path, error)),
+    };
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    let text = std::str::from_utf8(bytes).map_err(|error| skip_refuse(path, error))?;
+    let value: Value = serde_json::from_str(text).map_err(|error| skip_refuse(path, error))?;
+    match value {
+        Value::Object(map) => Ok(map),
+        other => Err(skip_refuse(
+            path,
+            format!("it holds no settings, only {}", skip_value_type(&other)),
+        )),
+    }
+}
+
+fn skip_expand_home(name: &str, home: &Path) -> Result<PathBuf, String> {
+    if name == "~" {
+        return Ok(home.to_path_buf());
+    }
+    if let Some(rest) = name.strip_prefix("~/") {
+        return Ok(home.join(rest.trim_start_matches(['/', '\\'])));
+    }
+    #[cfg(windows)]
+    if let Some(rest) = name.strip_prefix("~\\") {
+        return Ok(home.join(rest.trim_start_matches(['/', '\\'])));
+    }
+    if name.starts_with('~') {
+        return Err("Could not determine home directory.".to_string());
+    }
+    Ok(PathBuf::from(name))
+}
+
+fn skip_windows_absolute(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+    {
+        return true;
+    }
+    if bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/') {
+        let mut parts = name[2..].split(['\\', '/']).filter(|part| !part.is_empty());
+        return parts.next().is_some() && parts.next().is_some();
+    }
+    false
+}
+
+fn skip_is_whole_path(name: &str) -> bool {
+    !name.contains('\0')
+        && (name.starts_with('~') || name.starts_with('/') || skip_windows_absolute(name))
+}
+
+fn skip_skipped_files(
+    source: &Path,
+    settings: &serde_json::Map<String, Value>,
+    home: &Path,
+) -> Result<Vec<PathBuf>, String> {
+    let names = match settings.get("skip_files") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(names)) => names,
+        Some(_) => return Err(skip_refuse(source, "skip_files is not a list")),
+    };
+    let mut places = Vec::new();
+    for name in names {
+        let Value::String(name) = name else {
+            return Err(skip_refuse(
+                source,
+                format!(
+                    "skip_files names {}, which is neither a full path nor starts with ~/",
+                    skip_value_repr(name)
+                ),
+            ));
+        };
+        if !skip_is_whole_path(name) {
+            return Err(skip_refuse(
+                source,
+                format!(
+                    "skip_files names {:?}, which is neither a full path nor starts with ~/",
+                    name
+                ),
+            ));
+        }
+        let path = skip_expand_home(name, home).map_err(|error| {
+            skip_refuse(source, format!("skip_files names {:?}: {}", name, error))
+        })?;
+        if path.is_dir() {
+            return Err(skip_refuse(
+                source,
+                format!(
+                    "skip_files names {:?}, which is a folder; name the files in it",
+                    name
+                ),
+            ));
+        }
+        places.push(path);
+    }
+    Ok(places)
+}
+
+fn skip_named_mail_folder(
+    config_home: &Path,
+    settings: &serde_json::Map<String, Value>,
+) -> Result<Option<PathBuf>, String> {
+    let machine_file = config_home.join("machine.json");
+    match settings.get("mail") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if !text.is_empty() => Ok(Some(PathBuf::from(text))),
+        Some(other) => Err(skip_refuse(
+            &machine_file,
+            format!("it names {} as the mail folder", skip_value_repr(other)),
+        )),
+    }
+}
+
+fn skip_on_disk(path: &Path) -> (PathBuf, Vec<std::ffi::OsString>) {
+    let mut there = py_resolve(path);
+    let mut missing = Vec::new();
+    while !there.exists() && there != there.parent().unwrap_or(there.as_path()) {
+        if let Some(name) = there.file_name() {
+            missing.insert(0, name.to_os_string());
+        }
+        let Some(parent) = there.parent() else {
+            break;
+        };
+        there = parent.to_path_buf();
+    }
+    (there, missing)
+}
+
+fn skip_name_on_disk(path: &Path) -> (PathBuf, Vec<std::ffi::OsString>) {
+    let parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let (folder, mut missing) = skip_on_disk(parent);
+    missing.push(
+        path.file_name()
+            .map(std::ffi::OsStr::to_os_string)
+            .unwrap_or_default(),
+    );
+    (folder, missing)
+}
+
+fn skip_same_file(first: &Path, second: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(first), std::fs::metadata(second)) {
+            (Ok(first_meta), Ok(second_meta)) => {
+                first_meta.dev() == second_meta.dev() && first_meta.ino() == second_meta.ino()
+            }
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        let first_path = py_resolve(first);
+        let second_path = py_resolve(second);
+        let Ok(first_meta) = std::fs::metadata(&first_path) else {
+            return false;
+        };
+        let Ok(second_meta) = std::fs::metadata(&second_path) else {
+            return false;
+        };
+        let Ok(first_file) = aac_files::open_no_follow(&first_path, first_meta.is_dir()) else {
+            return false;
+        };
+        let Ok(second_file) = aac_files::open_no_follow(&second_path, second_meta.is_dir()) else {
+            return false;
+        };
+        match (
+            aac_files::opened_identity(&first_file),
+            aac_files::opened_identity(&second_file),
+        ) {
+            (Ok((first_volume, first_index, _)), Ok((second_volume, second_index, _))) => {
+                first_volume == second_volume && first_index == second_index
+            }
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        match (std::fs::canonicalize(first), std::fs::canonicalize(second)) {
+            (Ok(first_path), Ok(second_path)) => py_path_eq(&first_path, &second_path),
+            _ => false,
+        }
+    }
+}
+
+fn skip_swapcase(text: &str) -> String {
+    let mut out = String::new();
+    for character in text.chars() {
+        if character.is_uppercase() {
+            out.extend(character.to_lowercase());
+        } else if character.is_lowercase() {
+            out.extend(character.to_uppercase());
+        } else {
+            out.push(character);
+        }
+    }
+    out
+}
+
+fn skip_ignores_case(folder: &Path) -> bool {
+    for candidate in folder.ancestors() {
+        let Some(name) = candidate.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let swapped = skip_swapcase(name);
+        if swapped == name {
+            continue;
+        }
+        let other = candidate.with_file_name(swapped);
+        if other.exists() && skip_same_file(candidate, &other) {
+            return true;
+        }
+    }
+    false
+}
+
+fn skip_names_equal(
+    first: &[std::ffi::OsString],
+    second: &[std::ffi::OsString],
+    fold: bool,
+) -> bool {
+    if first.len() != second.len() {
+        return false;
+    }
+    if !fold {
+        return first == second;
+    }
+    first.iter().zip(second).all(|(one, other)| {
+        one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
+    })
+}
+
+fn skip_same_place(
+    first: &(PathBuf, Vec<std::ffi::OsString>),
+    second: &(PathBuf, Vec<std::ffi::OsString>),
+) -> bool {
+    if !first.0.exists() || !second.0.exists() {
+        return py_path_eq(&first.0, &second.0) && skip_names_equal(&first.1, &second.1, false);
+    }
+    if !skip_same_file(&first.0, &second.0) {
+        return false;
+    }
+    skip_names_equal(&first.1, &second.1, false)
+        || (skip_ignores_case(&first.0) && skip_names_equal(&first.1, &second.1, true))
+}
+
+fn skip_same_file_name(path: &Path, other: &Path) -> bool {
+    let same_name = match (path.file_name(), other.file_name()) {
+        (Some(one), Some(other)) => {
+            one.to_string_lossy().to_lowercase() == other.to_string_lossy().to_lowercase()
+        }
+        _ => false,
+    };
+    same_name && skip_same_place(&skip_name_on_disk(path), &skip_name_on_disk(other))
+}
+
+fn skip_is_own_file(home: &Path, relative: &str) -> bool {
+    let path = home.join(relative);
+    let without_links = py_resolve(home).join(relative);
+    path.is_file()
+        && py_resolve(&path) == without_links
+        && aac_files::link_count(&path).is_some_and(|links| links < 2)
+}
+
+impl RuleFileGuard {
+    fn may_write(&self, path: &Path) -> bool {
+        if self
+            .skipped
+            .iter()
+            .any(|skip| skip_same_place(&skip_on_disk(path), &skip_on_disk(skip)))
+        {
+            return false;
+        }
+        let antigravity = self.home.join(SKIP_ANTIGRAVITY);
+        if !skip_same_file_name(path, &antigravity) {
+            return true;
+        }
+        skip_same_file_name(path, &self.home.join(SKIP_GEMINI))
+            || skip_is_own_file(&self.home, SKIP_ANTIGRAVITY)
+    }
+}
+
+fn rule_file_guard_for(
+    home: &Path,
+    config_home: &Path,
+    mail_folders: &[PathBuf],
+) -> Result<RuleFileGuard, String> {
+    let machine_file = config_home.join("machine.json");
+    let settings = skip_read_settings(&machine_file)?;
+    let named = skip_named_mail_folder(config_home, &settings)?;
+    let mut skipped = skip_skipped_files(&machine_file, &settings, home)?;
+    let mut folders = Vec::new();
+    if let Some(folder) = named {
+        folders.push(folder);
+    }
+    folders.extend(mail_folders.iter().cloned());
+    for folder in folders {
+        if !folder.is_dir() {
+            return Err(skip_refuse(
+                &folder,
+                format!(
+                    "the mail folder can't be reached, and its settings.json may name files that must stay as they are; if it is gone for good, take \"mail\" out of {}",
+                    path_text(&machine_file)
+                ),
+            ));
+        }
+        let settings_file = folder.join("settings.json");
+        let settings = skip_read_settings(&settings_file)?;
+        skipped.extend(skip_skipped_files(&settings_file, &settings, home)?);
+    }
+    Ok(RuleFileGuard {
+        home: home.to_path_buf(),
+        skipped,
+    })
+}
+
+fn rule_file_guard(home: &Path, mail_folders: &[PathBuf]) -> Result<RuleFileGuard, String> {
+    let config_home = config_home_for(home);
+    rule_file_guard_for(home, &config_home, mail_folders)
+}
+
+fn mail_folders_for(explicit: Option<&Path>) -> Vec<PathBuf> {
+    let own = match explicit {
+        Some(path) => Some(py_resolve(path)),
+        None => std::env::current_exe().ok().map(|exe| py_resolve(&exe)),
+    };
+    let Some(own) = own else {
+        return Vec::new();
+    };
+    own.parent()
+        .map(|parent| parent.join("Inbox"))
+        .filter(|inbox| inbox.is_dir())
+        .into_iter()
+        .collect()
+}
+
 fn rules_targets(home: &Path) -> Result<Vec<(String, PathBuf, String, bool)>, String> {
     let mut targets = vec![
         (
@@ -3319,7 +3733,11 @@ fn sort_paths_str(paths: &mut Vec<PathBuf>) {
     paths.dedup_by(|first, second| path_text(first) == path_text(second));
 }
 
-fn install_phase(home: &Path, explicit: Option<&Path>) -> Result<Plan, String> {
+fn install_phase(
+    home: &Path,
+    explicit: Option<&Path>,
+    guard: &RuleFileGuard,
+) -> Result<Plan, String> {
     let enrolled = enrollment(home)?;
     let mut report: Vec<ReportRow> = Vec::new();
     let mut entries: Vec<Entry> = Vec::new();
@@ -3328,6 +3746,14 @@ fn install_phase(home: &Path, explicit: Option<&Path>) -> Result<Plan, String> {
         if !home.join(&root).is_dir() {
             report.push(ReportRow {
                 skip: Some((path, format!("(no {root} here)"))),
+                entry: None,
+            });
+            report_entries.push(None);
+            continue;
+        }
+        if !guard.may_write(&path) {
+            report.push(ReportRow {
+                skip: Some((path, "(listed in skip_files)".to_string())),
                 entry: None,
             });
             report_entries.push(None);
@@ -3671,12 +4097,16 @@ fn print_install(plan: &Plan, applied: bool, blocked_note: &str) -> Vec<String> 
     lines
 }
 
-pub(super) fn install_at(home: &Path, explicit: Option<&Path>) -> (String, bool) {
+fn install_with_guard(
+    home: &Path,
+    explicit: Option<&Path>,
+    guard: &RuleFileGuard,
+) -> (String, bool) {
     let mut failed = false;
     let mut digest: Option<String> = None;
     let mut applied = false;
     let mut blocked_note = "not written".to_string();
-    let mut plan = match install_phase(home, explicit) {
+    let mut plan = match install_phase(home, explicit, guard) {
         Ok(plan) => plan,
         Err(error) => {
             return (
@@ -3729,7 +4159,8 @@ pub(super) fn install_at(home: &Path, explicit: Option<&Path>) -> (String, bool)
         let explicit_owned = explicit.map(Path::to_path_buf);
         let validate = move || -> Result<(), String> {
             require(
-                install_phase(&home_owned, explicit_owned.as_deref())?.fingerprint == fingerprint,
+                install_phase(&home_owned, explicit_owned.as_deref(), guard)?.fingerprint
+                    == fingerprint,
                 "Targets, guides or notes changed since preflight",
             )
         };
@@ -3772,10 +4203,21 @@ fn home_from_env() -> Option<PathBuf> {
     }
 }
 
+#[cfg(test)]
+pub(super) fn install_at(home: &Path, explicit: Option<&Path>) -> (String, bool) {
+    let folders = mail_folders_for(explicit);
+    match rule_file_guard(home, &folders) {
+        Ok(guard) => install_with_guard(home, explicit, &guard),
+        Err(error) => (format!("{error}\n"), true),
+    }
+}
+
 pub(super) fn install(explicit: Option<&Path>) -> Result<(String, bool), String> {
     let home = home_from_env().ok_or("aac-usage: home unavailable")?;
     let resolved = py_resolve(&home);
-    Ok(install_at(&resolved, explicit))
+    let folders = mail_folders_for(explicit);
+    let guard = rule_file_guard(&resolved, &folders)?;
+    Ok(install_with_guard(&resolved, explicit, &guard))
 }
 
 #[cfg(test)]
@@ -6411,6 +6853,322 @@ except BaseException as error:
             "{outcome:?}",
         );
         assert!(!target.exists());
+    }
+
+    fn skip_subst(value: &Value, home: &Path, mail: &Path) -> Value {
+        match value {
+            Value::String(text) => Value::String(
+                text.replace("{home}", &path_text(home))
+                    .replace("{mail}", &path_text(mail)),
+            ),
+            Value::Array(items) => Value::Array(
+                items
+                    .iter()
+                    .map(|item| skip_subst(item, home, mail))
+                    .collect(),
+            ),
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .map(|(key, item)| (key.clone(), skip_subst(item, home, mail)))
+                    .collect(),
+            ),
+            other => other.clone(),
+        }
+    }
+
+    fn skip_write(path: &Path, data: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("skip fixture parent");
+        }
+        std::fs::write(path, data).expect("skip fixture write");
+    }
+
+    fn skip_link(target: &Path, link: &Path, directory: bool) {
+        if let Some(parent) = link.parent() {
+            std::fs::create_dir_all(parent).expect("skip fixture link parent");
+        }
+        #[cfg(unix)]
+        {
+            let _ = directory;
+            std::os::unix::fs::symlink(target, link).expect("skip fixture symlink");
+        }
+        #[cfg(windows)]
+        {
+            if directory {
+                std::os::windows::fs::symlink_dir(target, link).expect("skip fixture symlink dir");
+            } else {
+                std::os::windows::fs::symlink_file(target, link)
+                    .expect("skip fixture symlink file");
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (target, directory);
+        }
+    }
+
+    #[test]
+    fn skip_config_home_follows_environment() {
+        let home = Path::new("/home/example");
+        let named = |key: &str| match key {
+            "T3SP_CONFIG_HOME" => Some(std::ffi::OsString::from("/named/config")),
+            "XDG_CONFIG_HOME" => Some(std::ffi::OsString::from("/xdg")),
+            "APPDATA" => Some(std::ffi::OsString::from("/appdata")),
+            _ => None,
+        };
+        assert_eq!(
+            config_home_from(home, named),
+            PathBuf::from("/named/config")
+        );
+        let system = |key: &str| match key {
+            "XDG_CONFIG_HOME" => Some(std::ffi::OsString::from("/xdg")),
+            "APPDATA" => Some(std::ffi::OsString::from("/appdata")),
+            _ => None,
+        };
+        let expected = if cfg!(windows) {
+            PathBuf::from("/appdata/t3-superpowers")
+        } else {
+            PathBuf::from("/xdg/t3-superpowers")
+        };
+        assert_eq!(config_home_from(home, system), expected);
+        let empty = |_key: &str| None::<std::ffi::OsString>;
+        let fallback = if cfg!(windows) {
+            home.join("AppData/Roaming/t3-superpowers")
+        } else {
+            home.join(".config/t3-superpowers")
+        };
+        assert_eq!(config_home_from(home, empty), fallback);
+    }
+
+    #[test]
+    fn skip_list_cases_match_shared_table() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/skip-list-cases.json");
+        let raw = std::fs::read(&path).expect("skip list cases readable");
+        assert_eq!(
+            aac_core::sha256_hex(&raw),
+            "bb9ca449e45c8d65f5c526a169ea0caec5e37a20b7ccae5ac1dc0215b4bdbdce"
+        );
+        let cases: Vec<Value> = serde_json::from_slice(&raw).expect("skip list cases parse");
+        for case in cases {
+            let name = case["case"].as_str().expect("skip case name");
+            let temp = tempfile::tempdir().expect("skip case temporary home");
+            let root = py_resolve(temp.path());
+            skip_write(&root.join("CaseProbe"), b"x");
+            let kind = if root.join("caseprobe").exists() {
+                "ignores case"
+            } else {
+                "tells case apart"
+            };
+            if let Some(disk) = case.get("disk").and_then(Value::as_str)
+                && disk != kind
+            {
+                continue;
+            }
+            let home = root.join("home");
+            let mail = root.join("mail");
+            std::fs::create_dir_all(home.join("notes")).expect("skip notes");
+            std::fs::create_dir_all(home.join(".omp/agent")).expect("skip omp");
+            std::fs::create_dir_all(&mail).expect("skip mail");
+            skip_write(&home.join(".claude/CLAUDE.md"), b"own\n");
+            skip_write(&home.join(".gemini/GEMINI.md"), b"own\n");
+            if let Some(steps) = case.get("make").and_then(Value::as_array) {
+                for step in steps {
+                    let items: Vec<&str> = step
+                        .as_array()
+                        .expect("skip make list")
+                        .iter()
+                        .map(|item| item.as_str().expect("skip make text"))
+                        .collect();
+                    match items[0] {
+                        "link" => skip_link(&home.join(items[2]), &home.join(items[1]), false),
+                        "remove" => std::fs::remove_file(home.join(items[1])).expect("skip remove"),
+                        "linked folder" => {
+                            skip_link(&home.join(items[2]), &home.join(items[1]), true)
+                        }
+                        "second name" => {
+                            let link = home.join(items[1]);
+                            if let Some(parent) = link.parent() {
+                                std::fs::create_dir_all(parent).expect("skip second parent");
+                            }
+                            std::fs::hard_link(home.join(items[2]), link).expect("skip hard link");
+                        }
+                        other => panic!("unknown skip make step {other}"),
+                    }
+                }
+            }
+            let settings_in = case.get("settings_in").and_then(Value::as_str);
+            let (config, dead_config) = match settings_in {
+                None => (root.join("config"), false),
+                Some("the folder the system names") => {
+                    let config = if cfg!(windows) {
+                        root.join("appdata/t3-superpowers")
+                    } else {
+                        root.join("xdg/t3-superpowers")
+                    };
+                    (config, false)
+                }
+                Some("the home folder") => {
+                    let config = if cfg!(windows) {
+                        home.join("AppData/Roaming/t3-superpowers")
+                    } else {
+                        home.join(".config/t3-superpowers")
+                    };
+                    (config, false)
+                }
+                Some("a linked folder") => {
+                    let target = root.join("config-real");
+                    std::fs::create_dir_all(&target).expect("skip config target");
+                    let link = root.join("config-link");
+                    skip_link(&target, &link, true);
+                    (link, false)
+                }
+                Some("a dead link") => {
+                    let link = root.join("config-dead");
+                    skip_link(&root.join("missing"), &link, true);
+                    (link, true)
+                }
+                other => panic!("unknown settings_in {other:?}"),
+            };
+            if !dead_config {
+                std::fs::create_dir_all(&config).expect("skip config");
+                let machine = config.join("machine.json");
+                if let Some(value) = case.get("machine") {
+                    let value = skip_subst(value, &home, &mail);
+                    skip_write(
+                        &machine,
+                        serde_json::to_string(&value)
+                            .expect("skip machine json")
+                            .as_bytes(),
+                    );
+                } else if let Some(text) = case.get("machine_text").and_then(Value::as_str) {
+                    let text = text
+                        .replace("{home}", &path_text(&home))
+                        .replace("{mail}", &path_text(&mail));
+                    skip_write(&machine, text.as_bytes());
+                } else if let Some(kind) = case.get("machine_is").and_then(Value::as_str) {
+                    match kind {
+                        "a folder" => std::fs::create_dir_all(&machine).expect("skip folder"),
+                        "a dead link" => skip_link(&root.join("missing"), &machine, false),
+                        other => panic!("unknown machine_is {other}"),
+                    }
+                }
+            }
+            let mail_settings = mail.join("settings.json");
+            if let Some(value) = case.get("mail_settings") {
+                let value = skip_subst(value, &home, &mail);
+                skip_write(
+                    &mail_settings,
+                    serde_json::to_string(&value)
+                        .expect("skip mail json")
+                        .as_bytes(),
+                );
+            } else if let Some(text) = case.get("mail_settings_text").and_then(Value::as_str) {
+                let text = text
+                    .replace("{home}", &path_text(&home))
+                    .replace("{mail}", &path_text(&mail));
+                skip_write(&mail_settings, text.as_bytes());
+            }
+            let writers: Vec<PathBuf> = case
+                .get("writer_names")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|item| {
+                    let text = item.as_str().expect("skip writer name");
+                    PathBuf::from(
+                        text.replace("{home}", &path_text(&home))
+                            .replace("{mail}", &path_text(&mail)),
+                    )
+                })
+                .collect();
+            let outcome = rule_file_guard_for(&home, &config, &writers);
+            if let Some(refused) = case.get("refused_naming").and_then(Value::as_str) {
+                let error = outcome.expect_err(name);
+                let wanted = refused
+                    .replace("{home}", &path_text(&home))
+                    .replace("{mail}", &path_text(&mail));
+                assert!(error.contains(&wanted), "{name}: {error}");
+                assert!(
+                    !home.join(".omp/agent/AGENTS.md").exists(),
+                    "{name}: refused run created a file"
+                );
+                continue;
+            }
+            let guard = outcome.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let written: Vec<&str> = case["written"]
+                .as_array()
+                .expect("skip written list")
+                .iter()
+                .map(|item| item.as_str().expect("skip written text"))
+                .collect();
+            let left: Vec<&str> = case["left_alone"]
+                .as_array()
+                .expect("skip left list")
+                .iter()
+                .map(|item| item.as_str().expect("skip left text"))
+                .collect();
+            for rel in [
+                ".claude/CLAUDE.md",
+                ".gemini/GEMINI.md",
+                ".omp/agent/AGENTS.md",
+            ] {
+                let allowed = guard.may_write(&home.join(rel));
+                let should_write = written.contains(&rel);
+                assert_eq!(allowed, should_write, "{name}: {rel}");
+                if !should_write {
+                    assert!(left.contains(&rel), "{name}: {rel} not in left_alone");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn skipped_files_are_reported_and_untouched() {
+        let temp = tempfile::tempdir().expect("skip writer temporary home");
+        let root = py_resolve(temp.path());
+        let home = root.join("home");
+        let claude = home.join(".claude/CLAUDE.md");
+        let gemini = home.join(".gemini/GEMINI.md");
+        skip_write(&claude, b"# Mine\n");
+        skip_write(&gemini, b"# Mine\n");
+        let config = root.join("config");
+        std::fs::create_dir_all(&config).expect("skip writer config");
+        let machine = serde_json::json!({"skip_files": [path_text(&claude)]});
+        skip_write(
+            &config.join("machine.json"),
+            serde_json::to_string(&machine)
+                .expect("skip machine json")
+                .as_bytes(),
+        );
+        let guard = rule_file_guard_for(&home, &config, &[]).expect("skip writer guard");
+        let (out, failed) = install_with_guard(&home, None, &guard);
+        assert!(!failed, "{out}");
+        assert!(
+            out.contains(&format!(
+                "skip      {} (listed in skip_files)",
+                path_text(&claude)
+            )),
+            "{out}"
+        );
+        assert_eq!(std::fs::read(&claude).expect("claude"), b"# Mine\n");
+        assert!(
+            String::from_utf8_lossy(&std::fs::read(&gemini).expect("gemini"))
+                .starts_with(RULE_OPENING)
+        );
+    }
+
+    #[test]
+    fn mail_folders_for_uses_inbox_beside_explicit_snapshot() {
+        let temp = tempfile::tempdir().expect("mail folder fixture");
+        let root = py_resolve(temp.path());
+        let snapshot = root.join("aac-usage");
+        std::fs::create_dir_all(&snapshot).expect("snapshot fixture");
+        let inbox = root.join("Inbox");
+        std::fs::create_dir_all(&inbox).expect("inbox fixture");
+        assert_eq!(mail_folders_for(Some(&snapshot)), vec![py_resolve(&inbox)]);
+        std::fs::remove_dir(&inbox).expect("remove inbox");
+        assert!(mail_folders_for(Some(&snapshot)).is_empty());
     }
 
     #[test]
