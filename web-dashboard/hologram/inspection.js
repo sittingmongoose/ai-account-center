@@ -5,7 +5,7 @@ import { baseLanding, glassLanding, subjectBody, subjectCentre } from './subject
 import { tilts } from './projection.js';
 
 const views = {
-  skyline: [28,11,5.6,.69],
+  skyline: [28,11,5.6,.69,.39,8.2],
   columns: [25,-7.1,2.65,.25,.228,14],
   ribbon: [11.87,19.4,5.2,-.34,.51,11.2],
   ring: [-2,-86,1.38,.178,.127,47],
@@ -25,8 +25,6 @@ const windowStations = {
   deck: { turn: .8, aside: -.3, fill: 1.2, rise: -.04 },
   heat: { turn: .23 },
 };
-
-const uprightViews = { ...views, skyline: [-56,15,3.4,windowStations.skyline.turn,.39,8.2] };
 
 const chaletTurn=-.78;
 const manualDescent=Math.atan2(defaults.eyeY,defaults.eyeZ)-Math.atan2(manualBounds.y[0],manualBounds.z[1]);
@@ -129,8 +127,7 @@ function towerClearance(rig) {
 }
 
 export function locationView(rig) {
-  const table=views[rig.kind], upright=uprightViews[rig.kind];
-  const [,,,tableTurn]=table, [,,,uprightTurn,pitch,level]=upright;
+  const [x,z,zoom,turn,pitch,level]=views[rig.kind];
   const bodies=subjectBody(rig);
   const boat=rig.kind==='beams' && bodies[0];
   const overlays=[];
@@ -148,23 +145,19 @@ export function locationView(rig) {
   const stationRise=canopy && towerClearance(rig);
   const offset=canopy && new THREE.Vector3();
   let stationTilt=0;
-  const candidates=bodies.map(node=>[node]);
+  const candidates=(canopy ? [canopy] : bodies).map(node=>[node]);
   const station=windowStations[rig.kind];
   const staged=station.subject ? rig.root.getObjectsByProperty('name',station.subject).map(node=>[node]) : [];
+  const uprightTurn=canopy ? station.turn : turn;
   const levelTurn=alpine ? chaletTurn : uprightTurn;
   const windowFrame={...station,centre,corners,pitch,tilt:tilts.close};
   let windowTurn=levelTurn;
   let framed=false;
   const toWorld=new THREE.Matrix4(), candidateBounds=new THREE.Box3();
-  function clearStation(home,level) {
+  function clearTowers(home,level) {
     return THREE.MathUtils.lerp(level,tilts.steepest,stationRise(bounds,home,level,tilts.steepest));
   }
-  function frameStation(x,z) {
-    subjectCentre(rig.root,[canopy],x,z,Infinity,point,bounds);
-    bounds.min.y=0;
-    bounds.expandByScalar(1);
-  }
-  function frameWindow(main,x,z) {
+  function frameWindow(main) {
     const {root}=rig;
     rig.phase.poseSubject?.();
     bounds.makeEmpty();
@@ -175,8 +168,7 @@ export function locationView(rig) {
       bounds.max.set(10,15,9).multiplyScalar(scale).add(main.position);
     } else if (rig.phase.inspectionBounds && !(staged.length && rig.phase.config.tabletop)) {
       transform=rig.phase.inspectionBounds(bounds);
-    } else if (canopy) frameStation(x,z);
-    else {
+    } else {
       let nearest=Infinity;
       for (const candidate of staged.length ? staged : candidates) {
         subjectCentre(root,candidate,x,z,Infinity,point,candidateBounds);
@@ -185,11 +177,15 @@ export function locationView(rig) {
         nearest=distance;
         bounds.copy(candidateBounds);
       }
+      if (canopy && !bounds.isEmpty()) {
+        bounds.min.y=0;
+        bounds.expandByScalar(1);
+      }
     }
     if (bounds.isEmpty()) return;
     if (stationRise) {
-      windowFrame.pitch=clearStation(windowTurn,pitch);
-      windowFrame.tilt=clearStation(windowTurn,tilts.close);
+      windowFrame.pitch=clearTowers(windowTurn,pitch);
+      windowFrame.tilt=clearTowers(windowTurn,tilts.close);
     }
     windowFrame.swing=rig.phase.swing;
     root.position.x=0;
@@ -225,7 +221,7 @@ export function locationView(rig) {
     const root=rig.root, world=root.parent;
     eye.set(config.seat?.x??0,config.seat?.y??config.eyeY??260,config.seat?.z??config.eyeZ??350);
     if (stationRise) tilt=Math.atan2(eye.y,eye.z);
-    const lift=stationRise ? stationRise(bounds,tableTurn,tilt,stationLimit,
+    const lift=stationRise ? stationRise(bounds,turn,tilt,stationLimit,
       Math.atan2(seatBounds.x[1],Math.hypot(eye.y,eye.z)*Math.cos((stationLimit+tilt)/2))) : 0;
     stationTilt=lift*(stationLimit-tilt);
     const angle=inclination(tiltAmount,eye.y,eye.z);
@@ -255,7 +251,7 @@ export function locationView(rig) {
     root.position.addScaledVector(shift,amount/(world?.scale.x||1));
   }
   function applyPose(amount,folded,tiltAmount) {
-    const root=rig.root, [x,z,zoom,turn]=folded ? table : upright;
+    const root=rig.root;
     rig.phase.closeup=amount;
     const main=lanterns.length && lanterns.reduce((a,b)=>a.scale.x>b.scale.x?a:b);
     const config=rig.phase.config;
@@ -276,7 +272,7 @@ export function locationView(rig) {
     if (calibrated) {
       const yaw=root.rotation.y;
       root.rotation.y+=amount*windowTurn;
-      frameWindow(main,x,z);
+      frameWindow(main);
       if (framed) return;
       root.rotation.y=yaw;
     }
@@ -300,12 +296,13 @@ export function locationView(rig) {
     const height=farm ? Math.min(2.24,2.36*root.scale.x) : inspect ? (boat ? 6.22 : coast ? 1.72 : 5.6) : folded && rig.kind==='deck' ? 1.55 : folded && volcano ? (subject ? 1.61 : 1.29) : zoom;
     const scale=root.scale.x*Math.exp(amount*Math.log(inspect ? height/root.scale.x : height));
     const closest=inspect || stationRise ? height : root.scale.x*height;
+    const reach=(config?.widthMm??110.93)/2/closest;
     const lever=subject ? scale-root.scale.x : scale*amount;
     root.scale.setScalar(scale);
-    root.rotation.y+=amount*(alpine&&inspect ? chaletTurn : farm ? .788 : boat && tabletop ? .29 : turn);
+    root.rotation.y+=amount*(alpine&&inspect ? chaletTurn : farm ? .788 : boat && tabletop ? .29 : folded ? turn : uprightTurn);
     if (stationRise && !folded) {
-      frameStation(x,z);
-      windowFrame.pitch=clearStation(turn,pitch);
+      subjectCentre(root,bodies,x,z,reach,point,bounds);
+      windowFrame.pitch=clearTowers(uprightTurn,pitch);
     }
     const yaw=main && folded && rig.phase.floorExtent ? lanternYaw(root.rotation.y,rig.phase.config) : root.rotation.y;
     const c=volcano ? 1 : Math.cos(yaw),s=volcano ? 0 : Math.sin(yaw);
@@ -318,7 +315,7 @@ export function locationView(rig) {
     if (amount && (inspect || tabletop && bodies.length)) {
       rig.phase.poseSubject?.();
       const standing=!!config.closeupBase;
-      land(amount,config,subjectCentre(root,bodies,focusX,focusZ,(config.widthMm??110.93)/2/closest,centre,standing || stationRise ? bounds : undefined),
+      land(amount,config,subjectCentre(root,bodies,focusX,focusZ,reach,centre,standing || stationRise ? bounds : undefined),
         tiltAmount,standing && !bounds.isEmpty() ? bounds : null);
     }
   }

@@ -56,8 +56,8 @@ test('The portrait inspection sees both dining rooms, recessed entrance and its 
     assert.ok(hit.uv.x>0 && hit.uv.x<Math.floor(surface.getW(hit.face.a)/4));
   }
   through(37.45,2.3,-1.28,'canvas');
-  through(37.45,2.09,-1.28,'valance');
-  through(37.33,.22,.48,'planter');
+  through(37.3,2.05,-1.28,'valance');
+  through(37.33,.15,.48,'planter');
   through(37.33,.46,.48,'hedge');
   through(37.3,2.13,1.349,'lantern');
 });

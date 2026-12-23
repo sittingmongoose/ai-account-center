@@ -353,10 +353,9 @@ function withWorld(chart,size,fn) {
 function stationShot(world,config,turn,eye=config.seat,inspect=true,delta=500) {
   world.stage.frame(config,eye,1,11.2,true,delta,{angle:THREE.MathUtils.degToRad(turn),lift:0,spread:0,inspect});
   const {visible,passes}=world.state();
-  const folded=passes.length===2;
-  const station=visible.root.getObjectByName(folded?'West Hall platforms':'West Hall glazing');
+  const station=visible.root.getObjectByName(config.window?'West Hall glazing':'West Hall platforms');
   const aim=new THREE.Vector3();
-  if(folded) {
+  if(!config.window) {
     subjectCentre(visible.root,[station],28,11,config.widthMm/(2*5.6),aim);
     visible.root.localToWorld(aim);
   } else {
@@ -470,14 +469,14 @@ for(const {name,size} of flatScreens) {
       });
     });
   }
-  test('the station stays in sight on '+name+' through a full turn',()=>{
+  test('the station entrance stays in sight on '+name+' through a full turn',()=>{
     withWorld(exhibit('skyline'),size,w=>{
       const hidden=[];
       for(let turn=-180;turn<180;turn++) {
         const {blocked,onPanel}=stationShot(w,flatConfig,turn,flatSeat);
         if(blocked || !onPanel) hidden.push(turn);
       }
-      assert.deepEqual(hidden,[],'station hidden at '+hidden.join(', '));
+      assert.deepEqual(hidden,[],'station entrance hidden at '+hidden.join(', '));
     });
   });
 }
