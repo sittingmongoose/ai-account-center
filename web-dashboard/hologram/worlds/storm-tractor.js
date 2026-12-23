@@ -5,31 +5,69 @@ import { farmMesh, glass, metal, plank, tire } from './farm-mesh.js';
 import { tractorPose } from './farm-ground.js';
 import { farmBench, groundHeight } from './farm-relief.js';
 import { axles, tractor, tractorBody, tractorWheel } from './farm-tractor.js';
-import { seenAt, stagedRoute, visitor } from './frame-flight.js';
+import { glassAcross, glassUp, seenAt, sincePicture, timedPath, visitor } from './frame-flight.js';
+import { catwalkLamp } from './granary.js';
 import { scenery } from './scenery.js';
 import { funnelAxisAt, funnelFadeAt, funnelPath, funnelWidthAt } from './squall-field.js';
 import { stormFlash } from './wheat.js';
 
-const {PI,atan2,cos,max,sin}=Math;
-const {clamp,degToRad,lerp,smoothstep}=THREE.MathUtils;
-const middle=1.1,beat=1.2,standing=THREE.MathUtils.radToDeg(tractorPose.yaw);
+const {PI,atan2,cos,exp,floor,hypot,log,max,min,sin,sqrt}=Math;
+const {degToRad,lerp,radToDeg,smoothstep}=THREE.MathUtils;
+const middle=1.1,beat=1.2,standing=radToDeg(tractorPose.yaw);
 const daylight=new THREE.Vector3(-.787766,.512522,-.341681);
 const light={sun:daylight.toArray(),key:[2.63,1.63,.74],sky:[.594,.703,.874],ground:[.503,.401,.36],axis:[0,0,1]};
-const parked=(turns=0,pitch=0,roll=0)=>({pose:[standing+360*turns,pitch,roll,0]});
+const home=[tractorPose.x,farmBench+middle,tractorPose.z];
+const parked=(turns=0,pitch=0)=>({at:home,size:1,pose:[standing+360*turns,pitch,0,0]});
+const onTheWay=(x,y,z,size,...turns)=>({at:[x,y,z],size,pose:[...turns,1]});
 const aloft=(side,height,lead,millimetres,...turns)=>seenAt(side,height,lead,millimetres,...turns,1);
 const wide=[
-  parked(1),parked(1),parked(1,-5),aloft(92,-22,84,2.9,380,-14,4),aloft(84,22,70,2.4,358,-14,10),
-  aloft(83,45,42,2.5,328,-8,12),aloft(81,53,0,3,293,0,10),aloft(66,60,-20,3.4,255,8,4),aloft(47,58,-15,3.8,222,8,-6),aloft(35,59,8,4.8,192,2,-12),
+  parked(1),parked(1),parked(1,-5),onTheWay(27.06,7.96,6.01,1.01,380,-14,4),onTheWay(25.94,14.74,-6.09,.83,358,-14,10),
+  onTheWay(27.53,14.48,-18.51,.87,328,-8,12),aloft(81,53,0,3,293,0,10),aloft(66,60,-20,3.4,255,8,4),aloft(47,58,-15,3.8,222,8,-6),aloft(35,59,8,4.8,192,2,-12),
   aloft(30,56,36,5.7,161,-10,-10),aloft(31,80,58,6.5,129,-8,-8),aloft(34,69,65,8.4,96,-6,9),aloft(40,75,57,8.1,86,-7,4),aloft(48,70,66,9.1,107,-10,2),
-  aloft(59,71,76,8.6,93,-6,2),aloft(74,66,65,6.7,74,0,6),aloft(89,42,73,5,55,2,7),aloft(98,11,80,3.6,43,2,4),aloft(100,-16,82,3,34,-4,0),
-  parked(0,-3),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked()];
+  aloft(59,71,76,8.6,93,-6,2),aloft(74,66,65,6.7,74,0,6),aloft(89,42,73,5,55,2,7),onTheWay(29.34,14.49,-1.22,1.25,43,2,4),onTheWay(29.59,8.86,4.44,1.04,34,-4,0),
+  parked(0,-3),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked()];
 const close=[
-  parked(1),parked(1),parked(1,-5),aloft(66,-52,108,2.9,380,-14,4),aloft(74,-15,89,2.9,358,-18,10),
-  aloft(79,16,50,3,328,-12,12),aloft(87,36,0,3.2,293,0,10),aloft(102,48,-30,3.6,255,8,4),aloft(97,60,-34,4,222,8,-6),aloft(77,60,-14,5,192,2,-12),
+  parked(1),parked(1),parked(1,-5),onTheWay(28.33,8.94,5.02,.81,380,-14,4),onTheWay(26.35,13.08,-3.81,.81,358,-18,10),
+  onTheWay(22.39,13.96,-16.78,.84,328,-12,12),aloft(87,36,0,3.2,293,0,10),aloft(102,48,-30,3.6,255,8,4),aloft(97,60,-34,4,222,8,-6),aloft(77,60,-14,5,192,2,-12),
   aloft(59,62,30,6.2,171,2,-6),aloft(47,76,60,7,159,4,-4),aloft(43,73,58,8.4,136,-2,-11),aloft(43,69,66,9.2,106,13,12),aloft(46,73,55,7.8,92,6,2),
-  aloft(55,76,63,7.8,88,-2,-2),aloft(70,57,72,6,74,0,2),aloft(78,18,80,4.5,65,2,7),aloft(69,-18,96,3.6,48,2,4),aloft(62,-48,104,3,34,-4,0),
-  parked(0,-3),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked()];
-const period=beat*wide.length;
+  aloft(55,76,63,7.8,88,-2,-2),aloft(70,57,72,6,74,0,2),aloft(78,18,80,4.5,65,2,7),onTheWay(26.04,13.64,-1.42,1.01,48,2,4),onTheWay(27,9.05,4.17,.84,34,-4,0),
+  parked(0,-3),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked(),parked()];
+const beats=wide.length-1,period=beat*beats;
+const summit=catwalkLamp.base+catwalkLamp.height,spare=2,tallness=1.7,straight=cos(.01);
+const joining=[[6,5,.35],[7,5,.8],[16,18,.8],[17,18,.35]];
+
+function stormFlight(phase) {
+  const flight=wide.map(()=>[...home,1,0,0,0,0]),path=timedPath(flight),since=sincePicture(phase),spot=new THREE.Vector3(),sight=new THREE.Vector3();
+  let laidFor,left=false;
+  function lay(glass) {
+    const zoom=phase.closeup ?? 0,turned=cos(laidFor)<straight,facing=-radToDeg(atan2(sin(laidFor),cos(laidFor))),between=name=>(far,near)=>lerp(far[name],near[name],zoom);
+    const [side,height,lead,millimetres,size]=['side','height','lead','millimetres','size'].map(between);
+    flight.forEach((row,i)=>{
+      const far=wide[i],near=close[i],onItsWay=far.at;
+      row[3]=onItsWay ? size(far,near) : millimetres(far,near)/glassAcross*glass.wingspan;
+      far.pose.forEach((value,k)=>{ row[4+k]=lerp(value,near.pose[k],zoom); });
+      row[4]+=facing*row[7];
+      const above=turned ? summit+spare+tallness*row[3] : -Infinity;
+      if (onItsWay) {
+        spot.set(...far.at.map((value,k)=>lerp(value,near.at[k],zoom)));
+        spot.y+=smoothstep(i,2,5)*(1-smoothstep(i,19,20))*max(0,above-spot.y);
+      } else {
+        glass.seen(side(far,near)/glassAcross,height(far,near)/glassUp,lead(far,near)/glassAcross,spot);
+        glass.toward(spot,sight);
+        spot.addScaledVector(sight,max(0,above-spot.y)/sight.y);
+        row[3]*=lerp(1,(glass.reach-glass.lead(spot))/(glass.reach-lead(far,near)/glassAcross),.5);
+      }
+      spot.toArray(row);
+    });
+    if (turned) for (const [i,leg,share] of joining) for (let k=0;k<3;k++) flight[i][k]=lerp(flight[leg][k],flight[i][k],share);
+  }
+  return {ofScene:true,at:path.at,along:path.getPointAt,settle(glass,seconds,part) {
+    const {going}=since(seconds),time=part*beats,swing=phase.swing ?? 0;
+    if (!going || time<1 || time>21) [laidFor,left]=[swing,false];
+    left ||= swing!==laidFor;
+    if (!left) lay(glass);
+  }};
+}
 
 function generator(seed) {
   return ()=>(seed=seed*16807%2147483647)/2147483647;
@@ -127,28 +165,60 @@ function emptied(farm) {
   return yard;
 }
 
-const smokeReach=.72,smokeDepth=5.6,smokeEdge=1.8,storey=4;
+const girth=1.7,faint=.01,flattest=.15,shortest=.25,storey=4,stride=.35,fine=20,widest=2.2;
+const billows=[-.3,-.15,0,.15,.3],profile=Array.from({length:fine*widest+2},(_,i)=>[
+  billows.reduce((sum,billow)=>sum+1-smoothstep(i/fine-billow,.35,1.03),0)/billows.length,
+  billows.reduce((sum,billow)=>sum+smoothstep(billow,0,.36)*(1-smoothstep(i/fine-1.3*billow,.8,1.62)),0)/billows.length]);
+
+function smokeAt(out,height,closeup) {
+  if (out>=widest) return 0;
+  const flare=smoothstep(height/funnelPath.height,.35,.84),i=floor(fine*out),[core,skirt]=[0,1].map(k=>lerp(profile[i][k],profile[i+1][k],fine*out-i));
+  return 3.76*funnelFadeAt(height,closeup)*((1.12-.3*flare)*core+(.25+.28*flare)*skirt);
+}
 
 function smokeInFront({phase,root}) {
-  const own=new THREE.Matrix4(),way=new THREE.Vector3(),along=new THREE.Vector3(),behind=new THREE.Vector3();
-  return ({matrix,position,scale,material:{uniforms:{smoke,viewer,stem,rising}}},seconds)=>{
-    way.subVectors(root.worldToLocal(viewer.value.setFromMatrixPosition(phase.passes[0].camera.matrixWorld)),position);
-    let passes=position.y,height;
-    for (let i=0;i<4;i++) {
-      height=clamp(passes,0,funnelPath.height-storey);
-      const [x,z]=funnelAxisAt(height,seconds),[beyondX,beyondZ]=funnelAxisAt(height+storey,seconds);
-      stem.value.set(x,height,z);
-      rising.value.set((beyondX-x)/storey,1,(beyondZ-z)/storey);
-      behind.subVectors(position,stem.value);
-      behind.addScaledVector(rising.value,-behind.y);
-      along.copy(way).addScaledVector(rising.value,-way.y);
-      passes=position.y+clamp(-behind.dot(along)/along.lengthSq(),0,1)*way.y;
+  const own=new THREE.Matrix4(),[sight,spot,aside,toward,across,away]=Array.from({length:6},()=>new THREE.Vector3());
+  const besideAxis=seconds=>{
+    const [x,z]=funnelAxisAt(spot.y,seconds);
+    return aside.set(spot.x-x,0,spot.z-z).length();
+  };
+  const alongSight=(start,shift,distance,seconds,closeup,reach=0)=>{
+    let veil=0,here=0,near=0,place=0,width=funnelWidthAt(max(0,start.y+shift*toward.y));
+    for (let walked=0,step;walked<distance;walked+=step) {
+      step=stride*width;
+      spot.copy(start).addScaledVector(toward,shift).addScaledVector(sight,walked+step/2);
+      if (spot.y>funnelPath.height) break;
+      const height=max(0,spot.y),out=besideAxis(seconds);
+      width=funnelWidthAt(height);
+      const dense=smokeAt(out/width,height,closeup)/width,close=reach && step*smokeAt(max(0,out-reach)/width,height,closeup)/width;
+      if (!walked) here=dense;
+      veil+=step*dense;
+      near+=close;
+      place+=close*(walked+step/2);
     }
-    const width=funnelWidthAt(height),slant=rising.value.length();
-    smoke.value.set(smokeReach*width/scale.x,smokeReach*(funnelWidthAt(height+storey)-width)/storey,smokeDepth*funnelFadeAt(passes,phase.closeup ?? 0)*way.length()/along.length(),smokeEdge);
-    own.copy(matrix).invert();
-    viewer.value.applyMatrix4(own);
-    stem.value.applyMatrix4(own);
+    return {veil,here,near,place};
+  };
+  return ({matrix,position,scale,material:{uniforms:{smoke,viewer,stem,rising}}},seconds)=>{
+    const closeup=phase.closeup ?? 0,reach=girth*scale.x,distance=sight.subVectors(root.worldToLocal(viewer.value.setFromMatrixPosition(phase.passes[0].camera.matrixWorld)),position).length();
+    sight.divideScalar(distance);
+    viewer.value.applyMatrix4(own.copy(matrix).invert());
+    const centre=alongSight(position,0,distance,seconds,closeup,reach);
+    if (!centre.near) return smoke.value.setZ(0);
+    spot.copy(position).addScaledVector(sight,centre.place/centre.near);
+    const out=besideAxis(seconds),width=funnelWidthAt(spot.y),[x,z]=funnelAxisAt(spot.y+storey,seconds),lean=[x-spot.x,z-spot.z].map((shift,k)=>(shift+(k ? aside.z : aside.x))/storey);
+    toward.set(-aside.x,out*out*(funnelWidthAt(spot.y+storey)/width-1)/storey+aside.x*lean[0]+aside.z*lean[1],-aside.z);
+    toward.addScaledVector(sight,-toward.dot(sight)).normalize();
+    const lines=[centre,...[1,-1].map(side=>alongSight(position,side*reach,distance,seconds,closeup))],[middle,thick,thin]=lines.map(({veil})=>log(max(faint,veil)));
+    const curve=min(-flattest,(thick-2*middle+thin)/2),slope=thick-middle-curve,level=max(faint,hypot(toward.x,toward.z));
+    const steep=lines.reduce((sum,{here})=>sum+here,0)/lines.reduce((sum,{veil})=>sum+veil,faint),sharp=max(2.5/funnelWidthAt(max(0,position.y)),steep/.9),front=max(1e-4,steep/sharp);
+    across.set(toward.x/level,0,toward.z/level);
+    away.set(-across.z,0,across.x);
+    away.multiplyScalar(away.dot(sight)>0 ? -1 : 1);
+    const flat=-away.dot(sight),tilt=sight.y/max(shortest,flat),stretch=flat+tilt*sight.y,broad=reach/level/sqrt(-curve);
+    smoke.value.set(broad/scale.x,0,exp(middle-slope*slope/(4*curve))/(1-front),sharp*broad/stretch);
+    stem.value.copy(position).addScaledVector(across,-slope/(2*curve)*reach/level).addScaledVector(away,-stretch*log((1-front)/front)/sharp).applyMatrix4(own);
+    rising.value.copy(across).multiplyScalar(-toward.y/level).addScaledVector(away,tilt).setY(1);
+    const slant=rising.value.length();
     rising.value.transformDirection(own).multiplyScalar(slant);
   };
 }
@@ -178,16 +248,7 @@ function groundShade() {
 }
 
 export function stormTractor(kit) {
-  const route=stagedRoute(kit.phase,{wide,close,home:out=>out.set(tractorPose.x,farmBench+middle,tractorPose.z)});
-  const now={spot:new THREE.Vector3(),size:1,pose:[0,0,0,0]},angles=new THREE.Euler(0,0,0,'YZX'),turned=new THREE.Quaternion();
-  let glass;
-  const path={settle(frame) {
-    glass=frame;
-    route.settle(glass);
-  },along(part,out) {
-    const {x:side,y:height,z:lead}=route.sample(part*wide.length,now);
-    return glass.seen(side,height,lead,out);
-  }};
+  const {phase}=kit,route=stormFlight(phase),angles=new THREE.Euler(0,0,0,'YZX'),turned=new THREE.Quaternion();
   const coverBySmoke=smokeInFront(kit);
   let farm,whole,yard,machine,shade;
   function build() {
@@ -202,19 +263,18 @@ export function stormTractor(kit) {
     machine.add(craft('Tractor lights',scenery('prairie/headlights',headlights),light,{clear:true,inSmoke:true,uniforms:machine.material.uniforms}));
     return machine;
   }
-  const away=part=>smoothstep(part*wide.length,1.6,3)*(1-smoothstep(part*wide.length,19,20.5));
-  visitor(kit,build,{path,period,size:1,sun:daylight,
+  const away=part=>smoothstep(part*beats,1.6,3)*(1-smoothstep(part*beats,19,20.5));
+  visitor(kit,build,{path:route,period,size:[1,1],sun:daylight,
     lamp:{at:[-2.6,.45,0],color:[1,.72,.36],level:(seconds,part)=>1.5*away(part)},
     steer(node,{part,seconds,round,upright}) {
       const {uniforms}=node.material,rise=farm.material.uniforms.rise.value,flash=stormFlash(seconds);
-      route.sample(part*wide.length,now);
-      const [yaw,pitch,roll,free]=now.pose,lift=away(part);
-      node.scale.setScalar(now.size);
+      const [size,yaw,pitch,roll,free]=[3,4,5,6,7].map(column=>route.at(part,column)),lift=away(part);
+      node.scale.setScalar(size);
       node.scale.y*=lerp(rise,1,free);
       node.position.y-=middle*(1-rise)*(1-free);
       angles.set(degToRad(roll)+.03*free*sin(1.1*seconds),degToRad(yaw)+free*2*atan2(upright.y,upright.w),degToRad(pitch)+.04*free*sin(.8*seconds)+.012*sin(9*seconds)*lift*(1-free));
       node.quaternion.copy(upright).invert().multiply(turned.setFromEuler(angles));
-      uniforms.turn.value=6*PI*(round+smoothstep(part*wide.length,1.6,20.5));
+      uniforms.turn.value=6*PI*(round+smoothstep(part*beats,1.6,20.5));
       uniforms.glow.value=lift*(1+.12*sin(23*seconds)*sin(7*seconds));
       uniforms.spray.value.set(lift>.02 ? seconds/1.5 : 9,1,3.4,lift>.02 ? 1 : -9);
       uniforms.sky.value.set(...light.sky).addScaledVector(bolt,flash);
@@ -222,9 +282,9 @@ export function stormTractor(kit) {
     attend:(node,{seconds})=>coverBySmoke(node,seconds)});
   kit.prepareView?.(()=>{
     if (!machine) return;
-    const seconds=kit.phase.time.value,beats=seconds/beat%wide.length;
+    const seconds=phase.time.value,time=seconds/beat%beats;
     farm.geometry=machine.visible ? yard : whole;
-    shade.mesh.visible=machine.visible && beats>1 && beats<21;
+    shade.mesh.visible=machine.visible && time>1 && time<21;
     if (shade.mesh.visible) shade.follow(machine.position,angles.y);
   });
 }
