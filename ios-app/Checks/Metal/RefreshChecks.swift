@@ -1,7 +1,6 @@
 import Foundation
 import Metal
 import QuartzCore
-import Synchronization
 
 private extension LandscapeBuilder {
     func holdEntry(_ entered: DispatchSemaphore, until release: DispatchSemaphore) {
@@ -252,7 +251,7 @@ enum RefreshChecks {
         return "\(bytes) bytes \(pixels) pixels peak \(peak) at \(x),\(y)"
     }
 
-    nonisolated static func picks(_ scene: LandscapeScene) throws -> [String] {
+    static func picks(_ scene: LandscapeScene) throws -> [String] {
         var results = [String]()
         for y in 1..<32 {
             for x in 1..<24 {
@@ -260,16 +259,6 @@ enum RefreshChecks {
             }
         }
         return results
-    }
-
-    static func picks(_ first: LandscapeScene, _ second: LandscapeScene) throws -> (first: [String], second: [String]) {
-        nonisolated(unsafe) let scenes = [first, second]
-        let found = Mutex([Int: Result<[String], any Error>]())
-        DispatchQueue.concurrentPerform(iterations: scenes.count) { index in
-            let result = Result { try picks(scenes[index]) }
-            found.withLock { $0[index] = result }
-        }
-        return try found.withLock { (try $0[0]!.get(), try $0[1]!.get()) }
     }
 
     static func tap(_ scene: LandscapeScene, id: String, time: Double) throws -> String {
@@ -341,9 +330,9 @@ enum RefreshChecks {
                 let actual = pixels(texture)
                 try draw(control, frame, texture)
                 let expected = pixels(texture)
-                let hits = try picks(renderer.scene, control.scene)
-                if actual != expected || hits.first != hits.second {
-                    print("Harbor", i, index, delta(actual, expected), "picks", zip(hits.first, hits.second).filter { $0 != $1 }.count)
+                let hits = try picks(renderer.scene), referenceHits = try picks(control.scene)
+                if actual != expected || hits != referenceHits {
+                    print("Harbor", i, index, delta(actual, expected), "picks", zip(hits, referenceHits).filter { $0 != $1 }.count)
                     throw LandscapeFailure.invalidFrame
                 }
                 samples += 1
@@ -717,9 +706,9 @@ enum RefreshChecks {
             let actual = pixels(texture)
             try draw(control, frame, texture)
             let expected = pixels(texture)
-            let hits = try picks(renderer.scene, control.scene)
-            guard actual == expected && hits.first == hits.second else {
-                print("Mismatch", label, progress, delta(actual, expected), "hits", zip(hits.first, hits.second).filter { $0 != $1 }.count)
+            let hits = try picks(renderer.scene), reference = try picks(control.scene)
+            guard actual == expected && hits == reference else {
+                print("Mismatch", label, progress, delta(actual, expected), "hits", zip(hits, reference).filter { $0 != $1 }.count)
                 throw LandscapeFailure.invalidFrame
             }
             count += 1
@@ -826,9 +815,9 @@ enum RefreshChecks {
                 let actual = pixels(texture)
                 try draw(control, frame, texture)
                 let expected = pixels(texture)
-                let hits = try picks(renderer.scene, control.scene)
-                guard actual == expected && hits.first == hits.second else {
-                    print("Mismatch", name, progress, delta(actual, expected), "hits", zip(hits.first, hits.second).filter { $0 != $1 }.count)
+                let hits = try picks(renderer.scene), reference = try picks(control.scene)
+                guard actual == expected && hits == reference else {
+                    print("Mismatch", name, progress, delta(actual, expected), "hits", zip(hits, reference).filter { $0 != $1 }.count)
                     throw LandscapeFailure.invalidFrame
                 }
                 count += 1
