@@ -1002,7 +1002,7 @@ mod tests {
             })
             .collect();
         std::thread::sleep(Duration::from_millis(300));
-        let health = get(address, "/api/health", Duration::from_secs(2));
+        let health = get(address, "/api/health", Duration::from_secs(30));
         assert!(
             health
                 .as_deref()

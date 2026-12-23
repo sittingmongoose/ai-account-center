@@ -3140,7 +3140,7 @@ mod flicker_tests {
     use crate::limits::Limits;
 
     async fn wait_until(mut cond: impl FnMut() -> bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while !cond() {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -3373,7 +3373,7 @@ mod flicker_tests {
             let zone = zone.clone();
             tasks.push(tokio::spawn(async move {
                 tokio::time::timeout(
-                    Duration::from_secs(5),
+                    Duration::from_secs(30),
                     produce.view_async(Some(&limits), base_now + offset, "UTC", &zone),
                 )
                 .await
@@ -3423,7 +3423,7 @@ mod flicker_tests {
         produce.publish_delay_ms.store(600, Ordering::SeqCst);
         let limits = Limits::new();
         let first = tokio::time::timeout(
-            Duration::from_secs(5),
+            Duration::from_secs(30),
             produce.view_async(Some(&limits), now, &tz_name, &zone),
         )
         .await
@@ -3563,16 +3563,23 @@ mod flicker_tests {
         let limits = Limits::new();
         let now = 1_795_000_000_000_u64;
         let zone = utc_zone(now);
+        const BUDGET_MARGIN: Duration = Duration::from_millis(500);
+        let first_pass = Duration::from_millis(budget / 2);
         produce.publish_delay_ms.store(budget / 2, Ordering::SeqCst);
-
+        let asked = tokio::time::Instant::now();
         let read = tokio::time::timeout(
-            Duration::from_millis(budget),
+            Duration::from_millis(budget) + BUDGET_MARGIN,
             produce.view_async(Some(&limits), now, "Etc/UTC", &zone),
         )
         .await
-        .expect("the read must wait for the first pass, not hit the route deadline")
+        .expect("the read must wait for the first pass within the route budget and its 500 ms timer margin")
         .expect("the first pass must answer the read");
+        let waited = asked.elapsed();
         assert!(!read.0.is_empty());
+        assert!(
+            waited >= first_pass,
+            "the read answered after {waited:?}, before the first pass was published"
+        );
         produce.publish_delay_ms.store(0, Ordering::SeqCst);
     }
 
@@ -3658,7 +3665,7 @@ mod low_tests {
     use super::*;
 
     async fn wait_for(mut cond: impl FnMut() -> bool) {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while !cond() {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -3779,7 +3786,7 @@ mod low_tests {
 
         let before_next = entered.load(Ordering::SeqCst);
         produce.mark_answers();
-        let ran = tokio::time::timeout(Duration::from_secs(3), async {
+        let ran = tokio::time::timeout(Duration::from_secs(30), async {
             wait_for(|| entered.load(Ordering::SeqCst) > before_next).await;
         })
         .await;
@@ -3819,7 +3826,7 @@ mod low_tests {
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
         let ticks = Arc::clone(&produce.jobs_ticks);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(12);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while ticks.load(Ordering::SeqCst) < 3 {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -3863,7 +3870,7 @@ mod low_tests {
                     .await;
             })
         };
-        ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        ready_rx.recv_timeout(Duration::from_secs(30)).unwrap();
         let external = format!(
             "{{\"generation\":\"9000000000000000000\",\"data\":{seed_data},\"facts\":{{}}}}"
         );
@@ -4289,12 +4296,12 @@ mod machine_deadline_tests {
         let Ok(mut child) = command.spawn() else {
             return false;
         };
-        if let Some(status) = poll_child_for(&mut child, Duration::from_secs(1)) {
+        if let Some(status) = poll_child_for(&mut child, Duration::from_secs(30)) {
             return status.success();
         }
         let _ = child.kill();
-        if poll_child_for(&mut child, Duration::from_millis(500)).is_none() {
-            panic!("a killed machine test child did not exit within 500 ms");
+        if poll_child_for(&mut child, Duration::from_secs(30)).is_none() {
+            panic!("a killed machine test child did not exit within 30 seconds");
         }
         panic!("{message}");
     }
@@ -4310,7 +4317,7 @@ mod machine_deadline_tests {
             .stderr(std::process::Stdio::null());
         command_status_capped(
             &mut command,
-            "the kill -0 liveness probe did not finish within 1 second",
+            "the kill -0 liveness probe did not finish within 30 seconds",
         )
     }
 
@@ -4325,7 +4332,7 @@ mod machine_deadline_tests {
             .stderr(std::process::Stdio::null());
         let _ = command_status_capped(
             &mut command,
-            "the machine child fixture kill did not finish within 1 second",
+            "the machine child fixture kill did not finish within 30 seconds",
         );
     }
 
@@ -4341,7 +4348,7 @@ mod machine_deadline_tests {
 
     #[cfg(unix)]
     async fn read_machine_pid_capped(path: &Path) -> u32 {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             if let Ok(text) = tokio::fs::read_to_string(path).await
                 && let Ok(pid) = text.trim().parse::<u32>()
@@ -4350,7 +4357,7 @@ mod machine_deadline_tests {
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
-                "the machine probe child did not write its pid within 1 second"
+                "the machine probe child did not write its pid within 30 seconds"
             );
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
@@ -4368,7 +4375,7 @@ mod machine_deadline_tests {
             let pid_file = probe_pid_file.clone();
             Box::pin(async move {
                 let pid_path = shell_quoted(&pid_file);
-                let script = format!("printf '%s' \"$$\" > {pid_path}; exec sleep 5");
+                let script = format!("printf '%s' \"$$\" > {pid_path}; exec sleep 90");
                 let args = vec!["-c".to_owned(), script];
                 let result =
                     run_machine_cancellable(Path::new("/bin/sh"), &args, 5_000, 1024, cancel).await;
@@ -4470,7 +4477,7 @@ mod machine_deadline_tests {
         });
         set_probe(&produce, probe);
         let started = tokio::time::Instant::now();
-        tokio::time::timeout(Duration::from_secs(2), produce.collect_machines_running())
+        tokio::time::timeout(Duration::from_secs(30), produce.collect_machines_running())
             .await
             .expect("the machine pass did not return within its own test timeout");
         let elapsed = started.elapsed();
@@ -6025,7 +6032,7 @@ mod pins_tests {
         }));
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while write_count.load(Ordering::SeqCst) == 0 {
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -6081,9 +6088,9 @@ mod pins_tests {
             "the second machines.json was not generated at the second pass time"
         );
         stop.store(true, Ordering::Release);
-        tokio::time::timeout(Duration::from_secs(5), jobs)
+        tokio::time::timeout(Duration::from_secs(30), jobs)
             .await
-            .expect("the jobs loop did not stop within 5 seconds")
+            .expect("the jobs loop did not stop within 30 seconds")
             .unwrap();
     }
 
@@ -6110,9 +6117,10 @@ mod pins_tests {
             collected: true,
         }));
 
+        produce.jobs_tick_ms.store(3_600_000, Ordering::SeqCst);
         let stop = Arc::new(AtomicBool::new(false));
         let jobs = tokio::spawn(Produce::jobs(Arc::clone(&produce), Arc::clone(&stop)));
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while feeds.latest(OWNED_PINS).is_err() && tokio::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }

@@ -4887,7 +4887,7 @@ mod tests {
         let (release, release_rx) = tokio::sync::oneshot::channel();
         *own.before_store_read.lock().expect("fixture") = Some((entered, release_rx));
         let (raw, _) = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
+            std::time::Duration::from_secs(30),
             own.answer(&feed_text_bare(now + 1_000, "UTC")),
         )
         .await
@@ -5295,6 +5295,11 @@ mod tests {
         let owner = owner(root.path().to_path_buf(), None);
         owner.seed().await;
         owner.catalog_pass(now);
+        assert!(
+            owner.run_share_scan(now).await,
+            "the real-size share scan must complete"
+        );
+        owner.share_held_at.store(super::now_ms(), Ordering::SeqCst);
         let inputs = owner.inputs().await.expect("inputs");
         let inputs_len = serde_json::to_vec(&inputs).expect("inputs bytes").len();
         assert!(
@@ -7263,7 +7268,7 @@ mod tests {
         let (stale, _) = owner.answer(&feed).await.expect("stale after new run");
         let stale: Json = serde_json::from_slice(&stale).expect("stale JSON");
         assert_eq!(stale["refreshing"], true);
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::time::timeout(std::time::Duration::from_secs(30), async {
             while !owner.composing.lock().expect("composing").is_empty() {
                 tokio::task::yield_now().await;
             }

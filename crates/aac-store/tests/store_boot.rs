@@ -1,7 +1,7 @@
 mod common;
 use aac_store::engine::{Engine, LogId, VERIFIED_GENERATION_META};
 use aac_store::event::Event;
-use aac_store::ops;
+use aac_store::{analytics_cache, ops};
 use common::{find, temp_dir};
 use serde_json::{Value, json};
 use std::fs;
@@ -352,4 +352,101 @@ fn a_prefixed_rewrite_changes_only_the_values_it_returns_and_commits_once() {
             .unwrap()
             .is_empty()
     );
+}
+
+fn open_args(dir: &Path) -> String {
+    json!({ "dir": dir, "retentionDays": 0 }).to_string()
+}
+
+#[test]
+fn two_callers_that_open_one_store_at_once_get_the_same_open_store() {
+    for round in 0..40 {
+        let dir = temp_dir("boot-two-openers");
+        let slot = ops::Slot::new(None);
+        let line_up = std::sync::Barrier::new(2);
+        let answers: Vec<Result<String, String>> = std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        line_up.wait();
+                        ops::dispatch(&slot, "open", &open_args(&dir)).map_err(|e| e.to_string())
+                    })
+                })
+                .collect();
+            callers.into_iter().map(|caller| caller.join().unwrap()).collect()
+        });
+        let stores: Vec<Value> = answers
+            .iter()
+            .map(|answer| match answer {
+                Ok(status) => {
+                    let status: Value = serde_json::from_str(status).unwrap();
+                    json!([status["state"], status["instanceId"], status["openedAt"]])
+                }
+                Err(error) => json!(error),
+            })
+            .collect();
+        assert_eq!(stores[0][0], "ready", "round {round}: {stores:?}");
+        assert_eq!(stores[0], stores[1], "round {round}: two callers got different answers");
+        ops::dispatch(&slot, "close", "{}").unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_open_store_refuses_another_folder_and_opens_again_after_a_close() {
+    let dir = temp_dir("boot-one-folder");
+    let other = temp_dir("boot-other-folder");
+    let slot = ops::Slot::new(None);
+    ops::dispatch(&slot, "open", &open_args(&dir)).unwrap();
+    let refused = ops::dispatch(&slot, "open", &open_args(&other));
+    assert_eq!(refused.err().map(|e| e.code), Some("already_open"));
+    ops::dispatch(&slot, "close", "{}").unwrap();
+    ops::dispatch(&slot, "open", &open_args(&other)).unwrap();
+    ops::dispatch(&slot, "close", "{}").unwrap();
+    slot.retire();
+    let late = ops::dispatch(&slot, "open", &open_args(&other));
+    assert_eq!(late.err().map(|e| e.code), Some("closed"));
+    fs::remove_dir_all(dir).unwrap();
+    fs::remove_dir_all(other).unwrap();
+}
+
+#[test]
+fn a_final_close_ends_work_in_flight_and_a_plain_close_waits_for_it() {
+    for last in [true, false] {
+        let dir = temp_dir("boot-final-close");
+        let engine = open(&dir);
+        let (started, running) = std::sync::mpsc::channel();
+        let closing = std::sync::atomic::AtomicBool::new(false);
+        let work = std::thread::scope(|scope| {
+            let work = scope.spawn(|| {
+                analytics_cache::rewrite(&engine, |scan| {
+                    scan.insert("test/scan", b"new")?;
+                    started.send(()).unwrap();
+                    while last || !closing.load(std::sync::atomic::Ordering::Acquire) {
+                        scan.read("test/scan", |_| ())?;
+                    }
+                    scan.commit();
+                    Ok(())
+                })
+            });
+            running.recv().unwrap();
+            closing.store(true, std::sync::atomic::Ordering::Release);
+            if last {
+                engine.close_refusing_work().unwrap();
+            } else {
+                engine.close().unwrap();
+            }
+            work.join().unwrap().map(|_| ()).map_err(|e| e.code)
+        });
+        assert_eq!(work, if last { Err("closed") } else { Ok(()) });
+        assert_eq!(engine.set_meta("late", "x").err().map(|e| e.code), Some("closed"));
+        drop(engine);
+        let engine = open(&dir);
+        assert_eq!(findings(&engine).len(), 0, "{:#?}", findings(&engine));
+        let saved = analytics_cache::get(&engine, "test/scan").unwrap();
+        assert_eq!(saved.as_deref(), if last { None } else { Some(&b"new"[..]) });
+        engine.close().unwrap();
+        drop(engine);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

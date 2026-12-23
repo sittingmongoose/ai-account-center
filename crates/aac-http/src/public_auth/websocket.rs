@@ -63,7 +63,7 @@ pub(super) async fn serve(
     mut client: Client,
     runtime: Arc<Mutex<AuthRuntime>>,
 ) {
-    let mut periodic = tokio::time::interval(Duration::from_secs(30));
+    let mut periodic = tokio::time::interval(super::WEBSOCKET_RECHECK_INTERVAL);
     loop {
         let event = tokio::select! {
             biased;

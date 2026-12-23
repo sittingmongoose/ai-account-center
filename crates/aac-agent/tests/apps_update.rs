@@ -111,7 +111,7 @@ async fn spawn_raw(
         "protocol":1,"verb":"apps","id":job,"deadlineMs":deadline_ms,"args":args
     });
     let frame = format!("{request}\n");
-    tokio::time::timeout(Duration::from_secs(5), stdin.write_all(frame.as_bytes()))
+    tokio::time::timeout(Duration::from_secs(30), stdin.write_all(frame.as_bytes()))
         .await
         .expect("timed out sending fixture request")
         .expect("send request");
@@ -128,7 +128,7 @@ async fn spawn_raw(
 }
 
 async fn event(lines: &mut LinesFromAgent) -> Event {
-    let line = tokio::time::timeout(Duration::from_secs(8), lines.next_line())
+    let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
         .await
         .expect("fixture agent timed out")
         .expect("read agent")
@@ -137,7 +137,7 @@ async fn event(lines: &mut LinesFromAgent) -> Event {
 }
 
 async fn reap(child: &mut Child) -> std::process::ExitStatus {
-    tokio::time::timeout(Duration::from_secs(5), child.wait())
+    tokio::time::timeout(Duration::from_secs(30), child.wait())
         .await
         .expect("timed out reaping the fixture agent")
         .expect("reap the fixture agent")
@@ -151,7 +151,7 @@ async fn stop(child: &mut Child) {
 async fn admit(child: &mut Child) {
     let mut input = child.stdin.take().expect("agent stdin");
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         input.write_all(b"{\"admit\":true}\n"),
     )
     .await

@@ -59,7 +59,7 @@ struct PublicOwners {
 
 #[cfg(unix)]
 struct Embedded {
-    stop: tokio::sync::oneshot::Sender<()>,
+    stop: tokio::sync::oneshot::Sender<std::time::Instant>,
     task: tokio_util::task::AbortOnDropHandle<std::io::Result<()>>,
     descriptor: aac_files::OwnedStore,
     boot_id: String,
@@ -710,11 +710,15 @@ impl OwnerHost {
     }
 
     pub(super) async fn stop(&self) {
+        self.stop_by(crate::store_host::unhurried_stop()).await;
+    }
+
+    pub(super) async fn stop_by(&self, stop_by: std::time::Instant) {
         #[cfg(unix)]
         let embedded = self.embedded.lock().await.take();
         #[cfg(unix)]
         if let Some(embedded) = embedded {
-            let _ = embedded.stop.send(());
+            let _ = embedded.stop.send(stop_by);
             let _ = embedded.task.await;
             remove_descriptor(&embedded.descriptor, &embedded.boot_id);
         }
@@ -725,7 +729,7 @@ impl OwnerHost {
             let local = self.local.lock().await.take();
             if let Some(store) = local.and_then(|owners| owners.store.clone())
                 && let Ok(Err(error)) =
-                    tokio::task::spawn_blocking(move || store.close_engine()).await
+                    tokio::task::spawn_blocking(move || store.close_engine_by(stop_by)).await
             {
                 tracing::warn!(target: "aac_http", "store host did not close: {error}");
             }
@@ -814,7 +818,9 @@ impl OwnerHost {
             let result = crate::unix::serve_embedded(
                 boot,
                 async {
-                    let _ = stopped.await;
+                    stopped
+                        .await
+                        .unwrap_or_else(|_| crate::store_host::unhurried_stop())
                 },
                 ready_tx,
                 agents,
@@ -863,7 +869,7 @@ impl OwnerHost {
         }
         let link = ServiceLink::embedded(socket.clone(), secret.clone(), boot_id.clone(), local);
         if let Err(error) = write_descriptor(&descriptor, &ccs, &socket, &secret, &boot_id) {
-            let _ = stop.send(());
+            let _ = stop.send(crate::store_host::unhurried_stop());
             let _ = task.await;
             remove_descriptor(&descriptor, &boot_id);
             return Err(Error::other(format!(

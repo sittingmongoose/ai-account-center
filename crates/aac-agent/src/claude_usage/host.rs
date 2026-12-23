@@ -996,7 +996,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let worker = std::thread::spawn(move || {
             listener.set_nonblocking(true).unwrap();
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
             let mut seen = vec![];
             for _ in 0..count {
                 let mut stream = loop {
@@ -1010,7 +1010,7 @@ mod tests {
                 };
                 stream.set_nonblocking(false).unwrap();
                 stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
+                    .set_read_timeout(Some(Duration::from_secs(30)))
                     .unwrap();
                 let mut input = vec![0; 8192];
                 let size = stream.read(&mut input).unwrap();

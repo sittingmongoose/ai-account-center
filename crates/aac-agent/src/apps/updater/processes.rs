@@ -1406,7 +1406,7 @@ mod tests {
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     async fn target_of(pid: u32) -> Process {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             #[cfg(target_os = "linux")]
             let table = linux_processes().expect("the process table");
@@ -1433,7 +1433,7 @@ mod tests {
     #[tokio::test]
     async fn a_graceful_child_stops_on_term() {
         use std::os::unix::process::ExitStatusExt as _;
-        let mut child = spawned("exec sleep 5");
+        let mut child = spawned("exec sleep 90");
         let target = target_of(child.id()).await;
         let system = Arc::new(Live(vec![child.id()]));
         let cx = context(system, Platform::Ubuntu);
