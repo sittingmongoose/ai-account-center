@@ -2715,7 +2715,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn blocked_spool_keeps_memory_bounded_and_reports_partial() {
+    fn unix_permissions_blocked_spool_keeps_memory_bounded_and_reports_partial() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().expect("evidence dir");

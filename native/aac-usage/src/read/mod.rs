@@ -5,32 +5,45 @@ pub mod seam {
     use std::cell::RefCell;
     use std::time::Instant;
 
-    type BeforeChunk = Box<dyn FnMut(Instant)>;
-
-    thread_local! {
-        static BEFORE_CHUNK: RefCell<Option<BeforeChunk>> = const { RefCell::new(None) };
+    pub enum Chunk {
+        Before(Instant),
+        Read(Instant),
     }
 
-    pub fn with_before_chunk<T>(action: impl FnMut(Instant) + 'static, run: impl FnOnce() -> T) -> T {
+    type ChunkHook = Box<dyn FnMut(Chunk)>;
+
+    thread_local! {
+        static CHUNK_HOOK: RefCell<Option<ChunkHook>> = const { RefCell::new(None) };
+    }
+
+    pub fn with_chunk_hook<T>(action: impl FnMut(Chunk) + 'static, run: impl FnOnce() -> T) -> T {
         struct Clear;
 
         impl Drop for Clear {
             fn drop(&mut self) {
-                BEFORE_CHUNK.with(|hook| *hook.borrow_mut() = None);
+                CHUNK_HOOK.with(|hook| *hook.borrow_mut() = None);
             }
         }
 
-        BEFORE_CHUNK.with(|hook| *hook.borrow_mut() = Some(Box::new(action)));
+        CHUNK_HOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(action)));
         let _clear = Clear;
         run()
     }
 
-    pub(in crate::read) fn before_chunk(deadline: Instant) {
-        BEFORE_CHUNK.with(|hook| {
+    fn fire(chunk: Chunk) {
+        CHUNK_HOOK.with(|hook| {
             if let Some(action) = hook.borrow_mut().as_mut() {
-                action(deadline);
+                action(chunk);
             }
         });
+    }
+
+    pub(in crate::read) fn before_chunk(deadline: Instant) {
+        fire(Chunk::Before(deadline));
+    }
+
+    pub(in crate::read) fn chunk_read(deadline: Instant) {
+        fire(Chunk::Read(deadline));
     }
 }
 pub mod claude;
@@ -766,12 +779,12 @@ fn read_buffered_lines<R: BufRead>(
     let mut offset: u64 = line_box.through;
     let mut chunk = Vec::with_capacity(4096);
     loop {
+        #[cfg(feature = "test-seams")]
+        seam::before_chunk(collector.deadline());
         if collector.expired() {
             collector.truncated = true;
             return Outcome::Cut;
         }
-        #[cfg(feature = "test-seams")]
-        seam::before_chunk(collector.deadline());
         chunk.clear();
         let read = match (&mut reader)
             .take((MAX_LINE_BYTES + 2) as u64)
@@ -792,6 +805,8 @@ fn read_buffered_lines<R: BufRead>(
         if read == 0 {
             break;
         }
+        #[cfg(feature = "test-seams")]
+        seam::chunk_read(collector.deadline());
         let start = offset;
         offset += read as u64;
         line_box.line_ended = chunk.ends_with(b"\n");
@@ -816,13 +831,13 @@ fn read_buffered_lines<R: BufRead>(
                 hasher.update(&chunk);
             }
             while !chunk.ends_with(b"\n") {
+                #[cfg(feature = "test-seams")]
+                seam::before_chunk(collector.deadline());
                 if collector.expired() {
                     observe_uncommitted_line(&mut observed, || skipped_hash.take(), &[]);
                     collector.truncated = true;
                     return Outcome::Cut;
                 }
-                #[cfg(feature = "test-seams")]
-                seam::before_chunk(collector.deadline());
                 chunk.clear();
                 match (&mut reader)
                     .take((MAX_LINE_BYTES + 2) as u64)
@@ -830,6 +845,8 @@ fn read_buffered_lines<R: BufRead>(
                 {
                     Ok(0) => break,
                     Ok(read) => {
+                        #[cfg(feature = "test-seams")]
+                        seam::chunk_read(collector.deadline());
                         offset += read as u64;
                         if let Some(scanner) = omp_scanner.as_mut() {
                             let part = chunk.strip_suffix(b"\n").unwrap_or(&chunk);
