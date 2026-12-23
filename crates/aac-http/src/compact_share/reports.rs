@@ -1077,6 +1077,10 @@ impl CompactSeenReport {
         self.thread()?.agent.t3_thread.as_deref()
     }
 
+    pub(crate) fn thread_machine(&self) -> Option<&str> {
+        self.thread()?.agent.machine.as_deref()
+    }
+
     pub(crate) fn card_id(&self) -> Option<&str> {
         Some(self.card()?.id.as_ref())
     }
@@ -1702,7 +1706,10 @@ impl CompactAgentReportsReader {
             Ok(writers) => writers,
             Err(error) => {
                 self.complete = false;
-                if error.kind() != std::io::ErrorKind::NotFound && is_transient(&error) {
+                if self.scanned_at.is_some()
+                    && error.kind() != std::io::ErrorKind::NotFound
+                    && is_transient(&error)
+                {
                     return false;
                 }
                 let next = if is_missing(&error) {

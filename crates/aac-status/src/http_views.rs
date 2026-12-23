@@ -1,3 +1,4 @@
+use crate::report_scan::source_is_unread;
 use serde_json::{Value as V, json};
 
 fn rows<'a>(value: &'a V, key: &str) -> Option<&'a Vec<V>> {
@@ -79,7 +80,7 @@ fn headline(snapshot: &V) -> Option<V> {
     let decisions = cards.iter().filter(|c| c["kind"] == "objection").count();
     let stale = sources
         .iter()
-        .filter(|s| !matches!(s["state"].as_str(), Some("ok" | "unconfigured")))
+        .filter(|s| crate::read_status::source_is_behind(s))
         .count();
     let working = threads
         .iter()
@@ -154,6 +155,11 @@ fn headline(snapshot: &V) -> Option<V> {
             json!({"text":plural(questions,"question"),"strong":true,"tone":"warn"}),
             json!({"text":" for you"}),
         ]);
+    } else if sources
+        .iter()
+        .any(|source| source["id"] == "agent-reports" && source_is_unread(source))
+    {
+        runs.push(json!({"text":"Questions for you are unknown"}));
     } else {
         runs.push(json!({"text":"No questions for you"}));
     }

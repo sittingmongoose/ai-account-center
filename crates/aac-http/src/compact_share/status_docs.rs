@@ -379,6 +379,10 @@ impl CompactStatusDocsReader {
         changed
     }
 
+    pub(crate) fn state(&self) -> &'static str {
+        self.state
+    }
+
     pub(crate) fn scan(&mut self, fs: &dyn ShareFs, now: u64) -> bool {
         let writers_dir = self.root.join("v1").join("writers");
         let listed = match fs.list(&writers_dir) {

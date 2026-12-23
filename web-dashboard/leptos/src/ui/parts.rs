@@ -119,7 +119,8 @@ pub fn source_note(source: Option<Source>, missing: &'static str) -> Option<AnyV
             } else {
                 s.detail.clone()
             };
-            Some(view! { <p class="plate-note problem">{detail}</p> }.into_any())
+            let problem = !s.is_awaited();
+            Some(view! { <p class="plate-note" class:problem=problem>{detail}</p> }.into_any())
         }
         None => Some(view! { <p class="plate-note problem">{missing}</p> }.into_any()),
     }
