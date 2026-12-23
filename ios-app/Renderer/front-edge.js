@@ -198,6 +198,24 @@ const vertexShader=(grip,own='')=>`
     facing=front;
   }`;
 
+const offTheRim=name=>`vec2 point=over.xy/over.z*vec2(panel.x,panel.z),q=abs(point)-rim.xz+rim.w;
+    float ${name}=length(max(q,0.))+min(max(q.x,q.y),0.)-rim.w;`;
+
+const onTheFrame=wallFoot=>`
+  uniform vec4 rim,panel;
+  uniform mat4 projectionMatrix;
+  varying vec3 over;
+  void main() {
+    ${offTheRim('off')}
+    vec2 arc=sign(point)*(min(q.x,q.y)>0. ? normalize(q) : step(q.yx,q));
+    point-=arc*off;
+    float d;
+      ${wallFoot()}
+    if(off<d+.5*fwidth(off)) discard;
+    gl_FragDepth=0.;
+    gl_FragColor=vec4(0.);
+  }`;
+
 const fragmentShader=(uniforms,frameInk)=>`
   uniform vec4 form,bed,rim,panel;
   uniform vec3 colors[4];
@@ -244,8 +262,7 @@ const fragmentShader=(uniforms,frameInk)=>`
   }
   void main() {
     float along=cut.x,deep=cut.y,row=cut.z,high=cut.w;
-    vec2 point=over.xy/over.z*vec2(panel.x,panel.z),q=abs(point)-rim.xz+rim.w;
-    float d=length(max(q,0.))+min(max(q.x,q.y),0.)-rim.w;
+    ${offTheRim('d')}
     float shade=(.6+.4*facing)*(.42+.58*smoothstep(0.,.6*form.x,high)),below=smoothstep(2.-clamp(1.5*fwidth(row),.025,1.),2.,row),turned=smoothstep(0.,.3,facing),lip=max(turned,1.-smoothstep(-.3,0.,d)),lamp=1.,under=deep;
     vec3 stands=place;
     if(row>1.+step(.001,facing)) {
@@ -304,7 +321,7 @@ function ribbon(covers,{firm=1,lift=0}={}) {
 
 const raw=hex=>[16,8,0].map(shift=>(hex>>shift & 255)/255);
 
-export function frontEdge({uniforms:shared,names,frameInk}) {
+export function frontEdge({uniforms:shared,names,frameInk,wallFoot}) {
   const crest=new Float32Array(3*crests),grain=new THREE.Matrix4();
   const uniforms={...shared,glass:{value:new THREE.Matrix4()},grain:{value:grain},crest:{value:crest},slope:{value:new THREE.Vector4()},
     form:{value:new THREE.Vector4()},bed:{value:new THREE.Vector4()},colors:{value:Array.from({length:4},()=>new THREE.Vector3())},time:{value:0},depthShift:{value:0}};
@@ -319,7 +336,7 @@ export function frontEdge({uniforms:shared,names,frameInk}) {
   const lip=strip('Glass shoreline lip',layers.lip,ribbon((row,holds)=>!holds && row===1,{lift:.02}),{...looks,depthFunc:THREE.LessEqualDepth,depthWrite:false});
   mesh.visible=lip.visible=false;
   mesh.add(gate('Glass shoreline released',layers.released,0),gate('Glass shoreline held again',layers.heldAgain,hold),
-    strip('Glass shoreline in the scene',layers.foreland,cut,looks));
+    strip('Glass shoreline in the scene',layers.foreland,cut,looks),strip('Glass shoreline cleared',layers.cleared,cut,{...looks,fragmentShader:onTheFrame(wallFoot)}));
   const up=new THREE.Vector3(),turn=new THREE.Quaternion(),spot=new THREE.Vector3(),traced=[];
   let front,lands,owner;
   function update(pass,glass,rig) {
