@@ -1,6 +1,7 @@
 import { prepareLayout } from './scene-view.js';
 import { surveyTurn } from '../choreography.js';
 import { selectionLayer } from '../selection.js';
+import { readingState, readingText } from '../guides.js';
 import * as THREE from 'three';
 import { butte } from './canyon-rock.js';
 import { desert, contactGrain } from './canyon-floor.js';
@@ -29,10 +30,10 @@ function grainMap() {
 const surveyDepth = -1.84;
 
 function plateScale(row,eye) {
-  const {width,count,yaw,pitch,y,center,spacing,shift,total,plates}=row;
+  const {width,count,yaw,pitch,y,center,spacing,shift,paired,plates}=row;
   const s=Math.sin(yaw),c=Math.cos(yaw),w=Math.cos(pitch),v=Math.sin(pitch);
   const axis=eye.y-y;
-  const bottom=total ? 2.09 : 1.09;
+  const bottom=paired ? 2.09 : 1.09;
   const step=spacing*(1-shift);
   let scale=1;
   for (let i=0;i<count;i++) {
@@ -54,12 +55,12 @@ function plateScale(row,eye) {
   return scale;
 }
 
-function survey(kit, spacing, total, count) {
-  const height=total ? 4.18 : 2.18;
-  const base=total ? 1.91 : 1.02;
+function survey(kit, spacing, paired, count) {
+  const height=paired ? 4.18 : 2.18;
+  const base=paired ? 1.91 : 1.02;
   const elevation = (folded,bypass) => base+(folded ? .48+5.68*bypass : 13.5*bypass);
   const width=.862*spacing;
-  const row = {total,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0};
+  const row = {paired,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0};
   row.plates=Array.from({length:count},()=>({x:0,y:0,z:0,pins:false}));
   row.swing=row.splay=0;
   row.across=i=>i%2 ? -row.splay : row.splay;
@@ -176,7 +177,7 @@ function markers(kit, pins, row) {
   mesh.userData.unlit = true;
   const point=new THREE.Vector3(), slot=new THREE.Matrix4();
   const tilt=new THREE.Euler(-.61,0,0,'YXZ');
-  const level=row.total ? 3.52 : 1.24;
+  const level=row.paired ? 3.52 : 1.24;
   let revision=0;
   slot.makeRotationFromEuler(tilt);
   pins.forEach(({x},i)=>mesh.setMatrixAt(i,slot.setPosition(x,level,7.75)));
@@ -245,7 +246,7 @@ function enamel(plate,chosen,width,height) {
   plate.material.map = map;
 }
 
-function legend(kit, items, x, spacing, delay, row, column) {
+function legend(kit, {items,secondary}, x, spacing, delay, row, column) {
   const chosen = items.some(item => item.id===kit.selected);
   let label = items[0].label;
   if (kit.exhibit.id==='daily') {
@@ -255,14 +256,11 @@ function legend(kit, items, x, spacing, delay, row, column) {
     label = hour && items[0].end-items[0].at<=3600000 && !hour.includes(' TO ')
       ? hour : shortDate;
   }
-  const total=items[0].stackTotal;
-  const partial=items.some(item=>item.state==='partial');
-  const secondary=total && (partial ? 'Partial ' : '')+total;
   const width = spacing*.862;
-  const height = total ? 4.18 : 2.18;
+  const height = secondary ? 4.18 : 2.18;
   const plate = kit.label(label,width,height,{
     background:'#00000000',color:chosen ? '#462135' : '#ffe3c4',weight:694,size:.799,fit:true,
-    secondary, secondaryColor:chosen ? '#32172b' : partial ? '#ffd486' : '#ffffff',
+    secondary, secondaryColor:chosen ? '#32172b' : readingState(...items) ? '#ffd486' : '#ffffff',
   });
   enamel(plate,chosen,width,height);
   plate.name = 'Survey label';
@@ -304,22 +302,24 @@ export function canyon(kit) {
     if (!grouped.has(key)) grouped.set(key,[]);
     grouped.get(key).push(item);
   }
-  const spacing = Math.min(16,72/grouped.size);
+  const stacks = [...grouped.values()].map(items=>({items,secondary:readingText(items[0].stackTotal,...items)}));
+  const spacing = Math.min(16,72/stacks.length);
   const radius = spacing*.46;
   const mesas = Array.from({length:9},()=>new THREE.Vector4(0,0,0,0));
   const pins = [];
   const site = new THREE.Vector3();
   const sites = new Map();
-  const row = survey(kit,spacing,kit.exhibit.items.some(item=>item.stackTotal),grouped.size);
+  const row = survey(kit,spacing,stacks.some(stack=>stack.secondary),stacks.length);
   const provider=id=>{row.provider=kit.exhibit.items.find(item=>item.id===id)?.row;};
   provider(kit.selected);
   kit.onSelection?.(provider);
-  for (const [i,items] of [...grouped.values()].entries()) {
-    const x = (i-(grouped.size-1)/2)*spacing;
+  for (const [i,stack] of stacks.entries()) {
+    const {items} = stack;
+    const x = (i-(stacks.length-1)/2)*spacing;
     const slot = i+(kit.exhibit.start || 0);
     const seed = 1.78+slot*3.71;
     const z = surveyDepth+1.49*Math.sin(seed);
-    const delay = .19*i/Math.max(1,grouped.size-1);
+    const delay = .19*i/Math.max(1,stacks.length-1);
     const layers = [];
     let height = 0, total = 0;
     for (const [j,item] of items.entries()) {
@@ -348,9 +348,9 @@ export function canyon(kit) {
         mesas[i].set(x,z,height*reveal,Math.min(1,reveal*6));
       });
     }
-    if (items[0].stackTotal) row.tall|=1<<i;
+    if (stack.secondary) row.tall|=1<<i;
     const contains = id=>items.some(item=>item.id===id);
-    selectionLayer(kit,part=>legend(part,items,x,spacing,.15+delay,row,i),(id,old)=>contains(id)!==contains(old));
+    selectionLayer(kit,part=>legend(part,stack,x,spacing,.15+delay,row,i),(id,old)=>contains(id)!==contains(old));
   }
   markers(kit,pins,row);
   kit.animate(()=>{

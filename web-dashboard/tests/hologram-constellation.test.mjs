@@ -206,6 +206,27 @@ test('long exact text, zero and unavailable readings survive without numerical r
   }
 });
 
+test('a long reading breaks between its words and only a word longer than a line is cut', () => {
+  const printed = (text, state) => {
+    const { root } = scene([{ id: 'one', label: 'Reading', value: 1, text, state }]);
+    return captions(root).slice(0, -1);
+  };
+  const costs = ['$0', '$41.20', '$12,345.67', '$4,296,350.18'];
+  const texts = ['0', '12.3M', '316.4M', '2,508,900,010'].flatMap(amount => costs.flatMap(cost => [
+    `${amount} tokens · ${cost}`, `5-hour · ${amount} · Weekly · ${cost}`, `${amount} · ${cost} · partial coverage`,
+  ]));
+  for (const text of texts) for (const state of ['measured', 'cached', 'partial']) {
+    const lines = printed(text, state);
+    for (const word of text.split(' ')) {
+      assert.ok(lines.some(line => line.split(' ').includes(word)), `${word} is cut in ${JSON.stringify(lines)}`);
+    }
+    assert.ok(lines.length <= 4 && lines.every(line => line.trim()), JSON.stringify(lines));
+  }
+  const address = 'a.very.long.example.name@example.invalid';
+  assert.equal(printed(address).join(''), address);
+  assert.ok(printed(address).every(line => line.length <= 17));
+});
+
 function canvasFixture(t) {
   const document = Object.getOwnPropertyDescriptor(globalThis, 'document');
   t.after(() => {

@@ -11,7 +11,6 @@ final class StudioAudio {
     private let preset: String
     private let tracing: Bool
     private let cacheBudget: Int
-    private let cacheRestore: Bool
     private let hint: String
     private var current: String
     private var player: NativeSound?
@@ -36,14 +35,13 @@ final class StudioAudio {
         current = backend
         tracing = owner.config["LANDSCAPE_AUDIO_TRACE"] == "1"
         cacheBudget = max(0, min(180, Int(owner.config["LANDSCAPE_PCM_MB"] ?? "") ?? 0)) * 1024 * 1024
-        cacheRestore = LandscapeK5.launch.enabled("WEBCACHE")
         let latency = owner.config["LANDSCAPE_AUDIO_HINT"] ?? "interactive"
         hint = ["balanced", "playback"].contains(latency) ? latency : "interactive"
         preset = ["suspended", "idle", "music", "ambience", "sounds", "full"].contains(mix) ? mix : "full"
     }
 
     func configure(_ configuration: WKWebViewConfiguration) {
-        let script = "window.duoTrial={backend:'\(backend)',mix:'\(preset)',hint:'\(hint)',trace:\(tracing),limit:\(cacheBudget),cache:\(cacheRestore)};"
+        let script = "window.duoTrial={backend:'\(backend)',mix:'\(preset)',hint:'\(hint)',trace:\(tracing),limit:\(cacheBudget)};"
         configuration.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart,
                                                                        forMainFrameOnly: true))
     }
@@ -193,8 +191,7 @@ final class StudioAudio {
 
     func metrics() -> Message {
         var result: Message = ["backend": current, "requestedBackend": backend, "preset": preset,
-                               "nativeActivations": activations, "trace": tracing, "webHint": hint,
-                               "k5WebCache": cacheRestore]
+                               "nativeActivations": activations, "trace": tracing, "webHint": hint]
         if let player { result["native"] = player.metrics() }
         if current == "web", owner?.soundOn == true {
             let session = AVAudioSession.sharedInstance()

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { reflections } from './mirror.js';
+import { readingText } from '../guides.js';
 
 const finishes = {
   cinematic: [0xffbd68,0x5b130c,0xf2ae48,36],
@@ -277,7 +278,7 @@ export function signFactory(kit) {
     body.layers.enable(reflections);
     group.add(body);
     inscription(kit,group,String(item.label),true);
-    inscription(kit,group,String(item.text),false);
+    inscription(kit,group,readingText(item.text,item),false);
     kit.pick(group,item);
     return group;
   };

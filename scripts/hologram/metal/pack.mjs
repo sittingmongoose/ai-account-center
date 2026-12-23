@@ -5,8 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { nativeLayouts } from './fields.mjs';
 import { bakeScenery } from './scenery.mjs';
 import { prepareSkyline } from '../../../web-dashboard/hologram/worlds/towers.js';
-import { programDigest } from './catalog.mjs';
-import { catalogEvery, stylesEvery } from './variants.mjs';
+import { catalog, configurations, programDigest } from './catalog.mjs';
 import { validateArchive } from './archive.mjs';
 
 const root = fileURLToPath(new URL('../../../',import.meta.url));
@@ -18,11 +17,11 @@ validateArchive(archive);
 const {digest, layouts, styles, metal} = archive;
 const staticData = bakeScenery(()=>{
   prepareSkyline();
-  return catalogEvery();
+  return catalog();
 }, {packed:true});
 if (staticData.bytes.length >= 32*1024*1024) throw Error('Native scenery exceeds 32 MiB');
 const actual = programDigest(staticData.result);
-if (digest!==actual || JSON.stringify(stylesEvery(layouts))!==JSON.stringify(styles)) throw Error('Changed surface programs. Run node scripts/hologram/metal/bake.mjs');
+if (digest!==actual || JSON.stringify(configurations(layouts))!==JSON.stringify(styles)) throw Error('Changed surface programs. Run node scripts/hologram/metal/bake.mjs');
 const result = await Bun.build({
   entrypoints:[join(scenes,'entry.js')], target:'browser', format:'iife', minify:true,
   sourcemap:'none', splitting:false, write:false, metafile:true,

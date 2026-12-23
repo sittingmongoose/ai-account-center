@@ -49,6 +49,14 @@ function makeChart(kind) {
       }))).flat(),
     };
   }
+  if (kind === 'types4') {
+    return {
+      id: 'tokens', kind: 'stack', max: 100, start: 0,
+      items: ['measured', 'partial', 'cached', 'unavailable'].map((state, i) => ({
+        id: `${i}-0`, label: `TYPE ${i}`, state, value: state === 'unavailable' ? null : 80 - 15 * i, text: `${80 - 15 * i}M`,
+      })),
+    };
+  }
   if (kind === 'unavailable') {
     return {
       id: 'daily', kind: 'stack', max: 100, start: 0,
@@ -120,7 +128,7 @@ test('canyon label supports stay planted, clear plaques and remain visible acros
   const v = new THREE.Vector3();
   const nVec = new THREE.Vector3();
 
-  for (const kind of ['daily7', 'gaps9', 'unavailable', 'single']) {
+  for (const kind of ['daily7', 'gaps9', 'types4', 'unavailable', 'single']) {
     const chart = makeChart(kind);
     const { frame } = mountWorld(t, chart);
     for (const [name, modeCfg, eyeArr, turn, lift] of poses) {
@@ -322,6 +330,10 @@ test('supports preserve label text, status metadata, tap picking and compile cle
   const plates = worldRoot.children.filter(n => n.name === 'Survey label');
   assert.equal(plates.length, 7);
   assert.equal(plates[4].userData.secondary, 'Partial $78');
+  const types = mountWorld(t, makeChart('types4')).frame({ mode: 'duo', tabletop: true }, [0, 314, 223], 0, 0, 1);
+  assert.deepEqual(types.worldRoot.children.filter(n => n.name === 'Survey label')
+    .map(({ userData: { text, secondary, h } }) => [text, secondary, h]),
+    [['TYPE 0', '', 2.18], ['TYPE 1', 'Partial', 4.18], ['TYPE 2', 'Cached', 4.18], ['TYPE 3', '', 2.18]]);
   assert.equal(plates[0].userData.text, 'DEC 11');
 
   const toCss = pt => {

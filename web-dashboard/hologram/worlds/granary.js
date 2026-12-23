@@ -3,6 +3,7 @@ import { artwork } from './artwork.js';
 import * as THREE from 'three';
 import { fieldNoise } from './farm-light.js';
 import { towerNames } from './skyline.js';
+import { readingText } from '../guides.js';
 
 const alloys = [
   [.88,1.01,1.13,.21],
@@ -191,8 +192,7 @@ export function granary(kit, centers, grainMap) {
       ...(secondary && { secondary, secondaryColor: '#21313a' }),
     });
     const value = item.text || (known ? quota ? item.value+'%' : '$'+item.value : 'Unavailable');
-    const prefix = cached ? 'Cached ' : item.state === 'partial' ? 'Partial ' : '';
-    const reading = kit.label(prefix+value, 7.9, 1.83, {
+    const reading = kit.label(readingText(value,item), 7.9, 1.83, {
       weight: 780, size: .95, fit: true,
       color: over ? '#ffae93' : cached ? '#ffda82' : known ? '#ffffff' : '#dae3ea',
     });

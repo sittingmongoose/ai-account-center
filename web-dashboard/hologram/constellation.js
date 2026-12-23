@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { lightField } from './constellation-light.js';
+import { readingText } from './guides.js';
 
 function captionLines(value) {
   if (value.length <= 17) return [value];
@@ -7,20 +8,18 @@ function captionLines(value) {
   if (symbols.length <= 17) return [value];
   const count = Math.min(4, Math.ceil(symbols.length / 17));
   const lines = [];
-  while (lines.length < count - 1) {
+  while (lines.length < count - 1 && symbols.length) {
     const width = Math.ceil(symbols.length / (count - lines.length));
-    let cut = width;
-    while (cut > width * 0.65 && !/\s/.test(symbols[cut])) cut--;
-    if (cut <= width * 0.65) cut = width;
+    const stops = symbols.flatMap((symbol, i) => i && /\s/.test(symbol) ? [i] : []).concat(symbols.length);
+    const cut = stops.findLast(i => i <= width) ?? stops.find(i => i <= 18) ?? width;
     lines.push(symbols.splice(0, cut).join(''));
   }
-  lines.push(symbols.join(''));
-  return lines;
+  return symbols.length ? [...lines, symbols.join('')] : lines;
 }
 
 function lettering(group, label, item, exhibit) {
   const value = String(item.text ?? '');
-  const lines = captionLines(value);
+  const lines = captionLines(readingText(value, item));
   const series = (exhibit.id === 'daily' || exhibit.kind === 'ribbon') && item.series;
   const title = exhibit.id?.startsWith('home-') && item.series ? item.series
     : [series, item.label].filter(Boolean).join(' · ');

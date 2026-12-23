@@ -1007,7 +1007,7 @@ test('quota refresh distinguishes a live overage from an identically valued cach
 			gauges(rig.root, chart, selected);
 			const labels = nodes(rig.root, isLabel);
 			const amount = labels.at(-1);
-			const prefix = kind === 'columns' && chart.items[2].cached ? 'Cached ' : '';
+			const prefix = chart.items[2].cached ? 'Cached ' : '';
 			assert.equal(amount.userData.text, prefix + '1210%');
 			assertPick(rig.model, rig.flat, center(amount), chart.items[2]);
 		}

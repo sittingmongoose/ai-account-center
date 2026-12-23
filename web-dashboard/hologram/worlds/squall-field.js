@@ -1,4 +1,3 @@
-import { k5Enabled } from '../k5.js';
 import { scenerySet } from './scenery.js';
 import * as THREE from 'three';
 
@@ -128,32 +127,14 @@ export function inFunnelScour(x, z) {
   return Math.hypot(x - funnelPath.x0, z - funnelPath.z0) < funnelTouchdownRadius;
 }
 
-function centerX(h) {
-  return funnelPath.x0 + funnelPath.swayX * Math.sin(h * funnelPath.swayFreq) + funnelPath.tiltX * h;
-}
-
-function sampleAxis(y, turn, table, k, axis) {
-  let x, bend, phase;
-  if (table) {
-    x = table[k];
-    bend = turn - table[k+1];
-    phase = table[k+2];
-  } else {
-    const h = Math.min(1, Math.max(0, y / funnelPath.height));
-    x = centerX(h);
-    bend = turn - h * funnelPath.bendTwist;
-    phase = h * funnelPath.zFreq;
-  }
-  const center = x + funnelPath.bendAmpX * Math.sin(bend);
-  const depth = funnelPath.z0 + funnelPath.bendAmpZ * Math.sin(bend * funnelPath.bendPhaseZ + phase);
-  if (!axis) return [center, depth];
-  axis[0] = center;
-  axis[1] = depth;
-  return axis;
-}
-
 export function funnelAxisAt(y, seconds) {
-  return sampleAxis(y, seconds * funnelPath.bendRate);
+  const h = Math.min(1, Math.max(0, y / funnelPath.height));
+  const bend = seconds * funnelPath.bendRate - h * funnelPath.bendTwist;
+  return [
+    funnelPath.x0 + funnelPath.swayX * Math.sin(h * funnelPath.swayFreq) + funnelPath.tiltX * h
+      + funnelPath.bendAmpX * Math.sin(bend),
+    funnelPath.z0 + funnelPath.bendAmpZ * Math.sin(bend * funnelPath.bendPhaseZ + h * funnelPath.zFreq),
+  ];
 }
 
 export function funnelWidthAt(y) {
@@ -191,51 +172,23 @@ function twistOffset(y) {
   return .0248*(32-y)*twist*twist*(3-2*twist);
 }
 
-function profileColumns() {
-  const data = new Float64Array(levels * 6);
-  let built;
-  return () => {
-    const { height, x0, swayX, swayFreq, tiltX, bendTwist, zFreq } = funnelPath;
-    if (!built || built.height !== height || built.x0 !== x0 || built.swayX !== swayX ||
-        built.swayFreq !== swayFreq || built.tiltX !== tiltX || built.bendTwist !== bendTwist || built.zFreq !== zFreq) {
-      for (let i = 0, k = 0; i < levels; i++, k += 6) {
-        const y = height * (i / (levels - 1));
-        const h = Math.min(1, Math.max(0, y / height));
-        data[k] = centerX(h);
-        data[k+1] = h * bendTwist;
-        data[k+2] = h * zFreq;
-        data[k+3] = .048*y;
-        data[k+4] = .16*y;
-        data[k+5] = twistOffset(y);
-      }
-      built = { height, x0, swayX, swayFreq, tiltX, bendTwist, zFreq };
-    }
-    return data;
-  };
-}
-
 export function squallField() {
   const field=turbulenceField();
   const shadow=shadowField();
   const flow = new Uint8ClampedArray(levels * 4);
   const profile = new THREE.DataTexture(new Uint8Array(flow.buffer),levels,1);
   profile.magFilter = profile.minFilter = THREE.LinearFilter;
-  const columns = k5Enabled('STORMCOLUMNS') ? profileColumns() : null;
-  const pair = columns && [0, 0];
   let last;
   function update(seconds) {
     if (last === seconds) return;
     last = seconds;
-    const table = columns?.();
-    const turn = seconds*funnelPath.bendRate, drift = .62*seconds, wave = .34*seconds;
-    for (let i = 0, k = 0; i < levels; i++, k += 6) {
-      const y = table ? 0 : funnelPath.height*(i/(levels-1));
-      const axis = sampleAxis(y, turn, table, k, pair);
-      const angle = table ? table[k+3]-drift+.37*Math.sin(table[k+4]-wave)+table[k+5]
-        : .048*y-drift+.37*Math.sin(.16*y-wave)+twistOffset(y);
-      const x = axis[0], z = axis[1];
-      flow[i*4] = (x-funnelProfileBounds.xMin)*255/funnelProfileBounds.xSpan;
-      flow[i*4+1] = (z-funnelProfileBounds.zMin)*255/funnelProfileBounds.zSpan;
+    const drift = .62*seconds, wave = .34*seconds;
+    for (let i = 0; i < levels; i++) {
+      const y = funnelPath.height*(i/(levels-1));
+      const axis = funnelAxisAt(y, seconds);
+      const angle = .048*y-drift+.37*Math.sin(.16*y-wave)+twistOffset(y);
+      flow[i*4] = (axis[0]-funnelProfileBounds.xMin)*255/funnelProfileBounds.xSpan;
+      flow[i*4+1] = (axis[1]-funnelProfileBounds.zMin)*255/funnelProfileBounds.zSpan;
       flow[i*4+2] = (1+Math.cos(angle))*127.5;
       flow[i*4+3] = (1+Math.sin(angle))*127.5;
     }

@@ -29,8 +29,7 @@ export function compileProgram(program) {
     writeFileSync(join(cwd, 'shader.vert'), vert);
     writeFileSync(join(cwd, 'shader.frag'), frag);
     if (program.writesDepth) writeFileSync(join(cwd, 'shader.frag'), depthEntry(run(cwd, 'glslangValidator', '-E', 'shader.frag')));
-    const target = frag.includes('#extension GL_KHR_shader_subgroup_vote : require') ? ['--target-env', 'vulkan1.1'] : [];
-    run(cwd, 'glslangValidator', '-V', ...target, '-R', '--sdub', 'AACUniforms', '0', '0',
+    run(cwd, 'glslangValidator', '-V', '-R', '--sdub', 'AACUniforms', '0', '0',
       '--aml', '-Os', '--lto', '-l', 'shader.vert', 'shader.frag');
     if (/\bmediump\b/.test(frag)) {
       run(cwd, 'spirv-opt', '--convert-relaxed-to-half', '--simplify-instructions',

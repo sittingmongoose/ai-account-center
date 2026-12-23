@@ -4,7 +4,7 @@ import { headlandMaterial, lanternGlow, shade } from './headland-light.js';
 
 const turn = 2*Math.PI;
 const basalt = 0, turf = 1, grass = 2, flagstone = 3, masonry = 4, iron = 5, glass = 6, scrub = 7;
-const { clamp, lerp } = THREE.MathUtils;
+const { clamp, lerp, smoothstep } = THREE.MathUtils;
 
 const edgeOnProjectionShare = .1;
 const blendPower = 4;
@@ -137,6 +137,18 @@ function batch() {
     return geo;
   }
   return { positions, surfaces, indices, vertex, join, cap, geometry };
+}
+
+const openCoast = { key:'headland', west:[-19,-13], reach:0, corner:0 };
+const clockCove = { key:'headland-dial', west:[-19,-13], reach:Infinity, corner:0 };
+const weekCove = { key:'headland-week', west:[-40,-39], reach:2.2, corner:2.2 };
+const coasts = { dial:clockCove, map:weekCove, city:weekCove };
+
+function setBack({ west, reach, corner }, x, y, z) {
+  const bay=smoothstep(x,...west)*(1-smoothstep(x,1,6));
+  const shore=.92+2.65*(1-smoothstep(y,1,7));
+  const front=Math.min(reach,.70*bay*Math.max(0,z+shore));
+  return Math.max(front,corner*(1-smoothstep(x,-23.4,-21))*smoothstep(z,-12,-5));
 }
 
 const rim = [
@@ -411,7 +423,7 @@ function shrubs(buffer,random) {
   bush(-16.16,5.31,-.94,.79);
 }
 
-function trail(buffer,random) {
+function trail(buffer,random,coast) {
   const lamps=[];
   function rod(a,b,r,top=r,kind=iron,n=5) {
     const axis=b.clone().sub(a).normalize();
@@ -476,7 +488,7 @@ function trail(buffer,random) {
   const path=new THREE.CatmullRomCurve3([
     [-20.006,-4.1276],[-21.13,-4.11],[-22.07,-3.39],[-22.9,-2.43],[-24.19,-1.68],
     [-25.14,-.78],[-25.03,.58],[-23.92,1.51],[-21.8,1.8],[-20.13,1.72],
-  ].map(([x,z])=>new THREE.Vector3(x,0,z)));
+  ].map(([x,z])=>new THREE.Vector3(x,0,z-setBack(coast,x,0,z))));
   const rows=Array.from({length:41},(_,i)=>{
     const p=path.getPointAt(i/40), t=path.getTangentAt(i/40);
     if (i===0) t.set(-.244,0,-.06).normalize();
@@ -517,7 +529,7 @@ function trail(buffer,random) {
   return {lamps,lookout:lookout()};
 }
 
-function coastline(recessed) {
+function coastline(coast) {
   let seed=319406;
   const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
   const island=batch(), foliage=batch(), steps=batch();
@@ -536,14 +548,11 @@ function coastline(recessed) {
   }
   pinnacles(island,random,plant);
   shrubs(foliage,random);
-  const lights=trail(steps,random);
+  const lights=trail(steps,random,coast);
   scree(island,random);
-  if (recessed) for (const { positions } of [island, foliage]) {
+  for (const { positions } of [island, foliage]) {
     for (let k=0;k<positions.length;k+=3) {
-      const x=positions[k], y=positions[k+1], z=positions[k+2];
-      const bay=THREE.MathUtils.smoothstep(x,-19,-13)*(1-THREE.MathUtils.smoothstep(x,1,6));
-      const shore=.92+2.65*(1-THREE.MathUtils.smoothstep(y,1,7));
-      positions[k+2]-=.70*bay*Math.max(0,z+shore);
+      positions[k+2]-=setBack(coast,positions[k],positions[k+1],positions[k+2]);
     }
   }
   const noise=new Uint8Array(32**3*4);
@@ -562,8 +571,8 @@ function coastline(recessed) {
 }
 
 export function headland(kit,light) {
-  const recessed=kit.exhibit?.heatView==='dial';
-  const part=scenerySet(recessed?'headland-dial':'headland',()=>coastline(recessed));
+  const coast=coasts[kit.exhibit?.heatView] ?? openCoast;
+  const part=scenerySet(coast.key,()=>coastline(coast));
   const positions=part('lamps');
   const lamps=[];
   for (let i=0;i<positions.length;i+=3) lamps.push(new THREE.Vector3().fromArray(positions,i));

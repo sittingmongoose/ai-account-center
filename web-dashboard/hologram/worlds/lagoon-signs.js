@@ -1,11 +1,14 @@
 import { faceWindow, prepareLayout, windowBand } from './scene-view.js';
 import { signFade } from './sign-fade.js';
+import { readingText } from '../guides.js';
 import * as THREE from 'three';
+
+const amount=(item,unit)=>readingText(item.text+(unit==='tokens'?' tokens':''),item);
 
 export function centralSigns(current,unit,print) {
   print(current.share,17.6,3.87,.03,{size:.96,weight:755});
   print(current.label,20.8,2.2,2.97,{size:.94,weight:700});
-  print(current.text+(unit==='tokens'?' tokens':''),16.2,1.83,-2.72,
+  print(amount(current,unit),16.2,1.83,-2.72,
     {size:.91,color:'#e2fcff',weight:620});
 }
 
@@ -23,7 +26,8 @@ export function otherSectors(arcs,current) {
 }
 
 export function singleSign(item) {
-  return [item.text,Math.min(17,Math.max(6,item.text.length*1.31+1)),2.78,{size:.85,shadow:true,fit:true}];
+  const text=readingText(item.text,item);
+  return [text,Math.min(17,Math.max(6,text.length*1.31+1)),2.78,{size:.85,shadow:true,fit:true}];
 }
 
 export const calloutMargin=1.1;
@@ -85,7 +89,7 @@ export function lagoonSigns(kit,arcs) {
   centralSigns(current,exhibit.unit,print.bind(null,face,current));
   const active=arcs.find(arc=>arc.item===current);
   const halfWidth=Math.min(10.75,Math.max(6.45,current.label.length*.68,current.share.length*1.22,
-    (current.text.length+(exhibit.unit==='tokens'?7:0))*.47));
+    amount(current,exhibit.unit).length*.47));
   const others=otherSectors(arcs,current);
   for (const arc of others) {
     const card=new THREE.Group();

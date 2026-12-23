@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { imprint, scenerySet } from './scenery.js';
 import { portLight, shadows, surface, faces, transferReach } from './port-light.js';
 import { transferMotion, berthDeck } from './port-channel.js';
+import { readingText } from '../guides.js';
 
 const signHeight = 2.59, signWidth = 19.1, costWidth = 9.42, tagOffset = 6.03;
 const signBase = 1.78, modelCentre = -25.7;
@@ -242,7 +243,9 @@ function faceBerth(batch,m,z,tilt,fit,end,reach) {
 
 export function berthSigns(label,item,chosen) {
   const model = label(item.label,signWidth,signHeight,{align:'right',background:chosen?'#164659':'#0d202c',weight:680});
-  const cost = label(item.text,costWidth,signHeight,{background:chosen?'#f8eac8':'#0d202c',color:chosen?'#10242e':'#fff5d9',weight:740});
+  const cost = label(readingText(item.text,item),costWidth,signHeight,{
+    background:chosen?'#f8eac8':'#0d202c',color:chosen?'#10242e':'#fff5d9',weight:740,fit:true,
+  });
   return [model,cost];
 }
 
