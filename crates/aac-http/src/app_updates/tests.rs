@@ -379,7 +379,7 @@ fn mistral_vibe_rows_normalize_and_restore() {
         assert_eq!(row["version"], Value::Null);
         assert_eq!(
             row["message"],
-            "Mistral Vibe is broken: uv lost it during an update. Close Vibe, then repair it with this command: uv tool install --force mistral-vibe"
+            "Mistral Vibe is broken: uv lost it during an update. Close Vibe, then repair it with two commands. First: uv python install cpython-3.14 Second: uv tool install --python cpython-3.14+gil --force mistral-vibe"
         );
         assert_eq!(rows::restore(host, "mistral-vibe", &row), row);
     }
@@ -1642,6 +1642,38 @@ fn a_mistral_vibe_retry_record_keeps_release_76_and_77_views_and_loads_whole() {
         scope["alexis"],
         json!(["omp", "grok-build", "mistral-vibe"])
     );
+}
+
+#[test]
+fn a_full_job_tells_each_older_release_the_number_of_its_own_rows() {
+    let dir = tempfile::tempdir().expect("fixture root");
+    let root = dir.path().join("work");
+    let writer = storage::Writer::claim(&root, JOURNAL_JOB).expect("job writer");
+    let mut job = Job::new(JOURNAL_JOB.into(), clock());
+    for finished in [false, true] {
+        if finished {
+            for host in hosts() {
+                job.fill(host, "skipped", "skipped_cancelled");
+            }
+        }
+        writer.save(&job).expect("save");
+        let bytes = aac_files::read_bounded(&root.join(EXPANDED_JOURNAL), 1024 * 1024);
+        let saved: Value =
+            serde_json::from_slice(&bytes.expect("saved bytes")).expect("saved JSON");
+        for (view, apps) in [
+            ("/job", 10),
+            ("/release77/job", 11),
+            ("/withMistralVibe/job", 12),
+        ] {
+            let view = saved.pointer(view).expect("view");
+            let own = hosts().count() * apps;
+            assert_eq!(view["expectedResults"], own, "{apps}");
+            let rows = view["results"].as_array().expect("rows").len();
+            assert_eq!(rows, if finished { own } else { 0 }, "{apps}");
+        }
+        let loaded = storage::load(&root).expect("current code loads its own record");
+        assert_eq!(loaded.expected_results, Some(expected_results()));
+    }
 }
 
 #[test]

@@ -3208,11 +3208,10 @@ mod tests {
             })
         }
 
-        fn processes<'a>(
-            &'a self,
+        fn processes(
+            &self,
             _platform: Platform,
-            _places: &'a [PathBuf],
-        ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
+        ) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
             Box::pin(async move {
                 self.scans.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 let scripted = self.scans_script.lock().expect("scans_script").pop_front();

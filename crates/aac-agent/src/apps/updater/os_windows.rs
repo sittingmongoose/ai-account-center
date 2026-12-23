@@ -19,26 +19,16 @@ const LINEAGE_LIMIT: usize = super::processes::LINEAGE_LIMIT;
 const STILL_ACTIVE: u32 = 259;
 
 const SCRIPT: &str = r#"$ErrorActionPreference='Stop';
-$places=@([IO.Path]::Combine($env:APPDATA,'npm','node_modules'),PLACES);
+$npm=[IO.Path]::Combine($env:APPDATA,'npm','node_modules');
 $rows=@(); $lineage=New-Object Text.StringBuilder; foreach($p in Get-CimInstance Win32_Process){
  $born=0; if($p.CreationDate){$born=$p.CreationDate.ToFileTimeUtc()};
  [void]$lineage.Append([string]$p.ProcessId+','+[string]$p.ParentProcessId+','+[string]$born+';');
- $placed=$false; if($p.ExecutablePath){foreach($place in $places){
-  if($p.ExecutablePath -eq $place -or $p.ExecutablePath.StartsWith($place+'\',[StringComparison]::OrdinalIgnoreCase)){$placed=$true}}};
- if($p.Name -notin @('ChatGPT.exe','Claude.exe','codex.exe','claude.exe','agy.exe','omp.exe','node.exe','muse.exe','muse-bin.exe','T3 Code (Nightly).exe','t3-resource-monitor.exe','cursorsandbox.exe','rg.exe','OpenConsole.exe','elevate.exe','ZCode.exe','muse-acp.exe') -and -not $placed){continue};
+ $tree=[bool]($p.ExecutablePath -and $p.ExecutablePath.StartsWith($npm,[StringComparison]::OrdinalIgnoreCase));
+ if($p.Name -notin @('ChatGPT.exe','Claude.exe','codex.exe','claude.exe','agy.exe','omp.exe','node.exe','muse.exe','muse-bin.exe','T3 Code (Nightly).exe','t3-resource-monitor.exe','cursorsandbox.exe','rg.exe','OpenConsole.exe','elevate.exe','ZCode.exe','muse-acp.exe') -and -not $tree){continue};
  if(-not $p.ExecutablePath){continue};
  try{$started=[Diagnostics.Process]::GetProcessById($p.ProcessId).StartTime.ToFileTimeUtc().ToString()}catch{continue};
  $rows+=@{pid=[int]$p.ProcessId;ppid=[int]$p.ParentProcessId;exe=$p.ExecutablePath;args=$p.CommandLine;identity=$started;session=[int]$p.SessionId}
 }; ConvertTo-Json -InputObject @{rows=@($rows);tree=$lineage.ToString()} -Compress -Depth 4"#;
-
-fn script(places: &[std::path::PathBuf]) -> String {
-    let mut quoted = String::new();
-    for place in places {
-        quoted.push(',');
-        quoted.push_str(&super::windows_task::literal(&place.to_string_lossy()));
-    }
-    SCRIPT.replace(",PLACES", &quoted)
-}
 
 struct Handle(HANDLE);
 
@@ -197,12 +187,11 @@ pub(super) fn arguments(value: &str) -> Vec<String> {
 
 pub(super) async fn processes(
     powershell: std::path::PathBuf,
-    places: &[std::path::PathBuf],
 ) -> Result<ProcessTable, UpdateFailure> {
     let context = || UpdateFailure::new("restart_context");
     let mut command = tokio::process::Command::new(powershell);
     command
-        .args(crate::apps::ps_command(script(places)))
+        .args(crate::apps::ps_command(SCRIPT.to_owned()))
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true)

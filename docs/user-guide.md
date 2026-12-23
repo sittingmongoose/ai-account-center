@@ -348,7 +348,7 @@ Grok Build is updated only through its standard
 install (`~/.grok/bin/agent-host`, or `agent-host.exe` on Windows). Mistral Vibe
 is updated only through its uv tool install (`uv tool upgrade mistral-vibe`);
 a copy installed any other way is reported, not changed. If uv loses Vibe during
-an update, the row says Vibe is broken and names the command that repairs it.
+an update, the row says Vibe is broken and names the commands that repair it.
 The Cursor CLI
 moved to Grok Build and is no longer updated or checked. The dashboard computer runs its pinned agent locally; each remote
 computer runs its own pinned agent over SSH. Every run reports one result row

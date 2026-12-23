@@ -524,12 +524,8 @@ impl System for Native {
         })
     }
 
-    fn processes<'a>(
-        &'a self,
-        platform: Platform,
-        places: &'a [PathBuf],
-    ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
-        Box::pin(super::processes::native_scan(platform, places))
+    fn processes(&self, platform: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
+        Box::pin(super::processes::native_scan(platform))
     }
 
     fn download<'a>(

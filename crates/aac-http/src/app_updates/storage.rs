@@ -235,6 +235,9 @@ fn view_knowing(job: &Job, known: usize) -> Job {
         } else if let Some(hosts_map) = view.hosts.as_mut() {
             hosts_map.retain(|id, _| scope.contains_key(id));
         }
+    } else {
+        let own = hosts().count() * rows::app_ids().filter(|app| !newer(app)).count();
+        view.expected_results = job.expected_results.map(|count| count.min(own));
     }
     view
 }

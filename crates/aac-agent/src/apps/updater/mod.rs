@@ -218,6 +218,7 @@ pub(crate) struct Installed {
     pub probe_reason: Option<&'static str>,
     pub strays: Vec<Value>,
     pub owner: Option<Value>,
+    pub newest: Option<String>,
 }
 
 impl Installed {
@@ -241,6 +242,7 @@ impl Installed {
             probe_reason: None,
             strays: Vec::new(),
             owner: None,
+            newest: None,
         }
     }
 }
@@ -388,11 +390,7 @@ pub(crate) trait System: Send + Sync {
         diagnostics: &'a Mutex<Diagnostics>,
     ) -> BoxFuture<'a, Result<CommandOutput, UpdateFailure>>;
 
-    fn processes<'a>(
-        &'a self,
-        platform: Platform,
-        places: &'a [PathBuf],
-    ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>>;
+    fn processes(&self, platform: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>>;
 
     fn download<'a>(
         &'a self,

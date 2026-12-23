@@ -3,8 +3,9 @@ use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
 
 static CONTRACT: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../../../config/tables/app-updates.json"))
-        .expect("app update contract")
+    let table = include_str!("../../../../config/tables/app-updates.json")
+        .replace("{vibePython}", aac_providers::VIBE_PYTHON);
+    serde_json::from_str(&table).expect("app update contract")
 });
 static LEGACY: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!(

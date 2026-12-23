@@ -61,22 +61,10 @@ pub(crate) struct CliInstances {
 }
 
 pub(crate) async fn scan(cx: &Context) -> Result<ProcessTable, UpdateFailure> {
-    scan_places(cx, &[]).await
+    cx.system.processes(cx.platform).await
 }
 
-pub(crate) async fn scan_places(
-    cx: &Context,
-    places: &[PathBuf],
-) -> Result<ProcessTable, UpdateFailure> {
-    cx.system.processes(cx.platform, places).await
-}
-
-pub(crate) async fn native_scan(
-    platform: Platform,
-    places: &[PathBuf],
-) -> Result<ProcessTable, UpdateFailure> {
-    #[cfg(not(windows))]
-    let _ = places;
+pub(crate) async fn native_scan(platform: Platform) -> Result<ProcessTable, UpdateFailure> {
     match platform {
         Platform::Ubuntu => tokio::task::spawn_blocking(linux_processes)
             .await
@@ -92,7 +80,7 @@ pub(crate) async fn native_scan(
                     PathBuf::from(root).join("System32/WindowsPowerShell/v1.0/powershell.exe")
                 })
                 .unwrap_or_else(|| PathBuf::from("powershell.exe"));
-            super::os_windows::processes(powershell, places).await
+            super::os_windows::processes(powershell).await
         }
         #[allow(unreachable_patterns)]
         _ => Err(UpdateFailure::new("restart_context")),
@@ -1199,11 +1187,7 @@ mod tests {
             Box::pin(async { Err(UpdateFailure::failed()) })
         }
 
-        fn processes<'a>(
-            &'a self,
-            _: Platform,
-            _: &'a [PathBuf],
-        ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
+        fn processes(&self, _: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
             let scan = self.scans.fetch_add(1, Ordering::SeqCst) + 1;
             let live = if scan <= self.live_scans {
                 self.live.clone()
@@ -1265,11 +1249,7 @@ mod tests {
             })
         }
 
-        fn processes<'a>(
-            &'a self,
-            _: Platform,
-            _: &'a [PathBuf],
-        ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
+        fn processes(&self, _: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
             let pids = self.0.clone();
             Box::pin(async move {
                 #[cfg(target_os = "linux")]
@@ -1503,17 +1483,15 @@ mod tests {
         assert_eq!(&ready, b"R", "the child acknowledged its TERM handler");
         let pid = child.id().expect("live child PID");
         let system = Arc::new(Live(vec![pid]));
-        let target = tokio::time::timeout(
-            Duration::from_secs(10),
-            system.processes(Platform::Ubuntu, &[]),
-        )
-        .await
-        .expect("the process table did not answer within 10 seconds")
-        .expect("the process table")
-        .items
-        .into_iter()
-        .find(|item| item.pid == pid)
-        .expect("the ready child is present in the process table");
+        let target =
+            tokio::time::timeout(Duration::from_secs(10), system.processes(Platform::Ubuntu))
+                .await
+                .expect("the process table did not answer within 10 seconds")
+                .expect("the process table")
+                .items
+                .into_iter()
+                .find(|item| item.pid == pid)
+                .expect("the ready child is present in the process table");
         let cx = context(system, Platform::Ubuntu);
         let terminate = async {
             terminate_cli(

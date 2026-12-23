@@ -31,7 +31,7 @@ pub(super) fn release(version: Option<&str>) -> Option<String> {
     checked_version(version, &RELEASE, 32)
 }
 
-fn told_folder(output: &str) -> Option<PathBuf> {
+pub(super) fn told_folder(output: &str) -> Option<PathBuf> {
     let folder = PathBuf::from(output.lines().next()?.trim());
     folder.is_absolute().then_some(folder)
 }

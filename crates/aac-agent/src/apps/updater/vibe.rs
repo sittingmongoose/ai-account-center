@@ -1,10 +1,11 @@
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandOutput, CommandSpec, Context, Detection, Installed,
-    Platform, Probe, ProcessTable, Status, UpdateFailure, cli, processes,
+    Platform, Probe, Status, UpdateFailure, cli, processes,
     release::{self, Attempt, Change, change, row},
     shared, zcode,
 };
 use crate::apps::vibe::{self, Listed};
+use aac_providers::VIBE_PYTHON;
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -19,17 +20,12 @@ const UPDATE: Duration = Duration::from_secs(600);
 pub(super) const PYPI: &str = "https://pypi.org/pypi/mistral-vibe/json";
 pub(super) const PYPI_MAX: u64 = 4 * 1024 * 1024;
 pub(super) const PYPI_TIMEOUT: Duration = Duration::from_secs(20);
-const UPGRADE: [&str; 7] = [
-    "--color",
-    "never",
-    "tool",
-    "upgrade",
-    "--python",
-    "cpython-3.14+gil",
-    vibe::PACKAGE,
-];
+const RUNNING_MAX: usize = 1024 * 1024;
+const RUNNING: &str = "$ErrorActionPreference='Stop'; \
+    $all=Get-CimInstance Win32_Process -Property ExecutablePath; \
+    [Console]::Out.Write((@($all.ExecutablePath | Where-Object {$_} | Sort-Object -Unique) -join [char]10))";
 const BROKEN: &str = "vibe_broken";
-const PYTHON: [&str; 5] = ["--color", "never", "python", "install", "cpython-3.14"];
+const PYTHON: [&str; 5] = ["--color", "never", "python", "install", VIBE_PYTHON];
 
 pub(super) static VIBE: Vibe = Vibe;
 
@@ -56,8 +52,8 @@ impl AppUpdater for Vibe {
     ) -> BoxFuture<'a, Option<AppRow>> {
         Box::pin(async move {
             let before = install.version.as_deref()?;
-            let newest = newest(cx, cx.remaining()).await?;
-            if !matches!(change(Some(before), &newest), Change::Same | Change::Down) {
+            let newest = install.newest.as_deref()?;
+            if !matches!(change(Some(before), newest), Change::Same | Change::Down) {
                 return None;
             }
             cli::blocked_current(install, Some(before), false, 0).or_else(|| {
@@ -82,7 +78,7 @@ impl AppUpdater for Vibe {
             if install.manager == "unsupported" {
                 return Err((Status::Failed, "unsupported"));
             }
-            if install.probe_reason == Some(BROKEN) {
+            if is_broken(install) {
                 return Err((Status::Failed, BROKEN));
             }
             if cx.platform != Platform::Windows {
@@ -108,11 +104,28 @@ impl AppUpdater for Vibe {
 async fn running(cx: &Context, install: &Installed) -> Result<bool, UpdateFailure> {
     let uv = vibe::uv(&cx.host).ok_or_else(UpdateFailure::failed)?;
     let tool = tool_folder(cx, &uv).await?;
-    let places = replaced(cx, tool, &install.path);
     Ok(runs_from(
-        &processes::scan_places(cx, &places).await?,
-        &places,
+        &running_programs(cx).await?,
+        &replaced(cx, tool, &install.path),
     ))
+}
+
+pub(super) async fn running_programs(cx: &Context) -> Result<Vec<PathBuf>, UpdateFailure> {
+    let mut scan = CommandSpec::powershell(shared::powershell_path(&cx.host), RUNNING)
+        .timeout(PROBE)
+        .quiet();
+    scan.capture_limit = RUNNING_MAX;
+    let programs: Vec<PathBuf> = cx
+        .run(&scan)
+        .await?
+        .stdout
+        .lines()
+        .map(Into::into)
+        .collect();
+    if programs.is_empty() {
+        return Err(UpdateFailure::failed());
+    }
+    Ok(programs)
 }
 
 async fn tool_folder(cx: &Context, uv: &Path) -> Result<PathBuf, UpdateFailure> {
@@ -130,16 +143,18 @@ pub(super) fn spellings(path: &Path) -> [PathBuf; 2] {
     [path.to_path_buf(), zcode::plain(&crate::apps::real(path))]
 }
 
-pub(super) fn runs_from(table: &ProcessTable, places: &[PathBuf]) -> bool {
-    table
-        .items
+pub(super) fn runs_from(programs: &[PathBuf], places: &[PathBuf]) -> bool {
+    programs
         .iter()
-        .flat_map(|process| spellings(Path::new(&process.exe)))
-        .any(|program| {
-            places
-                .iter()
-                .any(|place| crate::apps::within(&program, place, Platform::Windows))
-        })
+        .any(|program| lies_in(program, places, Platform::Windows))
+}
+
+fn lies_in(program: &Path, places: &[PathBuf], platform: Platform) -> bool {
+    spellings(program).iter().any(|program| {
+        places
+            .iter()
+            .any(|place| crate::apps::within(program, place, platform))
+    })
 }
 
 fn is_vibe(program: &Path) -> bool {
@@ -189,12 +204,11 @@ fn unanswered(error: &UpdateFailure) -> Probe {
     }
 }
 
-fn installed_elsewhere(cx: &Context) -> Option<Installed> {
-    let copy = vibe::copies(&cx.host).into_iter().next()?;
+fn elsewhere(cx: &Context, copy: PathBuf) -> Installed {
     let owner = owner(cx, "other", &copy);
     let mut install = Installed::new(vibe::PACKAGE, cx.platform, copy, None, "unsupported");
     install.owner = Some(owner);
-    Some(install)
+    install
 }
 
 fn left_broken(cx: &Context, uv: &Path, tool: &Path) -> Installed {
@@ -203,21 +217,62 @@ fn left_broken(cx: &Context, uv: &Path, tool: &Path) -> Installed {
     install
 }
 
+async fn leftovers(cx: &Context, uv: &Path) -> Option<PathBuf> {
+    let tool = tool_folder(cx, uv).await.ok()?;
+    let mut files = std::fs::read_dir(&tool).ok()?;
+    files.next().map(|_| tool)
+}
+
+async fn works_outside(cx: &Context, uv: &Path, tool: &Path) -> Option<PathBuf> {
+    let bin = run_uv(cx, uv, &vibe::BIN_DIR, PROBE).await.ok();
+    let uvs: Vec<PathBuf> = bin
+        .and_then(|output| vibe::told_folder(&output.stdout))
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([tool])
+        .flat_map(spellings)
+        .collect();
+    for copy in vibe::copies(&cx.host) {
+        if !lies_in(&copy, &uvs, cx.platform)
+            && cli::stray_version(cx, &copy, &crate::apps::real(&copy))
+                .await
+                .is_some()
+        {
+            return Some(copy);
+        }
+    }
+    None
+}
+
+async fn unlisted(cx: &Context, uv: &Path) -> Option<Installed> {
+    let Some(tool) = leftovers(cx, uv).await else {
+        return any_copy(cx);
+    };
+    Some(match works_outside(cx, uv, &tool).await {
+        Some(copy) => elsewhere(cx, copy),
+        None => left_broken(cx, uv, &tool),
+    })
+}
+
+fn any_copy(cx: &Context) -> Option<Installed> {
+    let copy = vibe::copies(&cx.host).into_iter().next()?;
+    Some(elsewhere(cx, copy))
+}
+
+fn is_broken(install: &Installed) -> bool {
+    install.probe_reason == Some(BROKEN)
+}
+
 async fn detect(cx: &Context) -> Option<Installed> {
     let host = &cx.host;
     let Some(uv) = vibe::uv(host) else {
-        return installed_elsewhere(cx);
+        return any_copy(cx);
     };
     let failed = |probe, reason| Some(unread(cx, &uv, probe, reason));
     let version = match run_uv(cx, &uv, &vibe::LIST, PROBE).await {
         Ok(output) => match vibe::listed(&output.stdout) {
             Listed::Found(version) => version,
-            Listed::Absent => {
-                return match tool_folder(cx, &uv).await {
-                    Ok(tool) if tool.is_dir() => Some(left_broken(cx, &uv, &tool)),
-                    _ => installed_elsewhere(cx),
-                };
-            }
+            Listed::Absent => return unlisted(cx, &uv).await,
             Listed::Unreadable => return failed(Probe::Failed, "version_unparsed"),
         },
         Err(error) => return failed(unanswered(&error), "uv_tool_list_failed"),
@@ -246,6 +301,7 @@ async fn detect(cx: &Context) -> Option<Installed> {
     let mut install = Installed::new(vibe::PACKAGE, cx.platform, acp, Some(version), vibe::UV);
     install.strays = strays;
     install.owner = Some(owner);
+    install.newest = newest(cx).await;
     Some(install)
 }
 
@@ -300,8 +356,8 @@ fn t3_runs_instead(cx: &Context, acp: &Path) -> Option<PathBuf> {
         .find(|program| !ours.contains(&processes::norm(program, cx.platform)))
 }
 
-async fn newest(cx: &Context, remaining: Duration) -> Option<String> {
-    let timeout = PYPI_TIMEOUT.min(remaining);
+async fn newest(cx: &Context) -> Option<String> {
+    let timeout = PYPI_TIMEOUT.min(cx.remaining());
     let bytes = cx.system.fetch(PYPI, PYPI, PYPI_MAX, timeout).await.ok()?;
     let value: Value = serde_json::from_slice(&bytes).ok()?;
     vibe::release(value["info"]["version"].as_str())
@@ -317,14 +373,24 @@ fn left(deadline: Instant) -> Result<Duration, UpdateFailure> {
 }
 
 async fn upgrade(cx: &Context, uv: &Path, deadline: Instant) -> Result<(), UpdateFailure> {
-    let Err(first) = run_uv(cx, uv, &UPGRADE, left(deadline)?).await else {
+    let python = format!("{VIBE_PYTHON}+gil");
+    let upgrade = [
+        "--color",
+        "never",
+        "tool",
+        "upgrade",
+        "--python",
+        &python,
+        vibe::PACKAGE,
+    ];
+    let Err(first) = run_uv(cx, uv, &upgrade, left(deadline)?).await else {
         return Ok(());
     };
     if first.code == "timeout" {
         return Err(first);
     }
     match run_uv(cx, uv, &PYTHON, left(deadline)?).await {
-        Ok(_) => run_uv(cx, uv, &UPGRADE, left(deadline)?).await.map(|_| ()),
+        Ok(_) => run_uv(cx, uv, &upgrade, left(deadline)?).await.map(|_| ()),
         Err(error) if error.code == "timeout" => Err(error),
         Err(_) => Err(first),
     }
@@ -358,17 +424,9 @@ async fn update(cx: &Context, install: &Installed) -> AppRow {
     let mut attempt = Attempt::default();
     match flow(cx, install, &uv, &mut attempt).await {
         Ok(row) => row,
-        Err(mut error) => {
+        Err(error) => {
             cx.record(|record| record.installer_output(&error.output));
-            let after = if attempt.started {
-                listed(cx, &uv).await
-            } else {
-                Listed::Unreadable
-            };
-            if after == Listed::Absent {
-                error.code = BROKEN;
-            }
-            release::failed(cx, install, attempt, error, async { version(after) }).await
+            release::failed(cx, install, attempt, error, std::future::ready(None)).await
         }
     }
 }
@@ -380,21 +438,32 @@ async fn flow(
     attempt: &mut Attempt,
 ) -> Result<AppRow, UpdateFailure> {
     let deadline = Instant::now() + UPDATE.min(cx.remaining());
-    let newest = newest(cx, left(deadline)?).await;
+    let newest = install.newest.as_deref();
     if newest.is_none() {
         cx.record(|record| record.note("pypi_unavailable"));
     }
+    left(deadline)?;
     attempt.started = true;
     cx.phase("update");
-    upgrade(cx, uv, deadline).await?;
-    cx.phase("verify");
-    let after = version(listed(cx, uv).await)
-        .filter(|_| install.path.is_file())
+    let upgraded = upgrade(cx, uv, deadline).await;
+    if upgraded.is_ok() {
+        cx.phase("verify");
+    }
+    let after = listed(cx, uv).await;
+    let lost = after == Listed::Absent && unlisted(cx, uv).await.as_ref().is_some_and(is_broken);
+    attempt.observed = version(after).filter(|_| install.path.is_file());
+    if lost {
+        return Err(UpdateFailure {
+            code: BROKEN,
+            ..upgraded.err().unwrap_or_else(UpdateFailure::failed)
+        });
+    }
+    upgraded?;
+    let after = attempt
+        .observed
+        .clone()
         .ok_or_else(|| UpdateFailure::new("version_unknown"))?;
-    attempt.observed = Some(after.clone());
-    let below_newest = newest
-        .as_deref()
-        .is_some_and(|newest| change(Some(&after), newest) == Change::Up);
+    let below_newest = newest.is_some_and(|newest| change(Some(&after), newest) == Change::Up);
     let (status, code) = match change(install.version.as_deref(), &after) {
         Change::Down => return Err(UpdateFailure::new("version_went_down")),
         Change::Unknown => return Err(UpdateFailure::new("version_unknown")),

@@ -359,7 +359,7 @@ fn stray_location(host: &Host, path: &Path, resolved: &Path) -> &'static str {
     }
 }
 
-async fn stray_version(cx: &Context, path: &Path, resolved: &Path) -> Option<String> {
+pub(super) async fn stray_version(cx: &Context, path: &Path, resolved: &Path) -> Option<String> {
     if resolved.file_name().is_some_and(|name| name == "codex.js")
         && let Some(bin) = resolved.parent()
         && bin.file_name().is_some_and(|name| name == "bin")

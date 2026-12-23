@@ -81,11 +81,7 @@ impl System for Fake {
         })
     }
 
-    fn processes<'a>(
-        &'a self,
-        _: Platform,
-        _: &'a [PathBuf],
-    ) -> BoxFuture<'a, Result<ProcessTable, UpdateFailure>> {
+    fn processes(&self, _: Platform) -> BoxFuture<'_, Result<ProcessTable, UpdateFailure>> {
         Box::pin(async { Ok(self.table.clone()) })
     }
 
