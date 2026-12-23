@@ -75,7 +75,7 @@ function survey(kit, spacing, width, height, count) {
   const paired=height>boards[0].height;
   const base=paired ? 1.91 : 1.02;
   const elevation = (folded,bypass) => base+(folded ? .48+5.68*bypass : 13.5*bypass);
-  const row = {paired,height,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,center:0,spacing,width,count,tall:0,letters:Infinity,pinned:false};
+  const row = {paired,height,revision:0,yaw:0,pitch:-.63,z:12,y:elevation(kit.phase.folded,0),shift:0,scale:1,shown:1,center:0,spacing,width,count,tall:0,letters:Infinity,pinned:false};
   row.plates=Array.from({length:count},()=>({x:0,y:0,z:0,pins:false,half:height/2}));
   row.swing=row.splay=0;
   row.across=i=>i%2 ? -row.splay : row.splay;

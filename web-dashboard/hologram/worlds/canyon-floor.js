@@ -795,10 +795,10 @@ function surveySupports(kit,row,rock,get,layout,ground,cap) {
     arr[o+12]=px+c*x+sn*z0; arr[o+13]=k?y0:-99; arr[o+14]=pz-sn*x+c*z0; arr[o+15]=1;
   }
   const place = () => {
-    const {yaw,pitch,z:rz,y,shift,scale,center,spacing,tall,splay,swing,plates} = row;
+    const {yaw,pitch,z:rz,y,shift,scale,shown,center,spacing,tall,splay,swing,plates} = row;
     const w = cos(pitch), v = sin(pitch), c = cos(yaw), sn = sin(yaw);
     const step = spacing*(1-shift), hw = row.width*.5*scale, x0 = center-(m-1)*.5*step, b = .24*scale, df = (.12+.16*w)*scale;
-    const sw = .32*scale, b2 = b*2, yBack = y+v*b, zBack = -w*b, dfv = df*v, dfw = df*w;
+    const sw = .32*scale*Math.sqrt(shown), b2 = b*2, yBack = y+v*b, zBack = -w*b, dfv = df*v, dfw = df*w;
     const dx0 = -.52*hw, dx1 = .52*hw, cDx0 = c*dx0, snDx0 = -sn*dx0, cDx1 = c*dx1, snDx1 = -sn*dx1;
     let vis = 0;
     for (let i=0;i<m;i++) {
