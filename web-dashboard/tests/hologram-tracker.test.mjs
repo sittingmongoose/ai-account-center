@@ -337,6 +337,48 @@ test('a late model is disposed once when stop races initialization', async t => 
 	assert.deepEqual(r.errors, []);
 });
 
+test('a slow first download of the detector is waited for, and the camera is watched again after it', async t => {
+	const r = rig(t);
+	const download = Promise.withResolvers();
+	const asked = Promise.withResolvers();
+	window.aacLoadDetector = () => {
+		asked.resolve();
+		return download.promise;
+	};
+	const starting = r.tracker.start();
+	await asked.promise;
+	r.advance(90000);
+	assert.deepEqual(r.errors, []);
+	assert.equal(r.stops, 0);
+	assert.equal(r.statuses.at(-1), 'Loading local face tracking');
+	download.resolve(r.module);
+	await starting;
+	assert.equal(r.statuses.at(-1), 'Looking for a face');
+	assert.ok((await r.settle()).valid);
+	r.advance(12000);
+	assert.match(r.errors[0].message, /stalled/);
+	assert.equal(r.stops, 1);
+});
+
+for (const [step, hang] of [
+	['a camera that never starts to play', r => { r.video.play = () => new Promise(() => {}); }],
+	['a detector that never gets ready', r => { r.module.createDetector = () => new Promise(() => {}); }],
+]) {
+	test(step + ' ends after 12 seconds and releases the camera', async t => {
+		const r = rig(t);
+		hang(r);
+		const starting = r.tracker.start();
+		await new Promise(setImmediate);
+		r.advance(11999);
+		assert.deepEqual(r.errors, []);
+		r.advance(1);
+		await starting;
+		assert.match(r.errors[0].message, /stalled/);
+		assert.equal(r.stops, 1);
+		assert.equal(r.timers, 0);
+	});
+}
+
 test('stop releases the camera immediately but waits for the one active inference before disposing', async t => {
 	const r = rig(t);
 	await r.tracker.start();
