@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const COMPUTERS = JSON.parse(readFileSync(new URL('../../../public/computers.json', import.meta.url), 'utf8'));
 const HOST_IDS = Object.keys(COMPUTERS);
+const appsOf = (job) => [...new Set(job.results.map((r) => r.appId))];
 const HOST_LABELS = Object.fromEntries(HOST_IDS.map((id) => [id, COMPUTERS[id].label]));
 
 async function open(t, server, { width = 1440, height = 900, phone = false, duo = false, safe = '' } = {}) {
@@ -719,13 +720,13 @@ export const tests = {
 	},
 
 	async 'accounts: Retry failed reruns only the last run\'s failed rows'(t) {
-		const server = fakeServer({ update: updateJob() });
+		const job = updateJob();
+		const counted = ['updated', 'current', 'failed'].map((status) => `, ${job.results.filter((r) => r.status === status).length} ${status}`).join('');
+		const server = fakeServer({ update: job });
 		await open(t, server);
 		await t.until('the Update apps table is open', () => !!document.querySelector('[data-probe="update-card"] .upd-table'), null, { timeout: 15000, hard: true });
-		await t.check('the head counts updated, current and failed rows', await t.page.evaluate(() => {
-			const line = document.querySelector('[data-probe="update-card"] .uh-line')?.textContent || '';
-			return /3 updated, 36 current, 1 failed/.test(line);
-		}));
+		const line = await t.page.evaluate(() => document.querySelector('[data-probe="update-card"] .uh-line')?.textContent || '');
+		await t.check('the head counts updated, current and failed rows', line.includes(counted), `"${line}" does not say "${counted}"`);
 		await t.check('Retry failed is offered for the failed row', await t.page.evaluate(() => {
 			const button = document.querySelector('[data-probe="update-retry"]');
 			return !!button && !button.disabled && button.textContent.trim() === 'Retry failed';
@@ -747,6 +748,7 @@ export const tests = {
 	async 'accounts: Update apps on a phone: no head overlap, no word broken, every state shown'(t) {
 		const sizes = [[375, 812, true, false, 'small phone'], [390, 844, true, false, 'phone'], [402, 874, true, false, 'phone'], [466, 678, true, true, 'folded Duo'], [669, 869, true, false, 'open Duo'], [760, 900, false, false, 'window']];
 		const job = updateJob({ restartFailed: true, contract: true });
+		const apps = appsOf(job);
 		const words = updateWords(job);
 		const restartRow = job.results.find((r) => r.status === 'restart_failed' && !/not registered yet/.test(r.message));
 		const measure = () => t.page.evaluate(measureUpdateTable, words);
@@ -767,7 +769,7 @@ export const tests = {
 			await t.check(`${at}: the computer heads do not overlap`, !!m && !m.overlap && m.hosts.length === 7 && m.hosts.every(Boolean), m && JSON.stringify(m.hosts));
 			const heads = updateHeadMismatches(m, job);
 			await t.check(`${at}: every column shows its computer's name, title and state, in order`, heads.length === 0, heads.slice(0, 6).join('; '));
-			await t.check(`${at}: every app shows a state on every computer`, !!m && m.rows.length >= 10 && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)),
+			await t.check(`${at}: every app shows a state on every computer`, !!m && m.rows.length === apps.length && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)),
 				m && JSON.stringify(m.rows.filter((r) => !r.app || r.cells.length !== 7 || r.cells.some((c) => !c.text)).map((r) => r.app)));
 			const agy = appRow(m, 'Antigravity CLI');
 			await t.check(`${at}: the failed update is shown as a red word with its cause in the tip`, !!agy && agy.cells.some((c) => c.crit && c.text === 'failed' && c.tip.startsWith('Installer failed')));
@@ -889,12 +891,14 @@ export const tests = {
 		}
 	},
 
-	async 'accounts: a full run of twelve apps on seven computers fits a phone and a desktop'(t) {
+	async 'accounts: a full run of every app on seven computers fits a phone and a desktop'(t) {
 		const job = updateJob({ everyComputer: true });
+		const apps = appsOf(job);
 		const broken = job.results.find((r) => r.platform === 'alexis' && r.appId === 'mistral-vibe');
 		const [words, ...commands] = broken.message.split('\n');
 		const longPath = job.results.find((r) => r.platform === 'odroid' && r.appId === 'mistral-vibe').diagnostics.owner.executable;
-		await t.equal('the run has 84 rows', job.results.length, 84);
+		await t.equal('the run has no app twice on a computer', job.results.length, apps.length * HOST_IDS.length);
+		await t.equal('the run has a row for every app on every computer', new Set(job.results.map((r) => `${r.platform}|${r.appId}`)).size, apps.length * HOST_IDS.length);
 		await t.equal('the broken row names two commands', commands.length, 2);
 		for (const [width, height, phone] of [[390, 844, true], [1440, 900, false]]) {
 			const at = `${width} px`;
@@ -904,7 +908,7 @@ export const tests = {
 			await t.until(`${at}: the card has stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
 			await t.page.evaluate(() => document.fonts.ready);
 			const m = await t.page.evaluate(measureUpdateTable, updateWords(job));
-			await t.check(`${at}: twelve apps with a state on each of seven computers`, m?.rows.length === 12 && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)), m && JSON.stringify(m.rows.map((r) => [r.app, r.cells.length])));
+			await t.check(`${at}: every app with a state on each of seven computers`, m?.rows.length === apps.length && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)), m && JSON.stringify(m.rows.map((r) => [r.app, r.cells.length])));
 			const heads = updateHeadMismatches(m, job);
 			await t.check(`${at}: every column shows its computer, and none says "no results"`, heads.length === 0, heads.slice(0, 6).join('; '));
 			const bad = updateCellMismatches(m, expectedUpdateCells(job, m?.compact !== false));
@@ -929,7 +933,7 @@ export const tests = {
 				await t.equal(`${at}: one press selects command ${i + 1} and nothing else`, await t.page.evaluate(() => getSelection().toString().trim()), command);
 			}
 			await t.page.evaluate(() => getSelection().removeAllRanges());
-			await t.shot(`update-apps-84-rows-${width}`, `84 rows at ${width} px with Mistral Vibe's repair commands open`);
+			await t.shot(`update-apps-every-row-${width}`, `${job.results.length} rows at ${width} px with Mistral Vibe's repair commands open`);
 		}
 	},
 

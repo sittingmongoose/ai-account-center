@@ -16,7 +16,7 @@ test('runJob is a running job the frame accepts (id, state, startedAt, results)'
   assert.equal(job.state, 'running');
   assert.ok(Number.isFinite(Date.parse(job.startedAt)));
   assert.ok(Array.isArray(job.results));
-  assert.ok(job.results.length <= 40);
+  assert.ok(job.results.length < job.expectedResults);
   assert.equal(job.activePlatform, 'mac');
   assert.equal(job.hosts.mac.state, 'running');
 });

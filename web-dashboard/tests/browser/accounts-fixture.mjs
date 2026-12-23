@@ -86,7 +86,7 @@ export function runJob() {
 		finishedAt: null,
 		activePlatform: 'mac',
 		cancelRequested: false,
-		expectedResults: 46,
+		expectedResults: updateJob().results.length,
 		hosts: {
 			mac: { state: 'running', currentApp: 'claude-code', phase: 'updating' },
 			windows: { state: 'waiting', currentApp: null, phase: null },
