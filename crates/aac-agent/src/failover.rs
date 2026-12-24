@@ -777,7 +777,13 @@ fn core_candidates_captured(
                 json!([raw["tokens"], login.binding]),
                 login.email,
                 login.plan,
-                json!({"_token":login.access_token,"_account":login.account,"_loginChangedAt":snapshot.last_refresh}),
+                json!({
+                    "_token":login.access_token,
+                    "_account":login.account,
+                    "_loginChangedAt":snapshot.last_refresh,
+                    "_accessEndsAt":jwt(&raw["tokens"]["access_token"]).get("exp").and_then(Value::as_i64).and_then(|seconds| seconds.checked_mul(1000)),
+                    "_refreshTokenPresent":raw["tokens"]["refresh_token"].as_str().is_some_and(|token| !token.is_empty()),
+                }),
                 Some(snapshot),
             )
         } else {

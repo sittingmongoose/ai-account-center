@@ -3,6 +3,7 @@ mod antigravity;
 mod claude;
 mod codex_instances;
 mod codex_local;
+mod codex_renewal;
 mod failover;
 mod history;
 mod holds;
@@ -94,12 +95,12 @@ type RenewalSnapshot = (
 struct FallbackComputer {
     id: String,
     label: String,
-    inventory: OnceCell<Option<Value>>,
+    inventory: Mutex<Option<Option<Value>>>,
 }
 
 struct CodexFound<'a> {
     computer: Option<&'a FallbackComputer>,
-    login: &'a Value,
+    login: Value,
     sample: Option<Value>,
     failure: Option<String>,
     grade: reading::Grade,
@@ -108,7 +109,7 @@ struct CodexFound<'a> {
 impl<'a> CodexFound<'a> {
     fn new(
         computer: Option<&'a FallbackComputer>,
-        login: &'a Value,
+        login: &Value,
         (mut sample, failure): (Option<Value>, Option<String>),
     ) -> Self {
         use reading::Grade;
@@ -128,7 +129,7 @@ impl<'a> CodexFound<'a> {
         }
         Self {
             computer,
-            login,
+            login: login.clone(),
             sample,
             failure,
             grade,
@@ -451,9 +452,18 @@ impl Producer {
             },
             published,
         );
+        let renewals = async {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            loop {
+                let now = UtcMs::now().map_or(0, |now| now.get() as i64);
+                self.codex_renewal_round(now).await;
+                tokio::time::sleep(Duration::from_secs(6 * 60 * 60)).await;
+            }
+        };
         tokio::select! {
             () = sampling => {},
             () = monitor => {},
+            () = renewals => {},
         }
     }
 
@@ -641,13 +651,18 @@ impl Producer {
         let mut unreadable = Vec::new();
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
-            let inventory = self.fallback_inventory(computer, "codex").await;
-            match codex_instances::own_login(inventory, pin) {
+            let inventory = self.fallback_inventory(computer, "codex", false).await;
+            match login_of(inventory.as_ref(), pin) {
                 Ok(login) => {
-                    let reply = self
-                        .read_primary_reply("ubuntu", Some(&computer.id), "codex", login, now)
+                    let (reply, _) = self
+                        .codex_login_reply(
+                            &codex_renewal::Scope::Computer(computer.id.clone()),
+                            &login,
+                            pin,
+                            now,
+                        )
                         .await;
-                    let found = CodexFound::new(Some(computer), login, reply);
+                    let found = CodexFound::new(Some(computer), &login, reply);
                     if found.grade == Grade::Refused {
                         self.forget_codex_last_good(pin, &computer.id, None, now)
                             .await;
@@ -678,6 +693,50 @@ impl Producer {
         }
     }
 
+    async fn codex_pins(&self) -> Option<std::collections::BTreeMap<String, CodexPin>> {
+        let root = self.root.clone();
+        tokio::task::spawn_blocking(move || {
+            aac_files::login_rollback::read_switch(&root)
+                .ok()
+                .flatten()?
+                .codex
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn codex_renewal_scopes(&self) -> Vec<codex_renewal::Scope> {
+        let here = self.dashboard_computer();
+        let (platform, alias): (&'static str, Option<String>) = if here.is_some() {
+            let (platform, alias) =
+                crate::dashboard_host::codex_t3_target(here, crate::dashboard_host::this_os());
+            (platform, alias.map(str::to_owned))
+        } else {
+            let id = aac_status::computers::t3_codex_computer_id();
+            match aac_status::computers::resolve_ssh_route(&self.root, id) {
+                Ok(route) => (route_platform(&route.os), Some(route.id)),
+                Err(_) => return Vec::new(),
+            }
+        };
+        let mut scopes = vec![codex_renewal::Scope::Primary {
+            platform,
+            alias: alias.clone(),
+        }];
+        for (id, _) in self
+            .agents
+            .linux_usage_computers()
+            .await
+            .unwrap_or_default()
+        {
+            if alias.as_deref() == Some(id.as_str()) || here == Some(id.as_str()) {
+                continue;
+            }
+            scopes.push(codex_renewal::Scope::Computer(id));
+        }
+        scopes
+    }
+
     fn codex_identity_key(&self, pin: &CodexPin) -> String {
         identity_key(
             &self.root,
@@ -686,29 +745,34 @@ impl Producer {
         )
     }
 
-    async fn fallback_inventory<'a>(
+    async fn fallback_inventory(
         &self,
-        computer: &'a FallbackComputer,
+        computer: &FallbackComputer,
         provider: &str,
-    ) -> &'a Option<Value> {
-        computer
-            .inventory
-            .get_or_init(|| async {
-                let root = self.root.clone();
-                let id = computer.id.clone();
-                let route = tokio::task::spawn_blocking(move || {
-                    aac_status::computers::resolve_ssh_route(&root, &id)
-                })
-                .await
-                .ok()?
-                .ok()?;
-                if route.os != "linux" {
-                    return None;
-                }
-                self.instance_inventory(provider, "ubuntu", Some(&computer.id))
-                    .await
-            })
-            .await
+        fresh: bool,
+    ) -> Option<Value> {
+        let mut held = computer.inventory.lock().await;
+        if !fresh && let Some(cached) = held.as_ref() {
+            return cached.clone();
+        }
+        let value = self.computer_inventory(&computer.id, provider).await;
+        *held = Some(value.clone());
+        value
+    }
+
+    async fn computer_inventory(&self, id: &str, provider: &str) -> Option<Value> {
+        let root = self.root.clone();
+        let scope = id.to_owned();
+        let route = tokio::task::spawn_blocking(move || {
+            aac_status::computers::resolve_ssh_route(&root, &scope)
+        })
+        .await
+        .ok()?
+        .ok()?;
+        if route.os != "linux" {
+            return None;
+        }
+        self.instance_inventory(provider, "ubuntu", Some(id)).await
     }
 
     async fn held(&self, key: &str, now: i64) -> bool {
@@ -738,7 +802,7 @@ impl Producer {
         let record = codex_instances::last_good_record(
             &key,
             pin,
-            found.login,
+            &found.login,
             reading,
             found.computer.map_or(primary, |computer| {
                 (computer.id.as_str(), computer.label.as_str())
@@ -798,7 +862,7 @@ impl Producer {
                 .map(|(id, label)| FallbackComputer {
                     id: id.clone(),
                     label: label.clone(),
-                    inventory: OnceCell::new(),
+                    inventory: Mutex::new(None),
                 })
                 .collect(),
         )
@@ -846,14 +910,7 @@ impl Producer {
         } else {
             let id = aac_status::computers::t3_codex_computer_id();
             match aac_status::computers::resolve_ssh_route(&self.root, id) {
-                Ok(route) => {
-                    let platform = match route.os.as_str() {
-                        "mac" => "mac",
-                        "windows" => "windows",
-                        _ => "ubuntu",
-                    };
-                    (platform, Some(route.id))
-                }
+                Ok(route) => (route_platform(&route.os), Some(route.id)),
                 Err(why) => {
                     let mut rows: Vec<Value> = profiles
                         .iter()
@@ -872,7 +929,9 @@ impl Producer {
             }
         };
         let alias_ref = alias.as_deref();
-        let inventory = self.instance_inventory("codex", platform, alias_ref).await;
+        let inventory = Arc::new(Mutex::new(
+            self.instance_inventory("codex", platform, alias_ref).await,
+        ));
         let computers = &codex_instances::Computers::new(self.agents.linux_usage_computers().await);
         let primary = computers.named(
             alias_ref
@@ -881,14 +940,20 @@ impl Producer {
         );
         let primary_host = (primary.0.as_str(), primary.1.as_str());
         let fallback = &OnceCell::new();
+        let snapshot = inventory.lock().await.clone();
         let active = codex_instances::active(
-            &inventory,
+            &snapshot,
             &pins,
             profiles
                 .iter()
                 .map(|p| (p.name.as_str(), p.last_used.as_str())),
         );
+        let scope = codex_renewal::Scope::Primary {
+            platform,
+            alias: alias.clone(),
+        };
         let inventory = &inventory;
+        let scope = &scope;
         let pins = &pins;
         let active = active.as_deref();
         let mut rows: Vec<Value> = stream::iter(profiles)
@@ -903,14 +968,14 @@ impl Producer {
                         label.as_deref(),
                     );
                 };
-                let primary = match codex_instances::own_login(inventory, pin) {
+                let current = inventory.lock().await.clone();
+                let primary = match login_of(current.as_ref(), pin) {
                     Ok(login) => {
-                        let found = CodexFound::new(
-                            None,
-                            login,
-                            self.read_primary_reply(platform, alias_ref, "codex", login, now)
-                                .await,
-                        );
+                        let (reply, fresh) = self.codex_login_reply(scope, &login, pin, now).await;
+                        if let Some(fresh) = fresh {
+                            *inventory.lock().await = Some(fresh);
+                        }
+                        let found = CodexFound::new(None, &login, reply);
                         if found.grade == Grade::Refused {
                             self.forget_codex_last_good(
                                 pin,
@@ -997,7 +1062,7 @@ impl Producer {
                 let mut row = codex_instances::read_row(
                     &name,
                     is_active,
-                    found.login,
+                    &found.login,
                     found.sample.as_ref(),
                     found.failure.as_deref(),
                     label.as_deref(),
@@ -1335,6 +1400,22 @@ fn renewal_row_note(
         .filter(|_| !active)
         .filter(|entry| entry.reason != aac_renewal::CodexRenewalReason::Live)
         .and_then(|entry| aac_renewal::notes::codex_renewal_note(needs_reauth, entry, now))
+}
+
+fn route_platform(os: &str) -> &'static str {
+    match os {
+        "mac" => "mac",
+        "windows" => "windows",
+        _ => "ubuntu",
+    }
+}
+
+fn login_of(
+    inventory: Option<&Value>,
+    pin: &CodexPin,
+) -> Result<Value, codex_instances::Unavailable> {
+    let owned = inventory.cloned();
+    codex_instances::own_login(&owned, pin).cloned()
 }
 
 fn identity_key(root: &Path, provider: &str, identity: &Value) -> String {

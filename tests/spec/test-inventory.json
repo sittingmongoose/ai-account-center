@@ -416,6 +416,13 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/tests/codex_renew.rs",
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
+    },
+    {
       "file": "crates/aac-agent/tests/codex_signin.rs",
       "kind": "internal",
       "evidence": [],
@@ -907,6 +914,12 @@
     },
     {
       "file": "crates/aac-http/src/account_usage/producer/codex_local.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/account_usage/producer/codex_renewal.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

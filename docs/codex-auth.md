@@ -76,8 +76,14 @@ names, so no reader or refresher finds it). From then on each Codex row is read
 only through a login a tool owns on that computer, a T3 instance's own home or
 `~/.codex`, whose identity is the recorded one. A login of another account is
 never used, and neither is a saved copy or the local session files. A profile
-with no such login shows **unavailable** with the reason; nothing renews the T3
-logins (Codex does that itself).
+with no such login shows **unavailable** with the reason. Each of those logins is
+kept alive: when less than three days of a login's access token remain, the
+dashboard asks Codex, through the agent on the computer that holds the login, to
+renew it, then reads once in that same pass. AAC never contacts the token service
+itself and never writes a login; Codex does, with its own file and its own lock.
+The same is done for the login's own T3 instance on the other Linux computers, in
+configured order. A row shows **needs sign-in** only when Codex refuses the
+renewal, and is not asked again until that login file changes.
 
 To add a new Codex account while step 3 is active, sign in to the account in a
 T3 Codex instance first, then either use **Add account** under Codex in the

@@ -133,6 +133,7 @@ impl Collection {
         let deadline = match verb {
             "failover-collect" => 35_000,
             "agy-usage" => 45_000,
+            "codex-renew" => 75_000,
             _ => 15_000,
         };
         let bytes = serde_json::to_vec(&json!({

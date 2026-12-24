@@ -6,6 +6,8 @@ mod antigravity;
 mod apps;
 mod claude_host;
 mod claude_usage;
+/// Codex login renewal: asks Codex itself to refresh a pinned T3 login before it ends.
+pub mod codex_renew;
 /// Step-3 Codex reset host (`--codex-reset`) and shared sanitized temp-home helpers.
 pub mod codex_reset;
 #[cfg(unix)]
@@ -581,6 +583,7 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
             | "t3-pins"
             | "claude-history"
             | "failover-inventory"
+            | "codex-renew"
             | "signin-expiry"
             | "launch"
             | "muse-login-identity"
@@ -593,11 +596,13 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
     ) {
         let args = request.args.clone();
         let verb = request.verb.clone();
+        let deadline = request.deadline_ms;
         return blocking(move || match verb.as_str() {
             "key-store" => key_store::run(&args),
             "launch" => launch::run(&args),
             "t3-pins" => pins::run(&args),
             "failover-inventory" => failover::run(&args),
+            "codex-renew" => codex_renew::run(&args, deadline),
             "signin-expiry" => signin::run(&args),
             "muse-login-identity" => muse_login::run(&args),
             "login-inventory" | "login-put" | "login-remove" | "login-copy" | "login-apply"
