@@ -671,7 +671,7 @@ mod tests {
         assert_eq!(strip_effort_suffix("claude-opus-5-max:"), "claude-opus-5:");
     }
 
-    const PRICED_MODELS: [(&str, Option<&str>, [f64; 4]); 26] = [
+    const PRICED_MODELS: [(&str, Option<&str>, [f64; 4]); 27] = [
         ("gemini-4-neon", None, [3.0, 15.0, 0.0, 0.15]),
         ("gemini-4-hydrogen", None, [1.5, 7.5, 0.0, 0.075]),
         ("gemini-4-argon-a", None, [4.0, 20.0, 0.0, 0.2]),
@@ -710,6 +710,7 @@ mod tests {
         ("gpt-6.1-terra", None, [1.0, 5.0, 1.25, 0.05]),
         ("gpt-6-luna", None, [0.1, 0.5, 0.125, 0.01]),
         ("deepseek-v4.1-flash", None, [0.15, 0.6, 0.0, 0.003]),
+        ("kimi-k3.1-pro", None, [2.0, 10.0, 2.0, 0.2]),
     ];
 
     fn wrong_prices(
@@ -819,14 +820,20 @@ mod tests {
 
     #[test]
     fn a_free_row_stays_free_when_no_makers_price_is_known() {
-        let (_root, mut resolver) = over_listed_rows(&[(
-            "zai-coding-plan",
-            &["a-free-model-nobody-sells", "union-alpha"],
-            0.0,
-        )]);
-        for model in ["a-free-model-nobody-sells", "union-alpha"] {
-            let found =
-                resolver.get_model_pricing_with_source(model, Some("zai-coding-plan"), None);
+        let (_root, mut resolver) = over_listed_rows(&[
+            (
+                "zai-coding-plan",
+                &["a-free-model-nobody-sells", "union-alpha"],
+                0.0,
+            ),
+            ("opencode-go", &["hungerg-free"], 0.0),
+        ]);
+        for (model, provider) in [
+            ("a-free-model-nobody-sells", "zai-coding-plan"),
+            ("union-alpha", "zai-coding-plan"),
+            ("hungerg-free", "opencode-go"),
+        ] {
+            let found = resolver.get_model_pricing_with_source(model, Some(provider), None);
             assert!(found.pricing.rates.all_zero(), "{model}: {found:?}");
             assert_eq!(found.source, Source::ModelsDev, "{model}");
         }
