@@ -979,26 +979,17 @@ impl Book {
             return 0;
         }
         let kind = KINDS[kind as usize - 1];
-        let stamp = match folder_stamp(path, fsx::Links::Refuse) {
-            Ok(stamp) => stamp,
-            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+        if let Err(error) = folder_stamp(path, fsx::Links::Refuse) {
+            if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
                 self.drop_subtree(id);
                 return 1;
             }
-            Err(_) => {
-                self.fail(id, HOME_FOLDER_DEPTH + 1);
-                return 1;
-            }
-        };
-        let stored = self.folders[id as usize].stamp;
-        if stored != 0 && stored == stamp {
-            return 0;
+            self.fail(id, HOME_FOLDER_DEPTH + 1);
+            return 1;
         }
         let (holds, failed) = discover::holds_logs(kind, path);
         self.set_flag(id, HOLDS, holds);
         self.set_flag(id, FAILED, failed);
-        self.folders[id as usize].stamp = stamp;
-        self.dirty = true;
         1
     }
 
