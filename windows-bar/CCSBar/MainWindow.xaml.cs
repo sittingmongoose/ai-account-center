@@ -1188,7 +1188,7 @@ public partial class MainWindow : Window
     }
 
     internal static string PackButtonWords(int packs, int withCredit) =>
-        $"{Formatting.Amount(packs, "packs")} · {withCredit} with credit";
+        $"{Formatting.Decimal2(packs)} packs · {withCredit} with credit";
 
     internal static List<string> PackAmountWords(QuotaWindow item)
     {

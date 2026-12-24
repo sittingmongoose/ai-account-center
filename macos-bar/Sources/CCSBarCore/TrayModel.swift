@@ -866,7 +866,7 @@ public enum TrayFormat {
   }
 
   public static func packButtonWords(count: Int, withCredit: Int) -> String {
-    quantity(Double(count), unit: "packs") + " · \(withCredit) with credit"
+    decimal2(Double(count)) + " packs · \(withCredit) with credit"
   }
 
   public static func packUsedWords(used: Double, limit: Double, unit: String?) -> String {
