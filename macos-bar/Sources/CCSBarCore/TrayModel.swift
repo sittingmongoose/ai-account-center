@@ -151,6 +151,7 @@ extension AccountQuotaWindow {
     }
     if isMoney, let remaining, remaining.isFinite, remaining >= 0, used != nil || meterUsedPercent != nil {
       parts.append("\(quantity(remaining)) left")
+      if kind == "balance", let used { parts.append("\(quantity(used)) used") }
     }
     if resetAt != nil { parts.append(TrayFormat.longReset(resetAt)) }
     if expiresAt != nil || (kind == "balance" && clearsText.isEmpty) { parts.append(AccountFormatting.expiration(expiresAt)) }

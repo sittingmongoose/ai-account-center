@@ -1425,7 +1425,10 @@ public partial class MainWindow : Window
                 if (window.Enabled == false && Formatting.IsMoney(window) && !Formatting.IsApiCredits(window) && ReportedAmount(window) is { } offNumbers) subParts.Add(offNumbers);
                 if (Formatting.IsMoney(window) && window.Remaining is double moneyLeft && double.IsFinite(moneyLeft) && moneyLeft >= 0
                     && (window.Used is not null || window.DisplayPercent is not null))
+                {
                     subParts.Add(Formatting.Amount(moneyLeft, window.Unit) + " left");
+                    if (window.Kind == "balance" && window.Used is double balanceUsed) subParts.Add(Formatting.Amount(balanceUsed, window.Unit) + " used");
+                }
                 var allowance = window.Key == "session_reset_allowance";
                 var refill = Formatting.ClearsText(window);
                 if (rollup) { var packs = Formatting.ResetPackRollupDetail(window); if (packs.Length > 0) subParts.Add(packs); }
