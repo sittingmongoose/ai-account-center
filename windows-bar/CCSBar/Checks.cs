@@ -249,6 +249,7 @@ public static partial class Checks
         report.Checks["profile_path_and_uri_injection_rejected"] = !Formatting.IsSafeProfile("../gmail") && !Formatting.IsSafeProfile("gmail?x=1") && !Formatting.IsSafeClaudeProfile("gmail/../../") && !Formatting.IsSafeClaudeProfile("me?x=1") && !Formatting.IsSafeClaudeProfile("") && !Formatting.IsSafeClaudeProfile(null) && !Formatting.IsSafeClaudeProfile("-leading") && !Formatting.IsSafeClaudeProfile(new string('a', 65));
         report.Checks["claude_launch_ids_follow_the_data"] = new[] { "fixture-a", "fixture-b", "me", "claude-example-1", "work_2" }.All(Formatting.IsSafeClaudeProfile);
         CompactListCheck(report);
+        NumberWordsCheck(report);
         NewBehaviourChecks(report);
         report.Checks["connection_with_path_rejected"] = RejectConnection("http://127.0.0.1:3000/account");
         report.Checks["cleartext_remote_connection_rejected"] = RejectConnection("http://example.com");
@@ -604,7 +605,7 @@ public static partial class Checks
         report.Checks["value_easing_never_overshoots"] = Motion.NeverOvershoots(Motion.Out) && Motion.NeverOvershoots(Motion.InOut) && !Motion.NeverOvershoots(Motion.Spring);
         report.Checks["severity_ramp_matches_dashboard"] = Theme.Severity(79.99) == "calm" && Theme.Severity(80) == "warn" && Theme.Severity(95) == "crit" && Theme.Severity(100) == "crit" && Theme.Severity(100.01) == "over" && Theme.Severity(null) == "na" && Theme.Severity(double.NaN) == "na";
         var dot = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
-        report.Checks["percent_is_one_run_two_decimals_max"] = Formatting.Percent(0.0886) == "0" + dot + "09%" && Formatting.Percent(9) == "9%" && Formatting.Percent(25.06101624978289) == "25" + dot + "06%" && Formatting.PercentWith(91, Formatting.Decimals(91)) == "91%";
+        report.Checks["percent_is_one_run_two_decimals_max"] = Formatting.Percent(0.0886) == "0" + dot + "09%" && Formatting.Percent(9) == "9%" && Formatting.Percent(25.06101624978289) == "25" + dot + "06%" && Formatting.Percent(91) == "91%" && Formatting.Percent(12.345) == "12" + dot + "35%";
         var saved = Formatting.Now;
         try
         {
@@ -1469,6 +1470,97 @@ public static partial class Checks
             if (shown.Key == "api_credits")
                 Console.WriteLine($"windows tray {entry.Name} api_credits: {UidText(open, "amount:" + account.Id + "|" + shown.Key)} || {sub}");
         }
+    }
+
+    private static double NumberWordsScale(int power)
+    {
+        var value = 1.0;
+        for (var step = 0; step < Math.Abs(power); step++)
+        {
+            if (power > 0) value *= 10; else value /= 10;
+        }
+        return value;
+    }
+
+    private static List<double> NumberWordsNumbers()
+    {
+        ulong seed = 0x5eed_2024_1224;
+        ulong Next()
+        {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            return seed;
+        }
+        var numbers = new List<double>
+        {
+            0, -0.0, 1e-7, 5e-5, -0.005, 0.005, 0.015, 0.125, 1.005, 2.675, 8.345, 1.045, 0.575,
+            999.995, 999.999, 1000.005, 9999.995, 999_999.995, 1_000_000.005, 999_994_999.0,
+            999_995_000.0, 1e15, -1e15, 1e-22,
+        };
+        for (var step = 0; step < 40_000; step++)
+        {
+            numbers.Add(Next() % 2_000_000 / 1000.0);
+            var digits = Next() % 1_000_000;
+            numbers.Add(digits / 1000.0 * NumberWordsScale((int)(Next() % 16) - 3));
+            numbers.Add(-(double)(Next() % 1_000_000) / 1000.0);
+        }
+        return numbers;
+    }
+
+    private static void NumberWordsCheck(CheckReport report)
+    {
+        using var stream = typeof(FixtureRender).Assembly.GetManifestResourceStream("CCSBar.Fixtures.tray-number-words.txt");
+        if (stream is null)
+        {
+            report.Checks["number_writers_are_home_s"] = false;
+            report.Notes["number_writers_are_home_s"] = "tests/fixtures/tray-number-words.txt is not in the build";
+            return;
+        }
+        var writers = new[] { "usd", "compact", "decimal2", "counted", "packs", "percent" };
+        var said = 0;
+        var home = new Dictionary<string, ulong>();
+        var samples = new List<(int Index, string[] Words)>();
+        using (var reader = new StreamReader(stream))
+        {
+            while (reader.ReadLine() is { } line)
+            {
+                var parts = line.Split('\t');
+                if (parts.Length == 2 && parts[0] == "numbers" && int.TryParse(parts[1], out var count)) said = count;
+                else if (parts.Length == 2 && ulong.TryParse(parts[1], System.Globalization.NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var hash)) home[parts[0]] = hash;
+                else if (parts.Length == 8 && parts[0] == "sample" && int.TryParse(parts[1], out var index)) samples.Add((index, parts[2..]));
+            }
+        }
+        var words = NumberWordsNumbers().Select(value => new[]
+        {
+            Formatting.UsdAmount(value), Formatting.Compact(value), Formatting.Decimal2(value),
+            Formatting.Amount(value, "credits"), Formatting.Amount(value, "packs"), Formatting.Percent(value),
+        }).ToList();
+        var differ = new List<string>();
+        for (var column = 0; column < writers.Length; column++)
+        {
+            var hash = 0xcbf29ce484222325UL;
+            foreach (var line in words)
+            {
+                foreach (var item in System.Text.Encoding.UTF8.GetBytes(line[column] + "\u001f"))
+                {
+                    hash ^= item;
+                    hash *= 0x100000001b3UL;
+                }
+            }
+            if (!home.TryGetValue(writers[column], out var wanted) || wanted != hash) differ.Add(writers[column]);
+        }
+        foreach (var (index, want) in samples.Where(sample => sample.Index < words.Count))
+        {
+            for (var column = 0; column < writers.Length; column++)
+            {
+                if (words[index][column] != want[column]) differ.Add($"#{index} {writers[column]}: tray {words[index][column]} | Home {want[column]}");
+            }
+        }
+        Console.WriteLine($"windows number words: {words.Count} numbers against Home's {said}; differ: {(differ.Count == 0 ? "none" : string.Join(", ", differ.Take(6)))}");
+        report.Checks["number_writers_are_home_s"] = said == words.Count && differ.Count == 0;
+        if (said != words.Count || differ.Count > 0)
+            report.Notes["number_writers_are_home_s"] = $"Home's words for {said} numbers, dollars, compact, counted, packs and percent: {string.Join("; ", differ.Take(6))}";
     }
 
     private static void CompactListCheck(CheckReport report)

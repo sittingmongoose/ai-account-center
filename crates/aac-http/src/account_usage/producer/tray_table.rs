@@ -787,6 +787,128 @@ async fn collected() -> Vec<(&'static str, Value)> {
         }
         rows.push((name, from_computer(name, "cursor", vec![window]).await));
     }
+    for (name, key, label, kind, fields) in [
+        (
+            "r2-credits-eighth",
+            "credits_balance",
+            "Extra usage credits",
+            "balance",
+            json!({"unit": "credits", "remaining": 0.125}),
+        ),
+        (
+            "r2-credits-three-eighths",
+            "credits_balance",
+            "Extra usage credits",
+            "balance",
+            json!({"unit": "credits", "remaining": 0.375}),
+        ),
+        (
+            "r2-credits-thousand-five",
+            "credits_balance",
+            "Extra usage credits",
+            "balance",
+            json!({"unit": "credits", "remaining": 1.005}),
+        ),
+        (
+            "r2-credits-thousand-six",
+            "credits_balance",
+            "Extra usage credits",
+            "balance",
+            json!({"unit": "credits", "remaining": 1.006}),
+        ),
+        (
+            "r2-usd-2675",
+            "prepaid_balance",
+            "Prepaid balance",
+            "balance",
+            json!({"unit": "USD", "remaining": 2.675}),
+        ),
+        (
+            "r2-usd-2674",
+            "prepaid_balance",
+            "Prepaid balance",
+            "balance",
+            json!({"unit": "USD", "remaining": 2.674}),
+        ),
+        (
+            "r2-spend-mistral",
+            "api-monthly",
+            "API monthly",
+            "spend",
+            json!({"unit": "USD", "used": 0.094, "limit": 30.0, "usedPercent": 0.31326097333333336}),
+        ),
+        (
+            "r2-vibe-mistral",
+            "vibe-monthly",
+            "Vibe monthly",
+            "rate_limit",
+            json!({"unit": "USD", "used": 162.1069, "limit": 300.0, "usedPercent": 54.03563580666667}),
+        ),
+        (
+            "r2-grant-one-of-three",
+            "reset_credit_available_grant_1",
+            "Available rate-limit reset grant 1",
+            "balance",
+            json!({"unit": "resets", "remaining": 2, "used": 1, "limit": 3}),
+        ),
+        (
+            "r2-grant-two-of-three",
+            "reset_credit_available_grant_1",
+            "Available rate-limit reset grant 1",
+            "balance",
+            json!({"unit": "resets", "remaining": 1, "used": 2, "limit": 3}),
+        ),
+        (
+            "r2-grant-no-left",
+            "reset_credit_used_grant_1",
+            "Used rate-limit reset grant 1",
+            "balance",
+            json!({"unit": "resets", "used": 1, "limit": 3}),
+        ),
+        (
+            "r2-meter-off",
+            "monthly",
+            "Monthly",
+            "rate_limit",
+            json!({"unit": "credits", "used": 45.0, "limit": 90.0, "usedPercent": 50.0, "enabled": false}),
+        ),
+        (
+            "r2-meter-unlimited",
+            "monthly",
+            "Monthly",
+            "rate_limit",
+            json!({"unit": "credits", "used": 45.0, "limit": 90.0, "usedPercent": 50.0, "unlimited": true}),
+        ),
+        (
+            "r2-percent-half",
+            "weekly",
+            "Weekly",
+            "rate_limit",
+            json!({"usedPercent": 12.345}),
+        ),
+        (
+            "r2-percent-neighbour",
+            "weekly",
+            "Weekly",
+            "rate_limit",
+            json!({"usedPercent": 12.346}),
+        ),
+        (
+            "r2-meter-empty-unit",
+            "monthly",
+            "Monthly",
+            "rate_limit",
+            json!({"unit": "", "used": 21.0, "limit": 50.0, "usedPercent": 42.0}),
+        ),
+    ] {
+        let mut window = money_window(kind, fields, "on");
+        window["key"] = json!(key);
+        window["label"] = json!(label);
+        if window["unit"] == json!("USD") && key == "weekly" {
+            window["unit"] = Value::Null;
+        }
+        rows.push((name, claude_with_windows(name, vec![window])));
+    }
     rows
 }
 

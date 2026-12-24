@@ -511,7 +511,7 @@ public static class Formatting
     public static string Amount(double amount, string? unit)
     {
         if (IsUsd(unit)) return UsdAmount(amount);
-        var number = amount.ToString("N2", CultureInfo.CurrentCulture).TrimEnd('0').TrimEnd(CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator.ToCharArray());
+        var number = Decimal2(amount);
         var word = unit ?? "";
         if (amount == 1 && word.Length > 2 && word.EndsWith("s", StringComparison.Ordinal)) word = word[..^1];
         return string.IsNullOrWhiteSpace(word) ? number : number + " " + word;
@@ -806,13 +806,7 @@ public static class Formatting
         return new[] { $"Reset at {when} · new reading pending", $"Reset at {when} · pending", $"Reset {when} · pending", $"Reset at {when}", "New reading pending", "Pending" };
     }
 
-    public static string Percent(double value) => value.ToString(value == Math.Round(value) ? "0" : "0.##", CultureInfo.CurrentCulture) + "%";
-    public static int Decimals(double value)
-    {
-        var rounded = Math.Round(value, 2);
-        return rounded == Math.Round(rounded) ? 0 : Math.Round(rounded, 1) == rounded ? 1 : 2;
-    }
-    public static string PercentWith(double value, int decimals) => value.ToString("F" + decimals, CultureInfo.CurrentCulture) + "%";
+    public static string Percent(double value) => Decimal2(value) + "%";
 
     public static string TrayTooltip(AccountDashboard? dashboard, bool stale = false, bool configured = true, string? signInState = null)
     {
@@ -829,7 +823,7 @@ public static class Formatting
         {
             var left = Math.Max(0, 100 - used);
             var who = (account.Email ?? account.Label).Split('@')[0];
-            text = $"{name} · Codex: {who}, {PercentWith(left, Decimals(left))} weekly left";
+            text = $"{name} · Codex: {who}, {Percent(left)} weekly left";
         }
         if (stale) text += " · last sample";
         return text.Length <= 127 ? text : text[..126] + "…";

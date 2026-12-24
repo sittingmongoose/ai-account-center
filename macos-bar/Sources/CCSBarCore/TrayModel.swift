@@ -105,18 +105,18 @@ extension AccountQuotaWindow {
     guard packs || unit == "resets" else { return nil }
     let used = known(self.used), left = known(remaining), limit = known(self.limit)
     if packs {
-      let whole = left.flatMap { rest in limit.map { "\(TrayFormat.number(rest)) of \(quantity($0)) left" } }
+      let whole = left.flatMap { rest in limit.map { "\(TrayFormat.decimal2(rest)) of \(quantity($0)) left" } }
       let restValue = left.map { "\(quantity($0)) left" }
       guard let value = whole ?? restValue else { return nil }
       let spent = used.flatMap { $0 > 0 ? $0 : nil }
-      let beside = isRolledUpPacks(provider) ? (spent.map { ["\(TrayFormat.number($0)) used"] } ?? []) : []
+      let beside = isRolledUpPacks(provider) ? (spent.map { ["\(TrayFormat.decimal2($0)) used"] } ?? []) : []
       return MoneyWords(value: value, beside: beside)
     }
     var counted: String?
     if let left {
       counted = "\(quantity(left)) left"
     } else if let used, let limit {
-      counted = "\(quantity(used)) of \(quantity(limit))"
+      counted = "\(TrayFormat.decimal2(used)) of \(quantity(limit)) used"
     } else if let used {
       counted = "\(quantity(used)) used"
     } else if let limit {
@@ -125,7 +125,7 @@ extension AccountQuotaWindow {
     guard let counted else { return nil }
     var beside: [String] = []
     if key != "session_reset_allowance", left != nil, let used, let limit {
-      beside.append("\(TrayFormat.number(used)) of \(quantity(limit)) used")
+      beside.append("\(TrayFormat.decimal2(used)) of \(quantity(limit)) used")
     }
     return MoneyWords(value: counted, beside: beside)
   }
@@ -134,7 +134,7 @@ extension AccountQuotaWindow {
     let used = known(self.used), left = known(remaining), limit = known(self.limit)
     let spent = used.flatMap { $0 > 0 ? $0 : nil }
     let verb = kind == "spend" ? "spent" : "used"
-    let percentWords = unlimited == true ? nil : knownUsedPercent.map { "\(TrayFormat.number($0))% used" }
+    let percentWords = unlimited == true ? nil : knownUsedPercent.map { "\(TrayFormat.percent($0)) used" }
     let percentBeside: String? = limit.map { $0 > 0 } == true ? nil : percentWords
     let leftWords = left.map { "\(quantity($0)) left" }
     if let left, let leftWords, kind == "balance" || (used == nil && percentWords == nil) {
@@ -656,7 +656,7 @@ public struct MenuBarReading: Sendable, Equatable {
     guard let window else { return nil }
     guard account.pendingReset(window) == nil, let used = window.meterUsedPercent else { return nil }
     let value = mode == .used ? used : max(0, 100 - used)
-    let text = "\(TrayFormat.number(value))%"
+    let text = TrayFormat.percent(value)
     let who = account.identity
     let span: String?
     if provider == "antigravity" {
@@ -716,10 +716,6 @@ public struct MenuBarReading: Sendable, Equatable {
 public enum TrayFormat {
   nonisolated(unsafe) public static var referenceNow: Date?
   public static var now: Date { referenceNow ?? Date() }
-
-  public static func number(_ value: Double) -> String {
-    value.formatted(.number.precision(.fractionLength(0...2)))
-  }
 
   public static func usd(_ value: Double) -> String {
     let negative = value.sign == .minus
@@ -856,24 +852,18 @@ public enum TrayFormat {
   }
 
   public static func quantity(_ value: Double, unit: String?) -> String {
+    if unit?.caseInsensitiveCompare("USD") == .orderedSame { return usd(value) }
     let word = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
-    return number(value) + (word.map { " \($0)" } ?? "")
+    return decimal2(value) + (word.map { " \($0)" } ?? "")
+  }
+
+  public static func percent(_ value: Double) -> String {
+    decimal2(value) + "%"
   }
 
   public static func usedOf(_ used: Double, of limit: Double, unit: String?) -> String {
     let shown = abs(limit) >= 1_000_000 ? compact(limit) : decimal2(limit)
     return compact(used) + " of " + shown + (unit.map { " \($0)" } ?? "")
-  }
-
-  public static func decimals(_ value: Double) -> Int {
-    let rounded = (value * 100).rounded() / 100
-    if rounded == rounded.rounded() { return 0 }
-    if (rounded * 10) == (rounded * 10).rounded() { return 1 }
-    return 2
-  }
-
-  public static func number(_ value: Double, decimals: Int) -> String {
-    value.formatted(.number.precision(.fractionLength(decimals)))
   }
 
   public static func duration(_ seconds: TimeInterval) -> String {

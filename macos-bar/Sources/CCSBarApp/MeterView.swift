@@ -9,7 +9,6 @@ struct MeterMotion {
 
 struct CountingPercent: View, Animatable {
   var value: Double
-  let decimals: Int
   var size: CGFloat = 15
   var weight: Font.Weight = .semibold
   var animatableData: Double {
@@ -17,7 +16,7 @@ struct CountingPercent: View, Animatable {
     set { value = newValue }
   }
   var body: some View {
-    Text("\(TrayFormat.number(value, decimals: decimals))%")
+    Text(TrayFormat.percent(value))
       .font(.system(size: size, weight: weight))
       .monospacedDigit()
       .lineLimit(1)
@@ -145,7 +144,7 @@ struct MeterView: View {
 
   @ViewBuilder private func value(_ palette: TrayPalette, _ severity: MeterSeverity, size: CGFloat) -> some View {
     if let target {
-      CountingPercent(value: shown ?? target, decimals: TrayFormat.decimals(target), size: size)
+      CountingPercent(value: shown ?? target, size: size)
         .foregroundStyle(palette.valueText(severity))
     } else {
       Text(missingText).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.label3).lineLimit(1)
@@ -191,9 +190,9 @@ struct MeterView: View {
     var parts = [window.label]
     if let cached { parts.append(cached) }
     if let target {
-      var used = "\(TrayFormat.number(target))% used"
+      var used = "\(TrayFormat.percent(target)) used"
       if let amount = amountLine { used += " (\(amount))" }
-      if target > 100 { used += " · +\(TrayFormat.number(target - 100))% over" }
+      if target > 100 { used += " · +\(TrayFormat.percent(target - 100)) over" }
       parts.append(used)
     } else {
       parts.append(window.isOff ? AccountQuotaWindow.offWord : unavailableHelp)

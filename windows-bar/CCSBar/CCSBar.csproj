@@ -34,5 +34,6 @@
     <EmbeddedResource Include="Fixtures/agy-extra-pools.json" LogicalName="CCSBar.Fixtures.agy-extra-pools.json" />
     <EmbeddedResource Include="..\..\tests\fixtures\tray-shared-rows.json" LogicalName="CCSBar.Fixtures.tray-shared-rows.json" />
     <EmbeddedResource Include="..\..\tests\fixtures\tray-compact-numbers.txt" LogicalName="CCSBar.Fixtures.tray-compact-numbers.txt" />
+    <EmbeddedResource Include="..\..\tests\fixtures\tray-number-words.txt" LogicalName="CCSBar.Fixtures.tray-number-words.txt" />
   </ItemGroup>
 </Project>

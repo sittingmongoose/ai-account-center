@@ -1197,7 +1197,7 @@ public partial class MainWindow : Window
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var pack = Icons.Icon("pack", 15, Theme.Brush("Ink3")); pack.Margin = new Thickness(0, 0, 8, 0); content.Children.Add(pack);
         var words = new StackPanel();
-        words.Children.Add(Ui.Text($"{packs.Length} {(packs.Length == 1 ? "pack" : "packs")} · {withCredit.Length} with credit", 12, "Ink", FontWeights.SemiBold));
+        words.Children.Add(Ui.Text($"{Formatting.Amount(packs.Length, "packs")} · {withCredit.Length} with credit", 12, "Ink", FontWeights.SemiBold));
         words.Children.Add(Ui.Text(withCredit.Any(item => !DateTimeOffset.TryParse(item.ExpiresAt, out _)) ? "Expiry unavailable" : next is DateTimeOffset expires ? "next expires " + expires.ToLocalTime().ToString("MMM d", CultureInfo.CurrentCulture) : withCredit.Length == 0 ? "none with credit" : "Expiry unavailable", 11.5, "Ink3"));
         Grid.SetColumn(words, 1); content.Children.Add(words);
         var chevron = Icons.Icon("chevDown", 13, Theme.Brush("Ink3")); chevron.Margin = new Thickness(10, 0, 0, 0); chevron.RenderTransformOrigin = new Point(0.5, 0.5); chevron.RenderTransform = new RotateTransform();
@@ -1492,7 +1492,7 @@ public partial class MainWindow : Window
             return new(value, Formatting.IsResetPackRollup(account, window) ? spent : Array.Empty<string>());
         }
         var counted = left is double remaining ? Formatting.Amount(remaining, window.Unit) + " left"
-            : used is double paid ? limit is double cap ? Formatting.Amount(paid, window.Unit) + " of " + Formatting.Amount(cap, window.Unit) : Formatting.Amount(paid, window.Unit) + " used"
+            : used is double paid ? limit is double cap ? Formatting.Decimal2(paid) + " of " + Formatting.Amount(cap, window.Unit) + " used" : Formatting.Amount(paid, window.Unit) + " used"
             : limit is double only ? "Limit " + Formatting.Amount(only, window.Unit) : null;
         if (counted is null) return null;
         var beside = window.Key != "session_reset_allowance" && left is not null && used is double spentAmount && limit is double whole
