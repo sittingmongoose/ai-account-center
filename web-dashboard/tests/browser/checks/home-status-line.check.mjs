@@ -46,16 +46,19 @@ const MEASURE = (job) => {
 	const nav = chrome?.querySelector('.nav');
 	const right = chrome?.querySelector('.chrome-right');
 	const desk = document.documentElement.dataset.chrome === 'desk';
+	const navRight = () => (desk && nav && visible(nav) ? edge(nav) : null);
+	const rightBox = () =>
+		desk && right && visible(right)
+			? { left: Math.round(right.getBoundingClientRect().left), right: edge(right) }
+			: null;
 	return {
 		theme: document.documentElement.dataset.theme,
 		chrome: document.documentElement.dataset.chrome,
 		brandShown: !!brand && visible(brand),
 		count: lines.length,
-		navRight: desk && nav && visible(nav) ? edge(nav) : null,
-		rightBox: desk && right && visible(right) ? { left: Math.round(right.getBoundingClientRect().left), right: edge(right) } : null,
 		viewport: window.innerWidth,
-		rows: job.texts.map((text) =>
-			lines.map((el) => {
+		rows: job.texts.map((text) => {
+			const measured = lines.map((el) => {
 				el.textContent = text;
 				const range = document.createRange();
 				range.selectNodeContents(el);
@@ -68,8 +71,9 @@ const MEASURE = (job) => {
 					whole: widest <= space + 0.5,
 					inside: edge(el) <= window.innerWidth,
 				};
-			})
-		),
+			});
+			return { lines: measured, navRight: navRight(), rightBox: rightBox() };
+		}),
 	};
 };
 
@@ -93,7 +97,8 @@ export const tests = {
 				}
 				await t.check(`${at}: one status line is shown here`, seen.count === 1, `${seen.count} lines shown`);
 				for (const [index, text] of TEXTS.entries()) {
-					for (const line of seen.rows[index] ?? []) {
+					const row = seen.rows[index] ?? { lines: [], navRight: null, rightBox: null };
+					for (const line of row.lines) {
 						await t.check(
 							`${at} in the ${line.where}: "${text}" is whole`,
 							line.whole,
@@ -105,16 +110,16 @@ export const tests = {
 							`the line ends outside the ${seen.viewport} px viewport`
 						);
 					}
-					if (seen.rightBox) {
+					if (row.rightBox) {
 						await t.check(
 							`${at}: the button row stays inside the viewport with "${text}"`,
-							seen.rightBox.right <= seen.viewport,
-							`ends at ${seen.rightBox.right} of ${seen.viewport} px`
+							row.rightBox.right <= seen.viewport,
+							`ends at ${row.rightBox.right} of ${seen.viewport} px`
 						);
 						await t.check(
 							`${at}: the tabs and the buttons beside "${text}" do not overlap`,
-							seen.navRight <= seen.rightBox.left,
-							`tabs end at ${seen.navRight}, buttons start at ${seen.rightBox.left}`
+							row.navRight <= row.rightBox.left,
+							`tabs end at ${row.navRight}, buttons start at ${row.rightBox.left}`
 						);
 					}
 				}
