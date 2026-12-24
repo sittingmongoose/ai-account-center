@@ -528,6 +528,228 @@ fn a_removed_file_whose_note_cannot_be_read_is_not_named_as_having_none() {
     assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
 }
 
+fn session(home: &Path, folder: &str) -> PathBuf {
+    home.join(".omp/agent/sessions").join(folder).join("session.jsonl")
+}
+
+fn turn(at: i64, input: u64) -> String {
+    json!({"type":"message","timestamp":at,"message":{"role":"assistant","model":"fixture-model",
+        "provider":"fixture-provider","usage":{"input":input,"output":1,"cacheRead":0,"cacheWrite":0}}})
+    .to_string()
+        + "\n"
+}
+
+#[cfg(unix)]
+struct Unreadable(PathBuf);
+
+#[cfg(unix)]
+impl Unreadable {
+    fn new(path: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        Self(path.to_owned())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[cfg(windows)]
+struct Unreadable {
+    _exclusive: fs::File,
+}
+
+#[cfg(windows)]
+impl Unreadable {
+    fn new(path: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _exclusive = fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        Self { _exclusive }
+    }
+}
+
+struct OwnTurn {
+    home: tempfile::TempDir,
+    file: PathBuf,
+    key: String,
+    text: String,
+    central: Central,
+}
+
+impl OwnTurn {
+    fn settled() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        for index in 0..FILES {
+            omp_file(home.path(), index);
+        }
+        let file = session(home.path(), "own");
+        let text = turn(USED - 60_000, 1_000);
+        write_old(&file, &text);
+        let mut central = Central::new("omp", true);
+        assert_eq!(input(&central.scan(home.path()).0), FILES as u64 * 10 + 1_000);
+        central.scan(home.path());
+        held_everything(&OMP, &mut central, home.path());
+        let key = central.key_of(&file);
+        Self {
+            home,
+            file,
+            key,
+            text,
+            central,
+        }
+    }
+
+    fn write(&self, folder: &str, text: &str) -> PathBuf {
+        let path = session(self.home.path(), folder);
+        write_old(&path, text);
+        path
+    }
+
+    fn scan(&mut self, lost: bool) -> Value {
+        let before = (self.central.prints.clone(), self.central.ack.clone());
+        let answer = self.central.scan(self.home.path()).0;
+        if lost {
+            (self.central.prints, self.central.ack) = before;
+        }
+        answer
+    }
+
+    fn passes(&mut self, count: usize) -> Vec<(bool, u64)> {
+        (0..count)
+            .map(|_| {
+                let answer = self.scan(false);
+                (answer["kinds"]["omp"]["partial"] == true, input(&answer))
+            })
+            .collect()
+    }
+}
+
+fn messages_come_back_in_another_file(lost: bool) {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(lost);
+    own.write("back", &own.text);
+    assert_eq!(own.passes(3), [(false, 1_000), (false, 0), (false, 0)]);
+    assert!(!own.central.prints.contains_key(&own.key));
+    own.write("later", &turn(USED - 30_000, 5_000));
+    assert_eq!(own.passes(2), [(false, 5_000), (false, 0)]);
+}
+
+#[test]
+fn messages_back_in_another_file_after_a_delivered_answer_let_new_usage_in() {
+    messages_come_back_in_another_file(false);
+}
+
+#[test]
+fn messages_back_in_another_file_after_a_lost_answer_let_new_usage_in() {
+    messages_come_back_in_another_file(true);
+}
+
+#[test]
+fn messages_back_in_another_file_wait_for_a_whole_walk_after_a_lost_answer() {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(true);
+    own.write("back", &own.text);
+    let blocked = own.write("blocked", &turn(USED - 10_000, 7));
+    let block = Unreadable::new(&blocked);
+    assert_eq!(own.passes(2), [(true, 0), (true, 0)]);
+    assert!(own.central.prints.contains_key(&own.key));
+    drop(block);
+    assert_eq!(own.passes(2), [(false, 1_007), (false, 0)]);
+    assert!(!own.central.prints.contains_key(&own.key));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_with_kept_records_in_an_unreadable_folder_still_holds_the_tool_back() {
+    let mut own = OwnTurn::settled();
+    let folder = own.file.parent().unwrap().to_owned();
+    let aside = own.home.path().join("aside");
+    fs::rename(&folder, &aside).unwrap();
+    own.scan(true);
+    fs::rename(&aside, &folder).unwrap();
+    assert_eq!(own.passes(1), [(false, 0)]);
+    own.write("back", &own.text);
+    let block = Unreadable::new(&folder);
+    assert_eq!(own.passes(2), [(true, 0), (true, 0)]);
+    drop(block);
+    assert_eq!(own.passes(2), [(false, 2_000), (false, 0)]);
+    assert!(own.central.prints.contains_key(&own.key));
+}
+
+fn a_tombstone_is_covered_in_a_partial_pass(lost: bool) -> (OwnTurn, PathBuf) {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(false);
+    assert!(
+        own.central.prints[&own.key]["head"]
+            .as_str()
+            .unwrap()
+            .starts_with("aac-gone-v1:")
+    );
+    let back = own.write("back", &own.text);
+    let blocked = own.write("blocked", &turn(USED - 10_000, 7));
+    let block = Unreadable::new(&blocked);
+    let during = own.scan(lost);
+    assert_eq!(during["kinds"]["omp"]["partial"], true, "{during}");
+    assert_eq!(input(&during), 1_000, "{during}");
+    drop(block);
+    fs::remove_file(&blocked).unwrap();
+    (own, back)
+}
+
+#[test]
+fn a_tombstone_covered_in_a_partial_pass_goes_after_a_delivered_answer() {
+    let (mut own, _) = a_tombstone_is_covered_in_a_partial_pass(false);
+    assert_eq!(own.passes(3), [(false, 0); 3]);
+    assert!(!own.central.prints.contains_key(&own.key));
+    assert!(note_path(own.home.path(), "omp", &own.key).is_none());
+}
+
+#[test]
+fn a_tombstone_covered_in_a_partial_pass_goes_after_a_lost_answer() {
+    let (mut own, _) = a_tombstone_is_covered_in_a_partial_pass(true);
+    assert!(
+        note_path(own.home.path(), "omp", &own.key).is_some(),
+        "the note stays while the answer may still get lost"
+    );
+    assert_eq!(own.passes(3), [(false, 1_000), (false, 0), (false, 0)]);
+    assert!(!own.central.prints.contains_key(&own.key));
+    assert!(note_path(own.home.path(), "omp", &own.key).is_none());
+}
+
+#[test]
+fn a_covered_tombstone_does_not_swallow_its_messages_when_their_new_file_goes_too() {
+    let (mut own, back) = a_tombstone_is_covered_in_a_partial_pass(false);
+    let key = own.central.key_of(&back);
+    fs::remove_file(&back).unwrap();
+    assert_eq!(own.passes(2), [(false, 1_000), (false, 0)]);
+    assert!(own.central.prints.contains_key(&key));
+    assert!(!own.central.prints.contains_key(&own.key));
+}
+
+#[test]
+fn a_tombstone_without_a_note_is_named_apart_from_recorded_files() {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(false);
+    fs::remove_file(note_path(own.home.path(), "omp", &own.key).unwrap()).unwrap();
+    let reading = own.scan(false)["kinds"]["omp"].clone();
+    assert_eq!(reading["partial"], true, "{reading}");
+    assert_eq!(reading["tombstonesWithoutNote"], json!([own.key]), "{reading}");
+    assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
+    own.central.prints.remove(&own.key);
+    let reading = own.scan(false)["kinds"]["omp"].clone();
+    assert!(reading.get("partial").is_none(), "{reading}");
+    assert!(reading.get("tombstonesWithoutNote").is_none(), "{reading}");
+}
+
 #[test]
 fn a_removed_settled_file_without_the_record_index_is_named_gone() {
     for tool in [CODEX, OMP] {

@@ -842,6 +842,7 @@ struct KindAnswer {
     optional_search_limited: bool,
     unconfirmed_files: Option<usize>,
     gone_without_note: Vec<String>,
+    tombstones_without_note: Vec<String>,
     search_limit: Option<(usize, Option<usize>)>,
     unreadable: bool,
     ledger: Option<LedgerWire>,
@@ -1002,6 +1003,9 @@ impl Serialize for KindAnswer {
         }
         if !self.gone_without_note.is_empty() {
             map.serialize_entry("goneWithoutNote", &self.gone_without_note)?;
+        }
+        if !self.tombstones_without_note.is_empty() {
+            map.serialize_entry("tombstonesWithoutNote", &self.tombstones_without_note)?;
         }
         if let Some((read, seen)) = self.search_limit {
             map.serialize_entry("searchLimit", &json!({"read": read, "found": seen}))?;
@@ -1531,6 +1535,7 @@ impl KindAnswer {
             optional_search_limited: false,
             unconfirmed_files: None,
             gone_without_note: Vec::new(),
+            tombstones_without_note: Vec::new(),
             search_limit: None,
             unreadable: false,
             ledger: None,
@@ -3449,6 +3454,9 @@ fn finalize_kind(
         && !collector.truncated
         && !collector.row_cap
         && !collector.expired();
+    if ran && crate::evidence::Evidence::wait_for_absent_holders(collector, kind, enumerated) {
+        partial = true;
+    }
 
     let discovery = if ran {
         let mut discovered = discover::discovery_kind(collector, home, env, kind, instances);
@@ -3683,6 +3691,7 @@ fn finalize_kind(
         optional_search_limited,
         unconfirmed_files,
         gone_without_note: burial.without_note,
+        tombstones_without_note: burial.tombstones_without_note,
         search_limit,
         unreadable,
         ledger: None,
@@ -4818,6 +4827,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         optional_search_limited: false,
         unconfirmed_files: None,
         gone_without_note: Vec::new(),
+        tombstones_without_note: Vec::new(),
         search_limit: None,
         unreadable: false,
         ledger: None,
@@ -4995,6 +5005,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     optional_search_limited: false,
                     unconfirmed_files: None,
                     gone_without_note: Vec::new(),
+                    tombstones_without_note: Vec::new(),
                     search_limit: None,
                     unreadable: false,
                     ledger: None,
@@ -5481,6 +5492,7 @@ mod r75_paging_tests {
             optional_search_limited: false,
             unconfirmed_files: None,
             gone_without_note: Vec::new(),
+            tombstones_without_note: Vec::new(),
             search_limit: None,
             unreadable: false,
             ledger: None,
@@ -6177,6 +6189,7 @@ mod r76_scanner_tests {
             optional_search_limited: false,
             unconfirmed_files: None,
             gone_without_note: Vec::new(),
+            tombstones_without_note: Vec::new(),
             search_limit: None,
             unreadable: false,
             ledger: None,
