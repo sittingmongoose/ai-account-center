@@ -281,20 +281,15 @@ fn mix(hash: u64, value: u64) -> u64 {
 }
 
 fn folder_stamp(path: &Path) -> io::Result<u64> {
-    let meta = fsx::link_metadata(path)?;
-    if meta.file_type().is_symlink() {
-        return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
-    }
+    let stamp = fsx::folder_change_stamp(path)?;
     if without_folder_stamps() {
         return Ok(0);
     }
-    Ok(
-        fsx::folder_change_stamp(path, &meta).map_or(0, |(device, inode, changed)| {
-            let mut hash = mix(0x9e37_79b9_7f4a_7c15u64, device);
-            hash = mix(hash, inode);
-            mix(hash, changed as u64)
-        }),
-    )
+    Ok(stamp.map_or(0, |(device, inode, changed)| {
+        let mut hash = mix(0x9e37_79b9_7f4a_7c15u64, device);
+        hash = mix(hash, inode);
+        mix(hash, changed as u64)
+    }))
 }
 
 fn changed_kind(name: &Name) -> Option<&'static str> {
@@ -888,9 +883,12 @@ impl Book {
             };
             entries = entries.saturating_add(1);
             let name = Name::from_os(&entry.file_name());
-            let full = Name::within(path, &name);
-            let meta = match fsx::link_metadata(&full) {
-                Ok(meta) => meta,
+            if fsx::avoided(&Name::within(path, &name)) {
+                failure = true;
+                continue;
+            }
+            let entry_kind = match entry.file_type() {
+                Ok(kind) => kind,
                 Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
                     continue;
                 }
@@ -899,10 +897,10 @@ impl Book {
                     continue;
                 }
             };
-            if meta.file_type().is_symlink() {
+            if entry_kind.is_symlink() {
                 continue;
             }
-            if meta.is_dir() {
+            if entry_kind.is_dir() {
                 match (rules.child)(&name, depth) {
                     Child::Skip => flags |= UNSEEN_DIRS,
                     Child::Descend => placed.push((name, None)),
@@ -910,7 +908,7 @@ impl Book {
                 }
                 continue;
             }
-            if meta.is_file() {
+            if entry_kind.is_file() {
                 flags |= (rules.file)(&name);
             }
         }

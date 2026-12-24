@@ -23,8 +23,8 @@ pub struct Stamp {
 }
 
 impl Stamp {
-    pub fn of(path: &Path, meta: &fs::Metadata) -> Option<Stamp> {
-        let (dev, ino, change_ns) = crate::fsx::folder_change_stamp(path, meta)?;
+    pub fn of(path: &Path) -> Option<Stamp> {
+        let (dev, ino, change_ns) = crate::fsx::folder_change_stamp(path).ok()??;
         Some(Stamp { dev, ino, change_ns })
     }
 }

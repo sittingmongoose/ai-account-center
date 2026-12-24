@@ -111,6 +111,51 @@ fn changed_directory_rewinds_its_partial_listing() {
 }
 
 #[cfg(unix)]
+fn link_directory(target: &std::path::Path, link: &std::path::Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
+fn link_directory(target: &std::path::Path, link: &std::path::Path) {
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+}
+
+#[cfg(windows)]
+fn junction(target: &std::path::Path, link: &std::path::Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .status()
+        .unwrap();
+    assert!(made.success(), "a junction is there for the case");
+}
+
+#[test]
+fn a_linked_folder_and_a_junction_are_not_followed_beside_a_plain_folder() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    for lab in 0..2 {
+        fs::create_dir_all(home.path().join(format!("lab-{lab:02}/codex"))).unwrap();
+        fs::write(
+            home.path().join(format!("lab-{lab:02}/codex/rollout-{lab}.jsonl")),
+            "{}\n",
+        )
+        .unwrap();
+    }
+    link_directory(&home.path().join("lab-00"), &home.path().join("link-00"));
+    #[cfg(windows)]
+    junction(&home.path().join("lab-00"), &home.path().join("junction-00"));
+    std::thread::sleep(Duration::from_millis(60));
+    let walk = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert_eq!(
+        walk.found["codex"],
+        vec![home.path().join("lab-00/codex"), home.path().join("lab-01/codex")],
+        "a link or a junction supplied a folder beside the plain one"
+    );
+}
+
+#[cfg(unix)]
 #[test]
 fn unix_a_restored_folder_time_still_shows_a_new_log() {
     let home = tempfile::tempdir().unwrap();

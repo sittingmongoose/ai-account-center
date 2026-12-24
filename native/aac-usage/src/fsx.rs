@@ -326,10 +326,7 @@ pub fn walk_files(
         visited_dirs += 1;
         let stamp = match stamp {
             Some(stamp) => Some(stamp),
-            None => match metadata(&directory) {
-                Ok(meta) => crate::seal::Stamp::of(&directory, &meta),
-                Err(_) => None,
-            },
+            None => crate::seal::Stamp::of(&directory),
         };
         if let Some(sealed) = stamp.and_then(|stamp| collector.sealed_folder(kind, &counted_root, &directory, stamp)) {
             found.extend(sealed);
@@ -376,8 +373,7 @@ pub fn walk_files(
                     continue;
                 }
                 if depth < 64 {
-                    let stamp = crate::seal::Stamp::of(&path, &meta);
-                    pending.push((path, depth + 1, stamp));
+                    pending.push((path, depth + 1, crate::seal::Stamp::of(&path)));
                     sealable = false;
                 } else if leaves_unread(&path) {
                     collector.usage_partial.insert(kind.to_string());
@@ -544,17 +540,25 @@ pub(crate) fn opened_identity(_file: &fs::File, _metadata: &fs::Metadata) -> Opt
     }
     #[cfg(windows)]
     {
-        use std::os::windows::io::AsRawHandle;
-        use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
-        let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
-        if unsafe { GetFileInformationByHandle(_file.as_raw_handle(), &mut info) } == 0 {
-            return None;
-        }
-        Some((
+        opened_attributes_identity(_file).map(|(_, identity)| identity)
+    }
+}
+
+#[cfg(windows)]
+fn opened_attributes_identity(file: &fs::File) -> Option<(u32, (u64, u64))> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return None;
+    }
+    Some((
+        info.dwFileAttributes,
+        (
             info.dwVolumeSerialNumber as u64,
             ((info.nFileIndexHigh as u64) << 32) | info.nFileIndexLow as u64,
-        ))
-    }
+        ),
+    ))
 }
 
 pub fn identity_and_change_stamp(_path: &Path, _metadata: &fs::Metadata) -> Option<((u64, u64), i128)> {
@@ -597,37 +601,50 @@ fn folder_changed(changed: Option<i128>) -> Option<i128> {
     settled(changed.filter(|value| *value != 0)?)
 }
 
-pub fn folder_change_stamp(_path: &Path, _metadata: &fs::Metadata) -> Option<(u64, u64, i128)> {
+pub fn folder_change_stamp(_path: &Path) -> io::Result<Option<(u64, u64, i128)>> {
+    if avoided(_path) {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "did not answer"));
+    }
     #[cfg(unix)]
     {
-        let identity = metadata_identity(_path, _metadata)?;
-        let changed = folder_changed(opened_change_time_ns_from_metadata(_metadata))?;
-        Some((identity.0, identity.1, changed))
+        let meta = fs::symlink_metadata(_path)?;
+        if meta.file_type().is_symlink() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
+        }
+        let Some((device, inode)) = metadata_identity(_path, &meta) else {
+            return Ok(None);
+        };
+        Ok(folder_changed(opened_change_time_ns_from_metadata(&meta)).map(|changed| (device, inode, changed)))
     }
     #[cfg(windows)]
     {
-        let file = open_folder(_path).ok()?;
-        let identity = opened_identity(&file, _metadata)?;
-        let changed = folder_changed(opened_change_time_ns(&file, _metadata))?;
-        Some((identity.0, identity.1, changed))
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        let file = open_folder(_path)?;
+        let Some((attributes, identity)) = opened_attributes_identity(&file) else {
+            return Ok(None);
+        };
+        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
+        }
+        Ok(folder_changed(windows_change_ns(&file)).map(|changed| (identity.0, identity.1, changed)))
     }
     #[cfg(not(any(unix, windows)))]
     {
-        None
+        Ok(None)
     }
 }
 
 #[cfg(feature = "test-seams")]
 pub fn raw_folder_change_ns(path: &Path) -> Option<i128> {
-    let meta = fs::symlink_metadata(path).ok()?;
     #[cfg(unix)]
     {
+        let meta = fs::symlink_metadata(path).ok()?;
         opened_change_time_ns_from_metadata(&meta).filter(|value| *value != 0)
     }
     #[cfg(windows)]
     {
         let file = open_folder(path).ok()?;
-        opened_change_time_ns(&file, &meta).filter(|value| *value != 0)
+        windows_change_ns(&file)
     }
     #[cfg(not(any(unix, windows)))]
     {
@@ -642,16 +659,21 @@ pub(crate) fn opened_change_time_ns(_file: &fs::File, _metadata: &fs::Metadata) 
     }
     #[cfg(windows)]
     {
-        let ticks = windows_change_time(_file)?;
-        if ticks <= 0 {
-            return None;
-        }
-        Some(i128::from(ticks) * 100 - 11_644_473_600_000_000_000)
+        windows_change_ns(_file)
     }
     #[cfg(not(any(unix, windows)))]
     {
         None
     }
+}
+
+#[cfg(windows)]
+fn windows_change_ns(file: &fs::File) -> Option<i128> {
+    let ticks = windows_change_time(file)?;
+    if ticks <= 0 {
+        return None;
+    }
+    Some(i128::from(ticks) * 100 - 11_644_473_600_000_000_000)
 }
 
 #[cfg(windows)]
@@ -678,8 +700,8 @@ pub fn open_folder(path: &Path) -> io::Result<std::fs::File> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, OPEN_EXISTING,
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE,
+        FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
     };
     let wide = wide_verbatim(path);
     let handle = unsafe {
@@ -689,7 +711,7 @@ pub fn open_folder(path: &Path) -> io::Result<std::fs::File> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
             std::ptr::null_mut(),
         )
     };
