@@ -119,7 +119,6 @@ struct Fixture {
 }
 
 impl Fixture {
-    /// A private home with one T3 login folder, the stand-in `codex` on its own `~/.local/bin`.
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("vm-home");

@@ -541,7 +541,9 @@ mod tests {
             row["message"]
                 .as_str()
                 .unwrap_or_default()
-                .contains("T3 instance")
+                .contains("Use Sign in again"),
+            "{}",
+            row["message"]
         );
         let sample = json!({"status":"ok","windows":[{"key":"five_hour","label":"5h","usedPercent":24.0,
             "remainingPercent":76.0,"resetAt":"2026-11-27T20:00:00.000Z","windowMinutes":300}],

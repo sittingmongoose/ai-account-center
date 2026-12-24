@@ -45,9 +45,6 @@ pub(super) fn refused(reply: &(Option<Value>, Option<String>)) -> bool {
 }
 
 impl Producer {
-    /// One reading of a codex login. When the reading is refused or the token has already ended, the
-    /// login is renewed once and read again with the revision the renewal gave it. A fresh inventory
-    /// comes back so the pass that asked keeps using it.
     pub(super) async fn codex_login_reply(
         &self,
         scope: &Scope,
@@ -78,8 +75,6 @@ impl Producer {
         }
     }
 
-    /// Renew every pinned login that is due on every Linux computer AAC reads Codex from, one
-    /// computer after another. A computer that cannot be read is skipped until the next round.
     pub(super) async fn codex_renewal_round(&self, now: i64) {
         let Some(pins) = self.codex_pins().await else {
             return;
@@ -351,6 +346,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_round_renews_each_pinned_login_that_is_due() {
         let dir = tempfile::tempdir().expect("root");
@@ -364,6 +360,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn the_round_leaves_a_login_that_is_not_due_alone() {
         let dir = tempfile::tempdir().expect("root");
@@ -374,10 +371,12 @@ mod tests {
         assert_eq!(agent.asked(), ["failover-inventory".to_owned()]);
     }
 
+    #[cfg(unix)]
     fn producer_root(root: &std::path::Path) -> std::path::PathBuf {
         root.join("ccs")
     }
 
+    #[cfg(unix)]
     fn write_switch(ccs: &std::path::Path, identity: &str) {
         use std::os::unix::fs::PermissionsExt;
         let file = ccs.join("logins-step3.json");
