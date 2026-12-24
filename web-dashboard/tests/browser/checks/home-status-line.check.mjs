@@ -8,16 +8,18 @@ const TEXTS = [
 ];
 const THEMES = ['light', 'dark'];
 const WIDTHS = [
-	{ width: 1440, chrome: 'desk', line: true, brand: true },
-	{ width: 1280, chrome: 'desk', line: true, brand: true },
-	{ width: 1260, chrome: 'desk', line: true, brand: false },
-	{ width: 1240, chrome: 'desk', line: true, brand: false },
-	{ width: 1180, chrome: 'desk', line: false, brand: false },
-	{ width: 1024, chrome: 'desk', line: false, brand: false },
-	{ width: 820, chrome: 'desk', line: false, brand: false },
-	{ width: 720, chrome: 'phone', line: true, brand: false },
-	{ width: 390, chrome: 'phone', line: true, brand: false },
-	{ width: 320, chrome: 'phone', line: true, brand: false },
+	{ width: 1440, chrome: 'desk', line: true, brand: true, icons: true },
+	{ width: 1439, chrome: 'desk', line: true, brand: false, icons: true },
+	{ width: 1280, chrome: 'desk', line: true, brand: false, icons: true },
+	{ width: 1260, chrome: 'desk', line: true, brand: false, icons: true },
+	{ width: 1240, chrome: 'desk', line: true, brand: false, icons: true },
+	{ width: 1180, chrome: 'desk', line: false, brand: false, icons: true },
+	{ width: 1040, chrome: 'desk', line: false, brand: false, icons: true },
+	{ width: 1024, chrome: 'desk', line: false, brand: false, icons: false },
+	{ width: 820, chrome: 'desk', line: false, brand: false, icons: false },
+	{ width: 720, chrome: 'phone', line: true, brand: false, icons: null },
+	{ width: 390, chrome: 'phone', line: true, brand: false, icons: null },
+	{ width: 320, chrome: 'phone', line: true, brand: false, icons: null },
 ];
 
 async function openHome(t, width, theme) {
@@ -42,6 +44,7 @@ const MEASURE = (job) => {
 	const edge = (el) => Math.round(el.getBoundingClientRect().right);
 	const lines = [...document.querySelectorAll('.status-line')].filter(visible);
 	const brand = document.querySelector('.chrome .brand-name');
+	const iconSlots = [...document.querySelectorAll('.chrome .nav a .ic')];
 	const chrome = document.querySelector('.chrome');
 	const nav = chrome?.querySelector('.nav');
 	const right = chrome?.querySelector('.chrome-right');
@@ -59,6 +62,8 @@ const MEASURE = (job) => {
 		theme: document.documentElement.dataset.theme,
 		chrome: document.documentElement.dataset.chrome,
 		brandShown: !!brand && visible(brand),
+		iconSlots: iconSlots.length,
+		iconsShown: iconSlots.filter(visible).length,
 		count: lines.length,
 		viewport: window.innerWidth,
 		rows: job.texts.map((text) => {
@@ -95,6 +100,14 @@ export const tests = {
 					seen.brandShown === want.brand,
 					`brand name shown: ${seen.brandShown}`
 				);
+				if (want.icons !== null) {
+					const all = want.icons ? seen.iconSlots : 0;
+					await t.check(
+						`${at}: the ${seen.iconSlots} tab icons are ${want.icons ? 'shown' : 'not shown'}`,
+						seen.iconsShown === all,
+						`${seen.iconsShown} of ${seen.iconSlots} icons shown`
+					);
+				}
 				if (!want.line) {
 					await t.check(`${at}: no status line is shown here`, seen.count === 0, `${seen.count} lines shown`);
 					continue;
