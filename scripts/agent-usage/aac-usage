@@ -698,8 +698,13 @@ def inline_code(text):
     return fence + text + fence
 
 
+CURLY_APOSTROPHES = "\u2018\u2019\u201a\u201b"
+
+
 def powershell_quote(text):
-    return text.replace("'", "''").replace("\u2018", "\u2018\u2018").replace("\u2019", "\u2019\u2019")
+    for literal in "'" + CURLY_APOSTROPHES:
+        text = text.replace(literal, literal * 2)
+    return text
 
 
 def run_cmd(explicit=None):

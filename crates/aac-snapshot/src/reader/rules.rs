@@ -28,10 +28,16 @@ fn inline_code(text: &str) -> String {
     }
 }
 
+const CURLY_APOSTROPHES: [char; 4] = ['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+
+fn ends_a_single_quoted_literal(c: char) -> bool {
+    c == '\'' || CURLY_APOSTROPHES.contains(&c)
+}
+
 fn powershell_quote(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if matches!(c, '\'' | '\u{2018}' | '\u{2019}') {
+        if ends_a_single_quoted_literal(c) {
             out.push(c);
             out.push(c);
         } else {

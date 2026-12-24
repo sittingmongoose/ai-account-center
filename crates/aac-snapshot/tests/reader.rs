@@ -1998,6 +1998,72 @@ fn install_rules_on_windows_doubles_curly_apostrophes_for_powershell() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn every_curly_apostrophe_is_quoted_for_powershell_and_pwsh() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-rules-quote-four-win-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let base = root.path().to_path_buf();
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let shell = |binary: &str, command: &str| {
+        let output = std::process::Command::new(binary)
+            .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            .output()
+            .unwrap_or_else(|error| panic!("{binary} runs: {error}"));
+        assert!(
+            output.status.success(),
+            "{binary} command {command:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    for apostrophe in ['\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'] {
+        let snapshot = base.join(format!("O{apostrophe}Brien $x"));
+        std::fs::create_dir_all(&snapshot).expect("valid offline reader fixture");
+        std::fs::write(snapshot.join("aac-usage"), "print(\"rules-command-ok\")\n")
+            .expect("valid script fixture");
+        std::fs::write(snapshot.join("aac-usage.cmd"), "@echo rules-command-ok\r\n")
+            .expect("valid script fixture");
+        for label in ["native", "portable"] {
+            let home = base.join(format!("{label}-{apostrophe:?}-home"));
+            std::fs::create_dir_all(home.join(".claude")).expect("valid home fixture");
+            let mut command = if label == "native" {
+                std::process::Command::new(exe)
+            } else {
+                let mut command = std::process::Command::new("python");
+                command.arg("-I").arg(&reader);
+                command
+            };
+            let output = command
+                .args(["install-rules", "--dir"])
+                .arg(&snapshot)
+                .env("HOME", &home)
+                .env("USERPROFILE", &home)
+                .env_remove("AAC_USAGE_DIR")
+                .output()
+                .expect("rules writer runs");
+            assert!(output.status.success(), "{label} {apostrophe:?}");
+            let written = std::fs::read_to_string(home.join(".claude/CLAUDE.md"))
+                .expect("rules file written");
+            let installed = code_span_after(&written, "Run it here as ");
+            assert!(
+                installed.contains(&format!("O{apostrophe}{apostrophe}Brien $x")),
+                "{label} {apostrophe:?}: {written}"
+            );
+            for binary in ["powershell", "pwsh"] {
+                assert!(
+                    shell(binary, &installed).contains("rules-command-ok"),
+                    "{label} {apostrophe:?} in {binary}: {installed}"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn rootless_install_block_refuses_linked_folder_above_missing_middle() {
