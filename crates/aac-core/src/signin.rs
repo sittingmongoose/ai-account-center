@@ -148,6 +148,20 @@ pub fn valid_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._~/-".contains(&b))
 }
 
+/// The longest one argument of a sign-in command may be.
+pub const MAX_COMMAND_ARGUMENT_BYTES: usize = 16_384;
+
+/// Whether `value` may be an argument of a sign-in command, for the dashboard that sends it and the
+/// helper that runs it: printable ASCII and line breaks (the relay program and the sign-in scripts
+/// have several lines), not empty and at most [`MAX_COMMAND_ARGUMENT_BYTES`].
+pub fn command_argument(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= MAX_COMMAND_ARGUMENT_BYTES
+        && value
+            .bytes()
+            .all(|b| b == b'\n' || (0x20..=0x7e).contains(&b))
+}
+
 /// The job id grammar (`JOB_ID_PATTERN`).
 pub fn valid_job_id(id: &str) -> bool {
     id.len() == 20

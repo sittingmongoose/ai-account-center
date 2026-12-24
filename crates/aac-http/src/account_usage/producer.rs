@@ -2417,6 +2417,203 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn step3_codex_signs_in_again_then_reads_and_renews_the_new_login() {
+        use base64::Engine;
+        const ACCOUNT: &str = "acct-work-1";
+        const EMAIL: &str = "work@example.test";
+        const DAY_MS: i64 = 86_400_000;
+        const JOB: &str = "job_00000000000000aa";
+        let dir = tempfile::tempdir().expect("fixture root");
+        let top = dir.path().canonicalize().expect("canonical root");
+        let [root, home, xdg] = ["ccs", "home", "xdg"].map(|name| top.join(name));
+        let instance = home.join(".codex-t3/work");
+        let bin = home.join(".local/bin");
+        for folder in [&root, &home, &xdg, &instance, &bin] {
+            fs::create_dir_all(folder).expect("fixture folder");
+            set_mode(folder, 0o700);
+        }
+        let identity = aac_core::sha256_hex(
+            serde_json::to_vec(&json!(["codex", [ACCOUNT, null, null, null, EMAIL]]))
+                .expect("identity"),
+        );
+        let token = |claims: Value| {
+            format!(
+                "e30.{}.c2ln",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string())
+            )
+        };
+        let now = UtcMs::now().expect("clock").get() as i64;
+        let stamp = |at: i64| aac_num::ecma::to_iso_string(at).expect("fixture time");
+        let access = |ends_at: i64| token(json!({"exp": ends_at / 1000}));
+        let login = |ends_at: i64, refreshed: i64| {
+            let claims = json!({"email": EMAIL,
+                "https://api.openai.com/auth": {"chatgpt_account_id": ACCOUNT}});
+            json!({"auth_mode": "chatgpt", "last_refresh": stamp(refreshed), "tokens": {
+                "id_token": token(claims), "access_token": access(ends_at),
+                "refresh_token": "invented", "account_id": ACCOUNT}})
+            .to_string()
+        };
+        let new_access = access(now + DAY_MS);
+        let issued = top.join("issued.json");
+        let mode = top.join("mode");
+        let launches = top.join("launches");
+        private_bytes(
+            &instance.join("auth.json"),
+            login(now + 5 * DAY_MS, now - DAY_MS).as_bytes(),
+        );
+        private_bytes(&issued, login(now + DAY_MS, now).as_bytes());
+        private_bytes(
+            &home.join(".t3/userdata/settings.json"),
+            json!({"providerInstances": {"codex_0": {"driver": "codex", "displayName": EMAIL,
+                "config": {"homePath": instance}}}})
+            .to_string()
+            .as_bytes(),
+        );
+        private_bytes(
+            &root.join("logins-step3.json"),
+            json!({"version": 1, "since": "2026-11-29T22:41:20Z",
+                "codex": {"work": {"identity": identity, "email": EMAIL}}})
+            .to_string()
+            .as_bytes(),
+        );
+        let stand_in = format!(
+            r#"#!/usr/bin/python3
+import base64, json, os, shutil, sys
+auth = os.path.join(os.environ['CODEX_HOME'], 'auth.json')
+if 'login' in sys.argv:
+    shutil.copyfile({issued:?}, auth)
+    sys.exit(0)
+mode = open({mode:?}).read()
+with open({launches:?}, 'a') as log:
+    log.write(mode + '\n')
+if mode == 'renew':
+    with open(auth) as handle:
+        current = json.load(handle)
+    claims = base64.urlsafe_b64encode(json.dumps({{'exp': {later}}}).encode()).decode().rstrip('=')
+    current['tokens']['access_token'] = 'e30.' + claims + '.c2ln'
+    current['last_refresh'] = {refreshed:?}
+    with open(auth, 'w') as handle:
+        json.dump(current, handle)
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    answer = {{}}
+    if request['method'] == 'getAuthStatus':
+        answer = {{'authMethod': 'chatgpt', 'authToken': None if mode == 'refuse' else 'x'}}
+    print(json.dumps({{'id': request['id'], 'result': answer}}), flush=True)
+"#,
+            later = (now + 10 * DAY_MS) / 1000,
+            refreshed = stamp(now + 1000),
+        );
+        aac_test_support::write_executable(bin.join("codex"), stand_in, 0o755)
+            .expect("stand-in codex");
+        fs::write(&mode, "refuse").expect("mode");
+
+        let program = aac_test_support::built_program("aac-agent", "aac-agent");
+        let (agent_home, agent_runtime) = (home.clone(), xdg.clone());
+        let agent = Arc::new(move |verb: &str, args: &Value| -> Value {
+            use std::io::Write;
+            let request = json!({"protocol": 1, "verb": verb, "id": "test",
+                "deadlineMs": 30_000, "args": args});
+            let mut child = std::process::Command::new(&program)
+                .env_clear()
+                .env("HOME", &agent_home)
+                .env("XDG_RUNTIME_DIR", &agent_runtime)
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("agent");
+            writeln!(child.stdin.take().expect("stdin"), "{request}").expect("request");
+            let output = child.wait_with_output().expect("agent ends");
+            let text = String::from_utf8(output.stdout).expect("text");
+            let last: Value =
+                serde_json::from_str(text.lines().last().expect("an event")).expect("event");
+            assert_eq!(last["type"], "result", "{last}");
+            last["value"].clone()
+        });
+
+        let mut producer = codex_fallback_producer(&root);
+        producer.dashboard_computer_fixture = Some(None);
+        let asked = agent.clone();
+        let readable = new_access.clone();
+        producer.ask_fixture = Some(Arc::new(move |_, host, verb, args| {
+            match (host.expect("off-host computer"), verb) {
+                ("ubuntu", "failover-inventory" | "codex-renew") => Ok(asked(verb, args)),
+                ("ubuntu", "failover-collect") if args["candidate"]["_token"] == *readable => {
+                    outage_collect(args, None, 30.0, &stamp(now))
+                }
+                ("ubuntu", "failover-collect") => {
+                    outage_collect(args, Some("needs_sign_in"), 0.0, "")
+                }
+                (_, "failover-inventory") => outage_inventory(vec![]),
+                _ => Err("transport fixture unavailable"),
+            }
+        }));
+        let pins = std::collections::BTreeMap::from([(
+            "work".to_owned(),
+            aac_files::login_rollback::CodexPin {
+                identity: identity.clone(),
+                email: EMAIL.into(),
+            },
+        )]);
+        let read_row = async || {
+            producer
+                .instance_codex_rows(
+                    vec![SavedCodex {
+                        name: "work".into(),
+                        last_used: String::new(),
+                        label: None,
+                    }],
+                    codex_instances::Mode::Instance(pins.clone()),
+                    now,
+                )
+                .await
+                .remove(0)
+        };
+        let started = || fs::read_to_string(&launches).unwrap_or_default();
+
+        for pass in ["refused", "remembered"] {
+            let row = read_row().await;
+            assert_eq!(row["status"], "needs_sign_in", "{pass}: {row}");
+            assert_eq!(started(), "refuse\n", "{pass}");
+        }
+
+        let sign_in = |action: &str| {
+            agent(
+                "codex-signin",
+                &json!({"action": action, "jobId": JOB, "identity": identity, "email": EMAIL}),
+            )
+        };
+        let prepared = sign_in("prepare");
+        let argv: Vec<String> =
+            serde_json::from_value(prepared["argv"].clone()).expect("a command");
+        let signed_in = std::process::Command::new(&argv[0])
+            .args(&argv[1..])
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .status()
+            .expect("sign-in command");
+        assert!(signed_in.success());
+        let installed = sign_in("install");
+        assert_eq!(installed["status"], "ok", "{installed}");
+
+        let row = read_row().await;
+        assert_eq!(row["status"], "ok", "{row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 30.0, "{row}");
+        assert_eq!(started(), "refuse\n", "a good reading asks for no renewal");
+
+        fs::write(&mode, "renew").expect("mode");
+        producer.codex_renewal_round(now).await;
+        assert_eq!(started(), "refuse\nrenew\n", "{}", started());
+        let kept = fs::read_to_string(instance.join("auth.json")).expect("login");
+        assert!(!kept.contains(&new_access), "the new login was renewed");
+    }
+
     pub(super) fn collection_owners() -> Owners {
         let rows = aac_files::registry::rows().unwrap();
         let files = rows

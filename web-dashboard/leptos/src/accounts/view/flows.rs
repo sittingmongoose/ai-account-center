@@ -336,9 +336,14 @@ pub fn flow_view(
                 } else {
                     format!("Signing in {who}")
                 };
+                let computer = text(f, "computer");
                 v.waiting = format!(
                     "Starting the {label} sign-in on {}",
-                    if provider == "muse" || job.is_some_and(|job| text(job, "platform") == "mac") {
+                    if !computer.is_empty() {
+                        computer
+                    } else if provider == "muse"
+                        || job.is_some_and(|job| text(job, "platform") == "mac")
+                    {
                         "the Mac"
                     } else {
                         "Ubuntu"
@@ -1411,6 +1416,26 @@ mod tests {
             now: 1_763_121_600_000.0,
             zone: "America/New_York".into(),
             ..Ctx::default()
+        }
+    }
+
+    #[test]
+    fn the_waiting_line_names_the_rows_computer_else_the_dashboards() {
+        for (computer, expected) in [
+            ("Nas1", "Starting the Codex sign-in on Nas1"),
+            ("", "Starting the Codex sign-in on Ubuntu"),
+        ] {
+            let starting = json!({ "type": "job-again", "step": "starting", "serial": 4,
+                "computer": computer, "email": "work@example.test" });
+            let flow = flow_view(
+                "codex",
+                Some(&starting),
+                &ctx(),
+                &clock(1_763_121_600_000.0),
+                "",
+                &Value::Null,
+            );
+            assert_eq!(flow.waiting, expected);
         }
     }
 

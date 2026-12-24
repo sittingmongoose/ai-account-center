@@ -427,6 +427,54 @@ fn a_computer_where_the_instance_cannot_be_told_starts_nothing() {
 }
 
 #[test]
+fn a_damaged_login_elsewhere_does_not_stop_a_sign_in() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    computer.sign_in_instance("other", "{\"tokens\":");
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+    assert_eq!(computer.read_instance("work").unwrap(), issued);
+    assert_eq!(computer.read_instance("other").unwrap(), "{\"tokens\":");
+}
+
+#[test]
+fn a_damaged_login_of_the_instance_named_for_the_account_is_replaced() {
+    let computer = Computer::new();
+    computer.sign_in_instance("first", "{\"tokens\":");
+    computer.sign_in_instance("second", "not a login");
+    computer.name_instances(&[
+        ("first", "work@example.test"),
+        ("second", "team@example.test"),
+    ]);
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+    assert_eq!(computer.read_instance("first").unwrap(), issued);
+    assert_eq!(computer.read_instance("second").unwrap(), "not a login");
+}
+
+#[test]
+fn a_damaged_login_that_cannot_be_told_to_be_the_accounts_is_left_alone() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", "{\"tokens\":");
+    computer.name_instances(&[("work", "Work laptop")]);
+
+    assert_eq!(
+        computer.step("prepare", "work", JOB),
+        json!({"status":"refused","code":"instance_missing"})
+    );
+    assert_eq!(computer.read_instance("work").unwrap(), "{\"tokens\":");
+    assert_eq!(computer.staged_homes(), 0);
+}
+
+#[test]
 fn a_computer_without_codex_says_so() {
     let computer = Computer::new();
     computer.sign_in_instance("work", &login("work", "old"));

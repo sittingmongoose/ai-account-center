@@ -555,12 +555,12 @@ impl Jobs {
             )
             .await;
         }
-        flow.cleanup(&native.agents, id).await;
         let succeeded = job.state == "succeeded";
         self.publish(native, job);
         if succeeded {
             native.changed();
         }
+        flow.cleanup(&native.agents, id).await;
     }
 
     async fn dispatch(
@@ -748,6 +748,10 @@ case $request in
   echo "$action" >> "$here/codex-calls"
   answer="$here/codex-$action"
   [ -f "$answer" ] || exit 1
+  if [ "$action" = discard ] && [ -p "$here/hold-discard" ]; then
+    read -r released < "$here/hold-discard"
+    echo released >> "$here/codex-calls"
+  fi
   if grep -q '^unsupported' "$answer"; then
     printf '{"type":"failure","protocol":1,"id":"%s","failure":{"cause":"refused","reason":null,"detail":"unsupported agent verb","retry":{"kind":"never"},"at":null}}\n' "$call"
     exit 1
@@ -982,10 +986,50 @@ exit 1
                 door.events.recv().await.unwrap(),
                 DashboardEvent::AccountsChanged {}
             ));
+            drop(door.jobs.turn("codex").await);
             assert_eq!(
                 std::fs::read_to_string(package.join("codex-calls")).unwrap(),
                 "prepare\ninstall\ndiscard\n"
             );
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_cancel_is_answered_while_the_staged_login_is_still_being_discarded() {
+            for (held, expected_calls) in [
+                (true, "prepare\ndiscard\nreleased\n"),
+                (false, "prepare\ndiscard\n"),
+            ] {
+                let mut door = FrontDoor::open();
+                let package = door.package.path().to_owned();
+                std::fs::write(package.join("confirmed"), "").unwrap();
+                std::fs::write(package.join("codex-prepare"), PREPARED).unwrap();
+                std::fs::write(package.join("codex-discard"), r#"{"status":"ok"}"#).unwrap();
+                let hold = package.join("hold-discard");
+                if held {
+                    let made = std::process::Command::new("/usr/bin/mkfifo")
+                        .arg(&hold)
+                        .status()
+                        .unwrap();
+                    assert!(made.success());
+                }
+                let id = door.start_flow(door.codex_instance_flow()).await;
+                assert_eq!(door.next(&id).await, ("waiting".into(), None));
+
+                let answer = door.cancel(&id).await;
+
+                assert_eq!(state(&answer), CANCELLED, "held {held}");
+                if held {
+                    tokio::task::spawn_blocking(move || std::fs::write(hold, "go\n"))
+                        .await
+                        .unwrap()
+                        .unwrap();
+                }
+                drop(door.jobs.turn("codex").await);
+                assert_eq!(
+                    std::fs::read_to_string(package.join("codex-calls")).unwrap(),
+                    expected_calls
+                );
+            }
         }
 
         #[tokio::test(flavor = "multi_thread")]

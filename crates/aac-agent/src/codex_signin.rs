@@ -1,6 +1,6 @@
 use crate::{
     codex_reset::installed_codex,
-    failover::{SignInHome, codex_login_file, codex_sign_in_home},
+    failover::{SignInHome, codex_login_damaged, codex_login_file, codex_sign_in_home},
 };
 use aac_core::{
     Cause, Failure, UtcMs,
@@ -149,6 +149,7 @@ impl SignIn {
         };
         let replaced = profile_writes::replace_codex_login(&target, |current| match current {
             None => Some(staged),
+            Some(current) if codex_login_damaged(current) => Some(staged),
             Some(current) => codex_login_file(current)
                 .filter(|current| current.identity == self.identity)
                 .and_then(|_| with_saved_accounts(staged, current)),
@@ -171,4 +172,37 @@ fn with_saved_accounts(staged: Vec<u8>, current: &[u8]) -> Option<Vec<u8>> {
         .as_object_mut()?
         .insert("other_sessions".into(), others.clone());
     serde_json::to_vec_pretty(&login).ok()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::SIGN_IN_SCRIPT;
+    use crate::signin_session::process::relay_argv;
+    use aac_core::signin::{MAX_COMMAND_ARGUMENT_BYTES, command_argument};
+
+    #[test]
+    fn the_longest_relayed_sign_in_line_is_one_allowed_argument() {
+        let longest_path = format!("/{}", "a".repeat(4095));
+        let argv = [
+            "/bin/sh",
+            "-c",
+            SIGN_IN_SCRIPT,
+            "sh",
+            &longest_path,
+            &longest_path,
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let line = relay_argv(true, argv)
+            .iter()
+            .map(|word| format!("'{}'", word.replace('\'', "'\\''")))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(command_argument(&line), "{}", line.len());
+        assert!(
+            line.len() + 2048 < MAX_COMMAND_ARGUMENT_BYTES,
+            "{} of {MAX_COMMAND_ARGUMENT_BYTES}",
+            line.len()
+        );
+    }
 }

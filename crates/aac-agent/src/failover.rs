@@ -671,6 +671,12 @@ pub(crate) struct CodexLoginFile {
     pub renewable: bool,
 }
 
+pub(crate) fn codex_login_damaged(bytes: &[u8]) -> bool {
+    proof::scope_opt(|| proof::lenient_json(bytes, CORE_CAP, true))
+        .flatten()
+        .is_none_or(|value| !value.is_object())
+}
+
 pub(crate) fn codex_login_file(bytes: &[u8]) -> Option<CodexLoginFile> {
     let raw = proof::scope_opt(|| proof::lenient_json(bytes, CORE_CAP, true))??;
     let login = codex_principal(&raw)?;
@@ -724,15 +730,22 @@ fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<PathBuf>
             .last()
             .cloned()
             .unwrap_or_else(|| home.join(".codex"));
-        if !metadata(&folder).is_some_and(|m| m.is_dir())
-            || metadata(&folder.join("auth.json")).is_some()
+        if !metadata(&folder).is_some_and(|m| m.is_dir()) {
+            continue;
+        }
+        let file = folder.join("auth.json");
+        let damaged = metadata(&file).is_some();
+        if damaged
+            && !proof::scope_opt(|| present(&file, CORE_CAP, false))
+                .flatten()
+                .is_some_and(|bytes| codex_login_damaged(&bytes))
         {
             continue;
         }
         match names_account(&instance.name, address) {
             Some(true) => named.insert(folder),
-            None => unnamed.insert(folder),
-            Some(false) => false,
+            None if !damaged => unnamed.insert(folder),
+            _ => false,
         };
     }
     let candidates = if named.is_empty() { unnamed } else { named };
@@ -759,7 +772,10 @@ fn core_candidates_captured(
         let (storage, binding, revision, address, plan, private, captured) = if provider == "codex"
         {
             let storage = root.join("auth.json");
-            let raw = foreign(&storage, CORE_CAP).unwrap_or(Value::Null);
+            let raw = present(&storage, CORE_CAP, false)
+                .filter(|bytes| !codex_login_damaged(bytes))
+                .and_then(|bytes| proof::lenient_json(&bytes, CORE_CAP, true))
+                .unwrap_or(Value::Null);
             let Some(login) = codex_principal(&raw) else {
                 continue;
             };
