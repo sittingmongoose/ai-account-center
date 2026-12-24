@@ -1417,6 +1417,27 @@ fn a_deleted_grok_fork_parent_counts_each_copied_turn_once() {
 }
 
 #[test]
+fn a_deleted_grok_fork_parent_beside_an_unreadable_session_keeps_its_own_turns() {
+    let lab = Lab::of("grok");
+    let parent = lab.grok_session("g-parent", None, &[("t-1", 30, 0), ("t-2", 12, 1)]);
+    lab.grok_session("g-fork", Some("g-parent"), &[("t-1", 30, 0), ("t-3", 7, 2)]);
+    let peer = lab.grok_session("g-peer", None, &[("t-9", 5, 0)]);
+    lab.scan(true);
+    assert_eq!(lab.total(), 54);
+    std::fs::remove_dir_all(&parent).expect("delete the parent");
+    lab.write(&peer.join("usage.json"), "{");
+    let during = lab.scan(true);
+    assert!(lab.partial(&during), "{during}");
+    assert_eq!(lab.graves(&during), 1, "{during}");
+    assert_eq!(lab.total(), 54, "{during}");
+    lab.grok_session("g-peer", None, &[("t-9", 5, 0)]);
+    for _ in 0..3 {
+        lab.scan(true);
+        assert_eq!(lab.total(), 54);
+    }
+}
+
+#[test]
 fn a_deleted_grok_fork_keeps_its_own_turns_in_its_parents_group() {
     let lab = Lab::of("grok");
     lab.grok_session("g-parent", None, &[("t-1", 30, 0)]);
