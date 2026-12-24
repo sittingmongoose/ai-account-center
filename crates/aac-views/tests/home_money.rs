@@ -1,3 +1,4 @@
+//! Home's money words for every known number, read through `aac_views::home::build`.
 use aac_status::read_context::Envelope;
 use aac_views::home::build;
 use serde_json::{Value, json};

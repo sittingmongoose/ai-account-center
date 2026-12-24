@@ -10,7 +10,6 @@
         "$12.34 of $20.00 left": "$12.34 of $20 left",
         "$3.25 of $20.00 used": "$3.25 of $20 used",
         "$12.34": "$12.34 left",
-        "Limit $20.00": "Limit $20",
         "40% used of $20.00": "40% used of $20",
         "Off": "Disabled",
         "Unavailable": "Not reported"
@@ -25,7 +24,6 @@
         "$3.25 of $20.00 used": "3.25 of 20 USD",
         "$12.34": "12.34 USD left",
         "$7.66 left": "7.66 USD left",
-        "Limit $20.00": "Limit 20 USD",
         "40% used of $20.00": "40% used of 20 USD",
         "Off": "Disabled"
       }
@@ -4669,17 +4667,12 @@
       ],
       "columns": [
         [
-          "gemini-5h",
-          "Gemini 5hr"
-        ],
-        [
           "gemini-weekly",
           "Gemini wk"
         ]
       ],
       "cells": {
         "one-off-and-unlimited": [
-          "Disabled",
           "32%"
         ]
       }
@@ -5099,13 +5092,17 @@
     },
     {
       "name": "muse-off-and-unlimited",
-      "meters": [
+      "meters": [],
+      "amounts": [
         {
           "key": "window",
-          "text": "Disabled"
-        }
-      ],
-      "amounts": [
+          "text": "Disabled",
+          "unlimitedBeside": false,
+          "resetBeside": true,
+          "offBeside": false,
+          "detail": null,
+          "estimateBeside": false
+        },
         {
           "key": "weekly",
           "text": "Unlimited",
@@ -5430,7 +5427,7 @@
       "amounts": [
         {
           "key": "onDemand",
-          "text": "Off of $20.00",
+          "text": "Off",
           "unlimitedBeside": false,
           "resetBeside": false,
           "offBeside": false,
@@ -5764,7 +5761,7 @@
       "amounts": [
         {
           "key": "extra_usage",
-          "text": "40",
+          "text": "40% used",
           "unlimitedBeside": false,
           "resetBeside": false,
           "offBeside": false,
@@ -5784,7 +5781,7 @@
       "amounts": [
         {
           "key": "extra_usage",
-          "text": "40 of $20.00",
+          "text": "40% used of $20.00",
           "unlimitedBeside": false,
           "resetBeside": false,
           "offBeside": false,
