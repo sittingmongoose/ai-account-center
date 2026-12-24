@@ -473,6 +473,7 @@ fn quarantine_with_probe(
         at: at.to_owned(),
         restore: restore_command.to_owned(),
         moved: moves.iter().map(|(m, _)| m.clone()).collect(),
+        set_aside: Vec::new(),
     };
     manifest_store.write(&encode(&manifest)?)?;
     let undo = |done: &[(Moved, PathBuf)], manifest: &Manifest| {
@@ -2084,7 +2085,7 @@ mod tests {
 
     #[test]
     fn an_older_version_refuses_a_record_that_holds_a_set_aside_entry() {
-        #[derive(serde::Deserialize)]
+        #[derive(serde::Deserialize, serde::Serialize)]
         #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct OlderRecord {
             version: u32,

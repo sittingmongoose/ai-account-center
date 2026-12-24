@@ -1520,7 +1520,17 @@ mod tests {
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
-            Err(Step3PinError::NameInUse)
+            Ok(()),
+            "a folder that holds no saved login does not keep the name"
+        );
+        assert!(
+            std::fs::symlink_metadata(other.join("config.toml"))
+                .is_ok_and(|meta| meta.file_type().is_symlink()),
+            "the pin leaves the link it did not write alone"
+        );
+        assert_eq!(
+            std::fs::read(&other_target).unwrap(),
+            b"model = \"other\"\n"
         );
     }
 
@@ -1550,6 +1560,13 @@ mod tests {
         std::os::unix::fs::symlink(&product, shared.join("config.toml")).unwrap();
         #[cfg(windows)]
         std::os::windows::fs::symlink_file(&product, shared.join("config.toml")).unwrap();
+        let instances = ccs.join("codex-instances");
+        std::fs::create_dir_all(&instances).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&instances, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
         let linked = ccs.join("codex-instances/linked");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&shared, &linked).unwrap();
@@ -1584,6 +1601,17 @@ mod tests {
             ),
             Err(Step3PinError::NameInUse)
         );
+    }
+
+    fn account_home(root: &Path) -> PathBuf {
+        let home = root.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        home
     }
 
     fn signed_in_login(email: &str) -> Vec<u8> {
@@ -1662,7 +1690,7 @@ mod tests {
             "a link in the name's place keeps the name"
         );
 
-        let home = root.join("home");
+        let home = account_home(&root);
         let previous = std::env::var_os("HOME");
         unsafe { std::env::set_var("HOME", &home) };
         let added = install(&ccs, job, "held", true, "2026-12-14T19:00:00Z", || false);
@@ -1709,11 +1737,8 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
-        std::fs::write(
-            staging.join("auth.json"),
-            signed_in_login("held@example.test"),
-        )
-        .unwrap();
+        let login = signed_in_login("held@example.test");
+        std::fs::write(staging.join("auth.json"), &login).unwrap();
         let manifest = ccs.join("disabled-rollback/manifest.json");
         std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
         #[cfg(unix)]
@@ -1745,13 +1770,29 @@ mod tests {
             std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
 
-        let home = root.join("home");
+        let home = account_home(&root);
         let previous = std::env::var_os("HOME");
         unsafe { std::env::set_var("HOME", &home) };
         let refused = install(&ccs, job, "held", true, "2026-12-14T19:00:00Z", || false);
         let recorded = codex_registry::read(&ccs.join("codex-profiles.yaml")).unwrap();
         std::fs::remove_file(&manifest).unwrap();
-        let added = install(&ccs, job, "held", true, "2026-12-14T19:00:00Z", || false);
+        let retry = "job_0123456789abcdf0";
+        let second = ccs
+            .join("codex-instances")
+            .join(format!(".staging-{retry}"));
+        std::fs::create_dir_all(&second).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&second, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(second.join("auth.json"), &login).unwrap();
+        assert_eq!(
+            login_rollback::has_quarantined_codex(&ccs, "held"),
+            Ok(false),
+            "the record no longer holds the name"
+        );
+        let added = install(&ccs, retry, "held", true, "2026-12-14T19:00:00Z", || false);
         unsafe {
             match previous {
                 Some(value) => std::env::set_var("HOME", value),
@@ -1774,7 +1815,12 @@ mod tests {
             Ok("held@example.test".to_owned()),
             "the same add goes through once the record no longer holds the name"
         );
-        assert!(ccs.join("codex-instances/held/auth.json").is_file());
+        assert_eq!(
+            std::fs::read(ccs.join("codex-instances/held/auth.json")).unwrap(),
+            login,
+            "the retry put the signed-in login in the name's folder"
+        );
+        assert!(!second.exists(), "the retry moved its own folder in");
     }
 
     #[test]
