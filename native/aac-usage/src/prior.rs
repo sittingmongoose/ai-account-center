@@ -1,3 +1,4 @@
+use crate::util::CodexMessagePrefix;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, Visitor};
 use serde::ser::SerializeMap;
@@ -61,6 +62,29 @@ pub(crate) struct KeptPlace {
     pub(crate) place: CompactHash,
     pub(crate) size: u64,
     pub(crate) tail: CompactHash,
+}
+
+#[derive(Clone, Debug)]
+enum UnfinishedProof {
+    CodexPrefix(CodexMessagePrefix),
+    KeptPlace(KeptPlace),
+}
+
+impl UnfinishedProof {
+    fn from_wire(wire: &str) -> Option<Box<Self>> {
+        serde_json::from_str(wire)
+            .map(Self::CodexPrefix)
+            .or_else(|_| serde_json::from_str(wire).map(Self::KeptPlace))
+            .ok()
+            .map(Box::new)
+    }
+
+    fn to_wire(&self) -> Value {
+        match self {
+            Self::CodexPrefix(prefix) => json!(prefix),
+            Self::KeptPlace(kept) => json!(kept),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -1003,8 +1027,7 @@ pub struct PriorRare {
     pub wal_mtime_ms: Option<i64>,
     pub msg_through: Option<u64>,
     pub msg_head: Option<CompactHash>,
-    codex_message_prefix: Option<crate::util::CodexMessagePrefix>,
-    kept_place: Option<KeptPlace>,
+    unfinished_proof: Option<Box<UnfinishedProof>>,
     pub read_through: Option<u64>,
     pub read_from: Option<u64>,
     pub read_state: Option<Box<RawValue>>,
@@ -1348,11 +1371,17 @@ impl PriorPrint {
     }
 
     pub(crate) fn kept_place(&self) -> Option<&KeptPlace> {
-        self.rare.as_deref()?.kept_place.as_ref()
+        match self.rare.as_deref()?.unfinished_proof.as_deref()? {
+            UnfinishedProof::KeptPlace(kept) => Some(kept),
+            UnfinishedProof::CodexPrefix(_) => None,
+        }
     }
 
-    pub(crate) fn codex_message_prefix(&self) -> Option<&crate::util::CodexMessagePrefix> {
-        self.rare.as_deref()?.codex_message_prefix.as_ref()
+    pub(crate) fn codex_message_prefix(&self) -> Option<&CodexMessagePrefix> {
+        match self.rare.as_deref()?.unfinished_proof.as_deref()? {
+            UnfinishedProof::CodexPrefix(prefix) => Some(prefix),
+            UnfinishedProof::KeptPlace(_) => None,
+        }
     }
 
     pub fn extra(&self, name: &str) -> Option<&RawValue> {
@@ -1591,10 +1620,8 @@ impl PriorPrint {
             }
             if let Some(head) = &rare.msg_head {
                 map.insert("msgHead".into(), Value::from(head.to_hex_string()));
-            } else if let Some(prefix) = &rare.codex_message_prefix {
-                map.insert("msgHead".into(), json!(prefix));
-            } else if let Some(kept) = &rare.kept_place {
-                map.insert("msgHead".into(), json!(kept));
+            } else if let Some(proof) = &rare.unfinished_proof {
+                map.insert("msgHead".into(), proof.to_wire());
             }
             if let Some(count) = rare.unreadable_records {
                 map.insert("unreadableRecords".into(), Value::from(count));
@@ -1909,10 +1936,8 @@ impl PriorPrint {
             "msgHead" => {
                 if let Some(s) = v.as_str() {
                     self.rare_mut().msg_head = Some(CompactHash::from_text(s));
-                } else if let Ok(prefix) = serde_json::from_value(v.clone()) {
-                    self.rare_mut().codex_message_prefix = Some(prefix);
-                } else if let Ok(kept) = serde_json::from_value(v.clone()) {
-                    self.rare_mut().kept_place = Some(kept);
+                } else if let Some(proof) = UnfinishedProof::from_wire(&v.to_string()) {
+                    self.rare_mut().unfinished_proof = Some(proof);
                 }
             }
             "readThrough" => {
@@ -2400,10 +2425,8 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                             let head = map.next_value::<Box<RawValue>>()?;
                             if let Ok(text) = serde_json::from_str::<String>(head.get()) {
                                 print.rare_mut().msg_head = Some(CompactHash::from_text(&text));
-                            } else if let Ok(prefix) = serde_json::from_str(head.get()) {
-                                print.rare_mut().codex_message_prefix = Some(prefix);
-                            } else if let Ok(kept) = serde_json::from_str(head.get()) {
-                                print.rare_mut().kept_place = Some(kept);
+                            } else if let Some(proof) = UnfinishedProof::from_wire(head.get()) {
+                                print.rare_mut().unfinished_proof = Some(proof);
                             }
                         }
                         "readThrough" => {
