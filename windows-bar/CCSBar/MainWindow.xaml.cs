@@ -1422,9 +1422,6 @@ public partial class MainWindow : Window
                 var subParts = new List<string>();
                 if (Formatting.IsUnlimitedMoney(window)) subParts.Add("Unlimited");
                 if (window.Enabled == false && !Formatting.IsApiCredits(window)) subParts.Add("Disabled");
-                if (Formatting.IsMoney(window) && window.Remaining is double moneyLeft && double.IsFinite(moneyLeft) && moneyLeft >= 0
-                    && (window.Used is not null || window.DisplayPercent is not null))
-                    subParts.Add(Formatting.Amount(moneyLeft, window.Unit) + " left");
                 var allowance = window.Key == "session_reset_allowance";
                 var refill = Formatting.ClearsText(window);
                 if (rollup) { var packs = Formatting.ResetPackRollupDetail(window); if (packs.Length > 0) subParts.Add(packs); }

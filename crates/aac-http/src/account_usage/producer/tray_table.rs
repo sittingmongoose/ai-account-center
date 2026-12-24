@@ -735,11 +735,14 @@ fn money_glances(window: &Value) -> bool {
             .as_f64()
             .is_some_and(|value| value.is_finite())
     };
-    number("remaining")
-        || number("used")
-        || number("limit")
-        || number("usedPercent")
-        || number("remainingPercent")
+    match window["kind"].as_str() {
+        Some("balance") => number("remaining") || number("used"),
+        Some("spend") => number("used"),
+        Some("extra_usage") => {
+            number("used") || number("usedPercent") || number("remainingPercent")
+        }
+        _ => false,
+    }
 }
 
 fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value> {
@@ -782,11 +785,7 @@ fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value>
         } else {
             text.to_owned()
         };
-        let mut entry = json!({"key": amount["key"], "text": shown});
-        if window["enabled"] == false {
-            entry["offBeside"] = json!(true);
-        }
-        Some(entry)
+        Some(json!({"key": amount["key"], "text": shown}))
     })
 }
 
