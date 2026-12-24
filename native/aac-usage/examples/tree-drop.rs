@@ -105,10 +105,12 @@ fn name_of(bytes: &[u8]) -> OsString {
 #[cfg(windows)]
 fn name_of(bytes: &[u8]) -> OsString {
     use std::os::windows::ffi::OsStringExt;
-    let units: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
+    let mut units: Vec<u16> = Vec::with_capacity(bytes.len() / 2);
+    let mut index = 0;
+    while index + 1 < bytes.len() {
+        units.push(u16::from_le_bytes([bytes[index], bytes[index + 1]]));
+        index += 2;
+    }
     OsString::from_wide(&units)
 }
 
