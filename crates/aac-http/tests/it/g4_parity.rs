@@ -6,6 +6,7 @@ use aac_files::registry::{self, Owners};
 use aac_http::account_usage::coordinator::UsageIdentity;
 use aac_http::account_usage::coordinator::{
     FailoverCoordinator, FailoverDeps, PrimarySource, UsageFailoverTarget, UsageHost,
+    identity_cooldown_key,
 };
 use aac_test_support::tempfile;
 #[cfg(unix)]
@@ -13,6 +14,7 @@ use aac_views::js_json;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::path::Path;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -290,12 +292,147 @@ fn check_eq<T: std::fmt::Debug + PartialEq>(
 }
 
 #[cfg(unix)]
+fn identity_values(value: &Value, out: &mut Vec<Value>) {
+    match value {
+        Value::Object(map) => {
+            if map.get("kind").and_then(Value::as_str).is_some()
+                && map.get("key").and_then(Value::as_str).is_some_and(|key| {
+                    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
+                out.push(json!({"kind": map["kind"].clone(), "key": map["key"].clone()}));
+            }
+            for child in map.values() {
+                identity_values(child, out);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                identity_values(child, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[cfg(unix)]
+fn rekey_scenario(
+    scenario: &mut Value,
+    legacy_dir: &Path,
+    actual_dir: &Path,
+    old_key: &str,
+    new_key: &str,
+    provider: &str,
+    delta_ms: i64,
+    diffs: &mut Vec<String>,
+) {
+    let old_offset = (u32::from_str_radix(&old_key[..8], 16).unwrap_or(0) % 300_000) as i64;
+    let jittered = |value: f64| -> Option<i64> {
+        let value = value as i64;
+        ((value - old_offset).rem_euclid(1000) == 0).then_some(value + delta_ms)
+    };
+    let mut values = Vec::new();
+    identity_values(scenario, &mut values);
+    let mut names = HashMap::new();
+    for value in values {
+        let id = identity(&value);
+        names.insert(
+            identity_cooldown_key(legacy_dir, provider, &id),
+            identity_cooldown_key(actual_dir, provider, &id),
+        );
+    }
+    let name = scenario["name"].as_str().unwrap_or("?").to_owned();
+    let Some(steps) = scenario["steps"].as_array_mut() else {
+        return;
+    };
+    for step in steps {
+        let label = format!("{name}/corpus@{}", step["now"].as_f64().unwrap_or(0.0));
+        let Some(expected) = step.get_mut("expected").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if let Some(result) = expected
+            .get("result")
+            .and_then(Value::as_f64)
+            .and_then(jittered)
+        {
+            expected.insert("result".into(), json!(result));
+        }
+        if let Some(cache) = expected.get_mut("cache").and_then(Value::as_object_mut) {
+            if let Some(key) = cache.get("key").and_then(Value::as_str) {
+                if key != old_key {
+                    diffs.push(format!("{label} legacy cache key {key} is not {old_key}"));
+                }
+                cache.insert("key".into(), json!(new_key));
+            }
+            for field in ["nextAttempt", "freshUntil"] {
+                if let Some(value) = cache.get(field).and_then(Value::as_f64).and_then(jittered) {
+                    cache.insert(field.into(), json!(value));
+                }
+            }
+        }
+        if let Some(cache_key) = expected
+            .get("cacheKey")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+        {
+            if cache_key != old_key {
+                diffs.push(format!(
+                    "{label} legacy cacheKey {cache_key} is not {old_key}"
+                ));
+            }
+            expected.insert("cacheKey".into(), json!(new_key));
+        }
+        if let Some(cooldowns) = expected.get_mut("cooldowns").and_then(Value::as_object_mut) {
+            let old = std::mem::take(cooldowns);
+            for (file, mut value) in old {
+                let old_hash = file
+                    .strip_prefix("cooldown-")
+                    .and_then(|rest| rest.strip_suffix(".json"));
+                let Some(old_hash) = old_hash else {
+                    cooldowns.insert(file, value);
+                    continue;
+                };
+                let Some(new_hash) = names.get(old_hash).cloned() else {
+                    diffs.push(format!("{label} cooldown {file} has no corpus identity"));
+                    cooldowns.insert(file, value);
+                    continue;
+                };
+                if let Some(object) = value.as_object_mut() {
+                    if let Some(key) = object.get("key").and_then(Value::as_str) {
+                        if key != old_hash {
+                            diffs.push(format!("{label} cooldown {file} carries key {key}"));
+                        }
+                        object.insert("key".into(), json!(new_hash));
+                    }
+                    if let Some(until) = object
+                        .get("until")
+                        .and_then(Value::as_f64)
+                        .and_then(jittered)
+                    {
+                        object.insert("until".into(), json!(until));
+                    }
+                }
+                cooldowns.insert(format!("cooldown-{new_hash}.json"), value);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn g4_corpus_matches_the_typescript_coordinator() {
     let corpus = load_corpus();
     let scenarios = corpus.as_array().expect("scenarios");
     let mut checked = 0;
-    let fixture_root = PathBuf::from("/tmp/aac-g4-parity");
+    let scratch = if cfg!(target_os = "macos") {
+        Some(tempfile::tempdir().expect("g4 fixture root"))
+    } else {
+        None
+    };
+    let fixture_root = scratch.as_ref().map_or_else(
+        || PathBuf::from("/tmp/aac-g4-parity"),
+        |dir| dir.path().join("g4-parity"),
+    );
     let lock_path = fixture_root.with_extension("lock");
     let _lock_file = std::fs::OpenOptions::new()
         .create(true)
@@ -325,6 +462,29 @@ async fn g4_corpus_matches_the_typescript_coordinator() {
         });
         let owners = collection_owners();
         let mut coordinator = FailoverCoordinator::new(deps.clone(), owners.clone());
+        let legacy_ccs = PathBuf::from("/tmp/aac-g4-parity").join(name);
+        let mut rekeyed = None;
+        if ccs_dir != legacy_ccs {
+            let mut copy = scenario.clone();
+            let old_key = coordinator.key(&target(&copy["target"], legacy_ccs.clone()));
+            let new_key = coordinator.key(&tgt);
+            let offset = |key: &str| -> i64 {
+                (u32::from_str_radix(&key[..8], 16).unwrap_or(0) % 300_000) as i64
+            };
+            let delta_ms = offset(&new_key) - offset(&old_key);
+            rekey_scenario(
+                &mut copy,
+                &legacy_ccs,
+                &ccs_dir,
+                &old_key,
+                &new_key,
+                &tgt.provider,
+                delta_ms,
+                &mut diffs,
+            );
+            rekeyed = Some(copy);
+        }
+        let scenario = rekeyed.as_ref().unwrap_or(scenario);
         for step in scenario["steps"].as_array().expect("steps") {
             if step["restart"] == json!(true) {
                 coordinator = FailoverCoordinator::new(deps.clone(), owners.clone());
