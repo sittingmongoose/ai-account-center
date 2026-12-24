@@ -200,7 +200,7 @@ fn invalid_name(_index: u64) -> Option<std::ffi::OsString> {
     None
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn invalid_name(index: u64) -> Option<std::ffi::OsString> {
     use std::os::unix::ffi::OsStringExt;
     Some(std::ffi::OsString::from_vec(vec![
