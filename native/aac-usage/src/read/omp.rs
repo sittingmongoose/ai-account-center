@@ -235,6 +235,7 @@ fn scan_session_roots(home: &Path, collector: &mut Collector, book: &mut Book) -
             stack.push((child, Name::within(&path, &child_name), depth + 1));
         }
     }
+    let root = book.omp_root(&base);
     let held = book.held_paths(root, &base);
     let failed = book.failed_paths(root, &base);
     if let Some(read) = limit_read {

@@ -595,16 +595,28 @@ fn folder_changed(changed: Option<i128>) -> Option<i128> {
     settled(changed.filter(|value| *value != 0)?)
 }
 
-pub fn folder_change_stamp(_path: &Path) -> io::Result<Option<(u64, u64, i128)>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Links {
+    Follow,
+    Refuse,
+}
+
+pub fn folder_change_stamp(_path: &Path, _links: Links) -> io::Result<Option<(u64, u64, i128)>> {
     if avoided(_path) {
         return Err(io::Error::new(io::ErrorKind::TimedOut, "did not answer"));
     }
     #[cfg(unix)]
     {
-        let meta = fs::symlink_metadata(_path)?;
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
-        }
+        let meta = match _links {
+            Links::Follow => fs::metadata(_path)?,
+            Links::Refuse => {
+                let meta = fs::symlink_metadata(_path)?;
+                if meta.file_type().is_symlink() {
+                    return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
+                }
+                meta
+            }
+        };
         let Some((device, inode)) = metadata_identity(_path, &meta) else {
             return Ok(None);
         };
@@ -613,11 +625,11 @@ pub fn folder_change_stamp(_path: &Path) -> io::Result<Option<(u64, u64, i128)>>
     #[cfg(windows)]
     {
         use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
-        let file = open_folder(_path)?;
+        let file = open_folder(_path, _links)?;
         let Some((attributes, identity)) = opened_attributes_identity(&file) else {
             return Ok(None);
         };
-        if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        if _links == Links::Refuse && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
             return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
         }
         Ok(folder_changed(windows_change_ns(&file)).map(|changed| (identity.0, identity.1, changed)))
@@ -637,7 +649,7 @@ pub fn raw_folder_change_ns(path: &Path) -> Option<i128> {
     }
     #[cfg(windows)]
     {
-        let file = open_folder(path).ok()?;
+        let file = open_folder(path, Links::Refuse).ok()?;
         windows_change_ns(&file)
     }
     #[cfg(not(any(unix, windows)))]
@@ -690,7 +702,7 @@ fn wide_verbatim(path: &Path) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-pub fn open_folder(path: &Path) -> io::Result<std::fs::File> {
+pub fn open_folder(path: &Path, links: Links) -> io::Result<std::fs::File> {
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
     use windows_sys::Win32::Storage::FileSystem::{
@@ -705,7 +717,12 @@ pub fn open_folder(path: &Path) -> io::Result<std::fs::File> {
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             std::ptr::null(),
             OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            FILE_FLAG_BACKUP_SEMANTICS
+                | if links == Links::Refuse {
+                    FILE_FLAG_OPEN_REPARSE_POINT
+                } else {
+                    0
+                },
             std::ptr::null_mut(),
         )
     };

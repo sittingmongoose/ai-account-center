@@ -24,7 +24,7 @@ pub struct Stamp {
 
 impl Stamp {
     pub fn of(path: &Path) -> Option<Stamp> {
-        let (dev, ino, change_ns) = crate::fsx::folder_change_stamp(path).ok()??;
+        let (dev, ino, change_ns) = crate::fsx::folder_change_stamp(path, crate::fsx::Links::Refuse).ok()??;
         Some(Stamp { dev, ino, change_ns })
     }
 }

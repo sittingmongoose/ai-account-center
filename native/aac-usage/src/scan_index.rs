@@ -280,8 +280,8 @@ fn mix(hash: u64, value: u64) -> u64 {
     next
 }
 
-fn folder_stamp(path: &Path) -> io::Result<u64> {
-    let stamp = fsx::folder_change_stamp(path)?;
+fn folder_stamp(path: &Path, links: fsx::Links) -> io::Result<u64> {
+    let stamp = fsx::folder_change_stamp(path, links)?;
     if without_folder_stamps() {
         return Ok(0);
     }
@@ -290,6 +290,14 @@ fn folder_stamp(path: &Path) -> io::Result<u64> {
         hash = mix(hash, inode);
         mix(hash, changed as u64)
     }))
+}
+
+fn links_at(depth: usize) -> fsx::Links {
+    if depth == 0 {
+        fsx::Links::Follow
+    } else {
+        fsx::Links::Refuse
+    }
 }
 
 fn changed_kind(name: &Name) -> Option<&'static str> {
@@ -754,6 +762,15 @@ impl Book {
                 pending.push(child);
                 child = self.folders[child as usize].next;
             }
+            if current == self.home_root {
+                self.home_root = NONE;
+            }
+            if current == self.omp_root {
+                self.omp_root = NONE;
+            }
+            if current == self.log_root {
+                self.log_root = NONE;
+            }
             self.folders[current as usize] = Folder {
                 flags: DEAD,
                 ..Folder::default()
@@ -842,7 +859,7 @@ impl Book {
     }
 
     pub(crate) fn refresh(&mut self, id: u32, path: &Path, depth: usize, rules: &Rules<'_>) -> Fresh {
-        let stamp = match folder_stamp(path) {
+        let stamp = match folder_stamp(path, links_at(depth)) {
             Ok(stamp) => stamp,
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
                 self.drop_subtree(id);
@@ -962,7 +979,7 @@ impl Book {
             return 0;
         }
         let kind = KINDS[kind as usize - 1];
-        let stamp = match folder_stamp(path) {
+        let stamp = match folder_stamp(path, fsx::Links::Refuse) {
             Ok(stamp) => stamp,
             Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
                 self.drop_subtree(id);
@@ -1040,6 +1057,7 @@ impl Book {
             }
             seen += self.visit(id, &path, depth, &mut stack);
         }
+        let root = self.root_of(Root::Home);
         self.result(root, home, cut)
     }
 
