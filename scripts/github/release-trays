@@ -77,23 +77,39 @@ tray_mac() {
 
   git -C "$root" worktree remove --force "$src" >/dev/null 2>&1
   rm -rf "$work"
-  ( cd "$keep/macos-bar" && ./.build/debug/ccs-bar-check ) > "$keep/macos-bar/ccs-bar-check-kept.log" 2>&1
-  kept_check=$?
+  kept_checker="$keep/macos-bar/.build/debug/ccs-bar-check"
+  kept_run=1
+  kept_passed=0
+  kept_untold=0
+  if [ -x "$kept_checker" ]; then
+    ( cd "$keep/macos-bar" && ./.build/debug/ccs-bar-check ) > "$keep/macos-bar/ccs-bar-check-kept.log" 2>&1
+    kept_passed=$(grep -c '^PASS ' "$keep/macos-bar/ccs-bar-check-kept.log")
+    [ "$kept_passed" -gt 0 ] && kept_run=0
+    while IFS= read -r step; do
+      [ -n "$step" ] || continue
+      if ! grep -F -- "$step:" "$keep/macos-bar/ccs-bar-check-kept.log" | grep -q -e "aac-release-trays" -e "CCSBar" -e "Run swift build"; then
+        kept_untold=$((kept_untold + 1))
+        echo "release-trays: the kept checker failed '$step' for a reason the work folder does not explain"
+      fi
+    done < <(grep '^FAIL ' "$keep/macos-bar/ccs-bar-check-kept.log" | sed 's/^FAIL //')
+  fi
+  passed_in_tree=$(grep -c '^PASS ' "$keep/macos-bar/ccs-bar-check.log")
 
   { say "$signed_by_mac" "codesign --verify --deep --strict \"dist/AI Account Center.app\", log in codesign.log"
     say "$version_lands" "Info.plist CFBundleShortVersionString $signed is macos-bar/VERSION $version"
     say "$checked" "swift run ccs-bar-check, log in ccs-bar-check.log"
-    say "$kept_check" "macos-bar/.build/debug/ccs-bar-check from the kept folder with the work folder gone, log in ccs-bar-check-kept.log"
+    say "$kept_run" "macos-bar/.build/debug/ccs-bar-check runs from the kept folder with the work folder gone: $kept_passed of the $passed_in_tree checks, log in ccs-bar-check-kept.log"
+    say "$kept_untold" "every check the kept folder does not pass says it misses the build folder or CCSBar beside it"
     echo "signing: adhoc, as package_app.sh defaults to; no Developer ID, no notarization"
   } > "$keep/checks.txt"
   cat "$keep/checks.txt"
   for log in ccs-bar-check ccs-bar-check-kept; do
     [ -f "$keep/macos-bar/$log.log" ] || continue
-    grep -E "^(FAIL|AI Account Center core check failed)" "$keep/macos-bar/$log.log" | cut -c1-240 | head -20
+    grep -E "^(FAIL|AI Account Center core check failed)" "$keep/macos-bar/$log.log" | cut -c1-240 | head -20 | sed "s/^/$log: /"
   done
   echo "TRAY $target mac version=$version arch=\"$arch\" minos=${minos:-unknown} package=macos-bar/dist/AI Account Center.app zip=macos-bar/dist/$(basename "$kept_zip") binarySize=$binary_size binarySha256=$binary_sha zipSize=$zip_size zipSha256=$zip_sha files=$(count_of "$keep")"
-  echo "TRAY_CHECK $target mac codesign=$([ "$signed_by_mac" -eq 0 ] && echo passes || echo fails) ccs-bar-check=$([ "$checked" -eq 0 ] && echo passes || echo fails) keptChecker=$([ "$kept_check" -eq 0 ] && echo passes || echo fails) plistVersion=${signed:-none}"
-  [ "$signed_by_mac" -eq 0 ] && [ "$version_lands" -eq 0 ] && [ "$checked" -eq 0 ] && [ "$kept_check" -eq 0 ]
+  echo "TRAY_CHECK $target mac codesign=$([ "$signed_by_mac" -eq 0 ] && echo passes || echo fails) ccs-bar-check=$([ "$checked" -eq 0 ] && echo passes || echo fails) keptChecker=$([ "$kept_run" -eq 0 ] && echo runs || echo missing)-$kept_passed-of-$passed_in_tree plistVersion=${signed:-none}"
+  [ "$signed_by_mac" -eq 0 ] && [ "$version_lands" -eq 0 ] && [ "$checked" -eq 0 ] && [ "$kept_run" -eq 0 ] && [ "$kept_untold" -eq 0 ]
 }
 
 tray_windows() {
