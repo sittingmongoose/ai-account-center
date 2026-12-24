@@ -3384,21 +3384,35 @@ fn skip_read_settings(path: &Path) -> Result<serde_json::Map<String, Value>, Str
     }
 }
 
+#[cfg(unix)]
+const SKIP_USER_SEPARATORS: [char; 1] = ['/'];
+#[cfg(windows)]
+const SKIP_USER_SEPARATORS: [char; 2] = ['/', '\\'];
+
 fn skip_expand_home(name: &str, home: &Path) -> Result<PathBuf, String> {
-    if name == "~" {
-        return Ok(home.to_path_buf());
+    let Some(rest) = name.strip_prefix('~') else {
+        return Ok(PathBuf::from(name));
+    };
+    let end = rest.find(SKIP_USER_SEPARATORS).unwrap_or(rest.len());
+    let after = rest[end..].trim_start_matches(['/', '\\']);
+    if end == 0 {
+        if after.is_empty() {
+            return Ok(home.to_path_buf());
+        }
+        return Ok(home.join(after));
     }
-    if let Some(rest) = name.strip_prefix("~/") {
-        return Ok(home.join(rest.trim_start_matches(['/', '\\'])));
-    }
+    let user = &rest[..end];
     #[cfg(windows)]
-    if let Some(rest) = name.strip_prefix("~\\") {
-        return Ok(home.join(rest.trim_start_matches(['/', '\\'])));
+    let _ = user;
+    #[cfg(unix)]
+    let user_home = aac_files::install_gate::home_in_passwd(Some(user))
+        .ok_or("Could not determine home directory.".to_string())?;
+    #[cfg(windows)]
+    let user_home = home.to_path_buf();
+    if after.is_empty() {
+        return Ok(user_home);
     }
-    if name.starts_with('~') {
-        return Err("Could not determine home directory.".to_string());
-    }
-    Ok(PathBuf::from(name))
+    Ok(user_home.join(after))
 }
 
 fn skip_windows_absolute(name: &str) -> bool {
@@ -3410,11 +3424,7 @@ fn skip_windows_absolute(name: &str) -> bool {
     {
         return true;
     }
-    if bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/') {
-        let mut parts = name[2..].split(['\\', '/']).filter(|part| !part.is_empty());
-        return parts.next().is_some() && parts.next().is_some();
-    }
-    false
+    bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/')
 }
 
 fn skip_is_whole_path(name: &str) -> bool {

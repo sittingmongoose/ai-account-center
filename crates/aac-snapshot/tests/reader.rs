@@ -1929,6 +1929,37 @@ fn install_rules_reads_the_mail_folder_beside_the_program_folder() {
 
 #[cfg(unix)]
 #[test]
+fn skip_files_names_another_users_home_and_a_single_part_unc() {
+    let case = installed_program("aac-rules-skip-names-");
+    let machine = case.box_dir.join("config/machine.json");
+    let install = vec!["install-rules".to_string()];
+    for name in ["~root/CLAUDE.md", "\\\\server"] {
+        case.write(
+            &machine,
+            &serde_json::json!({"skip_files": [name]}).to_string(),
+        );
+        for portable in [false, true] {
+            case.write(&case.target(), "# Mine\n");
+            let output = case.output(&install, portable);
+            assert_eq!(output.code, 0, "{name}: {output}");
+            assert!(case.target_text().contains(RULES_BEGIN), "{name}: {output}");
+        }
+    }
+    case.write(
+        &machine,
+        &serde_json::json!({"skip_files": ["~no-such-person-here/CLAUDE.md"]}).to_string(),
+    );
+    for portable in [false, true] {
+        case.write(&case.target(), "# Mine\n");
+        let output = case.output(&install, portable);
+        assert_eq!(output.code, 1, "{output}");
+        assert!(output.stderr.contains("no-such-person-here"), "{output}");
+        assert_eq!(case.target_text(), "# Mine\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn an_empty_directory_argument_counts_as_none_for_both_writers() {
     let case = installed_program("aac-rules-empty-dir-");
     case.write(&case.box_dir.join("aac-usage/usage.json"), "{}\n");

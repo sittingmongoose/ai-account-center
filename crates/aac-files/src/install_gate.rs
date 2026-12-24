@@ -218,6 +218,52 @@ pub fn home() -> Option<PathBuf> {
     std::env::home_dir()
 }
 
+/// `pwd.getpwnam(name).pw_dir`, or `pwd.getpwuid(os.getuid()).pw_dir` when no name is given.
+#[cfg(unix)]
+#[allow(unsafe_code)]
+pub fn home_in_passwd(user: Option<&str>) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let name = match user {
+        Some(user) => Some(std::ffi::CString::new(user).ok()?),
+        None => None,
+    };
+    let mut buffer = vec![0u8; 4096];
+    loop {
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        let capacity = buffer.len();
+        let code = match &name {
+            Some(name) => unsafe {
+                libc::getpwnam_r(
+                    name.as_ptr(),
+                    &mut entry,
+                    buffer.as_mut_ptr().cast(),
+                    capacity,
+                    &mut found,
+                )
+            },
+            None => unsafe {
+                libc::getpwuid_r(
+                    libc::getuid(),
+                    &mut entry,
+                    buffer.as_mut_ptr().cast(),
+                    capacity,
+                    &mut found,
+                )
+            },
+        };
+        if code == libc::ERANGE && capacity < 1 << 20 {
+            buffer.resize(capacity * 2, 0);
+            continue;
+        }
+        if code != 0 || found.is_null() || entry.pw_dir.is_null() {
+            return None;
+        }
+        let dir = unsafe { std::ffi::CStr::from_ptr(entry.pw_dir) };
+        return Some(PathBuf::from(std::ffi::OsStr::from_bytes(dir.to_bytes())));
+    }
+}
+
 /// `CCS_DIR`, else `<CCS_HOME|home>/.ccs`, resolved against the working directory.
 pub fn ccs_dir_from(env: impl Fn(&str) -> Option<OsString>) -> io::Result<PathBuf> {
     let cwd = std::env::current_dir()?;
