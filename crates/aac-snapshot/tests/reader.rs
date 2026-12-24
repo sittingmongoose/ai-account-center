@@ -1859,6 +1859,25 @@ impl InstalledProgram {
     }
 
     fn output(&self, args: &[String], portable: bool) -> RunOutput {
+        self.output_with(args, portable, None, &[])
+    }
+
+    fn output_in(
+        &self,
+        args: &[String],
+        portable: bool,
+        cwd: Option<&std::path::Path>,
+    ) -> RunOutput {
+        self.output_with(args, portable, cwd, &[])
+    }
+
+    fn output_with(
+        &self,
+        args: &[String],
+        portable: bool,
+        cwd: Option<&std::path::Path>,
+        env: &[(&str, std::ffi::OsString)],
+    ) -> RunOutput {
         self.install(portable);
         let mut command = if portable {
             let mut command = std::process::Command::new("python3");
@@ -1867,15 +1886,20 @@ impl InstalledProgram {
         } else {
             std::process::Command::new(self.program(false))
         };
-        let output = command
+        if let Some(cwd) = cwd {
+            command.current_dir(cwd);
+        }
+        command
             .args(args)
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("T3SP_CONFIG_HOME", self.box_dir.join("config"))
             .env_remove("AAC_USAGE_DIR")
-            .env_remove("XDG_CONFIG_HOME")
-            .output()
-            .expect("installed reader runs");
+            .env_remove("XDG_CONFIG_HOME");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let output = command.output().expect("installed reader runs");
         RunOutput {
             stdout: String::from_utf8_lossy(&output.stdout).to_string(),
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
@@ -2303,6 +2327,60 @@ fn an_empty_directory_argument_counts_as_none_for_both_writers() {
         portable_view.stdout.contains(&usage_file),
         "{portable_view}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn both_writers_name_the_folder_in_use_in_one_spelling() {
+    let case = installed_program("aac-rules-dir-spelling-");
+    let share = case.box_dir.join("share/aac-usage");
+    case.write(&share.join("usage.json"), "{}\n");
+    let linked = case.box_dir.join("link");
+    std::os::unix::fs::symlink(&share, &linked).expect("valid offline reader fixture");
+    let dir = |text: String| vec!["rules".to_string(), "--dir".to_string(), text];
+    let cases = vec![
+        (
+            dir("./share//aac-usage/".to_string()),
+            Some(case.box_dir.clone()),
+            Vec::new(),
+            "python3 'share/aac-usage/aac-usage'".to_string(),
+        ),
+        (
+            dir(".".to_string()),
+            Some(share.clone()),
+            Vec::new(),
+            "python3 'aac-usage'".to_string(),
+        ),
+        (
+            dir("//tmp/aac-rules-spelling".to_string()),
+            None,
+            Vec::new(),
+            "python3 '//tmp/aac-rules-spelling/aac-usage'".to_string(),
+        ),
+        (
+            dir(linked.display().to_string()),
+            None,
+            Vec::new(),
+            format!("python3 '{}/aac-usage'", linked.display()),
+        ),
+        (
+            vec!["rules".to_string()],
+            Some(case.box_dir.clone()),
+            vec![(
+                "AAC_USAGE_DIR",
+                std::ffi::OsString::from("./share//aac-usage/"),
+            )],
+            "python3 'share/aac-usage/aac-usage'".to_string(),
+        ),
+    ];
+    for (args, cwd, env, expected) in cases {
+        let native = case.output_with(&args, false, cwd.as_deref(), &env);
+        let portable = case.output_with(&args, true, cwd.as_deref(), &env);
+        assert_eq!(native.code, 0, "{args:?} {native}");
+        assert_eq!(portable.code, 0, "{args:?} {portable}");
+        assert_eq!(native.stdout, portable.stdout, "{args:?}");
+        assert!(native.stdout.contains(&expected), "{args:?}: {native}");
+    }
 }
 
 #[cfg(unix)]

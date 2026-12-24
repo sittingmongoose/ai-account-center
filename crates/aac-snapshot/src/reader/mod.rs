@@ -170,11 +170,11 @@ fn load(folder: &Path, name: &str) -> Result<Value, String> {
 pub fn snapshot_folder(explicit: Option<&Path>) -> Option<PathBuf> {
     explicit
         .filter(|p| !p.as_os_str().is_empty())
-        .map(|p| p.components().collect::<PathBuf>())
+        .map(folder_spelling)
         .or_else(|| {
             std::env::var_os("AAC_USAGE_DIR")
                 .filter(|s| !s.is_empty())
-                .map(|p| PathBuf::from(p).components().collect::<PathBuf>())
+                .map(|p| folder_spelling(&PathBuf::from(p)))
         })
         .or_else(|| {
             let exe = std::env::current_exe().ok()?;
@@ -182,6 +182,16 @@ pub fn snapshot_folder(explicit: Option<&Path>) -> Option<PathBuf> {
             p.join("usage.json").exists().then(|| p.to_path_buf())
         })
 }
+pub(super) fn folder_spelling(folder: &Path) -> PathBuf {
+    if folder.is_absolute() {
+        return std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+    }
+    folder
+        .components()
+        .filter(|component| *component != std::path::Component::CurDir)
+        .collect()
+}
+
 /// One offline command's printed text and whether it failed.
 pub struct Outcome {
     /// The text to print on stdout.
