@@ -720,7 +720,9 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             } else {
                 changes.push("nothing".to_string());
             }
-            fs::write(home.join("PM-Experiments/flap/p/q").join(format!("note-{pass}")), "x\n").unwrap();
+            let folder = home.join("PM-Experiments/flap/p/q");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join(format!("note-{pass}")), "x\n").unwrap();
         }
         _ => {
             changes.push("nothing".to_string());
