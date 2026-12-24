@@ -275,9 +275,15 @@ describe('the rehearsal of Push CI', () => {
     const total = officialComputers.length + 1;
     expect(partial.results.at(-1)).toBe(`RESULT NOT CARRIED OUT: GitHub reported ${total - 1} of ${total} jobs`);
     expect(partial.status).toBe(2);
-    const unreadable = await runTool(makeLab(named.replace('part: [one, two]', 'include: ${{ fromJSON(vars.parts) }}')), 'push-ci');
-    expect(unreadable.stderr).toContain('cannot count the matrix line');
-    expect(unreadable.status).toBe(2);
+    for (const unreadable of [
+      'include: ${{ fromJSON(vars.parts) }}',
+      "part: ${{ fromJSON(github.ref == 'x' && '[one]' || '[one, two]') }}",
+      "part: [one, two]') }}",
+    ]) {
+      const refused = await runTool(makeLab(named.replace('part: [one, two]', unreadable)), 'push-ci');
+      expect(refused.stderr, unreadable).toContain('cannot count the matrix line');
+      expect(refused.status, unreadable).toBe(2);
+    }
   });
 
   test('a job written after the gate is rehearsed too', async () => {

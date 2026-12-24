@@ -79,16 +79,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup JavaScript tooling
-        uses: ./.github/actions/setup-js
-
-      - name: Setup pinned Rust browser toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
-        with:
-          toolchain: '1.99.1'
-          targets: wasm32-unknown-unknown
-          components: rustfmt, clippy
-
       - name: Restore the build libraries
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -98,16 +88,29 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-build-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'web-dashboard/leptos/Cargo.lock', 'web-dashboard/leptos/Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-build-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'web-dashboard/leptos/Cargo.lock', 'web-dashboard/leptos/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-build-v2-', runner.os) || '' }}
           lookup-only: ${{ needs.landed.outputs.proven == 'true' }}
 
+      - name: Setup JavaScript tooling
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/setup-js
+
+      - name: Setup pinned Rust browser toolchain
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          targets: wasm32-unknown-unknown
+          components: rustfmt, clippy
+
       - name: Install pinned wasm-pack
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: |
           set -euo pipefail
           archive='wasm-pack-v0.15.1-x86_64-unknown-linux-musl.tar.gz'
-          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors --output "$RUNNER_TEMP/$archive" \
             "https://github.com/rustwasm/wasm-pack/releases/download/v0.15.1/$archive"
           echo "410101009739b9d01c7d5affaaad6e9c9a24b4cba6791a4805db8e89b9bf7af2  $RUNNER_TEMP/$archive" | sha256sum --check
           mkdir -p "$HOME/.local/bin"
@@ -187,7 +190,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
 
       - name: Fetch the built dashboard
@@ -309,7 +312,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: ${{ fromJSON(needs.landed.outputs.proven == 'true' && '[1]' || '[1, 2]') }}
     env:
       BUN_INSTALL_CACHE_DIR: ${{ github.workspace }}/.bun/install/cache
       CARGO_INCREMENTAL: '0'
@@ -321,14 +324,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup JavaScript tooling
-        uses: ./.github/actions/setup-js
-
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
-        with:
-          toolchain: '1.99.1'
-
       - name: Restore the workspace test libraries
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -338,14 +333,24 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
           lookup-only: ${{ needs.landed.outputs.proven == 'true' }}
 
+      - name: Setup JavaScript tooling
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/setup-js
+
+      - name: Setup pinned Rust toolchain
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
       - name: Compile the Rust workspace and its tests
         id: compile
-        if: ${{ needs.landed.outputs.proven != 'true' || (steps.cache.outputs.cache-hit != 'true' && matrix.part == '1') }}
-        run: cargo test --workspace --locked --no-run
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        run: cargo test --workspace --locked --lib --bins --tests --examples --no-run
 
       - name: Set the splitter aside
         if: ${{ needs.landed.outputs.proven != 'true' }}
@@ -356,7 +361,7 @@ jobs:
         env:
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: ${{ runner.temp }}/aac-xtask test-part ${{ matrix.part }}/2
         run: >-
-          cargo test --workspace --locked --no-fail-fast -- --exact
+          cargo test --workspace --locked --lib --bins --tests --examples --no-fail-fast -- --exact
           --skip installs_the_packaged_service_worker_from_real_fixture_responses
           --skip rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent
           --skip serves_each_packed_landscape_recording_with_its_media_type_and_exact_hash
@@ -412,7 +417,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
 
       - name: Test the synthetic-table feature leg
@@ -424,6 +429,10 @@ jobs:
 
       - name: Test the agent's parity fixtures
         run: cargo test -p aac-agent --locked --features parity-fixtures
+
+      - name: Test the documentation examples of the workspace
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --locked --doc --no-fail-fast
 
   rust-dist-tests:
     needs: [landed, build]
@@ -462,7 +471,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
 
       - name: Fetch the built dashboard
@@ -489,11 +498,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
-        with:
-          toolchain: '1.99.1'
-
       - name: Restore the memory test libraries
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -503,9 +507,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target
-          key: ${{ runner.os }}-rust-memory-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-memory-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-memory-v2-', runner.os) || '' }}
           lookup-only: ${{ needs.landed.outputs.proven == 'true' }}
+
+      - name: Setup pinned Rust toolchain
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
 
       - name: Compile the memory tests and the release agent
         id: compile
@@ -559,12 +569,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
-        with:
-          toolchain: '1.99.1'
-          components: rustfmt, clippy
-
       - name: Restore the native crate libraries
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -577,9 +581,16 @@ jobs:
             native/aac-usage/target
             native/aac-cursor-account/target
             web-dashboard/leptos/target
-          key: ${{ runner.os }}-rust-native-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'native/aac-usage/Cargo.lock', 'native/aac-usage/Cargo.toml', 'native/aac-cursor-account/Cargo.lock', 'native/aac-cursor-account/Cargo.toml', 'web-dashboard/leptos/Cargo.lock', 'web-dashboard/leptos/Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-native-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'native/aac-usage/Cargo.lock', 'native/aac-usage/Cargo.toml', 'native/aac-cursor-account/Cargo.lock', 'native/aac-cursor-account/Cargo.toml', 'web-dashboard/leptos/Cargo.lock', 'web-dashboard/leptos/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-native-v2-', runner.os) || '' }}
           lookup-only: ${{ needs.landed.outputs.proven == 'true' }}
+
+      - name: Setup pinned Rust toolchain
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
 
       - name: Check formatting
         if: ${{ needs.landed.outputs.proven != 'true' }}
@@ -650,15 +661,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup JavaScript tooling
-        uses: ./.github/actions/setup-js
-
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
-        with:
-          toolchain: '1.99.1'
-          components: rustfmt, clippy
-
       - name: Restore the release check libraries
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -668,9 +670,20 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             target/release-check
-          key: ${{ runner.os }}-release-check-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml', 'crates/aac-store/rust-toolchain.toml', 'crates/aac-status/rust-toolchain.toml', 'scripts/release-check.toml') }}
+          key: ${{ runner.os }}-release-check-v2-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml', 'crates/aac-store/rust-toolchain.toml', 'crates/aac-status/rust-toolchain.toml', 'scripts/release-check.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-release-check-v2-', runner.os) || '' }}
           lookup-only: ${{ needs.landed.outputs.proven == 'true' }}
+
+      - name: Setup JavaScript tooling
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: ./.github/actions/setup-js
+
+      - name: Setup pinned Rust toolchain
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+          components: rustfmt, clippy
 
       - name: Compile the release checks
         id: compile
@@ -713,7 +726,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2]
+        part: ${{ fromJSON(needs.landed.outputs.proven == 'true' && '[1]' || '[1, 2]') }}
     timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: '0'
@@ -725,11 +738,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
-        with:
-          toolchain: '1.99.1'
-
       - name: Restore the Windows test libraries
         id: cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
@@ -739,17 +747,23 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/src
             target
-          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
           lookup-only: ${{ needs.landed.outputs.proven == 'true' }}
 
+      - name: Setup pinned Rust toolchain
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
       - name: Compile the Windows tests
         id: compile
-        if: ${{ needs.landed.outputs.proven != 'true' || (steps.cache.outputs.cache-hit != 'true' && matrix.part == '1') }}
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
         shell: bash
         run: |
           cargo test --locked --lib -p aac-http --no-run
-          cargo test --locked -p aac-files -p aac-store --no-run
+          cargo test --locked -p aac-files -p aac-store --lib --bins --tests --examples --no-run
           cargo build --locked -p aac-xtask
 
       - name: Set the splitter aside
@@ -769,7 +783,7 @@ jobs:
         if: ${{ needs.landed.outputs.proven != 'true' && !cancelled() }}
         env:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: ${{ runner.temp }}\aac-xtask test-part ${{ matrix.part }}/2
-        run: cargo test --locked -p aac-files --no-fail-fast
+        run: cargo test --locked -p aac-files --lib --bins --tests --examples --no-fail-fast
 
       - name: Leave only the libraries for the Windows test cache
         id: libraries
@@ -823,7 +837,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/src
             target
-          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
 
       - name: Build the splitter and set it aside
@@ -837,7 +851,7 @@ jobs:
           CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER: ${{ runner.temp }}\aac-xtask test-part ${{ matrix.part }}/2
           TEMP: ${{ runner.temp }}
           TMP: ${{ runner.temp }}
-        run: cargo test --locked -p aac-store --no-fail-fast
+        run: cargo test --locked -p aac-store --lib --bins --tests --examples --no-fail-fast
 
   windows-agent-tests:
     needs: [landed]
@@ -871,7 +885,7 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/src
             target
-          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-rust-tests-v3-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-rust-tests-v3-', runner.os) || '' }}
 
       - name: Test the agent's app updates on Windows
@@ -881,6 +895,10 @@ jobs:
       - name: Test the whole Update all run on Windows
         if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast
+
+      - name: Test the documentation examples of aac-files and aac-store on Windows
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast
 
   windows-native-tests:
     needs: [landed]
@@ -893,7 +911,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [scanners, agy-paging]
+        shard: ${{ fromJSON(needs.landed.outputs.proven == 'true' && '["scanners"]' || '["scanners", "agy-paging"]') }}
     env:
       CARGO_INCREMENTAL: '0'
       CARGO_PROFILE_DEV_DEBUG: '0'
@@ -903,11 +921,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-
-      - name: Setup pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
-        with:
-          toolchain: '1.99.1'
 
       - name: Restore the scanner test libraries
         id: cache
@@ -922,9 +935,15 @@ jobs:
           restore-keys: ${{ github.ref != 'refs/heads/main' && format('{0}-native-usage-tests-v2-', runner.os) || '' }}
           lookup-only: ${{ needs.landed.outputs.proven == 'true' }}
 
+      - name: Setup pinned Rust toolchain
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
+        uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de
+        with:
+          toolchain: '1.99.1'
+
       - name: Compile the scanner tests
         id: compile
-        if: ${{ needs.landed.outputs.proven != 'true' || (steps.cache.outputs.cache-hit != 'true' && matrix.shard == 'scanners') }}
+        if: ${{ needs.landed.outputs.proven != 'true' || steps.cache.outputs.cache-hit != 'true' }}
         run: cargo test --locked --manifest-path native/aac-usage/Cargo.toml --no-run
 
       - name: Test the usage scanners on Windows
