@@ -1468,6 +1468,15 @@ public partial class MainWindow : Window
 
     private static string? ReportedAmount(QuotaWindow window)
     {
+        if (window.Kind == "balance")
+        {
+            if (window.Remaining is double balanceLeft && window.Limit is double balanceTotal
+                && double.IsFinite(balanceLeft) && double.IsFinite(balanceTotal) && balanceTotal > 0)
+                return Formatting.Amount(balanceLeft, window.Unit) + " of " + Formatting.Amount(balanceTotal, window.Unit) + " left";
+            if (window.Used is double balanceUsed && window.Limit is double balanceCap
+                && double.IsFinite(balanceUsed) && double.IsFinite(balanceCap))
+                return Formatting.Amount(balanceUsed, null) + " of " + Formatting.Amount(balanceCap, window.Unit) + " used";
+        }
         if (window.Used is double used && window.Limit is double limit && double.IsFinite(used) && double.IsFinite(limit))
             return Formatting.Amount(used, null) + " of " + Formatting.Amount(limit, window.Unit);
         if (window.Used is double spent && double.IsFinite(spent))

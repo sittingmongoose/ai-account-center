@@ -513,7 +513,75 @@ async fn collected() -> Vec<(&'static str, Value)> {
             claude_with_windows(name, vec![balance_window(12.34, fields)]),
         ));
     }
+    for (name, kind, numbers) in money_shapes() {
+        for state in ["on", "off", "cached"] {
+            let name = Box::leak(format!("money-{name}-{state}").into_boxed_str());
+            rows.push((
+                name,
+                claude_with_windows(name, vec![money_window(kind, numbers.clone(), state)]),
+            ));
+        }
+    }
     rows
+}
+
+fn money_shapes() -> Vec<(&'static str, &'static str, Value)> {
+    let left = json!({"remaining": 7.66});
+    let limit = json!({"limit": 20.0});
+    let used = json!({"used": 3.25});
+    let percent = json!({"usedPercent": 40.0, "remainingPercent": 60.0});
+    let mut shapes = Vec::new();
+    for (kind, short) in [
+        ("balance", "balance"),
+        ("spend", "spend"),
+        ("extra_usage", "extra"),
+    ] {
+        let mut named = |name: &str, numbers: Value| {
+            let name: &'static str = Box::leak(format!("{short}-{name}").into_boxed_str());
+            shapes.push((name, kind, numbers));
+        };
+        named("left", left.clone());
+        named("left-and-limit", with(left.clone(), limit.clone()));
+        named("used", used.clone());
+        named("used-and-limit", with(used.clone(), limit.clone()));
+        named("percent", percent.clone());
+        named("percent-and-limit", with(percent.clone(), limit.clone()));
+        named("limit", limit.clone());
+        named("nothing", json!({}));
+    }
+    shapes.push((
+        "balance-left-and-used",
+        "balance",
+        with(left.clone(), used.clone()),
+    ));
+    shapes.push((
+        "spend-left-and-used-and-limit",
+        "spend",
+        with(with(left.clone(), used.clone()), limit.clone()),
+    ));
+    shapes.push(("extra-left-and-percent", "extra_usage", with(left, percent)));
+    shapes
+}
+
+fn money_window(kind: &str, numbers: Value, state: &str) -> Value {
+    let mut window = json!({
+        "key": "money", "label": "Money", "kind": kind, "unit": "USD",
+        "usedPercent": null, "remainingPercent": null, "resetAt": null, "expiresAt": null,
+        "windowMinutes": null, "used": null, "limit": null, "remaining": null,
+        "enabled": true,
+    });
+    for (key, number) in numbers.as_object().expect("numbers") {
+        window[key] = number.clone();
+    }
+    match state {
+        "off" => window["enabled"] = json!(false),
+        "cached" => {
+            window["status"] = json!("cached");
+            window["sampledAt"] = json!(NOW);
+        }
+        _ => {}
+    }
+    window
 }
 
 fn credits_for(rows: &[(&'static str, Value)]) -> api_credits::ApiCredits {
