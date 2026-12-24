@@ -681,32 +681,29 @@ fn a_saved_header_is_not_used_when_the_log_was_replaced() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let day = home.path().join(".codex/sessions/2026/09/01");
-        fs::create_dir_all(&day).unwrap();
-        let log = day.join("rollout-a.jsonl");
-        fs::write(&log, codex_log("019a-aaaa", 100)).unwrap();
-        age(&log, now_ms() - 3 * DAY_MS);
+        let old = now_ms() - 40 * DAY_MS;
+        let min_date = now_ms() - 31 * DAY_MS;
+        let log = packed_log(home.path(), 1, "019a-aaaa", old);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(first["rows"].as_array().unwrap().len(), 1);
-        let older = fs::metadata(&log).unwrap().modified().unwrap();
+        let first = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(first["rows"].as_array().unwrap().len(), 0);
+        let kept = count_peeks(std::slice::from_ref(&log));
+        let unchanged = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(unchanged["rows"].as_array().unwrap().len(), 0);
+        let kept = kept.load(Ordering::SeqCst);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
         fs::remove_file(&log).unwrap();
-        fs::write(&log, codex_log("019a-bbbb", 900)).unwrap();
-        fs::OpenOptions::new()
-            .write(true)
-            .open(&log)
-            .unwrap()
-            .set_modified(older)
-            .unwrap();
-        aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let peeks = count_peeks(std::slice::from_ref(&log));
-        let second = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        let rows = second["rows"].as_array().unwrap().len();
-        println!("RULE replaced log: rows={rows} peeks={}", peeks.load(Ordering::SeqCst));
-        assert_eq!(rows, 1, "the replaced log was not read again");
+        let body = zstd::bulk::compress(codex_log("019a-bbbb", 900).as_bytes(), 1).unwrap();
+        fs::write(&log, body).unwrap();
+        age(&log, old);
+        let replaced = count_peeks(std::slice::from_ref(&log));
+        let second = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(second["rows"].as_array().unwrap().len(), 0);
+        let replaced = replaced.load(Ordering::SeqCst);
+        println!("RULE replaced log: kept peeks={kept} replaced peeks={replaced}");
+        assert_eq!(kept, 0, "the book opened a log it had already read");
         assert_eq!(
-            peeks.load(Ordering::SeqCst),
-            1,
+            replaced, 1,
             "the header of the file that was replaced answered for the new one"
         );
     });
@@ -717,42 +714,33 @@ fn a_cut_pass_keeps_the_logs_it_did_not_reach() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
+        let old = now_ms() - 40 * DAY_MS;
+        let min_date = now_ms() - 31 * DAY_MS;
         let mut paths = Vec::new();
         for n in 0..4 {
-            paths.push(packed_log(
-                home.path(),
-                n + 1,
-                &format!("019a-cut-{n}"),
-                now_ms() - 2 * DAY_MS,
-            ));
+            paths.push(packed_log(home.path(), n + 1, &format!("019a-cut-{n}"), old));
         }
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let whole = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(whole["rows"].as_array().unwrap().len(), 4);
+        let whole = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(whole["rows"].as_array().unwrap().len(), 0);
         let hook = paths[0].clone();
         aac_usage::read::codex::seam::after_next_peek(&hook, || {
             aac_usage::advance_fixture_clock(Duration::from_secs(3_600));
         });
-        let cut = persistent_within(home.path(), ccs.path(), &["codex"], 0, 1_000);
+        let cut = persistent_within(home.path(), ccs.path(), &["codex"], min_date, 1_000);
         println!(
             "RULE cut pass: truncated={} rows={}",
             cut["truncated"],
             cut["rows"].as_array().unwrap().len()
         );
         assert_eq!(cut["truncated"].as_bool(), Some(true), "the pass was not cut: {cut}");
+        aac_usage::advance_fixture_clock(Duration::from_secs(7_200));
         let peeks = count_peeks(&paths);
-        let after = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        println!(
-            "RULE after a cut pass: peeks={} rows={}",
-            peeks.load(Ordering::SeqCst),
-            after["rows"].as_array().unwrap().len()
-        );
-        assert_eq!(after["rows"].as_array().unwrap().len(), 4);
-        assert_eq!(
-            peeks.load(Ordering::SeqCst),
-            0,
-            "the cut pass dropped logs it never read"
-        );
+        let after = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(after["rows"].as_array().unwrap().len(), 0);
+        let peeks = peeks.load(Ordering::SeqCst);
+        println!("RULE after a cut pass: peeks={peeks}");
+        assert_eq!(peeks, 0, "the cut pass dropped logs it never read");
     });
 }
 
@@ -764,7 +752,7 @@ fn the_omp_tree_leaves_the_book_when_the_experiments_folder_is_gone() {
         write_omp_file(
             home.path(),
             &format!("run-{n}/codex"),
-            "a.jsonl",
+            "2026-11-20T10-00-00_a.jsonl",
             1_793_000_000_000,
             100,
             now_ms() - 2 * DAY_MS,
@@ -799,7 +787,7 @@ fn folders_not_searched_are_reported_on_the_answer() {
     write_omp_file(
         home.path(),
         &format!("{deep}/codex"),
-        "a.jsonl",
+        "2026-11-20T10-00-00_a.jsonl",
         1_793_000_000_000,
         100,
         now_ms() - 2 * DAY_MS,
@@ -908,7 +896,7 @@ fn a_capped_book_drops_the_omp_tree_and_stays_inside_its_cap() {
         write_omp_file(
             home.path(),
             &format!("run-{n:02}/codex"),
-            "a.jsonl",
+            "2026-11-20T10-00-00_a.jsonl",
             1_793_000_000_000,
             100,
             now_ms() - 2 * DAY_MS,
