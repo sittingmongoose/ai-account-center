@@ -18,9 +18,9 @@ PINNED = Path("/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/to
 LAYOUT_PATH = Path(os.environ.get("AAC_LAYOUT_JSON", PINNED / "layout.json"))
 CASES_PATH = Path(os.environ.get("AAC_LAYOUT_CASES", PINNED / "layout-cases.json"))
 SHARED_SHA = "069219217385bce22e9e3a9e256e0a0ea08f145df66cea13ad44b94c566bda41"
-SKIP_LIST_SHA = "90cb406f7c63296e56d323ca91f0c02390b48caae5fc374f61396c3a3417c934"
+SKIP_LIST_SHA = "dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2"
 SKIP_CASES_PATH = HERE / "skip-list-cases.json"
-SKIP_CASES_SHA = "8fce2ea5a6a93614640d35ff5d7327845b678854f55210d9e913adfc21eb5cef"
+SKIP_CASES_SHA = "bb9ca449e45c8d65f5c526a169ea0caec5e37a20b7ccae5ac1dc0215b4bdbdce"
 LAYOUT_SHA = "db791d4ac0a0c3dba6aad99dc09a39896294c7d846eb658d8103a80951fa5d9e"
 CASES_SHA = "7f9c88a2937ea44ed54aee8cbb149694c5d757c504d853e04e5fc2c6c237eb35"
 SLOT = "aac-usage rules"
@@ -872,8 +872,6 @@ class TestSkipList(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as folder:
                     root = Path(folder).resolve()
                     if case.get("disk") and self._disk_kind(root) != case["disk"]:
-                        continue
-                    if case.get("platform") and case["platform"] != ("nt" if os.name == "nt" else "posix"):
                         continue
                     home, mail = root / "home", root / "mail"
                     home.mkdir()

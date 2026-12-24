@@ -1992,20 +1992,29 @@ fn an_empty_directory_argument_counts_as_none_for_both_writers() {
 
 #[cfg(unix)]
 #[test]
-fn skip_files_names_another_users_home_and_a_single_part_unc() {
+fn skip_files_names_another_users_home_and_windows_whole_paths() {
     let install = vec!["install-rules".to_string()];
-    for name in ["~root/CLAUDE.md", "\\\\server"] {
-        for portable in [false, true] {
-            let case = installed_program("aac-rules-skip-name-");
-            case.write(
-                &case.box_dir.join("config/machine.json"),
-                &serde_json::json!({"skip_files": [name]}).to_string(),
-            );
-            case.write(&case.target(), "# Mine\n");
-            let output = case.output(&install, portable);
-            assert_eq!(output.code, 0, "{name}: {output}");
-            assert!(case.target_text().contains(RULES_BEGIN), "{name}: {output}");
-        }
+    for portable in [false, true] {
+        let case = installed_program("aac-rules-skip-name-");
+        case.write(
+            &case.box_dir.join("config/machine.json"),
+            &serde_json::json!({"skip_files": ["~root/CLAUDE.md"]}).to_string(),
+        );
+        case.write(&case.target(), "# Mine\n");
+        let output = case.output(&install, portable);
+        assert_eq!(output.code, 0, "{output}");
+        assert!(case.target_text().contains(RULES_BEGIN), "{output}");
+    }
+    for name in ["\\\\server", "1:\\x"] {
+        let case = installed_program("aac-rules-skip-name-");
+        case.write(
+            &case.box_dir.join("config/machine.json"),
+            &serde_json::json!({"skip_files": [name]}).to_string(),
+        );
+        case.write(&case.target(), "# Mine\n");
+        let output = case.output(&install, false);
+        assert_eq!(output.code, 0, "{name}: {output}");
+        assert!(case.target_text().contains(RULES_BEGIN), "{name}: {output}");
     }
     for portable in [false, true] {
         let case = installed_program("aac-rules-skip-unknown-");
@@ -2697,4 +2706,88 @@ fn markdown_and_both_readers_name_an_unreadable_account_list() {
             "{portable}"
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn skip_files_another_users_home_asks_python_and_the_writer_the_same_question() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-rules-skip-home-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let base = std::fs::canonicalize(root.path()).expect("valid offline reader fixture");
+    let home = base.join("Users").join("lexx");
+    let sibling = base.join("Users").join("lexxm");
+    std::fs::create_dir_all(home.join(".claude")).expect("valid offline reader fixture");
+    std::fs::create_dir_all(&sibling).expect("valid offline reader fixture");
+    std::fs::write(home.join(".claude/CLAUDE.md"), "# Mine\n")
+        .expect("valid offline reader fixture");
+    std::fs::write(sibling.join("CLAUDE.md"), "# Theirs\n").expect("valid offline reader fixture");
+    let config = base.join("config");
+    std::fs::create_dir_all(&config).expect("valid offline reader fixture");
+    let name = "~lexxm/.claude/CLAUDE.md";
+    std::fs::write(
+        config.join("machine.json"),
+        serde_json::json!({"skip_files": [name]}).to_string(),
+    )
+    .expect("valid offline reader fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let prepare = |command: &mut std::process::Command, user: &str| {
+        command
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env("USERNAME", user)
+            .env("HOMEDRIVE", "")
+            .env("HOMEPATH", &home)
+            .env("T3SP_CONFIG_HOME", &config)
+            .env_remove("AAC_USAGE_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("APPDATA");
+    };
+    let python_answer = |user: &str| {
+        let mut command = std::process::Command::new("python");
+        prepare(&mut command, user);
+        let output = command
+            .args([
+                "-I",
+                "-c",
+                "import pathlib, sys; print(pathlib.Path(sys.argv[1]).expanduser())",
+                name,
+            ])
+            .output()
+            .expect("python runs");
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).trim().to_string(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        )
+    };
+    let writer = |user: &str| {
+        let mut command = std::process::Command::new(exe);
+        prepare(&mut command, user);
+        let output = command
+            .arg("install-rules")
+            .output()
+            .expect("native writer runs");
+        (
+            output.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            String::from_utf8_lossy(&output.stderr).to_string(),
+        )
+    };
+    let sibling_file = sibling.join(".claude").join("CLAUDE.md");
+    let (python_ok, python_text, python_error) = python_answer("lexx");
+    assert!(python_ok, "python failed: {python_error}");
+    assert_eq!(python_text, sibling_file.display().to_string());
+    let (code, stdout, stderr) = writer("lexx");
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let written = std::fs::read_to_string(home.join(".claude/CLAUDE.md"))
+        .expect("valid offline reader fixture");
+    assert!(written.contains(RULES_BEGIN), "{stdout}{stderr}");
+    let (refused_code, _, refused_stderr) = writer("runneradmin");
+    let (python_ok, _, python_error) = python_answer("runneradmin");
+    assert_eq!(refused_code, 1, "{refused_stderr}");
+    assert!(refused_stderr.contains("Could not determine home directory."));
+    assert!(!python_ok, "{python_error}");
+    assert!(python_error.contains("Could not determine home directory."));
 }

@@ -1415,10 +1415,10 @@ def rule_home_name(path):
 
 RULE_SHARED_END = "top26-shared-069219217385bce22e9e3a9e256e0a0ea08f145df66cea13ad44b94c566bda41-end"
 
-RULE_SKIP_LIST_BEGIN = "top-section-skip-list-90cb406f7c63296e56d323ca91f0c02390b48caae5fc374f61396c3a3417c934-begin"
+RULE_SKIP_LIST_BEGIN = "top-section-skip-list-dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2-begin"
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 
 GEMINI = ".gemini/GEMINI.md"
 ANTIGRAVITY = ".gemini/config/GEMINI.md"
@@ -1502,13 +1502,6 @@ def is_own_file(home, relative):
     return os.path.isfile(path) and Path(os.path.realpath(path)) == without_links and os.stat(path).st_nlink < 2
 
 
-def whole_path(name):
-    if not isinstance(name, str) or "\0" in name:
-        return False
-    head = name[:3].replace("/", "\\")
-    return name.startswith("~") or name.startswith("/") or head.startswith("\\\\") or head[1:] == ":\\"
-
-
 def skipped_files(source, settings):
     names, places = settings.get("skip_files"), []
     if names is None:
@@ -1516,7 +1509,8 @@ def skipped_files(source, settings):
     if not isinstance(names, list):
         refuse(source, "skip_files is not a list")
     for name in names:
-        if not whole_path(name):
+        whole = isinstance(name, str) and "\0" not in name and (name.startswith("~") or any(system(name).is_absolute() for system in (PurePosixPath, PureWindowsPath)))
+        if not whole:
             refuse(source, f"skip_files names {name!r}, which is neither a full path nor starts with ~/")
         try:
             path = Path(name).expanduser()
@@ -1542,7 +1536,7 @@ def rule_file_guard(home, *mail_folders):
         return not same_file_name(path, home / ANTIGRAVITY) or same_file_name(path, home / GEMINI) or is_own_file(home, ANTIGRAVITY)
 
     return may_write
-RULE_SKIP_LIST_END = "top-section-skip-list-90cb406f7c63296e56d323ca91f0c02390b48caae5fc374f61396c3a3417c934-end"
+RULE_SKIP_LIST_END = "top-section-skip-list-dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2-end"
 
 
 BEGIN = RULE_STARTS["aac-usage rules"]

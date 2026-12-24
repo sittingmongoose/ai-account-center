@@ -3406,7 +3406,12 @@ const SKIP_USER_SEPARATORS: [char; 1] = ['/'];
 #[cfg(windows)]
 const SKIP_USER_SEPARATORS: [char; 2] = ['/', '\\'];
 
-fn skip_expand_home(name: &str, home: &Path) -> Result<PathBuf, String> {
+#[cfg_attr(not(windows), allow(unused_variables))]
+fn skip_expand_home(
+    name: &str,
+    home: &Path,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<PathBuf, String> {
     let Some(rest) = name.strip_prefix('~') else {
         return Ok(PathBuf::from(name));
     };
@@ -3424,29 +3429,50 @@ fn skip_expand_home(name: &str, home: &Path) -> Result<PathBuf, String> {
     let user_home = aac_files::install_gate::home_in_passwd(Some(user))
         .ok_or("Could not determine home directory.".to_string())?;
     #[cfg(windows)]
-    let user_home = skip_windows_home().ok_or("Could not determine home directory.".to_string())?;
+    let user_home =
+        skip_windows_home(name, get).ok_or("Could not determine home directory.".to_string())?;
     if after.is_empty() {
         return Ok(user_home);
     }
     Ok(user_home.join(after))
 }
 
-#[cfg(windows)]
-fn skip_windows_home() -> Option<PathBuf> {
-    let drive = std::env::var_os("HOMEDRIVE")?;
-    let path = std::env::var_os("HOMEPATH")?;
-    let mut joined = drive;
-    joined.push(&path);
-    Some(PathBuf::from(joined))
+#[cfg(any(windows, test))]
+const SKIP_WINDOWS_SEPARATORS: [char; 2] = ['/', '\\'];
+
+#[cfg(any(windows, test))]
+fn skip_windows_home(
+    name: &str,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    let rest = name.strip_prefix('~')?;
+    let end = rest.find(SKIP_WINDOWS_SEPARATORS).unwrap_or(rest.len());
+    let target = &rest[..end];
+    let user_home = match get("USERPROFILE") {
+        Some(value) => PathBuf::from(value),
+        None => {
+            let path = get("HOMEPATH")?;
+            let drive = get("HOMEDRIVE").unwrap_or_default();
+            PathBuf::from(drive).join(path)
+        }
+    };
+    let current = get("USERNAME").map(|value| value.to_string_lossy().to_string());
+    if current.as_deref() == Some(target) {
+        return Some(user_home);
+    }
+    let last = user_home
+        .file_name()
+        .map(|value| value.to_string_lossy().to_string());
+    if last != current {
+        return None;
+    }
+    let parent = user_home.parent().unwrap_or_else(|| Path::new(""));
+    Some(parent.join(target))
 }
 
 fn skip_windows_absolute(name: &str) -> bool {
     let bytes = name.as_bytes();
-    if bytes.len() >= 3
-        && bytes[0].is_ascii_alphabetic()
-        && bytes[1] == b':'
-        && matches!(bytes[2], b'\\' | b'/')
-    {
+    if bytes.len() >= 3 && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
         return true;
     }
     bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/')
@@ -3461,6 +3487,7 @@ fn skip_skipped_files(
     source: &Path,
     settings: &serde_json::Map<String, Value>,
     home: &Path,
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<Vec<PathBuf>, String> {
     let names = match settings.get("skip_files") {
         None | Some(Value::Null) => return Ok(Vec::new()),
@@ -3487,7 +3514,7 @@ fn skip_skipped_files(
                 ),
             ));
         }
-        let path = skip_expand_home(name, home).map_err(|error| {
+        let path = skip_expand_home(name, home, &get).map_err(|error| {
             skip_refuse(source, format!("skip_files names {:?}: {}", name, error))
         })?;
         if path.is_dir() {
@@ -3693,10 +3720,19 @@ fn rule_file_guard_for(
     config_home: &Path,
     mail_folders: &[PathBuf],
 ) -> Result<RuleFileGuard, String> {
+    rule_file_guard_with(home, config_home, mail_folders, |key| std::env::var_os(key))
+}
+
+fn rule_file_guard_with(
+    home: &Path,
+    config_home: &Path,
+    mail_folders: &[PathBuf],
+    get: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<RuleFileGuard, String> {
     let machine_file = config_home.join("machine.json");
     let settings = skip_read_settings(&machine_file)?;
     let named = skip_named_mail_folder(config_home, &settings)?;
-    let mut skipped = skip_skipped_files(&machine_file, &settings, home)?;
+    let mut skipped = skip_skipped_files(&machine_file, &settings, home, &get)?;
     let mut folders = Vec::new();
     if let Some(folder) = named {
         folders.push(folder);
@@ -3714,7 +3750,7 @@ fn rule_file_guard_for(
         }
         let settings_file = folder.join("settings.json");
         let settings = skip_read_settings(&settings_file)?;
-        skipped.extend(skip_skipped_files(&settings_file, &settings, home)?);
+        skipped.extend(skip_skipped_files(&settings_file, &settings, home, &get)?);
     }
     Ok(RuleFileGuard {
         home: home.to_path_buf(),
@@ -7048,6 +7084,72 @@ except BaseException as error:
         assert_eq!(config_home_from(home, empty), fallback);
     }
 
+    fn skip_environment(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+        move |key| {
+            pairs
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| std::ffi::OsString::from(*value))
+        }
+    }
+
+    fn table_environment(home: &Path) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+        move |key| match key {
+            "USERNAME" => Some(std::ffi::OsString::from("table-user")),
+            "USERPROFILE" => Some(home.as_os_str().to_os_string()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn skip_windows_home_answers_as_ntpath_expanduser_does() {
+        let profiles = Path::new("profiles");
+        let home = profiles.join("lexx");
+        let home_text = path_text(&home);
+        let own = skip_environment(&[("USERNAME", "lexx"), ("USERPROFILE", home_text.as_str())]);
+        assert_eq!(skip_windows_home("~lexx/CLAUDE.md", &own), Some(home.clone()));
+        assert_eq!(
+            skip_windows_home("~lexxm/CLAUDE.md", &own),
+            Some(profiles.join("lexxm"))
+        );
+        assert_eq!(
+            skip_windows_home("~lexxm", &own),
+            Some(profiles.join("lexxm"))
+        );
+        let other = skip_environment(&[("USERNAME", "runner"), ("USERPROFILE", home_text.as_str())]);
+        assert_eq!(skip_windows_home("~lexxm/CLAUDE.md", &other), None);
+        assert_eq!(
+            skip_windows_home("~runner/CLAUDE.md", &other),
+            Some(home.clone())
+        );
+        let by_home_path = skip_environment(&[
+            ("USERNAME", "lexx"),
+            ("HOMEDRIVE", ""),
+            ("HOMEPATH", home_text.as_str()),
+        ]);
+        assert_eq!(
+            skip_windows_home("~lexx/CLAUDE.md", &by_home_path),
+            Some(home.clone())
+        );
+        assert_eq!(
+            skip_windows_home("~lexxm/CLAUDE.md", &by_home_path),
+            Some(profiles.join("lexxm"))
+        );
+        let nothing = skip_environment(&[("USERNAME", "lexx")]);
+        assert_eq!(skip_windows_home("~lexx/CLAUDE.md", &nothing), None);
+    }
+
+    #[test]
+    fn skip_whole_path_takes_any_character_before_the_colon() {
+        assert!(skip_is_whole_path("1:\\x"));
+        assert!(skip_is_whole_path("C:/x"));
+        assert!(skip_is_whole_path("\\\\server"));
+        assert!(skip_is_whole_path("~/x"));
+        assert!(!skip_is_whole_path("\\x"));
+        assert!(!skip_is_whole_path("C:x"));
+        assert!(!skip_is_whole_path(".claude/CLAUDE.md"));
+    }
+
     #[test]
     fn skip_list_cases_match_shared_table() {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -7055,7 +7157,7 @@ except BaseException as error:
         let raw = std::fs::read(&path).expect("skip list cases readable");
         assert_eq!(
             aac_core::sha256_hex(&raw),
-            "8fce2ea5a6a93614640d35ff5d7327845b678854f55210d9e913adfc21eb5cef"
+            "bb9ca449e45c8d65f5c526a169ea0caec5e37a20b7ccae5ac1dc0215b4bdbdce"
         );
         let cases: Vec<Value> = serde_json::from_slice(&raw).expect("skip list cases parse");
         for case in cases {
@@ -7070,12 +7172,6 @@ except BaseException as error:
             };
             if let Some(disk) = case.get("disk").and_then(Value::as_str)
                 && disk != kind
-            {
-                continue;
-            }
-            let here = if cfg!(windows) { "nt" } else { "posix" };
-            if let Some(platform) = case.get("platform").and_then(Value::as_str)
-                && platform != here
             {
                 continue;
             }
@@ -7196,7 +7292,7 @@ except BaseException as error:
                     )
                 })
                 .collect();
-            let outcome = rule_file_guard_for(&home, &config, &writers);
+            let outcome = rule_file_guard_with(&home, &config, &writers, table_environment(&home));
             if let Some(refused) = case.get("refused_naming").and_then(Value::as_str) {
                 let error = outcome.expect_err(name);
                 let wanted = refused
