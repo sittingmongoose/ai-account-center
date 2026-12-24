@@ -98,32 +98,21 @@ extension AccountQuotaWindow {
     if isRolledUpPacks(provider), let remaining, let limit {
       return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
     }
-    if kind == "extra_usage" || kind == "spend" {
-      if let used, let limit { return "\(quantity(used)) of \(quantity(limit))" }
-      if let used { return "\(quantity(used)) used" }
-      if kind == "extra_usage", !isUnlimited, let percent = meterUsedPercent {
-        return "\(TrayFormat.number(percent))% used"
-      }
-      if let remaining { return "\(quantity(remaining)) left" }
-      return limit.map { "Limit \(quantity($0))" }
-    }
-    if kind == "balance" {
-      if let remaining { return "\(quantity(remaining)) left" }
-      if let used { return "\(quantity(used)) used" }
-      return limit.map { "Limit \(quantity($0))" }
-    }
-    if let remaining { return "\(quantity(remaining)) left" }
     if let used, let limit { return "\(quantity(used)) of \(quantity(limit))" }
     if let used { return "\(quantity(used)) used" }
+    if !isUnlimited, let percent = meterUsedPercent {
+      return limit.map { "\(TrayFormat.number(percent))% used of \(quantity($0))" }
+        ?? "\(TrayFormat.number(percent))% used"
+    }
+    if let remaining, let limit, limit > 0 {
+      return "\(quantity(remaining)) of \(quantity(limit)) left"
+    }
+    if let remaining { return "\(quantity(remaining)) left" }
     return limit.map { "Limit \(quantity($0))" }
   }
 
   public func amountValue(provider: String) -> String {
     if isApiCredits { return apiCreditsValue }
-    if isOff {
-      if kind == "balance" { return reportedAmount(provider) ?? "Not reported" }
-      return kind == "extra_usage" || kind == "spend" ? "Off" : Self.offWord
-    }
     if isUnlimited && !isMoney { return "Unlimited" }
     return reportedAmount(provider) ?? "Not reported"
   }
@@ -140,34 +129,15 @@ extension AccountQuotaWindow {
       }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    if isOff {
-      switch kind ?? "" {
-      case "balance":
-        parts.append(Self.offWord)
-      case "spend":
-        if let used, used.isFinite, used >= 0 {
-          if let limit, limit.isFinite {
-            parts.append("\(quantity(used)) of \(quantity(limit))")
-          } else {
-            parts.append("\(quantity(used)) used")
-          }
-        }
-      case "extra_usage":
-        if let limit, limit.isFinite {
-          parts.append("Limit \(quantity(limit))")
-        } else if let used, used.isFinite, used >= 0, !(unit ?? "").isEmpty {
-          parts.append("\(quantity(used)) used")
-        }
-      default:
-        break
-      }
-    }
+    if isOff && isMoney { parts.append(Self.offWord) }
     if key == "session_reset_allowance" {
       if !TrayFormat.nextAvailable(resetAt).isEmpty { parts.append(TrayFormat.nextAvailable(resetAt)) }
       if !clearsText.isEmpty { parts.append(clearsText) }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    if !isOff, remaining != nil, let used, let limit { parts.append("\(quantity(used)) of \(quantity(limit)) used") }
+    if isMoney, let remaining, remaining.isFinite, remaining >= 0, used != nil || meterUsedPercent != nil {
+      parts.append("\(quantity(remaining)) left")
+    }
     if resetAt != nil { parts.append(TrayFormat.longReset(resetAt)) }
     if expiresAt != nil || (kind == "balance" && clearsText.isEmpty) { parts.append(AccountFormatting.expiration(expiresAt)) }
     if !clearsText.isEmpty { parts.append(clearsText) }
@@ -185,12 +155,7 @@ extension AccountQuotaWindow {
     guard isMoney, !isApiCredits else { return false }
     if isOff || isUnlimitedMoney { return true }
     let known: (Double?) -> Bool = { $0?.isFinite == true }
-    switch kind ?? "" {
-    case "balance": return known(remaining) || known(used)
-    case "spend": return known(used)
-    case "extra_usage": return known(used) || meterUsedPercent != nil
-    default: return false
-    }
+    return known(remaining) || known(used) || known(limit) || meterUsedPercent != nil
   }
 
   public static let offWord = "Disabled"

@@ -157,7 +157,7 @@ fn named_default(root: &Path) -> bool {
     root.file_name()
         .is_some_and(|n| n.eq_ignore_ascii_case("Claude"))
 }
-type DesktopDecrypt =
+pub(crate) type DesktopDecrypt =
     fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
 
 fn desktop_candidates_with(
@@ -496,25 +496,10 @@ fn desktop_root(
     }
 }
 
-pub(crate) fn unreadable_desktop_profiles(home: &Path, ccs: &Path) -> Vec<(String, String)> {
-    let mut ids = proof::scope_opt(|| {
-        desktop_candidates_with(home, ccs, None, desktop::decrypt_cache).unreadable
-    })
-    .unwrap_or_default();
-    ids.sort();
-    ids.dedup();
-    ids
-}
-
-#[cfg(test)]
-pub(crate) type TestDesktopDecrypt =
-    fn(&Path) -> Result<(String, serde_json::Map<String, Value>), crate::claude_usage::Unavailable>;
-
-#[cfg(test)]
-pub(crate) fn unreadable_desktop_profiles_with(
+pub(crate) fn unreadable_desktop_profiles(
     home: &Path,
     ccs: &Path,
-    decrypt: TestDesktopDecrypt,
+    decrypt: DesktopDecrypt,
 ) -> Vec<(String, String)> {
     let mut ids = proof::scope_opt(|| desktop_candidates_with(home, ccs, None, decrypt).unreadable)
         .unwrap_or_default();
@@ -2447,7 +2432,9 @@ mod tests {
             );
         }
         assert_eq!(
-            unreadable_desktop_profiles_with(&home, &ccs, desktop::decrypt_cache_windows),
+            unreadable_desktop_profiles(&home, &ccs, |root| {
+                desktop::decrypt_cache_with(root, desktop::unprotect_windows)
+            }),
             vec![("work".to_owned(), "work@example.test".to_owned())]
         );
     }

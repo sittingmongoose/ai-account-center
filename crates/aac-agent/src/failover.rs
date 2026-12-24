@@ -2,19 +2,14 @@ mod claude;
 mod console;
 mod core;
 
-pub(crate) fn unreadable_desktop_profiles(home: &Path, ccs: &Path) -> Vec<(String, String)> {
-    claude::unreadable_desktop_profiles(home, ccs)
-}
-#[cfg(test)]
-pub(crate) fn unreadable_desktop_profiles_windows(
+pub(crate) use claude::DesktopDecrypt;
+
+pub(crate) fn unreadable_desktop_profiles(
     home: &Path,
     ccs: &Path,
+    decrypt: claude::DesktopDecrypt,
 ) -> Vec<(String, String)> {
-    claude::unreadable_desktop_profiles_with(
-        home,
-        ccs,
-        crate::claude_usage::desktop::decrypt_cache_windows,
-    )
+    claude::unreadable_desktop_profiles(home, ccs, decrypt)
 }
 pub(crate) mod dispatch;
 use crate::{files, proof};

@@ -1083,13 +1083,7 @@ public partial class MainWindow : Window
         if (!Formatting.IsMoney(window) || Formatting.IsApiCredits(window)) return false;
         if (window.Enabled == false || Formatting.IsUnlimitedMoney(window)) return true;
         static bool Known(double? value) => value is double number && double.IsFinite(number);
-        return window.Kind switch
-        {
-            "balance" => Known(window.Remaining) || Known(window.Used),
-            "spend" => Known(window.Used),
-            "extra_usage" => Known(window.Used) || window.DisplayPercent is not null,
-            _ => false,
-        };
+        return Known(window.Remaining) || Known(window.Used) || Known(window.Limit) || window.DisplayPercent is not null;
     }
 
     private static string? AmountText(QuotaWindow window)
@@ -1143,6 +1137,7 @@ public partial class MainWindow : Window
             foreach (var window in moneyWindows)
             {
                 var tip = Formatting.WindowLabel(representative, window) + " · " + (window.ResetAt is null ? "No reset reported" : Formatting.ResetLong(window.ResetAt));
+                if (window.Enabled == false && !Formatting.IsApiCredits(window)) tip += " · Disabled";
                 if (window.Status == "cached") tip += " · Cached · " + Formatting.WindowSample(window.SampledAt);
                 var line = new StackPanel { Orientation = Orientation.Horizontal, ToolTip = Ui.Tip(tip) };
                 var label = Ui.Text(ShortLabel(provider, window), 12, "Ink2", FontWeights.Medium); label.Margin = new Thickness(0, 0, 8, 0);
@@ -1426,21 +1421,7 @@ public partial class MainWindow : Window
                 var value = Ui.Text((rollup ? Formatting.ResetPackRollupValue(window) : apiCredits ? Formatting.ApiCreditsValue(window) : null) ?? AmountValue(window), 12.5, "Ink", FontWeights.SemiBold); value.Uid = "amount:" + account.Id + "|" + window.Key; Grid.SetColumn(value, 3); row.Children.Add(value);
                 var subParts = new List<string>();
                 if (Formatting.IsUnlimitedMoney(window)) subParts.Add("Unlimited");
-                if (window.Enabled == false && !Formatting.IsApiCredits(window))
-                {
-                    if (window.Kind == "balance") subParts.Add("Disabled");
-                    else if (window.Kind == "spend")
-                    {
-                        if (ReportedAmount(window) is { } spent) subParts.Add(spent);
-                    }
-                    else if (window.Kind == "extra_usage")
-                    {
-                        if (window.Limit is double limit && double.IsFinite(limit))
-                            subParts.Add("Limit " + Formatting.Amount(limit, window.Unit));
-                        else if (window.Used is double used && double.IsFinite(used) && !string.IsNullOrWhiteSpace(window.Unit))
-                            subParts.Add(Formatting.Amount(used, window.Unit) + " used");
-                    }
-                }
+                if (window.Enabled == false && !Formatting.IsApiCredits(window)) subParts.Add("Disabled");
                 var allowance = window.Key == "session_reset_allowance";
                 var refill = Formatting.ClearsText(window);
                 if (rollup) { var packs = Formatting.ResetPackRollupDetail(window); if (packs.Length > 0) subParts.Add(packs); }
@@ -1469,44 +1450,27 @@ public partial class MainWindow : Window
 
     private static string AmountValue(QuotaWindow window)
     {
-        if (window.Enabled == false)
-            return window.Kind == "balance" && !Formatting.IsApiCredits(window)
-                ? ReportedAmount(window) ?? "Unavailable"
-                : "Disabled";
         if (window.Unlimited && !Formatting.IsMoney(window)) return "Unlimited";
         return ReportedAmount(window) ?? "Unavailable";
     }
 
     private static string? ReportedAmount(QuotaWindow window)
     {
-        if (window.Kind is "extra_usage" or "spend")
-        {
-            if (window.Used is double used && window.Limit is double limit && double.IsFinite(used) && double.IsFinite(limit))
-                return Formatting.Amount(used, null) + " of " + Formatting.Amount(limit, window.Unit);
-            if (window.Used is double spent && double.IsFinite(spent))
-                return Formatting.Amount(spent, window.Unit) + " used";
-            if (window.Kind == "extra_usage" && !window.Unlimited && window.DisplayPercent is double percent)
-                return Formatting.Percent(percent) + " used";
-            if (window.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0)
-                return Formatting.Amount(remaining, window.Unit) + " left";
-            return null;
-        }
-        if (window.Kind == "balance")
-        {
-            if (window.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0)
-                return Formatting.Amount(remaining, window.Unit) + " left";
-            if (window.Used is double used && double.IsFinite(used))
-                return Formatting.Amount(used, window.Unit) + " used";
-            return null;
-        }
-        if (window.Remaining is double genericRemaining && double.IsFinite(genericRemaining) && genericRemaining >= 0)
-            return Formatting.Amount(genericRemaining, window.Unit) + " left";
-        if (window.Used is double genericUsed && window.Limit is double genericLimit)
-            return Formatting.Amount(genericUsed, null) + " of " + Formatting.Amount(genericLimit, window.Unit);
-        if (window.Used is double genericSpent && double.IsFinite(genericSpent))
-            return Formatting.Amount(genericSpent, window.Unit) + " used";
-        if (!window.Unlimited && window.DisplayPercent is double genericPercent)
-            return Formatting.Percent(genericPercent) + " used";
+        if (window.Used is double used && window.Limit is double limit && double.IsFinite(used) && double.IsFinite(limit))
+            return Formatting.Amount(used, null) + " of " + Formatting.Amount(limit, window.Unit);
+        if (window.Used is double spent && double.IsFinite(spent))
+            return Formatting.Amount(spent, window.Unit) + " used";
+        if (!window.Unlimited && window.DisplayPercent is double percent)
+            return window.Limit is double percentLimit && double.IsFinite(percentLimit)
+                ? Formatting.Percent(percent) + " used of " + Formatting.Amount(percentLimit, window.Unit)
+                : Formatting.Percent(percent) + " used";
+        if (window.Remaining is double remaining && window.Limit is double leftTotal
+            && double.IsFinite(remaining) && remaining >= 0 && double.IsFinite(leftTotal) && leftTotal > 0)
+            return Formatting.Amount(remaining, window.Unit) + " of " + Formatting.Amount(leftTotal, window.Unit) + " left";
+        if (window.Remaining is double left && double.IsFinite(left) && left >= 0)
+            return Formatting.Amount(left, window.Unit) + " left";
+        if (window.Limit is double onlyLimit && double.IsFinite(onlyLimit))
+            return "Limit " + Formatting.Amount(onlyLimit, window.Unit);
         return null;
     }
 
