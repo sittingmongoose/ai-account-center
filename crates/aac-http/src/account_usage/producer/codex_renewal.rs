@@ -564,10 +564,26 @@ for line in sys.stdin:
             Producer::shared(root.clone(), owners, agents, Arc::default(), Arc::default())
                 .with_home(None);
         producer.dashboard_computer_fixture = Some(Some("ubuntu"));
+        let asked = producer
+            .ask(
+                "ubuntu",
+                None,
+                RENEW_VERB,
+                &json!({"pinIdentity": identity, "pinEmail": email}),
+            )
+            .await
+            .expect("the dashboard's own gate lets the renewal through");
+        assert_eq!(asked["outcome"], "renewed", "{asked}");
+        let renewed = std::fs::read_to_string(&auth).expect("login");
+        assert_ne!(renewed, before, "the login is what the renewal answers");
+        assert!(renewed.contains("renewed-by-the-stand-in"), "{renewed}");
+        std::fs::write(&auth, login_at(NOW + 2 * DAY_MS, account, email)).expect("login again");
         producer.codex_renewal_round(NOW).await;
         let after = std::fs::read_to_string(&auth).expect("login");
-        assert_ne!(after, before, "the login is what the renewal answers");
-        assert!(after.contains("renewed-by-the-stand-in"), "{after}");
+        assert!(
+            after.contains("renewed-by-the-stand-in"),
+            "the round renews a due login: {after}"
+        );
     }
 
     #[cfg(unix)]
