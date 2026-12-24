@@ -136,6 +136,7 @@ mod tests {
     const NOW: i64 = 1_795_280_400_000;
     const DAY_MS: i64 = 86_400_000;
     const IDENTITY: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const HERE: &str = "<here>";
 
     struct Agent {
         revision: AtomicU64,
@@ -199,7 +200,7 @@ mod tests {
             held.calls
                 .lock()
                 .unwrap()
-                .push((alias.unwrap_or_default().to_owned(), verb.to_owned()));
+                .push((alias.unwrap_or(HERE).to_owned(), verb.to_owned()));
             held.asked.lock().unwrap().push(format!(
                 "{verb}{}",
                 if args.get("refused") == Some(&json!(true)) {
@@ -308,6 +309,7 @@ mod tests {
             [
                 "failover-collect".to_owned(),
                 format!("{RENEW_VERB} refused"),
+                "failover-inventory".to_owned(),
                 "failover-collect".to_owned()
             ]
         );
@@ -361,6 +363,7 @@ mod tests {
             [
                 "failover-collect".to_owned(),
                 format!("{RENEW_VERB} refused"),
+                "failover-inventory".to_owned(),
                 "failover-collect".to_owned()
             ],
             "the renewal is asked for by name, and read once more after it"
@@ -408,7 +411,7 @@ mod tests {
         producer.codex_renewal_round(NOW).await;
         assert_eq!(
             agent.renewed_on(),
-            ["second".to_owned(), "ubuntu".to_owned()],
+            [HERE.to_owned(), "second".to_owned()],
             "{:?}",
             agent.calls()
         );
@@ -421,7 +424,7 @@ mod tests {
         read.sort();
         assert_eq!(
             read,
-            ["second".to_owned(), "ubuntu".to_owned()],
+            [HERE.to_owned(), "second".to_owned()],
             "{:?}",
             agent.calls()
         );
@@ -448,12 +451,7 @@ mod tests {
         let producer = producer(dir.path(), agent_skipping(&agent, "second"));
         write_switch(&ccs, IDENTITY);
         producer.codex_renewal_round(NOW).await;
-        assert_eq!(
-            agent.renewed_on(),
-            ["ubuntu".to_owned()],
-            "{:?}",
-            agent.calls()
-        );
+        assert_eq!(agent.renewed_on(), [HERE.to_owned()], "{:?}", agent.calls());
     }
 
     #[cfg(unix)]

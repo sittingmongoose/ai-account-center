@@ -5,10 +5,12 @@
 //! `auth.json` is a link to the instance's file, and Codex resolves that link and replaces the
 //! instance's file with an atomic rename. Success is what the file says afterwards, never what the
 //! program printed.
+#[cfg(unix)]
+use crate::codex_reset::SANITIZED_HOME_PREFIX;
 use crate::{
     codex_reset::{
-        SANITIZED_HOME_PREFIX, is_executable_file, jwt_payload, now_ms,
-        reclaim_orphaned_codex_homes_live_safe, resolve_codex_binary, sanitized_codex_parent,
+        is_executable_file, jwt_payload, now_ms, reclaim_orphaned_codex_homes_live_safe,
+        resolve_codex_binary, sanitized_codex_parent,
     },
     failover::{ToolCodexLogin, ToolLogin, codex_tool_login},
 };
