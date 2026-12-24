@@ -7047,7 +7047,7 @@ except BaseException as error:
         let raw = std::fs::read(&path).expect("skip list cases readable");
         assert_eq!(
             aac_core::sha256_hex(&raw),
-            "bb9ca449e45c8d65f5c526a169ea0caec5e37a20b7ccae5ac1dc0215b4bdbdce"
+            "715f133f1c5e1ce196be56be0819584774a6db2322b9f172d49d177bce4c278b"
         );
         let cases: Vec<Value> = serde_json::from_slice(&raw).expect("skip list cases parse");
         for case in cases {

@@ -1792,7 +1792,6 @@ fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
 #[cfg(unix)]
 struct InstalledProgram {
     box_dir: std::path::PathBuf,
-    program: std::path::PathBuf,
     home: std::path::PathBuf,
 }
 
@@ -1804,17 +1803,18 @@ fn installed_program(prefix: &str) -> InstalledProgram {
         .expect("valid offline reader fixture")
         .keep();
     let box_dir = std::fs::canonicalize(&root).expect("valid offline reader fixture");
-    let program = box_dir.join("aac-usage/aac-usage");
-    std::fs::create_dir_all(program.parent().expect("program folder"))
-        .expect("valid offline reader fixture");
-    std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &program).expect("copied program");
+    let store = box_dir.join("store");
+    std::fs::create_dir_all(&store).expect("valid offline reader fixture");
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_aac-usage"),
+        store.join("aac-usage-native"),
+    )
+    .expect("copied native writer");
+    std::fs::copy(portable_reader(), store.join("aac-usage-portable"))
+        .expect("copied portable writer");
     let home = box_dir.join("home");
     std::fs::create_dir_all(&home).expect("valid offline reader fixture");
-    InstalledProgram {
-        program,
-        box_dir,
-        home,
-    }
+    InstalledProgram { box_dir, home }
 }
 
 #[cfg(unix)]
@@ -1843,22 +1843,35 @@ impl InstalledProgram {
         std::fs::write(path, data).expect("valid offline reader fixture");
     }
 
-    fn output(&self, args: &[String], portable: bool) -> RunOutput {
-        self.output_at(&self.home, args, portable)
+    fn program(&self) -> std::path::PathBuf {
+        self.box_dir.join("aac-usage/aac-usage")
     }
 
-    fn output_at(&self, home: &std::path::Path, args: &[String], portable: bool) -> RunOutput {
+    fn install(&self, portable: bool) {
+        let source = if portable {
+            "aac-usage-portable"
+        } else {
+            "aac-usage-native"
+        };
+        std::fs::create_dir_all(self.program().parent().expect("program folder"))
+            .expect("valid offline reader fixture");
+        std::fs::copy(self.box_dir.join("store").join(source), self.program())
+            .expect("installed writer");
+    }
+
+    fn output(&self, args: &[String], portable: bool) -> RunOutput {
+        self.install(portable);
         let mut command = if portable {
             let mut command = std::process::Command::new("python3");
-            command.arg("-I").arg(portable_reader());
+            command.arg("-I").arg(self.program());
             command
         } else {
-            std::process::Command::new(&self.program)
+            std::process::Command::new(self.program())
         };
         let output = command
             .args(args)
-            .env("HOME", home)
-            .env("USERPROFILE", home)
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
             .env("T3SP_CONFIG_HOME", self.box_dir.join("config"))
             .env_remove("AAC_USAGE_DIR")
             .env_remove("XDG_CONFIG_HOME")
@@ -1892,95 +1905,53 @@ impl InstalledProgram {
 #[cfg(unix)]
 #[test]
 fn install_rules_reads_the_mail_folder_beside_the_program_folder() {
-    let case = installed_program("aac-rules-mail-");
     let settings = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
-    let elsewhere = case.box_dir.join("elsewhere");
-    std::fs::create_dir_all(elsewhere.join("snapshot")).expect("valid offline reader fixture");
 
-    case.write(&case.box_dir.join("Inbox/settings.json"), settings);
-    case.write(&case.target(), "# Mine\n");
-    let beside = case.run(None);
-    assert_eq!(beside.code, 0, "{beside}");
-    assert!(beside.stdout.contains("skip"), "{beside}");
-    assert_eq!(case.target_text(), "# Mine\n");
-    assert!(!case.home.join(".agent-rules-history-v1").exists());
+    let beside = installed_program("aac-rules-mail-beside-");
+    beside.write(&beside.box_dir.join("Inbox/settings.json"), settings);
+    beside.write(&beside.target(), "# Mine\n");
+    let skipped = beside.run(None);
+    assert_eq!(skipped.code, 0, "{skipped}");
+    assert!(skipped.stdout.contains("skip"), "{skipped}");
+    assert_eq!(beside.target_text(), "# Mine\n");
+    assert!(!beside.home.join(".agent-rules-history-v1").exists());
 
-    let with_dir = case.run(Some(&elsewhere.join("snapshot")));
-    assert_eq!(with_dir.code, 0, "{with_dir}");
-    assert!(with_dir.stdout.contains("skip"), "{with_dir}");
-    assert_eq!(case.target_text(), "# Mine\n");
+    let with_dir = installed_program("aac-rules-mail-dir-");
+    let elsewhere = with_dir.box_dir.join("elsewhere/snapshot");
+    std::fs::create_dir_all(&elsewhere).expect("valid offline reader fixture");
+    with_dir.write(&with_dir.box_dir.join("Inbox/settings.json"), settings);
+    with_dir.write(&with_dir.target(), "# Mine\n");
+    let skipped = with_dir.run(Some(&elsewhere));
+    assert_eq!(skipped.code, 0, "{skipped}");
+    assert!(skipped.stdout.contains("skip"), "{skipped}");
+    assert_eq!(with_dir.target_text(), "# Mine\n");
 
-    std::fs::remove_dir_all(case.box_dir.join("Inbox")).expect("valid offline reader fixture");
-    case.write(
-        &case.box_dir.join("aac-usage/Inbox/settings.json"),
+    let own_folder = installed_program("aac-rules-mail-own-");
+    own_folder.write(
+        &own_folder.box_dir.join("aac-usage/Inbox/settings.json"),
         settings,
     );
-    let own_folder = case.run(None);
-    assert_eq!(own_folder.code, 0, "{own_folder}");
-    assert!(case.target_text().contains(RULES_BEGIN), "{own_folder}");
+    own_folder.write(&own_folder.target(), "# Mine\n");
+    let written = own_folder.run(None);
+    assert_eq!(written.code, 0, "{written}");
+    assert!(own_folder.target_text().contains(RULES_BEGIN), "{written}");
 
-    std::fs::remove_dir_all(case.box_dir.join("aac-usage/Inbox"))
-        .expect("valid offline reader fixture");
-    case.write(&elsewhere.join("Inbox/settings.json"), settings);
-    case.write(&case.target(), "# Mine\n");
-    let beside_snapshot = case.run(Some(&elsewhere.join("snapshot")));
-    assert_eq!(beside_snapshot.code, 0, "{beside_snapshot}");
+    let beside_snapshot = installed_program("aac-rules-mail-snap-");
+    let snapshot = beside_snapshot.box_dir.join("elsewhere/snapshot");
+    std::fs::create_dir_all(&snapshot).expect("valid offline reader fixture");
+    beside_snapshot.write(
+        &beside_snapshot
+            .box_dir
+            .join("elsewhere/Inbox/settings.json"),
+        settings,
+    );
+    beside_snapshot.write(&beside_snapshot.target(), "# Mine\n");
+    let written = beside_snapshot.run(Some(&snapshot));
+    assert_eq!(written.code, 0, "{written}");
     assert!(
-        case.target_text().contains(RULES_BEGIN),
-        "{beside_snapshot}"
+        beside_snapshot.target_text().contains(RULES_BEGIN),
+        "{written}"
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn skip_files_names_another_users_home_and_a_single_part_unc() {
-    let case = installed_program("aac-rules-skip-names-");
-    let machine = case.box_dir.join("config/machine.json");
-    let install = vec!["install-rules".to_string()];
-    for name in ["~root/CLAUDE.md", "\\\\server"] {
-        case.write(
-            &machine,
-            &serde_json::json!({"skip_files": [name]}).to_string(),
-        );
-        for portable in [false, true] {
-            case.write(&case.target(), "# Mine\n");
-            let output = case.output(&install, portable);
-            assert_eq!(output.code, 0, "{name}: {output}");
-            assert!(case.target_text().contains(RULES_BEGIN), "{name}: {output}");
-        }
-    }
-    case.write(
-        &machine,
-        &serde_json::json!({"skip_files": ["~no-such-person-here/CLAUDE.md"]}).to_string(),
-    );
-    for portable in [false, true] {
-        case.write(&case.target(), "# Mine\n");
-        let output = case.output(&install, portable);
-        assert_eq!(output.code, 1, "{output}");
-        assert!(output.stderr.contains("no-such-person-here"), "{output}");
-        assert_eq!(case.target_text(), "# Mine\n");
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn both_writers_report_a_home_folder_that_is_not_there() {
-    let case = installed_program("aac-rules-missing-home-");
-    std::fs::remove_dir_all(&case.home).expect("valid offline reader fixture");
-    let args = vec!["install-rules".to_string()];
-    let line = format!(
-        "aac-usage: the home folder is not there: {}",
-        case.home.display()
-    );
-    let mut reported = Vec::new();
-    for portable in [false, true] {
-        let output = case.output_at(&case.home, &args, portable);
-        assert_eq!(output.code, 1, "{output}");
-        assert!(output.stdout.is_empty(), "{output}");
-        assert_eq!(output.stderr, format!("{line}\n"), "{output}");
-        reported.push(output.stderr);
-    }
-    assert_eq!(reported[0], reported[1]);
 }
 
 #[cfg(unix)]
@@ -2018,6 +1989,58 @@ fn an_empty_directory_argument_counts_as_none_for_both_writers() {
         portable_view.stdout.contains(&usage_file),
         "{portable_view}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn skip_files_names_another_users_home_and_a_single_part_unc() {
+    let install = vec!["install-rules".to_string()];
+    for name in ["~root/CLAUDE.md", "\\\\server"] {
+        for portable in [false, true] {
+            let case = installed_program("aac-rules-skip-name-");
+            case.write(
+                &case.box_dir.join("config/machine.json"),
+                &serde_json::json!({"skip_files": [name]}).to_string(),
+            );
+            case.write(&case.target(), "# Mine\n");
+            let output = case.output(&install, portable);
+            assert_eq!(output.code, 0, "{name}: {output}");
+            assert!(case.target_text().contains(RULES_BEGIN), "{name}: {output}");
+        }
+    }
+    for portable in [false, true] {
+        let case = installed_program("aac-rules-skip-unknown-");
+        case.write(
+            &case.box_dir.join("config/machine.json"),
+            &serde_json::json!({"skip_files": ["~no-such-person-here/CLAUDE.md"]}).to_string(),
+        );
+        case.write(&case.target(), "# Mine\n");
+        let output = case.output(&install, portable);
+        assert_eq!(output.code, 1, "{output}");
+        assert!(output.stderr.contains("no-such-person-here"), "{output}");
+        assert_eq!(case.target_text(), "# Mine\n");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn both_writers_report_a_home_folder_that_is_not_there() {
+    let case = installed_program("aac-rules-missing-home-");
+    std::fs::remove_dir_all(&case.home).expect("valid offline reader fixture");
+    let args = vec!["install-rules".to_string()];
+    let line = format!(
+        "aac-usage: the home folder is not there: {}",
+        case.home.display()
+    );
+    let mut reported = Vec::new();
+    for portable in [false, true] {
+        let output = case.output(&args, portable);
+        assert_eq!(output.code, 1, "{output}");
+        assert!(output.stdout.is_empty(), "{output}");
+        assert_eq!(output.stderr, format!("{line}\n"), "{output}");
+        reported.push(output.stderr);
+    }
+    assert_eq!(reported[0], reported[1]);
 }
 
 fn code_span_after(text: &str, marker: &str) -> String {
