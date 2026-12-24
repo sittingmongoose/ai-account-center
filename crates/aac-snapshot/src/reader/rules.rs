@@ -7108,7 +7108,8 @@ except BaseException as error:
         let profiles = Path::new("profiles");
         let home = profiles.join("lexx");
         let home_text = path_text(&home);
-        let own = skip_environment(&[("USERNAME", "lexx"), ("USERPROFILE", home_text.as_str())]);
+        let own_pairs = [("USERNAME", "lexx"), ("USERPROFILE", home_text.as_str())];
+        let own = skip_environment(&own_pairs);
         assert_eq!(
             skip_windows_home("~lexx/CLAUDE.md", &own),
             Some(home.clone())
@@ -7121,18 +7122,19 @@ except BaseException as error:
             skip_windows_home("~lexxm", &own),
             Some(profiles.join("lexxm"))
         );
-        let other =
-            skip_environment(&[("USERNAME", "runner"), ("USERPROFILE", home_text.as_str())]);
+        let other_pairs = [("USERNAME", "runner"), ("USERPROFILE", home_text.as_str())];
+        let other = skip_environment(&other_pairs);
         assert_eq!(skip_windows_home("~lexxm/CLAUDE.md", &other), None);
         assert_eq!(
             skip_windows_home("~runner/CLAUDE.md", &other),
             Some(home.clone())
         );
-        let by_home_path = skip_environment(&[
+        let home_path_pairs = [
             ("USERNAME", "lexx"),
             ("HOMEDRIVE", ""),
             ("HOMEPATH", home_text.as_str()),
-        ]);
+        ];
+        let by_home_path = skip_environment(&home_path_pairs);
         assert_eq!(
             skip_windows_home("~lexx/CLAUDE.md", &by_home_path),
             Some(home.clone())
@@ -7141,7 +7143,8 @@ except BaseException as error:
             skip_windows_home("~lexxm/CLAUDE.md", &by_home_path),
             Some(profiles.join("lexxm"))
         );
-        let nothing = skip_environment(&[("USERNAME", "lexx")]);
+        let nothing_pairs = [("USERNAME", "lexx")];
+        let nothing = skip_environment(&nothing_pairs);
         assert_eq!(skip_windows_home("~lexx/CLAUDE.md", &nothing), None);
     }
 
