@@ -170,8 +170,14 @@ impl Lab {
     }
 
     fn entry(&self, db: &Path) -> PathBuf {
+        let canonical = self
+            .cache_dir()
+            .join(format!("{}.agy", util::filekey("antigravity", &util::realpath(db))));
+        if canonical.is_file() {
+            return canonical;
+        }
         self.cache_dir()
-            .join(format!("{}.agy", util::filekey("antigravity", &util::realpath(db))))
+            .join(format!("{}.agy", util::filekey("antigravity", db)))
     }
 
     fn scan(&self, prior: Option<&Value>, extra: Value) -> Value {
