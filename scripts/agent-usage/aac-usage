@@ -1415,10 +1415,12 @@ def rule_home_name(path):
 
 RULE_SHARED_END = "top26-shared-069219217385bce22e9e3a9e256e0a0ea08f145df66cea13ad44b94c566bda41-end"
 
-RULE_SKIP_LIST_BEGIN = "top-section-skip-list-dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2-begin"
+RULE_SKIP_LIST_BEGIN = "top-section-skip-list-7697d0a82d50ab2c9d2661afb830e700cb87968fd940517ad17a54c34ac4b611-begin"
 import json
+import ntpath
 import os
-from pathlib import Path, PurePosixPath, PureWindowsPath
+import posixpath
+from pathlib import Path
 
 GEMINI = ".gemini/GEMINI.md"
 ANTIGRAVITY = ".gemini/config/GEMINI.md"
@@ -1509,7 +1511,7 @@ def skipped_files(source, settings):
     if not isinstance(names, list):
         refuse(source, "skip_files is not a list")
     for name in names:
-        whole = isinstance(name, str) and "\0" not in name and (name.startswith("~") or any(system(name).is_absolute() for system in (PurePosixPath, PureWindowsPath)))
+        whole = isinstance(name, str) and "\0" not in name and (name.startswith("~") or ntpath.isabs(name) or posixpath.isabs(name))
         if not whole:
             refuse(source, f"skip_files names {name!r}, which is neither a full path nor starts with ~/")
         try:
@@ -1536,7 +1538,7 @@ def rule_file_guard(home, *mail_folders):
         return not same_file_name(path, home / ANTIGRAVITY) or same_file_name(path, home / GEMINI) or is_own_file(home, ANTIGRAVITY)
 
     return may_write
-RULE_SKIP_LIST_END = "top-section-skip-list-dcd5259f4a62642e4bb63e0a29c1a301f0a528bbce52ad9216da4686d6b6ebd2-end"
+RULE_SKIP_LIST_END = "top-section-skip-list-7697d0a82d50ab2c9d2661afb830e700cb87968fd940517ad17a54c34ac4b611-end"
 
 
 BEGIN = RULE_STARTS["aac-usage rules"]
