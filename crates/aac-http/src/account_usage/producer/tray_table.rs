@@ -443,18 +443,6 @@ async fn collected() -> Vec<(&'static str, Value)> {
         let windows = muse_windows(five_hour.clone(), weekly.clone());
         rows.push((name, from_computer(name, "muse", windows).await));
     }
-    rows.push((
-        "meter-failed",
-        from_computer(
-            "meter-failed",
-            "cursor",
-            vec![json!({"key": "failed-meter", "label": "Weekly", "kind": "rate_limit", "unit": "credits",
-                "usedPercent": null, "remainingPercent": null, "resetAt": null, "expiresAt": null,
-                "windowMinutes": null, "used": 21.0, "limit": 100.0, "remaining": null,
-                "status": "unavailable"})],
-        )
-        .await,
-    ));
     let mut unknown_windows = muse_windows(limited.clone(), limited.clone());
     unknown_windows.push(json!({
         "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD"

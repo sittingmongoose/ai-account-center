@@ -1144,6 +1144,16 @@ private func checkTrayPresentation() throws {
     && TrayFormat.decimal2(999) == "999" && TrayFormat.decimal2(1_234.5) == "1,234.5"
     && TrayFormat.decimal2(180_000) == "180,000" && TrayFormat.decimal2(1.005) == "1.01",
     "Home's compact words: K, M, B and T, two decimals at most, and a rounding that reaches the next power takes it")
+  let failedRead = try decode(account("failed-meter", "cursor", plan: nil, windows: [
+    window("weekly", "Weekly", ["kind": "rate_limit", "unit": "credits", "used": 21, "limit": 100, "status": "unavailable"]),
+  ]))
+  let restates = try decode(account("restates", "cursor", plan: nil, windows: [
+    window("weekly", "Weekly", ["kind": "rate_limit", "used": 21, "limit": 100, "usedPercent": 21]),
+  ]))
+  try expect(failedRead.windows[0].amountLine == "21 of 100 credits" && failedRead.amountLine(failedRead.windows[0]) == nil,
+    "A failed read keeps no meter line, though the writer alone names one")
+  try expect(restates.windows[0].amountLine == nil,
+    "A limit of exactly 100 without a unit writes no line: the percent already says it")
   var halfCentDifferences = 0
   let plain = Locale(identifier: "en_US_POSIX")
   for step in 0..<200_000 {
