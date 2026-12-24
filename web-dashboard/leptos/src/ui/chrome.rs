@@ -146,7 +146,11 @@ pub(crate) fn refresh_label(busy: bool) -> &'static str {
     if busy { "Refreshing" } else { "Refresh" }
 }
 
-pub(crate) fn status_parts(lead: &str, updated: &str, live: bool) -> Option<(String, String, &'static str)> {
+pub(crate) fn status_parts(
+    lead: &str,
+    updated: &str,
+    live: bool,
+) -> Option<(String, String, &'static str)> {
     if updated.is_empty() {
         return (lead != "Updated").then(|| (lead.to_string(), String::new(), ""));
     }
