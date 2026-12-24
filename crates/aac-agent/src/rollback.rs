@@ -1743,12 +1743,27 @@ fn status(out: &mut impl std::io::Write, data_root: Option<&str>) -> i32 {
         Ok(Some(m)) => {
             say(
                 out,
-                &format!("Quarantine since {}: {} file(s).", m.at, m.moved.len()),
+                &format!(
+                    "Quarantine since {}: {} file(s).",
+                    m.at,
+                    m.moved.len() + m.set_aside.len()
+                ),
             );
             for moved in &m.moved {
                 say(
                     out,
                     &format!("  held       {} {}", label(moved.kind), moved.profile),
+                );
+            }
+            for entry in &m.set_aside {
+                say(
+                    out,
+                    &format!(
+                        "  set aside  {} {} (since {})",
+                        label(entry.moved.kind),
+                        entry.moved.profile,
+                        entry.at
+                    ),
                 );
             }
             say(out, &format!("Restore: {}", m.restore));
@@ -3229,6 +3244,49 @@ mod tests {
         assert!(refused.contains("contains %"), "{refused}");
         assert!(printable_root(Path::new(r"C:\fixture\aac-data"), true).is_ok());
         assert!(printable_root(Path::new("/fixture/%x/aac-data"), false).is_ok());
+    }
+
+    #[test]
+    fn status_names_the_set_aside_files_too() {
+        let (_dir, places) = fixture();
+        let folder = places.ccs.join("disabled-rollback");
+        std::fs::create_dir_all(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let record = json!({
+            "version": 1,
+            "at": "2026-12-14T19:00:00Z",
+            "restore": "aac-agent --logins-restore",
+            "moved": [],
+            "setAside": [{
+                "moved": {
+                    "id": "0001",
+                    "kind": "codex-saved",
+                    "profile": "work",
+                    "from": places.ccs.join("codex-instances/work/auth.json").to_string_lossy(),
+                    "size": 10,
+                    "digest": "f".repeat(16)
+                },
+                "at": "2026-12-14T19:30:00Z"
+            }]
+        });
+        let path = folder.join("manifest.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let mut out: Vec<u8> = Vec::new();
+        assert_eq!(status(&mut out, Some(places.ccs.to_str().unwrap())), 0);
+        let text = String::from_utf8(out).unwrap();
+        assert!(text.contains("1 file(s)"), "{text}");
+        assert!(text.contains("set aside  codex work"), "{text}");
+        assert!(text.contains("since 2026-12-14T19:30:00Z"), "{text}");
     }
 
     #[test]

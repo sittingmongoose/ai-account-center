@@ -71,13 +71,13 @@ pub struct Moved {
     pub digest: String,
 }
 
-/// A moved file that restore never puts back, because its name belongs to another account now.
+/// A moved file that restore never puts back: its name left the profile list or was used again.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SetAside {
     /// The entry as it was moved: the file stays `disabled-rollback/<id>.moved`.
     pub moved: Moved,
-    /// When the name was used for another account (UTC, seconds).
+    /// When the entry was set aside (UTC, seconds).
     pub at: String,
 }
 
@@ -577,7 +577,7 @@ impl Kept {
             Kept::MoveFailed => "the move back failed",
             Kept::NotListed => "that name is not on this computer's list any more",
             Kept::NoCodexList => "this computer has no Codex profile list",
-            Kept::SetAside => "that name was used for another account, so it is never put back",
+            Kept::SetAside => "the name is not this login's own any more, so it is never put back",
         }
     }
 }
@@ -1016,7 +1016,7 @@ pub fn unpin_codex_with(
 }
 
 /// True when `disabled-rollback/manifest.json` holds a `codex-saved` entry for `name` that restore
-/// would still put back: a name used for another account is set aside and no longer counts.
+/// would still put back: an entry that is set aside is never put back and no longer counts.
 pub fn has_quarantined_codex(ccs: &Path, name: &str) -> Result<bool, Failure> {
     let Some(manifest) = read_manifest(ccs)? else {
         return Ok(false);
