@@ -707,6 +707,10 @@ fn book_folders_at(bytes: &[u8]) -> usize {
     MAGIC + 4 + named + 16
 }
 
+fn unreadable_note(answer: &Value) -> u64 {
+    answer["kinds"]["codex"]["unreadableFolders"].as_u64().unwrap_or(0)
+}
+
 fn book_stamp(ccs: &Path) -> (u64, u64, i128) {
     fsx::folder_change_stamp(&book_file(ccs), fsx::Links::Follow)
         .expect("the book answers")
@@ -953,7 +957,10 @@ fn an_unreadable_folder_leaves_the_book_alone_once_it_is_written() {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(first["kinds"]["codex"]["limited"], true, "{first}");
+        assert!(
+            unreadable_note(&first) >= 1,
+            "the first pass did not say the folder failed: {first}"
+        );
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
@@ -961,9 +968,9 @@ fn an_unreadable_folder_leaves_the_book_alone_once_it_is_written() {
         let third = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let quiet = book_stamp(ccs.path());
-        assert_eq!(
-            third["kinds"]["codex"]["limited"], true,
-            "the limited note left: {third}"
+        assert!(
+            unreadable_note(&third) >= 1,
+            "the note left when nothing was written: {third}"
         );
         assert_eq!(quiet, settled, "a pass that learned nothing wrote the book");
         assert_eq!(row_files(&third).len(), 1, "the readable log left the answer: {third}");
@@ -1005,10 +1012,10 @@ fn a_folder_with_an_entry_that_does_not_answer_leaves_the_book_alone() {
         let third = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let quiet_again = book_stamp(ccs.path());
-        assert_eq!(second["kinds"]["codex"]["limited"], true, "{second}");
-        assert_eq!(
-            third["kinds"]["codex"]["limited"], true,
-            "the limited note left: {third}"
+        assert!(unreadable_note(&second) >= 1, "{second}");
+        assert!(
+            unreadable_note(&third) >= 1,
+            "the note left when nothing was written: {third}"
         );
         assert_eq!(quiet_again, settled, "a pass that learned nothing wrote the book");
         let other = home.path().join(".codex/sessions/2026/09/02");
