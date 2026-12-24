@@ -61,6 +61,8 @@ pub struct Counts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub future_dated: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unusable_messages: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmeasured_files: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_usage: Option<bool>,
@@ -419,6 +421,7 @@ fn counts_ok(c: &Counts) -> bool {
         c.files_read,
         c.files_failed,
         c.future_dated,
+        c.unusable_messages,
         c.unmeasured_files,
         c.unreadable_records,
     ]

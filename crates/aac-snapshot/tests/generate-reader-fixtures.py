@@ -14,6 +14,7 @@ def case(doc,args=(),history=None,signins=None):
     cases.append({'snapshot':doc,'args':list(args),'expected':m.ascii(out.getvalue()),'history':history,'signins':signins})
 doc=copy.deepcopy(base);doc['accounts'][0]['label']='Café 𐀀';case(doc);case(doc,('--json',))
 case(base);case(base,('--provider','anthropic'));case(base,('--json',))
+doc=copy.deepcopy(base);doc['accounts'][0]['listUnreadable']=True;case(doc);case(doc,('--json',))
 for status in ['cached','unavailable','error','needs_sign_in']:
     for reason in ['rate_limited','read_failed','refresh_pending','source_changed','PRIVATE_ERROR'] if status=='cached' else ['']:
         doc=copy.deepcopy(base);doc['accounts'][0].update(status=status,cacheReason=reason);case(doc)

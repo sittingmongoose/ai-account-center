@@ -14,7 +14,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const HOMES: &str = ".t3/userdata/providers/antigravity";
@@ -323,8 +323,10 @@ async fn current_access(
     if renew_ms == 0 {
         return None;
     }
+    let clock = env.renewal_clock.clone();
     let renewed = tokio::task::spawn_blocking(move || {
-        crate::agy_usage::refreshed_token(&binary, &home, token.as_bytes(), renew_ms)
+        let now = || clock.as_ref().map_or_else(Instant::now, |clock| clock());
+        crate::agy_usage::refreshed_token(&binary, &home, token.as_bytes(), renew_ms, now)
     })
     .await
     .ok()??;
@@ -427,8 +429,10 @@ pub(super) fn candidates(
 mod tests {
     use super::*;
     use crate::failover_additional::InventoryResult;
+    use aac_test_support::DrivenClock;
+    use std::collections::HashMap;
     use std::os::unix::fs::PermissionsExt;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     const NOW: f64 = 1_796_000_000.0;
     const LATER: &str = "2026-12-30T00:00:00.123456789Z";
@@ -1025,65 +1029,182 @@ mod tests {
         assert_eq!(read_proofs(&home).expect("answers").len(), 1);
     }
 
+    fn expired_logins(home: &Path, logins: usize) {
+        for index in 0..logins {
+            sign_in_at(
+                home,
+                &format!("{index:064x}"),
+                Some("person@example.com"),
+                &format!("expired-{index}"),
+                "refresh-a",
+                EARLIER,
+            );
+        }
+    }
+
+    fn paused_runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()
+            .expect("runtime")
+    }
+
+    fn stalled_renewals_stop_at(limit: Duration, budget: Duration, logins: usize) {
+        let at_once = logins.min(CHECKS_AT_ONCE);
+        let tools = tempfile::tempdir().expect("tools");
+        let folder = tools.path().join("stalled");
+        fs::create_dir_all(&folder).expect("stalled agy directory");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))
+            .expect("stalled agy directory mode");
+        let agy = folder.join("agy");
+        let starts = folder.join("starts");
+        aac_test_support::write_executable(
+            &agy,
+            format!(
+                "#!/bin/sh\necho started >> '{}'\nexec sleep 60\n",
+                starts.display()
+            ),
+            0o700,
+        )
+        .expect("stalled agy");
+        let started = move || fs::read_to_string(&starts).map_or(0, |text| text.lines().count());
+
+        let reached = Arc::new(tokio::sync::Notify::new());
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = Arc::new(Mutex::new(released));
+        let clocks = Arc::new(Mutex::new(HashMap::<_, Arc<DrivenClock>>::new()));
+        let clock_of_this_renewal = {
+            let (clocks, reached, started) =
+                (Arc::clone(&clocks), Arc::clone(&reached), started.clone());
+            move || {
+                let clock = Arc::clone(
+                    clocks
+                        .lock()
+                        .expect("clocks")
+                        .entry(std::thread::current().id())
+                        .or_insert_with(|| {
+                            let (reached, released, started) =
+                                (Arc::clone(&reached), Arc::clone(&released), started.clone());
+                            Arc::new(
+                                DrivenClock::new(
+                                    limit,
+                                    "the renewed logins did not start agy",
+                                    move || started() >= at_once,
+                                )
+                                .at_limit(move || {
+                                    reached.notify_one();
+                                    let _ = released.lock().expect("release").recv();
+                                }),
+                            )
+                        }),
+                );
+                clock.now()
+            }
+        };
+        let (_dir, home) = fixture_home();
+        expired_logins(&home, logins);
+        let google = Google::new(vec![]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            agy_binary: Some(agy),
+            renewal_clock: Some(Arc::new(clock_of_this_renewal)),
+            ..SpecialEnv::default()
+        };
+        paused_runtime().block_on(async {
+            let proving = prove_within(&home, &env, budget);
+            tokio::pin!(proving);
+            tokio::select! {
+                () = &mut proving => {}
+                () = reached.notified() => {
+                    tokio::time::advance(limit).await;
+                    drop(release);
+                    proving.await;
+                }
+            }
+        });
+        let clocks = clocks.lock().expect("clocks");
+        for clock in clocks.values() {
+            clock.assert_returned_at_the_deadline("a stalled renewal");
+        }
+        assert_eq!(clocks.len(), at_once, "renewals that waited for agy");
+        assert_eq!(
+            started(),
+            at_once,
+            "a renewal began after the confirmation budget had ended"
+        );
+        assert_eq!(read_proofs(&home).expect("answers").len(), 0);
+    }
+
     #[test]
     fn renewals_never_outlast_the_confirmation_budget() {
         let budget = Duration::from_secs(1);
-        let run = |agy: PathBuf, logins: usize| {
-            let (_dir, home) = fixture_home();
-            for index in 0..logins {
-                sign_in_at(
-                    &home,
-                    &format!("{index:064x}"),
-                    Some("person@example.com"),
-                    &format!("expired-{index}"),
-                    "refresh-a",
-                    EARLIER,
-                );
-            }
-            let google = Google::new(vec![(
-                "renewed-access",
-                person("1234", "person@example.com", true),
-            )]);
-            let env = SpecialEnv {
-                now_secs: Some(NOW),
-                identity: Some(&google),
-                agy_binary: Some(agy),
-                ..SpecialEnv::default()
-            };
-            let started = std::time::Instant::now();
-            {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("runtime");
-                runtime.block_on(prove_within(&home, &env, budget));
-            }
-            (
-                started.elapsed(),
-                read_proofs(&home).expect("answers").len(),
-            )
-        };
-        let tools = tempfile::tempdir().expect("tools");
-        let stalled = tools.path().join("stalled");
-        fs::create_dir_all(&stalled).expect("stalled agy directory");
-        fs::set_permissions(&stalled, fs::Permissions::from_mode(0o755))
-            .expect("stalled agy directory mode");
-        let slow = stalled.join("agy");
-        aac_test_support::write_executable(&slow, b"#!/bin/sh\nsleep 4\n", 0o700)
-            .expect("stalled agy");
-        let (elapsed, proofs) = run(slow, 5);
-        assert!(
-            elapsed < Duration::from_millis(2_500),
-            "stalled renewals ended with the budget: {elapsed:?}"
-        );
-        assert_eq!(proofs, 0);
+        stalled_renewals_stop_at(budget, budget, CHECKS_AT_ONCE + 1);
+    }
 
-        let (elapsed, proofs) = run(
-            fake_agy(&tools.path().join("quick"), Some("renewed-access")),
-            1,
+    #[test]
+    fn a_renewal_never_outlasts_its_own_limit_inside_a_longer_budget() {
+        stalled_renewals_stop_at(Duration::from_millis(RENEW_MS), Duration::from_secs(20), 1);
+    }
+
+    #[test]
+    fn a_renewal_inside_the_confirmation_budget_is_confirmed() {
+        let tools = tempfile::tempdir().expect("tools");
+        let (_dir, home) = fixture_home();
+        expired_logins(&home, 1);
+        let google = Google::new(vec![(
+            "renewed-access",
+            person("1234", "person@example.com", true),
+        )]);
+        let now = Instant::now();
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            agy_binary: Some(fake_agy(
+                &tools.path().join("quick"),
+                Some("renewed-access"),
+            )),
+            renewal_clock: Some(Arc::new(move || now)),
+            ..SpecialEnv::default()
+        };
+        paused_runtime().block_on(prove_within(&home, &env, Duration::from_secs(1)));
+        assert_eq!(read_proofs(&home).expect("answers").len(), 1);
+    }
+
+    #[test]
+    fn a_stalled_renewal_on_the_product_clock_is_stopped_at_its_deadline() {
+        let tools = tempfile::tempdir().expect("tools");
+        let folder = tools.path().join("stalled");
+        fs::create_dir_all(&folder).expect("stalled agy directory");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))
+            .expect("stalled agy directory mode");
+        let agy = folder.join("agy");
+        let finished = tools.path().join("finished");
+        aac_test_support::write_executable(
+            &agy,
+            format!(
+                "#!/bin/sh\nsleep 30\necho done > '{}'\n",
+                finished.display()
+            ),
+            0o700,
+        )
+        .expect("stalled agy");
+        let (_dir, home) = fixture_home();
+        expired_logins(&home, 1);
+        let google = Google::new(vec![]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            agy_binary: Some(agy),
+            renewal_clock: None,
+            ..SpecialEnv::default()
+        };
+        paused_runtime().block_on(prove_within(&home, &env, Duration::from_secs(1)));
+        assert!(
+            !finished.exists(),
+            "a stalled renewal on the product clock outlasted its deadline and let agy finish"
         );
-        assert!(elapsed < Duration::from_millis(2_500), "{elapsed:?}");
-        assert_eq!(proofs, 1, "a renewal inside the budget is confirmed");
     }
 
     #[tokio::test]

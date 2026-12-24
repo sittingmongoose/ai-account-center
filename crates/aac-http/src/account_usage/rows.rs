@@ -346,6 +346,9 @@ pub(super) fn claude(
     if raw["status"] == "cached" && live {
         row["cacheReason"] = json!("read_failed");
     }
+    if let Some(read) = raw.get("claudeDesktop") {
+        row["claudeDesktop"] = read.clone();
+    }
     row["message"] = if live {
         Value::Null
     } else {
@@ -515,6 +518,34 @@ mod tests {
         assert_eq!(
             claude(&blank, Desktop::Mac, None, None).unwrap()["label"],
             "work"
+        );
+    }
+
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn a_claude_desktop_reading_carries_its_computer() {
+        let profile = json!({
+            "id":"work","email":"w@example.com",
+            "mac":{"canOpen":true},"windows":{"isDefault":true}
+        });
+        let raw = json!({
+            "status":"ok","plan":"Max",
+            "sampledAt":"2026-12-20T10:00:00Z","fetchedAt":"2026-12-20T10:00:00Z",
+            "windows":[{"key":"five_hour","label":"5-hour limit","usedPercent":42}],
+            "claudeDesktop":{"host":"alexis","profiles":["work"]}
+        });
+        let row = claude(&profile, Desktop::Windows, Some(&raw), None).unwrap();
+        assert_eq!(
+            row["claudeDesktop"],
+            json!({"host":"alexis","profiles":["work"]})
+        );
+        let mut code = raw;
+        code.as_object_mut().unwrap().remove("claudeDesktop");
+        assert!(
+            claude(&profile, Desktop::Windows, Some(&code), None)
+                .unwrap()
+                .get("claudeDesktop")
+                .is_none()
         );
     }
 

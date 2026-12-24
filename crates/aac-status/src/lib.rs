@@ -38,3 +38,4 @@ pub mod run_corrections;
 #[path = "../../../native/shared/secret_policy.rs"]
 pub mod secret_policy;
 pub mod typed_secrets;
+pub mod usage_findings;

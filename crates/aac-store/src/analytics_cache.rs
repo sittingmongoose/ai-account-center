@@ -1,6 +1,6 @@
 use crate::engine::{self, Engine};
 use crate::error::Result;
-use redb::{ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{ReadableTable, TableDefinition};
 use serde_json::Value;
 
 pub(crate) const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("analytics_cache");
@@ -32,6 +32,7 @@ pub fn answer_generation(engine: &Engine) -> Result<String> {
                 key.value(),
                 "clean_shutdown"
                     | "last_verify_ms"
+                    | "last_verify_try_ms"
                     | "last_compact_ms"
                     | "last_backup_ms"
                     | "last_share_backup_ms"

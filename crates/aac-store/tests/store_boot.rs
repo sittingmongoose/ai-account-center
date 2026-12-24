@@ -218,7 +218,7 @@ fn a_status_read_never_waits_for_a_writer() {
         std::thread::spawn(move || {
             engine
                 .with_db(|db| {
-                    let txn = db.begin_write()?;
+                    let txn = aac_store::engine::begin(db)?;
                     held_tx.send(()).unwrap();
                     let _ = release_rx.recv_timeout(Duration::from_secs(10));
                     txn.abort()?;

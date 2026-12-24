@@ -1,8 +1,7 @@
 use crate::engine::Logs;
 use crate::error::Result;
 use crate::fail;
-use redb::{Database, Durability, WriteTransaction};
-use std::ops::Deref;
+use redb::{Database, Durability, ReadTransaction, ReadableDatabase, WriteTransaction};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
@@ -22,15 +21,11 @@ pub struct Db<'a> {
     gate: &'a Gate,
 }
 
-impl Deref for Db<'_> {
-    type Target = Database;
-
-    fn deref(&self) -> &Database {
-        self.database
-    }
-}
-
 impl Db<'_> {
+    pub fn begin_read(&self) -> Result<ReadTransaction> {
+        Ok(self.database.begin_read()?)
+    }
+
     pub fn ask(&self) -> Result<()> {
         self.gate.ask()
     }
@@ -111,6 +106,7 @@ impl Gate {
     pub(crate) fn with_db<T>(&self, work: impl FnOnce(&Db<'_>) -> Result<T>) -> Result<T> {
         self.ask()?;
         let database = self.database.read().unwrap_or_else(|p| p.into_inner());
+        self.admitted()?;
         match database.as_ref() {
             Some(database) => work(&Db { database, gate: self }),
             None => fail!("closed", "the store is closed"),

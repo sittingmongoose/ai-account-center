@@ -594,6 +594,7 @@ mod tests {
     fn a_claude_desktop_unreadable_row_survives_the_renewal_merge() {
         let raw = json!({
             "schemaVersion": 1,
+            "generatedAt": "2026-12-20T09:00:00.000Z",
             "profiles": [{
                 "name": "Claude Desktop work",
                 "provider": "claude",
@@ -609,6 +610,7 @@ mod tests {
             aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
         );
         assert_eq!(rows[0]["email"], "work@example.test");
+        assert_eq!(rows[0]["checkedAt"], "2026-12-20T09:00:00.000Z");
         let input = json!({
             "machines": {"windows": rows},
             "renewal": {
@@ -628,6 +630,7 @@ mod tests {
                 row["name"] == "Claude Desktop work"
                     && row["error"] == aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
                     && row["email"] == "work@example.test"
+                    && row["checkedAt"] == "2026-12-20T09:00:00.000Z"
             }),
             "{merged}"
         );

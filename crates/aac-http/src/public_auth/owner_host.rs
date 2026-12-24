@@ -233,6 +233,11 @@ impl OwnerHost {
             }
             if let Some(produce) = owners.status_produce.clone() {
                 let stop = self.local_stop.clone();
+                tokio::spawn(
+                    produce
+                        .clone()
+                        .follow_usage_findings(self.analytics_live.clone()),
+                );
                 tokio::spawn(produce.jobs(stop));
             }
             if let Some(owner) = &owners.status_owned {

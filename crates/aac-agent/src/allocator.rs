@@ -45,6 +45,37 @@ pub fn tune_mimalloc() {
     }
 }
 
+/// Keeps transparent huge pages off for the whole process, and for every program it starts
+/// meanwhile, until it is dropped.
+#[cfg(target_os = "linux")]
+pub struct ScanThpGuard {
+    changed: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for ScanThpGuard {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if self.changed {
+            unsafe {
+                let _ = libc::prctl(libc::PR_SET_THP_DISABLE, 0, 0, 0, 0);
+            }
+        }
+    }
+}
+
+/// Turn transparent huge pages off for the whole process while the returned guard lives. An agent
+/// process answers one request, so holding it for the scan reaches no other work.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn disable_thp_for_scan() -> ScanThpGuard {
+    unsafe {
+        let previous = libc::prctl(libc::PR_GET_THP_DISABLE, 0, 0, 0, 0) == 1;
+        let changed = !previous && libc::prctl(libc::PR_SET_THP_DISABLE, 1, 0, 0, 0) == 0;
+        ScanThpGuard { changed }
+    }
+}
+
 /// Snapshot of the tuned mimalloc runtime option values reported by `mi_option_get`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TunedOptions {
@@ -68,5 +99,27 @@ pub fn current_options() -> TunedOptions {
             purge_decommits: mi_option_get(MI_OPTION_PURGE_DECOMMITS),
             purge_delay: mi_option_get(MI_OPTION_PURGE_DELAY),
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn thp_enabled() -> u8 {
+        let status = std::fs::read_to_string("/proc/self/status").expect("proc status");
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix("THP_enabled:")?.trim().parse().ok())
+            .expect("THP_enabled")
+    }
+
+    #[test]
+    fn scan_thp_guard_disables_and_restores() {
+        let before = thp_enabled();
+        let guard = disable_thp_for_scan();
+        assert_eq!(thp_enabled(), 0);
+        drop(guard);
+        assert_eq!(thp_enabled(), before);
     }
 }

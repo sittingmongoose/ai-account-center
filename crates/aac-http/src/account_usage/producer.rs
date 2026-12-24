@@ -1422,7 +1422,9 @@ impl Disk {
         let accounts = sources::listed(root);
         let additional_problem = accounts.problem("saved");
         let (sources, legacy, source_problem) = match accounts {
-            Listed::Current(list) | Listed::Held(list, _) => (list.sources, list.legacy, None),
+            Listed::Current(list) | Listed::Held(list, _) | Listed::Missing(list) => {
+                (list.sources, list.legacy, None)
+            }
             Listed::Unknown(problem) => (sources::legacy(None).0, false, Some(problem)),
         };
         let manifest = crate::profile_reads::listed_manifest(root);
@@ -1489,7 +1491,7 @@ struct SavedCodex {
 static CODEX_LISTS: LastReadable<Vec<SavedCodex>> = LastReadable::new();
 
 fn codex_list(root: &Path) -> Listed<Vec<SavedCodex>, Decline> {
-    CODEX_LISTS.listed(root, |_| codex_names(root))
+    CODEX_LISTS.listed(root, Vec::new, |_| codex_names(root))
 }
 
 pub(crate) fn account_removed(root: &Path, id: &str) {
@@ -1497,7 +1499,7 @@ pub(crate) fn account_removed(root: &Path, id: &str) {
         crate::profile_reads::claude_account_removed(root);
         claude::pending_removed(root);
     } else if id.starts_with("codex:") {
-        CODEX_LISTS.after_removal(root, |_| codex_names(root));
+        CODEX_LISTS.after_removal(root, Vec::new, |_| codex_names(root));
     } else if id.starts_with("antigravity:profile:") {
         crate::antigravity_runtime::account_removed(root);
     } else {
@@ -1505,11 +1507,11 @@ pub(crate) fn account_removed(root: &Path, id: &str) {
     }
 }
 
-fn codex_names(root: &Path) -> Result<Vec<SavedCodex>, Decline> {
+fn codex_names(root: &Path) -> Result<Option<Vec<SavedCodex>>, Decline> {
     let file = root.join("codex-profiles.yaml");
     let policy = ReadPolicy::capped(256 * 1024).ancestors(Ancestors::NoLinkBelow(root));
     match aac_files::read::read(&file, &policy) {
-        Read::Absent => Ok(vec![]),
+        Read::Absent => Ok(None),
         Read::Bytes(bytes, _) => {
             let value: Value = serde_yaml::from_slice(&bytes).map_err(|_| Decline::Shape)?;
             let profiles = value["profiles"].as_object().ok_or(Decline::Shape)?;
@@ -1524,35 +1526,39 @@ fn codex_names(root: &Path) -> Result<Vec<SavedCodex>, Decline> {
             {
                 return Err(Decline::Shape);
             }
-            Ok(profiles
-                .iter()
-                .map(|(name, metadata)| SavedCodex {
-                    name: name.clone(),
-                    last_used: metadata["last_used"]
-                        .as_str()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    label: metadata["label"]
-                        .as_str()
-                        .filter(|label| !label.is_empty())
-                        .map(str::to_owned),
-                })
-                .collect())
+            Ok(Some(
+                profiles
+                    .iter()
+                    .map(|(name, metadata)| SavedCodex {
+                        name: name.clone(),
+                        last_used: metadata["last_used"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned(),
+                        label: metadata["label"]
+                            .as_str()
+                            .filter(|label| !label.is_empty())
+                            .map(str::to_owned),
+                    })
+                    .collect(),
+            ))
         }
         _ => Err(Decline::Unsupported),
     }
 }
 
 pub(crate) fn has_codex_profile(root: &Path, name: &str) -> bool {
-    codex_names(root).is_ok_and(|profiles| profiles.iter().any(|profile| profile.name == name))
+    codex_names(root).is_ok_and(|profiles| {
+        profiles.is_some_and(|profiles| profiles.iter().any(|profile| profile.name == name))
+    })
 }
 
 pub(crate) fn source_host(platform: &str, alias: Option<&str>) -> (String, String) {
     let table: Value =
         serde_json::from_str(crate::account_reads::COMPUTERS).expect("bundled computers");
     let known = table.as_object().and_then(|entries| {
-        entries.iter().find(|(_, row)| {
-            alias.is_some_and(|alias| row["sshAlias"] == alias)
+        entries.iter().find(|(id, row)| {
+            alias.is_some_and(|alias| id.as_str() == alias || row["sshAlias"] == alias)
                 && (row["os"] == platform || (platform == "ubuntu" && row["os"] == "linux"))
         })
     });

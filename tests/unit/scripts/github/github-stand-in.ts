@@ -19,13 +19,21 @@ export type StandInPlan = {
   conclusions?: Record<string, string>;
   stopsBefore?: string;
   forgets?: string;
+  minutes?: Record<string, number>;
 };
 export type StandInRun = {
   colour: 'success' | 'failure';
   branch: string;
   commit: string;
   workflow: StandInWorkflow;
-  jobs: { databaseId: number; name: string; conclusion: string; log: string }[];
+  jobs: {
+    databaseId: number;
+    name: string;
+    conclusion: string;
+    log: string;
+    startedAt: string;
+    completedAt: string;
+  }[];
 };
 
 const RUN_ID = 4711;
@@ -94,7 +102,17 @@ function carryOut(plan: StandInPlan): StandInRun {
         }
       }
       if (plan.forgets !== name) {
-        jobs.push({ databaseId: jobs.length + 1, name, conclusion, log: `${lines.join('\n')}\n` });
+        const startedAt = '2026-12-23T15:00:00Z';
+        const minutes = plan.minutes?.[key] ?? plan.minutes?.[name] ?? 1;
+        const completedAt = new Date(Date.parse(startedAt) + minutes * 60_000).toISOString().replace('.000Z', 'Z');
+        jobs.push({
+          databaseId: jobs.length + 1,
+          name,
+          conclusion,
+          log: `${lines.join('\n')}\n`,
+          startedAt,
+          completedAt,
+        });
       }
     }
   }
@@ -119,7 +137,13 @@ if (import.meta.main) {
     const run = JSON.parse(fs.readFileSync(record, 'utf8')) as StandInRun;
     const job = words.includes('--job') ? words[words.indexOf('--job') + 1] : undefined;
     if (job === undefined) {
-      const jobs = run.jobs.map(({ databaseId, name, conclusion }) => ({ databaseId, name, conclusion }));
+      const jobs = run.jobs.map(({ databaseId, name, conclusion, startedAt, completedAt }) => ({
+        databaseId,
+        name,
+        conclusion,
+        startedAt,
+        completedAt,
+      }));
       console.log(JSON.stringify({ status: 'completed', conclusion: run.colour, jobs }));
     } else {
       process.stdout.write(run.jobs.find((candidate) => String(candidate.databaseId) === job)!.log);

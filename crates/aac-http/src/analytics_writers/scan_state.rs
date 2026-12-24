@@ -298,11 +298,9 @@ impl<'m> OrderedMessages<'m> {
                 )
             })
             .collect();
-        order.sort_unstable_by(|a, b| {
-            (a.0, &a.2.message.key, a.1).cmp(&(b.0, &b.2.message.key, b.1))
-        });
+        order.sort_unstable_by(|a, b| (&a.2.message.key, a.1).cmp(&(&b.2.message.key, b.1)));
         order.dedup_by(|new, old| {
-            if (new.0, &new.2.message.key) != (old.0, &old.2.message.key) {
+            if new.2.message.key != old.2.message.key {
                 return false;
             }
             let keep_primary = old.2.claude_mirror.is_none();
@@ -312,6 +310,7 @@ impl<'m> OrderedMessages<'m> {
             }
             true
         });
+        order.sort_unstable_by(|a, b| (a.0, &a.2.message.key).cmp(&(b.0, &b.2.message.key)));
         Self(order)
     }
 
@@ -1903,6 +1902,26 @@ fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outc
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Staged {
+    pub accepted: bool,
+    pub not_yet_due: BTreeMap<i64, u64>,
+}
+
+fn not_yet_due<'m>(messages: impl Iterator<Item = &'m Message>, now: i64) -> BTreeMap<i64, u64> {
+    let due_until = aac_store::usage::iso(now + aac_store::collect::FUTURE_SLACK_MS);
+    let mut by_hour = BTreeMap::new();
+    for at in messages
+        .filter(|message| message.at > due_until)
+        .filter_map(|message| aac_store::contract::parse_iso(&message.at))
+    {
+        *by_hour
+            .entry((at / aac_store::contract::HOUR_MS) as i64)
+            .or_default() += 1;
+    }
+    by_hour
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MessageCursors {
     Accept,
@@ -2224,7 +2243,12 @@ impl Change<'_, '_, '_> {
     /// back-pressure. Never drops an unacked message: when the outbox is full or paused above
     /// `MESSAGES_LOW_WATER`, refuses to stage more and marks the active plan to keep old message
     /// cursors so hours still commit while messages retry after the outbox drains.
-    pub fn stage_tool_messages(&mut self, tool: &str, incoming: &[StagedMessage]) -> Result<bool> {
+    pub fn stage_tool_messages(
+        &mut self,
+        tool: &str,
+        incoming: &[StagedMessage],
+        now: i64,
+    ) -> Result<Staged> {
         let key = messages_key(self.host, tool);
         let paused_key = messages_paused_key(self.host, tool);
         let pending: Vec<StagedMessage> = self
@@ -2234,6 +2258,10 @@ impl Change<'_, '_, '_> {
             })?
             .transpose()?
             .unwrap_or_default();
+        let held = Staged {
+            accepted: false,
+            not_yet_due: not_yet_due(pending.iter().map(|entry| &entry.message), now),
+        };
         let was_paused = self.txn.read(&paused_key, |_| ())?.is_some();
         if was_paused {
             if pending.len() < MESSAGES_LOW_WATER {
@@ -2253,7 +2281,7 @@ impl Change<'_, '_, '_> {
                 if let Some(plan) = &mut self.plan {
                     plan.message_cursors = MessageCursors::Backpressured;
                 }
-                return Ok(false);
+                return Ok(held);
             }
         }
         if pending.len() >= MAX_MESSAGES {
@@ -2273,10 +2301,13 @@ impl Change<'_, '_, '_> {
             if let Some(plan) = &mut self.plan {
                 plan.message_cursors = MessageCursors::Backpressured;
             }
-            return Ok(false);
+            return Ok(held);
         }
         if incoming.is_empty() {
-            return Ok(true);
+            return Ok(Staged {
+                accepted: true,
+                ..held
+            });
         }
         let messages = OrderedMessages::merge(&pending, incoming);
         if messages.len() > MAX_MESSAGES {
@@ -2295,7 +2326,7 @@ impl Change<'_, '_, '_> {
             if let Some(plan) = &mut self.plan {
                 plan.message_cursors = MessageCursors::Backpressured;
             }
-            return Ok(false);
+            return Ok(held);
         }
         let size = if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
             let messages = CompactMessages { ordered: &messages };
@@ -2314,7 +2345,10 @@ impl Change<'_, '_, '_> {
             self.written.keys += 1;
             self.written.bytes += 1;
         }
-        Ok(true)
+        Ok(Staged {
+            accepted: true,
+            not_yet_due: not_yet_due(messages.0.iter().map(|(_, _, entry)| entry.message), now),
+        })
     }
 
     pub fn defer_retry_messages(&mut self) {
@@ -3792,15 +3826,16 @@ mod tests {
         let morning = "2026-12-06T06:00:00.000Z";
         let later = "2026-12-06T06:01:00.000Z";
         let noon = "2026-12-06T12:00:00.000Z";
-        let pending = [message(noon, 9, Some("mirror")), message(morning, 10, None)];
+        let mut other = message(noon, 9, Some("mirror"));
+        other.message.key = "2222222222222222".into();
+        let pending = [other.clone(), message(morning, 10, None)];
         let incoming = [
             message(later, 20, Some("mirror")),
             message(later, 30, Some("next")),
         ];
         let ordered = OrderedMessages::merge(&pending, &incoming);
-        let expected =
-            serde_json::to_vec(&[message(later, 30, None), message(noon, 9, Some("mirror"))])
-                .expect("encode the expected ordered messages");
+        let expected = serde_json::to_vec(&[message(later, 30, None), other])
+            .expect("encode the expected ordered messages");
         assert_eq!(
             serde_json::to_vec(&ordered).expect("encode the merged message order"),
             expected
@@ -3812,6 +3847,34 @@ mod tests {
     }
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn a_new_reading_takes_the_place_of_every_waiting_one_with_its_id_in_any_hour() {
+        let message = |at: &str, tokens| StagedMessage {
+            message: Message {
+                at: at.into(),
+                key: "1111111111111111".into(),
+                input_tokens: tokens,
+                ..Default::default()
+            },
+            claude_mirror: None,
+        };
+        let (morning, noon, evening) = (
+            "2026-12-06T06:00:00.000Z",
+            "2026-12-06T12:00:00.000Z",
+            "2026-12-06T18:00:00.000Z",
+        );
+        for read_again in [morning, noon, evening] {
+            let pending = [message(evening, 7), message(noon, 8), message(morning, 6)];
+            let incoming = [message(read_again, 9)];
+            let left: Vec<_> = OrderedMessages::merge(&pending, &incoming)
+                .0
+                .iter()
+                .map(|(_, _, entry)| (entry.message.at.clone(), entry.message.input_tokens))
+                .collect();
+            assert_eq!(left, [(read_again.to_owned(), 9)]);
+        }
+    }
 
     #[test]
     fn zcode_checkpoint_keeps_hourly_sessions_distinct() {
@@ -6293,6 +6356,10 @@ mod tests {
             .collect()
     }
 
+    fn now_ms() -> i64 {
+        aac_store::engine::now_ms() as i64
+    }
+
     fn cursor_answer_staged(answer: &Value) -> Vec<StagedMessage> {
         answer["messages"]
             .as_array()
@@ -6377,7 +6444,9 @@ mod tests {
             .change(store, host, cutoff, None, |change| {
                 let mut cache = change.tool(kind)?;
                 change.apply(kind, &mut cache, &mut Answer::from_value(answer), true)?;
-                let accepted = change.stage_tool_messages(kind, &staged)?;
+                let accepted = change
+                    .stage_tool_messages(kind, &staged, now_ms())?
+                    .accepted;
                 change.put(kind, cache)?;
                 Ok((accepted, true))
             })
@@ -7786,7 +7855,9 @@ mod tests {
                         &mut Answer::from_value(answer),
                         complete,
                     )?;
-                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    let accepted = change
+                        .stage_tool_messages("cursor", &staged, now_ms())?
+                        .accepted;
                     change.put("cursor", cache)?;
                     Ok((accepted, true))
                 })
@@ -7882,7 +7953,9 @@ mod tests {
                         &mut Answer::from_value(answer),
                         complete,
                     )?;
-                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    let accepted = change
+                        .stage_tool_messages("cursor", &staged, now_ms())?
+                        .accepted;
                     change.put("cursor", cache)?;
                     Ok((accepted, true))
                 })

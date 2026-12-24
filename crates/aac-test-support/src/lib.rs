@@ -1,3 +1,6 @@
+mod clock;
+pub use clock::{DrivenClock, Heartbeat};
+
 use std::path::PathBuf;
 #[cfg(unix)]
 use std::{
@@ -41,4 +44,20 @@ pub fn write_executable(
         )));
     }
     written
+}
+
+#[cfg(target_os = "linux")]
+pub fn gated_read_shim(folder: &Path) -> io::Result<PathBuf> {
+    let shim = folder.join("gated-read.so");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gated-read.c");
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-O1", "-o"])
+        .arg(&shim)
+        .arg(&source)
+        .arg("-ldl")
+        .status()?;
+    if !built.success() {
+        return Err(io::Error::other("the gated-read shim needs a C compiler"));
+    }
+    Ok(shim)
 }
