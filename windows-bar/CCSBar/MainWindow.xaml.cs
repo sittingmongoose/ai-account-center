@@ -1452,7 +1452,7 @@ public partial class MainWindow : Window
         double? used = Known(window.Used), left = Known(window.Remaining), limit = Known(window.Limit);
         var balance = window.Kind == "balance";
         var percent = window.Unlimited ? null : window.DisplayPercent is double share ? Formatting.Percent(share) + " used" : null;
-        var percentBeside = limit is double cap && cap > 0 ? null : percent;
+        var percentBeside = limit is double above && above > 0 ? null : percent;
         var leftWords = left is double rest ? Money(rest) + " left" : null;
         if (left is double remaining && (balance || (used is null && percent is null)))
             return new(limit is double whole && whole > 0 ? Money(remaining) + " of " + Money(whole) + " left" : Money(remaining) + " left",

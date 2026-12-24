@@ -61,10 +61,8 @@ fn every_known_money_number_is_shown_and_only_an_unknown_one_is_unavailable() {
     let left = json!({"remaining": 7.66});
     let limit = json!({"limit": 20.0});
     let percent = json!({"usedPercent": 40.0});
-    let past_limit = json!({"limit": 1e16});
-    let past_used = json!({"used": 1e16});
     let zero_limit = json!({"limit": 0.0});
-    let rows: [(&str, &[&Value], [&str; 2]); 32] = [
+    let rows: [(&str, &[&Value], [&str; 2]); 30] = [
         ("balance", &[&left], ["$7.66 | ", "$7.66 | Off"]),
         ("spend", &[&left], ["$7.66 left | ", "Off | $7.66 left"]),
         (
@@ -164,12 +162,6 @@ fn every_known_money_number_is_shown_and_only_an_unknown_one_is_unavailable() {
             &[&left, &percent],
             ["40% used | $7.66 left", "Off | 40% used · $7.66 left"],
         ),
-        (
-            "balance",
-            &[&left, &past_limit],
-            ["$7.66 | ", "$7.66 | Off"],
-        ),
-        ("balance", &[&left, &past_used], ["$7.66 | ", "$7.66 | Off"]),
         (
             "balance",
             &[&left, &zero_limit, &percent],

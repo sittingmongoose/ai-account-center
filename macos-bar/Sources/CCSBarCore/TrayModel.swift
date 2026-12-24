@@ -114,8 +114,8 @@ extension AccountQuotaWindow {
       let whole = left.flatMap { rest in limit.map { "\(TrayFormat.number(rest)) of \(quantity($0)) left" } }
       guard let value = whole ?? left.map({ "\(quantity($0)) left" }) else { return nil }
       let spent = used.flatMap { $0 > 0 ? $0 : nil }
-      return MoneyWords(value: value,
-        beside: isRolledUpPacks(provider) ? spent.map { ["\(TrayFormat.number($0)) used"] } ?? [] : [])
+      let beside = isRolledUpPacks(provider) ? (spent.map { ["\(TrayFormat.number($0)) used"] } ?? []) : []
+      return MoneyWords(value: value, beside: beside)
     }
     guard let value = left.map({ "\(quantity($0)) left" })
       ?? used.flatMap { spent in limit.map { "\(quantity(spent)) of \(quantity($0))" } }
