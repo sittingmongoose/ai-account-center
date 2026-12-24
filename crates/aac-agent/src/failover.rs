@@ -13,7 +13,7 @@ use base64::Engine;
 pub(crate) use dispatch::{Adapter, Context};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -309,7 +309,19 @@ fn jwt(value: &Value) -> Value {
     }
     decoded.pop().unwrap_or_else(|| json!({}))
 }
+struct T3Instance {
+    name: String,
+    homes: Vec<PathBuf>,
+}
+
 fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
+    t3_instances(home, ccs, provider)
+        .into_iter()
+        .flat_map(|instance| instance.homes)
+        .collect()
+}
+
+fn t3_instances(home: &Path, ccs: &Path, provider: &str) -> Vec<T3Instance> {
     let mut t3 = Vec::new();
     let settings =
         foreign(&home.join(".t3/userdata/settings.json"), CORE_CAP).unwrap_or(Value::Null);
@@ -318,7 +330,7 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
             if instances.len() > 64 {
                 proof::reject();
             }
-            for item in instances.values().take(64) {
+            for (id, item) in instances.iter().take(64) {
                 if item.is_null() {
                     continue;
                 }
@@ -342,6 +354,7 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
                     proof::reject();
                     continue;
                 }
+                let mut homes = Vec::new();
                 for field in if provider == "codex" {
                     &["homePath", "shadowHomePath"][..]
                 } else {
@@ -374,11 +387,15 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
                     };
                     let path = files::lexical(&path);
                     if path.is_absolute() && (path.starts_with(home) || path.starts_with(ccs)) {
-                        t3.push(path);
+                        homes.push(path);
                     } else {
                         proof::reject();
                     }
                 }
+                t3.push(T3Instance {
+                    name: item["displayName"].as_str().unwrap_or(id).to_owned(),
+                    homes,
+                });
             }
         } else {
             proof::reject();
