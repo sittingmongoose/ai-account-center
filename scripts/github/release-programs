@@ -92,7 +92,8 @@ if [ "$target" = aarch64-apple-darwin ]; then
   : > "$keep/codesign.txt"
   for pair in "aac-agent agent/aac-agent" "aac-cursor-account cursor/aac-cursor-account" "aac-usage-scan usage/aac-usage-scan"; do
     set -- $pair
-    if codesign -v "$keep/$2" 2>/dev/null; then echo "$1 passes" >> "$keep/codesign.txt"; else echo "release-programs: $1 does not pass codesign -v"; exit 1; fi
+    digest=$(sha256sum "$keep/$2" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$keep/$2" | cut -d' ' -f1)
+    if codesign -v "$keep/$2" 2>/dev/null; then echo "$1 $digest passes" >> "$keep/codesign.txt"; else echo "release-programs: $1 does not pass codesign -v"; exit 1; fi
   done
   echo "CODESIGN written to $keep/codesign.txt"
 fi

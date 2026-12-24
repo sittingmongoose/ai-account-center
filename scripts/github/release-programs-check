@@ -204,12 +204,16 @@ for folder in "${folders[@]}"; do
           fi
         fi
         signature="$folder/$target/codesign.txt"
+        recorded=
+        [ -f "$signature" ] && recorded=$(sed -n "s/^$name \([0-9a-f]\{64\}\) passes\$/\1/p" "$signature" | head -1)
         if [ ! -f "$signature" ]; then
           refuse "$target $name has no codesign line: release-programs writes it on a Mac"
-        elif ! grep -qxF "$name passes" "$signature"; then
-          refuse "$target $name is not recorded as passing codesign -v"
+        elif [ -z "$recorded" ]; then
+          refuse "$target $name is not recorded as passing codesign -v by a line '$name <sha256> passes'"
+        elif [ "$recorded" != "$digest" ]; then
+          refuse "$target $name is recorded as passing codesign -v as ${recorded:0:16}, but this program is ${digest:0:16}: a line of another build"
         else
-          agree "$target $name is recorded as passing codesign -v"
+          agree "$target $name is recorded as passing codesign -v, sha256 ${digest:0:16}"
         fi
       fi
 

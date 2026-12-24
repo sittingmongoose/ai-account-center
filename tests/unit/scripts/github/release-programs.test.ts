@@ -84,7 +84,12 @@ function writePrograms(root: string, target: { triple: string; ext: string }, ta
   if (target.triple === MAC.triple) {
     fs.writeFileSync(
       path.join(root, MAC.triple, 'codesign.txt'),
-      PROGRAMS.map((program) => `${program.name} passes\n`).join('')
+      PROGRAMS.map(
+        (program) =>
+          `${program.name} ${createHash('sha256')
+            .update(fs.readFileSync(path.join(root, MAC.triple, program.slot, `${program.name}${target.ext}`)))
+            .digest('hex')} passes\n`
+      ).join('')
     );
   }
 }
@@ -205,6 +210,31 @@ describe('the release programs check', () => {
     const done = await check(lab);
     expect(done.status).not.toBe(0);
     expect(done.stdout).toContain('aac-usage-scan is not recorded as passing codesign -v');
+  });
+
+  test('refuses a codesign line that names no sha256, and one that names another build', async () => {
+    const lab = makeLab();
+    const line = path.join(lab.got, MAC.triple, 'codesign.txt');
+    const digestOf = (program: Program) =>
+      createHash('sha256').update(fs.readFileSync(macFile(lab, program))).digest('hex');
+    const otherBuildDigest = createHash('sha256').update('aac-agent, built somewhere else').digest('hex');
+
+    fs.writeFileSync(line, PROGRAMS.map((program) => `${program.name} passes\n`).join(''));
+    const withoutHash = await check(lab);
+    expect(withoutHash.status).not.toBe(0);
+    expect(withoutHash.stdout).toContain('aac-agent is not recorded as passing codesign -v');
+
+    fs.writeFileSync(
+      line,
+      PROGRAMS.map(
+        (program) =>
+          `${program.name} ${program.name === 'aac-agent' ? otherBuildDigest : digestOf(program)} passes\n`
+      ).join('')
+    );
+    const otherBuild = await check(lab);
+    expect(otherBuild.status).not.toBe(0);
+    expect(otherBuild.stdout).toContain('aac-agent is recorded as passing codesign -v as');
+    expect(otherBuild.stdout).toContain('a line of another build');
   });
 
   test('refuses one DLL more than the live program, and keeps quiet about the imports', async () => {
