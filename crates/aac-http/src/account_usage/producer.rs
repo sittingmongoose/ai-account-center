@@ -17,6 +17,7 @@ mod web_sessions;
 
 use super::coordinator::FailoverCoordinator;
 use super::{AccountUsageCache, Desktop, dashboard, rows, sampler, sources};
+use crate::last_readable::{LastReadable, Listed};
 use crate::{agent_transport::Agents, collection::Collection};
 use aac_core::UtcMs;
 use aac_files::{
@@ -43,6 +44,8 @@ pub struct CompanionInputs {
     pub lifecycle: dashboard::Lifecycle,
     /// The native Antigravity bridge's public account rows.
     pub antigravity: Option<Vec<Value>>,
+    /// Why the Antigravity account list is not the current one.
+    pub antigravity_problem: Option<String>,
     /// Native sign-in health aggregation.
     pub signins: Option<Value>,
     /// Public listener information.
@@ -253,7 +256,9 @@ impl Producer {
     /// Read the saved Codex profiles through the collector's existing quota and renewal readers.
     pub async fn codex_profile_rows(&self, now: i64) -> Vec<Value> {
         let root = self.root.clone();
-        let Ok(Ok(profiles)) = tokio::task::spawn_blocking(move || codex_names(&root)).await else {
+        let Ok(Some(profiles)) =
+            tokio::task::spawn_blocking(move || codex_list(&root).known()).await
+        else {
             return Vec::new();
         };
         let entries = self.renewal_entries(now).await;
@@ -283,7 +288,7 @@ impl Producer {
         let root = self.root.clone();
         let disk = tokio::task::spawn_blocking(move || Disk::load(&root))
             .await
-            .map_err(|_| Decline::Internal)??;
+            .map_err(|_| Decline::Internal)?;
         let now = UtcMs::now().map_err(|_| Decline::Date)?.get() as i64;
         self.retry_observations().await;
         self.retry_holds(now as f64).await;
@@ -317,23 +322,44 @@ impl Producer {
                 None => None,
             }
         };
-        let (additional, codex, claude, api_credits, antigravity) =
+        let (mut additional, codex, claude, api_credits, antigravity) =
             tokio::join!(additional, codex, claude, credits_fut, antigravity);
+        if let Some(problem) = &disk.additional_problem
+            && disk.source_problem.is_none()
+        {
+            for row in &mut additional {
+                rows::list_problem(row, problem);
+            }
+        }
+        let mut list_problems = disk.list_problems;
+        list_problems.extend(
+            companions
+                .antigravity_problem
+                .clone()
+                .map(|problem| ("antigravity", problem)),
+        );
         let mut samples = Vec::with_capacity(4);
         for (selected, desktop) in [Desktop::Mac, Desktop::Windows].into_iter().enumerate() {
             let mut rows = codex.clone();
             rows.extend(claude.iter().filter_map(|pair| pair[selected].clone()));
-            for profile in &disk.claude_pending {
-                let pending = rows::pending_claude(profile, desktop);
-                if !rows.iter().any(|row| row["id"] == pending["id"]) {
-                    rows.push(pending);
-                }
+            let mut waiting: Vec<Value> = disk
+                .claude_waiting
+                .iter()
+                .map(|profile| rows::pending_claude(profile, desktop))
+                .filter(|waiting| !rows.iter().any(|row| row["id"] == waiting["id"]))
+                .collect();
+            if let Some(problem) = &disk.waiting_problem {
+                rows::tell_list_problem(&mut waiting, "claude", problem, desktop);
             }
+            rows.append(&mut waiting);
             rows.extend(additional.iter().cloned());
             if let Some(antigravity) = &antigravity {
                 rows.extend(antigravity.iter().cloned());
             }
             api_credits.attach_rows(&mut rows);
+            for (provider, problem) in &list_problems {
+                rows::tell_list_problem(&mut rows, provider, problem, desktop);
+            }
             for secure in [false, true] {
                 samples.push(dashboard::build(
                     desktop,
@@ -1379,53 +1405,61 @@ struct Disk {
     sources: Vec<sources::Source>,
     legacy: bool,
     source_problem: Option<(&'static str, &'static str)>,
+    additional_problem: Option<String>,
+    list_problems: Vec<(&'static str, String)>,
+    waiting_problem: Option<String>,
     claude: Vec<Value>,
     claude_private: Vec<Value>,
-    claude_pending: Vec<Value>,
+    claude_waiting: Vec<Value>,
     codex: Vec<SavedCodex>,
     logins_mode: codex_instances::Mode,
 }
 
 impl Disk {
-    fn load(root: &Path) -> Result<Self, Decline> {
+    fn load(root: &Path) -> Self {
         let visibility =
             crate::account_reads::visibility(root).map(|mut result| result["visibility"].take());
-        let (sources, legacy, source_problem) = match sources::read_registry(root) {
-            Ok(sources::Sources::Legacy) => {
-                let (sources, valid) = sources::legacy(Some(root));
-                (
-                    sources,
-                    true,
-                    (!valid).then_some(("error", "Account usage source configuration is invalid.")),
-                )
-            }
-            Ok(sources::Sources::V2(rows)) => (rows, false, None),
-            Err(_) => (
-                sources::legacy(None).0,
-                false,
-                Some(("unavailable", "Account list could not be read safely.")),
-            ),
+        let accounts = sources::listed(root);
+        let additional_problem = accounts.problem("saved");
+        let (sources, legacy, source_problem) = match accounts {
+            Listed::Current(list) | Listed::Held(list, _) => (list.sources, list.legacy, None),
+            Listed::Unknown(problem) => (sources::legacy(None).0, false, Some(problem)),
         };
-        let manifest = crate::profile_reads::desktop_manifest(root).ok_or(Decline::Unsupported)?;
-        let claude = crate::profile_reads::compose_manifest(manifest.as_deref())
-            .ok_or(Decline::Unsupported)?;
-        let claude_private = manifest
-            .as_deref()
+        let manifest = crate::profile_reads::listed_manifest(root);
+        let waiting = claude::pending(root);
+        let codex = codex_list(root);
+        let list_problems = [
+            ("claude", manifest.problem("Claude")),
+            ("codex", codex.problem("Codex")),
+        ]
+        .into_iter()
+        .filter_map(|(provider, problem)| Some((provider, problem?)))
+        .collect();
+        let manifest = manifest.known();
+        let private = manifest
+            .as_ref()
+            .and_then(|manifest| manifest.bytes.as_deref())
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
-            .and_then(|mut value| value["profiles"].take().as_array().cloned())
             .unwrap_or_default();
-        Ok(Self {
+        let rows = |list: &Value| list["profiles"].as_array().cloned().unwrap_or_default();
+        Self {
             visibility,
             refresh: read_refresh(root),
             sources,
             legacy,
             source_problem,
-            claude: claude["profiles"].as_array().ok_or(Decline::Shape)?.clone(),
-            claude_private,
-            claude_pending: claude::pending(root).unwrap_or_default(),
-            codex: codex_names(root)?,
+            additional_problem,
+            list_problems,
+            waiting_problem: waiting.problem("waiting Claude"),
+            claude: manifest
+                .as_ref()
+                .map(|manifest| rows(&manifest.composed))
+                .unwrap_or_default(),
+            claude_private: rows(&private),
+            claude_waiting: waiting.known().unwrap_or_default(),
+            codex: codex.known().unwrap_or_default(),
             logins_mode: codex_instances::mode(Some(aac_files::login_rollback::read_switch(root))),
-        })
+        }
     }
 }
 
@@ -1445,10 +1479,30 @@ fn read_refresh(root: &Path) -> u64 {
         .unwrap_or(60)
 }
 
+#[derive(Clone)]
 struct SavedCodex {
     name: String,
     last_used: String,
     label: Option<String>,
+}
+
+static CODEX_LISTS: LastReadable<Vec<SavedCodex>> = LastReadable::new();
+
+fn codex_list(root: &Path) -> Listed<Vec<SavedCodex>, Decline> {
+    CODEX_LISTS.listed(root, |_| codex_names(root))
+}
+
+pub(crate) fn account_removed(root: &Path, id: &str) {
+    if id.starts_with("claude:") {
+        crate::profile_reads::claude_account_removed(root);
+        claude::pending_removed(root);
+    } else if id.starts_with("codex:") {
+        CODEX_LISTS.after_removal(root, |_| codex_names(root));
+    } else if id.starts_with("antigravity:profile:") {
+        crate::antigravity_runtime::account_removed(root);
+    } else {
+        sources::account_removed(root);
+    }
 }
 
 fn codex_names(root: &Path) -> Result<Vec<SavedCodex>, Decline> {
@@ -1549,10 +1603,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("fixture root");
         let root = fs::canonicalize(dir.path()).expect("canonical root");
         set_mode(&root, 0o700);
-        assert_eq!(
-            Disk::load(&root).expect("load disk").logins_mode,
-            codex_instances::Mode::Saved
-        );
+        assert_eq!(Disk::load(&root).logins_mode, codex_instances::Mode::Saved);
 
         let identity = "a".repeat(64);
         private_bytes(
@@ -1563,13 +1614,13 @@ mod tests {
             .as_bytes(),
         );
         assert!(matches!(
-            Disk::load(&root).expect("load disk").logins_mode,
+            Disk::load(&root).logins_mode,
             codex_instances::Mode::Instance(_)
         ));
 
         private_bytes(&root.join("logins-step3.json"), b"not json");
         assert_eq!(
-            Disk::load(&root).expect("load disk").logins_mode,
+            Disk::load(&root).logins_mode,
             codex_instances::Mode::Damaged,
             "a damaged switch is an error, never off"
         );

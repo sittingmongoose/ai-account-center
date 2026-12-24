@@ -489,7 +489,7 @@ fn a_stage_is_private_and_only_replaces_its_own_marker() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn the_native_runner_records_a_tool_and_exit_code() {
+async fn unix_shell_the_native_runner_records_a_tool_and_exit_code() {
     let record = Mutex::new(Diagnostics::default());
     let spec = CommandSpec::new(["/bin/sh", "-c", "echo out; echo err >&2; exit 4"]).capture();
     let failure = common::Native

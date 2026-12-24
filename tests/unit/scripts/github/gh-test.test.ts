@@ -218,6 +218,26 @@ describe('a script on GitHub', () => {
   });
 });
 
+describe('an outdated run', () => {
+  const warning =
+    "Never cancel a run, not even an outdated one: GitHub mails the repository's owner about it. Leave it to run out.";
+
+  test('is left to run out: the tool says so right under the address of every run it starts', async () => {
+    for (const what of [{ script: 'true' }, 'push-ci'] as const) {
+      const done = await runTool(makeLab(), what);
+      const lines = done.stdout.split('\n');
+      const address = lines.findIndex((line) => /\/actions\/runs\/\d+$/.test(line));
+      expect(address, done.stderr).toBeGreaterThan(-1);
+      expect(lines[address + 1]).toBe(warning);
+    }
+  });
+
+  test('is left to run out: --help says so too', async () => {
+    const done = await runChecked(tool, ['--help'], { env: { PATH: process.env.PATH ?? '' } });
+    expect(done.stdout.replace(/\s+/g, ' ')).toContain(warning);
+  });
+});
+
 describe('the rehearsal of Push CI', () => {
   const official = Bun.YAML.parse(pushCiSource) as AnyWorkflow;
   const officialJobs = Object.keys(official.jobs).filter((name) => name !== 'ci-gate');
@@ -249,8 +269,8 @@ describe('the rehearsal of Push CI', () => {
   });
 
   test('a job that fails leaves the run green and ends 1; one that never ran ends 2', async () => {
-    const failed = await runTool(makeLab(), 'push-ci', { conclusions: { 'rust-tests': 'failure' } });
-    expect(failed.results.filter((line) => !line.endsWith('PASSED'))).toEqual(['RESULT rust-tests: FAILED (exit 1)']);
+    const failed = await runTool(makeLab(), 'push-ci', { conclusions: { 'rust-native': 'failure' } });
+    expect(failed.results.filter((line) => !line.endsWith('PASSED'))).toEqual(['RESULT rust-native: FAILED (exit 1)']);
     expect(failed.status).toBe(1);
     expect(failed.run!.colour).toBe('success');
     for (const conclusion of ['skipped', 'cancelled']) {
@@ -266,15 +286,24 @@ describe('the rehearsal of Push CI', () => {
       '\n  validate:\n    name: validate (${{ matrix.part }})\n    strategy:\n      matrix:\n        part: [one, two]\n'
     );
     const whole = await runTool(makeLab(named), 'push-ci');
-    expect(whole.results.slice(0, 2), whole.stderr).toEqual(['RESULT validate (one): PASSED', 'RESULT validate (two): PASSED']);
+    expect(whole.results.filter((line) => line.includes('validate')), whole.stderr).toEqual([
+      'RESULT validate (one): PASSED',
+      'RESULT validate (two): PASSED',
+    ]);
     expect(whole.status).toBe(0);
     const partial = await runTool(makeLab(named), 'push-ci', { forgets: 'validate (two)' });
     const total = officialComputers.length + 1;
     expect(partial.results.at(-1)).toBe(`RESULT NOT CARRIED OUT: GitHub reported ${total - 1} of ${total} jobs`);
     expect(partial.status).toBe(2);
-    const unreadable = await runTool(makeLab(named.replace('part: [one, two]', 'include: ${{ fromJSON(vars.parts) }}')), 'push-ci');
-    expect(unreadable.stderr).toContain('cannot count the matrix line');
-    expect(unreadable.status).toBe(2);
+    for (const unreadable of [
+      'include: ${{ fromJSON(vars.parts) }}',
+      "part: ${{ fromJSON(github.ref == 'x' && '[one]' || '[one, two]') }}",
+      "part: [one, two]') }}",
+    ]) {
+      const refused = await runTool(makeLab(named.replace('part: [one, two]', unreadable)), 'push-ci');
+      expect(refused.stderr, unreadable).toContain('cannot count the matrix line');
+      expect(refused.status, unreadable).toBe(2);
+    }
   });
 
   test('a job written after the gate is rehearsed too', async () => {

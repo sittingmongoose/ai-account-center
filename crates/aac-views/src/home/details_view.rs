@@ -52,7 +52,7 @@ fn build_fed_with_numbers(input: DetailsInput, partial_quota_numbers: bool) -> R
     let zone = Fmt::proven_zone(&ctx.zone)?;
     let cx = Ctx {
         fmt: Fmt::fed(input.ranks, style, zone, ctx.now),
-        computers: super::server::computers()?,
+        computers: super::view::computers()?,
         updated_at: None,
         memo: None,
         partial_quota_numbers,
@@ -105,7 +105,7 @@ fn build_envelope(envelope: Envelope, id: &str) -> R<DetailsView> {
             Fmt::proven_zone(&ctx.zone)?,
             ctx.now,
         ),
-        computers: super::server::computers()?,
+        computers: super::view::computers()?,
         updated_at: None,
         memo: None,
         partial_quota_numbers: false,
@@ -684,5 +684,76 @@ mod tests {
             assert_eq!(bal.value, want_val, "{id}");
             assert!(bal.unit.contains("left"), "{id}: {}", bal.unit);
         }
+    }
+
+    #[test]
+    fn details_mark_ledger_estimates_and_show_no_amount_for_an_exhausted_key() {
+        let data = json!({
+            "accounts": [
+                {
+                    "id": "claude:estimated",
+                    "provider": "claude",
+                    "providerLabel": "Claude",
+                    "label": "estimated",
+                    "email": "owner@example.test",
+                    "status": "ok",
+                    "windows": [
+                        {"key": "api_credits", "label": "API credits", "usedPercent": null, "remainingPercent": null, "resetAt": "2027-01-01T00:00:00Z", "windowMinutes": null, "used": 40.26, "limit": 200.0, "unit": "USD", "kind": "balance", "remaining": 159.74, "estimated": true, "expiresAt": "2027-01-01T00:00:00Z"}
+                    ]
+                },
+                {
+                    "id": "codex:exhausted",
+                    "provider": "codex",
+                    "providerLabel": "Codex",
+                    "label": "exhausted",
+                    "email": "owner@example.test",
+                    "status": "ok",
+                    "windows": [
+                        {"key": "api_credits", "label": "API credits", "usedPercent": null, "remainingPercent": null, "resetAt": "2027-01-01T00:00:00Z", "windowMinutes": null, "used": null, "limit": 200.0, "unit": "USD", "kind": "balance", "remaining": 0.0, "estimated": false, "exhausted": true, "expiresAt": "2027-01-01T00:00:00Z"}
+                    ]
+                }
+            ]
+        });
+        let Ok(estimated) = details(
+            &cx(),
+            &context(),
+            &data,
+            &json!([]),
+            &Value::Null,
+            "claude:estimated",
+        ) else {
+            panic!("details failed for the estimated account");
+        };
+        let Some(bal) = estimated
+            .balances
+            .iter()
+            .find(|b| b.key.ends_with("|api_credits"))
+        else {
+            panic!("missing estimated api_credits balance");
+        };
+        assert_eq!(bal.value, "$159.74");
+        assert!(bal.sub.contains("Estimate"), "{}", bal.sub);
+        let Ok(exhausted) = details(
+            &cx(),
+            &context(),
+            &data,
+            &json!([]),
+            &Value::Null,
+            "codex:exhausted",
+        ) else {
+            panic!("details failed for the exhausted account");
+        };
+        let Some(bal) = exhausted
+            .balances
+            .iter()
+            .find(|b| b.key.ends_with("|api_credits"))
+        else {
+            panic!("missing exhausted api_credits balance");
+        };
+        assert_eq!(bal.value, "Exhausted");
+        assert_eq!(bal.unit, "");
+        assert!(bal.spent);
+        assert!(!bal.sub.contains("$0.00"), "{}", bal.sub);
+        assert!(!bal.sub.contains("left"), "{}", bal.sub);
     }
 }

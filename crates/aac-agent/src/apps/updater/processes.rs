@@ -1161,7 +1161,7 @@ pub(crate) async fn kill_tree(pid: u32) {
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+mod unix_processes {
     use super::*;
     use crate::apps::updater::{
         BoxFuture, CommandSpec, Downloaded, Fingerprint, Shared, System,

@@ -1047,7 +1047,7 @@ pub(super) async fn remove_claude(
             ));
         }
         let reply = owner.remove(&id, &fingerprint).await?;
-        native.changed();
+        native.removed(&account).await;
         Ok(reply)
     })
     .await

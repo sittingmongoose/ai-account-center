@@ -283,6 +283,7 @@ async fn collected() -> Vec<(&'static str, Value)> {
     for (name, five_hour, weekly) in [
         ("muse-limited", &limited, &limited),
         ("muse-limited-credits", &limited, &limited),
+        ("muse-exhausted-credits", &limited, &limited),
         ("muse-unlimited", &unlimited, &unlimited),
         ("muse-unlimited-credits", &unlimited, &unlimited),
         ("muse-one-unlimited", &unlimited, &limited),
@@ -292,6 +293,14 @@ async fn collected() -> Vec<(&'static str, Value)> {
         let windows = muse_windows(five_hour.clone(), weekly.clone());
         rows.push((name, from_computer(name, "muse", windows).await));
     }
+    let mut unknown_windows = muse_windows(limited.clone(), limited.clone());
+    unknown_windows.push(json!({
+        "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD"
+    }));
+    rows.push((
+        "muse-unknown-credits",
+        from_computer("muse-unknown-credits", "muse", unknown_windows).await,
+    ));
     let no_session = tempfile::tempdir().expect("temporary root");
     rows.push((
         "muse-signed-out",
@@ -411,6 +420,19 @@ fn credits_for(rows: &[(&'static str, Value)]) -> api_credits::ApiCredits {
         0o600,
     )
     .expect("credits");
+    aac_files::share::write_atomically(
+        &dir.path().join("api-credits-ledger"),
+        "odroid.json",
+        &json!({
+            "version": 1,
+            "host": "odroid",
+            "accounts": {},
+            "exhaustedUntil": {"muse-exhausted-credits": "2026-11-14T00:00:00Z"}
+        })
+        .to_string(),
+        0o600,
+    )
+    .expect("ledger state");
     api_credits::load_from_dir(dir.path(), NOW_MS)
 }
 
@@ -573,7 +595,8 @@ fn usage_case(name: &str, home: &Surface) -> Value {
                 "key": window_key(amount),
                 "text": text.join(" "),
                 "unlimitedBeside": beside.contains(&"Unlimited"),
-                "resetBeside": beside.iter().any(|part| part.starts_with("Resets "))
+                "resetBeside": beside.iter().any(|part| part.starts_with("Resets ")),
+                "estimateBeside": beside.contains(&"Estimate")
             })
         })
         .collect();

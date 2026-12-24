@@ -8,6 +8,8 @@ use crate::{
     api, page_actions, session,
     session::words::{LIFETIME_KEY, SEEN_KEY, SESSION_KEY, Transport, transport_of},
 };
+use aac_api::home::{HOME_VIEW_VERSION, HomeContext};
+use aac_views::home::kept::Reading;
 use leptos::prelude::*;
 use serde_json::{Value, json};
 use std::{
@@ -52,8 +54,9 @@ struct State {
     antigravity: Value,
     home_offered: bool,
     offer_seen: bool,
-    drawn_home: String,
+    drawn: Drawn,
     home_refusal: String,
+    home_unanswered: Option<String>,
     generation: u64,
     refreshing: bool,
     seconds: u32,
@@ -83,6 +86,43 @@ struct State {
     seen_sign_in_needs: HashSet<String>,
     logging_out: bool,
     display_mode: Option<DisplayMode>,
+}
+
+#[derive(Default)]
+struct Drawn {
+    served: String,
+    reading: Reading,
+}
+
+impl Drawn {
+    fn answered(home: &Value, context: HomeContext) -> Self {
+        let view = &home["view"];
+        Self {
+            served: if view["version"] == HOME_VIEW_VERSION {
+                view.to_string()
+            } else {
+                String::new()
+            },
+            reading: Reading::new(context, home),
+        }
+    }
+
+    fn at(&mut self, now: i64) -> String {
+        if self.served.is_empty() {
+            return String::new();
+        }
+        self.reading
+            .at(now)
+            .ok()
+            .and_then(|view| serde_json::to_string(&view).ok())
+            .unwrap_or_else(|| self.served.clone())
+    }
+}
+
+enum HomeRead {
+    NotAsked,
+    Unanswered(String),
+    Answered { refusal: String, drawn: Box<Drawn> },
 }
 
 type DisplayMode = (web_sys::MediaQueryList, Closure<dyn FnMut(web_sys::Event)>);
@@ -223,8 +263,9 @@ impl Dashboard {
                 antigravity: Value::Null,
                 home_offered: stored(OFFER_KEY).as_deref() == Some("1"),
                 offer_seen: false,
-                drawn_home: String::new(),
+                drawn: Drawn::default(),
                 home_refusal: String::new(),
+                home_unanswered: None,
                 generation: 0,
                 refreshing: false,
                 seconds: 60,
@@ -325,9 +366,8 @@ impl Dashboard {
             }
         });
         self.interval(15_000, |d| {
-            if !d.0.state.borrow().refreshing {
-                d.render_chrome(false);
-            }
+            let refreshing = d.0.state.borrow().refreshing;
+            d.render_chrome(refreshing);
         });
         self.interval(60_000, |d| {
             let quiet = {
@@ -336,6 +376,8 @@ impl Dashboard {
             };
             if quiet {
                 d.render();
+            } else {
+                d.draw_home();
             }
         });
     }
@@ -347,6 +389,16 @@ impl Dashboard {
         };
         if previous != page && !page.reads_dashboard() {
             self.close_details(true);
+        }
+        let kept = {
+            let state = self.0.state.borrow();
+            state.home_unanswered.is_some() && !state.refreshing
+        };
+        if previous != page && kept {
+            self.render_chrome(false);
+        }
+        if previous != page && page == Page::Home {
+            self.draw_home();
         }
         if previous != page && page == Page::Accounts {
             self.render_accounts();
@@ -678,7 +730,7 @@ impl Dashboard {
         crate::intl::set_display_time_zone(zone);
     }
 
-    async fn view_context(&self) -> Result<String, RequestError> {
+    async fn view_context(&self) -> Result<(String, HomeContext), RequestError> {
         let json = json!({
             "now": now() as i64, "platform": self.0.platform,
             "intervalSeconds": self.0.state.borrow().seconds,
@@ -686,12 +738,9 @@ impl Dashboard {
         })
         .to_string();
         let context = super::home_context(&json);
-        if context.is_empty() {
-            return Err(RequestError::other(
-                "This page could not prove its own time formats.",
-            ));
-        }
-        Ok(uri(&context))
+        let proven = serde_json::from_str(&context)
+            .map_err(|_| RequestError::other("This page could not prove its own time formats."))?;
+        Ok((uri(&context), proven))
     }
 
     async fn refresh(&self, force: bool, restart: bool) {
@@ -707,6 +756,7 @@ impl Dashboard {
                 state.refreshing = true;
                 (state.generation, state.home_offered, state.offer_seen)
             };
+            self.draw_home();
             self.render_chrome(true);
             let answer = self.read_dashboard(generation, offered, force).await;
             {
@@ -719,16 +769,23 @@ impl Dashboard {
             let (next, profiles, antigravity, home) = match answer {
                 Ok(answer) => answer,
                 Err(error) => {
+                    self.0.state.borrow_mut().home_unanswered = Some(error.message.clone());
                     self.failure(
                         "Refresh failed",
                         &format!("{} The last received readings stay visible.", error.message),
                     );
+                    self.render();
                     self.render_chrome(false);
                     return;
                 }
             };
             let offered_now = offers_home(&next);
-            let served = home.is_some();
+            let ask_again = offered_now
+                && match &home {
+                    HomeRead::NotAsked => true,
+                    HomeRead::Unanswered(_) => !seen,
+                    HomeRead::Answered { .. } => false,
+                };
             let seconds = next["settings"]["refreshIntervalSeconds"]
                 .as_u64()
                 .and_then(|s| u32::try_from(s).ok());
@@ -736,20 +793,19 @@ impl Dashboard {
                 let mut state = self.0.state.borrow_mut();
                 state.home_offered = offered_now;
                 state.offer_seen = true;
-                state.home_refusal = home
-                    .as_ref()
-                    .map(|home| text(home, "decline").to_owned())
-                    .unwrap_or_default();
-                if let Some(home) = home {
-                    state.drawn_home =
-                        if home["view"]["version"] == aac_api::home::HOME_VIEW_VERSION {
-                            home["view"].to_string()
-                        } else {
-                            String::new()
-                        };
+                state.home_refusal.clear();
+                state.home_unanswered = None;
+                match home {
+                    HomeRead::Answered { refusal, drawn } => {
+                        state.home_refusal = refusal;
+                        state.drawn = *drawn;
+                    }
+                    HomeRead::Unanswered(why) if !ask_again => state.home_unanswered = Some(why),
+                    HomeRead::Unanswered(_) | HomeRead::NotAsked => {}
                 }
+                state.drawn.reading.keep_named(&next);
                 if !offered_now || !state.home_refusal.is_empty() {
-                    state.drawn_home.clear();
+                    state.drawn = Drawn::default();
                 }
                 if let Some(profiles) = profiles {
                     state.profiles = profiles;
@@ -770,7 +826,7 @@ impl Dashboard {
                 self.accounts("loadRegistry", Value::Null);
             }
             self.render_chrome(false);
-            if seen || served || !offered_now {
+            if !ask_again {
                 return;
             }
             restart = true;
@@ -785,14 +841,15 @@ impl Dashboard {
         force: bool,
     ) -> Result<DashboardAnswer, RequestError> {
         let query = format!("platform={}&refresh={force}", self.0.platform);
+        let mut read = HomeRead::NotAsked;
         if offered {
-            let context = self.view_context().await?;
+            let (header, context) = self.view_context().await?;
             let answer = self
                 .send(
                     "GET",
                     &format!("/api/views/home?{query}"),
                     None,
-                    &[("X-AAC-Home-Context", &context)],
+                    &[("X-AAC-Home-Context", &header)],
                 )
                 .await;
             match answer {
@@ -807,13 +864,17 @@ impl Dashboard {
                         dashboard.clone(),
                         home["profiles"].as_array().cloned(),
                         home["antigravity"].clone(),
-                        Some(home),
+                        HomeRead::Answered {
+                            refusal: text(&home, "decline").to_owned(),
+                            drawn: Box::new(Drawn::answered(&home, context)),
+                        },
                     ));
                 }
                 Err(error) if self.stopped() || error.network || error.status == 401 => {
                     return Err(error);
                 }
-                Err(_) => {
+                Err(error) => {
+                    read = HomeRead::Unanswered(error.message);
                     let mut state = self.0.state.borrow_mut();
                     if state.generation == generation {
                         state.home_offered = false;
@@ -840,14 +901,14 @@ impl Dashboard {
                 .ok()
                 .and_then(|list| list["profiles"].as_array().cloned()),
             antigravity.unwrap_or_default(),
-            None,
+            read,
         ))
     }
 
     fn render(&self) {
         let (notices, refusal, home) = {
             let mut state = self.0.state.borrow_mut();
-            if state.stopped || state.data.is_null() {
+            if state.stopped || (state.data.is_null() && state.home_unanswered.is_none()) {
                 return;
             }
             let notices =
@@ -856,13 +917,15 @@ impl Dashboard {
                 .into_iter()
                 .filter(|(id, _, _)| state.seen_sign_in_needs.insert(id.clone()))
                 .collect::<Vec<_>>();
-            let refusal =
-                if state.offer_seen && !state.home_offered && state.home_refusal.is_empty() {
-                    NO_HOME_OFFER.to_owned()
-                } else {
-                    state.home_refusal.clone()
-                };
-            (notices, refusal, state.drawn_home.clone())
+            let kept = state.home_unanswered.is_some();
+            let refusal = home_words(
+                state.offer_seen && !state.home_offered && !kept,
+                &state.home_refusal,
+                state.home_unanswered.as_deref(),
+                !state.drawn.served.is_empty(),
+            );
+            let home = state.drawn.at(now() as i64);
+            (notices, refusal, home)
         };
         for (_, title, body) in notices {
             self.toast("err", &title, &body, 20_000);
@@ -875,32 +938,45 @@ impl Dashboard {
         self.render_accounts();
     }
 
+    fn draw_home(&self) {
+        let home = {
+            let mut state = self.0.state.borrow_mut();
+            if state.stopped || state.drawn.served.is_empty() {
+                return;
+            }
+            state.drawn.at(now() as i64)
+        };
+        self.push("dashboard", home);
+    }
+
     fn render_chrome(&self, refreshing: bool) {
         let state = self.0.state.borrow();
-        if state.stopped || (state.data.is_null() && !refreshing) {
+        let unanswered = state.home_unanswered.is_some();
+        if state.stopped || (state.data.is_null() && !refreshing && !unanswered) {
             return;
         }
+        let kept = unanswered && state.page == Page::Home;
+        let data = if kept {
+            state.drawn.reading.dashboard()
+        } else {
+            &state.data
+        };
         let at = now() as i64;
-        let chrome = aac_views::home::chrome_view(
-            at,
-            &self.0.username,
-            &self.0.host,
-            &state.data,
-            refreshing,
-        );
+        let chrome =
+            aac_views::home::chrome_view(at, &self.0.username, &self.0.host, data, refreshing);
         let every_row = aac_views::home::chrome_view_of(
             aac_views::home::HeaderRows::Every,
             at,
             &self.0.username,
             &self.0.host,
-            &state.data,
+            data,
             refreshing,
         );
         let line = super::chrome_line(
             &chrome.status_lead,
             &chrome.status_strong,
-            &chrome.status_more,
-            &every_row.status_more,
+            kept_word(kept, &chrome.status_more),
+            kept_word(kept, &every_row.status_more),
             state.online,
             refreshing,
         );
@@ -964,7 +1040,7 @@ impl Dashboard {
                 "Refresh to read this account's Details.",
             ));
         }
-        let context = self.view_context().await?;
+        let (header, _) = self.view_context().await?;
         let path = format!(
             "/api/views/details?platform={}&id={}&at={}",
             self.0.platform,
@@ -972,7 +1048,7 @@ impl Dashboard {
             uri(at)
         );
         let (_, view) = self
-            .send("GET", &path, None, &[("X-AAC-Home-Context", &context)])
+            .send("GET", &path, None, &[("X-AAC-Home-Context", &header)])
             .await?;
         let json = view.to_string();
         if crate::details::parse(&json).is_some_and(|v| v.id == id) {
@@ -1350,6 +1426,25 @@ impl Dashboard {
     }
 }
 
+fn home_words(not_offered: bool, refusal: &str, unanswered: Option<&str>, drawn: bool) -> String {
+    match unanswered {
+        _ if !refusal.is_empty() => refusal.to_owned(),
+        _ if not_offered => NO_HOME_OFFER.to_owned(),
+        Some(why) if !drawn => {
+            format!("Home could not be read. {why} It tries again by itself.")
+        }
+        _ => String::new(),
+    }
+}
+
+fn kept_word(kept: bool, word: &str) -> &str {
+    if kept && word == "live" {
+        "not refreshing"
+    } else {
+        word
+    }
+}
+
 fn install_row(standalone: bool, deferred: bool, agent: &str, points: i32) -> &'static str {
     if standalone {
         "hidden"
@@ -1366,7 +1461,7 @@ fn install_row(standalone: bool, deferred: bool, agent: &str, points: i32) -> &'
     }
 }
 
-type DashboardAnswer = (Value, Option<Vec<Value>>, Value, Option<Value>);
+type DashboardAnswer = (Value, Option<Vec<Value>>, Value, HomeRead);
 
 async fn join<A, B>(left: impl Future<Output = A>, right: impl Future<Output = B>) -> (A, B) {
     let (mut left, mut right) = (std::pin::pin!(left), std::pin::pin!(right));
@@ -1498,6 +1593,30 @@ mod tests {
         assert!(offers_home(
             &json!({"server":{"views":["analytics","home"]}})
         ));
+    }
+
+    #[test]
+    fn home_says_why_only_when_nothing_is_drawn() {
+        let why = "Account usage could not be read safely.";
+        assert_eq!(
+            home_words(false, "", Some(why), false),
+            "Home could not be read. Account usage could not be read safely. It tries again by itself."
+        );
+        assert_eq!(home_words(false, "", Some(why), true), "");
+        assert_eq!(home_words(false, "", None, false), "");
+        assert_eq!(home_words(true, "", None, true), NO_HOME_OFFER);
+        assert_eq!(
+            home_words(false, "The server's line.", Some(why), true),
+            "The server's line."
+        );
+    }
+
+    #[test]
+    fn a_kept_reading_is_never_called_live() {
+        assert_eq!(kept_word(true, "live"), "not refreshing");
+        assert_eq!(kept_word(true, "cached readings"), "cached readings");
+        assert_eq!(kept_word(true, ""), "");
+        assert_eq!(kept_word(false, "live"), "live");
     }
 
     #[test]

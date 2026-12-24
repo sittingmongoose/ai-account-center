@@ -1329,7 +1329,8 @@ button.ut-row:disabled { cursor: default; opacity: 1; }
 .fp dt { color: var(--ink-3); padding-right: 16px; }
 .fp dt small { display: block; font-size: 11px; line-height: 1.35; }
 .fp dd { color: var(--ink); min-width: 0; overflow-wrap: anywhere; }
-.fp.num dd { text-align: right; font-weight: 620; font-variation-settings: 'wght' 620; font-variant-numeric: tabular-nums; }
+.fp.num { grid-template-columns: minmax(0, 1fr) max-content; }
+.fp.num dd { text-align: right; font-weight: 620; font-variation-settings: 'wght' 620; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .fp.num dd span { font-weight: 400; font-variation-settings: 'wght' 400; color: var(--ink-3); }
 .fg-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding-top: 8px; font-size: var(--fs-small, 12px); line-height: 1.45; color: var(--ink-2); }
 .fg-line > span { flex: 1 1 200px; min-width: 0; }
