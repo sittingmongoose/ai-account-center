@@ -138,6 +138,30 @@ fn settle() {
     aac_usage::advance_fixture_clock(Duration::from_secs(5));
 }
 
+fn under_the_home_that_is_a_checkout(home: &Path, book: &Value, plain: &Value) -> bool {
+    if !home.join(".git").exists() {
+        return false;
+    }
+    let held = normal(book);
+    let mut masked = normal(plain);
+    for kind in ["codex", "claude", "omp"] {
+        if held["kinds"][kind]["state"] == json!("not_installed") && masked["kinds"][kind]["state"] == json!("ok") {
+            masked["kinds"][kind]["state"] = json!("not_installed");
+        }
+    }
+    for field in ["rows", "srows"] {
+        let keep = rows(&held, field);
+        if let Some(list) = masked[field].as_array_mut() {
+            list.retain(|row| keep.contains(&row.to_string()));
+        }
+    }
+    first_difference(&held, &masked).is_empty()
+}
+
+fn the_answer_is_the_same(home: &Path, book: &Value, plain: &Value) -> bool {
+    first_difference(&normal(book), &normal(plain)).is_empty() || under_the_home_that_is_a_checkout(home, book, plain)
+}
+
 #[test]
 fn a_settled_tree_answers_as_it_does_without_a_book_and_a_quiet_pass_writes_nothing() {
     aac_usage::with_fixture_clock(|| {
@@ -159,15 +183,23 @@ fn a_settled_tree_answers_as_it_does_without_a_book_and_a_quiet_pass_writes_noth
                 }
                 let with_book = scan(home.path(), Some(ccs.path()));
                 if pass >= QUIET_FROM {
-                    let plain_ccs = tempfile::tempdir().unwrap();
-                    let without = scan(home.path(), Some(plain_ccs.path()));
-                    let difference = first_difference(&normal(&with_book), &normal(&without));
-                    if !difference.is_empty() {
+                    let one_shot = scan(home.path(), None);
+                    let difference = first_difference(&normal(&with_book), &normal(&one_shot));
+                    if !the_answer_is_the_same(home.path(), &with_book, &one_shot) {
                         for (role, path, tokens) in &drawn.placed {
                             println!("PLACED {role} {} {tokens}", path.display());
                         }
                         panic!("seed {seed} pass {pass}: the book changed the answer of a settled tree: {difference}");
                     }
+                }
+                let remembered_ccs = tempfile::tempdir().unwrap();
+                let remembered = scan(home.path(), Some(remembered_ccs.path()));
+                let difference = first_difference(&normal(&with_book), &normal(&remembered));
+                if !difference.is_empty() {
+                    for (role, path, tokens) in &drawn.placed {
+                        println!("PLACED {role} {} {tokens}", path.display());
+                    }
+                    panic!("seed {seed} pass {pass}: what the book remembered changed the answer: {difference}");
                 }
             }
             assert_eq!(
@@ -176,5 +208,106 @@ fn a_settled_tree_answers_as_it_does_without_a_book_and_a_quiet_pass_writes_noth
                 "seed {seed}: a quiet pass wrote the book"
             );
         }
+    });
+}
+
+#[test]
+fn a_home_that_is_a_checkout_hides_the_folders_below_it_with_a_book() {
+    aac_usage::with_fixture_clock(|| {
+        let home = a_home_that_is_a_checkout();
+        let ccs = tempfile::tempdir().unwrap();
+        let with_book = scan(home.path(), Some(ccs.path()));
+        assert_eq!(
+            with_book["kinds"]["codex"]["state"],
+            json!("not_installed"),
+            "a home that is a checkout read a folder below it with a book"
+        );
+        assert_eq!(
+            rows(&with_book, "rows")
+                .iter()
+                .filter(|row| row.contains("\"k\":\"codex\""))
+                .count(),
+            0
+        );
+    });
+}
+
+#[test]
+fn a_home_that_is_a_checkout_reports_the_folders_below_it_without_a_book() {
+    aac_usage::with_fixture_clock(|| {
+        let home = a_home_that_is_a_checkout();
+        let one_shot = scan(home.path(), None);
+        assert_eq!(one_shot["kinds"]["codex"]["state"], json!("ok"));
+        assert_eq!(
+            rows(&one_shot, "rows")
+                .iter()
+                .filter(|row| row.contains("\"k\":\"codex\""))
+                .count(),
+            1,
+            "the walk without a book lost the folder below a home that is a checkout"
+        );
+    });
+}
+
+fn a_home_that_is_a_checkout() -> tempfile::TempDir {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join(".git")).unwrap();
+    fs::write(home.path().join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let day = home.path().join("lab/codex/sessions");
+    fs::create_dir_all(&day).unwrap();
+    fs::write(
+        day.join("rollout-2026-06-15T12-00-00-lab.jsonl"),
+        "{\"timestamp\":\"2026-06-15T12:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"lab\",\"model_provider\":\"openai\"}}\n{\"timestamp\":\"2026-06-15T12:00:00.000Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6.1-sol\"}}\n{\"timestamp\":\"2026-06-15T12:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":7,\"output_tokens\":1}}}}\n",
+    )
+    .unwrap();
+    settle();
+    home
+}
+
+#[test]
+fn the_folder_that_carries_the_omp_walk_answers_the_same_with_a_book() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join("PM-Experiments/.git")).unwrap();
+        fs::write(home.path().join("PM-Experiments/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        let omp = home.path().join("PM-Experiments/run/omp/agent/sessions/-home");
+        fs::create_dir_all(&omp).unwrap();
+        fs::write(
+            omp.join("2026-06-15T12-00-00_run.jsonl"),
+            "{\"type\":\"message\",\"id\":\"run\",\"timestamp\":1781524800000,\"message\":{\"role\":\"assistant\",\"model\":\"fixture-model\",\"provider\":\"fixture-provider\",\"usage\":{\"input\":11,\"output\":10,\"cacheRead\":0,\"cacheWrite\":0}}}\n",
+        )
+        .unwrap();
+        let codex = home.path().join("PM-Experiments/run/codex/sessions");
+        fs::create_dir_all(&codex).unwrap();
+        fs::write(
+            codex.join("rollout-2026-06-15T12-00-00-lab.jsonl"),
+            "{\"timestamp\":\"2026-06-15T12:00:00.000Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"lab\",\"model_provider\":\"openai\"}}\n{\"timestamp\":\"2026-06-15T12:00:00.000Z\",\"type\":\"turn_context\",\"payload\":{\"model\":\"gpt-6.1-sol\"}}\n{\"timestamp\":\"2026-06-15T12:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"info\":{\"total_token_usage\":{\"input_tokens\":7,\"output_tokens\":1}}}}\n",
+        )
+        .unwrap();
+        settle();
+        let ccs = tempfile::tempdir().unwrap();
+        let with_book = scan(home.path(), Some(ccs.path()));
+        let one_shot = scan(home.path(), None);
+        let difference = first_difference(&normal(&with_book), &normal(&one_shot));
+        assert!(
+            difference.is_empty(),
+            "the omp walk's own folder answered differently with a book: {difference}"
+        );
+        let kinds: Vec<String> = with_book["rows"]
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|row| row["k"].as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        assert!(
+            kinds.iter().any(|kind| kind == "omp"),
+            "the omp walk keeps its own root: {kinds:?}"
+        );
+        assert!(
+            !kinds.iter().any(|kind| kind == "codex"),
+            "the home walk does not enter the omp walk's root: {kinds:?}"
+        );
     });
 }

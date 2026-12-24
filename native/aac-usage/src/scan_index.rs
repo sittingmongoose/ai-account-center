@@ -25,7 +25,7 @@ pub(crate) const SESSION: u8 = 4;
 pub(crate) const SYNTHETIC: u8 = 8;
 pub(crate) const MANIFEST: u8 = 16;
 pub(crate) const UNSEEN_DIRS: u8 = 32;
-const CHECKOUT: u8 = 64;
+const GIT: u8 = 64;
 const DEAD: u8 = 128;
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -931,7 +931,7 @@ impl Book {
                 }
             };
             if name.is(".git") && (entry_kind.is_dir() || fsx::exists(&Name::within(path, &name))) {
-                flags |= CHECKOUT;
+                flags |= GIT;
             }
             if entry_kind.is_symlink() {
                 continue;
@@ -948,7 +948,7 @@ impl Book {
                 flags |= (rules.file)(&name);
             }
         }
-        let refusal = flags & CHECKOUT != 0 && rules.checkouts == Checkouts::Refuse;
+        let refusal = depth > 0 && flags & GIT != 0 && rules.checkouts == Checkouts::Refuse;
         let failure = (unknown || !unread.is_empty()) && !refusal;
         if failure {
             flags |= FAILED;
@@ -1002,7 +1002,7 @@ impl Book {
         let folder = &mut self.folders[id as usize];
         folder.stamp = stamp;
         folder.entries = if refused_checkout { 0 } else { entries };
-        folder.flags = (folder.flags & !(FAILED | SESSION | SYNTHETIC | MANIFEST | UNSEEN_DIRS | CHECKOUT)) | flags;
+        folder.flags = (folder.flags & !(FAILED | SESSION | SYNTHETIC | MANIFEST | UNSEEN_DIRS | GIT)) | flags;
         if failure {
             self.fail(id, depth);
         }
@@ -1344,6 +1344,44 @@ mod tests {
             std::os::unix::fs::symlink(&plain, &linked).unwrap();
             assert!(!usable_root(home.path(), &linked));
         }
+        std::fs::create_dir_all(home.path().join(".git")).unwrap();
+        assert!(!usable_root(home.path(), &plain));
+    }
+
+    #[test]
+    fn a_git_is_a_fact_of_the_folder_and_the_depth_decides_the_refusal() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join(".git")).unwrap();
+        std::fs::create_dir_all(home.path().join("lab")).unwrap();
+        std::fs::create_dir_all(home.path().join("work/.git")).unwrap();
+        std::fs::create_dir_all(home.path().join("work/inner")).unwrap();
+        let mut book = Book::open(Some(cache.path()), home.path());
+        let rules = Rules {
+            child: &experiment_child,
+            file: &no_file_facts,
+            checkouts: Checkouts::Refuse,
+        };
+        let root = book.root_of(Root::Home);
+        assert!(matches!(book.refresh(root, home.path(), 0, &rules), Fresh::Listed));
+        let mut children: Vec<String> = book
+            .children(root)
+            .into_iter()
+            .map(|(_, name)| name.text().into_owned())
+            .collect();
+        children.sort();
+        assert_eq!(children, vec!["lab".to_string(), "work".to_string()]);
+        let work = book
+            .children(root)
+            .into_iter()
+            .find(|(_, name)| name.is("work"))
+            .map(|(id, _)| id)
+            .unwrap();
+        assert!(matches!(
+            book.refresh(work, &home.path().join("work"), 1, &rules),
+            Fresh::Listed
+        ));
+        assert!(book.children(work).is_empty());
     }
 
     #[test]
