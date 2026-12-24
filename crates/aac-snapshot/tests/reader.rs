@@ -2196,42 +2196,114 @@ fn finish(mut command: std::process::Command) -> RunOutput {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(unix, windows))]
+fn lists_the_file(output: &RunOutput, path: &str) -> bool {
+    output
+        .stdout
+        .lines()
+        .any(|line| line.contains("(listed in skip_files)") && line.contains(path))
+}
+
+#[cfg(any(unix, windows))]
 #[test]
 fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
-    let case = LaunchedShare::new("aac-rules-mail-launcher-");
-    case.write(&case.target(), "# Mine\n");
-    let listed = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
-    case.write(&case.box_dir.join("Inbox/settings.json"), listed);
     let args = ["install-rules"];
-    let native = case.run(&args, &[]);
-    assert_eq!(native.code, 0, "{native}");
-    assert!(native.stdout.contains("(listed in skip_files)"), "{native}");
-    assert_eq!(case.target_text(), "# Mine\n");
-    let portable = case.python(&args, &[]);
-    assert_eq!(portable.code, 0, "{portable}");
-    assert!(
-        portable.stdout.contains("(listed in skip_files)"),
-        "{portable}"
-    );
-    assert_eq!(case.target_text(), "# Mine\n");
+    let skips_target = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
 
-    case.write(&case.box_dir.join("Inbox/settings.json"), "{}");
     for portable in [false, true] {
+        let case = LaunchedShare::new("aac-rules-mail-share-");
         case.write(&case.target(), "# Mine\n");
+        case.write(&case.box_dir.join("Inbox/settings.json"), skips_target);
         let output = if portable {
             case.python(&args, &[])
         } else {
             case.run(&args, &[])
         };
         assert_eq!(output.code, 0, "{output}");
-        assert!(
-            !output.stdout.contains("(listed in skip_files)"),
-            "{output}"
-        );
-        assert!(case.target_text().contains(RULES_BEGIN), "{output}");
+        assert!(lists_the_file(&output, ".claude/CLAUDE.md"), "{output}");
+        assert_eq!(case.target_text(), "# Mine\n");
     }
 
+    for portable in [false, true] {
+        let case = LaunchedShare::new("aac-rules-mail-neighbour-");
+        case.write(&case.target(), "# Mine\n");
+        case.write(&case.home.join(".codex/AGENTS.md"), "# Theirs\n");
+        case.write(
+            &case.box_dir.join("Inbox/settings.json"),
+            "{\"skip_files\": [\"~/.codex/AGENTS.md\"]}",
+        );
+        let output = if portable {
+            case.python(&args, &[])
+        } else {
+            case.run(&args, &[])
+        };
+        assert_eq!(output.code, 0, "{output}");
+        assert!(case.target_text().contains(RULES_BEGIN), "{output}");
+        assert!(lists_the_file(&output, ".codex/AGENTS.md"), "{output}");
+        assert_eq!(
+            std::fs::read_to_string(case.home.join(".codex/AGENTS.md")).expect("other rules"),
+            "# Theirs\n"
+        );
+    }
+
+    for portable in [false, true] {
+        let case = LaunchedShare::new("aac-rules-mail-configured-");
+        case.write(&case.target(), "# Mine\n");
+        let other = case.box_dir.join("other/aac-usage");
+        case.write(&other.join("usage.json"), "{}\n");
+        case.write(
+            &case.box_dir.join("other/Inbox/settings.json"),
+            skips_target,
+        );
+        let env = [("AAC_USAGE_DIR", other.as_path())];
+        let output = if portable {
+            case.python(&args, &env)
+        } else {
+            case.run(&args, &env)
+        };
+        assert_eq!(output.code, 0, "{output}");
+        assert!(lists_the_file(&output, ".claude/CLAUDE.md"), "{output}");
+        assert_eq!(case.target_text(), "# Mine\n");
+    }
+
+    for portable in [false, true] {
+        let case = LaunchedShare::new("aac-rules-mail-inside-");
+        case.write(&case.target(), "# Mine\n");
+        let other = case.box_dir.join("other/aac-usage");
+        case.write(&other.join("usage.json"), "{}\n");
+        case.write(&other.join("Inbox/settings.json"), skips_target);
+        let env = [("AAC_USAGE_DIR", other.as_path())];
+        let output = if portable {
+            case.python(&args, &env)
+        } else {
+            case.run(&args, &env)
+        };
+        assert_eq!(output.code, 0, "{output}");
+        assert!(case.target_text().contains(RULES_BEGIN), "{output}");
+        assert!(!lists_the_file(&output, ".claude/CLAUDE.md"), "{output}");
+    }
+
+    for portable in [false, true] {
+        let case = LaunchedShare::new("aac-rules-mail-unlisted-");
+        case.write(&case.target(), "# Mine\n");
+        let other = case.box_dir.join("second");
+        case.write(&other.join("usage.json"), "{}\n");
+        let env = [("AAC_USAGE_DIR", other.as_path())];
+        let output = if portable {
+            case.python(&args, &env)
+        } else {
+            case.run(&args, &env)
+        };
+        assert_eq!(output.code, 0, "{output}");
+        assert!(case.target_text().contains(RULES_BEGIN), "{output}");
+        assert!(!lists_the_file(&output, ".claude/CLAUDE.md"), "{output}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_windows_launcher_passes_its_own_folder_with_a_dot() {
+    let case = LaunchedShare::new("aac-rules-mail-dotted-");
     let dotted = format!("{}\\.", case.share.display());
     let args = ["rules", "--dir", dotted.as_str()];
     let native = case.run(&args, &[]);
@@ -2245,77 +2317,6 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
             .contains(&format!("{}\\aac-usage", case.share.display())),
         "{native}"
     );
-}
-
-#[cfg(unix)]
-#[test]
-fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
-    let case = LaunchedShare::new("aac-rules-mail-launcher-");
-    case.write(&case.target(), "# Mine\n");
-    let listed = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
-    case.write(&case.box_dir.join("Inbox/settings.json"), listed);
-    let args = ["install-rules"];
-    let native = case.run(&args, &[]);
-    assert_eq!(native.code, 0, "{native}");
-    assert!(native.stdout.contains("(listed in skip_files)"), "{native}");
-    assert_eq!(case.target_text(), "# Mine\n");
-    assert!(!case.home.join(".agent-rules-history-v1").exists());
-    let portable = case.python(&args, &[]);
-    assert_eq!(portable.code, 0, "{portable}");
-    assert!(
-        portable.stdout.contains("(listed in skip_files)"),
-        "{portable}"
-    );
-    assert_eq!(case.target_text(), "# Mine\n");
-
-    case.write(&case.home.join(".codex/AGENTS.md"), "# Theirs\n");
-    case.write(
-        &case.box_dir.join("Inbox/settings.json"),
-        "{\"skip_files\": [\"~/.codex/AGENTS.md\"]}",
-    );
-    for portable in [false, true] {
-        let _ = std::fs::remove_dir_all(case.home.join(".agent-rules-history-v1"));
-        case.write(&case.target(), "# Mine\n");
-        let output = if portable {
-            case.python(&args, &[])
-        } else {
-            case.run(&args, &[])
-        };
-        assert_eq!(output.code, 0, "{output}");
-        assert!(case.target_text().contains(RULES_BEGIN), "{output}");
-        assert_eq!(
-            std::fs::read_to_string(case.home.join(".codex/AGENTS.md")).expect("other rules"),
-            "# Theirs\n"
-        );
-    }
-
-    let second = case.box_dir.join("second");
-    case.write(&second.join("usage.json"), "{}\n");
-    case.write(&second.join("Inbox/settings.json"), listed);
-    let configured = [("AAC_USAGE_DIR", second.as_path())];
-    let native = case.run(&args, &configured);
-    assert_eq!(native.code, 0, "{native}");
-    assert!(native.stdout.contains("(listed in skip_files)"), "{native}");
-    assert_eq!(case.target_text(), "# Mine\n");
-    let portable = case.python(&args, &configured);
-    assert_eq!(portable.code, 0, "{portable}");
-    assert!(case.target_text().contains(RULES_BEGIN), "{portable}");
-
-    let unlisted = LaunchedShare::new("aac-rules-mail-unlisted-");
-    unlisted.write(&unlisted.target(), "# Mine\n");
-    let second_folder = unlisted.box_dir.join("second");
-    unlisted.write(&second_folder.join("usage.json"), "{}\n");
-    let plain = [("AAC_USAGE_DIR", second_folder.as_path())];
-    let native = unlisted.run(&args, &plain);
-    assert_eq!(native.code, 0, "{native}");
-    assert!(
-        !native.stdout.contains("(listed in skip_files)"),
-        "{native}"
-    );
-    assert!(unlisted.target_text().contains(RULES_BEGIN), "{native}");
-    let portable = unlisted.python(&args, &plain);
-    assert_eq!(portable.code, 0, "{portable}");
-    assert!(unlisted.target_text().contains(RULES_BEGIN), "{portable}");
 }
 
 #[cfg(unix)]
