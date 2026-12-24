@@ -255,6 +255,10 @@ fn book_cap() -> u64 {
     MAX_BYTES
 }
 
+fn book_debug() -> bool {
+    std::env::var_os("AAC_BOOK_DEBUG").is_some()
+}
+
 fn mix(hash: u64, value: u64) -> u64 {
     let mut next = hash ^ value.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     next ^= next >> 29;
@@ -448,8 +452,20 @@ impl Book {
         let readable = fsx::private_files::read_capped(&saved, book_cap())
             .is_some_and(|bytes| book.decode(&bytes, home).is_some());
         if !readable {
+            if book_debug() {
+                eprintln!("DBG open set aside {}", saved.display());
+            }
             let _ = fs::rename(&saved, cache.join(BOOK_ASIDE));
             book.reset();
+        }
+        if book_debug() {
+            eprintln!(
+                "DBG open {} folders={} logs={} roots={:?}",
+                saved.display(),
+                book.folders.len(),
+                book.logs.len(),
+                (book.home_root, book.omp_root, book.log_root)
+            );
         }
         book.cache = Some(cache.to_path_buf());
         book
@@ -624,6 +640,14 @@ impl Book {
         if bytes.len() as u64 > book_cap() {
             trimmed.listings = true;
             return trimmed;
+        }
+        if book_debug() {
+            eprintln!(
+                "DBG save bytes={} folders={} logs={}",
+                bytes.len(),
+                self.folders.len(),
+                self.logs.len()
+            );
         }
         let Ok((temp, mut file)) = fsx::private_files::open_temp(&cache, BOOK) else {
             return trimmed;
@@ -962,7 +986,7 @@ impl Book {
     fn probe(&mut self, id: u32, path: &Path) -> usize {
         let kind = self.folders[id as usize].kind;
         if !(1..=KINDS.len() as u8).contains(&kind) {
-            return 1;
+            return 0;
         }
         let kind = KINDS[kind as usize - 1];
         let stamp = match folder_stamp(path) {
@@ -978,7 +1002,7 @@ impl Book {
         };
         let stored = self.folders[id as usize].stamp;
         if stored != 0 && stored == stamp {
-            return 1;
+            return 0;
         }
         let (holds, failed) = discover::holds_logs(kind, path);
         self.set_flag(id, HOLDS, holds);
@@ -1059,7 +1083,7 @@ impl Book {
                 for (child, name) in self.children(id).into_iter().rev() {
                     stack.push((child, Name::within(path, &name), depth + 1));
                 }
-                1
+                0
             }
             Fresh::Listed => {
                 for (child, name) in self.children(id).into_iter().rev() {
@@ -1159,8 +1183,27 @@ impl Book {
         let ((device, inode), changed) = fsx::identity_and_change_stamp(path, &meta)?;
         let key = self.key(path)?;
         let pass = self.pass;
+        if book_debug() && !self.logs.contains_key(&key) {
+            eprintln!("DBG header no entry {} known={}", path.display(), self.logs.len());
+        }
         let entry = self.logs.get_mut(&key)?;
         entry.mark = pass;
+        if book_debug()
+            && (entry.device != device || entry.inode != inode || entry.size != meta.len() || entry.changed != changed)
+        {
+            eprintln!(
+                "DBG header mismatch {} dev {} {} ino {} {} size {} {} changed {} {}",
+                path.display(),
+                entry.device,
+                device,
+                entry.inode,
+                inode,
+                entry.size,
+                meta.len(),
+                entry.changed,
+                changed
+            );
+        }
         if entry.device != device || entry.inode != inode || entry.size != meta.len() || entry.changed != changed {
             return None;
         }
@@ -1184,6 +1227,14 @@ impl Book {
         changed: i128,
         session: &str,
     ) {
+        if book_debug() && (crate::read::codex::settled_change(changed).is_none() || !valid_session(session)) {
+            eprintln!(
+                "DBG remember refused {} settled={} session={}",
+                path.display(),
+                crate::read::codex::settled_change(changed).is_some(),
+                valid_session(session)
+            );
+        }
         if crate::read::codex::settled_change(changed).is_none() || !valid_session(session) {
             return;
         }

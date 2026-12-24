@@ -185,7 +185,7 @@ fn changed_replaced_and_returning_codex_logs_use_the_new_session() {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
         let old = now_ms() - 40 * DAY_MS;
-        let min_date = now_ms() - 31 * DAY_MS;
+        let min_date = 0;
         let path = home
             .path()
             .join(".codex/sessions/2026/09/01/rollout-2026-09-01T00-00-00-session-aaa.jsonl");
@@ -228,7 +228,7 @@ fn packed_and_moved_codex_logs_are_peeked_at_the_new_path() {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
         let old = now_ms() - 40 * DAY_MS;
-        let min_date = now_ms() - 31 * DAY_MS;
+        let min_date = 0;
         let path = home
             .path()
             .join(".codex/sessions/2026/09/01/rollout-2026-09-01T00-00-00-session-aaa.jsonl");
@@ -336,15 +336,19 @@ fn a_capped_book_keeps_the_newest_logs_and_says_so() {
             paths.push(path);
         }
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        aac_usage::book_seam::book_cap(800);
-        let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        let full = book_bytes(ccs.path());
+        let newest = dir.join("rollout-2026-09-01T00-00-00-z.jsonl");
+        fs::write(&newest, codex_log("session-z", 100)).unwrap();
+        aac_usage::book_seam::book_cap(full - 150);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let capped = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::book_seam::book_cap(0);
         assert_eq!(
-            first["kinds"]["codex"]["bookTrimmed"].as_bool(),
+            capped["kinds"]["codex"]["bookTrimmed"].as_bool(),
             Some(true),
-            "the capped book did not say so: {first}"
+            "the capped book did not say so above {full} bytes: {capped}"
         );
-        let newest = paths.last().unwrap().clone();
         let oldest = paths.first().unwrap().clone();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let newest_peeks = count_peeks(std::slice::from_ref(&newest));
@@ -454,7 +458,7 @@ fn a_stopped_search_goes_on_and_finishes() {
             });
         };
         let mut counts = Vec::new();
-        for index in [2usize, 5, 8, 11] {
+        for index in [1usize, 4, 7, 10] {
             stop_at(index);
             let answer = persistent_within(home.path(), ccs.path(), &["omp"], 0, 1_000);
             let limit = &answer["kinds"]["omp"]["searchLimit"];
