@@ -348,6 +348,55 @@ async fn collected() -> Vec<(&'static str, Value)> {
             ],
         ),
     ));
+    rows.push((
+        "older-pools-labelled",
+        older(
+            "older-pools-labelled",
+            vec![
+                json!({"key": "cli-gemini-weekly", "label": "Gemini Models · Weekly",
+                    "usedPercent": 63.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+                json!({"key": "cli-alpha-weekly", "label": "Alpha Models · Weekly · In T3 (Antigravity CLI)",
+                    "usedPercent": 72.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+                json!({"key": "cli-beta-weekly", "label": "Beta Models · Weekly · In T3 (Antigravity CLI)",
+                    "usedPercent": 82.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+            ],
+        ),
+    ));
+    let both_services = |name: &str| {
+        let mut row = live_row.clone();
+        let object = row.as_object_mut().expect("antigravity row");
+        object.insert("id".into(), json!(format!("antigravity:profile:{name}")));
+        object.insert(
+            "label".into(),
+            json!(format!("{name}@antigravity.example.test")),
+        );
+        object.insert(
+            "email".into(),
+            json!(format!("{name}@antigravity.example.test")),
+        );
+        object.insert("sampledAt".into(), json!(NOW));
+        object.insert("fetchedAt".into(), json!(NOW));
+        object.insert(
+            "windows".into(),
+            json!([
+                {"key": "cli-gemini-argon-wtu-weekly", "label": "Gemini 4 Argon · Weekly · In T3 (Antigravity CLI)",
+                    "usedPercent": 66.5, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET},
+                {"key": "gemini-argon-wtu-weekly", "label": "Gemini 4 Argon · Weekly · In the Antigravity app",
+                    "usedPercent": 12.5, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET},
+            ]),
+        );
+        if let Some(capabilities) = object
+            .get_mut("capabilities")
+            .and_then(Value::as_object_mut)
+        {
+            capabilities.insert("antigravityProfileId".into(), json!(name));
+        }
+        row
+    };
+    rows.push((
+        "same-model-both-services",
+        both_services("same-model-both-services"),
+    ));
 
     let limited = json!({});
     for (name, five_hour, weekly) in [
@@ -975,6 +1024,8 @@ async fn made_table() -> Value {
         vec!["older-pools"],
         vec!["older-pools", "live"],
         vec!["older-pools", "failed"],
+        vec!["older-pools-labelled"],
+        vec!["same-model-both-services"],
     ]);
     let mut sent = Map::new();
     let mut keep = |name: &str, shown: &Value| match sent.get(name) {
