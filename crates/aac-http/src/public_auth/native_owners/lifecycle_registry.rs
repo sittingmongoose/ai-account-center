@@ -84,7 +84,8 @@ fn listing(
     jobs: Vec<crate::public_auth::DashboardSignInJob>,
 ) -> Option<Value> {
     let home = std::env::home_dir();
-    listing_with_home(root, dashboard, jobs, home.as_deref())
+    let here = crate::dashboard_host::this_computer();
+    listing_with_home(root, dashboard, jobs, home.as_deref(), here)
 }
 
 fn listing_with_home(
@@ -92,6 +93,7 @@ fn listing_with_home(
     mut dashboard: Value,
     jobs: Vec<crate::public_auth::DashboardSignInJob>,
     home: Option<&Path>,
+    here: Option<&str>,
 ) -> Option<Value> {
     let entries = match sources::read_registry(root) {
         Ok(sources::Sources::V2(entries)) => entries,
@@ -112,7 +114,7 @@ fn listing_with_home(
     let codex = super::lifecycle_codex::registry(root).ok();
     let codex_preflight = match codex_step3 {
         super::lifecycle_codex::Step3State::Active => {
-            (!super::lifecycle_codex_instance::computer_configured(root))
+            (!super::lifecycle_codex_instance::computer_configured(here, root))
                 .then_some(super::lifecycle_codex_instance::COMPUTER_UNAVAILABLE)
         }
         super::lifecycle_codex::Step3State::Damaged => Some("step3_damaged"),
@@ -601,8 +603,8 @@ mod tests {
                 "capabilities": {"codexProfile": "loose"}
             }]
         });
-        let listed =
-            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("ubuntu"))
+            .expect("listing");
         let codex = listed["providers"]
             .as_array()
             .expect("providers")
@@ -648,8 +650,8 @@ mod tests {
             }],
             "accounts": []
         });
-        let listed =
-            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("mac"))
+            .expect("listing");
         let codex = &listed["providers"][0];
         assert_eq!(codex["signIn"]["available"], false);
         assert_eq!(
@@ -744,8 +746,8 @@ mod tests {
                 }
             ]
         });
-        let listed =
-            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("ubuntu"))
+            .expect("listing");
         let rows = listed["accounts"].as_array().expect("accounts");
         let main_row = rows
             .iter()
@@ -837,8 +839,8 @@ mod tests {
                 }
             ]
         });
-        let listed =
-            listing_with_home(&root, dash, Vec::new(), Some(scope.path())).expect("listing");
+        let listed = listing_with_home(&root, dash, Vec::new(), Some(scope.path()), Some("ubuntu"))
+            .expect("listing");
         let rows = listed["accounts"].as_array().expect("accounts");
         let main_row = rows
             .iter()

@@ -158,9 +158,9 @@ fn platform(os: &str) -> Result<&'static str, Reply> {
     }
 }
 
-pub(super) fn computer_configured(root: &Path) -> bool {
+pub(super) fn computer_configured(here: Option<&str>, root: &Path) -> bool {
     let id = aac_status::computers::t3_codex_computer_id();
-    crate::dashboard_host::names(crate::dashboard_host::this_computer(), id)
+    crate::dashboard_host::names(here, id)
         || aac_status::computers::resolve_ssh_route(root, id)
             .is_ok_and(|route| route.os != "windows")
 }

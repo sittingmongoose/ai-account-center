@@ -1658,7 +1658,6 @@ fn publish_at(
     }
 }
 
-/// Codex's own two write locks of a home, in the order Codex takes them.
 #[cfg(unix)]
 const CODEX_WRITE_LOCKS: [&str; 2] = ["auth.lock", "auth.json.lock"];
 

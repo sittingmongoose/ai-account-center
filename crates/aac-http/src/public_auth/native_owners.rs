@@ -744,7 +744,11 @@ fn codex_facts(root: &std::path::Path) -> CodexFacts {
     CodexFacts {
         step3,
         registered,
-        computer_configured: active && lifecycle_codex_instance::computer_configured(root),
+        computer_configured: active
+            && lifecycle_codex_instance::computer_configured(
+                crate::dashboard_host::this_computer(),
+                root,
+            ),
     }
 }
 
