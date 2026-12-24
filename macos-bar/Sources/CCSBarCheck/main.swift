@@ -1063,7 +1063,7 @@ private func checkTrayPresentation() throws {
   let grantBeside = (grant?.amountSub(provider: "claude") ?? "").components(separatedBy: " · ")
   try expect(grant?.amountValue(provider: "claude") == "2 resets left"
     && grant?.glanceText(provider: "claude") == "2 resets left"
-    && grantBeside.contains("1 reset of 3 resets used"),
+    && grantBeside.contains("1 of 3 resets used"),
     "A reset grant says how many resets are left and, under it, how many of its allowance it used")
 
   let codex = try decode(account("codex-pro", "codex", plan: "pro", windows: [
@@ -1118,8 +1118,35 @@ private func checkTrayPresentation() throws {
     "Readings round to at most two decimals")
   try expect(TrayFormat.usd(2.5) == "$2.50" && TrayFormat.usd(20) == "$20.00" && TrayFormat.usd(1) == "$1.00"
     && TrayFormat.usd(-2.25) == "-$2.25" && TrayFormat.usd(1234.5) == "$1,234.50"
-    && TrayFormat.usd(1_000_000) == "$1,000,000.00" && TrayFormat.usd(0.004) == "$0.00",
-    "Money is written the way Home writes it: the sign in front, two decimals, Home's thousands")
+    && TrayFormat.usd(1_000_000) == "$1,000,000.00" && TrayFormat.usd(0.004) == "$0.00"
+    && TrayFormat.usd(1.005) == "$1.01" && TrayFormat.usd(0.285) == "$0.29" && TrayFormat.usd(-0.415) == "-$0.42"
+    && TrayFormat.usd(0.286) == "$0.29" && TrayFormat.usd(0.125) == "$0.13" && TrayFormat.usd(3.765) == "$3.77",
+    "Money is written the way Home writes it: the sign in front, two decimals, Home's thousands, and the shortest digits rounded up on a half cent")
+  try expect(TrayFormat.quantity(1, unit: "credits") == "1 credit"
+    && TrayFormat.quantity(2, unit: "credits") == "2 credits"
+    && TrayFormat.quantity(0, unit: "resets") == "0 resets"
+    && TrayFormat.quantity(7, unit: nil) == "7"
+    && TrayFormat.quantity(1, unit: "es") == "1 es",
+    "A counted unit drops its s at exactly one, and only from a unit longer than two letters")
+  try expect(TrayFormat.usedOf(7.5, of: 45, unit: "USD") == "7.5 of 45 USD"
+    && TrayFormat.usedOf(7.5, of: 45, unit: "EUR") == "7.5 of 45 EUR"
+    && TrayFormat.usedOf(180, of: 2_000_000, unit: "credits") == "180 of 2M credits",
+    "The line under a meter is Home's own: used of limit and the unit, no sign (home_spec's 18.75 of 300 USD)")
+  var halfCentDifferences = 0
+  let plain = Locale(identifier: "en_US_POSIX")
+  for step in 0..<200_000 {
+    let value = Double(2 * step + 1) / 200
+    var source = Decimal(string: "\(value)", locale: plain) ?? Decimal(value), rounded = Decimal()
+    NSDecimalRound(&rounded, &source, 2, .plain)
+    let parts = NSDecimalNumber(decimal: rounded).description(withLocale: plain)
+      .split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+    let cents = parts.count > 1 ? parts[1] : ""
+    let want = "$" + parts[0] + "." + cents + String(repeating: "0", count: max(0, 2 - cents.count))
+    if TrayFormat.usd(value) != want { halfCentDifferences += 1 }
+  }
+  print("mac half cents 0.005 to 1999.995: 200000 counted, \(halfCentDifferences) different")
+  try expect(halfCentDifferences == 0,
+    "Every half cent is the shortest digits rounded half up: \(halfCentDifferences) of 200000 differ")
   let unknown = try decode(account("muse", "muse", plan: nil, windows: [window("weekly", "Weekly")]))
   try expect(unknown.visibleWindows[0].meterUsedPercent == nil && MeterSeverity.of(nil) == .unavailable,
     "A missing reading stays unavailable, never zero")
@@ -1354,6 +1381,7 @@ private struct TrayTable: Decodable {
     let numbers: [String]?
     let offBeside: Bool?
     let estimateBeside: Bool?
+    let amount: String?
   }
 
   struct UsageCase: Decodable {
@@ -1428,6 +1456,10 @@ private func checkSharedTrayTable() throws {
     let meters = account.visibleWindows.filter(\.isMeter)
     same("\(entry.name) meters", meters.map { [$0.key, readingText($0)] }.sorted { $0[0] < $1[0] },
       entry.meters.map { [$0.key, $0.text] }.sorted { $0[0] < $1[0] })
+    for expected in entry.meters where (expected.amount ?? "").isEmpty == false {
+      guard let window = meters.first(where: { $0.key == expected.key }) else { continue }
+      same("\(entry.name) meter amount \(expected.key)", window.amountLine ?? "", expected.amount ?? "")
+    }
     let amounts = account.visibleWindows.filter { !$0.isMeter }
     same("\(entry.name) amounts", amounts.map(\.key).sorted(), entry.amounts.map(\.key).sorted())
     for expected in entry.amounts {
