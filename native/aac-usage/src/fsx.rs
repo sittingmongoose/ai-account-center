@@ -485,7 +485,8 @@ pub fn link_inside(path: &Path, start: &Path) -> Option<PathBuf> {
         return None;
     }
     let real = realpath(path);
-    if same_or_inside(&real, &[start.to_path_buf()]) {
+    let roots = [start.to_path_buf(), realpath(start)];
+    if same_or_inside(&real, &roots) {
         Some(real)
     } else {
         None
