@@ -166,6 +166,16 @@ enum PreviewRenderer {
     return rep
   }
 
+  static func toolTips(_ host: NSView) -> [String] {
+    var found: [String] = []
+    func walk(_ view: NSView) {
+      if let tip = view.toolTip, !tip.isEmpty { found.append(tip) }
+      for sub in view.subviews { walk(sub) }
+    }
+    walk(host)
+    return found
+  }
+
   static func recognizedText(_ host: NSView) throws -> [String] {
     let rep = try recognitionSnapshot(host)
     guard let image = rep.cgImage else { return [] }
