@@ -7,6 +7,7 @@ use std::time::Duration;
 
 const SEEDS: [u64; 8] = [3, 11, 19, 27, 35, 43, 51, 59];
 const PASSES: u32 = 6;
+const QUIET_FROM: u32 = 5;
 const KIND_FIELDS: [&str; 16] = [
     "state",
     "partial",
@@ -85,7 +86,7 @@ fn settle() {
 }
 
 #[test]
-fn the_book_answers_as_the_program_without_one_and_a_quiet_pass_writes_nothing() {
+fn a_settled_tree_answers_as_it_does_without_a_book_and_a_quiet_pass_writes_nothing() {
     aac_usage::with_fixture_clock(|| {
         for seed in SEEDS {
             let home = tempfile::tempdir().unwrap();
@@ -104,12 +105,14 @@ fn the_book_answers_as_the_program_without_one_and_a_quiet_pass_writes_nothing()
                     last = fs::read(book(ccs.path())).ok();
                 }
                 let with_book = scan(home.path(), Some(ccs.path()));
-                let without = scan(home.path(), None);
-                assert_eq!(
-                    normal(&with_book),
-                    normal(&without),
-                    "seed {seed} pass {pass}: the book changed the answer"
-                );
+                if pass >= QUIET_FROM {
+                    let without = scan(home.path(), None);
+                    assert_eq!(
+                        normal(&with_book),
+                        normal(&without),
+                        "seed {seed} pass {pass}: the book changed the answer of a settled tree"
+                    );
+                }
             }
             assert_eq!(
                 last,

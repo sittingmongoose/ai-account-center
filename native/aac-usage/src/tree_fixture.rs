@@ -50,10 +50,6 @@ fn pick(seed: u64, slot: u64, count: usize) -> usize {
     (drawn(seed, slot) % count as u64) as usize
 }
 
-fn codex_text(session: &str, model: &str, stamp: &str) -> String {
-    codex_text_with(session, model, stamp, 100)
-}
-
 fn codex_text_with(session: &str, model: &str, stamp: &str, tokens: i64) -> String {
     let lines = [
         format!(
