@@ -571,12 +571,48 @@ mod tree_layout {
     }
 
     fn system_of_runner(runner: &str) -> Option<&'static str> {
-        match runner.split('-').next()? {
+        let (system, label) = runner.split_once('-')?;
+        let image =
+            label == "latest" || (!label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()));
+        if !image {
+            return None;
+        }
+        match system {
             "ubuntu" => Some("linux"),
             "windows" => Some("windows"),
             "macos" => Some("macos"),
             _ => None,
         }
+    }
+
+    fn systems_in(
+        name: &str,
+        workflow: &str,
+        systems: &mut BTreeSet<&'static str>,
+    ) -> Result<(), String> {
+        for line in workflow.lines() {
+            let line = line.trim();
+            if let Some(runner) = line.strip_prefix("runs-on:") {
+                let runner = runner.trim();
+                match system_of_runner(runner) {
+                    Some(system) => {
+                        systems.insert(system);
+                    }
+                    None if runner.contains("${{") => {}
+                    None => {
+                        return Err(format!(
+                            "{name} runs on {runner}, which this test does not know how to judge"
+                        ));
+                    }
+                }
+            }
+            for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+                if let Some(system) = system_of_runner(word) {
+                    systems.insert(system);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn workflow_systems() -> Result<Vec<&'static str>, Box<dyn Error>> {
@@ -587,30 +623,11 @@ mod tree_layout {
             if path.extension().and_then(|ext| ext.to_str()) != Some("yml") {
                 continue;
             }
-            for line in fs::read_to_string(&path)?.lines() {
-                let line = line.trim();
-                if let Some(runner) = line.strip_prefix("runs-on:") {
-                    let runner = runner.trim();
-                    match system_of_runner(runner) {
-                        Some(system) => {
-                            systems.insert(system);
-                        }
-                        None if runner.contains("${{") => {}
-                        None => {
-                            return Err(format!(
-                                "{} runs on {runner}, which this test does not know how to judge",
-                                path.display()
-                            )
-                            .into());
-                        }
-                    }
-                }
-                for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
-                    if let Some(system) = system_of_runner(word) {
-                        systems.insert(system);
-                    }
-                }
-            }
+            systems_in(
+                &path.display().to_string(),
+                &fs::read_to_string(&path)?,
+                &mut systems,
+            )?;
         }
         if systems.is_empty() {
             return Err(
@@ -904,6 +921,58 @@ mod tree_layout {
                 "#[cfg({gate})] mod active; hid a module no build of ours can run"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_runner_label_names_the_computers_that_build_this_tree() -> Result<(), Box<dyn Error>>
+    {
+        let mut systems = BTreeSet::new();
+        systems_in(
+            "fixture.yml",
+            "jobs:\n  bar:\n    steps:\n      - run: cat macos-bar/VERSION\n      - working-directory: macos-bar\n",
+            &mut systems,
+        )?;
+        assert!(
+            systems.is_empty(),
+            "a folder called macos-bar proves no Mac build: {systems:?}"
+        );
+
+        let mut systems = BTreeSet::new();
+        systems_in(
+            "fixture.yml",
+            "jobs:\n  bar:\n    runs-on: macos-latest\n",
+            &mut systems,
+        )?;
+        assert_eq!(systems.iter().copied().collect::<Vec<_>>(), ["macos"]);
+
+        let mut systems = BTreeSet::new();
+        systems_in(
+            "fixture.yml",
+            "jobs:\n  bar:\n    strategy:\n      matrix:\n        os: [ubuntu-latest, windows-latest]\n",
+            &mut systems,
+        )?;
+        assert_eq!(
+            systems.iter().copied().collect::<Vec<_>>(),
+            ["linux", "windows"]
+        );
+
+        let mut numbered = BTreeSet::new();
+        systems_in(
+            "fixture.yml",
+            "jobs:\n  bar:\n    runs-on: macos-14\n",
+            &mut numbered,
+        )?;
+        assert_eq!(numbered.iter().copied().collect::<Vec<_>>(), ["macos"]);
+        assert!(
+            systems_in(
+                "fixture.yml",
+                "jobs:\n  bar:\n    runs-on: solaris-latest\n",
+                &mut BTreeSet::new()
+            )
+            .is_err(),
+            "a computer this test does not know is refused"
+        );
         Ok(())
     }
 }
