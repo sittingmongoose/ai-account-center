@@ -126,6 +126,7 @@ async fn public_transport_fixture(agent_on: bool, history_only: bool) {
     aac_test_support::write_executable(&ssh, r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import base64

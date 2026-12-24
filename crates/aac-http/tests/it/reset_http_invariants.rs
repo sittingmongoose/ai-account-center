@@ -2092,6 +2092,7 @@ async fn step3_offhost_codex_reset_claims_run_over_ssh_through_pinned_agent() {
         r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import hashlib, json, sys, time
@@ -2482,6 +2483,7 @@ async fn step3_offhost_preconsume_refusals_settle_not_sent_while_postconsume_sta
         r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import hashlib, json, sys, time
@@ -3335,6 +3337,7 @@ for line in sys.stdin:
             r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import socket, sys
@@ -3702,6 +3705,7 @@ for line in sys.stdin:
         r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import socket, sys
@@ -4095,6 +4099,7 @@ fn build_claude_fake_ssh(
         r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import base64, json, sys, time

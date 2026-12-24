@@ -6762,6 +6762,7 @@ mod tests {
             r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import json, re, shlex, sys
@@ -6942,6 +6943,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import json, os, re, shlex, sys
@@ -7487,6 +7489,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             r#"#!/bin/sh
 """:"
 case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
 exec /usr/bin/python3 "$0" "$@"
 ":"""
 import json, os, re, shlex, sys
