@@ -3285,8 +3285,10 @@ mod tests {
         assert_eq!(status(&mut out, Some(places.ccs.to_str().unwrap())), 0);
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("1 file(s)"), "{text}");
-        assert!(text.contains("set aside  codex work"), "{text}");
-        assert!(text.contains("since 2026-12-14T19:30:00Z"), "{text}");
+        assert!(
+            text.contains("set aside") && text.contains("work (since 2026-12-14T19:30:00Z)"),
+            "{text}"
+        );
     }
 
     #[test]

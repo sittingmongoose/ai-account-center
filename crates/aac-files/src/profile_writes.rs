@@ -1842,7 +1842,7 @@ mod tests {
                 fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
             }
         }
-        Ok((home, ccs, ccs.join("codex-instances")))
+        Ok((home, ccs, instances))
     }
 
     #[test]

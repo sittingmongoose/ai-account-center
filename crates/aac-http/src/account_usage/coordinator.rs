@@ -2438,7 +2438,10 @@ mod tests {
             .sign_in_selectors
             .lock()
             .expect("selectors")
-            .insert(coordinator.inventory_key(&target, &named), vec![selector]);
+            .insert(
+                coordinator.inventory_key(&target, &named),
+                vec![selector.clone()],
+            );
         let mut state = State::default();
         coordinator.apply_inventory_sign_in(&target, &mut state, &named);
         assert!(
