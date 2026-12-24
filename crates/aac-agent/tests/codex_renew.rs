@@ -163,7 +163,7 @@ impl Fixture {
     fn install(&self, mode: &str, ends_at: i64, refreshed: &str) {
         std::fs::write(&self.mode, mode).unwrap();
         aac_test_support::write_executable(
-            &self.home.join(".local").join("bin").join("codex"),
+            self.home.join(".local").join("bin").join("codex"),
             self.script(ends_at, refreshed),
             0o755,
         )
