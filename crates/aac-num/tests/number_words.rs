@@ -94,7 +94,7 @@ fn digest<'a>(words: impl Iterator<Item = &'a str>) -> u64 {
 }
 
 fn sample(index: usize) -> bool {
-    index < 24 || index % 4000 == 0
+    index < 24 || index.is_multiple_of(4000)
 }
 
 fn list() -> String {
@@ -149,7 +149,7 @@ fn the_writers_write_what_home_writes() {
         }
     }
     assert!(
-        counted >= WRITERS.len() + 1,
+        counted > WRITERS.len(),
         "tests/fixtures/tray-number-words.txt holds {counted} lines, and the writers need their digests"
     );
     let rest: Vec<&str> = made_lines.collect();
