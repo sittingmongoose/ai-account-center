@@ -1554,8 +1554,8 @@ private func trayNumberWordsNumbers() -> [Double] {
     999_995_000.0, 1e15, -1e15, 1e-22]
   for _ in 0..<40_000 {
     numbers.append(Double(next() % 2_000_000) / 1000.0)
-    let digits = Double(next() % 1_000_000)
-    numbers.append(digits / 1000.0 * trayNumberWordsScale(Int(next() % 16) - 3))
+    let power = Int(next() % 16) - 3
+    numbers.append(Double(next() % 1_000_000) / 1000.0 * trayNumberWordsScale(power))
     numbers.append(-Double(next() % 1_000_000) / 1000.0)
   }
   return numbers

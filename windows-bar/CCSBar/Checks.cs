@@ -1501,8 +1501,8 @@ public static partial class Checks
         for (var step = 0; step < 40_000; step++)
         {
             numbers.Add(Next() % 2_000_000 / 1000.0);
-            var digits = Next() % 1_000_000;
-            numbers.Add(digits / 1000.0 * NumberWordsScale((int)(Next() % 16) - 3));
+            var power = (int)(Next() % 16) - 3;
+            numbers.Add(Next() % 1_000_000 / 1000.0 * NumberWordsScale(power));
             numbers.Add(-(double)(Next() % 1_000_000) / 1000.0);
         }
         return numbers;
