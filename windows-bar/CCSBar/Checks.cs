@@ -77,8 +77,54 @@ public static partial class Checks
         report.Checks["future_reset_has_countdown"] = Formatting.Reset("2026-01-02T02:00:00Z", DateTimeOffset.Parse("2026-01-02T00:00:00Z")).Contains("2h 0m", StringComparison.Ordinal);
         report.Checks["old_sample_displays_date"] = Formatting.Sampled("2025-01-01T00:00:00Z") == "Updated " + DateTimeOffset.Parse("2025-01-01T00:00:00Z").ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.CurrentCulture);
         report.Checks["expiration_is_distinct_from_reset"] = Formatting.Expiration("2027-01-01T00:00:00Z").StartsWith("Expires ", StringComparison.Ordinal) && Formatting.Expiration(null) == "Expiration date unavailable";
-        report.Checks["balance_fraction_preserved_without_currency_inference"] = Formatting.Amount(42.75, null).Contains(42.75.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture), StringComparison.Ordinal) && !Formatting.Amount(42.75, null).Contains("USD", StringComparison.Ordinal);
-        report.Checks["displayed_fractions_round_to_two_decimals"] = Formatting.Amount(123.4567, "USD") == (123.46).ToString("N2", System.Globalization.CultureInfo.CurrentCulture) + " USD" && Formatting.Amount(1000, null) == (1000).ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+        report.Checks["balance_fraction_preserved_without_currency_inference"] = Formatting.Amount(42.75, null) == "42.75" && !Formatting.Amount(42.75, null).Contains("USD", StringComparison.Ordinal);
+        report.Checks["displayed_fractions_round_to_two_decimals"] = Formatting.Amount(123.4567, "USD") == "$123.46" && Formatting.Amount(1000, null) == "1,000";
+        report.Checks["money_is_written_the_way_home_writes_it"] =
+            Formatting.Amount(2.5, "USD") == "$2.50"
+            && Formatting.Amount(20, "USD") == "$20.00"
+            && Formatting.Amount(1, "USD") == "$1.00"
+            && Formatting.Amount(-2.25, "USD") == "-$2.25"
+            && Formatting.Amount(1234.5, "USD") == "$1,234.50"
+            && Formatting.Amount(1000000, "USD") == "$1,000,000.00"
+            && Formatting.Amount(0.004, "USD") == "$0.00"
+            && Formatting.Amount(1.005, "USD") == "$1.01"
+            && Formatting.Amount(0.285, "USD") == "$0.29"
+            && Formatting.Amount(-0.415, "USD") == "-$0.42"
+            && Formatting.Amount(0.286, "USD") == "$0.29"
+            && Formatting.Amount(0.125, "USD") == "$0.13"
+            && Formatting.Amount(3.765, "USD") == "$3.77";
+        report.Checks["a_counted_unit_drops_its_s_at_exactly_one"] =
+            Formatting.Amount(1, "packs") == "1 pack"
+            && Formatting.Amount(2, "packs") == "2 packs"
+            && Formatting.Amount(1, "resets") == "1 reset"
+            && Formatting.Amount(0, "resets") == "0 resets"
+            && Formatting.Amount(1, "quota") == "1 quota"
+            && Formatting.Amount(1, "es") == "1 es"
+            && Formatting.Amount(1, "us") == "1 us"
+            && Formatting.Amount(1, null) == "1";
+        report.Checks["the_line_under_a_meter_is_home_s_own"] =
+            MainWindow.AmountPair(7.5, 45, "USD") == "7.5 of 45 USD"
+            && MainWindow.AmountPair(7.5, 45, "EUR") == "7.5 of 45 EUR"
+            && MainWindow.AmountPair(180, 2000000, "credits") == "180 of 2M credits"
+            && MainWindow.AmountPair(79938587900, 1600000000000, "weighted tokens") == "79.94B of 1.6T weighted tokens"
+            && MainWindow.AmountPair(4323329364180, 4800000000000, "weighted tokens") == "4.32T of 4.8T weighted tokens"
+            && MainWindow.AmountPair(45109.83, 180000, "credits") == "45.11K of 180,000 credits"
+            && MainWindow.AmountPair(999999, 1000000, "credits") == "1M of 1M credits"
+            && MainWindow.AmountPair(21, 100, null) == "21 of 100";
+        report.Checks["home_s_compact_words"] =
+            Formatting.Compact(0) == "0" && Formatting.Compact(999) == "999"
+            && Formatting.Compact(1000) == "1K" && Formatting.Compact(1234) == "1.23K"
+            && Formatting.Compact(45109.83) == "45.11K" && Formatting.Compact(999999) == "1M"
+            && Formatting.Compact(1600000000000) == "1.6T" && Formatting.Compact(-2500) == "-2.5K"
+            && Formatting.Decimal2(999) == "999" && Formatting.Decimal2(1234.5) == "1,234.5"
+            && Formatting.Decimal2(180000) == "180,000" && Formatting.Decimal2(1.005) == "1.01";
+        var failedReadWindow = new QuotaWindow { Key = "weekly", Label = "Weekly", Kind = "rate_limit", Unit = "credits", Used = 21, Limit = 100, Status = "unavailable" };
+        var failedReadAccount = new DashboardAccount { Id = "cursor:failed-meter", Provider = "cursor", Windows = new List<QuotaWindow> { failedReadWindow } };
+        var restatesWindow = new QuotaWindow { Key = "weekly", Label = "Weekly", Kind = "rate_limit", Used = 21, Limit = 100, UsedPercent = 21 };
+        report.Checks["a_failed_read_keeps_no_meter_line"] =
+            MainWindow.AmountPair(21, 100, "credits") == "21 of 100 credits"
+            && MainWindow.AmountText(failedReadAccount, failedReadWindow) is null;
+        report.Checks["a_hundred_restates_its_percent_and_keeps_no_line"] = MainWindow.AmountText(failedReadAccount, restatesWindow) is null;
         var rawQuota = new QuotaWindow { Key = "monthly", Label = "Monthly", Used = 49.8765, Limit = 500.4321, UsedPercent = 9.966683, Remaining = 450.5556 };
         Formatting.Amount(rawQuota.Remaining.Value, null);
         report.Checks["presentation_rounding_preserves_raw_precision"] = rawQuota.Used == 49.8765 && rawQuota.Limit == 500.4321 && rawQuota.UsedPercent == 9.966683 && rawQuota.Remaining == 450.5556;
@@ -194,7 +240,7 @@ public static partial class Checks
         var availableGrantAccount = new DashboardAccount { Provider = "claude", Windows = new List<QuotaWindow> { availableGrant } };
         report.Checks["reset_grant_says_its_left_and_the_used_pair"] = MainWindow.RowAmount(availableGrantAccount, availableGrant) == "2 resets left"
             && MainWindow.AmountValue(availableGrantAccount, availableGrant) == "2 resets left"
-            && MainWindow.MoneyDetail(availableGrantAccount, availableGrant).SequenceEqual(new[] { "1 resets of 3 resets used" });
+            && MainWindow.MoneyDetail(availableGrantAccount, availableGrant).SequenceEqual(new[] { "1 of 3 resets used" });
         var balance = JsonSerializer.Deserialize<QuotaWindow>("{\"kind\":\"balance\",\"remaining\":42.75,\"expiresAt\":\"2027-01-01T00:00:00Z\",\"unlimited\":true,\"enabled\":false}", Formatting.Json)!;
         report.Checks["optional_usage_metadata_decoded"] = balance.Kind == "balance" && balance.Remaining == 42.75 && balance.ExpiresAt == "2027-01-01T00:00:00Z" && balance.Unlimited && balance.Enabled == false && balance.DisplayPercent is null;
         var cachedWindow = JsonSerializer.Deserialize<QuotaWindow>("{\"kind\":\"balance\",\"remaining\":42.75,\"status\":\"cached\",\"sampledAt\":\"2026-09-28T13:00:00Z\"}", Formatting.Json)!;
@@ -202,6 +248,10 @@ public static partial class Checks
         report.Checks["cached_window_missing_sample_time_stays_unknown"] = Formatting.WindowSample(new QuotaWindow { Status = "cached" }.SampledAt) == "Sample time unavailable" && Formatting.WindowSample("invalid") == "Sample time unavailable";
         report.Checks["profile_path_and_uri_injection_rejected"] = !Formatting.IsSafeProfile("../gmail") && !Formatting.IsSafeProfile("gmail?x=1") && !Formatting.IsSafeClaudeProfile("gmail/../../") && !Formatting.IsSafeClaudeProfile("me?x=1") && !Formatting.IsSafeClaudeProfile("") && !Formatting.IsSafeClaudeProfile(null) && !Formatting.IsSafeClaudeProfile("-leading") && !Formatting.IsSafeClaudeProfile(new string('a', 65));
         report.Checks["claude_launch_ids_follow_the_data"] = new[] { "fixture-a", "fixture-b", "me", "claude-example-1", "work_2" }.All(Formatting.IsSafeClaudeProfile);
+        CompactListCheck(report);
+        NumberWordsCheck(report);
+        CountUpCheck(report);
+        CallSiteChecks(report);
         NewBehaviourChecks(report);
         report.Checks["connection_with_path_rejected"] = RejectConnection("http://127.0.0.1:3000/account");
         report.Checks["cleartext_remote_connection_rejected"] = RejectConnection("http://example.com");
@@ -556,8 +606,7 @@ public static partial class Checks
             && Formatting.TrayTooltip(new AccountDashboard { Accounts = { new DashboardAccount { Provider = "codex", Email = new string('x', 200) + "@example.com", Windows = { new QuotaWindow { Key = "seven_day", UsedPercent = 1 } } } } }).Length <= 127;
         report.Checks["value_easing_never_overshoots"] = Motion.NeverOvershoots(Motion.Out) && Motion.NeverOvershoots(Motion.InOut) && !Motion.NeverOvershoots(Motion.Spring);
         report.Checks["severity_ramp_matches_dashboard"] = Theme.Severity(79.99) == "calm" && Theme.Severity(80) == "warn" && Theme.Severity(95) == "crit" && Theme.Severity(100) == "crit" && Theme.Severity(100.01) == "over" && Theme.Severity(null) == "na" && Theme.Severity(double.NaN) == "na";
-        var dot = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
-        report.Checks["percent_is_one_run_two_decimals_max"] = Formatting.Percent(0.0886) == "0" + dot + "09%" && Formatting.Percent(9) == "9%" && Formatting.Percent(25.06101624978289) == "25" + dot + "06%" && Formatting.PercentWith(91, Formatting.Decimals(91)) == "91%";
+        report.Checks["percent_is_one_run_two_decimals_max"] = Formatting.Percent(0.0886) == "0.09%" && Formatting.Percent(9) == "9%" && Formatting.Percent(25.06101624978289) == "25.06%" && Formatting.Percent(91) == "91%" && Formatting.Percent(12.345) == "12.35%";
         var saved = Formatting.Now;
         try
         {
@@ -1174,8 +1223,8 @@ public static partial class Checks
         var expiringDetail = Formatting.ApiCreditsDetail(expiring, now);
         var rollingDetail = Formatting.ApiCreditsDetail(rolling, now);
         report.Checks["api_credits_value_and_detail_format"] =
-            Formatting.ApiCreditsValue(expiring) == "$187.50 of $200 left"
-            && Formatting.ApiCreditsValue(rolling) == "$100 of $100 left"
+            Formatting.ApiCreditsValue(expiring) == "$187.50 of $200.00 left"
+            && Formatting.ApiCreditsValue(rolling) == "$100.00 of $100.00 left"
             && expiringDetail.Contains("$12.50 used", StringComparison.Ordinal)
             && expiringDetail.Contains("Resets ", StringComparison.Ordinal)
             && !expiringDetail.Contains("Expires ", StringComparison.Ordinal)
@@ -1204,13 +1253,13 @@ public static partial class Checks
         var exhaustedDetail = Formatting.ApiCreditsDetail(exhausted, now);
         var unknownDetail = Formatting.ApiCreditsDetail(unknown, now);
         report.Checks["api_credits_estimate_exhausted_unknown"] =
-            Formatting.ApiCreditsValue(estimated) == "$159.74 of $200 left"
+            Formatting.ApiCreditsValue(estimated) == "$159.74 of $200.00 left"
             && estimatedDetail.Contains("Estimate", StringComparison.Ordinal)
             && Formatting.ApiCreditsValue(exhausted) == "Exhausted"
             && !exhaustedDetail.Contains("$0", StringComparison.Ordinal)
             && !exhaustedDetail.Contains("Estimate", StringComparison.Ordinal)
             && Formatting.ApiCreditsValue(unknown) == "Unavailable"
-            && Formatting.ApiCreditsValue(legacy) == "$0 of $200 left";
+            && Formatting.ApiCreditsValue(legacy) == "$0.00 of $200.00 left";
         Console.WriteLine($"windows api credits estimated: {Formatting.ApiCreditsValue(estimated)} || {estimatedDetail}");
         Console.WriteLine($"windows api credits exhausted: {Formatting.ApiCreditsValue(exhausted)} || {exhaustedDetail}");
         Console.WriteLine($"windows api credits unknown: {Formatting.ApiCreditsValue(unknown)} || {unknownDetail}");
@@ -1279,7 +1328,7 @@ public static partial class Checks
     }
     private sealed record AntigravityCase(string Name, string[] Rows, string[][] Columns, Dictionary<string, string[]> Cells);
     private sealed record UsageCase(string Name, string? Note, ShownWindow[]? Row, ShownWindow[] Meters, ShownWindow[] Amounts);
-    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside, string[]? Numbers = null, bool? OffBeside = null);
+    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside, string[]? Numbers = null, bool? OffBeside = null, string? Amount = null);
 
     private static void SharedTrayTableChecks(CheckReport report)
     {
@@ -1394,6 +1443,11 @@ public static partial class Checks
         SameAsTable(report, entry.Name + " details meters",
             open.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Detail).Select(meter => meter.Key + "=" + MeterText(meter)).Order(StringComparer.Ordinal),
             entry.Meters.Select(shown => "detail:" + account.Id + "|" + shown.Key + "=" + shown.Text).Order(StringComparer.Ordinal));
+        foreach (var shown in entry.Meters)
+        {
+            var meter = open.OfType<Meter>().FirstOrDefault(candidate => candidate.Kind == MeterKind.Detail && candidate.Key == "detail:" + account.Id + "|" + shown.Key);
+            SameAsTable(report, entry.Name + " meter amount " + shown.Key, [meter?.AmountShown ?? "meter missing"], [shown.Amount ?? ""]);
+        }
         SameAsTable(report, entry.Name + " details amounts",
             open.OfType<System.Windows.Controls.TextBlock>().Where(block => block.Uid.StartsWith("amount:", StringComparison.Ordinal))
                 .Select(block => block.Uid + "=" + block.Text).Order(StringComparer.Ordinal),
@@ -1417,6 +1471,174 @@ public static partial class Checks
             if (shown.Key == "api_credits")
                 Console.WriteLine($"windows tray {entry.Name} api_credits: {UidText(open, "amount:" + account.Id + "|" + shown.Key)} || {sub}");
         }
+    }
+
+    private static double NumberWordsScale(int power)
+    {
+        var value = 1.0;
+        for (var step = 0; step < Math.Abs(power); step++)
+        {
+            if (power > 0) value *= 10; else value /= 10;
+        }
+        return value;
+    }
+
+    private static List<double> NumberWordsNumbers()
+    {
+        ulong seed = 0x5eed_2024_1224;
+        ulong Next()
+        {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            return seed;
+        }
+        var numbers = new List<double>
+        {
+            0, -0.0, 1e-7, 5e-5, -0.005, 0.005, 0.015, 0.125, 1.005, 2.675, 8.345, 1.045, 0.575,
+            999.995, 999.999, 1000.005, 9999.995, 999_999.995, 1_000_000.005, 999_994_999.0,
+            999_995_000.0, 1e15, -1e15, 1e-22, 1,
+        };
+        for (var step = 0; step < 40_000; step++)
+        {
+            numbers.Add(Next() % 2_000_000 / 1000.0);
+            var power = (int)(Next() % 16) - 3;
+            numbers.Add(Next() % 1_000_000 / 1000.0 * NumberWordsScale(power));
+            numbers.Add(-(double)(Next() % 1_000_000) / 1000.0);
+        }
+        return numbers;
+    }
+
+    private static void CallSiteChecks(CheckReport report)
+    {
+        var packs = new QuotaWindow { Remaining = 7, Used = 5, Limit = 10, Unit = "credits", Kind = "balance", Label = "Credit pack 1" };
+        var dollars = new QuotaWindow { Remaining = 12.5, Used = 5, Limit = 10, Unit = "USD", Kind = "balance", Label = "Credit pack 1" };
+        report.Checks["pack_button_names_one_pack_and_two"] =
+            MainWindow.PackButtonWords(1, 1) == "1 pack \u00b7 1 with credit" && MainWindow.PackButtonWords(2, 1) == "2 packs \u00b7 1 with credit";
+        report.Checks["pack_amounts_ask_the_writer_that_knows_dollars"] =
+            string.Join(" \u00b7 ", MainWindow.PackAmountWords(packs)) == "Used 5 credits \u00b7 Limit 10 credits \u00b7 Remaining 7 credits"
+            && string.Join(" \u00b7 ", MainWindow.PackAmountWords(dollars)) == "Used $5.00 \u00b7 Limit $10.00 \u00b7 Remaining $12.50";
+        var meter = new Meter("count-up-check", MeterKind.Compact);
+        meter.Update(new MeterSpec(42.5, "", Label: "Weekly"), animate: false);
+        meter.Shown = 17;
+        var mid = meter.ValueShown;
+        meter.Shown = 42.5;
+        var last = meter.ValueShown;
+        report.Checks["meter_counts_up_with_the_target_s_width"] = mid == "17.0%" && last == "42.5%" && last == Formatting.Percent(42.5);
+        if (!report.Checks["meter_counts_up_with_the_target_s_width"])
+            report.Notes["meter_counts_up_with_the_target_s_width"] = $"mid {mid}, last {last}, Home {Formatting.Percent(42.5)}";
+        Console.WriteLine($"windows meter count-up to {Formatting.Percent(42.5)}: {mid} ... {last}");
+    }
+
+    private static void CountUpCheck(CheckReport report)
+    {
+        var wrong = new List<string>();
+        foreach (var target in new[] { 42.0, 42.5, 12.345, 100.0 })
+        {
+            var last = Formatting.Percent(target);
+            var places = Formatting.Places(last);
+            var frames = Enumerable.Range(0, 21).Select(step => Formatting.Counting(target * step / 20, target)).ToList();
+            foreach (var frame in frames.Where(frame => Formatting.Places(frame) != places).Take(2))
+                wrong.Add($"to {last}: {frame} keeps {Formatting.Places(frame)} of {places} places");
+            if (frames[^1] != last) wrong.Add($"to {last}: the last frame is {frames[^1]}");
+            Console.WriteLine($"windows count-up to {last}: {string.Join(" ", frames.Take(4))} ... {frames[^1]}");
+        }
+        if (Formatting.Counting(17, 42.5) != "17.0%" || Formatting.Counting(34, 42.5) != "34.0%"
+            || Formatting.Counting(3.7, 12.345) != "3.70%" || Formatting.Counting(17, 42) != "17%")
+            wrong.Add($"kept zeros: {Formatting.Counting(17, 42.5)} {Formatting.Counting(34, 42.5)} {Formatting.Counting(3.7, 12.345)} {Formatting.Counting(17, 42)}");
+        var two = Enumerable.Range(1, 4).Select(step => Formatting.Counting(12.345 * step / 4, 12.345)).ToList();
+        if (two.Any(frame => Formatting.Places(frame) != 2)) wrong.Add($"a target with two decimals: {string.Join(" ", two)}");
+        report.Checks["count_up_keeps_the_target_s_precision"] = wrong.Count == 0;
+        if (wrong.Count > 0) report.Notes["count_up_keeps_the_target_s_precision"] = string.Join("; ", wrong.Take(4));
+    }
+
+    private static void NumberWordsCheck(CheckReport report)
+    {
+        using var stream = typeof(FixtureRender).Assembly.GetManifestResourceStream("CCSBar.Fixtures.tray-number-words.txt");
+        if (stream is null)
+        {
+            report.Checks["number_writers_are_home_s"] = false;
+            report.Notes["number_writers_are_home_s"] = "tests/fixtures/tray-number-words.txt is not in the build";
+            return;
+        }
+        var writers = new[] { "usd", "compact", "decimal2", "counted", "packs", "percent" };
+        var said = 0;
+        var home = new Dictionary<string, ulong>();
+        var samples = new List<(int Index, string[] Words)>();
+        using (var reader = new StreamReader(stream))
+        {
+            while (reader.ReadLine() is { } line)
+            {
+                var parts = line.Split('\t');
+                if (parts.Length == 8 && parts[0] == "sample" && int.TryParse(parts[1], out var index))
+                {
+                    samples.Add((index, parts[2..]));
+                    continue;
+                }
+                var pair = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+                if (pair.Length == 2 && pair[0] == "numbers" && int.TryParse(pair[1], out var count)) said = count;
+                else if (pair.Length == 2 && ulong.TryParse(pair[1], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hash)) home[pair[0]] = hash;
+            }
+        }
+        var words = NumberWordsNumbers().Select(value => new[]
+        {
+            Formatting.UsdAmount(value), Formatting.Compact(value), Formatting.Decimal2(value),
+            Formatting.Amount(value, "credits"), Formatting.Amount(value, "packs"), Formatting.Percent(value),
+        }).ToList();
+        var differ = new List<string>();
+        for (var column = 0; column < writers.Length; column++)
+        {
+            var hash = 0xcbf29ce484222325UL;
+            foreach (var line in words)
+            {
+                foreach (var item in System.Text.Encoding.UTF8.GetBytes(line[column] + "\u001f"))
+                {
+                    hash ^= item;
+                    hash *= 0x100000001b3UL;
+                }
+            }
+            if (!home.TryGetValue(writers[column], out var wanted) || wanted != hash) differ.Add(writers[column]);
+        }
+        foreach (var (index, want) in samples.Where(sample => sample.Index < words.Count))
+        {
+            for (var column = 0; column < writers.Length; column++)
+            {
+                if (words[index][column] != want[column]) differ.Add($"#{index} {writers[column]}: tray {words[index][column]} | Home {want[column]}");
+            }
+        }
+        Console.WriteLine($"windows number words: {words.Count} numbers against Home's {said}; differ: {(differ.Count == 0 ? "none" : string.Join(", ", differ.Take(6)))}");
+        report.Checks["number_writers_are_home_s"] = said == words.Count && differ.Count == 0;
+        if (said != words.Count || differ.Count > 0)
+            report.Notes["number_writers_are_home_s"] = $"Home's words for {said} numbers, dollars, compact, counted, packs and percent: {string.Join("; ", differ.Take(6))}";
+    }
+
+    private static void CompactListCheck(CheckReport report)
+    {
+        using var stream = typeof(FixtureRender).Assembly.GetManifestResourceStream("CCSBar.Fixtures.tray-compact-numbers.txt");
+        if (stream is null)
+        {
+            report.Checks["compact_list_is_home_s_words"] = false;
+            report.Notes["compact_list_is_home_s_words"] = "tests/fixtures/tray-compact-numbers.txt is not in the build";
+            return;
+        }
+        using var reader = new StreamReader(stream);
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        var counted = 0;
+        var different = 0;
+        var first = new List<string>();
+        while (reader.ReadLine() is { } line)
+        {
+            var parts = line.Split('\t', 2);
+            if (parts.Length != 2 || !double.TryParse(parts[0], System.Globalization.NumberStyles.Float, culture, out var number)) continue;
+            counted++;
+            var mine = Formatting.Compact(number);
+            if (mine == parts[1]) continue;
+            different++;
+            if (first.Count < 8) first.Add($"{parts[0]}: shows {mine}, Home says {parts[1]}");
+        }
+        Console.WriteLine($"windows compact list: {counted} counted, {different} different");
+        report.Checks["compact_list_is_home_s_words"] = counted >= 1000 && different == 0;
+        if (counted < 1000 || different > 0) report.Notes["compact_list_is_home_s_words"] = $"{different} of {counted} differ: {string.Join("; ", first)}";
     }
 
     private static AccountDashboard AgyExtraPoolsFixture()

@@ -142,7 +142,6 @@ public sealed class Meter : Grid
     public MeterKind Kind { get; }
     public double? Target { get; private set; }
     public bool HasShownTarget { get; private set; }
-    private int decimals;
     private readonly TextBlock value = new() { FontFamily = Theme.Numerals, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Bottom };
     private readonly TextBlock label = Ui.Text("", 12, "Ink2", FontWeights.Medium, trim: true);
     private readonly DockPanel reset = new() { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center };
@@ -167,6 +166,7 @@ public sealed class Meter : Grid
     private readonly Grid top;
     private string naShown = "Unavailable";
     internal string ValueShown => value.Text;
+    internal string AmountShown => amount.Text;
     internal bool DrawnUnavailable => naOutline.Visibility == Visibility.Visible && fillHost.Visibility != Visibility.Visible;
     internal bool ValueClipped => new FormattedText(value.Text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
         new Typeface(value.FontFamily, value.FontStyle, value.FontWeight, value.FontStretch), value.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(this).PixelsPerDip).WidthIncludingTrailingWhitespace > ActualWidth + 0.5;
@@ -269,7 +269,6 @@ public sealed class Meter : Grid
         }
         value.FontFamily = Theme.Numerals; value.FontWeight = FontWeights.SemiBold; value.FontSize = Kind == MeterKind.Compact ? 15 : 14;
         trackPlate.Background = Theme.Brush("Track"); naOutline.Visibility = Visibility.Collapsed; ticks.Visibility = Visibility.Visible; fillHost.Visibility = Visibility.Visible;
-        decimals = Formatting.Decimals(target);
         if (nextSeverity != severity)
         {
             var fade = severity == "na" || !animate ? 0 : 420;
@@ -298,7 +297,7 @@ public sealed class Meter : Grid
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         double Width(string text, TextBlock style) => new FormattedText(text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             new Typeface(style.FontFamily, style.FontStyle, style.FontWeight, style.FontStretch), style.FontSize, Brushes.Black, dpi).WidthIncludingTrailingWhitespace;
-        var shownValue = Target is double target ? Formatting.PercentWith(target, decimals) : spec.NaText;
+        var shownValue = Target is double target ? Formatting.Counting(target, target) : spec.NaText;
         foreach (var withClock in new[] { true, false })
         {
             var available = top.ActualWidth - Width(shownValue, value) - reset.Margin.Left - (withClock ? 15 : 0);
@@ -332,7 +331,7 @@ public sealed class Meter : Grid
         var width = track.ActualWidth;
         if (severity == "na") { value.Text = naShown; return; }
         var shown = Shown;
-        value.Text = Formatting.PercentWith(shown, decimals);
+        value.Text = Formatting.Counting(shown, Target ?? shown);
         if (width <= 0) return;
         fill.Width = width * Math.Clamp(shown, 0, 100) / 100;
         if (Target is double target && target > 100 && shown > 100)

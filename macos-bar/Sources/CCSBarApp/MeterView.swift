@@ -9,7 +9,7 @@ struct MeterMotion {
 
 struct CountingPercent: View, Animatable {
   var value: Double
-  let decimals: Int
+  let target: Double
   var size: CGFloat = 15
   var weight: Font.Weight = .semibold
   var animatableData: Double {
@@ -17,7 +17,7 @@ struct CountingPercent: View, Animatable {
     set { value = newValue }
   }
   var body: some View {
-    Text("\(TrayFormat.number(value, decimals: decimals))%")
+    Text(TrayFormat.counting(value, to: target))
       .font(.system(size: size, weight: weight))
       .monospacedDigit()
       .lineLimit(1)
@@ -76,6 +76,7 @@ struct MeterView: View {
   var labelText: String? = nil
   var labelSubtitle: String? = nil
   var showAmount = false
+  var amountLine: String? = nil
   var unavailableText = "Unavailable"
   var unavailableHelp = "Unavailable: no reading was reported, which is not the same as zero."
   var hovered = false
@@ -144,7 +145,7 @@ struct MeterView: View {
 
   @ViewBuilder private func value(_ palette: TrayPalette, _ severity: MeterSeverity, size: CGFloat) -> some View {
     if let target {
-      CountingPercent(value: shown ?? target, decimals: TrayFormat.decimals(target), size: size)
+      CountingPercent(value: shown ?? target, target: target, size: size)
         .foregroundStyle(palette.valueText(severity))
     } else {
       Text(missingText).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.label3).lineLimit(1)
@@ -172,8 +173,8 @@ struct MeterView: View {
         ResetLabel(iso: window.resetAt)
       }
       Spacer(minLength: 0)
-      if showAmount, pendingReset == nil, let window, let used = window.used, let limit = window.limit, limit > 0 {
-        Text("\(TrayFormat.number(used)) of \(limit >= 1_000_000 ? limit.formatted(.number.notation(.compactName)) : TrayFormat.number(limit))\(window.unit.map { " \($0)" } ?? "")")
+      if showAmount, pendingReset == nil, let amount = amountLine {
+        Text(amount)
           .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(palette.label2).lineLimit(1)
       }
     }.frame(height: pendingReset != nil && detail ? nil : 14)
@@ -190,9 +191,9 @@ struct MeterView: View {
     var parts = [window.label]
     if let cached { parts.append(cached) }
     if let target {
-      var used = "\(TrayFormat.number(target))% used"
-      if let amount = window.used, let limit = window.limit { used += " (\(TrayFormat.number(amount)) of \(TrayFormat.number(limit))\(window.unit.map { " \($0)" } ?? ""))" }
-      if target > 100 { used += " · +\(TrayFormat.number(target - 100))% over" }
+      var used = "\(TrayFormat.percent(target)) used"
+      if let amount = amountLine { used += " (\(amount))" }
+      if target > 100 { used += " · +\(TrayFormat.percent(target - 100)) over" }
       parts.append(used)
     } else {
       parts.append(window.isOff ? AccountQuotaWindow.offWord : unavailableHelp)

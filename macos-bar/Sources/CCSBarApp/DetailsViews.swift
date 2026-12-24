@@ -61,9 +61,10 @@ struct AccountDetailsBody: View {
                 MeterView(key: "\(account.id)|\(window.key)", window: window, sampledAt: account.sampledAt,
                   pendingReset: account.pendingReset(window),
                   labelText: parts?.title ?? label, labelSubtitle: parts?.subtitle,
+                  amountLine: account.amountLine(window),
                   motion: MeterMotion(animate: false), detail: true)
-                if account.pendingReset(window) == nil, let used = window.used, let limit = window.limit {
-                  Text("\(TrayFormat.number(used)) of \(TrayFormat.number(limit))\(window.unit.map { " \($0)" } ?? "")")
+                if let amount = account.amountLine(window) {
+                  Text(amount)
                     .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(palette.label2).lineLimit(1)
                 }
                 if let cached = AccountFormatting.cachedSample(status: window.status, sampledAt: window.sampledAt) {
@@ -220,7 +221,8 @@ struct ProviderRow: View {
   private func meter(_ window: AccountQuotaWindow, label: String, amount: Bool) -> some View {
     let key = "\(group.representative.id)|\(window.key)"
     return MeterView(key: key, window: window, sampledAt: group.representative.sampledAt,
-      pendingReset: group.representative.pendingReset(window), labelText: label, showAmount: amount, hovered: rowHovered,
+      pendingReset: group.representative.pendingReset(window), labelText: label, showAmount: amount,
+      amountLine: group.representative.amountLine(window), hovered: rowHovered,
       motion: open.motion(key, block: block))
   }
 }
@@ -270,7 +272,7 @@ struct QwenPacksButton: View {
         HStack(spacing: 8) {
           Image(systemName: "shippingbox").font(.system(size: 13)).foregroundStyle(palette.label2)
           VStack(alignment: .leading, spacing: 0) {
-            Text("\(packs.count) packs · \(withCredit.count) with credit").font(.system(size: 12, weight: .semibold))
+            Text(TrayFormat.packButtonWords(count: packs.count, withCredit: withCredit.count)).font(.system(size: 12, weight: .semibold))
               .foregroundStyle(palette.label)
             Text(withCredit.contains { AccountFormatting.date($0.1.expiresAt) == nil } ? "Expiry unavailable"
               : next.map { "next expires \($0.formatted(.dateTime.month(.abbreviated).day()))" } ?? "none with credit")
@@ -318,7 +320,7 @@ private struct QwenPacksPopover: View {
                   Text(status(pack)).font(.system(size: 11)).foregroundStyle(palette.label2)
                 }
                 if pack.remaining != nil, let used = pack.used, let limit = pack.limit {
-                  Text("\(TrayFormat.number(used)) / \(TrayFormat.number(limit))\(unit(pack)) used")
+                  Text(TrayFormat.packUsedWords(used: used, limit: limit, unit: pack.unit))
                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.label2)
                 }
                 Text(AccountFormatting.expiration(pack.expiresAt)).font(.system(size: 11)).foregroundStyle(palette.label2)
@@ -338,13 +340,8 @@ private struct QwenPacksPopover: View {
     }
   }
 
-  private func unit(_ pack: AccountQuotaWindow) -> String { pack.unit.map { " \($0)" } ?? "" }
   private func amount(_ pack: AccountQuotaWindow) -> String {
-    if let remaining = pack.remaining { return "\(TrayFormat.number(remaining))\(unit(pack)) remaining" }
-    if let used = pack.used, let limit = pack.limit { return "\(TrayFormat.number(used)) / \(TrayFormat.number(limit))\(unit(pack)) used" }
-    if let limit = pack.limit { return "\(TrayFormat.number(limit))\(unit(pack)) total" }
-    if let used = pack.used { return "\(TrayFormat.number(used))\(unit(pack)) used" }
-    return "Amount not supplied"
+    TrayFormat.packAmountWords(remaining: pack.remaining, used: pack.used, limit: pack.limit, unit: pack.unit)
   }
   private func status(_ pack: AccountQuotaWindow) -> String {
     if pack.enabled == false { return "Disabled" }

@@ -398,6 +398,37 @@ async fn collected() -> Vec<(&'static str, Value)> {
         both_services("same-model-both-services"),
     ));
 
+    let weighted = |key: &str, label: &str, used: f64, limit: f64, percent: f64, minutes: f64| {
+        json!({"key": key, "label": label, "kind": "rate_limit", "unit": "weighted tokens",
+            "usedPercent": percent, "remainingPercent": 100.0 - percent, "resetAt": null, "expiresAt": null,
+            "windowMinutes": minutes, "used": used, "limit": limit, "remaining": null, "enabled": true})
+    };
+    rows.push((
+        "muse-weighted-tokens",
+        from_computer(
+            "muse-weighted-tokens",
+            "muse",
+            vec![
+                weighted(
+                    "window",
+                    "5-hour",
+                    79_938_587_900.0,
+                    1_600_000_000_000.0,
+                    5.0,
+                    300.0,
+                ),
+                weighted(
+                    "weekly",
+                    "Weekly",
+                    4_323_329_364_180.0,
+                    4_800_000_000_000.0,
+                    90.07,
+                    10_080.0,
+                ),
+            ],
+        )
+        .await,
+    ));
     let limited = json!({});
     for (name, five_hour, weekly) in [
         ("muse-limited", &limited, &limited),
@@ -641,6 +672,81 @@ async fn collected() -> Vec<(&'static str, Value)> {
     );
     rolled["provider"] = json!("zai");
     rows.push(("count-reset-packs", rolled));
+    let mut one_pack = claude_with_windows(
+        "count-one-reset-pack",
+        vec![with(
+            money_window(
+                "balance",
+                json!({"remaining": 1, "used": 0, "limit": 1, "unit": "packs", "expiresAt": RESET}),
+                "on",
+            ),
+            json!({"key": "reset-packs-weekly", "label": "Weekly reset packs"}),
+        )],
+    );
+    one_pack["provider"] = json!("zai");
+    rows.push(("count-one-reset-pack", one_pack));
+    for (name, fields) in [
+        (
+            "count-two-packs",
+            json!({"remaining": 2, "used": 0, "unit": "packs"}),
+        ),
+        ("count-no-resets", json!({"remaining": 0, "unit": "resets"})),
+    ] {
+        let mut window = money_window("balance", fields, "on");
+        window["key"] = json!("reset_credits_available");
+        window["label"] = json!("Rate-limit resets available");
+        rows.push((name, claude_with_windows(name, vec![window])));
+    }
+    for (name, kind, numbers) in [
+        (
+            "money-balance-two-fifty",
+            "balance",
+            json!({"remaining": 2.5}),
+        ),
+        (
+            "money-balance-twenty",
+            "balance",
+            json!({"remaining": 20.0}),
+        ),
+        (
+            "money-spend-above-thousand",
+            "spend",
+            json!({"used": 1234.5, "limit": 2000.0}),
+        ),
+        (
+            "money-balance-half-cent",
+            "balance",
+            json!({"remaining": 1.005}),
+        ),
+        (
+            "money-usd-meter",
+            "rate_limit",
+            json!({"used": 7.5, "limit": 45.0, "usedPercent": 16.67, "remainingPercent": 83.33}),
+        ),
+        (
+            "meter-count-45109",
+            "rate_limit",
+            json!({"used": 45109.83, "limit": 180000.0, "usedPercent": 25.06, "remainingPercent": 74.94,
+                "unit": "credits"}),
+        ),
+        (
+            "meter-round-up",
+            "rate_limit",
+            json!({"used": 999999.0, "limit": 1000000.0, "usedPercent": 99.9, "remainingPercent": 0.1,
+                "unit": "credits"}),
+        ),
+        (
+            "meter-restates",
+            "rate_limit",
+            json!({"used": 21.0, "limit": 100.0, "usedPercent": 21.0, "remainingPercent": 79.0,
+                "unit": Value::Null}),
+        ),
+    ] {
+        rows.push((
+            name,
+            claude_with_windows(name, vec![money_window(kind, numbers, "on")]),
+        ));
+    }
     for (name, fields) in [
         (
             "money-balance-limit-past",
@@ -680,6 +786,114 @@ async fn collected() -> Vec<(&'static str, Value)> {
             window["status"] = json!(status);
         }
         rows.push((name, from_computer(name, "cursor", vec![window]).await));
+    }
+    for (name, key, label, kind, fields) in [
+        (
+            "r2-credits-eighth",
+            "credits_balance",
+            "Extra usage credits",
+            "balance",
+            json!({"unit": "credits", "remaining": 0.125}),
+        ),
+        (
+            "r2-credits-three-eighths",
+            "credits_balance",
+            "Extra usage credits",
+            "balance",
+            json!({"unit": "credits", "remaining": 0.375}),
+        ),
+        (
+            "r2-credits-thousand-five",
+            "credits_balance",
+            "Extra usage credits",
+            "balance",
+            json!({"unit": "credits", "remaining": 1.005}),
+        ),
+        (
+            "r2-credits-thousand-six",
+            "credits_balance",
+            "Extra usage credits",
+            "balance",
+            json!({"unit": "credits", "remaining": 1.006}),
+        ),
+        (
+            "r2-usd-2675",
+            "prepaid_balance",
+            "Prepaid balance",
+            "balance",
+            json!({"unit": "USD", "remaining": 2.675}),
+        ),
+        (
+            "r2-usd-2674",
+            "prepaid_balance",
+            "Prepaid balance",
+            "balance",
+            json!({"unit": "USD", "remaining": 2.674}),
+        ),
+        (
+            "r2-spend-mistral",
+            "api-monthly",
+            "API monthly",
+            "spend",
+            json!({"unit": "USD", "used": 0.094, "limit": 30.0, "usedPercent": 0.31326097333333336}),
+        ),
+        (
+            "r2-vibe-mistral",
+            "vibe-monthly",
+            "Vibe monthly",
+            "rate_limit",
+            json!({"unit": "USD", "used": 162.1069, "limit": 300.0, "usedPercent": 54.03563580666667}),
+        ),
+        (
+            "r2-grant-no-left",
+            "reset_credit_used_grant_1",
+            "Used rate-limit reset grant 1",
+            "balance",
+            json!({"unit": "resets", "used": 1, "limit": 3}),
+        ),
+        (
+            "r2-meter-off",
+            "monthly",
+            "Monthly",
+            "rate_limit",
+            json!({"unit": "credits", "used": 45.0, "limit": 90.0, "usedPercent": 50.0, "enabled": false}),
+        ),
+        (
+            "r2-meter-unlimited",
+            "monthly",
+            "Monthly",
+            "rate_limit",
+            json!({"unit": "credits", "used": 45.0, "limit": 90.0, "usedPercent": 50.0, "unlimited": true}),
+        ),
+        (
+            "r2-percent-half",
+            "weekly",
+            "Weekly",
+            "rate_limit",
+            json!({"usedPercent": 12.345}),
+        ),
+        (
+            "r2-percent-neighbour",
+            "weekly",
+            "Weekly",
+            "rate_limit",
+            json!({"usedPercent": 12.346}),
+        ),
+        (
+            "r2-meter-empty-unit",
+            "monthly",
+            "Monthly",
+            "rate_limit",
+            json!({"unit": "", "used": 21.0, "limit": 50.0, "usedPercent": 42.0}),
+        ),
+    ] {
+        let mut window = money_window(kind, fields, "on");
+        window["key"] = json!(key);
+        window["label"] = json!(label);
+        if window["unit"] == json!("USD") && key == "weekly" {
+            window["unit"] = Value::Null;
+        }
+        rows.push((name, claude_with_windows(name, vec![window])));
     }
     rows
 }
@@ -919,7 +1133,13 @@ fn usage_case(name: &str, home: &Surface) -> Value {
     let list = |field: &str| details[field].as_array().cloned().unwrap_or_default();
     let meters: Vec<Value> = list("meters")
         .iter()
-        .map(|meter| json!({"key": window_key(meter), "text": cell_text(meter)}))
+        .map(|meter| {
+            json!({
+                "key": window_key(meter),
+                "text": cell_text(meter),
+                "amount": meter.get("amount").and_then(Value::as_str).unwrap_or(""),
+            })
+        })
         .collect();
     let amounts: Vec<Value> = list("amounts")
         .iter()

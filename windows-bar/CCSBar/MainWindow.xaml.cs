@@ -941,7 +941,7 @@ public partial class MainWindow : Window
         else if (window.DisplayPercent is double used)
         {
             var text = Formatting.Percent(used) + " used";
-            if (window.Used is double amount && window.Limit is double limit) text += $" ({Formatting.Amount(amount, null)} of {Formatting.Amount(limit, window.Unit)})";
+            if (AmountText(account, window) is { } line) text += " (" + line + ")";
             if (used > 100) text += " · +" + Formatting.Percent(used - 100) + " over";
             parts.Add(text);
         }
@@ -1084,11 +1084,20 @@ public partial class MainWindow : Window
         return window.Enabled == false || Formatting.IsUnlimitedMoney(window) || CountWordsOf(account, window) is not null || MoneyWordsOf(window) is not null;
     }
 
-    private static string? AmountText(QuotaWindow window)
+    internal static string AmountPair(double used, double limit, string? unit)
     {
-        if (window.Used is not double used || window.Limit is not double limit || limit <= 0 || !double.IsFinite(used)) return null;
-        var limitText = limit >= 1e6 ? (limit / 1e6).ToString("0.##", CultureInfo.CurrentCulture) + "M" : Formatting.Amount(limit, null);
-        return Formatting.Amount(used, null) + " of " + limitText + (string.IsNullOrWhiteSpace(window.Unit) ? "" : " " + window.Unit);
+        var limitText = Math.Abs(limit) >= 1e6 ? Formatting.Compact(limit) : Formatting.Decimal2(limit);
+        return Formatting.Compact(used) + " of " + limitText + (string.IsNullOrWhiteSpace(unit) ? "" : " " + unit);
+    }
+
+    internal static string? AmountText(DashboardAccount account, QuotaWindow window)
+    {
+        if (window.Status is not (null or "ok" or "cached")) return null;
+        if (Formatting.PendingReset(account, window) is not null) return null;
+        if (window.Used is not double used || window.Limit is not double limit) return null;
+        if (!double.IsFinite(used) || !double.IsFinite(limit) || limit <= 0) return null;
+        if (limit == 100 && string.IsNullOrEmpty(window.Unit)) return null;
+        return AmountPair(used, limit, window.Unit);
     }
 
     private UIElement ProviderCard(string provider, DashboardAccount[] accounts, bool accountRow = false)
@@ -1160,7 +1169,7 @@ public partial class MainWindow : Window
                 ? PendingSpec(representative, window, pending, MeterKind.Labeled, ShortLabel(provider, window))
                 : new MeterSpec(used, MeterTip(representative, window), Label: ShortLabel(provider, window),
                 Reset: window.ResetAt is null ? null : Formatting.ResetShort(window.ResetAt), ResetSoon: ResetSoon(window.ResetAt),
-                Amount: qwen || windows.Length == 1 ? AmountText(window) : null, NaText: window.Enabled == false ? "Disabled" : window.Unlimited ? "Unlimited" : "Unavailable"));
+                Amount: qwen || windows.Length == 1 ? AmountText(representative, window) : null, NaText: window.Enabled == false ? "Disabled" : window.Unlimited ? "Unlimited" : "Unavailable"));
             Grid.SetColumn(meter, 4 + 2 * i); grid.Children.Add(meter);
         }
         if (qwen)
@@ -1178,6 +1187,18 @@ public partial class MainWindow : Window
         return card;
     }
 
+    internal static string PackButtonWords(int packs, int withCredit) =>
+        $"{Formatting.Amount(packs, "packs")} · {withCredit} with credit";
+
+    internal static List<string> PackAmountWords(QuotaWindow item)
+    {
+        var amounts = new List<string>();
+        if (item.Used is double used && double.IsFinite(used) && used >= 0) amounts.Add("Used " + Formatting.Amount(used, item.Unit));
+        if (item.Limit is double limit && double.IsFinite(limit) && limit >= 0) amounts.Add("Limit " + Formatting.Amount(limit, item.Unit));
+        if (item.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0) amounts.Add("Remaining " + Formatting.Amount(remaining, item.Unit));
+        return amounts;
+    }
+
     private Button QwenPacksButton(QuotaWindow[] packs)
     {
         var withCredit = packs.Where(pack => Formatting.HasUsableCredit(pack)).ToArray();
@@ -1188,7 +1209,7 @@ public partial class MainWindow : Window
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var pack = Icons.Icon("pack", 15, Theme.Brush("Ink3")); pack.Margin = new Thickness(0, 0, 8, 0); content.Children.Add(pack);
         var words = new StackPanel();
-        words.Children.Add(Ui.Text($"{packs.Length} {(packs.Length == 1 ? "pack" : "packs")} · {withCredit.Length} with credit", 12, "Ink", FontWeights.SemiBold));
+        words.Children.Add(Ui.Text(PackButtonWords(packs.Length, withCredit.Length), 12, "Ink", FontWeights.SemiBold));
         words.Children.Add(Ui.Text(withCredit.Any(item => !DateTimeOffset.TryParse(item.ExpiresAt, out _)) ? "Expiry unavailable" : next is DateTimeOffset expires ? "next expires " + expires.ToLocalTime().ToString("MMM d", CultureInfo.CurrentCulture) : withCredit.Length == 0 ? "none with credit" : "Expiry unavailable", 11.5, "Ink3"));
         Grid.SetColumn(words, 1); content.Children.Add(words);
         var chevron = Icons.Icon("chevDown", 13, Theme.Brush("Ink3")); chevron.Margin = new Thickness(10, 0, 0, 0); chevron.RenderTransformOrigin = new Point(0.5, 0.5); chevron.RenderTransform = new RotateTransform();
@@ -1202,10 +1223,7 @@ public partial class MainWindow : Window
             {
                 var detail = new StackPanel { Margin = new Thickness(8, 6, 8, 6) };
                 detail.Children.Add(Ui.Text(item.Label + " · " + Formatting.PackStatus(item), 12.5, "Ink", FontWeights.SemiBold, wrap: true));
-                var amounts = new List<string>();
-                if (item.Used is double used && double.IsFinite(used) && used >= 0) amounts.Add("Used " + Formatting.Amount(used, item.Unit));
-                if (item.Limit is double limit && double.IsFinite(limit) && limit >= 0) amounts.Add("Limit " + Formatting.Amount(limit, item.Unit));
-                if (item.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0) amounts.Add("Remaining " + Formatting.Amount(remaining, item.Unit));
+                var amounts = PackAmountWords(item);
                 detail.Children.Add(Ui.Text(amounts.Count > 0 ? string.Join(" · ", amounts) : "Pack amount unavailable", 12, "Ink2", wrap: true));
                 detail.Children.Add(Ui.Text(Formatting.Expiration(item.ExpiresAt), 11.5, "Ink3", wrap: true));
                 if (item.Status == "cached") detail.Children.Add(Ui.Text("Cached · " + Formatting.WindowSample(item.SampledAt), 11.5, "Ink3", wrap: true));
@@ -1385,7 +1403,7 @@ public partial class MainWindow : Window
                     ? new MeterSpec(null, Formatting.WindowLabel(account, window), Label: Formatting.WindowLabel(account, window))
                     : Formatting.PendingReset(account, window) is DateTimeOffset pending
                     ? PendingSpec(account, window, pending, MeterKind.Detail, Formatting.WindowLabel(account, window))
-                    : new MeterSpec(used, MeterTip(account, window), Label: Formatting.WindowLabel(account, window), Reset: reset, Amount: AmountText(window),
+                    : new MeterSpec(used, MeterTip(account, window), Label: Formatting.WindowLabel(account, window), Reset: reset, Amount: AmountText(account, window),
                     NaText: window.Enabled == false ? "Disabled" : "Unavailable"));
                 meter.Margin = new Thickness(0, i >= 2 ? 12 : 0, 8, 0);
                 Grid.SetRow(meter, i / 2); Grid.SetColumn(meter, i % 2 == 0 ? 0 : 2); grid.Children.Add(meter);
@@ -1451,14 +1469,17 @@ public partial class MainWindow : Window
         string Money(double amount) => Formatting.Amount(amount, window.Unit);
         double? used = Known(window.Used), left = Known(window.Remaining), limit = Known(window.Limit);
         var balance = window.Kind == "balance";
+        var verb = window.Kind == "spend" ? "spent" : "used";
         var percent = window.Unlimited ? null : window.DisplayPercent is double share ? Formatting.Percent(share) + " used" : null;
         var percentBeside = limit is double above && above > 0 ? null : percent;
         var leftWords = left is double rest ? Money(rest) + " left" : null;
         if (left is double remaining && (balance || (used is null && percent is null)))
             return new(limit is double whole && whole > 0 ? Money(remaining) + " of " + Money(whole) + " left" : Money(remaining) + " left",
-                Said(used is double gone && gone > 0 ? Money(gone) + " used" : null, percentBeside));
+                Said(used is double gone && gone > 0 ? Money(gone) + " " + verb : null, percentBeside));
         if (used is double spent)
-            return new(limit is double cap ? Formatting.Amount(spent, null) + " of " + Money(cap) + (balance ? " used" : "") : Money(spent) + " used",
+            return new(limit is double cap
+                    ? window.Kind == "extra_usage" ? Money(spent) + " " + verb + " of " + Money(cap) : Money(spent) + " of " + Money(cap) + " " + verb
+                    : Money(spent) + " " + verb,
                 Said(leftWords, percentBeside));
         if (percent is not null) return new(limit is double most ? percent + " of " + Money(most) : percent, Said(leftWords));
         return limit is double only ? new("Limit " + Money(only), []) : null;
@@ -1480,11 +1501,11 @@ public partial class MainWindow : Window
             return new(value, Formatting.IsResetPackRollup(account, window) ? spent : Array.Empty<string>());
         }
         var counted = left is double remaining ? Formatting.Amount(remaining, window.Unit) + " left"
-            : used is double paid ? limit is double cap ? Formatting.Amount(paid, window.Unit) + " of " + Formatting.Amount(cap, window.Unit) : Formatting.Amount(paid, window.Unit) + " used"
+            : used is double paid ? limit is double cap ? Formatting.Decimal2(paid) + " of " + Formatting.Amount(cap, window.Unit) + " used" : Formatting.Amount(paid, window.Unit) + " used"
             : limit is double only ? "Limit " + Formatting.Amount(only, window.Unit) : null;
         if (counted is null) return null;
         var beside = window.Key != "session_reset_allowance" && left is not null && used is double spentAmount && limit is double whole
-            ? new[] { Formatting.Amount(spentAmount, window.Unit) + " of " + Formatting.Amount(whole, window.Unit) + " used" }
+            ? new[] { Formatting.Amount(spentAmount, null) + " of " + Formatting.Amount(whole, window.Unit) + " used" }
             : Array.Empty<string>();
         return new(counted, beside);
     }

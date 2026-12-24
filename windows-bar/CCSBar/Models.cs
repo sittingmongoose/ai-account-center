@@ -324,17 +324,145 @@ public static class Formatting
     public static bool IsUnlimitedMoney(QuotaWindow window) =>
         IsMoney(window) && window.Unlimited && window.Enabled != false && !IsApiCredits(window);
 
+    public static bool IsUsd(string? unit) => string.Equals(unit, "USD", StringComparison.OrdinalIgnoreCase);
+
     public static string UsdAmount(double amount)
     {
-        var formatted = amount.ToString("N2", CultureInfo.CurrentCulture);
-        var dec = CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
-        if (formatted.EndsWith(dec + "00", StringComparison.Ordinal))
-            formatted = formatted[..^(dec.Length + 2)];
-        return "$" + formatted;
+        var negative = double.IsNegative(amount);
+        if (!double.IsFinite(amount)) return (negative ? "-" : "") + (double.IsNaN(amount) ? "$NaN" : "$∞");
+        var shortest = Math.Abs(amount).ToString("R", CultureInfo.InvariantCulture);
+        var money = decimal.TryParse(shortest, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact)
+            ? Math.Round(exact, 2, MidpointRounding.AwayFromZero).ToString("N2", CultureInfo.InvariantCulture)
+            : Math.Abs(amount).ToString("N2", CultureInfo.InvariantCulture);
+        return (negative ? "-" : "") + "$" + money;
     }
 
-    private static string CreditQuantity(double amount, string? unit) =>
-        string.Equals(unit, "USD", StringComparison.OrdinalIgnoreCase) ? UsdAmount(amount) : Amount(amount, unit);
+    public static string Compact(double amount)
+    {
+        if (!double.IsFinite(amount)) return (double.IsNegative(amount) ? "-" : "") + (double.IsNaN(amount) ? "NaN" : "∞");
+        var (start, startFraction) = ShortestDigits(Math.Abs(amount));
+        var magnitude = Magnitude(start, startFraction);
+        var multiplier = MultiplierFor(magnitude);
+        var (whole, fraction) = Shifted(start, startFraction, multiplier);
+        (whole, fraction) = RoundedDigits(whole, fraction, 2);
+        if (!(whole == "0" && fraction.All(digit => digit == '0')) && whole.Length - 1 != magnitude - multiplier)
+        {
+            var next = MultiplierFor(magnitude + 1);
+            if (next != multiplier)
+            {
+                (whole, fraction) = Shifted(whole, fraction, next - multiplier);
+                (whole, fraction) = RoundedDigits(whole, fraction, 2);
+                multiplier = next;
+            }
+        }
+        var part = fraction.TrimEnd('0');
+        return (double.IsNegative(amount) ? "-" : "") + Grouped(whole, 2) + (part.Length == 0 ? "" : "." + part) + MultiplierSuffix(multiplier);
+    }
+
+    public static string Decimal2(double amount)
+    {
+        if (!double.IsFinite(amount)) return (double.IsNegative(amount) ? "-" : "") + (double.IsNaN(amount) ? "NaN" : "∞");
+        var (whole, fraction) = ShortestDigits(Math.Abs(amount));
+        (whole, fraction) = RoundedDigits(whole, fraction, 2);
+        var part = fraction.TrimEnd('0');
+        return (double.IsNegative(amount) ? "-" : "") + Grouped(whole, 1) + (part.Length == 0 ? "" : "." + part);
+    }
+
+    private static (string Whole, string Fraction) ShortestDigits(double value)
+    {
+        var text = value.ToString("R", CultureInfo.InvariantCulture);
+        var mantissa = text;
+        var exponent = 0;
+        var marker = text.IndexOfAny(new[] { 'E', 'e' });
+        if (marker >= 0)
+        {
+            mantissa = text[..marker];
+            exponent = int.Parse(text[(marker + 1)..], CultureInfo.InvariantCulture);
+        }
+        var point = mantissa.IndexOf('.');
+        var whole = point < 0 ? mantissa : mantissa[..point];
+        var fraction = point < 0 ? "" : mantissa[(point + 1)..];
+        var digits = whole + fraction;
+        var places = whole.Length + exponent;
+        if (places <= 0) return ("0", new string('0', -places) + digits);
+        if (places >= digits.Length) return (digits + new string('0', places - digits.Length), "");
+        return (digits[..places], digits[places..]);
+    }
+
+    private static (string Whole, string Fraction) RoundedDigits(string whole, string fraction, int places)
+    {
+        if (fraction.Length <= places) return (whole, fraction);
+        var digits = (whole + fraction[..places]).ToCharArray();
+        if (fraction[places] >= '5')
+        {
+            var index = digits.Length;
+            while (true)
+            {
+                if (index == 0)
+                {
+                    digits = ("1" + new string(digits)).ToCharArray();
+                    break;
+                }
+                index--;
+                if (digits[index] == '9')
+                {
+                    digits[index] = '0';
+                    continue;
+                }
+                digits[index] = (char)(digits[index] + 1);
+                break;
+            }
+        }
+        var text = new string(digits);
+        var cut = text.Length - places;
+        var head = text[..cut].TrimStart('0');
+        return (head.Length == 0 ? "0" : head, text[cut..]);
+    }
+
+    private static (string Whole, string Fraction) Shifted(string whole, string fraction, int places)
+    {
+        var padded = whole.Length <= places ? new string('0', places - whole.Length + 1) + whole : whole;
+        var cut = padded.Length - places;
+        var head = padded[..cut].TrimStart('0');
+        return (head.Length == 0 ? "0" : head, padded[cut..] + fraction);
+    }
+
+    private static int Magnitude(string whole, string fraction)
+    {
+        if (whole != "0") return whole.Length - 1;
+        var first = fraction.IndexOfAny("123456789".ToCharArray());
+        return first < 0 ? 0 : -first - 1;
+    }
+
+    private static int MultiplierFor(int magnitude) => magnitude switch
+    {
+        <= 2 => 0,
+        <= 5 => 3,
+        <= 8 => 6,
+        <= 11 => 9,
+        _ => 12,
+    };
+
+    private static string MultiplierSuffix(int multiplier) => multiplier switch
+    {
+        3 => "K",
+        6 => "M",
+        9 => "B",
+        12 => "T",
+        _ => "",
+    };
+
+    private static string Grouped(string whole, int digits)
+    {
+        if (whole.Length < 3 + digits) return whole;
+        var grouped = new System.Text.StringBuilder();
+        for (var index = 0; index < whole.Length; index++)
+        {
+            if (index > 0 && (whole.Length - index) % 3 == 0) grouped.Append(',');
+            grouped.Append(whole[index]);
+        }
+        return grouped.ToString();
+    }
 
     public static string ApiCreditsValue(QuotaWindow window)
     {
@@ -343,20 +471,20 @@ public static class Formatting
         if (window.Unlimited) return "Unlimited";
         if (window.Remaining is double left && double.IsFinite(left) && left >= 0)
         {
-            var leftText = CreditQuantity(left, window.Unit);
+            var leftText = Amount(left, window.Unit);
             if (window.Limit is double total && double.IsFinite(total) && total > 0)
-                return leftText + " of " + CreditQuantity(total, window.Unit) + " left";
+                return leftText + " of " + Amount(total, window.Unit) + " left";
             return leftText + " left";
         }
         if (window.Used is double used && double.IsFinite(used) && used >= 0)
         {
-            var usedText = CreditQuantity(used, window.Unit);
+            var usedText = Amount(used, window.Unit);
             if (window.Limit is double total && double.IsFinite(total) && total > 0)
-                return usedText + " of " + CreditQuantity(total, window.Unit) + " used";
+                return usedText + " of " + Amount(total, window.Unit) + " used";
             return usedText + " used";
         }
         if (window.Limit is double limitOnly && double.IsFinite(limitOnly) && limitOnly >= 0)
-            return "Limit " + CreditQuantity(limitOnly, window.Unit);
+            return "Limit " + Amount(limitOnly, window.Unit);
         return "Unavailable";
     }
 
@@ -366,7 +494,7 @@ public static class Formatting
         if (window.Estimated == true) parts.Add("Estimate");
         bool hasRemaining = window.Remaining is double left && double.IsFinite(left) && left >= 0;
         if (hasRemaining && window.Used is double used && double.IsFinite(used) && used > 0)
-            parts.Add(CreditQuantity(used, window.Unit) + " used");
+            parts.Add(Amount(used, window.Unit) + " used");
         if (!string.IsNullOrWhiteSpace(window.ResetAt))
             parts.Add(Reset(window.ResetAt, now));
         if (!string.IsNullOrWhiteSpace(window.ExpiresAt)
@@ -382,8 +510,11 @@ public static class Formatting
 
     public static string Amount(double amount, string? unit)
     {
-        return amount.ToString("N2", CultureInfo.CurrentCulture).TrimEnd('0').TrimEnd(CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator.ToCharArray()) +
-            (string.IsNullOrWhiteSpace(unit) ? "" : " " + unit);
+        if (IsUsd(unit)) return UsdAmount(amount);
+        var number = Decimal2(amount);
+        var word = unit ?? "";
+        if (amount == 1 && word.Length > 2 && word.EndsWith("s", StringComparison.Ordinal)) word = word[..^1];
+        return string.IsNullOrWhiteSpace(word) ? number : number + " " + word;
     }
 
     public static QuotaWindow[] CodexPrimaryWindows(DashboardAccount account)
@@ -675,13 +806,37 @@ public static class Formatting
         return new[] { $"Reset at {when} · new reading pending", $"Reset at {when} · pending", $"Reset {when} · pending", $"Reset at {when}", "New reading pending", "Pending" };
     }
 
-    public static string Percent(double value) => value.ToString(value == Math.Round(value) ? "0" : "0.##", CultureInfo.CurrentCulture) + "%";
-    public static int Decimals(double value)
+    public static string Percent(double value) => Decimal2(value) + "%";
+
+    public static string Counting(double value, double target)
     {
-        var rounded = Math.Round(value, 2);
-        return rounded == Math.Round(rounded) ? 0 : Math.Round(rounded, 1) == rounded ? 1 : 2;
+        var places = Places(Percent(target));
+        var words = Percent(RoundedValue(value, places));
+        if (places == 0) return words;
+        var number = words.TrimEnd('%');
+        var have = Places(number);
+        if (have >= places) return words;
+        return number + (have == 0 ? "." : "") + new string('0', places - have) + "%";
     }
-    public static string PercentWith(double value, int decimals) => value.ToString("F" + decimals, CultureInfo.CurrentCulture) + "%";
+
+    private static double RoundedValue(double value, int places)
+    {
+        if (!double.IsFinite(value)) return value;
+        var (whole, fraction) = ShortestDigits(Math.Abs(value));
+        (whole, fraction) = RoundedDigits(whole, fraction, places);
+        var text = fraction.Length == 0 ? whole : whole + "." + fraction;
+        var magnitude = double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact) ? exact : Math.Abs(value);
+        return double.IsNegative(value) ? -magnitude : magnitude;
+    }
+
+    public static int Places(string words)
+    {
+        var dot = words.IndexOf('.');
+        if (dot < 0) return 0;
+        var places = 0;
+        for (var index = dot + 1; index < words.Length && char.IsDigit(words[index]); index++) places++;
+        return places;
+    }
 
     public static string TrayTooltip(AccountDashboard? dashboard, bool stale = false, bool configured = true, string? signInState = null)
     {
@@ -698,7 +853,7 @@ public static class Formatting
         {
             var left = Math.Max(0, 100 - used);
             var who = (account.Email ?? account.Label).Split('@')[0];
-            text = $"{name} · Codex: {who}, {PercentWith(left, Decimals(left))} weekly left";
+            text = $"{name} · Codex: {who}, {Percent(left)} weekly left";
         }
         if (stale) text += " · last sample";
         return text.Length <= 127 ? text : text[..126] + "…";

@@ -198,7 +198,8 @@ struct AccountRow: View {
 
   private func meter(_ window: AccountQuotaWindow) -> some View {
     let key = "\(account.id)|\(window.key)"
-    return MeterView(key: key, window: window, sampledAt: account.sampledAt, pendingReset: account.pendingReset(window), hovered: rowHovered,
+    return MeterView(key: key, window: window, sampledAt: account.sampledAt, pendingReset: account.pendingReset(window),
+      amountLine: account.amountLine(window), hovered: rowHovered,
       motion: open.motion(key, block: block))
   }
 
