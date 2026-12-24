@@ -577,7 +577,7 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
 }
 struct CodexPrincipal<'a> {
     binding: Value,
-    account: &'a str,
+    account: String,
     email: String,
     plan: Option<String>,
     id_token: &'a str,
@@ -652,7 +652,7 @@ fn codex_principal(raw: &Value) -> Option<CodexPrincipal<'_>> {
     let id_token = tokens["id_token"].as_str()?;
     Some(CodexPrincipal {
         binding,
-        account,
+        account: account.to_owned(),
         email: address,
         plan: desktop_text(&auth["chatgpt_plan_type"], 64),
         id_token,
@@ -765,7 +765,7 @@ fn core_candidates_captured(
             };
             let snapshot = ToolCodexLogin {
                 folder: root.clone(),
-                account: login.account.to_owned(),
+                account: login.account.clone(),
                 email: login.email.clone(),
                 last_refresh: raw["last_refresh"].as_str().map(str::to_owned),
                 id_token: login.id_token.to_owned(),

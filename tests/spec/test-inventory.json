@@ -416,6 +416,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/tests/codex_signin.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/tests/desktop_usage_parity.rs",
       "kind": "table",
       "evidence": [
@@ -4145,12 +4151,6 @@
     },
     {
       "file": "web-dashboard/leptos/src/accounts/model.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
-      "file": "web-dashboard/leptos/src/accounts/provider.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
