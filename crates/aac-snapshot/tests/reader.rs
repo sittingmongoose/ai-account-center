@@ -2285,6 +2285,7 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
     assert!(case.target_text().contains(RULES_BEGIN), "{portable}");
 
     std::fs::remove_file(second.join("Inbox/settings.json")).expect("valid offline reader fixture");
+    case.write(&case.box_dir.join("Inbox/settings.json"), "{}");
     case.write(&case.target(), "# Mine\n");
     let native = case.run(&args, &configured);
     assert_eq!(native.code, 0, "{native}");
