@@ -1948,9 +1948,324 @@ fn install_rules_reads_the_mail_folder_beside_the_program_folder() {
     let written = beside_snapshot.run(Some(&snapshot));
     assert_eq!(written.code, 0, "{written}");
     assert!(
-        beside_snapshot.target_text().contains(RULES_BEGIN),
+        !beside_snapshot.target_text().contains(RULES_BEGIN),
         "{written}"
     );
+    assert_eq!(beside_snapshot.target_text(), "# Mine\n");
+}
+
+#[cfg(unix)]
+struct LaunchedShare {
+    box_dir: std::path::PathBuf,
+    home: std::path::PathBuf,
+    share: std::path::PathBuf,
+    bin: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl LaunchedShare {
+    fn new(prefix: &str) -> LaunchedShare {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir()
+            .expect("valid offline reader fixture")
+            .keep();
+        let box_dir = std::fs::canonicalize(&root).expect("valid offline reader fixture");
+        let share = box_dir.join("aac-usage");
+        let bin = box_dir.join("bin");
+        let home = box_dir.join("home");
+        for folder in [&share, &bin, &home] {
+            std::fs::create_dir_all(folder).expect("valid offline reader fixture");
+        }
+        let computers = box_dir.join("computers-source.json");
+        std::fs::write(&computers, b"{}").expect("computer registry");
+        aac_snapshot::client::sync_snapshot_client(
+            &share,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/agent-usage"),
+            &computers,
+        )
+        .expect("native publication");
+        std::fs::write(share.join("usage.json"), "{}\n").expect("snapshot");
+        let reader = bin.join("tool/aac-usage");
+        std::fs::create_dir_all(reader.parent().expect("parent"))
+            .expect("valid offline reader fixture");
+        std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &reader).expect("installed writer");
+        std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o755))
+            .expect("installed writer");
+        aac_test_support::write_executable(
+            &bin.join("ai-account-center"),
+            "#!/bin/sh\n[ \"$1\" = usage ] || exit 23\nshift\nexec \"$AAC_READER_BIN\" \"$@\"\n",
+            0o755,
+        )
+        .expect("native command double");
+        LaunchedShare {
+            box_dir,
+            home,
+            share,
+            bin,
+        }
+    }
+
+    fn write(&self, path: &std::path::Path, data: &str) {
+        std::fs::create_dir_all(path.parent().expect("parent"))
+            .expect("valid offline reader fixture");
+        std::fs::write(path, data).expect("valid offline reader fixture");
+    }
+
+    fn target(&self) -> std::path::PathBuf {
+        self.home.join(".claude/CLAUDE.md")
+    }
+
+    fn target_text(&self) -> String {
+        std::fs::read_to_string(self.target()).expect("rules file")
+    }
+
+    fn run(&self, args: &[&str], env: &[(&str, &std::path::Path)]) -> RunOutput {
+        let mut command = std::process::Command::new(self.share.join("aac-usage-native"));
+        self.prepare(&mut command, args, env);
+        finish(command)
+    }
+
+    fn python(&self, args: &[&str], env: &[(&str, &std::path::Path)]) -> RunOutput {
+        let mut command = std::process::Command::new("python3");
+        command.arg("-I").arg(self.share.join("aac-usage"));
+        self.prepare(&mut command, args, env);
+        finish(command)
+    }
+
+    fn prepare(
+        &self,
+        command: &mut std::process::Command,
+        args: &[&str],
+        env: &[(&str, &std::path::Path)],
+    ) {
+        command
+            .args(args)
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
+            .env("AAC_READER_BIN", self.bin.join("tool/aac-usage"))
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("T3SP_CONFIG_HOME", self.box_dir.join("config"))
+            .env_remove("AAC_USAGE_DIR")
+            .env_remove("XDG_CONFIG_HOME");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn finish(mut command: std::process::Command) -> RunOutput {
+    let output = command.output().expect("published launcher runs");
+    RunOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        code: output.status.code().unwrap_or(-1),
+    }
+}
+
+#[cfg(windows)]
+struct LaunchedShare {
+    box_dir: std::path::PathBuf,
+    home: std::path::PathBuf,
+    share: std::path::PathBuf,
+    bin: std::path::PathBuf,
+}
+
+#[cfg(windows)]
+impl LaunchedShare {
+    fn new(prefix: &str) -> LaunchedShare {
+        let root = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir()
+            .expect("valid offline reader fixture")
+            .keep();
+        let box_dir = std::fs::canonicalize(&root).expect("valid offline reader fixture");
+        let share = box_dir.join("aac-usage");
+        let bin = box_dir.join("bin");
+        let home = box_dir.join("home");
+        for folder in [&share, &bin, &home] {
+            std::fs::create_dir_all(folder).expect("valid offline reader fixture");
+        }
+        let computers = box_dir.join("computers-source.json");
+        std::fs::write(&computers, b"{}").expect("computer registry");
+        aac_snapshot::client::sync_snapshot_client(
+            &share,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/agent-usage"),
+            &computers,
+        )
+        .expect("native publication");
+        std::fs::write(share.join("usage.json"), "{}\n").expect("snapshot");
+        let reader = bin.join("tool/aac-usage.exe");
+        std::fs::create_dir_all(reader.parent().expect("parent"))
+            .expect("valid offline reader fixture");
+        std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &reader).expect("installed writer");
+        std::fs::write(
+            bin.join("ai-account-center.cmd"),
+            "@echo off\r\nif not \"%~1\"==\"usage\" exit /b 23\r\nshift\r\nset \"rest=\"\r\n:args\r\nif \"%~1\"==\"\" goto run\r\nset \"rest=%rest% \"%~1\"\"\r\nshift\r\ngoto args\r\n:run\r\n\"%AAC_READER_BIN%\" %rest%\r\n",
+        )
+        .expect("native command double");
+        LaunchedShare {
+            box_dir,
+            home,
+            share,
+            bin,
+        }
+    }
+
+    fn write(&self, path: &std::path::Path, data: &str) {
+        std::fs::create_dir_all(path.parent().expect("parent"))
+            .expect("valid offline reader fixture");
+        std::fs::write(path, data).expect("valid offline reader fixture");
+    }
+
+    fn target(&self) -> std::path::PathBuf {
+        self.home.join(".claude/CLAUDE.md")
+    }
+
+    fn target_text(&self) -> String {
+        std::fs::read_to_string(self.target()).expect("rules file")
+    }
+
+    fn run(&self, args: &[&str], env: &[(&str, &std::path::Path)]) -> RunOutput {
+        let mut command = std::process::Command::new("cmd");
+        command
+            .arg("/c")
+            .arg(self.share.join("aac-usage-native.cmd"))
+            .args(args);
+        self.prepare(&mut command, env);
+        finish(command)
+    }
+
+    fn python(&self, args: &[&str], env: &[(&str, &std::path::Path)]) -> RunOutput {
+        let mut command = std::process::Command::new("python");
+        command
+            .arg("-I")
+            .arg(self.share.join("aac-usage"))
+            .args(args);
+        self.prepare(&mut command, env);
+        finish(command)
+    }
+
+    fn prepare(&self, command: &mut std::process::Command, env: &[(&str, &std::path::Path)]) {
+        let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_string());
+        command
+            .env(
+                "PATH",
+                format!("{};{system}\\system32;{system}", self.bin.display()),
+            )
+            .env("AAC_READER_BIN", self.bin.join("tool/aac-usage.exe"))
+            .env("USERPROFILE", &self.home)
+            .env("HOME", &self.home)
+            .env("T3SP_CONFIG_HOME", self.box_dir.join("config"))
+            .env_remove("AAC_USAGE_DIR")
+            .env_remove("XDG_CONFIG_HOME");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn finish(mut command: std::process::Command) -> RunOutput {
+    let output = command.output().expect("published launcher runs");
+    RunOutput {
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+        code: output.status.code().unwrap_or(-1),
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
+    let case = LaunchedShare::new("aac-rules-mail-launcher-");
+    case.write(&case.target(), "# Mine\n");
+    let skips_target = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
+    case.write(&case.box_dir.join("Inbox/settings.json"), skips_target);
+    let args = ["install-rules"];
+    let native = case.run(&args, &[]);
+    let portable = case.python(&args, &[]);
+    for output in [&native, &portable] {
+        assert_eq!(output.code, 0, "{output}");
+        assert!(output.stdout.contains("skip"), "{output}");
+    }
+    assert_eq!(case.target_text(), "# Mine\n");
+
+    case.write(&case.box_dir.join("Inbox/settings.json"), "{}");
+    for output in [case.run(&args, &[]), case.python(&args, &[])] {
+        assert_eq!(output.code, 0, "{output}");
+        assert!(case.target_text().contains(RULES_BEGIN), "{output}");
+        case.write(&case.target(), "# Mine\n");
+    }
+
+    let dotted = format!("{}\\.", case.share.display());
+    let args = ["rules", "--dir", dotted.as_str()];
+    let native = case.run(&args, &[]);
+    let portable = case.python(&args, &[]);
+    assert_eq!(native.code, 0, "{native}");
+    assert_eq!(portable.code, 0, "{portable}");
+    assert_eq!(native.stdout, portable.stdout);
+    assert!(
+        native
+            .stdout
+            .contains(&format!("{}\\aac-usage", case.share.display())),
+        "{native}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
+    let case = LaunchedShare::new("aac-rules-mail-launcher-");
+    case.write(&case.target(), "# Mine\n");
+    case.write(&case.home.join(".codex/AGENTS.md"), "# Theirs\n");
+    let skips_target = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
+    case.write(&case.box_dir.join("Inbox/settings.json"), skips_target);
+    let args = ["install-rules"];
+    let native = case.run(&args, &[]);
+    let portable = case.python(&args, &[]);
+    for output in [&native, &portable] {
+        assert_eq!(output.code, 0, "{output}");
+        assert!(output.stdout.contains("skip"), "{output}");
+    }
+    assert_eq!(case.target_text(), "# Mine\n");
+    assert!(!case.home.join(".agent-rules-history-v1").exists());
+
+    case.write(
+        &case.box_dir.join("Inbox/settings.json"),
+        "{\"skip_files\": [\"~/.codex/AGENTS.md\"]}",
+    );
+    for output in [case.run(&args, &[]), case.python(&args, &[])] {
+        assert_eq!(output.code, 0, "{output}");
+        assert!(!output.stdout.contains("skip"), "{output}");
+        assert!(case.target_text().contains(RULES_BEGIN), "{output}");
+        assert_eq!(
+            std::fs::read_to_string(case.home.join(".codex/AGENTS.md")).expect("other rules"),
+            "# Theirs\n"
+        );
+        case.write(&case.target(), "# Mine\n");
+    }
+
+    let second = case.box_dir.join("second");
+    case.write(&second.join("usage.json"), "{}\n");
+    case.write(&second.join("Inbox/settings.json"), skips_target);
+    let configured = [("AAC_USAGE_DIR", second.as_path())];
+    let native = case.run(&args, &configured);
+    assert_eq!(native.code, 0, "{native}");
+    assert!(native.stdout.contains("skip"), "{native}");
+    assert_eq!(case.target_text(), "# Mine\n");
+    let portable = case.python(&args, &configured);
+    assert_eq!(portable.code, 0, "{portable}");
+    assert!(case.target_text().contains(RULES_BEGIN), "{portable}");
+
+    std::fs::remove_file(second.join("Inbox/settings.json")).expect("valid offline reader fixture");
+    case.write(&case.target(), "# Mine\n");
+    let native = case.run(&args, &configured);
+    assert_eq!(native.code, 0, "{native}");
+    assert!(!native.stdout.contains("skip"), "{native}");
+    assert!(case.target_text().contains(RULES_BEGIN), "{native}");
 }
 
 #[cfg(unix)]

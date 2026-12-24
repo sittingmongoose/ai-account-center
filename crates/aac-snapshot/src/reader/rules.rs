@@ -3767,17 +3767,19 @@ fn rule_file_guard(home: &Path, mail_folders: &[PathBuf]) -> Result<RuleFileGuar
     rule_file_guard_for(home, &config_home, mail_folders)
 }
 
-fn mail_folders_for() -> Vec<PathBuf> {
-    let Some(program) = std::env::current_exe().ok().map(|exe| py_resolve(&exe)) else {
-        return Vec::new();
-    };
-    program
-        .parent()
-        .and_then(Path::parent)
-        .map(|folder| folder.join("Inbox"))
-        .filter(|inbox| inbox.is_dir())
-        .into_iter()
-        .collect()
+fn mail_folders_for(explicit: Option<&Path>) -> Vec<PathBuf> {
+    let beside_usage = snapshot_folder(explicit).map(|folder| py_resolve(&folder));
+    let beside_program = std::env::current_exe().ok().map(|exe| py_resolve(&exe));
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for resolved in [beside_usage, beside_program].into_iter().flatten() {
+        let Some(inbox) = resolved.parent().map(|parent| parent.join("Inbox")) else {
+            continue;
+        };
+        if inbox.is_dir() && !folders.contains(&inbox) {
+            folders.push(inbox);
+        }
+    }
+    folders
 }
 
 fn rules_targets(home: &Path) -> Result<Vec<(String, PathBuf, String, bool)>, String> {
@@ -4347,7 +4349,7 @@ fn home_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf
 
 #[cfg(test)]
 pub(super) fn install_at(home: &Path, explicit: Option<&Path>) -> (String, bool) {
-    let folders = mail_folders_for();
+    let folders = mail_folders_for(explicit);
     match rule_file_guard(home, &folders) {
         Ok(guard) => install_with_guard(home, explicit, &guard),
         Err(error) => (format!("{error}\n"), true),
@@ -4363,7 +4365,7 @@ pub(super) fn install(explicit: Option<&Path>) -> Result<(String, bool), String>
             path_text(&resolved)
         ));
     }
-    let folders = mail_folders_for();
+    let folders = mail_folders_for(explicit);
     let guard = rule_file_guard(&resolved, &folders)?;
     Ok(install_with_guard(&resolved, explicit, &guard))
 }
