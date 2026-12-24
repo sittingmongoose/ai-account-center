@@ -333,7 +333,7 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
         ),
         "name_quarantined" => plain(
             "Name kept in quarantine",
-            "That name belongs to a saved login AAC keeps in quarantine, so it cannot be reused. Restore Central Logins step 3 to recover it, or choose another name.",
+            "That name belongs to a saved login AAC keeps in quarantine, so it cannot be reused. Choose another name.",
         ),
         "duplicate_key" => plain(
             "Key already saved",
@@ -764,7 +764,10 @@ mod tests {
             Ctx::default(),
         );
         assert_eq!(quarantined.title, "Name kept in quarantine");
-        assert!(quarantined.body.contains("quarantine"));
+        assert_eq!(
+            quarantined.body,
+            "That name belongs to a saved login AAC keeps in quarantine, so it cannot be reused. Choose another name."
+        );
         assert_eq!(
             error_text(
                 Failure::answered(409.0, &json!({ "code": "key_rejected" })),
