@@ -374,6 +374,7 @@ pub struct Collector {
     pub(crate) grave_resumes: HashMap<(String, String), (u64, crate::protocol::AggregateKey)>,
     pub unreadable_records: HashMap<String, usize>,
     pub kind_wal_unread: HashSet<String>,
+    withheld_kinds: HashSet<String>,
     pub run_stores: usize,
     pub cursor_incremental: bool,
     pub cursor_tombstones: bool,
@@ -638,6 +639,7 @@ impl Collector {
             grave_resumes: HashMap::new(),
             unreadable_records: HashMap::new(),
             kind_wal_unread: HashSet::new(),
+            withheld_kinds: HashSet::new(),
             run_stores: 0,
             cursor_incremental,
             cursor_tombstones,
@@ -2191,7 +2193,12 @@ impl Collector {
             .is_some_and(|print| evidence.backfills(kind, filekey, print))
     }
 
+    pub(crate) fn withheld(&self, kind: &str) -> bool {
+        self.withheld_kinds.contains(kind)
+    }
+
     pub(crate) fn withhold_kind(&mut self, kind: &str) {
+        self.withheld_kinds.insert(kind.to_string());
         if kind == "cursor" {
             self.cursor_snapshot = None;
         }

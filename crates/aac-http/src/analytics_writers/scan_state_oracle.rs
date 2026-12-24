@@ -179,16 +179,7 @@ impl Oracle {
             }
             prints.insert(key.clone(), saved);
         }
-        let enumerated = complete
-            || kind == "cursor"
-                && answer["truncated"] == false
-                && state["state"] == "ok"
-                && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
-                && ["readFailures", "unreadableFolders"]
-                    .iter()
-                    .all(|field| state[field].as_u64().unwrap_or(0) == 0)
-                && state["searchLimit"].is_null()
-                && state["walUnread"] != true;
+        let enumerated = complete;
         if !enumerated {
             for (key, old) in prior {
                 if !replace.contains(key.as_str()) && !rejected.contains(&key) {

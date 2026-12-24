@@ -2048,6 +2048,12 @@ impl Evidence {
         if !Self::buries(collector, kind) {
             return Burial::default();
         }
+        if collector.withheld(kind) {
+            return Burial {
+                incomplete: true,
+                ..Burial::default()
+            };
+        }
         let Some(mut evidence) = collector.evidence.take() else {
             return Burial::default();
         };

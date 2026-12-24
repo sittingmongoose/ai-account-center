@@ -3336,37 +3336,40 @@ fn finalize_kind_clocks(collector: &mut Collector, kind: &str) {
     collector.fresh.insert(kind.to_string(), fresh);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finalize_kind(
-    collector: &mut Collector,
+struct KindListing {
+    whole: bool,
+    partial: bool,
+    read_failures: Option<usize>,
+    cursor_snapshot: Option<&'static str>,
+    replaced_files: Option<Vec<String>>,
+    compressed_unread: Option<usize>,
+    unfinished: Option<(Vec<Value>, usize)>,
+    wal_unread: bool,
+    unread_usage: bool,
+    estimated_clock: bool,
+    unreadable_records: Option<usize>,
+    unreadable_folders: Option<usize>,
+    optional_search_limited: bool,
+    unconfirmed_files: Option<usize>,
+    search_limit: Option<(usize, Option<usize>)>,
+    unreadable: bool,
+}
+
+fn list_kind(
+    collector: &Collector,
     kind: &str,
-    mut state: &'static str,
+    state: &str,
     ran: bool,
     partial_from_run: bool,
-    packed: bool,
     optional_limited: bool,
-    home: &Path,
-    env: &Env,
-    instances: &[discover::T3Instance],
-) -> (KindAnswer, Option<Value>) {
-    if ran {
-        if collector.truncated || collector.row_cap {
-            collector.keep_confirmed_kind(kind);
-        }
-        finalize_kind_clocks(collector, kind);
-    }
-    let revision = read::reader_revision(kind);
-    for print in collector.fresh.get_mut(kind).into_iter().flat_map(BTreeMap::values_mut) {
-        print.reader_revision = revision;
-    }
-
+) -> KindListing {
     let mut partial = partial_from_run;
     let read_failures = collector.read_failures.get(kind).filter(|f| !f.is_empty()).map(|f| {
         partial = true;
         f.len()
     });
     let cursor_snapshot = (kind == "cursor" && ran).then_some(collector.cursor_snapshot).flatten();
-    let mut replaced_files = if cursor_snapshot == Some("whole") {
+    let replaced_files = if cursor_snapshot == Some("whole") {
         collector
             .prior_kind(kind)
             .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
@@ -3448,15 +3451,79 @@ fn finalize_kind(
         partial = true;
     }
     let unreadable = kind == "antigravity" && collector.agy_unreadable > 0;
-    let enumerated = ran
-        && !partial
-        && matches!(state, "ok" | "no_usage" | "not_installed")
-        && !collector.truncated
-        && !collector.row_cap
-        && !collector.expired();
-    if ran && crate::evidence::Evidence::wait_for_absent_holders(collector, kind, enumerated) {
-        partial = true;
+    KindListing {
+        whole: ran
+            && !partial
+            && matches!(state, "ok" | "no_usage" | "not_installed")
+            && !collector.truncated
+            && !collector.row_cap
+            && !collector.expired(),
+        partial,
+        read_failures,
+        cursor_snapshot,
+        replaced_files,
+        compressed_unread,
+        unfinished,
+        wal_unread,
+        unread_usage,
+        estimated_clock,
+        unreadable_records,
+        unreadable_folders,
+        optional_search_limited,
+        unconfirmed_files,
+        search_limit,
+        unreadable,
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_kind(
+    collector: &mut Collector,
+    kind: &str,
+    mut state: &'static str,
+    ran: bool,
+    partial_from_run: bool,
+    packed: bool,
+    optional_limited: bool,
+    home: &Path,
+    env: &Env,
+    instances: &[discover::T3Instance],
+) -> (KindAnswer, Option<Value>) {
+    if ran {
+        if collector.truncated || collector.row_cap {
+            collector.keep_confirmed_kind(kind);
+        }
+        finalize_kind_clocks(collector, kind);
+    }
+    let revision = read::reader_revision(kind);
+    for print in collector.fresh.get_mut(kind).into_iter().flat_map(BTreeMap::values_mut) {
+        print.reader_revision = revision;
+    }
+
+    let listed = list_kind(collector, kind, state, ran, partial_from_run, optional_limited);
+    let held_back = ran && crate::evidence::Evidence::wait_for_absent_holders(collector, kind, listed.whole);
+    let KindListing {
+        whole: enumerated,
+        mut partial,
+        read_failures,
+        cursor_snapshot,
+        mut replaced_files,
+        compressed_unread,
+        unfinished,
+        wal_unread,
+        unread_usage,
+        estimated_clock,
+        unreadable_records,
+        unreadable_folders,
+        optional_search_limited,
+        unconfirmed_files,
+        search_limit,
+        unreadable,
+    } = if held_back {
+        list_kind(collector, kind, state, ran, true, optional_limited)
+    } else {
+        listed
+    };
 
     let discovery = if ran {
         let mut discovered = discover::discovery_kind(collector, home, env, kind, instances);
