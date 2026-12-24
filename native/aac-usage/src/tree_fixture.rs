@@ -583,7 +583,7 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
     }
     if chance(seed, 44) {
         tree.drawn.feature("root_behind_door");
-        let sessions = tree.dir("PM-Experiments/door/codex/sessions");
+        let sessions = tree.dir("projects/door/codex/sessions");
         let tokens = tree.tokens();
         let log = sessions.join(rollout_name("door"));
         fs::write(&log, codex_text_with("door", "gpt-6.1-sol", LOG_STAMP, tokens)).unwrap();
@@ -697,6 +697,7 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
         }
         6 => {
             let folder = home.join("PM-Experiments/perm");
+            allow(&folder);
             fs::create_dir_all(folder.join("inner")).unwrap();
             if pass < 4 && drawn(seed, slot + 1) & 1 == 1 {
                 deny(&folder);
@@ -762,8 +763,8 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
         }
         12 => {
             let share = home.join("PM-Experiments/flap/p/q/share");
-            fs::create_dir_all(share.join("run-new/deeper")).unwrap();
             allow(&share);
+            fs::create_dir_all(share.join("run-new/deeper")).unwrap();
             let tokens = 920 + i64::from(pass);
             let log = share.join("run-new/deeper").join(session_name(&format!("back{pass}")));
             fs::write(&log, omp_text(&format!("back{pass}"), tokens)).unwrap();
@@ -773,14 +774,14 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             changes.push("nothing".to_string());
         }
     }
-    if pass == 2 && home.join("PM-Experiments/door").is_dir() {
-        deny(&home.join("PM-Experiments/door"));
-        changes.push("deny PM-Experiments/door".to_string());
+    if pass == 2 && home.join("projects/door").is_dir() {
+        deny(&home.join("projects/door"));
+        changes.push("deny projects/door".to_string());
     }
     if pass == 4 {
         allow(&home.join("PM-Experiments/perm"));
         allow(&home.join("PM-Experiments/flap/p/q/share"));
-        allow(&home.join("PM-Experiments/door"));
+        allow(&home.join("projects/door"));
     }
     changes
 }
