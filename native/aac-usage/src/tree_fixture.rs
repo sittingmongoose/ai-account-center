@@ -573,6 +573,31 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         tree.drawn.place("flapping_share", share);
         tree.omp("flapping_share", "PM-Experiments/flap/p/q/other", "flap-other");
     }
+    if chance(seed, 39) {
+        tree.drawn.feature("experiments_linked");
+        let real = tree.dir("PM-Experiments-real");
+        fs::create_dir_all(real.join("omp/agent/sessions/-home")).unwrap();
+        let tokens = tree.tokens();
+        let log = real.join("omp/agent/sessions/-home").join(session_name("linked"));
+        fs::write(&log, omp_text("linked", tokens)).unwrap();
+        tree.drawn.place_log("experiments_linked", log, tokens);
+    }
+    if chance(seed, 43) {
+        tree.drawn.feature("checkout_blocked_kind");
+        let repo = tree.dir("PM-Experiments/checkout-blocked");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        let kind = tree.dir("PM-Experiments/checkout-blocked/codex");
+        deny(&kind);
+        tree.drawn.place("checkout_blocked_kind", kind);
+    }
+    if chance(seed, 44) {
+        tree.drawn.feature("root_behind_door");
+        let sessions = tree.dir("PM-Experiments/door/codex/sessions");
+        let tokens = tree.tokens();
+        let log = sessions.join(rollout_name("door"));
+        fs::write(&log, codex_text_with("door", "gpt-6.1-sol", LOG_STAMP, tokens)).unwrap();
+        tree.drawn.place_log("root_behind_door", log, tokens);
+    }
     fs::create_dir_all(home.join("PM-Experiments/perm/inner")).unwrap();
     tree.drawn
 }
@@ -597,7 +622,7 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
     }
     let mut changes = Vec::new();
     let slot = 100 + u64::from(pass) * 7;
-    let choice = pick(seed, slot, 11);
+    let choice = pick(seed, slot, 13);
     let target = format!("PM-Experiments/change-{pass}/run");
     match choice {
         0 => {
@@ -724,13 +749,39 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             fs::create_dir_all(&folder).unwrap();
             fs::write(folder.join(format!("note-{pass}")), "x\n").unwrap();
         }
+        11 => {
+            let log = home.join(".codex/sessions/2026/06/15/rollout-2026-06-15T12-00-00-own.jsonl");
+            let mut text = fs::read_to_string(&log).unwrap();
+            text.push_str(&codex_text_with(
+                "grown",
+                "gpt-6.1-sol",
+                LOG_STAMP,
+                900 + i64::from(pass),
+            ));
+            fs::write(&log, text).unwrap();
+            changes.push("grow the own log".to_string());
+        }
+        12 => {
+            let share = home.join("PM-Experiments/flap/p/q/share");
+            fs::create_dir_all(share.join("run-new/deeper")).unwrap();
+            allow(&share);
+            let tokens = 920 + i64::from(pass);
+            let log = share.join("run-new/deeper").join(session_name(&format!("back{pass}")));
+            fs::write(&log, omp_text(&format!("back{pass}"), tokens)).unwrap();
+            changes.push("the share comes back with a log".to_string());
+        }
         _ => {
             changes.push("nothing".to_string());
         }
     }
+    if pass == 2 && home.join("PM-Experiments/door").is_dir() {
+        deny(&home.join("PM-Experiments/door"));
+        changes.push("deny PM-Experiments/door".to_string());
+    }
     if pass == 4 {
         allow(&home.join("PM-Experiments/perm"));
         allow(&home.join("PM-Experiments/flap/p/q/share"));
+        allow(&home.join("PM-Experiments/door"));
     }
     changes
 }
