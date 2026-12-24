@@ -233,10 +233,15 @@ pub mod seam {
 
     thread_local! {
         static CAP: Cell<u64> = const { Cell::new(0) };
+        static NO_STAMPS: Cell<bool> = const { Cell::new(false) };
     }
 
     pub fn book_cap(bytes: u64) {
         CAP.with(|cap| cap.set(bytes));
+    }
+
+    pub fn no_folder_stamps(on: bool) {
+        NO_STAMPS.with(|flag| flag.set(on));
     }
 
     pub(super) fn cap() -> u64 {
@@ -245,10 +250,22 @@ pub mod seam {
             bytes => bytes,
         })
     }
+
+    pub(super) fn without_stamps() -> bool {
+        NO_STAMPS.with(Cell::get)
+    }
 }
 
 #[cfg(feature = "test-seams")]
 use seam::cap as book_cap;
+
+#[cfg(feature = "test-seams")]
+use seam::without_stamps as without_folder_stamps;
+
+#[cfg(not(feature = "test-seams"))]
+fn without_folder_stamps() -> bool {
+    false
+}
 
 #[cfg(not(feature = "test-seams"))]
 fn book_cap() -> u64 {
@@ -263,39 +280,21 @@ fn mix(hash: u64, value: u64) -> u64 {
     next
 }
 
-#[cfg(unix)]
-fn stamp_key(meta: &fs::Metadata) -> u64 {
-    use std::os::unix::fs::MetadataExt;
-    let mut hash = 0x9e37_79b9_7f4a_7c15u64;
-    hash = mix(hash, meta.dev());
-    hash = mix(hash, meta.ino());
-    hash = mix(hash, meta.ctime().unsigned_abs());
-    hash = mix(hash, meta.ctime_nsec().unsigned_abs());
-    hash = mix(hash, util::mtime_ns(meta) as u64);
-    hash
-}
-
-#[cfg(not(unix))]
-fn stamp_key(meta: &fs::Metadata) -> u64 {
-    let mut hash = 0x9e37_79b9_7f4a_7c15u64;
-    hash = mix(hash, util::mtime_ns(meta) as u64);
-    hash = mix(hash, meta.created().map(created_key).unwrap_or(0));
-    hash = mix(hash, meta.len());
-    hash
-}
-
-#[cfg(not(unix))]
-fn created_key(time: std::time::SystemTime) -> u64 {
-    time.duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |age| age.as_nanos() as u64)
-}
-
 fn folder_stamp(path: &Path) -> io::Result<u64> {
     let meta = fsx::link_metadata(path)?;
     if meta.file_type().is_symlink() {
         return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
     }
-    Ok(stamp_key(&meta))
+    if without_folder_stamps() {
+        return Ok(0);
+    }
+    Ok(
+        fsx::folder_change_stamp(path, &meta).map_or(0, |(device, inode, changed)| {
+            let mut hash = mix(0x9e37_79b9_7f4a_7c15u64, device);
+            hash = mix(hash, inode);
+            mix(hash, changed as u64)
+        }),
+    )
 }
 
 fn changed_kind(name: &Name) -> Option<&'static str> {

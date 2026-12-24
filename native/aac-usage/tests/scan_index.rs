@@ -1,4 +1,4 @@
-use aac_usage::discover;
+use aac_usage::{discover, fsx};
 use std::{fs, time::Duration};
 
 #[test]
@@ -107,6 +107,45 @@ fn changed_directory_rewinds_its_partial_listing() {
     assert_eq!(changed.found["codex"], vec![home.path().join("aaa/codex")]);
     let next = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
     assert_eq!(next.found, changed.found);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_a_restored_folder_time_still_shows_a_new_log() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join("aaa/codex")).unwrap();
+    fs::write(home.path().join("aaa/codex/rollout-a.jsonl"), "{}\n").unwrap();
+    let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert_eq!(first.found["codex"], vec![home.path().join("aaa/codex")]);
+    let before = fs::metadata(home.path()).unwrap().modified().unwrap();
+    fs::create_dir_all(home.path().join("bbb/codex")).unwrap();
+    fs::write(home.path().join("bbb/codex/rollout-b.jsonl"), "{}\n").unwrap();
+    fs::File::open(home.path()).unwrap().set_modified(before).unwrap();
+    assert_eq!(fs::metadata(home.path()).unwrap().modified().unwrap(), before);
+    let second = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert_eq!(
+        second.found["codex"],
+        vec![home.path().join("aaa/codex"), home.path().join("bbb/codex")],
+        "a restored folder time hid the new log"
+    );
+}
+
+#[test]
+fn a_folder_without_a_change_time_is_listed_on_every_pass() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join("aaa/codex")).unwrap();
+    fs::write(home.path().join("aaa/codex/rollout-a.jsonl"), "{}\n").unwrap();
+    aac_usage::book_seam::no_folder_stamps(true);
+    let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    assert_eq!(first.found["codex"], vec![home.path().join("aaa/codex")]);
+    fsx::reset_listings();
+    let second = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+    let listings = fsx::listings();
+    aac_usage::book_seam::no_folder_stamps(false);
+    assert_eq!(second.found["codex"], vec![home.path().join("aaa/codex")]);
+    assert!(listings > 0, "a folder without a change time was not listed again");
 }
 
 #[cfg(unix)]

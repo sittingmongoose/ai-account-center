@@ -582,6 +582,27 @@ fn opened_change_time_ns_from_metadata(metadata: &fs::Metadata) -> Option<i128> 
     Some(i128::from(metadata.ctime()) * 1_000_000_000 + i128::from(metadata.ctime_nsec()))
 }
 
+pub fn folder_change_stamp(_path: &Path, _metadata: &fs::Metadata) -> Option<(u64, u64, i128)> {
+    #[cfg(unix)]
+    {
+        let identity = metadata_identity(_path, _metadata)?;
+        let changed = opened_change_time_ns_from_metadata(_metadata)?;
+        (changed != 0).then_some((identity.0, identity.1, changed))
+    }
+    #[cfg(windows)]
+    {
+        let file = open_folder(_path).ok()?;
+        let opened = file.metadata().ok()?;
+        let identity = opened_identity(&file, &opened)?;
+        let changed = opened_change_time_ns(&file, &opened)?;
+        (changed != 0).then_some((identity.0, identity.1, changed))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
 pub(crate) fn opened_change_time_ns(_file: &fs::File, _metadata: &fs::Metadata) -> Option<i128> {
     #[cfg(unix)]
     {
@@ -602,13 +623,8 @@ pub(crate) fn opened_change_time_ns(_file: &fs::File, _metadata: &fs::Metadata) 
 }
 
 #[cfg(windows)]
-fn windows_identity(path: &Path) -> Option<(u64, u64)> {
+fn wide_verbatim(path: &Path) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
-    use windows_sys::Win32::Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
-        FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
-    };
     let text = path_text(path);
     let verbatim = if text.starts_with(r"\\?\") {
         text
@@ -619,10 +635,46 @@ fn windows_identity(path: &Path) -> Option<(u64, u64)> {
     } else {
         text
     };
-    let wide: Vec<u16> = std::ffi::OsStr::new(&verbatim)
+    std::ffi::OsStr::new(&verbatim)
         .encode_wide()
         .chain(std::iter::once(0))
-        .collect();
+        .collect()
+}
+
+#[cfg(windows)]
+pub fn open_folder(path: &Path) -> io::Result<std::fs::File> {
+    use std::os::windows::io::FromRawHandle;
+    use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    let wide = wide_verbatim(path);
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS,
+            std::ptr::null_mut(),
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(unsafe { std::fs::File::from_raw_handle(handle) })
+}
+
+#[cfg(windows)]
+fn windows_identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, GetFileInformationByHandle, OPEN_EXISTING,
+    };
+    let wide = wide_verbatim(path);
     unsafe {
         let handle = CreateFileW(
             wide.as_ptr(),
