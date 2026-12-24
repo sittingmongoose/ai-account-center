@@ -134,16 +134,33 @@ fn text_with(explicit: Option<&Path>, mapped: bool) -> String {
             })
         })
         .collect::<Vec<_>>();
-    include_str!("rules.txt")
-        .replace("__COMMAND__", &cmd)
-        .replace(
-            "__LOCATIONS__",
-            &if places.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", places.join(", "))
-            },
-        )
+    let where_text = if places.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", places.join(", "))
+    };
+    fill_parts(
+        include_str!("rules.txt"),
+        &[("__LOCATIONS__", &where_text), ("__COMMAND__", &cmd)],
+    )
+}
+
+fn fill_parts(template: &str, parts: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    loop {
+        let next = parts
+            .iter()
+            .filter_map(|(token, value)| rest.find(token).map(|at| (at, *token, *value)))
+            .min_by_key(|(at, _, _)| *at);
+        let Some((at, token, value)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(value);
+        rest = &rest[at + token.len()..];
+    }
 }
 
 fn run_cmd(folder: Option<&Path>) -> String {
@@ -7239,6 +7256,23 @@ except BaseException as error:
             String::from_utf8_lossy(&std::fs::read(&gemini).expect("gemini"))
                 .starts_with(RULE_OPENING)
         );
+    }
+
+    #[test]
+    fn rules_text_fills_its_placeholders_once() {
+        let root = tempfile::tempdir().expect("valid offline rules fixture");
+        let folder = root.path().join("__LOCATIONS__");
+        std::fs::create_dir_all(&folder).expect("valid offline rules fixture");
+        std::fs::write(
+            folder.join("locations.json"),
+            "{\"locations\":[{\"where\":\"vm\",\"path\":\"__COMMAND__\"}]}",
+        )
+        .expect("valid offline rules fixture");
+        let text = text_with(Some(&folder), true);
+        let command = run_cmd(Some(&folder));
+        assert!(text.contains(&command), "{text}");
+        assert!(text.contains("`__COMMAND__` on vm"), "{text}");
+        assert!(command.contains("__LOCATIONS__/aac-usage"), "{command}");
     }
 
     #[cfg(unix)]
