@@ -56,7 +56,7 @@ const VERBS: [Verb; 6] = [
     },
     Verb {
         name: "codex-renew",
-        deadline_ms: 75_000,
+        deadline_ms: crate::account_usage::producer::codex_renewal::DEADLINE_MS,
         cap: MAX_FRAME_BYTES,
     },
 ];

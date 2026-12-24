@@ -3,7 +3,7 @@ mod antigravity;
 mod claude;
 mod codex_instances;
 mod codex_local;
-mod codex_renewal;
+pub(crate) mod codex_renewal;
 mod failover;
 mod history;
 mod holds;
@@ -143,6 +143,23 @@ impl<'a> CodexFound<'a> {
 
     fn limited(&self) -> bool {
         self.failure.as_deref() == Some("rate_limited")
+    }
+
+    fn after_renewal(mut self, renewal: Option<&Value>) -> Self {
+        use reading::Grade;
+        let signed_out = renewal.is_some_and(|answer| answer["outcome"] == "signed-out");
+        if self.grade == Grade::Refused && renewal.is_some() && !signed_out {
+            self.grade = Grade::Failed;
+            self.sample = None;
+            self.failure = Some(
+                match renewal.and_then(|answer| answer["reason"].as_str()) {
+                    Some("renewed-before") => "renewed-refused",
+                    _ => "renewal-failed",
+                }
+                .to_owned(),
+            );
+        }
+        self
     }
 
     fn merged(
@@ -650,7 +667,8 @@ impl Producer {
                     if let Some(fresh) = renewed.inventory {
                         *computer.inventory.lock().await = Some(Some(fresh));
                     }
-                    let found = CodexFound::new(Some(computer), &renewed.login, renewed.reply);
+                    let found = CodexFound::new(Some(computer), &renewed.login, renewed.reply)
+                        .after_renewal(renewed.renewal.as_ref());
                     if found.grade == Grade::Refused {
                         self.forget_codex_last_good(pin, &computer.id, None, now)
                             .await;
@@ -964,7 +982,8 @@ impl Producer {
                         if let Some(fresh) = renewed.inventory {
                             *inventory.lock().await = Some(fresh);
                         }
-                        let found = CodexFound::new(None, &renewed.login, renewed.reply);
+                        let found = CodexFound::new(None, &renewed.login, renewed.reply)
+                            .after_renewal(renewed.renewal.as_ref());
                         if found.grade == Grade::Refused {
                             self.forget_codex_last_good(
                                 pin,

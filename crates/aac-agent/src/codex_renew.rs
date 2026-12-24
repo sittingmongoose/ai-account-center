@@ -5,7 +5,7 @@ use crate::{
         is_executable_file, jwt_payload, now_ms, reclaim_orphaned_codex_homes_live_safe,
         resolve_codex_binary, sanitized_codex_parent,
     },
-    failover::{ToolCodexLogin, ToolLogin, codex_tool_login},
+    failover::{ToolCodexLogin, ToolLogin, codex_tool_login, codex_tool_logins},
 };
 use serde_json::{Value, json};
 use std::{
@@ -18,8 +18,16 @@ use std::{
 
 /// Less than three days of access token left is due.
 pub const RENEW_DUE_MS: i64 = 3 * 24 * 60 * 60 * 1000;
-/// The longest a single renewal may take, however much of its budget the caller left.
-pub const RENEW_LIMIT: Duration = Duration::from_secs(60);
+/// How long Codex may take to start and answer its handshake.
+pub const START_LIMIT_MS: u64 = 20_000;
+/// How long its own token request may then take; Codex allows that request forty-five seconds.
+pub const REFRESH_LIMIT_MS: u64 = 50_000;
+/// The whole renewal of one login, however much of the caller's budget is left.
+pub const RENEW_LIMIT_MS: u64 = START_LIMIT_MS + REFRESH_LIMIT_MS;
+/// The longest a single renewal may take.
+pub const RENEW_LIMIT: Duration = Duration::from_millis(RENEW_LIMIT_MS);
+/// A login Codex already renewed for a refusal waits this long before it is asked again.
+pub const REFUSED_RENEWAL_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 const MAX_AUTH_BYTES: u64 = 1024 * 1024;
 const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const CLIENT_NAME: &str = "ai_account_center";
@@ -36,6 +44,7 @@ struct AuthFile {
     has_refresh: bool,
     api_key: bool,
     digest: String,
+    refresh_digest: String,
 }
 
 impl AuthFile {
@@ -62,9 +71,8 @@ impl AuthFile {
             .get("exp")
             .and_then(Value::as_i64)
             .and_then(|seconds| seconds.checked_mul(1000))?;
-        let has_refresh = tokens["refresh_token"]
-            .as_str()
-            .is_some_and(|token| !token.is_empty());
+        let refresh = tokens["refresh_token"].as_str().unwrap_or_default();
+        let has_refresh = !refresh.is_empty();
         Some(Self {
             account,
             email,
@@ -73,6 +81,7 @@ impl AuthFile {
             has_refresh,
             api_key: raw["auth_mode"] == "apiKey",
             digest: aac_core::sha256_hex(&bytes),
+            refresh_digest: aac_core::sha256_hex(refresh.as_bytes()),
         })
     }
 
@@ -91,6 +100,9 @@ struct RenewState {
     failures: i32,
     refused_end: Option<i64>,
     refused_login: Option<String>,
+    renewed_end: Option<i64>,
+    renewed_login: Option<String>,
+    renewed_at: Option<i64>,
 }
 
 impl RenewState {
@@ -111,6 +123,9 @@ impl RenewState {
             failures: raw["failures"].as_i64().unwrap_or(0).clamp(0, 64) as i32,
             refused_end: raw["refusedEnd"].as_i64(),
             refused_login: raw["refusedLogin"].as_str().map(str::to_owned),
+            renewed_end: raw["renewedEnd"].as_i64(),
+            renewed_login: raw["renewedLogin"].as_str().map(str::to_owned),
+            renewed_at: raw["renewedAt"].as_i64(),
         }
     }
 
@@ -121,6 +136,9 @@ impl RenewState {
             "failures": self.failures,
             "refusedEnd": self.refused_end,
             "refusedLogin": self.refused_login,
+            "renewedEnd": self.renewed_end,
+            "renewedLogin": self.renewed_login,
+            "renewedAt": self.renewed_at,
         });
         let text = format!("{body}\n");
         let _ = aac_files::share::write_atomically(parent, name, &text, 0o600);
@@ -129,6 +147,22 @@ impl RenewState {
     fn refused(&self, before: &AuthFile) -> bool {
         self.refused_end == Some(before.expires)
             && self.refused_login.as_deref() == before.last_refresh.as_deref()
+    }
+
+    fn renewed_for_refusal(&self, before: &AuthFile, now: i64) -> bool {
+        self.renewed_end == Some(before.expires)
+            && self.renewed_login.as_deref() == before.last_refresh.as_deref()
+            && self
+                .renewed_at
+                .is_some_and(|at| now.saturating_sub(at) < REFUSED_RENEWAL_WAIT_MS)
+    }
+
+    fn remembered(&mut self, after: &AuthFile, now: i64) {
+        self.failures = 0;
+        self.next_attempt = 0;
+        self.renewed_end = Some(after.expires);
+        self.renewed_login = after.last_refresh.clone();
+        self.renewed_at = Some(now);
     }
 
     fn waited(&mut self, now: i64) {
@@ -331,9 +365,16 @@ fn say(stdin: &mut impl Write, frame: Value) -> Option<()> {
     stdin.flush().ok()
 }
 
-fn converse(server: &mut Server, deadline: Instant) -> Option<bool> {
+enum Answer {
+    Token,
+    Refused,
+    Unreadable,
+}
+
+fn converse(server: &mut Server, overall: Instant) -> Option<Answer> {
     let mut stdin = server.child.stdin.take()?;
     let frames = reader(server.child.stdout.take()?);
+    let start = overall.min(Instant::now() + Duration::from_millis(START_LIMIT_MS));
     say(
         &mut stdin,
         json!({"id":1,"method":"initialize","params":{
@@ -342,22 +383,32 @@ fn converse(server: &mut Server, deadline: Instant) -> Option<bool> {
         }}),
     )?;
     say(&mut stdin, json!({"method":"initialized"}))?;
-    frame(&frames, 1, deadline)?;
+    frame(&frames, 1, start)?;
+    let refresh = overall.min(Instant::now() + Duration::from_millis(REFRESH_LIMIT_MS));
     say(
         &mut stdin,
         json!({"id":2,"method":"getAuthStatus","params":{
             "includeToken":true,"refreshToken":true
         }}),
     )?;
-    let reply = frame(&frames, 2, deadline)?;
+    let reply = frame(&frames, 2, refresh)?;
     if reply.get("error").is_some_and(|error| !error.is_null()) {
         return None;
     }
-    Some(
-        reply["result"]["authToken"]
-            .as_str()
-            .is_some_and(|token| !token.is_empty()),
-    )
+    let result = &reply["result"];
+    if result["authToken"]
+        .as_str()
+        .is_some_and(|token| !token.is_empty())
+    {
+        return Some(Answer::Token);
+    }
+    if result["authMethod"]
+        .as_str()
+        .is_some_and(|method| !method.is_empty())
+    {
+        return Some(Answer::Refused);
+    }
+    Some(Answer::Unreadable)
 }
 
 fn lock_path(runtime_dir: Option<&Path>, parent: &Path, tag: &str) -> PathBuf {
@@ -403,13 +454,26 @@ fn tag_of(auth: &Path) -> String {
 struct Terms<'a> {
     home: &'a Path,
     runtime_dir: Option<&'a Path>,
+    state_dir: &'a Path,
     path_env: Option<&'a OsStr>,
     now: i64,
     refused: bool,
     limit: Duration,
 }
 
-fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>) -> Value {
+fn state_root(ccs: &Path) -> PathBuf {
+    if !ccs.is_dir() {
+        let _ = std::fs::create_dir_all(ccs);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(ccs, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    ccs.to_path_buf()
+}
+
+fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String]) -> Value {
     let auth = login.folder.join("auth.json");
     let tag = tag_of(&auth);
     let Ok(parent) = sanitized_codex_parent(ccs, Some(terms.home), terms.runtime_dir) else {
@@ -420,7 +484,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>) -> Value {
         return failed("busy");
     };
     let state_name = format!("codex-renew-{tag}.json");
-    let mut state = RenewState::read(&parent.join(&state_name));
+    let mut state = RenewState::read(&terms.state_dir.join(&state_name));
     let Some(before) = AuthFile::snapshot(&auth, &login.folder) else {
         return failed("unreadable");
     };
@@ -429,6 +493,9 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>) -> Value {
     }
     if before.api_key || !before.has_refresh {
         return answer("not-due", Some(before.expires));
+    }
+    if terms.refused && state.renewed_for_refusal(&before, terms.now) {
+        return failed("renewed-before");
     }
     if state.refused(&before) {
         return answer("signed-out", Some(before.expires));
@@ -439,33 +506,37 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>) -> Value {
     if terms.now < state.next_attempt {
         return failed("waiting");
     }
+    if others.iter().any(|digest| *digest == before.refresh_digest) {
+        return failed("shared");
+    }
     let binary = resolve_codex_binary(terms.home, terms.path_env);
     if !is_executable_file(&binary) {
         state.waited(terms.now);
-        state.write(&parent, &state_name);
+        state.write(terms.state_dir, &state_name);
         return failed("tool-missing");
     }
     reclaim_orphaned_codex_homes_live_safe(ccs, Some(terms.home), terms.runtime_dir);
     let Some(temp) = Home::create(ccs, terms.home, terms.runtime_dir, &auth) else {
         state.waited(terms.now);
-        state.write(&parent, &state_name);
+        state.write(terms.state_dir, &state_name);
         return failed("unsafe-profile");
     };
-    let renewed = match Server::start(temp.path(), &binary) {
+    let overall = Instant::now() + terms.limit;
+    let answered = match Server::start(temp.path(), &binary) {
         Some(mut server) => {
-            let renewed = converse(&mut server, Instant::now() + terms.limit);
+            let answered = converse(&mut server, overall);
             server.stop();
-            renewed
+            answered
         }
         None => None,
     };
     drop(temp);
     let Some(after) = AuthFile::snapshot(&auth, &login.folder) else {
         state.waited(terms.now);
-        state.write(&parent, &state_name);
+        state.write(terms.state_dir, &state_name);
         return failed("unreadable");
     };
-    let verdict = match renewed {
+    let verdict = match answered {
         None => {
             if after.renewed_from(&before) {
                 answer("renewed", Some(after.expires))
@@ -475,8 +546,8 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>) -> Value {
                 failed("identity-changed")
             }
         }
-        Some(true) => settle(&before, &after, true),
-        Some(false) => {
+        Some(Answer::Token) => settle(&before, &after, true),
+        Some(Answer::Refused) => {
             let settled = AuthFile::snapshot(&auth, &login.folder).unwrap_or_else(|| after.clone());
             if settled == after {
                 settle(&before, &after, false)
@@ -484,22 +555,31 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>) -> Value {
                 settle(&before, &settled, false)
             }
         }
+        Some(Answer::Unreadable) => {
+            state.waited(terms.now);
+            state.write(terms.state_dir, &state_name);
+            return failed("unreadable-answer");
+        }
     };
     match verdict["outcome"].as_str() {
+        Some("renewed") if terms.refused => {
+            state.remembered(&after, terms.now);
+            state.write(terms.state_dir, &state_name);
+        }
         Some("renewed") => {
             state = RenewState::default();
-            state.write(&parent, &state_name);
+            state.write(terms.state_dir, &state_name);
         }
         Some("signed-out") => {
             state.failures = 0;
             state.next_attempt = 0;
             state.refused_end = Some(before.expires);
             state.refused_login = before.last_refresh.clone();
-            state.write(&parent, &state_name);
+            state.write(terms.state_dir, &state_name);
         }
         _ => {
             state.waited(terms.now);
-            state.write(&parent, &state_name);
+            state.write(terms.state_dir, &state_name);
         }
     }
     drop(lease);
@@ -551,26 +631,81 @@ pub fn handle_at(
         return failed("no-home");
     }
     let ccs = home.join(".ccs");
-    let login = match codex_tool_login(home, &ccs, identity) {
+    let read = match codex_tool_login(home, &ccs, identity) {
         ToolLogin::Found(login) => login,
         ToolLogin::Absent => return answer("no-login", None),
         ToolLogin::NotListed => return failed("not-listed"),
     };
-    if !login.email.eq_ignore_ascii_case(email) {
+    if !read.email.eq_ignore_ascii_case(email) {
         return failed("identity-changed");
     }
-    renew(
-        &login,
-        &ccs,
-        &Terms {
-            home,
-            runtime_dir,
-            path_env,
-            now,
-            refused,
-            limit,
-        },
-    )
+    let state_dir = state_root(&ccs);
+    let overall = Instant::now() + limit;
+    let logins = {
+        let mut listed = codex_tool_logins(home, &ccs, identity);
+        if listed.is_empty() {
+            listed.push(read.clone());
+        }
+        listed
+    };
+    let digests: Vec<Option<String>> = logins
+        .iter()
+        .map(|login| {
+            AuthFile::snapshot(&login.folder.join("auth.json"), &login.folder)
+                .map(|file| file.refresh_digest)
+        })
+        .collect();
+    let mut rows = Vec::new();
+    let mut verdict: Option<Value> = None;
+    for (index, login) in logins.iter().enumerate() {
+        let left = overall.saturating_duration_since(Instant::now());
+        let per = left.min(RENEW_LIMIT);
+        if per.is_zero() {
+            break;
+        }
+        let others: Vec<String> = digests
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .filter_map(|(_, digest)| digest.clone())
+            .collect();
+        let answered = renew(
+            login,
+            &ccs,
+            &Terms {
+                home,
+                runtime_dir,
+                state_dir: &state_dir,
+                path_env,
+                now,
+                refused: refused && index == 0,
+                limit: per,
+            },
+            &others,
+        );
+        let mut row = serde_json::Map::new();
+        row.insert(
+            "login".to_owned(),
+            json!(tag_of(&login.folder.join("auth.json"))),
+        );
+        for key in ["outcome", "endsAt", "reason"] {
+            if let Some(value) = answered.get(key) {
+                row.insert(key.to_owned(), value.clone());
+            }
+        }
+        rows.push(Value::Object(row));
+        if index == 0 {
+            verdict = Some(answered);
+        }
+    }
+    let mut shape = match verdict {
+        Some(verdict) => verdict,
+        None => failed("deadline"),
+    };
+    if let Some(fields) = shape.as_object_mut() {
+        fields.insert("logins".to_owned(), Value::Array(rows));
+    }
+    shape
 }
 
 /// The `codex-renew` agent verb: this process's `HOME`, `XDG_RUNTIME_DIR`, `PATH`, clock, and the

@@ -306,6 +306,9 @@ pub(super) fn read_row(
             "OpenAI no longer accepts this Codex login, so it cannot be renewed. Use Sign in again."
         );
     }
+    if failure == Some("renewed-refused") {
+        row["message"] = json!("OpenAI refuses AAC's reading although Codex renewed the login.");
+    }
     row
 }
 
