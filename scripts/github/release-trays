@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+commit_input=${1:-HEAD}
+out=${2:-release-trays}
+root=$(git rev-parse --show-toplevel)
+
+if ! git cat-file -e "$commit_input^{commit}" 2>/dev/null; then
+  git fetch --quiet --depth=1 origin "$commit_input" || true
+fi
+if ! git cat-file -e "$commit_input^{commit}" 2>/dev/null; then
+  git fetch --quiet --unshallow || git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*' || true
+fi
+commit=$(git rev-parse "$commit_input^{commit}") || { echo "release-trays: $commit_input is not a commit here"; exit 1; }
+
+work="${TMPDIR:-/tmp}/aac-release-trays"
+rm -rf "$work"
+mkdir -p "$work"
+src=$work/src
+trap 'git -C "$root" worktree remove --force "$src" >/dev/null 2>&1; rm -rf "$work"' EXIT
+git -C "$root" worktree prune
+git -C "$root" -c core.symlinks=false worktree add --quiet --detach "$src" "$commit" || { echo "release-trays: cannot lay out $commit"; exit 1; }
+
+export AAC_BUILD_COMMIT=$commit
+
+sha_of() {
+  sha256sum "$1" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$1" | cut -d' ' -f1
+}
+size_of() {
+  stat -c %s "$1" 2>/dev/null || stat -f %z "$1"
+}
+count_of() {
+  find "$1" -type f | wc -l | tr -d ' '
+}
+
+tray_mac() {
+  target=aarch64-apple-darwin
+  keep="$root/$out/$target"
+  bare="$src/macos-bar"
+  version=$(tr -d '[:space:]' < "$bare/VERSION")
+  [ -n "$version" ] || { echo "release-trays: macos-bar/VERSION is empty"; return 1; }
+  echo "=== mac tray $commit version $version ==="
+  ( cd "$bare" && CCS_BAR_SIGNING=adhoc ./Scripts/package_app.sh "$version" ) || { echo "release-trays: package_app.sh did not package the mac tray"; return 1; }
+  app="$bare/dist/AI Account Center.app"
+  zip="$bare/dist/AI-Account-Center.app.zip"
+  [ -x "$app/Contents/MacOS/CCSBar" ] || { echo "release-trays: the packaged app has no CCSBar"; return 1; }
+  [ -f "$zip" ] || { echo "release-trays: the packaged app has no zip beside it"; return 1; }
+  codesign --verify --deep --strict "$app" || { echo "release-trays: codesign --verify --deep --strict on the app fails"; return 1; }
+  signed=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)
+  [ "$signed" = "$version" ] || { echo "release-trays: Info.plist says $signed, macos-bar/VERSION says $version"; return 1; }
+  ( cd "$bare" && swift run ccs-bar-check ) > "$work/ccs-bar-check.log" 2>&1 || { echo "release-trays: ccs-bar-check fails"; grep -E "FAIL|rror" "$work/ccs-bar-check.log" | cut -c1-240 | head -20; return 1; }
+
+  mkdir -p "$keep"
+  ( cd "$src" && tar -cf - --exclude=macos-bar/.build macos-bar ) | ( cd "$keep" && tar -xf - ) || { echo "release-trays: the mac tray did not copy"; return 1; }
+  cp "$work/ccs-bar-check.log" "$keep/macos-bar/ccs-bar-check.log"
+  binary="$keep/macos-bar/dist/AI Account Center.app/Contents/MacOS/CCSBar"
+  arch=$(file -b "$binary")
+  minos=$(vtool -show-build "$binary" 2>/dev/null | sed -n 's/^ *minos *//p' | head -1)
+  {
+    echo "codesign --verify --deep --strict \"dist/AI Account Center.app\": passes"
+    echo "swift run ccs-bar-check: passes"
+    echo "Info.plist CFBundleShortVersionString: $signed"
+    echo "signing: adhoc, as package_app.sh defaults to; no Developer ID, no notarization"
+  } > "$keep/checks.txt"
+  echo "TRAY $target mac version=$version arch=\"$arch\" minos=${minos:-unknown} package=macos-bar/dist/AI Account Center.app zip=macos-bar/dist/$(basename "$zip") binarySize=$(size_of "$binary") binarySha256=$(sha_of "$binary") zipSize=$(size_of "$zip") zipSha256=$(sha_of "$zip") files=$(count_of "$keep")"
+  echo "TRAY_CHECK $target mac codesign=passes ccs-bar-check=passes plistVersion=$signed"
+}
+
+tray_windows() {
+  target=x86_64-pc-windows-msvc
+  keep="$root/$out/$target"
+  bare="$src/windows-bar"
+  ps=$(command -v pwsh || command -v powershell) || { echo "release-trays: no PowerShell here"; return 1; }
+  echo "=== windows tray $commit on $(uname -s) ==="
+  sdks=$("$ps" -NoProfile -NonInteractive -Command 'dotnet --list-sdks' 2>/dev/null || true)
+  case "$sdks" in
+    *10.*) echo "[i] .NET 10 SDK here: $(printf '%s' "$sdks" | head -1)" ;;
+    *) echo "[i] no .NET 10 SDK; installing it as windows-bar/scripts/Install-Sdk.ps1 does"
+       "$ps" -NoProfile -ExecutionPolicy Bypass -File "$bare/scripts/Install-Sdk.ps1" || { echo "release-trays: the .NET 10 SDK did not install"; return 1; } ;;
+  esac
+  "$ps" -NoProfile -ExecutionPolicy Bypass -File "$bare/scripts/Build.ps1" -OutputDirectory "$bare/publish" || { echo "release-trays: windows-bar/scripts/Build.ps1 did not publish the tray"; return 1; }
+  exe="$bare/publish/CCSBar.exe"
+  [ -f "$exe" ] || { echo "release-trays: the publish folder has no CCSBar.exe"; return 1; }
+  "$ps" -NoProfile -ExecutionPolicy Bypass -File "$bare/scripts/Check.ps1" -PublishDirectory "$bare/publish" -ReportDirectory "$bare/evidence" || { echo "release-trays: windows-bar/scripts/Check.ps1 fails"; return 1; }
+  [ -f "$bare/evidence/checks.json" ] || { echo "release-trays: Check.ps1 left no evidence/checks.json"; return 1; }
+
+  mkdir -p "$keep"
+  ( cd "$src" && tar -cf - windows-bar ) | ( cd "$keep" && tar -xf - ) || { echo "release-trays: the windows tray did not copy"; return 1; }
+  for junk in "$keep/windows-bar/CCSBar/obj" "$keep/windows-bar/CCSBar/bin"; do
+    rm -rf "$junk"
+  done
+  exe="$keep/windows-bar/publish/CCSBar.exe"
+  version=$("$ps" -NoProfile -NonInteractive -Command "(Get-Item -LiteralPath '$(cygpath -w "$exe")').VersionInfo.FileVersion" 2>/dev/null | tr -d '\r' | head -1)
+  {
+    echo "windows-bar/scripts/Build.ps1 -OutputDirectory windows-bar/publish: publishes"
+    echo "windows-bar/scripts/Check.ps1: passes, evidence in windows-bar/evidence"
+  } > "$keep/checks.txt"
+  reported=$(sed -n 's/.*"passed": *\(true\|false\).*/\1/p' "$keep/windows-bar/evidence/checks.json" | head -1)
+  echo "TRAY $target windows version=${version:-unknown} package=windows-bar/publish exeSize=$(size_of "$exe") exeSha256=$(sha_of "$exe") files=$(count_of "$keep/windows-bar/publish") evidence=$(ls "$keep/windows-bar/evidence" | tr '\n' ' ')"
+  echo "TRAY_CHECK $target windows build=passes Check.ps1=passes checks.json passed=${reported:-unknown} installScripts=$(ls "$keep/windows-bar/evidence" | grep -c install-script)"
+}
+
+case "$(uname -s)" in
+  Darwin) tray_mac ;;
+  MINGW*|MSYS*|CYGWIN*) tray_windows ;;
+  *) echo "release-trays: $(uname -s) has no tray of the release; this builds the mac and the windows tray only"; exit 1 ;;
+esac || exit 1
+
+echo "RELEASE_TRAYS_DONE $(uname -s) $commit"
