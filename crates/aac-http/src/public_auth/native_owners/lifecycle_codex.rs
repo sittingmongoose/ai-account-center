@@ -1246,7 +1246,7 @@ mod tests {
             &ccs,
             &owners,
             "removed",
-            &"c".repeat(64),
+            &"9".repeat(64),
             "removed@example.test",
             Some("pro"),
             "2026-12-14T19:00:00Z",
@@ -1292,8 +1292,10 @@ mod tests {
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
-            Err(Step3PinError::NameInUse)
+            Ok(()),
+            "a folder that holds no saved login does not keep the name"
         );
+        assert_eq!(std::fs::read(filled.join("notes")).unwrap(), b"keep");
     }
 
     #[test]
