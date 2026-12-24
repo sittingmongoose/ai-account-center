@@ -1473,18 +1473,19 @@ public static partial class Checks
 
     private static void CompactListCheck(CheckReport report)
     {
-        var path = Environment.GetEnvironmentVariable("AAC_COMPACT_LIST") ?? "";
-        if (path.Length == 0 || !File.Exists(path))
+        using var stream = typeof(FixtureRender).Assembly.GetManifestResourceStream("CCSBar.Fixtures.tray-compact-numbers.txt");
+        if (stream is null)
         {
             report.Checks["compact_list_is_home_s_words"] = false;
-            report.Notes["compact_list_is_home_s_words"] = "AAC_COMPACT_LIST names the list Home's own writer printed, and it is missing";
+            report.Notes["compact_list_is_home_s_words"] = "tests/fixtures/tray-compact-numbers.txt is not in the build";
             return;
         }
+        using var reader = new StreamReader(stream);
         var culture = System.Globalization.CultureInfo.InvariantCulture;
         var counted = 0;
         var different = 0;
         var first = new List<string>();
-        foreach (var line in File.ReadLines(path))
+        while (reader.ReadLine() is { } line)
         {
             var parts = line.Split('\t', 2);
             if (parts.Length != 2 || !double.TryParse(parts[0], System.Globalization.NumberStyles.Float, culture, out var number)) continue;

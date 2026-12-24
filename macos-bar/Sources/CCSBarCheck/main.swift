@@ -1511,10 +1511,11 @@ private func checkSharedTrayTable() throws {
 }
 
 private func checkCompactList() throws {
-  let path = ProcessInfo.processInfo.environment["AAC_COMPACT_LIST"] ?? ""
-  try expect(!path.isEmpty, "AAC_COMPACT_LIST names the list Home's own writer printed")
-  guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
-    throw CheckFailure(description: "cannot read Home's compact list at \(path)")
+  let root = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  let path = root.appendingPathComponent("tests/fixtures/tray-compact-numbers.txt")
+  guard let text = try? String(contentsOf: path, encoding: .utf8) else {
+    throw CheckFailure(description: "cannot read Home's compact list at \(path.path)")
   }
   var counted = 0, different = 0
   var first: [String] = []

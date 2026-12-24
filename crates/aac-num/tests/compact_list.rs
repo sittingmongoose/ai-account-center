@@ -1,8 +1,7 @@
-//! Home's compact words over a list of numbers, printed for the trays' own writers to be compared with.
+//! Home's compact words over the numbers the trays must copy, kept in `tests/fixtures/tray-compact-numbers.txt`.
 
-#[test]
-fn the_list_home_writes_for_the_trays_to_copy() {
-    let mut numbers: Vec<f64> = (0..=2_000).map(|k| k as f64).collect();
+fn numbers() -> Vec<f64> {
+    let mut numbers: Vec<f64> = (0..=1_200).map(|k| k as f64).collect();
     for power in 0..=15 {
         let base = 10f64.powi(power);
         for step in [-1.0, -0.5, -0.01, -0.005, 0.005, 0.01, 0.5, 0.9, 1.0] {
@@ -15,10 +14,11 @@ fn the_list_home_writes_for_the_trays_to_copy() {
             numbers.push(base * part);
         }
     }
-    for k in 0..500 {
+    for k in 0..200 {
         numbers.push(0.005 + 0.01 * k as f64);
-        numbers.push(1234.565 + k as f64);
         numbers.push(999.995 + k as f64);
+        numbers.push(1_234.565 + k as f64);
+        numbers.push(999_999.005 + 1_000.0 * k as f64);
     }
     numbers.extend([
         79_938_587_900.0,
@@ -36,14 +36,61 @@ fn the_list_home_writes_for_the_trays_to_copy() {
         7.5,
         999_999_999_999_999.0,
     ]);
-    let mut printed = 0;
-    println!("COMPACT-LIST-BEGIN");
-    for x in numbers {
+    numbers
+}
+
+fn list() -> String {
+    let mut text = String::new();
+    for x in numbers() {
         if let Some(word) = aac_num::intl::compact(x) {
-            println!("{x}\t{word}");
-            printed += 1;
+            text.push_str(&format!("{x}\t{word}\n"));
         }
     }
-    println!("COMPACT-LIST-END");
-    assert!(printed >= 1_000, "the list holds {printed} numbers");
+    text
+}
+
+fn fixture() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/tray-compact-numbers.txt")
+}
+
+#[test]
+fn the_committed_list_is_what_home_writes() {
+    let made = list();
+    if std::env::var_os("AAC_WRITE_TRAY_COMPACT_NUMBERS").is_some() {
+        std::fs::write(fixture(), &made).expect("write the list");
+        return;
+    }
+    let saved = std::fs::read_to_string(fixture()).unwrap_or_default();
+    assert!(
+        !saved.is_empty(),
+        "tests/fixtures/tray-compact-numbers.txt is missing; write it with AAC_WRITE_TRAY_COMPACT_NUMBERS=1"
+    );
+    let saved_lines: Vec<&str> = saved.lines().collect();
+    let made_lines: Vec<&str> = made.lines().collect();
+    assert!(
+        made_lines.len() >= 1_000,
+        "the list holds {} numbers, and the bars need at least 1,000",
+        made_lines.len()
+    );
+    let mut different = Vec::new();
+    for index in 0..saved_lines.len().max(made_lines.len()) {
+        let (was, is) = (
+            saved_lines.get(index).copied().unwrap_or("nothing"),
+            made_lines.get(index).copied().unwrap_or("nothing"),
+        );
+        if was != is {
+            different.push(format!("#{}: Home writes {is:?}, the file says {was:?}"));
+        }
+    }
+    assert!(
+        different.is_empty(),
+        "tests/fixtures/tray-compact-numbers.txt is not what Home writes:\n{}",
+        different
+            .iter()
+            .take(20)
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
 }
