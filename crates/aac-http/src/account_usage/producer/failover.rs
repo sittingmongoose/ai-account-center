@@ -226,7 +226,7 @@ mod tests {
 
     #[test]
     fn claude_target_keeps_the_hashed_windows_source_for_any_alias() {
-        for alias in ["alexis-windows", "jared-windows", "fixture-windows"] {
+        for alias in ["alexis-windows", "owner-windows", "fixture-windows"] {
             let profile = json!({
                 "email":"owner@example.test","id":"work",
                 "windows":{"launcherName":"Claude","profilePath":"C:\\Users\\x\\AppData\\Local\\Claude",

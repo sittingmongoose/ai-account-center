@@ -199,8 +199,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_saved_reading_from_the_live_version_loads_for_a_jared_windows_profile() {
-        assert_saved_windows_quota_and_mac_sign_in(false, None, "jared-windows").await;
+    async fn a_saved_reading_from_the_live_version_loads_for_an_owner_windows_profile() {
+        assert_saved_windows_quota_and_mac_sign_in(false, None, "owner-windows").await;
     }
 
     #[tokio::test]

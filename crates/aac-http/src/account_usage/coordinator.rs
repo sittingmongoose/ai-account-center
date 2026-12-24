@@ -4204,7 +4204,7 @@ mod tests {
         let root = dir.path().canonicalize().expect("ccs");
         let (fixture, mut target, template) = windows_claude_setup(&root);
         target.account_id = "claude:work".into();
-        target.primary_sources[0].host.ssh_host = Some("jared-windows".into());
+        target.primary_sources[0].host.ssh_host = Some("owner-windows".into());
         target.primary_sources[0].selector = "claude-desktop-profile:work".into();
         target.primary_sources[0].claude_profile =
             Some(json!({"id":"work","email":"owner@example.test"}));
@@ -4236,8 +4236,8 @@ mod tests {
         };
         let work =
             windows_claude_candidate("1", &["claude-desktop-profile:work", "claude-profile:work"]);
-        fixture.inventory("jared-windows", std::slice::from_ref(&work), &[]);
-        fixture.sample("jared-windows", 30);
+        fixture.inventory("owner-windows", std::slice::from_ref(&work), &[]);
+        fixture.sample("owner-windows", 30);
         let own = coordinator.collect(&target, &template).await;
         assert_eq!(own["status"], "ok", "{own}");
         assert_eq!(
@@ -4253,11 +4253,11 @@ mod tests {
         fixture.advance();
         let other = windows_claude_candidate("3", &DEFAULT_ROOT);
         fixture.inventory(
-            "jared-windows",
+            "owner-windows",
             std::slice::from_ref(&other),
             &["claude-desktop-profile:work", "claude-profile:work"],
         );
-        fixture.sample("jared-windows", 52);
+        fixture.sample("owner-windows", 52);
         let fallback = coordinator.collect(&target, &template).await;
         assert_eq!(fallback["status"], "ok", "{fallback}");
         assert_eq!(fallback["windows"][0]["usedPercent"], 52.0, "{fallback}");
