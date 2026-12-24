@@ -3359,6 +3359,13 @@
       ]
     },
     {
+      "file": "crates/aac-views/tests/home_money.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
       "file": "crates/aac-views/tests/home_spec.rs",
       "kind": "table",
       "evidence": [
@@ -3736,6 +3743,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/tests/book_parity.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/tests/cursor_store_revision.rs",
       "kind": "internal",
       "evidence": [],
@@ -3790,6 +3803,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/tests/passes_again.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/tests/r67_privacy_repro.rs",
       "kind": "internal",
       "evidence": [],
@@ -3838,6 +3857,18 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "native/aac-usage/tests/rev3_passes.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/rev3_size.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "native/aac-usage/tests/review_settled_append.rs",
       "kind": "internal",
       "evidence": [],
@@ -3881,6 +3912,12 @@
     },
     {
       "file": "native/aac-usage/tests/signature_search.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "native/aac-usage/tests/slow_passes.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -4000,6 +4037,13 @@
       "kind": "table",
       "evidence": [
         "table"
+      ]
+    },
+    {
+      "file": "tests/unit/scripts/github/release-programs.test.ts",
+      "kind": "helper",
+      "evidence": [
+        "helper"
       ]
     },
     {
@@ -4690,6 +4734,13 @@
     },
     {
       "file": "web-dashboard/tests/browser/checks/home-server-view.check.mjs",
+      "kind": "HTTP",
+      "evidence": [
+        "HTTP"
+      ]
+    },
+    {
+      "file": "web-dashboard/tests/browser/checks/home-status-line.check.mjs",
       "kind": "HTTP",
       "evidence": [
         "HTTP"
