@@ -164,18 +164,50 @@ mod tests {
         );
     }
 
+    /// A reading that answers, which a renewal must never interrupt.
+    fn healthy_login(asked: Arc<Mutex<Vec<String>>>) -> AskFixture {
+        Arc::new(move |_, _, verb, args| {
+            asked.lock().unwrap().push(verb.to_owned());
+            Ok(json!({
+                "version": 1,
+                "action": "collect",
+                "candidate": args["candidate"],
+                "failureCode": Value::Null,
+                "sample": {
+                    "provider": "codex",
+                    "platform": "ubuntu",
+                    "status": "ok",
+                    "sampledAt": "2026-11-29T14:00:00.000Z",
+                    "fetchedAt": "2026-11-29T14:00:00.000Z",
+                    "windows": [{
+                        "key": "five_hour",
+                        "label": "5-hour usage",
+                        "usedPercent": 18.0,
+                        "remainingPercent": 82.0,
+                        "resetAt": "2026-11-29T19:00:00.000Z",
+                        "windowMinutes": 300
+                    }]
+                },
+            }))
+        })
+    }
+
     #[tokio::test]
     async fn a_login_with_days_left_is_read_without_renewing() {
         let dir = tempfile::tempdir().expect("root");
         let asked = Arc::new(Mutex::new(Vec::new()));
-        let producer = producer(dir.path(), ending_login(Arc::clone(&asked)));
+        let producer = producer(dir.path(), healthy_login(Arc::clone(&asked)));
         let row = login(Some(true), Some(NOW + 4 * DAY_MS));
         let (sample, failure) = producer
             .codex_login_reply("ubuntu", None, &row, &pin(), NOW)
             .await;
-        assert!(sample.is_none());
-        assert_eq!(failure.as_deref(), Some("needs_sign_in"));
-        assert_eq!(*asked.lock().unwrap(), ["failover-collect".to_owned()]);
+        assert_eq!(failure, None);
+        assert_eq!(sample.expect("a reading")["status"], "ok");
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["failover-collect".to_owned()],
+            "nothing is started while nothing is due"
+        );
     }
 
     #[tokio::test]
