@@ -281,6 +281,7 @@ fn a_header_read_within_the_settle_margin_is_read_again() {
             .join(".codex/sessions/2026/11/03/rollout-2026-11-03T03-38-31-u.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, codex_log("s-u", 100)).unwrap();
+        age(&path, now_ms() - 40 * DAY_MS);
         persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let second = count_peeks(std::slice::from_ref(&path));
