@@ -1059,19 +1059,13 @@ fn money_words(cx: &Ctx, w: &Win) -> R<MoneyWords> {
                 String::new(),
             ),
             None => (
-                format!(
-                    "{} left",
-                    unit_amount(cx.quota_number(Some(shown)), unit)?
-                ),
+                format!("{} left", unit_amount(cx.quota_number(Some(shown)), unit)?),
                 String::new(),
             ),
         }
     } else if let Some(total) = limit {
         (
-            format!(
-                "Limit {}",
-                unit_amount(cx.quota_number(Some(total)), unit)?
-            ),
+            format!("Limit {}", unit_amount(cx.quota_number(Some(total)), unit)?),
             String::new(),
         )
     } else {

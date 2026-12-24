@@ -1353,25 +1353,13 @@ mod tests {
         .unwrap();
 
         write_desktop(b"{\"lastKnownAccountUuid\": ");
-        assert!(
-            desktop_unreadable_rows(&home, &ccs, "win32", windows_reader)
-            .is_empty()
-        );
+        assert!(desktop_unreadable_rows(&home, &ccs, "win32", windows_reader).is_empty());
         write_desktop(&valid_config);
         std::fs::write(root.join("Local State"), b"{\"os_crypt\": ").unwrap();
-        assert!(
-            desktop_unreadable_rows(&home, &ccs, "win32", windows_reader)
-            .is_empty()
-        );
+        assert!(desktop_unreadable_rows(&home, &ccs, "win32", windows_reader).is_empty());
         write_desktop(&serde_json::to_vec(&json!({"lastKnownAccountUuid": ACCOUNT})).unwrap());
-        assert!(
-            desktop_unreadable_rows(&home, &ccs, "win32", windows_reader)
-            .is_empty()
-        );
+        assert!(desktop_unreadable_rows(&home, &ccs, "win32", windows_reader).is_empty());
         write_desktop(&serde_json::to_vec(&json!({"oauth:tokenCacheV2": TOKEN_CACHE})).unwrap());
-        assert!(
-            desktop_unreadable_rows(&home, &ccs, "win32", windows_reader)
-            .is_empty()
-        );
+        assert!(desktop_unreadable_rows(&home, &ccs, "win32", windows_reader).is_empty());
     }
 }

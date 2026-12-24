@@ -735,7 +735,10 @@ fn money_glances(window: &Value) -> bool {
             .as_f64()
             .is_some_and(|value| value.is_finite())
     };
-    number("remaining") || number("used") || number("limit") || number("usedPercent")
+    number("remaining")
+        || number("used")
+        || number("limit")
+        || number("usedPercent")
         || number("remainingPercent")
 }
 
