@@ -58,7 +58,7 @@ private struct TrayNativeHelp: ViewModifier {
   @Environment(\.trayHoverSuppressed) private var suppressed
   func body(content: Content) -> some View {
     let shown = suppressed ? "" : text
-    if HelpProbe.live { HelpProbe.texts.append(shown) }
+    if HelpProbe.live { HelpProbe.texts.append(text) }
     return content.help(shown)
   }
 }

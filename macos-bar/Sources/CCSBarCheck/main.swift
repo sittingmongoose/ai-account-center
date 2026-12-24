@@ -1432,6 +1432,7 @@ private func checkSharedTrayTable() throws {
       }
     }
   }
+  for line in different { print("DIFF \(line)") }
   try expect(different.isEmpty, "The tray differs from the shared table:\n" + different.joined(separator: "\n"))
 }
 
