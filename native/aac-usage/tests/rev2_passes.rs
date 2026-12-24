@@ -178,8 +178,15 @@ fn linked_experiments(linked: bool) {
         settle();
         let second = scan(home.path(), Some(ccs.path()), "omp");
         say(&format!("h2 linked={linked} pass2"), "omp", &second);
-        say(&format!("h2 linked={linked} plain"), "omp", &scan(home.path(), None, "omp"));
-        println!("REV h2 linked={linked} book set aside as damaged: {}", set_aside(ccs.path()));
+        say(
+            &format!("h2 linked={linked} plain"),
+            "omp",
+            &scan(home.path(), None, "omp"),
+        );
+        println!(
+            "REV h2 linked={linked} book set aside as damaged: {}",
+            set_aside(ccs.path())
+        );
         assert_eq!(rows(&first), 1, "logs under PM-Experiments are not found");
         assert_eq!(rows(&second), 1);
         assert!(!set_aside(ccs.path()), "the scanner cannot read the book it wrote");
@@ -198,13 +205,23 @@ fn h2n_neighbour_experiments_folder_that_is_plain() {
 
 #[test]
 fn h2b_a_linked_experiments_folder_makes_every_pass_a_first_pass() {
-    for (linked, kinds) in [(false, ["omp", "codex"]), (true, ["omp", "codex"]), (false, ["codex", "omp"]), (true, ["codex", "omp"])] {
+    for (linked, kinds) in [
+        (false, ["omp", "codex"]),
+        (true, ["omp", "codex"]),
+        (false, ["codex", "omp"]),
+        (true, ["codex", "omp"]),
+    ] {
         aac_usage::with_fixture_clock(|| {
             let home = tempfile::tempdir().unwrap();
             let ccs = tempfile::tempdir().unwrap();
             let log = codex_log(&home.path().join(".codex/sessions/2026/09/01"), "kept");
             let old = UNIX_EPOCH + Duration::from_millis((now_ms() - 40 * 86_400_000) as u64);
-            fs::OpenOptions::new().write(true).open(&log).unwrap().set_modified(old).unwrap();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&log)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
             if linked {
                 let real = home.path().join("store").join("exp");
                 fs::create_dir_all(&real).unwrap();
@@ -229,7 +246,11 @@ fn h2b_a_linked_experiments_folder_makes_every_pass_a_first_pass() {
                 });
                 let answer = protocol::scan_persistent(&request, home.path(), &env);
                 let dir = ccs.path().join("analytics-scan-index-v1");
-                opened.push((count.load(Ordering::SeqCst), answer["kinds"]["codex"]["state"].clone(), dir.join("book-v2.bin.stale").exists()));
+                opened.push((
+                    count.load(Ordering::SeqCst),
+                    answer["kinds"]["codex"]["state"].clone(),
+                    dir.join("book-v2.bin.stale").exists(),
+                ));
                 let _ = fs::remove_file(dir.join("book-v2.bin.stale"));
                 settle();
             }
@@ -271,14 +292,22 @@ fn failed_entry(skip: bool) {
         if skip {
             fsx::avoid(&mount);
         }
-        say(&format!("m1 skip={skip} pass1"), "codex", &scan(home.path(), Some(ccs.path()), "codex"));
+        say(
+            &format!("m1 skip={skip} pass1"),
+            "codex",
+            &scan(home.path(), Some(ccs.path()), "codex"),
+        );
         fsx::reset_avoided();
         settle();
         scan(home.path(), Some(ccs.path()), "codex");
         settle();
         let third = scan(home.path(), Some(ccs.path()), "codex");
         say(&format!("m1 skip={skip} pass3, share answers again"), "codex", &third);
-        assert_eq!(rows(&third), 1, "the folder that did not answer once is never searched again");
+        assert_eq!(
+            rows(&third),
+            1,
+            "the folder that did not answer once is never searched again"
+        );
     });
 }
 
@@ -303,7 +332,11 @@ fn l1_folders_of_deleted_logs_leave_the_book() {
             codex_log(&sessions.join(format!("gone-{n:04}")), &format!("s{n:04}"));
         }
         settle();
-        let size = |ccs: &Path| fs::metadata(ccs.join("analytics-scan-index-v1/book-v2.bin")).unwrap().len();
+        let size = |ccs: &Path| {
+            fs::metadata(ccs.join("analytics-scan-index-v1/book-v2.bin"))
+                .unwrap()
+                .len()
+        };
         scan(home.path(), Some(ccs.path()), "codex");
         let full = size(ccs.path());
         for n in 0..200 {

@@ -1075,7 +1075,10 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>, index: Index) 
     let without_ccs = warmed("messages=false ccs");
     let with_ccs = warmed("messages=true ccs");
     REV_LIMIT.store(
-        std::env::var("REV_LIMIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0),
+        std::env::var("REV_LIMIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0),
         std::sync::atomic::Ordering::SeqCst,
     );
     let without_msgs = whole_run(without_ccs.path(), false, first_cap, &settled_map);
