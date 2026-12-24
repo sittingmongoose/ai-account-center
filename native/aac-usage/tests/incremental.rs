@@ -889,8 +889,6 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
-static REV_LIMIT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 fn twelve_thousand_settled_claude_files(first_cap: Option<usize>, index: Index) {
     use std::io::Write;
 
@@ -957,10 +955,6 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>, index: Index) 
         if messages {
             req["messages"] = json!(true);
         }
-        let limit = REV_LIMIT.load(std::sync::atomic::Ordering::SeqCst);
-        if limit > 0 {
-            req["deadlineMs"] = json!(limit);
-        }
         protocol::parse_request(req.to_string().as_bytes()).expect("parse 12k request")
     };
     let whole_run = |ccs: &Path, messages: bool, first_cap: Option<usize>, start: &serde_json::Map<String, Value>| {
@@ -987,19 +981,6 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>, index: Index) 
             );
             run.pages.push(bytes.len());
             let answer: Value = serde_json::from_slice(&bytes).expect("parse bounded reply");
-            let limit = REV_LIMIT.load(std::sync::atomic::Ordering::SeqCst);
-            if limit > 0 {
-                let kind = &answer["kinds"]["claude"];
-                println!(
-                    "REV12K limit={limit} messages={messages} answer={} prints={} partial={} state={} cut={} bytes={}",
-                    run.pages.len(),
-                    kind["fingerprints"].as_object().map_or(0, |m| m.len()),
-                    kind["partial"],
-                    kind["state"],
-                    answer["messagesCut"],
-                    bytes.len()
-                );
-            }
             keep_as_the_central_does(&mut run.store, &answer["kinds"]["claude"]["fingerprints"]);
             run.messages
                 .extend(answer["messages"].as_array().into_iter().flatten().cloned());
@@ -1074,13 +1055,6 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>, index: Index) 
     };
     let without_ccs = warmed("messages=false ccs");
     let with_ccs = warmed("messages=true ccs");
-    REV_LIMIT.store(
-        std::env::var("REV_LIMIT_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(0),
-        std::sync::atomic::Ordering::SeqCst,
-    );
     let without_msgs = whole_run(without_ccs.path(), false, first_cap, &settled_map);
     let with_msgs = whole_run(with_ccs.path(), true, first_cap, &settled_map);
 
