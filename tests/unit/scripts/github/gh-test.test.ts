@@ -218,6 +218,26 @@ describe('a script on GitHub', () => {
   });
 });
 
+describe('an outdated run', () => {
+  const warning =
+    "Never cancel a run, not even an outdated one: GitHub mails the repository's owner about it. Leave it to run out.";
+
+  test('is left to run out: the tool says so right under the address of every run it starts', async () => {
+    for (const what of [{ script: 'true' }, 'push-ci'] as const) {
+      const done = await runTool(makeLab(), what);
+      const lines = done.stdout.split('\n');
+      const address = lines.findIndex((line) => /\/actions\/runs\/\d+$/.test(line));
+      expect(address, done.stderr).toBeGreaterThan(-1);
+      expect(lines[address + 1]).toBe(warning);
+    }
+  });
+
+  test('is left to run out: --help says so too', async () => {
+    const done = await runChecked(tool, ['--help'], { env: { PATH: process.env.PATH ?? '' } });
+    expect(done.stdout.replace(/\s+/g, ' ')).toContain(warning);
+  });
+});
+
 describe('the rehearsal of Push CI', () => {
   const official = Bun.YAML.parse(pushCiSource) as AnyWorkflow;
   const officialJobs = Object.keys(official.jobs).filter((name) => name !== 'ci-gate');

@@ -81,6 +81,7 @@ KEEP_STEP = """      - name: Keep the folder {folder}
 """
 
 
+NEVER_CANCEL = "Never cancel a run, not even an outdated one: GitHub mails the repository's owner about it. Leave it to run out."
 LISTED = r"\[([^\[\]]+)\]"
 MATRIX_LINE = (rf"        [\w-]+: (?:{LISTED}|\$\{{\{{ fromJSON\(needs\.landed\.outputs\.proven == 'true'"
                rf" && '\[[^\[\]]+\]' \|\| '{LISTED}'\) \}}\}})")
@@ -191,6 +192,7 @@ def bring_back(run, artifact, target):
 
 def main():
     parser = argparse.ArgumentParser(
+        epilog=NEVER_CANCEL,
         description="Run a bash script on GitHub's free computers against the committed HEAD of this checkout. "
                     "Ends 0 only when the script passed on every computer, 1 when it did not, 2 when GitHub could "
                     "not carry it out or the call was refused. The colour of the run on GitHub says only that it was carried out: "
@@ -230,7 +232,7 @@ def main():
                  workflow_path(branch): workflow}
     commit = push_lane(branch, head, files)
     run = find_run(branch, commit)
-    print(f"head {head} run {run} https://github.com/{REPO}/actions/runs/{run}", flush=True)
+    print(f"head {head} run {run} https://github.com/{REPO}/actions/runs/{run}\n{NEVER_CANCEL}", flush=True)
     view = wait(run)
     logs = pathlib.Path(args.logs)
     logs.mkdir(parents=True, exist_ok=True)
