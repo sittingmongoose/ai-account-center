@@ -177,9 +177,10 @@ fn an_unchanged_experiment_tree_is_listed_once() {
             .unwrap();
         }
     }
+    fs::create_dir_all(home.path().join("PM-Experiments/2026-12-00-experiment-run-00/sessions")).unwrap();
     fs::write(
         home.path()
-            .join("PM-Experiments/2026-12-00-experiment-run-000/sessions/2026-12-01T10-00-00_00000.jsonl"),
+            .join("PM-Experiments/2026-12-00-experiment-run-00/sessions/2026-12-01T10-00-00_00000.jsonl"),
         "",
     )
     .unwrap();
@@ -372,6 +373,7 @@ fn unix_symlinks_a_saved_candidate_never_follows_a_replaced_parent_symlink() {
         fs::create_dir_all(home.path().join(lab).join("codex")).unwrap();
         fs::write(home.path().join(lab).join("codex/rollout-test.jsonl"), "{}\n").unwrap();
     }
+    std::thread::sleep(Duration::from_millis(60));
     let mut first = None;
     for _ in 0..20 {
         let answer = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 3);

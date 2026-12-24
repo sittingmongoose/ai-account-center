@@ -364,6 +364,7 @@ fn a_sealed_folder_that_is_removed_or_replaced_is_walked_again() {
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
     let settled_listings = fsx::listings();
     fs::remove_file(transcript_path(home.path(), 0, 1)).unwrap();
+    std::thread::sleep(Duration::from_millis(60));
     fsx::reset_listings();
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
     let changed_listings = fsx::listings();
@@ -603,6 +604,7 @@ fn sealed_folders_backfill_records_for_all_sealing_tools_and_skip_recorded_neigh
             }
         }
 
+        std::thread::sleep(Duration::from_millis(60));
         let pass0 = scan_kind(kind, home.path(), ccs.path(), None);
         assert_eq!(rec_files(kind, ccs.path()), 4, "{kind}: initial records");
         let folder0_keys: Vec<String> = pass0["kinds"][kind]["fingerprints"]
