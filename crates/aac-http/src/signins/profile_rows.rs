@@ -179,7 +179,7 @@ fn row(value: &Value, machine: &str) -> Option<Map<String, Value>> {
     Some(row)
 }
 
-pub(super) fn profiles(reply: &Value, machine: &str) -> Option<Vec<Value>> {
+pub(super) fn profiles(reply: &Value, machine: &str, checked_at: &str) -> Option<Vec<Value>> {
     if reply["schemaVersion"] != 1 {
         return None;
     }
@@ -209,14 +209,11 @@ pub(super) fn profiles(reply: &Value, machine: &str) -> Option<Vec<Value>> {
             }
         }
     }
-    let checked = reply.get("generatedAt").and_then(stamp).map(str::to_owned);
-    if let Some(checked) = checked {
-        for row in &mut profiles {
-            if row.get("error").and_then(Value::as_str)
-                == Some(aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP)
-            {
-                row.insert("checkedAt".into(), json!(checked));
-            }
+    for row in &mut profiles {
+        if row.get("error").and_then(Value::as_str)
+            == Some(aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP)
+        {
+            row.insert("checkedAt".into(), json!(checked_at));
         }
     }
     Some(profiles.into_iter().map(Value::Object).collect())

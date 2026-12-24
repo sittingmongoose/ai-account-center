@@ -52,6 +52,11 @@ fn result_frame(bytes: &[u8]) -> Option<Value> {
     None
 }
 
+fn arrived_stamp() -> Option<String> {
+    let millis = i64::try_from(aac_core::UtcMs::now().ok()?.get()).ok()?;
+    aac_num::ecma::to_iso_string(millis)
+}
+
 /// Collect the configured hosts concurrently; each call keeps the L5 transport's own deadline.
 pub async fn read(agents: &Arc<Agents>, root: &Path, hosts: Vec<Host>) -> Result<Batch, Decline> {
     let mut seen = HashSet::new();
@@ -93,7 +98,8 @@ pub async fn read(agents: &Arc<Agents>, root: &Path, hosts: Vec<Host>) -> Result
                 .await
                 .ok()?;
             let value = result_frame(&bytes)?;
-            let profiles = super::profile_rows::profiles(&value, &name)?;
+            let arrived = arrived_stamp()?;
+            let profiles = super::profile_rows::profiles(&value, &name, &arrived)?;
             (!profiles.is_empty()).then_some((index, profiles))
         });
     }

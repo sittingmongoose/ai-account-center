@@ -417,7 +417,8 @@ mod tests {
         let text = String::from_utf8(output).expect("utf8 event");
         assert!(!text.contains(token), "{text}");
         let event: Value = serde_json::from_str(&text).expect("agent event");
-        let rows = profile_rows::profiles(&event["value"], "windows").expect("profiles");
+        let rows = profile_rows::profiles(&event["value"], "windows", "2026-12-01T00:00:00.000Z")
+            .expect("profiles");
         let row = rows
             .iter()
             .find(|row| row["name"] == "party")
@@ -486,7 +487,8 @@ mod tests {
         assert!(!text.contains(token), "{text}");
         let event: Value = serde_json::from_str(&text).expect("agent event");
         let fingerprint = aac_files::credential::fingerprint(token);
-        let rows = profile_rows::profiles(&event["value"], "ubuntu").expect("profiles");
+        let rows = profile_rows::profiles(&event["value"], "ubuntu", "2026-12-01T00:00:00.000Z")
+            .expect("profiles");
         let row = rows
             .iter()
             .find(|row| row["name"] == "party")
@@ -534,7 +536,8 @@ mod tests {
                 "settingsWarning": "settings file is not private"
             }]
         });
-        let rows = profile_rows::profiles(&raw, "mac").expect("profiles");
+        let rows =
+            profile_rows::profiles(&raw, "mac", "2026-12-01T00:00:00.000Z").expect("profiles");
         assert_eq!(rows[0]["state"], "ok");
         assert_eq!(rows[0]["accessExpiresAt"], "2026-12-01T00:00:00Z");
         assert_eq!(rows[0]["settingsWarning"], "settings file is not private");
@@ -604,13 +607,14 @@ mod tests {
                 "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
             }]
         });
-        let rows = profile_rows::profiles(&raw, "windows").expect("profiles");
+        let rows =
+            profile_rows::profiles(&raw, "windows", "2026-12-20T10:00:00.000Z").expect("profiles");
         assert_eq!(
             rows[0]["error"],
             aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
         );
         assert_eq!(rows[0]["email"], "work@example.test");
-        assert_eq!(rows[0]["checkedAt"], "2026-12-20T09:00:00.000Z");
+        assert_eq!(rows[0]["checkedAt"], "2026-12-20T10:00:00.000Z");
         let input = json!({
             "machines": {"windows": rows},
             "renewal": {
@@ -630,7 +634,7 @@ mod tests {
                 row["name"] == "Claude Desktop work"
                     && row["error"] == aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
                     && row["email"] == "work@example.test"
-                    && row["checkedAt"] == "2026-12-20T09:00:00.000Z"
+                    && row["checkedAt"] == "2026-12-20T10:00:00.000Z"
             }),
             "{merged}"
         );

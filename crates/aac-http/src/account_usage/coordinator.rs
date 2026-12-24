@@ -108,6 +108,17 @@ pub trait FailoverDeps: Send + Sync {
 struct ClaudeDesktop {
     host: String,
     profiles: Vec<String>,
+    asked_at: Option<String>,
+}
+
+impl ClaudeDesktop {
+    fn value(&self) -> Value {
+        let mut value = json!({"host": self.host, "profiles": self.profiles});
+        if let Some(asked_at) = &self.asked_at {
+            value["askedAt"] = json!(asked_at);
+        }
+        value
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -231,6 +242,7 @@ fn claude_desktop_provenance(
     target: &UsageFailoverTarget,
     host: &UsageHost,
     candidate: &UsageCandidate,
+    asked_at: Option<String>,
 ) -> Option<ClaudeDesktop> {
     if target.provider != "claude" {
         return None;
@@ -249,7 +261,11 @@ fn claude_desktop_provenance(
         return None;
     }
     let host = super::producer::source_host(&host.platform, host.ssh_host.as_deref()).0;
-    Some(ClaudeDesktop { host, profiles })
+    Some(ClaudeDesktop {
+        host,
+        profiles,
+        asked_at,
+    })
 }
 
 fn saved_claude_desktop(value: Option<&Value>) -> Option<ClaudeDesktop> {
@@ -275,7 +291,18 @@ fn saved_claude_desktop(value: Option<&Value>) -> Option<ClaudeDesktop> {
     Some(ClaudeDesktop {
         host: host.to_owned(),
         profiles,
+        asked_at: value
+            .get("askedAt")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     })
+}
+
+fn asked_stamp(ms: f64) -> Option<String> {
+    if !ms.is_finite() || ms < 0.0 {
+        return None;
+    }
+    aac_num::ecma::to_iso_string(ms as i64)
 }
 
 fn response_is_rate_limited(response: &Value) -> bool {
@@ -549,8 +576,7 @@ impl FailoverCoordinator {
                 value["sourceHostKey"] = json!(key);
             }
             if let Some(claude) = &s.claude_desktop {
-                value["claudeDesktop"] =
-                    json!({"host": claude.host, "profiles": claude.profiles});
+                value["claudeDesktop"] = claude.value();
             }
             value
         });
@@ -1546,6 +1572,7 @@ impl FailoverCoordinator {
                         target,
                         &primaries[0].0,
                         &primaries[0].1,
+                        asked_stamp(self.now()),
                     ),
                 });
                 state.fresh = Some(template.get("status").and_then(Value::as_str) == Some("ok"));
@@ -1688,6 +1715,7 @@ impl FailoverCoordinator {
         if host.ssh_host.is_none() {
             request["ccsDir"] = json!(target.ccs_dir.to_string_lossy());
         }
+        let asked_at = asked_stamp(self.now());
         let response = self.request(host, &request).await;
         if let Ok(value) = &response
             && response_is_rate_limited(value)
@@ -1886,7 +1914,12 @@ impl FailoverCoordinator {
                 host: host.host.clone(),
                 source_host_key: windows_claude_source_key(target, host),
                 fallback,
-                claude_desktop: claude_desktop_provenance(target, host, candidate),
+                claude_desktop: claude_desktop_provenance(
+                    target,
+                    host,
+                    candidate,
+                    asked_at.clone(),
+                ),
             });
             state.fresh = Some(reading.status == "ok");
             if state.fresh == Some(true) {
@@ -2133,7 +2166,7 @@ impl FailoverCoordinator {
         if target.provider == "claude"
             && let Some(claude) = &saved.claude_desktop
         {
-            result["claudeDesktop"] = json!({"host": claude.host, "profiles": claude.profiles});
+            result["claudeDesktop"] = claude.value();
         } else {
             result.as_object_mut().map(|m| m.remove("claudeDesktop"));
         }
@@ -4204,9 +4237,10 @@ mod tests {
         assert_eq!(first["status"], "ok", "{first}");
         assert!(first.get("host").is_none(), "{first}");
         assert_eq!(first["source"], "Verified quota on Windows", "{first}");
+        let asked = aac_num::ecma::to_iso_string(1_796_220_000_000).expect("asked time");
         assert_eq!(
             first["claudeDesktop"],
-            json!({"host":"alexis","profiles":["default"]}),
+            json!({"host":"alexis","profiles":["default"],"askedAt":asked}),
             "{first}"
         );
 
@@ -4214,7 +4248,7 @@ mod tests {
         let restored = restarted.peek(&target, &template);
         assert_eq!(
             restored["claudeDesktop"],
-            json!({"host":"alexis","profiles":["default"]}),
+            json!({"host":"alexis","profiles":["default"],"askedAt":asked}),
             "{restored}"
         );
 
@@ -4287,7 +4321,7 @@ mod tests {
         assert_eq!(own["status"], "ok", "{own}");
         assert_eq!(
             own["claudeDesktop"],
-            json!({"host":"windows","profiles":["work"]}),
+            json!({"host":"windows","profiles":["work"],"askedAt":aac_num::ecma::to_iso_string(1_796_220_000_000)}),
             "{own}"
         );
         assert!(
@@ -4308,7 +4342,7 @@ mod tests {
         assert_eq!(fallback["windows"][0]["usedPercent"], 52.0, "{fallback}");
         assert_eq!(
             fallback["claudeDesktop"],
-            json!({"host":"windows","profiles":["default"]}),
+            json!({"host":"windows","profiles":["default"],"askedAt":aac_num::ecma::to_iso_string(1_796_220_000_000 + 600_000)}),
             "{fallback}"
         );
         assert!(
@@ -4857,5 +4891,91 @@ mod tests {
             let stripped = contract::strip_claude_extras(&reading).value();
             assert!(stripped.get("resetIneligibleReason").is_none());
         }
+    }
+
+    fn rv2_row(id: &str, read: &Value) -> Value {
+        crate::account_usage::rows::claude(
+            &json!({"id":id,"email":"owner@example.test","windows":{}}),
+            crate::account_usage::Desktop::Windows,
+            Some(read),
+            None,
+        )
+        .expect("row")
+    }
+
+    fn rv2_left_on(host: &str, steps: &[&str], checked_ms: i64, accounts: &[Value]) -> Vec<String> {
+        let at = aac_num::ecma::to_iso_string(checked_ms).expect("iso");
+        let rows: Vec<Value> = steps
+            .iter()
+            .map(|name| {
+                json!({"name":name,"provider":"claude","email":"owner@example.test",
+                    "machine":host,"state":"unavailable","checkedAt":at,
+                    "error":aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP})
+            })
+            .collect();
+        let machines = serde_json::Map::from_iter([(host.to_owned(), Value::Array(rows))]);
+        crate::public_auth::native_owners::drop_accounted_desktop_rows(machines, accounts)[host]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["name"].as_str().expect("name").to_owned())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn rv2_l3_a_reading_from_before_the_step_keeps_it_after_a_restart() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let root = dir.path().canonicalize().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(&root);
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+        fixture.advance_by(5_000.0);
+        let found_at = fixture.now() as i64;
+        fixture.advance_by(5_000.0);
+        let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let read = restarted.peek(&target, &template);
+        let left = rv2_left_on(
+            "alexis",
+            &["Claude Desktop"],
+            found_at,
+            &[rv2_row("default", &read)],
+        );
+        assert_eq!(left, ["Claude Desktop"]);
+        let later = rv2_left_on(
+            "alexis",
+            &["Claude Desktop"],
+            0,
+            &[rv2_row("default", &read)],
+        );
+        assert!(
+            later.is_empty(),
+            "the pair matches when the reading is newer: {later:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rv2_l3_the_computers_clock_set_back_after_a_reading_keeps_the_step() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let root = dir.path().canonicalize().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(&root);
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let read = saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+        let asked_at = fixture.now() as i64;
+        let mut row = rv2_row("default", &read);
+        row["sampledAt"] = json!(
+            aac_num::ecma::to_iso_string(asked_at - 3_600_000).expect("a computer an hour behind")
+        );
+        let left = rv2_left_on("alexis", &["Claude Desktop"], asked_at + 30_000, &[row]);
+        assert_eq!(left, ["Claude Desktop"]);
+        let later = rv2_left_on(
+            "alexis",
+            &["Claude Desktop"],
+            0,
+            &[rv2_row("default", &read)],
+        );
+        assert!(
+            later.is_empty(),
+            "the pair matches when the reading is newer: {later:?}"
+        );
     }
 }

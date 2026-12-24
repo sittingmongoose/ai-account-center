@@ -218,7 +218,7 @@ struct DesktopAccountProof {
     host: String,
     email: String,
     profiles: Vec<String>,
-    sampled_at: i64,
+    asked_at: i64,
 }
 
 fn timestamp_ms(value: Option<&Value>) -> Option<i64> {
@@ -252,12 +252,12 @@ fn desktop_account_proofs(accounts: &[Value]) -> Vec<DesktopAccountProof> {
                 return None;
             }
             let email = row.get("email").and_then(Value::as_str)?;
-            let sampled_at = timestamp_ms(row.get("sampledAt"))?;
+            let asked_at = timestamp_ms(read.get("askedAt"))?;
             Some(DesktopAccountProof {
                 host: host.to_owned(),
                 email: email.to_owned(),
                 profiles,
-                sampled_at,
+                asked_at,
             })
         })
         .collect()
@@ -303,7 +303,7 @@ pub(crate) fn drop_accounted_desktop_rows(
                 proof.host == row_host
                     && proof.email.eq_ignore_ascii_case(email)
                     && proof.profiles.iter().any(|id| id == profile)
-                    && proof.sampled_at > checked_at
+                    && proof.asked_at > checked_at
             })
         });
     }
@@ -330,7 +330,7 @@ fn desktop_reading_row(
     host: &str,
     profiles: &[&str],
     email: &str,
-    sampled_at: Option<&str>,
+    asked_at: Option<&str>,
 ) -> Value {
     let mut row = json!({
         "provider": "claude", "status": status, "email": email,
@@ -341,10 +341,11 @@ fn desktop_reading_row(
         }
     });
     if !profiles.is_empty() {
-        row["claudeDesktop"] = json!({"host": host, "profiles": profiles});
-    }
-    if let Some(sampled_at) = sampled_at {
-        row["sampledAt"] = json!(sampled_at);
+        let mut desktop = json!({"host": host, "profiles": profiles});
+        if let Some(asked_at) = asked_at {
+            desktop["askedAt"] = json!(asked_at);
+        }
+        row["claudeDesktop"] = desktop;
     }
     row
 }
@@ -366,7 +367,7 @@ fn machine_names(value: &Map<String, Value>) -> std::collections::BTreeSet<Strin
 #[test]
 fn a_desktop_account_reading_drops_only_the_profiles_its_computer_really_read() {
     let checked_at = Some("2026-12-20T09:00:00Z");
-    let sampled_at = Some("2026-12-20T09:01:00Z");
+    let asked_at = Some("2026-12-20T09:01:00Z");
     let machines = Map::from_iter([
         (
             "windows".to_owned(),
@@ -420,7 +421,7 @@ fn a_desktop_account_reading_drops_only_the_profiles_its_computer_really_read() 
             "alexis",
             &["work"],
             "work@example.test",
-            sampled_at,
+            asked_at,
         )],
     );
     assert_eq!(
@@ -439,7 +440,7 @@ fn a_desktop_account_reading_drops_only_the_profiles_its_computer_really_read() 
             "alexis",
             &["other"],
             "work@example.test",
-            sampled_at,
+            asked_at,
         )],
     );
     assert!(!machine_names(&dropped).contains("alexis:Claude Desktop other"));
@@ -451,7 +452,7 @@ fn a_desktop_account_reading_drops_only_the_profiles_its_computer_really_read() 
             "alexis",
             &["work"],
             "WORK@example.test",
-            sampled_at,
+            asked_at,
         )],
     );
     assert_eq!(machine_names(&dropped).len(), 4);
@@ -462,18 +463,13 @@ fn a_desktop_account_reading_drops_only_the_profiles_its_computer_really_read() 
             "mac",
             &["work"],
             "work@example.test",
-            sampled_at,
+            asked_at,
         )],
     );
     assert!(!machine_names(&dropped).contains("mac:Claude Desktop work"));
     assert!(machine_names(&dropped).contains("alexis:Claude Desktop work"));
-    let mut wrong_profile = desktop_reading_row(
-        "ok",
-        "alexis",
-        &["default"],
-        "work@example.test",
-        sampled_at,
-    );
+    let mut wrong_profile =
+        desktop_reading_row("ok", "alexis", &["default"], "work@example.test", asked_at);
     wrong_profile["capabilities"]["claudeProfileId"] = json!("work");
     assert_eq!(
         drop_accounted_desktop_rows(machines.clone(), &[wrong_profile]),
@@ -485,28 +481,28 @@ fn a_desktop_account_reading_drops_only_the_profiles_its_computer_really_read() 
             "alexis",
             &[],
             "work@example.test",
-            sampled_at,
+            asked_at,
         )],
         vec![desktop_reading_row(
             "cached",
             "alexis",
             &["work"],
             "work@example.test",
-            sampled_at,
+            asked_at,
         )],
         vec![desktop_reading_row(
             "ok",
             "alexis",
             &["work"],
             "other@example.test",
-            sampled_at,
+            asked_at,
         )],
         vec![desktop_reading_row(
             "unavailable",
             "alexis",
             &["work"],
             "work@example.test",
-            sampled_at,
+            asked_at,
         )],
         vec![desktop_reading_row(
             "ok",
@@ -544,7 +540,7 @@ fn a_desktop_reading_clears_a_step_only_when_taken_after_it_was_found() {
             )
         ]),
     )]);
-    let names = |sampled_at: Option<&str>, profiles: &[&str]| {
+    let names = |asked_at: Option<&str>, profiles: &[&str]| {
         machine_names(&drop_accounted_desktop_rows(
             machines.clone(),
             &[desktop_reading_row(
@@ -552,7 +548,7 @@ fn a_desktop_reading_clears_a_step_only_when_taken_after_it_was_found() {
                 "alexis",
                 profiles,
                 "work@example.test",
-                sampled_at,
+                asked_at,
             )],
         ))
     };
@@ -567,6 +563,45 @@ fn a_desktop_reading_clears_a_step_only_when_taken_after_it_was_found() {
         ])
     );
     assert_eq!(names(None, &["work", "other", "bad"]).len(), 3);
+}
+
+#[cfg(test)]
+#[test]
+fn a_desktop_reading_is_judged_by_the_servers_ask_not_the_computers_clock() {
+    let machines = Map::from_iter([(
+        "alexis".to_owned(),
+        json!([desktop_step_row(
+            "Claude Desktop work",
+            "work@example.test",
+            "alexis",
+            Some("2026-12-20T09:00:30Z")
+        )]),
+    )]);
+    let mut off_clock = desktop_reading_row(
+        "ok",
+        "alexis",
+        &["work"],
+        "work@example.test",
+        Some("2026-12-20T09:00:00Z"),
+    );
+    off_clock["sampledAt"] = json!("2026-12-20T10:00:30Z");
+    assert_eq!(
+        drop_accounted_desktop_rows(machines.clone(), &[off_clock]),
+        machines,
+        "a computer whose clock is off cannot clear a newer step"
+    );
+    let after = desktop_reading_row(
+        "ok",
+        "alexis",
+        &["work"],
+        "work@example.test",
+        Some("2026-12-20T09:00:31Z"),
+    );
+    assert!(
+        !machine_names(&drop_accounted_desktop_rows(machines.clone(), &[after]))
+            .contains("alexis:Claude Desktop work"),
+        "a reading asked after the step clears it"
+    );
 }
 
 #[cfg(test)]
