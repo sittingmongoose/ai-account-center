@@ -170,6 +170,7 @@ enum PreviewRenderer {
     var found: [String] = []
     func walk(_ view: NSView) {
       if let tip = view.toolTip, !tip.isEmpty { found.append(tip) }
+      if let help = view.accessibilityHelp(), !help.isEmpty { found.append(help) }
       for sub in view.subviews { walk(sub) }
     }
     walk(host)

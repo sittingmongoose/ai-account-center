@@ -33,6 +33,12 @@ extension AccountQuotaWindow {
     return nil
   }
 
+  public var moneyPercent: Double? {
+    if let used = clampedUsedPercent { return used }
+    if let remaining = clampedRemainingPercent { return 100 - remaining }
+    return nil
+  }
+
   public var isMeter: Bool { isRate && !isUnlimited }
 
   public var isFable: Bool { key == "seven_day_fable" }
@@ -100,15 +106,16 @@ extension AccountQuotaWindow {
     if isRolledUpPacks(provider), let remaining, let limit {
       return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
     }
-    if kind == "balance" {
-      if let remaining, let limit, limit > 0 {
+    if kind == "balance", let remaining, remaining.isFinite, remaining >= 0 {
+      if let limit, limit > 0 {
         return "\(quantity(remaining)) of \(quantity(limit)) left"
       }
-      if let used, let limit { return "\(quantity(used)) of \(quantity(limit)) used" }
+      return "\(quantity(remaining)) left"
     }
+    if kind == "balance", let used, let limit { return "\(quantity(used)) of \(quantity(limit)) used" }
     if let used, let limit { return "\(quantity(used)) of \(quantity(limit))" }
     if let used { return "\(quantity(used)) used" }
-    if !isUnlimited, let percent = meterUsedPercent {
+    if !isUnlimited, let percent = moneyPercent {
       return limit.map { "\(TrayFormat.number(percent))% used of \(quantity($0))" }
         ?? "\(TrayFormat.number(percent))% used"
     }
@@ -123,6 +130,7 @@ extension AccountQuotaWindow {
     if isApiCredits { return apiCreditsValue }
     if isUnlimited && !isMoney { return "Unlimited" }
     if isOff && isMoney && kind != "balance" { return Self.offWord }
+    if isOff && isMoney { return reportedAmount(provider) ?? Self.offWord }
     return reportedAmount(provider) ?? "Not reported"
   }
 
