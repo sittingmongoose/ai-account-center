@@ -320,12 +320,12 @@ fn rekey_scenario(
     scenario: &mut Value,
     legacy_dir: &Path,
     actual_dir: &Path,
-    old_key: &str,
-    new_key: &str,
+    keys: (&str, &str),
     provider: &str,
     delta_ms: i64,
     diffs: &mut Vec<String>,
 ) {
+    let (old_key, new_key) = keys;
     let old_offset = (u32::from_str_radix(&old_key[..8], 16).unwrap_or(0) % 300_000) as i64;
     let jittered = |value: f64| -> Option<i64> {
         let value = value as i64;
@@ -476,8 +476,7 @@ async fn g4_corpus_matches_the_typescript_coordinator() {
                 &mut copy,
                 &legacy_ccs,
                 &ccs_dir,
-                &old_key,
-                &new_key,
+                (&old_key, &new_key),
                 &tgt.provider,
                 delta_ms,
                 &mut diffs,
