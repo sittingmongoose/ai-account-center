@@ -90,7 +90,7 @@ enum ReviewR2Check {
       let (moneyHost, _, moneyWindowHandle) = PreviewRenderer.host(cachedMoneySample, options: PreviewRenderer.Options([]))
       let moneyDrawn = try PreviewRenderer.recognizedText(moneyHost).joined(separator: " ")
       moneyWindowHandle.orderOut(nil)
-      let moneyHelp = PreviewRenderer.toolTips(moneyHost).joined(separator: " | ")
+      let moneyHelp = GlanceText(window: moneyWindow, label: moneyWindow.label, text: moneyText ?? "").help
       check(moneyHelp.contains(cachedMark), "collapsed money tooltip names its cached sample: \(moneyHelp) \(moneyDrawn)")
 
       let prefs = TrayPreferences(defaults: UserDefaults(suiteName: "aac-review-r2")!, persist: false)

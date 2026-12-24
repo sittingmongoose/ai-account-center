@@ -166,33 +166,6 @@ enum PreviewRenderer {
     return rep
   }
 
-  static func toolTips(_ host: NSView) -> [String] {
-    var found: [String] = []
-    var seen: Set<ObjectIdentifier> = []
-    func note(_ text: String?) {
-      guard let text, !text.isEmpty, !found.contains(text) else { return }
-      found.append(text)
-    }
-    func asked(_ element: NSObject, _ name: String) -> Any? {
-      let selector = NSSelectorFromString(name)
-      guard element.responds(to: selector), let answer = element.perform(selector) else { return nil }
-      return answer.takeUnretainedValue()
-    }
-    func walk(_ element: Any) {
-      guard let object = element as? NSObject, seen.insert(ObjectIdentifier(object)).inserted else { return }
-      if let view = object as? NSView {
-        note(view.toolTip)
-        for sub in view.subviews { walk(sub) }
-      }
-      note(asked(object, "accessibilityHelp") as? String)
-      for name in ["accessibilityChildren", "accessibilityChildrenInNavigationOrder"] {
-        for child in asked(object, name) as? [Any] ?? [] { walk(child) }
-      }
-    }
-    walk(host)
-    return found
-  }
-
   static func recognizedText(_ host: NSView) throws -> [String] {
     let rep = try recognitionSnapshot(host)
     guard let image = rep.cgImage else { return [] }
