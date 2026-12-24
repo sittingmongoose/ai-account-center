@@ -1846,6 +1846,202 @@ mod tests {
     }
 
     #[test]
+    fn a_list_that_could_not_be_written_back_keeps_the_old_login_out_of_the_restore_list() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        let folder = ccs.join("disabled-rollback");
+        std::fs::create_dir_all(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let from = ccs.join("codex-instances/held/auth.json");
+        let old = b"{\"tokens\":\"TESTONLY-old\"}";
+        std::fs::write(folder.join("0001.moved"), old).unwrap();
+        let record = serde_json::json!({
+            "version": 1,
+            "at": "2026-12-14T19:00:00Z",
+            "restore": "aac-agent --logins-restore",
+            "moved": [{
+                "id": "0001",
+                "kind": "codex-saved",
+                "profile": "held",
+                "from": from.to_string_lossy(),
+                "size": old.len(),
+                "digest": "f".repeat(16)
+            }]
+        });
+        let manifest = folder.join("manifest.json");
+        std::fs::write(&manifest, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let mut writes = 0usize;
+        let refused = pin_step3_ops(
+            &ccs,
+            &owners,
+            "held",
+            &"b".repeat(64),
+            "held@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+            |metadata, dir, bytes| {
+                writes += 1;
+                if writes == 1 {
+                    metadata.writer().codex_metadata(dir, bytes)
+                } else {
+                    Err(std::io::Error::other("enospc"))
+                }
+            },
+            |dir, store, name, pin| {
+                login_rollback::pin_codex_with(dir, store, name, pin).unwrap();
+                Err(PinError::Failure(aac_core::Failure::new(
+                    aac_core::Cause::NotWritable,
+                    "folder sync failed",
+                )))
+            },
+            login_rollback::unpin_codex_with,
+        );
+        assert_eq!(
+            refused,
+            Err(Step3PinError::RollbackFailed(PinRollbackState::Unpinned))
+        );
+        assert_eq!(writes, 2, "the list was written back once and refused");
+        assert!(
+            codex_registry::read(&ccs.join("codex-profiles.yaml"))
+                .unwrap()
+                .has("held"),
+            "the list on disk names the new account"
+        );
+        let left = login_rollback::read_manifest(&ccs).unwrap().unwrap();
+        assert!(
+            left.moved.is_empty(),
+            "the old login is out of the restore list"
+        );
+        assert_eq!(left.set_aside.len(), 1);
+
+        let home = account_home(&root);
+        let back = login_rollback::restore(
+            &login_rollback::Places {
+                home,
+                ccs: ccs.clone(),
+            },
+            "2026-12-15T00:00:00Z",
+        )
+        .unwrap();
+        assert!(
+            !from.exists(),
+            "a failed write back never puts the old login under the new account"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("0001.moved")).unwrap(),
+            old,
+            "the old login stays in the quarantine folder"
+        );
+        assert_eq!(
+            back.kept
+                .iter()
+                .find(|(moved, _)| moved.profile == "held")
+                .map(|(_, kept)| *kept),
+            Some(login_rollback::Kept::SetAside)
+        );
+    }
+
+    #[test]
+    fn a_failed_write_back_that_restored_the_list_takes_the_entry_back() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        let folder = ccs.join("disabled-rollback");
+        std::fs::create_dir_all(&folder).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let from = ccs.join("codex-instances/held/auth.json");
+        let old = b"{\"tokens\":\"TESTONLY-old\"}";
+        std::fs::write(folder.join("0001.moved"), old).unwrap();
+        let record = serde_json::json!({
+            "version": 1,
+            "at": "2026-12-14T19:00:00Z",
+            "restore": "aac-agent --logins-restore",
+            "moved": [{
+                "id": "0001",
+                "kind": "codex-saved",
+                "profile": "held",
+                "from": from.to_string_lossy(),
+                "size": old.len(),
+                "digest": "f".repeat(16)
+            }]
+        });
+        std::fs::write(
+            folder.join("manifest.json"),
+            serde_json::to_vec_pretty(&record).unwrap(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                folder.join("manifest.json"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+
+        let refused = pin_step3_ops(
+            &ccs,
+            &owners,
+            "held",
+            &"b".repeat(64),
+            "held@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+            |_, _, _| Err(std::io::Error::other("enospc")),
+            login_rollback::pin_codex_with,
+            login_rollback::unpin_codex_with,
+        );
+        assert_eq!(refused, Err(Step3PinError::WriteFailed));
+        assert!(
+            !codex_registry::read(&ccs.join("codex-profiles.yaml"))
+                .unwrap()
+                .has("held"),
+            "the list never named the new account"
+        );
+        let left = login_rollback::read_manifest(&ccs).unwrap().unwrap();
+        assert_eq!(left.moved.len(), 1, "the entry is back in the restore list");
+        assert!(left.set_aside.is_empty());
+
+        let repeated = pin_step3_ops(
+            &ccs,
+            &owners,
+            "held",
+            &"b".repeat(64),
+            "held@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+            |metadata, dir, bytes| metadata.writer().codex_metadata(dir, bytes),
+            login_rollback::pin_codex_with,
+            login_rollback::unpin_codex_with,
+        );
+        assert_eq!(repeated, Ok(()), "the add can be repeated");
+        assert!(
+            codex_registry::read(&ccs.join("codex-profiles.yaml"))
+                .unwrap()
+                .has("held")
+        );
+        let after = login_rollback::read_manifest(&ccs).unwrap().unwrap();
+        assert!(after.moved.is_empty());
+        assert_eq!(after.set_aside.len(), 1);
+    }
+
+    #[test]
     fn a_second_account_lets_an_unpinned_account_be_removed_and_added_again() {
         let scope = tempfile::tempdir().unwrap();
         let root = scope.path().canonicalize().unwrap();

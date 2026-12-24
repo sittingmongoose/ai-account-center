@@ -703,7 +703,7 @@ pub fn restore(places: &Places, at: &str) -> Result<Restored, Failure> {
     }
     let manifest_store = registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None)?;
     let manifest = read_manifest(&places.ccs)?;
-    let listed = listed_codex(places)?;
+    let listed = listed_codex(&places.ccs)?;
     let mut out = Restored::default();
     let mut aside: Vec<SetAside> = manifest
         .iter()
@@ -803,8 +803,8 @@ pub fn restore(places: &Places, at: &str) -> Result<Restored, Failure> {
 
 /// The Codex profile names on this computer's list. A list that cannot be read stops a restore
 /// before it moves anything, because it could not tell a freed name from a used one.
-fn listed_codex(places: &Places) -> Result<BTreeSet<String>, Failure> {
-    crate::codex_registry::read(&places.ccs.join("codex-profiles.yaml"))
+fn listed_codex(ccs: &Path) -> Result<BTreeSet<String>, Failure> {
+    crate::codex_registry::read(&ccs.join("codex-profiles.yaml"))
         .map(|registry| registry.list().into_iter().map(str::to_owned).collect())
         .ok_or_else(|| damaged("the Codex profile list is not valid"))
 }
@@ -1026,7 +1026,9 @@ pub fn set_aside_codex(
 }
 
 /// Put the saved Codex copies of `name` back into the list [`restore`] puts back, for a step that
-/// could not finish. Returns whether the record changed.
+/// could not finish, but only while this computer's Codex profile list does not name `name`: a name
+/// that is on the list, or a list that cannot be read, keeps the copy out of that list. Returns
+/// whether the record changed.
 pub fn resume_codex(ccs: &Path, store: &crate::OwnedStore, name: &str) -> Result<bool, Failure> {
     mark_set_aside(ccs, store, name, "", false)
 }
@@ -1065,6 +1067,10 @@ fn mark_set_aside(
             return Ok(false);
         }
     } else {
+        match listed_codex(ccs) {
+            Ok(names) if !names.contains(name) => {}
+            _ => return Ok(false),
+        }
         let (taken, kept): (Vec<SetAside>, Vec<SetAside>) = std::mem::take(&mut manifest.set_aside)
             .into_iter()
             .partition(|entry| entry.moved.profile == name);
@@ -2050,6 +2056,33 @@ mod tests {
         );
         assert!(!codex.exists());
         assert!(p.folder().join("0001.moved").exists(), "the file stays put");
+    }
+
+    #[test]
+    fn a_step_that_did_not_finish_takes_the_entry_back_only_while_the_list_does_not_name_it() {
+        let (_dir, root) = temp_root();
+        let p = quarantined_saved_login(&root);
+        let store = registry::claim_as_agent(MANIFEST_ROW, &p.ccs, None).unwrap();
+        assert_eq!(
+            set_aside_codex(&p.ccs, &store, "work", "2026-12-14T19:00:00Z"),
+            Ok(true)
+        );
+
+        listed(&p.ccs, &["work"]);
+        assert_eq!(
+            resume_codex(&p.ccs, &store, "work"),
+            Ok(false),
+            "the list names the account the failed step wrote, so the old login stays out of it"
+        );
+        let record = read_manifest(&p.ccs).unwrap().unwrap();
+        assert!(record.moved.is_empty());
+        assert_eq!(record.set_aside.len(), 1);
+
+        listed(&p.ccs, &[]);
+        assert_eq!(resume_codex(&p.ccs, &store, "work"), Ok(true));
+        let record = read_manifest(&p.ccs).unwrap().unwrap();
+        assert_eq!(record.moved.len(), 1);
+        assert!(record.set_aside.is_empty());
     }
 
     #[test]
