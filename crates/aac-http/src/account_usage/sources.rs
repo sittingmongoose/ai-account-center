@@ -1,4 +1,5 @@
 //! Additional-provider registry admission for the native collector.
+use crate::last_readable::{LastReadable, Listed};
 use aac_files::read::{Ancestors, Mode, Owner, Read};
 use aac_providers::{PROVIDERS, ProviderId};
 use aac_views::decline::Decline;
@@ -285,6 +286,41 @@ pub fn read_registry(root: &Path) -> Result<Sources, Decline> {
         Read::Bytes(bytes, _) => parse_registry(&bytes).map(Sources::V2),
         _ => Err(Decline::Unsupported),
     }
+}
+
+#[derive(Clone)]
+pub(crate) struct AccountList {
+    pub(crate) sources: Vec<Source>,
+    pub(crate) legacy: bool,
+}
+
+static ACCOUNT_LISTS: LastReadable<AccountList> = LastReadable::new();
+
+type Problem = (&'static str, &'static str);
+
+fn current(root: &Path) -> Result<AccountList, Problem> {
+    match read_registry(root) {
+        Ok(Sources::V2(sources)) => Ok(AccountList {
+            sources,
+            legacy: false,
+        }),
+        Ok(Sources::Legacy) => match legacy(Some(root)) {
+            (sources, true) => Ok(AccountList {
+                sources,
+                legacy: true,
+            }),
+            (_, false) => Err(("error", "Account usage source configuration is invalid.")),
+        },
+        Err(_) => Err(("unavailable", "Account list could not be read safely.")),
+    }
+}
+
+pub(crate) fn listed(root: &Path) -> Listed<AccountList, Problem> {
+    ACCOUNT_LISTS.listed(root, |_| current(root))
+}
+
+pub(crate) fn account_removed(root: &Path) {
+    ACCOUNT_LISTS.after_removal(root, |_| current(root));
 }
 
 pub(crate) fn legacy(root: Option<&Path>) -> (Vec<Source>, bool) {

@@ -13,14 +13,7 @@ type Res<T> = Result<T, &'static str>;
 
 fn read_file(path: &Path, cap: u64) -> Result<Option<Vec<u8>>, ()> {
     use aac_files::read::{Read, ReadPolicy, read};
-    let mut outcome = Read::Unproved;
-    for _ in 0..3 {
-        outcome = read(path, &ReadPolicy::capped(cap));
-        if !matches!(outcome, Read::Unproved) {
-            break;
-        }
-    }
-    match outcome {
+    match read(path, &ReadPolicy::capped(cap)) {
         Read::Bytes(bytes, _) => Ok(Some(bytes)),
         Read::Absent => Ok(None),
         _ => Err(()),

@@ -12,6 +12,7 @@
 //! No native program runs here and nothing writes: the live identity and the quota worker are
 //! inputs. A registry that cannot be read safely declines, so TS answers until the cut.
 
+use crate::last_readable::{LastReadable, Listed};
 use aac_files::read::{Ancestors, Leaf, Mode, Owner, Read, ReadPolicy};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -122,11 +123,13 @@ impl LiveIdentity {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct CredentialRecord {
     pub(crate) fingerprint: String,
     pub(crate) identity: LiveIdentity,
 }
 
+#[derive(Clone)]
 pub(crate) struct ProfileRecord {
     pub(crate) id: String,
     pub(crate) email: String,
@@ -135,11 +138,13 @@ pub(crate) struct ProfileRecord {
     pub(crate) label: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct ActiveRecord {
     profile_id: String,
     verified_at: String,
 }
 
+#[derive(Clone, Default)]
 pub(crate) struct RegistryState {
     pub(crate) profiles: Vec<ProfileRecord>,
     active: Option<ActiveRecord>,
@@ -185,6 +190,24 @@ pub(crate) fn read_registry(ccs: &Path) -> RegistryRead<RegistryState> {
         RegistryRead::Available((_, state, _)) => RegistryRead::Available(state),
         RegistryRead::Unreadable => RegistryRead::Unreadable,
     }
+}
+
+static REGISTRIES: LastReadable<RegistryState> = LastReadable::new();
+
+fn current(ccs: &Path) -> Result<RegistryState, ()> {
+    match read_registry(ccs) {
+        RegistryRead::Absent => Ok(RegistryState::default()),
+        RegistryRead::Available(state) => Ok(state),
+        RegistryRead::Unreadable => Err(()),
+    }
+}
+
+pub(crate) fn listed(ccs: &Path) -> Listed<RegistryState, ()> {
+    REGISTRIES.listed(ccs, |_| current(ccs))
+}
+
+pub(crate) fn account_removed(ccs: &Path) {
+    REGISTRIES.after_removal(ccs, |_| current(ccs));
 }
 
 pub(crate) fn read_document(ccs: &Path) -> Option<(Value, RegistryState, i64)> {
@@ -545,11 +568,6 @@ pub fn selected_profile_id(ccs: &Path, live: Option<&LiveIdentity>, now_ms: i64)
         .and_then(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
 }
 
-/// `hasProfiles()`: storage holding at least one saved profile.
-pub fn has_profiles(ccs: &Path) -> bool {
-    read_state(ccs).is_some_and(|state| !state.profiles.is_empty())
-}
-
 /// `runtime-service.ts`'s factory signature.
 pub type RuntimeFactory<V> = Box<dyn Fn(&Path) -> Option<V> + Send + Sync>;
 
@@ -853,7 +871,6 @@ mod tests {
         assert_eq!(inventory(ccs, None, 0), None);
         directory(&ccs.join("antigravity-profiles"));
         assert!(read_state(ccs).is_none());
-        assert!(!has_profiles(ccs));
         write(
             &ccs.join("antigravity-profiles")
                 .join("registry-000000000002.json"),

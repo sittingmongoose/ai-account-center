@@ -45,6 +45,7 @@ mod home_producer;
 mod identity;
 mod json_object;
 pub mod key_lifecycle;
+mod last_readable;
 mod lifecycle_effect_pipe;
 pub mod lifecycle_maintenance;
 pub mod lifecycle_policy;

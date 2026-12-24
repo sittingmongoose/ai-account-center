@@ -21,7 +21,7 @@ process.stdin.on('data', (chunk) => {
 	http.createServer((request, response) => {
 		request.resume();
 		const answer = (status, body, headers = {}) => { response.writeHead(status, headers); response.end(JSON.stringify(body)); };
-		if (request.url === '/internal/home-inputs') return answer(200, { dashboard: 'd', opens: 'o', antigravity: null });
+		if (request.url !== '/internal/home-inputs' || request.headers['x-aac-home-answer'] !== 'details') return answer(404, {}, { 'x-aac-decline': 'not a details request' });
 		const id = request.headers['x-aac-details-id'];
 		if (id === 'declined') return answer(404, {}, { 'x-aac-decline': 'the profiles file is damaged' });
 		first ??= fs.openSync(file, 'r');

@@ -814,7 +814,7 @@ mod tests {
             producer.failover = std::sync::Arc::new(
                 crate::account_usage::coordinator::FailoverCoordinator::new(deps, owners.clone()),
             );
-            let disk = super::super::Disk::load(&root).expect("load disk");
+            let disk = super::super::Disk::load(&root);
             let source = disk
                 .sources
                 .iter()
@@ -1002,7 +1002,7 @@ mod tests {
             producer.failover = std::sync::Arc::new(
                 crate::account_usage::coordinator::FailoverCoordinator::new(deps.clone(), owners),
             );
-            let disk = super::super::Disk::load(&root).expect("load disk");
+            let disk = super::super::Disk::load(&root);
             let sources: Vec<Source> = disk
                 .sources
                 .into_iter()
@@ -1100,7 +1100,7 @@ mod tests {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
             deps.now
                 .fetch_add(120_000, std::sync::atomic::Ordering::Relaxed);
-            let fallback_disk = super::super::Disk::load(&root).expect("load disk");
+            let fallback_disk = super::super::Disk::load(&root);
             let fallback_sources: Vec<Source> = fallback_disk
                 .sources
                 .into_iter()
@@ -1164,7 +1164,7 @@ mod tests {
                     deps.clone(),
                     super::super::tests::collection_owners(),
                 ));
-            let unseen_disk = super::super::Disk::load(&unseen).expect("load disk");
+            let unseen_disk = super::super::Disk::load(&unseen);
             let unseen_rows = first
                 .additional(
                     unseen_disk.sources,
@@ -1209,7 +1209,7 @@ mod tests {
         producer.failover = std::sync::Arc::new(
             crate::account_usage::coordinator::FailoverCoordinator::new(deps.clone(), owners),
         );
-        let disk = super::super::Disk::load(&root).expect("load invalid v1");
+        let disk = super::super::Disk::load(&root);
         assert!(disk.source_problem.is_some());
         let rows = producer
             .additional(
