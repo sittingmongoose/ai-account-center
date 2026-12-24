@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 import argparse
+import datetime
 import json
+import math
 import os
 import pathlib
 import re
@@ -16,6 +18,8 @@ START_SECONDS = min(15, POLL_SECONDS)
 RUNNERS = {"linux": "ubuntu-latest", "windows": "windows-latest", "mac": "macos-latest"}
 LANE_MINUTES = float(os.environ.get("GH_TEST_MINUTES", 55))
 SETUP_MINUTES = 35
+REHEARSAL_MINUTES = 350
+CLOSE_TO_LIMIT = 0.8
 LANE_RUNNER = pathlib.Path(__file__).resolve().parent / "lane-runner.py"
 PUSH_CI_SECTIONS = {"name", "on", "permissions", "concurrency", "jobs"}
 WORKFLOW = """name: {branch}
@@ -124,6 +128,25 @@ def computers_of(job):
     return count
 
 
+def job_pattern(template):
+    return "^" + ".+".join(re.escape(part) for part in re.split(r"\$\{\{.*?\}\}", template)) + "$"
+
+
+def limit_for(name, limits):
+    for pattern, limit in limits:
+        if re.fullmatch(pattern, name):
+            return limit
+    refuse(f"push-ci.yml changed its shape: no timeout-minutes for GitHub's job {name}")
+
+
+def spent_minutes(job):
+    if not job.get("startedAt") or not job.get("completedAt"):
+        return None
+    start = datetime.datetime.fromisoformat(job["startedAt"].replace("Z", "+00:00"))
+    end = datetime.datetime.fromisoformat(job["completedAt"].replace("Z", "+00:00"))
+    return (end - start).total_seconds() / 60
+
+
 def rehearsal(head, branch):
     text = git("show", f"{head}:.github/workflows/push-ci.yml") + "\n"
     sections = set(re.findall(r"^([\w-]+):", text, re.M))
@@ -132,14 +155,28 @@ def rehearsal(head, branch):
     text = text[text.index("\njobs:\n") + 1:]
     text, gates = re.subn(r"^  ci-gate:\n(?:(?:    .*)?\n)*", "", text, flags=re.M)
     names = re.findall(r"^  ([\w-]+):$", text, re.M)
-    computers = sum(computers_of(job) for job in re.split(r"^  (?=[\w-]+:$)", text, flags=re.M)[1:])
+    pieces = re.split(r"^  (?=[\w-]+:$)", text, flags=re.M)[1:]
+    computers = sum(computers_of(job) for job in pieces)
+    limits = []
+    for job in pieces:
+        key = re.match(r"^([\w-]+):$", job, re.M).group(1)
+        found = re.findall(r"^    timeout-minutes: (\d+)$", job, re.M)
+        if len(found) != 1:
+            refuse(f"push-ci.yml changed its shape: job {key} has {len(found)} timeout-minutes lines")
+        named = re.search(r"^    name: (.*)$", job, re.M)
+        template = named.group(1).strip() if named else key
+        pattern = job_pattern(template)
+        limits.append((pattern, int(found[0])))
+        if re.search(r"^    strategy:", job, re.M):
+            limits.append((pattern[:-1] + r" \(.+\)$", int(found[0])))
+    text, limited = re.subn(r"^    timeout-minutes: .*$", f"    timeout-minutes: {REHEARSAL_MINUTES}", text, flags=re.M)
     text, marked = re.subn(r"^    runs-on: .*$", r"\g<0>\n    continue-on-error: true", text, flags=re.M)
     text, pinned = re.subn(r"^( +)persist-credentials: false$", rf"\g<0>\n\1ref: {head}", text, flags=re.M)
-    if gates != 1 or not names or marked != len(names) or pinned < len(names):
+    if gates != 1 or not names or marked != len(names) or pinned < len(names) or limited != len(names):
         refuse(f"push-ci.yml changed its shape: {gates} gates, {len(names)} other jobs, "
-                 f"{marked} runners, {pinned} checkouts")
+                 f"{marked} runners, {pinned} checkouts, {limited} limits")
     return (f"name: {branch}\n\non:\n  push:\n    branches: ['{branch}']\n\n"
-            f"permissions:\n  contents: read\n\n{text}"), computers
+            f"permissions:\n  contents: read\n\n{text}"), computers, limits
 
 
 def push_lane(branch, head, files):
@@ -200,7 +237,8 @@ def main():
     parser.add_argument("name", help="your lane name, such as fu-pins")
     parser.add_argument("script", nargs="?", help="bash script; runs in the checkout root")
     parser.add_argument("--push-ci", action="store_true",
-                        help="instead of a script: every job of HEAD's push-ci.yml, unchanged, as a rehearsal. "
+                        help="instead of a script: every job of HEAD's push-ci.yml, as a rehearsal: the jobs run "
+                             f"with a larger limit ({REHEARSAL_MINUTES} minutes) and gh-test judges the limit itself. "
                              "Every job must be PASSED on exactly the head that is to become main")
     parser.add_argument("--on", default="linux", help="comma list of linux, windows, mac")
     parser.add_argument("--logs", required=True, help="folder for the logs")
@@ -222,7 +260,7 @@ def main():
     ticket = secrets.token_hex(4)
     branch = f"lane/{args.name}-{ticket}"
     if args.push_ci:
-        workflow, expected = rehearsal(head, branch)
+        workflow, expected, limits = rehearsal(head, branch)
         files = {workflow_path(branch): workflow}
     else:
         workflow, expected = WORKFLOW.format(branch=branch, runners=", ".join(runners), head=head, ticket=ticket,
@@ -242,13 +280,30 @@ def main():
         label = re.sub(r"[^\w.-]+", "-", job["name"])
         target = logs / f"{args.name}-{run}-{label}.log"
         target.write_text(out if code == 0 else err)
+        close = None
         if args.push_ci:
-            result = {"success": "0", "failure": "1"}.get(job["conclusion"])
+            if job["conclusion"] == "success":
+                limit = limit_for(job["name"], limits)
+                spent = spent_minutes(job)
+                if spent is None:
+                    verdict = "NOT CARRIED OUT"
+                elif spent > limit:
+                    verdict = f"FAILED (took {math.ceil(spent)} of {limit} minutes)"
+                else:
+                    verdict = "PASSED"
+                    if spent > limit * CLOSE_TO_LIMIT:
+                        close = f"CLOSE TO ITS LIMIT {job['name']}: {math.ceil(spent)} of {limit} minutes"
+            elif job["conclusion"] == "failure":
+                verdict = "FAILED (exit 1)"
+            else:
+                verdict = "NOT CARRIED OUT"
         else:
             result = lane_result(out, ticket) if code == 0 else None
-        verdict = "NOT CARRIED OUT" if result is None else "PASSED" if result == "0" else f"FAILED (exit {result})"
+            verdict = "NOT CARRIED OUT" if result is None else "PASSED" if result == "0" else f"FAILED (exit {result})"
         verdicts.append(verdict)
         print(f"RESULT {job['name']}: {verdict}, log {target}")
+        if close:
+            print(close)
         for line in re.findall(r"test result: .*", out):
             print("  " + line)
         if args.keep:
