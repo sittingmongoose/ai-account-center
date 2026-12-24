@@ -1004,6 +1004,7 @@ fn an_unreadable_folder_leaves_the_book_alone_once_it_is_written() {
 
 #[test]
 fn a_folder_with_an_entry_that_does_not_answer_leaves_the_book_alone() {
+    let _process = aac_usage::exclusive();
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();

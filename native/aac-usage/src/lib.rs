@@ -19,6 +19,12 @@ pub mod util;
 
 use std::path::PathBuf;
 
+#[cfg(feature = "test-seams")]
+pub fn exclusive() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(feature = "fixture-clock")]
 pub fn fixture_clock() -> impl Drop {
     clock::VirtualClock::install()

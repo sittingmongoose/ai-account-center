@@ -161,6 +161,7 @@ fn deep_project_folder_under_sessions_at_depth_13() {
 }
 
 fn sealed_off(checkout: bool) -> (String, String, usize) {
+    let _process = aac_usage::exclusive();
     aac_usage::with_fixture_clock(|| {
         fsx::reset_avoided();
         let home = tempfile::tempdir().unwrap();
@@ -322,6 +323,7 @@ fn quiet_an_empty_rollout_alone_in_its_day_folder_leaves_the_book_alone() {
 }
 
 fn flapping(share_flaps: bool) -> (Vec<u64>, bool) {
+    let _process = aac_usage::exclusive();
     aac_usage::with_fixture_clock(|| {
         fsx::reset_avoided();
         let home = tempfile::tempdir().unwrap();

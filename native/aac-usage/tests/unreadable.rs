@@ -102,6 +102,7 @@ fn empty_rollout_is_fully_read_and_is_revisited_if_it_grows() {
 #[test]
 fn folder_under_an_unanswered_mount_is_a_read_failure_without_a_folder_claim() {
     use aac_usage::{collector::Collector, fsx};
+    let _process = aac_usage::exclusive();
     let home = tempfile::tempdir().unwrap();
     let mount = home.path().join("unanswered-mount");
     let child = mount.join("child");

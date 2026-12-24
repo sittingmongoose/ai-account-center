@@ -77,6 +77,25 @@ fn normal(answer: &Value) -> Value {
     })
 }
 
+fn first_difference(left: &Value, right: &Value) -> String {
+    let mut out = String::new();
+    for kind in ["codex", "claude", "omp"] {
+        for field in KIND_FIELDS {
+            let book = &left["kinds"][kind][field];
+            let plain = &right["kinds"][kind][field];
+            if book != plain {
+                out.push_str(&format!("{kind}.{field}: book={book} plain={plain}; "));
+            }
+        }
+    }
+    for field in ["rows", "srows", "truncated", "discoveryTruncated"] {
+        if left[field] != right[field] {
+            out.push_str(&format!("{field}: book={} plain={}; ", left[field], right[field]));
+        }
+    }
+    out
+}
+
 fn book(ccs: &Path) -> PathBuf {
     ccs.join("analytics-scan-index-v1/book-v2.bin")
 }
@@ -107,10 +126,10 @@ fn a_settled_tree_answers_as_it_does_without_a_book_and_a_quiet_pass_writes_noth
                 let with_book = scan(home.path(), Some(ccs.path()));
                 if pass >= QUIET_FROM {
                     let without = scan(home.path(), None);
-                    assert_eq!(
-                        normal(&with_book),
-                        normal(&without),
-                        "seed {seed} pass {pass}: the book changed the answer of a settled tree"
+                    let difference = first_difference(&normal(&with_book), &normal(&without));
+                    assert!(
+                        difference.is_empty(),
+                        "seed {seed} pass {pass}: the book changed the answer of a settled tree: {difference}"
                     );
                 }
             }

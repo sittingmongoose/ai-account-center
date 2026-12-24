@@ -292,6 +292,7 @@ fn a_home_that_is_a_link_is_searched_with_the_book() {
 }
 
 fn failed_entry(skip: bool) {
+    let _process = aac_usage::exclusive();
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
