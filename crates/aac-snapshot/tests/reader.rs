@@ -1855,8 +1855,9 @@ impl InstalledProgram {
         };
         std::fs::create_dir_all(self.program().parent().expect("program folder"))
             .expect("valid offline reader fixture");
-        std::fs::copy(self.box_dir.join("store").join(source), self.program())
-            .expect("installed writer");
+        let staged = self.box_dir.join("aac-usage/aac-usage.next");
+        std::fs::copy(self.box_dir.join("store").join(source), &staged).expect("installed writer");
+        std::fs::rename(&staged, self.program()).expect("installed writer");
     }
 
     fn output(&self, args: &[String], portable: bool) -> RunOutput {
