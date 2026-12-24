@@ -2256,14 +2256,17 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
             skips_target,
         );
         let env = [("AAC_USAGE_DIR", other.as_path())];
-        let output = if portable {
-            case.python(&args, &env)
+        if portable {
+            let output = case.python(&args, &env);
+            assert_eq!(output.code, 0, "{output}");
+            assert!(case.target_text().contains(RULES_BEGIN), "{output}");
+            assert!(!lists_the_file(&output, ".claude/CLAUDE.md"), "{output}");
         } else {
-            case.run(&args, &env)
-        };
-        assert_eq!(output.code, 0, "{output}");
-        assert!(lists_the_file(&output, ".claude/CLAUDE.md"), "{output}");
-        assert_eq!(case.target_text(), "# Mine\n");
+            let output = case.run(&args, &env);
+            assert_eq!(output.code, 0, "{output}");
+            assert!(lists_the_file(&output, ".claude/CLAUDE.md"), "{output}");
+            assert_eq!(case.target_text(), "# Mine\n");
+        }
     }
 
     for portable in [false, true] {
