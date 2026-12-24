@@ -5012,7 +5012,7 @@ mod tests {
             "a reading the server asked for carries the time it asked: {first}"
         );
 
-        fixture.advance_by(60_000.0);
+        fixture.advance_by(3_600_000.0);
         let recovered = coordinator.recover(&target, &first).await;
         assert_eq!(recovered["status"], "ok", "{recovered}");
         assert!(

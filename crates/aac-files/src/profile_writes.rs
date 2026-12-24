@@ -1833,7 +1833,7 @@ mod tests {
             }
         }
         let named = instances.join("held");
-        let staging = instances.join(".staging-job");
+        let staging = instances.join(".staging-job_0123456789abcdef");
         for dir in [&named, &staging] {
             fs::create_dir_all(dir)?;
             #[cfg(unix)]
@@ -1851,7 +1851,7 @@ mod tests {
         let (_dir, root) = temp_root()?;
         let (home, ccs, instances) = fill_fixture(&root)?;
         let named = instances.join("held");
-        let staging = instances.join(".staging-job");
+        let staging = instances.join(".staging-job_0123456789abcdef");
         fs::write(named.join("config.toml"), b"[own]\n")?;
         fs::create_dir_all(named.join("log"))?;
         fs::write(named.join("log/codex-login.log"), b"login log\n")?;
@@ -1859,9 +1859,10 @@ mod tests {
         let before = tree(&named)?;
 
         let lease = CodexLease::activation(&home)?;
-        let filled = lease
-            .writer()
-            .codex_fill(&ccs, &home, ".staging-job", "held")?;
+        let filled =
+            lease
+                .writer()
+                .codex_fill(&ccs, &home, ".staging-job_0123456789abcdef", "held")?;
         assert_eq!(
             filled,
             Filled { config: false },
@@ -1870,9 +1871,13 @@ mod tests {
         assert_eq!(fs::read(named.join("config.toml"))?, b"[own]\n".to_vec());
         assert!(named.join("auth.json").exists());
 
-        lease
-            .writer()
-            .codex_unfill(&ccs, &home, "held", ".staging-job", filled)?;
+        lease.writer().codex_unfill(
+            &ccs,
+            &home,
+            "held",
+            ".staging-job_0123456789abcdef",
+            filled,
+        )?;
         assert_eq!(
             tree(&named)?,
             before,
@@ -1892,7 +1897,7 @@ mod tests {
         let (_dir, root) = temp_root()?;
         let (home, ccs, instances) = fill_fixture(&root)?;
         let named = instances.join("held");
-        let staging = instances.join(".staging-job");
+        let staging = instances.join(".staging-job_0123456789abcdef");
         fs::create_dir_all(named.join("log"))?;
         fs::write(named.join("log/codex-login.log"), b"login log\n")?;
         fs::write(staging.join("auth.json"), b"{\"tokens\":\"TESTONLY-new\"}")?;
@@ -1901,15 +1906,20 @@ mod tests {
         let staged = tree(&staging)?;
 
         let lease = CodexLease::activation(&home)?;
-        let filled = lease
-            .writer()
-            .codex_fill(&ccs, &home, ".staging-job", "held")?;
+        let filled =
+            lease
+                .writer()
+                .codex_fill(&ccs, &home, ".staging-job_0123456789abcdef", "held")?;
         assert_eq!(filled, Filled { config: true });
         assert_eq!(fs::read(named.join("config.toml"))?, b"[link]\n".to_vec());
 
-        lease
-            .writer()
-            .codex_unfill(&ccs, &home, "held", ".staging-job", filled)?;
+        lease.writer().codex_unfill(
+            &ccs,
+            &home,
+            "held",
+            ".staging-job_0123456789abcdef",
+            filled,
+        )?;
         assert_eq!(tree(&named)?, before);
         assert_eq!(tree(&staging)?, staged);
         Ok(())
