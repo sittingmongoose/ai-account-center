@@ -1459,7 +1459,11 @@ public partial class MainWindow : Window
     private static string AmountValue(QuotaWindow window)
     {
         if (window.Unlimited && !Formatting.IsMoney(window)) return "Unlimited";
-        if (window.Enabled == false && Formatting.IsMoney(window) && window.Kind != "balance") return "Disabled";
+        if (window.Enabled == false && Formatting.IsMoney(window))
+        {
+            if (window.Kind != "balance") return "Disabled";
+            return ReportedAmount(window) ?? "Disabled";
+        }
         return ReportedAmount(window) ?? "Unavailable";
     }
 
