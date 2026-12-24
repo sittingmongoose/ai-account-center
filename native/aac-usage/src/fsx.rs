@@ -373,7 +373,8 @@ pub fn walk_files(
                     continue;
                 }
                 if depth < 64 {
-                    pending.push((path, depth + 1, crate::seal::Stamp::of(&path)));
+                    let stamp = crate::seal::Stamp::of(&path);
+                    pending.push((path, depth + 1, stamp));
                     sealable = false;
                 } else if leaves_unread(&path) {
                     collector.usage_partial.insert(kind.to_string());
