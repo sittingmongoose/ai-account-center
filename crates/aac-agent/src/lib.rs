@@ -594,12 +594,13 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
     ) {
         let args = request.args.clone();
         let verb = request.verb.clone();
+        let deadline = request.deadline_ms;
         return blocking(move || match verb.as_str() {
             "key-store" => key_store::run(&args),
             "launch" => launch::run(&args),
             "t3-pins" => pins::run(&args),
             "failover-inventory" => failover::run(&args),
-            "codex-renew" => codex_renew::run(&args, request.deadline_ms),
+            "codex-renew" => codex_renew::run(&args, deadline),
             "signin-expiry" => signin::run(&args),
             "muse-login-identity" => muse_login::run(&args),
             "login-inventory" | "login-put" | "login-remove" | "login-copy" | "login-apply"
