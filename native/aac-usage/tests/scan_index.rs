@@ -132,6 +132,76 @@ fn unix_a_restored_folder_time_still_shows_a_new_log() {
 }
 
 #[test]
+fn a_folder_changed_a_moment_ago_is_listed_again_and_a_settled_one_is_not() {
+    for (offset_ms, listed_again) in [(10i128, true), (60i128, false)] {
+        let home = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join("aaa/codex")).unwrap();
+        fs::write(home.path().join("aaa/codex/rollout-a.jsonl"), "{}\n").unwrap();
+        let changed = fsx::raw_folder_change_ns(home.path()).unwrap();
+        let listed = aac_usage::with_fixture_clock(|| {
+            aac_usage::set_fixture_unix_ns(changed + offset_ms * 1_000_000);
+            let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+            assert_eq!(
+                first.found["codex"],
+                vec![home.path().join("aaa/codex")],
+                "{offset_ms} ms"
+            );
+            fsx::reset_listings();
+            aac_usage::set_fixture_unix_ns(changed + (offset_ms + 10) * 1_000_000);
+            let second = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+            assert_eq!(second.found, first.found, "{offset_ms} ms");
+            fsx::listings()
+        });
+        if listed_again {
+            assert!(
+                listed > 0,
+                "a change younger than the settle margin was trusted at {offset_ms} ms"
+            );
+        } else {
+            assert_eq!(listed, 0, "a settled folder was listed again at {offset_ms} ms");
+        }
+    }
+}
+
+#[test]
+fn an_unchanged_experiment_tree_is_listed_once() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    for experiment in 0..4 {
+        for candidate in 0..5 {
+            fs::create_dir_all(home.path().join(format!(
+                "PM-Experiments/2026-12-0{experiment}-experiment-run-{experiment}{candidate}/worktree-candidate-00/component-module-00"
+            )))
+            .unwrap();
+        }
+    }
+    fs::write(
+        home.path()
+            .join("PM-Experiments/2026-12-00-experiment-run-000/sessions/2026-12-01T10-00-00_00000.jsonl"),
+        "",
+    )
+    .unwrap();
+    let changed = fsx::raw_folder_change_ns(home.path()).unwrap();
+    let (listed_first, listed_second) = aac_usage::with_fixture_clock(|| {
+        aac_usage::set_fixture_unix_ns(changed + 60_000_000);
+        fsx::reset_listings();
+        let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+        let listed_first = fsx::listings();
+        aac_usage::set_fixture_unix_ns(changed + 70_000_000);
+        fsx::reset_listings();
+        let second = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+        assert_eq!(second.found, first.found);
+        (listed_first, fsx::listings())
+    });
+    assert!(listed_first > 40, "the first pass lists the tree ({listed_first})");
+    assert_eq!(
+        listed_second, 0,
+        "an unchanged tree is listed once ({listed_first} against {listed_second})"
+    );
+}
+
+#[test]
 fn a_folder_without_a_change_time_is_listed_on_every_pass() {
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();

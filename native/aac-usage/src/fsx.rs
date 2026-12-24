@@ -327,7 +327,7 @@ pub fn walk_files(
         let stamp = match stamp {
             Some(stamp) => Some(stamp),
             None => match metadata(&directory) {
-                Ok(meta) => Some(crate::seal::Stamp::of(&directory, &meta)),
+                Ok(meta) => crate::seal::Stamp::of(&directory, &meta),
                 Err(_) => None,
             },
         };
@@ -376,8 +376,7 @@ pub fn walk_files(
                     continue;
                 }
                 if depth < 64 {
-                    let stamp = crate::seal::Stamp::of(&path, &meta);
-                    pending.push((path, depth + 1, Some(stamp)));
+                    pending.push((path, depth + 1, crate::seal::Stamp::of(&path, &meta)));
                     sealable = false;
                 } else if leaves_unread(&path) {
                     collector.usage_partial.insert(kind.to_string());
@@ -583,19 +582,51 @@ fn opened_change_time_ns_from_metadata(metadata: &fs::Metadata) -> Option<i128> 
     Some(i128::from(metadata.ctime()) * 1_000_000_000 + i128::from(metadata.ctime_nsec()))
 }
 
+pub(crate) const SETTLE_NS: i128 = 50_000_000;
+
+pub(crate) fn settled(change_ns: i128) -> Option<i128> {
+    settled_at(crate::clock::now_unix_ns()?, change_ns)
+}
+
+pub(crate) fn settled_at(now_ns: i128, change_ns: i128) -> Option<i128> {
+    (now_ns.saturating_sub(change_ns) >= SETTLE_NS).then_some(change_ns)
+}
+
+fn folder_changed(changed: Option<i128>) -> Option<i128> {
+    settled(changed.filter(|value| *value != 0)?)
+}
+
 pub fn folder_change_stamp(_path: &Path, _metadata: &fs::Metadata) -> Option<(u64, u64, i128)> {
     #[cfg(unix)]
     {
         let identity = metadata_identity(_path, _metadata)?;
-        let changed = opened_change_time_ns_from_metadata(_metadata)?;
-        (changed != 0).then_some((identity.0, identity.1, changed))
+        let changed = folder_changed(opened_change_time_ns_from_metadata(_metadata))?;
+        Some((identity.0, identity.1, changed))
     }
     #[cfg(windows)]
     {
         let file = open_folder(_path).ok()?;
         let identity = opened_identity(&file, _metadata)?;
-        let changed = opened_change_time_ns(&file, _metadata)?;
-        (changed != 0).then_some((identity.0, identity.1, changed))
+        let changed = folder_changed(opened_change_time_ns(&file, _metadata))?;
+        Some((identity.0, identity.1, changed))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
+}
+
+#[cfg(feature = "test-seams")]
+pub fn raw_folder_change_ns(path: &Path) -> Option<i128> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    #[cfg(unix)]
+    {
+        opened_change_time_ns_from_metadata(&meta).filter(|value| *value != 0)
+    }
+    #[cfg(windows)]
+    {
+        let file = open_folder(path).ok()?;
+        opened_change_time_ns(&file, &meta).filter(|value| *value != 0)
     }
     #[cfg(not(any(unix, windows)))]
     {

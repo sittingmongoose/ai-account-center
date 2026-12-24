@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 const MAX_FOLDERS: usize = 20_000;
 const MAX_NAMES: usize = 120_000;
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const FILE_NAME: &str = "analytics-sealed-folders-v1";
 
 pub fn store_path(index: &Path) -> PathBuf {
@@ -19,19 +19,13 @@ pub fn store_path(index: &Path) -> PathBuf {
 pub struct Stamp {
     dev: u64,
     ino: u64,
-    mtime_ns: i64,
-    size: u64,
+    change_ns: i128,
 }
 
 impl Stamp {
-    pub fn of(path: &Path, meta: &fs::Metadata) -> Stamp {
-        let (dev, ino) = crate::fsx::metadata_identity(path, meta).unwrap_or((0, 0));
-        Stamp {
-            dev,
-            ino,
-            mtime_ns: util::mtime_ns(meta) as i64,
-            size: meta.len(),
-        }
+    pub fn of(path: &Path, meta: &fs::Metadata) -> Option<Stamp> {
+        let (dev, ino, change_ns) = crate::fsx::folder_change_stamp(path, meta)?;
+        Some(Stamp { dev, ino, change_ns })
     }
 }
 
@@ -46,9 +40,8 @@ pub struct Entry {
     slot: u64,
     dev: u64,
     ino: u64,
-    #[serde(rename = "mtimeNs")]
-    mtime_ns: i64,
-    size: u64,
+    #[serde(rename = "changeNs")]
+    change_ns: i128,
     seq: u64,
     files: String,
 }
@@ -61,8 +54,7 @@ impl Entry {
         Stamp {
             dev: self.dev,
             ino: self.ino,
-            mtime_ns: self.mtime_ns,
-            size: self.size,
+            change_ns: self.change_ns,
         }
     }
     pub fn files(&self) -> impl Iterator<Item = &str> {
@@ -156,8 +148,7 @@ impl Seals {
                 slot,
                 dev: stamp.dev,
                 ino: stamp.ino,
-                mtime_ns: stamp.mtime_ns,
-                size: stamp.size,
+                change_ns: stamp.change_ns,
                 seq: self.seq,
                 files: text,
             },
@@ -278,12 +269,11 @@ fn private_write(path: &Path, doc: &DocRef<'_>) -> std::io::Result<()> {
 mod tests {
     use super::*;
 
-    fn stamp(size: u64) -> Stamp {
+    fn stamp(change_ns: i128) -> Stamp {
         Stamp {
             dev: 1,
             ino: 2,
-            mtime_ns: 3,
-            size,
+            change_ns,
         }
     }
 

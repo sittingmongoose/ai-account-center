@@ -87,6 +87,22 @@ fn transcript_path(home: &Path, project: u64, session: u64) -> std::path::PathBu
     ))
 }
 
+fn put_back_modified_time(folder: &Path, when: std::time::SystemTime) {
+    #[cfg(unix)]
+    fs::File::open(folder).unwrap().set_modified(when).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES};
+        let directory = OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(folder)
+            .unwrap();
+        directory.set_modified(when).unwrap();
+    }
+}
+
 fn fixture(home: &Path) {
     for project in 0..4 {
         for session in 0..2 {
@@ -268,6 +284,64 @@ fn a_new_file_in_a_sealed_folder_is_found() {
     plain = scan(home.path(), None, Some(&plain), slot);
     assert_eq!(without_recorded(&sealed), plain);
     assert_eq!(total_input(&sealed), 100);
+}
+
+#[test]
+fn a_new_file_in_a_sealed_folder_whose_modified_time_is_put_back_is_found() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    fixture(home.path());
+
+    let slot = NOW / SLOT_MS;
+    let mut sealed = scan(home.path(), Some(ccs.path()), None, slot);
+    let mut plain = scan(home.path(), None, None, slot);
+    for _ in 0..2 {
+        sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
+        plain = scan(home.path(), None, Some(&plain), slot);
+        assert_eq!(without_recorded(&sealed), plain);
+        assert_eq!(total_input(&sealed), 0);
+    }
+    assert_eq!(sealed_folders(ccs.path()), 4);
+
+    let folder = home.path().join(".claude/projects/-home-fixture-work-2");
+    let before = fs::metadata(&folder).unwrap().modified().unwrap();
+    transcript(&transcript_path(home.path(), 2, 2), "newcomer", 1);
+    put_back_modified_time(&folder, before);
+    assert_eq!(fs::metadata(&folder).unwrap().modified().unwrap(), before);
+
+    sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
+    plain = scan(home.path(), None, Some(&plain), slot);
+    assert_eq!(
+        without_recorded(&sealed),
+        plain,
+        "a new log in a sealed folder whose modified time was put back"
+    );
+    assert_eq!(total_input(&sealed), 100, "the new log is read");
+}
+
+#[test]
+fn a_saved_file_of_another_version_is_left_unread_and_the_folders_are_listed_afresh() {
+    let slot = NOW / SLOT_MS;
+    for saved in [
+        json!({"version":1,"folders":{"k":{"slot":1,"dev":1,"ino":2,"mtimeNs":3,"size":4,"seq":1,"files":"a\n"}}}),
+        json!({"version":3,"folders":{"k":{"slot":1,"dev":1,"ino":2,"changeNs":3,"seq":1,"files":"a\n"}}}),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        fixture(home.path());
+        fs::write(
+            ccs.path().join("analytics-sealed-folders-v1"),
+            serde_json::to_vec(&saved).unwrap(),
+        )
+        .unwrap();
+        let answer = scan(home.path(), Some(ccs.path()), None, slot);
+        assert_eq!(
+            total_input(&answer),
+            8 * (100 + 101),
+            "saved version {} sealed a folder",
+            saved["version"]
+        );
+    }
 }
 
 #[test]

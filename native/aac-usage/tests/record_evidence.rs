@@ -662,6 +662,14 @@ fn agy_step(id: &str, at: i64, input: u64) -> Vec<u8> {
     [bytes(24, &model), bytes(9, &usage), bytes(8, &stamp)].concat()
 }
 
+fn antigravity_entry(cache: &Path, db: &Path) -> PathBuf {
+    let canonical = cache.join(format!("{}.agy", util::filekey("antigravity", &util::realpath(db))));
+    if canonical.is_file() {
+        return canonical;
+    }
+    cache.join(format!("{}.agy", util::filekey("antigravity", db)))
+}
+
 fn agy_db(lab: &Lab, name: &str) -> PathBuf {
     let path = lab
         .home
@@ -848,7 +856,7 @@ fn a_deleted_antigravity_conversation_needs_only_the_record_index_to_keep_its_us
         } = agy_case();
         let cache = lab.ccs.path().join("antigravity-dbs-v1");
         match lost {
-            "entry" => fs::remove_file(cache.join(format!("{}.agy", util::filekey("antigravity", &one)))).unwrap(),
+            "entry" => fs::remove_file(antigravity_entry(&cache, &one)).unwrap(),
             _ => fs::remove_dir_all(&cache).unwrap(),
         }
         fs::remove_file(&one).unwrap();

@@ -286,12 +286,8 @@ pub(crate) fn is_plain(kind: &str, path: &Path) -> bool {
     kind == "codex" && !path_text(path).ends_with(".zst")
 }
 
-const BIND_SETTLE_NS: i128 = 50_000_000;
-
 pub(crate) fn settled_change(changed: i128) -> Option<i128> {
-    crate::clock::now_unix_ns()
-        .filter(|now| now.saturating_sub(changed) >= BIND_SETTLE_NS)
-        .map(|_| changed)
+    fsx::settled(changed)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -456,7 +452,7 @@ pub(super) fn read_range_hash(file: &mut File, start: u64, len: u64, collector: 
 pub(crate) fn settled_change_stamp(path: &Path) -> Option<i128> {
     let meta = fsx::metadata(path).ok()?;
     let (_, stamp) = fsx::identity_and_change_stamp(path, &meta)?;
-    (crate::clock::now_unix_ns()?.saturating_sub(stamp) >= BIND_SETTLE_NS).then_some(stamp)
+    fsx::settled(stamp)
 }
 
 #[cfg(test)]
@@ -493,8 +489,7 @@ pub(super) fn settled_bind(
     midstate: &str,
 ) -> Option<String> {
     let now_ns = crate::clock::now_unix_ns()?;
-    (now_ns.saturating_sub(stamp.ctime_ns) >= BIND_SETTLE_NS)
-        .then(|| compute_bind(stamp, head, tail, end, digest, midstate))
+    fsx::settled_at(now_ns, stamp.ctime_ns).map(|_| compute_bind(stamp, head, tail, end, digest, midstate))
 }
 
 pub(super) fn line_boundary_ok(file: &mut File, offset: u64) -> bool {
