@@ -3689,6 +3689,7 @@ mod flicker_tests {
         std::fs::create_dir_all(&reports).expect("reports folder");
         let answers = AnswersOwned::new(ccs.clone(), reports);
         let produce = Produce::new(Feeds::new(), answers, ccs);
+        stop_background_reads(&produce);
         let live = Arc::new(Live::default());
         let now = 1_795_000_000_000_u64;
         let since = clamp_i64(now) - 60_000;
