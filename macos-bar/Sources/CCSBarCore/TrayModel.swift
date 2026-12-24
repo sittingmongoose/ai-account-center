@@ -112,21 +112,28 @@ extension AccountQuotaWindow {
     let used = known(self.used), left = known(remaining), limit = known(self.limit)
     if packs {
       let whole = left.flatMap { rest in limit.map { "\(TrayFormat.number(rest)) of \(quantity($0)) left" } }
-      guard let value = whole ?? left.map({ "\(quantity($0)) left" }) else { return nil }
+      let restValue = left.map { "\(quantity($0)) left" }
+      guard let value = whole ?? restValue else { return nil }
       let spent = used.flatMap { $0 > 0 ? $0 : nil }
       let beside = isRolledUpPacks(provider) ? (spent.map { ["\(TrayFormat.number($0)) used"] } ?? []) : []
       return MoneyWords(value: value, beside: beside)
     }
-    guard let value = left.map({ "\(quantity($0)) left" })
-      ?? used.flatMap { spent in limit.map { "\(quantity(spent)) of \(quantity($0))" } }
-      ?? used.map { "\(quantity($0)) used" }
-      ?? limit.map { "Limit \(quantity($0))" }
-    else { return nil }
+    var counted: String?
+    if let left {
+      counted = "\(quantity(left)) left"
+    } else if let used, let limit {
+      counted = "\(quantity(used)) of \(quantity(limit))"
+    } else if let used {
+      counted = "\(quantity(used)) used"
+    } else if let limit {
+      counted = "Limit \(quantity(limit))"
+    }
+    guard let counted else { return nil }
     var beside: [String] = []
     if key != "session_reset_allowance", left != nil, let used, let limit {
       beside.append("\(quantity(used)) of \(quantity(limit)) used")
     }
-    return MoneyWords(value: value, beside: beside)
+    return MoneyWords(value: counted, beside: beside)
   }
 
   private func moneyWords() -> MoneyWords? {
