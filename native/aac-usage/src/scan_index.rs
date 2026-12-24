@@ -204,6 +204,34 @@ pub(crate) struct Book {
     dirty: bool,
 }
 
+#[cfg(feature = "test-seams")]
+pub mod seam {
+    use std::cell::Cell;
+
+    thread_local! {
+        static CAP: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub fn book_cap(bytes: u64) {
+        CAP.with(|cap| cap.set(bytes));
+    }
+
+    pub(super) fn cap() -> u64 {
+        CAP.with(|cap| match cap.get() {
+            0 => super::MAX_BYTES,
+            bytes => bytes,
+        })
+    }
+}
+
+#[cfg(feature = "test-seams")]
+use seam::cap as book_cap;
+
+#[cfg(not(feature = "test-seams"))]
+fn book_cap() -> u64 {
+    MAX_BYTES
+}
+
 fn mix(hash: u64, value: u64) -> u64 {
     let mut next = hash ^ value.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     next ^= next >> 29;
@@ -220,14 +248,14 @@ fn stamp_key(meta: &fs::Metadata) -> u64 {
     hash = mix(hash, meta.ino());
     hash = mix(hash, meta.ctime().unsigned_abs());
     hash = mix(hash, meta.ctime_nsec().unsigned_abs());
-    hash = mix(hash, util::mtime_ns(meta).unsigned_abs());
+    hash = mix(hash, util::mtime_ns(meta) as u64);
     hash
 }
 
 #[cfg(not(unix))]
 fn stamp_key(meta: &fs::Metadata) -> u64 {
     let mut hash = 0x9e37_79b9_7f4a_7c15u64;
-    hash = mix(hash, util::mtime_ns(meta).unsigned_abs());
+    hash = mix(hash, util::mtime_ns(meta) as u64);
     hash = mix(hash, meta.created().map(created_key).unwrap_or(0));
     hash = mix(hash, meta.len());
     hash
@@ -394,8 +422,8 @@ impl Book {
             book.cache = Some(cache.to_path_buf());
             return book;
         }
-        let readable =
-            fsx::private_files::read_capped(&saved, MAX_BYTES).is_some_and(|bytes| book.decode(&bytes, home).is_some());
+        let readable = fsx::private_files::read_capped(&saved, book_cap())
+            .is_some_and(|bytes| book.decode(&bytes, home).is_some());
         if !readable {
             let _ = fs::rename(&saved, cache.join(BOOK_ASIDE));
             book.reset();
@@ -556,7 +584,7 @@ impl Book {
         out
     }
 
-    fn save(&mut self) -> Trimmed {
+    pub(crate) fn save(&mut self) -> Trimmed {
         let Some(cache) = self.cache.clone() else {
             return Trimmed::none();
         };
@@ -565,16 +593,16 @@ impl Book {
         }
         let mut trimmed = Trimmed::none();
         let mut bytes = self.encode();
-        if bytes.len() as u64 > MAX_BYTES {
+        if bytes.len() as u64 > book_cap() {
             trimmed.logs = self.trim_logs();
             bytes = self.encode();
-            if bytes.len() as u64 > MAX_BYTES {
+            if bytes.len() as u64 > book_cap() {
                 self.drop_tree(Root::Omp);
                 trimmed.listings = true;
                 bytes = self.encode();
             }
         }
-        if bytes.len() as u64 > MAX_BYTES {
+        if bytes.len() as u64 > book_cap() {
             trimmed.listings = true;
             return trimmed;
         }
@@ -610,7 +638,7 @@ impl Book {
         let saved = std::mem::take(&mut self.logs);
         let base = self.encode().len() as u64 + 8;
         self.logs = saved;
-        let mut room = MAX_BYTES.saturating_sub(base);
+        let mut room = book_cap().saturating_sub(base);
         let mut keep: BTreeMap<LogKey, LogEntry> = BTreeMap::new();
         for (_, key) in order {
             let Some(entry) = self.logs.get(&key) else {
@@ -722,7 +750,7 @@ impl Book {
         self.dirty = true;
     }
 
-    fn drop_children(&mut self, id: u32) {
+    pub(crate) fn drop_children(&mut self, id: u32) {
         let mut children = self.collect_children(id);
         self.folders[id as usize].first = NONE;
         for (_, child) in children.drain(..) {
@@ -882,23 +910,31 @@ impl Book {
         for (_, child) in existing.iter() {
             self.folders[*child as usize].next = NONE;
         }
-        for (name, probe) in placed {
-            let child = match existing.iter().position(|(candidate, _)| *candidate == name) {
-                Some(position) => existing.remove(position).1,
-                None => {
-                    let kind = probe.map_or(0, |kind| {
-                        KINDS
-                            .iter()
-                            .position(|candidate| *candidate == kind)
-                            .map_or(0, |index| index as u8 + 1)
-                    });
-                    self.alloc(Folder::blank(id, kind, name))
-                }
-            };
-            let first = self.folders[id as usize].first;
-            self.folders[child as usize].next = first;
-            self.folders[id as usize].first = child;
+        let mut listed: Vec<(Name, u32)> = placed
+            .into_iter()
+            .map(|(name, probe)| {
+                let child = match existing.iter().position(|(candidate, _)| *candidate == name) {
+                    Some(position) => existing.remove(position).1,
+                    None => {
+                        let kind = probe.map_or(0, |kind| {
+                            KINDS
+                                .iter()
+                                .position(|candidate| *candidate == kind)
+                                .map_or(0, |index| index as u8 + 1)
+                        });
+                        self.alloc(Folder::blank(id, kind, name.clone()))
+                    }
+                };
+                (name, child)
+            })
+            .collect();
+        listed.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut after = NONE;
+        for (_, child) in listed.into_iter().rev() {
+            self.folders[child as usize].next = after;
+            after = child;
         }
+        self.folders[id as usize].first = after;
         for (_, child) in existing {
             self.drop_subtree(child);
         }
@@ -949,7 +985,7 @@ impl Book {
             if self.folders[id as usize].flags & HOLDS != 0 {
                 continue;
             }
-            for (child, name) in self.children(id) {
+            for (child, name) in self.children(id).into_iter().rev() {
                 stack.push((child, Name::within(&path, &name), depth + 1));
             }
         }
@@ -1007,13 +1043,13 @@ impl Book {
         };
         match self.refresh(id, path, depth, &rules) {
             Fresh::Known => {
-                for (child, name) in self.children(id) {
+                for (child, name) in self.children(id).into_iter().rev() {
                     stack.push((child, Name::within(path, &name), depth + 1));
                 }
                 1
             }
             Fresh::Listed => {
-                for (child, name) in self.children(id) {
+                for (child, name) in self.children(id).into_iter().rev() {
                     stack.push((child, Name::within(path, &name), depth + 1));
                 }
                 self.folders[id as usize].entries as usize + 1

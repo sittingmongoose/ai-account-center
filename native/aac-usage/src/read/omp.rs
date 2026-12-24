@@ -3,7 +3,7 @@ use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
 use crate::evidence::{Clock, Record};
 use crate::fsx;
-use crate::scan_index::{Book, Child, Fresh, Name, Rules, HOLDS, MANIFEST, SESSION, SYNTHETIC, UNSEEN_DIRS};
+use crate::scan_index::{Book, Child, Fresh, HOLDS, MANIFEST, Name, Rules, SESSION, SYNTHETIC, UNSEEN_DIRS};
 use crate::util::{self, abspath, path_text};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -218,7 +218,7 @@ fn scan_session_roots(home: &Path, collector: &mut Collector, book: &mut Book) -
                 truncated = true;
             }
             if depth == SCAN_MAX_DEPTH {
-                for (child, child_name) in book.children(id) {
+                for (child, child_name) in book.children(id).into_iter().rev() {
                     if child_name.text().contains("sessions") {
                         stack.push((child, Name::within(&path, &child_name), depth + 1));
                     }
@@ -231,7 +231,7 @@ fn scan_session_roots(home: &Path, collector: &mut Collector, book: &mut Book) -
             stack.push((id, path, depth));
             break;
         }
-        for (child, child_name) in book.children(id) {
+        for (child, child_name) in book.children(id).into_iter().rev() {
             stack.push((child, Name::within(&path, &child_name), depth + 1));
         }
     }

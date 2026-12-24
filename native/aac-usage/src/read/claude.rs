@@ -795,7 +795,7 @@ pub fn collect(
         &others,
         super::KindScan {
             flush: Some(flush),
-            codex_cache: None,
+            book: None,
         },
     );
     "ok"

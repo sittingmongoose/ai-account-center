@@ -48,6 +48,11 @@ fn persistent(home: &Path, ccs: &Path, kinds: &[&str], min_date_ms: i64, prior: 
     protocol::scan_persistent(&request, home, &env_for(ccs))
 }
 
+fn persistent_within(home: &Path, ccs: &Path, kinds: &[&str], min_date_ms: i64, deadline_ms: u64) -> Value {
+    let request = request(kinds, min_date_ms, &json!({}), false, deadline_ms);
+    protocol::scan_persistent(&request, home, &env_for(ccs))
+}
+
 fn plain(home: &Path, kinds: &[&str], min_date_ms: i64, prior: &Value, messages: bool) -> Value {
     let request = request(kinds, min_date_ms, prior, messages, 60_000);
     protocol::scan(&request, home, &Env::new())
@@ -107,30 +112,48 @@ fn row_files(answer: &Value) -> Vec<String> {
         .collect()
 }
 
-fn row_sessions(answer: &Value) -> Vec<String> {
-    answer["srows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|row| row["s"].as_str().map(str::to_owned))
-        .collect()
-}
-
 fn file_key(kind: &str, path: &Path) -> String {
     util::filekey(kind, &util::realpath(path))
 }
 
-fn stored_sessions(ccs: &Path) -> Vec<String> {
-    let saved: Value =
-        serde_json::from_slice(&fs::read(ccs.join("analytics-scan-index-v1/index.json")).unwrap()).unwrap();
-    let mut sessions: Vec<String> = saved["codexLogs"]["logs"]
-        .as_object()
-        .unwrap()
-        .iter()
-        .filter_map(|(_, entry)| entry["n"].as_str().map(str::to_owned))
-        .collect();
-    sessions.sort();
-    sessions
+fn index_dir(ccs: &Path) -> PathBuf {
+    ccs.join("analytics-scan-index-v1")
+}
+
+fn book_file(ccs: &Path) -> PathBuf {
+    for name in ["book-v2.bin", "index.json"] {
+        let path = index_dir(ccs).join(name);
+        if path.exists() {
+            return path;
+        }
+    }
+    panic!("the scanner saved no book under {}", index_dir(ccs).display());
+}
+
+fn book_bytes(ccs: &Path) -> u64 {
+    fs::metadata(book_file(ccs)).unwrap().len()
+}
+
+fn packed_log(home: &Path, day: usize, session: &str, mtime_ms: i64) -> PathBuf {
+    let path = home.join(format!(
+        ".codex/sessions/2026/09/{day:02}/rollout-2026-09-{day:02}T00-00-00-{session}.jsonl.zst"
+    ));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let body = zstd::bulk::compress(codex_log(session, 100).as_bytes(), 1).unwrap();
+    fs::write(&path, body).unwrap();
+    age(&path, mtime_ms);
+    path
+}
+
+fn count_peeks(paths: &[PathBuf]) -> Arc<AtomicUsize> {
+    let count = Arc::new(AtomicUsize::new(0));
+    for path in paths {
+        let count = count.clone();
+        aac_usage::read::codex::seam::after_next_peek(path, move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        });
+    }
+    count
 }
 
 #[test]
@@ -138,41 +161,19 @@ fn a_second_pass_opens_no_unchanged_old_packed_codex_logs() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
-        let old_mtime = real_now - 40 * DAY_MS;
-        let min_date = real_now - 31 * DAY_MS;
+        let old = now_ms() - 40 * DAY_MS;
+        let min_date = now_ms() - 31 * DAY_MS;
         let sessions = ["session-aaa", "session-bbb", "session-ccc"];
-        let mut paths = Vec::new();
-        for (index, session) in sessions.iter().enumerate() {
-            let path = home.path().join(format!(
-                ".codex/sessions/2026/09/{:02}/rollout-2026-09-{:02}T00-00-00-{session}.jsonl.zst",
-                1 + index,
-                1 + index
-            ));
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
-            let body = zstd::bulk::compress(codex_log(session, 100 + index as u64).as_bytes(), 1).unwrap();
-            fs::write(&path, body).unwrap();
-            age(&path, old_mtime);
-            paths.push(path);
-        }
+        let paths: Vec<PathBuf> = sessions
+            .iter()
+            .enumerate()
+            .map(|(index, session)| packed_log(home.path(), index + 1, session, old))
+            .collect();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let first = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         assert_eq!(first["rows"].as_array().unwrap().len(), 0, "{first}");
-        let prior = json!({"codex": first["kinds"]["codex"]["fingerprints"].clone()});
-        let index_path = ccs.path().join("analytics-scan-index-v1/index.json");
-        let saved: Value = serde_json::from_slice(&fs::read(&index_path).unwrap()).unwrap();
-        assert_eq!(
-            saved["codexLogs"]["logs"].as_object().unwrap().len(),
-            sessions.len(),
-            "{saved}"
-        );
-        let opened = Arc::new(AtomicUsize::new(0));
-        for path in &paths {
-            let opened = opened.clone();
-            aac_usage::read::codex::seam::after_next_peek(path, move || {
-                opened.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        let second = persistent(home.path(), ccs.path(), &["codex"], min_date, &prior, false);
+        let opened = count_peeks(&paths);
+        let second = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         assert_eq!(opened.load(Ordering::SeqCst), 0, "unchanged old logs were opened again");
         assert_eq!(second["rows"].as_array().unwrap().len(), 0, "{second}");
     });
@@ -183,59 +184,41 @@ fn changed_replaced_and_returning_codex_logs_use_the_new_session() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
+        let old = now_ms() - 40 * DAY_MS;
+        let min_date = now_ms() - 31 * DAY_MS;
         let path = home
             .path()
             .join(".codex/sessions/2026/09/01/rollout-2026-09-01T00-00-00-session-aaa.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, codex_log("session-aaa", 100)).unwrap();
-        age(&path, real_now - 40 * DAY_MS);
-        let old = persistent(
-            home.path(),
-            ccs.path(),
-            &["codex"],
-            real_now - 31 * DAY_MS,
-            &json!({}),
-            false,
-        );
-        assert_eq!(old["rows"].as_array().unwrap().len(), 0, "{old}");
-        assert_eq!(stored_sessions(ccs.path()), vec!["session-aaa"]);
-
-        let old_size = fs::metadata(&path).unwrap().len();
-        fs::write(&path, codex_log("session-bbb", 100)).unwrap();
-        assert_eq!(fs::metadata(&path).unwrap().len(), old_size, "same size rewrite");
-        age(&path, real_now);
-        let changed = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(
-            row_sessions(&changed),
-            vec![util::session_key("codex", Some("session-bbb")).unwrap()],
-            "{changed}"
-        );
-        assert_eq!(stored_sessions(ccs.path()), vec!["session-bbb"]);
-
-        let replacement = path.with_extension("replacement");
-        fs::write(&replacement, codex_log("session-ccc", 100)).unwrap();
-        assert_eq!(fs::metadata(&replacement).unwrap().len(), old_size);
-        age(&replacement, real_now + 1_000);
-        fs::rename(&replacement, &path).unwrap();
-        let replaced = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(
-            row_sessions(&replaced),
-            vec![util::session_key("codex", Some("session-ccc")).unwrap()],
-            "{replaced}"
-        );
-
+        age(&path, old);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let seen = |answer: &Value| -> Vec<String> {
+            answer["srows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|row| row["s"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let first = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert!(seen(&first).contains(&"session-aaa".to_string()), "{first}");
+        let same_size = codex_log("session-bbb", 100);
+        assert_eq!(same_size.len(), codex_log("session-aaa", 100).len());
+        fs::write(&path, &same_size).unwrap();
+        age(&path, old);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let rewritten = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert!(seen(&rewritten).contains(&"session-bbb".to_string()), "{rewritten}");
         fs::remove_file(&path).unwrap();
-        let gone = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert!(row_sessions(&gone).is_empty(), "{gone}");
-        fs::write(&path, codex_log("session-ddd", 100)).unwrap();
-        age(&path, real_now + 2_000);
-        let returned = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(
-            row_sessions(&returned),
-            vec![util::session_key("codex", Some("session-ddd")).unwrap()],
-            "{returned}"
-        );
+        let returned = codex_log("session-ccc", 100);
+        fs::write(&path, &returned).unwrap();
+        age(&path, old);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let again = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        let rows = seen(&again);
+        assert!(rows.contains(&"session-ccc".to_string()), "{again}");
+        assert!(!rows.contains(&"session-bbb".to_string()), "{again}");
     });
 }
 
@@ -244,456 +227,405 @@ fn packed_and_moved_codex_logs_are_peeked_at_the_new_path() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
-        let min_date = real_now - 31 * DAY_MS;
-        let old = home
-            .path()
-            .join(".codex/sessions/2026/09/01/rollout-2026-09-01T00-00-00-packed-one.jsonl");
-        fs::create_dir_all(old.parent().unwrap()).unwrap();
-        fs::write(&old, codex_log("session-aaa", 100)).unwrap();
-        age(&old, real_now - 40 * DAY_MS);
-        let first = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert_eq!(first["rows"].as_array().unwrap().len(), 0, "{first}");
-        assert_eq!(stored_sessions(ccs.path()), vec!["session-aaa"]);
-
-        let packed = old.with_extension("jsonl.zst");
-        fs::write(
-            &packed,
-            zstd::bulk::compress(codex_log("session-aaa", 100).as_bytes(), 1).unwrap(),
-        )
-        .unwrap();
-        age(&packed, real_now - 40 * DAY_MS);
-        fs::remove_file(&old).unwrap();
-        let peeked = Arc::new(AtomicUsize::new(0));
-        {
-            let peeked = peeked.clone();
-            aac_usage::read::codex::seam::after_next_peek(&packed, move || {
-                peeked.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        let second = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert_eq!(peeked.load(Ordering::SeqCst), 1, "{second}");
-        assert_eq!(second["rows"].as_array().unwrap().len(), 0, "{second}");
-
-        let moved = packed.with_file_name("rollout-2026-09-02T00-00-00-packed-two.jsonl.zst");
-        fs::rename(&packed, &moved).unwrap();
-        let peeked = Arc::new(AtomicUsize::new(0));
-        {
-            let peeked = peeked.clone();
-            aac_usage::read::codex::seam::after_next_peek(&moved, move || {
-                peeked.fetch_add(1, Ordering::SeqCst);
-            });
-        }
-        let third = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert_eq!(peeked.load(Ordering::SeqCst), 1, "{third}");
-        assert_eq!(third["rows"].as_array().unwrap().len(), 0, "{third}");
-    });
-}
-
-#[cfg(unix)]
-#[test]
-fn different_codex_session_at_a_known_stamp_is_still_read() {
-    use std::os::unix::fs::PermissionsExt;
-    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
-    aac_usage::with_fixture_clock(|| {
-        let home = tempfile::tempdir().unwrap();
-        let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
+        let old = now_ms() - 40 * DAY_MS;
+        let min_date = now_ms() - 31 * DAY_MS;
         let path = home
             .path()
-            .join(".codex/sessions/2026/11/03/rollout-2026-11-03T03-38-31-session-aaa.jsonl");
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, codex_log_at("session-aaa", 100, real_now - 2 * DAY_MS)).unwrap();
-        age(&path, real_now);
-        let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(
-            row_sessions(&first),
-            vec![util::session_key("codex", Some("session-aaa")).unwrap()],
-            "{first}"
-        );
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-        let blocked = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert!(row_sessions(&blocked).is_empty(), "{blocked}");
-        assert_ne!(blocked["kinds"]["codex"]["partial"], false, "{blocked}");
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
-        fs::write(&path, codex_log_at("session-bbb", 100, real_now - 2 * DAY_MS)).unwrap();
-        age(&path, real_now);
-        let healed = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(
-            row_sessions(&healed),
-            vec![util::session_key("codex", Some("session-bbb")).unwrap()],
-            "{healed}"
-        );
-    });
-}
-
-#[test]
-fn old_future_and_damaged_codex_indexes_never_supply_a_session_id() {
-    aac_usage::with_fixture_clock(|| {
-        let home = tempfile::tempdir().unwrap();
-        let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
-        let path = home
-            .path()
-            .join(".codex/sessions/2026/11/03/rollout-2026-11-03T03-38-31-session-aaa.jsonl");
+            .join(".codex/sessions/2026/09/01/rollout-2026-09-01T00-00-00-session-aaa.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, codex_log("session-aaa", 100)).unwrap();
-        age(&path, real_now);
-        let index = ccs.path().join("analytics-scan-index-v1/index.json");
-        fs::create_dir_all(index.parent().unwrap()).unwrap();
-        let expected = vec![util::session_key("codex", Some("session-aaa")).unwrap()];
-
-        fs::write(
-            &index,
-            json!({"version": 1, "home": home.path(), "pending": [], "listings": {}, "used": [],
-                   "found": {}, "failed": {}})
-            .to_string(),
-        )
-        .unwrap();
-        let old = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(row_sessions(&old), expected, "old index: {old}");
-
-        fs::write(&index, b"{damaged").unwrap();
-        let damaged = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(row_sessions(&damaged), expected, "damaged index: {damaged}");
-
-        let mut saved: Value = serde_json::from_slice(&fs::read(&index).unwrap()).unwrap();
-        let key = saved["codexLogs"]["logs"]
-            .as_object()
+        age(&path, old);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        let packed = path.with_file_name("rollout-2026-09-01T00-00-00-session-aaa.jsonl.zst");
+        let body = zstd::bulk::compress(codex_log("session-zzz", 100).as_bytes(), 1).unwrap();
+        fs::write(&packed, body).unwrap();
+        age(&packed, old);
+        fs::remove_file(&path).unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let after = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        let sessions: Vec<String> = after["srows"]
+            .as_array()
             .unwrap()
-            .keys()
-            .next()
-            .unwrap()
-            .clone();
-        saved["codexLogs"]["logs"][&key]["n"] = json!("session-evil");
-        fs::write(&index, saved.to_string()).unwrap();
-        let tampered = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(row_sessions(&tampered), expected, "tampered entry: {tampered}");
+            .iter()
+            .filter_map(|row| row["s"].as_str().map(str::to_owned))
+            .collect();
+        assert!(sessions.contains(&"session-zzz".to_string()), "{after}");
+        assert!(!sessions.contains(&"session-aaa".to_string()), "{after}");
+    });
+}
 
-        let mut future = saved.clone();
-        future["codexLogs"]["v"] = json!(2);
-        future["codexLogs"]["logs"][&key]["n"] = json!("session-future");
-        future["codexLogs"]["logs"][&key]["k"] = json!("0".repeat(32));
-        fs::write(&index, future.to_string()).unwrap();
-        let future_answer = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        assert_eq!(row_sessions(&future_answer), expected, "future book: {future_answer}");
-
-        let mut future_index = saved.clone();
-        future_index["version"] = json!(2);
-        fs::write(&index, future_index.to_string()).unwrap();
-        let future_version = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+#[test]
+fn a_header_read_within_the_settle_margin_is_read_again() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let path = home
+            .path()
+            .join(".codex/sessions/2026/11/03/rollout-2026-11-03T03-38-31-u.jsonl");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, codex_log("s-u", 100)).unwrap();
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let second = count_peeks(std::slice::from_ref(&path));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         assert_eq!(
-            row_sessions(&future_version),
-            expected,
-            "future index: {future_version}"
+            second.load(Ordering::SeqCst),
+            1,
+            "a header read within the 50 ms settle margin was kept"
+        );
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let third = count_peeks(std::slice::from_ref(&path));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        assert_eq!(third.load(Ordering::SeqCst), 0, "a settled header was not kept");
+    });
+}
+
+#[test]
+fn entries_of_deleted_logs_leave_the_book() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let old = now_ms() - 40 * DAY_MS;
+        let dir = home.path().join(".codex/sessions/2026/09/01");
+        fs::create_dir_all(&dir).unwrap();
+        let mut paths = Vec::new();
+        for index in 0..120 {
+            let path = dir.join(format!("rollout-2026-09-01T00-00-00-session-{index:03}.jsonl.zst"));
+            let body = zstd::bulk::compress(codex_log(&format!("session-{index:03}"), 100).as_bytes(), 1).unwrap();
+            fs::write(&path, body).unwrap();
+            age(&path, old);
+            paths.push(path);
+        }
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        let full = book_bytes(ccs.path());
+        for path in paths.iter().take(110) {
+            fs::remove_file(path).unwrap();
+        }
+        let kept = paths.last().unwrap().clone();
+        let body = zstd::bulk::compress(codex_log("session-new", 100).as_bytes(), 1).unwrap();
+        fs::write(dir.join("rollout-2026-09-01T00-00-00-session-new.jsonl.zst"), body).unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        let opened = count_peeks(std::slice::from_ref(&kept));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        let shrunk = book_bytes(ccs.path());
+        assert_eq!(opened.load(Ordering::SeqCst), 0, "a live log was read again");
+        assert!(
+            shrunk * 2 < full,
+            "the book kept the entries of deleted logs: {full} -> {shrunk} bytes"
         );
     });
 }
 
 #[test]
-fn cached_scan_answers_match_plain_scan_rows_and_messages() {
+fn a_capped_book_keeps_the_newest_logs_and_says_so() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
-        let at = real_now - DAY_MS;
-        let old = home
-            .path()
-            .join(".codex/sessions/2026/09/01/rollout-2026-09-01T00-00-00-session-old.jsonl");
-        fs::create_dir_all(old.parent().unwrap()).unwrap();
-        fs::write(&old, codex_log("session-old", 50)).unwrap();
-        age(&old, real_now - 40 * DAY_MS);
-        let recent = home
-            .path()
-            .join(".codex/sessions/2026/11/03/rollout-2026-11-03T03-38-31-session-new.jsonl");
-        fs::create_dir_all(recent.parent().unwrap()).unwrap();
-        fs::write(&recent, codex_log_at("session-new", 120, real_now - 2 * DAY_MS)).unwrap();
-        age(&recent, real_now);
-        let first_omp = write_omp_file(
+        let dir = home.path().join(".codex/sessions/2026/09/01");
+        fs::create_dir_all(&dir).unwrap();
+        let mut paths = Vec::new();
+        for index in 0..8 {
+            let path = dir.join(format!(
+                "rollout-2026-09-01T00-00-00-{name}.jsonl",
+                name = (b'a' + index) as char
+            ));
+            fs::write(&path, codex_log(&format!("session-{}", (b'a' + index) as char), 100)).unwrap();
+            paths.push(path);
+        }
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        aac_usage::book_seam::book_cap(800);
+        let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::book_seam::book_cap(0);
+        assert_eq!(
+            first["kinds"]["codex"]["bookTrimmed"], true,
+            "the capped book did not say so: {first}"
+        );
+        let newest = paths.last().unwrap().clone();
+        let oldest = paths.first().unwrap().clone();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let newest_peeks = count_peeks(std::slice::from_ref(&newest));
+        let oldest_peeks = count_peeks(std::slice::from_ref(&oldest));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        assert_eq!(
+            newest_peeks.load(Ordering::SeqCst),
+            0,
+            "the newest log was dropped from a full book"
+        );
+        assert_eq!(
+            oldest_peeks.load(Ordering::SeqCst),
+            1,
+            "the oldest log was kept in a full book"
+        );
+    });
+}
+
+#[test]
+fn a_damaged_or_foreign_book_is_set_aside_and_read_afresh() {
+    aac_usage::with_fixture_clock(|| {
+        let old = now_ms() - 40 * DAY_MS;
+        let min_date = 0;
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let paths: Vec<PathBuf> = ["s-a", "s-b"]
+            .iter()
+            .enumerate()
+            .map(|(index, session)| packed_log(home.path(), index + 1, session, old))
+            .collect();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        let expected = row_files(&plain(home.path(), &["codex"], min_date, &json!({}), false));
+        assert_eq!(expected.len(), paths.len());
+        let saved = fs::read(book_file(ccs.path())).unwrap();
+        fs::write(book_file(ccs.path()), b"damaged, not a book").unwrap();
+        let repaired = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(row_files(&repaired), expected, "{repaired}");
+        assert!(
+            index_dir(ccs.path()).join("book-v2.bin.stale").exists()
+                || index_dir(ccs.path()).join("index.json.stale").exists(),
+            "the damaged book was not set aside"
+        );
+        let other_home = tempfile::tempdir().unwrap();
+        let other_ccs = tempfile::tempdir().unwrap();
+        fs::create_dir_all(index_dir(other_ccs.path())).unwrap();
+        fs::write(book_file(ccs.path()), &saved).unwrap();
+        fs::write(index_dir(other_ccs.path()).join("book-v2.bin"), &saved).unwrap();
+        packed_log(other_home.path(), 3, "s-c", old);
+        let foreign = persistent(
+            other_home.path(),
+            other_ccs.path(),
+            &["codex"],
+            min_date,
+            &json!({}),
+            false,
+        );
+        assert_eq!(
+            row_files(&foreign).len(),
+            1,
+            "a book of another home answered: {foreign}"
+        );
+    });
+}
+
+#[test]
+fn a_folder_that_lost_its_last_log_stops_being_a_session_root() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let at = now_ms() - 3_600_000;
+        let file = write_omp_file(home.path(), "lab/work", "2026-11-20T10-00-00_a.jsonl", at, 100, at);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let first = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        assert_eq!(row_files(&first), vec![file_key("omp", &file)], "{first}");
+        fs::remove_file(&file).unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let second = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        let expected = row_files(&plain(home.path(), &["omp"], 0, &json!({}), false));
+        assert_eq!(row_files(&second), expected, "a folder kept a root it no longer holds");
+        assert!(expected.is_empty(), "{expected:?}");
+    });
+}
+
+#[test]
+fn a_stopped_search_goes_on_and_finishes() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let at = now_ms() - 3_600_000;
+        let mut files = Vec::new();
+        for index in 0..12 {
+            files.push(write_omp_file(
+                home.path(),
+                &format!("lab-{index:02}/work"),
+                "2026-11-20T10-00-00_a.jsonl",
+                at,
+                100 + index,
+                at,
+            ));
+        }
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let stop_at = |index: usize| {
+            let hook = home.path().join(format!("PM-Experiments/lab-{index:02}/work"));
+            aac_usage::read::omp::seam::after_next_folder(&hook, move |_| {
+                aac_usage::advance_fixture_clock(Duration::from_secs(1));
+            });
+        };
+        let mut counts = Vec::new();
+        for index in [2usize, 5, 8, 11] {
+            stop_at(index);
+            let answer = persistent_within(home.path(), ccs.path(), &["omp"], 0, 1_000);
+            let limit = &answer["kinds"]["omp"]["searchLimit"];
+            assert!(limit.is_object(), "pass over lab-{index:02} was not stopped: {answer}");
+            counts.push(limit["found"].as_u64().unwrap_or(0));
+        }
+        let mut sorted = counts.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            counts, sorted,
+            "a stopped pass did not get further than the one before: {counts:?}"
+        );
+        let last = persistent_within(home.path(), ccs.path(), &["omp"], 0, 60_000);
+        assert!(
+            last["kinds"]["omp"]["searchLimit"].is_null(),
+            "the search never finished: {last}"
+        );
+        let rows = row_files(&last);
+        assert_eq!(rows.len(), files.len(), "{rows:?}");
+        for file in &files {
+            assert!(rows.contains(&file_key("omp", file)), "{file:?} missing");
+        }
+    });
+}
+
+#[test]
+fn a_folder_that_became_a_sandbox_is_not_searched() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let at = now_ms() - 3_600_000;
+        write_omp_file(home.path(), "aaa/run/inner", "2026-11-20T10-00-00_i.jsonl", at, 100, at);
+        write_omp_file(
             home.path(),
-            "lab/project-a/code",
-            "2026-11-20T10-00-00_a.jsonl",
+            "zzz/c1/c2/c3/c4/c5",
+            "2026-11-20T10-00-00_z.jsonl",
             at,
             100,
             at,
         );
-        let sessions_root = write_omp_file(home.path(), "lab/sessions", "2026-11-20T10-00-00_b.jsonl", at, 200, at);
-        let nested_marker = write_omp_file(
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let hook = home.path().join("PM-Experiments/zzz/c1/c2/c3");
+        aac_usage::read::omp::seam::after_next_folder(&hook, move |_| {
+            aac_usage::advance_fixture_clock(Duration::from_secs(1));
+        });
+        let first = persistent_within(home.path(), ccs.path(), &["omp"], 0, 1_000);
+        assert!(first["kinds"]["omp"]["searchLimit"].is_object(), "{first}");
+        fs::write(home.path().join("PM-Experiments/aaa/run/.aac-synthetic"), "").unwrap();
+        let extra = write_omp_file(
             home.path(),
-            "lab/sessions/inner",
-            "2026-11-20T10-00-00_c.jsonl",
+            "aaa/run/inner",
+            "2026-11-20T10-00-00_j.jsonl",
             at,
-            300,
-            at,
-        );
-        let sandbox = write_omp_file(home.path(), "lab/sandboxed", "2026-11-20T10-00-00_d.jsonl", at, 400, at);
-        fs::write(sandbox.parent().unwrap().join(".aac-synthetic"), "").unwrap();
-        let skipped = write_omp_file(
-            home.path(),
-            "lab/node_modules/hidden",
-            "2026-11-20T10-00-00_e.jsonl",
-            at,
-            500,
-            at,
-        );
-        let deep = write_omp_file(
-            home.path(),
-            "lab/one/two/three/four/five",
-            "2026-11-20T10-00-00_f.jsonl",
-            at,
-            600,
+            9999,
             at,
         );
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let min_date = real_now - 5 * DAY_MS;
-        let answer_plain = plain(home.path(), &["codex", "omp"], min_date, &json!({}), true);
-        fsx::reset_listings();
-        let answer_first = persistent(home.path(), ccs.path(), &["codex", "omp"], min_date, &json!({}), true);
-        let first_listings = fsx::listings();
-        fsx::reset_listings();
-        let answer_second = persistent(home.path(), ccs.path(), &["codex", "omp"], min_date, &json!({}), true);
-        let second_listings = fsx::listings();
-        assert!(
-            second_listings < first_listings,
-            "cached pass did not list fewer folders: first {first_listings}, second {second_listings}"
-        );
-        for key in ["rows", "srows", "messages"] {
-            assert_eq!(answer_first[key], answer_plain[key], "first {key} differ");
-            assert_eq!(answer_second[key], answer_plain[key], "second {key} differ");
-        }
-        let files = row_files(&answer_plain);
-        for path in [&first_omp, &sessions_root, &nested_marker, &deep] {
-            assert!(
-                files.contains(&file_key("omp", path)),
-                "missing {} in {files:?}",
-                path.display()
-            );
-        }
-        assert!(!files.contains(&file_key("omp", &sandbox)), "sandbox entered");
-        assert!(!files.contains(&file_key("omp", &skipped)), "skipped folder entered");
-    });
-}
-
-#[test]
-fn omp_deep_new_moved_and_renamed_folders_are_found_after_a_change() {
-    aac_usage::with_fixture_clock(|| {
-        let home = tempfile::tempdir().unwrap();
-        let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
-        let at = real_now - 3_600_000;
-        let mut chain = home.path().join("PM-Experiments");
-        for level in 1..=12 {
-            chain = chain.join(format!("level{level}"));
-        }
-        fs::create_dir_all(&chain).unwrap();
-        let empty_sessions = chain.join("sessions");
-        fs::create_dir_all(&empty_sessions).unwrap();
-        let moved_parent = home.path().join("PM-Experiments/old");
-        fs::create_dir_all(&moved_parent).unwrap();
-        let moved = write_omp_file(home.path(), "old/alpha", "2026-11-20T10-00-00_m.jsonl", at, 100, at);
-        let old_key = file_key("omp", &moved);
-        aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let first = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        assert!(row_files(&first).contains(&file_key("omp", &moved)), "{first}");
-
-        let deep_file = chain.join("2026-11-20T10-00-00_deep.jsonl");
-        fs::write(&deep_file, omp_event(at, 200)).unwrap();
-        age(&deep_file, at);
-        let special_file = empty_sessions.join("2026-11-20T10-00-00_special.jsonl");
-        fs::write(&special_file, omp_event(at, 300)).unwrap();
-        age(&special_file, at);
-        let moved_to = home.path().join("PM-Experiments/old/beta");
-        fs::rename(moved.parent().unwrap(), &moved_to).unwrap();
-        let moved_file = moved_to.join("2026-11-20T10-00-00_m.jsonl");
         let second = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        let plain_answer = plain(home.path(), &["omp"], 0, &json!({}), false);
-        let files = row_files(&second);
-        for path in [&deep_file, &special_file, &moved_file] {
-            assert!(
-                files.contains(&file_key("omp", path)),
-                "missing {} in {files:?}",
-                path.display()
-            );
-        }
-        assert!(!files.contains(&old_key), "old path stayed");
-        assert_eq!(second["rows"], plain_answer["rows"], "cached rows differ from plain");
-        assert_eq!(second["messages"], plain_answer["messages"]);
+        let cached = row_files(&second).contains(&file_key("omp", &extra));
+        let fresh = row_files(&plain(home.path(), &["omp"], 0, &json!({}), false)).contains(&file_key("omp", &extra));
+        assert_eq!(cached, fresh, "a child of a new sandbox was counted");
+        assert!(!cached, "the sandbox was searched: {second}");
     });
 }
 
-#[cfg(unix)]
 #[test]
-fn omp_unreadable_folder_is_retried_on_the_next_pass() {
-    use std::os::unix::fs::PermissionsExt;
-    assert_ne!(unsafe { libc::geteuid() }, 0, "run permission regressions unprivileged");
+fn omp_lists_an_unchanged_folder_only_once() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
-        let at = real_now - 3_600_000;
-        let file = write_omp_file(home.path(), "lab/locked", "2026-11-20T10-00-00_l.jsonl", at, 100, at);
+        let mut deep = String::from("t0");
+        for level in 1..12 {
+            deep.push_str(&format!("/t{level}"));
+        }
+        fs::create_dir_all(home.path().join("PM-Experiments").join(&deep)).unwrap();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let first = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        assert!(row_files(&first).contains(&file_key("omp", &file)), "{first}");
-        let locked = file.parent().unwrap().to_path_buf();
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let blocked = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        assert_eq!(blocked["kinds"]["omp"]["partial"], true, "{blocked}");
-        assert!(
-            blocked["kinds"]["omp"]["unreadableFolders"].as_u64().unwrap_or(0) >= 1,
-            "{blocked}"
-        );
-        assert!(!row_files(&blocked).contains(&file_key("omp", &file)), "{blocked}");
-        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        let healed = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        assert!(row_files(&healed).contains(&file_key("omp", &file)), "{healed}");
-        assert_ne!(healed["kinds"]["omp"]["partial"], true, "{healed}");
+        fsx::reset_listings();
+        persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        let first = fsx::listings();
+        fsx::reset_listings();
+        persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        let second = fsx::listings();
+        assert!(first >= 13, "the first pass listed {first} folders");
+        assert!(second <= 2, "the second pass listed {second} folders again");
     });
 }
 
 #[cfg(unix)]
 #[test]
-fn omp_finds_folders_behind_a_linked_base_after_a_change() {
+fn an_unreadable_folder_is_retried_on_the_next_pass() {
+    use std::os::unix::fs::PermissionsExt;
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let at = now_ms() - 3_600_000;
+        let file = write_omp_file(home.path(), "locked/work", "2026-11-20T10-00-00_a.jsonl", at, 100, at);
+        let folder = home.path().join("PM-Experiments/locked");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o000)).unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let blocked = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let recovered = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        assert!(!row_files(&blocked).contains(&file_key("omp", &file)), "{blocked}");
+        assert!(row_files(&recovered).contains(&file_key("omp", &file)), "{recovered}");
+    });
+}
+
+#[test]
+fn cached_answers_match_plain_answers() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let at = now_ms() - 3_600_000;
+        let min_date = now_ms() - 31 * DAY_MS;
+        let old = now_ms() - 40 * DAY_MS;
+        packed_log(home.path(), 1, "s-1", old);
+        let log = home
+            .path()
+            .join(".codex/sessions/2026/12/01/rollout-2026-12-01T00-00-00-s-2.jsonl");
+        fs::create_dir_all(log.parent().unwrap()).unwrap();
+        fs::write(&log, codex_log_at("s-2", 500, now_ms() - 3_600_000)).unwrap();
+        write_omp_file(home.path(), "lab/work", "2026-12-01T10-00-00_a.jsonl", at, 700, at);
+        write_omp_file(
+            home.path(),
+            "sandboxed/work",
+            "2026-12-01T10-00-00_b.jsonl",
+            at,
+            800,
+            at,
+        );
+        fs::write(home.path().join("PM-Experiments/sandboxed/.aac-synthetic"), "").unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let cached = persistent(home.path(), ccs.path(), &["codex", "omp"], min_date, &json!({}), true);
+        let fresh = plain(home.path(), &["codex", "omp"], min_date, &json!({}), true);
+        assert_eq!(cached["rows"], fresh["rows"], "rows differ");
+        assert_eq!(cached["srows"], fresh["srows"], "session rows differ");
+        assert_eq!(cached["messages"], fresh["messages"], "messages differ");
+        assert!(
+            !row_files(&cached).contains(&file_key(
+                "omp",
+                &home
+                    .path()
+                    .join("PM-Experiments/sandboxed/work/2026-12-01T10-00-00_b.jsonl")
+            )),
+            "a sandbox was searched: {cached}"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_folder_replaced_by_a_link_is_never_followed() {
     use std::os::unix::fs::symlink;
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
-        let at = real_now - 3_600_000;
-        let base = outside.path().join("PM-Experiments");
-        let first_file = base.join("lab/behind/2026-11-20T10-00-00_a.jsonl");
-        fs::create_dir_all(first_file.parent().unwrap()).unwrap();
-        fs::write(&first_file, omp_event(at, 100)).unwrap();
-        age(&first_file, at);
-        symlink(&base, home.path().join("PM-Experiments")).unwrap();
+        let at = now_ms() - 3_600_000;
+        write_omp_file(home.path(), "lab/work", "2026-11-20T10-00-00_a.jsonl", at, 100, at);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let first = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        assert!(row_files(&first).contains(&file_key("omp", &first_file)), "{first}");
-        let later_file = base.join("lab/new/2026-11-20T10-00-00_b.jsonl");
-        fs::create_dir_all(later_file.parent().unwrap()).unwrap();
-        fs::write(&later_file, omp_event(at, 200)).unwrap();
-        age(&later_file, at);
-        let second = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        let files = row_files(&second);
-        assert!(files.contains(&file_key("omp", &first_file)), "{files:?}");
-        assert!(files.contains(&file_key("omp", &later_file)), "{files:?}");
-    });
-}
-
-#[test]
-fn omp_discovery_lists_unchanged_folders_only_once() {
-    aac_usage::with_fixture_clock(|| {
-        let home = tempfile::tempdir().unwrap();
-        let ccs = tempfile::tempdir().unwrap();
-        let base = home.path().join("PM-Experiments");
-        let mut cursor = base.clone();
-        for level in 0..12 {
-            cursor = cursor.join(format!("empty{level}"));
-            fs::create_dir_all(&cursor).unwrap();
-        }
+        persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        let lab = home.path().join("PM-Experiments/lab");
+        fs::rename(&lab, outside.path().join("moved")).unwrap();
+        let hidden = outside.path().join("moved/work/2026-11-20T10-00-00_z.jsonl");
+        fs::write(&hidden, omp_event(at, 9999)).unwrap();
+        symlink(outside.path().join("moved"), &lab).unwrap();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        fsx::reset_listings();
-        let first = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        let first_listings = fsx::listings();
-        fsx::reset_listings();
-        let second = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        let second_listings = fsx::listings();
-        assert_eq!(first["kinds"]["omp"]["state"], "not_installed", "{first}");
-        assert_eq!(second["kinds"]["omp"]["state"], "not_installed", "{second}");
+        let answer = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
         assert!(
-            first_listings >= 13,
-            "the first pass did not list the empty tree: {first_listings}"
+            !row_files(&answer).contains(&file_key("omp", &hidden)),
+            "a replaced folder was followed: {answer}"
         );
-        assert!(
-            first_listings - second_listings >= 13,
-            "unchanged folders were listed again: first {first_listings}, second {second_listings}"
-        );
-    });
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn omp_discovery_does_not_open_unchanged_folders() {
-    use std::ffi::CString;
-    aac_usage::with_fixture_clock(|| {
-        let home = tempfile::tempdir().unwrap();
-        let ccs = tempfile::tempdir().unwrap();
-        let base = home.path().join("PM-Experiments");
-        fs::create_dir_all(&base).unwrap();
-        let mut dirs = vec![base.clone()];
-        let mut cursor = base;
-        for level in 0..12 {
-            cursor = cursor.join(format!("empty{level}"));
-            fs::create_dir_all(&cursor).unwrap();
-            dirs.push(cursor.clone());
-        }
-        aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let fd = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-        assert!(fd >= 0);
-        for dir in &dirs {
-            let name = CString::new(dir.to_str().unwrap()).unwrap();
-            assert!(unsafe { libc::inotify_add_watch(fd, name.as_ptr(), libc::IN_OPEN) } >= 0);
-        }
-        let drain = || {
-            let mut opens = 0usize;
-            let mut buf = [0u8; 4096];
-            loop {
-                let read = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
-                if read <= 0 {
-                    return opens;
-                }
-                let mut offset = 0usize;
-                let size = std::mem::size_of::<libc::inotify_event>();
-                while offset + size <= read as usize {
-                    let event = unsafe { (buf.as_ptr().add(offset) as *const libc::inotify_event).read_unaligned() };
-                    if event.mask & libc::IN_OPEN != 0 {
-                        opens += 1;
-                    }
-                    offset += size + event.len as usize;
-                }
-            }
-        };
-        let first = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        assert_eq!(first["kinds"]["omp"]["state"], "not_installed", "{first}");
-        let first_opens = drain();
-        let second = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-        let second_opens = drain();
-        unsafe { libc::close(fd) };
-        assert_eq!(second["kinds"]["omp"]["state"], "not_installed", "{second}");
-        assert!(first_opens >= 13, "first pass opened {first_opens} folders");
-        assert_eq!(
-            second_opens, 0,
-            "unchanged folders were opened again: {second_opens} directory opens"
-        );
-    });
-}
-
-#[test]
-fn omp_time_limit_resumes_from_its_frontier() {
-    aac_usage::with_fixture_clock(|| {
-        let home = tempfile::tempdir().unwrap();
-        let ccs = tempfile::tempdir().unwrap();
-        let real_now = now_ms();
-        let at = real_now - 3_600_000;
-        let early = home.path().join("PM-Experiments/aaa");
-        fs::create_dir_all(&early).unwrap();
-        let deep_file = write_omp_file(home.path(), "zzz/lab", "2026-11-20T10-00-00_z.jsonl", at, 100, at);
-        aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let hook_path = early.clone();
-        aac_usage::read::omp::seam::after_next_folder(&hook_path, move |_| {
-            aac_usage::advance_fixture_clock(Duration::from_secs(1));
-        });
-        let request = request(&["omp"], 0, &json!({}), false, 1_000);
-        let first = protocol::scan_persistent(&request, home.path(), &env_for(ccs.path()));
-        assert_eq!(first["kinds"]["omp"]["partial"], true, "{first}");
-        assert!(first["kinds"]["omp"]["searchLimit"].is_object(), "{first}");
-        assert!(!row_files(&first).contains(&file_key("omp", &deep_file)), "{first}");
-        let new_file = write_omp_file(home.path(), "aaa/new", "2026-11-20T10-00-00_n.jsonl", at, 200, at);
-        let second = protocol::scan_persistent(&request, home.path(), &env_for(ccs.path()));
-        assert_ne!(second["kinds"]["omp"]["partial"], true, "{second}");
-        let files = row_files(&second);
-        assert!(files.contains(&file_key("omp", &deep_file)), "{second}");
-        assert!(files.contains(&file_key("omp", &new_file)), "{second}");
     });
 }

@@ -9,6 +9,8 @@ pub mod prior;
 pub mod protocol;
 pub mod read;
 mod scan_index;
+#[cfg(feature = "test-seams")]
+pub use crate::scan_index::seam as book_seam;
 pub mod seal;
 mod sealed_bin;
 pub mod util;
