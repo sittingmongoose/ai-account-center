@@ -118,6 +118,13 @@ public static partial class Checks
             && Formatting.Compact(1600000000000) == "1.6T" && Formatting.Compact(-2500) == "-2.5K"
             && Formatting.Decimal2(999) == "999" && Formatting.Decimal2(1234.5) == "1,234.5"
             && Formatting.Decimal2(180000) == "180,000" && Formatting.Decimal2(1.005) == "1.01";
+        var failedReadWindow = new QuotaWindow { Key = "weekly", Label = "Weekly", Kind = "rate_limit", Unit = "credits", Used = 21, Limit = 100, Status = "unavailable" };
+        var failedReadAccount = new DashboardAccount { Id = "cursor:failed-meter", Provider = "cursor", Windows = new List<QuotaWindow> { failedReadWindow } };
+        var restatesWindow = new QuotaWindow { Key = "weekly", Label = "Weekly", Kind = "rate_limit", Used = 21, Limit = 100, UsedPercent = 21 };
+        report.Checks["a_failed_read_keeps_no_meter_line"] =
+            MainWindow.AmountPair(21, 100, "credits") == "21 of 100 credits"
+            && MainWindow.AmountText(failedReadAccount, failedReadWindow) is null;
+        report.Checks["a_hundred_restates_its_percent_and_keeps_no_line"] = MainWindow.AmountText(failedReadAccount, restatesWindow) is null;
         var rawQuota = new QuotaWindow { Key = "monthly", Label = "Monthly", Used = 49.8765, Limit = 500.4321, UsedPercent = 9.966683, Remaining = 450.5556 };
         Formatting.Amount(rawQuota.Remaining.Value, null);
         report.Checks["presentation_rounding_preserves_raw_precision"] = rawQuota.Used == 49.8765 && rawQuota.Limit == 500.4321 && rawQuota.UsedPercent == 9.966683 && rawQuota.Remaining == 450.5556;

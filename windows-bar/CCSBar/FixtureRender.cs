@@ -250,6 +250,15 @@ public static class FixtureRender
             report.Checks[$"{name}_row_click_opens_details"] = FindUid(window.ContentPanel, "details") is not null;
             window.ToggleDetailsForCheck("claude:example-1");
 
+            window.ApplyDashboardSample(Clone(fixture));
+            window.ToggleDetailsForCheck("muse:example-1");
+            await Settle(window);
+            SavePng(window, Path.Combine(directory, $"panel-{name}-muse-details.png"));
+            report.Checks[$"{name}_muse_details_keeps_its_compact_line"] = FindUid(window.ContentPanel, "details") is not null
+                && FindUid(window.ContentPanel, "detail:muse:example-1|weekly") is { } museMeter
+                && museMeter is Meter muse && muse.AmountShown == "19.02B of 300B weighted tokens";
+            window.ToggleDetailsForCheck("muse:example-1");
+
             window.OpenSettings();
             await Settle(window);
             SavePng(window, Path.Combine(directory, $"settings-{name}.png"));

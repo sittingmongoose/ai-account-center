@@ -738,12 +738,8 @@ async fn collected() -> Vec<(&'static str, Value)> {
         (
             "meter-restates",
             "rate_limit",
-            json!({"used": 21.0, "limit": 100.0, "usedPercent": 21.0, "remainingPercent": 79.0}),
-        ),
-        (
-            "meter-failed",
-            "rate_limit",
-            json!({"used": 21.0, "limit": 100.0, "status": "unavailable"}),
+            json!({"used": 21.0, "limit": 100.0, "usedPercent": 21.0, "remainingPercent": 79.0,
+                "unit": Value::Null}),
         ),
     ] {
         rows.push((
