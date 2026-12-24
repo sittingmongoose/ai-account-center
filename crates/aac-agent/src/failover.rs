@@ -575,11 +575,6 @@ fn folded(rows: Vec<Captured>) -> Vec<Captured> {
         let file = key(&row);
         match out.iter_mut().find(|held| key(held) == file) {
             Some(held) => {
-                if codex_login_order(&row.row, &held.row).is_lt() {
-                    held.row = row.row;
-                    held.file = row.file;
-                    held.login = row.login;
-                }
                 let mut selectors: Vec<String> = held.row["selectors"]
                     .as_array()
                     .into_iter()
@@ -588,6 +583,11 @@ fn folded(rows: Vec<Captured>) -> Vec<Captured> {
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect();
+                if codex_login_order(&row.row, &held.row).is_lt() {
+                    held.row = std::mem::take(&mut row.row);
+                    held.file = row.file.clone();
+                    held.login = row.login.clone();
+                }
                 selectors.sort();
                 selectors.dedup();
                 held.row["selectors"] = json!(selectors);
