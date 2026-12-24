@@ -82,9 +82,9 @@ impl Computer {
     fn new() -> Self {
         let scope = tempfile::tempdir().unwrap();
         let home = scope.path().canonicalize().unwrap().join("home");
-        folder(&home);
-        aac_test_support::write_executable(&home.join(".local/bin/codex"), STAND_IN_CODEX, 0o755)
-            .unwrap();
+        let bin = home.join(".local/bin");
+        folder(&bin);
+        aac_test_support::write_executable(bin.join("codex"), STAND_IN_CODEX, 0o755).unwrap();
         Self {
             _scope: scope,
             home,
