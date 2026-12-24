@@ -617,7 +617,8 @@ public partial class MainWindow : Window
         .Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window) && !window.Key.StartsWith("addon-", StringComparison.Ordinal))
         .ToArray();
 
-    internal static QuotaWindow[] Meters(DashboardAccount account) => UsageWindows(account).Where(window => window.Enabled == false || !window.Unlimited).ToArray();
+    internal static QuotaWindow[] Meters(DashboardAccount account) => UsageWindows(account)
+        .Where(window => !Formatting.IsMoney(window) && !(window.Unlimited && window.Enabled != false)).ToArray();
 
     internal static QuotaWindow? ClaudeWindow(DashboardAccount account, string key)
     {
