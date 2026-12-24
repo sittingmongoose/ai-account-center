@@ -570,6 +570,15 @@ mod tree_layout {
         }
     }
 
+    fn system_of_runner(runner: &str) -> Option<&'static str> {
+        match runner.split('-').next()? {
+            "ubuntu" => Some("linux"),
+            "windows" => Some("windows"),
+            "macos" => Some("macos"),
+            _ => None,
+        }
+    }
+
     fn workflow_systems() -> Result<Vec<&'static str>, Box<dyn Error>> {
         let workflows = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
         let mut systems = BTreeSet::new();
@@ -579,24 +588,28 @@ mod tree_layout {
                 continue;
             }
             for line in fs::read_to_string(&path)?.lines() {
-                let Some(runner) = line.trim().strip_prefix("runs-on:") else {
-                    continue;
-                };
-                let runner = runner.trim();
-                let system = if runner.starts_with("ubuntu") {
-                    "linux"
-                } else if runner.starts_with("windows") {
-                    "windows"
-                } else if runner.starts_with("macos") {
-                    "macos"
-                } else {
-                    return Err(format!(
-                        "{} runs on {runner}, which this test does not know how to judge",
-                        path.display()
-                    )
-                    .into());
-                };
-                systems.insert(system);
+                let line = line.trim();
+                if let Some(runner) = line.strip_prefix("runs-on:") {
+                    let runner = runner.trim();
+                    match system_of_runner(runner) {
+                        Some(system) => {
+                            systems.insert(system);
+                        }
+                        None if runner.contains("${{") => {}
+                        None => {
+                            return Err(format!(
+                                "{} runs on {runner}, which this test does not know how to judge",
+                                path.display()
+                            )
+                            .into());
+                        }
+                    }
+                }
+                for word in line.split(|c: char| !c.is_ascii_alphanumeric() && c != '-') {
+                    if let Some(system) = system_of_runner(word) {
+                        systems.insert(system);
+                    }
+                }
             }
         }
         if systems.is_empty() {
@@ -617,7 +630,7 @@ mod tree_layout {
         Ok(features)
     }
 
-    fn moved_to(system: &'static str, current: Target) -> Target {
+    fn target_of_system(system: &'static str, current: Target) -> Target {
         Target {
             windows: system == "windows",
             unix: system != "windows",
@@ -638,7 +651,7 @@ mod tree_layout {
         let mut targets: Vec<Target> = world
             .systems
             .iter()
-            .map(|system| moved_to(system, current))
+            .map(|system| target_of_system(system, current))
             .collect();
         if !targets.iter().any(|target| target.current) {
             targets.push(current);
