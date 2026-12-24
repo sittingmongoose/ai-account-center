@@ -1531,7 +1531,7 @@ public static partial class Checks
                     samples.Add((index, parts[2..]));
                     continue;
                 }
-                var pair = line.Split(' ');
+                var pair = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
                 if (pair.Length == 2 && pair[0] == "numbers" && int.TryParse(pair[1], out var count)) said = count;
                 else if (pair.Length == 2 && ulong.TryParse(pair[1], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hash)) home[pair[0]] = hash;
             }

@@ -1578,7 +1578,7 @@ private func checkNumberWords() throws {
       samples.append((index, Array(parts[2...])))
       continue
     }
-    let pair = line.split(separator: " ").map(String.init)
+    let pair = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
     if pair.count == 2, pair[0] == "numbers", let count = Int(pair[1]) {
       said = count
     } else if pair.count == 2, let hash = UInt64(pair[1], radix: 16) {
