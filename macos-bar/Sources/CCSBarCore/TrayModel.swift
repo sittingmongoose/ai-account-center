@@ -36,6 +36,11 @@ extension AccountQuotaWindow {
 
   public var isMeter: Bool { isRate && !isUnlimited }
 
+  public var amountLine: String? {
+    guard let used, used.isFinite, let limit, limit.isFinite, limit > 0 else { return nil }
+    return TrayFormat.usedOf(used, of: limit, unit: unit)
+  }
+
   public var isFable: Bool { key == "seven_day_fable" }
 
   public var isApiCredits: Bool { key == "api_credits" }
@@ -78,8 +83,7 @@ extension AccountQuotaWindow {
 
   private func quantity(_ value: Double) -> String {
     if unit == "USD" { return TrayFormat.usd(value) }
-    let word = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
-    return TrayFormat.number(value) + (word.map { " \($0)" } ?? "")
+    return TrayFormat.quantity(value, unit: unit)
   }
 
   private func isRolledUpPacks(_ provider: String) -> Bool {
@@ -726,6 +730,16 @@ public enum TrayFormat {
       grouped.append(digit)
     }
     return (negative ? "-" : "") + "$" + grouped + "." + fraction
+  }
+
+  public static func quantity(_ value: Double, unit: String?) -> String {
+    let word = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
+    return number(value) + (word.map { " \($0)" } ?? "")
+  }
+
+  public static func usedOf(_ used: Double, of limit: Double, unit: String?) -> String {
+    let shown = limit >= 1_000_000 ? limit.formatted(.number.notation(.compactName)) : number(limit)
+    return "\(number(used)) of \(shown)\(unit.map { " \($0)" } ?? "")"
   }
 
   public static func decimals(_ value: Double) -> Int {

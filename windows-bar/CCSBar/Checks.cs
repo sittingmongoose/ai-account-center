@@ -86,14 +86,26 @@ public static partial class Checks
             && Formatting.Amount(-2.25, "USD") == "-$2.25"
             && Formatting.Amount(1234.5, "USD") == "$1,234.50"
             && Formatting.Amount(1000000, "USD") == "$1,000,000.00"
-            && Formatting.Amount(0.004, "USD") == "$0.00";
+            && Formatting.Amount(0.004, "USD") == "$0.00"
+            && Formatting.Amount(1.005, "USD") == "$1.01"
+            && Formatting.Amount(0.285, "USD") == "$0.29"
+            && Formatting.Amount(-0.415, "USD") == "-$0.42"
+            && Formatting.Amount(0.286, "USD") == "$0.29"
+            && Formatting.Amount(0.125, "USD") == "$0.13"
+            && Formatting.Amount(3.765, "USD") == "$3.77";
         report.Checks["a_counted_unit_drops_its_s_at_exactly_one"] =
             Formatting.Amount(1, "packs") == "1 pack"
             && Formatting.Amount(2, "packs") == "2 packs"
             && Formatting.Amount(1, "resets") == "1 reset"
             && Formatting.Amount(0, "resets") == "0 resets"
             && Formatting.Amount(1, "quota") == "1 quota"
+            && Formatting.Amount(1, "es") == "1 es"
+            && Formatting.Amount(1, "us") == "1 us"
             && Formatting.Amount(1, null) == "1";
+        report.Checks["the_line_under_a_meter_is_home_s_own"] =
+            MainWindow.AmountPair(7.5, 45, "USD") == "7.5 of 45 USD"
+            && MainWindow.AmountPair(7.5, 45, "EUR") == "7.5 of 45 EUR"
+            && MainWindow.AmountPair(180, 2000000, "credits") == "180 of 2M credits";
         var rawQuota = new QuotaWindow { Key = "monthly", Label = "Monthly", Used = 49.8765, Limit = 500.4321, UsedPercent = 9.966683, Remaining = 450.5556 };
         Formatting.Amount(rawQuota.Remaining.Value, null);
         report.Checks["presentation_rounding_preserves_raw_precision"] = rawQuota.Used == 49.8765 && rawQuota.Limit == 500.4321 && rawQuota.UsedPercent == 9.966683 && rawQuota.Remaining == 450.5556;
@@ -209,7 +221,7 @@ public static partial class Checks
         var availableGrantAccount = new DashboardAccount { Provider = "claude", Windows = new List<QuotaWindow> { availableGrant } };
         report.Checks["reset_grant_says_its_left_and_the_used_pair"] = MainWindow.RowAmount(availableGrantAccount, availableGrant) == "2 resets left"
             && MainWindow.AmountValue(availableGrantAccount, availableGrant) == "2 resets left"
-            && MainWindow.MoneyDetail(availableGrantAccount, availableGrant).SequenceEqual(new[] { "1 reset of 3 resets used" });
+            && MainWindow.MoneyDetail(availableGrantAccount, availableGrant).SequenceEqual(new[] { "1 of 3 resets used" });
         var balance = JsonSerializer.Deserialize<QuotaWindow>("{\"kind\":\"balance\",\"remaining\":42.75,\"expiresAt\":\"2027-01-01T00:00:00Z\",\"unlimited\":true,\"enabled\":false}", Formatting.Json)!;
         report.Checks["optional_usage_metadata_decoded"] = balance.Kind == "balance" && balance.Remaining == 42.75 && balance.ExpiresAt == "2027-01-01T00:00:00Z" && balance.Unlimited && balance.Enabled == false && balance.DisplayPercent is null;
         var cachedWindow = JsonSerializer.Deserialize<QuotaWindow>("{\"kind\":\"balance\",\"remaining\":42.75,\"status\":\"cached\",\"sampledAt\":\"2026-09-28T13:00:00Z\"}", Formatting.Json)!;
@@ -1294,7 +1306,7 @@ public static partial class Checks
     }
     private sealed record AntigravityCase(string Name, string[] Rows, string[][] Columns, Dictionary<string, string[]> Cells);
     private sealed record UsageCase(string Name, string? Note, ShownWindow[]? Row, ShownWindow[] Meters, ShownWindow[] Amounts);
-    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside, string[]? Numbers = null, bool? OffBeside = null);
+    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside, string[]? Numbers = null, bool? OffBeside = null, string? Amount = null);
 
     private static void SharedTrayTableChecks(CheckReport report)
     {
@@ -1409,6 +1421,11 @@ public static partial class Checks
         SameAsTable(report, entry.Name + " details meters",
             open.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Detail).Select(meter => meter.Key + "=" + MeterText(meter)).Order(StringComparer.Ordinal),
             entry.Meters.Select(shown => "detail:" + account.Id + "|" + shown.Key + "=" + shown.Text).Order(StringComparer.Ordinal));
+        foreach (var shown in entry.Meters.Where(shown => !string.IsNullOrEmpty(shown.Amount)))
+        {
+            var meter = open.OfType<Meter>().FirstOrDefault(candidate => candidate.Kind == MeterKind.Detail && candidate.Key == "detail:" + account.Id + "|" + shown.Key);
+            SameAsTable(report, entry.Name + " meter amount " + shown.Key, [meter?.AmountShown ?? "meter missing"], [shown.Amount!]);
+        }
         SameAsTable(report, entry.Name + " details amounts",
             open.OfType<System.Windows.Controls.TextBlock>().Where(block => block.Uid.StartsWith("amount:", StringComparison.Ordinal))
                 .Select(block => block.Uid + "=" + block.Text).Order(StringComparer.Ordinal),

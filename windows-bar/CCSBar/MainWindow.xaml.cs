@@ -1084,7 +1084,7 @@ public partial class MainWindow : Window
         return window.Enabled == false || Formatting.IsUnlimitedMoney(window) || CountWordsOf(account, window) is not null || MoneyWordsOf(window) is not null;
     }
 
-    private static string AmountPair(double used, double limit, string? unit)
+    internal static string AmountPair(double used, double limit, string? unit)
     {
         if (Formatting.IsUsd(unit)) return Formatting.Amount(used, unit) + " of " + Formatting.Amount(limit, unit);
         var limitText = limit >= 1e6 ? (limit / 1e6).ToString("0.##", CultureInfo.CurrentCulture) + "M" : Formatting.Amount(limit, null);

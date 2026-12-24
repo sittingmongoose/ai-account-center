@@ -682,6 +682,16 @@ async fn collected() -> Vec<(&'static str, Value)> {
             "spend",
             json!({"used": 1234.5, "limit": 2000.0}),
         ),
+        (
+            "money-balance-half-cent",
+            "balance",
+            json!({"remaining": 1.005}),
+        ),
+        (
+            "money-usd-meter",
+            "rate_limit",
+            json!({"used": 7.5, "limit": 45.0, "usedPercent": 16.67, "remainingPercent": 83.33}),
+        ),
     ] {
         rows.push((
             name,
@@ -966,7 +976,13 @@ fn usage_case(name: &str, home: &Surface) -> Value {
     let list = |field: &str| details[field].as_array().cloned().unwrap_or_default();
     let meters: Vec<Value> = list("meters")
         .iter()
-        .map(|meter| json!({"key": window_key(meter), "text": cell_text(meter)}))
+        .map(|meter| {
+            json!({
+                "key": window_key(meter),
+                "text": cell_text(meter),
+                "amount": meter.get("amount").and_then(Value::as_str).unwrap_or(""),
+            })
+        })
         .collect();
     let amounts: Vec<Value> = list("amounts")
         .iter()

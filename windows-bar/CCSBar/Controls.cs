@@ -167,6 +167,7 @@ public sealed class Meter : Grid
     private readonly Grid top;
     private string naShown = "Unavailable";
     internal string ValueShown => value.Text;
+    internal string AmountShown => amount.Text;
     internal bool DrawnUnavailable => naOutline.Visibility == Visibility.Visible && fillHost.Visibility != Visibility.Visible;
     internal bool ValueClipped => new FormattedText(value.Text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
         new Typeface(value.FontFamily, value.FontStyle, value.FontWeight, value.FontStretch), value.FontSize, Brushes.Black, VisualTreeHelper.GetDpi(this).PixelsPerDip).WidthIncludingTrailingWhitespace > ActualWidth + 0.5;
