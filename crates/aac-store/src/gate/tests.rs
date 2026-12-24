@@ -65,6 +65,17 @@ const WRITERS: &[Writer] = &[
         },
     },
     Writer {
+        name: "activity::note_messages_without_usage",
+        prepare: ingest_usage,
+        write: |engine, _| {
+            activity::note_messages_without_usage(engine, "ubuntu", "codex", 2)?;
+            let range = json!({"fromMs": READ_AT - DAY, "toMs": READ_AT}).to_string();
+            let source = ops::call(engine, "activitySources", &range)?["sources"][0].clone();
+            assert_eq!(source["counts"]["messages_without_usage"], 2, "{source}");
+            Ok(())
+        },
+    },
+    Writer {
         name: "activity::prune",
         prepare: ingest_usage,
         write: |engine, _| {

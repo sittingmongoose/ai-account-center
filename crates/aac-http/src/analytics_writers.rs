@@ -4139,6 +4139,17 @@ mod tests {
         answer["kinds"]["codex"]["fingerprints"]["file"]["size"] = json!(700);
         answer["rows"][0]["i"] = json!(9);
         answer["messages"][0]["i"] = json!(9);
+        let other = late_answer("another file", ahead);
+        for part in ["rows", "messages"] {
+            let mut entry = other[part][0].clone();
+            entry["i"] = json!(1);
+            if part == "messages" {
+                entry["key"] = json!("1111111111111111");
+            }
+            answer[part].as_array_mut().expect("entries").push(entry);
+        }
+        answer["kinds"]["codex"]["fingerprints"]["another file"] =
+            other["kinds"]["codex"]["fingerprints"]["another file"].clone();
         for later in [written, ahead, ahead + 3_600_000] {
             land_codex(&engine, dir.path(), later, &answer);
             answer["messages"] = json!([]);
@@ -4147,7 +4158,11 @@ mod tests {
                 .into_iter()
                 .map(|(_, _, message)| (message.at, message.i))
                 .collect();
-            assert_eq!(stored, [(written as u64, 9)]);
+            let mut due = vec![(written as u64, 9)];
+            if later >= ahead {
+                due.push((ahead as u64, 1));
+            }
+            assert_eq!(stored, due);
         }
     }
 
