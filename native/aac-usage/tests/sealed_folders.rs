@@ -113,6 +113,7 @@ fn fixture(home: &Path) {
             );
         }
     }
+    std::thread::sleep(Duration::from_millis(60));
 }
 
 fn total_input(answer: &Value) -> u64 {

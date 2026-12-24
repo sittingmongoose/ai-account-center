@@ -9,6 +9,7 @@ fn durable_walk_advances_and_revalidates_appends_and_removals() {
         fs::create_dir_all(home.path().join(format!("lab-{n:02}/codex"))).unwrap();
         fs::write(home.path().join(format!("lab-{n:02}/codex/rollout-test.jsonl")), "{}\n").unwrap();
     }
+    std::thread::sleep(Duration::from_millis(60));
     let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 4);
     assert!(
         first.optional_limited,
