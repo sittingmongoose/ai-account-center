@@ -1811,7 +1811,7 @@ mod tests {
                 }
                 let name = path
                     .strip_prefix(dir)
-                    .unwrap()
+                    .map_err(std::io::Error::other)?
                     .to_string_lossy()
                     .replace('\\', "/");
                 out.insert(name, fs::read(&path)?);
