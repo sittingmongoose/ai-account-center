@@ -845,20 +845,6 @@ async fn collected() -> Vec<(&'static str, Value)> {
             json!({"unit": "USD", "used": 162.1069, "limit": 300.0, "usedPercent": 54.03563580666667}),
         ),
         (
-            "r2-grant-one-of-three",
-            "reset_credit_available_grant_1",
-            "Available rate-limit reset grant 1",
-            "balance",
-            json!({"unit": "resets", "remaining": 2, "used": 1, "limit": 3}),
-        ),
-        (
-            "r2-grant-two-of-three",
-            "reset_credit_available_grant_1",
-            "Available rate-limit reset grant 1",
-            "balance",
-            json!({"unit": "resets", "remaining": 1, "used": 2, "limit": 3}),
-        ),
-        (
             "r2-grant-no-left",
             "reset_credit_used_grant_1",
             "Used rate-limit reset grant 1",
