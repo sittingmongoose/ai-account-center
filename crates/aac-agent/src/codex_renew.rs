@@ -43,10 +43,13 @@ struct AuthFile {
 }
 
 impl AuthFile {
-    fn snapshot(path: &Path) -> Option<Self> {
-        let aac_files::read::Read::Bytes(bytes, _) =
-            aac_files::read::private_store(path, MAX_AUTH_BYTES)
-        else {
+    fn snapshot(path: &Path, base: &Path) -> Option<Self> {
+        use aac_files::read::{Ancestors, Mode, Owner, Read, ReadPolicy};
+        let policy = ReadPolicy::capped(MAX_AUTH_BYTES)
+            .ancestors(Ancestors::NoLinkBelow(base))
+            .owner(Owner::Mine)
+            .mode(Mode::Any);
+        let Read::Bytes(bytes, _) = aac_files::read::read(path, &policy) else {
             return None;
         };
         let raw: Value = serde_json::from_slice(&bytes).ok()?;
@@ -411,7 +414,7 @@ fn renew(
     };
     let state_name = format!("codex-renew-{tag}.json");
     let mut state = RenewState::read(&parent.join(&state_name));
-    let Some(before) = AuthFile::snapshot(&auth) else {
+    let Some(before) = AuthFile::snapshot(&auth, &login.folder) else {
         return failed("unreadable");
     };
     if before.account != login.account || !before.email.eq_ignore_ascii_case(&login.email) {
@@ -450,7 +453,7 @@ fn renew(
         None => None,
     };
     drop(temp);
-    let Some(after) = AuthFile::snapshot(&auth) else {
+    let Some(after) = AuthFile::snapshot(&auth, &login.folder) else {
         state.waited(now);
         state.write(&parent, &state_name);
         return failed("unreadable");
@@ -467,7 +470,7 @@ fn renew(
         }
         Some(true) => settle(&before, &after, true),
         Some(false) => {
-            let settled = AuthFile::snapshot(&auth).unwrap_or_else(|| after.clone());
+            let settled = AuthFile::snapshot(&auth, &login.folder).unwrap_or_else(|| after.clone());
             if settled == after {
                 settle(&before, &after, false)
             } else {
