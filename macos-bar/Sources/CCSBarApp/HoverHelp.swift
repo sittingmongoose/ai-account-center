@@ -47,10 +47,20 @@ private struct TrayHoverLayer: ViewModifier {
   }
 }
 
+@MainActor
+enum HelpProbe {
+  static var live = false
+  static var texts: [String] = []
+}
+
 private struct TrayNativeHelp: ViewModifier {
   let text: String
   @Environment(\.trayHoverSuppressed) private var suppressed
-  func body(content: Content) -> some View { content.help(suppressed ? "" : text) }
+  func body(content: Content) -> some View {
+    let shown = suppressed ? "" : text
+    if HelpProbe.live { HelpProbe.texts.append(shown) }
+    return content.help(shown)
+  }
 }
 
 extension View {

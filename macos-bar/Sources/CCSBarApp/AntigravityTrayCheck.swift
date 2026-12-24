@@ -54,6 +54,7 @@ enum AntigravityTrayCheck {
 
   private static func checkSharedTable(_ check: (Bool, String) -> Void) throws {
     let table = try sharedTable()
+    let rows = table["rows"] as! [String: Any]
     for entry in table["antigravity"] as! [[String: Any]] {
       let names = entry["rows"] as! [String]
       let sample = try sharedDashboard(table, names)
@@ -61,11 +62,15 @@ enum AntigravityTrayCheck {
       let cells = entry["cells"] as! [String: [String]]
       let expected = zip(names, names.map { name in sample.accounts[names.firstIndex(of: name)!] })
         .filter { $0.1.status != "needs_sign_in" }
-        .flatMap { name, account in
-          zip(columns, cells[name]!).compactMap { pair -> String? in
+        .flatMap { name, account -> [String] in
+          let wire = Set(((rows[name] as? [String: Any])?["windows"] as? [[String: Any]] ?? [])
+            .compactMap { $0["key"] as? String })
+          return zip(columns, cells[name]!).compactMap { pair -> String? in
             let (column, text) = pair
             guard !text.isEmpty else { return nil }
-            let key = account.antigravityWindow(for: column[0])?.key ?? column[0]
+            let key = wire.contains(column[0]) ? column[0]
+              : wire.contains(TrayColumns.antigravityCLIPrefix + column[0]) ? TrayColumns.antigravityCLIPrefix + column[0]
+              : column[0]
             return "meter|\(account.id)|\(key)|track"
           }
         }

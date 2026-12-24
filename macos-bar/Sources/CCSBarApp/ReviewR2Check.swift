@@ -83,10 +83,16 @@ enum ReviewR2Check {
         from: JSONSerialization.data(withJSONObject: cachedMoneyWindowJSON))
       let cachedMark = AccountFormatting.cachedSample(status: moneyWindow.status, sampledAt: moneyWindow.sampledAt)!
       let moneyText = moneyWindow.glanceText(provider: "cursor")
-      let moneyHelp = moneyText.map { GlanceText(window: moneyWindow, label: "On-demand", text: $0).help } ?? ""
       let shown = cachedMoneySample.accounts[0].glanceWindows.map(\.key)
       check(moneyText != nil && shown == ["onDemand"],
         "the collapsed money row shows its only window as an amount: \(shown)")
+      HelpProbe.texts = []
+      HelpProbe.live = true
+      AlignmentProbe.frames = [:]
+      let (_, _, moneyWindowHandle) = PreviewRenderer.host(cachedMoneySample, options: PreviewRenderer.Options([]))
+      moneyWindowHandle.orderOut(nil)
+      HelpProbe.live = false
+      let moneyHelp = HelpProbe.texts.joined(separator: " | ")
       check(moneyHelp.contains(cachedMark), "collapsed money tooltip names its cached sample: \(moneyHelp)")
 
       let prefs = TrayPreferences(defaults: UserDefaults(suiteName: "aac-review-r2")!, persist: false)

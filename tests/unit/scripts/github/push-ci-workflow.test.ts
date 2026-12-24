@@ -582,7 +582,9 @@ describe('push ci workflow policy', () => {
     );
     for (const [name, job] of Object.entries(jobs)) {
       expect(job['runs-on'], `${name} runner`).toBe(
-        name === 'mac-tests' ? 'macos-latest' : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
+        name === 'mac-tests' || name === 'mac-tray-checks'
+          ? 'macos-latest'
+          : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
       );
     }
   });
@@ -1815,6 +1817,8 @@ describe('the commands each job runs', () => {
       'store-check': 40,
       'windows-tests': 45,
       'windows-store-tests': 45,
+      'mac-tray-checks': 30,
+      'windows-tray-checks': 30,
       'windows-agent-tests': 45,
       'windows-native-tests': 45,
       'mac-tests': 45,

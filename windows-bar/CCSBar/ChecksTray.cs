@@ -103,6 +103,8 @@ public static partial class Checks
 
     private static Task Drained(Window window) => window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle).Task;
 
+    private static Task AboveBackground(Window window) => window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Normal).Task;
+
     private static void TrayToggle(MainWindow window) => window.Dispatcher.BeginInvoke(new Action(async () => await window.TogglePopup()));
 
     private static bool InOrder(string trace, params string[] steps)
@@ -342,13 +344,14 @@ public static partial class Checks
                     {
                         SetActiveWindow(Handle(chosenPanel));
                         chosenPanel.Activate();
-                        await Drained(chosenPanel);
+                        await AboveBackground(chosenPanel);
                         var panelWasActive = chosenPanel.IsActive;
                         chosenOutside.Show();
                         chosenOutside.Activate();
                         await Drained(chosenOutside);
-                        outsideChosen = panelWasActive && chosenOutside.IsActive;
+                        var grabbedBack = chosenPanel.IsActive;
                         await Drained(chosenPanel);
+                        outsideChosen = panelWasActive && chosenOutside.IsActive && !grabbedBack && !chosenPanel.IsActive;
                         chosenReady.TrySetResult();
                     }
                     catch (Exception error) { chosenReady.TrySetException(error); }
