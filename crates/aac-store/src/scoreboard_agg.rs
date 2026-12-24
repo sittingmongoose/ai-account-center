@@ -7,9 +7,7 @@ use crate::runs::{
     self, AcceptedReceipt, Dict, Head, RUN_BY_TIME, RUN_DICT, RUN_DICT_REV, RUN_FILE, RUN_HEAD, RUN_META, RUN_PAYLOAD,
     RUN_REV, at, block_decode, hex, kind, lookup_id, meta_get, meta_set, path_key,
 };
-use redb::{
-    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction,
-};
+use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;

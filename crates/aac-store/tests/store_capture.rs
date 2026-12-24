@@ -130,7 +130,7 @@ fn report_reader_secret_parity_refuses_before_any_persistence() {
     };
     capture::record(&engine, vec![report(0, "working")]).unwrap();
     let content = || {
-        use redb::{ReadableDatabase, ReadableTable};
+        use redb::ReadableTable;
         engine
             .with_db(|database| {
                 let read = database.begin_read()?;

@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::event::Event;
 use crate::log::Finding;
 use crate::{fail, fsx, msgpack, report_secret};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
+use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
