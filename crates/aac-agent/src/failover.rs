@@ -571,7 +571,7 @@ fn folded(rows: Vec<Captured>) -> Vec<Captured> {
         std::fs::canonicalize(&captured.file).unwrap_or_else(|_| captured.file.clone())
     };
     let mut out: Vec<Captured> = Vec::new();
-    for row in rows {
+    for mut row in rows {
         let file = key(&row);
         match out.iter_mut().find(|held| key(held) == file) {
             Some(held) => {
