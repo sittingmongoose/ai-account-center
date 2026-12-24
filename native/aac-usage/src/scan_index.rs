@@ -2,7 +2,7 @@ use crate::discover;
 use crate::fsx;
 use crate::util;
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
@@ -1228,6 +1228,31 @@ impl Book {
         self.logs.retain(|_, entry| entry.mark == pass);
         if self.logs.len() != before {
             self.dirty = true;
+        }
+        self.drop_empty_log_folders();
+    }
+
+    fn drop_empty_log_folders(&mut self) {
+        if self.log_root == NONE || self.log_root as usize >= self.folders.len() {
+            return;
+        }
+        let held: HashSet<u32> = self.logs.keys().map(|(folder, _)| *folder).collect();
+        let mut order: Vec<u32> = Vec::new();
+        let mut stack = vec![self.log_root];
+        while let Some(id) = stack.pop() {
+            if id == NONE || id as usize >= self.folders.len() || self.folders[id as usize].flags & DEAD != 0 {
+                continue;
+            }
+            order.push(id);
+            for (child, _) in self.children(id) {
+                stack.push(child);
+            }
+        }
+        for id in order.into_iter().rev() {
+            if held.contains(&id) || self.folders[id as usize].first != NONE {
+                continue;
+            }
+            self.drop_subtree(id);
         }
     }
 }
