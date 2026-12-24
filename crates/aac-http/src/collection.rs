@@ -409,8 +409,8 @@ mod tests {
 
     #[test]
     fn the_renewal_is_allowed_with_its_own_limit_and_every_asked_verb_makes_a_request() {
-        let spec = spec("codex-renew").expect("the renewal is a collection verb");
-        assert_eq!(spec.deadline_ms, 75_000);
+        let renewal = spec("codex-renew").expect("the renewal is a collection verb");
+        assert_eq!(renewal.deadline_ms, 75_000);
         assert_eq!(agent_verb("codex-renew"), Some("codex-renew"));
         for (verb, args) in [
             (
@@ -427,8 +427,8 @@ mod tests {
                 json!({"pinIdentity":"a".repeat(64),"pinEmail":"fixture@example.test"}),
             ),
         ] {
-            let spec = spec(verb).expect(verb);
-            let bytes = call_bytes("ubuntu", None, &args, spec.deadline_ms, spec.cap)
+            let allowed = spec(verb).expect(verb);
+            let bytes = call_bytes("ubuntu", None, &args, allowed.deadline_ms, allowed.cap)
                 .expect("the call the producer sends");
             let call = Call::parse(&bytes).expect(verb);
             let request = call
