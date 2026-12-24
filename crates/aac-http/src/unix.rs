@@ -2441,6 +2441,123 @@ fn analytics_snapshot(
 #[cfg(test)]
 mod dto_tests {
     use super::*;
+    use aac_test_support::Heartbeat;
+
+    #[test]
+    fn a_route_declines_when_its_budget_ends_and_not_before() {
+        const CHILD: &str = "AAC_TEST_ROUTE_BUDGET_CCS";
+        if let Some(ccs) = std::env::var_os(CHILD).map(PathBuf::from) {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(stalled_requests_end_with_their_route_budget(ccs));
+            return;
+        }
+        let scratch = crate::private_root::private_root("budget").expect("scratch");
+        let root = scratch.path();
+        for folder in [
+            "ccs",
+            "ccs/run",
+            "ccs/run/aac-http-abcdefabcdefabcdefabcdef",
+            "run",
+        ] {
+            fs::create_dir(root.join(folder)).expect("fixture folder");
+            fs::set_permissions(root.join(folder), fs::Permissions::from_mode(0o700))
+                .expect("fixture folder mode");
+        }
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "unix::dto_tests::a_route_declines_when_its_budget_ends_and_not_before",
+                "--test-threads=1",
+            ])
+            .env(CHILD, root.join("ccs"))
+            .env("HOME", root)
+            .env("CCS_HOME", root)
+            .env("AAC_RUST_RUN_DIR", root.join("run"))
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .output()
+            .expect("the child test");
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+
+    async fn stalled_requests_end_with_their_route_budget(ccs: PathBuf) {
+        let ccs = fs::canonicalize(ccs).expect("private root");
+        let secret = "c".repeat(64);
+        let boot = Boot::from_json(
+            &serde_json::to_vec(&json!({
+                "ccsDir": ccs,
+                "socketPath": ccs.join("run/aac-http-abcdefabcdefabcdefabcdef/http.sock"),
+                "secret": secret,
+                "bootId": "abcdefabcdefabcdefabcdef",
+            }))
+            .expect("boot"),
+        )
+        .expect("boot");
+        let agents = Arc::new(crate::agent_transport::Agents::with_default(ccs, false));
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let service = tokio::spawn(serve_embedded(boot, std::future::pending(), ready, agents));
+        let local = started.await.expect("the service started");
+        tokio::time::pause();
+        for (path, principal, budget_ms) in [
+            (
+                "/api/accounts/settings",
+                r#"{"kind":"session","id":"fixture-admin","role":"admin"}"#,
+                400,
+            ),
+            (
+                "/internal/collection-cache/fixture/fixture",
+                r#"{"kind":"session","id":"front-door","role":"service"}"#,
+                450,
+            ),
+        ] {
+            let stalled_body = axum::body::Body::from_stream(futures_util::stream::pending::<
+                Result<axum::body::Bytes, io::Error>,
+            >());
+            let request = Request::builder()
+                .method(axum::http::Method::PUT)
+                .uri(path)
+                .header(SECRET_HEADER, &secret)
+                .header(PRINCIPAL_HEADER, principal)
+                .body(stalled_body)
+                .expect("request");
+            let asked = tokio::time::Instant::now();
+            let heartbeat = Heartbeat::start();
+            let response = tokio::time::timeout(Duration::from_secs(3_600), local.call(request))
+                .await
+                .unwrap_or_else(|_| panic!("{path} never ended a stalled request"))
+                .expect("an answer");
+            heartbeat.assert_never_blocked("the stalled route's deadline answer");
+            let waited = asked.elapsed();
+            assert_eq!(
+                (
+                    response.status(),
+                    response
+                        .headers()
+                        .get(DECLINE_HEADER)
+                        .map(HeaderValue::as_bytes)
+                ),
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Some(Decline::Deadline.as_str().as_bytes())
+                ),
+                "{path}"
+            );
+            let budget = Duration::from_millis(budget_ms);
+            assert!(
+                (budget..=budget + Duration::from_millis(1)).contains(&waited),
+                "{path} answered a stalled request after {waited:?}, not at its {budget:?} budget"
+            );
+        }
+        service.abort();
+    }
+
     #[test]
     fn store_binding_identity_is_checked_before_any_open() -> Result<(), Box<dyn std::error::Error>>
     {

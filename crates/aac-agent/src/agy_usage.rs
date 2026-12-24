@@ -691,12 +691,14 @@ where
 }
 
 /// Let `agy` renew a copy of a sign-in in a private staged home by listing models, which reads no
-/// quota, and return that copy as `agy` left it; the original file is never touched.
+/// quota, and return that copy as `agy` left it; the original file is never touched. `now` is the
+/// clock that `timeout_ms` is measured on.
 pub fn refreshed_token(
     binary: &Path,
     home: &Path,
     token_bytes: &[u8],
     timeout_ms: u64,
+    now: impl FnMut() -> Instant,
 ) -> Option<Vec<u8>> {
     if !validate_agy_binary(binary) {
         return None;
@@ -711,7 +713,7 @@ pub fn refreshed_token(
         stop_flag(),
         AgyWaitModel {
             try_wait: std::process::Child::try_wait,
-            now: Instant::now,
+            now,
             #[cfg(all(test, unix))]
             observe_drain: None,
         },

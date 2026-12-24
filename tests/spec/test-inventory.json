@@ -15,6 +15,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-agent/src/allocator.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-agent/src/apps/cli.rs",
       "kind": "internal",
       "evidence": [],
@@ -3004,6 +3010,12 @@
     },
     {
       "file": "crates/aac-sw/src/policy.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-test-support/src/clock.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
