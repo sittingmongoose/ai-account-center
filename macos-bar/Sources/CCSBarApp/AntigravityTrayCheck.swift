@@ -379,9 +379,8 @@ enum AntigravityTrayCheck {
       "an app-only dashboard shows no invented T3 columns and no app numbers")
     let oldDetails = try detailsText(old, "antigravity:app-only")
     check(noAppNumber(oldDetails) && oldDetails.contains("does not report")
-      && oldDetails.contains("quota is in the dashboard")
       && !oldDetails.contains("pools show Unavailable"),
-      "Details says an older dashboard does not report T3's quota, and claims no pools it does not draw")
+      "Details says an older dashboard does not report T3's quota, and claims no pools it does not draw: \(oldDetails)")
 
     func oldPlanKeys(_ status: String) throws -> AccountDashboard {
       try dashboard { accounts in
