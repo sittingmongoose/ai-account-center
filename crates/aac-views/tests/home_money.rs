@@ -230,6 +230,12 @@ fn money_is_written_with_its_sign_in_front_two_decimals_and_home_s_thousands() {
         (0.004, "$0.00"),
         (1234.5, "$1,234.50"),
         (1_000_000.0, "$1,000,000.00"),
+        (1.005, "$1.01"),
+        (0.285, "$0.29"),
+        (-0.415, "-$0.42"),
+        (0.286, "$0.29"),
+        (0.125, "$0.13"),
+        (3.765, "$3.77"),
     ];
     let case = recorded_case();
     let mut wrong = Vec::new();
