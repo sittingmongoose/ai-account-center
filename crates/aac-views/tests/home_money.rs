@@ -220,6 +220,38 @@ fn every_known_money_number_is_shown_and_only_an_unknown_one_is_unavailable() {
 }
 
 #[test]
+fn money_is_written_with_its_sign_in_front_two_decimals_and_home_s_thousands() {
+    let numbers = [
+        (2.5, "$2.50"),
+        (20.0, "$20.00"),
+        (1.0, "$1.00"),
+        (-2.25, "-$2.25"),
+        (-0.004, "-$0.00"),
+        (0.004, "$0.00"),
+        (1234.5, "$1,234.50"),
+        (1_000_000.0, "$1,000,000.00"),
+    ];
+    let case = recorded_case();
+    let mut wrong = Vec::new();
+    for (number, wants) in numbers {
+        let window = json!({
+            "key": "money", "label": "Money", "kind": "balance", "unit": "USD",
+            "remaining": number, "enabled": true,
+        });
+        let shown = shown(&card_with(&case, window));
+        if shown != format!("{wants} | ") {
+            wrong.push(format!("{number} shows {shown:?}, wants {wants:?}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} wrong:\n{}",
+        wrong.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
 fn a_used_zero_beside_an_amount_left_says_nothing_new() {
     let window = json!({
         "key": "money", "label": "Money", "kind": "balance", "unit": "USD", "used": 0, "remaining": 7.66,
