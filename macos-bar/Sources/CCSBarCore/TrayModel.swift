@@ -861,8 +861,7 @@ public enum TrayFormat {
   }
 
   public static func counting(_ value: Double, to target: Double) -> String {
-    let places = places(in: percent(target))
-    return padded(percent(roundedToPlaces(value, places: places)), toWidth: places)
+    percent(roundedToPlaces(value, places: places(in: decimal2(target))))
   }
 
   public static func packButtonWords(count: Int, withCredit: Int) -> String {
@@ -881,15 +880,6 @@ public enum TrayFormat {
     return "Amount not supplied"
   }
 
-  private static func padded(_ words: String, toWidth width: Int) -> String {
-    guard width > 0, words.hasSuffix("%") else { return words }
-    let have = places(in: String(words.dropLast()))
-    guard have < width else { return words }
-    var padded = words
-    let at = padded.index(padded.endIndex, offsetBy: -1)
-    padded.insert(contentsOf: (have == 0 ? "." : "") + String(repeating: "0", count: width - have), at: at)
-    return padded
-  }
 
   public static func places(in words: String) -> Int {
     guard let dot = words.firstIndex(of: ".") else { return 0 }
