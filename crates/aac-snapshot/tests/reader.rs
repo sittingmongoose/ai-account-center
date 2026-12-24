@@ -1808,14 +1808,12 @@ fn installed_program(prefix: &str) -> InstalledProgram {
     InstalledProgram { box_dir, home }
 }
 
-#[cfg(unix)]
 struct RunOutput {
     stdout: String,
     stderr: String,
     code: i32,
 }
 
-#[cfg(unix)]
 impl std::fmt::Display for RunOutput {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -2105,7 +2103,7 @@ impl LaunchedShare {
             .tempdir()
             .expect("valid offline reader fixture")
             .keep();
-        let box_dir = std::fs::canonicalize(&root).expect("valid offline reader fixture");
+        let box_dir = root;
         let share = box_dir.join("aac-usage");
         let bin = box_dir.join("bin");
         let home = box_dir.join("home");
@@ -2249,13 +2247,14 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
     case.write(&case.box_dir.join("Inbox/settings.json"), skips_target);
     let args = ["install-rules"];
     let native = case.run(&args, &[]);
-    let portable = case.python(&args, &[]);
-    for output in [&native, &portable] {
-        assert_eq!(output.code, 0, "{output}");
-        assert!(output.stdout.contains("skip"), "{output}");
-    }
+    assert_eq!(native.code, 0, "{native}");
+    assert!(native.stdout.contains("skip"), "{native}");
     assert_eq!(case.target_text(), "# Mine\n");
     assert!(!case.home.join(".agent-rules-history-v1").exists());
+    let portable = case.python(&args, &[]);
+    assert_eq!(portable.code, 0, "{portable}");
+    assert!(portable.stdout.contains("skip"), "{portable}");
+    assert_eq!(case.target_text(), "# Mine\n");
 
     case.write(
         &case.box_dir.join("Inbox/settings.json"),
