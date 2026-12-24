@@ -62,7 +62,8 @@ enum AntigravityTrayCheck {
       let expected = zip(names, names.map { name in sample.accounts[names.firstIndex(of: name)!] })
         .filter { $0.1.status != "needs_sign_in" }
         .flatMap { name, account in
-          zip(columns, cells[name]!).compactMap { column, text in
+          zip(columns, cells[name]!).compactMap { pair -> String? in
+            let (column, text) = pair
             guard !text.isEmpty else { return nil }
             let key = account.antigravityWindow(for: column[0])?.key ?? column[0]
             return "meter|\(account.id)|\(key)|track"
