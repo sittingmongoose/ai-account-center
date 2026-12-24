@@ -146,17 +146,40 @@ pub(crate) fn refresh_label(busy: bool) -> &'static str {
     if busy { "Refreshing" } else { "Refresh" }
 }
 
+pub(crate) fn status_parts(lead: &str, updated: &str, live: bool) -> Option<(String, String, &'static str)> {
+    if updated.is_empty() {
+        return (lead != "Updated").then(|| (lead.to_string(), String::new(), ""));
+    }
+    Some((
+        lead.to_string(),
+        updated.to_string(),
+        if live { " · live" } else { " · old reading" },
+    ))
+}
+
+pub(crate) fn status_sentence(lead: &str, updated: &str, live: bool) -> String {
+    match status_parts(lead, updated, live) {
+        Some((lead, updated, suffix)) => format!("{lead} {updated}{suffix}").trim().to_string(),
+        None => String::new(),
+    }
+}
+
 fn status_words(ctx: FrameCtx) -> impl IntoView {
     view! {
-        <span class="status-line">
+        <span class="status-line" title=move || {
+            let Some(info) = ctx.info() else { return String::new() };
+            let lead = info.lead.map(|l| l.get()).unwrap_or_else(|| "Updated".into());
+            status_sentence(&lead, &info.updated.get(), info.live.get())
+        }>
             {move || {
                 let Some(info) = ctx.info() else { return ().into_any() };
-                let updated = info.updated.get();
                 let lead = info.lead.map(|l| l.get()).unwrap_or_else(|| "Updated".into());
-                if updated.is_empty() {
-                    view! { {if lead == "Updated" { String::new() } else { lead }} }.into_any()
-                } else {
-                    view! { {lead}" "<b>{updated}</b>{if info.live.get() { " · live" } else { " · old reading" }} }.into_any()
+                match status_parts(&lead, &info.updated.get(), info.live.get()) {
+                    Some((lead, updated, suffix)) if !updated.is_empty() => {
+                        view! { {lead}" "<b>{updated}</b>{suffix} }.into_any()
+                    }
+                    Some((lead, _, _)) => view! { {lead} }.into_any(),
+                    None => view! { "" }.into_any(),
                 }
             }}
         </span>
@@ -498,6 +521,25 @@ mod tests {
             ("Apps updated", "check")
         );
         assert_eq!(UpdatePill::read("not json"), UpdatePill::default());
+    }
+
+    #[test]
+    fn the_line_says_in_its_title_the_words_it_shows() {
+        assert_eq!(
+            status_sentence("Refreshing", "23h 59m ago", false),
+            "Refreshing 23h 59m ago · old reading"
+        );
+        assert_eq!(
+            status_sentence("Offline", "23h 59m ago", true),
+            "Offline 23h 59m ago · live"
+        );
+        assert_eq!(status_sentence("Offline", "", false), "Offline");
+        assert_eq!(status_sentence("Updated", "", false), "");
+        assert_eq!(status_parts("Updated", "", false), None);
+        assert_eq!(
+            status_parts("Updated", "2m ago", true),
+            Some(("Updated".to_string(), "2m ago".to_string(), " · live"))
+        );
     }
 
     #[test]
