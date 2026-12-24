@@ -94,6 +94,9 @@ pub mod view_reply;
 mod visibility_write;
 mod zone_facts;
 pub use identity::PROTOCOL;
+
+#[cfg(test)]
+pub(crate) static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(unix)]
 pub use unix::{
     Boot, NativeAccountUsage, serve, serve_composed, serve_with_account_usage_cache,

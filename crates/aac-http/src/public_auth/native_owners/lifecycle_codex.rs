@@ -1312,6 +1312,251 @@ mod tests {
     }
 
     #[test]
+    fn only_a_link_to_a_file_named_config_toml_is_removed() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        for (name, digit) in [("named", "8"), ("other", "9")] {
+            pin_step3(
+                &ccs,
+                &owners,
+                name,
+                &digit.repeat(64),
+                &format!("{name}@example.test"),
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            )
+            .unwrap();
+        }
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let named_target = elsewhere.join("config.toml");
+        std::fs::write(&named_target, b"model = \"named\"\n").unwrap();
+        let other_target = elsewhere.join("other.toml");
+        std::fs::write(&other_target, b"model = \"other\"\n").unwrap();
+        let link = |folder: &Path, target: &Path| {
+            let folder = ccs.join("codex-instances").join(folder);
+            std::fs::create_dir_all(&folder).unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(target, folder.join("config.toml")).unwrap();
+            #[cfg(windows)]
+            std::os::windows::fs::symlink_file(target, folder.join("config.toml")).unwrap();
+            folder
+        };
+        let named = link(Path::new("named"), &named_target);
+        let other = link(Path::new("other"), &other_target);
+
+        let fp = review(&ccs, "named", false).unwrap();
+        remove(&ccs, &owners, "named", &fp).unwrap();
+        assert!(
+            std::fs::symlink_metadata(named.join("config.toml")).is_err(),
+            "the product's own link is gone after Remove"
+        );
+        assert_eq!(
+            std::fs::read(&named_target).unwrap(),
+            b"model = \"named\"\n",
+            "the file the product link named is untouched"
+        );
+
+        let fp = review(&ccs, "other", false).unwrap();
+        remove(&ccs, &owners, "other", &fp).unwrap();
+        assert!(
+            std::fs::symlink_metadata(other.join("config.toml"))
+                .is_ok_and(|meta| meta.file_type().is_symlink()),
+            "a link to a file called other.toml is not the product's link"
+        );
+        assert_eq!(
+            std::fs::read(other.join("config.toml")).unwrap(),
+            b"model = \"other\"\n"
+        );
+        assert_eq!(
+            pin_step3(
+                &ccs,
+                &owners,
+                "other",
+                &"a".repeat(64),
+                "other2@example.test",
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            ),
+            Err(Step3PinError::NameInUse)
+        );
+    }
+
+    #[test]
+    fn a_linked_instance_folder_is_never_followed() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        pin_step3(
+            &ccs,
+            &owners,
+            "linked",
+            &"b".repeat(64),
+            "linked@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        let product = elsewhere.join("config.toml");
+        std::fs::write(&product, b"model = \"elsewhere\"\n").unwrap();
+        let shared = root.join("shared-profile");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("auth.json"), b"{\"shared\":true}\n").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&product, shared.join("config.toml")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&product, shared.join("config.toml")).unwrap();
+        let linked = ccs.join("codex-instances/linked");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&shared, &linked).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&shared, &linked).unwrap();
+
+        let fp = review(&ccs, "linked", false).unwrap();
+        remove(&ccs, &owners, "linked", &fp).unwrap();
+        assert!(
+            std::fs::symlink_metadata(&linked).is_ok_and(|meta| meta.file_type().is_symlink()),
+            "Remove must not follow or replace the link"
+        );
+        assert!(
+            std::fs::symlink_metadata(shared.join("config.toml"))
+                .is_ok_and(|meta| meta.file_type().is_symlink()),
+            "a link inside the folder the link points at is not this profile's"
+        );
+        assert_eq!(
+            std::fs::read(shared.join("auth.json")).unwrap(),
+            b"{\"shared\":true}\n"
+        );
+        assert_eq!(std::fs::read(&product).unwrap(), b"model = \"elsewhere\"\n");
+        assert_eq!(
+            pin_step3(
+                &ccs,
+                &owners,
+                "linked",
+                &"c".repeat(64),
+                "linked2@example.test",
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            ),
+            Err(Step3PinError::NameInUse)
+        );
+    }
+
+    fn signed_in_login(email: &str) -> Vec<u8> {
+        use base64::Engine;
+        let part = |value: &Value| {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .encode(serde_json::to_vec(value).unwrap())
+        };
+        let payload = serde_json::json!({
+            "email": email,
+            "https://api.openai.com/auth": {"chatgpt_plan_type": "pro"}
+        });
+        let id_token = format!(
+            "{}.{}.sig",
+            part(&serde_json::json!({"alg": "none"})),
+            part(&payload)
+        );
+        serde_json::to_vec(&serde_json::json!({
+            "tokens": {
+                "id_token": id_token,
+                "access_token": "access",
+                "refresh_token": "refresh",
+                "account_id": "acct-1"
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_signed_in_add_is_refused_while_the_name_holds_a_quarantined_login() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, _owners) = step3_fixture_with_owners(&root);
+        let job = "job_0123456789abcdef";
+        let staging = ccs.join("codex-instances").join(format!(".staging-{job}"));
+        std::fs::create_dir_all(&staging).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(
+            staging.join("auth.json"),
+            signed_in_login("held@example.test"),
+        )
+        .unwrap();
+        let manifest = ccs.join("disabled-rollback/manifest.json");
+        std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                manifest.parent().unwrap(),
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
+        }
+        let held = serde_json::json!({
+            "version": 1,
+            "at": "2026-12-14T19:00:00Z",
+            "restore": "aac-agent --logins-restore",
+            "moved": [{
+                "id": "0001",
+                "kind": "codex-saved",
+                "profile": "held",
+                "from": ccs.join("codex-instances/held/auth.json").to_string_lossy(),
+                "size": 10,
+                "digest": "f".repeat(16)
+            }]
+        });
+        std::fs::write(&manifest, serde_json::to_vec_pretty(&held).unwrap()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let home = root.join("home");
+        let previous = std::env::var_os("HOME");
+        unsafe { std::env::set_var("HOME", &home) };
+        let refused = install(&ccs, job, "held", true, "2026-12-14T19:00:00Z", || false);
+        let recorded = codex_registry::read(&ccs.join("codex-profiles.yaml")).unwrap();
+        std::fs::remove_file(&manifest).unwrap();
+        let added = install(&ccs, job, "held", true, "2026-12-14T19:00:00Z", || false);
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+
+        assert_eq!(
+            refused.map(|identity| identity.email),
+            Err(ErrorCode::WriteFailed),
+            "a name whose saved login is in quarantine is not signed in again"
+        );
+        assert!(!recorded.has("held"), "the refused add wrote no profile");
+        assert!(
+            staging.is_dir(),
+            "the refused add kept the signed-in folder"
+        );
+        assert_eq!(
+            added.map(|identity| identity.email),
+            Ok("held@example.test".to_owned()),
+            "the same add goes through once the record no longer holds the name"
+        );
+        assert!(ccs.join("codex-instances/held/auth.json").is_file());
+    }
+
+    #[test]
     fn a_second_account_lets_an_unpinned_account_be_removed_and_added_again() {
         let scope = tempfile::tempdir().unwrap();
         let root = scope.path().canonicalize().unwrap();

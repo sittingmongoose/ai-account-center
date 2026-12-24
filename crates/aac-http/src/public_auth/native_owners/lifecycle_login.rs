@@ -1367,4 +1367,62 @@ mod step3_http_tests {
             );
         }
     }
+
+    #[tokio::test]
+    #[allow(unsafe_code)]
+    async fn a_signed_in_add_refuses_a_name_whose_saved_login_is_in_quarantine() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("ccs");
+        fs::create_dir_all(&root).unwrap();
+        set_private(&root, 0o700);
+        let manifest = root.join("disabled-rollback/manifest.json");
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        set_private(manifest.parent().unwrap(), 0o700);
+        let held = json!({
+            "version": 1,
+            "at": "2026-12-14T19:00:00Z",
+            "restore": "aac-agent --logins-restore",
+            "moved": [{
+                "id": "0001",
+                "kind": "codex-saved",
+                "profile": "held",
+                "from": root.join("codex-instances/held/auth.json").to_string_lossy(),
+                "size": 10,
+                "digest": "f".repeat(16)
+            }]
+        });
+        fs::write(&manifest, serde_json::to_vec_pretty(&held).unwrap()).unwrap();
+        set_private(&manifest, 0o600);
+        let cli = root.join("codex-cli");
+        fs::write(&cli, b"#!/bin/sh\n").unwrap();
+        set_private(&cli, 0o600);
+
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let previous = std::env::var_os("CCS_CODEX_PATH");
+        unsafe { std::env::set_var("CCS_CODEX_PATH", &cli) };
+        let (native, jobs) = start_native(&root).await;
+        let sign_in = json!({"provider":"codex","profileName":"held"});
+        let (status, _, answer) =
+            read_reply(add_codex(&native, sign_in.as_object().unwrap(), true).await).await;
+        assert_eq!(status, 409);
+        assert_eq!(answer["code"], "name_quarantined");
+        assert!(answer["error"].as_str().unwrap().contains("quarantine"));
+
+        fs::remove_file(&manifest).unwrap();
+        let (_, _, answer) =
+            read_reply(add_codex(&native, sign_in.as_object().unwrap(), true).await).await;
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("CCS_CODEX_PATH", value),
+                None => std::env::remove_var("CCS_CODEX_PATH"),
+            }
+        }
+        assert_ne!(
+            answer["code"], "name_quarantined",
+            "the record is what refuses the name: {answer}"
+        );
+        jobs.stop().await;
+    }
 }

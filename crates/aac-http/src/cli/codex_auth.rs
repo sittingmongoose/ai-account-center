@@ -1097,9 +1097,7 @@ fn clean_orphan_tmp_files(ccs: &Path) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
+    use crate::TEST_ENV_LOCK as ENV_LOCK;
 
     fn b64url(bytes: &[u8]) -> String {
         use base64::Engine;

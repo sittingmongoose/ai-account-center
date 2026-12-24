@@ -787,9 +787,9 @@ impl FailoverCoordinator {
             .primary_sources
             .iter()
             .any(|s| s.host.key() == host.key() && selectors.contains(&s.selector))
-            && !state.primary_sign_in.contains(&host.platform)
+            && !state.primary_sign_in.contains(&host.host)
         {
-            state.primary_sign_in.push(host.platform.clone());
+            state.primary_sign_in.push(host.host.clone());
         }
     }
 
@@ -1556,9 +1556,7 @@ impl FailoverCoordinator {
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
                 if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
-                    state
-                        .primary_sign_in
-                        .retain(|h| h != &primaries[0].0.platform);
+                    state.primary_sign_in.retain(|h| h != &primaries[0].0.host);
                 }
                 return Ok(());
             }
@@ -1745,9 +1743,9 @@ impl FailoverCoordinator {
             && primary_source
             && failure_code.as_deref() == Some("needs_sign_in")
             && (host.platform == "mac" || host.platform == "windows")
-            && !state.primary_sign_in.contains(&host.platform)
+            && !state.primary_sign_in.contains(&host.host)
         {
-            state.primary_sign_in.push(host.platform.clone());
+            state.primary_sign_in.push(host.host.clone());
         }
         if matches!(
             failure_code.as_deref(),
@@ -1876,7 +1874,7 @@ impl FailoverCoordinator {
             && reading.status == "ok"
             && (host.platform == "mac" || host.platform == "windows")
         {
-            state.primary_sign_in.retain(|h| h != &host.platform);
+            state.primary_sign_in.retain(|h| h != &host.host);
         }
         let newer = replaces_saved(target, state.saved.as_ref(), &reading);
         if newer {
@@ -2226,15 +2224,23 @@ impl FailoverCoordinator {
         if account.get("provider").and_then(Value::as_str) != Some("claude") {
             return account;
         }
-        let signed_out: Vec<_> = ["mac", "windows"]
-            .into_iter()
-            .filter(|host| {
-                state.primary_sign_in.iter().any(|held| held == host)
-                    || account["signInNeeded"]
-                        .as_array()
-                        .is_some_and(|list| list.iter().any(|held| held == host))
-            })
-            .collect();
+        let stored: Vec<&str> = account
+            .get("signInNeeded")
+            .and_then(Value::as_array)
+            .map(|list| list.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let mut signed_out: Vec<&str> = Vec::new();
+        for source in &target.primary_sources {
+            let host = &source.host;
+            let needs = state.primary_sign_in.iter().any(|held| held == &host.host)
+                || stored.iter().any(|held| *held == host.platform);
+            if needs
+                && (host.platform == "mac" || host.platform == "windows")
+                && !signed_out.contains(&host.platform.as_str())
+            {
+                signed_out.push(host.platform.as_str());
+            }
+        }
         let reading = UsageReading {
             status: account
                 .get("status")
@@ -2391,6 +2397,45 @@ mod tests {
             files.insert(row.id.clone(), owner.to_owned());
         }
         Owners::from_boot(rows, &files).expect("owners")
+    }
+
+    #[test]
+    fn the_sign_in_bookkeeping_names_the_computer_and_the_row_names_its_platform() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let root = dir.path().canonicalize().expect("ccs");
+        let (fixture, mut target, template) = windows_claude_setup(&root);
+        target.primary_sources[0].host.host = "Alexis PC".into();
+        let host = target.primary_sources[0].host.clone();
+        let selector = target.primary_sources[0].selector.clone();
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        coordinator
+            .sign_in_selectors
+            .lock()
+            .expect("selectors")
+            .insert(coordinator.inventory_key(&target, &host), vec![selector]);
+
+        let mut state = State::default();
+        coordinator.apply_inventory_sign_in(&target, &mut state, &host);
+        assert_eq!(
+            state.primary_sign_in,
+            vec!["Alexis PC".to_owned()],
+            "the bookkeeping names the computer, never its platform"
+        );
+        let signed = coordinator.with_sign_in(&target, template.clone(), &state);
+        assert_eq!(
+            signed["signInNeeded"],
+            json!(["windows"]),
+            "the row still names the platform the dashboard reads: {signed}"
+        );
+
+        let mut platform_only = State::default();
+        platform_only.primary_sign_in = vec!["windows".to_owned()];
+        let signed = coordinator.with_sign_in(&target, template, &platform_only);
+        assert_eq!(
+            signed.get("signInNeeded"),
+            None,
+            "a platform is not a computer, so it signs nobody out: {signed}"
+        );
     }
 
     fn peek_target(ccs_dir: PathBuf) -> UsageFailoverTarget {
