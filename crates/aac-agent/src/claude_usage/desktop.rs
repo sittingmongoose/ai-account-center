@@ -429,7 +429,7 @@ fn unprotect_platform(root: &Path, blob: &[u8]) -> Result<Vec<u8>, Unavailable> 
 }
 
 fn unprotect_mac(_root: &Path, blob: &[u8]) -> Result<Vec<u8>, Unavailable> {
-    if !blob.starts_with(b"v10") || blob.len() < 19 || (blob.len() - 3) % 16 != 0 {
+    if !blob.starts_with(b"v10") || blob.len() < 19 || !(blob.len() - 3).is_multiple_of(16) {
         return Err(Unavailable::new("unavailable"));
     }
     let secret = super::keychain::read("Claude Safe Storage", "Claude Key", false)
