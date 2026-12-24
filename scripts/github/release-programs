@@ -77,8 +77,13 @@ HOME="$home" run_one "aac-agent --logins-status" "$keep/agent/aac-agent$ext" --l
 run_one "aac-cursor-account --version" "$keep/cursor/aac-cursor-account$ext" --version || exit 1
 run_one "aac-cursor-account key status" "$keep/cursor/aac-cursor-account$ext" key status --ccs-dir "$home/ccs" || exit 1
 run_one "aac-usage-scan --version" "$keep/usage/aac-usage-scan$ext" --version || exit 1
-printf '{"kinds":["claude"]}' > "$home/request.json"
-output=$(HOME="$home" CCS_HOME="$home/ccs" TMPDIR="$home/tmp" "$keep/usage/aac-usage-scan$ext" < "$home/request.json" 2>&1); code=$?
-echo "RUN $target aac-usage-scan request exit=$code said=\"$(printf '%s' "$output" | head -c 200)\""
+printf '{"kinds":["claude"],"minDateMs":0}' > "$home/request.json"
+run_request() {
+  local output code
+  output=$(HOME="$home" CCS_HOME="$home/ccs" TMPDIR="$home/tmp" "$keep/usage/aac-usage-scan$ext" < "$home/request.json" 2>&1); code=$?
+  echo "RUN $target aac-usage-scan request exit=$code said=\"$(printf '%s' "$output" | head -c 200)\""
+  [ "$code" -eq 0 ] || return 1
+}
+run_request || exit 1
 echo "kept $keep"
 echo "RELEASE_PROGRAMS_OK $target $commit"
