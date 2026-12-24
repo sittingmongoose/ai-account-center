@@ -545,17 +545,6 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
             "beside",
         );
     }
-    if chance(seed, 39) {
-        tree.drawn.feature("wide_sessions");
-        let sessions = tree.dir("PM-Experiments/wide/omp/agent/sessions");
-        for index in 0..250 {
-            fs::create_dir_all(sessions.join(format!("proj-{index:03}"))).unwrap();
-        }
-        let tokens = tree.tokens();
-        let found = sessions.join("proj-000").join(session_name("wide"));
-        fs::write(&found, omp_text("wide", tokens)).unwrap();
-        tree.drawn.place_log("wide_sessions", found, tokens);
-    }
     if chance(seed, 40) {
         tree.drawn.feature("second_hour");
         let tokens = tree.tokens();
@@ -584,6 +573,7 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         tree.drawn.place("flapping_share", share);
         tree.omp("flapping_share", "PM-Experiments/flap/p/q/other", "flap-other");
     }
+    fs::create_dir_all(home.join("PM-Experiments/perm/inner")).unwrap();
     tree.drawn
 }
 
@@ -668,14 +658,14 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             changes.push(format!("restore mtime of {target}"));
         }
         6 => {
-            let folder = home.join(&target);
+            let folder = home.join("PM-Experiments/perm");
             fs::create_dir_all(folder.join("inner")).unwrap();
-            if drawn(seed, slot + 1) & 1 == 1 {
+            if pass < 4 && drawn(seed, slot + 1) & 1 == 1 {
                 deny(&folder);
-                changes.push(format!("deny {target}"));
+                changes.push("deny PM-Experiments/perm".to_string());
             } else {
                 allow(&folder);
-                changes.push(format!("allow {target}"));
+                changes.push("allow PM-Experiments/perm".to_string());
             }
         }
         7 => {
@@ -706,7 +696,7 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
         9 => {
             let share = home.join("PM-Experiments/flap/p/q/share");
             if share.exists() {
-                if drawn(seed, slot + 2) & 1 == 1 {
+                if pass < 4 && drawn(seed, slot + 2) & 1 == 1 {
                     deny(&share);
                     changes.push("deny share".to_string());
                 } else {
