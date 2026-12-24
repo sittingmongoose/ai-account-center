@@ -1141,7 +1141,7 @@ private func checkTrayPresentation() throws {
     let parts = NSDecimalNumber(decimal: rounded).description(withLocale: plain)
       .split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
     let cents = parts.count > 1 ? parts[1] : ""
-    let want = "$" + parts[0] + "." + cents + String(repeating: "0", count: max(0, 2 - cents.count))
+    let want = "$" + parts[0] + "." + cents + String(repeating: "0", count: Swift.max(0, 2 - cents.count))
     if TrayFormat.usd(value) != want { halfCentDifferences += 1 }
   }
   print("mac half cents 0.005 to 1999.995: 200000 counted, \(halfCentDifferences) different")
