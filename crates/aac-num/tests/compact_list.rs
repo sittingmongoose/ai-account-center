@@ -80,7 +80,9 @@ fn the_committed_list_is_what_home_writes() {
             made_lines.get(index).copied().unwrap_or("nothing"),
         );
         if was != is {
-            different.push(format!("#{}: Home writes {is:?}, the file says {was:?}"));
+            different.push(format!(
+                "#{index}: Home writes {is:?}, the file says {was:?}"
+            ));
         }
     }
     assert!(
