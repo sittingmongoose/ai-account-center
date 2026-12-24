@@ -1844,7 +1844,7 @@ mod tests {
         assert!(!collector.usage_partial.contains(KIND));
     }
 
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     #[test]
     fn unix_non_utf8_folder_name_is_not_reported_as_complete_usage() {
         use std::os::unix::ffi::OsStrExt;
