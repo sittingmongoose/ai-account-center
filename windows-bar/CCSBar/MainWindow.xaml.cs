@@ -665,9 +665,7 @@ public partial class MainWindow : Window
             {
                 if (agy && !usesAgy && !legacyKeys.Contains(sample.Key)) continue;
                 if (!included.Add(sample.Key)) continue;
-                var caption = usesAgy
-                    ? (string.IsNullOrEmpty(sample.Label) ? "Usage" : sample.Label)
-                    : sample.Label.Replace(" · " + AntigravityCliLabel, "", StringComparison.Ordinal);
+                var caption = string.IsNullOrEmpty(sample.Label) ? "Usage" : sample.Label;
                 columns.Add(new Column(sample.Key, caption, account => Meters(account).FirstOrDefault(w => w.Key == sample.Key),
                     LegacyEligible: !agy || legacyKeys.Contains(sample.Key)));
             }
@@ -780,6 +778,7 @@ public partial class MainWindow : Window
             var last = i == columns.Count - 1;
             var caption = Ui.Text(columns[i].Caption, 11, "Ink3", FontWeights.Medium, trim: widths is null && !last);
             caption.Uid = "agy-caption:" + columns[i].Key;
+            if (widths is null && !last) caption.ToolTip = Ui.Tip(columns[i].Caption);
             Grid.SetColumn(caption, Ui.MeterColumn(i));
             Grid.SetColumnSpan(caption, widths is null ? (last ? 3 : 2) : 1);
             grid.Children.Add(caption);
@@ -1447,12 +1446,12 @@ public partial class MainWindow : Window
 
     private static MoneyWords? MoneyWordsOf(QuotaWindow window)
     {
-        static double? Known(double? number) => number is double value && double.IsFinite(value) && value >= 0 ? value : null;
+        static double? Known(double? number) => number is double value && (value == 0 || Math.Abs(value) >= 1e-22 && Math.Abs(value) <= 1e15) ? value : null;
         static string[] Said(params string?[] parts) => parts.OfType<string>().ToArray();
         string Money(double amount) => Formatting.Amount(amount, window.Unit);
         double? used = Known(window.Used), left = Known(window.Remaining), limit = Known(window.Limit);
         var balance = window.Kind == "balance";
-        var percent = !Unlimited(window) && window.DisplayPercent is double share ? Formatting.Percent(share) + " used" : null;
+        var percent = window.Unlimited ? null : window.DisplayPercent is double share ? Formatting.Percent(share) + " used" : null;
         var percentBeside = limit is null ? percent : null;
         var leftWords = left is double rest ? Money(rest) + " left" : null;
         if (left is double remaining && (balance || (used is null && percent is null)))
@@ -1464,8 +1463,6 @@ public partial class MainWindow : Window
         if (percent is not null) return new(limit is double most ? percent + " of " + Money(most) : percent, Said(leftWords));
         return limit is double only ? new("Limit " + Money(only), []) : null;
     }
-
-    private static bool Unlimited(QuotaWindow window) => window.Unlimited && window.Enabled != false;
 
     private static bool CountsPieces(QuotaWindow window) =>
         window.Key == "session_reset_allowance" || (window.Label.Contains("pack", StringComparison.OrdinalIgnoreCase) && window.Limit is not null);

@@ -368,7 +368,9 @@ enum AntigravityTrayCheck {
     check(noAppNumber(downPanel) && count(downPanel, "Unavailable") >= 5,
       "a failed T3 service reads Unavailable, never the app's number (read \(count(downPanel, "Unavailable")) Unavailable: \(downPanel))")
     let downDetails = try detailsText(down, "antigravity:t3-down")
-    check(noAppNumber(downDetails) && downDetails.contains("could not be read"), "Details names the failed T3 service, no app number")
+    check(noAppNumber(downDetails) && downDetails.contains("could not be read")
+      && downDetails.contains("so its pools show Unavailable"),
+      "Details names the failed T3 service, whose pools it draws, no app number")
 
     let old = try dashboard { $0.filter { $0["provider"] as? String != "antigravity" || $0["id"] as? String == "antigravity:app-only" } }
     let oldPanel = try panelText(old)
@@ -376,7 +378,10 @@ enum AntigravityTrayCheck {
     check(noAppNumber(oldPanel) && oldColumns.isEmpty,
       "an app-only dashboard shows no invented T3 columns and no app numbers")
     let oldDetails = try detailsText(old, "antigravity:app-only")
-    check(noAppNumber(oldDetails) && oldDetails.contains("does not report"), "Details says an older dashboard does not report T3's quota")
+    check(noAppNumber(oldDetails) && oldDetails.contains("does not report")
+      && oldDetails.contains("quota is in the dashboard")
+      && !oldDetails.contains("pools show Unavailable"),
+      "Details says an older dashboard does not report T3's quota, and claims no pools it does not draw")
 
     func oldPlanKeys(_ status: String) throws -> AccountDashboard {
       try dashboard { accounts in

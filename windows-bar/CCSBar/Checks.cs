@@ -1325,6 +1325,15 @@ public static partial class Checks
     private static string UidText(IEnumerable<System.Windows.FrameworkElement> controls, string uid) =>
         controls.OfType<System.Windows.Controls.TextBlock>().FirstOrDefault(block => block.Uid == uid)?.Text ?? "";
 
+    private static string? CutCaptionWithoutItsWords(IEnumerable<System.Windows.FrameworkElement> controls, MainWindow.Column column)
+    {
+        var block = controls.OfType<System.Windows.Controls.TextBlock>().FirstOrDefault(candidate => candidate.Uid == "agy-caption:" + column.Key);
+        if (block is null) return column.Key + " is not drawn";
+        if (block.TextTrimming == System.Windows.TextTrimming.None) return null;
+        var tip = (block.ToolTip as System.Windows.Controls.ToolTip)?.Content as System.Windows.Controls.TextBlock;
+        return tip?.Text == block.Text ? null : column.Key + " is cut and its whole caption is not readable";
+    }
+
     private static void AntigravityTableCase(CheckReport report, MainWindow window, TrayTable table, AntigravityCase entry)
     {
         var accounts = entry.Rows.Select(name => table.Rows[name]).ToArray();
@@ -1334,6 +1343,8 @@ public static partial class Checks
         var controls = Walk(window.ContentPanel).ToArray();
         var columns = MainWindow.Columns("antigravity", accounts);
         SameAsTable(report, entry.Name + " columns", columns.Select(column => column.Key + "=" + column.Caption), entry.Columns.Select(column => column[0] + "=" + column[1]));
+        SameAsTable(report, entry.Name + " captions a cut shows whole",
+            columns.Select(column => CutCaptionWithoutItsWords(controls, column)).OfType<string>(), []);
         var meters = controls.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact).ToDictionary(meter => meter.Key, MeterText);
         foreach (var name in entry.Rows)
         {
@@ -1393,6 +1404,9 @@ public static partial class Checks
                 [beside.Contains("Disabled").ToString()], [(shown.OffBeside == true).ToString()]);
             SameAsTable(report, entry.Name + " estimate " + shown.Key,
                 [beside.Contains("Estimate").ToString()], [shown.EstimateBeside.ToString()]);
+            SameAsTable(report, entry.Name + " cached mark " + shown.Key,
+                [beside.Any(part => part == "Cached").ToString()],
+                [(account.Windows.First(candidate => candidate.Key == shown.Key).Status == "cached").ToString()]);
             if (shown.Key == "api_credits")
                 Console.WriteLine($"windows tray {entry.Name} api_credits: {UidText(open, "amount:" + account.Id + "|" + shown.Key)} || {sub}");
         }

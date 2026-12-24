@@ -103,14 +103,16 @@ extension AccountQuotaWindow {
   }
 
   private func moneyWords(_ provider: String) -> MoneyWords? {
-    func known(_ number: Double?) -> Double? { number.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
+    func known(_ number: Double?) -> Double? {
+      number.flatMap { $0 == 0 || (1e-22...1e15).contains(abs($0)) ? $0 : nil }
+    }
     let used = known(self.used), left = known(remaining), limit = known(self.limit)
     let spent = used.flatMap { $0 > 0 ? $0 : nil }
     if isRolledUpPacks(provider), let left, let limit {
       return MoneyWords(value: "\(TrayFormat.number(left)) of \(quantity(limit)) left",
         beside: spent.map { ["\(TrayFormat.number($0)) used"] } ?? [])
     }
-    let percentWords = isUnlimited ? nil : knownUsedPercent.map { "\(TrayFormat.number($0))% used" }
+    let percentWords = unlimited == true ? nil : knownUsedPercent.map { "\(TrayFormat.number($0))% used" }
     let percentBeside = limit == nil ? percentWords : nil
     let leftWords = left.map { "\(quantity($0)) left" }
     if let left, let leftWords, kind == "balance" || (used == nil && percentWords == nil) {
@@ -575,7 +577,7 @@ extension DashboardAccount {
       return "T3 (Antigravity CLI) quota could not be read this time, so its pools show Unavailable."
     }
     if cli.isEmpty && windows.contains(where: { $0.isMeter }) {
-      return "This dashboard does not report T3 (Antigravity CLI) quota yet, so its pools show Unavailable. "
+      return "This dashboard does not report T3 (Antigravity CLI) quota yet. "
         + "The Antigravity app's quota is in the dashboard's Details."
     }
     return nil
