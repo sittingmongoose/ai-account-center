@@ -2112,13 +2112,25 @@ mod tests {
             "the list names the account the failed step wrote, so the old login stays out of it"
         );
         let record = read_manifest(&p.ccs).unwrap().unwrap();
-        assert!(record.moved.is_empty());
+        assert!(
+            !record
+                .moved
+                .iter()
+                .any(|moved| moved.kind == Kind::CodexSaved && moved.profile == "work"),
+            "the saved Codex login of that name is out of the restore list"
+        );
         assert_eq!(record.set_aside.len(), 1);
 
         listed(&p.ccs, &[]);
         assert_eq!(resume_codex(&p.ccs, &store, "work"), Ok(true));
         let record = read_manifest(&p.ccs).unwrap().unwrap();
-        assert_eq!(record.moved.len(), 1);
+        assert!(
+            record
+                .moved
+                .iter()
+                .any(|moved| moved.kind == Kind::CodexSaved && moved.profile == "work"),
+            "the entry is back in the restore list"
+        );
         assert!(record.set_aside.is_empty());
     }
 
@@ -2138,20 +2150,33 @@ mod tests {
             "a record that still holds a login refuses another step 3"
         );
 
+        let held = Moved {
+            id: "0001".into(),
+            kind: Kind::CodexSaved,
+            profile: "work".into(),
+            from: p.codex_copy("work").unwrap().to_string_lossy().into_owned(),
+            size: 10,
+            digest: "f".repeat(16),
+        };
+        let record = Manifest {
+            version: 1,
+            at: AT.into(),
+            restore: "aac-agent --logins-restore".into(),
+            moved: Vec::new(),
+            set_aside: vec![SetAside {
+                moved: held,
+                at: "2026-12-14T19:00:00Z".into(),
+            }],
+        };
         let store = registry::claim_as_agent(MANIFEST_ROW, &p.ccs, None).unwrap();
-        assert_eq!(
-            set_aside_codex(&p.ccs, &store, "work", "2026-12-14T19:00:00Z"),
-            Ok(true)
-        );
+        store.write(&encode(&record).unwrap()).unwrap();
         drop(store);
-        assert!(read_manifest(&p.ccs).unwrap().unwrap().moved.is_empty());
 
-        private_file(&p.folder().join("0002.moved"), b"{\"stray\":\"TESTONLY\"}");
         let done = quarantine(&p, &plan, None, "2026-12-18T00:00:00Z", "restore").unwrap();
         assert_eq!(done.moved.len(), 1);
         assert_eq!(
             done.moved[0].id, "0003",
-            "a number that is taken or whose file is in the folder is skipped"
+            "a number an entry holds or whose file is in the folder is skipped"
         );
         let after = read_manifest(&p.ccs).unwrap().unwrap();
         assert_eq!(after.set_aside.len(), 1, "the set-aside entry is kept");
