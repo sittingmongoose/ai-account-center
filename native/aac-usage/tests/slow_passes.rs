@@ -707,6 +707,12 @@ fn book_folders_at(bytes: &[u8]) -> usize {
     MAGIC + 4 + named + 16
 }
 
+fn book_stamp(ccs: &Path) -> (u64, u64, i128) {
+    fsx::folder_change_stamp(&book_file(ccs), fsx::Links::Follow)
+        .expect("the book answers")
+        .expect("the book has settled")
+}
+
 fn set_aside(ccs: &Path) -> bool {
     index_dir(ccs).join("book-v2.bin.stale").exists()
 }
@@ -928,4 +934,95 @@ fn a_capped_book_drops_the_omp_tree_and_stays_inside_its_cap() {
         saved > 0 && saved <= cap,
         "the capped book did not fit: {saved} of {cap}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_folder_leaves_the_book_alone_once_it_is_written() {
+    use std::os::unix::fs::PermissionsExt;
+    assert_ne!(unsafe { libc::geteuid() }, 0);
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let locked = home.path().join(".codex/sessions/2026/09/01");
+        fs::create_dir_all(&locked).unwrap();
+        let open = home.path().join(".codex/sessions/2026/09/02");
+        fs::create_dir_all(&open).unwrap();
+        let keep = open.join("rollout-2026-09-02T00-00-00-019a-open.jsonl");
+        fs::write(&keep, codex_log("019a-open", 100)).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        assert_eq!(first["kinds"]["codex"]["limited"], true, "{first}");
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let settled = book_stamp(ccs.path());
+        let third = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let quiet = book_stamp(ccs.path());
+        assert_eq!(
+            third["kinds"]["codex"]["limited"], true,
+            "the limited note left: {third}"
+        );
+        assert_eq!(quiet, settled, "a pass that learned nothing wrote the book");
+        assert_eq!(row_files(&third).len(), 1, "the readable log left the answer: {third}");
+        fs::write(
+            open.join("rollout-2026-09-03T00-00-00-019a-later.jsonl"),
+            codex_log("019a-later", 100),
+        )
+        .unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let grown = book_stamp(ccs.path());
+        assert_ne!(grown, quiet, "a new log in another folder wrote nothing");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let repaired = book_stamp(ccs.path());
+        assert_ne!(repaired, grown, "a folder that became readable wrote nothing");
+    });
+}
+
+#[test]
+fn a_folder_with_an_entry_that_does_not_answer_leaves_the_book_alone() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let quiet = home.path().join(".codex/sessions/2026/09/01");
+        fs::create_dir_all(&quiet).unwrap();
+        let silent = quiet.join("rollout-2026-09-01T00-00-00-019a-silent.jsonl");
+        fs::write(&silent, codex_log("019a-silent", 100)).unwrap();
+        fsx::avoid(&silent);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let second = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let settled = book_stamp(ccs.path());
+        let third = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let quiet_again = book_stamp(ccs.path());
+        assert_eq!(second["kinds"]["codex"]["limited"], true, "{second}");
+        assert_eq!(
+            third["kinds"]["codex"]["limited"], true,
+            "the limited note left: {third}"
+        );
+        assert_eq!(quiet_again, settled, "a pass that learned nothing wrote the book");
+        let other = home.path().join(".codex/sessions/2026/09/02");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(
+            other.join("rollout-2026-09-02T00-00-00-019a-other.jsonl"),
+            codex_log("019a-other", 100),
+        )
+        .unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let grown = book_stamp(ccs.path());
+        fsx::reset_avoided();
+        assert_ne!(grown, quiet_again, "a new log in another folder wrote nothing");
+    });
 }

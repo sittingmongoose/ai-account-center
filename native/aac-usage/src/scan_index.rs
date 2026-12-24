@@ -152,7 +152,7 @@ impl Folder {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct LogEntry {
     device: u64,
     inode: u64,
@@ -787,23 +787,30 @@ impl Book {
 
     pub(crate) fn drop_children(&mut self, id: u32) {
         let mut children = self.collect_children(id);
+        let learned = !children.is_empty() || self.folders[id as usize].stamp != 0;
         self.folders[id as usize].first = NONE;
         for (_, child) in children.drain(..) {
             self.folders[child as usize].next = NONE;
             self.drop_subtree(child);
         }
         self.folders[id as usize].stamp = 0;
-        self.dirty = true;
+        if learned {
+            self.dirty = true;
+        }
     }
 
     fn fail(&mut self, id: u32, depth: usize) {
         let named = changed_kind(&self.folders[id as usize].name).filter(|_| depth >= HOME_FOLDER_DEPTH);
-        self.folders[id as usize].stamp = 0;
-        self.folders[id as usize].flags |= FAILED;
+        let folder = &mut self.folders[id as usize];
+        let learned = folder.stamp != 0 || folder.flags & FAILED == 0;
+        folder.stamp = 0;
+        folder.flags |= FAILED;
         if named.is_none() || depth == HOME_FOLDER_DEPTH {
             self.limited = true;
         }
-        self.dirty = true;
+        if learned {
+            self.dirty = true;
+        }
     }
 
     fn collect_children(&self, id: u32) -> Vec<(Name, u32)> {
@@ -975,13 +982,25 @@ impl Book {
             }
             self.drop_subtree(child);
         }
+        let before = (
+            self.folders[id as usize].stamp,
+            self.folders[id as usize].entries,
+            self.folders[id as usize].flags,
+        );
         let folder = &mut self.folders[id as usize];
         folder.stamp = stamp;
         folder.entries = entries;
         folder.flags = (folder.flags & !(FAILED | SESSION | SYNTHETIC | MANIFEST | UNSEEN_DIRS)) | flags;
-        self.dirty = true;
         if failure {
             self.fail(id, depth);
+        }
+        let after = (
+            self.folders[id as usize].stamp,
+            self.folders[id as usize].entries,
+            self.folders[id as usize].flags,
+        );
+        if after != before {
+            self.dirty = true;
         }
         Fresh::Listed
     }
@@ -1209,18 +1228,19 @@ impl Book {
             return;
         };
         let pass = self.pass;
-        self.logs.insert(
-            key,
-            LogEntry {
-                device: identity.0,
-                inode: identity.1,
-                size,
-                changed,
-                session: session.to_string(),
-                mark: pass,
-            },
-        );
-        self.dirty = true;
+        let next = LogEntry {
+            device: identity.0,
+            inode: identity.1,
+            size,
+            changed,
+            session: session.to_string(),
+            mark: pass,
+        };
+        let learned = self.logs.get(&key) != Some(&next);
+        self.logs.insert(key, next);
+        if learned {
+            self.dirty = true;
+        }
     }
 
     pub(crate) fn finish_logs(&mut self, complete: bool) {
