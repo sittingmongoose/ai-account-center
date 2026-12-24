@@ -2479,7 +2479,8 @@ async fn additional_plans_kimi_zai_go_qwen_edge_cases() {
     .await;
     assert_eq!(zai_ok["failureCode"], Value::Null);
     let zw = zai_ok["sample"]["windows"].as_array().unwrap();
-    let pack = zw.iter().find(|w| w["key"] == "reset-packs-5h").unwrap();
+    let five_hour = aac_num::zai_windows::ResetPackKind::FiveHour.key();
+    let pack = zw.iter().find(|w| w["key"] == five_hour).unwrap();
     assert_eq!(pack["remaining"], 1.0);
     assert_eq!(pack["used"], 1.0);
     assert_eq!(pack["limit"], 2.0);

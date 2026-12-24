@@ -243,6 +243,12 @@ pub enum Read {
     Unproved,
 }
 
+impl Read {
+    fn may_be_replaced(&self) -> bool {
+        matches!(self, Read::Unproved) || (cfg!(windows) && matches!(self, Read::Absent))
+    }
+}
+
 impl fmt::Debug for Read {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -261,13 +267,34 @@ impl fmt::Debug for Read {
     }
 }
 
-/// Read one file under `policy`.
+const REPLACED_TRIES: usize = 8;
+
+fn past_replacements<T>(replaced: impl Fn(&T) -> bool, mut take: impl FnMut() -> T) -> T {
+    for _ in 1..REPLACED_TRIES {
+        let taken = take();
+        if !replaced(&taken) {
+            return taken;
+        }
+    }
+    take()
+}
+
+/// Read one file under `policy`. A file replaced while it is opened is read again, so a writer's
+/// rename is no failure; [`Read::Unproved`] is left for a path that keeps changing. Windows takes the
+/// name away for a moment during such a rename, so there a file is absent only when it stays away.
 pub fn read(path: &Path, policy: &ReadPolicy) -> Read {
-    read_with(path, policy, &mut |_| {})
+    past_replacements(Read::may_be_replaced, || {
+        read_with(path, policy, &mut |_| {})
+    })
 }
 
 #[cfg(unix)]
 pub(crate) fn read_at(dir: &File, leaf: &std::ffi::OsStr, policy: &ReadPolicy) -> Read {
+    past_replacements(Read::may_be_replaced, || read_at_once(dir, leaf, policy))
+}
+
+#[cfg(unix)]
+fn read_at_once(dir: &File, leaf: &std::ffi::OsStr, policy: &ReadPolicy) -> Read {
     let before = match stat_at(dir, leaf) {
         Ok(stat) => stat,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Read::Absent,
@@ -356,7 +383,10 @@ pub fn private_directory(path: &Path) -> bool {
 /// Open one file under `policy` for a reader that needs only part of it (an archive header, a
 /// byte range). The cap applies to the metadata; the caller bounds what it reads.
 pub fn open(path: &Path, policy: &ReadPolicy) -> Result<(File, Meta), Read> {
-    open_with(path, policy, &mut |_| {})
+    past_replacements(
+        |opened: &Result<(File, Meta), Read>| opened.as_ref().is_err_and(Read::may_be_replaced),
+        || open_with(path, policy, &mut |_| {}),
+    )
 }
 
 /// The path the kernel holds for an open descriptor (`/proc/self/fd/N`), for readers whose
@@ -1089,6 +1119,38 @@ pub fn stat(path: &Path) -> io::Result<Stat> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_missing_for_a_moment_is_looked_for_again_only_where_a_rename_takes_it_away() {
+        let looks = std::cell::Cell::new(0);
+        let found_at = |found: usize| {
+            looks.set(0);
+            past_replacements(Read::may_be_replaced, || {
+                looks.set(looks.get() + 1);
+                if looks.get() == found {
+                    Read::TooLarge
+                } else {
+                    Read::Absent
+                }
+            })
+        };
+        let looked_again = found_at(2);
+        assert_eq!(matches!(looked_again, Read::TooLarge), cfg!(windows));
+        assert_eq!(matches!(looked_again, Read::Absent), !cfg!(windows));
+        assert!(matches!(found_at(0), Read::Absent));
+        assert_eq!(looks.get(), if cfg!(windows) { REPLACED_TRIES } else { 1 });
+    }
+
+    #[test]
+    fn a_path_that_keeps_changing_is_read_a_fixed_number_of_times() {
+        let looks = std::cell::Cell::new(0);
+        let outcome = past_replacements(Read::may_be_replaced, || {
+            looks.set(looks.get() + 1);
+            Read::Unproved
+        });
+        assert!(matches!(outcome, Read::Unproved));
+        assert_eq!(looks.get(), REPLACED_TRIES);
+    }
 
     fn plain(cap: u64) -> ReadPolicy<'static> {
         ReadPolicy::capped(cap)

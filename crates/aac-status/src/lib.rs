@@ -17,6 +17,7 @@ pub mod read_measures;
 pub mod read_scoreboard;
 #[allow(missing_docs)]
 pub mod read_status;
+pub mod report_scan;
 pub mod reset;
 pub mod reset_claude_source;
 pub mod reset_inventory;

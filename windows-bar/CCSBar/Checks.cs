@@ -1175,6 +1175,39 @@ public static partial class Checks
             && !rollingDetail.Contains("used", StringComparison.Ordinal)
             && rollingDetail.Contains("Resets ", StringComparison.Ordinal)
             && !rollingDetail.Contains("Expiration", StringComparison.Ordinal);
+        var estimated = new QuotaWindow
+        {
+            Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+            Used = 40.26, Limit = 200, Remaining = 159.74, Estimated = true,
+            ResetAt = "2027-01-01T00:00:00Z"
+        };
+        var exhausted = new QuotaWindow
+        {
+            Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+            Used = null, Limit = 200, Remaining = 0, Estimated = false, Exhausted = true,
+            ResetAt = "2027-01-01T00:00:00Z"
+        };
+        var unknown = new QuotaWindow { Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD" };
+        var legacy = new QuotaWindow
+        {
+            Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+            Used = null, Limit = 200, Remaining = 0, ResetAt = "2027-01-01T00:00:00Z"
+        };
+        var estimatedDetail = Formatting.ApiCreditsDetail(estimated, now);
+        var exhaustedDetail = Formatting.ApiCreditsDetail(exhausted, now);
+        var unknownDetail = Formatting.ApiCreditsDetail(unknown, now);
+        report.Checks["api_credits_estimate_exhausted_unknown"] =
+            Formatting.ApiCreditsValue(estimated) == "$159.74 of $200 left"
+            && estimatedDetail.Contains("Estimate", StringComparison.Ordinal)
+            && Formatting.ApiCreditsValue(exhausted) == "Exhausted"
+            && !exhaustedDetail.Contains("$0", StringComparison.Ordinal)
+            && !exhaustedDetail.Contains("Estimate", StringComparison.Ordinal)
+            && Formatting.ApiCreditsValue(unknown) == "Unavailable"
+            && Formatting.ApiCreditsValue(legacy) == "$0 of $200 left";
+        Console.WriteLine($"windows api credits estimated: {Formatting.ApiCreditsValue(estimated)} || {estimatedDetail}");
+        Console.WriteLine($"windows api credits exhausted: {Formatting.ApiCreditsValue(exhausted)} || {exhaustedDetail}");
+        Console.WriteLine($"windows api credits unknown: {Formatting.ApiCreditsValue(unknown)} || {unknownDetail}");
+        Console.WriteLine($"windows api credits legacy exhausted form: {Formatting.ApiCreditsValue(legacy)}");
     }
 
     internal static void AntigravityHomeParityChecks(CheckReport report)
@@ -1239,7 +1272,7 @@ public static partial class Checks
     }
     private sealed record AntigravityCase(string Name, string[] Rows, string[][] Columns, Dictionary<string, string[]> Cells);
     private sealed record UsageCase(string Name, string? Note, ShownWindow[]? Row, ShownWindow[] Meters, ShownWindow[] Amounts);
-    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, string? Detail = null, bool? OffBeside = null);
+    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside, string? Detail = null, bool? OffBeside = null);
 
     private static void SharedTrayTableChecks(CheckReport report)
     {
@@ -1343,7 +1376,8 @@ public static partial class Checks
             entry.Amounts.Select(shown => "amount:" + account.Id + "|" + shown.Key + "=" + table.TrayWords.Own(shown.Text)).Order(StringComparer.Ordinal));
         foreach (var shown in entry.Amounts)
         {
-            var beside = UidText(open, "amount-sub:" + account.Id + "|" + shown.Key).Split(" · ");
+            var sub = UidText(open, "amount-sub:" + account.Id + "|" + shown.Key);
+            var beside = sub.Split(" · ");
             SameAsTable(report, entry.Name + " beside " + shown.Key,
                 [beside.Contains("Unlimited").ToString(), (!shown.ResetBeside || beside.Any(part => part.StartsWith("Resets ", StringComparison.Ordinal))).ToString()],
                 [shown.UnlimitedBeside.ToString(), true.ToString()]);
@@ -1353,6 +1387,10 @@ public static partial class Checks
             if (shown.OffBeside == true)
                 SameAsTable(report, entry.Name + " off beside " + shown.Key,
                     [beside.Contains("Disabled").ToString()], [true.ToString()]);
+            SameAsTable(report, entry.Name + " estimate " + shown.Key,
+                [beside.Contains("Estimate").ToString()], [shown.EstimateBeside.ToString()]);
+            if (shown.Key == "api_credits")
+                Console.WriteLine($"windows tray {entry.Name} api_credits: {UidText(open, "amount:" + account.Id + "|" + shown.Key)} || {sub}");
         }
     }
 

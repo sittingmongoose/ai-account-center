@@ -1,4 +1,5 @@
 use crate::read_context::{Context, Envelope, age, age_of, array, js_whitespace, number, plural, rows, s};
+use crate::report_scan::{ReportScan, source_is_unread};
 use aac_num::{ecma, view};
 use serde_json::{Value as V, json};
 use std::cell::RefCell;
@@ -13,7 +14,10 @@ mod spend;
 mod strip;
 #[path = "read_status_trace.rs"]
 mod trace;
+#[path = "read_status_waiting.rs"]
+mod waiting;
 pub use trace::FedTrace;
+pub use waiting::{awaits, machines_reading, source_is_behind, still_waiting, waiting_ref};
 #[path = "read_status_reports.rs"]
 mod reports;
 pub use reports::ReportView;
@@ -291,8 +295,12 @@ fn collected_source(i: &Inputs, id: &str, label: &str, c: &V, stale: i64, regist
         ("stale", format!("No new reading since {}.", i.clock(at?)))
     } else {
         let problems = array(&c["problems"]);
+        let waiting = still_waiting(c, &i.data["machineLabels"], &i.clock(at?));
         if problems.is_empty() {
-            ("ok", format!("Read {}.", i.clock(at?)))
+            match waiting {
+                Some(words) => ("waiting", words),
+                None => ("ok", format!("Read {}.", i.clock(at?))),
+            }
         } else {
             let text = if registry {
                 let since = problems
@@ -327,7 +335,10 @@ fn collected_source(i: &Inputs, id: &str, label: &str, c: &V, stale: i64, regist
             };
             (
                 if registry { "unreadable" } else { "error" },
-                format!("{text} The rest read {}.", i.clock(at?)),
+                match waiting {
+                    Some(words) => format!("{text} {words}"),
+                    None => format!("{text} The rest read {}.", i.clock(at?)),
+                },
             )
         }
     };
@@ -339,12 +350,9 @@ fn reports_source(i: &Inputs) -> Option<V> {
     let r = i.report_metadata();
     let at = i.report_stamp();
     let mut out = json!({"id":"agent-reports","label":"Agent reports","asOf":i.iso(at),"ageSeconds":i.age(at),"staleAfterSeconds":60});
-    let (state, detail) = if at.is_none() {
-        ("missing", "Waiting for the first scan.".into())
-    } else if r["state"] == "missing" {
-        ("missing", format!("No agent reports folder at {}.", s(&r["root"])))
-    } else if r["state"] == "error" {
-        ("error", "The agent reports folder could not be listed.".into())
+    let unread = ReportScan::of(s(&r["state"]), at.is_some(), s(&r["root"])).source_words();
+    let (state, detail) = if let Some(words) = unread {
+        words
     } else if number(&out["ageSeconds"])? > 60.0 {
         (
             "stale",

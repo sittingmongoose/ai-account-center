@@ -1,5 +1,6 @@
 use super::Producer;
 use crate::account_usage::{Desktop, rows};
+use crate::last_readable::{LastReadable, Listed};
 use futures_util::{StreamExt, stream};
 use serde_json::{Map, Value};
 
@@ -100,9 +101,29 @@ fn with_label(display: &Value, private: &Value) -> Value {
     display
 }
 
-pub(super) fn pending(root: &std::path::Path) -> Option<Vec<Value>> {
-    use crate::account_usage::{provider_caches, rows};
-    let value = provider_caches::load(root, "claude-pending", None, true).ok()??;
+static PENDING: LastReadable<Vec<Value>> = LastReadable::new();
+
+pub(super) fn pending(root: &std::path::Path) -> Listed<Vec<Value>, ()> {
+    match PENDING.listed(root, |_| current_pending(root)) {
+        Listed::Held(none, failure) if none.is_empty() => Listed::Unknown(failure),
+        listed => listed,
+    }
+}
+
+pub(super) fn pending_removed(root: &std::path::Path) {
+    PENDING.after_removal(root, |_| current_pending(root));
+}
+
+fn current_pending(root: &std::path::Path) -> Result<Vec<Value>, ()> {
+    use crate::account_usage::provider_caches;
+    match provider_caches::load(root, "claude-pending", None, true) {
+        Ok(None) => Ok(Vec::new()),
+        Ok(Some(value)) => pending_profiles(&value).ok_or(()),
+        Err(_) => Err(()),
+    }
+}
+
+fn pending_profiles(value: &Value) -> Option<Vec<Value>> {
     let profiles = value["profiles"].as_array()?;
     if value["version"] != 1 || profiles.len() > 64 {
         return None;

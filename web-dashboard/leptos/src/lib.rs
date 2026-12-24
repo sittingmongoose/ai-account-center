@@ -26,6 +26,7 @@ mod overlay_history;
 mod owned;
 pub mod page_actions;
 pub mod page_tables;
+mod pin_lists;
 mod pins;
 mod question_index;
 mod refreshing;

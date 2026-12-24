@@ -237,7 +237,6 @@ mod tests {
     const PROMOTE_STAGED: &str = "# cursor-agent-promote-staged\r\n$ErrorActionPreference='Stop'\r\n& \"$PSScriptRoot\\versions\\2026.12.02-8b70b6c\\node.exe\" $args\r\n";
     const HOST_SHIM: &str = "# cursor-agent-host-switch\r\n$exe = (Join-Path $env:USERPROFILE '.grok\\bin\\agent-host.exe')\r\nif (-not (Test-Path -LiteralPath $exe)) {\r\n  exit 1\r\n}\r\n& $exe @args\r\nexit $LASTEXITCODE\r\n";
     const HOST_COMMAND: &str = "@echo off\r\nrem cursor-agent-host-switch\r\nif not exist \"%USERPROFILE%\\.grok\\bin\\agent-host.exe\" (exit /b 1)\r\ngoto #_undefined_# 2>NUL || title %COMSPEC% & \"%USERPROFILE%\\.grok\\bin\\agent-host.exe\" %*\r\n";
-    #[cfg(unix)]
     fn context(root: &Path, platform: Platform, system: Arc<dyn System>) -> Context {
         Context::new(
             platform,
@@ -702,7 +701,7 @@ error: update stopped"#,
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn the_grok_update_process_gets_the_null_device_for_every_stream() {
+    async fn linux_the_grok_update_process_gets_the_null_device_for_every_stream() {
         let root = tempfile::tempdir().expect("root");
         let streams = root.path().join("streams");
         let bin = root.path().join("home").join(".grok").join("bin");
@@ -865,13 +864,11 @@ error: update stopped"#,
         }
     }
 
-    #[cfg(unix)]
     fn managed(root: &Path, system: Arc<dyn System>) -> Context {
         executable(&root.join("home/.grok/bin/agent-host"), "fixture");
         context(root, Platform::Ubuntu, system)
     }
 
-    #[cfg(unix)]
     fn versions_then(
         reads: &'static [Option<&'static str>],
         update: Result<CommandOutput, UpdateFailure>,
@@ -893,7 +890,6 @@ error: update stopped"#,
         })
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_update_that_left_a_lower_version_keeps_no_vendor_text() {
         let root = tempfile::tempdir().expect("root");
@@ -927,7 +923,6 @@ error: update stopped"#,
         assert_eq!(row["diagnostics"]["exitCode"], 1);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn the_lower_version_seen_at_verification_is_the_one_reported() {
         let root = tempfile::tempdir().expect("root");
@@ -1033,7 +1028,7 @@ error: update stopped"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_standard_entry_relinked_outside_during_the_update_is_never_probed() {
+    async fn unix_symlink_a_standard_entry_relinked_outside_during_the_update_is_never_probed() {
         let root = tempfile::tempdir().expect("root");
         let (link, elsewhere, owner) = managed_path_link(root.path());
         let runs = Arc::new(Mutex::new(Vec::new()));
@@ -1053,7 +1048,8 @@ error: update stopped"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_standard_entry_relinked_outside_before_the_update_is_refused_without_a_probe() {
+    async fn unix_symlink_a_standard_entry_relinked_outside_before_the_update_is_refused_without_a_probe()
+     {
         let root = tempfile::tempdir().expect("root");
         let (link, elsewhere, owner) = managed_path_link(root.path());
         let runs = Arc::new(Mutex::new(Vec::new()));
@@ -1076,7 +1072,6 @@ error: update stopped"#,
         assert_eq!(words(&runs.lock().expect("runs")), ["--version"]);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_zero_exit_update_that_left_a_lower_version_keeps_no_vendor_text() {
         let root = tempfile::tempdir().expect("root");
@@ -1173,7 +1168,8 @@ error: update stopped"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn grok_on_path_outside_the_standard_entry_is_not_installed_and_never_runs() {
+    async fn unix_symlink_grok_on_path_outside_the_standard_entry_is_not_installed_and_never_runs()
+    {
         let root = tempfile::tempdir().expect("root");
         let download = root
             .path()
@@ -1232,7 +1228,7 @@ error: update stopped"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_standard_link_moving_between_versioned_downloads_still_verifies() {
+    async fn unix_symlink_the_standard_link_moving_between_versioned_downloads_still_verifies() {
         let root = tempfile::tempdir().expect("root");
         let downloads = root.path().join("home/.grok/downloads");
         for version in ["2.0.9", "2.0.10"] {

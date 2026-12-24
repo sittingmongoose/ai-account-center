@@ -531,9 +531,7 @@ fn feeds_and_events_reach_only_the_front_door() -> Result<()> {
 }
 
 const FED_DASHBOARD: &str = r#"{"schemaVersion":1,"updatedAt":"","settings":{"refreshIntervalSeconds":60},"accounts":[{"id":"claude:a","provider":"claude","sampledAt":"2026-11-14T10:00:00.000Z","windows":[{"key":"five_hour","resetAt":"2026-11-14T12:00:00.000Z","usedPercent":42.5},{"key":"seven_day","resetAt":"2026-11-20T12:00:00.000Z","usedPercent":1e-7}]}],"server":{"version":"0.0.0","commit":null,"views":["home"]}}"#;
-const FED_FACTS: &str = r#"{"order":{"claude:a":0},"epochs":{"2026-11-14T12:00:00.000Z":1794650400000,"2026-11-20T12:00:00.000Z":1795168800000,"2026-11-14T10:00:00.000Z":1794643200000}}"#;
 const FED_OPENS: &str = r#"[["p1",{"id":"op_1","platform":"mac","state":"opened","confirmedCount":null,"totalCount":null,"message":null}]]"#;
-const FED_ANTIGRAVITY: &str = r#"{"data":{"schemaVersion":1,"hostId":"ubuntu","profiles":[]},"presentation":{"dates":{},"epochs":{},"order":{}}}"#;
 const FED_MANIFEST: &str = r#"{"version":1,"profiles":[{"id":"p1","email":"one@example.invalid","mac":{"launcherName":"Claude 1","launcherPath":"/Applications/Claude 1.app","profilePath":"/Users/fixture/Library/Application Support/Claude-1","sshHost":"mac"}},{"id":"p2","email":"two@example.invalid","mac":{"launcherName":"Claude 2","launcherPath":"/Applications/Claude 2.app","profilePath":"/Users/fixture/Library/Application Support/Claude-2","sshHost":"mac"}}]}"#;
 
 fn push(s: &Service, source: &str, generation: &str, data: &str, facts: &str) -> Result<Reply> {
@@ -546,42 +544,92 @@ fn push(s: &Service, source: &str, generation: &str, data: &str, facts: &str) ->
     )
 }
 
-fn push_home(s: &Service, generation: &str) -> Result<()> {
-    for (source, data, facts) in [
-        ("home-dashboard-mac-0", FED_DASHBOARD, FED_FACTS),
-        ("home-opens", FED_OPENS, "null"),
-        ("home-antigravity", FED_ANTIGRAVITY, "null"),
-    ] {
-        let reply = push(s, source, generation, data, facts)?;
-        assert_eq!(
-            (reply.status, reply.json()?["generation"].clone()),
-            (200, json!(generation)),
-            "{source}"
-        );
+fn percent_encode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
     }
-    Ok(())
+    out
 }
 
-fn feed(generations: [&str; 3]) -> String {
+fn home_context(platform: &str, now: i64, probe: bool) -> String {
+    let ctx = aac_api::home::HomeContext {
+        now,
+        time_zone: "UTC".into(),
+        platform: platform.into(),
+        interval_seconds: 60,
+        username: "fixture".into(),
+        host: "fixture".into(),
+        format_probe: if probe {
+            aac_num::intl::probe(aac_num::intl::STYLES[0])
+        } else {
+            Vec::new()
+        },
+        zone: aac_api::home::HomeZone {
+            from: 0,
+            to: 4_102_444_800_000,
+            offsets: vec![[0, 0]],
+        },
+    };
+    let text = serde_json::to_string(&ctx).expect("context JSON");
+    percent_encode(&text)
+}
+
+fn home_inputs(platform: &str, secure: bool, dashboard: Value, opens: Value) -> Value {
     json!({
-        "platform": "mac", "secure": false, "now": 1_794_650_400_000_i64,
-        "updatedAt": "2026-11-14T12:00:00.500Z",
-        "dashboard": generations[0], "opens": generations[1], "antigravity": generations[2],
+        "platform": platform,
+        "secure": secure,
+        "dashboard": dashboard,
+        "opens": opens,
+        "antigravity": {"schemaVersion": 1, "hostId": "ubuntu", "profiles": []},
     })
-    .to_string()
 }
 
-fn fed_home(s: &Service, feed: &str, extra: &str) -> Result<Reply> {
+fn home_call(s: &Service, inputs: &Value, headers: &[(&str, &str)]) -> Result<Reply> {
+    let body = inputs.to_string();
     let mut stream = UnixStream::connect(&s.socket)?;
     stream.set_read_timeout(Some(Duration::from_secs(10)))?;
     write!(
         stream,
-        "GET /api/views/home HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {SECRET}\r\nx-aac-principal: {}\r\nx-aac-feed: {feed}\r\n{extra}\r\n",
-        admin()
+        "PUT /internal/home-inputs HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {SECRET}\r\nx-aac-principal: {}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n",
+        front_door(),
+        body.len()
     )?;
+    for (key, value) in headers {
+        write!(stream, "{key}: {value}\r\n")?;
+    }
+    write!(stream, "\r\n{body}")?;
     let mut raw = String::new();
     stream.read_to_string(&mut raw)?;
     parse(&raw)
+}
+
+fn home_answer(
+    s: &Service,
+    inputs: &Value,
+    mode: Option<&str>,
+    now: i64,
+    updated: &str,
+    context: &str,
+    details_id: Option<&str>,
+) -> Result<Reply> {
+    let now_text = now.to_string();
+    let mut headers: Vec<(&str, &str)> = vec![
+        ("x-aac-now", &now_text),
+        ("x-aac-updated-at", updated),
+        ("x-aac-home-context", context),
+    ];
+    if let Some(mode) = mode {
+        headers.push(("x-aac-home-answer", mode));
+    }
+    if let Some(id) = details_id {
+        headers.push(("x-aac-details-id", id));
+    }
+    home_call(s, inputs, &headers)
 }
 
 fn write_manifest(s: &Service) -> Result<()> {
@@ -592,199 +640,230 @@ fn write_manifest(s: &Service) -> Result<()> {
 }
 
 #[test]
-fn home_is_answered_from_the_fed_generations_with_its_etag() -> Result<()> {
+fn home_is_answered_from_the_captured_inputs_with_its_etag() -> Result<()> {
     let s = Service::start(&[])?;
     write_manifest(&s)?;
-    push_home(&s, "1")?;
-    let reply = fed_home(&s, &feed(["1", "1", "1"]), "")?;
+    let mut dashboard: Value = serde_json::from_str(FED_DASHBOARD)?;
+    dashboard["updatedAt"] = json!("2026-11-14T12:00:00.500Z");
+    let inputs = home_inputs(
+        "mac",
+        false,
+        dashboard,
+        serde_json::from_str::<Value>(FED_OPENS)?,
+    );
+    let now = 1_794_657_600_500_i64;
+    let updated = "2026-11-14T12:00:00.500Z";
+    let context = home_context("mac", now, true);
+    let reply = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
     assert_eq!(reply.status, 200, "{}", reply.body);
     assert_eq!(reply.header("x-aac-view"), Some("home@3"));
-    let rows = s.get("/api/claude/desktop-profiles", &admin())?.json()?["profiles"].clone();
-    let mut profiles = rows.as_array().ok_or("rows")?.clone();
-    profiles[0]["openOperation"] = serde_json::from_str::<Value>(FED_OPENS)?[0][1].clone();
-    profiles[1]["openOperation"] = Value::Null;
-    let dashboard = FED_DASHBOARD
-        .replace(
-            r#""updatedAt":"""#,
-            r#""updatedAt":"2026-11-14T12:00:00.500Z""#,
-        )
-        .replace(
-            r#""usedPercent":42.5}"#,
-            r#""usedPercent":42.5,"resetPassed":true}"#,
-        );
-    let want = format!(
-        r#"{{"schemaVersion":1,"dashboard":{dashboard},"profiles":{},"antigravity":{{"schemaVersion":1,"hostId":"ubuntu","profiles":[]}},"view":null}}"#,
-        Value::Array(profiles)
+    let body = reply.json()?;
+    assert_eq!(body["schemaVersion"], 1);
+    assert_eq!(body["view"]["version"], 3);
+    assert_eq!(
+        body["dashboard"]["accounts"][0]["windows"][0]["resetPassed"],
+        true
     );
-    assert_eq!(reply.body, want);
+    assert_eq!(body["profiles"][0]["openOperation"]["state"], "opened");
+    assert_eq!(body["profiles"][1]["openOperation"], Value::Null);
     let tag = reply.header("etag").map(str::to_owned).ok_or("no etag")?;
     assert!(
         tag.len() == 68 && tag.starts_with("W/\"") && tag.ends_with('"'),
         "{tag}"
     );
-    let again = fed_home(&s, &feed(["1", "1", "1"]), "")?;
+    let again = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
     assert_eq!(
         (again.body.as_str(), again.header("etag")),
-        (want.as_str(), Some(tag.as_str()))
+        (reply.body.as_str(), Some(tag.as_str()))
     );
-    let early = feed(["1", "1", "1"]).replace("1794650400000", "1794650399999");
-    let reply = fed_home(&s, &early, "")?;
-    assert!(!reply.body.contains("resetPassed"), "{}", reply.body);
-    assert_ne!(reply.header("etag"), Some(tag.as_str()));
+    let early = home_answer(
+        &s,
+        &inputs,
+        Some("home"),
+        1_794_657_599_999,
+        updated,
+        &home_context("mac", 1_794_657_599_999, true),
+        None,
+    )?;
+    assert!(!early.body.contains("resetPassed"), "{}", early.body);
+    assert_ne!(early.header("etag"), Some(tag.as_str()));
     let file = s.root.join("claude-desktop-profiles.json");
     fs::write(&file, FED_MANIFEST.replace("Claude 2", "Claude Two"))?;
-    let changed = fed_home(&s, &feed(["1", "1", "1"]), "")?;
+    let changed = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
     assert!(changed.body.contains("Claude Two"), "{}", changed.body);
     assert_ne!(changed.header("etag"), Some(tag.as_str()));
     Ok(())
 }
 
-const PRODUCER_FACTS: &str = r#"{"order":{"claude:a":0},"epochs":{"2026-11-14T10:00:00.000Z":1794650400000,"2026-11-14T12:00:00.000Z":1794657600000,"2026-11-20T12:00:00.000Z":1795176000000}}"#;
-
 #[test]
-fn home_inputs_produce_the_generations_the_ts_producer_pushes() -> Result<()> {
+fn home_inputs_answer_the_view_from_one_capture() -> Result<()> {
     let s = Service::start(&[])?;
     write_manifest(&s)?;
     let mut dashboard: Value = serde_json::from_str(FED_DASHBOARD)?;
     dashboard["updatedAt"] = json!("2026-11-14T12:00:00.500Z");
-    let inputs = json!({
-        "platform": "mac", "secure": false,
-        "dashboard": dashboard,
-        "opens": serde_json::from_str::<Value>(FED_OPENS)?,
-        "antigravity": {"schemaVersion": 1, "hostId": "ubuntu", "profiles": []},
-    });
-    let body = inputs.to_string();
-    let reply = s.call(
-        "PUT",
-        "/internal/home-inputs",
-        &front_door(),
-        Some(body.as_bytes()),
-    )?;
-    assert_eq!(reply.status, 200, "{}", reply.body);
-    let ids = reply.json()?;
-    let produced = fed_home(
-        &s,
-        &feed([
-            ids["dashboard"].as_str().ok_or("dashboard id")?,
-            ids["opens"].as_str().ok_or("opens id")?,
-            ids["antigravity"].as_str().ok_or("antigravity id")?,
-        ]),
-        "",
-    )?;
-    assert_eq!(produced.status, 200, "{}", produced.body);
-    assert_eq!(produced.header("x-aac-view"), Some("home@3"));
-    let t = Service::start(&[])?;
-    write_manifest(&t)?;
-    for (source, data, facts) in [
-        ("home-dashboard-mac-0", FED_DASHBOARD, PRODUCER_FACTS),
-        ("home-opens", FED_OPENS, "null"),
-        ("home-antigravity", FED_ANTIGRAVITY, "null"),
-    ] {
-        assert_eq!(push(&t, source, "1", data, facts)?.status, 200);
-    }
-    let pushed = fed_home(&t, &feed(["1", "1", "1"]), "")?;
-    assert_eq!(produced.body, pushed.body);
-    let again = s.call(
-        "PUT",
-        "/internal/home-inputs",
-        &front_door(),
-        Some(body.as_bytes()),
-    )?;
-    assert_eq!(again.json()?, ids);
+    let inputs = home_inputs(
+        "mac",
+        false,
+        dashboard,
+        serde_json::from_str::<Value>(FED_OPENS)?,
+    );
+    let now = 1_794_650_400_500_i64;
+    let updated = "2026-11-14T12:00:00.500Z";
+    let context = home_context("mac", now, true);
+    let first = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
+    assert_eq!(first.status, 200, "{}", first.body);
+    assert_eq!(first.header("x-aac-view"), Some("home@3"));
+    assert_eq!(first.json()?["view"]["version"], 3);
+    let again = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
+    assert_eq!(again.body, first.body);
+    assert_eq!(again.header("etag"), first.header("etag"));
     let mut bad = inputs.clone();
     bad["dashboard"]["accounts"][0]["id"] = json!("claude:é");
-    let refused = s.call(
-        "PUT",
-        "/internal/home-inputs",
-        &front_door(),
-        Some(bad.to_string().as_bytes()),
-    )?;
+    let refused = home_answer(&s, &bad, Some("home"), now, updated, &context, None)?;
     assert_eq!(refused.status, 503);
     assert_eq!(refused.header("x-aac-decline"), Some("collation"));
     let forbidden = s.call(
         "PUT",
         "/internal/home-inputs",
         &admin(),
-        Some(body.as_bytes()),
+        Some(inputs.to_string().as_bytes()),
     )?;
     assert_eq!(forbidden.status, 401);
     Ok(())
 }
 
 #[test]
-fn home_declines_a_missing_stale_or_unproven_generation() -> Result<()> {
+fn home_declines_a_missing_or_unproven_answer() -> Result<()> {
     let s = Service::start(&[])?;
     write_manifest(&s)?;
+    let mut dashboard: Value = serde_json::from_str(FED_DASHBOARD)?;
+    dashboard["updatedAt"] = json!("2026-11-14T12:00:00.500Z");
+    let opens: Value = serde_json::from_str(FED_OPENS)?;
+    let inputs = home_inputs("mac", false, dashboard.clone(), opens.clone());
+    let now = 1_794_650_400_500_i64;
+    let updated = "2026-11-14T12:00:00.500Z";
+    let context = home_context("mac", now, true);
     let named = |reply: Reply| {
         (
             reply.status,
             reply.header("x-aac-decline").map(str::to_owned),
         )
     };
-    let stale = (503, Some("stale".to_owned()));
-    assert_eq!(named(fed_home(&s, &feed(["1", "1", "1"]), "")?), stale);
-    push_home(&s, "1")?;
-    assert_eq!(fed_home(&s, &feed(["1", "1", "1"]), "")?.status, 200);
     assert_eq!(
-        push(&s, "home-dashboard-mac-0", "2", FED_DASHBOARD, FED_FACTS)?.json()?["generation"],
-        json!("2")
-    );
-    assert_eq!(named(fed_home(&s, &feed(["1", "1", "1"]), "")?), stale);
-    assert_eq!(
-        push(&s, "home-dashboard-mac-0", "1", FED_DASHBOARD, FED_FACTS)?.json()?["generation"],
-        json!("2")
-    );
-    assert_eq!(fed_home(&s, &feed(["2", "1", "1"]), "")?.status, 200);
-    let secure = feed(["2", "1", "1"]).replace("\"secure\":false", "\"secure\":true");
-    assert_eq!(named(fed_home(&s, &secure, "")?), stale);
-    push(
-        &s,
-        "home-dashboard-mac-0",
-        "3",
-        FED_DASHBOARD,
-        r#"{"order":{},"epochs":{}}"#,
-    )?;
-    assert_eq!(
-        named(fed_home(&s, &feed(["3", "1", "1"]), "")?),
-        (503, Some("locale".to_owned()))
-    );
-    assert_eq!(
-        named(fed_home(&s, "{\"platform\":\"mac\"}", "")?),
+        named(home_answer(
+            &s, &inputs, None, now, updated, &context, None
+        )?),
         (503, Some("shape".to_owned()))
     );
-    let mut stream = UnixStream::connect(&s.socket)?;
-    write!(
-        stream,
-        "GET /api/views/home HTTP/1.1\r\nHost: private\r\nConnection: close\r\nx-aac-boot-secret: {SECRET}\r\nx-aac-principal: {}\r\nx-aac-feed: {}\r\n\r\n",
-        front_door(),
-        feed(["3", "1", "1"])
+    assert_eq!(
+        named(home_answer(
+            &s,
+            &inputs,
+            Some("home"),
+            now,
+            updated,
+            "x",
+            None
+        )?),
+        (503, Some("shape".to_owned()))
+    );
+    let bad_probe = home_context("mac", now, false);
+    assert_eq!(
+        named(home_answer(
+            &s,
+            &inputs,
+            Some("home"),
+            now,
+            updated,
+            &bad_probe,
+            None
+        )?),
+        (503, Some("locale".to_owned()))
+    );
+    let wrong_platform = home_inputs("linux", false, dashboard.clone(), opens.clone());
+    assert_eq!(
+        named(home_answer(
+            &s,
+            &wrong_platform,
+            Some("home"),
+            now,
+            updated,
+            &context,
+            None
+        )?),
+        (503, Some("shape".to_owned()))
+    );
+    let damaged = home_inputs("mac", false, dashboard.clone(), json!({"not": "an array"}));
+    assert_eq!(
+        named(home_answer(
+            &s,
+            &damaged,
+            Some("home"),
+            now,
+            updated,
+            &context,
+            None
+        )?),
+        (503, Some("shape".to_owned()))
+    );
+    let mut bad_date = dashboard.clone();
+    bad_date["accounts"][0]["sampledAt"] = json!("Nov 14, 2026");
+    let bad_date = home_inputs("mac", false, bad_date, opens.clone());
+    assert_eq!(
+        named(home_answer(
+            &s,
+            &bad_date,
+            Some("home"),
+            now,
+            updated,
+            &context,
+            None
+        )?),
+        (503, Some("date".to_owned()))
+    );
+    let manifest = s.root.join("claude-desktop-profiles.json");
+    fs::write(&manifest, b"not json")?;
+    let beside_damage = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
+    assert_eq!(beside_damage.status, 200);
+    let shown: Value = serde_json::from_str(&beside_damage.body)?;
+    assert_eq!(
+        shown["dashboard"]["accounts"].as_array().map(Vec::len),
+        dashboard["accounts"].as_array().map(Vec::len),
+        "a damaged Claude list hides no account"
+    );
+    let forbidden = s.call(
+        "PUT",
+        "/internal/home-inputs",
+        &admin(),
+        Some(inputs.to_string().as_bytes()),
     )?;
-    let mut raw = String::new();
-    stream.read_to_string(&mut raw)?;
-    assert_eq!(parse(&raw)?.status, 401);
+    assert_eq!(forbidden.status, 401);
     Ok(())
 }
 
 #[test]
-fn a_restarted_service_holds_no_feed_until_the_front_door_pushes_again() -> Result<()> {
+fn a_restarted_service_answers_a_fresh_capture() -> Result<()> {
     let s = Service::start(&[])?;
     write_manifest(&s)?;
-    push_home(&s, "1")?;
-    assert_eq!(fed_home(&s, &feed(["1", "1", "1"]), "")?.status, 200);
+    let mut dashboard: Value = serde_json::from_str(FED_DASHBOARD)?;
+    dashboard["updatedAt"] = json!("2026-11-14T12:00:00.500Z");
+    let inputs = home_inputs(
+        "mac",
+        false,
+        dashboard,
+        serde_json::from_str::<Value>(FED_OPENS)?,
+    );
+    let now = 1_794_650_400_500_i64;
+    let updated = "2026-11-14T12:00:00.500Z";
+    let context = home_context("mac", now, true);
+    let first = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
+    assert_eq!(first.status, 200, "{}", first.body);
     drop(s);
     let s = Service::start(&[])?;
     write_manifest(&s)?;
-    assert_eq!(
-        push(&s, "home-dashboard-mac-0", "1", FED_DASHBOARD, FED_FACTS)?.status,
-        200
-    );
-    let reply = fed_home(&s, &feed(["1", "1", "1"]), "")?;
-    assert_eq!(
-        (reply.status, reply.header("x-aac-decline")),
-        (503, Some("stale"))
-    );
-    push_home(&s, "1")?;
-    assert_eq!(fed_home(&s, &feed(["1", "1", "1"]), "")?.status, 200);
+    let again = home_answer(&s, &inputs, Some("home"), now, updated, &context, None)?;
+    assert_eq!(again.status, 200, "{}", again.body);
+    assert_eq!(again.body, first.body);
     Ok(())
 }
 

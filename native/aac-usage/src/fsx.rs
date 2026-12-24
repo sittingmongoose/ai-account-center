@@ -789,7 +789,7 @@ pub(crate) mod private_files {
     }
 
     #[cfg(all(test, target_os = "linux"))]
-    mod tests {
+    mod linux_forked_child_and_flock_locks {
         use super::*;
         use std::io::{BufRead, Read, Write};
         use std::os::fd::AsRawFd;

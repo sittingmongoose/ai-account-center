@@ -3,7 +3,7 @@
 //!
 //! This is the *page's* order, not the server resolver's: the canonical table's exact id, then its normalised id,
 //! then the table's alias ids, each also after the provider prefix is stripped and after a Claude date or
-//! reasoning-effort suffix is removed; then the four models.dev rows the approved concept carries; then the known id
+//! reasoning-effort suffix is removed; then the models.dev rows the approved concept carries; then the known id
 //! a model id ends with; then the unknown-model fallback. The table itself is the same `pricing/data.json` the
 //! resolver reads, through [`crate::pricing::table::Table`] — one copy of the rates, two lookup policies.
 //!
@@ -19,12 +19,7 @@ pub const FALLBACK_RATES: [f64; 4] = [3.0, 15.0, 3.75, 0.3];
 /// The models.dev rows the page's mirror carries (the approved concept's recorded Codex resolutions), keyed by the
 /// normalised model id. They are not in the static table; a models.dev cache that moved leaves these rows alone,
 /// and a model the mirror has no row for is no listed rate.
-pub const MODELS_DEV: [(&str, [f64; 4]); 4] = [
-    ("gpt-6-astra", [10.0, 50.0, 12.5, 1.0]),
-    ("gpt-6-sol", [2.0, 10.0, 2.5, 0.2]),
-    ("gpt-6.1-sol", [2.0, 10.0, 2.5, 0.1]),
-    ("gpt-6-luna", [0.1, 0.5, 0.125, 0.01]),
-];
+pub const MODELS_DEV: [(&str, [f64; 4]); 1] = [("gpt-6-sol", [2.0, 10.0, 2.5, 0.2])];
 
 /// A model's rate: USD per million tokens for input, output, cache write and cache read, and where it came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -277,6 +272,29 @@ mod tests {
             );
             assert_eq!(got.source, source, "modelRates({model:?}).source");
         }
+    }
+
+    #[test]
+    fn the_page_names_the_makers_rate_for_recorded_spellings() {
+        for (model, rates) in [
+            ("gemini-4-neon", [3.0, 15.0, 0.0, 0.15]),
+            ("GLM-5.4", [1.4, 4.4, 0.0, 0.26]),
+            ("qwen4-max-preview", [1.5, 4.5, 1.875, 0.075]),
+            ("swe-2-1-max", [0.5, 2.5, 0.0, 0.05]),
+            ("gemini-4-argon-trial", [4.0, 20.0, 0.0, 0.2]),
+            ("gpt-6-astra", [10.0, 50.0, 12.5, 1.0]),
+            ("gpt-6.1-sol", [2.0, 10.0, 2.5, 0.1]),
+            ("gpt-6-luna", [0.1, 0.5, 0.125, 0.01]),
+        ] {
+            let got = model_rates(model);
+            assert_eq!(
+                [got.input, got.output, got.cache_write, got.cache_read],
+                rates,
+                "modelRates({model:?}) rates"
+            );
+            assert_eq!(got.source, "builtin", "modelRates({model:?}).source");
+        }
+        assert_eq!(model_rates("muse-wonder-full-1.0").source, "fallback");
     }
 
     #[test]

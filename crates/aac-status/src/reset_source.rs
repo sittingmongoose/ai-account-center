@@ -146,14 +146,7 @@ fn is_unauthorized_rpc_error(error: &Value) -> bool {
 const AUTH_POLICY: ReadPolicy<'static> = ReadPolicy::capped(1024 * 1024);
 
 fn auth_bytes(path: &Path) -> Result<Vec<u8>> {
-    let mut outcome = files::Read::Unproved;
-    for _ in 0..3 {
-        outcome = files::read(path, &AUTH_POLICY);
-        if !matches!(outcome, files::Read::Unproved) {
-            break;
-        }
-    }
-    match outcome {
+    match files::read(path, &AUTH_POLICY) {
         files::Read::Bytes(raw, _) => Ok(raw),
         files::Read::Absent | files::Read::Unreadable(_) | files::Read::ChainUnreadable(_) => Err("signed-out"),
         files::Read::Link

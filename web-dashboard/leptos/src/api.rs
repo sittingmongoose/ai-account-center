@@ -37,6 +37,19 @@ pub struct StatusView {
     pub spend_by_stream: Option<SpendByStream>,
 }
 
+impl StatusView {
+    pub fn questions_unread(&self) -> Option<String> {
+        self.sources
+            .iter()
+            .find(|s| s.id == "agent-reports" && matches!(s.state.as_str(), "missing" | "error"))
+            .map(|s| {
+                format!("Questions are unknown. {}", s.detail)
+                    .trim_end()
+                    .to_string()
+            })
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct PinnedPanel {
@@ -45,11 +58,25 @@ pub struct PinnedPanel {
     pub head: String,
     pub counts: PinnedCounts,
     #[serde(deserialize_with = "nullable")]
+    pub lists: Vec<PinnedList>,
+    #[serde(deserialize_with = "nullable")]
     pub machine_problems: Vec<PinnedMachineProblem>,
     #[serde(deserialize_with = "nullable")]
     pub status_problems: Vec<StatusProblem>,
     #[serde(deserialize_with = "nullable")]
     pub updates: Vec<PinnedUpdate>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PinnedList {
+    #[serde(deserialize_with = "nullable")]
+    pub machine: String,
+    #[serde(deserialize_with = "nullable")]
+    pub label: String,
+    #[serde(deserialize_with = "nullable")]
+    pub state: String,
+    pub read_at_ms: Option<f64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -419,6 +446,10 @@ impl Source {
         self.state == "ok"
     }
 
+    pub fn is_awaited(&self) -> bool {
+        self.state == "waiting"
+    }
+
     pub fn reading_words(&self, elapsed_seconds: i64) -> Option<String> {
         if self.is_ok() {
             return None;
@@ -439,7 +470,7 @@ impl Source {
     }
 
     pub fn problem(&self) -> Option<String> {
-        if self.is_ok() {
+        if self.is_ok() || self.is_awaited() {
             return None;
         }
         let label = if self.label.is_empty() {
@@ -2070,6 +2101,30 @@ mod tests {
     }
 
     #[test]
+    fn questions_are_unknown_while_the_reports_are_not_read() {
+        let of = |state: &str, detail: &str| {
+            serde_json::from_value::<StatusView>(serde_json::json!({"sources": [
+                {"id": "simlock", "state": "missing", "detail": "Not set up."},
+                {"id": "agent-reports", "state": state, "detail": detail},
+            ]}))
+            .expect("the view reads")
+            .questions_unread()
+        };
+        assert_eq!(
+            of("missing", "Waiting for the first scan.").as_deref(),
+            Some("Questions are unknown. Waiting for the first scan.")
+        );
+        assert_eq!(
+            of("error", "The agent reports folder could not be listed.").as_deref(),
+            Some("Questions are unknown. The agent reports folder could not be listed.")
+        );
+        for read in ["ok", "stale", "unreadable"] {
+            assert_eq!(of(read, "Read 1:00 PM."), None, "{read}");
+        }
+        assert_eq!(StatusView::default().questions_unread(), None);
+    }
+
+    #[test]
     fn send_outcomes_keep_each_entry_and_say_when_nothing_was_recorded() {
         let ok = send_outcome(
             200,
@@ -2158,6 +2213,9 @@ mod tests {
         let never: Source = serde_json::from_value(serde_json::json!({"id": "browsers", "state": "missing", "asOf": null, "ageSeconds": null, "detail": ""})).unwrap();
         assert_eq!(never.reading_words(0).as_deref(), Some("not read yet"));
         assert_eq!(never.problem().as_deref(), Some("browsers: missing"));
+        let awaited: Source = serde_json::from_value(serde_json::json!({"id": "browsers", "label": "Browsers and recordings", "state": "waiting", "detail": "Waiting for the first reading."})).unwrap();
+        assert_eq!(awaited.reading_words(0).as_deref(), Some("not read yet"));
+        assert_eq!(awaited.problem(), None);
         let old: Machine = serde_json::from_value(serde_json::json!({"id": "vm"})).unwrap();
         assert!(old.slots_source.is_none());
     }
