@@ -2007,6 +2007,15 @@ fn keep_old_message_cursor(
     kept
 }
 
+fn place_to_check(proof: &RawValue, old: &scan_print::Fields<'_>) -> Option<Box<RawValue>> {
+    if !scan_print::is_string(Some(proof)) {
+        return Some(proof.to_owned());
+    }
+    let tail = old.tail.filter(|tail| scan_print::is_string(Some(tail)))?;
+    let kept = json!({"place": proof, "size": old.size?, "tail": tail});
+    serde_json::value::to_raw_value(&kept).ok()
+}
+
 fn keep_old_message_marks(
     kind: &str,
     saved: Print,
@@ -2147,19 +2156,23 @@ fn keep_old_message_marks(
             }
         };
     }
-    let grew_same_head = old_fields.msg_head.is_some_and(|v| v.get() != "null")
-        && scan_print::as_u64(old_fields.size)
-            .zip(scan_print::as_u64(saved_fields.size))
-            .is_some_and(|(old_size, new_size)| old_size <= new_size)
+    let old_proof = old_fields.msg_head.filter(|v| v.get() != "null");
+    let grew_same_head = scan_print::as_u64(old_fields.size)
+        .zip(scan_print::as_u64(saved_fields.size))
+        .is_some_and(|(old_size, new_size)| old_size <= new_size)
         && scan_print::as_u64(Some(old_through))
             .zip(scan_print::as_u64(saved_fields.size))
             .is_some_and(|(through, new_size)| through <= new_size)
         && scan_print::is_string(old_fields.head)
         && scan_print::same(old_fields.head, saved_fields.head);
-    if grew_same_head {
-        saved.with("msgThrough", old_through).without("msgHead")
-    } else {
-        saved.with("msgThrough", &zero).without("msgHead")
+    match old_proof
+        .filter(|_| grew_same_head)
+        .and_then(|proof| place_to_check(proof, &old_fields))
+    {
+        Some(proof) => saved
+            .with("msgThrough", old_through)
+            .with("msgHead", &proof),
+        None => saved.with("msgThrough", &zero).without("msgHead"),
     }
 }
 
@@ -6402,6 +6415,177 @@ mod tests {
             .expect("checkpoint saved")
             .expect("checkpoint write");
         changed.out
+    }
+
+    struct ClaudeLog {
+        home: tempfile::TempDir,
+        _store_dir: tempfile::TempDir,
+        store: Engine,
+        writes: u64,
+    }
+
+    impl ClaudeLog {
+        fn new() -> Self {
+            let store_dir = tempfile::tempdir().expect("store dir");
+            let store = fixture_store(store_dir.path());
+            Self {
+                home: tempfile::tempdir().expect("fixture home"),
+                _store_dir: store_dir,
+                store,
+                writes: 0,
+            }
+        }
+
+        fn write(&mut self, requests: &[u64]) {
+            let path = self
+                .home
+                .path()
+                .join(".claude/projects/-home-u-work/s-1.jsonl");
+            std::fs::create_dir_all(path.parent().expect("folder")).expect("log folder");
+            let text: String = requests
+                .iter()
+                .map(|request| {
+                    let line = json!({
+                        "type": "assistant", "timestamp": format!("2026-12-01T10:{:02}:00.000Z", request - 100),
+                        "sessionId": "s-1", "requestId": format!("r-{request}"),
+                        "message": {"id": format!("m-{request}"), "model": "claude-opus-5-5",
+                            "usage": {"input_tokens": request, "output_tokens": 20}}
+                    });
+                    format!("{line}\n")
+                })
+                .collect();
+            std::fs::write(&path, text).expect("write log");
+            self.writes += 1;
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("open log")
+                .set_modified(
+                    std::time::UNIX_EPOCH
+                        + std::time::Duration::from_secs(1_796_200_000 + self.writes),
+                )
+                .expect("write time");
+        }
+
+        fn pass(&self, messages: bool) -> (Vec<u64>, bool) {
+            let mut prints = json!({"_store": {"settledBefore": {}, "settledSlot": 1}});
+            prints["claude"] = checkpoint_prints(&self.store, "fixture", "claude");
+            let request = aac_usage::protocol::parse_request(
+                json!({"kinds": ["claude"], "minDateMs": 0, "messages": messages, "cwd": false, "fingerprints": prints})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect("request");
+            let home = self.home.path();
+            let env = aac_usage::discover::Env::from([
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+                (
+                    "CCS_HOME".into(),
+                    home.join("ccs").to_string_lossy().into_owned(),
+                ),
+                ("PATH".into(), String::new()),
+            ]);
+            let answer = aac_usage::protocol::scan(&request, home, &env);
+            let sent = answer["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|message| message["i"].as_u64().expect("input tokens"))
+                .collect();
+            let accepted = apply_writer_pass(&self.store, "fixture", "claude", &answer, 0);
+            (sent, accepted)
+        }
+
+        fn outbox(&self, messages: usize) {
+            let messages = serde_json::to_vec(&dummy_staged_messages(messages)).expect("outbox");
+            analytics_cache::put(&self.store, &messages_key("fixture", "claude"), &messages)
+                .expect("fill outbox");
+        }
+
+        fn after_a_busy_pass(before: &[u64], after: &[u64], messages: bool) -> Vec<u64> {
+            let mut log = Self::new();
+            log.write(before);
+            assert_eq!(log.pass(true), (before.to_vec(), true));
+            log.outbox(MAX_MESSAGES);
+            log.write(after);
+            assert!(!log.pass(messages).1, "the outbox is full");
+            log.outbox(0);
+            let (sent, accepted) = log.pass(true);
+            assert!(accepted, "the outbox is empty");
+            assert_eq!(log.pass(true), (Vec::new(), true), "everything was sent");
+            sent
+        }
+    }
+
+    #[test]
+    fn a_request_that_moved_up_in_a_pass_with_a_full_outbox_is_sent_afterwards() {
+        for messages in [true, false] {
+            assert_eq!(
+                ClaudeLog::after_a_busy_pass(
+                    &[100, 101, 102, 103],
+                    &[100, 101, 102, 104, 105],
+                    messages
+                ),
+                [100, 101, 102, 104, 105],
+                "messages asked for in the busy pass: {messages}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_log_that_only_grew_in_a_pass_with_a_full_outbox_sends_only_what_is_new() {
+        for messages in [true, false] {
+            assert_eq!(
+                ClaudeLog::after_a_busy_pass(
+                    &[100, 101, 102, 103],
+                    &[100, 101, 102, 103, 104, 105],
+                    messages
+                ),
+                [104, 105],
+                "messages asked for in the busy pass: {messages}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_place_and_its_proof_stay_together_until_the_place_goes() {
+        let print = |size: u64, at: u64, start: &str| {
+            json!({
+                "pathKey": "pk-1", "size": size, "mtimeMs": at, "newestUsageMs": at,
+                "head": start, "tail": format!("tail-{at}"),
+                "msgThrough": size, "msgHead": format!("proof-{at}")
+            })
+        };
+        let keep = |fresh: Value, old: &Print| {
+            keep_old_message_cursor(
+                "claude",
+                Print::from_value(&fresh),
+                Some(old),
+                MessageCursors::Backpressured,
+                0,
+            )
+        };
+        let sent = Print::from_value(&print(500, 50, "start"));
+        let untouched = keep(print(500, 50, "start"), &sent).to_value();
+        assert_eq!(untouched["msgHead"], json!("proof-50"), "{untouched}");
+        let grown = keep(print(700, 60, "start"), &sent);
+        let still_busy = keep(print(700, 60, "start"), &grown);
+        let grown_again = keep(print(900, 70, "start"), &still_busy);
+        for kept in [&grown, &still_busy, &grown_again] {
+            let value = kept.to_value();
+            assert_eq!(value["msgThrough"], json!(500), "{value}");
+            assert_eq!(
+                value["msgHead"],
+                json!({"place": "proof-50", "size": 500, "tail": "tail-50"}),
+                "{value}"
+            );
+            assert!(!scan_print::settled(&kept.fields(), 100), "{value}");
+        }
+        for fresh in [print(400, 80, "start"), print(900, 80, "another start")] {
+            let value = keep(fresh, &grown_again).to_value();
+            assert_eq!(value["msgThrough"], json!(0), "{value}");
+            assert!(value.get("msgHead").is_none(), "{value}");
+        }
     }
 
     #[test]
