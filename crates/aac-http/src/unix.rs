@@ -2441,6 +2441,7 @@ fn analytics_snapshot(
 #[cfg(test)]
 mod dto_tests {
     use super::*;
+    use aac_test_support::Heartbeat;
 
     #[test]
     fn a_route_declines_when_its_budget_ends_and_not_before() {
@@ -2527,10 +2528,12 @@ mod dto_tests {
                 .body(stalled_body)
                 .expect("request");
             let asked = tokio::time::Instant::now();
+            let heartbeat = Heartbeat::start();
             let response = tokio::time::timeout(Duration::from_secs(3_600), local.call(request))
                 .await
                 .unwrap_or_else(|_| panic!("{path} never ended a stalled request"))
                 .expect("an answer");
+            heartbeat.assert_never_blocked("the stalled route's deadline answer");
             let waited = asked.elapsed();
             assert_eq!(
                 (

@@ -345,7 +345,7 @@ fn a_stuck_read_declines_at_its_deadline_and_never_runs_more_than_eight_blocking
     let mut reasons = Vec::new();
     for call in calls {
         let (status, reason) = call.join().map_err(|_| "thread")?.ok_or("call")?;
-        assert_eq!(status, 503, "a stuck read is never answered late");
+        assert_eq!(status, 503, "a stuck read is declined with 503");
         reasons.push(reason);
     }
     let deadline = reasons.iter().filter(|r| *r == "deadline").count();

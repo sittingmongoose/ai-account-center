@@ -17,7 +17,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -135,6 +135,7 @@ impl Service {
     }
 
     fn refuses_without_opening(&self, fifo: &Path, path: &str) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(60);
         loop {
             let (status, decline) = self.admin_decline(path)?;
             assert_eq!(status, 503, "{} as a FIFO", fifo.display());
@@ -146,6 +147,11 @@ impl Service {
             if decline.as_deref() != Some("deadline") {
                 return Ok(());
             }
+            assert!(
+                Instant::now() < until,
+                "no refusal of the FIFO {} before its deadline came within 60 seconds",
+                fifo.display()
+            );
         }
     }
 

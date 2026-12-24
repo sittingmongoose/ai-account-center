@@ -1309,9 +1309,11 @@ mod tests {
         let (program, args) = waiting_helper(&pid_file, close_stdout);
         let clock = {
             let pid_file = pid_file.clone();
-            DrivenClock::new(Duration::from_millis(59_750), move || {
-                written_pid(&pid_file).is_some()
-            })
+            DrivenClock::new(
+                Duration::from_millis(59_750),
+                "the run_sync helper did not write its pid",
+                move || written_pid(&pid_file).is_some(),
+            )
         };
         let result = run_sync_at(&program, &args, 60_000, 1024, || clock.now());
         clock.assert_returned_at_the_deadline("run_sync");
@@ -1494,6 +1496,24 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn run_sync_times_out_a_stalled_child_on_the_product_clock() {
+        let scratch = tempfile::tempdir().expect("test scratch");
+        let finished = scratch.path().join("finished");
+        let script = format!("sleep 5; echo done > {}", quoted(&finished));
+        let args = vec!["-c".to_owned(), script];
+        let result = run_sync(Path::new("/bin/sh"), &args, 1_000, 1024);
+        assert!(
+            result.timed_out,
+            "run_sync did not time out a stalled child on the product clock: {result:?}"
+        );
+        assert!(
+            !finished.exists(),
+            "run_sync let the stalled child finish after its deadline"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn run_sync_kills_a_quiet_descendant_and_closes_its_pipe_reader() {
         let scratch = tempfile::tempdir().expect("test scratch");
         let pid_file = scratch.path().join("descendant.pid");
@@ -1503,9 +1523,11 @@ mod tests {
         let looked = Arc::new(AtomicBool::new(false));
         let clock = Arc::new({
             let looked = Arc::clone(&looked);
-            DrivenClock::new(Duration::from_millis(59_750), move || {
-                looked.load(Ordering::Acquire)
-            })
+            DrivenClock::new(
+                Duration::from_millis(59_750),
+                "the quiet descendant was never seen",
+                move || looked.load(Ordering::Acquire),
+            )
         });
         let (done_tx, done_rx) = std::sync::mpsc::channel();
         let worker_clock = Arc::clone(&clock);

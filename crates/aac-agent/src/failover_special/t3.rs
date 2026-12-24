@@ -1087,12 +1087,15 @@ mod tests {
                             let (reached, released, started) =
                                 (Arc::clone(&reached), Arc::clone(&released), started.clone());
                             Arc::new(
-                                DrivenClock::new(limit, move || started() >= at_once).at_limit(
-                                    move || {
-                                        reached.notify_one();
-                                        let _ = released.lock().expect("release").recv();
-                                    },
-                                ),
+                                DrivenClock::new(
+                                    limit,
+                                    "the renewed logins did not start agy",
+                                    move || started() >= at_once,
+                                )
+                                .at_limit(move || {
+                                    reached.notify_one();
+                                    let _ = released.lock().expect("release").recv();
+                                }),
                             )
                         }),
                 );
@@ -1122,10 +1125,10 @@ mod tests {
             }
         });
         let clocks = clocks.lock().expect("clocks");
-        assert_eq!(clocks.len(), at_once, "renewals that waited for agy");
         for clock in clocks.values() {
-            clock.assert_deadline_kept("a stalled renewal");
+            clock.assert_returned_at_the_deadline("a stalled renewal");
         }
+        assert_eq!(clocks.len(), at_once, "renewals that waited for agy");
         assert_eq!(
             started(),
             at_once,
@@ -1167,6 +1170,41 @@ mod tests {
         };
         paused_runtime().block_on(prove_within(&home, &env, Duration::from_secs(1)));
         assert_eq!(read_proofs(&home).expect("answers").len(), 1);
+    }
+
+    #[test]
+    fn a_stalled_renewal_on_the_product_clock_is_stopped_at_its_deadline() {
+        let tools = tempfile::tempdir().expect("tools");
+        let folder = tools.path().join("stalled");
+        fs::create_dir_all(&folder).expect("stalled agy directory");
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755))
+            .expect("stalled agy directory mode");
+        let agy = folder.join("agy");
+        let finished = tools.path().join("finished");
+        aac_test_support::write_executable(
+            &agy,
+            format!(
+                "#!/bin/sh\nsleep 30\necho done > '{}'\n",
+                finished.display()
+            ),
+            0o700,
+        )
+        .expect("stalled agy");
+        let (_dir, home) = fixture_home();
+        expired_logins(&home, 1);
+        let google = Google::new(vec![]);
+        let env = SpecialEnv {
+            now_secs: Some(NOW),
+            identity: Some(&google),
+            agy_binary: Some(agy),
+            renewal_clock: None,
+            ..SpecialEnv::default()
+        };
+        paused_runtime().block_on(prove_within(&home, &env, Duration::from_secs(1)));
+        assert!(
+            !finished.exists(),
+            "a stalled renewal on the product clock outlasted its deadline and let agy finish"
+        );
     }
 
     #[tokio::test]

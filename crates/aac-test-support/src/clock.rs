@@ -11,6 +11,7 @@ const BEAT: Duration = Duration::from_millis(10);
 const BLOCKED_BEATS: u64 = 100;
 const LAST_STEP: Duration = Duration::from_millis(1);
 const FAR_PAST_THE_LIMIT: Duration = Duration::from_secs(3_600);
+const WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 pub struct Heartbeat {
     beats: Arc<AtomicU64>,
@@ -52,21 +53,28 @@ enum Phase {
     BeforeReady,
     LastStep,
     Ended { late_asks: u64, since: Heartbeat },
+    Missing,
 }
 
 pub struct DrivenClock {
     start: Instant,
     limit: Duration,
+    missing: &'static str,
     ready: Box<dyn Fn() -> bool + Send + Sync>,
     at_limit: Box<dyn Fn() + Send + Sync>,
     phase: Mutex<Phase>,
 }
 
 impl DrivenClock {
-    pub fn new(limit: Duration, ready: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+    pub fn new(
+        limit: Duration,
+        missing: &'static str,
+        ready: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Self {
         Self {
             start: Instant::now(),
             limit,
+            missing,
             ready: Box::new(ready),
             at_limit: Box::new(|| {}),
             phase: Mutex::new(Phase::Unasked),
@@ -89,7 +97,14 @@ impl DrivenClock {
                 *phase = Phase::BeforeReady;
                 self.start
             }
-            Phase::BeforeReady if !(self.ready)() => self.start,
+            Phase::BeforeReady if !(self.ready)() => {
+                if self.start.elapsed() < WAIT_LIMIT {
+                    self.start
+                } else {
+                    *phase = Phase::Missing;
+                    self.start + self.limit + FAR_PAST_THE_LIMIT
+                }
+            }
             Phase::BeforeReady => {
                 *phase = Phase::LastStep;
                 self.start + self.limit - LAST_STEP
@@ -106,6 +121,7 @@ impl DrivenClock {
                 *late_asks += 1;
                 self.start + self.limit + FAR_PAST_THE_LIMIT
             }
+            Phase::Missing => self.start + self.limit + FAR_PAST_THE_LIMIT,
         }
     }
 
@@ -119,6 +135,7 @@ impl DrivenClock {
                     self.limit
                 )
             }
+            Phase::Missing => panic!("{} within {:?}", self.missing, WAIT_LIMIT),
             _ => panic!(
                 "{what} stopped waiting before its {:?} deadline",
                 self.limit
@@ -159,13 +176,13 @@ mod tests {
     fn a_wait_that_ends_at_its_limit_passes_and_a_later_or_earlier_one_is_named() {
         let limit = Duration::from_millis(250);
         let verdict = |given: Duration, overrun: Duration| {
-            let clock = DrivenClock::new(limit, || true);
+            let clock = DrivenClock::new(limit, "the test wait did not end", || true);
             wait_until(given, &clock, overrun);
             panic_of(std::panic::AssertUnwindSafe(|| {
                 clock.assert_returned_at_the_deadline("the wait");
             }))
         };
-        let kept = DrivenClock::new(limit, || true);
+        let kept = DrivenClock::new(limit, "the test wait did not end", || true);
         wait_until(limit, &kept, Duration::ZERO);
         kept.assert_returned_at_the_deadline("the wait");
         assert_eq!(

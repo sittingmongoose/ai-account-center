@@ -487,7 +487,12 @@ if os.fork() == 0:
             let mut opened = std::fs::OpenOptions::new();
             let opened = opened.read(true).write(true).open(&gate).unwrap();
             let waits_for_exit = ending == EXITS;
-            let clock = DrivenClock::new(limit, move || {
+            let missing = if waits_for_exit {
+                "the ssh probe did not exit and get reaped"
+            } else {
+                "the ssh probe did not reach its gate"
+            };
+            let clock = DrivenClock::new(limit, missing, move || {
                 std::fs::read_to_string(&ready).is_ok_and(|probe| !waits_for_exit || reaped(probe.parse().unwrap()))
             })
             .at_limit(move || {
@@ -564,5 +569,34 @@ if os.fork() == 0:
                 "{name} ignored a deadline that had passed"
             );
         }
+    }
+
+    #[test]
+    fn capabilities_stops_a_stalled_probe_at_the_callers_deadline() {
+        let folder = tempfile::tempdir().unwrap();
+        let bin = folder.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let finished = folder.path().join("finished");
+        let ssh = bin.join("ssh");
+        aac_test_support::write_executable(
+            &ssh,
+            format!(
+                "#!/usr/bin/python3\nimport time\ntime.sleep(5)\nopen({:?}, 'w').write('done')\n",
+                finished.to_string_lossy()
+            ),
+            0o755,
+        )
+        .unwrap();
+        let deadline = Some(Instant::now() + Duration::from_millis(250));
+        let result = capabilities(bin.as_os_str(), deadline, |_| {});
+        assert_eq!(
+            result.map(|_| ()),
+            Err("ssh-unavailable"),
+            "capabilities accepted a probe that outlived its deadline"
+        );
+        assert!(
+            !finished.exists(),
+            "capabilities left the stalled probe running after its deadline"
+        );
     }
 }
