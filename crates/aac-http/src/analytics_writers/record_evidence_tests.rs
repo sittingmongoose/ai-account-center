@@ -937,8 +937,10 @@ fn a_cursor_store_gone_after_its_run_moved_beside_an_unread_log_keeps_what_other
 #[test]
 fn a_held_back_cursor_answer_leaves_a_deleted_stores_usage_alone() {
     let (mut moved, total) = MovedRun::ready(true);
+    moved.lab.messages.set(false);
     remove_store(&moved.gone);
     assert_eq!(moved.pass().1, total);
+    quiet_until_delta(&moved.lab, &mut moved.when);
     let held = moved.lab.held_prints("cursor");
     cursor_runs(
         &moved.now_in,
@@ -974,6 +976,38 @@ fn a_whole_cursor_answer_still_replaces_every_earlier_store() {
     assert_eq!(stored, total);
     let (_, again) = moved.pass();
     assert_eq!(again, total, "the moved run counts once");
+}
+
+fn a_store_gone_after_an_older_one(trouble: Option<CursorTrouble>) {
+    let (mut moved, total) = MovedRun::ready(false);
+    remove_store(&moved.other);
+    assert_eq!(moved.pass().1, total);
+    cursor_delete(&moved.gone, "run-moved");
+    assert_eq!(moved.pass().1, total);
+    moved.move_the_run();
+    if let Some(trouble) = trouble {
+        trouble.cause(&moved.now_in, moved.lab.old_at);
+    }
+    let (read, stored) = moved.pass();
+    assert_eq!(read["partial"] == true, trouble.is_some(), "{read}");
+    assert_eq!(stored, total, "{read}");
+    assert_eq!(moved.lab.held_prints("cursor"), 3, "{read}");
+    if let Some(trouble) = trouble {
+        trouble.clear(&moved.now_in);
+    }
+    for _ in 0..4 {
+        assert_eq!(moved.pass().1, total);
+    }
+}
+
+#[test]
+fn a_cursor_store_gone_after_an_older_one_beside_an_unreadable_run_keeps_both() {
+    a_store_gone_after_an_older_one(Some(CursorTrouble::UnreadableRun));
+}
+
+#[test]
+fn a_cursor_store_gone_after_an_older_one_keeps_both() {
+    a_store_gone_after_an_older_one(None);
 }
 
 fn a_store_deleted_beside(trouble: CursorTrouble) {

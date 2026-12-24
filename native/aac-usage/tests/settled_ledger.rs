@@ -665,6 +665,58 @@ fn messages_back_in_another_file_wait_for_a_whole_walk_after_a_lost_answer() {
     assert!(!own.central.prints.contains_key(&own.key));
 }
 
+fn claude_session(home: &Path, name: &str, text: &str) -> PathBuf {
+    let path = home.join(".claude/projects/fixture").join(format!("{name}.jsonl"));
+    write_old(&path, text);
+    path
+}
+
+fn claude_turn(id: &str, input: u64) -> String {
+    json!({"type":"assistant","timestamp":USED_TEXT,"sessionId":"fixture","cwd":"/work","message":{"id":id,
+        "role":"assistant","model":"claude-sonnet-5","usage":{"input_tokens":input,"output_tokens":1,
+        "cache_read_input_tokens":0,"cache_creation_input_tokens":0}}})
+    .to_string()
+        + "\n"
+}
+
+fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> Value {
+    let home = tempfile::tempdir().unwrap();
+    let moved = claude_turn("moved", 1_000);
+    let own = claude_session(home.path(), "own", &moved);
+    let other = claude_session(home.path(), "other", &claude_turn("first", 7));
+    let mut central = Central::new("claude", true);
+    for _ in 0..3 {
+        central.scan(home.path());
+    }
+    fs::remove_file(&own).unwrap();
+    let before = (central.prints.clone(), central.ack.clone());
+    central.scan(home.path());
+    (central.prints, central.ack) = before;
+    fs::write(&other, claude_turn("second", 70_000) + &moved).unwrap();
+    let block = blocked.then(|| Unreadable::new(&claude_session(home.path(), "blocked", &claude_turn("third", 3))));
+    let answer = central.scan(home.path()).0;
+    drop(block);
+    answer
+}
+
+#[test]
+fn a_claude_answer_held_back_for_an_absent_file_names_no_replaced_file() {
+    let held_back = claude_messages_come_back_in_a_rewritten_file(true);
+    let reading = &held_back["kinds"]["claude"];
+    assert_eq!(reading["partial"], true, "{held_back}");
+    assert_eq!(input(&held_back), 0, "{held_back}");
+    assert!(reading.get("replacedFiles").is_none(), "{held_back}");
+}
+
+#[test]
+fn a_claude_answer_after_a_whole_walk_names_the_rewritten_file() {
+    let whole = claude_messages_come_back_in_a_rewritten_file(false);
+    let reading = &whole["kinds"]["claude"];
+    assert!(reading.get("partial").is_none(), "{whole}");
+    assert_eq!(input(&whole), 71_000, "{whole}");
+    assert_eq!(reading["replacedFiles"].as_array().unwrap().len(), 1, "{whole}");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_file_with_kept_records_in_an_unreadable_folder_still_holds_the_tool_back() {
