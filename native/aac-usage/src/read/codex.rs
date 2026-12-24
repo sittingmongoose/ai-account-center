@@ -958,7 +958,7 @@ pub fn collect(
     extra: &[PathBuf],
     experiments: &[PathBuf],
     instances: &[T3Instance],
-    index: Option<&Path>,
+    book: &mut crate::scan_index::Book,
 ) -> &'static str {
     let mut plan = discover::codex_roots(home, env, extra, instances, collector.deadline());
     if let Some((read, total)) = plan.limit {
@@ -985,7 +985,6 @@ pub fn collect(
     }
     let accept =
         |name: &str| name.starts_with("rollout-") && (name.ends_with(".jsonl") || name.ends_with(".jsonl.zst"));
-    let mut logs = crate::scan_index::CodexLogs::load(index, home);
     super::scan_kind_files(
         collector,
         "codex",
@@ -995,9 +994,10 @@ pub fn collect(
         &others,
         super::KindScan {
             flush: None,
-            codex_cache: Some(&mut logs),
+            book: Some(&mut *book),
         },
     );
-    logs.save();
+    let complete = !collector.truncated && !collector.row_cap && !collector.expired();
+    book.finish_logs(complete);
     "ok"
 }

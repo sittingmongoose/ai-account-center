@@ -2,7 +2,8 @@ use super::{LineBox, Outcome, newest_first, omp_oversized_may_carry_usage, read_
 use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
 use crate::evidence::{Clock, Record};
-use crate::fsx::{self, skipped};
+use crate::fsx;
+use crate::scan_index::{Book, Child, Fresh, Name, Rules, HOLDS, MANIFEST, SESSION, SYNTHETIC, UNSEEN_DIRS};
 use crate::util::{self, abspath, path_text};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -82,48 +83,6 @@ fn session_id(path: &Path) -> Option<String> {
     Some(util::prefix_chars(&parent, util::SESSION_MAX_LEN))
 }
 
-struct DirFacts {
-    dirs: Vec<String>,
-    session_file: bool,
-    synthetic: bool,
-    manifest: bool,
-}
-
-fn dir_facts(directory: &Path, names: &[String], failed: &mut Vec<PathBuf>) -> DirFacts {
-    let mut facts = DirFacts {
-        dirs: Vec::new(),
-        session_file: false,
-        synthetic: false,
-        manifest: false,
-    };
-    for name in names {
-        let path = directory.join(name);
-        let meta = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(_) => {
-                failed.push(path);
-                continue;
-            }
-        };
-        let file_type = meta.file_type();
-        if file_type.is_dir() {
-            facts.dirs.push(name.clone());
-        } else if file_type.is_file() {
-            if is_session_filename(name) {
-                facts.session_file = true;
-            }
-            if name == SANDBOX_MARKER || name == "SANDBOX.md" {
-                facts.synthetic = true;
-            }
-            if name == "MANIFEST.json" {
-                facts.manifest = true;
-            }
-        }
-    }
-    facts
-}
-
 fn sandbox_manifest(directory: &Path) -> bool {
     let Ok(mut file) = File::open(directory.join("MANIFEST.json")) else {
         return false;
@@ -138,281 +97,146 @@ fn sandbox_manifest(directory: &Path) -> bool {
         .is_some_and(|trees| trees.is_object())
 }
 
-fn sessions_marker(
-    directory: &Path,
-    listing: &crate::scan_index::FolderListing,
-    store: &mut crate::scan_index::SavedFolders,
-    failed: &mut Vec<PathBuf>,
-    keep_file: &dyn Fn(&str) -> bool,
-) -> bool {
-    let mut checked = 0usize;
-    let mut pending = vec![(directory.to_path_buf(), 0usize)];
-    let mut first = Some(listing);
-    while let Some((current, depth)) = pending.pop() {
-        let loaded;
-        let names = if let Some(listing) = first.take() {
-            listing.prefix.as_deref()
-        } else {
-            loaded = match store.read_folder(&current, keep_file, true) {
-                crate::scan_index::FolderRead::Folder(listing) => Some(listing),
-                crate::scan_index::FolderRead::Gone => continue,
-                crate::scan_index::FolderRead::Unreadable => {
-                    failed.push(current);
-                    continue;
-                }
-            };
-            loaded.as_ref().and_then(|listing| listing.prefix.as_deref())
-        };
-        let Some(names) = names else {
-            return false;
-        };
-        for name in names.iter().take(200) {
-            checked += 1;
-            if checked > 400 {
-                return false;
-            }
-            let path = current.join(name);
-            let meta = match fsx::metadata(&path) {
-                Ok(meta) => meta,
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    continue;
-                }
-                Err(_) => {
-                    failed.push(path);
-                    continue;
-                }
-            };
-            if meta.is_file() {
-                if is_session_filename(name) {
+fn child_rule(name: &Name, depth: usize) -> Child {
+    let text = name.text();
+    if fsx::skipped(&text) {
+        return Child::Skip;
+    }
+    if depth < SCAN_MAX_DEPTH || (depth == SCAN_MAX_DEPTH && text.contains("sessions")) {
+        return Child::Descend;
+    }
+    Child::Skip
+}
+
+fn file_facts(name: &Name) -> u8 {
+    let mut flags = 0;
+    if is_session_filename(&name.text()) {
+        flags |= SESSION;
+    }
+    if name.is(SANDBOX_MARKER) || name.is("SANDBOX.md") {
+        flags |= SYNTHETIC;
+    }
+    if name.is("MANIFEST.json") {
+        flags |= MANIFEST;
+    }
+    flags
+}
+
+fn sandbox(book: &Book, id: u32, path: &Path) -> bool {
+    let (flags, _) = book.note(id);
+    flags & SYNTHETIC != 0 || (flags & MANIFEST != 0 && sandbox_manifest(path))
+}
+
+fn session_below(book: &mut Book, id: u32, path: &Path, depth: usize, rules: &Rules<'_>) -> bool {
+    for (child, name) in book.children(id) {
+        let child_path = Name::within(path, &name);
+        match book.refresh(child, &child_path, depth, rules) {
+            Fresh::Known | Fresh::Listed => {
+                if book.flag(child, SESSION) {
                     return true;
                 }
-            } else if depth < 1 && meta.is_dir() && !fsx::is_link(&path) {
-                pending.push((path, depth + 1));
             }
+            Fresh::Gone | Fresh::Unreadable => {}
         }
     }
     false
 }
 
-impl crate::scan_index::OmpState {
-    fn push_found(&mut self, path: &Path) {
-        if !self.found.iter().any(|root| root == path) {
-            self.found.push(path.to_path_buf());
-        }
-    }
-
-    fn revoke_subtree(&mut self, path: &Path) {
-        self.found.retain(|root| root != path && !root.starts_with(path));
-        self.pending
-            .retain(|frame| frame.path != path && !frame.path.starts_with(path));
-        self.failed.retain(|item| item != path && !item.starts_with(path));
-    }
-}
-
-fn scan_session_roots(home: &Path, collector: &mut Collector, index: Option<&Path>) -> Vec<PathBuf> {
+fn scan_session_roots(home: &Path, collector: &mut Collector, book: &mut Book) -> Vec<PathBuf> {
     let base = home.join("PM-Experiments");
-    let mut store = crate::scan_index::SavedFolders::open(home, index);
-    let base_is_dir = match fsx::discovery_metadata(collector, "omp", &base) {
-        Some(meta) => meta.is_dir(),
-        None => false,
-    };
+    let base_is_dir = matches!(
+        fsx::discovery_metadata(collector, "omp", &base),
+        Some(meta) if meta.is_dir()
+    );
     if !base_is_dir {
-        store.drop_omp_folders();
-        store.put_omp(crate::scan_index::OmpState::fresh(base));
-        store.save();
+        book.drop_omp();
         return Vec::new();
     }
     let deadline = collector
         .deadline()
         .min(crate::clock::now() + Duration::from_secs_f64(collector.budget * SCAN_BUDGET_SHARE));
-    let keep_file = |name: &str| {
-        is_session_filename(name) || name == SANDBOX_MARKER || name == "SANDBOX.md" || name == "MANIFEST.json"
+    let root = book.omp_root(&base);
+    let rules = Rules {
+        child: &child_rule,
+        file: &file_facts,
     };
-    let mut state = store
-        .take_omp()
-        .filter(|state| state.base.as_deref() == Some(base.as_path()))
-        .unwrap_or_else(|| crate::scan_index::OmpState::fresh(base.clone()));
-    let fresh = state.pending.is_empty();
-    if fresh {
-        state.reset_fresh(base.clone());
-        state.pending.push_back(crate::scan_index::OmpFrame {
-            path: base.clone(),
-            depth: 0,
-        });
-    } else {
-        let mut requeue: Vec<(PathBuf, usize)> = Vec::new();
-        let mut known: HashSet<PathBuf> = HashSet::new();
-        for (path, aux) in store.omp_entries() {
-            if !path.starts_with(&base) {
-                continue;
-            }
-            let target = if aux {
-                match path.parent() {
-                    Some(parent) if parent.starts_with(&base) => parent.to_path_buf(),
-                    _ => continue,
-                }
-            } else {
-                path.clone()
-            };
-            let status = store.folder_status(&path);
-            if matches!(status, crate::scan_index::FolderStatus::Current) {
-                continue;
-            }
-            store.forget_folder(&path);
-            if let crate::scan_index::FolderStatus::Unreadable = status {
-                state.failed.insert(path);
-            }
-            if aux {
-                if known.insert(target.clone()) {
-                    let depth = target.strip_prefix(&base).map_or(0, |tail| tail.components().count());
-                    state.revoke_subtree(&target);
-                    requeue.push((target, depth));
-                }
-            } else if known.insert(target.clone()) {
-                let depth = target.strip_prefix(&base).map_or(0, |tail| tail.components().count());
-                state.revoke_subtree(&target);
-                state.failed.remove(&target);
-                requeue.push((target, depth));
-            }
-        }
-        for (path, depth) in requeue.into_iter().rev() {
-            state.pending.push_front(crate::scan_index::OmpFrame { path, depth });
-        }
-    }
+    let mut stack = vec![(root, base.clone(), 0usize)];
     let mut visited = 0usize;
     let mut examined = 0usize;
+    let mut truncated = false;
     let mut limit_read: Option<usize> = None;
-    while !state.pending.is_empty() {
-        if state.found.len() >= SCAN_MAX_ROOTS {
-            state.truncated = true;
-            state.pending.clear();
-            break;
-        }
+    while let Some((id, path, depth)) = stack.pop() {
         if visited >= SCAN_MAX_DIRS || examined > SCAN_MAX_ENTRIES || crate::clock::now() >= deadline {
-            limit_read = Some(state.found.len());
+            limit_read = Some(book.held_paths(root, &base).len());
             break;
-        }
-        let Some(frame) = state.pending.pop_front() else {
-            break;
-        };
-        let directory = frame.path;
-        let depth = frame.depth;
-        if depth > 0 && fsx::is_link(&directory) {
-            continue;
         }
         if depth > SCAN_MAX_DEPTH + 1 {
             continue;
         }
-        if depth == SCAN_MAX_DEPTH + 1 {
-            visited += 1;
-            let listing = match store.read_folder(&directory, &keep_file, false) {
-                crate::scan_index::FolderRead::Folder(listing) => listing,
-                crate::scan_index::FolderRead::Gone => continue,
-                crate::scan_index::FolderRead::Unreadable => {
-                    state.failed.insert(directory);
-                    continue;
-                }
-            };
-            examined = examined.saturating_add(usize::try_from(listing.count).unwrap_or(usize::MAX).saturating_add(1));
-            let mut failures = Vec::new();
-            let facts = dir_facts(&directory, &listing.names, &mut failures);
-            #[cfg(feature = "test-seams")]
-            seam::folder_scanned(&directory);
-            let name = directory.file_name().and_then(|name| name.to_str()).unwrap_or("");
-            let found = if facts.synthetic || (facts.manifest && sandbox_manifest(&directory)) {
-                false
-            } else if name == "sessions" {
-                sessions_marker(&directory, &listing, &mut store, &mut failures, &keep_file)
-            } else {
-                facts.session_file
-            };
-            state.failed.extend(failures);
-            if found {
-                state.push_found(&directory);
-            }
-            continue;
-        }
         visited += 1;
-        let listing = match store.read_folder(&directory, &keep_file, false) {
-            crate::scan_index::FolderRead::Folder(listing) => listing,
-            crate::scan_index::FolderRead::Gone => continue,
-            crate::scan_index::FolderRead::Unreadable => {
-                state.failed.insert(directory);
-                continue;
-            }
-        };
-        examined = examined.saturating_add(usize::try_from(listing.count).unwrap_or(usize::MAX));
-        if examined > SCAN_MAX_ENTRIES {
-            state.truncated = true;
-            state
-                .pending
-                .push_front(crate::scan_index::OmpFrame { path: directory, depth });
-            break;
-        }
-        let mut failures = Vec::new();
-        let facts = dir_facts(&directory, &listing.names, &mut failures);
-        #[cfg(feature = "test-seams")]
-        seam::folder_scanned(&directory);
-        let sandbox = facts.synthetic || (facts.manifest && sandbox_manifest(&directory));
-        if sandbox {
-            state.failed.extend(failures);
+        let fresh = book.refresh(id, &path, depth, &rules);
+        if matches!(fresh, Fresh::Gone | Fresh::Unreadable) {
             continue;
         }
-        if directory != base {
-            let name = directory.file_name().and_then(|name| name.to_str()).unwrap_or("");
-            if name == "sessions" {
-                let found = sessions_marker(&directory, &listing, &mut store, &mut failures, &keep_file);
-                state.failed.extend(failures);
-                if found {
-                    state.push_found(&directory);
-                }
+        #[cfg(feature = "test-seams")]
+        seam::folder_scanned(&path);
+        let (flags, entries) = book.note(id);
+        examined = examined.saturating_add(entries as usize);
+        let name = book.name(id).clone();
+        let named = name.text().into_owned();
+        if depth == SCAN_MAX_DEPTH + 1 {
+            examined = examined.saturating_add(1);
+            let found = if sandbox(book, id, &path) {
+                false
+            } else if named == "sessions" {
+                flags & SESSION != 0 || session_below(book, id, &path, depth + 1, &rules)
+            } else {
+                flags & SESSION != 0
+            };
+            book.set_flag(id, HOLDS, found);
+            continue;
+        }
+        if sandbox(book, id, &path) {
+            book.set_flag(id, HOLDS, false);
+            book.drop_children(id);
+            continue;
+        }
+        if path != base {
+            if named == "sessions" {
+                let found = flags & SESSION != 0 || session_below(book, id, &path, depth + 1, &rules);
+                book.set_flag(id, HOLDS, found);
                 continue;
             }
-            if facts.session_file {
-                state.failed.extend(failures);
-                state.push_found(&directory);
+            if flags & SESSION != 0 {
+                book.set_flag(id, HOLDS, true);
                 continue;
             }
         }
-        state.failed.extend(failures);
+        book.set_flag(id, HOLDS, false);
         if depth >= SCAN_MAX_DEPTH {
-            if facts.dirs.iter().any(|name| !skipped(name)) {
-                state.truncated = true;
+            if book.flag(id, UNSEEN_DIRS) {
+                truncated = true;
             }
             if depth == SCAN_MAX_DEPTH {
-                for name in facts.dirs.iter().rev() {
-                    if name.contains("sessions") {
-                        state.pending.push_front(crate::scan_index::OmpFrame {
-                            path: directory.join(name),
-                            depth: depth + 1,
-                        });
+                for (child, child_name) in book.children(id) {
+                    if child_name.text().contains("sessions") {
+                        stack.push((child, Name::within(&path, &child_name), depth + 1));
                     }
                 }
             }
             continue;
         }
-        let mut children: Vec<&String> = facts.dirs.iter().filter(|name| !skipped(name)).collect();
-        children.sort();
-        for name in children {
-            state.pending.push_back(crate::scan_index::OmpFrame {
-                path: directory.join(name),
-                depth: depth + 1,
-            });
+        if examined > SCAN_MAX_ENTRIES {
+            truncated = true;
+            stack.push((id, path, depth));
+            break;
+        }
+        for (child, child_name) in book.children(id) {
+            stack.push((child, Name::within(&path, &child_name), depth + 1));
         }
     }
-    if fresh && state.pending.is_empty() {
-        store.prune_omp();
-    }
-    let roots = state.found.clone();
-    let failed: Vec<PathBuf> = state.failed.iter().cloned().collect();
-    let truncated = state.truncated;
-    store.put_omp(state);
-    store.save();
+    let held = book.held_paths(root, &base);
+    let failed = book.failed_paths(root, &base);
     if let Some(read) = limit_read {
         collector.search_limit("omp", read, None);
     }
@@ -422,7 +246,7 @@ fn scan_session_roots(home: &Path, collector: &mut Collector, index: Option<&Pat
     for path in failed {
         collector.unreadable_folder("omp", &path);
     }
-    roots
+    held
 }
 
 fn roots(
@@ -431,7 +255,7 @@ fn roots(
     collector: &mut Collector,
     extra: &[PathBuf],
     instances: &[T3Instance],
-    index: Option<&Path>,
+    book: &mut Book,
 ) -> Vec<PathBuf> {
     let mut list: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
@@ -482,7 +306,7 @@ fn roots(
     for found in discover::omp_config_roots(home, instances) {
         add(found, "tool_config", collector, &mut list);
     }
-    for found in scan_session_roots(home, collector, index) {
+    for found in scan_session_roots(home, collector, book) {
         add(found, "signature", collector, &mut list);
     }
     if list.len() > SCAN_MAX_ROOTS {
@@ -1388,9 +1212,9 @@ pub fn collect(
     extra: &[PathBuf],
     experiments: &[PathBuf],
     instances: &[T3Instance],
-    index: Option<&Path>,
+    book: &mut Book,
 ) -> &'static str {
-    let mut listed = roots(home, env, collector, extra, instances, index);
+    let mut listed = roots(home, env, collector, extra, instances, book);
     for path in experiments {
         collector.note_root("omp", path, "experiment");
         listed.push(path.clone());

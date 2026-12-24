@@ -452,13 +452,10 @@ fn experiment_dirs(
     request: &Request,
     home: &Path,
     kind: &str,
-    index: Option<&Path>,
+    book: &mut crate::scan_index::Book,
 ) -> ExperimentDirs {
-    let discovered = found.get_or_insert_with(|| match index {
-        Some(cache) => {
-            discover::experiment_roots_indexed(home, cache, Duration::from_secs(2), discover::EXPERIMENT_MAX_ENTRIES)
-        }
-        None => discover::experiment_roots(home, Duration::from_secs(2)),
+    let discovered = found.get_or_insert_with(|| {
+        book.experiment_roots(home, Duration::from_secs(2), discover::EXPERIMENT_MAX_ENTRIES)
     });
     let mut list = paths_of(&request.experiment_roots, kind);
     for path in discovered.found.get(kind).cloned().unwrap_or_default() {
@@ -842,6 +839,7 @@ struct KindAnswer {
     optional_search_limited: bool,
     unconfirmed_files: Option<usize>,
     search_limit: Option<(usize, Option<usize>)>,
+    book_trimmed: bool,
     unreadable: bool,
     ledger: Option<LedgerWire>,
 }
@@ -1001,6 +999,9 @@ impl Serialize for KindAnswer {
         }
         if let Some((read, seen)) = self.search_limit {
             map.serialize_entry("searchLimit", &json!({"read": read, "found": seen}))?;
+        }
+        if self.book_trimmed {
+            map.serialize_entry("bookTrimmed", &true)?;
         }
         if self.unreadable {
             map.serialize_entry("unreadable", &true)?;
@@ -1527,6 +1528,7 @@ impl KindAnswer {
             optional_search_limited: false,
             unconfirmed_files: None,
             search_limit: None,
+            book_trimmed: false,
             unreadable: false,
             ledger: None,
         }
@@ -3675,6 +3677,7 @@ fn finalize_kind(
         optional_search_limited,
         unconfirmed_files,
         search_limit,
+        book_trimmed: false,
         unreadable,
         ledger: None,
     };
@@ -3731,6 +3734,7 @@ fn scan_with_evidence(
         cache.prune(collector.deadline());
     }
     let mounts_under_home = crate::fsx::avoided_under(home) > 0;
+    let mut book = crate::scan_index::Book::open(index, home);
     let instances = discover::t3_instances(home);
     let mut found: Option<discover::ExperimentRoots> = None;
     let mut kind_answers: Vec<(String, KindAnswer)> = Vec::with_capacity(request.kinds.len());
@@ -3745,7 +3749,7 @@ fn scan_with_evidence(
         collector.fresh.entry(kind.clone()).or_default();
         let cut_before = collector.truncated;
         let experiment_list = if ["claude", "codex", "omp", "muse"].contains(&kind.as_str()) {
-            let (list, limit, failed) = experiment_dirs(&mut found, &request, home, kind, index);
+            let (list, limit, failed) = experiment_dirs(&mut found, &request, home, kind, &mut book);
             let requested = paths_of(&request.experiment_roots, kind);
             collector.optional_roots.insert(
                 kind.clone(),
@@ -3793,7 +3797,7 @@ fn scan_with_evidence(
                 &extras(&request, "codex"),
                 &experiment_list,
                 &instances,
-                index,
+                &mut book,
             ),
             "omp" => read::omp::collect(
                 &mut collector,
@@ -3802,7 +3806,7 @@ fn scan_with_evidence(
                 &extras(&request, "omp"),
                 &experiment_list,
                 &instances,
-                index,
+                &mut book,
             ),
             "muse" => read::muse::collect(&mut collector, home, env, &extras(&request, "muse"), &experiment_list),
             "zcode" => read::zcode::collect(&mut collector, home, env, request.immutable, &extras(&request, "zcode")),
@@ -3900,6 +3904,13 @@ fn scan_with_evidence(
         }
         if expired || collector.output_full(kind) {
             break;
+        }
+    }
+
+    let trimmed = book.save();
+    for (kind, answer) in &mut kind_answers {
+        if (kind == "codex" && trimmed.logs > 0) || (kind == "omp" && trimmed.listings) {
+            answer.book_trimmed = true;
         }
     }
 
@@ -4811,6 +4822,7 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         optional_search_limited: false,
         unconfirmed_files: None,
         search_limit: None,
+        book_trimmed: false,
         unreadable: false,
         ledger: None,
     };

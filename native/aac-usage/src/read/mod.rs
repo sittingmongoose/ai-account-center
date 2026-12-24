@@ -1922,7 +1922,7 @@ pub fn record_keys(
 
 struct KindScan<'a> {
     flush: Option<Flush>,
-    codex_cache: Option<&'a mut crate::scan_index::CodexLogs>,
+    book: Option<&'a mut crate::scan_index::Book>,
 }
 
 fn scan_kind_files(
@@ -1934,7 +1934,7 @@ fn scan_kind_files(
     other_dirs: &[PathBuf],
     scan: KindScan<'_>,
 ) -> bool {
-    let KindScan { flush, codex_cache } = scan;
+    let KindScan { flush, book } = scan;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut cap = collector::FileCap::default();
     for directory in dirs {
@@ -1971,7 +1971,7 @@ fn scan_kind_files(
         return claude::scan_groups(collector, paths, parse, flush);
     }
     if kind == "codex" {
-        return scan_codex_groups_cached(collector, &paths, parse, flush, codex_cache);
+        return scan_codex_groups_cached(collector, &paths, parse, flush, book);
     }
     let mut seen: HashSet<Option<(u64, String, String)>> = HashSet::new();
     let mut distinct = Vec::new();
@@ -2388,16 +2388,15 @@ fn scan_codex_groups_cached(
     paths: &[PathBuf],
     parse: Parse,
     flush: Option<Flush>,
-    cache: Option<&mut crate::scan_index::CodexLogs>,
+    book: Option<&mut crate::scan_index::Book>,
 ) -> bool {
     let deadline = collector.deadline();
-    let cache = std::cell::RefCell::new(cache);
+    let book = std::cell::RefCell::new(book);
     let peek = |path: &Path| -> codex::GroupingPeek {
-        let hit = {
-            let guard = cache.borrow();
-            guard.as_deref().and_then(|logs| logs.lookup(path))
-        };
-        if let Some(hit) = hit {
+        let mut guard = book.borrow_mut();
+        if let Some(book) = guard.as_deref_mut()
+            && let Some(hit) = book.header(path)
+        {
             return (
                 codex::SessionPeek::Found(hit.session),
                 Some(codex::HeaderBinding {
@@ -2411,10 +2410,9 @@ fn scan_codex_groups_cached(
         let result = codex::grouping_header(path, Some(deadline));
         if let (codex::SessionPeek::Found(session), Some(binding)) = &result
             && let Some(changed) = binding.change_stamp
-            && let Ok(mut guard) = cache.try_borrow_mut()
-            && let Some(logs) = guard.as_deref_mut()
+            && let Some(book) = guard.as_deref_mut()
         {
-            logs.record(path, binding.identity, binding.size, changed, session);
+            book.remember_header(path, binding.identity, binding.size, changed, session);
         }
         result
     };
