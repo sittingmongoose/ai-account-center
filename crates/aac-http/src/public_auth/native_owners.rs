@@ -734,7 +734,7 @@ const UNREAD_CODEX_FACTS: CodexFacts = CodexFacts {
     computer_configured: false,
 };
 
-fn codex_facts(root: &Path) -> CodexFacts {
+fn codex_facts(root: &std::path::Path) -> CodexFacts {
     let step3 = lifecycle_codex::step3_state(root);
     let active = step3 == lifecycle_codex::Step3State::Active;
     let registered = active

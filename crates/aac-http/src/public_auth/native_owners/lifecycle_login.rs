@@ -1225,7 +1225,7 @@ mod step3_http_tests {
         set_private(&root, 0o700);
         write_step3(&root, &[("work", &"a".repeat(64), "work@example.test")]);
         let (mut native, jobs) = start_native(&root).await;
-        native.attach_test_codex_inventory(Some("ubuntu"), Arc::new(|_, _, _, _| None));
+        native.attach_test_codex_inventory(Some("ubuntu"), Arc::new(|_, _, _, _| Err("unused")));
 
         let plain = DashboardAccess {
             secure_transport: false,
@@ -1266,7 +1266,7 @@ mod step3_http_tests {
         unpinned["codex"] = json!({});
         fs::write(&switch, unpinned.to_string()).unwrap();
         let (mut native, jobs) = start_native(&root).await;
-        native.attach_test_codex_inventory(Some("ubuntu"), Arc::new(|_, _, _, _| None));
+        native.attach_test_codex_inventory(Some("ubuntu"), Arc::new(|_, _, _, _| Err("unused")));
 
         let (status, body) = step3_sign_in_again(&native, "loose", browser_access()).await;
         assert_eq!(status, 409, "{body}");
