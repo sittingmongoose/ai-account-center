@@ -1551,7 +1551,7 @@ private func trayNumberWordsNumbers() -> [Double] {
   }
   var numbers: [Double] = [0, -0.0, 1e-7, 5e-5, -0.005, 0.005, 0.015, 0.125, 1.005, 2.675, 8.345, 1.045, 0.575,
     999.995, 999.999, 1000.005, 9999.995, 999_999.995, 1_000_000.005, 999_994_999.0,
-    999_995_000.0, 1e15, -1e15, 1e-22]
+    999_995_000.0, 1e15, -1e15, 1e-22, 1]
   for _ in 0..<40_000 {
     numbers.append(Double(next() % 2_000_000) / 1000.0)
     let power = Int(next() % 16) - 3
@@ -1621,16 +1621,31 @@ private func checkCountingPercent() throws {
     for step in 0...20 {
       frames.append(TrayFormat.counting(target * Double(step) / 20, to: target))
     }
-    let tooMany = frames.filter { TrayFormat.places(in: $0) > places }
-    try expect(tooMany.isEmpty,
-      "A count-up to \(last) writes no more than \(places) decimals, and these do: \(tooMany.prefix(3).joined(separator: ", "))")
+    let uneven = frames.filter { TrayFormat.places(in: $0) != places }
+    try expect(uneven.isEmpty,
+      "Every frame of a count-up to \(last) keeps \(places) decimals, and these do not: \(uneven.prefix(3).joined(separator: ", "))")
     try expect(frames.last == last,
       "The last frame of a count-up to \(last) is \(last), and it is \(frames.last ?? "nothing")")
     print("mac count-up to \(last): \(frames.prefix(4).joined(separator: " ")) ... \(frames.last ?? "")")
   }
+  try expect(TrayFormat.counting(17, to: 42.5) == "17.0%" && TrayFormat.counting(34, to: 42.5) == "34.0%"
+    && TrayFormat.counting(3.7, to: 12.345) == "3.70%" && TrayFormat.counting(17, to: 42) == "17%",
+    "A moving frame keeps the target's zeros: 17.0%, 34.0%, 3.70%, and 17% for a whole target")
   let two = (1...4).map { TrayFormat.counting(12.345 * Double($0) / 4, to: 12.345) }
   try expect(two.allSatisfy { TrayFormat.places(in: $0) == 2 },
     "A target with two decimals counts with two: \(two.joined(separator: " "))")
+}
+
+private func checkPackWords() throws {
+  try expect(TrayFormat.packButtonWords(count: 1, withCredit: 1) == "1 pack · 1 with credit"
+    && TrayFormat.packButtonWords(count: 2, withCredit: 1) == "2 packs · 1 with credit",
+    "The packs button counts through the one writer: \(TrayFormat.packButtonWords(count: 1, withCredit: 1)) and \(TrayFormat.packButtonWords(count: 2, withCredit: 1))")
+  try expect(TrayFormat.packUsedWords(used: 5, limit: 10, unit: "credits") == "5 of 10 credits used",
+    "The pack's used line says the unit once: \(TrayFormat.packUsedWords(used: 5, limit: 10, unit: "credits"))")
+  try expect(TrayFormat.packAmountWords(remaining: 12.5, used: nil, limit: nil, unit: "USD") == "$12.50 remaining"
+    && TrayFormat.packAmountWords(remaining: 7, used: nil, limit: nil, unit: "credits") == "7 credits remaining"
+    && TrayFormat.packAmountWords(remaining: nil, used: 5, limit: 10, unit: "credits") == "5 of 10 credits used",
+    "The popup's amounts go through the writer that knows dollars: \(TrayFormat.packAmountWords(remaining: 12.5, used: nil, limit: nil, unit: "USD"))")
 }
 
 private func checkAntigravityHasNoPlanDisplay() throws {
@@ -4078,6 +4093,8 @@ let steps: [(name: String, run: () async throws -> Void)] = [
     checkNumberWords),
   ("The percent count-up keeps the target's precision, frame by frame",
     checkCountingPercent),
+  ("The packs button and its popup write Home's words through the one writer",
+    checkPackWords),
   ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
     checkAntigravityHasNoPlanDisplay),
   ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard keep no invented columns or app numbers",

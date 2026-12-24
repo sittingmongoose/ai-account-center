@@ -810,12 +810,23 @@ public static class Formatting
 
     public static string Counting(double value, double target)
     {
-        if (!double.IsFinite(value)) return Percent(value);
+        var places = Places(Percent(target));
+        var words = Percent(RoundedValue(value, places));
+        if (places == 0) return words;
+        var number = words.TrimEnd('%');
+        var have = Places(number);
+        if (have >= places) return words;
+        return number + (have == 0 ? "." : "") + new string('0', places - have) + "%";
+    }
+
+    private static double RoundedValue(double value, int places)
+    {
+        if (!double.IsFinite(value)) return value;
         var (whole, fraction) = ShortestDigits(Math.Abs(value));
-        (whole, fraction) = RoundedDigits(whole, fraction, Places(Decimal2(target)));
+        (whole, fraction) = RoundedDigits(whole, fraction, places);
         var text = fraction.Length == 0 ? whole : whole + "." + fraction;
         var magnitude = double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact) ? exact : Math.Abs(value);
-        return Percent(double.IsNegative(value) ? -magnitude : magnitude);
+        return double.IsNegative(value) ? -magnitude : magnitude;
     }
 
     public static int Places(string words)

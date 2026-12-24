@@ -1187,6 +1187,18 @@ public partial class MainWindow : Window
         return card;
     }
 
+    internal static string PackButtonWords(int packs, int withCredit) =>
+        $"{Formatting.Amount(packs, "packs")} · {withCredit} with credit";
+
+    internal static List<string> PackAmountWords(QuotaWindow item)
+    {
+        var amounts = new List<string>();
+        if (item.Used is double used && double.IsFinite(used) && used >= 0) amounts.Add("Used " + Formatting.Amount(used, item.Unit));
+        if (item.Limit is double limit && double.IsFinite(limit) && limit >= 0) amounts.Add("Limit " + Formatting.Amount(limit, item.Unit));
+        if (item.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0) amounts.Add("Remaining " + Formatting.Amount(remaining, item.Unit));
+        return amounts;
+    }
+
     private Button QwenPacksButton(QuotaWindow[] packs)
     {
         var withCredit = packs.Where(pack => Formatting.HasUsableCredit(pack)).ToArray();
@@ -1197,7 +1209,7 @@ public partial class MainWindow : Window
         content.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         var pack = Icons.Icon("pack", 15, Theme.Brush("Ink3")); pack.Margin = new Thickness(0, 0, 8, 0); content.Children.Add(pack);
         var words = new StackPanel();
-        words.Children.Add(Ui.Text($"{Formatting.Amount(packs.Length, "packs")} · {withCredit.Length} with credit", 12, "Ink", FontWeights.SemiBold));
+        words.Children.Add(Ui.Text(PackButtonWords(packs.Length, withCredit.Length), 12, "Ink", FontWeights.SemiBold));
         words.Children.Add(Ui.Text(withCredit.Any(item => !DateTimeOffset.TryParse(item.ExpiresAt, out _)) ? "Expiry unavailable" : next is DateTimeOffset expires ? "next expires " + expires.ToLocalTime().ToString("MMM d", CultureInfo.CurrentCulture) : withCredit.Length == 0 ? "none with credit" : "Expiry unavailable", 11.5, "Ink3"));
         Grid.SetColumn(words, 1); content.Children.Add(words);
         var chevron = Icons.Icon("chevDown", 13, Theme.Brush("Ink3")); chevron.Margin = new Thickness(10, 0, 0, 0); chevron.RenderTransformOrigin = new Point(0.5, 0.5); chevron.RenderTransform = new RotateTransform();
@@ -1211,10 +1223,7 @@ public partial class MainWindow : Window
             {
                 var detail = new StackPanel { Margin = new Thickness(8, 6, 8, 6) };
                 detail.Children.Add(Ui.Text(item.Label + " · " + Formatting.PackStatus(item), 12.5, "Ink", FontWeights.SemiBold, wrap: true));
-                var amounts = new List<string>();
-                if (item.Used is double used && double.IsFinite(used) && used >= 0) amounts.Add("Used " + Formatting.Amount(used, item.Unit));
-                if (item.Limit is double limit && double.IsFinite(limit) && limit >= 0) amounts.Add("Limit " + Formatting.Amount(limit, item.Unit));
-                if (item.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0) amounts.Add("Remaining " + Formatting.Amount(remaining, item.Unit));
+                var amounts = PackAmountWords(item);
                 detail.Children.Add(Ui.Text(amounts.Count > 0 ? string.Join(" · ", amounts) : "Pack amount unavailable", 12, "Ink2", wrap: true));
                 detail.Children.Add(Ui.Text(Formatting.Expiration(item.ExpiresAt), 11.5, "Ink3", wrap: true));
                 if (item.Status == "cached") detail.Children.Add(Ui.Text("Cached · " + Formatting.WindowSample(item.SampledAt), 11.5, "Ink3", wrap: true));

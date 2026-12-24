@@ -272,7 +272,7 @@ struct QwenPacksButton: View {
         HStack(spacing: 8) {
           Image(systemName: "shippingbox").font(.system(size: 13)).foregroundStyle(palette.label2)
           VStack(alignment: .leading, spacing: 0) {
-            Text("\(TrayFormat.quantity(Double(packs.count), unit: "packs")) · \(withCredit.count) with credit").font(.system(size: 12, weight: .semibold))
+            Text(TrayFormat.packButtonWords(count: packs.count, withCredit: withCredit.count)).font(.system(size: 12, weight: .semibold))
               .foregroundStyle(palette.label)
             Text(withCredit.contains { AccountFormatting.date($0.1.expiresAt) == nil } ? "Expiry unavailable"
               : next.map { "next expires \($0.formatted(.dateTime.month(.abbreviated).day()))" } ?? "none with credit")
@@ -320,7 +320,7 @@ private struct QwenPacksPopover: View {
                   Text(status(pack)).font(.system(size: 11)).foregroundStyle(palette.label2)
                 }
                 if pack.remaining != nil, let used = pack.used, let limit = pack.limit {
-                  Text("\(TrayFormat.decimal2(used)) of \(TrayFormat.quantity(limit, unit: pack.unit)) used")
+                  Text(TrayFormat.packUsedWords(used: used, limit: limit, unit: pack.unit))
                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.label2)
                 }
                 Text(AccountFormatting.expiration(pack.expiresAt)).font(.system(size: 11)).foregroundStyle(palette.label2)
@@ -341,11 +341,7 @@ private struct QwenPacksPopover: View {
   }
 
   private func amount(_ pack: AccountQuotaWindow) -> String {
-    if let remaining = pack.remaining { return "\(TrayFormat.quantity(remaining, unit: pack.unit)) remaining" }
-    if let used = pack.used, let limit = pack.limit { return "\(TrayFormat.decimal2(used)) of \(TrayFormat.quantity(limit, unit: pack.unit)) used" }
-    if let limit = pack.limit { return "\(TrayFormat.quantity(limit, unit: pack.unit)) total" }
-    if let used = pack.used { return "\(TrayFormat.quantity(used, unit: pack.unit)) used" }
-    return "Amount not supplied"
+    TrayFormat.packAmountWords(remaining: pack.remaining, used: pack.used, limit: pack.limit, unit: pack.unit)
   }
   private func status(_ pack: AccountQuotaWindow) -> String {
     if pack.enabled == false { return "Disabled" }

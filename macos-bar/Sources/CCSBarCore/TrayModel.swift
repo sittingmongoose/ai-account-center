@@ -83,8 +83,7 @@ extension AccountQuotaWindow {
   }
 
   private func quantity(_ value: Double) -> String {
-    if unit == "USD" { return TrayFormat.usd(value) }
-    return TrayFormat.quantity(value, unit: unit)
+    TrayFormat.quantity(value, unit: unit)
   }
 
   private func isRolledUpPacks(_ provider: String) -> Bool {
@@ -862,7 +861,34 @@ public enum TrayFormat {
   }
 
   public static func counting(_ value: Double, to target: Double) -> String {
-    percent(roundedToPlaces(value, places: places(in: decimal2(target))))
+    let places = places(in: percent(target))
+    return padded(percent(roundedToPlaces(value, places: places)), toPlaces: places)
+  }
+
+  public static func packButtonWords(count: Int, withCredit: Int) -> String {
+    quantity(Double(count), unit: "packs") + " · \(withCredit) with credit"
+  }
+
+  public static func packUsedWords(used: Double, limit: Double, unit: String?) -> String {
+    decimal2(used) + " of " + quantity(limit, unit: unit) + " used"
+  }
+
+  public static func packAmountWords(remaining: Double?, used: Double?, limit: Double?, unit: String?) -> String {
+    if let remaining { return quantity(remaining, unit: unit) + " remaining" }
+    if let used, let limit { return packUsedWords(used: used, limit: limit, unit: unit) }
+    if let limit { return quantity(limit, unit: unit) + " total" }
+    if let used { return quantity(used, unit: unit) + " used" }
+    return "Amount not supplied"
+  }
+
+  private static func padded(_ words: String, toPlaces places: Int) -> String {
+    guard places > 0, words.hasSuffix("%") else { return words }
+    let have = places(in: String(words.dropLast()))
+    guard have < places else { return words }
+    var padded = words
+    let at = padded.index(padded.endIndex, offsetBy: -1)
+    padded.insert(contentsOf: (have == 0 ? "." : "") + String(repeating: "0", count: places - have), at: at)
+    return padded
   }
 
   public static func places(in words: String) -> Int {

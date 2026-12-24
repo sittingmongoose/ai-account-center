@@ -21,6 +21,9 @@ mod view;
 pub use aac_api::details::{API_CREDITS_KEY, API_CREDITS_LABEL};
 pub mod windows;
 
+#[cfg(test)]
+mod number_words;
+
 #[cfg(feature = "server")]
 pub use server::{FedInput, build, build_fed, compose, compose_named};
 

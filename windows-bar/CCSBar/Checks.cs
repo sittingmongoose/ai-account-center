@@ -77,8 +77,8 @@ public static partial class Checks
         report.Checks["future_reset_has_countdown"] = Formatting.Reset("2026-01-02T02:00:00Z", DateTimeOffset.Parse("2026-01-02T00:00:00Z")).Contains("2h 0m", StringComparison.Ordinal);
         report.Checks["old_sample_displays_date"] = Formatting.Sampled("2025-01-01T00:00:00Z") == "Updated " + DateTimeOffset.Parse("2025-01-01T00:00:00Z").ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.CurrentCulture);
         report.Checks["expiration_is_distinct_from_reset"] = Formatting.Expiration("2027-01-01T00:00:00Z").StartsWith("Expires ", StringComparison.Ordinal) && Formatting.Expiration(null) == "Expiration date unavailable";
-        report.Checks["balance_fraction_preserved_without_currency_inference"] = Formatting.Amount(42.75, null).Contains(42.75.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture), StringComparison.Ordinal) && !Formatting.Amount(42.75, null).Contains("USD", StringComparison.Ordinal);
-        report.Checks["displayed_fractions_round_to_two_decimals"] = Formatting.Amount(123.4567, "USD") == "$123.46" && Formatting.Amount(1000, null) == (1000).ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+        report.Checks["balance_fraction_preserved_without_currency_inference"] = Formatting.Amount(42.75, null) == "42.75" && !Formatting.Amount(42.75, null).Contains("USD", StringComparison.Ordinal);
+        report.Checks["displayed_fractions_round_to_two_decimals"] = Formatting.Amount(123.4567, "USD") == "$123.46" && Formatting.Amount(1000, null) == "1,000";
         report.Checks["money_is_written_the_way_home_writes_it"] =
             Formatting.Amount(2.5, "USD") == "$2.50"
             && Formatting.Amount(20, "USD") == "$20.00"
@@ -251,6 +251,7 @@ public static partial class Checks
         CompactListCheck(report);
         NumberWordsCheck(report);
         CountUpCheck(report);
+        CallSiteChecks(report);
         NewBehaviourChecks(report);
         report.Checks["connection_with_path_rejected"] = RejectConnection("http://127.0.0.1:3000/account");
         report.Checks["cleartext_remote_connection_rejected"] = RejectConnection("http://example.com");
@@ -605,8 +606,7 @@ public static partial class Checks
             && Formatting.TrayTooltip(new AccountDashboard { Accounts = { new DashboardAccount { Provider = "codex", Email = new string('x', 200) + "@example.com", Windows = { new QuotaWindow { Key = "seven_day", UsedPercent = 1 } } } } }).Length <= 127;
         report.Checks["value_easing_never_overshoots"] = Motion.NeverOvershoots(Motion.Out) && Motion.NeverOvershoots(Motion.InOut) && !Motion.NeverOvershoots(Motion.Spring);
         report.Checks["severity_ramp_matches_dashboard"] = Theme.Severity(79.99) == "calm" && Theme.Severity(80) == "warn" && Theme.Severity(95) == "crit" && Theme.Severity(100) == "crit" && Theme.Severity(100.01) == "over" && Theme.Severity(null) == "na" && Theme.Severity(double.NaN) == "na";
-        var dot = System.Globalization.CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
-        report.Checks["percent_is_one_run_two_decimals_max"] = Formatting.Percent(0.0886) == "0" + dot + "09%" && Formatting.Percent(9) == "9%" && Formatting.Percent(25.06101624978289) == "25" + dot + "06%" && Formatting.Percent(91) == "91%" && Formatting.Percent(12.345) == "12" + dot + "35%";
+        report.Checks["percent_is_one_run_two_decimals_max"] = Formatting.Percent(0.0886) == "0.09%" && Formatting.Percent(9) == "9%" && Formatting.Percent(25.06101624978289) == "25.06%" && Formatting.Percent(91) == "91%" && Formatting.Percent(12.345) == "12.35%";
         var saved = Formatting.Now;
         try
         {
@@ -1497,7 +1497,7 @@ public static partial class Checks
         {
             0, -0.0, 1e-7, 5e-5, -0.005, 0.005, 0.015, 0.125, 1.005, 2.675, 8.345, 1.045, 0.575,
             999.995, 999.999, 1000.005, 9999.995, 999_999.995, 1_000_000.005, 999_994_999.0,
-            999_995_000.0, 1e15, -1e15, 1e-22,
+            999_995_000.0, 1e15, -1e15, 1e-22, 1,
         };
         for (var step = 0; step < 40_000; step++)
         {
@@ -1509,6 +1509,27 @@ public static partial class Checks
         return numbers;
     }
 
+    private static void CallSiteChecks(CheckReport report)
+    {
+        var packs = new QuotaWindow { Remaining = 7, Used = 5, Limit = 10, Unit = "credits", Kind = "balance", Label = "Credit pack 1" };
+        var dollars = new QuotaWindow { Remaining = 12.5, Used = 5, Limit = 10, Unit = "USD", Kind = "balance", Label = "Credit pack 1" };
+        report.Checks["pack_button_names_one_pack_and_two"] =
+            MainWindow.PackButtonWords(1, 1) == "1 pack \u00b7 1 with credit" && MainWindow.PackButtonWords(2, 1) == "2 packs \u00b7 1 with credit";
+        report.Checks["pack_amounts_ask_the_writer_that_knows_dollars"] =
+            string.Join(" \u00b7 ", MainWindow.PackAmountWords(packs)) == "Used 5 credits \u00b7 Limit 10 credits \u00b7 Remaining 7 credits"
+            && string.Join(" \u00b7 ", MainWindow.PackAmountWords(dollars)) == "Used $5.00 \u00b7 Limit $10.00 \u00b7 Remaining $12.50";
+        var meter = new Meter("count-up-check", MeterKind.Compact);
+        meter.Update(new MeterSpec(42.5, "", Label: "Weekly"), animate: false);
+        meter.Shown = 17;
+        var mid = meter.ValueShown;
+        meter.Shown = 42.5;
+        var last = meter.ValueShown;
+        report.Checks["meter_counts_up_with_the_target_s_width"] = mid == "17.0%" && last == "42.5%" && last == Formatting.Percent(42.5);
+        if (!report.Checks["meter_counts_up_with_the_target_s_width"])
+            report.Notes["meter_counts_up_with_the_target_s_width"] = $"mid {mid}, last {last}, Home {Formatting.Percent(42.5)}";
+        Console.WriteLine($"windows meter count-up to {Formatting.Percent(42.5)}: {mid} ... {last}");
+    }
+
     private static void CountUpCheck(CheckReport report)
     {
         var wrong = new List<string>();
@@ -1517,11 +1538,14 @@ public static partial class Checks
             var last = Formatting.Percent(target);
             var places = Formatting.Places(last);
             var frames = Enumerable.Range(0, 21).Select(step => Formatting.Counting(target * step / 20, target)).ToList();
-            foreach (var frame in frames.Where(frame => Formatting.Places(frame) > places).Take(2))
-                wrong.Add($"to {last}: {frame}");
+            foreach (var frame in frames.Where(frame => Formatting.Places(frame) != places).Take(2))
+                wrong.Add($"to {last}: {frame} keeps {Formatting.Places(frame)} of {places} places");
             if (frames[^1] != last) wrong.Add($"to {last}: the last frame is {frames[^1]}");
             Console.WriteLine($"windows count-up to {last}: {string.Join(" ", frames.Take(4))} ... {frames[^1]}");
         }
+        if (Formatting.Counting(17, 42.5) != "17.0%" || Formatting.Counting(34, 42.5) != "34.0%"
+            || Formatting.Counting(3.7, 12.345) != "3.70%" || Formatting.Counting(17, 42) != "17%")
+            wrong.Add($"kept zeros: {Formatting.Counting(17, 42.5)} {Formatting.Counting(34, 42.5)} {Formatting.Counting(3.7, 12.345)} {Formatting.Counting(17, 42)}");
         var two = Enumerable.Range(1, 4).Select(step => Formatting.Counting(12.345 * step / 4, 12.345)).ToList();
         if (two.Any(frame => Formatting.Places(frame) != 2)) wrong.Add($"a target with two decimals: {string.Join(" ", two)}");
         report.Checks["count_up_keeps_the_target_s_precision"] = wrong.Count == 0;

@@ -1,5 +1,9 @@
 //! Home's words for the numbers the trays round, kept in `tests/fixtures/tray-number-words.txt`.
 
+use crate::home::Ctx;
+use crate::home::windows::unit_amount;
+use crate::js::{Fmt, Ranks, STYLES, Zone};
+
 fn next(seed: &mut u64) -> u64 {
     *seed ^= *seed << 13;
     *seed ^= *seed >> 7;
@@ -46,6 +50,7 @@ fn numbers() -> Vec<f64> {
         1e15,
         -1e15,
         1e-22,
+        1.0,
     ];
     for _ in 0..40_000 {
         numbers.push((next(&mut seed) % 2_000_000) as f64 / 1000.0);
@@ -57,27 +62,15 @@ fn numbers() -> Vec<f64> {
     numbers
 }
 
-fn counted(plain: &str, x: f64, unit: &str) -> String {
-    let word = if x == 1.0 && unit.len() > 2 {
-        &unit[..unit.len() - 1]
-    } else {
-        unit
-    };
-    format!("{plain} {word}")
-}
-
-fn words(x: f64) -> Option<[String; 6]> {
-    let usd = aac_num::intl::usd(x)?;
-    let compact = aac_num::intl::compact(x)?;
-    let plain = aac_num::intl::decimal2(x)?;
-    Some([
-        usd,
-        compact,
-        plain.clone(),
-        counted(&plain, x, "credits"),
-        counted(&plain, x, "packs"),
-        format!("{plain}%"),
-    ])
+fn words(cx: &Ctx, x: f64) -> [String; 6] {
+    [
+        aac_num::intl::usd(x).expect("dollars"),
+        aac_num::intl::compact(x).expect("compact"),
+        aac_num::intl::decimal2(x).expect("a plain number"),
+        unit_amount(Some(x), Some("credits")).expect("counted credits"),
+        unit_amount(Some(x), Some("packs")).expect("counted packs"),
+        cx.nf2(x).expect("a percent") + "%",
+    ]
 }
 
 const WRITERS: [&str; 6] = ["usd", "compact", "decimal2", "counted", "packs", "percent"];
@@ -94,14 +87,27 @@ fn digest<'a>(words: impl Iterator<Item = &'a str>) -> u64 {
 }
 
 fn sample(index: usize) -> bool {
-    index < 24 || index.is_multiple_of(4000)
+    index < 25 || index.is_multiple_of(4000)
 }
 
 fn list() -> String {
+    let zone = Zone::proven(0, aac_num::ecma::MAX_TIME, &[[0, 0]]).expect("UTC zone");
+    let cx = Ctx {
+        fmt: Fmt::fed(
+            std::sync::Arc::new(Ranks::new()),
+            STYLES[0],
+            zone,
+            1_796_840_000_000,
+        ),
+        computers: vec![],
+        updated_at: None,
+        memo: None,
+        partial_quota_numbers: false,
+    };
     let rows: Vec<(usize, [String; 6])> = numbers()
         .into_iter()
         .enumerate()
-        .filter_map(|(index, x)| words(x).map(|words| (index, words)))
+        .map(|(index, x)| (index, words(&cx, x)))
         .collect();
     let mut text = format!("numbers\t{}\n", rows.len());
     for (column, name) in WRITERS.iter().enumerate() {
@@ -126,6 +132,11 @@ fn fixture() -> std::path::PathBuf {
 
 #[test]
 fn the_writers_write_what_home_writes() {
+    let ones = numbers().into_iter().filter(|x| *x == 1.0).count();
+    assert_eq!(
+        ones, 1,
+        "the list holds exactly one 1, and it is the singular both counted units ride on"
+    );
     let made = list();
     if std::env::var_os("AAC_WRITE_TRAY_NUMBER_WORDS").is_some() {
         std::fs::write(fixture(), &made).expect("write the words");
@@ -152,8 +163,7 @@ fn the_writers_write_what_home_writes() {
         counted > WRITERS.len(),
         "tests/fixtures/tray-number-words.txt holds {counted} lines, and the writers need their digests"
     );
-    let rest: Vec<&str> = made_lines.collect();
-    for line in rest {
+    for line in made_lines {
         different.push(format!(
             "Home writes {line:?}, and the file stops before it"
         ));
