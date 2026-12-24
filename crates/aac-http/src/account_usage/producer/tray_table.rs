@@ -603,6 +603,71 @@ async fn collected() -> Vec<(&'static str, Value)> {
             ));
         }
     }
+    for (name, key, label, fields) in [
+        (
+            "count-reset-allowance",
+            "session_reset_allowance",
+            "Weekly session reset",
+            json!({"remaining": 1, "used": 0, "limit": 1, "unit": "resets"}),
+        ),
+        (
+            "count-reset-left",
+            "reset_credits_available",
+            "Rate-limit resets available",
+            json!({"remaining": 2, "unit": "resets"}),
+        ),
+        (
+            "count-pack",
+            "addon-pack-000000000000",
+            "Additional credit pack 1",
+            json!({"remaining": 7, "used": 3, "limit": 10, "unit": "credits"}),
+        ),
+    ] {
+        let mut window = money_window("balance", fields, "on");
+        window["key"] = json!(key);
+        window["label"] = json!(label);
+        rows.push((name, claude_with_windows(name, vec![window])));
+    }
+    let mut rolled = claude_with_windows(
+        "count-reset-packs",
+        vec![with(
+            money_window(
+                "balance",
+                json!({"remaining": 2, "used": 3, "limit": 5, "unit": "packs", "expiresAt": RESET}),
+                "on",
+            ),
+            json!({"key": "reset-packs-weekly", "label": "Weekly reset packs"}),
+        )],
+    );
+    rolled["provider"] = json!("zai");
+    rows.push(("count-reset-packs", rolled));
+    for (name, fields) in [
+        (
+            "money-balance-limit-past",
+            json!({"remaining": 7.66, "limit": 1e16}),
+        ),
+        (
+            "money-balance-used-past",
+            json!({"remaining": 7.66, "used": 1e16}),
+        ),
+        (
+            "money-balance-zero-limit-percent",
+            json!({"remaining": 7.66, "limit": 0.0, "usedPercent": 40.0, "remainingPercent": 60.0}),
+        ),
+        (
+            "money-balance-no-limit-percent",
+            json!({"remaining": 7.66, "usedPercent": 40.0, "remainingPercent": 60.0}),
+        ),
+        (
+            "money-balance-limit-and-percent",
+            json!({"remaining": 7.66, "limit": 20.0, "usedPercent": 40.0, "remainingPercent": 60.0}),
+        ),
+    ] {
+        rows.push((
+            name,
+            claude_with_windows(name, vec![money_window("balance", fields, "on")]),
+        ));
+    }
     for (name, remaining, status) in [
         ("wallet-owed", json!(-2.25), None),
         ("wallet-held", json!(2.25), None),

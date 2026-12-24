@@ -1056,6 +1056,15 @@ private func checkTrayPresentation() throws {
   let maximal = try decode(account("claude-maxim", "claude", plan: "Maximal", windows: claudeWindows))
   try expect(!maximal.isMaxPlan,
     "Only real Max plan names count as Max")
+  let grant = try decode(account("claude-reset-grant", "claude", plan: "max", windows: [
+    window("reset_credit_available_grant_1", "Available rate-limit reset grant 1",
+      ["kind": "balance", "unit": "resets", "remaining": 2, "used": 1, "limit": 3]),
+  ])).visibleWindows.first { $0.key == "reset_credit_available_grant_1" }
+  let grantBeside = (grant?.amountSub(provider: "claude") ?? "").components(separatedBy: " · ")
+  try expect(grant?.amountValue(provider: "claude") == "2 resets left"
+    && grant?.glanceText(provider: "claude") == "2 resets left"
+    && grantBeside.contains("1 reset of 3 resets used"),
+    "A reset grant says how many resets are left and, under it, how many of its allowance it used")
 
   let codex = try decode(account("codex-pro", "codex", plan: "pro", windows: [
     window("additional_requests", "5h extra", ["windowMinutes": 300, "usedPercent": 70]),

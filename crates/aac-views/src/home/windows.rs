@@ -1013,7 +1013,10 @@ fn money_words(cx: &Ctx, w: &Win) -> R<Option<MoneyWords>> {
         }
         _ => String::new(),
     };
-    let positive = |key: &str| w.num(key).is_some_and(|number| number > 0.0);
+    let positive = |key: &str| {
+        cx.quota_number(w.num(key))
+            .is_some_and(|number| number > 0.0)
+    };
     let verb = if is("spend") { "spent" } else { "used" };
     let mut words = MoneyWords::default();
     if !left.is_empty() && (is("balance") || used.is_empty() && percent.is_empty()) {
@@ -1025,7 +1028,7 @@ fn money_words(cx: &Ctx, w: &Win) -> R<Option<MoneyWords>> {
         if positive("used") {
             words.beside.push(format!("{used} {verb}"));
         }
-        if limit.is_empty() {
+        if !positive("limit") {
             words.beside.push(percent);
         }
         words.value = left;

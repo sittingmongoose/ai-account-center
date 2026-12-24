@@ -102,18 +102,38 @@ extension AccountQuotaWindow {
     var beside: [String] = []
   }
 
-  private func moneyWords(_ provider: String) -> MoneyWords? {
-    func known(_ number: Double?) -> Double? {
-      number.flatMap { $0 == 0 || (1e-22...1e15).contains(abs($0)) ? $0 : nil }
+  private func known(_ number: Double?) -> Double? {
+    number.flatMap { $0 == 0 || (1e-22...1e15).contains(abs($0)) ? $0 : nil }
+  }
+
+  private func countedWords(_ provider: String) -> MoneyWords? {
+    let packs = isRolledUpPacks(provider) || (label.localizedCaseInsensitiveContains("pack") && limit != nil)
+    guard packs || unit == "resets" else { return nil }
+    let used = known(self.used), left = known(remaining), limit = known(self.limit)
+    if packs {
+      let whole = left.flatMap { rest in limit.map { "\(TrayFormat.number(rest)) of \(quantity($0)) left" } }
+      guard let value = whole ?? left.map({ "\(quantity($0)) left" }) else { return nil }
+      let spent = used.flatMap { $0 > 0 ? $0 : nil }
+      return MoneyWords(value: value,
+        beside: isRolledUpPacks(provider) ? spent.map { ["\(TrayFormat.number($0)) used"] } ?? [] : [])
     }
+    guard let value = left.map({ "\(quantity($0)) left" })
+      ?? used.flatMap { spent in limit.map { "\(quantity(spent)) of \(quantity($0))" } }
+      ?? used.map { "\(quantity($0)) used" }
+      ?? limit.map { "Limit \(quantity($0))" }
+    else { return nil }
+    var beside: [String] = []
+    if key != "session_reset_allowance", left != nil, let used, let limit {
+      beside.append("\(quantity(used)) of \(quantity(limit)) used")
+    }
+    return MoneyWords(value: value, beside: beside)
+  }
+
+  private func moneyWords() -> MoneyWords? {
     let used = known(self.used), left = known(remaining), limit = known(self.limit)
     let spent = used.flatMap { $0 > 0 ? $0 : nil }
-    if isRolledUpPacks(provider), let left, let limit {
-      return MoneyWords(value: "\(TrayFormat.number(left)) of \(quantity(limit)) left",
-        beside: spent.map { ["\(TrayFormat.number($0)) used"] } ?? [])
-    }
     let percentWords = unlimited == true ? nil : knownUsedPercent.map { "\(TrayFormat.number($0))% used" }
-    let percentBeside = limit == nil ? percentWords : nil
+    let percentBeside = limit.map { $0 > 0 } == true ? nil : percentWords
     let leftWords = left.map { "\(quantity($0)) left" }
     if let left, let leftWords, kind == "balance" || (used == nil && percentWords == nil) {
       let whole = limit.flatMap { $0 > 0 ? "\(quantity(left)) of \(quantity($0)) left" : nil }
@@ -131,17 +151,13 @@ extension AccountQuotaWindow {
     return limit.map { MoneyWords(value: "Limit \(quantity($0))") }
   }
 
-  private var countsPieces: Bool {
-    key == "session_reset_allowance" || (label.localizedCaseInsensitiveContains("pack") && limit != nil)
-  }
-
   private var leadsWithOff: Bool { isOff && isMoney && kind != "balance" }
 
   public func amountValue(provider: String) -> String {
     if isApiCredits { return apiCreditsValue }
     if isUnlimited && !isMoney { return "Unlimited" }
     if leadsWithOff { return Self.offWord }
-    return moneyWords(provider)?.value ?? (isOff && isMoney ? Self.offWord : "Not reported")
+    return (countedWords(provider) ?? moneyWords())?.value ?? (isOff && isMoney ? Self.offWord : "Not reported")
   }
 
   public func amountSub(provider: String) -> String? {
@@ -149,9 +165,9 @@ extension AccountQuotaWindow {
     var parts: [String] = []
     if let cached = AccountFormatting.cachedSample(status: status, sampledAt: sampledAt) { parts.append(cached) }
     if isUnlimitedMoney { parts.append("Unlimited") }
-    if isMoney || isRolledUpPacks(provider), let words = moneyWords(provider) {
+    if let words = countedWords(provider) ?? (isMoney ? moneyWords() : nil) {
       if leadsWithOff { parts.append(words.value) }
-      if isRolledUpPacks(provider) || !countsPieces { parts += words.beside }
+      parts += words.beside
       if isOff && !leadsWithOff { parts.append(Self.offWord) }
     }
     if isRolledUpPacks(provider) {
@@ -175,13 +191,13 @@ extension AccountQuotaWindow {
   public func glanceText(provider: String) -> String? {
     guard isMoney, !isApiCredits else { return isUnlimited ? amountValue(provider: provider) : nil }
     let state = isOff ? Self.offWord : isUnlimited ? "Unlimited" : nil
-    let shown = [moneyWords(provider)?.value, state].compactMap { $0 }
+    let shown = [(countedWords(provider) ?? moneyWords())?.value, state].compactMap { $0 }
     return shown.isEmpty ? "Not reported" : shown.joined(separator: " · ")
   }
 
   public var showsMoneyGlance: Bool {
     guard isMoney, !isApiCredits else { return false }
-    return isOff || isUnlimitedMoney || moneyWords("") != nil
+    return isOff || isUnlimitedMoney || (countedWords("") ?? moneyWords()) != nil
   }
 
   public static let offWord = "Disabled"

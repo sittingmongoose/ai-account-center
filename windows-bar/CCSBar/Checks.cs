@@ -185,9 +185,16 @@ public static partial class Checks
         report.Checks["zai_empty_pack_summaries_hidden_actual_packs_retained"] = Formatting.VisibleWindows(zai).Select(window => window.Key).SequenceEqual(new[] { "reset-packs-positive", "pack-record" });
         var rolled = new DashboardAccount { Provider = "zai", Windows = new List<QuotaWindow> { new() { Key = "reset-packs-5h", Unit = "packs", Remaining = 3, Used = 2, Limit = 5, ExpiresAt = "2027-01-01T00:00:00Z" }, new() { Key = "reset-packs-weekly", Unit = "packs", Remaining = 0, Used = 5, Limit = 5 }, new() { Key = "reset-packs-none", Unit = "packs", Remaining = 0, Used = 0, Limit = 0 } } };
         report.Checks["zai_reset_pack_rollup_counts_left_used_and_next_expiry"] = Formatting.VisibleWindows(rolled).Select(window => window.Key).SequenceEqual(new[] { "reset-packs-5h", "reset-packs-weekly" })
-            && Formatting.IsResetPackRollup(rolled, rolled.Windows[0]) && Formatting.ResetPackRollupValue(rolled.Windows[0]) == "3 of 5 packs left"
-            && Formatting.ResetPackRollupDetail(rolled.Windows[0]).StartsWith("2 used · Next expires ", StringComparison.Ordinal)
-            && Formatting.ResetPackRollupDetail(rolled.Windows[1]) == "5 used";
+            && Formatting.IsResetPackRollup(rolled, rolled.Windows[0]) && MainWindow.RowAmount(rolled, rolled.Windows[0]) == "3 of 5 packs left"
+            && MainWindow.CountWordsOf(rolled, rolled.Windows[0]) is { } first && first.Beside.SequenceEqual(new[] { "2 used" })
+            && MainWindow.PackExpiry(rolled.Windows[0]).StartsWith("Next expires ", StringComparison.Ordinal)
+            && MainWindow.CountWordsOf(rolled, rolled.Windows[1]) is { } second && second.Beside.SequenceEqual(new[] { "5 used" })
+            && MainWindow.PackExpiry(rolled.Windows[1]) == "";
+        var grant = new QuotaWindow { Key = "reset_credit_available_grant_1", Label = "Available rate-limit reset grant 1", Kind = "balance", Unit = "resets", Remaining = 2, Used = 1, Limit = 3 };
+        var grantAccount = new DashboardAccount { Provider = "claude", Windows = new List<QuotaWindow> { grant } };
+        report.Checks["reset_grant_says_its_left_and_the_used_pair"] = MainWindow.RowAmount(grantAccount, grant) == "2 resets left"
+            && MainWindow.AmountValue(grantAccount, grant) == "2 resets left"
+            && MainWindow.MoneyDetail(grantAccount, grant).SequenceEqual(new[] { "1 resets of 3 resets used" });
         var balance = JsonSerializer.Deserialize<QuotaWindow>("{\"kind\":\"balance\",\"remaining\":42.75,\"expiresAt\":\"2027-01-01T00:00:00Z\",\"unlimited\":true,\"enabled\":false}", Formatting.Json)!;
         report.Checks["optional_usage_metadata_decoded"] = balance.Kind == "balance" && balance.Remaining == 42.75 && balance.ExpiresAt == "2027-01-01T00:00:00Z" && balance.Unlimited && balance.Enabled == false && balance.DisplayPercent is null;
         var cachedWindow = JsonSerializer.Deserialize<QuotaWindow>("{\"kind\":\"balance\",\"remaining\":42.75,\"status\":\"cached\",\"sampledAt\":\"2026-09-28T13:00:00Z\"}", Formatting.Json)!;
