@@ -679,7 +679,7 @@ fn claude_turn(id: &str, input: u64) -> String {
         + "\n"
 }
 
-fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> (Value, BTreeSet<String>) {
+fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> Value {
     let home = tempfile::tempdir().unwrap();
     let moved = claude_turn("moved", 1_000);
     let own = claude_session(home.path(), "own", &moved);
@@ -689,7 +689,6 @@ fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> (Value, BTree
     for _ in 0..3 {
         central.scan(home.path());
     }
-    let replaced = BTreeSet::from([central.key_of(&own), central.key_of(&other)]);
     fs::remove_file(&own).unwrap();
     let before = (central.prints.clone(), central.ack.clone());
     central.scan(home.path());
@@ -700,12 +699,12 @@ fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> (Value, BTree
     let block = blocked.then(|| Unreadable::new(&peer));
     let answer = central.scan(home.path()).0;
     drop(block);
-    (answer, replaced)
+    answer
 }
 
 #[test]
 fn a_claude_answer_held_back_for_an_absent_file_names_no_replaced_file() {
-    let (held_back, _) = claude_messages_come_back_in_a_rewritten_file(true);
+    let held_back = claude_messages_come_back_in_a_rewritten_file(true);
     let reading = &held_back["kinds"]["claude"];
     assert_eq!(reading["partial"], true, "{held_back}");
     assert_eq!(input(&held_back), 0, "{held_back}");
@@ -713,13 +712,20 @@ fn a_claude_answer_held_back_for_an_absent_file_names_no_replaced_file() {
 }
 
 #[test]
-fn a_claude_answer_after_a_whole_walk_names_the_deleted_and_the_rewritten_file() {
-    let (whole, replaced) = claude_messages_come_back_in_a_rewritten_file(false);
+fn a_claude_answer_after_a_whole_walk_names_every_file_it_sends() {
+    let whole = claude_messages_come_back_in_a_rewritten_file(false);
     let reading = &whole["kinds"]["claude"];
     assert!(reading.get("partial").is_none(), "{whole}");
     assert_eq!(input(&whole), 71_003, "{whole}");
     let named: BTreeSet<String> = serde_json::from_value(reading["replacedFiles"].clone()).unwrap();
-    assert_eq!(named, replaced, "{whole}");
+    let sent: BTreeSet<String> = whole["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["f"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(sent.len(), 2, "{whole}");
+    assert_eq!(named, sent, "{whole}");
 }
 
 #[cfg(unix)]
