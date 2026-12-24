@@ -1,5 +1,3 @@
-//! Home's words for the numbers the trays round, kept in `tests/fixtures/tray-number-words.txt`.
-
 use crate::home::Ctx;
 use crate::home::windows::unit_amount;
 use crate::js::{Fmt, Ranks, STYLES, Zone};
