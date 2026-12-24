@@ -148,13 +148,6 @@ pub fn metadata(path: &Path) -> io::Result<fs::Metadata> {
     fs::metadata(path)
 }
 
-pub fn link_metadata(path: &Path) -> io::Result<fs::Metadata> {
-    if avoided(path) {
-        return Err(io::Error::new(io::ErrorKind::TimedOut, "did not answer"));
-    }
-    fs::symlink_metadata(path)
-}
-
 pub fn discovery_metadata(collector: &mut Collector, kind: &str, path: &Path) -> Option<fs::Metadata> {
     match metadata(path) {
         Ok(meta) => Some(meta),
