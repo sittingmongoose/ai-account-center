@@ -25,6 +25,10 @@ fn main() {
             }
             0
         }
+        Some("bulk") if args.len() == 3 => {
+            tree_fixture::bulk(Path::new(&args[1]), parse(&args[2]) as usize);
+            0
+        }
         Some("restore") if args.len() == 2 => {
             tree_fixture::restore(Path::new(&args[1]));
             0
@@ -34,7 +38,7 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "tree-drop make <home> <seed> | mutate <home> <seed> <pass> <kind> | restore <home> | book-diff <lived> <fresh> <home>"
+                "tree-drop make <home> <seed> | bulk <home> <count> | mutate <home> <seed> <pass> <kind> | restore <home> | book-diff <lived> <fresh> <home>"
             );
             2
         }

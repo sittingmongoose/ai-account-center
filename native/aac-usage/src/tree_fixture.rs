@@ -577,6 +577,20 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
     tree.drawn
 }
 
+pub fn bulk(home: &Path, count: usize) {
+    let day = home.join(".codex/sessions/2026/06/15");
+    fs::create_dir_all(&day).unwrap();
+    for index in 0..count {
+        let name = format!("bulk{index}");
+        let tokens = 1000 + i64::try_from(index).unwrap_or(0);
+        fs::write(
+            day.join(rollout_name(&name)),
+            codex_text_with(&name, "gpt-6.1-sol", LOG_STAMP, tokens),
+        )
+        .unwrap();
+    }
+}
+
 pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
     if kind == "quiet" {
         return vec!["nothing".to_string()];
