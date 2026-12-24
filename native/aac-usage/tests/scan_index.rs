@@ -169,21 +169,10 @@ fn a_folder_changed_a_moment_ago_is_listed_again_and_a_settled_one_is_not() {
 fn an_unchanged_experiment_tree_is_listed_once() {
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
-    for experiment in 0..4 {
-        for candidate in 0..5 {
-            fs::create_dir_all(home.path().join(format!(
-                "PM-Experiments/2026-12-0{experiment}-experiment-run-{experiment}{candidate}/worktree-candidate-00/component-module-00"
-            )))
-            .unwrap();
-        }
+    for lab in 0..12 {
+        fs::create_dir_all(home.path().join(format!("lab-{lab:02}/codex"))).unwrap();
+        fs::write(home.path().join(format!("lab-{lab:02}/codex/rollout-a.jsonl")), "{}\n").unwrap();
     }
-    fs::create_dir_all(home.path().join("PM-Experiments/2026-12-00-experiment-run-00/sessions")).unwrap();
-    fs::write(
-        home.path()
-            .join("PM-Experiments/2026-12-00-experiment-run-00/sessions/2026-12-01T10-00-00_00000.jsonl"),
-        "",
-    )
-    .unwrap();
     let changed = fsx::raw_folder_change_ns(home.path()).unwrap();
     let (listed_first, listed_second) = aac_usage::with_fixture_clock(|| {
         aac_usage::set_fixture_unix_ns(changed + 60_000_000);
@@ -194,9 +183,10 @@ fn an_unchanged_experiment_tree_is_listed_once() {
         fsx::reset_listings();
         let second = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
         assert_eq!(second.found, first.found);
+        assert_eq!(second.found["codex"].len(), 12);
         (listed_first, fsx::listings())
     });
-    assert!(listed_first > 40, "the first pass lists the tree ({listed_first})");
+    assert!(listed_first > 20, "the first pass lists the tree ({listed_first})");
     assert_eq!(
         listed_second, 0,
         "an unchanged tree is listed once ({listed_first} against {listed_second})"
