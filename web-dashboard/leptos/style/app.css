@@ -1111,7 +1111,7 @@ textarea.note::placeholder { color: var(--ink-4); }
 .flow-title { font-size: 14px; font-weight: 640; font-variation-settings: 'wght' 640; line-height: 1.35; }
 .flow-done { display: flex; gap: 8px; align-items: center; }
 .flow-done .ic { width: 18px; height: 18px; flex: none; }
-.flow-body { font-size: var(--fs-small); color: var(--ink-2); line-height: 1.5; }
+.flow-body { font-size: var(--fs-small); color: var(--ink-2); line-height: 1.5; overflow-wrap: anywhere; }
 .code-box { display: flex; flex-wrap: wrap; gap: 10px 16px; justify-content: space-between; align-items: center; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); }
 .cb-page { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
 .cb-url { font-size: 12.5px; font-weight: 560; font-variation-settings: 'wght' 560; color: var(--accent-text); overflow-wrap: anywhere; user-select: all; }

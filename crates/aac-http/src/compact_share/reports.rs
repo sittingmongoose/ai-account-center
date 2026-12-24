@@ -1400,6 +1400,7 @@ pub(crate) struct CompactAgentReportsReader {
     scan_partial: bool,
     scan_bytes: u64,
     over_bytes: u64,
+    over_cards: u64,
     misses: CompactTransientMisses,
     listing_misses: CompactTransientMisses,
     writers: WriterFolders,
@@ -1421,6 +1422,7 @@ impl CompactAgentReportsReader {
             scan_partial: false,
             scan_bytes: 0,
             over_bytes: 0,
+            over_cards: 0,
             misses: CompactTransientMisses::default(),
             listing_misses: CompactTransientMisses::default(),
             writers: WriterFolders::default(),
@@ -1591,6 +1593,9 @@ impl CompactAgentReportsReader {
         if let Some(entry) = self.entries.get(rel)
             && entry.stamp == Some(stamp)
         {
+            if past_budget {
+                self.over_cards += 1;
+            }
             self.misses.clear(rel);
             return false;
         }
@@ -1627,7 +1632,12 @@ impl CompactAgentReportsReader {
         };
         self.misses.clear(rel);
         match parse_report_for_compact(kind, &bytes, writer, card_id) {
-            Err(reason) => self.set_problem(rel, kind, writer, &reason, Some(stamp), now),
+            Err(reason) => {
+                if past_budget {
+                    self.over_cards += 1;
+                }
+                self.set_problem(rel, kind, writer, &reason, Some(stamp), now)
+            }
             Ok((doc, sha_hex)) => {
                 let sha = CompactSha::from_hex_or_str(&sha_hex);
                 if past_budget && doc["state"] != "open" {
@@ -1637,6 +1647,8 @@ impl CompactAgentReportsReader {
                     if !self.entries.contains_key(rel) {
                         return false;
                     }
+                } else if past_budget {
+                    self.over_cards += 1;
                 }
                 self.accept(rel, kind, writer, &doc, sha, stamp, now)
             }
@@ -1702,6 +1714,7 @@ impl CompactAgentReportsReader {
         self.scan_partial = false;
         self.scan_bytes = 0;
         self.over_bytes = 0;
+        self.over_cards = 0;
         let writers = match fs.list(&writers_dir) {
             Ok(writers) => writers,
             Err(error) => {
@@ -1939,19 +1952,19 @@ impl CompactAgentReportsReader {
                 now,
             );
         }
-        if self.over_bytes > 0 {
+        if self.over_bytes > 0 || self.over_cards > 0 {
             self.scan_partial = true;
-            put_folder_problem(
-                &mut folder_problems,
-                &before,
-                "limits/bytes",
-                &format!(
-                    "{} files past the limit of {} MB were not read",
-                    self.over_bytes,
-                    self.limits.bytes / (1024 * 1024)
+            let mb = self.limits.bytes / (1024 * 1024);
+            let reason = match (self.over_bytes, self.over_cards) {
+                (0, cards) => format!(
+                    "{cards} open or damaged card files past the limit of {mb} MB were read and kept"
                 ),
-                now,
-            );
+                (files, 0) => format!("{files} files past the limit of {mb} MB were not read"),
+                (files, cards) => format!(
+                    "{files} files past the limit of {mb} MB were not read; {cards} open or damaged card files were read and kept past it"
+                ),
+            };
+            put_folder_problem(&mut folder_problems, &before, "limits/bytes", &reason, now);
         }
         self.entries.retain(|key, entry| {
             if seen.contains(key.as_ref()) {

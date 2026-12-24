@@ -75,6 +75,7 @@ pub struct AgentReportsReader {
     scan_partial: bool,
     scan_bytes: u64,
     over_bytes: u64,
+    over_cards: u64,
     misses: TransientMisses,
     listing_misses: TransientMisses,
     writers: WriterFolders,
@@ -96,6 +97,7 @@ impl AgentReportsReader {
             scan_partial: false,
             scan_bytes: 0,
             over_bytes: 0,
+            over_cards: 0,
             misses: TransientMisses::default(),
             listing_misses: TransientMisses::default(),
             writers: WriterFolders::default(),
@@ -259,6 +261,9 @@ impl AgentReportsReader {
         if let Some(entry) = self.entries.get(rel)
             && entry.stat_key == key
         {
+            if past_budget {
+                self.over_cards += 1;
+            }
             self.misses.clear(rel);
             return false;
         }
@@ -295,7 +300,12 @@ impl AgentReportsReader {
         };
         self.misses.clear(rel);
         match super::report::parse_report_file(kind, &bytes, writer, card_id) {
-            Err(reason) => self.set_problem(rel, kind, writer, &reason, &key, now),
+            Err(reason) => {
+                if past_budget {
+                    self.over_cards += 1;
+                }
+                self.set_problem(rel, kind, writer, &reason, &key, now)
+            }
             Ok((doc, sha256)) => {
                 if past_budget && doc["state"] != "open" {
                     seen.remove(rel);
@@ -304,6 +314,8 @@ impl AgentReportsReader {
                     if !self.entries.contains_key(rel) {
                         return false;
                     }
+                } else if past_budget {
+                    self.over_cards += 1;
                 }
                 self.accept(rel, kind, writer, doc, sha256, &key, now)
             }
@@ -372,6 +384,7 @@ impl AgentReportsReader {
         self.scan_partial = false;
         self.scan_bytes = 0;
         self.over_bytes = 0;
+        self.over_cards = 0;
         let writers = match fs.list(&writers_dir) {
             Ok(writers) => writers,
             Err(error) => {
@@ -566,19 +579,19 @@ impl AgentReportsReader {
                 now,
             );
         }
-        if self.over_bytes > 0 {
+        if self.over_bytes > 0 || self.over_cards > 0 {
             self.scan_partial = true;
-            put_folder_problem(
-                &mut folder_problems,
-                &before,
-                "limits/bytes",
-                &format!(
-                    "{} files past the limit of {} MB were not read",
-                    self.over_bytes,
-                    self.limits.bytes / (1024 * 1024)
+            let mb = self.limits.bytes / (1024 * 1024);
+            let reason = match (self.over_bytes, self.over_cards) {
+                (0, cards) => {
+                    format!("{cards} open or damaged card files past the limit of {mb} MB were read and kept")
+                }
+                (files, 0) => format!("{files} files past the limit of {mb} MB were not read"),
+                (files, cards) => format!(
+                    "{files} files past the limit of {mb} MB were not read; {cards} open or damaged card files were read and kept past it"
                 ),
-                now,
-            );
+            };
+            put_folder_problem(&mut folder_problems, &before, "limits/bytes", &reason, now);
         }
         self.entries.retain(|key, entry| {
             if seen.contains(key) {
