@@ -1,6 +1,6 @@
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
-const WIDTHS = [1440, 1280, 1180, 1024, 820, 720, 390, 320];
+const WIDTHS = [1440, 1280, 1260, 1240, 1180, 1024, 820, 720, 390, 320];
 const THEMES = ['light', 'dark'];
 const TEXTS = [
 	'Updated 23h 59m ago · old reading',
@@ -23,21 +23,35 @@ async function openHome(t, width, theme) {
 	await t.page.waitForTimeout(120);
 }
 
-const MEASURE = (texts) =>
-	texts.map((text) => ({
-		text,
-		lines: [...document.querySelectorAll('.status-line')]
-			.filter((el) => el.getClientRects().length > 0 && el.clientWidth > 0)
-			.map((el) => {
-				el.textContent = text;
-				return {
-					where: el.closest('.chrome') ? 'chrome' : el.closest('.topbar') ? 'topbar' : 'elsewhere',
-					scroll: el.scrollWidth,
-					client: el.clientWidth,
-					whole: el.scrollWidth <= el.clientWidth,
-				};
-			}),
-	}));
+const MEASURE = (texts) => {
+	const shown = () => [...document.querySelectorAll('.status-line')].filter((el) => el.getClientRects().length > 0 && el.clientWidth > 0);
+	const box = (el) => {
+		const r = el.getBoundingClientRect();
+		return { left: Math.round(r.left), right: Math.round(r.right) };
+	};
+	return texts.map((text) => {
+		const lines = shown().map((el) => {
+			el.textContent = text;
+			return {
+				where: el.closest('.chrome') ? 'chrome' : el.closest('.topbar') ? 'topbar' : 'elsewhere',
+				scroll: el.scrollWidth,
+				client: el.clientWidth,
+				whole: el.scrollWidth <= el.clientWidth,
+			};
+		});
+		const chrome = document.querySelector('.chrome');
+		const nav = chrome?.querySelector('.nav');
+		const right = chrome?.querySelector('.chrome-right');
+		const rowShown = !!chrome && chrome.getClientRects().length > 0 && !!nav && !!right;
+		return {
+			text,
+			lines,
+			navRight: rowShown ? box(nav).right : null,
+			rightBox: rowShown ? box(right) : null,
+			viewport: window.innerWidth,
+		};
+	});
+};
 
 export const tests = {
 	async 'the status line is whole at every width it is shown, in light and dark'(t) {
@@ -57,6 +71,18 @@ export const tests = {
 							`${width}px ${theme} in the ${line.where}: "${row.text}" is whole`,
 							line.whole,
 							`${line.scroll} px of ${line.client} px`
+						);
+					}
+					if (row.rightBox) {
+						await t.check(
+							`${width}px ${theme}: the button row stays inside the viewport with "${row.text}"`,
+							row.rightBox.right <= row.viewport,
+							`ends at ${row.rightBox.right} of ${row.viewport} px`
+						);
+						await t.check(
+							`${width}px ${theme}: the tabs and the buttons beside "${row.text}" do not overlap`,
+							row.navRight <= row.rightBox.left,
+							`tabs end at ${row.navRight}, buttons start at ${row.rightBox.left}`
 						);
 					}
 				}
