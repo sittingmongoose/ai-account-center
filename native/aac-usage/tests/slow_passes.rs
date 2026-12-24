@@ -1011,19 +1011,34 @@ fn a_folder_with_an_entry_that_does_not_answer_leaves_the_book_alone() {
         let kept = write_omp_file(home.path(), "lab/work", "2026-11-20T10-00-00_a.jsonl", at, 100, at);
         let silent = write_omp_file(home.path(), "quiet/work", "2026-11-20T10-00-00_b.jsonl", at, 300, at);
         fsx::avoid(&silent);
-        for pass in 1..=4 {
-            aac_usage::advance_fixture_clock(Duration::from_secs(5));
-            let answer = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
-            aac_usage::advance_fixture_clock(Duration::from_secs(5));
-            println!(
-                "DIAG pass {pass}: bytes={} stamp={:?} note={} rows={}",
-                book_bytes(ccs.path()),
-                book_stamp(ccs.path()),
-                unreadable_note(&answer, "omp"),
-                row_files(&answer).len()
-            );
-        }
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let second = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let settled = book_stamp(ccs.path());
+        let third = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let quiet = book_stamp(ccs.path());
+        println!(
+            "DIAG avoided: settled={settled:?} third={quiet:?} bytes={}",
+            book_bytes(ccs.path())
+        );
+        assert!(
+            unreadable_note(&second, "omp") >= 1,
+            "the pass did not say the entry did not answer: {second}"
+        );
+        assert_eq!(quiet, settled, "a pass that learned nothing wrote the book");
+        assert!(
+            row_files(&third).contains(&file_key("omp", &kept)),
+            "the readable log left the answer: {third}"
+        );
+        write_omp_file(home.path(), "lab/work", "2026-11-21T10-00-00_c.jsonl", at, 500, at);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let grown = book_stamp(ccs.path());
         fsx::reset_avoided();
-        let _ = kept;
+        assert_ne!(grown, quiet, "a new log in another folder wrote nothing");
     });
 }
