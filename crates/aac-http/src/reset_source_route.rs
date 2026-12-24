@@ -2662,7 +2662,7 @@ if action == 'read':
             ),
             ("capture-down", "capture-signed-out", "signed-out"),
         ] {
-            let fixture = DualClaudeFixture::new(json!({
+            let state = json!({
                 "win": {
                     "mode": win_mode,
                     "account": ACCT_A,
@@ -2679,14 +2679,35 @@ if action == 'read':
                     "grantId": "mac_grant",
                     "resetsLeft": 3
                 }
-            }));
+            });
+            let fixture = DualClaudeFixture::new(state.clone());
             let result = read(&fixture.ctx, &fixture.db, "claude:dual");
             let calls = fixture.take_calls();
-            assert_eq!(
-                result,
-                Err(expected),
-                "windows {win_mode}, mac {mac_mode}, calls {calls:?}"
-            );
+            if result != Err(expected) {
+                let targets = claude_targets(&fixture.ctx.ccs, "claude:dual").unwrap();
+                let names: Vec<Value> = targets
+                    .iter()
+                    .map(|h| claude_input(&h.target, None)["host"].clone())
+                    .collect();
+                let fresh = DualClaudeFixture::new(state);
+                let fresh_targets = claude_targets(&fresh.ctx.ccs, "claude:dual").unwrap();
+                let first = &fresh_targets[0];
+                let first_err = read_claude_target(
+                    &fresh.ctx,
+                    &fresh.db,
+                    "claude:dual",
+                    &first.target,
+                    first.fallback,
+                    None,
+                )
+                .err()
+                .map(|f| f.code);
+                let first_calls = fresh.take_calls();
+                panic!(
+                    "windows {win_mode}, mac {mac_mode}: result {result:?}, targets {names:?}, first error {first_err:?}, first calls {first_calls:?}, calls {calls:?}"
+                );
+            }
+            assert!(result == Err(expected));
             assert!(
                 calls.iter().any(|c| c["alias"] == "fixture-mac"),
                 "windows {win_mode} must fall back to the Mac: {calls:?}"
