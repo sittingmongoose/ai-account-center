@@ -857,12 +857,6 @@ pub enum ToolLogin {
     NotListed,
 }
 
-/// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
-/// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is
-/// found with the quota inventory's own discovery and identity rule, and the lowest locator wins
-/// when several match, as the dashboard's quota rows pick. Read-only: captures the file once into
-/// memory and strips the refresh token so callers can run Codex only in a private sanitized temp
-/// home without ever touching T3's live login.
 fn tool_owned(row: &Value) -> bool {
     let selectors: Vec<&str> = row["selectors"]
         .as_array()
