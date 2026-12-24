@@ -577,14 +577,6 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         deny(&kind);
         tree.drawn.place("checkout_blocked_kind", kind);
     }
-    if chance(seed, 44) {
-        tree.drawn.feature("root_behind_door");
-        let sessions = tree.dir("projects/door/codex/sessions");
-        let tokens = tree.tokens();
-        let log = sessions.join(rollout_name("door"));
-        fs::write(&log, codex_text_with("door", "gpt-6.1-sol", LOG_STAMP, tokens)).unwrap();
-        tree.drawn.place_log("root_behind_door", log, tokens);
-    }
     fs::create_dir_all(home.join("PM-Experiments/perm/inner")).unwrap();
     if chance(seed, 39) {
         tree.drawn.feature("experiments_linked");
@@ -770,14 +762,9 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             changes.push("nothing".to_string());
         }
     }
-    if pass == 2 && home.join("projects/door").is_dir() {
-        deny(&home.join("projects/door"));
-        changes.push("deny projects/door".to_string());
-    }
     if pass == 4 {
         allow(&home.join("PM-Experiments/perm"));
         allow(&home.join("PM-Experiments/flap/p/q/share"));
-        allow(&home.join("projects/door"));
     }
     changes
 }
