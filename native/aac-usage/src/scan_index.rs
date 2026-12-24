@@ -888,20 +888,21 @@ impl Book {
         let mut entries = 0u32;
         let mut flags = 0u8;
         let mut placed: Vec<(Name, Option<&'static str>)> = Vec::new();
-        let mut failure = false;
+        let mut unread: Vec<Name> = Vec::new();
+        let mut unknown = false;
         for entry in reader {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(_) => {
-                    failure = true;
+                    unknown = true;
                     continue;
                 }
             };
             entries = entries.saturating_add(1);
             let name = Name::from_os(&entry.file_name());
             if fsx::avoided(&Name::within(path, &name)) {
-                failure = true;
+                unread.push(name);
                 continue;
             }
             let entry_kind = match entry.file_type() {
@@ -910,7 +911,7 @@ impl Book {
                     continue;
                 }
                 Err(_) => {
-                    failure = true;
+                    unread.push(name);
                     continue;
                 }
             };
@@ -929,6 +930,7 @@ impl Book {
                 flags |= (rules.file)(&name);
             }
         }
+        let failure = unknown || !unread.is_empty();
         if failure {
             flags |= FAILED;
         }
@@ -962,7 +964,10 @@ impl Book {
             after = child;
         }
         self.folders[id as usize].first = after;
-        for (_, child) in existing {
+        for (name, child) in existing {
+            if unknown || unread.contains(&name) {
+                continue;
+            }
             self.drop_subtree(child);
         }
         let folder = &mut self.folders[id as usize];
@@ -970,6 +975,9 @@ impl Book {
         folder.entries = entries;
         folder.flags = (folder.flags & !(FAILED | SESSION | SYNTHETIC | MANIFEST | UNSEEN_DIRS)) | flags;
         self.dirty = true;
+        if failure {
+            self.fail(id, depth);
+        }
         Fresh::Listed
     }
 
