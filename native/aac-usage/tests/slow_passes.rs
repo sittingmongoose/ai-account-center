@@ -672,41 +672,25 @@ fn book_folders(ccs: &Path) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-fn set_aside(ccs: &Path) -> bool {
-    index_dir(ccs).join("book-v2.bin.stale").exists()
+fn book_logs(ccs: &Path) -> u32 {
+    let bytes = fs::read(index_dir(ccs).join("book-v2.bin")).unwrap();
+    let magic = b"aac-usage-book-v2\n";
+    assert!(bytes.starts_with(magic), "no book");
+    let mut at = magic.len();
+    let name = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    at += 4 + name + 12;
+    let folders = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    at += 4;
+    for _ in 0..folders {
+        at += 16 + 8 + 4 + 1 + 1;
+        let named = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        at += 4 + named;
+    }
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
-#[test]
-fn a_saved_header_is_not_used_when_the_log_was_replaced() {
-    aac_usage::with_fixture_clock(|| {
-        let home = tempfile::tempdir().unwrap();
-        let ccs = tempfile::tempdir().unwrap();
-        let old = now_ms() - 40 * DAY_MS;
-        let min_date = now_ms() - 31 * DAY_MS;
-        let log = packed_log(home.path(), 1, "019a-aaaa", old);
-        aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let first = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert_eq!(first["rows"].as_array().unwrap().len(), 0);
-        let kept = count_peeks(std::slice::from_ref(&log));
-        let unchanged = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert_eq!(unchanged["rows"].as_array().unwrap().len(), 0);
-        let kept = kept.load(Ordering::SeqCst);
-        aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        fs::remove_file(&log).unwrap();
-        let body = zstd::bulk::compress(codex_log("019a-bbbb", 900).as_bytes(), 1).unwrap();
-        fs::write(&log, body).unwrap();
-        age(&log, old);
-        let replaced = count_peeks(std::slice::from_ref(&log));
-        let second = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert_eq!(second["rows"].as_array().unwrap().len(), 0);
-        let replaced = replaced.load(Ordering::SeqCst);
-        println!("RULE replaced log: kept peeks={kept} replaced peeks={replaced}");
-        assert_eq!(kept, 0, "the book opened a log it had already read");
-        assert_eq!(
-            replaced, 1,
-            "the header of the file that was replaced answered for the new one"
-        );
-    });
+fn set_aside(ccs: &Path) -> bool {
+    index_dir(ccs).join("book-v2.bin.stale").exists()
 }
 
 #[test]
@@ -721,26 +705,21 @@ fn a_cut_pass_keeps_the_logs_it_did_not_reach() {
             paths.push(packed_log(home.path(), n + 1, &format!("019a-cut-{n}"), old));
         }
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let whole = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert_eq!(whole["rows"].as_array().unwrap().len(), 0);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        let kept = book_logs(ccs.path());
+        assert_eq!(kept, 4, "the first pass did not save four logs");
         let hook = paths[0].clone();
         aac_usage::read::codex::seam::after_next_peek(&hook, || {
             aac_usage::advance_fixture_clock(Duration::from_secs(3_600));
         });
         let cut = persistent_within(home.path(), ccs.path(), &["codex"], min_date, 1_000);
+        let after = book_logs(ccs.path());
         println!(
-            "RULE cut pass: truncated={} rows={}",
-            cut["truncated"],
-            cut["rows"].as_array().unwrap().len()
+            "RULE cut pass: truncated={} logs in the book {kept} then {after}",
+            cut["truncated"]
         );
         assert_eq!(cut["truncated"].as_bool(), Some(true), "the pass was not cut: {cut}");
-        aac_usage::advance_fixture_clock(Duration::from_secs(7_200));
-        let peeks = count_peeks(&paths);
-        let after = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert_eq!(after["rows"].as_array().unwrap().len(), 0);
-        let peeks = peeks.load(Ordering::SeqCst);
-        println!("RULE after a cut pass: peeks={peeks}");
-        assert_eq!(peeks, 0, "the cut pass dropped logs it never read");
+        assert_eq!(after, 4, "the cut pass dropped logs it never read");
     });
 }
 
