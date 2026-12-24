@@ -133,7 +133,7 @@ extension AccountQuotaWindow {
     let used = known(self.used), left = known(remaining), limit = known(self.limit)
     let spent = used.flatMap { $0 > 0 ? $0 : nil }
     let percentWords = unlimited == true ? nil : knownUsedPercent.map { "\(TrayFormat.number($0))% used" }
-    let percentBeside = limit.map { $0 > 0 } == true ? nil : percentWords
+    let percentBeside: String? = limit.map { $0 > 0 } == true ? nil : percentWords
     let leftWords = left.map { "\(quantity($0)) left" }
     if let left, let leftWords, kind == "balance" || (used == nil && percentWords == nil) {
       let whole = limit.flatMap { $0 > 0 ? "\(quantity(left)) of \(quantity($0)) left" : nil }
