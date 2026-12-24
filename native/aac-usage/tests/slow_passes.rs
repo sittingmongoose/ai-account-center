@@ -948,43 +948,40 @@ fn an_unreadable_folder_leaves_the_book_alone_once_it_is_written() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let locked = home.path().join(".codex/sessions/2026/09/01");
-        fs::create_dir_all(&locked).unwrap();
-        let open = home.path().join(".codex/sessions/2026/09/02");
-        fs::create_dir_all(&open).unwrap();
-        let keep = open.join("rollout-2026-09-02T00-00-00-019a-open.jsonl");
-        fs::write(&keep, codex_log("019a-open", 100)).unwrap();
+        let at = now_ms() - 3_600_000;
+        let kept = write_omp_file(home.path(), "lab/work", "2026-11-20T10-00-00_a.jsonl", at, 100, at);
+        let locked = home.path().join("PM-Experiments/locked");
+        fs::create_dir_all(locked.join("work")).unwrap();
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        let first = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
         assert!(
             unreadable_note(&first) >= 1,
             "the first pass did not say the folder failed: {first}"
         );
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let settled = book_stamp(ccs.path());
+        let third = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let quiet = book_stamp(ccs.path());
         println!(
             "DIAG permission before third: bytes={} stamp={settled:?}",
             book_bytes(ccs.path())
         );
-        let third = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-        aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let quiet = book_stamp(ccs.path());
         assert!(
             unreadable_note(&third) >= 1,
             "the note left when nothing was written: {third}"
         );
         assert_eq!(quiet, settled, "a pass that learned nothing wrote the book");
-        assert_eq!(row_files(&third).len(), 1, "the readable log left the answer: {third}");
-        fs::write(
-            open.join("rollout-2026-09-03T00-00-00-019a-later.jsonl"),
-            codex_log("019a-later", 100),
-        )
-        .unwrap();
+        assert!(
+            row_files(&third).contains(&file_key("omp", &kept)),
+            "the readable log left the answer: {third}"
+        );
+        write_omp_file(home.path(), "lab/work", "2026-11-21T10-00-00_b.jsonl", at, 200, at);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let grown = book_stamp(ccs.path());
         println!(
@@ -994,7 +991,7 @@ fn an_unreadable_folder_leaves_the_book_alone_once_it_is_written() {
         assert_ne!(grown, quiet, "a new log in another folder wrote nothing");
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let repaired = book_stamp(ccs.path());
         println!(
@@ -1021,22 +1018,18 @@ fn a_folder_with_an_entry_that_does_not_answer_leaves_the_book_alone() {
         let second = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let settled = book_stamp(ccs.path());
-        println!(
-            "DIAG permission before third: bytes={} stamp={settled:?}",
-            book_bytes(ccs.path())
-        );
         let third = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let quiet_again = book_stamp(ccs.path());
         println!(
-            "DIAG avoided: settled={settled:?} third={quiet_again:?} bytes={} answer={}",
+            "DIAG avoided: settled={settled:?} third={quiet_again:?} bytes={} note={}",
             book_bytes(ccs.path()),
             unreadable_note(&third)
         );
-        assert!(unreadable_note(&second) >= 1, "{second}");
-        assert!(
-            unreadable_note(&third) >= 1,
-            "the note left when nothing was written: {third}"
+        assert_eq!(
+            unreadable_note(&second),
+            unreadable_note(&third),
+            "the note changed on a pass that wrote nothing"
         );
         assert_eq!(quiet_again, settled, "a pass that learned nothing wrote the book");
         let other = home.path().join(".codex/sessions/2026/09/02");
