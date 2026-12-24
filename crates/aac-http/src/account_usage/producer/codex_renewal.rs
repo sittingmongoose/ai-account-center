@@ -416,6 +416,160 @@ mod tests {
         assert_ne!(found.login["revision"], before["revision"]);
     }
 
+    #[cfg(target_os = "linux")]
+    const STAND_IN_CODEX: &str = r#"#!/usr/bin/python3
+import base64, json, os, sys
+
+home = os.environ['CODEX_HOME']
+auth = os.path.join(home, 'auth.json')
+with open(auth) as handle:
+    current = json.load(handle)
+claims = base64.urlsafe_b64encode(json.dumps({'exp': 1893456000}).encode()).decode().rstrip('=')
+current['tokens']['access_token'] = 'e30.' + claims + '.c2ln'
+current['last_refresh'] = 'renewed-by-the-stand-in'
+with open(auth, 'w') as handle:
+    json.dump(current, handle)
+for line in sys.stdin:
+    request = json.loads(line)
+    if 'id' not in request:
+        continue
+    token = None if os.environ.get('AAC_FIXTURE_REFUSE') else 'x'
+    answer = {'authMethod': 'chatgpt', 'authToken': token} if request['method'] == 'getAuthStatus' else {}
+    print(json.dumps({'id': request['id'], 'result': answer}), flush=True)
+"#;
+
+    #[cfg(target_os = "linux")]
+    fn agent_binary() -> std::path::PathBuf {
+        if let Some(path) = std::env::var_os("AAC_AGENT_BIN") {
+            return std::path::PathBuf::from(path);
+        }
+        let exe = std::env::current_exe().expect("test binary");
+        exe.parent()
+            .and_then(|deps| deps.parent())
+            .map(|folder| folder.join("aac-agent"))
+            .filter(|path| path.is_file())
+            .expect("the built agent beside the test binary: cargo build -p aac-agent")
+    }
+
+    #[cfg(target_os = "linux")]
+    fn login_at(ends: i64, account: &str, email: &str) -> String {
+        use base64::Engine;
+        let claims = |value: Value| {
+            format!(
+                "e30.{}.c2ln",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string())
+            )
+        };
+        json!({
+            "auth_mode": "chatgpt",
+            "tokens": {
+                "id_token": claims(json!({
+                    "email": email,
+                    "https://api.openai.com/auth": {"chatgpt_account_id": account}
+                })),
+                "access_token": claims(json!({"exp": ends / 1000})),
+                "refresh_token": "SYNTHETIC-NEVER-EXPOSE-REFRESH",
+                "account_id": account,
+            },
+            "last_refresh": "2026-12-01T00:00:00.000Z",
+        })
+        .to_string()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn switch_for(ccs: &std::path::Path, identity: &str, email: &str) {
+        use std::os::unix::fs::PermissionsExt;
+        let file = ccs.join("logins-step3.json");
+        std::fs::write(
+            &file,
+            json!({
+                "version": 1,
+                "since": "2026-11-29T22:41:20Z",
+                "codex": {"work": {"identity": identity, "email": email}},
+                "claudeRenewalHost": "ubuntu",
+            })
+            .to_string(),
+        )
+        .expect("switch");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+            .expect("switch mode");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_round_renews_a_due_login_through_the_collection_and_the_built_agent() {
+        use std::os::unix::fs::PermissionsExt;
+        let email = "fixture@example.test";
+        let account = "acct-fixture";
+        let identity = aac_core::sha256_hex(
+            serde_json::to_vec(&json!(["codex", [account, null, null, null, email]])).unwrap(),
+        );
+        let dir = tempfile::tempdir().expect("root");
+        let package = tempfile::tempdir().expect("package");
+        let root = dir.path().canonicalize().expect("root path");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("mode");
+        let home = root.join("home");
+        let folder = home.join(".codex-t3").join("work");
+        let bin = home.join(".local").join("bin");
+        for path in [&home, &folder, &bin] {
+            std::fs::create_dir_all(path).expect("home");
+        }
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).expect("home mode");
+        aac_test_support::write_executable(bin.join("codex"), STAND_IN_CODEX, 0o755)
+            .expect("stand-in codex");
+        let auth = folder.join("auth.json");
+        std::fs::write(&auth, login_at(NOW + 2 * DAY_MS, account, email)).expect("login");
+        std::fs::set_permissions(&auth, std::fs::Permissions::from_mode(0o600))
+            .expect("login mode");
+        let before = std::fs::read_to_string(&auth).expect("login");
+        switch_for(&root, &identity, email);
+        let computers = json!({"ubuntu":{"label":"Ubuntu","os":"linux"}}).to_string();
+        for (file, text) in [
+            (root.join("computers.json"), computers.clone()),
+            (
+                package.path().join("web-dashboard/public/computers.json"),
+                computers,
+            ),
+        ] {
+            std::fs::create_dir_all(file.parent().expect("folder")).expect("computers folder");
+            std::fs::write(&file, text).expect("computers");
+        }
+        let handshake = aac_agent::handshake();
+        let shim = format!(
+            "#!/bin/sh\nHOME='{}'\nexport HOME\nexec '{}' \"$@\"\n",
+            home.display(),
+            agent_binary().display()
+        );
+        aac_test_support::write_executable(package.path().join("agent-shim"), &shim, 0o755)
+            .expect("shim");
+        std::fs::create_dir_all(package.path().join("config")).expect("config");
+        std::fs::write(
+            package.path().join("config/agent-artifacts.json"),
+            json!({"artifacts":[{
+                "target": handshake.target,
+                "version": handshake.version,
+                "file": "agent-shim",
+                "sha256": aac_core::sha256_hex(shim.as_bytes()),
+            }]})
+            .to_string(),
+        )
+        .expect("catalog");
+        let agents = Arc::new(
+            Agents::with_default(root.clone(), true)
+                .with_fixture_package(package.path().to_path_buf()),
+        );
+        let owners =
+            aac_files::registry::Owners::defaults(aac_files::registry::rows().expect("registry"));
+        let mut producer =
+            Producer::shared(root.clone(), owners, agents, Arc::default(), Arc::default())
+                .with_home(None);
+        producer.dashboard_computer_fixture = Some(Some("ubuntu"));
+        producer.codex_renewal_round(NOW).await;
+        let after = std::fs::read_to_string(&auth).expect("login");
+        assert_ne!(after, before, "the login is what the renewal answers");
+        assert!(after.contains("renewed-by-the-stand-in"), "{after}");
+    }
+
     #[cfg(unix)]
     fn agent_skipping(source: &Arc<Agent>, off: &str) -> AskFixture {
         let inner = fake_agent(source);

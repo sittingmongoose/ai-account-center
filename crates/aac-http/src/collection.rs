@@ -22,13 +22,48 @@ use tokio::{
     time::Instant,
 };
 
-const VERBS: [&str; 5] = [
-    "quota-read",
-    "agy-usage",
-    "signin-expiry",
-    "failover-inventory",
-    "failover-collect",
+struct Verb {
+    name: &'static str,
+    deadline_ms: u64,
+    cap: usize,
+}
+
+const VERBS: [Verb; 6] = [
+    Verb {
+        name: "quota-read",
+        deadline_ms: 15_000,
+        cap: MAX_FRAME_BYTES,
+    },
+    Verb {
+        name: "agy-usage",
+        deadline_ms: 45_000,
+        cap: MAX_FRAME_BYTES,
+    },
+    Verb {
+        name: "signin-expiry",
+        deadline_ms: 15_000,
+        cap: MAX_FRAME_BYTES,
+    },
+    Verb {
+        name: "failover-inventory",
+        deadline_ms: 15_000,
+        cap: MAX_FRAME_BYTES,
+    },
+    Verb {
+        name: "failover-collect",
+        deadline_ms: 35_000,
+        cap: MAX_FRAME_BYTES * 2,
+    },
+    Verb {
+        name: "codex-renew",
+        deadline_ms: 75_000,
+        cap: MAX_FRAME_BYTES,
+    },
 ];
+
+fn spec(name: &str) -> Option<&'static Verb> {
+    VERBS.iter().find(|verb| verb.name == name)
+}
 const MAX_PENDING: usize = 16;
 type Key = [u8; 32];
 enum Collected {
@@ -67,17 +102,28 @@ impl Default for Collection {
     }
 }
 
-fn agent_verb(verb: &str) -> Option<&'static str> {
-    VERBS
-        .into_iter()
-        .find(|candidate| *candidate == verb)
-        .map(|verb| {
-            if verb.starts_with("failover-") {
-                "failover-inventory"
-            } else {
-                verb
-            }
-        })
+fn agent_verb(name: &str) -> Option<&'static str> {
+    let verb = spec(name)?;
+    Some(if verb.name.starts_with("failover-") {
+        "failover-inventory"
+    } else {
+        verb.name
+    })
+}
+
+fn call_bytes(
+    platform: &str,
+    ssh_host: Option<&str>,
+    args: &Value,
+    deadline_ms: u64,
+    max_bytes: usize,
+) -> Result<Vec<u8>, &'static str> {
+    serde_json::to_vec(&json!({
+        "computer":{"platform":platform,"sshHost":ssh_host},
+        "args":args,"deadlineMs":deadline_ms,"timeoutMs":deadline_ms+1000,
+        "maxBytes":max_bytes,"callId":"native-account-usage",
+    }))
+    .map_err(|_| "shape")
 }
 
 #[derive(Deserialize)]
@@ -130,18 +176,10 @@ impl Collection {
                 verb: verb.to_owned(),
                 args: args.clone(),
             });
-        let deadline = match verb {
-            "failover-collect" => 35_000,
-            "agy-usage" => 45_000,
-            "codex-renew" => 75_000,
-            _ => 15_000,
+        let Some(spec) = spec(verb) else {
+            return Err("shape");
         };
-        let bytes = serde_json::to_vec(&json!({
-            "computer":{"platform":platform,"sshHost":ssh_host},
-            "args":args,"deadlineMs":deadline,"timeoutMs":deadline+1000,
-            "maxBytes":MAX_FRAME_BYTES,"callId":"native-account-usage",
-        }))
-        .map_err(|_| "shape")?;
+        let bytes = call_bytes(platform, ssh_host, args, spec.deadline_ms, spec.cap)?;
         let call = Call::parse(&bytes).ok_or("shape")?;
         let request = call.collection_request(verb).ok_or("shape")?;
         let result = self.collect(agents, &call, request, Instant::now()).await?;
@@ -296,17 +334,12 @@ fn stamp() -> i64 {
 
 impl Call {
     fn collection_request(&self, verb: &str) -> Option<Request> {
-        let (deadline, cap) = match verb {
-            "failover-collect" => (35_000, MAX_FRAME_BYTES * 2),
-            "agy-usage" => (45_000, MAX_FRAME_BYTES),
-            _ => (15_000, MAX_FRAME_BYTES),
-        };
-        if !VERBS.contains(&verb)
-            || !self.bounded(verb)
-            || self.deadline_ms > deadline
+        let spec = spec(verb)?;
+        if !self.bounded(verb)
+            || self.deadline_ms > spec.deadline_ms
             || self.timeout_ms <= FRONT_DOOR_MARGIN_MS
             || self.max_bytes < 256
-            || self.max_bytes > cap
+            || self.max_bytes > spec.cap
         {
             return None;
         }
@@ -372,6 +405,38 @@ mod tests {
         assert_eq!(agent_verb("quota-read"), Some("quota-read"));
         assert_eq!(agent_verb("signin-expiry"), Some("signin-expiry"));
         assert_eq!(agent_verb("unknown"), None);
+    }
+
+    #[test]
+    fn the_renewal_is_allowed_with_its_own_limit_and_every_asked_verb_makes_a_request() {
+        let spec = spec("codex-renew").expect("the renewal is a collection verb");
+        assert_eq!(spec.deadline_ms, 75_000);
+        assert_eq!(agent_verb("codex-renew"), Some("codex-renew"));
+        for (verb, args) in [
+            (
+                "failover-inventory",
+                json!({"version":1,"action":"inventory","provider":"codex"}),
+            ),
+            (
+                "failover-collect",
+                json!({"version":1,"action":"collect","provider":"codex",
+                      "candidate":{"locator":"1".repeat(64)}}),
+            ),
+            (
+                "codex-renew",
+                json!({"pinIdentity":"a".repeat(64),"pinEmail":"fixture@example.test"}),
+            ),
+        ] {
+            let spec = spec(verb).expect(verb);
+            let bytes = call_bytes("ubuntu", None, &args, spec.deadline_ms, spec.cap)
+                .expect("the call the producer sends");
+            let call = Call::parse(&bytes).expect(verb);
+            let request = call
+                .collection_request(verb)
+                .unwrap_or_else(|| panic!("{verb} is refused by the collection gate"));
+            assert_eq!(request.verb, verb);
+        }
+        assert!(spec("codex-renew-but-not-yet").is_none());
     }
 
     #[tokio::test(start_paused = true)]
