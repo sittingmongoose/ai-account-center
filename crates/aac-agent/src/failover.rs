@@ -602,7 +602,7 @@ fn core_candidates_captured(provider: &str, home: &Path, ccs: &Path) -> Vec<Capt
         if !seen.insert(std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone())) {
             continue;
         }
-        let (storage, binding, revision, address, plan, facts, private, captured) = if provider
+        let (storage, binding, revision, address, plan, private, facts, captured) = if provider
             == "codex"
         {
             let storage = root.join("auth.json");
@@ -695,6 +695,7 @@ fn core_candidates_captured(provider: &str, home: &Path, ccs: &Path) -> Vec<Capt
                 json!([tokens, binding]),
                 address,
                 plan,
+                json!({"_token":access_token,"_account":account,"_loginChangedAt":snapshot.last_refresh}),
                 (
                     access
                         .get("exp")
@@ -704,7 +705,6 @@ fn core_candidates_captured(provider: &str, home: &Path, ccs: &Path) -> Vec<Capt
                         .as_str()
                         .is_some_and(|token| !token.is_empty()),
                 ),
-                json!({"_token":access_token,"_account":account,"_loginChangedAt":snapshot.last_refresh}),
                 Some(snapshot),
             )
         } else {
