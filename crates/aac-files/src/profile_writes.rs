@@ -1076,6 +1076,14 @@ impl Drop for AntigravityMaintenanceLease {
     }
 }
 
+/// What [`LegacyLease::codex_fill`] moved out of a sign-in folder, and so what
+/// [`LegacyLease::codex_unfill`] may take back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filled {
+    /// Whether the product's `config.toml` link moved along with the login.
+    pub config: bool,
+}
+
 impl LegacyLease {
     /// Verify a marker name still identifies the caller's open directory.
     pub fn verify(marker: &Path, descriptor: File) -> io::Result<Self> {
@@ -1124,7 +1132,8 @@ impl LegacyLease {
 
     /// Put a signed-in login into the folder its name already owns, keeping everything that is
     /// there. The folder must hold no saved login yet; a link or a file in its place is refused.
-    pub fn codex_fill(&self, root: &Path, home: &Path, old: &str, new: &str) -> io::Result<()> {
+    /// A rename that fails after the login is in place puts the login back where it came from.
+    pub fn codex_fill(&self, root: &Path, home: &Path, old: &str, new: &str) -> io::Result<Filled> {
         self.check(&home.join(".ccs-activation.lock"))?;
         if !codex_location(old) || !codex_location(new) {
             return Err(refused());
@@ -1142,22 +1151,26 @@ impl LegacyLease {
         empty(&next.join("auth.json"))?;
         fs::rename(previous.join("auth.json"), next.join("auth.json"))?;
         let signed_in = previous.join("config.toml");
-        if fs::symlink_metadata(&signed_in).is_ok()
-            && fs::symlink_metadata(next.join("config.toml")).is_err()
-        {
-            fs::rename(&signed_in, next.join("config.toml"))?;
+        let carried = fs::symlink_metadata(&signed_in).is_ok()
+            && fs::symlink_metadata(next.join("config.toml")).is_err();
+        if carried && let Err(error) = fs::rename(&signed_in, next.join("config.toml")) {
+            let _ = fs::rename(next.join("auth.json"), previous.join("auth.json"));
+            let _ = sync_directory(&parent);
+            return Err(error);
         }
         let _ = sync_directory(&parent);
-        Ok(())
+        Ok(Filled { config: carried })
     }
 
-    /// Take a login back out of the folder a failed Add filled, so the folder is as it was.
+    /// Take back out of the folder a failed Add filled only what [`Self::codex_fill`] put there, so
+    /// the folder is as it was, including a `config.toml` of its own that the fill never moved.
     pub fn codex_unfill(
         &self,
         root: &Path,
         home: &Path,
         filled: &str,
         back: &str,
+        moved: Filled,
     ) -> io::Result<()> {
         self.check(&home.join(".ccs-activation.lock"))?;
         if !codex_location(filled) || !codex_location(back) {
@@ -1172,10 +1185,11 @@ impl LegacyLease {
             _ => Err(refused()),
         };
         vacate(&to.join("auth.json"))?;
+        if moved.config {
+            vacate(&to.join("config.toml"))?;
+        }
         fs::rename(from.join("auth.json"), to.join("auth.json"))?;
-        if fs::symlink_metadata(from.join("config.toml")).is_ok()
-            && fs::symlink_metadata(to.join("config.toml")).is_err()
-        {
+        if moved.config {
             fs::rename(from.join("config.toml"), to.join("config.toml"))?;
         }
         let _ = sync_directory(&parent);
@@ -1782,6 +1796,123 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let root = dir.path().canonicalize()?;
         Ok((dir, root))
+    }
+
+    fn tree(dir: &Path) -> std::io::Result<std::collections::BTreeMap<String, Vec<u8>>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut queue = vec![dir.to_path_buf()];
+        while let Some(folder) = queue.pop() {
+            for entry in fs::read_dir(&folder)? {
+                let entry = entry?;
+                let path = entry.path();
+                if entry.file_type()?.is_dir() {
+                    queue.push(path);
+                    continue;
+                }
+                let name = path
+                    .strip_prefix(dir)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                out.insert(name, fs::read(&path)?);
+            }
+        }
+        Ok(out)
+    }
+
+    fn fill_fixture(root: &Path) -> std::io::Result<(PathBuf, PathBuf, PathBuf)> {
+        let home = root.join("home");
+        let ccs = root.join("ccs");
+        let instances = ccs.join("codex-instances");
+        for dir in [&home, &ccs, &instances] {
+            fs::create_dir_all(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        let named = instances.join("held");
+        let staging = instances.join(".staging-job");
+        for dir in [&named, &staging] {
+            fs::create_dir_all(dir)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+            }
+        }
+        Ok((home, ccs, ccs.join("codex-instances")))
+    }
+
+    #[test]
+    fn a_folder_with_its_own_config_keeps_it_when_the_fill_is_undone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, root) = temp_root()?;
+        let (home, ccs, instances) = fill_fixture(&root)?;
+        let named = instances.join("held");
+        let staging = instances.join(".staging-job");
+        fs::write(named.join("config.toml"), b"[own]\n")?;
+        fs::create_dir_all(named.join("log"))?;
+        fs::write(named.join("log/codex-login.log"), b"login log\n")?;
+        fs::write(staging.join("auth.json"), b"{\"tokens\":\"TESTONLY-new\"}")?;
+        let before = tree(&named)?;
+
+        let lease = CodexLease::activation(&home)?;
+        let filled = lease
+            .writer()
+            .codex_fill(&ccs, &home, ".staging-job", "held")?;
+        assert_eq!(
+            filled,
+            Filled { config: false },
+            "the folder's own config.toml is not the product's link, so it stays"
+        );
+        assert_eq!(fs::read(named.join("config.toml"))?, b"[own]\n".to_vec());
+        assert!(named.join("auth.json").exists());
+
+        lease
+            .writer()
+            .codex_unfill(&ccs, &home, "held", ".staging-job", filled)?;
+        assert_eq!(
+            tree(&named)?,
+            before,
+            "the folder is byte for byte what it was, own config.toml included"
+        );
+        assert!(staging.join("auth.json").exists());
+        assert!(
+            !staging.join("config.toml").exists(),
+            "nothing of the folder's own went into the staging folder"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_product_link_travels_with_the_login_and_only_it_comes_back()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_dir, root) = temp_root()?;
+        let (home, ccs, instances) = fill_fixture(&root)?;
+        let named = instances.join("held");
+        let staging = instances.join(".staging-job");
+        fs::create_dir_all(named.join("log"))?;
+        fs::write(named.join("log/codex-login.log"), b"login log\n")?;
+        fs::write(staging.join("auth.json"), b"{\"tokens\":\"TESTONLY-new\"}")?;
+        fs::write(staging.join("config.toml"), b"[link]\n")?;
+        let before = tree(&named)?;
+        let staged = tree(&staging)?;
+
+        let lease = CodexLease::activation(&home)?;
+        let filled = lease
+            .writer()
+            .codex_fill(&ccs, &home, ".staging-job", "held")?;
+        assert_eq!(filled, Filled { config: true });
+        assert_eq!(fs::read(named.join("config.toml"))?, b"[link]\n".to_vec());
+
+        lease
+            .writer()
+            .codex_unfill(&ccs, &home, "held", ".staging-job", filled)?;
+        assert_eq!(tree(&named)?, before);
+        assert_eq!(tree(&staging)?, staged);
+        Ok(())
     }
 
     #[test]

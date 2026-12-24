@@ -147,28 +147,30 @@ pub(super) fn install(
                 true
             }
         };
-        if signed_in {
-            activation
-                .writer()
-                .codex_fill(root, &home, &staging, name)
-                .map_err(|_| ErrorCode::WriteFailed)?;
+        let filled = if signed_in {
+            Some(
+                activation
+                    .writer()
+                    .codex_fill(root, &home, &staging, name)
+                    .map_err(|_| ErrorCode::WriteFailed)?,
+            )
         } else {
             activation
                 .writer()
                 .codex_move(root, &home, &staging, name)
                 .map_err(|_| ErrorCode::WriteFailed)?;
-        }
+            None
+        };
         if metadata
             .writer()
             .codex_metadata(root, next.as_bytes())
             .is_err()
         {
-            let undo = if signed_in {
-                activation
+            let undo = match filled {
+                Some(moved) => activation
                     .writer()
-                    .codex_unfill(root, &home, name, &staging)
-            } else {
-                activation.writer().codex_move(root, &home, name, &staging)
+                    .codex_unfill(root, &home, name, &staging, moved),
+                None => activation.writer().codex_move(root, &home, name, &staging),
             };
             let _ = undo;
             return Err(ErrorCode::WriteFailed);
@@ -1940,7 +1942,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read(folder.join("0001.moved")).unwrap(),
-            old,
+            old.to_vec(),
             "the old login stays in the quarantine folder"
         );
         assert_eq!(
