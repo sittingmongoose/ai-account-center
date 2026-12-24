@@ -792,8 +792,11 @@ pub fn collect(
         &dirs,
         &|name: &str| name.ends_with(".jsonl"),
         parse_line,
-        Some(flush),
         &others,
+        super::KindScan {
+            flush: Some(flush),
+            codex_cache: None,
+        },
     );
     "ok"
 }

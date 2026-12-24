@@ -1920,15 +1920,21 @@ pub fn record_keys(
     collector.capture.take()
 }
 
-pub fn scan_kind_files(
+struct KindScan<'a> {
+    flush: Option<Flush>,
+    codex_cache: Option<&'a mut crate::scan_index::CodexLogs>,
+}
+
+fn scan_kind_files(
     collector: &mut Collector,
     kind: &str,
     dirs: &[PathBuf],
     accept: &dyn Fn(&str) -> bool,
     parse: Parse,
-    flush: Option<Flush>,
     other_dirs: &[PathBuf],
+    scan: KindScan<'_>,
 ) -> bool {
+    let KindScan { flush, codex_cache } = scan;
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut cap = collector::FileCap::default();
     for directory in dirs {
@@ -1965,7 +1971,7 @@ pub fn scan_kind_files(
         return claude::scan_groups(collector, paths, parse, flush);
     }
     if kind == "codex" {
-        return scan_codex_groups(collector, &paths, parse, flush);
+        return scan_codex_groups_cached(collector, &paths, parse, flush, codex_cache);
     }
     let mut seen: HashSet<Option<(u64, String, String)>> = HashSet::new();
     let mut distinct = Vec::new();
@@ -2377,9 +2383,41 @@ fn rank_codex_groups(
     (work, step)
 }
 
-fn scan_codex_groups(collector: &mut Collector, paths: &[PathBuf], parse: Parse, flush: Option<Flush>) -> bool {
+fn scan_codex_groups_cached(
+    collector: &mut Collector,
+    paths: &[PathBuf],
+    parse: Parse,
+    flush: Option<Flush>,
+    cache: Option<&mut crate::scan_index::CodexLogs>,
+) -> bool {
     let deadline = collector.deadline();
-    let peek = |path: &Path| codex::grouping_header(path, Some(deadline));
+    let cache = std::cell::RefCell::new(cache);
+    let peek = |path: &Path| -> codex::GroupingPeek {
+        let hit = {
+            let guard = cache.borrow();
+            guard.as_deref().and_then(|logs| logs.lookup(path))
+        };
+        if let Some(hit) = hit {
+            return (
+                codex::SessionPeek::Found(hit.session),
+                Some(codex::HeaderBinding {
+                    identity: hit.identity,
+                    size: hit.size,
+                    change_stamp: Some(hit.changed),
+                    settled_change_stamp: codex::settled_change(hit.changed),
+                }),
+            );
+        }
+        let result = codex::grouping_header(path, Some(deadline));
+        if let (codex::SessionPeek::Found(session), Some(binding)) = &result
+            && let Some(changed) = binding.change_stamp
+            && let Ok(mut guard) = cache.try_borrow_mut()
+            && let Some(logs) = guard.as_deref_mut()
+        {
+            logs.record(path, binding.identity, binding.size, changed, session);
+        }
+        result
+    };
     scan_codex_groups_with(collector, paths, parse, flush, &peek, &content_length)
 }
 
@@ -2670,7 +2708,7 @@ mod tests {
         let mut prior = json!({"_store": {"settledBefore": {"codex": 0}, "settledSlot": 1}});
         let mut collector = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
         let paths = [path];
-        let partial = scan_codex_groups(&mut collector, &paths, change_during_parse, None);
+        let partial = scan_codex_groups_cached(&mut collector, &paths, change_during_parse, None, None);
         assert!(
             codex::BEFORE_GROWTH_STAMP.take().is_none(),
             "the second append must run"
@@ -2682,7 +2720,13 @@ mod tests {
             assert_eq!(print.size, bytes.len() as u64, "save the original snapshot size");
             prior["codex"] = json!({key.clone(): print.to_json()});
             let mut next = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
-            assert!(!scan_codex_groups(&mut next, &paths, change_during_parse, None));
+            assert!(!scan_codex_groups_cached(
+                &mut next,
+                &paths,
+                change_during_parse,
+                None,
+                None
+            ));
             assert!(!next.truncated);
             assert_eq!(next.row_list.len(), 1);
             assert_eq!(
@@ -2744,10 +2788,11 @@ mod tests {
         let key = codex::file_key_for("live-session");
         let mut prior = json!({"_store":{}});
         let mut first = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
-        assert!(!scan_codex_groups(
+        assert!(!scan_codex_groups_cached(
             &mut first,
             std::slice::from_ref(&path),
             read_and_rewrite,
+            None,
             None
         ));
         let saved = first.fresh["codex"][&key].to_json();
@@ -2762,7 +2807,13 @@ mod tests {
         let _guard = ClearRewrite;
         REWRITE.set(Some(path.clone()));
         let mut next = Collector::with_prior(0, 20.0, PriorState::from_map(prior.as_object().unwrap()));
-        assert!(scan_codex_groups(&mut next, &[path], read_and_rewrite, None));
+        assert!(scan_codex_groups_cached(
+            &mut next,
+            &[path],
+            read_and_rewrite,
+            None,
+            None
+        ));
         assert!(
             REWRITE.take().is_none(),
             "the append parser performed the header rewrite"
@@ -2941,7 +2992,7 @@ mod tests {
             std::fs::write(&path, bytes).unwrap();
             REWRITE.with(|rewrite| *rewrite.borrow_mut() = Some(path.clone()));
             let mut collector = Collector::with_prior(0, 20.0, PriorState::default());
-            let partial = scan_codex_groups(&mut collector, &[path], rewrite_once, None);
+            let partial = scan_codex_groups_cached(&mut collector, &[path], rewrite_once, None, None);
             assert!(
                 partial && collector.truncated,
                 "{name}: an in-place rewrite must leave the scan partial"

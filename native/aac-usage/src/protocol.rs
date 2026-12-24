@@ -3793,6 +3793,7 @@ fn scan_with_evidence(
                 &extras(&request, "codex"),
                 &experiment_list,
                 &instances,
+                index,
             ),
             "omp" => read::omp::collect(
                 &mut collector,
@@ -3801,6 +3802,7 @@ fn scan_with_evidence(
                 &extras(&request, "omp"),
                 &experiment_list,
                 &instances,
+                index,
             ),
             "muse" => read::muse::collect(&mut collector, home, env, &extras(&request, "muse"), &experiment_list),
             "zcode" => read::zcode::collect(&mut collector, home, env, request.immutable, &extras(&request, "zcode")),
@@ -7438,7 +7440,7 @@ mod g2_invariant_and_picker_tests {
             collector.evidence = ev;
             collector.lines_left = Some(3);
             if first_kind == "omp" {
-                read::omp::collect(&mut collector, home.path(), &env, &[], &[], &[]);
+                read::omp::collect(&mut collector, home.path(), &env, &[], &[], &[], None);
             } else {
                 read::claude::collect(&mut collector, home.path(), &env, &[], &[], &[]);
             }
