@@ -60,6 +60,7 @@ tray_mac() {
   signed=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)
   version_lands=1
   [ "$signed" = "$version" ] && version_lands=0
+  ( cd "$bare" && swift build ) > "$work/swift-build.log" 2>&1 || { echo "release-trays: swift build fails"; tail -20 "$work/swift-build.log"; return 1; }
   ( cd "$bare" && swift run ccs-bar-check ) > "$keep/macos-bar/ccs-bar-check.log" 2>&1
   checked=$?
 
