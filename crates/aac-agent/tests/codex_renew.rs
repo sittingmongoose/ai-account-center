@@ -1,4 +1,5 @@
 //! The `codex-renew` verb against invented logins and a stand-in `codex` program.
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used)]
 use aac_core::sha256_hex;
 use serde_json::{Value, json};
