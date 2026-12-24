@@ -63,6 +63,7 @@ impl Producer {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::RENEW_VERB;
     use crate::account_usage::producer::{AskFixture, Producer};
