@@ -170,7 +170,7 @@ fn zai_pack_like(desc: &str) -> bool {
 
 /// `/^reset-packs-(?:5h|weekly)$/`.
 pub fn reset_pack_summary(key: &str) -> bool {
-    key == "reset-packs-5h" || key == "reset-packs-weekly"
+    aac_num::zai_windows::is_reset_pack(key)
 }
 
 /// visible-usage.mjs `visibleUsageWindows`.
@@ -360,12 +360,27 @@ pub(crate) fn clears_text(w: &Win) -> R<String> {
     })
 }
 
-/// view-model.mjs `isMeterWindow`.
-pub fn is_meter(w: &Win) -> bool {
-    !["balance", "extra_usage", "spend"]
+fn is_money(w: &Win) -> bool {
+    ["balance", "extra_usage", "spend"]
         .iter()
         .any(|k| is_str(w.get("kind"), k))
-        && !is_true(w.get("unlimited"))
+}
+
+fn is_off(w: &Win) -> bool {
+    is_false(w.get("enabled"))
+}
+
+fn is_unlimited(w: &Win) -> bool {
+    is_true(w.get("unlimited")) && !is_off(w)
+}
+
+/// view-model.mjs `isMeterWindow`.
+pub fn is_meter(w: &Win) -> bool {
+    !is_money(w) && !is_true(w.get("unlimited"))
+}
+
+pub(super) fn tells_usage(w: &Win) -> bool {
+    !is_money(w) || is_unlimited(w)
 }
 
 /// view-model.mjs `usedPercent` over a bare window-shaped object (an analytics history point is read by the
@@ -377,6 +392,26 @@ pub fn used_percent_map(m: &Map<String, Value>) -> Option<f64> {
         (_, Some(r)) if (0.0..=100.0).contains(&r) => Some(100.0 - r),
         _ => None,
     }
+}
+
+/// Whether the window's own read failed: its number describes nothing and is not shown.
+pub fn read_failed(w: &Win) -> bool {
+    w.get("status")
+        .and_then(Value::as_str)
+        .is_some_and(|status| !matches!(status, "ok" | "cached"))
+}
+
+/// Whether the window's number is the last one kept from an earlier read, not one the account just answered with.
+pub fn kept_reading(account: Acc, w: &Win) -> bool {
+    is_str(w.get("status"), "cached") || !is_str(account.get("status"), "ok")
+}
+
+/// When the window was read: its own instant, else its account's.
+pub fn sampled_at(account: Acc, w: Option<&Win>) -> R<Option<i64>> {
+    Ok(match valid_date(w.and_then(|w| w.get("sampledAt")))? {
+        Some(at) => Some(at),
+        None => valid_date(account.get("sampledAt"))?,
+    })
 }
 
 fn reports_used_percent(w: &Win) -> bool {
@@ -591,11 +626,7 @@ pub fn pending_reset_at(account: Acc, w: &Win, now: i64) -> R<bool> {
     if reset > now {
         return Ok(false);
     }
-    let at = match valid_date(w.get("sampledAt"))? {
-        Some(t) => Some(t),
-        None => valid_date(account.get("sampledAt"))?,
-    };
-    Ok(at.is_none_or(|t| t < reset))
+    Ok(sampled_at(account, Some(w))?.is_none_or(|t| t < reset))
 }
 
 /// view-model.mjs `pendingReset`.
@@ -666,11 +697,7 @@ fn compact_amount(x: f64) -> R<String> {
 }
 
 fn sampled_text(cx: &Ctx, account: Acc, w: Option<&Win>) -> R<String> {
-    let at = match valid_date(w.and_then(|w| w.get("sampledAt")))? {
-        Some(t) => Some(t),
-        None => valid_date(account.get("sampledAt"))?,
-    };
-    Ok(match at {
+    Ok(match sampled_at(account, w)? {
         Some(t) => format!("{} · {}", cx.date_time(t)?, cx.relative_ms(t)),
         None => String::new(),
     })
@@ -714,10 +741,11 @@ impl Default for MeterOpts<'_> {
 pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R<MeterView> {
     let provider = str_field(account.get("provider"))?;
     let window_status = w.and_then(|w| w.get("status")).and_then(Value::as_str);
-    let failed = window_status.is_some_and(|status| !matches!(status, "ok" | "cached"));
+    let failed = w.is_some_and(read_failed);
+    let off = w.is_some_and(is_off);
     let pending = !failed && pending_reset(cx, account, w)?;
     let reported = w.and_then(used_percent);
-    let value = if failed || pending {
+    let value = if failed || pending || off {
         None
     } else {
         w.and_then(|w| display_percent(cx, w))
@@ -822,6 +850,7 @@ pub fn meter_view(cx: &Ctx, account: Acc, w: Option<&Win>, opts: MeterOpts) -> R
         } else {
             match &pending_clock {
                 Some(clock) => format!("Reset at {clock}"),
+                None if off => "Disabled".into(),
                 None => opts.na_text.into(),
             }
         },
@@ -926,11 +955,7 @@ pub fn cache_provenance(cx: &Ctx, account: Acc, w: &Win) -> R<String> {
     if !is_str(w.get("status"), "cached") {
         return Ok(String::new());
     }
-    let at = match valid_date(w.get("sampledAt"))? {
-        Some(t) => Some(t),
-        None => valid_date(account.get("sampledAt"))?,
-    };
-    Ok(match at {
+    Ok(match sampled_at(account, Some(w))? {
         Some(t) => format!("cached, sampled {}", cx.relative_ms(t)),
         None => "cached".into(),
     })
@@ -996,7 +1021,11 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             s
         }
     };
-    if rolled_up_packs(account, w) && w.num("limit").is_some() {
+    let reset = || exact(cx, w.get("resetAt"), "Resets ");
+    if !is_money(w) && is_true(w.get("unlimited")) {
+        value = if is_off(w) { "Disabled" } else { "Unlimited" }.into();
+        sub = joined(&[reset()?, expires]);
+    } else if rolled_up_packs(account, w) && w.num("limit").is_some() {
         icon = "pack";
         value = or_unavailable(unit_amount(num("remaining"), None)?);
         if let Some(limit) = num("limit") {
@@ -1035,12 +1064,19 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             expires,
         ]);
     } else if is_str(w.get("kind"), "spend") {
-        value = or_unavailable(unit_amount(num("used"), unit_opt)?);
-        suffix = match num("limit") {
+        let spent_so_far = or_unavailable(unit_amount(num("used"), unit_opt)?);
+        let beside = match num("limit") {
             Some(l) => format!("of {} spent", unit_amount(Some(l), unit_opt)?),
             None => "spent".into(),
         };
-        sub = exact(cx, w.get("resetAt"), "Resets ")?;
+        if is_off(w) {
+            value = "Off".into();
+            sub = joined(&[format!("{spent_so_far} {beside}"), reset()?]);
+        } else {
+            value = spent_so_far;
+            suffix = beside;
+            sub = reset()?;
+        }
     } else if is_str(w.get("kind"), "extra_usage") {
         icon = "zap";
         if is_false(w.get("enabled")) {
@@ -1102,8 +1138,13 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
         value = or_unavailable(unit_amount(num("remaining"), Some("packs"))?);
     } else if w.key() == Some(super::API_CREDITS_KEY) {
         icon = "wallet";
+        let estimated = is_true(w.get("estimated"));
         let show_used_in_sub: bool;
-        if is_false(w.get("enabled")) {
+        if is_true(w.get("exhausted")) {
+            value = "Exhausted".into();
+            spent = true;
+            show_used_in_sub = false;
+        } else if is_false(w.get("enabled")) {
             value = "Disabled".into();
             show_used_in_sub = false;
         } else if is_true(w.get("unlimited")) {
@@ -1135,10 +1176,14 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             value = "Unavailable".into();
             show_used_in_sub = false;
         }
-        let reset = exact(cx, w.get("resetAt"), "Resets ")?;
         let same_exp = valid_date(w.get("expiresAt"))?.is_some()
             && valid_date(w.get("expiresAt"))? == valid_date(w.get("resetAt"))?;
         sub = joined(&[
+            if estimated {
+                "Estimate".into()
+            } else {
+                String::new()
+            },
             if show_used_in_sub {
                 match num("used") {
                     Some(u) if u > 0.0 => format!("{} used", unit_amount(Some(u), unit_opt)?),
@@ -1147,7 +1192,7 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             } else {
                 String::new()
             },
-            reset,
+            reset()?,
             if same_exp { String::new() } else { expires },
         ]);
     } else {
@@ -1156,14 +1201,15 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             (None, Some(u)) => format!("{} used", unit_amount(Some(u), unit_opt)?),
             _ => "Unavailable".into(),
         };
-        sub = joined(&[
-            if is_false(w.get("enabled")) {
-                "Off".into()
-            } else {
-                String::new()
-            },
-            expires,
-        ]);
+        sub = joined(&[if is_off(w) { "Off" } else { "" }.into(), expires]);
+    }
+    if is_money(w) && is_unlimited(w) && w.key() != Some(super::API_CREDITS_KEY) {
+        let own_reset = if is_str(w.get("kind"), "spend") {
+            String::new()
+        } else {
+            reset()?
+        };
+        sub = joined(&["Unlimited".into(), sub, own_reset]);
     }
     Ok(AmountView {
         key: format!("{}|{}", text(account.get("id")), w.text("key")),
@@ -1445,23 +1491,53 @@ mod tests {
                 {
                     "key": "api_credits",
                     "label": "API credits",
-                    "kind": "balance",
-                    "unit": "USD",
+                    "usedPercent": null,
+                    "remainingPercent": null,
+                    "resetAt": "2027-01-01T00:00:00Z",
+                    "windowMinutes": null,
                     "used": 12.5,
                     "limit": 200.0,
+                    "unit": "USD",
+                    "kind": "balance",
                     "remaining": 187.5,
+                    "estimated": true,
+                    "expiresAt": "2027-01-01T00:00:00Z"
+                },
+                {
+                    "key": "api_credits",
+                    "label": "API credits",
+                    "usedPercent": null,
+                    "remainingPercent": null,
                     "resetAt": "2027-01-01T00:00:00Z",
+                    "windowMinutes": null,
+                    "used": 0.0,
+                    "limit": 100.0,
+                    "unit": "USD",
+                    "kind": "balance",
+                    "remaining": 100.0,
+                    "estimated": true
+                },
+                {
+                    "key": "api_credits",
+                    "label": "API credits",
+                    "usedPercent": null,
+                    "remainingPercent": null,
+                    "resetAt": "2027-01-01T00:00:00Z",
+                    "windowMinutes": null,
+                    "used": null,
+                    "limit": 200.0,
+                    "unit": "USD",
+                    "kind": "balance",
+                    "remaining": 0.0,
+                    "estimated": false,
+                    "exhausted": true,
                     "expiresAt": "2027-01-01T00:00:00Z"
                 },
                 {
                     "key": "api_credits",
                     "label": "API credits",
                     "kind": "balance",
-                    "unit": "USD",
-                    "used": 0.0,
-                    "limit": 100.0,
-                    "remaining": 100.0,
-                    "resetAt": "2027-01-01T00:00:00Z"
+                    "unit": "USD"
                 }
             ]
         });
@@ -1471,7 +1547,7 @@ mod tests {
         let Ok(vis) = visible(Some("claude"), acc) else {
             panic!("visible");
         };
-        assert_eq!(vis.len(), 2);
+        assert_eq!(vis.len(), 4);
 
         let Ok(expiring) = amount_view(&cx, acc, &vis[0], false) else {
             panic!("amount_view expiring");
@@ -1480,6 +1556,7 @@ mod tests {
         assert_eq!(expiring.value, "$187.50");
         assert_eq!(expiring.unit, "of $200.00 left");
         assert!(expiring.sub.contains("$12.50 used"), "{}", expiring.sub);
+        assert!(expiring.sub.contains("Estimate"), "{}", expiring.sub);
         assert!(expiring.sub.contains("Resets "), "{}", expiring.sub);
         assert!(
             !expiring.sub.contains("Expires "),
@@ -1496,5 +1573,22 @@ mod tests {
         assert!(!rolling.sub.contains("used"), "{}", rolling.sub);
         assert!(rolling.sub.contains("Resets "), "{}", rolling.sub);
         assert!(!rolling.sub.contains("Expires "), "{}", rolling.sub);
+
+        let Ok(exhausted) = amount_view(&cx, acc, &vis[2], false) else {
+            panic!("amount_view exhausted");
+        };
+        assert_eq!(exhausted.label, "API credits");
+        assert_eq!(exhausted.value, "Exhausted");
+        assert_eq!(exhausted.unit, "");
+        assert!(exhausted.spent);
+        assert!(!exhausted.sub.contains("$0.00"), "{}", exhausted.sub);
+        assert!(!exhausted.sub.contains("left"), "{}", exhausted.sub);
+        assert!(exhausted.sub.contains("Resets "), "{}", exhausted.sub);
+
+        let Ok(unknown) = amount_view(&cx, acc, &vis[3], false) else {
+            panic!("amount_view unknown");
+        };
+        assert_eq!(unknown.value, "Unavailable");
+        assert!(!unknown.value.contains("$0.00"), "{}", unknown.value);
     }
 }

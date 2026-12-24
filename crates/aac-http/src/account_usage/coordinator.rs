@@ -104,6 +104,12 @@ pub trait FailoverDeps: Send + Sync {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ClaudeDesktop {
+    host: String,
+    profiles: Vec<String>,
+}
+
 #[derive(Clone, Debug)]
 struct SavedReading {
     reading: UsageReading,
@@ -111,6 +117,7 @@ struct SavedReading {
     source_host_key: Option<String>,
     candidate: UsageCandidate,
     fallback: bool,
+    claude_desktop: Option<ClaudeDesktop>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -218,6 +225,57 @@ fn candidate_matches_target(target: &UsageFailoverTarget, candidate: &UsageCandi
 fn windows_claude_source_key(target: &UsageFailoverTarget, host: &UsageHost) -> Option<String> {
     (target.provider == "claude" && host.platform == "windows")
         .then(|| aac_core::sha256_hex(host.key()))
+}
+
+fn claude_desktop_provenance(
+    target: &UsageFailoverTarget,
+    host: &UsageHost,
+    candidate: &UsageCandidate,
+) -> Option<ClaudeDesktop> {
+    if target.provider != "claude" {
+        return None;
+    }
+    let mut profiles: Vec<String> = candidate
+        .selectors
+        .iter()
+        .filter_map(|selector| selector.strip_prefix("claude-desktop-profile:"))
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .map(str::to_owned)
+        .collect();
+    profiles.sort();
+    profiles.dedup();
+    profiles.truncate(64);
+    if profiles.is_empty() {
+        return None;
+    }
+    let host = super::producer::source_host(&host.platform, host.ssh_host.as_deref()).0;
+    Some(ClaudeDesktop { host, profiles })
+}
+
+fn saved_claude_desktop(value: Option<&Value>) -> Option<ClaudeDesktop> {
+    let value = value?.as_object()?;
+    let host = value.get("host")?.as_str()?.trim();
+    if host.is_empty() || host.len() > 64 {
+        return None;
+    }
+    let mut profiles: Vec<String> = value
+        .get("profiles")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|id| !id.is_empty() && id.len() <= 128)
+        .take(64)
+        .map(str::to_owned)
+        .collect();
+    profiles.sort();
+    profiles.dedup();
+    if profiles.is_empty() {
+        return None;
+    }
+    Some(ClaudeDesktop {
+        host: host.to_owned(),
+        profiles,
+    })
 }
 
 fn response_is_rate_limited(response: &Value) -> bool {
@@ -444,6 +502,7 @@ impl FailoverCoordinator {
                                     .filter(|key| hex_digest(key))
                                     .map(str::to_owned),
                                 fallback: saved.get("fallback") == Some(&json!(true)),
+                                claude_desktop: saved_claude_desktop(saved.get("claudeDesktop")),
                             });
                         }
                     }
@@ -488,6 +547,10 @@ impl FailoverCoordinator {
             });
             if let Some(key) = &s.source_host_key {
                 value["sourceHostKey"] = json!(key);
+            }
+            if let Some(claude) = &s.claude_desktop {
+                value["claudeDesktop"] =
+                    json!({"host": claude.host, "profiles": claude.profiles});
             }
             value
         });
@@ -662,6 +725,18 @@ fn selector_unread(selector: &str, gaps: &[String]) -> bool {
         .any(|gap| gap == "*" || gap == selector || family.as_ref() == Some(gap))
 }
 
+fn replaces_saved(
+    target: &UsageFailoverTarget,
+    saved: Option<&SavedReading>,
+    reading: &UsageReading,
+) -> bool {
+    saved.is_none_or(|saved| {
+        (target.provider == "claude" && reading.status == "ok")
+            || parse_opt(reading.sampled_at.as_deref())
+                >= parse_opt(saved.reading.sampled_at.as_deref())
+    })
+}
+
 fn parse_opt(s: Option<&str>) -> f64 {
     s.and_then(contract::parse_ms).unwrap_or(f64::NAN)
 }
@@ -698,7 +773,7 @@ impl FailoverCoordinator {
         state: &mut State,
         host: &UsageHost,
     ) {
-        if target.provider != "claude" || (host.host != "mac" && host.host != "windows") {
+        if target.provider != "claude" || (host.platform != "mac" && host.platform != "windows") {
             return;
         }
         let selectors = self
@@ -712,64 +787,9 @@ impl FailoverCoordinator {
             .primary_sources
             .iter()
             .any(|s| s.host.key() == host.key() && selectors.contains(&s.selector))
-            && !state.primary_sign_in.contains(&host.host)
+            && !state.primary_sign_in.contains(&host.platform)
         {
-            state.primary_sign_in.push(host.host.clone());
-        }
-    }
-
-    fn evict_unread_windows_claude(
-        &self,
-        target: &UsageFailoverTarget,
-        state: &mut State,
-        host: &UsageHost,
-        candidates: Option<&[UsageCandidate]>,
-    ) {
-        let (Some(candidates), Some(saved), Some(host_key)) = (
-            candidates,
-            state.saved.as_ref(),
-            windows_claude_source_key(target, host),
-        ) else {
-            return;
-        };
-        let same_host = match &saved.source_host_key {
-            Some(saved_key) => saved_key == &host_key,
-            None => {
-                !saved.fallback
-                    && saved.host == host.host
-                    && matches!(target.primary_sources.as_slice(), [source]
-                        if source.host.key() == host.key()
-                            && saved.candidate.selectors.contains(&source.selector))
-                    && state
-                        .primary
-                        .as_ref()
-                        .is_some_and(|primary| primary.locator == saved.candidate.locator)
-            }
-        };
-        if !same_host
-            || candidates.iter().any(|candidate| {
-                candidate.locator == saved.candidate.locator
-                    && same_identity(Some(&candidate.identity), Some(&saved.candidate.identity))
-            })
-        {
-            return;
-        }
-        let selectors = &saved.candidate.selectors;
-        let desktop = selectors
-            .iter()
-            .any(|s| s.starts_with("claude-desktop-profile:"));
-        let gaps = self
-            .unread_selectors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if let Some(gaps) = gaps.get(&self.inventory_key(target, host))
-            && selectors.iter().any(|s| {
-                s != "discover"
-                    && (!desktop || s.starts_with("claude-desktop-profile:"))
-                    && selector_unread(s, gaps)
-            })
-        {
-            state.saved = None;
+            state.primary_sign_in.push(host.platform.clone());
         }
     }
 
@@ -989,7 +1009,6 @@ impl FailoverCoordinator {
         let mut lists = Vec::new();
         for host in dedup {
             let candidates = self.inventory(target, &host).await;
-            self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
             lists.push((host, candidates));
         }
         for (host, _) in &lists {
@@ -1022,6 +1041,22 @@ impl FailoverCoordinator {
             same_source,
             self.now(),
         )
+    }
+
+    fn reads_configured_source(
+        target: &UsageFailoverTarget,
+        source: &PrimarySource,
+        state: &State,
+        candidate: &UsageCandidate,
+    ) -> bool {
+        !source.selector.starts_with("claude-desktop-profile:")
+            || same_identity(state.identity.as_ref(), Some(&candidate.identity))
+            || target.expected_email.as_deref().is_some_and(|expected| {
+                candidate
+                    .email
+                    .as_deref()
+                    .is_some_and(|email| email_matches(Some(expected), Some(email)))
+            })
     }
 
     fn uses_primary_selector(target: &UsageFailoverTarget, candidate: &UsageCandidate) -> bool {
@@ -1315,7 +1350,6 @@ impl FailoverCoordinator {
             for host in source_hosts {
                 let candidates = self.inventory(target, &host).await;
                 self.apply_inventory_sign_in(target, state, &host);
-                self.evict_unread_windows_claude(target, state, &host, candidates.as_deref());
                 let selected: Vec<UsageCandidate> = candidates
                     .as_ref()
                     .map(|c| {
@@ -1325,9 +1359,22 @@ impl FailoverCoordinator {
                             .collect()
                     })
                     .unwrap_or_default();
+                let unread = self
+                    .unread_selectors
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&self.inventory_key(target, &host))
+                    .cloned()
+                    .unwrap_or_default();
+                let selected_unread =
+                    candidates.is_some() && selector_unread(&source.selector, &unread);
                 let eligible: Vec<UsageCandidate> = selected
                     .iter()
-                    .filter(|item| candidate_matches_target(target, item))
+                    .filter(|item| {
+                        candidate_matches_target(target, item)
+                            && (!selected_unread
+                                || Self::reads_configured_source(target, source, state, item))
+                    })
                     .cloned()
                     .collect();
                 let candidate = eligible
@@ -1341,15 +1388,6 @@ impl FailoverCoordinator {
                     matched = Some((host, candidate));
                     break;
                 }
-                let unread = self
-                    .unread_selectors
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(&self.inventory_key(target, &host))
-                    .cloned()
-                    .unwrap_or_default();
-                let selected_unread =
-                    candidates.is_some() && selector_unread(&source.selector, &unread);
                 let host_cleanly_empty = candidates.is_some() && !selected_unread;
                 if !selected.is_empty() && host_cleanly_empty {
                     saw_selected_mismatch = true;
@@ -1489,10 +1527,7 @@ impl FailoverCoordinator {
             && reading.has_usage()
             && email_matches(target.expected_email.as_deref(), reading.email.as_deref())
         {
-            let newer = state.saved.as_ref().is_none_or(|s| {
-                parse_opt(reading.sampled_at.as_deref())
-                    >= parse_opt(s.reading.sampled_at.as_deref())
-            });
+            let newer = replaces_saved(target, state.saved.as_ref(), &reading);
             if newer {
                 let retained = self.retain_extras(
                     target,
@@ -1507,6 +1542,11 @@ impl FailoverCoordinator {
                     host: primaries[0].0.host.clone(),
                     source_host_key: windows_claude_source_key(target, &primaries[0].0),
                     fallback: false,
+                    claude_desktop: claude_desktop_provenance(
+                        target,
+                        &primaries[0].0,
+                        &primaries[0].1,
+                    ),
                 });
                 state.fresh = Some(template.get("status").and_then(Value::as_str) == Some("ok"));
                 if state.fresh == Some(true) {
@@ -1515,8 +1555,10 @@ impl FailoverCoordinator {
             }
             if template.get("status").and_then(Value::as_str) == Some("ok") {
                 state.primary_failure = None;
-                if primaries[0].0.host == "mac" || primaries[0].0.host == "windows" {
-                    state.primary_sign_in.retain(|h| h != &primaries[0].0.host);
+                if primaries[0].0.platform == "mac" || primaries[0].0.platform == "windows" {
+                    state
+                        .primary_sign_in
+                        .retain(|h| h != &primaries[0].0.platform);
                 }
                 return Ok(());
             }
@@ -1702,10 +1744,10 @@ impl FailoverCoordinator {
         if target.provider == "claude"
             && primary_source
             && failure_code.as_deref() == Some("needs_sign_in")
-            && (host.host == "mac" || host.host == "windows")
-            && !state.primary_sign_in.contains(&host.host)
+            && (host.platform == "mac" || host.platform == "windows")
+            && !state.primary_sign_in.contains(&host.platform)
         {
-            state.primary_sign_in.push(host.host.clone());
+            state.primary_sign_in.push(host.platform.clone());
         }
         if matches!(
             failure_code.as_deref(),
@@ -1832,13 +1874,11 @@ impl FailoverCoordinator {
         if target.provider == "claude"
             && primary_source
             && reading.status == "ok"
-            && (host.host == "mac" || host.host == "windows")
+            && (host.platform == "mac" || host.platform == "windows")
         {
-            state.primary_sign_in.retain(|h| h != &host.host);
+            state.primary_sign_in.retain(|h| h != &host.platform);
         }
-        let newer = state.saved.as_ref().is_none_or(|s| {
-            parse_opt(reading.sampled_at.as_deref()) >= parse_opt(s.reading.sampled_at.as_deref())
-        });
+        let newer = replaces_saved(target, state.saved.as_ref(), &reading);
         if newer {
             let retained =
                 self.retain_extras(target, state, reading.clone(), candidate, &host.host);
@@ -1848,6 +1888,7 @@ impl FailoverCoordinator {
                 host: host.host.clone(),
                 source_host_key: windows_claude_source_key(target, host),
                 fallback,
+                claude_desktop: claude_desktop_provenance(target, host, candidate),
             });
             state.fresh = Some(reading.status == "ok");
             if state.fresh == Some(true) {
@@ -2090,6 +2131,13 @@ impl FailoverCoordinator {
             result["host"] = json!(saved.host);
         } else {
             result.as_object_mut().map(|m| m.remove("host"));
+        }
+        if target.provider == "claude"
+            && let Some(claude) = &saved.claude_desktop
+        {
+            result["claudeDesktop"] = json!({"host": claude.host, "profiles": claude.profiles});
+        } else {
+            result.as_object_mut().map(|m| m.remove("claudeDesktop"));
         }
         self.with_sign_in(target, result, &state)
     }
@@ -2390,6 +2438,7 @@ mod tests {
                 source_host_key: None,
                 candidate,
                 fallback: false,
+                claude_desktop: None,
             }),
             ..Default::default()
         }
@@ -3300,7 +3349,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn partial_incomplete_selector_leaves_unread_windows_profiles_unavailable() {
+    async fn partial_incomplete_selector_keeps_unread_windows_profiles_cached() {
         #[derive(Default)]
         struct Fixture {
             now: f64,
@@ -3576,8 +3625,10 @@ mod tests {
         assert_eq!(w_row["windows"][0]["resetAt"], work_reset);
 
         let c_row = coordinator.collect(&code_target, &code_tmpl).await;
-        assert_eq!(c_row["status"], "unavailable", "{c_row}");
-        assert_eq!(c_row["windows"], json!([]));
+        assert_eq!(c_row["status"], "cached", "{c_row}");
+        assert_eq!(c_row["windows"][0]["usedPercent"], 55.0);
+        assert_eq!(c_row["windows"][0]["resetAt"], code_reset);
+        assert_eq!(c_row["sampledAt"], at0);
 
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3597,9 +3648,10 @@ mod tests {
         let d_row2 = coordinator.collect(&desktop_target, &desktop_tmpl).await;
         assert_eq!(d_row2["status"], "ok", "{d_row2}");
         assert_eq!(d_row2["windows"][0]["usedPercent"], 38.0);
-        let w_unavailable = coordinator.collect(&work_target, &work_tmpl).await;
-        assert_eq!(w_unavailable["status"], "unavailable", "{w_unavailable}");
-        assert_eq!(w_unavailable["windows"], json!([]));
+        let w_cached = coordinator.collect(&work_target, &work_tmpl).await;
+        assert_eq!(w_cached["status"], "cached", "{w_cached}");
+        assert_eq!(w_cached["windows"][0]["usedPercent"], 50.0);
+        assert_eq!(w_cached["windows"][0]["resetAt"], work_reset);
 
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
@@ -3652,9 +3704,26 @@ mod tests {
             );
         }
         let swapped_row = coordinator.collect(&desktop_target, &desktop_tmpl).await;
-        assert_eq!(swapped_row["status"], "unavailable", "{swapped_row}");
-        assert_eq!(swapped_row["windows"], json!([]));
-        assert!(swapped_row["sampledAt"].is_null());
+        assert_eq!(swapped_row["status"], "cached", "{swapped_row}");
+        assert_eq!(swapped_row["windows"][0]["usedPercent"], 38.0);
+        assert_eq!(swapped_row["sampledAt"], d_row2["sampledAt"]);
+        assert_eq!(
+            coordinator
+                .reading_identity(&desktop_target)
+                .map(|identity| identity.key),
+            Some("a".repeat(64))
+        );
+
+        {
+            let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+            s.now += 600_000.0;
+            s.windows_inventory["incompleteSelectors"] =
+                json!(["claude-code-instances:*", "claude-profile:*"]);
+        }
+        let cleared = coordinator.collect(&desktop_target, &desktop_tmpl).await;
+        assert_eq!(cleared["status"], "unavailable", "{cleared}");
+        assert_eq!(cleared["windows"], json!([]));
+        assert!(cleared["sampledAt"].is_null());
         assert_eq!(coordinator.reading_identity(&desktop_target), None);
         let peeked = coordinator.peek(&desktop_target, &desktop_tmpl);
         assert_eq!(peeked["status"], "unavailable", "{peeked}");
@@ -3720,16 +3789,24 @@ mod tests {
         }
 
         fn sample(&self, alias: &str, percent: u32) {
-            let at = aac_num::ecma::to_iso_string(self.now() as i64).expect("iso");
+            self.sample_as(alias, percent, self.now(), "ok", "owner@example.test");
+        }
+
+        fn sample_as(&self, alias: &str, percent: u32, stamp_ms: f64, status: &str, email: &str) {
+            let at = aac_num::ecma::to_iso_string(stamp_ms as i64).expect("iso");
             self.reply(alias, "collect", json!({
                 "version":1,"action":"collect","failureCode":null,
-                "sample":{"status":"ok","email":"owner@example.test","sampledAt":at,"fetchedAt":at,
+                "sample":{"status":status,"email":email,"sampledAt":at,"fetchedAt":at,
                     "windows":[{"key":"five_hour","label":"5-hour limit","usedPercent":percent}]}
             }));
         }
 
         fn advance(&self) {
-            *self.now.lock().expect("clock") += 600_000.0;
+            self.advance_by(600_000.0);
+        }
+
+        fn advance_by(&self, ms: f64) {
+            *self.now.lock().expect("clock") += ms;
         }
     }
 
@@ -3770,10 +3847,62 @@ mod tests {
     }
 
     fn windows_claude_candidate(locator: &str, selectors: &[&str]) -> Value {
+        claude_candidate(locator, selectors, "a", Some("owner@example.test"))
+    }
+
+    fn claude_candidate(
+        locator: &str,
+        selectors: &[&str],
+        key: &str,
+        email: Option<&str>,
+    ) -> Value {
         json!({
             "locator":locator.repeat(64), "revision":"2".repeat(64), "selectors":selectors,
-            "identity":{"kind":"claude-account-org-v1","key":"a".repeat(64)}, "email":"owner@example.test"
+            "identity":{"kind":"claude-account-org-v1","key":key.repeat(64)}, "email":email
         })
+    }
+
+    const CONFIGURED: &str = "claude-desktop-profile:default";
+    const DEFAULT_ROOT: [&str; 3] = [CONFIGURED, "claude-profile:default", "discover"];
+    const CODE_LOGIN: [&str; 2] = ["claude-profile:default", "discover"];
+
+    async fn saved_configured_reading(
+        fixture: &WindowsClaudeFixture,
+        coordinator: &FailoverCoordinator,
+        target: &UsageFailoverTarget,
+        template: &Value,
+    ) -> Value {
+        fixture.inventory(
+            "alexis-windows",
+            &[windows_claude_candidate("1", &DEFAULT_ROOT)],
+            &[],
+        );
+        fixture.sample("alexis-windows", 30);
+        let first = coordinator.collect(target, template).await;
+        assert_eq!(first["status"], "ok", "{first}");
+        assert_eq!(first["source"], "Verified quota on Windows", "{first}");
+        assert_eq!(first["windows"][0]["usedPercent"], 30.0, "{first}");
+        first
+    }
+
+    fn held_key(coordinator: &FailoverCoordinator, target: &UsageFailoverTarget) -> Option<String> {
+        coordinator
+            .reading_identity(target)
+            .map(|identity| identity.key)
+    }
+
+    fn assert_kept(row: &Value, first: &Value, label: &str) {
+        assert_eq!(row["status"], "cached", "{label}: {row}");
+        assert_eq!(row["cacheReason"], "read_failed", "{label}: {row}");
+        assert_eq!(row["windows"][0]["usedPercent"], 30.0, "{label}: {row}");
+        assert_eq!(row["sampledAt"], first["sampledAt"], "{label}: {row}");
+        assert_eq!(row["fetchedAt"], first["fetchedAt"], "{label}: {row}");
+    }
+
+    fn assert_cleared(row: &Value, label: &str) {
+        assert_eq!(row["status"], "unavailable", "{label}: {row}");
+        assert_eq!(row["windows"], json!([]), "{label}: {row}");
+        assert!(row["sampledAt"].is_null(), "{label}: {row}");
     }
 
     #[tokio::test]
@@ -3820,7 +3949,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unread_windows_claude_code_login_drops_its_cached_fallback_quota() {
+    async fn unread_windows_claude_code_login_keeps_its_cached_fallback_quota() {
         let dir = tempfile::tempdir().expect("ccs");
         let (fixture, target, template) = windows_claude_setup(dir.path());
         let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
@@ -3860,10 +3989,55 @@ mod tests {
         fixture.advance();
         fixture.inventory("spare-windows", &[], &[code_selector]);
         let restarted = FailoverCoordinator::new(fixture, collection_owners());
-        let unavailable = restarted.collect(&target, &template).await;
-        assert_eq!(unavailable["status"], "unavailable", "{unavailable}");
-        assert_eq!(unavailable["windows"], json!([]));
-        assert_eq!(restarted.reading_identity(&target), None);
+        let kept = restarted.collect(&target, &template).await;
+        assert_eq!(kept["status"], "cached", "{kept}");
+        assert_eq!(kept["windows"][0]["usedPercent"], 61.0);
+        assert_eq!(kept["sampledAt"], fallback["sampledAt"]);
+        assert_eq!(kept["source"], "Verified quota on Windows (fallback)");
+        assert_eq!(held_key(&restarted, &target), Some("a".repeat(64)));
+    }
+
+    #[tokio::test]
+    async fn a_clean_empty_windows_signout_clears_the_row_and_a_moved_root_recovers() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let selector = "claude-desktop-profile:default";
+        let desktop = windows_claude_candidate("1", &[selector, "claude-profile:default"]);
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.sample("alexis-windows", 30);
+        assert_eq!(
+            coordinator.collect(&target, &template).await["status"],
+            "ok"
+        );
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[]);
+        let signed_out = coordinator.collect(&target, &template).await;
+        assert_eq!(signed_out["status"], "unavailable", "{signed_out}");
+        assert_eq!(signed_out["windows"], json!([]));
+        assert_eq!(coordinator.reading_identity(&target), None);
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.sample("alexis-windows", 35);
+        let recovered = coordinator.collect(&target, &template).await;
+        assert_eq!(recovered["status"], "ok", "{recovered}");
+        assert_eq!(recovered["windows"][0]["usedPercent"], 35.0);
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[selector]);
+        let moved = coordinator.collect(&target, &template).await;
+        assert_eq!(moved["status"], "cached", "{moved}");
+        assert_eq!(moved["windows"][0]["usedPercent"], 35.0);
+        assert_eq!(moved["sampledAt"], recovered["sampledAt"]);
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.sample("alexis-windows", 40);
+        let recovered_again = coordinator.collect(&target, &template).await;
+        assert_eq!(recovered_again["status"], "ok", "{recovered_again}");
+        assert_eq!(recovered_again["windows"][0]["usedPercent"], 40.0);
     }
 
     #[tokio::test]
@@ -3894,9 +4068,717 @@ mod tests {
 
         fixture.advance();
         fixture.inventory("alexis-windows", &[], &[selector]);
-        let unavailable = restarted.collect(&target, &template).await;
-        assert_eq!(unavailable["status"], "unavailable", "{unavailable}");
-        assert_eq!(unavailable["windows"], json!([]));
+        let kept = restarted.collect(&target, &template).await;
+        assert_eq!(kept["status"], "cached", "{kept}");
+        assert_eq!(kept["windows"][0]["usedPercent"], 30.0);
+        assert_eq!(kept["sampledAt"], restored["sampledAt"]);
+    }
+
+    #[tokio::test]
+    async fn dec11_unread_configured_store_keeps_its_reading_cached_across_restart() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let first = saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &DEFAULT_ROOT);
+        let kept = coordinator.collect(&target, &template).await;
+        assert_kept(&kept, &first, "empty inventory, configured store unread");
+        assert_eq!(held_key(&coordinator, &target), Some("a".repeat(64)));
+
+        fixture.advance();
+        let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let reloaded = restarted.collect(&target, &template).await;
+        assert_kept(&reloaded, &first, "after a dashboard restart");
+
+        fixture.advance();
+        let work = claude_candidate(
+            "3",
+            &["claude-desktop-profile:work", "claude-profile:work"],
+            "c",
+            Some("work@example.test"),
+        );
+        let code = claude_candidate("4", &CODE_LOGIN, "d", Some("code@example.test"));
+        fixture.inventory("alexis-windows", &[work, code], &DEFAULT_ROOT);
+        let mixed = restarted.collect(&target, &template).await;
+        assert_kept(&mixed, &first, "other stores still read");
+        assert_eq!(held_key(&restarted, &target), Some("a".repeat(64)));
+        assert_eq!(
+            *fixture.collect_calls.lock().expect("calls"),
+            ["alexis-windows"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_desktop_reading_names_its_computer_and_a_code_fallback_does_not() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let root = dir.path().canonicalize().expect("ccs");
+        let primary = UsageHost {
+            host: "windows".into(),
+            platform: "windows".into(),
+            ssh_host: Some("alexis-windows".into()),
+        };
+        let peer = UsageHost {
+            host: "windows".into(),
+            platform: "windows".into(),
+            ssh_host: Some("spare-windows".into()),
+        };
+        let fixture = Arc::new(WindowsClaudeFixture {
+            now: Mutex::new(1_796_220_000_000.0),
+            peer: peer.clone(),
+            replies: Mutex::new(HashMap::new()),
+            collect_calls: Mutex::new(Vec::new()),
+        });
+        fixture.inventory("spare-windows", &[], &[]);
+        let target = UsageFailoverTarget {
+            account_id: "claude:default".into(),
+            provider: "claude".into(),
+            ccs_dir: root,
+            binding: "fixture".into(),
+            primary_sources: vec![PrimarySource {
+                host: primary,
+                selector: CONFIGURED.into(),
+                claude_profile: Some(
+                    json!({"id":"default","email":"owner@example.test","isDefault":true}),
+                ),
+            }],
+            claude_desktop_cadence: true,
+            expected_email: Some("owner@example.test".into()),
+            expected_identity: None,
+        };
+        let template = json!({
+            "id":"claude:default","provider":"claude","platform":"windows",
+            "email":"owner@example.test","status":"unavailable","windows":[]
+        });
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let desktop = windows_claude_candidate("1", &DEFAULT_ROOT);
+        fixture.inventory("alexis-windows", std::slice::from_ref(&desktop), &[]);
+        fixture.sample("alexis-windows", 30);
+        let first = coordinator.collect(&target, &template).await;
+        assert_eq!(first["status"], "ok", "{first}");
+        assert!(first.get("host").is_none(), "{first}");
+        assert_eq!(first["source"], "Verified quota on Windows", "{first}");
+        assert_eq!(
+            first["claudeDesktop"],
+            json!({"host":"alexis","profiles":["default"]}),
+            "{first}"
+        );
+
+        let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let restored = restarted.peek(&target, &template);
+        assert_eq!(
+            restored["claudeDesktop"],
+            json!({"host":"alexis","profiles":["default"]}),
+            "{restored}"
+        );
+
+        let file = coordinator.file(&target);
+        let mut observation = contract::read_private_cache(&file);
+        observation["saved"]
+            .as_object_mut()
+            .expect("saved observation")
+            .remove("claudeDesktop");
+        std::fs::write(&file, js_json::write(&observation)).expect("older observation");
+        let older = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let unmarked = older.peek(&target, &template);
+        assert!(unmarked.get("claudeDesktop").is_none(), "{unmarked}");
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &[CONFIGURED]);
+        let code = windows_claude_candidate("3", &CODE_LOGIN);
+        fixture.inventory("spare-windows", std::slice::from_ref(&code), &[]);
+        fixture.sample("spare-windows", 52);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(
+            fallback["source"], "Verified quota on Windows (fallback)",
+            "{fallback}"
+        );
+        assert_eq!(fallback["windows"][0]["usedPercent"], 52.0, "{fallback}");
+        assert!(fallback.get("claudeDesktop").is_none(), "{fallback}");
+    }
+
+    #[tokio::test]
+    async fn only_the_desktop_profile_really_read_clears_its_step() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let root = dir.path().canonicalize().expect("ccs");
+        let (fixture, mut target, template) = windows_claude_setup(&root);
+        target.account_id = "claude:work".into();
+        target.primary_sources[0].host.ssh_host = Some("owner-windows".into());
+        target.primary_sources[0].selector = "claude-desktop-profile:work".into();
+        target.primary_sources[0].claude_profile =
+            Some(json!({"id":"work","email":"owner@example.test"}));
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let profile = json!({"id":"work","email":"owner@example.test","windows":{}});
+        let checked_at =
+            aac_num::ecma::to_iso_string(1_796_220_000_000_i64 - 60_000).expect("checked time");
+        let step_is_kept = |read: &Value| {
+            let row = crate::account_usage::rows::claude(
+                &profile,
+                crate::account_usage::Desktop::Windows,
+                Some(read),
+                None,
+            )
+            .expect("row");
+            let machines = serde_json::Map::from_iter([(
+                "windows".to_owned(),
+                json!([{"name":"Claude Desktop work","provider":"claude",
+                    "email":"owner@example.test","machine":"windows","state":"unavailable",
+                    "checkedAt":checked_at,
+                    "error":aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP}]),
+            )]);
+            crate::public_auth::native_owners::drop_accounted_desktop_rows(machines, &[row])
+                ["windows"]
+                .as_array()
+                .expect("rows")
+                .len()
+                == 1
+        };
+        let work =
+            windows_claude_candidate("1", &["claude-desktop-profile:work", "claude-profile:work"]);
+        fixture.inventory("owner-windows", std::slice::from_ref(&work), &[]);
+        fixture.sample("owner-windows", 30);
+        let own = coordinator.collect(&target, &template).await;
+        assert_eq!(own["status"], "ok", "{own}");
+        assert_eq!(
+            own["claudeDesktop"],
+            json!({"host":"windows","profiles":["work"]}),
+            "{own}"
+        );
+        assert!(
+            !step_is_kept(&own),
+            "own profile read clears its step: {own}"
+        );
+
+        fixture.advance();
+        let other = windows_claude_candidate("3", &DEFAULT_ROOT);
+        fixture.inventory(
+            "owner-windows",
+            std::slice::from_ref(&other),
+            &["claude-desktop-profile:work", "claude-profile:work"],
+        );
+        fixture.sample("owner-windows", 52);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(fallback["status"], "ok", "{fallback}");
+        assert_eq!(fallback["windows"][0]["usedPercent"], 52.0, "{fallback}");
+        assert_eq!(
+            fallback["claudeDesktop"],
+            json!({"host":"windows","profiles":["default"]}),
+            "{fallback}"
+        );
+        assert!(
+            step_is_kept(&fallback),
+            "the work profile was not read, yet its step is gone: {fallback}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fresh_reading_after_unread_period_replaces_the_kept_reading() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let first = saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &DEFAULT_ROOT);
+        let kept = coordinator.collect(&target, &template).await;
+        assert_kept(&kept, &first, "unread");
+
+        fixture.advance();
+        fixture.inventory(
+            "alexis-windows",
+            &[windows_claude_candidate("1", &DEFAULT_ROOT)],
+            &[],
+        );
+        fixture.sample("alexis-windows", 44);
+        let fresh = coordinator.collect(&target, &template).await;
+        assert_eq!(fresh["status"], "ok", "{fresh}");
+        assert_eq!(fresh["windows"][0]["usedPercent"], 44.0);
+        assert_eq!(fresh["source"], "Verified quota on Windows");
+        assert_ne!(fresh["sampledAt"], first["sampledAt"]);
+    }
+
+    #[tokio::test]
+    async fn fresh_peer_reading_beats_the_kept_cached_reading() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let first = saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &DEFAULT_ROOT);
+        let kept = coordinator.collect(&target, &template).await;
+        assert_kept(&kept, &first, "unread");
+
+        fixture.advance();
+        fixture.inventory(
+            "spare-windows",
+            &[windows_claude_candidate("6", &DEFAULT_ROOT)],
+            &[],
+        );
+        fixture.sample("spare-windows", 52);
+        let fresh = coordinator.collect(&target, &template).await;
+        assert_eq!(fresh["status"], "ok", "{fresh}");
+        assert_eq!(fresh["windows"][0]["usedPercent"], 52.0);
+        assert_eq!(fresh["source"], "Verified quota on Windows (fallback)");
+    }
+
+    #[tokio::test]
+    async fn only_the_configured_selector_decides_unread_in_the_fix2_recheck_probes() {
+        struct Probe {
+            label: &'static str,
+            unread: &'static [&'static str],
+            sign_in: &'static [&'static str],
+            spare_holds_old_account: bool,
+            kept: bool,
+        }
+        const SIGNED_OUT: [&str; 2] = [CONFIGURED, "claude-profile:default"];
+        const WILDCARD_GAP: [&str; 2] = ["claude-code-instances:*", "claude-profile:*"];
+        const WILDCARD_AND_ALIAS_GAP: [&str; 3] = [
+            "claude-code-instances:*",
+            "claude-profile:*",
+            "claude-profile:default",
+        ];
+        fn cleared(
+            label: &'static str,
+            unread: &'static [&'static str],
+            sign_in: &'static [&'static str],
+            spare_holds_old_account: bool,
+        ) -> Probe {
+            Probe {
+                label,
+                unread,
+                sign_in,
+                spare_holds_old_account,
+                kept: false,
+            }
+        }
+        let probes = [
+            cleared("p1", &CODE_LOGIN, &SIGNED_OUT, false),
+            cleared("p2", &WILDCARD_GAP, &SIGNED_OUT, false),
+            cleared("p3", &WILDCARD_AND_ALIAS_GAP, &SIGNED_OUT, false),
+            cleared("p4", &CODE_LOGIN, &[], false),
+            cleared("p5", &CODE_LOGIN, &[], true),
+            Probe {
+                label: "p6",
+                unread: &DEFAULT_ROOT,
+                sign_in: &[],
+                spare_holds_old_account: false,
+                kept: true,
+            },
+        ];
+        for Probe {
+            label,
+            unread,
+            sign_in,
+            spare_holds_old_account,
+            kept,
+        } in probes
+        {
+            let dir = tempfile::tempdir().expect("ccs");
+            let (fixture, target, template) = windows_claude_setup(dir.path());
+            let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+            let first = saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+            fixture.advance();
+            fixture.reply(
+                "alexis-windows",
+                "inventory",
+                json!({"version":1,"action":"inventory","candidates":[],
+                    "incompleteSelectors":unread,"signInNeededSelectors":sign_in}),
+            );
+            if spare_holds_old_account {
+                fixture.inventory(
+                    "spare-windows",
+                    &[windows_claude_candidate("6", &DEFAULT_ROOT)],
+                    &[],
+                );
+                fixture.sample("spare-windows", 61);
+            }
+            let row = coordinator.collect(&target, &template).await;
+            if kept {
+                assert_kept(&row, &first, label);
+                assert_eq!(
+                    held_key(&coordinator, &target),
+                    Some("a".repeat(64)),
+                    "{label}"
+                );
+            } else {
+                assert_cleared(&row, label);
+                assert_eq!(held_key(&coordinator, &target), None, "{label}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn sibling_on_the_unread_alias_cannot_replace_the_configured_store() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let first = saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        let sibling = claude_candidate("7", &DEFAULT_ROOT, "b", None);
+        fixture.inventory(
+            "alexis-windows",
+            std::slice::from_ref(&sibling),
+            &DEFAULT_ROOT,
+        );
+        fixture.sample_as(
+            "alexis-windows",
+            90,
+            fixture.now(),
+            "ok",
+            "sibling@example.test",
+        );
+        let kept = coordinator.collect(&target, &template).await;
+        assert_kept(&kept, &first, "sibling on the unread alias");
+        assert_eq!(held_key(&coordinator, &target), Some("a".repeat(64)));
+        assert_eq!(
+            *fixture.collect_calls.lock().expect("calls"),
+            ["alexis-windows"]
+        );
+
+        fixture.advance();
+        let same_account = claude_candidate("8", &DEFAULT_ROOT, "a", None);
+        fixture.inventory("alexis-windows", &[sibling, same_account], &DEFAULT_ROOT);
+        fixture.sample("alexis-windows", 33);
+        let served = coordinator.collect(&target, &template).await;
+        assert_eq!(served["status"], "ok", "{served}");
+        assert_eq!(served["windows"][0]["usedPercent"], 33.0);
+        assert_eq!(served["source"], "Verified quota on Windows", "{served}");
+    }
+
+    #[tokio::test]
+    async fn sibling_on_the_unread_alias_leaves_the_held_account_to_a_verified_peer() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory(
+            "alexis-windows",
+            &[claude_candidate("7", &DEFAULT_ROOT, "b", None)],
+            &DEFAULT_ROOT,
+        );
+        fixture.sample_as(
+            "alexis-windows",
+            90,
+            fixture.now(),
+            "ok",
+            "sibling@example.test",
+        );
+        fixture.inventory(
+            "spare-windows",
+            &[windows_claude_candidate("6", &DEFAULT_ROOT)],
+            &[],
+        );
+        fixture.sample("spare-windows", 52);
+        let fresh = coordinator.collect(&target, &template).await;
+        assert_eq!(fresh["status"], "ok", "{fresh}");
+        assert_eq!(fresh["windows"][0]["usedPercent"], 52.0);
+        assert_eq!(fresh["source"], "Verified quota on Windows (fallback)");
+        assert_eq!(held_key(&coordinator, &target), Some("a".repeat(64)));
+    }
+
+    #[tokio::test]
+    async fn sibling_on_a_cleanly_read_configured_selector_clears_the_reading() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory(
+            "alexis-windows",
+            &[claude_candidate("7", &DEFAULT_ROOT, "b", None)],
+            &["claude-profile:default"],
+        );
+        fixture.sample_as(
+            "alexis-windows",
+            90,
+            fixture.now(),
+            "ok",
+            "sibling@example.test",
+        );
+        let cleared = coordinator.collect(&target, &template).await;
+        assert_cleared(
+            &cleared,
+            "configured store read cleanly, no configured candidate",
+        );
+        assert_eq!(held_key(&coordinator, &target), None);
+    }
+
+    #[tokio::test]
+    async fn configured_store_is_read_while_a_sibling_marks_the_alias_unread() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory(
+            "alexis-windows",
+            &[windows_claude_candidate("1", &DEFAULT_ROOT)],
+            &DEFAULT_ROOT,
+        );
+        fixture.sample("alexis-windows", 33);
+        let same = coordinator.collect(&target, &template).await;
+        assert_eq!(same["status"], "ok", "{same}");
+        assert_eq!(same["windows"][0]["usedPercent"], 33.0);
+
+        fixture.advance();
+        let switched = claude_candidate("5", &DEFAULT_ROOT, "e", Some("owner@example.test"));
+        fixture.inventory(
+            "alexis-windows",
+            std::slice::from_ref(&switched),
+            &DEFAULT_ROOT,
+        );
+        fixture.inventory(
+            "spare-windows",
+            &[windows_claude_candidate("6", &DEFAULT_ROOT)],
+            &[],
+        );
+        fixture.sample("alexis-windows", 44);
+        fixture.sample("spare-windows", 61);
+        let second = coordinator.collect(&target, &template).await;
+        assert_eq!(second["status"], "ok", "{second}");
+        assert_eq!(second["windows"][0]["usedPercent"], 44.0);
+        assert_eq!(second["source"], "Verified quota on Windows", "{second}");
+        assert_eq!(held_key(&coordinator, &target), Some("e".repeat(64)));
+
+        fixture.advance();
+        fixture.sample("alexis-windows", 45);
+        let third = coordinator.collect(&target, &template).await;
+        assert_eq!(third["status"], "ok", "{third}");
+        assert_eq!(third["windows"][0]["usedPercent"], 45.0);
+
+        fixture.advance();
+        fixture.inventory(
+            "alexis-windows",
+            &[claude_candidate(
+                "9",
+                &DEFAULT_ROOT,
+                "f",
+                Some("owner@example.test"),
+            )],
+            &DEFAULT_ROOT,
+        );
+        fixture.reply(
+            "alexis-windows",
+            "collect",
+            json!({"version":1,"action":"collect","sample":null,"failureCode":"identity_mismatch"}),
+        );
+        let mismatch = coordinator.collect(&target, &template).await;
+        assert_cleared(&mismatch, "switched store answers identity_mismatch");
+        assert_eq!(held_key(&coordinator, &target), None);
+    }
+
+    #[tokio::test]
+    async fn desktop_login_on_the_shared_alias_keeps_a_code_fallback_reading() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &DEFAULT_ROOT);
+        fixture.inventory(
+            "spare-windows",
+            &[windows_claude_candidate("3", &CODE_LOGIN)],
+            &[],
+        );
+        fixture.sample("spare-windows", 61);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(fallback["status"], "ok", "{fallback}");
+        assert_eq!(fallback["source"], "Verified quota on Windows (fallback)");
+
+        fixture.advance();
+        fixture.inventory(
+            "spare-windows",
+            &[claude_candidate(
+                "8",
+                &DEFAULT_ROOT,
+                "d",
+                Some("different@example.test"),
+            )],
+            &[],
+        );
+        let kept = coordinator.collect(&target, &template).await;
+        assert_eq!(kept["status"], "cached", "{kept}");
+        assert_eq!(kept["windows"][0]["usedPercent"], 61.0);
+        assert_eq!(kept["sampledAt"], fallback["sampledAt"]);
+        assert_eq!(held_key(&coordinator, &target), Some("a".repeat(64)));
+    }
+
+    #[tokio::test]
+    async fn code_login_on_the_shared_alias_keeps_a_desktop_fallback_reading() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &DEFAULT_ROOT);
+        fixture.inventory(
+            "spare-windows",
+            &[windows_claude_candidate("6", &DEFAULT_ROOT)],
+            &[],
+        );
+        fixture.sample("spare-windows", 52);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(fallback["status"], "ok", "{fallback}");
+        assert_eq!(fallback["windows"][0]["usedPercent"], 52.0);
+
+        fixture.advance();
+        fixture.inventory(
+            "spare-windows",
+            &[claude_candidate(
+                "9",
+                &CODE_LOGIN,
+                "d",
+                Some("different@example.test"),
+            )],
+            &[],
+        );
+        let kept = coordinator.collect(&target, &template).await;
+        assert_eq!(kept["status"], "cached", "{kept}");
+        assert_eq!(kept["windows"][0]["usedPercent"], 52.0);
+        assert_eq!(kept["sampledAt"], fallback["sampledAt"]);
+        assert_eq!(held_key(&coordinator, &target), Some("a".repeat(64)));
+    }
+
+    #[tokio::test]
+    async fn fallback_store_switch_waits_for_the_configured_profile_to_decide() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+
+        fixture.advance();
+        fixture.inventory("alexis-windows", &[], &DEFAULT_ROOT);
+        fixture.inventory(
+            "spare-windows",
+            &[windows_claude_candidate("3", &CODE_LOGIN)],
+            &[],
+        );
+        fixture.sample("spare-windows", 61);
+        let fallback = coordinator.collect(&target, &template).await;
+        assert_eq!(fallback["source"], "Verified quota on Windows (fallback)");
+
+        for (label, spare) in [
+            (
+                "Code store switched, unrelated Desktop gap",
+                json!({"version":1,"action":"inventory",
+                    "candidates":[claude_candidate("3", &CODE_LOGIN, "d", Some("different@example.test"))],
+                    "incompleteSelectors":["claude-desktop-profile:*"]}),
+            ),
+            (
+                "spare Desktop store switched, configured email",
+                json!({"version":1,"action":"inventory",
+                    "candidates":[claude_candidate("5", &DEFAULT_ROOT, "d", Some("owner@example.test"))],
+                    "incompleteSelectors":[]}),
+            ),
+        ] {
+            fixture.advance();
+            fixture.reply("spare-windows", "inventory", spare);
+            let kept = coordinator.collect(&target, &template).await;
+            assert_eq!(kept["status"], "cached", "{label}: {kept}");
+            assert_eq!(kept["windows"][0]["usedPercent"], 61.0, "{label}");
+            assert_eq!(kept["sampledAt"], fallback["sampledAt"], "{label}");
+            assert_eq!(
+                held_key(&coordinator, &target),
+                Some("a".repeat(64)),
+                "{label}"
+            );
+        }
+
+        fixture.advance();
+        fixture.inventory("spare-windows", &[], &[]);
+        fixture.inventory(
+            "alexis-windows",
+            &[claude_candidate(
+                "9",
+                &DEFAULT_ROOT,
+                "d",
+                Some("owner@example.test"),
+            )],
+            &[],
+        );
+        fixture.sample_as(
+            "alexis-windows",
+            70,
+            fixture.now(),
+            "ok",
+            "replacement@example.test",
+        );
+        let cleared = coordinator.collect(&target, &template).await;
+        assert_cleared(
+            &cleared,
+            "configured store read cleanly with another account",
+        );
+        assert_eq!(held_key(&coordinator, &target), None);
+    }
+
+    #[tokio::test]
+    async fn peer_reading_from_a_slower_clock_replaces_the_kept_reading() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(dir.path());
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let t0 = fixture.now();
+        let iso = |ms: f64| aac_num::ecma::to_iso_string(ms as i64).expect("iso");
+        fixture.inventory(
+            "alexis-windows",
+            &[windows_claude_candidate("1", &DEFAULT_ROOT)],
+            &[],
+        );
+        fixture.sample_as(
+            "alexis-windows",
+            30,
+            t0 + 240_000.0,
+            "ok",
+            "owner@example.test",
+        );
+        let saved = coordinator.collect(&target, &template).await;
+        assert_eq!(saved["status"], "ok", "{saved}");
+        assert_eq!(saved["sampledAt"], iso(t0 + 240_000.0));
+
+        fixture.advance_by(450_000.0);
+        fixture.inventory("alexis-windows", &[], &DEFAULT_ROOT);
+        let kept = coordinator.collect(&target, &template).await;
+        assert_kept(&kept, &saved, "unread at T+7m30s");
+
+        fixture.advance_by(30_000.0);
+        fixture.inventory(
+            "spare-windows",
+            &[windows_claude_candidate("6", &DEFAULT_ROOT)],
+            &[],
+        );
+        fixture.sample_as(
+            "spare-windows",
+            52,
+            t0 + 180_000.0,
+            "cached",
+            "owner@example.test",
+        );
+        let older_cached = coordinator.collect(&target, &template).await;
+        assert_kept(&older_cached, &saved, "an older non-ok peer sample");
+
+        fixture.advance_by(30_000.0);
+        fixture.sample_as(
+            "spare-windows",
+            52,
+            t0 + 210_000.0,
+            "ok",
+            "owner@example.test",
+        );
+        let fresh = coordinator.collect(&target, &template).await;
+        assert_eq!(fresh["status"], "ok", "{fresh}");
+        assert_eq!(fresh["windows"][0]["usedPercent"], 52.0);
+        assert_eq!(fresh["sampledAt"], iso(t0 + 210_000.0));
+        assert_eq!(fresh["fetchedAt"], iso(t0 + 210_000.0));
+        assert_eq!(fresh["source"], "Verified quota on Windows (fallback)");
     }
 
     #[test]

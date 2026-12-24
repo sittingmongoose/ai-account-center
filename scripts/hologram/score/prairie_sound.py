@@ -1,0 +1,77 @@
+from foley import *
+
+def harvest(rng,d):
+    x=allocate(d)
+    skin=capture(611277,24.55,8.572,1,1763,11252)
+    stalk=capture(589868,1.255,1.16,1,831,8470)
+    for i in range(round(d*76)):
+        source=skin if rng.uniform()<.73 else stalk
+        k=seconds(rng.uniform(.023,.214))
+        at=rng.integers(0,len(source)-k)
+        part=source[at:at+k].copy()
+        put(x,smooth(part,.012,.046),rng.uniform(0,d),rng.uniform(.043,.629))
+    return normalize(x)
+
+def columns():
+    rng=np.random.default_rng(968)
+    def bed(name,x,f=.751,rms=.083):
+        export('columns',name,overlap(x,f),True,rms)
+    def cue(name,x,rms=.084):
+        export('columns',name,echo(x,[(.059,.126),(.095,.086),(.173,.071)],144,3382),False,rms)
+    x=capture('wind%',11.771,18.361,1,49,1673)
+    y=capture('Dark',35.413,8.384,.613,43,272)
+    put(x,smooth(y,3.274,3.661),2.583,.789)
+    z=capture('wind1',2.212,9.842,.715,175,1002)
+    put(x,smooth(z,1.42,1.76),.379,.35)
+    x+=.278*grit(rng,len(x)/rate,712,107,822,.124,.522)
+    bed('funnelDraw',x,1.13,.097)
+    d=17.718
+    x=capture('wind%',17.769,d,1,172,2144)
+    put(x,smooth(capture(483355,26.44,15.736,1.294,96,1682),1.27,2.44),1.12,.434)
+    put(x,smooth(capture('tree_',1.224,2.383,.872,141,2729),.362,.63),2.318,.251)
+    put(x,smooth(capture('tree_',.778,1.871,.724,84,1863),.172,.476),12.342,.207)
+    bed('barnTimber',x,.97,.078)
+    d=13.879
+    x=harvest(rng,d)
+    x+=.816*grit(rng,d,2161,1480,11900,.034,.459)
+    x+=.887*capture('wind%',21.341,d,1,798,6754)
+    bed('wheatChaff',x,.846,.074)
+    d=8.328
+    x=capture(491300,.26,d,1,42,743)
+    x+=.516*grit(rng,d,646,163,1899,.052,.193)
+    x+=.237*harvest(rng,d)
+    bed('twisterFoot',x,.883,.102)
+    x=allocate(1.548)
+    put(x,hit('clank1',.584,85,7340),.027,.832)
+    put(x,strike('splash',46,.753),.013,.537)
+    put(x,strike('tom',48,.416),.021,.698)
+    put(x,smooth(capture(702342,94.741,.932,.866,186,4210),.003,.236),.023,.636)
+    put(x,hit('rattle1',.891,195,5330),.285,.461)
+    for i,t in enumerate([0,.132,.214,.345,.573]):
+        y=modes([(170,1),(307,.682),(478,.47),(614,.4),(1042,.23),(1677,.21)],.218,.724,1+i*.031)
+        put(x,y,t,.994*.737**i)
+    cue('tin',x,.096)
+    x=allocate(1.213)
+    put(x,smooth(capture(351422,1.067,.814,.857,89,7390),.013,.283),0,.639)
+    put(x,smooth(capture(589868,1.308,.549,.842,51,5071),.005,.169),.032,.539)
+    put(x,strike('cajon',52,.426),.023,.846)
+    put(x,strike('wood',45,.212),.047,.473)
+    put(x,modes([(127,1),(247,.48),(426,.39),(596,.29)],.104,.331),.024,1.254)
+    put(x,smooth(capture('tree_',.783,.479,.644,103,3592),.053,.292),.309,.279)
+    cue('rail',x,.091)
+    x=allocate(.92)
+    put(x,hit('lightclunk1',.506,79,3771),.004,.571)
+    put(x,hit('mechanical1',.833,136,4380),.083,.327)
+    put(x,smooth(capture(31574,8.889,.848,1.159,378,4530),.026,.147),.021,.349)
+    put(x,hit('rattle1',.57,173,1924),.027,.367)
+    put(x,hit('lightclunk2',.715,103,3400),.251,.353)
+    cue('pump',x,.077)
+    x=allocate(.978)
+    put(x,smooth(capture('tree_',.619,.771,1.12,162,7860),.01,.162),0,.387)
+    put(x,smooth(capture(351422,.167,.627,.841,129,5100),.002,.127),0,.482)
+    put(x,strike('splash',44,.338),.091,.434)
+    put(x,hit('clank1',.848,133,4410),.102,.682)
+    put(x,hit('rattle1',1.162,172,6210),.183,.418)
+    cue('tear',x,.094)
+
+if __name__=='__main__':columns()

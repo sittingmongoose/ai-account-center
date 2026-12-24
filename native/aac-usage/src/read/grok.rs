@@ -1828,7 +1828,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn session_listing_does_not_follow_directory_symlinks() {
+    fn unix_symlinks_session_listing_does_not_follow_directory_symlinks() {
         let home = tempfile::tempdir().unwrap();
         let target = tempfile::tempdir().unwrap();
         let outside = session(target.path(), "real", &[("outside", now(), 50)]);
@@ -1846,7 +1846,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn an_unrepresentable_folder_is_not_reported_as_complete_usage() {
+    fn unix_non_utf8_folder_name_is_not_reported_as_complete_usage() {
         use std::os::unix::ffi::OsStrExt;
 
         let home = tempfile::tempdir().unwrap();

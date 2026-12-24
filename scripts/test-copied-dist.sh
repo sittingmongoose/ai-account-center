@@ -12,6 +12,7 @@ git clone --quiet --shared --no-checkout "$root" "$scratch/checkout"
 git -C "$scratch/checkout" checkout --quiet --detach "$(git -C "$root" rev-parse HEAD)"
 cp -a "$root/dist" "$scratch/checkout/dist"
 cd "$scratch/checkout"
+bun install --frozen-lockfile --ignore-scripts
 test ! -e web-dashboard/public/sw-runtime.js
 
 case "${CARGO_TARGET_DIR:-target}" in
@@ -20,7 +21,7 @@ case "${CARGO_TARGET_DIR:-target}" in
 esac
 
 status=0
-cargo run --locked -p aac-xtask -- ui-validate || status=1
+cargo run --locked -p aac-xtask -- ui-validate "$@" || status=1
 cargo run --locked -p aac-xtask -- release stage "$scratch/stage" || status=1
 if (( status != 0 )); then
   exit "$status"

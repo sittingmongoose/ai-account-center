@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { untilInPage } from '../until-in-page.mjs';
 import { checkRenderedHome, offlineSignIn, renderedHome } from './home-checks.mjs';
 import { harnessRequest } from './harness-request.mjs';
+import { handsOverByItself, handsOverOnReload } from './reload.check.mjs';
 
 const RECOVERY_ACCOUNT = 'claude.recovery@example.invalid';
 
@@ -62,12 +64,14 @@ async function outcome(page) {
   });
 }
 
-async function offline(t, origin, address, waitFor = frame) {
-  return t.app.offline(async () => {
-    await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit' });
-    const ready = await waitFor(t.page, 10000).then(() => true, () => false);
-    return { ...await state(t.page), ready };
-  });
+async function launch(t, origin, address, waitFor = frame) {
+  await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit' });
+  const ready = await waitFor(t.page, 10000).then(() => true, () => false);
+  return { ...await state(t.page), ready };
+}
+
+function offline(t, origin, address, waitFor) {
+  return t.app.offline(() => launch(t, origin, address, waitFor));
 }
 
 async function active(t, id) {
@@ -226,11 +230,13 @@ historicalTest('two tabs keep replacement waiting; canonical trailing slash alia
   const next = await active(t, builds.current.shellBuildId);
   await t.check('last client closing activates replacement', !!next, JSON.stringify(next));
   await t.equal('only the complete new cache remains', JSON.stringify(next?.names), JSON.stringify(['aac-shell-' + builds.current.shellBuildId]));
-  for (const tab of ['home', 'analytics', 'accounts', 'status', 'scoreboard']) {
-    const address = '/app/' + tab + '/?e2e';
-    await t.check('offline Sign in at alias ' + address, (await offline(t, origin, address, offlineSignIn)).ready);
-  }
-  const unknown = await offline(t, origin, '/app/x');
+  const unknown = await t.app.offline(async () => {
+    for (const tab of ['home', 'analytics', 'accounts', 'status', 'scoreboard']) {
+      const address = '/app/' + tab + '/?e2e';
+      await t.check('offline Sign in at alias ' + address, (await launch(t, origin, address, offlineSignIn)).ready);
+    }
+    return launch(t, origin, '/app/x');
+  });
   await t.check('unknown app path still refuses shell fallback', !unknown.frame && unknown.text.includes('has not been downloaded'), JSON.stringify(unknown));
   const refusedUrl = new URL('/app/x', origin).href;
   const refused = t.run.events.failedRequests
@@ -245,6 +251,21 @@ historicalTest('two tabs keep replacement waiting; canonical trailing slash alia
     allow: expectedRefusal ? refused : [],
   });
 });
+
+for (const [way, handsOver] of [
+  ['on Reload', handsOverOnReload],
+  ['by itself on return', handsOverByItself],
+]) {
+  historicalTest(`a release taken back: the newer app with a saved scene hands over to the earlier one once, ${way}`, 'fix1Ui', async (t) => {
+    const earlier = readBuild(String(t.args.fix1Ui));
+    const keepsScene = earlier.files.some((file) => file.path.endsWith('/hologram.mjs'));
+    try {
+      await handsOver(t, 'current', 'fix1', { homeFixture: true, scene: true, keepsScene });
+    } finally {
+      await t.app.control({ homeFixture: false });
+    }
+  });
+}
 
 async function activateWaiting(page) {
   return page.evaluate(async () => {
@@ -299,14 +320,21 @@ tests['a replacement script missing its MIME leaves Home usable after repair and
 
   const wronglyWaiting = await activateWaiting(t.page);
   if (wronglyWaiting) {
-    await t.page.waitForFunction(async (name) => !(await caches.keys()).includes(name), retained, { timeout: 15000 });
+    await untilInPage(t, 'the faulty replacement drops the old cache it replaced', async (name) => {
+      const names = await caches.keys();
+      return { met: !names.includes(name), names, replaced: name };
+    }, retained, { timeout: 15000, hard: true });
   }
   await t.equal('no faulty replacement can be activated', wronglyWaiting, false);
 
-  const retainedOffline = await offline(t, origin, home, offlineSignIn);
+  const retainedOffline = await t.app.offline(async () => {
+    const shown = await launch(t, origin, home, offlineSignIn);
+    await t.equal('the Home predicate rejects offline Sign in', await t.page.evaluate(renderedHome, home), false);
+    await t.app.leavePage(() => t.page.goto('about:blank'));
+    return shown;
+  });
   await t.check('the retained shell shows offline Sign in at the Home URL',
     retainedOffline.ready && retainedOffline.path === home, JSON.stringify(retainedOffline));
-  await t.equal('the Home predicate rejects offline Sign in', await t.page.evaluate(renderedHome, home), false);
   await t.equal('the old complete cache survived', JSON.stringify(retainedOffline.names), JSON.stringify([retained]));
 
   await t.goto('/__upgrade/ready');

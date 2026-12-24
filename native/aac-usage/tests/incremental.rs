@@ -730,18 +730,133 @@ fn keep_as_the_central_does(store: &mut serde_json::Map<String, Value>, answered
 
 #[test]
 fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages() {
-    twelve_thousand_settled_claude_files(None);
+    twelve_thousand_settled_claude_files(None, Index::Warm);
 }
 
 #[test]
 fn twelve_thousand_settled_claude_files_stay_under_agent_cap_with_messages_after_a_cut_first_answer() {
-    twelve_thousand_settled_claude_files(Some(262_144));
+    twelve_thousand_settled_claude_files(Some(262_144), Index::Warm);
+}
+
+#[test]
+fn twelve_thousand_settled_claude_files_are_confirmed_without_a_scan_index() {
+    twelve_thousand_settled_claude_files(None, Index::Lost);
+}
+
+#[test]
+fn twelve_thousand_settled_claude_files_are_confirmed_in_a_new_ccs_home() {
+    twelve_thousand_settled_claude_files(None, Index::NewHome);
+}
+
+#[test]
+fn in_a_new_ccs_home_only_the_grown_file_sends_what_was_settled_before_messages() {
+    let home = tempfile::tempdir().expect("home");
+    let sessions = home.path().join(".omp/agent/sessions");
+    fs::create_dir_all(&sessions).expect("sessions");
+    let now = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_millis() as i64;
+    let settled_before = now - 3 * 86_400_000;
+    let turn = |input: u64, at: i64| {
+        json!({"type":"message","id":format!("turn-{input}"),"timestamp":aac_usage::util::iso_from_ms(at),
+            "message":{"role":"assistant","model":"gpt-6","provider":"openai",
+                "usage":{"input":input,"output":1,"cacheRead":0,"cacheWrite":0}}})
+        .to_string()
+            + "\n"
+    };
+    let old = now - 10 * 86_400_000;
+    let still = sessions.join("2026-11-20T10-00-00_still.jsonl");
+    let grown = sessions.join("2026-11-20T10-00-00_grown.jsonl");
+    for (path, input) in [(&still, 10), (&grown, 20)] {
+        fs::write(path, turn(input, old)).expect("session");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("open session")
+            .set_modified(UNIX_EPOCH + Duration::from_millis(old as u64))
+            .expect("old session");
+    }
+    let scan_in = |ccs: &Path, prints: Value| -> Value {
+        let env = Env::from([
+            ("CCS_HOME".into(), ccs.to_string_lossy().into_owned()),
+            ("HOME".into(), home.path().to_string_lossy().into_owned()),
+            ("PATH".into(), String::new()),
+        ]);
+        let request = json!({"kinds":["omp"],"minDateMs":0,"messages":true,"fingerprints":prints});
+        let request = protocol::parse_request(request.to_string().as_bytes()).expect("request");
+        serde_json::from_slice(&protocol::scan_persistent_owned_bytes(request, home.path(), &env)).expect("answer")
+    };
+    let inputs = |answer: &Value| -> Vec<u64> {
+        let mut inputs: Vec<u64> = answer["messages"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|message| message["i"].as_u64())
+            .collect();
+        inputs.sort_unstable();
+        inputs
+    };
+    let slot = now as u64 / aac_usage::collector::SETTLED_CHECK_MS;
+    let first_ccs = tempfile::tempdir().expect("first ccs");
+    let first = scan_in(
+        first_ccs.path(),
+        json!({"_store":{"settledBefore":{"omp":settled_before},"settledSlot":slot}}),
+    );
+    assert_eq!(inputs(&first), [10, 20]);
+    let mut settled = first["kinds"]["omp"]["fingerprints"]
+        .as_object()
+        .expect("prints")
+        .clone();
+    for print in settled.values_mut() {
+        let fields = print.as_object_mut().expect("print");
+        fields.remove("msgThrough");
+        fields.remove("msgHead");
+        fields.insert("settledCheckedSlot".into(), json!(legacy_settled_slot()));
+        assert!(aac_usage::collector::settled_print(print, settled_before), "{print}");
+    }
+
+    let mut body = fs::read_to_string(&grown).expect("grown session");
+    body.push_str(&turn(21, now - 60_000));
+    fs::write(&grown, body).expect("grow");
+    let new_ccs = tempfile::tempdir().expect("new ccs");
+    let answer = scan_in(
+        new_ccs.path(),
+        json!({"_store":{
+            "settledBefore":{"omp":settled_before},
+            "settledSlot":slot,
+            "settledPacked":{"omp":protocol::pack_settled(&settled).expect("pack")}
+        }}),
+    );
+    assert_eq!(inputs(&answer), [20, 21], "{answer}");
+    let still_file = first["rows"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["i"] == 10))
+        .and_then(|row| row["f"].as_str())
+        .expect("the row of the file that stays as it was");
+    assert!(
+        answer["rows"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row| row["f"] != still_file)),
+        "{answer}"
+    );
+    let still_print = &answer["kinds"]["omp"]["fingerprints"][still_file];
+    assert_eq!(still_print["settledCheckedSlot"], legacy_settled_slot(), "{answer}");
+    assert_eq!(still_print["recorded"], true, "{answer}");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Index {
+    Warm,
+    Lost,
+    NewHome,
 }
 
 struct WholeRun {
     pages: Vec<usize>,
     last: Value,
     messages: Vec<Value>,
+    replaced: std::collections::BTreeSet<String>,
     store: serde_json::Map<String, Value>,
 }
 
@@ -774,7 +889,7 @@ fn copy_folder(from: &Path, to: &Path) {
     }
 }
 
-fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
+fn twelve_thousand_settled_claude_files(first_cap: Option<usize>, index: Index) {
     use std::io::Write;
 
     const AGENT_BODY_CAP: usize = 8_389_552;
@@ -827,6 +942,7 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
         let mut req = json!({
             "kinds": ["claude"],
             "minDateMs": 0,
+            "deadlineMs": 120_000,
             "cwd": false,
             "fingerprints": {
                 "_store": {
@@ -852,6 +968,7 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
             pages: Vec::new(),
             last: Value::Null,
             messages: Vec::new(),
+            replaced: std::collections::BTreeSet::new(),
             store: start.clone(),
         };
         let mut first_cap = first_cap;
@@ -868,6 +985,13 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
             keep_as_the_central_does(&mut run.store, &answer["kinds"]["claude"]["fingerprints"]);
             run.messages
                 .extend(answer["messages"].as_array().into_iter().flatten().cloned());
+            run.replaced.extend(
+                answer["kinds"]["claude"]["replacedFiles"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|file| file.as_str().map(str::to_owned)),
+            );
             if !unfinished_claude(&answer) && answer["messagesCut"] != true {
                 run.last = answer;
                 return run;
@@ -922,13 +1046,31 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
 
     let warmed = |name: &str| {
         let ccs = tempfile::tempdir().expect(name);
-        copy_folder(setup_ccs.path(), ccs.path());
+        if index != Index::NewHome {
+            copy_folder(setup_ccs.path(), ccs.path());
+        }
+        if index == Index::Lost {
+            fs::remove_dir_all(ccs.path().join("analytics-scan-index-v1")).expect("lose the scan index");
+        }
         ccs
     };
     let without_ccs = warmed("messages=false ccs");
     let with_ccs = warmed("messages=true ccs");
     let without_msgs = whole_run(without_ccs.path(), false, first_cap, &settled_map);
     let with_msgs = whole_run(with_ccs.path(), true, first_cap, &settled_map);
+
+    for (messages, run) in [(false, &without_msgs), (true, &with_msgs)] {
+        let settled = run
+            .replaced
+            .iter()
+            .filter(|file| settled_map.contains_key(*file))
+            .count();
+        assert_eq!(
+            (settled, run.replaced.len()),
+            (0, 1),
+            "{index:?} messages={messages}: (settled files, all files) answered as changed, only the active one is"
+        );
+    }
 
     let without_bytes: usize = without_msgs.pages.iter().sum();
     let with_bytes: usize = with_msgs.pages.iter().sum();
@@ -938,6 +1080,22 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
         with_msgs.pages,
         without_msgs.pages
     );
+    let msgs = with_msgs.messages.clone();
+    let once_confirmed = |ccs: &Path, messages: bool, run: WholeRun| {
+        if index != Index::NewHome {
+            return run;
+        }
+        let next = whole_run(ccs, messages, None, &run.store);
+        assert_eq!(next.messages, Vec::<Value>::new(), "messages={messages} sent again");
+        assert!(
+            next.replaced.is_empty(),
+            "messages={messages} answered as changed again"
+        );
+        assert_eq!(next.pages.len(), 1, "messages={messages} took more than one answer");
+        next
+    };
+    let without_msgs = once_confirmed(without_ccs.path(), false, without_msgs);
+    let with_msgs = once_confirmed(with_ccs.path(), true, with_msgs);
     let without_store = without_message_cursors(&without_msgs.store);
     let with_store = without_message_cursors(&with_msgs.store);
     let differing: Vec<&String> = without_store
@@ -971,7 +1129,6 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>) {
     );
 
     assert_eq!(with_msgs.last["kinds"]["claude"]["settledPacked"], true);
-    let msgs = &with_msgs.messages;
     assert_eq!(
         msgs.len(),
         1,
@@ -1306,7 +1463,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         );
         let fp_map = pass1["kinds"][*kind]["fingerprints"].as_object().expect("fps");
         let fp = if *kind == "claude" {
-            let key = aac_usage::util::filekey("claude", path);
+            let key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(path));
             &fp_map[&key]
         } else {
             fp_map.values().next().expect("fp")
@@ -1318,7 +1475,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
             prefix.len()
         );
     }
-    let line1_key = aac_usage::util::filekey("claude", &line1_path);
+    let line1_key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(&line1_path));
     assert_eq!(
         pass1["kinds"]["claude"]["fingerprints"][&line1_key]["msgThrough"].as_u64(),
         Some(0),
@@ -1364,7 +1521,7 @@ fn unterminated_trailing_jsonl_line_delivers_message_once_when_complete() {
         assert_eq!(events, 2, "{kind}: hour rows must count both turns");
         let fp_map = pass2["kinds"][*kind]["fingerprints"].as_object().expect("p2 fps");
         let fp = if *kind == "claude" {
-            let key = aac_usage::util::filekey("claude", path);
+            let key = aac_usage::util::filekey("claude", &aac_usage::util::realpath(path));
             &fp_map[&key]
         } else {
             fp_map.values().next().expect("p2 fp")
@@ -2395,69 +2552,71 @@ fn plain_codex_skips_quiet_prefixes_and_verifies_grown_prefixes_once() {
     let initial_len = body.len() as u64;
     assert!(initial_len > 100_000);
     fs::write(&path, &body).expect("write large rollout");
-    std::thread::sleep(Duration::from_millis(75));
+    aac_usage::with_fixture_clock(|| {
+        settle_fixture(&path);
 
-    let before_p1 = aac_usage::read::plain_codex_prefix_bytes_hashed();
-    let pass1 = scan_codex_messages(home.path(), None);
-    let p1_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p1;
-    assert_eq!(pass1["messages"].as_array().expect("p1 msgs").len(), 800);
-    assert_eq!(p1_hashed, initial_len);
+        let before_p1 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+        let pass1 = scan_codex_messages(home.path(), None);
+        let p1_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p1;
+        assert_eq!(pass1["messages"].as_array().expect("p1 msgs").len(), 800);
+        assert_eq!(p1_hashed, initial_len);
 
-    let before_p2 = aac_usage::read::plain_codex_prefix_bytes_hashed();
-    let pass2 = scan_codex_messages(home.path(), Some(&pass1));
-    let p2_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p2;
-    assert_eq!(pass2["messages"], json!([]));
-    assert_eq!(p2_hashed, 0, "unchanged bound log must not re-hash its prefix");
-    let p1_head = print(&pass1)["msgHead"].as_str().expect("v2 bound head");
-    assert!(p1_head.starts_with("codex-message-prefix-v2:"), "{p1_head}");
-    assert_eq!(p1_head.matches(':').count(), 3, "{p1_head}");
+        let before_p2 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+        let pass2 = scan_codex_messages(home.path(), Some(&pass1));
+        let p2_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p2;
+        assert_eq!(pass2["messages"], json!([]));
+        assert_eq!(p2_hashed, 0, "unchanged bound log must not re-hash its prefix");
+        let p1_head = print(&pass1)["msgHead"].as_str().expect("v2 bound head");
+        assert!(p1_head.starts_with("codex-message-prefix-v2:"), "{p1_head}");
+        assert_eq!(p1_head.matches(':').count(), 3, "{p1_head}");
 
-    let extra = codex_cursor_event(801, 801 * 100, 801 * 5);
-    append_rollout(&path, &extra);
-    std::thread::sleep(Duration::from_millis(75));
+        let extra = codex_cursor_event(801, 801 * 100, 801 * 5);
+        append_rollout(&path, &extra);
+        settle_fixture(&path);
 
-    let before_p3 = aac_usage::read::plain_codex_prefix_bytes_hashed();
-    let pass3 = scan_codex_messages(home.path(), Some(&pass2));
-    let p3_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p3;
-    let p3_msgs = pass3["messages"].as_array().expect("p3 msgs");
-    assert_eq!(p3_msgs.len(), 1, "{pass3}");
-    assert_eq!(p3_msgs[0]["i"], json!(100));
-    assert_eq!(print(&pass3)["readFrom"], json!(initial_len));
-    assert_eq!(
-        p3_hashed,
-        initial_len + extra.len() as u64,
-        "verify the old prefix once and hash only the new record after it"
-    );
+        let before_p3 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+        let pass3 = scan_codex_messages(home.path(), Some(&pass2));
+        let p3_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p3;
+        let p3_msgs = pass3["messages"].as_array().expect("p3 msgs");
+        assert_eq!(p3_msgs.len(), 1, "{pass3}");
+        assert_eq!(p3_msgs[0]["i"], json!(100));
+        assert_eq!(print(&pass3)["readFrom"], json!(initial_len));
+        assert_eq!(
+            p3_hashed,
+            initial_len + extra.len() as u64,
+            "verify the old prefix once and hash only the new record after it"
+        );
 
-    let before_p4 = aac_usage::read::plain_codex_prefix_bytes_hashed();
-    let pass4 = scan_codex_messages(home.path(), Some(&pass3));
-    let p4_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p4;
-    assert_eq!(pass4["messages"], json!([]));
-    assert_eq!(p4_hashed, 0, "unchanged log after growth must stay bound");
+        let before_p4 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+        let pass4 = scan_codex_messages(home.path(), Some(&pass3));
+        let p4_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p4;
+        assert_eq!(pass4["messages"], json!([]));
+        assert_eq!(p4_hashed, 0, "unchanged log after growth must stay bound");
 
-    let mut v1_prior = pass4.clone();
-    let full_bytes = fs::read(&path).expect("read full rollout");
-    let v1_head = format!(
-        "codex-message-prefix-sha256-v1:{}",
-        aac_usage::util::sha256_hex(&full_bytes)
-    );
-    let fp = v1_prior["kinds"]["codex"]["fingerprints"]
-        .as_object_mut()
-        .expect("fps")
-        .values_mut()
-        .next()
-        .expect("fp");
-    fp["msgHead"] = json!(v1_head);
-    let upgraded = scan_codex_messages(home.path(), Some(&v1_prior));
-    assert_eq!(upgraded["messages"], json!([]));
-    let upgraded_head = print(&upgraded)["msgHead"].as_str().expect("upgraded head");
-    assert!(upgraded_head.starts_with("codex-message-prefix-v2:"), "{upgraded_head}");
-    assert_eq!(upgraded_head.matches(':').count(), 3, "{upgraded_head}");
-    let before_p5 = aac_usage::read::plain_codex_prefix_bytes_hashed();
-    let quiet = scan_codex_messages(home.path(), Some(&upgraded));
-    let p5_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p5;
-    assert_eq!(quiet["messages"], json!([]));
-    assert_eq!(p5_hashed, 0);
+        let mut v1_prior = pass4.clone();
+        let full_bytes = fs::read(&path).expect("read full rollout");
+        let v1_head = format!(
+            "codex-message-prefix-sha256-v1:{}",
+            aac_usage::util::sha256_hex(&full_bytes)
+        );
+        let fp = v1_prior["kinds"]["codex"]["fingerprints"]
+            .as_object_mut()
+            .expect("fps")
+            .values_mut()
+            .next()
+            .expect("fp");
+        fp["msgHead"] = json!(v1_head);
+        let upgraded = scan_codex_messages(home.path(), Some(&v1_prior));
+        assert_eq!(upgraded["messages"], json!([]));
+        let upgraded_head = print(&upgraded)["msgHead"].as_str().expect("upgraded head");
+        assert!(upgraded_head.starts_with("codex-message-prefix-v2:"), "{upgraded_head}");
+        assert_eq!(upgraded_head.matches(':').count(), 3, "{upgraded_head}");
+        let before_p5 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+        let quiet = scan_codex_messages(home.path(), Some(&upgraded));
+        let p5_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p5;
+        assert_eq!(quiet["messages"], json!([]));
+        assert_eq!(p5_hashed, 0);
+    });
 }
 
 #[test]
@@ -2486,36 +2645,49 @@ fn plain_codex_bound_log_still_detects_same_size_in_place_rewrite() {
         Some(325)
     );
     fs::write(&path, &original_body).expect("write original");
-    std::thread::sleep(Duration::from_millis(75));
+    aac_usage::with_fixture_clock(|| {
+        settle_fixture(&path);
 
-    let pass1 = scan_codex_messages(home.path(), None);
-    assert_eq!(pass1["messages"].as_array().expect("p1 msgs").len(), 3);
-    let head1 = print(&pass1)["msgHead"].as_str().expect("bound head");
-    assert_eq!(head1.matches(':').count(), 3, "{head1}");
+        let pass1 = scan_codex_messages(home.path(), None);
+        assert_eq!(pass1["messages"].as_array().expect("p1 msgs").len(), 3);
+        let head1 = print(&pass1)["msgHead"].as_str().expect("bound head");
+        assert_eq!(head1.matches(':').count(), 3, "{head1}");
 
-    let before_p2 = aac_usage::read::plain_codex_prefix_bytes_hashed();
-    let pass2 = scan_codex_messages(home.path(), Some(&pass1));
-    let p2_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p2;
-    assert_eq!(pass2["messages"], json!([]));
-    assert_eq!(p2_hashed, 0);
+        let before_p2 = aac_usage::read::plain_codex_prefix_bytes_hashed();
+        let pass2 = scan_codex_messages(home.path(), Some(&pass1));
+        let p2_hashed = aac_usage::read::plain_codex_prefix_bytes_hashed() - before_p2;
+        assert_eq!(pass2["messages"], json!([]));
+        assert_eq!(p2_hashed, 0);
 
-    let mtime = fs::metadata(&path).expect("meta").modified().expect("mtime");
-    let fp = aac_usage::util::fingerprint(&path).expect("fp");
-    fs::write(&path, &rewritten_body).expect("in-place rewrite");
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .expect("open")
-        .set_modified(mtime)
-        .expect("restore mtime");
-    assert_eq!(aac_usage::util::fingerprint(&path).expect("fp2"), fp);
+        let meta = fs::metadata(&path).expect("meta");
+        let mtime = meta.modified().expect("mtime");
+        let (_, before_stamp) =
+            aac_usage::fsx::identity_and_change_stamp(&path, &meta).expect("change stamp before rewrite");
+        let fp = aac_usage::util::fingerprint(&path).expect("fp");
+        fs::write(&path, &rewritten_body).expect("in-place rewrite");
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_modified(mtime)
+            .expect("restore mtime");
+        assert_eq!(aac_usage::util::fingerprint(&path).expect("fp2"), fp);
+        let after_meta = fs::metadata(&path).expect("meta after rewrite");
+        let (_, after_stamp) =
+            aac_usage::fsx::identity_and_change_stamp(&path, &after_meta).expect("change stamp after rewrite");
+        assert_ne!(
+            after_stamp, before_stamp,
+            "the file system's change stamp did not advance for the same-size rewrite"
+        );
+        pin_fixture(&path);
 
-    let pass3 = scan_codex_messages(home.path(), Some(&pass2));
-    let fresh = scan_codex_messages(home.path(), None);
-    assert_eq!(pass3["messages"], fresh["messages"]);
-    assert_eq!(pass3["messages"][0]["key"], pass1["messages"][0]["key"]);
-    assert_ne!(pass3["messages"][1]["key"], pass1["messages"][1]["key"]);
-    assert_eq!(pass3["messages"][2]["key"], pass1["messages"][2]["key"]);
+        let pass3 = scan_codex_messages(home.path(), Some(&pass2));
+        let fresh = scan_codex_messages(home.path(), None);
+        assert_eq!(pass3["messages"], fresh["messages"]);
+        assert_eq!(pass3["messages"][0]["key"], pass1["messages"][0]["key"]);
+        assert_ne!(pass3["messages"][1]["key"], pass1["messages"][1]["key"]);
+        assert_eq!(pass3["messages"][2]["key"], pass1["messages"][2]["key"]);
+    });
 }
 
 fn oversized_codex_line(record_type: &str) -> String {
@@ -2676,40 +2848,42 @@ fn only_key(answer: &Value) -> String {
 
 #[test]
 fn a_cut_reread_of_an_unchanged_log_resumes_where_it_stopped() {
-    let home = tempfile::tempdir().unwrap();
-    let path = fixture(home.path());
-    fs::write(&path, rollout(6, 100)).unwrap();
-    settle_change_stamp();
-    let mut stored = scan_codex_lines(home.path(), None, true, None);
-    let key = only_key(&stored);
-    stamp_older_classifier(&mut stored);
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let path = fixture(home.path());
+        fs::write(&path, rollout(6, 100)).unwrap();
+        settle_fixture(&path);
+        let mut stored = scan_codex_lines(home.path(), None, true, None);
+        let key = only_key(&stored);
+        stamp_older_classifier(&mut stored);
 
-    let first = scan_codex_lines(home.path(), Some(&stored), true, Some(4));
-    let read = &first["kinds"]["codex"];
-    assert_eq!(read["replacedFiles"], json!([key]), "{read}");
-    let cut = print(&first)["readThrough"].as_u64().unwrap();
-    assert_eq!(print(&first)["msgThrough"], print(&stored)["msgThrough"], "{first}");
-    assert!(
-        first
-            .get("messages")
-            .is_none_or(|m| m.as_array().is_some_and(Vec::is_empty)),
-        "{first}"
-    );
-    assert_eq!(input_total(&first), 200);
+        let first = scan_codex_lines(home.path(), Some(&stored), true, Some(4));
+        let read = &first["kinds"]["codex"];
+        assert_eq!(read["replacedFiles"], json!([key]), "{read}");
+        let cut = print(&first)["readThrough"].as_u64().unwrap();
+        assert_eq!(print(&first)["msgThrough"], print(&stored)["msgThrough"], "{first}");
+        assert!(
+            first
+                .get("messages")
+                .is_none_or(|m| m.as_array().is_some_and(Vec::is_empty)),
+            "{first}"
+        );
+        assert_eq!(input_total(&first), 200);
 
-    let second = scan_codex_lines(home.path(), Some(&first), true, Some(2));
-    assert_eq!(print(&second)["readFrom"].as_u64(), Some(cut), "{second}");
-    let further = print(&second)["readThrough"].as_u64().unwrap();
-    assert!(further > cut, "{second}");
-    assert!(second["kinds"]["codex"].get("replacedFiles").is_none(), "{second}");
-    assert_eq!(input_total(&second), 200);
+        let second = scan_codex_lines(home.path(), Some(&first), true, Some(2));
+        assert_eq!(print(&second)["readFrom"].as_u64(), Some(cut), "{second}");
+        let further = print(&second)["readThrough"].as_u64().unwrap();
+        assert!(further > cut, "{second}");
+        assert!(second["kinds"]["codex"].get("replacedFiles").is_none(), "{second}");
+        assert_eq!(input_total(&second), 200);
 
-    let last = scan_codex_lines(home.path(), Some(&second), true, None);
-    assert!(last["kinds"]["codex"].get("partial").is_none(), "{last}");
-    assert_eq!(print(&last)["readFrom"].as_u64(), Some(further), "{last}");
-    assert!(print(&last).get("readThrough").is_none(), "{last}");
-    assert_eq!(input_total(&last), 200);
-    assert!(print(&last).get("usageSkipped").is_none(), "{last}");
+        let last = scan_codex_lines(home.path(), Some(&second), true, None);
+        assert!(last["kinds"]["codex"].get("partial").is_none(), "{last}");
+        assert_eq!(print(&last)["readFrom"].as_u64(), Some(further), "{last}");
+        assert!(print(&last).get("readThrough").is_none(), "{last}");
+        assert_eq!(input_total(&last), 200);
+        assert!(print(&last).get("usageSkipped").is_none(), "{last}");
+    });
 }
 
 #[test]
@@ -2915,8 +3089,9 @@ fn drive_codex(
 }
 
 fn delivered_rollout(home: &Path, turns: u64) -> (Value, Vec<String>) {
-    fs::write(fixture(home), distinct_rollout(turns)).unwrap();
-    settle_change_stamp();
+    let path = fixture(home);
+    fs::write(&path, distinct_rollout(turns)).unwrap();
+    settle_fixture(&path);
     let drive = drive_codex(home, None, |_| None, AGENT_FRAME_BYTES, 8);
     assert_eq!(drive.sent.len() as u64, turns);
     assert_eq!(print(&drive.last)["msgThrough"], print(&drive.last)["size"]);
@@ -2931,68 +3106,77 @@ fn one_message_cap(home: &Path, stored: &Value, keep: usize) -> usize {
 
 #[test]
 fn a_cut_legacy_reread_under_a_one_message_frame_finishes_without_sending_delivered_messages_again() {
-    let home = tempfile::tempdir().unwrap();
-    let (mut stored, _) = delivered_rollout(home.path(), 6);
-    let cap = one_message_cap(home.path(), &stored, 1);
-    stamp_older_classifier(&mut stored);
-    let drive = drive_codex(home.path(), Some(stored), |_| Some(4), cap, 12);
-    println!("passes {} cap {cap}", drive.passes);
-    assert!(drive.sent.is_empty(), "{:?}", drive.sent);
-    assert!(print(&drive.last).get("usageSkipped").is_none(), "{}", drive.last);
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let (mut stored, _) = delivered_rollout(home.path(), 6);
+        let cap = one_message_cap(home.path(), &stored, 1);
+        stamp_older_classifier(&mut stored);
+        let drive = drive_codex(home.path(), Some(stored), |_| Some(4), cap, 12);
+        println!("passes {} cap {cap}", drive.passes);
+        assert!(drive.sent.is_empty(), "{:?}", drive.sent);
+        assert!(print(&drive.last).get("usageSkipped").is_none(), "{}", drive.last);
+    });
 }
 
 #[test]
 fn a_cut_legacy_reread_whose_first_pass_is_short_finishes_under_a_two_message_frame() {
-    let home = tempfile::tempdir().unwrap();
-    let (mut stored, _) = delivered_rollout(home.path(), 6);
-    let cap = one_message_cap(home.path(), &stored, 2);
-    stamp_older_classifier(&mut stored);
-    let drive = drive_codex(
-        home.path(),
-        Some(stored),
-        |pass| if pass % 2 == 1 { Some(4) } else { None },
-        cap,
-        12,
-    );
-    println!("passes {} cap {cap}", drive.passes);
-    assert!(drive.sent.is_empty(), "{:?}", drive.sent);
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let (mut stored, _) = delivered_rollout(home.path(), 6);
+        let cap = one_message_cap(home.path(), &stored, 2);
+        stamp_older_classifier(&mut stored);
+        let drive = drive_codex(
+            home.path(),
+            Some(stored),
+            |pass| if pass % 2 == 1 { Some(4) } else { None },
+            cap,
+            12,
+        );
+        println!("passes {} cap {cap}", drive.passes);
+        assert!(drive.sent.is_empty(), "{:?}", drive.sent);
+    });
 }
 
 #[test]
 fn a_cut_legacy_reread_of_a_long_log_finishes_under_the_agent_frame_and_message_cap() {
-    let home = tempfile::tempdir().unwrap();
-    let (mut stored, _) = delivered_rollout(home.path(), 45_000);
-    stamp_older_classifier(&mut stored);
-    let drive = drive_codex(home.path(), Some(stored), |_| Some(20_005), AGENT_FRAME_BYTES, 12);
-    println!("passes {}", drive.passes);
-    assert!(drive.passes <= 4, "{}", drive.passes);
-    assert!(drive.sent.is_empty(), "{:?}", drive.sent.len());
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let (mut stored, _) = delivered_rollout(home.path(), 45_000);
+        stamp_older_classifier(&mut stored);
+        let drive = drive_codex(home.path(), Some(stored), |_| Some(20_005), AGENT_FRAME_BYTES, 12);
+        println!("passes {}", drive.passes);
+        assert!(drive.passes <= 4, "{}", drive.passes);
+        assert!(drive.sent.is_empty(), "{:?}", drive.sent.len());
+    });
 }
 
 #[test]
 fn a_cut_legacy_reread_of_a_print_without_a_change_stamp_checks_its_messages_and_finishes() {
     let home = tempfile::tempdir().unwrap();
-    fs::write(fixture(home.path()), distinct_rollout(6)).unwrap();
-    let delivered = drive_codex(home.path(), None, |_| None, AGENT_FRAME_BYTES, 8);
-    let mut stored = delivered.last;
-    let key = only_key(&stored);
-    stored["kinds"]["codex"]["fingerprints"][&key]
-        .as_object_mut()
-        .unwrap()
-        .remove("changeStamp");
-    stamp_older_classifier(&mut stored);
-    let cap = one_message_cap(home.path(), &stored, 1);
-    let first = codex_page(home.path(), Some(&stored), Some(4), cap);
-    println!("{}", pass_summary(1, &first));
-    settle_change_stamp();
-    let drive = drive_codex(home.path(), Some(first.clone()), |_| Some(4), cap, 12);
-    println!("passes {} cap {cap}", drive.passes + 1);
-    let mut sent = message_keys(&first);
-    sent.extend(drive.sent);
-    let unique: std::collections::HashSet<&String> = sent.iter().collect();
-    assert_eq!(unique.len(), sent.len(), "{sent:?}");
-    assert!(sent.iter().all(|key| delivered.sent.contains(key)));
-    assert_eq!(print(&drive.last)["msgThrough"], print(&drive.last)["size"]);
+    let path = fixture(home.path());
+    fs::write(&path, distinct_rollout(6)).unwrap();
+    let meta = fs::metadata(&path).unwrap();
+    let (_, stamp) = aac_usage::fsx::identity_and_change_stamp(&path, &meta).unwrap();
+    aac_usage::with_fixture_clock(|| {
+        aac_usage::set_fixture_unix_ns(stamp);
+        let delivered = drive_codex(home.path(), None, |_| None, AGENT_FRAME_BYTES, 8);
+        let mut stored = delivered.last;
+        assert!(print(&stored).get("changeStamp").is_none(), "{stored}");
+        stamp_older_classifier(&mut stored);
+        let cap = one_message_cap(home.path(), &stored, 1);
+        let first = codex_page(home.path(), Some(&stored), Some(4), cap);
+        println!("{}", pass_summary(1, &first));
+        aac_usage::advance_fixture_clock(Duration::from_millis(75));
+        let drive = drive_codex(home.path(), Some(first.clone()), |_| Some(4), cap, 12);
+        println!("passes {} cap {cap}", drive.passes + 1);
+        let mut sent = message_keys(&first);
+        sent.extend(drive.sent);
+        let unique: std::collections::HashSet<&String> = sent.iter().collect();
+        assert_eq!(unique.len(), sent.len(), "{sent:?}");
+        assert!(sent.iter().all(|key| delivered.sent.contains(key)));
+        assert_eq!(print(&drive.last)["msgThrough"], print(&drive.last)["size"]);
+        assert!(print(&drive.last).get("changeStamp").is_some(), "{}", drive.last);
+    });
 }
 
 #[test]
@@ -3017,8 +3201,9 @@ fn a_cut_log_with_ample_frame_resumes_twice_and_finishes_with_every_message() {
 
 fn oversized_event_home(stamp_older: bool) -> (tempfile::TempDir, Value) {
     let home = tempfile::tempdir().unwrap();
-    fs::write(fixture(home.path()), rollout_with_oversized("event_msg")).unwrap();
-    settle_change_stamp();
+    let path = fixture(home.path());
+    fs::write(&path, rollout_with_oversized("event_msg")).unwrap();
+    settle_fixture(&path);
     let mut stored = scan(home.path(), None, 0);
     assert_eq!(print(&stored)["usageSkipped"], true, "{stored}");
     assert_eq!(print(&stored)["codexOversizedChecked"], true, "{stored}");
@@ -3038,27 +3223,33 @@ fn scan_without_store(home: &Path, previous: &Value) -> Value {
 
 #[test]
 fn a_scan_without_the_store_keeps_an_older_classifier_flag_it_did_not_read() {
-    let (home, stored) = oversized_event_home(true);
-    let again = scan_without_store(home.path(), &stored);
-    assert_eq!(print(&again)["usageSkipped"], true, "{again}");
-    assert_eq!(again["kinds"]["codex"]["partial"], true, "{again}");
+    aac_usage::with_fixture_clock(|| {
+        let (home, stored) = oversized_event_home(true);
+        let again = scan_without_store(home.path(), &stored);
+        assert_eq!(print(&again)["usageSkipped"], true, "{again}");
+        assert_eq!(again["kinds"]["codex"]["partial"], true, "{again}");
+    });
 }
 
 #[test]
 fn a_scan_without_the_store_keeps_a_current_classifier_flag() {
-    let (home, stored) = oversized_event_home(false);
-    let again = scan_without_store(home.path(), &stored);
-    assert_eq!(print(&again)["usageSkipped"], true, "{again}");
-    assert_eq!(print(&again)["codexOversizedChecked"], true, "{again}");
-    assert_eq!(again["kinds"]["codex"]["partial"], true, "{again}");
+    aac_usage::with_fixture_clock(|| {
+        let (home, stored) = oversized_event_home(false);
+        let again = scan_without_store(home.path(), &stored);
+        assert_eq!(print(&again)["usageSkipped"], true, "{again}");
+        assert_eq!(print(&again)["codexOversizedChecked"], true, "{again}");
+        assert_eq!(again["kinds"]["codex"]["partial"], true, "{again}");
+    });
 }
 
 #[test]
 fn an_older_classifier_flag_on_a_real_usage_line_is_found_again_by_the_reread() {
-    let (home, stored) = oversized_event_home(true);
-    let again = scan(home.path(), Some(&stored), 0);
-    assert_eq!(print(&again)["usageSkipped"], true, "{again}");
-    assert_eq!(print(&again)["codexOversizedChecked"], true, "{again}");
+    aac_usage::with_fixture_clock(|| {
+        let (home, stored) = oversized_event_home(true);
+        let again = scan(home.path(), Some(&stored), 0);
+        assert_eq!(print(&again)["usageSkipped"], true, "{again}");
+        assert_eq!(print(&again)["codexOversizedChecked"], true, "{again}");
+    });
 }
 
 fn rewrite_keeping_metadata(path: &Path, body: &str, new_inode: bool) {
@@ -3078,8 +3269,15 @@ fn rewrite_keeping_metadata(path: &Path, body: &str, new_inode: bool) {
         .unwrap();
 }
 
-fn settle_change_stamp() {
-    std::thread::sleep(Duration::from_millis(75));
+fn pin_fixture(path: &Path) {
+    let meta = fs::metadata(path).unwrap();
+    let (_, stamp) = aac_usage::fsx::identity_and_change_stamp(path, &meta).unwrap();
+    aac_usage::set_fixture_unix_ns(stamp);
+}
+
+fn settle_fixture(path: &Path) {
+    pin_fixture(path);
+    aac_usage::advance_fixture_clock(Duration::from_millis(75));
 }
 
 fn interior_edit_reread(replacement: &str, new_inode: bool, lines: Option<u64>) -> Value {
@@ -3091,7 +3289,7 @@ fn interior_edit_reread(replacement: &str, new_inode: bool, lines: Option<u64>) 
     let edited = body.replacen(&oversized, replacement, 1);
     assert_ne!(edited, body);
     rewrite_keeping_metadata(&path, &edited, new_inode);
-    settle_change_stamp();
+    settle_fixture(&path);
     let first = scan_codex_lines(home.path(), Some(&stored), false, lines);
     if lines.is_none() {
         return first;
@@ -3103,22 +3301,28 @@ fn interior_edit_reread(replacement: &str, new_inode: bool, lines: Option<u64>) 
 
 #[test]
 fn an_interior_edit_that_removes_the_oversized_usage_line_clears_the_flag_through_a_cut_reread() {
-    let done = interior_edit_reread(&oversized_codex_line("compacted"), false, Some(3));
-    assert!(print(&done).get("usageSkipped").is_none(), "{done}");
-    assert!(done["kinds"]["codex"].get("partial").is_none(), "{done}");
+    aac_usage::with_fixture_clock(|| {
+        let done = interior_edit_reread(&oversized_codex_line("compacted"), false, Some(3));
+        assert!(print(&done).get("usageSkipped").is_none(), "{done}");
+        assert!(done["kinds"]["codex"].get("partial").is_none(), "{done}");
+    });
 }
 
 #[test]
 fn an_interior_edit_that_keeps_the_oversized_usage_line_stays_flagged_through_a_cut_reread() {
-    let kept = oversized_codex_line("event_msg").replacen("xxxx", "yyyy", 1);
-    let done = interior_edit_reread(&kept, false, Some(3));
-    assert_eq!(print(&done)["usageSkipped"], true, "{done}");
-    assert_eq!(done["kinds"]["codex"]["partial"], true, "{done}");
+    aac_usage::with_fixture_clock(|| {
+        let kept = oversized_codex_line("event_msg").replacen("xxxx", "yyyy", 1);
+        let done = interior_edit_reread(&kept, false, Some(3));
+        assert_eq!(print(&done)["usageSkipped"], true, "{done}");
+        assert_eq!(done["kinds"]["codex"]["partial"], true, "{done}");
+    });
 }
 
 #[test]
 fn a_new_inode_with_equal_metadata_and_a_different_interior_is_judged_by_its_own_lines() {
-    let done = interior_edit_reread(&oversized_codex_line("compacted"), true, None);
-    assert!(print(&done).get("usageSkipped").is_none(), "{done}");
-    assert!(done["kinds"]["codex"].get("partial").is_none(), "{done}");
+    aac_usage::with_fixture_clock(|| {
+        let done = interior_edit_reread(&oversized_codex_line("compacted"), true, None);
+        assert!(print(&done).get("usageSkipped").is_none(), "{done}");
+        assert!(done["kinds"]["codex"].get("partial").is_none(), "{done}");
+    });
 }

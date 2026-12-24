@@ -68,6 +68,7 @@
     "crates/aac-num/",
     "crates/aac-api/",
     "web-dashboard/public/",
+    "web-dashboard/hologram/",
     "web-dashboard/leptos/Cargo.toml",
     "web-dashboard/leptos/Cargo.lock",
     "web-dashboard/leptos/.cargo/config.toml",
@@ -109,9 +110,9 @@
     "check:personal": "cargo run --locked -p aac-xtask -- check personal",
     "verify:bundle": "cargo run --locked -p aac-xtask -- release verify-bundle",
     "store:test": "cd crates/aac-store && cargo test -p aac-store --release --locked",
-    "store:check": "cd crates/aac-store && cargo fmt -p aac-store --check && cargo clippy -p aac-store --release --all-targets --locked -- -D warnings && cargo test -p aac-store --release --locked",
+    "store:check": "cd crates/aac-store && cargo fmt -p aac-store --check && cargo clippy -p aac-store --profile release-check --config ../../scripts/release-check.toml --all-targets --locked -- -D warnings && cargo test -p aac-store --profile release-check --config ../../scripts/release-check.toml --locked",
     "status:test": "cd crates/aac-status && cargo test -p aac-status --release --locked",
-    "status:check": "cd crates/aac-status && cargo fmt -p aac-status --check && cargo clippy -p aac-status --release --all-targets --locked -- -D warnings && cargo test -p aac-status --release --locked",
+    "status:check": "cd crates/aac-status && cargo fmt -p aac-status --check && cargo clippy -p aac-status --profile release-check --config ../../scripts/release-check.toml --all-targets --locked -- -D warnings && cargo test -p aac-status --profile release-check --config ../../scripts/release-check.toml --locked",
     "test": "bun run build && bun run test:all",
     "test:ci": "bun run test:all",
     "test:fast": "bun scripts/test-bucket.mjs fast",
@@ -134,10 +135,16 @@
   "devDependencies": {
     "@commitlint/cli": "^20.1.0",
     "@commitlint/config-conventional": "^20.0.0",
+    "@tensorflow-models/face-detection": "1.0.3",
+    "@tensorflow-models/face-landmarks-detection": "1.0.6",
+    "@tensorflow/tfjs-backend-webgl": "4.22.0",
+    "@tensorflow/tfjs-converter": "4.22.0",
+    "@tensorflow/tfjs-core": "4.22.0",
     "@types/bun": "1.4.4",
     "bcrypt": "^6.0.0",
     "husky": "^9.1.7",
     "smol-toml": "^1.6.1",
+    "three": "0.187.0",
     "ws": "8.22.2"
   }
 }

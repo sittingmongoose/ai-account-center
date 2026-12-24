@@ -18,6 +18,11 @@ The final build preserves internal tail calls and normalizes import/indirect
 boundaries for the iOS WebKit pointer-authentication bug;
 see [browser requirements](web-dashboard/README.md#build).
 
+The page tests, and with them `bun run ui:validate`, also start `ffmpeg`, `glslangValidator`, `spirv-cross`,
+`spirv-opt`, `spirv-dis` and `spirv-val`. On Ubuntu 26.04 install them with
+`sudo apt install ffmpeg glslang-tools spirv-cross spirv-tools`; on macOS and Windows the Vulkan SDK contains the
+five shader programs. The shader tests' operation limits were measured with glslang 16.2.0 and SPIRV-Tools 2026.1.
+
 ```bash
 git clone https://github.com/sittingmongoose/ai-account-center.git
 cd ai-account-center
@@ -53,6 +58,8 @@ Oct 20 Muse fallback).
 | CLI, dashboard listener and backend | `crates/` (`aac-http` CLI and listener, native owners) |
 | Leptos browser dashboard | `web-dashboard/` (`leptos/` app, `public/` data layer) |
 | Native bars | `macos-bar/`, `windows-bar/` |
+| Hologram view and its Metal renderer | `web-dashboard/hologram/`, `ios-app/Renderer/`, `ios-app/AAC/Metal/`, `scripts/hologram/` |
+| iPhone app and AAC Landscapes for the Mac | `ios-app/`, `macos-landscapes/`, `KitSource/` (landscape demo for test phones) |
 | Usage collectors | `crates/aac-agent/`, `crates/aac-providers/`, `crates/aac-files/src/web_session.rs` |
 | Explicit app updates | `crates/aac-agent/src/apps/`, `crates/aac-http/src/app_updates/` |
 | Source-built container | `docker/Dockerfile`, `docker/compose.yaml` |

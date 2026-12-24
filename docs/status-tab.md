@@ -64,8 +64,10 @@ a read; in `cards/` it also makes `cards.complete` false. A lower `seq` than the
 higher one; a card in that state has `answerable: false`, because an answer to it could only come back `card_changed`.
 A writer name cannot contain `--` (a card id is split on the first one); such a folder is named as a problem.
 
-**Scan limits.** One scan reads at most 200 writer folders (over that, the most recently changed), 500 card files and
-64 MB in total. A file over its own size cap is never read, so it takes nothing from the 64 MB. Anything past a limit is not read and is named in the Source (`limits/writers`, `limits/cards`,
+**Scan limits.** One scan reads the thread and tasks files of at most 1000 writer folders (over that, the most recently
+changed) and of every writer with an open card, the cards of every writer, and 64 MB in total. Every card is read once;
+after that an open or damaged card is always kept, past every limit, and of the closed ones the 10000 most recently
+changed. A card written again past that limit is read within six scans. A file over its own size cap is never read, so it takes nothing from the 64 MB. Anything past a limit is not read, or is an open or damaged card that is still read, and is named in the Source (`limits/writers`, `limits/cards`,
 `limits/bytes`), never dropped silently. The Scoreboard has its own limits (`docs/scoreboard.md`, Reading runs).
 
 **Collectors.** Agent reports: rescanned every 10 s (stat every file, read only changed ones; the share has no change
@@ -191,12 +193,17 @@ summary still reports freshness, and Questions shows answer and card-action prob
 ```jsonc
 { "id": "agent-reports" | "pm-mail" | "machines" | "browsers" | "simlock" | "usage" | "quota-watch",
   "label": "Agent reports",
-  "state": "ok" | "stale" | "missing" | "unreadable" | "error" | "unconfigured",
+  "state": "ok" | "waiting" | "stale" | "missing" | "unreadable" | "error" | "unconfigured",
   "asOf": "ISO or null", "ageSeconds": 12, "staleAfterSeconds": 300,
   "detail": "Plain sentence, e.g. '2 files unreadable since 4:02 PM: vm.foo/tasks.json, ...'" }
 ```
 A panel whose source is not `ok` draws its last good data greyed with the source's `detail` on top, or only the
 detail when there is no data. Nothing is ever shown as live when its source is stale.
+
+`waiting` (`machines` and `browsers`) means that some computers answered and the named others have not answered since the
+start: "Waiting for Mac, Nas1. The rest read 10:01 AM.". It is a plain note, not a problem, and the summary does not
+count it among the sources that are not current. A computer that failed makes the source `error` or `stale` as before,
+and `detail` then also names the ones still awaited.
 
 A partial read is never a clean success. A machine read whose system disk failed (local `statfs` throws, or a remote
 probe answers without its disk lines) keeps CPU and memory current, keeps the earlier disk reading and its low-disk
@@ -353,7 +360,10 @@ with no good reading yet has no row; the registry's `detail` names it.
 detail, cpu: { cores, load1, busyPct }, memory: { availableGb, totalGb }, disk: [ { mount, freeGb, totalGb } ],
 browsers: { running, max }, recordings: { running, max }, gpuPct, sessions: [ { id, url, owner, recording,
 ageSeconds } ], slotsSource, warnings: [ "Disk 17.7 GB free, under the 50 GB floor" ] }`. Floors: 50 GB disk, 6 GB memory (the
-shared machine rules). GB here is GiB (as `free -g` and `df -h`). `unreachable` keeps the last good reading with its
+shared machine rules). A finding of the usage pass is a warning too. Waiting records ("Clock ahead since 4:12 PM: 3 Codex usage
+records wait until their time has come and this computer answers") go when a later pass no longer finds them. Missing
+ones ("Since 4:12 PM: at least 2 single Codex usage records are missing, ...") show the most that one pass refused and go
+a day after the last. GB here is GiB (as `free -g` and `df -h`). `unreachable` keeps the last good reading with its
 time in `detail`. Windows has no load average (`load1: null`). Session URLs are host and path only (a file URL shows its
 path); query strings and fragments are never shown. `browsers`, `recordings`, `gpuPct` and `sessions` come from
 `browser-check` (null or empty when it has no row for that machine); `slotsSource` is that source's `SourceRef`, apart
@@ -361,7 +371,8 @@ from the machine's own `state`, so a failed `browser-check` shows its cached rea
 CPU, memory and disk stay current. While `browser-check` answers, each machine's `slotsSource` is that host's own:
 `ok` with its read time; `error` when its host failed, keeping the last good counts with `asOf` = their read time and
 the host's reason ("Nas1: ... (since 10:01 AM). Showing its reading from 10:00 AM."), or with unknown (null) counts and
-"No reading yet." when it never answered; `missing` (`asOf: null`) when `browser-check` has no row for it.
+"No reading yet." when it never answered; `waiting` when it has not answered since the start; `missing`
+(`asOf: null`) when `browser-check` has no row for it.
 
 **Capacity** (Simlock): `{ platform, label, overall, running, max, reserved, overLimit }` (one row per platform
 Simlock lists; `label` is the row's words: "iPhone", "Android", or "Other" only for a platform the page does not
@@ -393,17 +404,29 @@ command over the dashboard's ssh aliases) plus the agent reports above and the `
 (`writers/<writer>/status.json`, read with the agent-reports rules). TypeScript checks status reports for secrets
 (`jsonFromBytes`, the same check as every other agent report); the native module only reads reports TypeScript
 accepted — one secret filter, the TypeScript one. The TypeScript side passes the module's answer
-through. A machine that does not answer keeps its last good pins for one scan, then the panel names it in
-`machineProblems` while the other machines' pins still show. Every word is the module's; a missing piece is said in
+through. Each computer's list is in one state: answered, saved (the list this dashboard kept from before it started, in
+`<ccsDir>/status/pinned-threads.json`), not answered yet, or failed. A computer that misses one read keeps its list; at
+the second miss it is failed, and `machineProblems` says why and since when. `lists` names every computer whose list is
+not answered: `waiting`, `saved` with `readAtMs`, or `failed`; it is left out when every computer answered. While a
+computer has no list, `head` says the count is a part of it ("3 pinned so far, waiting for 2 computers", "3 pinned, the
+Mac not read"). With no pin on the other computers there is no count at all: the panel is `{ "unavailable": "waiting for
+the Mac; the others have no pinned threads", "lists": [...], "machineProblems": [], "statusProblems": [] }` ("the saved
+lists have none" when one of the others is a saved list). Before the first report scan has landed, a pin with no report
+is `notRead` with the note "Its report is not read yet."; while the reports folder cannot be read, the note says why
+("Its report could not be read. ..."). It is `none` only once a scan has read the folder. Until then the headline and
+the strip call the questions unknown. Every word is the module's; a missing piece is said in
 words or left null for the page to word ("No task lists yet." when there is no task list;
 "Can't tell." when nothing proves looping either way), never invented.
 ```jsonc
-{ "asOfMs": 1762608600000, "head": "5 pinned in T3 · 1 looping · 2 waiting on you",
+{ "asOfMs": 1762608600000, "head": "5 pinned so far, waiting for Nas1, the Mac not read · 1 looping · 2 waiting on you",
   "counts": { "pinned": 5, "looping": 1, "waitingOnYou": 2 },
-  "machineProblems": [ { "machine": "mac", "label": "the Mac", "text": "Pinned threads unavailable on the Mac: it did not answer." } ],
+  "lists": [ { "machine": "vm", "label": "the VM", "state": "saved", "readAtMs": 1762349400000 },
+             { "machine": "nas1", "label": "Nas1", "state": "waiting" },
+             { "machine": "mac", "label": "the Mac", "state": "failed" } ],
+  "machineProblems": [ { "machine": "mac", "label": "the Mac", "text": "Pinned threads unavailable on the Mac: it did not answer (since 10:01 AM)." } ],
   "updates": [ { "id": "<t3 thread id>", "title": "Build PMConcept7 and Background Activity", "machine": "mac",
                  "who": "Puppet Master · pm7-build · Opus 5.5 xhigh" | null,
-                 "reportState": "fresh" | "stale" | "unreadable" | "none",
+                 "reportState": "fresh" | "stale" | "unreadable" | "notRead" | "none",
                  "percent": { "text": "58%", "done": 14, "of": 24 } | { "text": "70%", "done": null, "of": null } | null,
                  "percentNote": "About 70%, by its own estimate." | "Its task list says 14 of 24 (58%); the thread estimates 70%." | null,
                  "now": "Windows 10 sweep for stream F, batch 9." | null,
@@ -412,7 +435,8 @@ words or left null for the page to word ("No task lists yet." when there is no t
                  "left": [ { "id": "F-07", "title": "Tray icon sharp at 125% scale" } ] | null,
                  "done": [ { "id": "F-08", "title": "Sticker block landed" } ] | null,
                  "updated": { "text": "Updated 6 min ago", "at": "ISO", "ageSeconds": 360 } | null,
-                 "reportNote": "This thread doesn't report its status yet." | null,
+                 "displayState": "needsYou" | "blocked" | "waiting" | "working" | "done" | "quiet" | "notRead" | "notReporting",
+                 "reportNote": "This thread doesn't report its status yet." | "Its report is not read yet." | null,
                  "staleNote": "No status update for 25 days. If it is finished, unpin it in T3." | null,
                  "unreadableNote": "Could not be read since 1:12 PM." | null,
                  "summary": "One or two sentences." | null } ] }

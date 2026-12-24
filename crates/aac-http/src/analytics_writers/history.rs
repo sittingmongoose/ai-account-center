@@ -1752,6 +1752,7 @@ mod tests {
         let mut scan = Value::Null;
         engine
             .lock_logs()
+            .expect("the open Store hands out its logs")
             .ledger
             .read_after(None, |event| {
                 if event.event_type == "activity.read" {
@@ -2030,6 +2031,7 @@ mod tests {
         let mut evidence = 0;
         engine
             .lock_logs()
+            .expect("the open Store hands out its logs")
             .ledger
             .read_after(None, |event| {
                 if event.event_type == "activity.read" {

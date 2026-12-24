@@ -1,14 +1,31 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { readLivePages } from './live-pages.mjs';
 import {
   allowRecordedRequestFailures,
   checkRecordedRequestFailures,
   recordRequestFailures,
 } from '../request-failures.mjs';
 import { configureHistoricalTests } from './consistent.check.mjs';
+import { configureLiveTests } from './upgrade.check.mjs';
 import { harnessRequest } from './harness-request.mjs';
 
 const OFFLINE_READS = new Set(['/api/auth/setup', '/api/auth/check']);
+const PAGES = new Set(['/', ...['home', 'analytics', 'accounts', 'status', 'scoreboard'].map((tab) => `/app/${tab}`)]);
+
+const stayOffline = () => Object.defineProperty(navigator, 'onLine', { value: false, configurable: true });
+
+const comeOnline = () => {
+  delete navigator.onLine;
+  dispatchEvent(new Event('online'));
+};
+
+async function returnPagesAndWorkersOnlineTogether(context) {
+  const pages = context.pages();
+  await Promise.all(pages.map((page) => page.evaluate(stayOffline)));
+  await context.setOffline(false);
+  await Promise.all(pages.map((page) => page.evaluate(comeOnline)));
+}
 
 export default (ctx) => {
   const repo = ctx.args.repo ? path.resolve(ctx.args.repo) : path.resolve(ctx.configDir, '..', '..', '..', '..');
@@ -26,8 +43,34 @@ export default (ctx) => {
       "--host: the native upgrade server listens on 127.0.0.1 and loopback setup is local-only, so a browser on another machine can't use it. Run from a checkout on that machine."
     );
   }
+  const liveSetting = ctx.args.liveUi ? String(ctx.args.liveUi) : '';
+  const inlineAt = liveSetting.lastIndexOf('@');
+  const inlineCommit = inlineAt > 0 ? liveSetting.slice(inlineAt + 1) : '';
+  const inlineCommitValid = /^[0-9a-f]{7,40}$/i.test(inlineCommit);
+  const liveUiDir = liveSetting ? path.resolve(inlineCommitValid ? liveSetting.slice(0, inlineAt) : liveSetting) : '';
+  let liveCommit = inlineCommitValid ? inlineCommit : '';
+  if (ctx.args.liveCommit) {
+    const separate = String(ctx.args.liveCommit).trim();
+    if (!/^[0-9a-f]{7,40}$/i.test(separate)) {
+      throw new Error(`liveUi: --set liveCommit=${separate} is not a 7-40 character hex commit`);
+    }
+    if (liveCommit && liveCommit.toLowerCase() !== separate.toLowerCase()) {
+      throw new Error(`liveUi: the commit in liveUi (${liveCommit}) differs from --set liveCommit (${separate})`);
+    }
+    liveCommit = separate;
+  }
+  if (liveUiDir) {
+    const notice = `liveUi: release commit ${readLivePages(liveUiDir, liveCommit).commit} (${liveUiDir})`;
+    console.log(notice);
+    ctx.log(notice);
+  }
   configureHistoricalTests(ctx.args, (name, setting) => {
     const note = `SKIP consistent › ${name} (missing --set ${setting}=<retained packaged UI>)`;
+    console.log(note);
+    ctx.log(note);
+  });
+  configureLiveTests(ctx.args, (name) => {
+    const note = `SKIP upgrade › ${name} (missing --set liveUi=<packaged live release dist/ui>@<release commit>)`;
     console.log(note);
     ctx.log(note);
   });
@@ -46,6 +89,8 @@ export default (ctx) => {
       timeoutMs: +ctx.args.serverTimeout || 60000,
       env: {
         AAC_UPGRADE_UI_DIR: uiDir,
+        AAC_UPGRADE_LIVE_UI: liveUiDir,
+        AAC_UPGRADE_LIVE_COMMIT: liveCommit,
         AAC_UPGRADE_OLDER_UI: ctx.args.olderUi ? path.resolve(String(ctx.args.olderUi)) : '',
         AAC_UPGRADE_PREVIOUS_UI: ctx.args.previousUi ? path.resolve(String(ctx.args.previousUi)) : '',
         AAC_UPGRADE_FIX1_UI: ctx.args.fix1Ui ? path.resolve(String(ctx.args.fix1Ui)) : '',
@@ -93,8 +138,9 @@ export default (ctx) => {
           const url = new URL(request.url());
           const read = request.method() === 'GET' ||
             (request.method() === 'POST' && url.pathname === '/api/views/analytics');
+          const offlineCopy = request.resourceType() === 'fetch' && !request.serviceWorker() && PAGES.has(url.pathname);
           return event.error === 'net::ERR_ABORTED' && read &&
-            url.origin === origin && url.pathname.startsWith('/api/');
+            url.origin === origin && (url.pathname.startsWith('/api/') || offlineCopy);
         }, page);
       },
       async offline(t, action) {
@@ -104,7 +150,7 @@ export default (ctx) => {
           try {
             return await action();
           } finally {
-            await t.context.setOffline(false);
+            await returnPagesAndWorkersOnlineTogether(t.context);
           }
         }, (request, event) => {
           const url = new URL(request.url());

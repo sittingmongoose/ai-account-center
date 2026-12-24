@@ -1,6 +1,10 @@
 mod claude;
 mod console;
 mod core;
+
+pub(crate) fn unreadable_desktop_profiles(home: &Path, ccs: &Path) -> Vec<(String, String)> {
+    claude::unreadable_desktop_profiles(home, ccs)
+}
 pub(crate) mod dispatch;
 use crate::{files, proof};
 use aac_core::Failure;
@@ -891,7 +895,7 @@ mod table_tests {
 
     #[cfg(unix)]
     #[test]
-    fn a_confirmed_t3_antigravity_sign_in_is_listed_and_read_on_a_staged_copy() {
+    fn unix_confirmed_t3_antigravity_sign_in_is_listed_and_read_on_a_staged_copy() {
         let usage = r#"{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"name":"Gemini Models","buckets":[{"id":"gemini-5h","name":"5-Hour Limit Remaining","window":"5h","remaining_fraction":0.75,"reset_time":"2099-12-03T04:00:00Z"},{"id":"gemini-weekly","name":"Weekly Limit","window":"weekly","reset_time":"2099-12-08T04:00:00Z"}]}]}}}"#;
         let fixture = ConfirmedT3::new(&format!("#!/bin/sh\nprintf '%s' '{usage}'\n"));
         let candidate = fixture.candidate();
@@ -950,8 +954,9 @@ mod table_tests {
         fixture.assert_untouched();
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_t3_antigravity_plan_without_quota_is_reported_as_a_definite_answer() {
+    fn unix_t3_antigravity_plan_without_quota_is_reported_as_a_definite_answer() {
         let fixture = ConfirmedT3::new(
             "#!/bin/sh\necho 'This account has a plan without quota.' >&2\nexit 2\n",
         );
@@ -965,6 +970,7 @@ mod table_tests {
         fixture.assert_untouched();
     }
 
+    #[cfg(unix)]
     struct ConfirmedT3 {
         _dir: tempfile::TempDir,
         home: PathBuf,
@@ -972,6 +978,7 @@ mod table_tests {
         original: String,
     }
 
+    #[cfg(unix)]
     impl ConfirmedT3 {
         fn new(agy: &str) -> Self {
             use std::os::unix::fs::PermissionsExt;

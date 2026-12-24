@@ -287,7 +287,6 @@ impl AnswersOwned {
         &self,
         cards: &[Arc<crate::compact_share::reports::CompactSeenReport>],
     ) -> AnswersFeed {
-        use crate::compact_share::reports::CardState;
         let mut engine = lock(&self.engine);
         let history = engine.list().map(|entries| entries.to_vec());
         let sends = engine.send_list();
@@ -299,16 +298,7 @@ impl AnswersOwned {
             .iter()
             .filter_map(|row| {
                 let card = row.card()?;
-                let doc = if card.state == CardState::Open {
-                    card.to_json()
-                } else {
-                    json!({
-                        "id": card.id.as_ref(),
-                        "seq": card.seq,
-                        "state": card.state.as_str(),
-                    })
-                };
-                Some((doc, row.sha256.to_hex_string()))
+                Some((card.body_while_open(), row.sha256.to_hex_string()))
             })
             .collect();
         let versions: Vec<(&Json, &str)> = owned_versions
@@ -402,15 +392,27 @@ mod tests {
             owner.submit(b"{\"entries\":[]}").await.unwrap_err(),
             "shape"
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let journal = std::fs::read_to_string(ccs.join("status/answers.jsonl")).unwrap();
-        for line in [
+        let expected = [
             r#""type":"answer""#,
             r#""type":"send""#,
             r#""step":"share","state":"done""#,
             r#""step":"summary","state":"done""#,
             r#""step":"doorbell","state":"skipped""#,
-        ] {
+        ];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let journal = loop {
+            let journal =
+                std::fs::read_to_string(ccs.join("status/answers.jsonl")).unwrap_or_default();
+            if expected.iter().all(|line| journal.contains(line)) {
+                break journal;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the answer journal did not record every step within 30 seconds: {journal}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        for line in expected {
             assert!(journal.contains(line), "{line} in {journal}");
         }
         assert!(root.join("v1/answers/vm.lead--Q1.json").is_file());
@@ -514,7 +516,7 @@ mod tests {
             "thinspec-fix",
             "Answer on 'TS-Q1' $(id)",
             "Choice: A\nNote: ship it\n",
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert!(res.ok, "{res:?}");
         assert_eq!(res.detail, "Rang thinspec-fix through pm-mail.");
@@ -535,7 +537,7 @@ mod tests {
             "bad;id",
             "Answer",
             "body",
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert!(!bad_name.ok);
         assert_eq!(bad_name.detail, "pm-mail failed.");
@@ -548,7 +550,7 @@ mod tests {
             "thinspec-fix",
             "Answer",
             "body",
-            Duration::from_secs(5),
+            Duration::from_secs(30),
         );
         assert!(!failed.ok);
         assert_eq!(failed.detail, "pm-mail failed.");

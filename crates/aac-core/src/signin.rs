@@ -1,6 +1,9 @@
 //! Shared sign-in job identifiers and public errors for the service and agent.
 use serde_json::{Value, json};
 
+/// The step a Windows Claude Desktop login needs after its key store changed.
+pub const CLAUDE_DESKTOP_UNREADABLE_STEP: &str = "Open Claude desktop on that computer once";
+
 /// The job error codes (`SignInJobErrorCode`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ErrorCode {
@@ -22,6 +25,8 @@ pub enum ErrorCode {
     LiveLoginNotUpdated,
     /// The server restarted.
     ServerRestarted,
+    /// A sign-in tool has not confirmed its end.
+    StillRunning,
 }
 
 impl ErrorCode {
@@ -37,6 +42,7 @@ impl ErrorCode {
             Self::WriteFailed,
             Self::LiveLoginNotUpdated,
             Self::ServerRestarted,
+            Self::StillRunning,
         ]
         .into_iter()
         .find(|kind| kind.word() == word)
@@ -54,6 +60,7 @@ impl ErrorCode {
             ErrorCode::WriteFailed => "write_failed",
             ErrorCode::LiveLoginNotUpdated => "live_login_not_updated",
             ErrorCode::ServerRestarted => "server_restarted",
+            ErrorCode::StillRunning => "still_running",
         }
     }
 
@@ -82,6 +89,9 @@ impl ErrorCode {
             }
             ErrorCode::ServerRestarted => {
                 "The server restarted, so this sign-in stopped. Start it again."
+            }
+            ErrorCode::StillRunning => {
+                "A sign-in tool is still running or being stopped. Nothing was changed. Try again in a moment."
             }
         }
     }

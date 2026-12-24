@@ -29,11 +29,14 @@ public static partial class Checks
     {
         var report = new CheckReport();
         await ReviewR2Checks(report);
+        StartupArgumentChecks(report);
+        await StartupArgumentRefusalChecks(report);
         var windowFields = typeof(MainWindow).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic);
         report.Checks["tray_window_has_no_cards_section"] = windowFields.All(field => !field.Name.Contains("TrayCards", StringComparison.Ordinal))
             && !typeof(Checks).Assembly.GetTypes().Any(type => type.Name.Contains("TrayCard", StringComparison.Ordinal));
         AntigravityHomeParityChecks(report);
         AntigravityServiceChecks(report);
+        SharedTrayTableChecks(report);
         ApiCreditsChecks(report);
         report.Checks["cursor_plan_names_are_provider_scoped"] = Formatting.PlanLabel("plus", "cursor") == "X Plus" && Formatting.PlanLabel("plus", "codex") == "Plus";
         report.Checks["new_and_legacy_cursor_ultra_remain_distinct"] = Formatting.PlanLabel("unified_ultra", "cursor") == "X Ultra" && Formatting.PlanLabel("ultra", "cursor") == "Cursor Ultra";
@@ -355,6 +358,68 @@ public static partial class Checks
         var began = System.Diagnostics.Stopwatch.StartNew();
         var timeout = await StartupTask.ReadProcess(Child("Start-Sleep -Seconds 30"), TimeSpan.FromMilliseconds(200));
         report.Checks["r2_startup_deadline_covers_reads_and_exit"] = timeout is null && began.Elapsed < TimeSpan.FromSeconds(5);
+    }
+
+    private static void StartupArgumentChecks(CheckReport report)
+    {
+        bool Accepts(params string[] args) => StartupArguments.Validate(args) is null;
+        string? Refuses(params string[] args) => StartupArguments.Validate(args);
+        report.Checks["tray_arguments_accept_every_installed_option"] =
+            Accepts() && Accepts("--background") && Accepts("--configure-stdin")
+            && Accepts("--check", "checks.json") && Accepts("--check-live", "live.json")
+            && Accepts("--render-fixture", "render") && Accepts("--render-fixture", "render", "light")
+            && Accepts("--render-fixture", "render", "dark")
+            && Accepts("--render-proof", "panel.png") && Accepts("--e2e", "pair", "shots");
+        report.Checks["tray_arguments_refuse_unknown_or_extra_options"] =
+            Refuses("--check-tray-cards")?.Contains("--check-tray-cards", StringComparison.Ordinal) == true
+            && Refuses("--background", "--evil")?.Contains("--evil", StringComparison.Ordinal) == true
+            && Refuses("--check", "checks.json", "--evil")?.Contains("--evil", StringComparison.Ordinal) == true
+            && Refuses("--configure-stdin", "extra")?.Contains("extra", StringComparison.Ordinal) == true
+            && Refuses("--render-fixture", "render", "--evil")?.Contains("--evil", StringComparison.Ordinal) == true
+            && Refuses("--e2e", "pair")?.Contains("--e2e", StringComparison.Ordinal) == true
+            && Refuses("--render-proof")?.Contains("--render-proof", StringComparison.Ordinal) == true
+            && Refuses("--check")?.Contains("--check", StringComparison.Ordinal) == true;
+    }
+
+    private static async Task StartupArgumentRefusalChecks(CheckReport report)
+    {
+        var entry = System.Reflection.Assembly.GetEntryAssembly()?.Location ?? "";
+        var host = Environment.ProcessPath ?? "";
+        var info = new System.Diagnostics.ProcessStartInfo
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
+        };
+        if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+        {
+            info.FileName = host;
+            info.ArgumentList.Add(entry);
+        }
+        else info.FileName = host;
+        info.ArgumentList.Add("--check-tray-cards");
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        System.Diagnostics.Process? process = null;
+        var exited = false;
+        var code = 0;
+        var error = "";
+        try
+        {
+            process = System.Diagnostics.Process.Start(info);
+            if (process is null) throw new InvalidOperationException();
+            var stdout = process.StandardOutput.ReadToEndAsync(deadline.Token);
+            var stderr = process.StandardError.ReadToEndAsync(deadline.Token);
+            await Task.WhenAll(stdout, stderr, process.WaitForExitAsync(deadline.Token)).WaitAsync(deadline.Token);
+            exited = true;
+            code = process.ExitCode;
+            error = await stderr;
+        }
+        catch (OperationCanceledException)
+        {
+            try { process?.Kill(entireProcessTree: true); } catch { }
+        }
+        catch { }
+        finally { process?.Dispose(); }
+        report.Checks["tray_unknown_flag_prints_its_name_and_exits_nonzero"] =
+            exited && code != 0 && error.Contains("--check-tray-cards", StringComparison.Ordinal);
     }
 
     private static async Task<bool> MockServer()
@@ -1109,6 +1174,39 @@ public static partial class Checks
             && !rollingDetail.Contains("used", StringComparison.Ordinal)
             && rollingDetail.Contains("Resets ", StringComparison.Ordinal)
             && !rollingDetail.Contains("Expiration", StringComparison.Ordinal);
+        var estimated = new QuotaWindow
+        {
+            Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+            Used = 40.26, Limit = 200, Remaining = 159.74, Estimated = true,
+            ResetAt = "2027-01-01T00:00:00Z"
+        };
+        var exhausted = new QuotaWindow
+        {
+            Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+            Used = null, Limit = 200, Remaining = 0, Estimated = false, Exhausted = true,
+            ResetAt = "2027-01-01T00:00:00Z"
+        };
+        var unknown = new QuotaWindow { Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD" };
+        var legacy = new QuotaWindow
+        {
+            Key = "api_credits", Label = "API credits", Kind = "balance", Unit = "USD",
+            Used = null, Limit = 200, Remaining = 0, ResetAt = "2027-01-01T00:00:00Z"
+        };
+        var estimatedDetail = Formatting.ApiCreditsDetail(estimated, now);
+        var exhaustedDetail = Formatting.ApiCreditsDetail(exhausted, now);
+        var unknownDetail = Formatting.ApiCreditsDetail(unknown, now);
+        report.Checks["api_credits_estimate_exhausted_unknown"] =
+            Formatting.ApiCreditsValue(estimated) == "$159.74 of $200 left"
+            && estimatedDetail.Contains("Estimate", StringComparison.Ordinal)
+            && Formatting.ApiCreditsValue(exhausted) == "Exhausted"
+            && !exhaustedDetail.Contains("$0", StringComparison.Ordinal)
+            && !exhaustedDetail.Contains("Estimate", StringComparison.Ordinal)
+            && Formatting.ApiCreditsValue(unknown) == "Unavailable"
+            && Formatting.ApiCreditsValue(legacy) == "$0 of $200 left";
+        Console.WriteLine($"windows api credits estimated: {Formatting.ApiCreditsValue(estimated)} || {estimatedDetail}");
+        Console.WriteLine($"windows api credits exhausted: {Formatting.ApiCreditsValue(exhausted)} || {exhaustedDetail}");
+        Console.WriteLine($"windows api credits unknown: {Formatting.ApiCreditsValue(unknown)} || {unknownDetail}");
+        Console.WriteLine($"windows api credits legacy exhausted form: {Formatting.ApiCreditsValue(legacy)}");
     }
 
     internal static void AntigravityHomeParityChecks(CheckReport report)
@@ -1140,6 +1238,136 @@ public static partial class Checks
             && MainWindow.AntigravityMissingLabel(account, "cli-gemini-weekly") == "Unavailable";
         report.Checks["antigravity_app_reading_cannot_explain_missing_extra_pool"] =
             MainWindow.AntigravityMissingLabel(account, extra.Key) == "Unavailable";
+        var unlimited = new DashboardAccount { Id = "agy-unlimited", Provider = "antigravity", Status = "ok", QuotaMethod = "agy-usage" };
+        unlimited.Windows.AddRange([
+            new QuotaWindow { Key = "gemini-5h", Label = "Gemini Models · 5-hour", UsedPercent = 5, WindowMinutes = 300, Unlimited = true },
+            new QuotaWindow { Key = "gemini-weekly", Label = "Gemini Models · Weekly", UsedPercent = 32, WindowMinutes = 10080 },
+        ]);
+        var limited = new DashboardAccount { Id = "agy-limited", Provider = "antigravity", Status = "ok", QuotaMethod = "agy-usage" };
+        limited.Windows.AddRange([
+            new QuotaWindow { Key = "gemini-5h", Label = "Gemini Models · 5-hour", UsedPercent = 5, WindowMinutes = 300 },
+            new QuotaWindow { Key = "gemini-weekly", Label = "Gemini Models · Weekly", UsedPercent = 32, WindowMinutes = 10080 },
+        ]);
+        report.Checks["antigravity_unlimited_pool_is_not_a_tray_meter"] =
+            MainWindow.Columns("antigravity", [unlimited]).Select(column => column.Key).SequenceEqual(new[] { "gemini-weekly" })
+            && MainWindow.Meters(unlimited).Select(window => window.Key).SequenceEqual(new[] { "gemini-weekly" })
+            && Formatting.VisibleWindows(unlimited).Any(window => window.Key == "gemini-5h")
+            && MainWindow.Columns("antigravity", [limited]).Select(column => column.Key)
+                .SequenceEqual(new[] { "gemini-5h", "gemini-weekly" })
+            && MainWindow.Meters(limited).First(window => window.Key == "gemini-5h").DisplayPercent == 5;
+        var noQuotaMarked = new DashboardAccount { Id = "agy-no-quota", Provider = "antigravity", Status = "no_quota", QuotaMethod = "agy-usage" };
+        var failedMarked = new DashboardAccount { Id = "agy-failed-lone", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
+        report.Checks["antigravity_failed_lone_marked_row_gets_canonical_columns"] =
+            MainWindow.Columns("antigravity", [failedMarked]).Select(column => column.Key)
+                .SequenceEqual(new[] { "gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly" });
+        report.Checks["antigravity_no_quota_lone_marked_row_has_no_columns"] =
+            MainWindow.Columns("antigravity", [noQuotaMarked]).Count == 0;
+    }
+
+    private sealed record TrayTable(string Now, TrayWords TrayWords, Dictionary<string, DashboardAccount> Rows, AntigravityCase[] Antigravity, UsageCase[] Usage);
+    private sealed record TrayWords(Dictionary<string, Dictionary<string, string>> Amounts, Dictionary<string, string> SignInLine)
+    {
+        public string Own(string home) => string.Join(" · ", home.Split(" · ").Select(part => Amounts["windows"].GetValueOrDefault(part, part)));
+    }
+    private sealed record AntigravityCase(string Name, string[] Rows, string[][] Columns, Dictionary<string, string[]> Cells);
+    private sealed record UsageCase(string Name, string? Note, ShownWindow[]? Row, ShownWindow[] Meters, ShownWindow[] Amounts);
+    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside);
+
+    private static void SharedTrayTableChecks(CheckReport report)
+    {
+        using var stream = typeof(FixtureRender).Assembly.GetManifestResourceStream("CCSBar.Fixtures.tray-shared-rows.json")
+            ?? throw new InvalidOperationException("Shared tray table missing.");
+        var table = JsonSerializer.Deserialize<TrayTable>(stream, Formatting.Json) ?? throw new InvalidOperationException("Shared tray table unreadable.");
+        var savedNow = Formatting.Now;
+        var now = DateTimeOffset.Parse(table.Now, System.Globalization.CultureInfo.InvariantCulture);
+        var window = new MainWindow(new Preferences { Theme = "light", Hotkey = false }, loadConnection: false);
+        try
+        {
+            Formatting.Now = () => now;
+            window.UseFixtureConnection();
+            foreach (var entry in table.Antigravity) AntigravityTableCase(report, window, table, entry);
+            foreach (var entry in table.Usage) UsageTableCase(report, window, table, entry);
+        }
+        finally { Formatting.Now = savedNow; window.AllowClose = true; window.Close(); }
+    }
+
+    private static void SameAsTable(CheckReport report, string name, IEnumerable<string> shown, IEnumerable<string> expected)
+    {
+        string has = string.Join(" | ", shown), wants = string.Join(" | ", expected);
+        report.Checks["shared_table: " + name] = has == wants;
+        if (has != wants) report.Notes["shared_table: " + name] = $"shows [{has}], the table says [{wants}]";
+    }
+
+    private static string MeterText(Meter meter) => meter.Target is double used ? Formatting.Percent(used) : meter.ValueShown;
+
+    private static bool IsStateWord(string text) => text is "Unlimited" or "Disabled";
+
+    private static string HoverText(Meter meter) => ((meter.ToolTip as System.Windows.Controls.ToolTip)?.Content as System.Windows.Controls.TextBlock)?.Text ?? "";
+
+    private static string UidText(IEnumerable<System.Windows.FrameworkElement> controls, string uid) =>
+        controls.OfType<System.Windows.Controls.TextBlock>().FirstOrDefault(block => block.Uid == uid)?.Text ?? "";
+
+    private static void AntigravityTableCase(CheckReport report, MainWindow window, TrayTable table, AntigravityCase entry)
+    {
+        var accounts = entry.Rows.Select(name => table.Rows[name]).ToArray();
+        var sample = new AccountDashboard();
+        sample.Accounts.AddRange(accounts);
+        window.ApplyDashboardSample(sample);
+        var controls = Walk(window.ContentPanel).ToArray();
+        var columns = MainWindow.Columns("antigravity", accounts);
+        SameAsTable(report, entry.Name + " columns", columns.Select(column => column.Key + "=" + column.Caption), entry.Columns.Select(column => column[0] + "=" + column[1]));
+        var meters = controls.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Compact).ToDictionary(meter => meter.Key, MeterText);
+        foreach (var name in entry.Rows)
+        {
+            var account = table.Rows[name];
+            if (account.Status == "needs_sign_in")
+                SameAsTable(report, entry.Name + " sign-in line of " + name, [UidText(controls, "sign-in:" + account.Id)], [table.TrayWords.SignInLine["windows"]]);
+            else
+                SameAsTable(report, entry.Name + " cells of " + name,
+                    columns.Select(column => meters.GetValueOrDefault(account.Id + "|" + column.Key, "")), entry.Cells[name]);
+        }
+    }
+
+    private static void UsageTableCase(CheckReport report, MainWindow window, TrayTable table, UsageCase entry)
+    {
+        var account = table.Rows[entry.Name];
+        window.ApplyDashboardSample(new AccountDashboard { Accounts = { account } });
+        var closed = Walk(window.ContentPanel).ToArray();
+        if (entry.Row is not null)
+        {
+            var row = closed.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Labeled).Select(meter => (meter.Key, Text: MeterText(meter)))
+                .Concat(closed.OfType<System.Windows.Controls.TextBlock>().Where(block => block.Uid.StartsWith("row-money:", StringComparison.Ordinal))
+                    .Select(block => (Key: block.Uid["row-money:".Length..], block.Text)));
+            SameAsTable(report, entry.Name + " row", row.Select(shown => shown.Key + "=" + shown.Text),
+                entry.Row.Select(shown => account.Id + "|" + shown.Key + "=" + table.TrayWords.Own(shown.Text)));
+            SameAsTable(report, entry.Name + " hover",
+                closed.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Labeled).SelectMany(meter => HoverText(meter).Split(" · ").Where(IsStateWord).Select(word => meter.Key + "=" + word)),
+                entry.Row.Where(shown => IsStateWord(shown.Text)).Select(shown => account.Id + "|" + shown.Key + "=" + shown.Text));
+            SameAsTable(report, entry.Name + " note", [UidText(closed, "row-note:" + account.Id)], [entry.Note ?? ""]);
+        }
+        var toggled = entry.Row is null ? account.Id : "prov:" + account.Provider;
+        window.ToggleDetailsForCheck(toggled);
+        var open = Walk(window.ContentPanel).ToArray();
+        window.ToggleDetailsForCheck(toggled);
+        SameAsTable(report, entry.Name + " details meters",
+            open.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Detail).Select(meter => meter.Key + "=" + MeterText(meter)).Order(StringComparer.Ordinal),
+            entry.Meters.Select(shown => "detail:" + account.Id + "|" + shown.Key + "=" + shown.Text).Order(StringComparer.Ordinal));
+        SameAsTable(report, entry.Name + " details amounts",
+            open.OfType<System.Windows.Controls.TextBlock>().Where(block => block.Uid.StartsWith("amount:", StringComparison.Ordinal))
+                .Select(block => block.Uid + "=" + block.Text).Order(StringComparer.Ordinal),
+            entry.Amounts.Select(shown => "amount:" + account.Id + "|" + shown.Key + "=" + table.TrayWords.Own(shown.Text)).Order(StringComparer.Ordinal));
+        foreach (var shown in entry.Amounts)
+        {
+            var sub = UidText(open, "amount-sub:" + account.Id + "|" + shown.Key);
+            var beside = sub.Split(" · ");
+            SameAsTable(report, entry.Name + " beside " + shown.Key,
+                [beside.Contains("Unlimited").ToString(), (!shown.ResetBeside || beside.Any(part => part.StartsWith("Resets ", StringComparison.Ordinal))).ToString()],
+                [shown.UnlimitedBeside.ToString(), true.ToString()]);
+            SameAsTable(report, entry.Name + " estimate " + shown.Key,
+                [beside.Contains("Estimate").ToString()], [shown.EstimateBeside.ToString()]);
+            if (shown.Key == "api_credits")
+                Console.WriteLine($"windows tray {entry.Name} api_credits: {UidText(open, "amount:" + account.Id + "|" + shown.Key)} || {sub}");
+        }
     }
 
     private static AccountDashboard AgyExtraPoolsFixture()
@@ -1285,6 +1513,28 @@ public static partial class Checks
             report.Checks["antigravity_agy_failed_first_read_shows_unavailable"] = !window.IsStale
                 && failedAgyMeters.Select(meter => meter.Key).SequenceEqual(keys.Select(key => "agy-failed|" + key))
                 && failedAgyMeters.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
+
+            var noQuotaMarked = new DashboardAccount { Id = "agy-no-quota", Provider = "antigravity", Status = "no_quota", QuotaMethod = "agy-usage" };
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { agy.Accounts[0], noQuotaMarked } });
+            var noQuotaMeters = Walk(window.ContentPanel).OfType<Meter>()
+                .Where(meter => meter.Kind == MeterKind.Compact && meter.Key.StartsWith(noQuotaMarked.Id + "|", StringComparison.Ordinal)).ToArray();
+            var noQuotaMeta = Walk(window.ContentPanel).OfType<System.Windows.Controls.TextBlock>()
+                .FirstOrDefault(block => block.Uid == "account-meta:" + noQuotaMarked.Id);
+            var noQuotaMetaText = noQuotaMeta is null ? ""
+                : new System.Windows.Documents.TextRange(noQuotaMeta.ContentStart, noQuotaMeta.ContentEnd).Text;
+            report.Checks["antigravity_no_quota_marked_row_stays_blank"] = !window.IsStale
+                && noQuotaMeters.Length == 0
+                && noQuotaMetaText.Contains("No quota", StringComparison.Ordinal)
+                && Walk(window.ContentPanel).OfType<Meter>().Any(meter => meter.Kind == MeterKind.Compact
+                    && meter.Key == agy.Accounts[0].Id + "|gemini-5h" && meter.Target == 21);
+
+            var failedBesideLive = new DashboardAccount { Id = "agy-failed-beside", Provider = "antigravity", Status = "error", QuotaMethod = "agy-usage" };
+            window.ApplyDashboardSample(new AccountDashboard { Accounts = { agy.Accounts[0], failedBesideLive } });
+            var failedBesideMeters = Walk(window.ContentPanel).OfType<Meter>()
+                .Where(meter => meter.Kind == MeterKind.Compact && meter.Key.StartsWith(failedBesideLive.Id + "|", StringComparison.Ordinal)).ToArray();
+            report.Checks["antigravity_failed_marked_row_keeps_unavailable_cells"] = !window.IsStale
+                && failedBesideMeters.Length == 4
+                && failedBesideMeters.All(meter => meter is { Target: null, DrawnUnavailable: true, ValueShown: "Unavailable" });
 
             var legacyWeekly = new DashboardAccount { Id = "legacy-weekly", Provider = "antigravity", Status = "ok" };
             legacyWeekly.Windows.Add(new() { Key = "cli-gemini-weekly", Label = "Gemini Models · Weekly", UsedPercent = 63, WindowMinutes = 10080 });

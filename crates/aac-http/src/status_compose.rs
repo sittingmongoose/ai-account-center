@@ -9,6 +9,8 @@ use aac_status::read_context::{
     Context, Date, Presentation, age, age_of, array, js_whitespace, number, plural, rows, s,
 };
 use aac_status::read_status::Unproven;
+use aac_status::report_scan::{ReportScan, source_is_unread};
+use aac_status::usage_findings;
 use serde_json::{Value as V, json};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
@@ -944,8 +946,16 @@ fn collected_source_wire(
         ("stale", format!("No new reading since {}.", i.clock(at?)))
     } else {
         let problems = array(&c["problems"]);
+        let waiting = aac_status::read_status::still_waiting(
+            c,
+            i.parts.index("machineLabels"),
+            &i.clock(at?),
+        );
         if problems.is_empty() {
-            ("ok", format!("Read {}.", i.clock(at?)))
+            match waiting {
+                Some(words) => ("waiting", words),
+                None => ("ok", format!("Read {}.", i.clock(at?))),
+            }
         } else {
             let text = if registry {
                 let since = problems.iter().filter_map(|p| i.at(&p["since"])).min()?;
@@ -974,7 +984,10 @@ fn collected_source_wire(
             };
             (
                 if registry { "unreadable" } else { "error" },
-                format!("{text} The rest read {}.", i.clock(at?)),
+                match waiting {
+                    Some(words) => format!("{text} {words}"),
+                    None => format!("{text} The rest read {}.", i.clock(at?)),
+                },
             )
         }
     };
@@ -1067,18 +1080,8 @@ fn reports_source(i: &Inputs) -> Option<V> {
     let (state, detail) = match i.reports {
         ReportsInput::Compact(owned) => {
             let st = owned.state.as_ref();
-            if at.is_none() {
-                ("missing", "Waiting for the first scan.".into())
-            } else if st.state == "missing" {
-                (
-                    "missing",
-                    format!("No agent reports folder at {}.", st.root),
-                )
-            } else if st.state == "error" {
-                (
-                    "error",
-                    "The agent reports folder could not be listed.".into(),
-                )
+            if let Some(words) = ReportScan::of(st.state, at.is_some(), &st.root).source_words() {
+                words
             } else if number(&out["ageSeconds"])? > 60.0 {
                 (
                     "stale",
@@ -1162,18 +1165,9 @@ fn reports_source(i: &Inputs) -> Option<V> {
             }
         }
         ReportsInput::Wire(r) => {
-            if at.is_none() {
-                ("missing", "Waiting for the first scan.".into())
-            } else if r["state"] == "missing" {
-                (
-                    "missing",
-                    format!("No agent reports folder at {}.", s(&r["root"])),
-                )
-            } else if r["state"] == "error" {
-                (
-                    "error",
-                    "The agent reports folder could not be listed.".into(),
-                )
+            let unread = ReportScan::of(s(&r["state"]), at.is_some(), s(&r["root"])).source_words();
+            if let Some(words) = unread {
+                words
             } else if number(&out["ageSeconds"])? > 60.0 {
                 (
                     "stale",
@@ -2403,6 +2397,16 @@ fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
             );
             detail = Some(detail.map(|d| format!("{d} {words}")).unwrap_or(words));
         }
+        let when = |at: i64| {
+            let (day, clock) = (i.day(at), i.clock(at));
+            if day == i.day(i.now) {
+                clock
+            } else {
+                format!("{day}, {clock}")
+            }
+        };
+        let mut warnings = warnings(sample)?;
+        warnings.extend(usage_findings::machine_warnings(c, i.now, when)?);
         let bs = array(&i.parts.index("browsers")["data"]);
         let browser = bs.iter().find(|b| b["machine"] == id);
         let b = browser.unwrap_or(&V::Null);
@@ -2432,8 +2436,12 @@ fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
             "recordings": b["recordings"],
             "gpuPct": b["gpuPct"],
             "sessions": b.get("sessions").cloned().unwrap_or(json!([])),
-            "slotsSource": part_ref(i, browsers, i.parts.index("browsers"), browser, "browser-check has no row for this machine.")?,
-            "warnings": warnings(sample)?
+            "slotsSource": if aac_status::read_status::awaits(i.parts.index("browsers"), id) {
+                aac_status::read_status::waiting_ref(browsers)
+            } else {
+                part_ref(i, browsers, i.parts.index("browsers"), browser, "browser-check has no row for this machine.")?
+            },
+            "warnings": warnings
         }));
     }
     Some(out_rows)
@@ -2458,29 +2466,7 @@ fn machines_source(i: &Inputs, machine_rows: &[V]) -> Option<V> {
         if at.is_none() && machine_rows.iter().all(|r| r["state"] != "unreachable") {
             ("missing", "Waiting for the first reading.".into())
         } else {
-            let off: Vec<_> = machine_rows.iter().filter(|r| r["state"] != "ok").collect();
-            if off.is_empty() {
-                (
-                    "ok",
-                    format!(
-                        "All {} machines read by {}.",
-                        machine_rows.len(),
-                        i.clock_or_now(at)
-                    ),
-                )
-            } else {
-                (
-                    "stale",
-                    off.iter()
-                        .map(|r| {
-                            format!("{} {}: {}", s(&r["label"]), s(&r["state"]), s(&r["detail"]))
-                                .trim_matches(js_whitespace)
-                                .to_owned()
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )
-            }
+            aac_status::read_status::machines_reading(machine_rows, &i.clock_or_now(at))
         };
     out["state"] = json!(state);
     out["detail"] = json!(detail);
@@ -3144,7 +3130,7 @@ fn strip_compose(view: &V) -> Option<V> {
     let decisions = counts["decisions"].as_u64()? as usize;
     let sources = view["sources"].as_array()?;
     let reports = sources.iter().find(|s| s["id"] == "agent-reports")?;
-    let unread = ["missing", "error"].contains(&s(&reports["state"]));
+    let unread = source_is_unread(reports);
     let mut items = vec![if n == 0 && unread {
         json!({
             "key": "questions",
@@ -3353,7 +3339,7 @@ fn strip_compose(view: &V) -> Option<V> {
     }
     let behind: Vec<_> = sources
         .iter()
-        .filter(|s| s["state"] != "ok" && s["state"] != "unconfigured")
+        .filter(|s| aac_status::read_status::source_is_behind(s))
         .collect();
     if !behind.is_empty() {
         let n = behind.len();
@@ -3560,6 +3546,112 @@ mod tests {
 
     fn usage_view(i: &Inputs<'_>) -> V {
         usage(i, &json!({"state": "ok"})).expect("usage composes")
+    }
+
+    #[test]
+    fn a_withdrawn_cards_long_reason_is_kept_by_the_reader_and_stays_out_of_the_status_json() {
+        const NOW: i64 = 1_700_000_000_000;
+        let writer = "vm.lead";
+        let reason = format!("Owner via Grok: {}", "words ".repeat(664));
+        let card_bytes = |local: &str, state: &str, reason: Option<&str>| {
+            let mut doc = json!({
+                "schema": "agent-reports/card@1",
+                "id": format!("vm.lead--{local}"),
+                "writer": writer,
+                "seq": 2,
+                "writtenAt": "2023-11-14T22:13:20Z",
+                "askedAt": "2023-11-14T22:13:20Z",
+                "title": "Answer the question",
+                "kind": "action",
+                "state": state,
+            });
+            if let Some(reason) = reason {
+                doc["reason"] = json!(reason);
+            }
+            serde_json::to_vec(&doc).expect("card fixture")
+        };
+        let open_id = "vm.lead--open";
+        let closed_id = "vm.lead--closed";
+        let (open_doc, open_sha) = aac_status::share::report::parse_report_file(
+            "card",
+            &card_bytes("open", "open", None),
+            writer,
+            open_id,
+        )
+        .expect("an open card");
+        let (closed_doc, closed_sha) = aac_status::share::report::parse_report_file(
+            "card",
+            &card_bytes("closed", "withdrawn", Some(&reason)),
+            writer,
+            closed_id,
+        )
+        .expect("a withdrawn card with a 4000-unit reason");
+        assert_eq!(closed_doc["reason"], reason);
+        let wire = json!({
+            "state": "ok", "scannedAt": NOW, "complete": true, "problems": [],
+            "threads": [], "tasks": [],
+            "cards": [
+                {
+                    "file": format!("writers/{writer}/cards/{closed_id}.json"),
+                    "writer": writer,
+                    "doc": closed_doc,
+                    "sha256": closed_sha,
+                    "firstSeenAt": NOW - 1_000,
+                    "writtenAtMs": NOW - 1_000,
+                    "problem": null,
+                },
+                {
+                    "file": format!("writers/{writer}/cards/{open_id}.json"),
+                    "writer": writer,
+                    "doc": open_doc,
+                    "sha256": open_sha,
+                    "firstSeenAt": NOW - 1_000,
+                    "writtenAtMs": NOW - 1_000,
+                    "problem": null,
+                },
+            ],
+        });
+        let answers = json!([]);
+        let history_problem = V::Null;
+        let zone = ZoneFacts {
+            from: NOW - 2 * 86_400_000,
+            to: NOW + 86_400_000,
+            offsets: vec![[NOW - 2 * 86_400_000, 0]],
+        }
+        .zone()
+        .expect("the fixture zone proves");
+        let (clock, day) = zone.words(NOW).expect("clock and day");
+        let facts = FactsSource::OwnedZone(zone);
+        let ctx = FactsCtx::new(&facts, NOW, clock, day, [None, None]).expect("facts");
+        let i = Inputs {
+            reports: ReportsInput::Wire(&wire),
+            registry: RegistryInput::Wire(&NULL),
+            scan_stamps: [None, None],
+            parts: Parts {
+                entries: vec![
+                    ("answers", &answers),
+                    ("answerHistoryProblem", &history_problem),
+                ],
+            },
+            ctx,
+            now: NOW,
+            owner_cards: OnceCell::new(),
+            trace: RefCell::new(TraceRecorder::recording()),
+        };
+        let cards = cards_compose(&i).expect("cards compose");
+        assert_eq!(cards["open"].as_array().map(Vec::len), Some(1));
+        assert_eq!(cards["open"][0]["id"], open_id);
+        assert!(
+            cards["answered"]
+                .as_array()
+                .is_none_or(|rows| rows.is_empty()),
+            "{cards}"
+        );
+        let text = serde_json::to_string(&cards).expect("cards serialize");
+        assert!(
+            !text.contains(&reason),
+            "the withdrawn reason reached the Status JSON"
+        );
     }
 
     #[test]

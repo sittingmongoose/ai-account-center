@@ -9,6 +9,8 @@ pub(crate) struct FakeSystem {
     pub runs: Mutex<Vec<Vec<OsString>>>,
     pub answer: Answer,
     pub remote: Mutex<Vec<u8>>,
+    pub fetched: Mutex<Option<Result<Vec<u8>, UpdateFailure>>>,
+    pub fetches: Mutex<Vec<(String, u64, u64)>>,
 }
 
 use std::ffi::OsString;
@@ -21,6 +23,8 @@ impl FakeSystem {
             runs: Mutex::new(Vec::new()),
             answer: Box::new(answer),
             remote: Mutex::new(Vec::new()),
+            fetched: Mutex::new(None),
+            fetches: Mutex::new(Vec::new()),
         })
     }
 }
@@ -66,12 +70,22 @@ impl System for FakeSystem {
 
     fn fetch<'a>(
         &'a self,
+        url: &'a str,
         _: &'a str,
-        _: &'a str,
-        _: u64,
-        _: Duration,
+        maximum: u64,
+        timeout: Duration,
     ) -> BoxFuture<'a, Result<Vec<u8>, UpdateFailure>> {
-        Box::pin(async { Err(UpdateFailure::failed()) })
+        Box::pin(async move {
+            self.fetches.lock().expect("fetches").push((
+                url.to_owned(),
+                maximum,
+                timeout.as_secs(),
+            ));
+            match self.fetched.lock().expect("fetched").clone() {
+                Some(answer) => answer,
+                None => Err(UpdateFailure::failed()),
+            }
+        })
     }
 
     fn fingerprint<'a>(&'a self, _: &'a str, _: Duration) -> BoxFuture<'a, Option<Fingerprint>> {
@@ -475,7 +489,7 @@ fn a_stage_is_private_and_only_replaces_its_own_marker() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn the_native_runner_records_a_tool_and_exit_code() {
+async fn unix_shell_the_native_runner_records_a_tool_and_exit_code() {
     let record = Mutex::new(Diagnostics::default());
     let spec = CommandSpec::new(["/bin/sh", "-c", "echo out; echo err >&2; exit 4"]).capture();
     let failure = common::Native
@@ -884,6 +898,8 @@ fn tool_ids_are_fixed_words() {
             "systemctl",
             "systemd-run",
             "t3",
+            "uv",
+            "vibe",
             "winget",
             "wt",
             "zcode"

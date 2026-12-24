@@ -22,8 +22,18 @@ pub fn with_fixture_clock<T>(run: impl FnOnce() -> T) -> T {
 }
 
 #[cfg(feature = "fixture-clock")]
+pub fn fixture_clock_now() -> std::time::Instant {
+    clock::now()
+}
+
+#[cfg(feature = "fixture-clock")]
 pub fn advance_fixture_clock(by: std::time::Duration) {
     clock::advance(by);
+}
+
+#[cfg(feature = "fixture-clock")]
+pub fn set_fixture_unix_ns(unix_ns: i128) {
+    clock::set_unix_ns(unix_ns);
 }
 
 pub fn home_dir(env: &discover::Env) -> Option<PathBuf> {

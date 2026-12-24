@@ -205,16 +205,22 @@ fn switching_from_immutable_to_read_only_reads_committed_wal_without_changing_so
     assert_eq!((fs::read(&db).unwrap(), fs::read(&wal).unwrap()), before);
 }
 
-#[cfg(unix)]
 fn modified(path: &Path, at: i64) {
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_millis(at as u64);
-    fs::File::open(path)
-        .unwrap()
-        .set_times(fs::FileTimes::new().set_modified(time))
-        .unwrap();
+    #[cfg(unix)]
+    let file = fs::File::open(path).unwrap();
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)
+            .unwrap()
+    };
+    file.set_times(fs::FileTimes::new().set_modified(time)).unwrap();
 }
 
-#[cfg(unix)]
 fn quiet_sdk(home: &Path) {
     store(home);
     modified(
@@ -224,7 +230,6 @@ fn quiet_sdk(home: &Path) {
     modified(&home.join(".cursor"), 1794430860000);
 }
 
-#[cfg(unix)]
 #[test]
 fn chat_store_depth_cap_is_unverified_and_a_listed_store_is_counted() {
     let home = tempfile::tempdir().unwrap();
@@ -268,7 +273,6 @@ fn chat_store_depth_cap_is_unverified_and_a_listed_store_is_counted() {
     assert_eq!(answer["discovery"]["kinds"]["cursor"]["unmeasuredFiles"], 1);
 }
 
-#[cfg(unix)]
 #[test]
 fn activity_listing_errors_are_unverified_instead_of_absent() {
     let home = tempfile::tempdir().unwrap();
@@ -362,7 +366,6 @@ fn omp_and_antigravity_files_are_dated_by_their_usage_entries() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn t3_thread_records_never_date_activity() {
     let home = tempfile::tempdir().unwrap();

@@ -8,7 +8,7 @@ use crate::msgpack;
 use crate::run_identity::{self, Catalog, Identity, Written};
 use crate::run_schema::{self, RUN_CAP_BYTES};
 use crate::secret_policy::{find_secret, find_secret_in};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction};
+use redb::{ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -692,7 +692,7 @@ impl Projector for RunsProjector {
         project_event(txn, event, false)?;
         Ok(Vec::new())
     }
-    fn finish_replay(&self, db: &redb::Database) -> Result<()> {
+    fn finish_replay(&self, db: &crate::engine::Db<'_>) -> Result<()> {
         crate::scoreboard_agg::ensure_migrated(db)
     }
     fn reset(&self, txn: &WriteTransaction) -> Result<()> {

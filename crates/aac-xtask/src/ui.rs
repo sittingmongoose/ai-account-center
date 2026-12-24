@@ -1,5 +1,7 @@
 //! Deterministic Leptos packaging and source validation.
 use crate::build::{Result, execute, mode, read_json, sha, write_json};
+use crate::test_part::Part;
+use aac_sw::policy::{is_scene_file, page_identity};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -7,11 +9,19 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
 };
 /// Pinned Leptos version.
 pub const LEPTOS_VERSION: &str = "0.9.0-rc1";
 const SKIP: &[&str] = &[".gitignore", ".npmignore", "package.json", "README.md"];
+const TEST_PROGRAMS: &[(&str, &str)] = &[
+    ("ffmpeg", "ffmpeg"),
+    ("glslangValidator", "glslang-tools"),
+    ("spirv-cross", "spirv-cross"),
+    ("spirv-dis", "spirv-tools"),
+    ("spirv-opt", "spirv-tools"),
+    ("spirv-val", "spirv-tools"),
+];
 /// Sorted POSIX paths, refusing symbolic links.
 pub fn list_files(root: &Path) -> Result<Vec<String>> {
     list_files_except(root, None)
@@ -114,20 +124,185 @@ pub fn leptos_fingerprint(root: &Path) -> Result<Value> {
     fingerprint_inputs(&root.join("web-dashboard/leptos"), &[])?;
     fingerprint_inputs(root, &leptos_inputs())
 }
+
+pub(crate) const HOLOGRAM_MODULES: [(&str, usize); 5] = [
+    ("hologram", 128 * 1024),
+    ("detector", 2304 * 1024),
+    ("landscapes", 384 * 1024),
+    ("scenery", 5632 * 1024),
+    ("acoustics", 832 * 1024),
+];
+const HOLOGRAM_SCRIPT: &str = "scripts/bundle-hologram.mjs";
+
+pub(crate) fn hologram_path(name: &str, bytes: &[u8]) -> String {
+    format!("pkg/{}/{name}.mjs", &sha(bytes)[..12])
+}
+
+pub(crate) fn sound_files() -> impl Iterator<Item = (String, usize)> {
+    [
+        "skyline", "columns", "ribbon", "heat", "stack", "deck", "ring", "beams",
+    ]
+    .into_iter()
+    .flat_map(|kind| {
+        [
+            (format!("score-{kind}.mp3"), 4 * 1024 * 1024),
+            (format!("field-{kind}.mp3"), 2 * 1024 * 1024),
+        ]
+    })
+    .chain([("touch.mp3".to_owned(), 1024 * 1024)])
+}
+
+pub(crate) fn recording_path(name: &str, bytes: &[u8]) -> String {
+    format!("pkg/{}/{name}", &sha(bytes)[..12])
+}
+
+pub(crate) const RECORDING_LIMIT: usize = 36 * 1024 * 1024;
+
+pub(crate) fn check_recording_urls<'a>(
+    source: &str,
+    paths: impl Iterator<Item = &'a String>,
+) -> Result<()> {
+    let mut count = 0;
+    for path in paths {
+        if !['"', '\'', '`']
+            .iter()
+            .any(|quote| source.contains(&format!("{quote}/{path}{quote}")))
+        {
+            return Err(format!("The sound player does not reference /{path}.").into());
+        }
+        count += 1;
+    }
+    if count != sound_files().count() || source.matches(".mp3").count() != count {
+        return Err("Incomplete landscape player recordings.".into());
+    }
+    Ok(())
+}
+
+fn package_recordings(root: &Path, files: &mut BTreeMap<String, Vec<u8>>) -> Result<String> {
+    let dir = root.join("web-dashboard/hologram/recordings");
+    let mut addresses = Vec::new();
+    let mut total = 0;
+    for (name, budget) in sound_files() {
+        let bytes = fs::read(dir.join(&name))?;
+        if bytes.len() > budget || bytes.len() < 1024 {
+            return Err(format!("Unexpected landscape recording size for {name}").into());
+        }
+        total += bytes.len();
+        if total > RECORDING_LIMIT {
+            return Err("Landscape audio exceeds 36 MiB.".into());
+        }
+        let path = recording_path(&name, &bytes);
+        addresses.push(format!("/{path}"));
+        files.insert(path, bytes);
+    }
+    Ok(serde_json::to_string(&addresses)?)
+}
+
+fn bundle_hologram(root: &Path) -> Result<BTreeMap<String, String>> {
+    let output = Command::new("bun")
+        .arg(HOLOGRAM_SCRIPT)
+        .current_dir(root)
+        .output()?;
+    if !output.status.success() {
+        return Err(format!(
+            "Hologram bundling failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn packaged_hologram(root: &Path, manifest: &Value) -> Result<BTreeMap<String, String>> {
+    let mut modules = BTreeMap::new();
+    let files = manifest["files"]
+        .as_array()
+        .ok_or("Missing packaged files")?;
+    for (name, _) in HOLOGRAM_MODULES {
+        let suffix = format!("/{name}.mjs");
+        let path = files
+            .iter()
+            .filter_map(|row| row["path"].as_str())
+            .find(|path| path.ends_with(&suffix))
+            .ok_or("Missing packaged hologram module")?;
+        if !crate::bundle::safe_path(path) {
+            return Err("Invalid packaged hologram path".into());
+        }
+        let source = fs::read_to_string(root.join("dist/ui").join(path))?;
+        if hologram_path(name, source.as_bytes()) != path {
+            return Err("Incorrect packaged hologram module hash".into());
+        }
+        modules.insert(name.into(), source);
+    }
+    Ok(modules)
+}
+
 /// Render app files with runtime and stylesheet addresses.
 pub fn staged_app_files(crate_dir: &Path, id: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+    render_app(crate_dir, id, bundle_hologram)
+}
+
+pub(crate) fn runtime_first(page: &str, id: &str) -> bool {
+    page.split_once("/pkg/")
+        .is_some_and(|(_, path)| path.starts_with(&format!("{id}/aac_web.js")))
+}
+
+fn render_app(
+    crate_dir: &Path,
+    id: &str,
+    modules: impl FnOnce(&Path) -> Result<BTreeMap<String, String>>,
+) -> Result<BTreeMap<String, Vec<u8>>> {
     let template = fs::read_to_string(crate_dir.join("index.html"))?;
     if !template.contains("{{PKG}}") || !template.contains("{{CSS}}") {
         return Err("The Leptos page template must reference {{PKG}} and {{CSS}}.".into());
     }
     let css = fs::read(crate_dir.join("style/app.css"))?;
-    let html = template
+    let mut html = template
         .replace("{{PKG}}", &format!("/pkg/{id}"))
         .replace("{{CSS}}", &format!("/app/app.css?v={}", &sha(&css)[..12]));
-    let mut map = BTreeMap::from([
-        ("app/index.html".into(), html.into_bytes()),
-        ("app/app.css".into(), css),
-    ]);
+    let mut map = BTreeMap::new();
+    let root = crate_dir
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("Missing dashboard root")?;
+    if root.join(HOLOGRAM_SCRIPT).exists()
+        || HOLOGRAM_MODULES
+            .iter()
+            .any(|(name, _)| html.contains(&format!("{{{{{}}}}}", name.to_uppercase())))
+    {
+        let mut bundles = modules(root)?;
+        let player = bundles.get("acoustics").ok_or("Missing landscape player")?;
+        if html.contains("{{RECORDINGS}}") || player.contains(".mp3") {
+            if html.matches("{{RECORDINGS}}").count() != 1
+                || !html.contains("aac-landscape-recordings")
+            {
+                return Err("Expected one landscape recording manifest.".into());
+            }
+            let list = package_recordings(root, &mut map)?;
+            check_recording_urls(player, map.keys())?;
+            html = html.replace("{{RECORDINGS}}", &list);
+        }
+        for (name, _) in HOLOGRAM_MODULES {
+            let token = format!("{{{{{}}}}}", name.to_uppercase());
+            if html.matches(&token).count() != 1 {
+                return Err(format!("Expected one {token} loader in the dashboard.").into());
+            }
+            let bytes = bundles
+                .remove(name)
+                .filter(|s| !s.is_empty())
+                .ok_or("Missing hologram bundle")?
+                .into_bytes();
+            let path = hologram_path(name, &bytes);
+            html = html.replace(&token, &format!("/{path}"));
+            map.insert(path, bytes);
+        }
+    }
+    if html.contains("{{PAGE_ID}}") && !runtime_first(&html, id) {
+        return Err("Older tabs need the runtime as the first package URL on the page.".into());
+    }
+    html = html.replace("{{PAGE_ID}}", &sha(html.as_bytes())[..12]);
+    map.insert("app/index.html".into(), html.into_bytes());
+    map.insert("app/app.css".into(), css);
     for font in ["MartianMono.ttf", "OFL-MartianMono.txt"] {
         map.insert(
             format!("app/{font}"),
@@ -158,6 +333,15 @@ pub(crate) const FRAME_ROUTES: &[&str] = &[
     "/app/scoreboard",
 ];
 
+pub(crate) fn packaged_file(address: &str) -> Option<&str> {
+    let path = address.split_once('?').map_or(address, |(path, _)| path);
+    if FRAME_ROUTES.contains(&path) {
+        Some("app/index.html")
+    } else {
+        path.strip_prefix('/')
+    }
+}
+
 /// Canonical pages and sorted requestable assets for the service worker.
 pub fn precache_list(files: &[String], css: &[u8]) -> Vec<String> {
     let mut out: Vec<_> = FRAME_ROUTES
@@ -172,6 +356,7 @@ pub fn precache_list(files: &[String], css: &[u8]) -> Vec<String> {
                 && ![".d.ts", ".txt", ".md", ".br", ".gz"]
                     .iter()
                     .any(|ext| p.ends_with(ext))
+                && !is_scene_file(&format!("/{p}"))
         })
         .cloned()
         .collect();
@@ -185,20 +370,20 @@ pub fn precache_list(files: &[String], css: &[u8]) -> Vec<String> {
     }));
     out
 }
-/// Require unique placeholders before stamping.
-pub fn stamped_sw(source: &str, id: &str, precache: Option<&[String]>) -> Result<String> {
-    if source.matches("__AAC_BUILD_ID__").count() != 1 {
-        return Err("sw.js must name the __AAC_BUILD_ID__ placeholder exactly once.".into());
+/// Require unique placeholders before stamping. `copy` is what the worker installs: its precache list and the identity
+/// of the one page behind the list's page addresses.
+pub fn stamped_sw(source: &str, id: &str, copy: Option<(&[String], &str)>) -> Result<String> {
+    let mut stamps = vec![("__AAC_BUILD_ID__", id.to_owned())];
+    if let Some((precache, page)) = copy {
+        stamps.push(("[/*__AAC_PRECACHE__*/]", serde_json::to_string(precache)?));
+        stamps.push(("__AAC_PAGE_ID__", page.to_owned()));
     }
-    let mut out = source.replace("__AAC_BUILD_ID__", id);
-    if let Some(list) = precache {
-        let token = "[/*__AAC_PRECACHE__*/]";
+    let mut out = source.to_owned();
+    for (token, stamp) in stamps {
         if out.matches(token).count() != 1 {
-            return Err(
-                "sw.js must name the [/*__AAC_PRECACHE__*/] placeholder exactly once.".into(),
-            );
+            return Err(format!("sw.js must name the {token} placeholder exactly once.").into());
         }
-        out = out.replace(token, &serde_json::to_string(list)?)
+        out = out.replace(token, &stamp);
     }
     Ok(out)
 }
@@ -697,10 +882,15 @@ pub fn package_ui(root: &Path) -> Result<Value> {
         staged.get("app/app.css").ok_or("Missing stylesheet")?,
     );
     let sw = if public.join("sw.js").exists() {
+        let page = staged
+            .get("app/index.html")
+            .ok_or("Missing dashboard page")?;
+        let page = page_identity(std::str::from_utf8(page)?)
+            .ok_or("The dashboard page must carry its identity in data-aac-page.")?;
         Some(stamped_sw(
             &fs::read_to_string(public.join("sw.js"))?,
             &shell_hash[..12],
-            Some(&precache),
+            Some((&precache, page)),
         )?)
     } else {
         None
@@ -887,7 +1077,9 @@ pub(crate) fn validate_manifest_stamps(
         );
     }
     let id = manifest["buildId"].as_str().ok_or("Missing build id")?;
-    let mut staged = staged_app_files(&root.join("web-dashboard/leptos"), id)?;
+    let mut staged = render_app(&root.join("web-dashboard/leptos"), id, |root| {
+        packaged_hologram(root, manifest)
+    })?;
     staged.insert(SW_RUNTIME.into(), read_worker()?);
     let shell = shell_fingerprint(&root.join("web-dashboard/public"), &staged)?;
     let hash = shell["sha256"].as_str().ok_or("Missing shell hash")?;
@@ -899,12 +1091,55 @@ pub(crate) fn validate_manifest_stamps(
     }
     Ok(source)
 }
+fn dashboard_tests(root: &Path, part: Part) -> Result<Vec<String>> {
+    let mut tests = list_files(&root.join("web-dashboard/tests"))?
+        .into_iter()
+        .filter(|s| !s.contains('/') && s.ends_with(".test.mjs"))
+        .map(|s| format!("web-dashboard/tests/{s}"))
+        .filter(|s| part.holds(s))
+        .collect::<Vec<_>>();
+    tests.sort();
+    Ok(tests)
+}
+fn is_installed(program: &str) -> bool {
+    let started = Command::new(program)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    !matches!(started, Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+}
+fn require_test_programs(installed: impl Fn(&str) -> bool) -> Result<()> {
+    let missing = TEST_PROGRAMS
+        .iter()
+        .filter(|(program, _)| !installed(program))
+        .map(|(program, package)| format!("{program} (Ubuntu package {package})"))
+        .collect::<Vec<_>>();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "The dashboard tests call programs this machine does not have: {}",
+        missing.join(", ")
+    )
+    .into())
+}
 /// UI validation entry point using the release package verifier.
-pub fn run(root: &Path, _args: &[String]) -> Result<()> {
-    validate_with(root, |dir| crate::bundle::verify(dir).map(|_| ()))
+pub fn run(root: &Path, args: &[String]) -> Result<()> {
+    let part = match args {
+        [] => Part::WHOLE,
+        [flag, part] if flag == "--part" => Part::parse(part)?,
+        _ => return Err("Usage: aac-xtask ui-validate [--part <part>/<parts>]".into()),
+    };
+    validate_with(root, part, |dir| crate::bundle::verify(dir).map(|_| ()))
 }
 /// Validate source stamps together with the complete release verifier.
-pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+fn validate_with(
+    root: &Path,
+    part: Part,
+    verify_bundle: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let crate_dir = root.join("web-dashboard/leptos");
     assert_pins(&crate_dir)?;
     execute(
@@ -914,19 +1149,11 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
             .arg("--check")
             .current_dir(&crate_dir),
     )?;
-    let mut tests = list_files(&root.join("web-dashboard/tests"))?
-        .into_iter()
-        .filter(|s| !s.contains('/') && s.ends_with(".test.mjs"))
-        .collect::<Vec<_>>();
-    tests.sort();
+    require_test_programs(is_installed)?;
     execute(
         Command::new("node")
             .arg("--test")
-            .args(
-                tests
-                    .iter()
-                    .map(|p| root.join("web-dashboard/tests").join(p)),
-            )
+            .args(dashboard_tests(root, part)?)
             .current_dir(root),
     )?;
     verify_bundle(&root.join("dist/ui"))?;
@@ -941,6 +1168,108 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_missing_test_program_is_named_with_its_package() {
+        assert!(require_test_programs(|_| true).is_ok());
+        let refused =
+            require_test_programs(|program| program != "spirv-cross" && program != "ffmpeg")
+                .expect_err("two programs are missing")
+                .to_string();
+        assert_eq!(
+            refused,
+            "The dashboard tests call programs this machine does not have: \
+             ffmpeg (Ubuntu package ffmpeg), spirv-cross (Ubuntu package spirv-cross)"
+        );
+    }
+
+    #[test]
+    fn a_program_that_cannot_be_found_is_not_installed() {
+        assert!(is_installed("cargo"));
+        assert!(!is_installed("aac-no-such-shader-compiler"));
+    }
+
+    #[test]
+    fn soundtrack_package_names_seventeen_recordings_and_installs_none() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        let dest = root.join("web-dashboard/hologram/recordings");
+        fs::create_dir_all(&dest)?;
+        let mut bytes = vec![0; 2048];
+        for (n, (name, _)) in sound_files().enumerate() {
+            bytes[0] = u8::try_from(n)?;
+            fs::write(dest.join(name), &bytes)?;
+        }
+        let pack = || -> Result<Vec<String>> {
+            let mut files = BTreeMap::new();
+            let list: Vec<String> = serde_json::from_str(&package_recordings(root, &mut files)?)?;
+            let cache = precache_list(&files.keys().cloned().collect::<Vec<_>>(), b"");
+            assert_eq!(files.len(), 17);
+            assert_eq!(list.len(), files.len());
+            assert_eq!(cache, FRAME_ROUTES);
+            Ok(list)
+        };
+        let a = pack()?;
+        bytes[0] = 45;
+        let path = dest.join("score-skyline.mp3");
+        fs::write(&path, &bytes)?;
+        let b = pack()?;
+        assert_ne!(a[0], b[0]);
+        assert_eq!(a[1..], b[1..]);
+        assert_eq!(
+            b[0],
+            format!("/pkg/{}/score-skyline.mp3", &sha(&bytes)[..12])
+        );
+        fs::write(&path, [0; 64])?;
+        assert!(package_recordings(root, &mut BTreeMap::new()).is_err());
+        fs::remove_file(&path)?;
+        assert!(package_recordings(root, &mut BTreeMap::new()).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn the_test_list_is_named_from_the_checkout_so_a_long_folder_name_cannot_overflow_it()
+    -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let tests = dir.path().join("web-dashboard/tests");
+        fs::create_dir_all(tests.join("browser"))?;
+        for name in [
+            "worlds.test.mjs",
+            "alpine.test.mjs",
+            "helper.mjs",
+            "browser/tour.test.mjs",
+        ] {
+            fs::write(tests.join(name), b"")?;
+        }
+        assert_eq!(
+            dashboard_tests(dir.path(), Part::WHOLE)?,
+            [
+                "web-dashboard/tests/alpine.test.mjs",
+                "web-dashboard/tests/worlds.test.mjs"
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn the_parts_together_list_every_dashboard_test_of_this_checkout_once() -> Result<()> {
+        let root = crate::find_repo_root()?;
+        let whole = dashboard_tests(&root, Part::WHOLE)?;
+        assert!(whole.len() > 100, "{} dashboard tests", whole.len());
+        for parts in 2..=4 {
+            let mut listed = Vec::new();
+            for number in 1..=parts {
+                listed.extend(dashboard_tests(
+                    &root,
+                    Part::parse(&format!("{number}/{parts}"))?,
+                )?);
+            }
+            listed.sort();
+            assert_eq!(listed, whole, "{parts} parts");
+        }
+        Ok(())
+    }
+
     use base64::Engine as _;
 
     const NAMED_WASM: [u8; 19] = [

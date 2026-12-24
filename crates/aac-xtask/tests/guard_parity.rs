@@ -82,7 +82,7 @@ fn inventory_refuses_deleted_parameterized_test(command: impl Fn(&Path) -> Comma
     let tmp = tempfile::tempdir().expect("inventory fixture");
     let fixture = tmp.path();
     let repo = repo_root();
-    let test = "crates/aac-http/tests/dashboard_log.rs";
+    let test = "crates/aac-http/tests/it/dashboard_log.rs";
     for file in ["tests/spec/inventory.mjs", test] {
         let target = fixture.join(file);
         fs::create_dir_all(target.parent().expect("fixture folder")).expect("create folder");

@@ -198,6 +198,14 @@ pub fn no_quota(account: Acc) -> bool {
     is_str(account.get("provider"), "antigravity") && is_str(account.get("status"), "no_quota")
 }
 
+pub(super) fn brings_columns(account: Acc) -> bool {
+    !no_quota(account) && !is_str(account.get("status"), "needs_sign_in")
+}
+
+pub(super) fn failed(account: Acc) -> bool {
+    is_str(account.get("status"), "error") || is_str(account.get("status"), "unavailable")
+}
+
 fn has_live_reading(account: Acc, service: &str) -> R<bool> {
     if !is_str(account.get("status"), "ok") {
         return Ok(false);

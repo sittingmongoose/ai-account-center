@@ -417,6 +417,28 @@ fn serves_the_packaged_service_worker_and_its_import_byte_for_byte() {
 }
 
 #[test]
+fn serves_each_packed_landscape_recording_with_its_media_type_and_exact_hash() {
+    let manifest: Value = serde_json::from_slice(&read_packaged("ui-build-manifest.json"))
+        .expect("packaged UI manifest");
+    let server = Server::start(None);
+    let mut recordings = 0;
+    for entry in manifest["files"].as_array().expect("packaged files") {
+        let path = entry["path"].as_str().expect("asset path");
+        if path.ends_with(".mp3") {
+            let response = server.get(&format!("/{path}"));
+            assert_eq!(response.status, 200, "{path}");
+            assert_eq!(response.header("content-type"), Some("audio/mpeg"));
+            assert_eq!(entry["bytes"], response.body.len(), "{path}");
+            let digest = aac_core::sha256_hex(&response.body);
+            assert_eq!(entry["sha256"], digest);
+            assert!(path.starts_with(&format!("pkg/{}/", &digest[..12])));
+            recordings += 1;
+        }
+    }
+    assert_eq!(recordings, 17);
+}
+
+#[test]
 fn installs_the_packaged_service_worker_from_real_fixture_responses() {
     read_packaged("ui-build-manifest.json");
     let server = Server::start(None);
@@ -437,23 +459,29 @@ fn installs_the_packaged_service_worker_from_real_fixture_responses() {
 fn rejects_a_worker_from_another_release_and_keeps_served_bytes_consistent() {
     let workspace = tempfile::tempdir().expect("fixture workspace");
     let source = root();
-    for directory in [
-        "config",
-        "crates",
-        "web-dashboard/leptos",
-        "web-dashboard/public",
-        "dist/ui",
-    ] {
-        for name in aac_xtask::ui::list_files(&source.join(directory)).expect("fixture files") {
-            let relative = Path::new(directory).join(name);
-            let destination = workspace.path().join(&relative);
-            std::fs::create_dir_all(destination.parent().expect("fixture parent"))
-                .expect("fixture directory");
-            std::fs::copy(source.join(relative), destination).expect("copy fixture asset");
+    let copy = |relative: &Path| {
+        let destination = workspace.path().join(relative);
+        std::fs::create_dir_all(destination.parent().expect("fixture parent"))
+            .expect("fixture directory");
+        std::fs::copy(source.join(relative), destination).expect("copy fixture input");
+    };
+    for input in include_str!("../src/ui-inputs.txt")
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .chain([
+            "web-dashboard/leptos/fixtures",
+            "web-dashboard/public",
+            "dist/ui",
+        ])
+    {
+        let path = source.join(input);
+        if path.is_file() {
+            copy(Path::new(input));
+        } else {
+            for name in aac_xtask::ui::list_files(&path).expect("fixture files") {
+                copy(&Path::new(input).join(name));
+            }
         }
-    }
-    for name in ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml"] {
-        std::fs::copy(source.join(name), workspace.path().join(name)).expect("copy fixture input");
     }
 
     let package = workspace.path().join("dist/ui");

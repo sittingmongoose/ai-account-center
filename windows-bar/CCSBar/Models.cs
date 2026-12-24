@@ -229,6 +229,8 @@ public sealed class QuotaWindow
     public string? SampledAt { get; set; }
     public double? Remaining { get; set; }
     public string? ExpiresAt { get; set; }
+    public bool? Exhausted { get; set; }
+    public bool? Estimated { get; set; }
     public bool Unlimited { get; set; }
     public bool? Enabled { get; set; }
     public bool? ResetPassed { get; set; }
@@ -287,7 +289,7 @@ public static class Formatting
     {
         if (!DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var reset))
             return "Reset time unavailable";
-        var remaining = reset - (now ?? DateTimeOffset.UtcNow);
+        var remaining = reset - (now ?? Now());
         var local = reset.ToLocalTime();
         var at = local.ToString(local.Year == DateTime.Now.Year ? "ddd, MMM d h:mm tt" : "ddd, MMM d, yyyy h:mm tt", CultureInfo.CurrentCulture);
         if (remaining <= TimeSpan.Zero) return $"Reset {at} · awaiting update";
@@ -302,7 +304,7 @@ public static class Formatting
             return "Reset unavailable";
         var local = reset.ToLocalTime();
         var at = local.ToString(local.Date == DateTime.Now.Date ? "H:mm" : local.Year == DateTime.Now.Year ? "MMM d H:mm" : "MMM d, yyyy H:mm", CultureInfo.CurrentCulture);
-        return (reset <= DateTimeOffset.UtcNow ? "Reset " : "Resets ") + at;
+        return (reset <= Now() ? "Reset " : "Resets ") + at;
     }
 
     public static string Expiration(string? timestamp, string prefix = "Expires")
@@ -330,6 +332,11 @@ public static class Formatting
 
     public static bool IsApiCredits(QuotaWindow window) => window.Key == "api_credits";
 
+    public static bool IsMoney(QuotaWindow window) => window.Kind is "balance" or "extra_usage" or "spend";
+
+    public static bool IsUnlimitedMoney(QuotaWindow window) =>
+        IsMoney(window) && window.Unlimited && window.Enabled != false && !IsApiCredits(window);
+
     public static string UsdAmount(double amount)
     {
         var formatted = amount.ToString("N2", CultureInfo.CurrentCulture);
@@ -344,6 +351,7 @@ public static class Formatting
 
     public static string ApiCreditsValue(QuotaWindow window)
     {
+        if (window.Exhausted == true) return "Exhausted";
         if (window.Enabled == false) return "Disabled";
         if (window.Unlimited) return "Unlimited";
         if (window.Remaining is double left && double.IsFinite(left) && left >= 0)
@@ -368,6 +376,7 @@ public static class Formatting
     public static string ApiCreditsDetail(QuotaWindow window, DateTimeOffset? now = null)
     {
         var parts = new List<string>();
+        if (window.Estimated == true) parts.Add("Estimate");
         bool hasRemaining = window.Remaining is double left && double.IsFinite(left) && left >= 0;
         if (hasRemaining && window.Used is double used && double.IsFinite(used) && used > 0)
             parts.Add(CreditQuantity(used, window.Unit) + " used");
@@ -408,7 +417,7 @@ public static class Formatting
         if (account.Provider == "antigravity" && window.Key == "api_credits") return true;
         if (account.Provider == "antigravity" && !window.Key.StartsWith("cli-", StringComparison.Ordinal))
         {
-            bool antigravityPool = window.Key != "session_reset_allowance" && window.Kind is not ("balance" or "extra_usage" or "spend");
+            bool antigravityPool = window.Key != "session_reset_allowance" && !IsMoney(window);
             if (!(account.UsesAgyQuota && (IsAgyQuotaKey(window.Key) || antigravityPool))) return false;
         }
         var key = Normalize(window.Key); var label = Normalize(window.Label);
@@ -459,7 +468,7 @@ public static class Formatting
     {
         if (pack.Enabled == false) return "Disabled";
         if (DateTimeOffset.TryParse(pack.ExpiresAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var expiry)
-            && expiry <= (now ?? DateTimeOffset.UtcNow)) return "Expired";
+            && expiry <= (now ?? Now())) return "Expired";
         if (pack.Unlimited) return "Unlimited";
         if (pack.Remaining == 0 || pack.DisplayPercent is >= 100) return "Depleted";
         if (Positive(pack.Remaining)) return "Available";

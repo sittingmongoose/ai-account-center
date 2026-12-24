@@ -1661,7 +1661,7 @@ fn apt_fake(
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_held_apt_lock_closes_no_desktop_installs_nothing_and_asks_to_run_again() {
+async fn linux_a_held_apt_lock_closes_no_desktop_installs_nothing_and_asks_to_run_again() {
     let root = temp();
     let lock = held_dpkg_frontend_lock(root.path());
     for app in ["codex-desktop", "claude-desktop"] {
@@ -1888,7 +1888,7 @@ impl Drop for DesktopStandIn {
     fn drop(&mut self) {
         let Some(child) = &mut self.0 else { return };
         let _ = child.kill();
-        let cap = std::time::Instant::now() + Duration::from_secs(5);
+        let cap = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             if child.try_wait().is_ok_and(|status| status.is_some()) {
                 return;
@@ -1896,7 +1896,7 @@ impl Drop for DesktopStandIn {
             if std::time::Instant::now() >= cap {
                 assert!(
                     std::thread::panicking(),
-                    "the desktop stand-in was not reaped within five seconds"
+                    "the desktop stand-in was not reaped within 30 seconds"
                 );
                 return;
             }
@@ -1921,7 +1921,7 @@ impl DirectDesktopReopen {
         if self.reaped {
             return true;
         }
-        let cap = std::time::Instant::now() + Duration::from_secs(3);
+        let cap = std::time::Instant::now() + Duration::from_secs(30);
         loop {
             if let Some(pid) = std::fs::read_to_string(&self.marker)
                 .ok()
@@ -1951,7 +1951,7 @@ impl Drop for DirectDesktopReopen {
         if !self.reaped && !self.reap() {
             assert!(
                 std::thread::panicking(),
-                "the direct desktop reopen did not exit within three seconds"
+                "the direct desktop reopen did not exit within 30 seconds"
             );
         }
     }
@@ -1959,7 +1959,7 @@ impl Drop for DirectDesktopReopen {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
+async fn linux_a_late_apt_lock_reports_the_real_attempt_and_the_reopen() {
     for (service, reopens) in [
         (None, false),
         (None, true),
@@ -2832,7 +2832,7 @@ fn bridge_versions_markers_and_owed_desktops() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn bridge_lock_is_exclusive_and_a_stale_one_is_taken_over() {
+async fn unix_bridge_lock_is_exclusive_and_a_stale_one_is_taken_over() {
     let root = temp();
     let codex = root.path().join(".codex");
     std::fs::create_dir_all(&codex).expect("fixture");

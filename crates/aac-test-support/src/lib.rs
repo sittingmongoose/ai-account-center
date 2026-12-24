@@ -1,9 +1,22 @@
-#![cfg(unix)]
+mod clock;
+pub use clock::{DrivenClock, Heartbeat};
 
-use std::io::{self, Write};
-use std::path::Path;
-use std::process::{Command, Stdio};
+use std::path::PathBuf;
+#[cfg(unix)]
+use std::{
+    io::{self, Write},
+    path::Path,
+    process::{Command, Stdio},
+};
 
+pub fn temp_root_without_links() -> PathBuf {
+    let given = std::env::temp_dir();
+    #[cfg(unix)]
+    let given = std::fs::canonicalize(given).expect("the temporary folder exists");
+    given
+}
+
+#[cfg(unix)]
 pub fn write_executable(
     path: impl AsRef<Path>,
     body: impl AsRef<[u8]>,
@@ -31,4 +44,20 @@ pub fn write_executable(
         )));
     }
     written
+}
+
+#[cfg(target_os = "linux")]
+pub fn gated_read_shim(folder: &Path) -> io::Result<PathBuf> {
+    let shim = folder.join("gated-read.so");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/gated-read.c");
+    let built = Command::new("cc")
+        .args(["-shared", "-fPIC", "-O1", "-o"])
+        .arg(&shim)
+        .arg(&source)
+        .arg("-ldl")
+        .status()?;
+    if !built.success() {
+        return Err(io::Error::other("the gated-read shim needs a C compiler"));
+    }
+    Ok(shim)
 }

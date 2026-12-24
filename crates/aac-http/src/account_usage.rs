@@ -390,7 +390,7 @@ pub(crate) fn prepared(
     source: &str,
     generation: &Arc<Generation>,
 ) -> Result<Arc<aac_views::home::fed::Dashboard>, Decline> {
-    feeds.dashboard(source, &generation.id)
+    feeds.dashboard_of(source, generation, true)
 }
 
 pub(crate) fn prepared_batch(
@@ -398,7 +398,7 @@ pub(crate) fn prepared_batch(
     source: &str,
     generation: &Arc<Generation>,
 ) -> Result<Arc<aac_views::home::fed::Dashboard>, Decline> {
-    feeds.dashboard_batch(source, &generation.id)
+    feeds.dashboard_of(source, generation, false)
 }
 
 #[cfg(test)]
@@ -477,6 +477,60 @@ mod tests {
     }
 
     #[test]
+    fn cached_row_outranks_a_newer_unavailable_row_until_a_fresh_ok_row_arrives() {
+        const SAVED: &str = "2025-12-31T00:00:00.000Z";
+        let facts = json!({"order":{}, "epochs":{ISO: TS, SAVED: TS - 86_400_000}});
+        for (held, held_name, other, other_name) in [
+            (Desktop::Windows, "Windows", Desktop::Mac, "Mac"),
+            (Desktop::Mac, "Mac", Desktop::Windows, "Windows"),
+        ] {
+            let cache = AccountUsageCache::default();
+            let held_source = format!("Verified quota on {held_name}");
+            let fresh_source = format!("Verified quota on {other_name}");
+            let mut cached = row("cached", &held_source, 42);
+            cached["sampledAt"] = json!(SAVED);
+            cached["fetchedAt"] = json!(SAVED);
+            let mut unavailable = row("unavailable", &format!("Claude desktop on {other_name}"), 0);
+            unavailable["sampledAt"] = Value::Null;
+            unavailable["fetchedAt"] = json!(ISO);
+            unavailable["windows"] = json!([]);
+            let fresh = row("ok", &fresh_source, 55);
+            let publish = |desktop, generation, value: &Value| {
+                cache
+                    .publish(
+                        desktop,
+                        false,
+                        generation,
+                        dashboard(value.clone()),
+                        facts.clone(),
+                    )
+                    .expect("fixture dashboard")
+            };
+            let winner = || {
+                let merged = cache.merged_accounts(ISO, TS).expect("merged");
+                assert_eq!(merged.len(), 1, "{merged:?}");
+                merged[0].clone()
+            };
+
+            assert!(publish(other, 2, &unavailable));
+            assert!(publish(held, 3, &cached));
+            assert!(publish(other, 4, &unavailable));
+            let kept = winner();
+            assert_eq!(kept["status"], "cached", "{held_name}: {kept}");
+            assert_eq!(kept["source"], held_source, "{kept}");
+            assert_eq!(kept["windows"][0]["usedPercent"], 42, "{kept}");
+            assert_eq!(kept["sampledAt"], SAVED, "{kept}");
+
+            assert!(publish(other, 5, &fresh));
+            let replaced = winner();
+            assert_eq!(replaced["status"], "ok", "{held_name}: {replaced}");
+            assert_eq!(replaced["source"], fresh_source, "{replaced}");
+            assert_eq!(replaced["windows"][0]["usedPercent"], 55, "{replaced}");
+            assert_eq!(replaced["sampledAt"], ISO, "{replaced}");
+        }
+    }
+
+    #[test]
     fn a_saved_name_patches_the_held_generations_without_a_collect() {
         let cache = AccountUsageCache::default();
         let rows = vec![
@@ -549,5 +603,35 @@ mod tests {
             AccountUsageCache::default().rename("codex:fixture", Some(Some("X")), None),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn a_reading_taken_before_a_newer_publish_still_renders_that_reading() {
+        let cache = AccountUsageCache::default();
+        let source = source("mac", false);
+        cache
+            .publish(
+                Desktop::Mac,
+                false,
+                10,
+                dashboard(row("ok", "fixture", 10)),
+                facts(),
+            )
+            .expect("first publish");
+        let taken = cache.feeds.latest(&source).expect("the taken generation");
+        cache
+            .publish(
+                Desktop::Mac,
+                false,
+                11,
+                dashboard(row("ok", "fixture", 90)),
+                facts(),
+            )
+            .expect("second publish");
+        let rendered = prepared(&cache.feeds, &source, &taken)
+            .expect("the taken generation still prepares")
+            .render(ISO, TS);
+        let value: Value = serde_json::from_slice(&rendered).expect("rendered dashboard");
+        assert_eq!(value["accounts"][0]["windows"][0]["usedPercent"], json!(10));
     }
 }

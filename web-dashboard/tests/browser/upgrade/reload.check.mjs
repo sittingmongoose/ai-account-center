@@ -1,4 +1,6 @@
+import { untilInPage } from '../until-in-page.mjs';
 import { checkRenderedHome, offlineSignIn } from './home-checks.mjs';
+import { SCENES, closeScene, keepsScenes, openScene, rendererBuild } from './hologram.check.mjs';
 
 const runningBuild = (page) =>
   page.evaluate(
@@ -31,130 +33,156 @@ const typeInto = (page) =>
     box.focus();
   });
 
+const cachesAfter = (build, keepsScene) => [`aac-shell-${build.shellBuildId}`, ...keepsScene ? [SCENES] : []];
+
 const resume = (page) => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
 
-async function startOnOlderBuild(t) {
+async function saveScene(t, build) {
+  await openScene(t, 'Before the hand-over');
+  await keepsScenes(t, 'Before the hand-over', rendererBuild(build));
+  await closeScene(t);
+}
+
+async function startOn(t, version, { homeFixture, scene }) {
   await t.newContext({ viewport: { width: 1280, height: 900 }, serviceWorkers: 'allow' });
   await t.goto('/__upgrade/ready');
   await t.app.signIn();
-  const { builds } = await t.app.control({ uiVersion: 'older', oldWorker: false, delayClassicMs: 0, failPath: null });
+  const { builds } = await t.app.control({ uiVersion: version, oldWorker: false, delayClassicMs: 0, failPath: null, homeFixture });
   await t.goto('/app/home');
-  await checkRenderedHome(t, 'the older build renders Home', { timeout: 30000, hard: true });
-  await t.until(
-    'older build service worker is registered and controlling the page',
+  await checkRenderedHome(t, `the ${version} build renders Home`, { timeout: 30000, hard: true });
+  await untilInPage(
+    t,
+    `${version} build service worker is registered and controlling the page`,
     async () => {
       const reg = await navigator.serviceWorker.getRegistration('/');
       const names = await caches.keys();
-      return !!navigator.serviceWorker.controller && reg?.active?.state === 'activated' && !reg?.installing && !reg?.waiting && names.length > 0;
+      const state = {
+        controlled: !!navigator.serviceWorker.controller,
+        active: reg?.active?.state ?? null,
+        installing: reg?.installing?.state ?? null,
+        waiting: reg?.waiting?.state ?? null,
+        names,
+      };
+      return {
+        met: state.controlled && state.active === 'activated' && !state.installing && !state.waiting && names.length > 0,
+        ...state,
+      };
     },
     null,
     { timeout: 30000, hard: true }
   );
   await t.page.waitForTimeout(5500);
-  await t.equal('the older build is running', await runningBuild(t.page), builds.older.buildId);
+  await t.equal(`the ${version} build is running`, await runningBuild(t.page), builds[version].buildId);
   const state = await workerState(t.page);
-  await t.equal('only the older build cache is installed', JSON.stringify(state.names), JSON.stringify([`aac-shell-${builds.older.shellBuildId}`]));
+  await t.equal(`only the ${version} build cache is installed`, JSON.stringify(state.names), JSON.stringify([`aac-shell-${builds[version].shellBuildId}`]));
+  if (scene) await saveScene(t, builds[version]);
   return builds;
 }
 
+export async function handsOverOnReload(t, from, to, { homeFixture = false, scene = false, keepsScene = false } = {}) {
+  const builds = await startOn(t, from, { homeFixture, scene });
+  const origin = new URL(t.page.url()).origin;
+  await t.app.control({ uiVersion: to });
+  await typeInto(t.page);
+  await resume(t.page);
+  await t.until(`the frame offers the ${to} build once its worker installed`, () => !!document.querySelector('.new-build'), null, { timeout: 45000 });
+  const offered = await workerState(t.page);
+  await t.equal(`a complete ${to} worker waits behind the notice`, offered.waiting, 'installed', JSON.stringify(offered));
+
+  await t.page.reload();
+  await checkRenderedHome(t, `a plain reload renders Home from the ${from} build`, { timeout: 20000 });
+  await t.equal(`a plain reload keeps the installed ${from} build until hand-over`, await runningBuild(t.page), builds[from].buildId);
+
+  await typeInto(t.page);
+  await resume(t.page);
+  await t.until(`the notice is offered again while the ${to} worker waits`, () => !!document.querySelector('.new-build'), null, { timeout: 15000 });
+  await t.shot('notice-' + to, `Notice with a complete ${to} worker waiting on the native server.`);
+
+  let loads = 0;
+  const onLoad = () => { loads += 1; };
+  t.page.on('load', onLoad);
+  try {
+    await Promise.all([
+      t.page.waitForEvent('load', { timeout: 30000 }),
+      t.page.click('.new-build button.btn.primary'),
+    ]);
+    await checkRenderedHome(t, `manual hand-over reload renders Home from the ${to} build`, { timeout: 20000 });
+    await t.equal(`Reload runs the ${to} build`, await runningBuild(t.page), builds[to].buildId);
+    const after = await workerState(t.page);
+    await t.check(
+      `the ${to} worker is in charge with nothing waiting or installing`,
+      after.controlled && after.active === 'activated' && !after.waiting && !after.installing,
+      JSON.stringify(after)
+    );
+    await t.equal(
+      `the ${from} shell cache is gone and only the ${to} copy remains`,
+      JSON.stringify(after.names.sort()),
+      JSON.stringify(cachesAfter(builds[to], keepsScene))
+    );
+    await t.equal('Reload triggered exactly one navigation', loads, 1);
+
+    await t.page.waitForTimeout(5500);
+    await typeInto(t.page);
+    await resume(t.page);
+    await t.page.waitForTimeout(6000);
+    await t.equal('no reload loop after hand-over', loads, 1);
+    await t.check('the new-version notice does not come back', !(await t.page.$('.new-build')));
+    await t.equal(`still running the ${to} build`, await runningBuild(t.page), builds[to].buildId);
+    await t.noConsoleErrors('no console errors across the hand-over');
+  } finally {
+    t.page.off('load', onLoad);
+  }
+
+  await t.app.offline(async () => {
+    for (const address of ['/', '/app/home']) {
+      await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
+      await offlineSignIn(t.page, 20000);
+      await t.equal(`offline ${address} serves the ${to} build (no stale shell)`, await runningBuild(t.page), builds[to].buildId);
+    }
+  });
+}
+
+export async function handsOverByItself(t, from, to, { homeFixture = false, scene = false, keepsScene = false } = {}) {
+  const builds = await startOn(t, from, { homeFixture, scene });
+  await t.app.control({ uiVersion: to });
+  let loads = 0;
+  const onLoad = () => { loads += 1; };
+  t.page.on('load', onLoad);
+  try {
+    const loaded = t.page.waitForEvent('load', { timeout: 60000 });
+    await resume(t.page);
+    await loaded;
+    await checkRenderedHome(t, `automatic hand-over reload renders Home from the ${to} build`, { timeout: 20000 });
+    await t.equal(`the resumed app runs the ${to} build`, await runningBuild(t.page), builds[to].buildId);
+    const after = await workerState(t.page);
+    await t.equal(
+      `only the ${to} build cache remains`,
+      JSON.stringify(after.names.sort()),
+      JSON.stringify(cachesAfter(builds[to], keepsScene))
+    );
+    await t.equal('automatic hand-over reloaded once', loads, 1);
+
+    await t.page.waitForTimeout(5500);
+    await resume(t.page);
+    await t.page.waitForTimeout(5000);
+    await t.equal('no reload loop on subsequent resumes', loads, 1);
+    await t.check(`the notice does not appear on the ${to} build`, !(await t.page.$('.new-build')));
+    await t.equal(`still running the ${to} build`, await runningBuild(t.page), builds[to].buildId);
+    await t.noConsoleErrors('no console errors across automatic hand-over');
+  } finally {
+    t.page.off('load', onLoad);
+  }
+}
+
 export const tests = {
-  async 'Reload hands over from older build to newer build once; no stale shell and no reload loop'(t) {
-    const builds = await startOnOlderBuild(t);
-    const origin = new URL(t.page.url()).origin;
-    await t.app.control({ uiVersion: 'current' });
-    await typeInto(t.page);
-    await resume(t.page);
-    await t.until('the frame offers the newer version once its worker installed', () => !!document.querySelector('.new-build'), null, { timeout: 45000 });
-    const offered = await workerState(t.page);
-    await t.equal('a complete newer worker waits behind the notice', offered.waiting, 'installed', JSON.stringify(offered));
+  'Reload hands over from older build to newer build once; no stale shell and no reload loop': (t) =>
+    handsOverOnReload(t, 'older', 'current'),
 
-    await t.page.reload();
-    await checkRenderedHome(t, 'a plain reload renders Home from the older build', { timeout: 20000 });
-    await t.equal('a plain reload keeps the installed older build until hand-over', await runningBuild(t.page), builds.older.buildId);
-
-    await typeInto(t.page);
-    await resume(t.page);
-    await t.until('the notice is offered again while the newer worker waits', () => !!document.querySelector('.new-build'), null, { timeout: 15000 });
-    await t.shot('notice', 'New version notice with a complete newer worker waiting on the native server.');
-
-    let loads = 0;
-    const onLoad = () => { loads += 1; };
-    t.page.on('load', onLoad);
-    try {
-      await Promise.all([
-        t.page.waitForEvent('load', { timeout: 30000 }),
-        t.page.click('.new-build button.btn.primary'),
-      ]);
-      await checkRenderedHome(t, 'manual hand-over reload renders Home from the newer build', { timeout: 20000 });
-      await t.equal('Reload runs the newer build', await runningBuild(t.page), builds.current.buildId);
-      const after = await workerState(t.page);
-      await t.check(
-        'the newer worker is in charge with nothing waiting or installing',
-        after.controlled && after.active === 'activated' && !after.waiting && !after.installing,
-        JSON.stringify(after)
-      );
-      await t.equal(
-        'older shell cache is gone and only the newer copy remains',
-        JSON.stringify(after.names),
-        JSON.stringify([`aac-shell-${builds.current.shellBuildId}`])
-      );
-      await t.equal('Reload triggered exactly one navigation', loads, 1);
-
-      await t.page.waitForTimeout(5500);
-      await typeInto(t.page);
-      await resume(t.page);
-      await t.page.waitForTimeout(6000);
-      await t.equal('no reload loop after hand-over', loads, 1);
-      await t.check('the new-version notice does not come back', !(await t.page.$('.new-build')));
-      await t.equal('still running the newer build', await runningBuild(t.page), builds.current.buildId);
-      await t.noConsoleErrors('no console errors across the hand-over');
-    } finally {
-      t.page.off('load', onLoad);
-    }
-
-    await t.app.offline(async () => {
-      for (const address of ['/', '/app/home']) {
-        await t.page.goto(new URL(address, origin).href, { waitUntil: 'commit', timeout: 20000 });
-        await offlineSignIn(t.page, 20000);
-        await t.equal(`offline ${address} serves the newer build (no stale shell)`, await runningBuild(t.page), builds.current.buildId);
-      }
-    });
-  },
-
-  async 'resumed with nothing typed: the frame hands over once by itself with no reload loop'(t) {
-    const builds = await startOnOlderBuild(t);
-    await t.app.control({ uiVersion: 'current' });
-    let loads = 0;
-    const onLoad = () => { loads += 1; };
-    t.page.on('load', onLoad);
-    try {
-      const loaded = t.page.waitForEvent('load', { timeout: 60000 });
-      await resume(t.page);
-      await loaded;
-      await checkRenderedHome(t, 'automatic hand-over reload renders Home from the newer build', { timeout: 20000 });
-      await t.equal('the resumed app runs the newer build', await runningBuild(t.page), builds.current.buildId);
-      const after = await workerState(t.page);
-      await t.equal(
-        'only the newer build cache remains',
-        JSON.stringify(after.names),
-        JSON.stringify([`aac-shell-${builds.current.shellBuildId}`])
-      );
-      await t.equal('automatic hand-over reloaded once', loads, 1);
-
-      await t.page.waitForTimeout(5500);
-      await resume(t.page);
-      await t.page.waitForTimeout(5000);
-      await t.equal('no reload loop on subsequent resumes', loads, 1);
-      await t.check('the notice does not appear on the newer build', !(await t.page.$('.new-build')));
-      await t.equal('still running the newer build', await runningBuild(t.page), builds.current.buildId);
-      await t.noConsoleErrors('no console errors across automatic hand-over');
-    } finally {
-      t.page.off('load', onLoad);
-    }
-  },
+  'resumed with nothing typed: the frame hands over once by itself with no reload loop': (t) =>
+    handsOverByItself(t, 'older', 'current'),
 
   async 'a newer build whose worker cannot install is never offered and keeps the older copy'(t) {
-    const builds = await startOnOlderBuild(t);
+    const builds = await startOn(t, 'older', {});
     await t.app.control({ uiVersion: 'current', failPath: `/${builds.current.wasmPath}` });
     let loads = 0;
     const onLoad = () => { loads += 1; };

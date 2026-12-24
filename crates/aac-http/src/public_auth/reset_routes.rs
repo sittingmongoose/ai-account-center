@@ -273,6 +273,19 @@ fn ledger(db: &Path, op: &str, account: &str, mut input: Value) -> Result<Value>
     aac_status::reset::service_call(db, input.to_string().as_bytes()).map(reset_claims::sorted)
 }
 
+fn zai_used(db: &Path, account: &str) -> Value {
+    if !account.starts_with("zai:") {
+        return json!([]);
+    }
+    match aac_status::reset::Store::open(db).and_then(|store| store.zai_used_inventory(account)) {
+        Ok(rows) => rows,
+        Err(error) => {
+            crate::analytics_writers::warn_zai_storage_once(db, error);
+            json!([])
+        }
+    }
+}
+
 const SAFE_REASONS: &[&str] = &[
     "check-again-required",
     "claim-unproven",
@@ -402,7 +415,7 @@ impl ResetRoutes {
                 match self.read(&db, &source, account, work.deadline - LEDGER_RESERVE) {
                     Ok(snapshot) => ledger(&db, "inventory", account, json!({"snapshot":snapshot})),
                     Err(error) if account.starts_with("zai:") && error != "zai-quota-unavailable" => {
-                        Ok(json!({"status":"unavailable","reason":safe_reason(error).unwrap_or("reset-inventory-unavailable"),"grants":[]}))
+                        Ok(json!({"status":"unavailable","reason":safe_reason(error).unwrap_or("reset-inventory-unavailable"),"grants":zai_used(&db, account)}))
                     }
                     Err(error) => {
                         let mut recovery = ledger(&db, "pending", account, json!({}))?;
@@ -413,7 +426,7 @@ impl ResetRoutes {
                             .to_owned();
                         recovery["status"] = json!("unavailable");
                         recovery["reason"] = json!(reason);
-                        recovery["grants"] = json!([]);
+                        recovery["grants"] = zai_used(&db, account);
                         Ok(recovery)
                     }
                 }
@@ -786,6 +799,40 @@ mod tests {
     #[test]
     fn fable_usage_refusals_keep_their_public_reason() {
         assert_eq!(safe_reason("no-fable-usage"), Some("no-fable-usage"));
+    }
+
+    #[tokio::test]
+    async fn used_zai_lines_are_read_without_a_live_inventory() {
+        use crate::analytics_writers::zai_fixture::{
+            EXPIRY, Lab, NEW_RESET_MS, OLD_RESET_MS, PRESS_S, feed, store_path,
+        };
+        let lab = Lab::new();
+        let route = "zai:acct:00000001";
+        let before = lab
+            .row(
+                route,
+                PRESS_S - 37,
+                100,
+                OLD_RESET_MS,
+                json!([{"recordId": 1, "grantType": "GLOBAL", "expireTime": EXPIRY, "available": true}]),
+            )
+            .await;
+        let after = lab
+            .row(route, PRESS_S + 23, 0, NEW_RESET_MS, json!([]))
+            .await;
+        feed(&lab.ccs, &[before, after]);
+        let db = store_path(&lab.ccs);
+        let used = zai_used(&db, route);
+        let rows = used.as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{used}");
+        assert_eq!(rows[0]["lastUsedAtMs"], PRESS_S * 1000);
+        assert_eq!(rows[0]["lastUsedSource"], "seen");
+        assert!(
+            zai_used(&db, "claude:fixture")
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

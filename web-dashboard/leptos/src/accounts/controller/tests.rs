@@ -586,6 +586,41 @@ fn a_supervised_sign_in_polls_its_job_and_asks_for_the_code_it_needs() {
 }
 
 #[test]
+fn a_cancel_shows_what_the_dashboard_answers() {
+    let job = |state: &str, error: Value| json!({ "id": "j1", "state": state, "provider": "codex", "error": error });
+    for (answer, left_open, toast) in [
+        (
+            job("cancelled", Value::Null),
+            Value::Null,
+            Some("Sign-in cancelled"),
+        ),
+        (
+            job("failed", json!({ "code": "still_running" })),
+            json!("failed"),
+            None,
+        ),
+    ] {
+        let mut server = Server::new(vec![
+            (
+                "POST /api/accounts/add",
+                vec![Answer::Ok(json!({ "job": job("waiting", Value::Null) }))],
+            ),
+            (
+                "POST /api/accounts/signin-jobs/j1/cancel",
+                vec![Answer::Ok(answer)],
+            ),
+        ]);
+        let mut ctl = controller(dashboard(json!([]), json!({})));
+        act(&mut ctl, &mut server, "add", "codex");
+        act(&mut ctl, &mut server, "flow-submit", "codex\nwork\n");
+        act(&mut ctl, &mut server, "flow-cancel", "codex");
+        let flow = ctl.state.flows.get("codex").cloned().unwrap_or_default();
+        assert_eq!(flow["job"]["state"], left_open);
+        assert_eq!(server.toasts.last().map(|said| said.1.as_str()), toast);
+    }
+}
+
+#[test]
 fn a_registry_read_adopts_a_running_job_and_never_revives_a_dismissed_one() {
     let mut server = Server::new(vec![(
         "GET /api/accounts/registry",
@@ -1054,4 +1089,217 @@ fn codex_pin_repairs_pin_only_candidate_with_locked_name_even_when_row_is_listed
         json!({ "provider": "codex", "profileName": "team", "identity": id1 })
     );
     assert_eq!(server.last_toast().1, "team repaired");
+}
+
+#[test]
+fn codex_pin_candidates_keep_partial_hosts_for_empty_and_choose_steps() {
+    let id1 = "a".repeat(64);
+    let id2 = "b".repeat(64);
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/codex-candidates",
+        vec![
+            Answer::Ok(json!({
+                "step3": true,
+                "host": "ubuntu",
+                "candidates": [],
+                "partialHosts": ["Nas lab"]
+            })),
+            Answer::Ok(json!({
+                "step3": true,
+                "host": "ubuntu",
+                "candidates": [
+                    { "identity": id1, "email": "first@example.test", "plan": "pro", "host": "ubuntu", "hostLabel": "Ubuntu VM" },
+                    { "identity": id2, "email": "second@example.test", "plan": "plus", "host": "ubuntu", "hostLabel": "Ubuntu VM" }
+                ],
+                "partialHosts": ["Nas lab", "Lab (lab-b)"]
+            })),
+        ],
+    )]);
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("empty"));
+    assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!(["Nas lab"]));
+
+    act(&mut ctl, &mut server, "codex-pin-refresh", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("choose"));
+    assert_eq!(
+        ctl.state.flows["codex"]["partialHosts"],
+        json!(["Nas lab", "Lab (lab-b)"])
+    );
+}
+
+#[test]
+fn codex_pin_rollback_failed_copy_follows_the_servers_rollback_state() {
+    for (state, expected) in [
+        (
+            "unpinned",
+            "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here. Add it again if you want it.",
+        ),
+        (
+            "stillPinned",
+            "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
+        ),
+        (
+            "restored",
+            "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
+        ),
+        (
+            "unknown",
+            "The change failed and AAC could not check whether the account is pinned. Reload to check the Codex accounts.",
+        ),
+        (
+            "",
+            "The profile list could not be restored after the change failed. Reload to check the Codex accounts.",
+        ),
+    ] {
+        let mut payload = json!({ "code": "rollback_failed" });
+        if !state.is_empty() {
+            payload["rollbackState"] = json!(state);
+        }
+        let mut server = Server::new(vec![
+            (
+                "GET /api/accounts/codex-candidates",
+                vec![Answer::Ok(json!({
+                    "step3": true,
+                    "host": "ubuntu",
+                    "candidates": [{
+                        "identity": "a".repeat(64),
+                        "email": "fresh@example.test",
+                        "plan": "pro",
+                        "host": "ubuntu",
+                        "hostLabel": "Ubuntu VM"
+                    }]
+                }))],
+            ),
+            (
+                "POST /api/accounts/add",
+                vec![Answer::Refused {
+                    status: 500,
+                    payload,
+                }],
+            ),
+        ]);
+        let mut dash = dashboard(json!([]), json!({}));
+        dash["loginsStep3"] = json!(true);
+        let mut ctl = controller(dash);
+
+        act(&mut ctl, &mut server, "add", "codex");
+        assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+        act(&mut ctl, &mut server, "flow-submit", "codex\nfresh\n");
+        let error = &ctl.state.flows["codex"]["error"];
+        assert_eq!(error["title"], json!("Saved partially"), "state={state}");
+        assert_eq!(error["body"], json!(expected), "state={state}");
+    }
+}
+
+#[test]
+fn codex_remove_rollback_failed_copy_follows_the_servers_rollback_state() {
+    for (state, expected) in [
+        (
+            "unpinned",
+            "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here. Add it again if you want it.",
+        ),
+        (
+            "restored",
+            "The change failed and the account is still in the list and pinned. Reload to check the Codex accounts.",
+        ),
+        (
+            "unknown",
+            "The change failed and AAC could not check whether the account is pinned. Reload to check the Codex accounts.",
+        ),
+        (
+            "",
+            "The profile list could not be restored after the change failed. Reload to check the Codex accounts.",
+        ),
+    ] {
+        let mut payload = json!({ "code": "rollback_failed" });
+        if !state.is_empty() {
+            payload["rollbackState"] = json!(state);
+        }
+        let mut server = Server::new(vec![(
+            "POST /api/accounts/codex%3Aother/remove",
+            vec![
+                Answer::Ok(json!({ "confirmation": { "token": "t-1", "effects": ["data"] } })),
+                Answer::Refused {
+                    status: 500,
+                    payload,
+                },
+            ],
+        )]);
+        let mut ctl = controller(dashboard(
+            json!([{ "id": "codex:other", "provider": "codex", "label": "Other" }]),
+            json!({}),
+        ));
+        act(&mut ctl, &mut server, "remove", "codex:other");
+        assert_eq!(ctl.state.lines["codex:other"]["kind"], json!("confirm"));
+        act(&mut ctl, &mut server, "remove-commit", "codex:other");
+        assert!(ctl.state.lines.get("codex:other").is_none());
+        assert_eq!(server.last_toast().1, "Saved partially", "state={state}");
+        assert_eq!(server.last_toast().2, expected, "state={state}");
+    }
+}
+
+#[test]
+fn a_failed_codex_pin_refresh_clears_earlier_partial_hosts() {
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/codex-candidates",
+        vec![
+            Answer::Ok(json!({
+                "step3": true,
+                "host": "ubuntu",
+                "candidates": [],
+                "partialHosts": ["Nas lab"]
+            })),
+            Answer::Refused {
+                status: 502,
+                payload: json!({
+                    "code": "inventory_failed",
+                    "error": "T3 Codex logins could not be listed right now."
+                }),
+            },
+        ],
+    )]);
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!(["Nas lab"]));
+    act(&mut ctl, &mut server, "codex-pin-refresh", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("empty"));
+    assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!([]));
+    assert_eq!(
+        ctl.state.flows["codex"]["error"]["title"],
+        json!("Could not check T3 Codex sign-ins")
+    );
+}
+
+#[test]
+fn a_single_codex_pin_candidate_keeps_partial_hosts_for_the_name_step() {
+    let id1 = "a".repeat(64);
+    let mut server = Server::new(vec![(
+        "GET /api/accounts/codex-candidates",
+        vec![Answer::Ok(json!({
+            "step3": true,
+            "host": "ubuntu",
+            "candidates": [{
+                "identity": id1,
+                "email": "fresh@example.test",
+                "plan": "pro",
+                "host": "ubuntu",
+                "hostLabel": "Ubuntu VM"
+            }],
+            "partialHosts": ["Nas lab"]
+        }))],
+    )]);
+    let mut dash = dashboard(json!([]), json!({}));
+    dash["loginsStep3"] = json!(true);
+    let mut ctl = controller(dash);
+
+    act(&mut ctl, &mut server, "add", "codex");
+    assert_eq!(ctl.state.flows["codex"]["step"], json!("name"));
+    assert_eq!(ctl.state.flows["codex"]["partialHosts"], json!(["Nas lab"]));
 }

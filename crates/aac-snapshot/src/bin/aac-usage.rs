@@ -9,12 +9,15 @@ fn main() {
         );
         return;
     }
-    let result = Options::parse(&args).and_then(|o| {
+    let parsed = Options::parse(&args);
+    let raw_rules = parsed.as_ref().is_ok_and(|o| o.command == "rules");
+    let result = parsed.and_then(|o| {
         aac_core::UtcMs::now()
             .map_err(|_| "aac-usage: clock unavailable".to_string())
             .and_then(|now| reader::run(&o, now.get() as i64))
     });
     match result {
+        Ok(outcome) if raw_rules => print!("{}", outcome.text),
         Ok(outcome) => {
             print!("{}", reader::ascii(&outcome.text));
             if outcome.failed {

@@ -3,19 +3,19 @@
     {
       "target": "x86_64-unknown-linux-gnu",
       "version": "0.1.0",
-      "sha256": "6e2d08b6a16cc3052b5a357c3109837a3ef3f60e7896728ea91240e0c004761f",
+      "sha256": "7405fbc5c6d8bebc75834fcc374013b4c30cb7e4fc7c2965b011c4e1795c43a1",
       "file": "dist/agent/x86_64-unknown-linux-gnu/aac-agent"
     },
     {
       "target": "aarch64-apple-darwin",
       "version": "0.1.0",
-      "sha256": "cb3bd590da44841bcb93347a606d7061167c0b0d05050da02e87f3c666773f31",
+      "sha256": "d224641436e455f6cec744490f8919a348fbacb1d8729197882e9a17fec70401",
       "file": "dist/agent/aarch64-apple-darwin/aac-agent"
     },
     {
       "target": "x86_64-pc-windows-msvc",
       "version": "0.1.0",
-      "sha256": "820c52cb8b1b315b0e14170b446b3df8789d3dd981eb7f49f70e4d5731bafb19",
+      "sha256": "4424e04cd32d0ce00805c3094832f0c3f291bc13600d0d4d9440eebc994500a7",
       "file": "dist/agent/x86_64-pc-windows-msvc/aac-agent.exe"
     }
   ]

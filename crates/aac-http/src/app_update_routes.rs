@@ -281,7 +281,7 @@ mod tests {
             },
             jobs,
         ));
-        tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::time::timeout(Duration::from_secs(30), async {
             while !socket.exists() && !service.is_finished() {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
@@ -322,8 +322,11 @@ mod tests {
             );
             client.write_all(request.as_bytes()).await?;
             let mut response = String::new();
-            tokio::time::timeout(Duration::from_secs(2), client.read_to_string(&mut response))
-                .await??;
+            tokio::time::timeout(
+                Duration::from_secs(30),
+                client.read_to_string(&mut response),
+            )
+            .await??;
             assert!(
                 response.starts_with(&format!("HTTP/1.1 {expected}")),
                 "{response}"

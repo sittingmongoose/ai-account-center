@@ -26,6 +26,8 @@ pub mod analytics_quota_view;
 #[cfg(feature = "server")]
 pub mod analytics_spark;
 #[cfg(feature = "server")]
+pub mod analytics_spatial;
+#[cfg(feature = "server")]
 pub mod analytics_stats;
 #[cfg(feature = "server")]
 pub mod analytics_time;

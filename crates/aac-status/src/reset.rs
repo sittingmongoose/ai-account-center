@@ -117,6 +117,65 @@ fn public(s: &Snapshot, g: &Grant, key: &str, now: i64) -> Value {
     let words = if known { None } else { g.words.as_deref() };
     json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":label,"refillsText":text,"providerWords":words,"resetsLeft":g.left,"expiresAtMs":g.expires_at_ms,"claimable":blocked(s,g,now).is_none(),"claimBlockedReason":blocked(s,g,now)})
 }
+fn public_used(g: &Grant, key: &str, at: i64, source: &str) -> Value {
+    let kind = rules("zai").and_then(|r| r.kind(g));
+    let (label, text) = kind.unwrap_or(("Other reset", "AAC does not know what this refills yet."));
+    let known = kind.is_some();
+    let words = if known { None } else { g.words.as_deref() };
+    json!({"grantKey":key,"kind":if known{g.kind.as_str()}else{"unknown"},"label":label,"refillsText":text,"providerWords":words,"resetsLeft":0,"expiresAtMs":Value::Null,"lastUsedAtMs":at,"lastUsedSource":source,"claimable":false,"claimBlockedReason":"grant-unavailable"})
+}
+fn used_row_kind(row: &Value, now: i64) -> Option<String> {
+    if row["resetsLeft"].as_u64()? != 0 || row["expiresAtMs"].as_i64().is_some_and(|expires| expires <= now) {
+        return None;
+    }
+    let kind = row["kind"].as_str()?;
+    if kind == "unknown" {
+        let words = row["providerWords"]
+            .as_str()
+            .filter(|words| !words.is_empty())
+            .or_else(|| row["label"].as_str())
+            .unwrap_or("");
+        Some(format!("unknown:{words}"))
+    } else {
+        Some(kind.to_owned())
+    }
+}
+fn collapse_used_rows(rows: Vec<Value>, now: i64) -> Vec<Value> {
+    let mut best: std::collections::HashMap<String, (usize, i64, bool)> = std::collections::HashMap::new();
+    for (index, row) in rows.iter().enumerate() {
+        if row["lastUsedAtMs"].as_i64().is_none() {
+            continue;
+        }
+        let Some(kind) = used_row_kind(row, now) else {
+            continue;
+        };
+        let source = row["lastUsedSource"].as_str().unwrap_or("");
+        let group = format!("{kind}\u{0}{source}");
+        let at = row["lastUsedAtMs"].as_i64().unwrap_or(i64::MIN);
+        let claim = source == "claim";
+        let replace = best
+            .get(&group)
+            .is_none_or(|(_, best_at, best_claim)| (at, claim) > (*best_at, *best_claim));
+        if replace {
+            best.insert(group, (index, at, claim));
+        }
+    }
+    rows.into_iter()
+        .enumerate()
+        .filter(|(index, row)| {
+            if row["lastUsedAtMs"].as_i64().is_none() {
+                return true;
+            }
+            let Some(kind) = used_row_kind(row, now) else {
+                return true;
+            };
+            let source = row["lastUsedSource"].as_str().unwrap_or("");
+            let group = format!("{kind}\u{0}{source}");
+            best.get(&group).is_some_and(|best| best.0 == *index)
+        })
+        .map(|(_, row)| row)
+        .collect()
+}
 fn verification_keys(g: &Grant) -> impl Iterator<Item = &str> {
     let weekly_giveback = (g.kind == "fable" && !g.clears.iter().any(|k| k == "seven_day")).then_some("seven_day");
     g.clears.iter().map(String::as_str).chain(weekly_giveback)
@@ -189,6 +248,8 @@ impl Store {
             CREATE TABLE IF NOT EXISTS holds(account TEXT PRIMARY KEY, until_ms INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS history(seq INTEGER PRIMARY KEY, at_ms INTEGER NOT NULL, account_hash TEXT NOT NULL, event TEXT NOT NULL, target_hash TEXT NOT NULL, outcome TEXT NOT NULL, details TEXT NOT NULL DEFAULT '{}');
             CREATE TABLE IF NOT EXISTS budgets(account TEXT NOT NULL, at_ms INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS zai_seen_uses(account TEXT NOT NULL, used_at_ms INTEGER NOT NULL, before_ms INTEGER NOT NULL, after_ms INTEGER NOT NULL, PRIMARY KEY(account, used_at_ms));
+            CREATE TABLE IF NOT EXISTS zai_reading_state(account TEXT PRIMARY KEY, sampled_at_ms INTEGER NOT NULL, plan TEXT NOT NULL, weekly_used REAL NOT NULL, weekly_reset_ms INTEGER NOT NULL, pack_left REAL NOT NULL, pack_total REAL NOT NULL, pack_expiry_ms INTEGER);
             CREATE TRIGGER IF NOT EXISTS history_no_delete BEFORE DELETE ON history BEGIN SELECT RAISE(ABORT,'permanent audit'); END;
             CREATE TRIGGER IF NOT EXISTS history_no_update BEFORE UPDATE ON history BEGIN SELECT RAISE(ABORT,'permanent audit'); END;"))?;
         let has_binding_revision = {
@@ -510,6 +571,9 @@ impl Store {
             _ => (sequence, previous.is_some() && !same),
         };
         if !same {
+            if identity.provider == "zai" && previous.is_none() {
+                Self::adopt_zai_route_rows(db, account, &canonical)?;
+            }
             let revision = Self::advance(db, &canonical)?;
             sql(db.execute(
                 "INSERT INTO aliases VALUES(?,?,?) ON CONFLICT(account) DO UPDATE SET lock_key=excluded.lock_key,binding_revision=excluded.binding_revision",
@@ -571,6 +635,21 @@ impl Store {
             "UPDATE route_capture_bindings SET account_changed=0 WHERE account=?",
             [account],
         ))?;
+        let claimed = if s.identity.provider == "zai" {
+            Self::claimed_zai_grants(&tx, &canonical)?
+        } else {
+            Vec::new()
+        };
+        let observed: Vec<(Grant, i64)> = if s.identity.provider == "zai" {
+            Self::seen_zai_uses(&tx, &canonical, &canonical)?
+        } else {
+            Vec::new()
+        };
+        let claim_used: Vec<(Grant, i64, &'static str)> =
+            claimed.into_iter().map(|(grant, at)| (grant, at, "claim")).collect();
+        let observed_used: Vec<(Grant, i64, &'static str)> =
+            observed.into_iter().map(|(grant, at)| (grant, at, "seen")).collect();
+        let listed = s.grants.len();
         let mut rows = vec![];
         for (i, g) in s.grants.iter().enumerate() {
             let key = hash(&format!("{entropy}:{i}"));
@@ -578,8 +657,81 @@ impl Store {
                 "INSERT INTO targets VALUES(?,?,?,?)",
                 params![key, account, encode(s)?, encode(g)?],
             ))?;
-            rows.push(public(s, g, &key, now));
+            let mut row = public(s, g, &key, now);
+            if (g.left == 0 || !g.usable)
+                && let Some(id) = &g.id
+            {
+                if let Some((_, at, source)) = claim_used.iter().find(|(grant, _, _)| grant.id.as_ref() == Some(id)) {
+                    row["lastUsedAtMs"] = json!(*at);
+                    row["lastUsedSource"] = json!(*source);
+                } else if let Some((_, at, source)) = observed_used
+                    .iter()
+                    .filter(|(grant, _, _)| grant.id.as_ref() == Some(id))
+                    .max_by_key(|(_, at, _)| *at)
+                {
+                    row["lastUsedAtMs"] = json!(*at);
+                    row["lastUsedSource"] = json!(*source);
+                }
+            }
+            rows.push(row);
         }
+        let mut absorbed = vec![false; observed_used.len()];
+        let attach = observed_used
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (_, at, _))| *at)
+            .map(|(index, (grant, at, source))| (index, *at, *source, grant.kind == "weekly"))
+            .filter(|(_, _, _, weekly)| {
+                *weekly
+                    && rows
+                        .iter()
+                        .take(listed)
+                        .any(|row| row["lastUsedAtMs"].is_null() && row["resetsLeft"] == 0 && row["kind"] == "weekly")
+            });
+        if let Some((index, at, source, _)) = attach
+            && let Some(row) = rows
+                .iter_mut()
+                .take(listed)
+                .find(|row| row["lastUsedAtMs"].is_null() && row["resetsLeft"] == 0 && row["kind"] == "weekly")
+        {
+            row["lastUsedAtMs"] = json!(at);
+            row["lastUsedSource"] = json!(source);
+            absorbed[index] = true;
+        }
+        let mut extra = 0usize;
+        for (used_grant, at, source) in claim_used.iter() {
+            if (*source == "claim" && used_grant.id.is_none())
+                || s.grants.iter().any(|listed| listed.id == used_grant.id)
+            {
+                continue;
+            }
+            let key = hash(&format!("{entropy}:{}", listed + extra));
+            extra += 1;
+            let mut grant = used_grant.clone();
+            grant.left = 0;
+            grant.usable = false;
+            grant.expires_at_ms = None;
+            let mut row = public(s, &grant, &key, now);
+            row["lastUsedAtMs"] = json!(*at);
+            row["lastUsedSource"] = json!(*source);
+            rows.push(row);
+        }
+        for (index, (used_grant, at, source)) in observed_used.iter().enumerate() {
+            if absorbed[index] || s.grants.iter().any(|listed| listed.id == used_grant.id) {
+                continue;
+            }
+            let key = hash(&format!("{entropy}:{}", listed + extra));
+            extra += 1;
+            let mut grant = used_grant.clone();
+            grant.left = 0;
+            grant.usable = false;
+            grant.expires_at_ms = None;
+            let mut row = public(s, &grant, &key, now);
+            row["lastUsedAtMs"] = json!(*at);
+            row["lastUsedSource"] = json!(*source);
+            rows.push(row);
+        }
+        let rows = collapse_used_rows(rows, now);
         let mut response = Self::with_evidence(
             &tx,
             &canonical,
@@ -589,6 +741,198 @@ impl Store {
         response["pendingAttempt"] = response["evidence"]["pendingAttempts"][0]["attemptKey"].clone();
         sql(tx.commit())?;
         Ok(response)
+    }
+    fn claimed_zai_grants(db: &Connection, canonical: &str) -> Result<Vec<(Grant, i64)>> {
+        let mut stmt = sql(db.prepare(
+            "SELECT grant_json,created FROM attempts WHERE lock_key=? AND outcome='claimed' ORDER BY created ASC,rowid ASC",
+        ))?;
+        let rows = sql(stmt.query_map([canonical], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))))?;
+        let mut claimed: std::collections::HashMap<String, (Grant, i64)> = std::collections::HashMap::new();
+        for row in rows {
+            let (grant_json, created) = sql(row)?;
+            let Ok(grant) = serde_json::from_str::<Grant>(&grant_json) else {
+                continue;
+            };
+            let Some(id) = grant.id.clone() else {
+                continue;
+            };
+            claimed.insert(id, (grant, created));
+        }
+        let mut out: Vec<(Grant, i64)> = claimed.into_values().collect();
+        out.sort_by_key(|a| std::cmp::Reverse(a.1));
+        Ok(out)
+    }
+    fn seen_grant() -> Grant {
+        Grant {
+            id: None,
+            kind: "weekly".into(),
+            clears: vec!["seven_day".into(), "five_hour".into()],
+            left: 0,
+            expires_at_ms: None,
+            usable: false,
+            words: None,
+            variant: None,
+        }
+    }
+    fn adopt_zai_route_rows(db: &Connection, account: &str, customer: &str) -> Result<()> {
+        sql(db.execute(
+            "INSERT OR IGNORE INTO zai_seen_uses(account,used_at_ms,before_ms,after_ms) SELECT ?,used_at_ms,before_ms,after_ms FROM zai_seen_uses WHERE account=?",
+            params![customer, account],
+        ))?;
+        sql(db.execute("DELETE FROM zai_seen_uses WHERE account=?", [account]))?;
+        sql(db.execute(
+            "INSERT OR IGNORE INTO zai_reading_state(account,sampled_at_ms,plan,weekly_used,weekly_reset_ms,pack_left,pack_total,pack_expiry_ms) SELECT ?,sampled_at_ms,plan,weekly_used,weekly_reset_ms,pack_left,pack_total,pack_expiry_ms FROM zai_reading_state WHERE account=?",
+            params![customer, account],
+        ))?;
+        sql(db.execute("DELETE FROM zai_reading_state WHERE account=?", [account]))?;
+        Ok(())
+    }
+    fn claimed_at_press(db: &Connection, canonical: &str, used_at_ms: i64) -> Result<bool> {
+        let mut stmt =
+            sql(db.prepare("SELECT grant_json,created FROM attempts WHERE lock_key=? AND outcome='claimed'"))?;
+        let rows = sql(stmt.query_map([canonical], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))))?;
+        let slack = 120_000_i64;
+        for row in rows {
+            let (grant_json, created) = sql(row)?;
+            let Ok(grant) = serde_json::from_str::<Grant>(&grant_json) else {
+                continue;
+            };
+            if grant.kind == "weekly"
+                && created >= used_at_ms.saturating_sub(slack)
+                && created <= used_at_ms.saturating_add(slack)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    fn seen_zai_uses(db: &Connection, customer: &str, canonical: &str) -> Result<Vec<(Grant, i64)>> {
+        let mut stmt = sql(db.prepare("SELECT used_at_ms FROM zai_seen_uses WHERE account=? ORDER BY used_at_ms ASC"))?;
+        let rows = sql(stmt.query_map([customer], |r| r.get::<_, i64>(0)))?;
+        let mut out = Vec::new();
+        for row in rows {
+            let used_at_ms = sql(row)?;
+            if !Self::claimed_at_press(db, canonical, used_at_ms)? {
+                out.push((Self::seen_grant(), used_at_ms));
+            }
+        }
+        Ok(out)
+    }
+    fn stored_zai_reading(db: &Connection, customer: &str) -> Result<Option<crate::reset_zai::AmbientReading>> {
+        let row = sql(db
+            .query_row(
+                "SELECT sampled_at_ms,plan,weekly_used,weekly_reset_ms,pack_left,pack_total,pack_expiry_ms FROM zai_reading_state WHERE account=?",
+                [customer],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, f64>(2)?,
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, f64>(4)?,
+                        r.get::<_, f64>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .optional())?;
+        Ok(row.map(
+            |(sampled_at_ms, plan, weekly_used, weekly_reset_ms, pack_left, pack_total, pack_expiry_ms)| {
+                crate::reset_zai::from_fields(
+                    sampled_at_ms,
+                    &plan,
+                    weekly_used,
+                    weekly_reset_ms,
+                    pack_left,
+                    pack_total,
+                    pack_expiry_ms,
+                )
+            },
+        ))
+    }
+    fn zai_customer_key(db: &Connection, account: &str) -> Result<String> {
+        Ok(Self::account_canonical_from(db, account)?.unwrap_or_else(|| account.to_owned()))
+    }
+    pub fn observe_zai_reading(
+        &mut self,
+        account: &str,
+        current: &crate::reset_zai::AmbientReading,
+    ) -> Result<Option<crate::reset_zai::SeenUse>> {
+        if !crate::reset_zai::complete_reading(current) {
+            return Ok(None);
+        }
+        let tx = sql(self
+            .db
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate))?;
+        let customer = Self::zai_customer_key(&tx, account)?;
+        let previous = Self::stored_zai_reading(&tx, &customer)?;
+        let seen = match crate::reset_zai::step(previous.as_ref(), current) {
+            crate::reset_zai::Step::Ignore => {
+                sql(tx.commit())?;
+                return Ok(None);
+            }
+            crate::reset_zai::Step::Keep => {
+                sql(tx.commit())?;
+                return Ok(None);
+            }
+            crate::reset_zai::Step::Store(seen) => seen,
+        };
+        if let Some(seen) = seen {
+            sql(tx.execute(
+                "INSERT OR IGNORE INTO zai_seen_uses VALUES(?,?,?,?)",
+                params![customer, seen.used_at_ms, seen.before_ms, seen.after_ms],
+            ))?;
+        }
+        if let Some(fields) = crate::reset_zai::fields(current) {
+            sql(tx.execute(
+                "INSERT INTO zai_reading_state VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(account) DO UPDATE SET sampled_at_ms=excluded.sampled_at_ms,plan=excluded.plan,weekly_used=excluded.weekly_used,weekly_reset_ms=excluded.weekly_reset_ms,pack_left=excluded.pack_left,pack_total=excluded.pack_total,pack_expiry_ms=excluded.pack_expiry_ms",
+                params![
+                    customer,
+                    current.sampled_at_ms,
+                    fields.plan,
+                    fields.weekly_used,
+                    fields.weekly_reset_ms,
+                    fields.pack_left,
+                    fields.pack_total,
+                    fields.pack_expiry_ms,
+                ],
+            ))?;
+        }
+        sql(tx.commit())?;
+        Ok(seen)
+    }
+    pub fn zai_used_inventory(&self, account: &str) -> Result<Value> {
+        let tx = sql(self.db.unchecked_transaction())?;
+        let canonical = Self::account_canonical_from(&tx, account)?;
+        let customer = canonical.clone().unwrap_or_else(|| account.to_owned());
+        let observed = Self::seen_zai_uses(&tx, &customer, canonical.as_deref().unwrap_or(""))?;
+        let Some(canonical) = canonical else {
+            let mut rows = Vec::new();
+            for (index, (grant, at)) in observed.iter().enumerate() {
+                let key = hash(&format!("used:{account}:{at}:{index}"));
+                rows.push(public_used(grant, &key, *at, "seen"));
+            }
+            let rows = collapse_used_rows(rows, i64::MAX);
+            sql(tx.commit())?;
+            return Ok(json!(rows));
+        };
+        let claimed = Self::claimed_zai_grants(&tx, &canonical)?;
+        let mut rows = Vec::new();
+        for (index, (grant, at, source)) in claimed
+            .iter()
+            .map(|(grant, at)| (grant, *at, "claim"))
+            .chain(observed.iter().map(|(grant, at)| (grant, *at, "seen")))
+            .enumerate()
+        {
+            if source == "claim" && grant.id.is_none() {
+                continue;
+            }
+            let key = hash(&format!("used:{canonical}:{at}:{index}"));
+            rows.push(public_used(grant, &key, at, source));
+        }
+        let rows = collapse_used_rows(rows, i64::MAX);
+        sql(tx.commit())?;
+        Ok(json!(rows))
     }
     fn canonical(s: &Snapshot) -> Result<String> {
         Self::canonical_identity(&s.identity)
@@ -1521,6 +1865,9 @@ fn refusal_reason(provider: &Value, reason: &str) -> bool {
                 reason,
                 "identity-changed"
                     | "grant-unavailable"
+                    | "no-weekly-usage"
+                    | "no-fable-usage"
+                    | "refill-windows-unconfirmed"
                     | "reset-ineligible-surface"
                     | "reset-ineligible-cli-version"
                     | "reset-ineligible-config-off"

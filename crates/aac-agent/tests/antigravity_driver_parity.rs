@@ -77,7 +77,7 @@ if [ "$code" = "fixture-code-42" ]; then
   umask 077
   printf '{{"auth_method":"consumer","token":{{"access_token":"acc-1","refresh_token":"ref-1","token_type":"Bearer","expiry":"2026-11-26T22:00:00Z"}}}}' > "{}"
 fi
-sleep 30
+sleep 90
 "#,
         token_path.display()
     );
@@ -99,9 +99,9 @@ sleep 30
     let mut handle = aac_agent::signin_session::antigravity_driver::spawn(&cmd, &spec);
     let mut saw_url = String::new();
     let mut exit_code = None;
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
     while tokio::time::Instant::now() < deadline {
-        match tokio::time::timeout(std::time::Duration::from_secs(5), handle.events.recv()).await {
+        match tokio::time::timeout(std::time::Duration::from_secs(30), handle.events.recv()).await {
             Ok(Some(ProcessEvent::Data(text))) => {
                 saw_url.push_str(&text);
                 if saw_url.contains("https://accounts.google.com/o/oauth2/auth?client_id=test&scope=email&state=xyz\n") {

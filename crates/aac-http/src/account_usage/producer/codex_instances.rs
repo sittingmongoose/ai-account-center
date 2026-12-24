@@ -39,7 +39,7 @@ impl Unavailable {
                 "The Central Logins switch file cannot be read, so no Codex login is read."
             }
             Unavailable::Unpinned => {
-                "This profile has no step-3 account pin in logins-step3.json, so no login is read for it."
+                "This profile has no step-3 account pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here. Add it again if you want it."
             }
             Unavailable::PinOnly => {
                 "Pinned in step 3 but missing from the profile list. Repair it through Add account or remove it."
@@ -422,6 +422,22 @@ mod tests {
         Some(json!({"version":1,"action":"inventory","candidates":rows}))
     }
 
+    fn set_mode(path: &std::path::Path, mode: u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                .expect("fixture mode");
+        }
+        #[cfg(not(unix))]
+        let _ = (path, mode);
+    }
+
+    fn write_private(path: &std::path::Path, bytes: &[u8]) {
+        std::fs::write(path, bytes).expect("fixture file");
+        set_mode(path, 0o600);
+    }
+
     #[test]
     fn reads_the_t3_instance_login_with_the_pinned_identity() {
         let found = inventory(vec![
@@ -601,14 +617,24 @@ mod tests {
     }
 
     #[test]
+    fn unpinned_row_says_the_only_and_default_account_limits() {
+        let row = unavailable_row("work", Unavailable::Unpinned, None, None);
+        let message = row["message"].as_str().expect("message");
+        assert!(
+            message.contains(
+                "If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here."
+            ),
+            "{message}"
+        );
+    }
+
+    #[test]
     fn unpinned_and_pin_only_unavailable_rows_match_actual_state_without_invented_usage() {
         let unpinned = unavailable_row("work", Unavailable::Unpinned, None, None);
         assert_eq!(unpinned["status"], "unavailable");
-        assert!(
-            unpinned["message"]
-                .as_str()
-                .expect("message")
-                .contains("no step-3 account pin")
+        assert_eq!(
+            unpinned["message"],
+            "This profile has no step-3 account pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here. Add it again if you want it."
         );
         assert!(
             !unpinned["message"]
@@ -637,5 +663,74 @@ mod tests {
                 .expect("message")
                 .contains("Pinned in step 3 but missing from the profile list")
         );
+    }
+
+    #[tokio::test]
+    async fn unpinned_candidates_reports_failed_and_incomplete_fallback_hosts() {
+        use crate::account_usage::producer::Producer;
+        use crate::agent_transport::Agents;
+        use std::sync::Arc;
+
+        let cases: [Result<Value, &'static str>; 2] = [
+            Err("transport fixture unavailable"),
+            Ok(json!({
+                "version": 1,
+                "action": "inventory",
+                "incompleteSelectors": ["t3"],
+                "candidates": []
+            })),
+        ];
+        for fallback in cases {
+            let dir = tempfile::tempdir().expect("fixture root");
+            let ccs = dir.path().canonicalize().expect("canon").join("ccs");
+            std::fs::create_dir_all(&ccs).expect("mkdir");
+            set_mode(&ccs, 0o700);
+            write_private(
+                &ccs.join("computers.json"),
+                br#"{"nas-lab":{"label":"Nas lab","os":"linux","sshAlias":"nas-lab"}}"#,
+            );
+            let sw = Switch {
+                version: 1,
+                since: "2026-11-29T22:41:20Z".into(),
+                codex: Some(BTreeMap::new()),
+                claude_renewal_host: Some("ubuntu".into()),
+            };
+            write_private(
+                &ccs.join("logins-step3.json"),
+                &serde_json::to_vec_pretty(&sw).expect("encode switch"),
+            );
+            let agents = Arc::new(Agents::new(ccs.clone()).with_fixture_registry());
+            let owners = aac_files::registry::Owners::defaults(
+                aac_files::registry::rows().expect("registry"),
+            );
+            let mut producer =
+                Producer::shared(ccs.clone(), owners, agents, Arc::default(), Arc::default())
+                    .with_home(None);
+            let reply = fallback.clone();
+            producer.set_test_codex_inventory_fixture(
+                Some("ubuntu"),
+                Arc::new(move |_, alias, verb, _| {
+                    assert_eq!(verb, "failover-inventory");
+                    match alias {
+                        None => Ok(json!({
+                            "version": 1,
+                            "action": "inventory",
+                            "incompleteSelectors": [],
+                            "candidates": []
+                        })),
+                        Some("nas-lab") => reply.clone(),
+                        _ => panic!("unexpected host"),
+                    }
+                }),
+            );
+            let listed = producer
+                .unpinned_codex_candidates()
+                .await
+                .expect("candidates");
+            assert_eq!(listed.host, "ubuntu");
+            assert!(listed.candidates.is_empty());
+            let value = serde_json::to_value(&listed).expect("json");
+            assert_eq!(value["partialHosts"], json!(["Nas lab"]));
+        }
     }
 }

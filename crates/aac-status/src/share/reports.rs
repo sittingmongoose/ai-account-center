@@ -1,3 +1,4 @@
+use super::recent::{CardFiles, WriterFolders};
 use super::{
     MISSING_GRACE_MS, PERSISTENT_LISTING_ERROR, PERSISTENT_SHARE_ERROR, Problem, SEQ_WENT_BACK, ShareFs,
     TransientMisses, compare, folder_row_problem, is_missing, is_transient, sha256_hex, share_local_path, showable,
@@ -21,7 +22,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             writers: 1000,
-            cards: 500,
+            cards: 10_000,
             bytes: 64 * 1024 * 1024,
         }
     }
@@ -61,8 +62,6 @@ pub struct AgentReportsState {
     pub boards: Map<String, Json>,
 }
 
-const REDATE_PASSES: usize = 6;
-
 pub struct AgentReportsReader {
     root: PathBuf,
     limits: Limits,
@@ -76,11 +75,11 @@ pub struct AgentReportsReader {
     scan_partial: bool,
     scan_bytes: u64,
     over_bytes: u64,
+    over_cards: u64,
     misses: TransientMisses,
     listing_misses: TransientMisses,
-    folder_dates: std::collections::HashMap<String, f64>,
-    kept_writers: HashSet<String>,
-    date_cursor: usize,
+    writers: WriterFolders,
+    card_files: CardFiles<String>,
 }
 
 impl AgentReportsReader {
@@ -98,11 +97,11 @@ impl AgentReportsReader {
             scan_partial: false,
             scan_bytes: 0,
             over_bytes: 0,
+            over_cards: 0,
             misses: TransientMisses::default(),
             listing_misses: TransientMisses::default(),
-            folder_dates: std::collections::HashMap::new(),
-            kept_writers: HashSet::new(),
-            date_cursor: 0,
+            writers: WriterFolders::default(),
+            card_files: CardFiles::default(),
         }
     }
 
@@ -116,63 +115,6 @@ impl AgentReportsReader {
 
     pub fn root(&self) -> &Path {
         &self.root
-    }
-
-    fn select_writers(&mut self, names: Vec<String>, fs: &dyn ShareFs, dir: &Path) -> Vec<String> {
-        let listed: HashSet<&str> = names.iter().map(String::as_str).collect();
-        self.folder_dates.retain(|name, _| listed.contains(name.as_str()));
-        self.kept_writers.retain(|name| listed.contains(name.as_str()));
-        if names.len() <= self.limits.writers {
-            self.kept_writers = names.iter().cloned().collect();
-            return names;
-        }
-        let mut fresh: HashSet<&str> = HashSet::new();
-        for name in &names {
-            if !self.folder_dates.contains_key(name) {
-                let mtime = fs.stat(&dir.join(name)).map(|stat| stat.mtime_ms).unwrap_or(0.0);
-                self.folder_dates.insert(name.clone(), mtime);
-                fresh.insert(name.as_str());
-            }
-        }
-        let mut unkept: Vec<&String> = names
-            .iter()
-            .filter(|name| !self.kept_writers.contains(*name) && !fresh.contains(name.as_str()))
-            .collect();
-        unkept.sort_by(|a, b| compare(a, b));
-        if !unkept.is_empty() {
-            let slice = unkept.len().div_ceil(REDATE_PASSES).max(1);
-            let start = self.date_cursor % unkept.len();
-            for step in 0..slice {
-                let name = unkept[(start + step) % unkept.len()];
-                let mtime = fs.stat(&dir.join(name)).map(|stat| stat.mtime_ms).unwrap_or(0.0);
-                self.folder_dates.insert(name.clone(), mtime);
-            }
-            self.date_cursor = (start + slice) % unkept.len();
-        }
-        let mut dated: Vec<(String, f64)> = names
-            .into_iter()
-            .map(|name| {
-                let mtime = self.folder_dates.get(&name).copied().unwrap_or(0.0);
-                (name, mtime)
-            })
-            .collect();
-        dated.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| compare(&a.0, &b.0))
-        });
-        dated.truncate(self.limits.writers);
-        let kept: Vec<String> = dated.into_iter().map(|(name, _)| name).collect();
-        self.kept_writers = kept.iter().cloned().collect();
-        kept
-    }
-
-    fn redate(&mut self, fs: &dyn ShareFs, dir: &Path, name: &str) {
-        if self.folder_dates.contains_key(name)
-            && let Ok(stat) = fs.stat(&dir.join(name))
-        {
-            self.folder_dates.insert(name.to_string(), stat.mtime_ms);
-        }
     }
 
     fn set_problem(
@@ -305,18 +247,23 @@ impl AgentReportsReader {
             seen.insert(rel.to_string());
             return self.set_problem(rel, kind, writer, "is not a regular file", "", now);
         }
-        if stat.size <= cap as u64 {
-            if self.scan_bytes + stat.size > self.limits.bytes {
-                self.over_bytes += 1;
-                return false;
-            }
+        let key = stat_key(&stat);
+        let within_cap = stat.size <= cap as u64;
+        let past_budget = within_cap && self.scan_bytes + stat.size > self.limits.bytes;
+        if past_budget && (kind != "card" || self.card_files.is_closed(rel, &key)) {
+            self.over_bytes += 1;
+            return false;
+        }
+        if within_cap && !past_budget {
             self.scan_bytes += stat.size;
         }
         seen.insert(rel.to_string());
-        let key = stat_key(&stat);
         if let Some(entry) = self.entries.get(rel)
             && entry.stat_key == key
         {
+            if past_budget {
+                self.over_cards += 1;
+            }
             self.misses.clear(rel);
             return false;
         }
@@ -353,8 +300,25 @@ impl AgentReportsReader {
         };
         self.misses.clear(rel);
         match super::report::parse_report_file(kind, &bytes, writer, card_id) {
-            Err(reason) => self.set_problem(rel, kind, writer, &reason, &key, now),
-            Ok((doc, sha256)) => self.accept(rel, kind, writer, doc, sha256, &key, now),
+            Err(reason) => {
+                if past_budget {
+                    self.over_cards += 1;
+                }
+                self.set_problem(rel, kind, writer, &reason, &key, now)
+            }
+            Ok((doc, sha256)) => {
+                if past_budget && doc["state"] != "open" {
+                    seen.remove(rel);
+                    self.over_bytes += 1;
+                    self.card_files.judge(rel, Some(key.clone()));
+                    if !self.entries.contains_key(rel) {
+                        return false;
+                    }
+                } else if past_budget {
+                    self.over_cards += 1;
+                }
+                self.accept(rel, kind, writer, doc, sha256, &key, now)
+            }
         }
     }
 
@@ -420,11 +384,12 @@ impl AgentReportsReader {
         self.scan_partial = false;
         self.scan_bytes = 0;
         self.over_bytes = 0;
+        self.over_cards = 0;
         let writers = match fs.list(&writers_dir) {
             Ok(writers) => writers,
             Err(error) => {
                 self.complete = false;
-                if error.kind() != std::io::ErrorKind::NotFound && is_transient(&error) {
+                if self.scanned_at.is_some() && error.kind() != std::io::ErrorKind::NotFound && is_transient(&error) {
                     return false;
                 }
                 let next = if is_missing(&error) { "missing" } else { "error" };
@@ -462,7 +427,15 @@ impl AgentReportsReader {
             }
             names.push(name.clone());
         }
-        let kept = self.select_writers(names.clone(), fs, &writers_dir);
+        let asking: HashSet<&str> = self
+            .entries
+            .values()
+            .filter(|entry| entry.kind == "card" && entry.good.as_ref().is_some_and(|good| is_open_card(good)))
+            .map(|entry| entry.writer.as_str())
+            .collect();
+        let kept = self
+            .writers
+            .select(names.clone(), self.limits.writers, fs, &writers_dir, &asking);
         if kept.len() < names.len() {
             self.scan_partial = true;
             put_folder_problem(
@@ -470,53 +443,59 @@ impl AgentReportsReader {
                 &before,
                 "limits/writers",
                 &format!(
-                    "{} active writers past the limit of {} were not read; the most recently changed are kept",
+                    "{} active writers past the limit of {} were not read, apart from their cards; the most recently changed are kept",
                     names.len() - kept.len(),
                     self.limits.writers
                 ),
                 now,
             );
         }
-        let mut cards_visited = 0usize;
-        let mut cards_over = 0usize;
+        let past = self.writers.past_the_limit_with_cards();
+        let mut card_files: Vec<String> = Vec::new();
         let mut previous: Option<(&String, bool)> = None;
-        for name in &kept {
+        for (name, reads_reports) in kept
+            .iter()
+            .map(|name| (name, true))
+            .chain(past.iter().map(|name| (name, false)))
+        {
             if let Some((done, was)) = previous.take()
                 && changed != was
             {
-                self.redate(fs, &writers_dir, done);
+                self.writers.redate(fs, &writers_dir, done);
             }
             previous = Some((name, changed));
             let base = writers_dir.join(name);
-            let listed: HashSet<String> = match fs.list(&base) {
-                Ok(entries) => entries.into_iter().map(|entry| entry.name).collect(),
-                Err(error) => {
-                    if self.listing_failed(
-                        name,
-                        "",
-                        &error,
-                        &mut seen,
-                        &mut failed_listings,
-                        now,
-                        &mut folder_problems,
-                        &before,
-                    ) {
+            if reads_reports {
+                let listed: HashSet<String> = match fs.list(&base) {
+                    Ok(entries) => entries.into_iter().map(|entry| entry.name).collect(),
+                    Err(error) => {
+                        if self.listing_failed(
+                            name,
+                            "",
+                            &error,
+                            &mut seen,
+                            &mut failed_listings,
+                            now,
+                            &mut folder_problems,
+                            &before,
+                        ) {
+                            changed = true;
+                        }
+                        continue;
+                    }
+                };
+                for (file, kind) in [("thread.json", "thread"), ("tasks.json", "tasks")] {
+                    if !listed.contains(file) {
+                        continue;
+                    }
+                    let rel = format!("writers/{name}/{file}");
+                    if self.visit(fs, &base.join(file), &rel, kind, name, "", &mut seen, now) {
                         changed = true;
                     }
+                }
+                if !listed.contains("cards") {
                     continue;
                 }
-            };
-            for (file, kind) in [("thread.json", "thread"), ("tasks.json", "tasks")] {
-                if !listed.contains(file) {
-                    continue;
-                }
-                let rel = format!("writers/{name}/{file}");
-                if self.visit(fs, &base.join(file), &rel, kind, name, "", &mut seen, now) {
-                    changed = true;
-                }
-            }
-            if !listed.contains("cards") {
-                continue;
             }
             let mut cards = match fs.list(&base.join("cards")) {
                 Ok(cards) => cards,
@@ -541,7 +520,6 @@ impl AgentReportsReader {
                 if card.name.starts_with('.') || !card.name.ends_with(".json") {
                     continue;
                 }
-                let id = &card.name[..card.name.len() - ".json".len()];
                 let rel = format!("writers/{name}/cards/{}", card.name);
                 if !showable(&card.name) {
                     continue;
@@ -559,29 +537,34 @@ impl AgentReportsReader {
                     }
                     continue;
                 }
-                if cards_visited >= self.limits.cards {
-                    cards_over += 1;
-                    continue;
-                }
-                cards_visited += 1;
-                if self.visit(
-                    fs,
-                    &base.join("cards").join(&card.name),
-                    &rel,
-                    "card",
-                    name,
-                    id,
-                    &mut seen,
-                    now,
-                ) {
-                    changed = true;
-                }
+                card_files.push(rel);
             }
         }
         if let Some((done, was)) = previous.take()
             && changed != was
         {
-            self.redate(fs, &writers_dir, done);
+            self.writers.redate(fs, &writers_dir, done);
+        }
+        let reports_dir = self.root.join("v1");
+        let listed_cards = card_files.len();
+        let read_cards = self.card_files.select(card_files, self.limits.cards, fs, &reports_dir);
+        let cards_over = listed_cards - read_cards.len();
+        for rel in read_cards {
+            let Some((name, id)) = card_of_file(&rel) else { continue };
+            let card_changed = self.visit(fs, &reports_dir.join(&rel), &rel, "card", name, id, &mut seen, now);
+            changed |= card_changed;
+            if card_changed {
+                self.card_files.redate(fs, &reports_dir, &rel);
+            }
+            if seen.contains(&rel) {
+                let closed = self
+                    .entries
+                    .get(rel.as_str())
+                    .filter(|entry| entry.problem.is_none())
+                    .filter(|entry| entry.good.as_ref().is_some_and(|good| !is_open_card(good)))
+                    .map(|entry| entry.stat_key.clone());
+                self.card_files.judge(&rel, closed);
+            }
         }
         if cards_over > 0 {
             self.scan_partial = true;
@@ -590,25 +573,25 @@ impl AgentReportsReader {
                 &before,
                 "limits/cards",
                 &format!(
-                    "{cards_over} card files past the limit of {} were not read",
+                    "{cards_over} closed card files past the limit of {} were not read; open and recently changed ones are kept",
                     self.limits.cards
                 ),
                 now,
             );
         }
-        if self.over_bytes > 0 {
+        if self.over_bytes > 0 || self.over_cards > 0 {
             self.scan_partial = true;
-            put_folder_problem(
-                &mut folder_problems,
-                &before,
-                "limits/bytes",
-                &format!(
-                    "{} files past the limit of {} MB were not read",
-                    self.over_bytes,
-                    self.limits.bytes / (1024 * 1024)
+            let mb = self.limits.bytes / (1024 * 1024);
+            let reason = match (self.over_bytes, self.over_cards) {
+                (0, cards) => {
+                    format!("{cards} open or damaged card files past the limit of {mb} MB were read and kept")
+                }
+                (files, 0) => format!("{files} files past the limit of {mb} MB were not read"),
+                (files, cards) => format!(
+                    "{files} files past the limit of {mb} MB were not read; {cards} open or damaged card files were read and kept past it"
                 ),
-                now,
-            );
+            };
+            put_folder_problem(&mut folder_problems, &before, "limits/bytes", &reason, now);
         }
         self.entries.retain(|key, entry| {
             if seen.contains(key) {
@@ -774,6 +757,15 @@ impl AgentReportsReader {
     }
 }
 
+pub fn card_of_file(rel: &str) -> Option<(&str, &str)> {
+    let (writer, card) = rel.strip_prefix("writers/")?.split_once("/cards/")?;
+    Some((writer, card.strip_suffix(".json")?))
+}
+
+fn is_open_card(row: &SeenReport) -> bool {
+    row.doc["state"] == "open"
+}
+
 fn same_problems(before: &IndexMap<String, Problem>, after: &IndexMap<String, Problem>) -> bool {
     before.len() == after.len()
         && after
@@ -887,6 +879,7 @@ mod folder_date_tests {
     struct StubFs {
         mtimes: RefCell<HashMap<String, f64>>,
         folder_stats: RefCell<usize>,
+        card_folder_stats: RefCell<usize>,
         listed: RefCell<Vec<String>>,
     }
 
@@ -895,11 +888,13 @@ mod folder_date_tests {
             Self {
                 mtimes: RefCell::new(mtimes.iter().map(|(name, at)| (name.to_string(), *at)).collect()),
                 folder_stats: RefCell::new(0),
+                card_folder_stats: RefCell::new(0),
                 listed: RefCell::new(Vec::new()),
             }
         }
         fn reset_counts(&self) {
             *self.folder_stats.borrow_mut() = 0;
+            *self.card_folder_stats.borrow_mut() = 0;
             self.listed.borrow_mut().clear();
         }
         fn kept(&self) -> Vec<String> {
@@ -932,6 +927,10 @@ mod folder_date_tests {
         }
 
         fn stat(&self, file: &Path) -> io::Result<Stat> {
+            if file.ends_with("cards") {
+                *self.card_folder_stats.borrow_mut() += 1;
+                return Err(io::Error::from_raw_os_error(2));
+            }
             *self.folder_stats.borrow_mut() += 1;
             let name = file
                 .file_name()
@@ -983,6 +982,11 @@ mod folder_date_tests {
             fs.folder_stats.borrow()
         );
         assert_eq!(fs.kept(), ["vm.d", "vm.e"], "the kept set stands on held dates");
+        assert_eq!(
+            *fs.card_folder_stats.borrow(),
+            0,
+            "a quiet scan looks for no new cards folder"
+        );
 
         fs.mtimes.borrow_mut().insert("vm.a".to_string(), 99.0);
         let mut entered = false;

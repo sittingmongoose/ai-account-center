@@ -7,10 +7,7 @@ use crate::runs::{
     self, AcceptedReceipt, Dict, Head, RUN_BY_TIME, RUN_DICT, RUN_DICT_REV, RUN_FILE, RUN_HEAD, RUN_META, RUN_PAYLOAD,
     RUN_REV, at, block_decode, hex, kind, lookup_id, meta_get, meta_set, path_key,
 };
-use redb::{
-    Database, ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition,
-    WriteTransaction,
-};
+use redb::{ReadTransaction, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction};
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -2242,7 +2239,7 @@ pub(crate) fn on_head_recorded(
     Ok(())
 }
 
-pub(crate) fn ensure_migrated(db: &Database) -> Result<()> {
+pub(crate) fn ensure_migrated(db: &crate::engine::Db<'_>) -> Result<()> {
     let up_to_date = {
         let read = db.begin_read()?;
         verify_trust_stamp_rd(&read)?
@@ -2254,7 +2251,7 @@ pub(crate) fn ensure_migrated(db: &Database) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn rebuild_all_aggregates(db: &Database) -> Result<u64> {
+pub(crate) fn rebuild_all_aggregates(db: &crate::engine::Db<'_>) -> Result<u64> {
     let txn = crate::engine::begin(db)?;
     let cp_seq = {
         let cp_table = txn.open_table(crate::db::CHECKPOINT)?;

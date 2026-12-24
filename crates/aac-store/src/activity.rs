@@ -1,16 +1,19 @@
 use crate::contract::{self, HOUR_MS, Report};
 use crate::db::{self, Key};
-use crate::engine::{self, DAY_MS, Engine, LogId, Projector, ReplayReadings, begin, now_ms};
+use crate::engine::{self, DAY_MS, Db, Engine, LogId, Projector, ReplayReadings, begin, now_ms};
 use crate::error::Result;
 use crate::event::Event;
 use crate::fail;
 use crate::log::Finding;
 use crate::msgpack;
 use crate::pack::{Cursor, put_varint};
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction};
+use redb::{
+    ReadTransaction, ReadableDatabase, ReadableTable, ReadableTableMetadata, TableDefinition, WriteTransaction,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 
 pub const ACTIVITY_PROJECTOR_VERSION: u32 = 4;
 pub const SETTLE_HOURS: u32 = 72;
@@ -629,6 +632,10 @@ pub struct CountsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub future_dated: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unusable_messages: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages_without_usage: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmeasured_files: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_usage: Option<bool>,
@@ -672,12 +679,29 @@ pub struct ReadRow {
 }
 
 impl ReadRow {
-    fn signature(&self) -> (String, Option<String>, bool, bool, Option<u64>, bool, bool, Option<u64>) {
+    fn refused_messages(&self) -> bool {
+        self.counts
+            .as_ref()
+            .is_some_and(|c| c.unusable_messages.is_some() || c.messages_without_usage.is_some())
+    }
+
+    fn signature(
+        &self,
+    ) -> (
+        String,
+        Option<String>,
+        bool,
+        Option<u64>,
+        Option<u64>,
+        bool,
+        bool,
+        Option<u64>,
+    ) {
         (
             self.state.clone(),
             self.cause.clone(),
             self.complete,
-            self.counts.as_ref().and_then(|c| c.future_dated).is_some(),
+            self.counts.as_ref().and_then(|c| c.future_dated),
             self.counts.as_ref().and_then(|c| c.unmeasured_files),
             self.counts.as_ref().is_some_and(|c| c.unread_usage == Some(true)),
             self.counts.as_ref().is_some_and(|c| c.estimated_clock == Some(true)),
@@ -902,7 +926,7 @@ fn recover_complete_coverage(
     Ok(coverage)
 }
 
-fn restore_live_coverage(db: &redb::Database) -> Result<()> {
+fn restore_live_coverage(db: &Db<'_>) -> Result<()> {
     let txn = begin(db)?;
     let mut restored = false;
     {
@@ -994,7 +1018,7 @@ impl Projector for ActivityProjector {
     }
     fn before_replay(
         &self,
-        db: &redb::Database,
+        db: &Db<'_>,
         log: LogId,
         event: &Event,
         flush: &mut dyn FnMut() -> Result<()>,
@@ -1008,7 +1032,7 @@ impl Projector for ActivityProjector {
         }
         Ok(())
     }
-    fn finish_replay(&self, db: &redb::Database) -> Result<()> {
+    fn finish_replay(&self, db: &Db<'_>) -> Result<()> {
         replay_readings_messages(db, u64::MAX)?;
         restore_live_coverage(db)
     }
@@ -1084,7 +1108,7 @@ fn apply_activity_event(txn: &WriteTransaction, event: &Event) -> Result<Vec<Fin
     Ok(Vec::new())
 }
 
-fn readings_messages_due(db: &redb::Database, through_ms: u64) -> Result<bool> {
+fn readings_messages_due(db: &Db<'_>, through_ms: u64) -> Result<bool> {
     let read = db.begin_read()?;
     let pending = read.open_table(ACT_MSG_REPLAY)?;
     Ok(pending
@@ -1092,7 +1116,7 @@ fn readings_messages_due(db: &redb::Database, through_ms: u64) -> Result<bool> {
         .is_some_and(|(_, record)| record.value().0 <= through_ms))
 }
 
-fn replay_readings_messages(db: &redb::Database, through_ms: u64) -> Result<()> {
+fn replay_readings_messages(db: &Db<'_>, through_ms: u64) -> Result<()> {
     while readings_messages_due(db, through_ms)? {
         let txn = begin(db)?;
         {
@@ -2149,12 +2173,102 @@ fn ingest_prepared_messages(engine: &Engine, prepared: &[(usize, Prepared<'_>)])
     })
 }
 
-pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<usize>> {
-    let checked = report.check()?;
-    engine.commit(LogId::Ledger, |batch| {
-        let c = intern(batch.txn, K_COMPUTER, &report.computer)?;
-        let t = intern(batch.txn, K_TOOL, &report.tool)?;
-        let src = read_source(batch.txn, c, t)?;
+#[derive(Clone, Copy)]
+struct MessagePlace {
+    key: [u8; 8],
+    at: Option<u64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Published {
+    pub entries: Vec<usize>,
+    pub refused_without_usage: usize,
+}
+
+struct MessageDecision {
+    wins: Vec<bool>,
+    published: Published,
+}
+
+pub struct PendingMessages<'r> {
+    checked: contract::Checked<'r>,
+    now_ms: u64,
+    places: Vec<MessagePlace>,
+}
+
+impl<'r> PendingMessages<'r> {
+    pub fn new(read: &'r Report) -> Result<Self> {
+        Self::at(read, now_ms())
+    }
+
+    pub fn at(read: &'r Report, now_ms: u64) -> Result<Self> {
+        Ok(Self {
+            checked: read.check_at(now_ms)?,
+            now_ms,
+            places: Vec::new(),
+        })
+    }
+
+    pub fn place(&mut self, key: &str, at: &str) -> Result<()> {
+        if !contract::hex16_ok(key) {
+            fail!("invalid", "a message names a malformed key");
+        }
+        let at = self.checked.clock.message_at(at)?;
+        self.places.push(MessagePlace {
+            key: session_bytes(Some(key)),
+            at,
+        });
+        Ok(())
+    }
+
+    pub fn publish(
+        self,
+        engine: &Engine,
+        window: usize,
+        mut bodies: impl FnMut(Range<usize>) -> Result<Vec<contract::Message>>,
+    ) -> Result<Published> {
+        if self.places.is_empty() {
+            return Ok(Published {
+                entries: Vec::new(),
+                refused_without_usage: 0,
+            });
+        }
+        let decision = engine.commit(LogId::Ledger, |batch| self.decide(batch.txn))?;
+        for (start, wins) in (0..).step_by(window.max(1)).zip(decision.wins.chunks(window.max(1))) {
+            let report = Report {
+                messages: bodies(start..start + wins.len())?,
+                ..self.checked.report.clone()
+            };
+            let checked = report.check_at(self.now_ms)?;
+            let places = &self.places[start..start + wins.len()];
+            if checked.message_ats.iter().ne(places.iter().map(|place| &place.at)) {
+                fail!("invalid", "the pending messages are not the ones that were decided on");
+            }
+            let selected: BTreeMap<&str, (usize, u64)> = report
+                .messages
+                .iter()
+                .zip(places)
+                .zip(wins)
+                .enumerate()
+                .filter_map(|(index, ((message, place), wins))| {
+                    let at = place.at.filter(|_| *wins)?;
+                    Some((message.key.as_str(), (index, at)))
+                })
+                .collect();
+            engine.commit(LogId::Ledger, |batch| {
+                let computer = intern(batch.txn, K_COMPUTER, &report.computer)?;
+                let tool = intern(batch.txn, K_TOOL, &report.tool)?;
+                push_scanner_messages(batch, &report, (computer, tool), &selected)
+            })?;
+        }
+        Ok(decision.published)
+    }
+
+    fn decide(&self, txn: &WriteTransaction) -> Result<MessageDecision> {
+        let (checked, report) = (&self.checked, self.checked.report);
+        let c = intern(txn, K_COMPUTER, &report.computer)?;
+        let t = intern(txn, K_TOOL, &report.tool)?;
+        let src = read_source(txn, c, t)?;
         let settle_h = src.settle_h;
         let read_h = (checked.read_at_ms / HOUR_MS) as u32;
         let live_window_start_h = (checked.read_at_ms.saturating_sub(31 * DAY_MS) / HOUR_MS) as u32;
@@ -2164,41 +2278,50 @@ pub fn ingest_scanner_messages(engine: &Engine, report: &Report) -> Result<Vec<u
             None
         };
         let observed = match covered {
-            Some(_) => complete_coverage(batch.txn, c, t, &src, report)?.observed_at_by_hour,
+            Some(_) => complete_coverage(txn, c, t, &src, report)?.observed_at_by_hour,
             None => BTreeMap::new(),
         };
         let observed_later = |h: u32| observed.get(&h).is_some_and(|at| *at > checked.read_at_ms);
-        let mut days = BTreeMap::new();
-        for &at in checked.message_ats.iter().flatten() {
-            let day = (at / DAY_MS) as u32;
-            if let std::collections::btree_map::Entry::Vacant(entry) = days.entry(day) {
-                let hours = load_day(batch.txn, day, c, t)?
-                    .into_iter()
-                    .fold(0u32, |mask, cell| mask | (1 << cell.hour));
-                entry.insert(hours);
+        let mut days: BTreeMap<u32, u32> = BTreeMap::new();
+        let mut winners: HashMap<[u8; 8], usize> = HashMap::new();
+        for (index, place) in self.places.iter().enumerate() {
+            let Some(at) = place.at else { continue };
+            let h = (at / HOUR_MS) as u32;
+            let hours = match days.entry(h / 24) {
+                std::collections::btree_map::Entry::Occupied(day) => *day.get(),
+                std::collections::btree_map::Entry::Vacant(day) => *day.insert(
+                    load_day(txn, h / 24, c, t)?
+                        .into_iter()
+                        .fold(0, |mask, cell| mask | (1 << cell.hour)),
+                ),
+            };
+            if hours & (1 << (h % 24)) != 0 {
+                winners.insert(place.key, index);
             }
         }
-        let selected = select_messages(&checked, |h| days[&(h / 24)] & (1 << (h % 24)) != 0);
-        push_scanner_messages(batch, report, (c, t), &selected)?;
-        Ok(checked
-            .message_ats
-            .iter()
-            .zip(&report.messages)
-            .enumerate()
-            .filter_map(|(index, (at, message))| {
-                let at = (*at)?;
-                let h = (at / HOUR_MS) as u32;
-                let published = selected
-                    .get(message.key.as_str())
-                    .is_some_and(|(winner, _)| index <= *winner);
-                let unpublishable = !published
-                    && (settle_h.is_some_and(|settle| h < settle)
-                        || h < live_window_start_h
-                        || covered.is_some_and(|(from, to)| h >= from && h <= to && !observed_later(h)));
-                (published || unpublishable).then_some(index)
-            })
-            .collect())
-    })
+        let mut decision = MessageDecision {
+            wins: Vec::with_capacity(self.places.len()),
+            published: Published {
+                entries: Vec::new(),
+                refused_without_usage: 0,
+            },
+        };
+        for (index, place) in self.places.iter().enumerate() {
+            let winner = winners.get(&place.key).copied();
+            decision.wins.push(winner == Some(index));
+            let Some(at) = place.at else { continue };
+            let h = (at / HOUR_MS) as u32;
+            if winner.is_some_and(|winner| index <= winner)
+                || settle_h.is_some_and(|settle| h < settle)
+                || h < live_window_start_h
+                || covered.is_some_and(|(from, to)| h >= from && h <= to && !observed_later(h))
+            {
+                decision.published.entries.push(index);
+                decision.published.refused_without_usage += usize::from(winner.is_none());
+            }
+        }
+        Ok(decision)
+    }
 }
 
 fn counts_row(c: &contract::Counts) -> CountsRow {
@@ -2209,6 +2332,8 @@ fn counts_row(c: &contract::Counts) -> CountsRow {
         failed: c.files_failed,
         newest_ms: c.newest_mtime.as_ref().and_then(contract::Mtime::ms),
         future_dated: c.future_dated.filter(|n| *n > 0),
+        unusable_messages: c.unusable_messages.filter(|n| *n > 0),
+        messages_without_usage: None,
         unmeasured_files: c.unmeasured_files.filter(|n| *n > 0),
         unread_usage: c.unread_usage.filter(|on| *on),
         estimated_clock: c.estimated_clock.filter(|on| *on),
@@ -2322,7 +2447,7 @@ fn ingest_reports(engine: &Engine, reports: &[Report], verified_scanner: bool) -
     let mut touched = vec![false; prepared.len()];
     let mut closed: Option<u32> = None;
     let mut observations = BTreeMap::new();
-    let mut logs = engine.lock_logs();
+    let mut logs = engine.lock_logs()?;
     for log in [LogId::Readings, LogId::Ledger] {
         observations.clear();
         let (put, del, sess, events) = engine.commit_locked(&mut logs, log, |batch| {
@@ -2435,7 +2560,9 @@ fn ingest_reports(engine: &Engine, reports: &[Report], verified_scanner: bool) -
                 None => true,
                 Some(old) => {
                     entry.read.at > old.at
-                        && (old.signature() != entry.read.signature()
+                        && (entry.read.refused_messages()
+                            || old.refused_messages()
+                            || old.signature() != entry.read.signature()
                             || entry.read.at >= old.at + READ_LOG_EVERY_MS
                             || entry.read.cover_to_h > old.cover_to_h
                             || entry.read.kind != old.kind)
@@ -2711,6 +2838,9 @@ pub fn backfill_mark(engine: &Engine, computer: &str, tool: &str, row: BackfillR
 }
 
 pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
+    if let Some(file) = engine.day_close_waits_for(now)? {
+        return Ok(json!({ "closed": [], "waitsFor": file }));
+    }
     let mut closed = Vec::new();
     loop {
         let day = engine.commit(LogId::Ledger, |batch| {
@@ -2964,7 +3094,7 @@ pub fn prune(engine: &Engine, now: u64, retention_days: Option<u64>) -> Result<J
     let cutoff_h = (cutoff / HOUR_MS) as u32;
     let mut removed = 0usize;
     loop {
-        let _logs = engine.lock_logs();
+        let _logs = engine.lock_logs()?;
         let n = engine.with_db(|db| {
             let txn = begin(db)?;
             let mut n = 0usize;
@@ -3331,6 +3461,64 @@ pub fn settled_before(engine: &Engine, computer: &str) -> Result<HashMap<String,
             }
         }
         Ok(result)
+    })
+}
+
+pub fn note_messages_without_usage(engine: &Engine, computer: &str, tool: &str, messages: u64) -> Result<()> {
+    engine.commit(LogId::Ledger, |batch| {
+        let key = live_read_key(computer, tool);
+        let Some(row) = get_bytes(batch.txn, ACT_LIVE, key.as_slice())? else {
+            return Ok(());
+        };
+        let mut read: ReadRow = db::unpack(&row)?;
+        read.counts.get_or_insert_default().messages_without_usage = Some(messages);
+        put_bytes(batch.txn, ACT_LIVE, key.as_slice(), &db::pack(&read)?)?;
+        let noted = ReadEv {
+            reads: vec![ReadEvEntry {
+                c: computer.to_owned(),
+                t: tool.to_owned(),
+                read,
+            }],
+        };
+        batch.push(Event::new(
+            "activity.read",
+            now_ms(),
+            msgpack::from_json(&serde_json::to_value(&noted)?)?,
+        ))?;
+        Ok(())
+    })
+}
+
+pub fn dated_ahead_since(engine: &Engine, computer: &str, tool: &str) -> Result<Option<u64>> {
+    engine.with_db(|db| {
+        let txn = db.begin_read()?;
+        let dict = txn.open_table(ACT_DICT)?;
+        let mut names = Names::new(&dict);
+        let sources = txn.open_table(ACT_SOURCE)?;
+        let scans = txn.open_table(ACT_SCAN)?;
+        for entry in sources.iter()? {
+            let (key, _) = entry?;
+            let (c, t) = (db::be_u32(key.value(), 0), db::be_u32(key.value(), 4));
+            if names.get(K_COMPUTER, c)? != computer || names.get(K_TOOL, t)? != tool {
+                continue;
+            }
+            let prefix = Key::new().u32(c).u32(t);
+            let (lo, hi) = (prefix.clone().u64(0), prefix.u64(u64::MAX));
+            let mut since = None;
+            for noted in scans.range(lo.as_slice()..=hi.as_slice())?.rev() {
+                let (_, row) = noted?;
+                let read: ReadRow = db::unpack(row.value())?;
+                if read.kind.is_some() {
+                    continue;
+                }
+                if read.counts.as_ref().and_then(|counts| counts.future_dated).is_none() {
+                    break;
+                }
+                since = Some(read.at);
+            }
+            return Ok(since);
+        }
+        Ok(None)
     })
 }
 
@@ -3833,17 +4021,16 @@ struct ReimportMsgsEv<'a> {
 }
 
 pub fn hour_totals(engine: &Engine, computer: &str, tool: &str, from_h: u32, to_h: u32) -> Result<HourTotals> {
-    engine.with_db(|db| read_hour_totals(db, computer, tool, from_h..=to_h))
+    engine.with_db(|db| read_hour_totals(&db.begin_read()?, computer, tool, from_h..=to_h))
 }
 
 fn read_hour_totals(
-    db: &impl ReadableDatabase,
+    read: &ReadTransaction,
     computer: &str,
     tool: &str,
     range: std::ops::RangeInclusive<u32>,
 ) -> Result<HourTotals> {
     let mut totals = HourTotals::default();
-    let read = db.begin_read()?;
     let rev = read.open_table(ACT_DICT_REV)?;
     let (Some(c), Some(t)) = (
         db::lookup_id(&rev, K_COMPUTER, computer)?,
@@ -3954,16 +4141,15 @@ fn prepare_reimport(report: &Report, from_h: u32, to_h: u32) -> Result<Prepared<
 }
 
 fn reimport_preview(
-    db: Option<&impl ReadableDatabase>,
+    read: Option<&ReadTransaction>,
     p: &Prepared<'_>,
     from_h: u32,
     to_h: u32,
 ) -> Result<ReimportResult> {
-    let Some(db) = db else {
+    let Some(read) = read else {
         return Ok(preview_against_empty(p, from_h, to_h));
     };
     let report = p.checked.report;
-    let read = db.begin_read()?;
     let rev = read.open_table(ACT_DICT_REV)?;
     let (Some(c), Some(t)) = (
         db::lookup_id(&rev, K_COMPUTER, &report.computer)?,
@@ -4076,7 +4262,8 @@ pub fn preview_reimport_hours(
 ) -> Result<ReimportResult> {
     let p = prepare_reimport(report, from_h, to_h)?;
     let db = engine::open_read_only(dir)?;
-    reimport_preview(db.as_ref(), &p, from_h, to_h)
+    let read = db.map(|db| db.begin_read()).transpose()?;
+    reimport_preview(read.as_ref(), &p, from_h, to_h)
 }
 
 pub fn reimport_hours(
@@ -4088,10 +4275,10 @@ pub fn reimport_hours(
 ) -> Result<ReimportResult> {
     let p = prepare_reimport(report, from_h, to_h)?;
     if dry_run {
-        return engine.with_db(|db| reimport_preview(Some(db), &p, from_h, to_h));
+        return engine.with_db(|db| reimport_preview(Some(&db.begin_read()?), &p, from_h, to_h));
     }
-    let mut logs = engine.lock_logs();
-    let mut result = engine.with_db(|db| reimport_preview(Some(db), &p, from_h, to_h))?;
+    let mut logs = engine.lock_logs()?;
+    let mut result = engine.with_db(|db| reimport_preview(Some(&db.begin_read()?), &p, from_h, to_h))?;
     result.dry_run = false;
     if result.messages_added == 0 {
         return Ok(result);

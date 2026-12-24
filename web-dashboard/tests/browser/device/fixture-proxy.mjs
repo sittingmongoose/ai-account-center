@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 import { analyticsFixture } from './analytics-fixture.mjs';
+import { analyticsSceneAsked } from '../rust-home-builder.mjs';
 
 const [listen = '18860', target = '18861'] = process.argv.slice(2);
 const LEPTOS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../leptos/fixtures');
@@ -40,8 +41,9 @@ const ANSWERS = { '/api/accounts/logins': logins, '/api/accounts/logins/delivery
 const rustHome = process.env.AAC_FIXTURE_RUST_HOME
 	? await (await import('../rust-home-builder.mjs')).startRustBuilder(path.resolve(process.env.AAC_FIXTURE_RUST_HOME), path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..'))
 	: null;
+const offered = (dashboard) => (rustHome ? rustHome.offered(dashboard) : dashboard);
 if (rustHome) {
-	ANSWERS['/api/accounts/dashboard'] = () => rustHome.offered(accounts());
+	ANSWERS['/api/accounts/dashboard'] = () => offered(accounts());
 	for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { rustHome.stop(); process.exit(0); });
 }
 const specCases = () => JSON.parse(fs.readFileSync(
@@ -128,7 +130,7 @@ function deepRegistry() {
 	return r;
 }
 const deepAnswer = (pathname, url) => {
-	if (pathname === '/api/accounts/dashboard') return deepDashboard();
+	if (pathname === '/api/accounts/dashboard') return offered(deepDashboard());
 	if (pathname === '/api/accounts/registry') return deepRegistry();
 	if (pathname === '/api/antigravity/profiles') return deepAntigravity();
 	if (pathname === '/api/accounts/analytics') {
@@ -179,7 +181,7 @@ const server = http.createServer((req, res) => {
 				res.end();
 				return;
 			}
-			const answer = await rustHome.analytics(analytics(url), context);
+			const answer = await rustHome.analytics(analytics(url), context, analyticsSceneAsked(req.headers));
 			res.writeHead(answer ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store', ...(answer ? {} : { 'retry-after': '1' }) });
 			res.end(answer ? JSON.stringify(answer) : '{"error":"the fixture composer refused this answer","code":"analytics_view_unavailable"}');
 		})();
@@ -198,7 +200,7 @@ const server = http.createServer((req, res) => {
 					if (!signedIn) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"Sign in first.","code":"auth_required"}'); return; }
 					const a = richAnswer(req.method, pathname, body);
 					res.writeHead(a.status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-					res.end(a.body);
+					res.end(pathname === '/api/accounts/dashboard' ? JSON.stringify(offered(JSON.parse(a.body))) : a.body);
 				});
 			});
 			check.on('error', () => { res.writeHead(502); res.end(); });
@@ -240,7 +242,7 @@ const server = http.createServer((req, res) => {
 				try { const s = JSON.parse(body); signedIn = s.authenticated === true || s.authRequired === false; } catch {}
 				if (!signedIn) { res.writeHead(401, { 'content-type': 'application/json' }); res.end('{"error":"Sign in first.","code":"auth_required"}'); return; }
 				const input = {
-					dashboard: rustHome.offered(DEEP ? deepDashboard() : richJson('GET', '/api/accounts/dashboard') ?? accounts()),
+					dashboard: offered(DEEP ? deepDashboard() : richJson('GET', '/api/accounts/dashboard') ?? accounts()),
 					profiles: richJson('GET', '/api/claude/desktop-profiles')?.profiles ?? homeProfiles().profiles,
 					antigravity: DEEP ? deepAntigravity() : await upstreamJson('/api/antigravity/profiles', req.headers.cookie),
 					contextHeader: req.headers['x-aac-home-context'],
@@ -249,7 +251,7 @@ const server = http.createServer((req, res) => {
 				if (pathname === '/api/views/details') {
 					const view = await rustHome.details({ ...input, id: url.searchParams.get('id') ?? '' });
 					res.writeHead(view ? 200 : 404, { 'content-type': 'application/json', 'cache-control': 'no-store' });
-					res.end(JSON.stringify(view ?? { error: 'No account view is available.' }));
+					res.end(JSON.stringify(view ?? { error: 'No account view is available.', reason: rustHome.stats.detailsDecline }));
 					return;
 				}
 				const reply = await rustHome.reply(input);

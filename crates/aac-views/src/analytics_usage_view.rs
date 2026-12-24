@@ -7,14 +7,14 @@
 //! geometry-free trend (the eleven path strings are the renderer's morph contract) and the quota rows and agenda.
 
 use crate::analytics_trend::TrendPaths;
-use crate::analytics_usage::{ActivityData, PageState, activity_data, page_range};
+use crate::analytics_usage::{ActivityData, PageState, activity_data_with_hours, page_range};
 use crate::analytics_usage_grids::{calendar_view, daily_view, heat_view};
 use crate::analytics_usage_head::{and_list, host_progress, usage_head};
 use crate::analytics_usage_included::included_view;
 use crate::analytics_usage_models::{cbm_json, donut_json, double_reasoning_note, models_shown};
 use crate::analytics_usage_providers::{provider_choices, providers_view};
 use crate::analytics_usage_sessions::sessions_view;
-use crate::analytics_usage_tokens::{cache_view, tokens_json};
+use crate::analytics_usage_tokens::{CachePricing, cache_view_with_pricing, tokens_json};
 use crate::analytics_usage_trend::{trend_paths_for, trend_view};
 use crate::analytics_view;
 use crate::js::{self, R, Zone};
@@ -142,36 +142,48 @@ pub fn history_lines(
             "text": format!("{twice} Input and cached input are exact; those hours are left out of Cost by model."),
         }));
     }
-    if !history.future.is_empty() {
-        let n: i64 = history
-            .future
-            .iter()
-            .map(|f| f.get("n").and_then(Value::as_i64).unwrap_or(0))
-            .sum();
-        let words: Vec<String> = history
-            .future
-            .iter()
-            .map(|f| {
-                format!(
-                    "{} {} {}",
-                    f.get("host").and_then(Value::as_str).unwrap_or(""),
-                    f.get("tool").and_then(Value::as_str).unwrap_or(""),
-                    numbers(f.get("n").and_then(Value::as_i64).unwrap_or(0) as f64)
-                )
-            })
-            .collect();
-        lines.push(json!({
-            "icon": "info",
-            "text": format!(
-                "{} usage record{} dated after {} read and not counted: {}. A clock running ahead writes these; they count once their time comes.",
-                numbers(n as f64),
-                if n == 1 { " is" } else { "s are" },
-                if n == 1 { "it was" } else { "they were" },
-                and_list(&words)
-            ),
-        }));
-    }
+    lines.extend(dated_ahead_line(&history.future));
     Ok(lines)
+}
+
+fn dated_ahead_line(future: &[Value]) -> Option<Value> {
+    let ahead = |source: &Value| source.get("n").and_then(Value::as_i64).unwrap_or(0);
+    let text = |source: &Value, name: &str| {
+        source
+            .get(name)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned()
+    };
+    let numbers =
+        |v: i64| aac_num::intl::decimal0(v as f64).unwrap_or_else(|| "Unavailable".to_owned());
+    if future.is_empty() {
+        return None;
+    }
+    let n: i64 = future.iter().map(ahead).sum();
+    let words: Vec<String> = future
+        .iter()
+        .map(|f| {
+            format!(
+                "{} {} {}",
+                text(f, "host"),
+                text(f, "tool"),
+                numbers(ahead(f))
+            )
+        })
+        .collect();
+    Some(json!({
+        "icon": "info",
+        "text": format!(
+            "{} usage record{} dated after {} read: {}. A clock running ahead writes these. {} counts once {} time comes; the single record of one dated more than a day ahead stays missing.",
+            numbers(n),
+            if n == 1 { " is" } else { "s are" },
+            if n == 1 { "it was" } else { "they were" },
+            and_list(&words),
+            if n == 1 { "Its usage" } else { "Their usage" },
+            if n == 1 { "its" } else { "their" },
+        ),
+    }))
 }
 
 fn analytics_time_iso_day(zone: &Zone, ms: i64) -> R<String> {
@@ -205,7 +217,10 @@ pub fn usage_view_with_data(
     style: intl::Style,
     sizes: &Sizes,
 ) -> R<(Value, TrendPaths, ActivityData)> {
-    let data = activity_data(payload, now)?;
+    let mut pricing = CachePricing::new(&payload["activity"]);
+    let data = activity_data_with_hours(payload, now, |provider, t, row| {
+        pricing.record(provider, t, row)
+    })?;
     let range = page_range(state, &data, now, zone)?;
     let shown = models_shown(&data, state);
     let unreconciled: Vec<&crate::analytics_usage_models::PageModel> =
@@ -281,7 +296,7 @@ pub fn usage_view_with_data(
         lines
     };
     let tokens = tokens_json(&data, &range, state, zone, style)?;
-    let cache = cache_view(&data, &range, state, zone, style)?;
+    let cache = cache_view_with_pricing(&data, &range, state, zone, style, &pricing)?;
     let providers = providers_view(&data, &range, state, sizes.trend.map(|s| s.0))?;
     let picker = provider_choices(&data, &range, state);
     let trend = trend_view(&data, &range, state, sizes.trend, zone, style)?;
@@ -393,4 +408,28 @@ pub fn analytics_slint_model(
     out.insert("quota".to_owned(), quota.clone());
     out.insert("agenda".to_owned(), agenda.clone());
     Value::Object(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_dated_ahead_are_told_apart_from_the_usage_of_their_hours() {
+        let source = |n: i64| json!({"host": "Mac", "tool": "Codex", "n": n});
+        let line = |future: &[Value]| dated_ahead_line(future).map(|line| line["text"].clone());
+        assert_eq!(line(&[]), None);
+        assert_eq!(
+            line(&[source(1)]),
+            Some(json!(
+                "1 usage record is dated after it was read: Mac Codex 1. A clock running ahead writes these. Its usage counts once its time comes; the single record of one dated more than a day ahead stays missing."
+            ))
+        );
+        assert_eq!(
+            line(&[source(2), source(5)]),
+            Some(json!(
+                "7 usage records are dated after they were read: Mac Codex 2 and Mac Codex 5. A clock running ahead writes these. Their usage counts once their time comes; the single record of one dated more than a day ahead stays missing."
+            ))
+        );
+    }
 }

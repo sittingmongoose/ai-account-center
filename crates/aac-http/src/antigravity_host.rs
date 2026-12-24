@@ -4,9 +4,7 @@
 //! Fixture tests use invented homes; production reads no script and starts no Python worker.
 
 use crate::antigravity_quota::{Cooldowns, QuotaService, public_quotas};
-use crate::antigravity_runtime::{
-    LiveIdentity, RegistryRead, empty_inventory, inventory_from_state, read_registry, sha256_hex,
-};
+use crate::antigravity_runtime::{LiveIdentity, inventory_from_state, sha256_hex};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +50,8 @@ pub struct Host {
     agents: Arc<crate::agent_transport::Agents>,
     collection: Arc<crate::collection::Collection>,
     state: Mutex<State>,
+    #[cfg(test)]
+    panic_reads: std::sync::atomic::AtomicBool,
 }
 
 impl Host {
@@ -67,7 +67,15 @@ impl Host {
                 service: QuotaService::default(),
                 cooldowns: Cooldowns::default(),
             }),
+            #[cfg(test)]
+            panic_reads: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn panic_on_reads_for_test(&self) {
+        self.panic_reads
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The long-lived host for this CCS root: Accounts and Profiles share one quota owner.
@@ -166,15 +174,14 @@ impl Host {
             .is_ok_and(|r| r.installed.credential.revision() == sha256_hex(credential))
     }
 
-    /// The public inventory for this CCS scope.
-    pub fn inventory(&self, now: i64) -> Option<Value> {
-        let state = match read_registry(&self.ccs) {
-            RegistryRead::Absent => return Some(empty_inventory()),
-            RegistryRead::Available(state) => state,
-            RegistryRead::Unreadable => return None,
-        };
+    /// The public inventory of `state`, with this scope's live login.
+    pub(crate) fn inventory(
+        &self,
+        state: &crate::antigravity_runtime::RegistryState,
+        now: i64,
+    ) -> Option<Value> {
         let live = self.live_identity(now);
-        inventory_from_state(&self.ccs, &state, live.as_ref(), now)
+        inventory_from_state(&self.ccs, state, live.as_ref(), now)
     }
 
     /// The public quotas answer from the runtime's own accounts.
@@ -186,11 +193,14 @@ impl Host {
     }
 
     pub(crate) fn accounts(&self, refresh: bool, now: i64) -> Option<Vec<Value>> {
-        let state = match read_registry(&self.ccs) {
-            RegistryRead::Absent => return Some(Vec::new()),
-            RegistryRead::Available(state) => state,
-            RegistryRead::Unreadable => return None,
-        };
+        #[cfg(test)]
+        if self.panic_reads.load(std::sync::atomic::Ordering::SeqCst) {
+            panic!("fixture antigravity read panic");
+        }
+        let state = crate::antigravity_runtime::listed(&self.ccs).known()?;
+        if state.profiles.is_empty() {
+            return Some(Vec::new());
+        }
         let live = self.live_identity(now);
         let mut guard = self.state.lock().ok()?;
         let guard = &mut *guard;
@@ -411,6 +421,7 @@ mod tests {
                 service: QuotaService::default(),
                 cooldowns: Cooldowns::default(),
             }),
+            panic_reads: std::sync::atomic::AtomicBool::new(false),
         };
         let ask = crate::antigravity_agy::ProfileAsk {
             profile_id: "fixture",

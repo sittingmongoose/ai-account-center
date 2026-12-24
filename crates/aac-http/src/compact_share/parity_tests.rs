@@ -1105,8 +1105,26 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
             )
         })
         .collect();
-    let machines_json = Json::Object(machines);
-    let browsers_json = json!({"data": null, "asOf": null, "error": null});
+    let mut machines_json = Json::Object(machines);
+    machines_json["mac"]["error"] = json!({"reason": "ssh failed", "since": now - 60_000});
+    let browsers_json = json!({
+        "data": [{
+            "machine": "vm",
+            "label": "Ubuntu VM",
+            "browsers": {"running": 0, "max": 4},
+            "recordings": {"running": 0, "max": 2},
+            "gpuPct": null,
+            "memGb": 16.0,
+            "sessions": [],
+            "error": null,
+            "readAt": now - 5_000,
+            "problem": null
+        }],
+        "asOf": now - 5_000,
+        "error": null,
+        "problems": [],
+        "waiting": ["mac", "nas1"]
+    });
     let simlock_json = json!({"data": null, "asOf": null, "error": null});
     let pinned_json = json!({"unavailable": "not read"});
     let quota_json = Json::Null;
@@ -1165,6 +1183,14 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
     .unwrap();
     let legacy_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let (legacy_bytes, legacy_id) = render_view(&legacy_view);
+    let source_state = |id: &str| {
+        legacy_view["sources"]
+            .as_array()
+            .and_then(|sources| sources.iter().find(|source| source["id"] == id))
+            .map(|source| source["state"].clone())
+    };
+    assert_eq!(source_state("browsers"), Some(json!("waiting")));
+    assert_eq!(source_state("machines"), Some(json!("stale")));
 
     let owned_reports = OwnedReportsView::new(Arc::clone(&compact_reports_state), &closed);
     let mut compact_parts: Vec<(&str, &Json)> = vec![
@@ -1287,7 +1313,7 @@ fn live_scale_compact_status_and_check_are_byte_identical_and_fast() {
     );
 }
 
-fn compose_status_for_test(
+pub(super) fn compose_status_for_test(
     reports_state: Arc<CompactAgentReportsState>,
     quota_json: &Json,
     now: i64,
@@ -1858,5 +1884,21 @@ fn a_stale_tasks_stream_stays_listed_and_out_of_every_headline_count() {
     assert_eq!(
         stem(compact, "done").expect("the done item")["value"],
         "4/6"
+    );
+}
+
+#[test]
+fn a_first_listing_that_fails_for_a_moment_is_not_waited_for_for_ever() {
+    let fs = MemFs {
+        tree: indexmap::IndexMap::new(),
+        errors: json!({"/reports/v1/writers": {"list": "ESTALE"}}),
+    };
+    let mut reader = CompactAgentReportsReader::new(PathBuf::from("/reports"), Limits::default());
+    assert!(reader.scan(&fs, 1_000));
+    let first = reader.snapshot();
+    assert_eq!((first.state, first.scanned_at), ("error", Some(1_000)));
+    assert!(
+        !reader.scan(&fs, 11_000),
+        "a later moment keeps what is held"
     );
 }

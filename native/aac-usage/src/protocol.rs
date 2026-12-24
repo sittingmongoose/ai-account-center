@@ -1482,13 +1482,15 @@ fn prune_cursor_replaced(data: &mut KindAnswer) {
 }
 
 impl KindAnswer {
-    fn retain_fresh_replacements(&mut self) {
+    fn keep_prints(&mut self, kept: &HashSet<&str>) {
         if let Some(files) = &mut self.replaced_files {
-            files.retain(|file| self.fingerprints.fresh.contains_key(file));
+            let prints = &self.fingerprints.fresh;
+            files.retain(|file| kept.contains(file.as_str()) || !prints.contains_key(file));
             if files.is_empty() {
                 self.replaced_files = None;
             }
         }
+        self.fingerprints.fresh.retain(|file, _| kept.contains(file.as_str()));
     }
 }
 
@@ -2519,8 +2521,6 @@ impl ScanAnswer {
             data.partial = true;
             if kind == "cursor" {
                 prune_cursor_replaced(data);
-            } else if matches!(kind.as_str(), "codex" | "claude") {
-                data.retain_fresh_replacements();
             }
         }
         self.discovery = json!({"kinds": {}});
@@ -2539,8 +2539,6 @@ impl ScanAnswer {
                 for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
                     if idx != active_idx {
                         *data = KindAnswer::pending();
-                    } else if matches!(active_kind.as_str(), "codex" | "claude") {
-                        data.retain_fresh_replacements();
                     }
                 }
                 if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
@@ -2631,13 +2629,10 @@ impl ScanAnswer {
 
     fn narrow_to_kind(&mut self, active_idx: usize) {
         let active_kind = self.kinds[active_idx].0.clone();
-        let fresh_replacements = matches!(active_kind.as_str(), "codex" | "claude");
         self.truncated = true;
         for (idx, (_, data)) in self.kinds.iter_mut().enumerate() {
             if idx != active_idx {
                 *data = KindAnswer::pending();
-            } else if fresh_replacements {
-                data.retain_fresh_replacements();
             }
         }
         if let Some(kinds_obj) = self.discovery.get_mut("kinds").and_then(Value::as_object_mut) {
@@ -2677,7 +2672,9 @@ impl ScanAnswer {
         }
         if fresh_replacements {
             for key in data.replaced_files.iter().flatten() {
-                *per_file.entry(key.as_str()).or_default() += json_size(key) + 1;
+                if let Some(cost) = per_file.get_mut(key.as_str()) {
+                    *cost += json_size(key) + 1;
+                }
             }
         }
         for row in &self.rows {
@@ -2735,9 +2732,10 @@ impl ScanAnswer {
     fn retain_files(&mut self, active_idx: usize, kept: &[String]) {
         let kept: HashSet<&str> = kept.iter().map(String::as_str).collect();
         let (active_kind, data) = &mut self.kinds[active_idx];
-        data.fingerprints.fresh.retain(|k, _| kept.contains(k.as_str()));
         if matches!(active_kind.as_str(), "codex" | "claude") {
-            data.retain_fresh_replacements();
+            data.keep_prints(&kept);
+        } else {
+            data.fingerprints.fresh.retain(|k, _| kept.contains(k.as_str()));
         }
         let active_kind = active_kind.as_str();
         self.rows.retain(|r| kept.contains(r.filekey.as_str()));
@@ -2786,9 +2784,7 @@ impl ScanAnswer {
         }
 
         if fresh_replacements {
-            let data = &mut self.kinds[active_idx].1;
-            data.retain_fresh_replacements();
-            data.partial = true;
+            self.kinds[active_idx].1.partial = true;
             self.truncated = true;
             let page = encode(self);
             if page.len() <= cap {
@@ -6284,7 +6280,11 @@ mod r76_scanner_tests {
         let prints = kind["fingerprints"].as_object().expect("prints");
         assert_eq!(prints.len(), 1);
         let kept = prints.keys().next().expect("kept file");
-        assert_eq!(kind["replacedFiles"], json!([kept]));
+        assert_eq!(
+            kind["replacedFiles"],
+            json!([kept, retired]),
+            "the delivered print and the file that has no print of its own"
+        );
         assert!(!page["rows"].as_array().expect("rows").is_empty());
     }
 

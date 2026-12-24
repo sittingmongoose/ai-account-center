@@ -418,7 +418,7 @@ route-contract replays (`m6-tray-parity.ts`, `m6-public-contract.ts`). The TypeS
 (`rust-lifecycle.mjs`, the `*-parity.ts` suites) went with `src/`; their Rust-side replacements cover
 the fed paths, the named declines, `facts-needed`, a restarted service holding no feed, an over-long
 socket root, and the deadline under a stuck read with the bound on blocking reads, in
-`crates/aac-http/tests/lifecycle.rs` (with an `LD_PRELOAD` slow-read shim on Linux, which needs `cc`).
+`crates/aac-http/tests/it/lifecycle.rs` (with an `LD_PRELOAD` gated-read shim on Linux, which needs `cc`).
 Keep-alive (20 requests, one connection), an in-place upgrade never attached and the startup sweep
 have no automated replacement yet.
 
@@ -615,10 +615,18 @@ The M4c reference fixture uses the TypeScript runner for fallback.
 
 - **One session per agent process.** `start` runs the ported `SignInJobRunner` state machine
   (`signin-jobs.ts`) with the ported output parser (`signin-output.ts`) and the ported process
-  layer (`signin-process.ts`): the same fixed Python PTY relay byte for byte, the complete
-  environment and nothing else, a new process group, SIGTERM then SIGKILL after the two-second
-  grace (the relay's own one-second grace is inside the fixed program). Plain-pipe commands
-  (the Antigravity driver shape, Muse over SSH) skip the relay. Every job state change is a
+  layer (`signin-process.ts`): a fixed Python relay, the complete environment and nothing else, a
+  new process group. The relay alone ends its CLI: told to stop, or once its input ends or its
+  output closes, it sends SIGHUP and SIGTERM, SIGKILL after the grace the agent gave it, and ends
+  when the CLI has ended; the agent never kills it. After the CLI's own successful end the relay
+  waits for the end of the output or one grace, whichever comes first, so that a child that is
+  still saving keeps its chance. A CLI on this computer gets a terminal from it. A CLI on another
+  computer (Muse) has the same relay there, started without a terminal by the same ssh command; a
+  cut connection ends it too. The agent stops both by closing the relay's input, which a killed
+  agent does as well. Only the Antigravity driver has no relay; the agent sends its group SIGTERM
+  and SIGKILL after the same grace. An agent that has not seen the CLI's end by one and a half
+  graces, or whose relay was ended by others, answers `failed/still_running` to a cancel, and the
+  front door answers the page's cancel with that same state. Every job state change is a
   `progress` event carrying the same job DTO; `{"input":"<code>"}` submits the one supervised
   authorization code; `{"cancel":true}` ends the job cancelled and kills the CLI group. The
   terminal frame is the final job, or the cancelled failure the transport acknowledges.
@@ -630,7 +638,7 @@ The M4c reference fixture uses the TypeScript runner for fallback.
 - **The journal.** Every state change is written atomically through the one-file registry's
   `signin-jobs` row (0600, `<ccs>/signin-jobs/`). One-shot actions read it: `get` (the journaled
   job, null past the ten-minute retention, or the restarted placeholder for an unknown id),
-  `list`, `cancel` (the second call sets the flag the owner polls, kills the relay group and
+  `list`, `cancel` (the second call sets the flag the owner polls, stops the relay and then
   the CLI's own session, and verifies the child is gone), and `settle`. A running entry whose
   owner died recovers as `failed/server_restarted` and its stray CLI group is killed; an
   installing entry is owned by the front door's pid, not the exited agent. The runner's limits
@@ -724,7 +732,7 @@ below runs. `on` is accepted explicitly too. The group's parity and measurement 
   synthetic opens fixture declines the view (`shape`), so the memos' own cost is not in that number;
   they are bounded per generation. Evidence: `2026-11-13-rust-rewrite/MEASURE-qwen-lane-2-feed-rss.json`.
 
-The checks: `crates/aac-http/tests/lifecycle.rs` (the fed answer and its ETag, a missing, stale or unproven
+The checks: `crates/aac-http/tests/it/lifecycle.rs` (the fed answer and its ETag, a missing, stale or unproven
 generation, a late push, a restarted service), `aac_views::home::fed` and `js_json` unit tests,
 `crates/aac-views/tests/home_spec.rs` (every Home case through the fed path: equal or
 declined, and the memo gate at moved clocks — a minute, two hours, the next local midnight, past every reset),
@@ -763,7 +771,7 @@ same refusal on the TS path is `cap`).
 
 The checks: `home_producer.rs` unit tests (the change key, the facts, the envelope, the generation rules, and
 `tests/spec/home-producer-goldens.json` — the TS producer's own outputs for the 176 Home corpus cases and the
-large fixture, byte-equal or declined), `crates/aac-http/tests/lifecycle.rs`
+large fixture, byte-equal or declined), `crates/aac-http/tests/it/lifecycle.rs`
 (`home_inputs_produce_the_generations_the_ts_producer_pushes`: the socket producer's fed answer is byte-equal to
 the push path's, unchanged inputs name the same generations, a non-ASCII word declines `collation`, another
 principal is refused), and `tests/unit/web-server/home-feed.test.ts` (the producer branch sends the raw inputs,
@@ -816,7 +824,7 @@ With the group off nothing below runs and `GET /api/status` is today's handler.
 - **Stays in TS:** the answers writer and the POST, the process collectors, the pinned-threads collector, the
   usage listener, the WebSocket and the report captures into the store.
 
-The checks: `crates/aac-http/tests/lifecycle.rs` (the fed answer byte-equal to the envelope read with its ETag;
+The checks: `crates/aac-http/tests/it/lifecycle.rs` (the fed answer byte-equal to the envelope read with its ETag;
 a missing, stale or unproven generation; a late push; a restarted service), `status_fed.rs` unit tests,
 `tests/unit/web-server/status-feed.test.ts`, `tests/unit/web-server/status-owner-replace.test.ts`, and under
 `tests/spec`: `read-view-parity.ts` (the 21 raw Status
@@ -976,10 +984,10 @@ Lane H fixture tests use synthetic installers and closed recorders in Rust (both
 targets compile only on Unix, `#![cfg(unix)]`, and the Linux-hosted dashboard
 transport/app-update tests in both targets are marked
 `#[cfg_attr(not(target_os = "linux"), ignore = ...)]`):
-`cargo test --locked -p aac-http --test app_updates` exercises the public
+`cargo test --locked -p aac-http --test it app_updates::` exercises the public
 app-updates owner over the L5 transport with a synthetic SSH recorder
 (`fixture_transport_and_service_api`, ignored outside Linux), and
-`cargo test --locked -p aac-http --test native_public_collection` contains three
+`cargo test --locked -p aac-http --test it native_public_collection::` contains three
 Linux-only `public_transport_fixture` tests (ignored outside Linux) plus four
 Unix-wide tests: `the_public_boot_serves_accounts_recheck_and_app_jobs_without_the_worker`
 runs with `AAC_AGENT_TRANSPORT=off` and exercises Accounts, Re-check, lifecycle

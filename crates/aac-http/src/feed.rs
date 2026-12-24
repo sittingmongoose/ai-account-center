@@ -244,6 +244,14 @@ impl Feeds {
     }
 
     pub(crate) fn put(&self, source: &str, body: &[u8]) -> Result<serde_json::Value, Decline> {
+        Ok(self.put_captured(source, body)?.0)
+    }
+
+    pub(crate) fn put_captured(
+        &self,
+        source: &str,
+        body: &[u8],
+    ) -> Result<(serde_json::Value, Arc<Generation>), Decline> {
         if !source_word(source) {
             return Err(Decline::Unsupported);
         }
@@ -262,7 +270,7 @@ impl Feeds {
         }
         let put: Put = crate::json_object::from_slice(body, &["generation", "data", "facts"])
             .map_err(|_| Decline::Shape)?;
-        self.put_decoded(source, put, true)
+        Ok(self.put_decoded(source, put, true)?.0)
     }
 
     fn put_decoded(
@@ -270,7 +278,7 @@ impl Feeds {
         source: &str,
         put: Put,
         require_prepared: bool,
-    ) -> Result<serde_json::Value, Decline> {
+    ) -> Result<(serde_json::Value, Arc<Generation>), Decline> {
         let ordered = home_source(source) || crate::status_fed::source(source);
         if !generation_word(&put.generation)
             || (source.starts_with("home-") && !home_source(source))
@@ -291,9 +299,10 @@ impl Feeds {
                 hash_bytes(put.facts.get().as_bytes()),
             )? {
                 let current = held.get(source).ok_or(Decline::Internal)?;
-                return Ok(
+                return Ok((
                     json!({"source": source, "generation": current.id, "facts": current.has_facts()}),
-                );
+                    Arc::clone(current),
+                ));
             }
         }
         let mut candidate = None;
@@ -381,16 +390,21 @@ impl Feeds {
                 }
                 let generation = Arc::new(generation);
                 held.insert(source.to_owned(), generation.clone());
+                let inserted = Arc::clone(&generation);
                 drop(held);
                 if let Some(dashboard) = candidate {
                     self.warm_dashboard(source, &generation.id, dashboard, !require_prepared);
                 }
-                json!({"source": source, "generation": generation.id, "facts": facts})
+                (
+                    json!({"source": source, "generation": generation.id, "facts": facts}),
+                    inserted,
+                )
             } else {
                 let current = held.get(source).ok_or(Decline::Internal)?;
-                return Ok(
+                return Ok((
                     json!({"source": source, "generation": current.id, "facts": current.has_facts()}),
-                );
+                    Arc::clone(current),
+                ));
             }
         };
         if !facts && !without_facts(source) {
@@ -620,29 +634,12 @@ impl Feeds {
         }
     }
 
-    pub(crate) fn dashboard(
+    pub(crate) fn dashboard_of(
         &self,
         source: &str,
-        generation: &str,
-    ) -> Result<Arc<fed::Dashboard>, Decline> {
-        self.dashboard_with(source, generation, true)
-    }
-
-    pub(crate) fn dashboard_batch(
-        &self,
-        source: &str,
-        generation: &str,
-    ) -> Result<Arc<fed::Dashboard>, Decline> {
-        self.dashboard_with(source, generation, false)
-    }
-
-    fn dashboard_with(
-        &self,
-        source: &str,
-        generation: &str,
+        held: &Generation,
         keep_warm: bool,
     ) -> Result<Arc<fed::Dashboard>, Decline> {
-        let held = self.current(source, generation)?;
         if let Prepared::Dashboard(Some(reason)) = &held.prepared {
             return Err(*reason);
         }
@@ -663,7 +660,7 @@ impl Feeds {
         {
             state.preparations += 1;
         }
-        if keep_warm {
+        if keep_warm && self.current(source, &held.id).is_ok() {
             state.warm = Some(Warm {
                 source: source.to_owned(),
                 generation: held.id.clone(),
@@ -746,6 +743,11 @@ impl Feeds {
         self.publish(event);
     }
 
+    #[cfg(test)]
+    pub(crate) fn test_events(&self) -> broadcast::Receiver<Bytes> {
+        self.events.subscribe()
+    }
+
     pub(crate) fn stream(&self) -> Body {
         let receiver = self.events.subscribe();
         let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
@@ -765,6 +767,15 @@ impl Feeds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn read_dashboard(
+        feeds: &Feeds,
+        source: &str,
+        keep_warm: bool,
+    ) -> Result<Arc<fed::Dashboard>, Decline> {
+        let held = feeds.latest(source)?;
+        feeds.dashboard_of(source, &held, keep_warm)
+    }
 
     #[test]
     fn feeds_accept_only_exact_envelopes_and_named_sources() {
@@ -1097,10 +1108,9 @@ mod tests {
                 .expect("fixture prepares")
                 .render(updated, now)
         };
-        let first = feeds.dashboard("home-dashboard-mac-0", "1").expect("warm");
+        let first = read_dashboard(&feeds, "home-dashboard-mac-0", true).expect("warm");
         assert_eq!(first.render(updated, now), expected(0));
-        let switched = feeds
-            .dashboard("home-dashboard-windows-1", "1")
+        let switched = read_dashboard(&feeds, "home-dashboard-windows-1", true)
             .expect("cold variant prepares");
         assert_eq!(switched.render(updated, now), expected(3));
         assert_ne!(switched.render(updated, now), expected(0));
@@ -1108,9 +1118,47 @@ mod tests {
             feeds.warm_variant().map(|(source, _)| source),
             Some("home-dashboard-windows-1".to_owned())
         );
-        let again = feeds.dashboard("home-dashboard-mac-0", "1").expect("back");
+        let again = read_dashboard(&feeds, "home-dashboard-mac-0", true).expect("back");
         assert_eq!(again.render(updated, now), expected(0));
         assert_eq!(feeds.preparations(), 2);
+    }
+
+    #[test]
+    fn a_read_that_holds_a_generation_answers_it_after_a_newer_publish() {
+        let feeds = Feeds::new();
+        let source = "home-dashboard-mac-0";
+        let (first, data, facts) = home_dashboard("1", "account-first");
+        feeds.put_dashboard(source, &first).expect("first publish");
+        let taken = feeds.latest(source).expect("the read takes one generation");
+        let (second, newer_data, newer_facts) = home_dashboard("2", "account-second");
+        feeds.put_dashboard(source, &second).expect("newer publish");
+        let expected = |data: &[u8], facts: &[u8]| {
+            fed::prepare_dashboard(data, facts)
+                .expect("fixture prepares")
+                .render("2026-01-01T00:00:00.000Z", 0)
+        };
+        for read in [
+            crate::account_usage::prepared_batch(&feeds, source, &taken),
+            crate::account_usage::prepared(&feeds, source, &taken),
+        ] {
+            assert_eq!(
+                read.expect("the held generation still answers")
+                    .render("2026-01-01T00:00:00.000Z", 0),
+                expected(&data, &facts)
+            );
+        }
+        assert_eq!(
+            feeds.warm_variant(),
+            Some((source.to_owned(), "2".to_owned())),
+            "a read of the older generation leaves the newest one warm"
+        );
+        let newest = feeds.latest(source).expect("newest");
+        assert_eq!(
+            crate::account_usage::prepared_batch(&feeds, source, &newest)
+                .expect("the newest generation answers")
+                .render("2026-01-01T00:00:00.000Z", 0),
+            expected(&newer_data, &newer_facts)
+        );
     }
 
     #[test]
@@ -1171,7 +1219,7 @@ mod tests {
             .put_dashboard("home-dashboard-mac-1", &body)
             .expect("a cold publication is accepted and validated on its first read");
         assert_eq!(
-            feeds.dashboard("home-dashboard-mac-1", "1").err(),
+            read_dashboard(&feeds, "home-dashboard-mac-1", true).err(),
             Some(Decline::Locale)
         );
         assert_eq!(
@@ -1179,7 +1227,7 @@ mod tests {
             Some("home-dashboard-mac-0".to_owned()),
             "a failed preparation never replaces the warm variant"
         );
-        assert!(feeds.dashboard("home-dashboard-mac-0", "1").is_ok());
+        assert!(read_dashboard(&feeds, "home-dashboard-mac-0", true).is_ok());
     }
 
     #[test]
@@ -1194,8 +1242,7 @@ mod tests {
                 let barrier = barrier.clone();
                 std::thread::spawn(move || {
                     barrier.wait();
-                    feeds
-                        .dashboard("home-dashboard-windows-1", "1")
+                    read_dashboard(&feeds, "home-dashboard-windows-1", true)
                         .map(|dashboard| dashboard.render("2026-01-01T00:00:00.000Z", 0))
                 })
             })
@@ -1206,5 +1253,30 @@ mod tests {
             .collect();
         assert!(answers.windows(2).all(|pair| pair[0] == pair[1]));
         assert_eq!(feeds.preparations(), 1);
+    }
+
+    #[test]
+    fn ten_unchanged_captures_after_another_platform_prepare_once() {
+        use crate::home_producer::{HomeProducer, Inputs};
+        let feeds = Feeds::new();
+        let producer = HomeProducer::default();
+        let mac = Inputs {
+            platform: "mac".into(),
+            secure: false,
+            dashboard: json!({"schemaVersion": 1, "updatedAt": "x", "accounts": []}),
+            opens: json!([]),
+            antigravity: json!({"schemaVersion": 1, "hostId": "ubuntu", "profiles": []}),
+        };
+        let windows = Inputs {
+            platform: "windows".into(),
+            ..mac.clone()
+        };
+        producer.capture(&feeds, &mac).expect("mac");
+        producer.capture(&feeds, &windows).expect("windows");
+        let before = feeds.preparations();
+        for _ in 0..10 {
+            producer.capture(&feeds, &mac).expect("mac");
+        }
+        assert_eq!(feeds.preparations() - before, 1);
     }
 }

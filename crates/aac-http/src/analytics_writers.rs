@@ -1,4 +1,6 @@
 use crate::store_host::StoreHost;
+use crate::usage_findings::{Judged, UsageFindings};
+use aac_status::usage_findings::FindingKind;
 use aac_store::activity;
 use aac_store::collect::{self, Pricing, PricingResolution, Rates};
 use aac_store::report::{self, Ingestor, OwnedReportArgs};
@@ -40,6 +42,10 @@ mod scan_print;
 mod scan_state;
 #[cfg(test)]
 mod whole_file_evidence_tests;
+#[cfg(test)]
+pub(crate) mod zai_fixture;
+#[cfg(test)]
+mod zai_seen_tests;
 
 const TICK_MS: u64 = 15_000;
 const FIRST_PASS_MS: u64 = 20_000;
@@ -248,6 +254,91 @@ fn backfill_sources(
     (sources, unreadable)
 }
 
+fn instant_ms(value: &Value) -> Option<i64> {
+    match value {
+        Value::String(text) => aac_num::ecma::parse_instant(text),
+        Value::Number(number) => number.as_i64(),
+        _ => None,
+    }
+}
+
+fn zai_ambient_from_account(row: &Value) -> Option<aac_status::reset_zai::AmbientReading> {
+    let sampled = row["sampledAt"]
+        .as_str()
+        .or_else(|| row["fetchedAt"].as_str())
+        .and_then(aac_num::ecma::parse_instant)?;
+    let mut windows = Vec::new();
+    for window in row["windows"].as_array()? {
+        let Some(key) = window["key"].as_str() else {
+            continue;
+        };
+        windows.push(aac_status::reset_zai::AmbientWindow {
+            key: key.to_owned(),
+            used_pct: window["usedPercent"].as_f64(),
+            reset_at_ms: instant_ms(&window["resetAt"]),
+            expires_at_ms: instant_ms(&window["expiresAt"]),
+            remaining: window["remaining"].as_f64(),
+            limit: window["limit"].as_f64(),
+        });
+    }
+    Some(aac_status::reset_zai::AmbientReading {
+        sampled_at_ms: sampled,
+        plan: row["plan"].as_str().map(str::to_owned),
+        windows,
+    })
+}
+
+static ZAI_STORAGE_REPORTED: std::sync::LazyLock<Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashSet::new()));
+
+pub(crate) fn warn_zai_storage_once(db: &Path, error: &str) {
+    let Ok(mut reported) = ZAI_STORAGE_REPORTED.lock() else {
+        return;
+    };
+    if reported.insert(db.to_path_buf()) {
+        tracing::warn!(error, "Z.ai seen-use storage unavailable");
+    }
+}
+
+pub(crate) fn detect_zai_uses(accounts: &[Value], ccs_dir: &Path) {
+    let readings: Vec<(&str, aac_status::reset_zai::AmbientReading)> = accounts
+        .iter()
+        .filter(|row| {
+            row["provider"].as_str() == Some("zai") && row["status"].as_str() == Some("ok")
+        })
+        .filter_map(|row| {
+            let account = row["id"].as_str().filter(|id| id.starts_with("zai:"))?;
+            Some((account, zai_ambient_from_account(row)?))
+        })
+        .collect();
+    if readings.is_empty() {
+        return;
+    }
+    let root = ccs_dir.join("account-usage");
+    let dir = root.join("reset-claims");
+    if !dir.is_dir() && std::fs::create_dir_all(&dir).is_ok() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700));
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let db = dir.join("claims.sqlite");
+    let mut store = match aac_status::reset::Store::open(&db) {
+        Ok(store) => store,
+        Err(error) => {
+            warn_zai_storage_once(&db, error);
+            return;
+        }
+    };
+    for (account, reading) in &readings {
+        if let Err(error) = store.observe_zai_reading(account, reading) {
+            warn_zai_storage_once(&db, error);
+        }
+    }
+}
+
 fn quota_pass(
     engine: &aac_store::engine::Engine,
     snapshot: Option<&Value>,
@@ -280,6 +371,7 @@ fn quota_pass(
             state.archives = staged;
         }
     }
+    detect_zai_uses(&merged, ccs_dir);
     if sampler::record_sample(engine, &merged, now).is_ok() {
         state.last_quota_ms = now;
     }
@@ -354,6 +446,7 @@ impl Shaped {
             remote,
             grok,
             revised: _,
+            judged: _,
         } = applied;
         let mut indexes = Self::computer_sources(states, start, frame.scanner_owned);
         indexes.retain(|index| !grok.contains_key(index));
@@ -573,6 +666,26 @@ fn activity_due(state: &WriterState, now: i64, refresh_interval_ms: i64) -> bool
         _ => refresh_interval_ms,
     };
     now - state.fetched_at >= interval
+}
+
+fn settle_lines(
+    engine: &aac_store::engine::Engine,
+    host: &str,
+    kinds: &[String],
+    now: i64,
+) -> HashMap<String, u64> {
+    const HOUR: i64 = 3_600_000;
+    let Ok(mut lines) = activity::settled_before(engine, host) else {
+        return HashMap::new();
+    };
+    let before_a_complete_read =
+        (now.div_euclid(HOUR) - i64::from(activity::SETTLE_HOURS)).max(0) * HOUR;
+    for kind in kinds {
+        lines
+            .entry(kind.clone())
+            .or_insert(before_a_complete_read as u64);
+    }
+    lines
 }
 
 fn valid_scan_answer(answer: &Answer, kinds: &[String]) -> bool {
@@ -1084,30 +1197,35 @@ struct Applied<'h> {
     remote: Vec<Value>,
     grok: std::collections::BTreeMap<usize, report::ScannerReportRows>,
     revised: Vec<String>,
+    judged: Vec<Judged>,
 }
 
-fn message_batch<T>(messages: &mut impl Iterator<Item = T>, limit: usize) -> Option<Vec<T>> {
-    let first = messages.next()?;
-    Some(
-        std::iter::once(first)
-            .chain(messages.take(limit - 1))
-            .collect(),
-    )
+fn note_messages(source: &mut Value, count: &str, messages: u64) {
+    if messages > 0 {
+        source["counts"][count] = json!(messages);
+    }
 }
 
-fn stage_tool_messages(
-    source: &mut Value,
+#[derive(Default)]
+struct UsableMessages {
+    staged: Vec<scan_state::StagedMessage>,
+    more_than_a_day_ahead: std::collections::BTreeMap<i64, u64>,
+    unusable: u64,
+}
+
+fn usable_messages(
+    source: &Value,
     msgs: &[aac_store::scan_row::ScanMessage],
     (now, cutoff): (i64, i64),
     pricing: &dyn Pricing,
     claude_identities: Option<&scan_print::Identities>,
-) -> Vec<scan_state::StagedMessage> {
+) -> UsableMessages {
     use aac_store::contract::{Message, REPORT_SCHEMA, Report};
 
     const STAGE_MESSAGE_BATCH: usize = 4_096;
 
     if msgs.is_empty() {
-        return Vec::new();
+        return UsableMessages::default();
     }
     let cutoff_hour = cutoff.div_euclid(3_600_000) * 3_600_000;
     let mut groups: std::collections::BTreeMap<
@@ -1115,7 +1233,7 @@ fn stage_tool_messages(
         Vec<&aac_store::scan_row::ScanMessage>,
     > = std::collections::BTreeMap::new();
     for msg in msgs {
-        if !msg.at.is_some_and(|at| at >= cutoff_hour) {
+        if msg.at.is_some_and(|at| at < cutoff_hour) {
             continue;
         }
         let mirror = claude_identities
@@ -1124,15 +1242,16 @@ fn stage_tool_messages(
         groups.entry(mirror).or_default().push(msg);
     }
     if groups.is_empty() {
-        return Vec::new();
+        return UsableMessages::default();
     }
     let computer = source["host"].as_str().unwrap_or_default().to_owned();
     let tool = source["tool"].as_str().unwrap_or_default().to_owned();
     let read_at = aac_store::usage::iso(now);
     let now_u64 = now.max(0) as u64;
-    let mut future_total = 0u64;
+    let latest = now + collect::CLOCK_WAIT_MS;
+    let mut refused = collect::RefusedMessages::default();
     let mut staged = Vec::new();
-    let mut skipped = 0usize;
+    let mut skipped = 0u64;
     let make_report = |messages: Vec<Message>| Report {
         schema: REPORT_SCHEMA.into(),
         computer: computer.clone(),
@@ -1170,7 +1289,7 @@ fn stage_tool_messages(
             }
         };
         let mut chunk = Vec::with_capacity(STAGE_MESSAGE_BATCH.min(refs.len()));
-        let future = collect::each_report_message(&refs, now, pricing, |message| {
+        let group = collect::each_report_message(&refs, latest, pricing, |message| {
             chunk.push(message);
             if chunk.len() == STAGE_MESSAGE_BATCH {
                 stage(std::mem::replace(
@@ -1182,28 +1301,73 @@ fn stage_tool_messages(
         if !chunk.is_empty() {
             stage(chunk);
         }
-        future_total = future_total.saturating_add(future);
+        refused.future += group.future;
+        refused.unusable += group.unusable;
     }
-    if future_total > 0 {
-        let existing = source["counts"]["futureDated"].as_u64().unwrap_or(0);
-        source["counts"]["futureDated"] = json!(existing.saturating_add(future_total));
-    }
-    if skipped > 0 {
+    if skipped > 0 || refused != collect::RefusedMessages::default() {
         tracing::warn!(
             host = computer.as_str(),
             tool = tool.as_str(),
-            skipped,
-            "Skipped invalid Analytics messages during scan staging"
+            invalid = skipped,
+            unusable = refused.unusable,
+            more_than_a_day_ahead = refused.future,
+            "Refused Analytics messages during scan staging"
         );
     }
-    staged
+    let mut more_than_a_day_ahead = std::collections::BTreeMap::new();
+    if refused.future > 0 {
+        for at in msgs
+            .iter()
+            .filter_map(|msg| msg.at.filter(|at| *at > latest))
+        {
+            *more_than_a_day_ahead
+                .entry(at.div_euclid(3_600_000))
+                .or_default() += 1;
+        }
+    }
+    UsableMessages {
+        staged,
+        more_than_a_day_ahead,
+        unusable: refused.unusable + skipped,
+    }
 }
 
+fn judge_usage(
+    findings: &UsageFindings,
+    engine: &aac_store::engine::Engine,
+    host: &str,
+    judged: Vec<Judged>,
+    now: i64,
+) {
+    findings.judge(host, judged, now, |tool| {
+        activity::dated_ahead_since(engine, host, tool)
+            .ok()
+            .flatten()
+            .map(|since| since as i64)
+    });
+}
+
+#[cfg(test)]
 fn ingest_live_reports(
     engine: &aac_store::engine::Engine,
-    mut reports: Vec<aac_store::contract::Report>,
+    reports: Vec<aac_store::contract::Report>,
 ) -> aac_store::error::Result<activity::IngestResult> {
-    use aac_store::contract::{MAX_MESSAGES, Report};
+    ingest_live_reports_at(
+        engine,
+        reports,
+        aac_store::engine::now_ms(),
+        &UsageFindings::default(),
+    )
+}
+
+fn ingest_live_reports_at(
+    engine: &aac_store::engine::Engine,
+    mut reports: Vec<aac_store::contract::Report>,
+    now_ms: u64,
+    findings: &UsageFindings,
+) -> aac_store::error::Result<activity::IngestResult> {
+    use aac_store::contract::Report;
+    const PUBLISH_WINDOW: usize = 65_536;
     let result = activity::ingest_scanner_reports(engine, &reports)?;
     for report in &mut reports {
         report.cells = Vec::new();
@@ -1218,43 +1382,60 @@ fn ingest_live_reports(
             continue;
         }
         let publish = || -> aac_store::error::Result<()> {
-            let (messages, receipt) =
-                scan_state::pending_message_snapshot(engine, &report.computer, &report.tool)?;
-            let mut published = Vec::new();
             let complete = report.complete && report.cover_from.is_some();
-            let mut messages = messages.into_iter();
-            for (batch, messages) in
-                std::iter::from_fn(|| message_batch(&mut messages, MAX_MESSAGES)).enumerate()
-            {
-                let pending = Report {
-                    schema: report.schema.clone(),
-                    computer: report.computer.clone(),
-                    tool: report.tool.clone(),
-                    read_at: report.read_at.clone(),
-                    state: if complete { "ok" } else { "partial" }.into(),
-                    complete,
-                    cover_from: if complete {
-                        report.cover_from.clone()
-                    } else {
-                        None
-                    },
-                    messages,
-                    ..Default::default()
-                };
-                published.extend(
-                    activity::ingest_scanner_messages(engine, &pending)?
-                        .into_iter()
-                        .map(|index| batch * MAX_MESSAGES + index),
+            let read = Report {
+                schema: report.schema.clone(),
+                computer: report.computer.clone(),
+                tool: report.tool.clone(),
+                read_at: report.read_at.clone(),
+                state: if complete { "ok" } else { "partial" }.into(),
+                complete,
+                cover_from: report.cover_from.clone().filter(|_| complete),
+                ..Default::default()
+            };
+            let mut pending = activity::PendingMessages::at(&read, now_ms)?;
+            let Some(outbox) =
+                scan_state::read_outbox(engine, &read.computer, &read.tool, |key, at| {
+                    pending.place(key, at)
+                })?
+            else {
+                return Ok(());
+            };
+            let published = pending.publish(engine, PUBLISH_WINDOW, |window| {
+                outbox.messages(engine, window)
+            })?;
+            if published.refused_without_usage > 0 {
+                tracing::warn!(
+                    host = read.computer.as_str(),
+                    tool = read.tool.as_str(),
+                    without_usage_in_their_hour = published.refused_without_usage,
+                    "Refused pending Analytics messages"
                 );
             }
-            drop(messages);
             scan_state::acknowledge_messages(
                 engine,
-                &report.computer,
-                &report.tool,
-                &published,
-                receipt,
-            )
+                &read.computer,
+                &read.tool,
+                &published.entries,
+                outbox.receipt,
+            )?;
+            if published.refused_without_usage > 0 {
+                let count = published.refused_without_usage as u64;
+                let judged = Judged {
+                    kind: FindingKind::WithoutUsageInTheirHour,
+                    tool: read.tool.clone(),
+                    count,
+                };
+                judge_usage(
+                    findings,
+                    engine,
+                    &read.computer,
+                    vec![judged],
+                    now_ms as i64,
+                );
+                activity::note_messages_without_usage(engine, &read.computer, &read.tool, count)?;
+            }
+            Ok(())
         };
         if let Err(error) = publish() {
             tracing::warn!(
@@ -1288,6 +1469,7 @@ fn apply_calls<'h>(
                 remote: Vec::new(),
                 grok: std::collections::BTreeMap::new(),
                 revised: Vec::new(),
+                judged: Vec::new(),
             };
             for (batch, call) in calls {
                 let (packed, ledger, answer) = match call {
@@ -1377,16 +1559,43 @@ fn apply_calls<'h>(
                                 .into_iter()
                                 .filter(|msg| change.accepted_file(&msg.file))
                                 .collect();
-                            let tool_staged = stage_tool_messages(
-                                &mut source,
+                            let usable = usable_messages(
+                                &source,
                                 &msgs,
                                 (now, cutoff),
                                 pricing,
                                 claude_identities.as_ref(),
                             );
                             drop(msgs);
-                            change.stage_tool_messages(kind, &tool_staged)?;
-                            drop(tool_staged);
+                            let waiting = change.stage_tool_messages(kind, &usable.staged, now)?;
+                            drop(usable.staged);
+                            let mut judge = |finding, count| {
+                                applied.judged.push(Judged {
+                                    kind: finding,
+                                    tool: kind.clone(),
+                                    count,
+                                });
+                            };
+                            judge(FindingKind::ClockAhead, waiting.not_yet_due.values().sum());
+                            if waiting.accepted && !hours_only_retry {
+                                judge(
+                                    FindingKind::ClockMoreThanADayAhead,
+                                    usable.more_than_a_day_ahead.values().sum(),
+                                );
+                                judge(FindingKind::Unusable, usable.unusable);
+                                note_messages(&mut source, "unusableMessages", usable.unusable);
+                            }
+                            let mut ahead = waiting.not_yet_due;
+                            for (hour, messages) in usable.more_than_a_day_ahead {
+                                *ahead.entry(hour).or_default() += messages;
+                            }
+                            let not_noted_yet = if ahead.is_empty() {
+                                0
+                            } else {
+                                let rows = scan_state::of_kind(&cache.rows, kind);
+                                collect::not_noted_by_their_hours(&ahead, &rows, now)
+                            };
+                            note_messages(&mut source, "futureDated", not_noted_yet);
                             if hours_only_retry {
                                 change.defer_retry_messages();
                             }
@@ -1491,6 +1700,12 @@ async fn activity_pass(
     }
     let cutoff = now - 31 * DAY;
     let _pass = live.pass();
+    live.findings().keep_computers(
+        &computers
+            .iter()
+            .map(|computer| computer.id.as_str())
+            .collect(),
+    );
     if computers
         .iter()
         .any(|host| host.agent_available || fixed_scanner::eligible(host))
@@ -1563,7 +1778,7 @@ async fn activity_pass(
                 .as_ref(),
             true,
         );
-        let settled_before = activity::settled_before(engine, host).unwrap_or_default();
+        let settled_before = settle_lines(engine, host, &kinds, now);
         let start_state = states.len();
         let unavailable = |states: &mut Vec<Value>, kinds: &[String]| {
             states.truncate(start_state);
@@ -1627,6 +1842,7 @@ async fn activity_pass(
                 },
             ));
         }
+        let answered_at = aac_store::engine::now_ms() as i64;
         let guard = state.lock().unwrap_or_else(|p| p.into_inner());
         if guard.generation != generation {
             return;
@@ -1645,7 +1861,7 @@ async fn activity_pass(
             &mut checkpoint,
             engine,
             host,
-            (now, cutoff),
+            (answered_at, cutoff),
             calls,
             &flags,
             &pricing,
@@ -1664,11 +1880,20 @@ async fn activity_pass(
         };
         match saved {
             None => {}
-            Some(Ok((written, _))) => tracing::debug!(
-                keys = written.keys,
-                bytes = written.bytes,
-                "Analytics scanner state saved"
-            ),
+            Some(Ok((written, _))) => {
+                tracing::debug!(
+                    keys = written.keys,
+                    bytes = written.bytes,
+                    "Analytics scanner state saved"
+                );
+                judge_usage(
+                    live.findings(),
+                    engine,
+                    host,
+                    std::mem::take(&mut applied.judged),
+                    answered_at,
+                );
+            }
             Some(Err(error)) if error.code != "source_limit" => tracing::warn!(
                 code = error.code,
                 "Analytics scanner state could not be saved"
@@ -1688,6 +1913,10 @@ async fn activity_pass(
         }
         drop(checkpoint);
         revised.push((host, std::mem::take(&mut applied.revised)));
+        let frame = ReportFrame {
+            now: answered_at,
+            ..frame
+        };
         claude.extend(shaped.keep_scanned(&frame, &guard.ingestor, &states, start_state, applied));
     }
     let mut guard = state.lock().unwrap_or_else(|p| p.into_inner());
@@ -1697,6 +1926,10 @@ async fn activity_pass(
     for (host, tools) in revised {
         history::note_live_revisions(&mut guard.live_revisions, host, &tools);
     }
+    let frame = ReportFrame {
+        now: aac_store::engine::now_ms() as i64,
+        ..frame
+    };
     shape_claude(
         engine,
         claude,
@@ -1724,7 +1957,8 @@ async fn activity_pass(
     if let Some((typed, remember)) = shaped.finish()
         && !typed.is_empty()
     {
-        match ingest_live_reports(engine, typed) {
+        let now_ms = aac_store::engine::now_ms();
+        match ingest_live_reports_at(engine, typed, now_ms, live.findings()) {
             Ok(result) => {
                 guard.ingestor.accept(remember, &result);
             }
@@ -2917,6 +3151,59 @@ mod tests {
     }
 
     #[test]
+    fn a_revision_beyond_the_first_window_is_the_only_one_ever_saved() {
+        const WINDOW: usize = 65_536;
+        let home = tempfile::tempdir().expect("revision fixture home");
+        let engine =
+            aac_store::ops::open_engine(&home.path().join("store").to_string_lossy(), None, None)
+                .expect("open store");
+        let hour = DAY / 24;
+        let now = 1_794_996_000_000_i64;
+        let (earlier, later) = (now - 3 * hour, now - 2 * hour);
+        let revised = "ffffffffffffffff";
+        let staged = |at: i64, key: &str, tokens: u64| {
+            json!({ "at": aac_store::usage::iso(at), "key": key, "modelRaw": "gpt-6",
+                "inputTokens": tokens, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0 })
+        };
+        let mut outbox = vec![staged(earlier, revised, 10)];
+        outbox.extend((1..WINDOW).map(|n| staged(later, &format!("{n:016x}"), 1)));
+        outbox.push(staged(later, revised, 99));
+        aac_store::analytics_cache::put(
+            &engine,
+            &scan_state::messages_key("ubuntu", "codex"),
+            &serde_json::to_vec(&outbox).expect("encode the outbox"),
+        )
+        .expect("save the outbox");
+        for hours in [vec![later], vec![earlier, later]] {
+            let cells: Vec<Value> = hours
+                .into_iter()
+                .map(|at| {
+                    json!({ "hour": aac_store::usage::iso(at), "modelRaw": "gpt-6",
+                        "inputTokens": 7, "outputTokens": 0, "cacheCreationTokens": 0,
+                        "cacheReadTokens": 0, "costUsd": 0.0 })
+                })
+                .collect();
+            let report = serde_json::from_value(json!({
+                "schema": aac_store::contract::REPORT_SCHEMA, "computer": "ubuntu", "tool": "codex",
+                "readAt": aac_store::usage::iso(now), "state": "partial", "cells": cells,
+            }))
+            .expect("partial report");
+            let result = ingest_live_reports(&engine, vec![report]).expect("ingest");
+            assert!(result.refused.is_empty(), "{:?}", result.refused);
+            let left = scan_state::pending_messages(&engine, "ubuntu", "codex").expect("pending");
+            assert!(left.is_empty(), "{} messages stayed behind", left.len());
+            let saved = activity::dump_messages(&engine).expect("saved messages");
+            assert_eq!(saved.len(), WINDOW);
+            let kept: Vec<_> = saved
+                .iter()
+                .filter(|(_, _, message)| message.k == revised)
+                .map(|(_, _, message)| (message.at, message.i))
+                .collect();
+            assert_eq!(kept, [(later as u64, 99)]);
+        }
+    }
+
+    #[test]
     fn partial_and_failed_scans_do_not_claim_empty_usage() {
         let answer = json!({"kinds": {
             "claude": {"state":"ok", "partial":true},
@@ -3608,6 +3895,10 @@ mod tests {
         grok_pass_counted(engine, home, at, tools, cap, messages).0
     }
 
+    fn test_scan_budget_secs() -> f64 {
+        (SCANNER_BUDGET_MS as f64 / 1000.0) * 4.0
+    }
+
     fn grok_pass_counted(
         engine: &Arc<aac_store::engine::Engine>,
         home: &Path,
@@ -3637,8 +3928,9 @@ mod tests {
                 .args(engine, "ubuntu", &requests, batch)
                 .expect("args")
                 .expect("a request");
-            let request = aac_usage::protocol::parse_request(scan_args.text.get().as_bytes())
+            let mut request = aac_usage::protocol::parse_request(scan_args.text.get().as_bytes())
                 .expect("scanner request");
+            request.budget = test_scan_budget_secs();
             let bytes = match cap {
                 Some(cap) => {
                     aac_usage::protocol::scan_persistent_bounded_bytes(request, home, &env, cap)
@@ -3675,15 +3967,32 @@ mod tests {
         engine: &Arc<aac_store::engine::Engine>,
         home: &Path,
         host: &str,
+        time: (i64, i64),
+        checkpoint: scan_state::Checkpoint,
+        calls: Vec<(Vec<String>, Call)>,
+        owned: &HashSet<String>,
+    ) -> (Vec<Value>, Value) {
+        let findings = UsageFindings::default();
+        land_calls_and_judge(
+            engine, home, host, time, checkpoint, calls, owned, &findings,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn land_calls_and_judge(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        host: &str,
         (at, cutoff): (i64, i64),
         mut checkpoint: scan_state::Checkpoint,
         calls: Vec<(Vec<String>, Call)>,
         owned: &HashSet<String>,
+        findings: &UsageFindings,
     ) -> (Vec<Value>, Value) {
         let pricing = ResolverPricing::new(home);
         let none: HashSet<String> = HashSet::new();
         let mut states = Vec::new();
-        let (applied, saved) = apply_calls(
+        let (mut applied, saved) = apply_calls(
             &mut checkpoint,
             engine,
             host,
@@ -3697,6 +4006,13 @@ mod tests {
         if let Some(Err(error)) = saved {
             panic!("checkpoint not saved: {}", error.code);
         }
+        judge_usage(
+            findings,
+            engine,
+            host,
+            std::mem::take(&mut applied.judged),
+            at,
+        );
         drop(checkpoint);
         let frame = ReportFrame {
             window_from_ms: cutoff,
@@ -3708,7 +4024,7 @@ mod tests {
         let mut shaped = Shaped::default();
         shaped.keep_scanned(&frame, &ingestor, &states, 0, applied);
         if let Some((typed, _)) = shaped.finish() {
-            ingest_live_reports(engine, typed).expect("ingest");
+            ingest_live_reports_at(engine, typed, at as u64, findings).expect("ingest");
         }
         let activity = crate::analytics_route::compose(
             engine.clone(),
@@ -3721,6 +4037,561 @@ mod tests {
         .expect("native Analytics answer")["activity"]
             .clone();
         (states, activity)
+    }
+
+    fn late_answer(host: &str, at: i64) -> Value {
+        let hour = aac_num::ecma::to_iso_string(at).expect("hour");
+        json!({
+            "version": 2,
+            "reader": {"name": "aac-usage-scan"},
+            "kinds": {"codex": {"state": "ok", "fingerprints": {host: {
+                "size": 640, "mtimeMs": at, "msgThrough": 640, "msgHead": "head"
+            }}}},
+            "rows": [{"k": "codex", "f": host, "m": "gpt-6",
+                "h": hour[..13].replace('T', " ") + ":00", "i": 7, "o": 0, "n": 1}],
+            "messages": [{"k": "codex", "f": host, "key": "0123456789abcdef",
+                "at": at, "m": "gpt-6", "i": 7}]
+        })
+    }
+
+    fn early_in_an_hour() -> i64 {
+        const HOUR: i64 = 3_600_000;
+        (aac_store::engine::now_ms() as i64).div_euclid(HOUR) * HOUR - 3 * HOUR + 60_000
+    }
+
+    fn land_codex(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        clock: i64,
+        answer: &Value,
+    ) -> Value {
+        land_codex_and_judge(engine, home, clock, answer, &UsageFindings::default())
+    }
+
+    fn land_codex_and_judge(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        clock: i64,
+        answer: &Value,
+        findings: &UsageFindings,
+    ) -> Value {
+        let kinds = vec!["codex".to_owned()];
+        let (states, _) = land_calls_and_judge(
+            engine,
+            home,
+            "ubuntu",
+            (clock, clock - 31 * DAY),
+            scan_state::Checkpoint::load(engine, "ubuntu").expect("load checkpoint"),
+            vec![(
+                kinds.clone(),
+                Call::Answered {
+                    packed: HashSet::new(),
+                    ledger: HashSet::new(),
+                    answer: Ok(scan_answer::Held::plain(
+                        serde_json::to_vec(answer).expect("encode answer"),
+                    )),
+                },
+            )],
+            &kinds.into_iter().collect(),
+            findings,
+        );
+        states[0].clone()
+    }
+
+    fn judged_so_far(findings: &UsageFindings) -> Vec<(FindingKind, u64)> {
+        findings
+            .subscribe()
+            .borrow()
+            .values()
+            .flatten()
+            .map(|held| (held.kind, held.count))
+            .collect()
+    }
+
+    fn scratch_store(dir: &Path) -> Arc<aac_store::engine::Engine> {
+        Arc::new(
+            aac_store::ops::open_engine(
+                dir.join("store").to_str().expect("store path"),
+                None,
+                None,
+            )
+            .expect("open store"),
+        )
+    }
+
+    fn with_message(answer: &mut Value, key: &str, at: i64) {
+        let messages = answer["messages"].as_array_mut().expect("messages");
+        let mut message = messages[0].clone();
+        message["key"] = json!(key);
+        message["at"] = json!(at);
+        messages.push(message);
+    }
+
+    fn stored_message_times(engine: &aac_store::engine::Engine) -> Vec<u64> {
+        activity::dump_messages(engine)
+            .expect("dump messages")
+            .into_iter()
+            .map(|(_, _, message)| message.at)
+            .collect()
+    }
+
+    fn codex_source(engine: &aac_store::engine::Engine, clock: i64) -> Value {
+        aac_store::ops::call(
+            engine,
+            "activitySources",
+            &json!({"fromMs": clock - DAY, "toMs": clock}).to_string(),
+        )
+        .expect("stored sources")["sources"][0]
+            .clone()
+    }
+
+    #[test]
+    fn a_message_ahead_of_the_clock_waits_and_counts_once_when_its_time_comes() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(
+                dir.path().join("store").to_str().expect("store path"),
+                None,
+                None,
+            )
+            .expect("open store"),
+        );
+        let clock = early_in_an_hour();
+        let ahead = clock + 10 * 60_000;
+        let answer = late_answer("file", ahead);
+        let source = land_codex(&engine, dir.path(), clock, &answer);
+        assert_eq!(source["counts"]["futureDated"], 1);
+        assert_eq!(codex_source(&engine, clock)["futureDated"], 1);
+        assert!(stored_message_times(&engine).is_empty());
+        let saved = |clock| {
+            let kinds = vec!["codex".to_owned()];
+            let mut checkpoint =
+                scan_state::Checkpoint::load(&engine, "ubuntu").expect("load checkpoint");
+            let requests = checkpoint
+                .requests(&engine, "ubuntu", json!({}), &kinds, &HashMap::new(), clock)
+                .expect("requests");
+            checkpoint
+                .args(&engine, "ubuntu", &requests, &kinds)
+                .expect("args")
+                .expect("scan args")
+                .value()["fingerprints"]["codex"]["file"]["msgThrough"]
+                .clone()
+        };
+        assert_eq!(saved(clock), 640);
+
+        let mut unchanged = answer.clone();
+        unchanged["messages"] = json!([]);
+        let waiting = clock + 60_000;
+        let source = land_codex(&engine, dir.path(), waiting, &unchanged);
+        assert_eq!(source["counts"]["futureDated"], 1);
+        assert!(stored_message_times(&engine).is_empty());
+
+        for clock in [ahead, ahead + 60_000] {
+            let source = land_codex(&engine, dir.path(), clock, &unchanged);
+            assert_eq!(source["counts"]["futureDated"], Value::Null);
+            assert_eq!(codex_source(&engine, clock)["futureDated"], Value::Null);
+            assert_eq!(stored_message_times(&engine).len(), 1);
+            assert!(
+                scan_state::pending_messages(&engine, "ubuntu", "codex")
+                    .expect("pending")
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_message_never_holds_up_the_ones_whose_time_has_come() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = Arc::new(
+            aac_store::ops::open_engine(
+                dir.path().join("store").to_str().expect("store path"),
+                None,
+                None,
+            )
+            .expect("open store"),
+        );
+        let clock = early_in_an_hour();
+        let mut answer = late_answer("file", clock - 1_000);
+        let messages = answer["messages"].as_array_mut().expect("messages");
+        for (key, at) in [
+            ("1111111111111111", clock + 10 * 60_000),
+            ("2222222222222222", clock + 23 * 3_600_000),
+            ("3333333333333333", clock + 25 * 3_600_000),
+        ] {
+            let mut message = messages[0].clone();
+            message["key"] = json!(key);
+            message["at"] = json!(at);
+            messages.push(message);
+        }
+        let source = land_codex(&engine, dir.path(), clock, &answer);
+        assert_eq!(source["counts"]["futureDated"], 3);
+        assert_eq!(stored_message_times(&engine), [(clock - 1_000) as u64]);
+        let mut waiting: Vec<String> = scan_state::pending_messages(&engine, "ubuntu", "codex")
+            .expect("pending")
+            .into_iter()
+            .map(|message| message.key)
+            .collect();
+        waiting.sort();
+        assert_eq!(waiting, ["1111111111111111", "2222222222222222"]);
+    }
+
+    #[test]
+    fn a_message_read_again_after_the_clock_was_set_right_is_kept_with_its_final_counts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = scratch_store(dir.path());
+        let clock = early_in_an_hour();
+        let ahead = clock + 2 * 3_600_000;
+        land_codex(&engine, dir.path(), clock, &late_answer("file", ahead));
+        assert!(stored_message_times(&engine).is_empty());
+
+        let written = clock + 60_000;
+        let mut answer = late_answer("file", written);
+        answer["kinds"]["codex"]["fingerprints"]["file"]["size"] = json!(700);
+        answer["rows"][0]["i"] = json!(9);
+        answer["messages"][0]["i"] = json!(9);
+        let other = late_answer("another file", ahead);
+        for part in ["rows", "messages"] {
+            let mut entry = other[part][0].clone();
+            entry["i"] = json!(1);
+            if part == "messages" {
+                entry["key"] = json!("1111111111111111");
+            }
+            answer[part].as_array_mut().expect("entries").push(entry);
+        }
+        answer["kinds"]["codex"]["fingerprints"]["another file"] =
+            other["kinds"]["codex"]["fingerprints"]["another file"].clone();
+        for later in [written, ahead, ahead + 3_600_000] {
+            land_codex(&engine, dir.path(), later, &answer);
+            answer["messages"] = json!([]);
+            let stored: Vec<_> = activity::dump_messages(&engine)
+                .expect("dump messages")
+                .into_iter()
+                .map(|(_, _, message)| (message.at, message.i))
+                .collect();
+            let mut due = vec![(written as u64, 9)];
+            if later >= ahead {
+                due.push((ahead as u64, 1));
+            }
+            assert_eq!(stored, due);
+        }
+    }
+
+    #[test]
+    fn a_waiting_message_is_noted_once_with_or_without_its_hours_sum() {
+        for sums_of_the_later_hour in [0, 1, 2] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let engine = scratch_store(dir.path());
+            let findings = UsageFindings::default();
+            let clock = early_in_an_hour();
+            let mut answer = late_answer("file", clock + 2 * 3_600_000);
+            if sums_of_the_later_hour == 0 {
+                answer["rows"] = json!([]);
+            } else {
+                answer["rows"][0]["n"] = json!(sums_of_the_later_hour);
+            }
+            for _ in 0..2 {
+                land_codex_and_judge(&engine, dir.path(), clock, &answer, &findings);
+                answer["messages"] = json!([]);
+                assert_eq!(
+                    codex_source(&engine, clock)["futureDated"],
+                    sums_of_the_later_hour.max(1)
+                );
+                assert_eq!(judged_so_far(&findings), [(FindingKind::ClockAhead, 1)]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_most_messages_more_than_a_day_ahead_in_one_pass_are_shown() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = scratch_store(dir.path());
+        let findings = UsageFindings::default();
+        let clock = early_in_an_hour();
+        for (pass, refused, so_far) in [(0, 3, 3), (1, 1, 3), (2, 0, 3)] {
+            let mut answer = late_answer("file", clock - 1_000);
+            answer["kinds"]["codex"]["fingerprints"]["file"]["size"] = json!(640 + pass);
+            for message in 0..refused {
+                with_message(
+                    &mut answer,
+                    &format!("{pass}{message:015}"),
+                    clock + 25 * 3_600_000,
+                );
+            }
+            land_codex_and_judge(&engine, dir.path(), clock + pass, &answer, &findings);
+            assert_eq!(
+                judged_so_far(&findings),
+                [(FindingKind::ClockMoreThanADayAhead, so_far)]
+            );
+        }
+        assert_eq!(stored_message_times(&engine), [(clock - 1_000) as u64]);
+    }
+
+    #[test]
+    fn a_refused_message_read_again_in_every_pass_stays_one_missing_record() {
+        let clock = early_in_an_hour();
+        for (kind, key, at) in [
+            (
+                FindingKind::ClockMoreThanADayAhead,
+                "1111111111111111",
+                clock + 25 * 3_600_000,
+            ),
+            (FindingKind::Unusable, "not-a-key", clock - 1_000),
+            (
+                FindingKind::WithoutUsageInTheirHour,
+                "2222222222222222",
+                clock - 5 * 3_600_000,
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let engine = scratch_store(dir.path());
+            let findings = UsageFindings::default();
+            let mut answer = late_answer("file", clock - 1_000);
+            with_message(&mut answer, key, at);
+            for pass in 0..10 {
+                answer["kinds"]["codex"]["fingerprints"]["file"]["size"] = json!(640 + pass);
+                land_codex_and_judge(&engine, dir.path(), clock + pass, &answer, &findings);
+                assert_eq!(judged_so_far(&findings), [(kind, 1)], "pass {pass}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_refused_message_is_noted_in_the_store_and_on_status() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = scratch_store(dir.path());
+        let findings = UsageFindings::default();
+        let clock = early_in_an_hour();
+        let noted = || {
+            let source = codex_source(&engine, clock);
+            let counts = &source["counts"];
+            (
+                counts["unusable_messages"].clone(),
+                counts["messages_without_usage"].clone(),
+            )
+        };
+        let mut answer = late_answer("file", clock - 1_000);
+        land_codex_and_judge(&engine, dir.path(), clock, &answer, &findings);
+        assert_eq!(noted(), (Value::Null, Value::Null));
+        assert!(judged_so_far(&findings).is_empty());
+
+        with_message(&mut answer, "not-a-key", clock - 1_000);
+        with_message(&mut answer, "2222222222222222", clock - 5 * 3_600_000);
+        with_message(&mut answer, "3333333333333333", clock - 5 * 3_600_000);
+        land_codex_and_judge(&engine, dir.path(), clock + 1, &answer, &findings);
+        assert_eq!(noted(), (json!(1), json!(2)));
+        let missing = [
+            (FindingKind::Unusable, 1),
+            (FindingKind::WithoutUsageInTheirHour, 2),
+        ];
+        assert_eq!(judged_so_far(&findings), missing);
+
+        answer["messages"] = json!([]);
+        land_codex_and_judge(&engine, dir.path(), clock + 2, &answer, &findings);
+        assert_eq!(noted(), (Value::Null, Value::Null));
+        assert_eq!(judged_so_far(&findings), missing);
+        assert_eq!(stored_message_times(&engine), [(clock - 1_000) as u64]);
+    }
+
+    #[test]
+    fn an_unusable_message_is_named_and_the_usable_one_beside_it_is_kept() {
+        let message = |key: &str, at: Value, input: u64| {
+            aac_store::scan_row::ScanMessage::from_value(
+                &json!({"k": "codex", "f": "file", "key": key, "at": at, "m": "gpt-6", "i": input}),
+                &mut Default::default(),
+            )
+        };
+        let clock = aac_store::engine::now_ms() as i64;
+        let messages = [
+            message("0123456789abcdef", json!(clock), 7),
+            message("not-a-key", json!(clock), 7),
+            message("1111111111111111", Value::Null, 7),
+            message(
+                "2222222222222222",
+                json!(clock),
+                aac_store::contract::MAX_TOKENS + 1,
+            ),
+            message("3333333333333333", json!(clock + 1), 7),
+            message("4444444444444444", json!(clock), 0),
+        ];
+        let home = tempfile::tempdir().expect("home");
+        let mut kept = Vec::new();
+        let refused = collect::each_report_message(
+            &messages.iter().collect::<Vec<_>>(),
+            clock,
+            &ResolverPricing::new(home.path()),
+            |message| kept.push(message.key),
+        );
+        assert_eq!(kept, ["0123456789abcdef"]);
+        assert_eq!(
+            refused,
+            collect::RefusedMessages {
+                future: 1,
+                unusable: 3
+            }
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slow_pass_keeps_the_newest_messages_and_only_a_clock_ahead_is_a_finding() {
+        let dir = tempfile::tempdir().expect("fixture root");
+        let root = dir.path().canonicalize().expect("canonical fixture root");
+        let mac = fixture_hosts()[0].1.alias.clone().expect("mac alias");
+        let script = |written_ms_from_now: i64| {
+            format!(
+                r#"#!/usr/bin/python3
+import json, os, re, shlex, sys, time
+from pathlib import Path
+SSH = Path(sys.argv[0]).name == "ssh"
+with open({groups:?}, "a") as groups:
+    groups.write(str(os.getpgrp()) + "\n")
+if SSH:
+    if "-G" in sys.argv[1:]:
+        sys.exit(0)
+    stage = re.search(r"case '(probe|run)'", shlex.split(sys.argv[-1])[-1]).group(1)
+    target = {mac_target:?} if {mac:?} in sys.argv[1:] else {linux_target:?}
+else:
+    stage = "probe" if sys.argv[1:] == ["--version"] else "run"
+    target = {local_target:?}
+if stage == "probe":
+    print(json.dumps({{"name": "aac-agent", "version": "0.1.0", "protocol": 1, "target": target}}))
+    sys.exit(0)
+req = json.loads(sys.stdin.buffer.readline())
+kinds = req["args"]["kinds"]
+at = int(time.time() * 1000) + ({written_ms_from_now})
+hour = time.strftime("%Y-%m-%d %H:00", time.gmtime(at / 1000))
+asked = "codex" in kinds
+answer = {{
+    "version": 2, "truncated": False, "discoveryTruncated": False,
+    "kinds": {{kind: {{"state": "ok", "fingerprints": {{"file": {{"size": 640, "mtimeMs": at, "msgThrough": 640, "msgHead": "head"}}}} if kind == "codex" else {{}}}} for kind in kinds}},
+    "rows": [{{"k": "codex", "f": "file", "m": "gpt-6", "h": hour, "i": 7, "o": 0, "n": 1}}] if asked else [],
+    "messages": [{{"k": "codex", "f": "file", "key": "0123456789abcdef", "at": at, "m": "gpt-6", "i": 7}}] if asked else [],
+    "srows": [], "discovery": {{"kinds": {{}}}},
+    "reader": {{"name": "aac-usage-scan"}}, "sessions": {{}},
+}}
+print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": answer}}, separators=(",", ":")), flush=True)
+"#,
+                groups = fixture_groups_file(&root).to_string_lossy(),
+                mac_target = FIXTURE_MAC_TARGET,
+                linux_target = "x86_64-unknown-linux-gnu",
+                local_target = fixture_local_target(),
+            )
+        };
+        for (name, slow_by_ms, written_ms_from_now) in [
+            ("quick", 0, -30_000),
+            ("slow", 360_000, -30_000),
+            ("clock-ahead", 0, 600_000),
+        ] {
+            let case = root.join(name);
+            std::fs::create_dir(&case).expect("case root");
+            run_agent_fixture_child(
+                &case,
+                &script(written_ms_from_now),
+                "0.1.0",
+                "analytics_writers::tests::a_slow_pass_child",
+                &[
+                    ("AAC_TEST_PASS_SLOW_BY_MS", slow_by_ms.to_string()),
+                    (
+                        "AAC_TEST_WRITTEN_MS_FROM_NOW",
+                        written_ms_from_now.to_string(),
+                    ),
+                    (
+                        crate::dashboard_host::ENV,
+                        fixture_local_platform().to_owned(),
+                    ),
+                    (
+                        "AAC_MODELS_DEV_URL",
+                        "http://127.0.0.1:9/api.json".to_owned(),
+                    ),
+                ],
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "driven by a_slow_pass_keeps_the_newest_messages_and_only_a_clock_ahead_is_a_finding"]
+    async fn a_slow_pass_child() {
+        let root = PathBuf::from(
+            std::env::var_os("AAC_TEST_LEGACY_SCAN_ROOT").expect("AAC_TEST_LEGACY_SCAN_ROOT"),
+        );
+        let milliseconds = |name: &str| -> i64 {
+            std::env::var(name)
+                .expect("the case")
+                .parse()
+                .expect("milliseconds")
+        };
+        let slow_by = milliseconds("AAC_TEST_PASS_SLOW_BY_MS");
+        let clock_ahead = milliseconds("AAC_TEST_WRITTEN_MS_FROM_NOW") > 0;
+        let engine = aac_store::ops::open_engine(
+            root.join("store").to_str().expect("store path"),
+            None,
+            None,
+        )
+        .expect("open store");
+        let agents = Arc::new(crate::agent_transport::Agents::new(root.clone()));
+        let live = Arc::new(crate::analytics_live::Live::default());
+        let started = aac_store::engine::now_ms() as i64 - slow_by;
+        activity_pass(
+            &engine,
+            &agents,
+            &Mutex::new(WriterState::default()),
+            &root,
+            &Arc::new(crate::models_dev::ModelsDevRefresh::new(&root)),
+            &live,
+            started,
+        )
+        .await;
+        let mut read: Vec<String> = activity::dump_messages(&engine)
+            .expect("dump messages")
+            .into_iter()
+            .map(|(computer, _, _)| computer)
+            .collect();
+        read.sort();
+        let mut hosts = vec!["mac".to_owned(), fixture_local_platform().to_owned()];
+        hosts.sort();
+        hosts.dedup();
+        let now = aac_store::engine::now_ms() as i64;
+        let sources = aac_store::ops::call(
+            &engine,
+            "activitySources",
+            &json!({"fromMs": now - DAY, "toMs": now}).to_string(),
+        )
+        .expect("stored sources");
+        let mut noted: Vec<String> = sources["sources"]
+            .as_array()
+            .expect("sources")
+            .iter()
+            .filter(|source| source["tool"] == "codex" && !source["futureDated"].is_null())
+            .map(|source| source["computer"].as_str().expect("computer").to_owned())
+            .collect();
+        noted.sort();
+        let found: Vec<(String, FindingKind, String, u64)> = live
+            .findings()
+            .subscribe()
+            .borrow()
+            .iter()
+            .flat_map(|(host, found)| {
+                found
+                    .iter()
+                    .map(move |f| (host.clone(), f.kind, f.tool.clone(), f.count))
+            })
+            .collect();
+        if clock_ahead {
+            assert!(read.is_empty(), "they wait for their time: {read:?}");
+            assert_eq!(noted, hosts);
+            assert_eq!(
+                found,
+                hosts
+                    .into_iter()
+                    .map(|host| (host, FindingKind::ClockAhead, "codex".to_owned(), 1))
+                    .collect::<Vec<_>>()
+            );
+        } else {
+            assert_eq!(read, hosts, "every newest message must be stored");
+            assert!(noted.is_empty(), "no clock runs ahead here: {noted:?}");
+            assert!(found.is_empty(), "no clock runs ahead here: {found:?}");
+        }
     }
 
     fn grok_session(home: &Path, id: &str, turns: Vec<Value>) -> PathBuf {

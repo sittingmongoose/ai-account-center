@@ -57,6 +57,32 @@ fn ingest(engine: &Engine, reports: Vec<Json>) -> Json {
     call(engine, "activityIngest", json!({ "reports": reports }))
 }
 
+fn publish(
+    engine: &Engine,
+    pending: &aac_store::contract::Report,
+    window: usize,
+    mut before_window: impl FnMut(usize),
+) -> aac_store::error::Result<activity::Published> {
+    let read = aac_store::contract::Report {
+        messages: Vec::new(),
+        ..pending.clone()
+    };
+    let mut places = activity::PendingMessages::new(&read)?;
+    for message in &pending.messages {
+        places.place(&message.key, &message.at)?;
+    }
+    places.publish(engine, window, |range| {
+        before_window(range.start / window);
+        Ok(pending.messages[range].to_vec())
+    })
+}
+
+fn publish_whole(engine: &Engine, pending: &aac_store::contract::Report) -> Vec<usize> {
+    publish(engine, pending, pending.messages.len(), |_| {})
+        .unwrap()
+        .entries
+}
+
 fn messages(engine: &Engine, from: u64, to: u64) -> Vec<Json> {
     let answer = call(
         engine,
@@ -292,7 +318,7 @@ fn cross_hour_scanner_revision_moves_the_single_message() {
         let revised_cells = complete(ten_am + 3_000, vec![cell(ten_am, 25)], vec![]);
         assert_eq!(ingest(&engine, vec![revised_cells])["accepted"], 1);
         let pending = typed(complete(ten_am + 3_000, vec![], vec![message(revised_at, key, 0, 25)]));
-        assert_eq!(activity::ingest_scanner_messages(&engine, &pending).unwrap(), [0]);
+        assert_eq!(publish_whole(&engine, &pending), [0]);
         let kept = messages(&engine, original_at, revised_at);
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(kept[0]["outputTokens"], 25);
@@ -308,7 +334,7 @@ fn cross_hour_scanner_revision_moves_the_single_message() {
             ten_am + 3_000,
             vec![message(original_at, key, 0, 3), message(revised_at, key, 0, 25)],
         );
-        assert_eq!(activity::ingest_scanner_messages(&engine, &both).unwrap(), [0, 1]);
+        assert_eq!(publish_whole(&engine, &both), [0, 1]);
         let next_hour_pending = partial(
             ten_am + H + 3_000,
             vec![
@@ -316,10 +342,7 @@ fn cross_hour_scanner_revision_moves_the_single_message() {
                 message(ten_am + H + 2_000, KEY_2, 0, 8),
             ],
         );
-        assert_eq!(
-            activity::ingest_scanner_messages(&engine, &next_hour_pending).unwrap(),
-            [0]
-        );
+        assert_eq!(publish_whole(&engine, &next_hour_pending), [0]);
         engine.close().unwrap();
     }
     for phase in ["restart", "rebuild"] {
@@ -442,10 +465,12 @@ fn ledger_revision_survives_both_day_closes_with_or_without_readings() {
                     .unwrap();
             }
             if retire {
-                let mut logs = engine.lock_logs();
+                let mut logs = engine.lock_logs().unwrap();
                 logs.readings.seal().unwrap();
                 let start = logs.readings.manifest().segments.last().unwrap().start_seq;
-                assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+                let retirement = logs.readings.retirement(start, &|| Ok(())).unwrap();
+                assert!(!retirement.gone.is_empty());
+                logs.readings.retire(retirement).unwrap();
             }
             engine.close().unwrap();
         }
@@ -651,10 +676,12 @@ fn a_legacy_day_close_and_readings_retirement_preserve_ledgered_messages() {
         let closed = activity::close_days(&old, read + 80 * H).unwrap();
         assert_eq!(closed["closed"].as_array().unwrap().len(), 1);
         if retire {
-            let mut logs = old.lock_logs();
+            let mut logs = old.lock_logs().unwrap();
             logs.readings.seal().unwrap();
             let start = logs.readings.manifest().segments.last().unwrap().start_seq;
-            assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+            let retirement = logs.readings.retirement(start, &|| Ok(())).unwrap();
+            assert!(!retirement.gone.is_empty());
+            logs.readings.retire(retirement).unwrap();
         }
         old.close().unwrap();
         drop(old);
@@ -1569,10 +1596,12 @@ fn live_ingest_then_additive_reimport_then_crash_and_replay_keeps_every_message_
         let old = Engine::open(&dir, Config::default(), vec![Box::new(HoursOnly)]).unwrap();
         let closed = activity::close_days(&old, read + 80 * H).unwrap();
         assert_eq!(closed["closed"].as_array().unwrap().len(), 1);
-        let mut logs = old.lock_logs();
+        let mut logs = old.lock_logs().unwrap();
         logs.readings.seal().unwrap();
         let start = logs.readings.manifest().segments.last().unwrap().start_seq;
-        assert!(!logs.readings.retire_through(start).unwrap().is_empty());
+        let retirement = logs.readings.retirement(start, &|| Ok(())).unwrap();
+        assert!(!retirement.gone.is_empty());
+        logs.readings.retire(retirement).unwrap();
         drop(logs);
         old.close().unwrap();
     }
@@ -1714,7 +1743,7 @@ fn antigravity_cross_hour_timestamp_upgrade_moves_single_message() {
             vec![],
             vec![message(after, key, 100, 20)],
         ));
-        assert_eq!(activity::ingest_scanner_messages(&engine, &second_msgs).unwrap(), [0]);
+        assert_eq!(publish_whole(&engine, &second_msgs), [0]);
         let kept = agy_messages(&engine);
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(kept[0]["key"], key);
@@ -1897,4 +1926,103 @@ fn zcode_hourly_unknown_session_stays_unknown_with_one_session_summary() {
     };
     assert_eq!(cells(None)[0]["sessionKey"], SESSION_A);
     assert!(cells(Some(""))[0]["sessionKey"].is_null());
+}
+
+fn pending_revisions(complete_read: bool) -> (Json, aac_store::contract::Report) {
+    let read = T0 + 40 * D;
+    let hour = |n: u64| read - 9 * H + n * H;
+    let key = |n: u64| format!("{n:016x}");
+    let cells = complete(read, [1, 2, 4].map(|n| cell(hour(n), 9)).to_vec(), vec![]);
+    let list = vec![
+        message(read - 35 * D, &key(9), 0, 90),
+        message(hour(0) + 5, &key(7), 0, 70),
+        message(hour(1) + 1, &key(1), 0, 10),
+        message(hour(1) + 1, &key(2), 0, 20),
+        message(hour(1) + 2, &key(2), 0, 21),
+        message(hour(1) + 3, &key(3), 0, 30),
+        message(hour(1) + 4, &key(4), 0, 40),
+        message(hour(2) + 1, &key(1), 0, 11),
+        message(hour(2) + 1, &key(5), 0, 50),
+        message(hour(3) + 1, &key(3), 0, 31),
+        message(hour(3) + 1, &key(6), 0, 60),
+        message(hour(4) + 1, &key(1), 0, 12),
+        message(hour(4) + 1, &key(8), 0, 80),
+    ];
+    let mut pending = complete(read, vec![], list);
+    if !complete_read {
+        pending["complete"] = json!(false);
+        pending["state"] = json!("partial");
+        pending["coverFrom"] = Json::Null;
+    }
+    (cells, typed(pending))
+}
+
+fn kept_tokens(engine: &Engine) -> Vec<(String, u64)> {
+    let read = T0 + 40 * D;
+    messages(engine, read - 40 * D, read)
+        .iter()
+        .map(|row| {
+            (
+                row["key"].as_str().unwrap()[15..].to_owned(),
+                row["outputTokens"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn every_window_size_saves_what_the_whole_list_saves() {
+    let newest = [(2, 21), (3, 30), (4, 40), (5, 50), (1, 12), (8, 80)].map(|(key, tokens)| (key.to_string(), tokens));
+    for (complete_read, waiting, refused_without_usage) in [(false, vec![1, 9, 10], 1), (true, vec![], 3)] {
+        let (cells, pending) = pending_revisions(complete_read);
+        let len = pending.messages.len();
+        let published: Vec<usize> = (0..len).filter(|index| !waiting.contains(index)).collect();
+        for window in (1..=len).rev() {
+            let engine = open(&temp_dir("msg-windows"));
+            assert_eq!(ingest(&engine, vec![cells.clone()])["accepted"], 1);
+            assert_eq!(
+                publish(&engine, &pending, window, |_| {}).unwrap(),
+                activity::Published {
+                    entries: published.clone(),
+                    refused_without_usage,
+                },
+                "window {window}"
+            );
+            assert_eq!(kept_tokens(&engine), newest, "window {window}");
+            engine.close().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_stop_between_any_two_windows_leaves_only_final_revisions_and_the_retry_completes() {
+    let (cells, pending) = pending_revisions(false);
+    let whole = {
+        let engine = open(&temp_dir("msg-window-whole"));
+        ingest(&engine, vec![cells.clone()]);
+        publish_whole(&engine, &pending);
+        kept_tokens(&engine)
+    };
+    for window in 1..pending.messages.len() {
+        for stop in 0..pending.messages.len().div_ceil(window) {
+            let dir = temp_dir("msg-window-stop");
+            let engine = open(&dir);
+            ingest(&engine, vec![cells.clone()]);
+            let stopped = publish(&engine, &pending, window, |at| {
+                if at == stop {
+                    engine.close_refusing_work().unwrap();
+                }
+            });
+            assert!(stopped.is_err_and(|error| error.code == "closed"));
+            drop(engine);
+            let engine = open(&dir);
+            let partly = kept_tokens(&engine);
+            assert!(
+                partly.iter().all(|row| whole.contains(row)),
+                "{window}/{stop}: {partly:?}"
+            );
+            publish(&engine, &pending, window, |_| {}).unwrap();
+            assert_eq!(kept_tokens(&engine), whole, "{window}/{stop}");
+        }
+    }
 }

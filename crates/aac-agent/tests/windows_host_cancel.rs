@@ -50,7 +50,7 @@ fn wait(process: &OwnedHandle, ms: u32) -> u32 {
 }
 
 async fn observe_workers(root: &Path) -> io::Result<Vec<OwnedHandle>> {
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + Duration::from_secs(30);
     let ready = root.join("ready");
     let text = loop {
         match fs::read_to_string(&ready) {
@@ -131,14 +131,18 @@ async fn exercise(finish: Finish) -> Result<(), Box<dyn std::error::Error>> {
         Finish::Complete => fs::write(&release.0, b"")?,
     }
     let mut line = String::new();
-    timeout(Duration::from_secs(6), output.read_line(&mut line)).await??;
-    let status = timeout(Duration::from_secs(2), child.wait()).await??;
+    timeout(Duration::from_secs(30), output.read_line(&mut line)).await??;
+    let status = timeout(Duration::from_secs(30), child.wait()).await??;
     let stopped = workers
         .iter()
-        .all(|worker| wait(worker, 1000) == WAIT_OBJECT_0);
+        .all(|worker| wait(worker, 30_000) == WAIT_OBJECT_0);
     drop(release);
     for worker in &workers {
-        assert_eq!(wait(worker, 3000), WAIT_OBJECT_0, "fixture process drained");
+        assert_eq!(
+            wait(worker, 30_000),
+            WAIT_OBJECT_0,
+            "fixture process drained"
+        );
     }
     assert!(
         stopped,

@@ -106,14 +106,10 @@ impl Flow {
                     .map_err(|_| ErrorCode::WriteFailed)?
             }
             Self::Muse { alias, home_id, .. } => {
-                let command = signin_callbacks::muse_commands(home_id.as_deref())
-                    .and_then(|commands| commands["remoteLogin"].as_str().map(str::to_owned))
+                let relayed = signin_callbacks::muse_login_on_the_mac(home_id.as_deref())
                     .ok_or(ErrorCode::WriteFailed)?;
                 let command = agents
-                    .interactive_command(
-                        &Selector::usage("mac", Some(alias)),
-                        &["/bin/sh".into(), "-c".into(), command.into()],
-                    )
+                    .interactive_command(&Selector::usage("mac", Some(alias)), &relayed)
                     .await
                     .ok_or(ErrorCode::ToolMissing)?;
                 let file = command.file.to_str().ok_or(ErrorCode::ToolMissing)?;
@@ -410,7 +406,7 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
         codex::Step3State::Off => {
             return super::no_store(response(
                 200,
-                json!({"step3": false, "host": null, "candidates": []}),
+                json!({"step3": false, "host": null, "candidates": [], "partialHosts": []}),
             ));
         }
         codex::Step3State::Damaged => {
@@ -436,6 +432,7 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
                 "step3": true,
                 "host": found.host,
                 "candidates": found.candidates,
+                "partialHosts": found.partial_hosts,
             }),
         )),
         Err("step3_damaged") => error(
@@ -445,7 +442,7 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
         ),
         Err("step3_off") => super::no_store(response(
             200,
-            json!({"step3": false, "host": null, "candidates": []}),
+            json!({"step3": false, "host": null, "candidates": [], "partialHosts": []}),
         )),
         Err("registry_unavailable") => error(
             500,
@@ -463,15 +460,19 @@ pub(super) async fn handle_candidates(native: &NativeOwners, request: Request) -
 fn pin_rollback_failed_message(name: &str, state: codex::PinRollbackState) -> String {
     match state {
         codex::PinRollbackState::Unpinned => format!(
-            "The Codex pin failed and codex-profiles.yaml could not be restored; {name} is still listed in codex-profiles.yaml without a pin."
+            "The Codex pin failed and the profile list could not be restored; {name} is still in the list without a pin. Reload to check the Codex accounts."
         ),
         codex::PinRollbackState::StillPinned => format!(
-            "The Codex pin reported an error after logins-step3.json was updated and rollback failed; {name} remains pinned in both logins-step3.json and codex-profiles.yaml."
+            "The Codex pin reported an error after the pin was saved and rollback failed; {name} remains in the list and pinned. Reload to check the Codex accounts."
         ),
         codex::PinRollbackState::Unknown => format!(
-            "The Codex pin failed and logins-step3.json could not be verified afterwards; codex-profiles.yaml still lists {name}. Reload to check."
+            "The Codex pin failed and whether {name} is pinned could not be checked afterwards. Reload to check the Codex accounts."
         ),
     }
+}
+
+fn pin_rollback_failed_reply(name: &str, state: codex::PinRollbackState) -> Reply {
+    super::rollback_failed(state.word(), &pin_rollback_failed_message(name, state))
 }
 
 pub(super) async fn add_codex(
@@ -609,6 +610,11 @@ pub(super) async fn add_codex(
                     "id_in_use",
                     "That name is already used by another account.",
                 ),
+                Ok(Err(codex::Step3PinError::QuarantinedName)) => error(
+                    409,
+                    "name_quarantined",
+                    "That name belongs to a saved login AAC keeps in quarantine, so it cannot be reused.",
+                ),
                 Ok(Err(codex::Step3PinError::DuplicateIdentity(Some(other)))) => {
                     super::no_store(response(
                         409,
@@ -651,11 +657,9 @@ pub(super) async fn add_codex(
                     "rollback_record_damaged",
                     "disabled-rollback/manifest.json cannot be read safely on the dashboard computer.",
                 ),
-                Ok(Err(codex::Step3PinError::RollbackFailed(state))) => error(
-                    500,
-                    "rollback_failed",
-                    &pin_rollback_failed_message(name, state),
-                ),
+                Ok(Err(codex::Step3PinError::RollbackFailed(state))) => {
+                    pin_rollback_failed_reply(name, state)
+                }
                 Ok(Err(codex::Step3PinError::WriteFailed)) | Err(_) => {
                     error(500, "write_failed", "The change could not be saved safely.")
                 }
@@ -768,6 +772,21 @@ async fn codex_start(native: &NativeOwners, name: &str, add: bool) -> Reply {
             }
             if codex::name_in_use(&root, &name, &registry) {
                 return Err(("id_in_use", "That name is already used by another account."));
+            }
+            match aac_files::login_rollback::has_quarantined_codex(&root, &name) {
+                Ok(true) => {
+                    return Err((
+                        "name_quarantined",
+                        "That name belongs to a saved login AAC keeps in quarantine, so it cannot be reused.",
+                    ));
+                }
+                Err(_) => {
+                    return Err((
+                        "rollback_record_damaged",
+                        "disabled-rollback/manifest.json cannot be read safely on the dashboard computer.",
+                    ));
+                }
+                Ok(false) => {}
             }
         }
         Ok(Flow::Codex { name, add, cli })
@@ -970,7 +989,7 @@ mod step3_http_tests {
         assert_eq!(cache.as_deref(), Some("no-store"));
         assert_eq!(
             body,
-            json!({"step3": false, "host": null, "candidates": []})
+            json!({"step3": false, "host": null, "candidates": [], "partialHosts": []})
         );
 
         let sw_path = root.join("logins-step3.json");
@@ -1268,6 +1287,35 @@ mod step3_http_tests {
         );
         fs::remove_file(&manifest).unwrap();
 
+        let held = json!({
+            "version": 1,
+            "at": "2026-11-29T22:41:20Z",
+            "restore": "aac-agent --logins-restore",
+            "moved": [{
+                "id": "0001",
+                "kind": "codex-saved",
+                "profile": "held",
+                "from": root.join("codex-instances/held/auth.json").to_string_lossy(),
+                "size": 10,
+                "digest": "f".repeat(16)
+            }]
+        });
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        set_private(manifest.parent().unwrap(), 0o700);
+        fs::write(&manifest, serde_json::to_vec_pretty(&held).unwrap()).unwrap();
+        set_private(&manifest, 0o600);
+        let held_body = json!({
+            "provider": "codex",
+            "profileName": "held",
+            "identity": team_id
+        });
+        let (status, _, body) =
+            read_reply(add_codex(&native, held_body.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["code"], "name_quarantined");
+        assert!(body["error"].as_str().unwrap().contains("quarantine"));
+        fs::remove_file(&manifest).unwrap();
+
         let (status, _, body) =
             read_reply(add_codex(&native, repair_body.as_object().unwrap(), false).await).await;
         assert_eq!(status, 201);
@@ -1290,13 +1338,33 @@ mod step3_http_tests {
         );
         assert!(
             pin_rollback_failed_message("team", codex::PinRollbackState::StillPinned)
-                .contains("remains pinned in both")
+                .contains("remains in the list and pinned")
         );
         assert!(
             pin_rollback_failed_message("team", codex::PinRollbackState::Unknown)
-                .contains("could not be verified")
+                .contains("could not be checked afterwards")
         );
 
         jobs.stop().await;
+    }
+
+    #[tokio::test]
+    async fn add_rollback_failed_replies_carry_each_state_word() {
+        for (state, word) in [
+            (codex::PinRollbackState::Unpinned, "unpinned"),
+            (codex::PinRollbackState::StillPinned, "stillPinned"),
+            (codex::PinRollbackState::Unknown, "unknown"),
+        ] {
+            let (status, cache, body) = read_reply(pin_rollback_failed_reply("team", state)).await;
+            assert_eq!(status, 500);
+            assert_eq!(cache.as_deref(), Some("no-store"));
+            assert_eq!(body["code"], "rollback_failed");
+            assert_eq!(body["rollbackState"], word);
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+        }
     }
 }

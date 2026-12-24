@@ -3,7 +3,7 @@ mod common;
 use aac_store::db;
 use aac_store::engine::{Engine, now_ms};
 use aac_store::ops;
-use common::{copy_dir, find, temp_dir};
+use common::{Unreadable, copy_dir, find, temp_dir};
 use redb::{ReadableDatabase, ReadableTable};
 use serde_json::{Value as Json, json};
 use std::fs;
@@ -280,7 +280,9 @@ fn an_upgrade_keeps_the_closed_archive_when_a_period_is_only_partly_retained() {
     let dir = version_one_closed_day();
     let (mut log, _) = aac_store::log::Log::open(&dir.join("log/readings"), "readings", "r").unwrap();
     let first_segment = log.manifest().segments[0].start_seq;
-    assert_eq!(log.retire_through(first_segment).unwrap().len(), 1);
+    let retirement = log.retirement(first_segment, &|| Ok(())).unwrap();
+    assert_eq!(retirement.gone.len(), 1);
+    log.retire(retirement).unwrap();
     drop(log);
 
     let engine = open(&dir);
@@ -1150,7 +1152,7 @@ fn a_degraded_segment_rebuild_keeps_closed_day_rollups_and_flags_late_rows() {
             (10.0, 0, 3, 240_000, 0, None)
         );
         assert_eq!(hours_before.len(), 1);
-        engine.lock_logs().readings.seal().unwrap();
+        engine.lock_logs().unwrap().readings.seal().unwrap();
         record(
             &engine,
             vec![obs(
@@ -1166,7 +1168,10 @@ fn a_degraded_segment_rebuild_keeps_closed_day_rollups_and_flags_late_rows() {
     {
         let engine = open(&dir);
         engine.verify().unwrap();
-        assert_eq!(engine.lock_logs().readings.manifest().segments[0].state, "degraded");
+        assert_eq!(
+            engine.lock_logs().unwrap().readings.manifest().segments[0].state,
+            "degraded"
+        );
         engine.close().unwrap();
     }
     fs::remove_file(dir.join("aac.redb")).unwrap();
@@ -1242,7 +1247,7 @@ fn a_degraded_segment_rebuild_flags_late_rows_unavailable_instead_of_inventing_c
             )],
         );
         aac_store::usage::close_days(&engine, (t + DAY + 3 * HOUR) as u64).unwrap();
-        engine.lock_logs().readings.seal().unwrap();
+        engine.lock_logs().unwrap().readings.seal().unwrap();
         record(
             &engine,
             vec![obs(
@@ -1266,7 +1271,10 @@ fn a_degraded_segment_rebuild_flags_late_rows_unavailable_instead_of_inventing_c
     {
         let engine = open(&dir);
         engine.verify().unwrap();
-        assert_eq!(engine.lock_logs().readings.manifest().segments[0].state, "degraded");
+        assert_eq!(
+            engine.lock_logs().unwrap().readings.manifest().segments[0].state,
+            "degraded"
+        );
         engine.close().unwrap();
     }
     fs::remove_file(dir.join("aac.redb")).unwrap();
@@ -1318,8 +1326,8 @@ fn an_open_period_rebuilt_after_its_first_readings_retired_discloses_period_rows
                 vec![window("seven_day", Some(15.0), Some(t + 5 * DAY))],
             )],
         );
-        engine.lock_logs().readings.seal().unwrap();
-        let seg0_end_seq = engine.lock_logs().readings.manifest().segments[0].end_seq;
+        engine.lock_logs().unwrap().readings.seal().unwrap();
+        let seg0_end_seq = engine.lock_logs().unwrap().readings.manifest().segments[0].end_seq;
         record(
             &engine,
             vec![obs(
@@ -1336,7 +1344,7 @@ fn an_open_period_rebuilt_after_its_first_readings_retired_discloses_period_rows
                 vec![window("seven_day", Some(25.0), Some(t + 5 * DAY))],
             )],
         );
-        engine.lock_logs().readings.seal().unwrap();
+        engine.lock_logs().unwrap().readings.seal().unwrap();
         let closed = aac_store::usage::close_days(&engine, (t + DAY + 3 * HOUR) as u64).unwrap();
         assert_eq!(closed["closed"], json!([day]));
         let pruned = aac_store::usage::prune(&engine, (t + 100 * DAY) as u64).unwrap();
@@ -1417,8 +1425,8 @@ fn two_accounts_open_period_heads_share_one_disclosure_naming_both_periods() {
                 )],
             );
         }
-        engine.lock_logs().readings.seal().unwrap();
-        let seg0_end_seq = engine.lock_logs().readings.manifest().segments[0].end_seq;
+        engine.lock_logs().unwrap().readings.seal().unwrap();
+        let seg0_end_seq = engine.lock_logs().unwrap().readings.manifest().segments[0].end_seq;
         for account in [1u32, 2] {
             record(
                 &engine,
@@ -1437,7 +1445,7 @@ fn two_accounts_open_period_heads_share_one_disclosure_naming_both_periods() {
                 )],
             );
         }
-        engine.lock_logs().readings.seal().unwrap();
+        engine.lock_logs().unwrap().readings.seal().unwrap();
         let closed = aac_store::usage::close_days(&engine, (t + DAY + 3 * HOUR) as u64).unwrap();
         assert_eq!(closed["closed"], json!([day]));
         let pruned = aac_store::usage::prune(&engine, (t + 100 * DAY) as u64).unwrap();
@@ -1570,8 +1578,8 @@ fn build_v1_cross_day_split_store(
         &engine,
         vec![obs(1, t, vec![window("five_hour", Some(10.0), Some(t + 5 * HOUR))])],
     );
-    engine.lock_logs().readings.seal().unwrap();
-    let seg1_end_seq = engine.lock_logs().readings.manifest().segments[0].end_seq;
+    engine.lock_logs().unwrap().readings.seal().unwrap();
+    let seg1_end_seq = engine.lock_logs().unwrap().readings.manifest().segments[0].end_seq;
     record(
         &engine,
         vec![
@@ -2180,7 +2188,7 @@ fn an_upgrade_preserves_30_day_burn_series_after_all_readings_retire() {
         let m2 = call(&engine, "maintain", json!({ "nowMs": query_now }));
         assert!(m2["retired"]["retired"].as_u64().unwrap() >= 1, "{m2:#}");
         assert!(
-            engine.lock_logs().readings.manifest().segments.is_empty(),
+            engine.lock_logs().unwrap().readings.manifest().segments.is_empty(),
             "all readings segments must have retired"
         );
 
@@ -2208,7 +2216,7 @@ fn an_upgrade_preserves_30_day_burn_series_after_all_readings_retire() {
 
     {
         let database = redb::Database::open(dir.join("aac.redb")).unwrap();
-        let txn = aac_store::engine::begin(&database).unwrap();
+        let txn = database.begin_write().unwrap();
         for name in ["usage/readings", "usage/ledger"] {
             let mut cp = {
                 let table = txn.open_table(db::CHECKPOINT).unwrap();
@@ -2282,4 +2290,79 @@ fn an_upgrade_preserves_30_day_burn_series_after_all_readings_retire() {
 
     fs::remove_dir_all(&dir).unwrap();
     fs::remove_dir_all(&backups).unwrap();
+}
+
+#[test]
+fn one_unreadable_old_file_does_not_stop_the_check_the_compaction_or_the_backup() {
+    let dir = temp_dir("retention-held");
+    let backups = temp_dir("retention-held-sets");
+    let open_retained = |p: &Path| ops::open_engine(p.to_str().unwrap(), None, Some(30)).unwrap();
+    let today = (now_ms() as i64 / DAY) * DAY;
+    let engine = open_retained(&dir);
+    for day in [today - 4 * DAY, today - 3 * DAY, today - 2 * DAY, today - DAY] {
+        record(
+            &engine,
+            vec![obs(1, day, vec![window("five_hour", Some(10.0), Some(day + 5 * HOUR))])],
+        );
+        engine.lock_logs().unwrap().readings.seal().unwrap();
+    }
+    let maintain = |days: u64| {
+        let now = now_ms() + days * DAY as u64;
+        call(
+            &engine,
+            "maintain",
+            json!({ "nowMs": now, "verify": true, "compact": true }),
+        )
+    };
+    let backup = || call(&engine, "backup", json!({ "roots": [backups], "withRedb": true }));
+    let segments = || {
+        let mut all = find(&dir.join("log/readings"), ".seglog");
+        all.extend(find(&dir.join("log/readings"), ".zst"));
+        all.sort();
+        all
+    };
+    assert_eq!(maintain(2)["retired"]["retired"], json!(0));
+    backup();
+    engine
+        .with_db(|db| {
+            let txn = aac_store::engine::begin(db)?;
+            txn.open_table(db::META)?.remove("last_verify_ms")?;
+            txn.commit()?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(segments().len(), 4);
+    let blocking = segments()[1].clone();
+    let name = blocking.file_name().unwrap().to_str().unwrap().to_owned();
+    let held = Unreadable::hold(std::slice::from_ref(&blocking));
+    let answer = maintain(100);
+    assert_eq!(answer["retired"]["retired"], json!(1), "{answer:#}");
+    let waits_for = answer["retired"]["waitsFor"].as_str().unwrap();
+    assert!(waits_for.starts_with(&name), "{answer:#}");
+    assert_eq!(answer["verified"]["findings"][0]["kind"], "segment_not_read");
+    assert!(answer["compacted"].is_boolean(), "{answer:#}");
+    assert_eq!(engine.get_meta("last_verify_ms").unwrap(), None);
+    assert!(blocking.exists(), "a file that was not read is not deleted");
+    backup();
+    drop(held);
+    let answer = maintain(100);
+    assert_eq!(
+        answer["retired"],
+        json!({ "retired": 3, "waitsFor": null }),
+        "{answer:#}"
+    );
+    assert_eq!(answer["verified"]["findings"], json!([]));
+    assert!(engine.get_meta("last_verify_ms").unwrap().is_some());
+    engine.close().unwrap();
+    drop(engine);
+    let engine = open_retained(&dir);
+    assert_eq!(
+        engine.status().unwrap()["state"],
+        "ready",
+        "{:?}",
+        finding_kinds(&engine)
+    );
+    engine.close().unwrap();
+    fs::remove_dir_all(&backups).unwrap();
+    fs::remove_dir_all(&dir).unwrap();
 }

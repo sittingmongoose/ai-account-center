@@ -6,6 +6,8 @@ use crate::js::{self, amount, member, span, utc};
 use crate::projection::{ProjectedAccount, host_name, is_reset_ineligible_reason};
 use serde_json::{Value, json};
 
+pub(crate) const UNREADABLE_LIST_TEXT: &str = "The account list could not be read. Kept accounts, if any, come from the last list that could be read.";
+
 fn status_words(status: &str) -> &'static str {
     match status {
         "ok" => "current",
@@ -613,6 +615,9 @@ pub fn render_snapshot_markdown(snapshot: &Value, sign_in_now: i64) -> String {
                 .unwrap_or("outcome_unknown");
             lines.push(format!("  - {}", cache_reason_words(reason)));
         }
+        if member(account, "listUnreadable") == &json!(true) {
+            lines.push(format!("  - {UNREADABLE_LIST_TEXT}"));
+        }
         if (status == "ok" || status == "cached")
             && let Some(windows) = member(account, "windows").as_array()
         {
@@ -676,6 +681,7 @@ fn projected_account(account: &Value) -> ProjectedAccount {
         sampled_at: None,
         age_seconds: None,
         hidden: false,
+        list_unreadable: false,
         windows: Vec::new(),
     }
 }

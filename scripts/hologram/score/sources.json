@@ -1,0 +1,1927 @@
+{
+  "bass-28": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_E0_v1_rr1.wav",
+    "blob": "8e025f9d9f072fd42a12ff27bad023f95016203f",
+    "sha256": "7901d4aa056d2a6057a264ce98fc9e66a7ce48575d077a30f14083aa798cd188"
+  },
+  "bass-31": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_G0_v1_rr1.wav",
+    "blob": "45d11b0a0545d59407f740b938461b205e8c91cb",
+    "sha256": "6c8ed06c816b2aee6443a3df4d8c24dd05d1e6fa72595d47b0e3755cd251e60f"
+  },
+  "bass-34": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_A#0_v1_rr1.wav",
+    "blob": "6b42c2b752ac8aa098fa512b1c068229036f9d55",
+    "sha256": "c172382a1c8db63d1893e909da3c0f7f96a60371dce0cfe712e64fd622066fbe"
+  },
+  "bass-36": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_C1_v1_rr1.wav",
+    "blob": "46a4f947083669e7281be98b16c89b434529ea9e",
+    "sha256": "5591160a867b21ba193d601390c9e1f35ec8d5deb0de686a410d25a98a103b06"
+  },
+  "bass-38": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_D1_v1_rr1.wav",
+    "blob": "623693ad1479a3e1da230fe62b8d012406412d86",
+    "sha256": "c4db29ae6949cb6c0d24201bb444c1d5b3806505bae47785cb199f5f0f4f02d2"
+  },
+  "bass-40": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_E1_v1_rr1.wav",
+    "blob": "da8962289a777507e94094c6dde7131916ca1b64",
+    "sha256": "818fd3e7cc5200774333fc5dbb37e021ed0f155918cafe129acc0e90d37f9d49"
+  },
+  "bass-42": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_F#1_v1_rr1.wav",
+    "blob": "757d0487bc7ad3461aac13cdce1999fabb3952b3",
+    "sha256": "6f91a2747ce3cea061c670f7bf5dc8611eef1c3af8d6e2dca75b6dac5a65bfc6"
+  },
+  "bass-45": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_A1_v1_rr1.wav",
+    "blob": "311a5027a127715530f1e723a21f7927d280d493",
+    "sha256": "c88e632ac4f716d4e85112d6ea5bbe2d27d67019296787c25d27178a9e5f18ac"
+  },
+  "bass-49": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_C#2_v1_rr1.wav",
+    "blob": "16b7ca596182a49fe693b81ed925df8d2fc1be59",
+    "sha256": "41804fc70cf82bd1c475611e315b14b1adf5effbd3369028302a681b54064b3f"
+  },
+  "bass-52": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_E2_v1_rr1.wav",
+    "blob": "ba882653db7ef6fcebc5dc0e373707cdca944e62",
+    "sha256": "b5c3dd4943ea9a3f1aa23ed07c827ec8851e28a7254bab7811b706c09fceb231"
+  },
+  "bass2-31": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_G0_v1_rr2.wav",
+    "blob": "968cf37ef77070e116c8f665d0242af1287530fc",
+    "sha256": "805a41b3a153a8601c9308a106c33604030ff7f3c0c944a92b25663a1baa7873"
+  },
+  "bass2-36": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_C1_v1_rr2.wav",
+    "blob": "aa16603fb7d318a87c47abf01e3ea321cdc78418",
+    "sha256": "d880b29cafc4b537a5097c9b65a7e20d1be15d60efaf7ceb15e20517b6ad455b"
+  },
+  "bass2-40": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_E1_v1_rr2.wav",
+    "blob": "3326b2b4ae5a4bc6156e7ec8ce5adaca94e867e5",
+    "sha256": "9b87c1440edb95a70ca997ac83cff0d0e84c176f6269a59f86ce381f339f09ce"
+  },
+  "bass2-45": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Contrabass/Pizz/BKCtbss_Pizz_A1_v1_rr2.wav",
+    "blob": "4ccbcc407cdc07f124f6523d50778d8e77ac2aad",
+    "sha256": "e7aaefac5eb3986fcec86040e1f7310e84ea38be5d13abe2b3de101c41f43b2b"
+  },
+  "grand-48": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_C3_vl3_rr1.wav",
+    "blob": "07e5ead535a3a348d33e4100228e0109033eff20",
+    "sha256": "3b7a3780b620c8a698b41e52dd1b444ee8f648949663a26bd448fcbe8068e39e"
+  },
+  "grand-52": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_E3_vl3_rr1.wav",
+    "blob": "be766954a602f29fdc30b58b027676e1cffda358",
+    "sha256": "2b70fb0d25ecceb1310ec97d1b02e95662e5c3031cdf6e5a4ab8fbf505d30720"
+  },
+  "grand-56": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_G#3_vl3_rr1.wav",
+    "blob": "bd1f9506ef8ab9778b7c0978d2b63c3733eea7d3",
+    "sha256": "6912105cb58a3cd802a8ab4b20d4d44b550375f0467338dfcf0e10cd4faca6ef"
+  },
+  "grand-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_C4_vl3_rr1.wav",
+    "blob": "6042681e62e98fe2c0af4a491151d05ddf584669",
+    "sha256": "238d6f0ed77d5696997e8be45e8d157389868cbd7396a59ad272c315fc464e5b"
+  },
+  "grand-62": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_D4_vl3_rr1.wav",
+    "blob": "6989a2c82b42e17b4afa3215ed27f8cb3841a7ce",
+    "sha256": "821742374023797282d0ca15dcb525d6c4cbb074dda18494a568e445e373d405"
+  },
+  "grand-64": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_E4_vl3_rr1.wav",
+    "blob": "a19bc018a487c432c55510d7c87aaa8c7c0bb2b5",
+    "sha256": "b72f237661b97ed173208001cee95df9841529d980471c13a7eefb87ae8f6af2"
+  },
+  "grand-66": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_F#4_vl3_rr1.wav",
+    "blob": "9647a4f2763077f6d231cde92b54e7c263262d17",
+    "sha256": "bd6cc480542e394575d34f7fcbbe359ab9b1f02427df77201f6f4759cdcbf569"
+  },
+  "grand-68": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_G#4_vl3_rr1.wav",
+    "blob": "313c0d6a12153821c6051fca91d5b4b76d71f6aa",
+    "sha256": "ff4f726d2d1a78972cf4b651a66f24309faf37c304b92149edf00234e659ddea"
+  },
+  "grand-70": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_A#4_vl3_rr1.wav",
+    "blob": "02cf47835025a8ef62f5dc9604797bf521fb0e37",
+    "sha256": "907e10f0c97058eba735a09759277666b89d8bbc8b19d66c973ee12283d891f7"
+  },
+  "grand-72": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_C5_vl3_rr1.wav",
+    "blob": "5ad9b67ecb4890f19ccc5dc8a9f688fd27d36087",
+    "sha256": "6635c5cfc5fcb95d476e7a6556d3e346b3ed32a85c814e953045e957c7d1217a"
+  },
+  "grand-74": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_D5_vl3_rr1.wav",
+    "blob": "a71f110a876d83466577175b8ed610fb53597851",
+    "sha256": "8d94fdbf6a52fd010892b8855aeda8f6a2d605fa2b5d7b933725e768081a2f8f"
+  },
+  "grand-76": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_E5_vl3_rr1.wav",
+    "blob": "a4a9b978a2d17ef97e3b270e24dd47db1a9919ad",
+    "sha256": "b1dc2962d5c2e46a2788a84a7e2204400278878e87ed5a4b713756a82649ac3f"
+  },
+  "grand-78": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_F#5_vl3_rr1.wav",
+    "blob": "e854e4ef04cfa763d5fafcd7b91ce042fa9ad413",
+    "sha256": "284811ea2aeea0099ccf0af601d487e1b1a51de8545bf9388594c0579918d676"
+  },
+  "grand-80": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_G#5_vl3_rr1.wav",
+    "blob": "214fdf013b112a2215c34b2067c6333f6b2eed95",
+    "sha256": "3da8bb7bb50be92e91af8325184b399cb7e091d9506c1fe66028351e35ec27dc"
+  },
+  "grand-82": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_A#5_vl3_rr1.wav",
+    "blob": "2f71e8d885957f1ebad47f735c0dc688fec607fc",
+    "sha256": "a1f2707d9fcbd749f69979c4327daf7f878d3ceb0f64bf68ef1b1eb807bfc68b"
+  },
+  "grand-84": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_C6_vl3_rr1.wav",
+    "blob": "f0e2c1298e9c52bbb965f57ad46347e7ca8bc947",
+    "sha256": "6316e80fc8acb3b4f0b844da60d1ed07989e764b5ff3d30b073be0759abd5aa1"
+  },
+  "soft-46": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_A#2_vl2_rr1.wav",
+    "blob": "b6728f1b35b038fc3859d2da0302b65c08520b89",
+    "sha256": "777b890ce11600c21ca110991b3b23657901d44b0fe8c4bf283d80a8c3567b27"
+  },
+  "soft-48": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_C3_vl2_rr1.wav",
+    "blob": "8ef76a88e25aebe3d1f3dc26099289900b3650d8",
+    "sha256": "53c2cf94051119d240c8ccd4b9a91f07aa07333d845515c1ea1276daa775549e"
+  },
+  "soft-54": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_F#3_vl2_rr1.wav",
+    "blob": "53134a84b09d23c541862b975a7f34758810e3b5",
+    "sha256": "4a2b66d066aba3a0688421cdf3d168fa13fe91c62a42d7159f8084c8f1c99fd1"
+  },
+  "soft-58": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_A#3_vl2_rr1.wav",
+    "blob": "d7be074de79b629e9d898397bd6e3abbe3f1de08",
+    "sha256": "beac32193fe1d5ed0e8e33d2f526a232f9cd744557addf7c8c1932261a805847"
+  },
+  "soft-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_C4_vl2_rr1.wav",
+    "blob": "5f80e0d82e670ab294d58ac9373b4156f2b6d611",
+    "sha256": "9c2020587943a86dec7a8b7178cdac1c254c4f3dfc016bb27acdef1af292827f"
+  },
+  "soft-66": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_F#4_vl2_rr1.wav",
+    "blob": "aacdd412d3ae2af135234ee84ac65dc8e2d90cb6",
+    "sha256": "c296451071e80e936f4b582cd5e1133fe617f7f9a5ca396ad0144d72a3f6f2f5"
+  },
+  "soft-70": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_A#4_vl2_rr1.wav",
+    "blob": "67798d47f4b044dc272f09b831b3ef7691cef3bb",
+    "sha256": "17b094ae71298be4f9e99be050e57c7045e4cce990abf6a98a74de01576bab49"
+  },
+  "soft-74": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_D5_vl2_rr1.wav",
+    "blob": "dba636952f84eaa11707230ed9c4c71c0185fb0d",
+    "sha256": "40132bf1fe91b890311af70707e9b007d4edca8de1cc17995a6d9784eb6ca680"
+  },
+  "soft-78": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_F#5_vl2_rr1.wav",
+    "blob": "ad21826f6d55fedc52b406bad4137d93f9c32e41",
+    "sha256": "2f0eaf6a898a33576c3697bd52c6590be1715675a177556ed8d9ca6f2142e970"
+  },
+  "soft-84": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Grand Piano, Steinway B/NoSus/JHPiano_NoSus_Close_C6_vl2_rr1.wav",
+    "blob": "f26dc99b20c0baf1620a748c68ea00909e8cef3f",
+    "sha256": "9feff6271739e80f80b1fdaa450fee2d9c76ccf0c5bbeb89bb73f78fcd8d309f"
+  },
+  "reed-58": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/susLong/DCClar_susLong_A#2_v1_rr1_sum.wav",
+    "blob": "c02251ea67183260dd5f3b4cca97eeb0e8f23bed",
+    "sha256": "f4e51e4addda4e87e84b0a57b1de21cb447adff0a2c1aa5c71b5d3ef5618a93e"
+  },
+  "reed-62": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/susLong/DCClar_susLong_D3_v1_rr1_sum.wav",
+    "blob": "8f3f973a0d69c3c721f1eb8b27f208c80bd17ceb",
+    "sha256": "74ba0ec6cb0698f314b07cee2f63cd309d5fd30db262d10d1f69e6aec9cd5896"
+  },
+  "reed-65": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/susLong/DCClar_susLong_F3_v1_rr1_sum.wav",
+    "blob": "31ac755ac1dff319c409505d26706d9851bb7e92",
+    "sha256": "0677787afa8d1fdc99e267a1518a49dacf3f1899dc27239c1fbe93568fda2222"
+  },
+  "reed-70": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/susLong/DCClar_susLong_A#3_v1_rr1_sum.wav",
+    "blob": "f8db827226f661779d8965737fa0850d8275be9a",
+    "sha256": "c314aa26ec148ffa30afe988d7f4f178941a38ca401f487ea2633ce635e78d3f"
+  },
+  "reed-74": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/susLong/DCClar_susLong_D4_v1_rr1_sum.wav",
+    "blob": "c3284691eb2dfe4f1be1b116b804a2e41062bb9c",
+    "sha256": "61ff877d4b500c2e1b6b51f693cd1ea8df05c7473c2ea458a207b1450495e430"
+  },
+  "reed-77": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/susLong/DCClar_susLong_F4_v1_rr1_sum.wav",
+    "blob": "04e3a4727ee49ff915baeb65c1d32ee4e9ec37e2",
+    "sha256": "e7b54b1ac626a6c54db3fa320a38acd3f099c33c936fca0d82259f9f9641e4f3"
+  },
+  "reed-82": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/susLong/DCClar_susLong_A#4_v1_rr1_sum.wav",
+    "blob": "27315505c21685cdc911e3ae30ce8712c712da26",
+    "sha256": "9669ede565f46af967a1ff72cb106a14736e0325680aa3b62ee148f8750efd88"
+  },
+  "pip-58": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/stac/DCClar_stac_A#2_v1_rr1_sum.wav",
+    "blob": "8e204e51e6821182479ee9da0524bbd9de881a56",
+    "sha256": "7b189aa8a3a8f5fd1d08152d7377c7d2fdc8f490b97360b8194b4f3e606c3743"
+  },
+  "pip-62": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/stac/DCClar_stac_D3_v1_rr1_sum.wav",
+    "blob": "d42f438f95cfaf1aff4752f1845da355593350b5",
+    "sha256": "86f8fcb56a1b89a5e467bb846912c6a001b07b3b3e5cdeacc0e745f7a9feae28"
+  },
+  "pip-65": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/stac/DCClar_stac_F3_v1_rr1_sum.wav",
+    "blob": "e6b1eda50209e95c2a41f465c64f55e3b59eef2a",
+    "sha256": "8df1cd6255c8d23e821236e3de39865e4f09016e34fb9725d20ed494741e6044"
+  },
+  "pip-70": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/stac/DCClar_stac_A#3_v1_rr1_sum.wav",
+    "blob": "1d64739ac14897f9bed78f0f817641e37446aec0",
+    "sha256": "502b786af28107bde66d78a000edc14705f512dc1aa07bc03de4ff1bccf1d729"
+  },
+  "pip-74": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/stac/DCClar_stac_D4_v1_rr1_sum.wav",
+    "blob": "09a335aec0aa6104edcf63685cd43dc31a19486e",
+    "sha256": "eb4305356c58c5c14e3bcbe24aa888ee361024412016ac02acdda15668387c40"
+  },
+  "pip-77": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Clarinet/stac/DCClar_stac_F4_v1_rr1_sum.wav",
+    "blob": "5f477c9dfb1ba405665538cf38a2455b239dd0ee",
+    "sha256": "3847b0cdfd6ccb17b53d1c6d4cec84b5c93cd96fda1b946c274d0504328def83"
+  },
+  "pluck-55": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Pizz/VlnEns_Pizz_G2_v1_rr1.wav",
+    "blob": "4078199c3a83b088af2374801bf02a69a34e2692",
+    "sha256": "7e424e4d35016be590f352eb9961e9175d6ecfceb31c010dd9f38d5905e518f6"
+  },
+  "pluck-59": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Pizz/VlnEns_Pizz_B2_v1_rr1.wav",
+    "blob": "3c5e8e9cc23e4832f7cd6e3b467e05edc8375761",
+    "sha256": "6c6e279b3013700f7b0d47042b58679c5d4788637860f6a4788ee6ae7fa25940"
+  },
+  "pluck-62": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Pizz/VlnEns_Pizz_D3_v1_rr1.wav",
+    "blob": "81edb847a315aaab80bcb96b0531554e5dcd7683",
+    "sha256": "fb8819b3626d141393a6bd25daaba728dade39b9f611e6ec449d9018fb3f699c"
+  },
+  "pluck-66": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Pizz/VlnEns_Pizz_F#3_v1_rr1.wav",
+    "blob": "d8da392b5c5b778897eb9bc4e1e3ccb9cef06941",
+    "sha256": "a4b60e0fe3090df0282dfd78eb74ac0a4977d8029ed69dd1d67d736e76d33362"
+  },
+  "pluck-69": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Pizz/VlnEns_Pizz_A3_v1_rr1.wav",
+    "blob": "06793268b9279f7cac16e997732515851e619173",
+    "sha256": "6807c9f8a2b8851e866e1f9bb92e9809982693e3593882673d0fe6dedf9b7a96"
+  },
+  "pluck-72": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Pizz/VlnEns_Pizz_C4_v1_rr1.wav",
+    "blob": "435b07a8821b1ce9bc2c3347faa2304e0075b4c7",
+    "sha256": "7002bd5b93f26bb773ff77e349fbb3b5aa059404889706ddda9673da7488886c"
+  },
+  "pluck-76": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Pizz/VlnEns_Pizz_E4_v1_rr1.wav",
+    "blob": "c365d0d634fe675af05e97a90f427c8ed2152d26",
+    "sha256": "415fce1c81bcaad3a0eac27d328f0c9c0963f7a639823faba9f430bf6d8d5f81"
+  },
+  "pluck-79": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Pizz/VlnEns_Pizz_G4_v1_rr1.wav",
+    "blob": "6854ee3feb04c2ad33290768f4704dee8d73edc1",
+    "sha256": "5e3c5dad3385efc081975f7fc76b7574699d836fe01a714afffa2ef1054f8ef8"
+  },
+  "low-36": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/pizzT/pizzT_C1_v1_RR1.wav",
+    "blob": "c075a85b166054bbb9d1f900393a76f05f10a8b1",
+    "sha256": "9032689650e38cb7a967616d15f3434bd52865637200e785bf89c3a1a88b29ce"
+  },
+  "low-43": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/pizzT/pizzT_G1_v1_RR1.wav",
+    "blob": "7a2e62d4053cf9d0260ededbe1b97b1963cdd1e0",
+    "sha256": "4bfeddd80e7dd07d71f627d16b7458231c6b14118b8b8b3fe039ba8b73d88236"
+  },
+  "low-47": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/pizzT/pizzT_B1_v1_RR1.wav",
+    "blob": "a77d940699042d211e6e329d2331d95ca76842c8",
+    "sha256": "33bbfc9664e8536e8931fba5c53ab4e06abeb6f75fc3b6186bcdb159d6000604"
+  },
+  "low-50": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/pizzT/pizzT_D2_v1_RR1.wav",
+    "blob": "602ef076ef3e60774a7a9d99450fbceaa7f4d24b",
+    "sha256": "434925e6b7d154cfa7c17e89ccc8e4a126e01a970cabee22fe09a9fb0e462bb6"
+  },
+  "low-53": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/pizzT/pizzT_F2_v1_RR1.wav",
+    "blob": "65b06f53a4d2c449f38b30a22aeea6bf1ce814af",
+    "sha256": "ff44e135372083b7c7989fc741c2ebc97bf91f11c5ba7d3c99bcf2c967f6c4e8"
+  },
+  "low-57": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/pizzT/pizzT_A2_v1_RR1.wav",
+    "blob": "3e1fec71b531697030215d70a51889260324a225",
+    "sha256": "3ef328e9c07e58797bb65831edef89b1fc946013a736826b6e380776c91b1f83"
+  },
+  "low-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/pizzT/pizzT_C3_v1_RR1.wav",
+    "blob": "0e8a8a7eadd8ea2b5f009f70fd4b1c2e325ec137",
+    "sha256": "63353870ad00cebe9882b96abcceae12480d37b78b62ded6228fb638871e8a81"
+  },
+  "violin-55": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_G2_v1.wav",
+    "blob": "e2de84e8b912dbfb8df3efe7b8ee241e2bcfa027",
+    "sha256": "feb96c5064fbef43087c495d61a9cab9f70ff1be5b22905147c1f86d5f89547c"
+  },
+  "violin-59": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_B2_v1.wav",
+    "blob": "c2bdf89eed02c0e7fbb11b52799ac62276787ff8",
+    "sha256": "1a873970a86da78ed8c9aa068303958496c34eee6fa94fcab39d499dbdfb7826"
+  },
+  "violin-62": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_D3_v1.wav",
+    "blob": "e47f9a53d487475fb049039ca7846e11c1ff830a",
+    "sha256": "583e660bc5daa4e094aef5fc014fbb92751040be8741ed7a16847306a1fe0a99"
+  },
+  "violin-66": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_F#3_v1.wav",
+    "blob": "996ca7e6b1d9541d2f2fd7f53ba88294693893e7",
+    "sha256": "8dc13d197373f0d1fe1b0744de57796800bde372906d3667398c55d473a383ea"
+  },
+  "violin-69": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_A3_v1.wav",
+    "blob": "ec84b89a4b93ecdc7e23d0c023b897b6f151bca7",
+    "sha256": "72817a53dfd2eb61eca94658c14e1cab6017629ca2f27bab8e394c6675bfaad7"
+  },
+  "violin-72": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_C4_v1.wav",
+    "blob": "6d81fcafba04ca992a8b85665a56e60337929ce0",
+    "sha256": "c07edd5b2119fa1da2207aba996961b50dd616f69bbcf2300ab271bc6c16239f"
+  },
+  "violin-76": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_E4_v1.wav",
+    "blob": "838b43d3c9e763898817869d411ab26463b7464f",
+    "sha256": "787fb4bcfb47d5c88ee1573c8db15f32d345386301be4a8eea6a825847413ae2"
+  },
+  "violin-79": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_G4_v1.wav",
+    "blob": "81d3994ebbf467cbbc88bb2d2ad0dd94d96e7e04",
+    "sha256": "ed2a89cf254432d2af073699fa43ebfa16cfbc5552c7fc964a184fc434eaaa39"
+  },
+  "violin-83": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_B4_v1.wav",
+    "blob": "8e22cb66ba5bccb4df68decf98139b3008733e8a",
+    "sha256": "ec4cea41ac77f251bf5f4158fe9cbeeae13755e3785106e505808de18fdddc0d"
+  },
+  "violin-86": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/susVib/VlnEns_susVib_D5_v1.wav",
+    "blob": "fa455a7f8fe8c5c00b36c8e131bbc340204ae1c8",
+    "sha256": "f8d870457826c94270b9c3ead8e8ec02cb7e6c4a3481cded055641b7fab7df62"
+  },
+  "viola-48": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Viola Section/susvib/ViolaEns_susvib_C2_v1_1.wav",
+    "blob": "b1cfb66c1ab03bdb9adac7e347b427bc61524b94",
+    "sha256": "8b4e0e0985d245ac9ddc39cdd06cec5bd74fa80056c074736d6eb38fdccfe636"
+  },
+  "viola-55": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Viola Section/susvib/ViolaEns_susvib_G2_v1_1.wav",
+    "blob": "7c6dbafbe1f5de539b5861515f1bf39987e354cb",
+    "sha256": "557c2e033951015c30765bf18266bce0dd0412e3ca646dd1a225c32422c60662"
+  },
+  "viola-62": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Viola Section/susvib/ViolaEns_susvib_D3_v1_1.wav",
+    "blob": "9a3a65b93d871964a666d6a86deec4d29425d828",
+    "sha256": "61ab4cfc0ea90c683433a7c50b3bb4fa86a81c9d4854589562707d54ed028349"
+  },
+  "viola-69": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Viola Section/susvib/ViolaEns_susvib_A3_v1_1.wav",
+    "blob": "a57d0e5e328257ef14a3dd09b1debea045671527",
+    "sha256": "7cea6482a8f67536e3108f01b688d54d198e5820ffcd0ac5a49652d38f6ec065"
+  },
+  "cello-36": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/susvib/susvib_C1_v1_1.wav",
+    "blob": "ff87d1ae488d87189f33a0d18550d3bcde012f3d",
+    "sha256": "abdcea431f384e135c469b0f3e4ac2a437f282f521dc5bcbe22abc221536e8de"
+  },
+  "cello-43": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/susvib/susvib_G1_v1_1.wav",
+    "blob": "42a2731d11a4749c3026f0618e21a8c9370c2024",
+    "sha256": "9e5d24e8e28d6c7f650f9bb2b33d43c13e341a8bd33124c64e23881378b181ba"
+  },
+  "cello-50": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/susvib/susvib_D2_v1_1.wav",
+    "blob": "8076f809d4f6a8057f3835e12d22751a25e39252",
+    "sha256": "e8640dec9febc6e39fcf06b19d2c95a85d5ff8c38f13c9879e69f551eaf38ab8"
+  },
+  "cello-57": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/susvib/susvib_A2_v1_1.wav",
+    "blob": "76df6b474aff133b2ac9d96bf2466cb6fd865c72",
+    "sha256": "c97a003184fdcb153d6b6c0bae8d82a90592a1b04b06bd7caaeda8b9776d5284"
+  },
+  "vibes-57": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_A2_v1_rr1_Main.wav",
+    "blob": "5e0049f968a46453e531d235c55dec82d7cda29d",
+    "sha256": "b6e23a94322107d0ab884d7c38e51be538eb45f613c6a24e980c2261151bed75"
+  },
+  "vibes-67": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_G3_v1_rr1_Main.wav",
+    "blob": "36a655b6f107c87cd5e7ed06aa1805449600576a",
+    "sha256": "9b479e4c84fb1caafba8c1c106a8922cea20bba81c37d65f93afae339626767f"
+  },
+  "vibes-71": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_B3_v1_rr1_Main.wav",
+    "blob": "bacab8cdb0f85f9f4f28a1654ded6811318bb9f8",
+    "sha256": "7edfbd70f93781d2cbb17c2fc8befe474de9987c6353db2358af4e13a0269345"
+  },
+  "vibes-74": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_D4_v1_rr1_Main.wav",
+    "blob": "df2e9089d97a1f002655b75e9dcf9656fffb5950",
+    "sha256": "daedf613863d4de0a383d66b2db6ab9ffd8dc492d16ff7d735cf3b3107046a26"
+  },
+  "vibes-77": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_F4_v1_rr1_Main.wav",
+    "blob": "0e230262665e212a99cab1a11cfdad30b9977492",
+    "sha256": "95b7d6eeb71d77cce607c0c52b0a6dfd23d0eeedc2eb393fb9a6c5a5768f4aa5"
+  },
+  "vibes-81": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_A4_v1_rr1_Main.wav",
+    "blob": "0e113727968fe8c907e483ef619abadb8060431f",
+    "sha256": "48e942290a982768d7a0038e28a76a99cb666673518b29ebdc55de5e1491025f"
+  },
+  "vibes-84": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_C5_v1_rr1_Main.wav",
+    "blob": "46a9c03a0ecfaee7246b10e2eec32908853ab860",
+    "sha256": "be995c1164dcbbcf83688d095864a4abd0feaa68b71d1d2e78c35f62461fc03b"
+  },
+  "hat-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Hi-Hat Cymbal/HiHat_Close_rr1_Mid.wav",
+    "blob": "c4b2cdf0400e6b46f9dd2c59212adf44f4440775",
+    "sha256": "4e4dbb4ddbeea653f95c2c229685fd5966ed9492fb8489d89d19dbd864f1a6b4"
+  },
+  "ride-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/susCymb1-hitstick_pp_rr1.wav",
+    "blob": "012211003ea58fa9075c356592ead89e937ab96b",
+    "sha256": "6f690228ff01e590965598c8b2da534b9c9126426ce106728be46e71a28ab93f"
+  },
+  "ride2-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/susCymb1-hitstick_mp_rr2.wav",
+    "blob": "35dd0248163a1c21d397d068a0b37c3b63d0ef76",
+    "sha256": "f967feae0f020be806860cad0e671ac5f9a24a2979c509886727c70109f18bfb"
+  },
+  "snare-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/Snare2-HitSN_v1_rr1_Sum.wav",
+    "blob": "5e7829bdbca881d0124b5cae4b55733dc190cd8b",
+    "sha256": "0eb05353ccf93fba34dfcbefa76a30a75b98e6c743a9fd049ad05697c5818ea1"
+  },
+  "tap-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/Snare2-taps_v1_rr2_Sum.wav",
+    "blob": "05e92f0e10c293f685fec26088aefc7da745ece7",
+    "sha256": "97d1c491757af679aeb36e0aed5a51e18578e18192f36ea754a6faa76ae3eacf"
+  },
+  "kick-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/BDrumNewhit_v2_rr1_Sum.wav",
+    "blob": "90e36064984ad741962e2f033e286bc16758b46c",
+    "sha256": "56827fe9b55f282a0db851e242bc24660d339a0e358b182966aea047240c1136"
+  },
+  "brush-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "VSCO 1 Percussion/drums/other/ethnic/giant/hand/EthnicLargeHand_brush_1.wav",
+    "blob": "d34ed160261f188bbf98394a555ad2cf068d77f0",
+    "sha256": "594dcd7c49abc8ca8cc22810198bb1dccb6699e6e67cb2ea67415c2ee7d2c42a"
+  },
+  "splash-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/cymbal-crash1_pp_rr1.wav",
+    "blob": "0cb2c3c0cd7dd5d7c642781f0011730debc7336b",
+    "sha256": "4b4f1f76ba77877a67bb5969fde058dfd57cc455f92979d96b8e051419be1a3a"
+  },
+  "swell-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/susCymb1-cresc-Short_v1.wav",
+    "blob": "02778411d215601a2de99ac1a7210cc9a5eb32e6",
+    "sha256": "69be3ba323fffc6d012602274f61dfd40519ca9b908a1bfe0926bbd0dd526983"
+  },
+  "sax-52": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato/BrettTenor_NV_Main_E2_vl2_rr1.wav",
+    "blob": "0c66f6bb0744a8488c3607bc89935b7f6c2fbdc4",
+    "sha256": "b2eaabe51741561e10d998e55cdc202546d33f394d9a35e5ba3e5ea397b2a12e"
+  },
+  "sax-58": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato/BrettTenor_NV_Main_A#2_vl2_rr1.wav",
+    "blob": "10a0ef18b56032d496e96cad2173bac8c8ecb605",
+    "sha256": "be09161fe8f06650fb3d40e33a1d39e7537d6d5b6acbff3c976b0a5d52e56ad3"
+  },
+  "sax-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato/BrettTenor_NV_Main_C3_vl2_rr1.wav",
+    "blob": "47868ef41bb3ca79f94706510d898b3cd0a6a0e2",
+    "sha256": "4afeef41e7f3a5df8c47a3f31389b5948837fe8b21c9e3e9e135829e44050677"
+  },
+  "sax-64": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato/BrettTenor_NV_Main_E3_vl2_rr1.wav",
+    "blob": "92f01526084bd01bc5f16344b11847220ef6d8ba",
+    "sha256": "3c6553a90fe366f6668488ee228a706d765de1e309e1e8f7d2fc1fa536368745"
+  },
+  "sax-68": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato/BrettTenor_NV_Main_G#3_vl2_rr1.wav",
+    "blob": "9dafb7ec9e6d79ebef68fa6f0cd1dd259d8d2b45",
+    "sha256": "ee93e3985c09f84e28dcababc2aadd5daba7568062aac841a9235ddbdd7f6ae7"
+  },
+  "sax-72": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato/BrettTenor_NV_Main_C4_vl2_rr1.wav",
+    "blob": "9e9df9d0336413de8ba7b3aa4f0a564bdee17346",
+    "sha256": "f2eebd4fc0faecae312bd886c9830b268b134842e927f5a5c79ccc2ed24ed597"
+  },
+  "sax-76": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Reed Aerophones/Tenor Saxophone/Non-Vibrato/BrettTenor_NV_Main_E4_vl2_rr1.wav",
+    "blob": "84de0c2a4f807f92bc51974f17f500cbb3865d13",
+    "sha256": "603dac939646252362e52323fa8c7899f0a73d7b4b39fce379d7b9bd7e188856"
+  },
+  "vibes-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_C3_v1_rr2_Main.wav",
+    "blob": "8413d99c880ff57e696be5ca4de5eb2b0774aabd",
+    "sha256": "1dda9a4c3205c365345d66dcb68c8e09c0dca76a310b8fe8108e43c7e8c1cd0a"
+  },
+  "vibes-64": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Vibraphone/Soft Mallets/Vibes_soft_E3_v1_rr2_Main.wav",
+    "blob": "19a3cc3b74fb64d19a9e6995f634685ab41a90f6",
+    "sha256": "620a241017d0de0e6cb789c97d439401f25d659d08f753746690632e71de8f0b"
+  },
+  "spic-55": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_G2_v1_rr1.wav",
+    "blob": "df1b9212691c50ed94ad3b04c6c06d4c3d72bbd9",
+    "sha256": "3b0784e5d90da698df7b02cfb312b87ff0090ed503f85c125dc7017683c0a447"
+  },
+  "spic-59": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_B2_v1_rr1.wav",
+    "blob": "21f5bd5721f3e9aa124ad55164127ef80d0caddb",
+    "sha256": "1fce12df9044e8d1d297d1da19f4e51c46bdbdf980523063bb338cd06b6ecc1f"
+  },
+  "spic-62": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_D3_v1_rr1.wav",
+    "blob": "f23740af6543f553cf2e4483d6177f600bc6730d",
+    "sha256": "d94e088560784d6ecd6a927e8101d7e460e6d79168ab9eb52842c58891fae8da"
+  },
+  "spic-66": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_F#3_v1_rr1.wav",
+    "blob": "a1440411347da6c7ea3e2ea5e23d4ed5c65b5b98",
+    "sha256": "ea4dca06c96de2c0f5fd88c4dcd75ecc505898b648b2847810bf1a0817333de8"
+  },
+  "spic-69": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_A3_v1_rr1.wav",
+    "blob": "073f359ff4708b93240798353c79b98c7ba92833",
+    "sha256": "63ac2de6113b1f12822ea84a30a49c4a326e89027139b8a5e0369542ce6f74ad"
+  },
+  "spic-72": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_C4_v1_rr1.wav",
+    "blob": "70a464d3dd61d21e36b209573475345f4e36b46b",
+    "sha256": "b734950875dff1dd7cda7c4721901516560b99f5655c3ffd40b6dc43c16e9c2f"
+  },
+  "spic-76": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_E4_v1_rr1.wav",
+    "blob": "2449f9d5cd6337530ae52c06b92c0f99b5f81a7d",
+    "sha256": "67314bb58fcf351654874664f253257c66d5d4e0ef5a3f36d7249c472faf85d3"
+  },
+  "spic-79": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_G4_v1_rr1.wav",
+    "blob": "6756b5aed1346ee2a4e775906977ef684e8a3627",
+    "sha256": "ae748a8421f32e0e490fbf298b6bc32ec5534c2210ba2d6d9f65fd77726e1107"
+  },
+  "spic-83": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Violin Section/Spic/VlnEns_Spic_B4_v1_rr1.wav",
+    "blob": "47b96870f42bcba7ce40bf38d330f5a9a04ca580",
+    "sha256": "353576c3522c85181ecb77fb116580553f4b49c0851afc6bb4ae1eb655b743a4"
+  },
+  "cspic-36": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/spic/spic_C1_v1_RR1.wav",
+    "blob": "6a4fa67a26dd26715083cfd79967695edac31e06",
+    "sha256": "3c583eb33a74d04a51a12a933bc9c6b8cf5af0d828f14d374791d8a5c98a06d5"
+  },
+  "cspic-40": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/spic/spic_E1_v1_RR1.wav",
+    "blob": "3f0d96a12f2113b45e8d0233f6b46cb8a6990098",
+    "sha256": "c826628be6c5270374fd6ccda92dcc3c1da98aaadcde324839d5e83ba16483b0"
+  },
+  "cspic-43": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/spic/spic_G1_v1_RR1.wav",
+    "blob": "48331d770d78700e7681f681e99876531a07ce99",
+    "sha256": "62ad206529cfa2ea5630042f2d23f6442afd1f008435a2c5e79f1b8bc924d3ec"
+  },
+  "cspic-47": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/spic/spic_B1_v1_RR1.wav",
+    "blob": "fdecb0155c8203ab685159463ed1bd64f853e98f",
+    "sha256": "f0c46e179f8b76c07097ff6ae1fe7582b05865cdbb6ff3bba9bec51c68fcb99f"
+  },
+  "cspic-50": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/spic/spic_D2_v1_RR1.wav",
+    "blob": "d5424a07cdfa0213020f9d9b042baf25adca8e93",
+    "sha256": "6fe41bb3cf9212480ce2e856b5da3971267f75d64b629e90224cc9c6deeb1cb2"
+  },
+  "cspic-53": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/spic/spic_F2_v1_RR1.wav",
+    "blob": "0e2f2654ecdedcf68f9c1b87985025fac5443a9d",
+    "sha256": "3ca1e1707f47e375f525f2862deba0fef9bd75e95299d029612560a9382a8aee"
+  },
+  "cspic-57": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/spic/spic_A2_v1_RR1.wav",
+    "blob": "01ed4d069a05a5077d0744c08db9af7c152702a6",
+    "sha256": "9d7cde1e9785f468091783946954c390556b72f1e80098f69b0cab38fd64ed08"
+  },
+  "cspic-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Cello Section/spic/spic_C3_v1_RR1.wav",
+    "blob": "cc9f933429d125d89238c28baa48ff64819563d0",
+    "sha256": "c8975c2759af1875a70cd645b3d455ff32b12683af3d6c4827439afb62960936"
+  },
+  "flute-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susNV/LDFlute_susNV_C3_v1_1.wav",
+    "blob": "ac3b6e4b90480a5a64798c2c399f16ea95754015",
+    "sha256": "4f221909317e257e4d0bc49f10479643c80cb213a0486455c1bdc1d6ed13a450"
+  },
+  "flute-64": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susNV/LDFlute_susNV_E3_v1_1.wav",
+    "blob": "7a921854e39f8addf99a4dc8e4b3f27e187142c2",
+    "sha256": "87c667c2af888ed86dff87f2452248de3e3d958fc93848a4426b7c16f85f09da"
+  },
+  "flute-69": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susNV/LDFlute_susNV_A3_v1_1.wav",
+    "blob": "b690a4d0006b73699176dd2fab82a9249966e33b",
+    "sha256": "6fc8d707afddfaaf3003551b95a83b52f514adbe488bfea1c8c5250080a07278"
+  },
+  "flute-72": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susNV/LDFlute_susNV_C4_v1_1.wav",
+    "blob": "ea9cc7ff40975e8d3917c6e8fa13f67167e142f2",
+    "sha256": "105a6dbced98de7ae04a317bdd3ba1a5c6b90dc94034439b68cce6635e2781df"
+  },
+  "flute-76": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susNV/LDFlute_susNV_E4_v1_1.wav",
+    "blob": "3f351c4623be881464381ac8de2c3cfef99ac646",
+    "sha256": "b609d37fb577e2a0f64f20800fba4bed067151375349bf713c0d4e803f862580"
+  },
+  "flute-81": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susNV/LDFlute_susNV_A4_v1_1.wav",
+    "blob": "3007213aa6264efe0619c7321bf2e8df7966b0a2",
+    "sha256": "c8fd15bb561dbdac6d35ffd9c5e49413131d96f8948d5bdf03d4a03fa344c5c0"
+  },
+  "flute-84": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susNV/LDFlute_susNV_C5_v1_1.wav",
+    "blob": "093129d6a876ce5f004279b2979894d0ed637a8d",
+    "sha256": "46a335b804c9b2f081efa8e6c695f155d05b3700c69bf73950cc9cb40ed53d41"
+  },
+  "flair-69": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susvib/LDFlute_susvib_A3_v1_1.wav",
+    "blob": "1e8972d4e28dbf8b48e348b93c7862f29b0edfab",
+    "sha256": "4ea04a7a2ba152752e1b475798619a62f2546f54972caa6ddcd88f29a2046c81"
+  },
+  "flair-72": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susvib/LDFlute_susvib_C4_v1_1.wav",
+    "blob": "7be22f8b86e5dc405a10f51dd71d44712d23c9aa",
+    "sha256": "e88a0ff35e6b8c29fd88bc778a4c817d955b2c3a2934def97a7d093b72e2ae97"
+  },
+  "flair-76": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susvib/LDFlute_susvib_E4_v1_1.wav",
+    "blob": "19c052eab97d1e823fd7d8344c05d94dc7dd4733",
+    "sha256": "83d4eed0c54ebfe25fe9dfb0475fb90a88a43d11777bc2afac879b8b695e494c"
+  },
+  "flair-81": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susvib/LDFlute_susvib_A4_v1_1.wav",
+    "blob": "1202232193c565a79618a1696913714e9fe1ad20",
+    "sha256": "cf3c1c30943b8b8ef8b5b9ced89430c014987a037204098d002f86e424391ba9"
+  },
+  "flair-84": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susvib/LDFlute_susvib_C5_v1_1.wav",
+    "blob": "5dc3e06072700651fe1844aafd304633692c6e97",
+    "sha256": "ecb78c59069866ea7c3327594851827cd2f50c5d411aad422269a88e53614fbe"
+  },
+  "flair-88": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Flute/susvib/LDFlute_susvib_E5_v1_1.wav",
+    "blob": "14e407aa2cfd07b98585ebf7963d3c30be6f85dc",
+    "sha256": "6eab0a4827c43b49415cb0c846affd40e9555c884c74683422554923faf17681"
+  },
+  "horn-36": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/sus/MOHorn_sus_C1_v1_1.wav",
+    "blob": "eed8f32ab91afd3381e42d0a5d0ad1d2beccbd11",
+    "sha256": "886fd6f490b64f7f2a597f45fe6af01e8c90da9e01d0bf8bdcaceb540a071283"
+  },
+  "horn-43": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/sus/MOHorn_sus_G1_v1_1.wav",
+    "blob": "587133d2ed466473bd29438555973d9e75c3285a",
+    "sha256": "f26c86c4ed934343c37291c33324c4797db1de62f5030dee1670d2d6e64dcb65"
+  },
+  "horn-50": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/sus/MOHorn_sus_D2_v1_1.wav",
+    "blob": "e63cadc76d2b3e56ee26ad558e52fd633cc8c4b1",
+    "sha256": "c8a320cff7c6d19f7089c374e3041b1cbbc73718ba9de37149a82a1117866015"
+  },
+  "horn-53": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/sus/MOHorn_sus_F2_v1_1.wav",
+    "blob": "90c68f7833a7aa2325dea7159aad8af4c9b13a76",
+    "sha256": "d3dcfb6c90cb76954887eb56a85041d5e758bad21234ec0ed11e476d6f05352b"
+  },
+  "horn-57": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/sus/MOHorn_sus_A2_v1_1.wav",
+    "blob": "d358aadfb3bb1e0f28ab742d96f5418dc750057b",
+    "sha256": "897ffa7cfdf4e0413e4c80e7fa935f28e0a0971691e112f1516c6102da61809f"
+  },
+  "horn-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/sus/MOHorn_sus_C3_v1_1.wav",
+    "blob": "e53d2d03f0902c9f3a6add7c6bf51122bcc7d573",
+    "sha256": "d96bc1821e46352e620fc0e3eaa9bbc415824e0f84f19aac6373c54c6aaa34da"
+  },
+  "horn-74": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/sus/MOHorn_sus_D4_v1_1.wav",
+    "blob": "0d13acd769ecdfc234c416fe859a4eda9aac2f22",
+    "sha256": "2866520e737f3826ee9f53693f148109a9cc2d2e54235db0b92f78b2c100b8f7"
+  },
+  "horn-77": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/sus/MOHorn_sus_F4_v1_1.wav",
+    "blob": "3061198e82995900230e9ddde1138a076d8dca9f",
+    "sha256": "580b2e57aa42f5fd6e4ecb65dcb79f01dfe510e98ddc2bea0a77fca1cba8d424"
+  },
+  "hs-43": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/stac/MOHorn_stac_G1_v1_rr1.wav",
+    "blob": "5133c5597d11973de6c740360166d03002c5228b",
+    "sha256": "4f6809debdca46493c7e477cff6258eb2ea78ec89287c34d0b45e74489e649af"
+  },
+  "hs-50": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/stac/MOHorn_stac_D2_v1_rr1.wav",
+    "blob": "05a4dc149ca7f958a98caed1343f2bce2dbcefa9",
+    "sha256": "a253fa6b7e27762e81e7ca255c687fdb738a420e98bb9adb7a20082e4ce44cff"
+  },
+  "hs-53": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/stac/MOHorn_stac_F2_v1_rr1.wav",
+    "blob": "a3a28ef5bbf2f6698e28b9f264c37a7f7852e876",
+    "sha256": "7322d138d3699b59b7441b9f240d5262b1151b8a97d4918efb8233a1c6d4086b"
+  },
+  "hs-57": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/stac/MOHorn_stac_A2_v1_rr1.wav",
+    "blob": "0d38b7c363d9e738c102ea45b6fe17467331578e",
+    "sha256": "61b46b009e4225c4784e76ef0b4bb04e017dba343f3fe591dad5396220545ae2"
+  },
+  "hs-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/stac/MOHorn_stac_C3_v1_rr1.wav",
+    "blob": "e9852c8758d48a52867de600c0e7575bb09c5d50",
+    "sha256": "207dfd22aa76f803e52db44eda3ab76d6700bd86482be3c552b3d185bb14b014"
+  },
+  "hs-74": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/F Horn/stac/MOHorn_stac_D4_v1_rr1.wav",
+    "blob": "e6104e3514a59841d25c519a22305f021d750e64",
+    "sha256": "40e0ddc7e92c5c5d73241bb78795c03ce902cb8ef1219ea4f62761f5385f2f5f"
+  },
+  "trumpet-57": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/sus/Sum_SHTrumpet_sus_A2_v1_rr1.wav",
+    "blob": "59f4b5eadb7907b9656c5251869efa435a485c15",
+    "sha256": "151613515233cb0ac29daba9c9c0db443e2e19465285d50967c66824b5ccdba9"
+  },
+  "trumpet-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/sus/Sum_SHTrumpet_sus_C3_v1_rr1.wav",
+    "blob": "efc0c148e06d6cf1b2c5e65efc568635e4fac38f",
+    "sha256": "fc49adedf0922c42583145eedd7ba4707cf97a92fb446b73bf160003190efebe"
+  },
+  "trumpet-63": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/sus/Sum_SHTrumpet_sus_D#3_v1_rr1.wav",
+    "blob": "939984455c785033eaef8d951bb3888666ce29cb",
+    "sha256": "360a5b80fcb79e0ebe95b993eaaf031a47c1a5fbf9a235eb2c359ceb9796765d"
+  },
+  "trumpet-67": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/sus/Sum_SHTrumpet_sus_G3_v1_rr1.wav",
+    "blob": "129e67aa9df78209517b461e38d8d1176a0e2861",
+    "sha256": "949446498df4e1402f00023c91bd45c3b9a793ce8076a871b800e76ce144d4fa"
+  },
+  "trumpet-70": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/sus/Sum_SHTrumpet_sus_A#3_v1_rr1.wav",
+    "blob": "685f2d59ac73190c90384112d889083bc37a33c0",
+    "sha256": "0a432ceeddcecea962e2e0ebb5c3e80be3d3f251d38c5d4ddc0df4089e97351b"
+  },
+  "trumpet-74": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/sus/Sum_SHTrumpet_sus_D4_v1_rr1.wav",
+    "blob": "5270a6927aa41b90f804df59b9888449aa01a2bb",
+    "sha256": "fa4a3f77ead22cb58afdaa1732b9b6c8ec6033708ae339df6446a56c1b7cc8e9"
+  },
+  "trumpet-77": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/sus/Sum_SHTrumpet_sus_F4_v1_rr1.wav",
+    "blob": "c14125cf6f506ed3a5d495fee4130381d050b109",
+    "sha256": "81954b71f23a9ebe3ea02c7c9c6cfb68a3904a965bc916bc27f061e643604992"
+  },
+  "trumpet-81": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/sus/Sum_SHTrumpet_sus_A4_v1_rr1.wav",
+    "blob": "544285c24f712f098254f0f4677cb96e9c272081",
+    "sha256": "f720df13ae0eef9889692283a4ea9033ef4d4826ded3f47dbe81a0dd2585a3cf"
+  },
+  "ts-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/stac/Sum_SHTrumpet_stac_C3_v1_rr1.wav",
+    "blob": "73bc75a68458df9dac5946665c206be58e4f4899",
+    "sha256": "37d5af0c1b0046a90275d4ed6f9c69d8a15e840aecdc1b8bc56c2d13947984a3"
+  },
+  "ts-63": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/stac/Sum_SHTrumpet_stac_D#3_v1_rr1.wav",
+    "blob": "0daa5f3026acbb9d2e71d1e93ce7af262e211875",
+    "sha256": "8e32a727c0e1528ec8f25852a6ee32e673c3f5f0c11f293ee3b5ccf7fa703d59"
+  },
+  "ts-67": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/stac/Sum_SHTrumpet_stac_G3_v1_rr1.wav",
+    "blob": "daadc87e3855aed3fd479ab3bd998a9ac144670a",
+    "sha256": "4036f2ffa0e6b314940f96e45805ac80299a3f22fdf2b34b6444e6be2f289c18"
+  },
+  "ts-70": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/stac/Sum_SHTrumpet_stac_A#3_v1_rr1.wav",
+    "blob": "bf0e95a8fd3e63f12d208a946bfcd659b407e1bc",
+    "sha256": "6f1d1f9c9c8a65d9c31af6bfc80b569b1d9f8a1f169f5d421054646fb6495e46"
+  },
+  "ts-74": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/stac/Sum_SHTrumpet_stac_D4_v1_rr1.wav",
+    "blob": "9362f406faf92752f69f81a3e64924850f4cb829",
+    "sha256": "79f5a5c2a16e7b1be93d896b3eac0fdfc62fc520966172fb33677923deb1d16c"
+  },
+  "ts-77": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/stac/Sum_SHTrumpet_stac_F4_v1_rr1.wav",
+    "blob": "53a406f4412eccb96f537ad3ade778aec190af3f",
+    "sha256": "ed6a86034bc429acd388c6ee2810716ebb9a06bf3f1a9cbbabb29b312c235b2c"
+  },
+  "oboe-58": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Oboe/Vib/Oboe_Vib_A#2_v1_Main.wav",
+    "blob": "8123a9c433d1c021b708f6cf71561755f70799cb",
+    "sha256": "d88a2a3666593725a95303d7c326a52ad57c303b4eb3d5c0a8853ce9f4738d7e"
+  },
+  "oboe-62": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Oboe/Vib/Oboe_Vib_D3_v1_Main.wav",
+    "blob": "7aeb7ee276ed4d2beb0a23809c9172dbd60e19cc",
+    "sha256": "c978e5704610c41eb2be7ecb6eaa095b8b95b60764e288f090a3196a3e55d301"
+  },
+  "oboe-65": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Oboe/Vib/Oboe_Vib_F3_v1_Main.wav",
+    "blob": "87e942dcb4b42530959fa73fa2f9136af9d53214",
+    "sha256": "8daec6f8cb527d791e8edca753a09d46ba4e93fd7de7be5c4766e984f03506fc"
+  },
+  "oboe-70": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Oboe/Vib/Oboe_Vib_A#3_v1_Main.wav",
+    "blob": "11e415092b541e1b50288f8b6f6adab99bf78cad",
+    "sha256": "22d57ff6221651755e9f4d46852194d5c7df2ed5b7819b47f36aa3c5e0d4c920"
+  },
+  "oboe-74": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Oboe/Vib/Oboe_Vib_D4_v1_Main.wav",
+    "blob": "e6b7ae503ea74955306ab9daa98a47a5e9f829d9",
+    "sha256": "ef5a68a19f01eeda15bf6f7d239473b59cc6a5f63576f5487d8e454ccada0bf4"
+  },
+  "oboe-77": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Oboe/Vib/Oboe_Vib_F4_v1_Main.wav",
+    "blob": "9deac7dbdfc715dd85fbef34d904eb271d20370f",
+    "sha256": "370bb0f4ede3b7dee9bee34b9127232ca506db5964b450a7aa6bb7d49977c6ab"
+  },
+  "oboe-82": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Oboe/Vib/Oboe_Vib_A#4_v1_Main.wav",
+    "blob": "8ba804ac6a7bdd5ef50aa6fe86fc00d0410fcde4",
+    "sha256": "562f006e39ad06b88a7a3c3cea02b96805e69fe0501ee53be7c74fd2bfef2e72"
+  },
+  "bassoon-41": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Bassoon/sus/PSBassoon_F1_v1_1.wav",
+    "blob": "ef632d2b0dc9970afb62c5945413d4da628883fb",
+    "sha256": "608e46b7b18cee5ebfe6a8d385eb57038cc3ef89f408c1448ded53e1cc123a29"
+  },
+  "bassoon-45": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Bassoon/sus/PSBassoon_A1_v1_1.wav",
+    "blob": "cb1109d73a34b69c08b52a2398fb0ba4b775f852",
+    "sha256": "6d123ad58cd31d085d0d6c16f498e5ef9305f7fd0f25b1788968de6e00089c26"
+  },
+  "bassoon-48": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Bassoon/sus/PSBassoon_C2_v1_1.wav",
+    "blob": "10ff119e43e0785b606bd4c1586dcb62bf6be6b5",
+    "sha256": "709401175aa7010b579e3bd1b5b9709797e489cbfdb9b5c4a8ab504098a61239"
+  },
+  "bassoon-55": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Bassoon/sus/PSBassoon_G2_v1_1.wav",
+    "blob": "1802d35ea36b486169050595296b758b41b3bfc7",
+    "sha256": "ab779b251e22d0e39dfacd9b760d032ab9c3381eda89c86236c28ae14cfbfcf4"
+  },
+  "bassoon-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Bassoon/sus/PSBassoon_C3_v1_1.wav",
+    "blob": "346fcf577136aac725b49419a915c92efa078d6a",
+    "sha256": "facb567a76b81e7859253f0bf2dc750e05d4c4170f70824ce48887547ca9aaf3"
+  },
+  "bassoon-63": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Bassoon/sus/PSBassoon_D#3_v1_1.wav",
+    "blob": "f11eba53f3d278cb38b79af9d62b5b769393bbdd",
+    "sha256": "b615ff978c0e61ed49eaff82178b2a3cb87398d561ac3a83355ba745529f8cc8"
+  },
+  "bassoon-68": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Woodwinds/Bassoon/sus/PSBassoon_G#3_v1_1.wav",
+    "blob": "9d5e0ac1c1fafd0b650e249a3fc799b9685b4d38",
+    "sha256": "64cb998236ef9ae04c8a3d6048db551f1f1e02918ffc4a60db163193ab9da10f"
+  },
+  "harp-45": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_A2_mf.wav",
+    "blob": "265383d75cb23b2882ca297e6c50908e3ec8247a",
+    "sha256": "1df9f4d138ca3931fcb458bcdf01304cadf2e5f4eef67bbc17b0e42c0e60fce6"
+  },
+  "harp-48": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_C3_mf.wav",
+    "blob": "20e91e167e86132bb16601f682c90444779d8a23",
+    "sha256": "e5d232771704e140959819de8cf2a3e0ba49d021ca77354c42664ce4fce6d9f3"
+  },
+  "harp-55": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_G3_mf.wav",
+    "blob": "a2f7fcc2bce81d039d9c0c529a94159f589f36e1",
+    "sha256": "62600eb1b37bc2829ca65351f7ca7e506c9ae472abd5bea0765a8b8fa7df2772"
+  },
+  "harp-59": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_B3_mf.wav",
+    "blob": "8d06cd55bc871d19f25a2bb1b56c7a567aabbc6b",
+    "sha256": "f6f71be8c640822ef48a448b245585659acdfcc7ed5774e10f37be2fc02fcab4"
+  },
+  "harp-62": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_D4_mf.wav",
+    "blob": "342eec5072e2c0a7fb7cb03b6f5b46d84ed6ac69",
+    "sha256": "ebfde8aab4411019e37e3426f4dd88d6a52a38c2d0261d7f10ec63d8ff584dc7"
+  },
+  "harp-65": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_F4_mf.wav",
+    "blob": "a1966639b165b623ac533270d616814cbc5389ef",
+    "sha256": "db27ebbb37334c10e06f2ae63f4d9ff555e4d11704fcc6f0bcf503863867e577"
+  },
+  "harp-69": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_A4_mf.wav",
+    "blob": "acbece38a84e886cb5516e0f29d6ff5d38900fe1",
+    "sha256": "3665f3975cad4a33f46784aa4f896f4b4319ba2b7831e892d975bc38c9f09f23"
+  },
+  "harp-72": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_C5_mf.wav",
+    "blob": "748b4b1366616972c2a22e81fc48a86178801c45",
+    "sha256": "7c8b862f6fd3f1442ed87537af976d84bda8c05a5b4900e8907d570b5202a517"
+  },
+  "harp-76": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_E5_mf.wav",
+    "blob": "20675907d698db011d0c8bc72cf9af4e7a1ac971",
+    "sha256": "95dd9ddb0bd15bee7687906e00f25aafcaa43020cc9501f0e8b6cabf0e9a53ec"
+  },
+  "harp-79": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Harp/KSHarp_G5_mf.wav",
+    "blob": "8e3593345c95368ae9d74591c1046d21de6a8e60",
+    "sha256": "f2004dfc617997fbabc6f849add2af06f4f859361c44a8fca0f993dc7f999540"
+  },
+  "glock-79": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_G4_01.wav",
+    "blob": "0fb4b3e2baea5685fa4bb29aba340781c0ab0077",
+    "sha256": "cd92f9402c28d3e951dc8d575ce61f0a550b7e316cb6427b1b455ac3aab09000"
+  },
+  "glock-91": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_G5_01.wav",
+    "blob": "2de4932c129eaacdb2ec9e6e9795cdf00e112cf7",
+    "sha256": "73f6a6de89291d0292b303d641444de5e6e1561881f09f6cf20d77f245f7bec3"
+  },
+  "glock-96": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_C6_01.wav",
+    "blob": "d3c777e9470ee9d4b1821817585967500fc34362",
+    "sha256": "e0fdb3a134ee828530c654db7f94b04f94272984938875b0d5535ec40c658324"
+  },
+  "glock-103": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Glockenspiel/glock_soft_G6_01.wav",
+    "blob": "36c308a3c51796da6754a53373787e818830de5b",
+    "sha256": "b4407b60c2dff43a3a80fe5231beed95caad4d9b8f3f9cdbd80a27642207f35d"
+  },
+  "sleigh-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/Sleighbells_Hit_v1_rr1_Mid.wav",
+    "blob": "205c71fd44f04877c09f8dff4f7d2ec080380891",
+    "sha256": "cc424c298ac98a783ebf37ce6f2152a19b227ff89c5c20bc2462ddc8261fefc5"
+  },
+  "bellTree-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/BellTree_Stroke1_v1_Sum.wav",
+    "blob": "4ae81aa1cee673cd7be162419b752301669a3d2d",
+    "sha256": "2597516c86677708c0696ab303e81158ab1d69baa109635ceef204aa68d753e3"
+  },
+  "wood-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Woodblock/wood_click3_vl1.wav",
+    "blob": "0df4f555f624d91e5fb6841af9e72123ab859218",
+    "sha256": "b38a06f037de70bb2cf98fd89f06af8d104d4123773d2e625691189a67495be5"
+  },
+  "shaker-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Shaker, Small/Mid_ShakerHighFaster_Down_rr1.wav",
+    "blob": "d04a94860571471202fbf14cfcb4cc90a15ef873",
+    "sha256": "cf4cb388ffcff5a042149e0645123b089ae85e8342876421e817dce55ce66a5a"
+  },
+  "sand-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Shaker, Small/Mid_ShakerLowFaster_Up_rr1.wav",
+    "blob": "bd5135b8f390e37b9ad65c39aa0b3a15b87c311e",
+    "sha256": "411cc7d4b5c9731be16f4e9c91f3f292ee5c88b669e403609998b366b6393371"
+  },
+  "cabasa-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Cabasa/Cabasa1_Rub_v1_rr1_Mid.wav",
+    "blob": "1bf47b283ee4238818fa37015ab50ca26a0c6c6d",
+    "sha256": "4f2e5f286469423846eff578dbc7c79c280ba272913fbe1f599c3ff3a13b0027"
+  },
+  "conga-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/Conga-HitN_v2_rr1_Sum.wav",
+    "blob": "9a0630a1212d56e838c98f87a8c6a68e9b4e9b9c",
+    "sha256": "13d322c0e7a830cdbcbdc5a6e05566dfe3f5a073b7b82a3262d3f6fc10f96764"
+  },
+  "bongo-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "VSCO 1 Percussion/drums/other/Bongos/HighBongo1.wav",
+    "blob": "54b6a4bc64beab41072c72dd69c50078828f1278",
+    "sha256": "7e2a9caaeb853addcbd532902fe4db2b319c9a68400e1f3d47265d17c0d20bba"
+  },
+  "tom-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "VSCO 1 Percussion/drums/tenor/tenor_lower/tenor_f_1.wav",
+    "blob": "d01b47f59e05076c1f14e2eb7ce41f59f89db47d",
+    "sha256": "9c3b1d9c840a9dd884121f7dd6841368ca69e1465f1de864b82f05cc368d84c2"
+  },
+  "cajon-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Cajon/Cajon_hit2_mp_rr1.wav",
+    "blob": "f09c971721f910af931a465787235a93940eb85f",
+    "sha256": "aa8836ba7ff3f79a4e6ce82b8a42e0c17321fd44300403a05a47012a5173bfc9"
+  },
+  "rim-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/Claves1_Hit_v1_rr1_Sum.wav",
+    "blob": "e5a416a1a5a1b85fb57fc2c3035895a540368586",
+    "sha256": "569812aca160bf35d71ac16e678f5528b2093ece086300cd97a0064e17d23f20"
+  },
+  "earth-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "VSCO 1 Percussion/drums/other/ethnic/giant/hand/EthnicLargeHand_brush_1.wav",
+    "blob": "d34ed160261f188bbf98394a555ad2cf068d77f0",
+    "sha256": "594dcd7c49abc8ca8cc22810198bb1dccb6699e6e67cb2ea67415c2ee7d2c42a"
+  },
+  "tamb-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/Tamb1-Hit_v1_rr2_Sum.wav",
+    "blob": "a9077c258202b6ae4065a33b93478814079065ef",
+    "sha256": "0a881855ea4de1aa4a75153db04d97bfc991e6e30cff702638b347d1fa397d10"
+  },
+  "clap-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Claps/Clap_rr1.wav",
+    "blob": "e033dc2c58e13d3edcb7a61bd6f1bc90310562ae",
+    "sha256": "4c9f3fe4a34733b9be6ed9ce5e5aad48b19c1029ae9c6dd1b96294a847539e3f"
+  },
+  "gong-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Percussion/gongHit_p.wav",
+    "blob": "f0cb216bfd67097784a19e303c0ae48e45eea58b",
+    "sha256": "3d103e1a7af12eeb17e0c5488f11933ca92b9fbdefa39b8020b64238da2db0d0"
+  },
+  "mallet-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "VSCO 1 Percussion/drums/other/ethnic/giant/mallet/EthnicLargeMallet_hit_f_1.wav",
+    "blob": "7022ad161451093e1c7d6e38cf2064be035c4fd2",
+    "sha256": "c86d5c878870529a8cec65d101849c8b87daf80c0360bebe2842927c1dfb9da1"
+  },
+  "zither-51": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/D#2_mf_1.wav",
+    "blob": "8e290774b6be81c8281489db15048e464542e166",
+    "sha256": "982bdfa49a1cedbfb1c9e142f597b580b7024905fd6d405b9f5211c7101cae38"
+  },
+  "zither-54": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/F#2_mf_1.wav",
+    "blob": "d2437dbbe14161211f608d2aa18e0fb4131bc695",
+    "sha256": "94cd0320b44d8c2de26f97254029a714559e9c86912a1e8037d6cc2fcc2ad1a2"
+  },
+  "zither-56": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/G#2_mf_1.wav",
+    "blob": "16381275397d502c2e6fe39332833edc76901a2e",
+    "sha256": "201f24411976a2ed6b6954d8e56aea4e28187cfc50cc4731a8c868a657328221"
+  },
+  "zither-61": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/C#3_mf_1.wav",
+    "blob": "5de823f46738c786c38eb7d4e2283071f39c85cd",
+    "sha256": "2b03d7243bdced595cfaa6d87afc8e68eafd74a0ef7d1221271209f66a8ce0fc"
+  },
+  "zither-63": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/D#3_mf_1.wav",
+    "blob": "8b01444bac5a0cbf64446e37743ad05615eba74f",
+    "sha256": "9995e1e0c4279780ad4ec1cdc0b9ffede9cfd9239639f60de5906e002830c100"
+  },
+  "zither-66": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/F#3_mf_1.wav",
+    "blob": "53f157cf6f92096d5fa5b2c53de59e487e50d335",
+    "sha256": "bf57662192fdf0cdaccffdaf40dc0c0b1008e7d02ee5452a2584fcc91248bfa5"
+  },
+  "zither-71": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/B3_mf_1.wav",
+    "blob": "5f5277c2ca02e9d109422003610162a5c5b6ac43",
+    "sha256": "df91841b4552f2367334ceafaf5a4d839bd5aa57721f0e360ccebd94d7b70c53"
+  },
+  "zither-75": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/D#4_mf_1.wav",
+    "blob": "30c4b0ae81ee96cb71ed3ae4dfd2a357a6497386",
+    "sha256": "aa65c890fc7ecbaba2a02cdd51a5a32ce695eff901280fdabbd9e6829996c68a"
+  },
+  "zither-78": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/F#4_mf_1.wav",
+    "blob": "cb57e82249f9fd211481fefc5808e024dcbbe067",
+    "sha256": "16fa2a1e4702c7045efa3db2db1cf3fe8cf0dbf76608befbbec12a7496949646"
+  },
+  "zither-83": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Zithers/Dan Tranh/Normal/B4_mf_1.wav",
+    "blob": "aa0adeda97fdd7b9cb8289b8961411a903f2d973",
+    "sha256": "782da5b4bd0951d4f8d75fb13c3f86db0f733ed95dca0676e859b010a24ea42a"
+  },
+  "strum-50": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str1_Main_D2_vl1_rr1.wav",
+    "blob": "f815bd4ddc16805885b34bcf3afabe2e3ee5fd32",
+    "sha256": "4e73eac87f2401171677fb15638faed0bde18842fdd48f442d4cf0d5bbc4193a"
+  },
+  "strum-55": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str1_Main_G2_vl1_rr1.wav",
+    "blob": "334dd8ec74652c9f735d4ff5a8fccc677c39222e",
+    "sha256": "9e3441b6c3135c34f8009a0c26568a3bde65852893d6cd0d001b5d0f3038b956"
+  },
+  "strum-57": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str2_Main_A2_vl1_rr1.wav",
+    "blob": "c73e6e212b221bd9f549b6eb5b6b40eba4ec1611",
+    "sha256": "bff828f328c8b21fd69a573dd4eb94ca36d9548df049eecbd9b0c1692304345f"
+  },
+  "strum-61": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str2_Main_C#3_vl1_rr1.wav",
+    "blob": "beac1da86bee18096991c7784c527f7b546a3a60",
+    "sha256": "96c243b0534213c4249f320a615b4c75b11ae1a1089a1b3d03afd770af36df9e"
+  },
+  "strum-64": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str3_Main_E3_vl1_rr1.wav",
+    "blob": "ca53d76d9df4c8b4b6c136b21f1b143a437e24f6",
+    "sha256": "3d10a2519275c4f90c39bdba5340c0a8e79718e2a4211e5547d4e799cbe0b515"
+  },
+  "strum-67": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str3_Main_G3_vl1_rr1.wav",
+    "blob": "7127505181c6baa27e48ec9039108b109ac2d222",
+    "sha256": "07d8464b55e689d96ea5dfd4b97091fa815c63dba2f0afbd32f95c8255449450"
+  },
+  "strum-69": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str3_Main_A3_vl1_rr1.wav",
+    "blob": "d0accdfa402f54810cc53f864b9c46ce1f6b5e6c",
+    "sha256": "85092689ade53dd7a4f263fe3652d083c4028a5026710a90a8a879e43dfb2ed7"
+  },
+  "strum-73": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str3_Main_C#4_vl1_rr1.wav",
+    "blob": "90067ed31ede582080bd716e699104f6b4f681f0",
+    "sha256": "37f21f8abd50fcfd0b256ff9c87fa901c3261a1d774301ae1eacf60941b480e8"
+  },
+  "strum-76": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str3_Main_E4_vl1_rr1.wav",
+    "blob": "574a535bc5a0c70fa55d450521bfd879109c1af0",
+    "sha256": "493d419278b0be646b31aff0ac91790578413acfd7f7d71112447e113b921169"
+  },
+  "strum-79": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Strumstick/Finger/Strumstick_Finger_Str3_Main_G4_vl1_rr1.wav",
+    "blob": "a986879d5d2ecd90949fe4084ad5181fcf00a05a",
+    "sha256": "99116a72645bd2a2607fc78eeedc1f62f3d47a51583a27e61f39c660ca353d0d"
+  },
+  "folk-48": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_C2_v2_RR1.wav",
+    "blob": "086a2c7ffc1097a4809cdc3ec100075d2530a231",
+    "sha256": "086c0b5fcc3e41bee173e53620d38f21a7dee4f59dfd75d8c8bbdf409ecbc5ee"
+  },
+  "folk-52": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_E2_v2_RR1.wav",
+    "blob": "e8cf7b7dfe1d61ad6e15631c8484d2a4f35a2d96",
+    "sha256": "b5ec62efd11ef2d3c1dab1bc54f24ad57dc0c61e0113a7d5cff639c6a90728b5"
+  },
+  "folk-56": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_G#2_v2_RR1.wav",
+    "blob": "5ad39e9e388015c8f0d11fc4b3bf42dd67f43c79",
+    "sha256": "46efdad2a05dcfa4226ad8d8b5438979f6778d20d14647e732faf369eb6d17e3"
+  },
+  "folk-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_C3_v2_RR1.wav",
+    "blob": "3ac7ac020fc58cf16430fc249e5776d9c4a71702",
+    "sha256": "bfc5a2cae93793ac46bfe50c1b71d1e64e29eba34e71164c47c29e67488abd96"
+  },
+  "folk-64": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_E3_v2_RR1.wav",
+    "blob": "4ca727d26035e15870489c41951bc7bf17d61391",
+    "sha256": "ed514f90376b971b75d7ff605e6b97a1767599d312ef60bf18e91f2d6c9b43c3"
+  },
+  "folk-68": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_G#3_v2_RR1.wav",
+    "blob": "643f972c49a88612cf992d9acd391b2ac896a6fc",
+    "sha256": "48b5d5e32c5504ed0c47d0645c01e6722773d0af6360bcdfd94f3d9250d690ef"
+  },
+  "folk-72": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_C4_v2_RR1.wav",
+    "blob": "7118eaa188436970e23b28019b5b6e7fe6a1b5ef",
+    "sha256": "79774644727f61bd535e4b49f7eae0c31b0cac4d2714d33d8f6cd84e5db081d3"
+  },
+  "folk-76": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_E4_v2_RR1.wav",
+    "blob": "ff735f749015cb839cc19d05160980be81b01ed2",
+    "sha256": "42cddd3ab551907e72893de8493b9a5aab1617dc43c3210bfed9335a5b1992e5"
+  },
+  "folk-80": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_G#4_v2_RR1.wav",
+    "blob": "6c09e7c12f91e81d3f8d5defe14b9dba9fdbf372",
+    "sha256": "bd48c4e67fc45ca92f3a29b7ac8727f8e2f53bf079dac553c6fce0768e19ce11"
+  },
+  "folk-84": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Chordophones/Composite Chordophones/Folk Harp/EWHarp_Normal_C5_v2_RR1.wav",
+    "blob": "b70f08e86b506b0f9df03a47a6ba34669e41328b",
+    "sha256": "75ce02fddc09d6c8c258a5c1ff79a901c5c60e434eaadc98b9dc67a741105c55"
+  },
+  "fiddle-55": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Violin/Arco Vib/LLVln_ArcoVib_G3_p.wav",
+    "blob": "bc5f7d33610abbc3000f432562f36063f1d3d725",
+    "sha256": "c52d8ef3e2882984c09da1b7c7ef40b82e997bc78cfdd380fe167bbcb94b03de"
+  },
+  "fiddle-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Violin/Arco Vib/LLVln_ArcoVib_C4_p.wav",
+    "blob": "9f876cafa572a8719e2e93fc994c5303992b8e62",
+    "sha256": "592ebf4404ccafc7164c13cc543911ba9a2fe5f5e70dbb200807e2ae37b25035"
+  },
+  "fiddle-64": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Violin/Arco Vib/LLVln_ArcoVib_E4_p.wav",
+    "blob": "99279ebc21258ab48aae6eb63d1eb7538f28d306",
+    "sha256": "57c5aec0678a5d582d87ab33cd2f8954fea26ffd04c932eb6753d6a78e08736b"
+  },
+  "fiddle-67": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Violin/Arco Vib/LLVln_ArcoVib_G4_p.wav",
+    "blob": "7324564c663bf239802020287c217b27c76b8142",
+    "sha256": "ad1ba8442a6b40919093c9c831a8171c7030f7e651fbe075ab87764665deef88"
+  },
+  "fiddle-69": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Violin/Arco Vib/LLVln_ArcoVib_A4_p.wav",
+    "blob": "e8667671328e1cfcd769a7624c26fac133ad7b0f",
+    "sha256": "0d05607b46b78690893006d5aa7923ac304c7fb497df1e96536dc88ac5ac487f"
+  },
+  "fiddle-72": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Violin/Arco Vib/LLVln_ArcoVib_C5_p.wav",
+    "blob": "71f0671d77cf8b79ce1a18ba20d9661e24f086fc",
+    "sha256": "77a2133b5f97e1ec0edb759c0c552fc3efa7caf4ce1e0a4aa22625cf4c9da130"
+  },
+  "fiddle-76": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Violin/Arco Vib/LLVln_ArcoVib_E5_p.wav",
+    "blob": "670865e19772aceab538850ea7a0d1a86024d955",
+    "sha256": "c60c3bcfc64ea00ebf8d97b16f2876c892393839a017a945c5e557359b6369a4"
+  },
+  "fiddle-79": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Strings/Solo Violin/Arco Vib/LLVln_ArcoVib_G5_p.wav",
+    "blob": "a0ac97ce56dcbfb7b622abd2aa3c61678053f791",
+    "sha256": "537df6072b0922a0231a6b3fad117e84bcaaa3e60ca68c665776a83c9bd9062d"
+  },
+  "accordion-60": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_C3.wav",
+    "blob": "ea862e9cab80f98309dc04fca532b3bdf4dd21b2",
+    "sha256": "153bcdac7034efd36de628d213c84e82b874b139867d17a0c96a674cf04e3869"
+  },
+  "accordion-64": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_E3.wav",
+    "blob": "4ac248fcb41e716713f48eab68347412e65c9590",
+    "sha256": "dfcbf52023602d4b094d9ecb8f357c4b682ce082d6bac5491baeac9c8ff2cc5e"
+  },
+  "accordion-67": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_G3.wav",
+    "blob": "36e1fd6e1676bac09fbbecad5de65484f320875f",
+    "sha256": "ccdb93e6620aee149252533fc57e4438d4ed282aa6047e9a69ad5303bf9b0eac"
+  },
+  "accordion-72": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_C4.wav",
+    "blob": "beac03caf8b33096e97c489973b67e163c4cea49",
+    "sha256": "6512cb328be4e85ad3dd2977e62b14a19d051845533eb7e9ecac12ddfd1a28e1"
+  },
+  "accordion-76": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_E4.wav",
+    "blob": "b3094617ce0210eb258be559fe242a42c164786e",
+    "sha256": "15c8d89bd57186d6b41c7ce8e162974caf26eb09ec703c20f6a53a41d8867cce"
+  },
+  "accordion-79": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_G4.wav",
+    "blob": "c48426955e7dd15ea20ab2dbedccecfc05824f90",
+    "sha256": "7657ee0e276593728619442b3211da7dd6ecb1d6ebbcd3ca07427bd348df31a1"
+  },
+  "accordion-84": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_C5.wav",
+    "blob": "c9b5e59f128522efc5a1d2d8bc18dde3bfbdbc0d",
+    "sha256": "e113245e658514940c83bac446c029ee018ed25a386f69205a0de9d53f7f97a0"
+  },
+  "accordion-88": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_E5.wav",
+    "blob": "06bc9f143ab6a931c19f5d9f971bb5f7a1c48583",
+    "sha256": "88cd3fd60d516bf1a72c7fefb10bca8efce88d3c85e2063bc62b6cca6f9bcb5d"
+  },
+  "accordion-91": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Aerophones/Free Aerophones/Harmonica-Hohner-Special20-C/Sustains/Soft/Hohner-Special20_Soft_G5.wav",
+    "blob": "1ebc9598c30f5e006c1e553d4f0b797d35b4752b",
+    "sha256": "f34c20cb9aa580e16a3b3d29e6a441adda96964da47935e410f1c2c71186e484"
+  },
+  "marimba-48": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_C2_med_01.wav",
+    "blob": "8d18c94d5945941574e44563a60908d9f8c11430",
+    "sha256": "fd9c329513ed9d54c36174bbe45add471a80ffad411c686428bbf0bbc0121438"
+  },
+  "marimba-55": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_G2_med_01.wav",
+    "blob": "f27193e84ff36d8c16ddc4a59bc89acc79d426ae",
+    "sha256": "e9c2d33b9f50f0689b349dc9aee20a5b621961cf8294abb5ac4ba5a4674bd7c2"
+  },
+  "marimba-59": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_B2_med_01.wav",
+    "blob": "c936311bb0a094e7a6625f3c8a4914754242583d",
+    "sha256": "4d0ffc47858d0c4545191eef3240d470c40df1c090841c0fb2ae2f47900794ee"
+  },
+  "marimba-65": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_F3_med_01.wav",
+    "blob": "2c74c56eba169268ec3e74bc2de31fb282716a58",
+    "sha256": "a493b31ac2e588ed961c522a66b790acc584b59a08918bd7193d6e6fa8df4756"
+  },
+  "marimba-72": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_C4_med_01.wav",
+    "blob": "85c657dd0a8f58808efad5e9184d5b9124285512",
+    "sha256": "3e88c006eef05e8f7891f8f6027042006199a4ec3b53a0ad7308f9782a52d4df"
+  },
+  "marimba-79": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_G4_med_01.wav",
+    "blob": "be84c27de4fea671b78c82591aa6d6f98c06619e",
+    "sha256": "278e738d8214cdc192e63c3350b1e464a72c86dc135ddf0c5ce035569be66c71"
+  },
+  "marimba-83": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_B4_med_01.wav",
+    "blob": "9393bece679f9d698a8b8acf81be463c07247576",
+    "sha256": "d676b76e3850d85333c85b1fc77d20f4524ff2e9e6f03551f52c5b22fbe8ab30"
+  },
+  "marimba-89": {
+    "repo": "VCSL",
+    "sha": "c1ea7bcc3c7309650ab0da9d15c9cd1fbc4a4c7e",
+    "path": "Idiophones/Struck Idiophones/Marimba/Marimba_hit_Outrigger_F5_med_01.wav",
+    "blob": "215d4dfb83636c70a5997ac65cb3acf201c53dc5",
+    "sha256": "430da3d4f0a323838b7495d9cc5a98bc3829e2f11be11335af526a48ea88b8e6"
+  },
+  "muted-58": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/harmonM-sus/Sum_SHTrumpet_harmonM-sus_A#2_v1_rr1.wav",
+    "blob": "8c07d36b12377e768b3a4e8d03de8f4d913239c9",
+    "sha256": "61771fba9b5704bdbfbd5752c7516746d03bfadddcf719c8f4360b552d239a4c"
+  },
+  "muted-60": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/harmonM-sus/Sum_SHTrumpet_harmonM-sus_C3_v1_rr1.wav",
+    "blob": "03bbd1cd153bf117a93d5d49b0c8eaa1f05476bc",
+    "sha256": "60da8ae12ad6fdd7467d7af7d20c938eb0773ac00cb4eed44395954df22e0716"
+  },
+  "muted-63": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/harmonM-sus/Sum_SHTrumpet_harmonM-sus_D#3_v1_rr1.wav",
+    "blob": "153fb63335248e4aaaf69f4f8a5ee1153f2bcfc8",
+    "sha256": "b560b73ace7ebab2fd510022cd6f6c10fd79a8d1519b42fa076ae346f5272612"
+  },
+  "muted-68": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/harmonM-sus/Sum_SHTrumpet_harmonM-sus_G#3_v1_rr1.wav",
+    "blob": "3f2579627d5bc4d2411d40ce5e210ada07fc46a2",
+    "sha256": "bd529722d3da5e56e42b1248faf174082bc14d367ad5a62a45e60298658276df"
+  },
+  "muted-70": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/harmonM-sus/Sum_SHTrumpet_harmonM-sus_A#3_v1_rr1.wav",
+    "blob": "c315e277948b8305d5acbb9c0555a546d30c4525",
+    "sha256": "50451b0cd5633f6f6343d6b597ae0c9398c4e098d93a9d5bc2efa9fde960121a"
+  },
+  "muted-74": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/harmonM-sus/Sum_SHTrumpet_harmonM-sus_D4_v1_rr1.wav",
+    "blob": "678536700d07c4f1f641e59560620be20afb045a",
+    "sha256": "12dfc0823d1c8cb9baaf20315decd3262fbac4d2cbd0df18e39c8d9279d4126d"
+  },
+  "muted-77": {
+    "repo": "VSCO-2-CE",
+    "sha": "440300901dfe9275fd84e0b7763af1f8443ae62e",
+    "path": "Brass/Trumpet/harmonM-sus/Sum_SHTrumpet_harmonM-sus_F4_v1_rr1.wav",
+    "blob": "9d0e7c7cdbddd5030e0086d377e5782bc693fa85",
+    "sha256": "eb29b08cf5f2f15ffdffd5dae6c7a4660c213014b58a226458b8fda260243676"
+  }
+}

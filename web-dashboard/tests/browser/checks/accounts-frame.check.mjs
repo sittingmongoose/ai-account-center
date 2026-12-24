@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 
 const COMPUTERS = JSON.parse(readFileSync(new URL('../../../public/computers.json', import.meta.url), 'utf8'));
 const HOST_IDS = Object.keys(COMPUTERS);
+const appsOf = (job) => [...new Set(job.results.map((r) => r.appId))];
 const HOST_LABELS = Object.fromEntries(HOST_IDS.map((id) => [id, COMPUTERS[id].label]));
 
 async function open(t, server, { width = 1440, height = 900, phone = false, duo = false, safe = '' } = {}) {
@@ -295,6 +296,28 @@ export const tests = {
 		await t.equal('one add request with the typed profile name', JSON.stringify(adds.map((r) => sortedBody(r.body))), JSON.stringify([sortedBody({ provider: 'codex', profileName: 'codex-3' })]));
 		await t.page.click('.prov[data-provider="codex"] [data-probe="flow-done:codex"]');
 		await t.until('Done closes the panel', () => !document.querySelector('.prov[data-provider="codex"] .flow'));
+	},
+
+	async 'accounts: Cancel shows what the dashboard answers about the sign-in tool'(t) {
+		const server = fakeServer({ cancelAnswer: { state: 'failed', error: { code: 'still_running' } } });
+		const flow = '.prov[data-provider="codex"] .flow';
+		await open(t, server);
+		const startAndCancel = async () => {
+			await t.page.click('[data-probe="add:codex"]');
+			await t.page.fill(`${flow} .field-input`, 'codex-3');
+			await t.page.click(`${flow} [data-probe="flow-submit:codex"]`);
+			await t.until('the code shows', () => document.querySelector('.prov[data-provider="codex"] .cb-text')?.textContent === 'ABCD-12345', null, { timeout: 15000, hard: true });
+			await t.page.click(`${flow} [data-probe="flow-cancel:codex"]`);
+		};
+		await startAndCancel();
+		await t.until('a tool that did not stop is named in the open panel', () => /did not finish[^]*The sign-in tool is still running or being stopped/.test(document.querySelector('.prov[data-provider="codex"] .flow')?.textContent || ''), null, { timeout: 5000 });
+		await t.equal('no message says it was cancelled', await t.page.$$eval('.toast', (els) => els.filter((el) => /Sign-in cancelled/.test(el.textContent)).length), 0);
+		await t.page.click(`${flow} [data-probe="flow-cancel:codex"]`);
+		await t.until('Close closes the panel', () => !document.querySelector('.prov[data-provider="codex"] .flow'), null, { timeout: 5000, hard: true });
+		server.s.cancelAnswer = { state: 'cancelled' };
+		await startAndCancel();
+		await t.until('a confirmed cancel closes the panel and says so', () => !document.querySelector('.prov[data-provider="codex"] .flow') && [...document.querySelectorAll('.toast')].some((el) => /Sign-in cancelled/.test(el.textContent)), null, { timeout: 5000 });
+		await t.equal('one cancel request each time', changes(server).filter((r) => /\/cancel$/.test(r.path)).length, 2);
 	},
 
 	async 'accounts: an API key is sent once and leaves the field at once'(t) {
@@ -697,13 +720,13 @@ export const tests = {
 	},
 
 	async 'accounts: Retry failed reruns only the last run\'s failed rows'(t) {
-		const server = fakeServer({ update: updateJob() });
+		const job = updateJob();
+		const counted = ['updated', 'current', 'failed'].map((status) => `, ${job.results.filter((r) => r.status === status).length} ${status}`).join('');
+		const server = fakeServer({ update: job });
 		await open(t, server);
 		await t.until('the Update apps table is open', () => !!document.querySelector('[data-probe="update-card"] .upd-table'), null, { timeout: 15000, hard: true });
-		await t.check('the head counts updated, current and failed rows', await t.page.evaluate(() => {
-			const line = document.querySelector('[data-probe="update-card"] .uh-line')?.textContent || '';
-			return /3 updated, 36 current, 1 failed/.test(line);
-		}));
+		const line = await t.page.evaluate(() => document.querySelector('[data-probe="update-card"] .uh-line')?.textContent || '');
+		await t.check('the head counts updated, current and failed rows', line.includes(counted), `"${line}" does not say "${counted}"`);
 		await t.check('Retry failed is offered for the failed row', await t.page.evaluate(() => {
 			const button = document.querySelector('[data-probe="update-retry"]');
 			return !!button && !button.disabled && button.textContent.trim() === 'Retry failed';
@@ -725,6 +748,7 @@ export const tests = {
 	async 'accounts: Update apps on a phone: no head overlap, no word broken, every state shown'(t) {
 		const sizes = [[375, 812, true, false, 'small phone'], [390, 844, true, false, 'phone'], [402, 874, true, false, 'phone'], [466, 678, true, true, 'folded Duo'], [669, 869, true, false, 'open Duo'], [760, 900, false, false, 'window']];
 		const job = updateJob({ restartFailed: true, contract: true });
+		const apps = appsOf(job);
 		const words = updateWords(job);
 		const restartRow = job.results.find((r) => r.status === 'restart_failed' && !/not registered yet/.test(r.message));
 		const measure = () => t.page.evaluate(measureUpdateTable, words);
@@ -745,7 +769,7 @@ export const tests = {
 			await t.check(`${at}: the computer heads do not overlap`, !!m && !m.overlap && m.hosts.length === 7 && m.hosts.every(Boolean), m && JSON.stringify(m.hosts));
 			const heads = updateHeadMismatches(m, job);
 			await t.check(`${at}: every column shows its computer's name, title and state, in order`, heads.length === 0, heads.slice(0, 6).join('; '));
-			await t.check(`${at}: every app shows a state on every computer`, !!m && m.rows.length >= 10 && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)),
+			await t.check(`${at}: every app shows a state on every computer`, !!m && m.rows.length === apps.length && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)),
 				m && JSON.stringify(m.rows.filter((r) => !r.app || r.cells.length !== 7 || r.cells.some((c) => !c.text)).map((r) => r.app)));
 			const agy = appRow(m, 'Antigravity CLI');
 			await t.check(`${at}: the failed update is shown as a red word with its cause in the tip`, !!agy && agy.cells.some((c) => c.crit && c.text === 'failed' && c.tip.startsWith('Installer failed')));
@@ -864,6 +888,52 @@ export const tests = {
 				await t.check(`${at}: Grok Build has its own row and the retired Cursor CLI has none`, apps.includes('Grok Build') && !apps.some((a) => /cursor/i.test(a)), apps.join(', '));
 			}
 			await t.shot(`update-apps-desktop-${width}`, `Update apps on a ${width} desktop`);
+		}
+	},
+
+	async 'accounts: a full run of every app on seven computers fits a phone and a desktop'(t) {
+		const job = updateJob({ everyComputer: true });
+		const apps = appsOf(job);
+		const broken = job.results.find((r) => r.platform === 'alexis' && r.appId === 'mistral-vibe');
+		const [words, ...commands] = broken.message.split('\n');
+		const longPath = job.results.find((r) => r.platform === 'odroid' && r.appId === 'mistral-vibe').diagnostics.owner.executable;
+		await t.equal('the run has no app twice on a computer', job.results.length, apps.length * HOST_IDS.length);
+		await t.equal('the run has a row for every app on every computer', new Set(job.results.map((r) => `${r.platform}|${r.appId}`)).size, apps.length * HOST_IDS.length);
+		await t.equal('the broken row names two commands', commands.length, 2);
+		for (const [width, height, phone] of [[390, 844, true], [1440, 900, false]]) {
+			const at = `${width} px`;
+			await open(t, fakeServer({ update: job }), { width, height, phone });
+			if (phone) await t.page.click('[data-probe="update-card"] .upd-head');
+			await t.until(`${at}: the Update apps table opens`, () => !!document.querySelector('[data-probe="update-card"] .upd-table'), null, { timeout: 10000, hard: true });
+			await t.until(`${at}: the card has stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
+			await t.page.evaluate(() => document.fonts.ready);
+			const m = await t.page.evaluate(measureUpdateTable, updateWords(job));
+			await t.check(`${at}: every app with a state on each of seven computers`, m?.rows.length === apps.length && m.rows.every((r) => r.app && r.cells.length === 7 && r.cells.every((c) => c.text)), m && JSON.stringify(m.rows.map((r) => [r.app, r.cells.length])));
+			const heads = updateHeadMismatches(m, job);
+			await t.check(`${at}: every column shows its computer, and none says "no results"`, heads.length === 0, heads.slice(0, 6).join('; '));
+			const bad = updateCellMismatches(m, expectedUpdateCells(job, m?.compact !== false));
+			await t.check(`${at}: every cell says what the run reported`, bad.length === 0, bad.slice(0, 6).join('; '));
+			await t.check(`${at}: nothing is cut off, broken, spilled or overlapping`, !!m && !m.cut.length && !m.broken.length && !m.spill.length && !m.overlap && !m.sideways, m && JSON.stringify([m.cut, m.broken, m.spill, m.overlap, m.sideways]));
+			await t.page.evaluate(() => [...document.querySelectorAll('.ut-item')].find((i) => i.querySelector('.ut-app')?.textContent.trim() === 'Mistral Vibe').querySelector('button.ut-row').click());
+			await t.until(`${at}: Mistral Vibe's details say it is broken and give both repair commands on their own lines`, ({ words, commands }) => [...document.querySelectorAll('.ut-details li')].some((li) => li.textContent.startsWith('Alexis PC') && li.textContent.includes(words) && [...li.querySelectorAll('.ut-cmd')].map((c) => c.textContent).join('|') === commands.join('|')), { words, commands }, { timeout: 5000 });
+			await t.until(`${at}: the details have stopped moving`, () => document.querySelector('[data-probe="update-card"]').getAnimations({ subtree: true }).every((a) => a.playState !== 'running'), null, { timeout: 5000 });
+			await t.check(`${at}: resting on the broken row's cell names both commands`, await t.page.evaluate((commands) => [...document.querySelectorAll('.ut-cell')].some((c) => commands.every((command) => c.title.split('\n').includes(command))), commands));
+			await t.check(`${at}: a neighbour with a long path is shown in full and pushes no command out`, await t.page.evaluate((path) => {
+				const card = document.querySelector('[data-probe="update-card"]').getBoundingClientRect();
+				const li = [...document.querySelectorAll('.ut-details li')];
+				return li.some((l) => l.textContent.includes(path)) && [...li, ...document.querySelectorAll('.ut-cmd')].every((el) => el.getBoundingClientRect().right <= card.right && el.scrollWidth <= el.clientWidth + 1);
+			}, longPath));
+			await t.check(`${at}: the details stay inside the page`, await t.page.evaluate(() => {
+				const ul = document.querySelector('.ut-details');
+				return ul.scrollWidth <= ul.clientWidth + 1 && document.documentElement.scrollWidth <= innerWidth + 1;
+			}));
+			await t.page.evaluate(() => document.querySelector('.ut-details').scrollIntoView({ block: 'end' }));
+			for (const [i, command] of commands.entries()) {
+				await t.page.click(`.ut-cmd >> nth=${i}`);
+				await t.equal(`${at}: one press selects command ${i + 1} and nothing else`, await t.page.evaluate(() => getSelection().toString().trim()), command);
+			}
+			await t.page.evaluate(() => getSelection().removeAllRanges());
+			await t.shot(`update-apps-every-row-${width}`, `${job.results.length} rows at ${width} px with Mistral Vibe's repair commands open`);
 		}
 	},
 

@@ -208,7 +208,7 @@ fn part_key(host: &str, kind: &str, bucket: u32) -> String {
 
 const MESSAGES_LOW_WATER: usize = MAX_MESSAGES / 2;
 
-fn messages_key(host: &str, tool: &str) -> String {
+pub(super) fn messages_key(host: &str, tool: &str) -> String {
     format!("live/scanner-messages/{host}/{tool}")
 }
 
@@ -298,11 +298,9 @@ impl<'m> OrderedMessages<'m> {
                 )
             })
             .collect();
-        order.sort_unstable_by(|a, b| {
-            (a.0, &a.2.message.key, a.1).cmp(&(b.0, &b.2.message.key, b.1))
-        });
+        order.sort_unstable_by(|a, b| (&a.2.message.key, a.1).cmp(&(&b.2.message.key, b.1)));
         order.dedup_by(|new, old| {
-            if (new.0, &new.2.message.key) != (old.0, &old.2.message.key) {
+            if new.2.message.key != old.2.message.key {
                 return false;
             }
             let keep_primary = old.2.claude_mirror.is_none();
@@ -312,6 +310,7 @@ impl<'m> OrderedMessages<'m> {
             }
             true
         });
+        order.sort_unstable_by(|a, b| (a.0, &a.2.message.key).cmp(&(b.0, &b.2.message.key)));
         Self(order)
     }
 
@@ -413,36 +412,84 @@ pub(super) struct MessageReceipt {
     digest: [u8; 32],
 }
 
-#[cfg(test)]
-pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
-    pending_message_snapshot(store, host, tool).map(|(messages, _)| messages)
+pub(super) struct Outbox {
+    key: String,
+    entries: Vec<std::ops::Range<usize>>,
+    pub receipt: MessageReceipt,
 }
 
-pub(super) fn pending_message_snapshot(
+#[derive(Deserialize)]
+struct MessagePlace<'b> {
+    #[serde(borrow)]
+    key: Cow<'b, str>,
+    #[serde(borrow)]
+    at: Cow<'b, str>,
+}
+
+pub(super) fn read_outbox(
     store: &Engine,
     host: &str,
     tool: &str,
-) -> Result<(Vec<Message>, Option<MessageReceipt>)> {
-    let mut messages = Vec::new();
-    let mut receipt = None;
-    analytics_cache::read_each(store, &[messages_key(host, tool)], |_, bytes| {
-        if tool == "grok" {
-            messages = serde_json::from_slice(bytes)?;
-            if messages.len() >= GROK_DIRECT_JSON_ROWS {
-                receipt = Some(MessageReceipt {
-                    len: messages.len(),
-                    digest: digest(bytes),
-                });
-            }
-        } else {
-            messages = serde_json::from_slice::<Vec<StagedMessage>>(bytes)?
-                .into_iter()
-                .map(|staged| staged.message)
-                .collect();
+    mut place: impl FnMut(&str, &str) -> Result<()>,
+) -> Result<Option<Outbox>> {
+    let key = messages_key(host, tool);
+    let mut found = None;
+    analytics_cache::read_each(store, std::slice::from_ref(&key), |_, bytes| {
+        let mut entries = Vec::new();
+        for entry in serde_json::from_slice::<Vec<&RawValue>>(bytes)? {
+            let entry = entry.get();
+            let message: MessagePlace<'_> = serde_json::from_str(entry)?;
+            place(&message.key, &message.at)?;
+            let start = entry.as_ptr().addr() - bytes.as_ptr().addr();
+            entries.push(start..start + entry.len());
         }
+        let receipt = MessageReceipt {
+            len: entries.len(),
+            digest: digest(bytes),
+        };
+        found = Some((entries, receipt));
         Ok(())
     })?;
-    Ok((messages, receipt))
+    Ok(found.map(|(entries, receipt)| Outbox {
+        key,
+        entries,
+        receipt,
+    }))
+}
+
+impl Outbox {
+    pub(super) fn messages(
+        &self,
+        store: &Engine,
+        window: std::ops::Range<usize>,
+    ) -> Result<Vec<Message>> {
+        let mut messages = None;
+        analytics_cache::read_each(store, std::slice::from_ref(&self.key), |_, bytes| {
+            if digest(bytes) == self.receipt.digest {
+                messages = Some(
+                    self.entries[window.clone()]
+                        .iter()
+                        .map(|entry| serde_json::from_slice(&bytes[entry.clone()]))
+                        .collect::<std::result::Result<_, _>>()?,
+                );
+            }
+            Ok(())
+        })?;
+        messages.ok_or_else(|| {
+            aac_store::error::Error::new(
+                "outbox_changed",
+                "the pending messages changed while they were being saved",
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+pub(super) fn pending_messages(store: &Engine, host: &str, tool: &str) -> Result<Vec<Message>> {
+    analytics_cache::get(store, &messages_key(host, tool))?.map_or_else(
+        || Ok(Vec::new()),
+        |bytes| serde_json::from_slice(&bytes).map_err(Into::into),
+    )
 }
 
 pub(super) fn prune_claude_mirror_messages(
@@ -493,23 +540,21 @@ pub(super) fn acknowledge_messages(
     host: &str,
     tool: &str,
     published: &[usize],
-    receipt: Option<MessageReceipt>,
+    receipt: MessageReceipt,
 ) -> Result<()> {
     if published.is_empty() {
         return Ok(());
     }
     let key = messages_key(host, tool);
     let (_, saved) = analytics_cache::rewrite(store, |txn| {
-        if let Some(receipt) = receipt {
-            if txn.read(&key, |bytes| digest(bytes) == receipt.digest)? != Some(true) {
-                return Ok(());
-            }
-            if published.iter().copied().eq(0..receipt.len) {
-                txn.remove(&key)?;
-                txn.remove(&messages_paused_key(host, tool))?;
-                txn.commit();
-                return Ok(());
-            }
+        if txn.read(&key, |bytes| digest(bytes) == receipt.digest)? != Some(true) {
+            return Ok(());
+        }
+        if published.iter().copied().eq(0..receipt.len) {
+            txn.remove(&key)?;
+            txn.remove(&messages_paused_key(host, tool))?;
+            txn.commit();
+            return Ok(());
         }
         let Some(messages) = txn.read(&key, |bytes| {
             serde_json::from_slice::<Vec<StagedMessage>>(bytes)
@@ -1399,6 +1444,11 @@ impl Checkpoint {
         })
     }
 
+    #[cfg(test)]
+    pub fn note_settled(&mut self, settled: &HashMap<String, u64>) {
+        merge_settled_before(&mut self.settled_before, settled);
+    }
+
     fn listed_keys(&self, host: &str, kind: &str) -> Vec<String> {
         self.saved
             .listed
@@ -1872,6 +1922,26 @@ fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outc
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Staged {
+    pub accepted: bool,
+    pub not_yet_due: BTreeMap<i64, u64>,
+}
+
+fn not_yet_due<'m>(messages: impl Iterator<Item = &'m Message>, now: i64) -> BTreeMap<i64, u64> {
+    let due_until = aac_store::usage::iso(now + aac_store::collect::FUTURE_SLACK_MS);
+    let mut by_hour = BTreeMap::new();
+    for at in messages
+        .filter(|message| message.at > due_until)
+        .filter_map(|message| aac_store::contract::parse_iso(&message.at))
+    {
+        *by_hour
+            .entry((at / aac_store::contract::HOUR_MS) as i64)
+            .or_default() += 1;
+    }
+    by_hour
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MessageCursors {
     Accept,
@@ -2193,7 +2263,12 @@ impl Change<'_, '_, '_> {
     /// back-pressure. Never drops an unacked message: when the outbox is full or paused above
     /// `MESSAGES_LOW_WATER`, refuses to stage more and marks the active plan to keep old message
     /// cursors so hours still commit while messages retry after the outbox drains.
-    pub fn stage_tool_messages(&mut self, tool: &str, incoming: &[StagedMessage]) -> Result<bool> {
+    pub fn stage_tool_messages(
+        &mut self,
+        tool: &str,
+        incoming: &[StagedMessage],
+        now: i64,
+    ) -> Result<Staged> {
         let key = messages_key(self.host, tool);
         let paused_key = messages_paused_key(self.host, tool);
         let pending: Vec<StagedMessage> = self
@@ -2203,6 +2278,10 @@ impl Change<'_, '_, '_> {
             })?
             .transpose()?
             .unwrap_or_default();
+        let held = Staged {
+            accepted: false,
+            not_yet_due: not_yet_due(pending.iter().map(|entry| &entry.message), now),
+        };
         let was_paused = self.txn.read(&paused_key, |_| ())?.is_some();
         if was_paused {
             if pending.len() < MESSAGES_LOW_WATER {
@@ -2222,7 +2301,7 @@ impl Change<'_, '_, '_> {
                 if let Some(plan) = &mut self.plan {
                     plan.message_cursors = MessageCursors::Backpressured;
                 }
-                return Ok(false);
+                return Ok(held);
             }
         }
         if pending.len() >= MAX_MESSAGES {
@@ -2242,10 +2321,13 @@ impl Change<'_, '_, '_> {
             if let Some(plan) = &mut self.plan {
                 plan.message_cursors = MessageCursors::Backpressured;
             }
-            return Ok(false);
+            return Ok(held);
         }
         if incoming.is_empty() {
-            return Ok(true);
+            return Ok(Staged {
+                accepted: true,
+                ..held
+            });
         }
         let messages = OrderedMessages::merge(&pending, incoming);
         if messages.len() > MAX_MESSAGES {
@@ -2264,7 +2346,7 @@ impl Change<'_, '_, '_> {
             if let Some(plan) = &mut self.plan {
                 plan.message_cursors = MessageCursors::Backpressured;
             }
-            return Ok(false);
+            return Ok(held);
         }
         let size = if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
             let messages = CompactMessages { ordered: &messages };
@@ -2283,7 +2365,10 @@ impl Change<'_, '_, '_> {
             self.written.keys += 1;
             self.written.bytes += 1;
         }
-        Ok(true)
+        Ok(Staged {
+            accepted: true,
+            not_yet_due: not_yet_due(messages.0.iter().map(|(_, _, entry)| entry.message), now),
+        })
     }
 
     pub fn defer_retry_messages(&mut self) {
@@ -3662,6 +3747,57 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_outbox_stops_the_round_before_any_window_and_loses_nothing() {
+        let home = tempfile::tempdir().expect("outbox change fixture home");
+        let store = fixture_store(home.path());
+        for tool in ["grok", "codex"] {
+            let key = messages_key("ubuntu", tool);
+            let staged = dummy_staged_messages(5);
+            let save = |messages: &[StagedMessage]| {
+                let bytes = serde_json::to_vec(messages).expect("encode the outbox");
+                analytics_cache::put(&store, &key, &bytes).expect("save the outbox");
+            };
+            save(&staged);
+            let mut places = Vec::new();
+            let outbox = read_outbox(&store, "ubuntu", tool, |key, at| {
+                places.push((key.to_owned(), at.to_owned()));
+                Ok(())
+            })
+            .expect("read the outbox")
+            .expect("the outbox exists");
+            let whole: Vec<_> = staged.iter().map(|staged| staged.message.clone()).collect();
+            let expected: Vec<_> = whole
+                .iter()
+                .map(|message| (message.key.clone(), message.at.clone()))
+                .collect();
+            assert_eq!(places, expected);
+            for size in 1..=5 {
+                let joined: Vec<_> = (0..5)
+                    .step_by(size)
+                    .flat_map(|start| {
+                        outbox
+                            .messages(&store, start..(start + size).min(5))
+                            .expect("read a window")
+                    })
+                    .collect();
+                assert_eq!(joined, whole);
+            }
+
+            let mut changed = staged;
+            changed.insert(0, dummy_staged_messages(9).remove(8));
+            save(&changed);
+            for window in [0..2, 2..5] {
+                let refused = outbox.messages(&store, window);
+                assert!(refused.is_err_and(|error| error.code == "outbox_changed"));
+            }
+            acknowledge_messages(&store, "ubuntu", tool, &[0, 1, 2, 3, 4], outbox.receipt)
+                .expect("a stale acknowledgment is dropped");
+            let left = pending_messages(&store, "ubuntu", tool).expect("read what is left");
+            assert_eq!(left.len(), 6);
+        }
+    }
+
+    #[test]
     fn a_complete_grok_acknowledgment_only_clears_the_observed_outbox() {
         let home = tempfile::tempdir().expect("outbox receipt fixture home");
         let store = fixture_store(home.path());
@@ -3674,7 +3810,7 @@ mod tests {
             digest: digest(previous),
         };
         analytics_cache::put(&store, &key, replacement).expect("save a replacement outbox");
-        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(stale))
+        acknowledge_messages(&store, "ubuntu", "grok", &[0], stale)
             .expect("apply a stale acknowledgment without clearing the replacement");
         assert_eq!(
             analytics_cache::get(&store, &key)
@@ -3686,7 +3822,7 @@ mod tests {
             len: 1,
             digest: digest(replacement),
         };
-        acknowledge_messages(&store, "ubuntu", "grok", &[0], Some(live))
+        acknowledge_messages(&store, "ubuntu", "grok", &[0], live)
             .expect("acknowledge the observed outbox");
         assert!(
             analytics_cache::get(&store, &key)
@@ -3710,15 +3846,16 @@ mod tests {
         let morning = "2026-12-06T06:00:00.000Z";
         let later = "2026-12-06T06:01:00.000Z";
         let noon = "2026-12-06T12:00:00.000Z";
-        let pending = [message(noon, 9, Some("mirror")), message(morning, 10, None)];
+        let mut other = message(noon, 9, Some("mirror"));
+        other.message.key = "2222222222222222".into();
+        let pending = [other.clone(), message(morning, 10, None)];
         let incoming = [
             message(later, 20, Some("mirror")),
             message(later, 30, Some("next")),
         ];
         let ordered = OrderedMessages::merge(&pending, &incoming);
-        let expected =
-            serde_json::to_vec(&[message(later, 30, None), message(noon, 9, Some("mirror"))])
-                .expect("encode the expected ordered messages");
+        let expected = serde_json::to_vec(&[message(later, 30, None), other])
+            .expect("encode the expected ordered messages");
         assert_eq!(
             serde_json::to_vec(&ordered).expect("encode the merged message order"),
             expected
@@ -3730,6 +3867,34 @@ mod tests {
     }
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn a_new_reading_takes_the_place_of_every_waiting_one_with_its_id_in_any_hour() {
+        let message = |at: &str, tokens| StagedMessage {
+            message: Message {
+                at: at.into(),
+                key: "1111111111111111".into(),
+                input_tokens: tokens,
+                ..Default::default()
+            },
+            claude_mirror: None,
+        };
+        let (morning, noon, evening) = (
+            "2026-12-06T06:00:00.000Z",
+            "2026-12-06T12:00:00.000Z",
+            "2026-12-06T18:00:00.000Z",
+        );
+        for read_again in [morning, noon, evening] {
+            let pending = [message(evening, 7), message(noon, 8), message(morning, 6)];
+            let incoming = [message(read_again, 9)];
+            let left: Vec<_> = OrderedMessages::merge(&pending, &incoming)
+                .0
+                .iter()
+                .map(|(_, _, entry)| (entry.message.at.clone(), entry.message.input_tokens))
+                .collect();
+            assert_eq!(left, [(read_again.to_owned(), 9)]);
+        }
+    }
 
     #[test]
     fn zcode_checkpoint_keeps_hourly_sessions_distinct() {
@@ -6211,6 +6376,10 @@ mod tests {
             .collect()
     }
 
+    fn now_ms() -> i64 {
+        aac_store::engine::now_ms() as i64
+    }
+
     fn cursor_answer_staged(answer: &Value) -> Vec<StagedMessage> {
         answer["messages"]
             .as_array()
@@ -6295,7 +6464,9 @@ mod tests {
             .change(store, host, cutoff, None, |change| {
                 let mut cache = change.tool(kind)?;
                 change.apply(kind, &mut cache, &mut Answer::from_value(answer), true)?;
-                let accepted = change.stage_tool_messages(kind, &staged)?;
+                let accepted = change
+                    .stage_tool_messages(kind, &staged, now_ms())?
+                    .accepted;
                 change.put(kind, cache)?;
                 Ok((accepted, true))
             })
@@ -7704,7 +7875,9 @@ mod tests {
                         &mut Answer::from_value(answer),
                         complete,
                     )?;
-                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    let accepted = change
+                        .stage_tool_messages("cursor", &staged, now_ms())?
+                        .accepted;
                     change.put("cursor", cache)?;
                     Ok((accepted, true))
                 })
@@ -7800,7 +7973,9 @@ mod tests {
                         &mut Answer::from_value(answer),
                         complete,
                     )?;
-                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    let accepted = change
+                        .stage_tool_messages("cursor", &staged, now_ms())?
+                        .accepted;
                     change.put("cursor", cache)?;
                     Ok((accepted, true))
                 })

@@ -64,6 +64,46 @@ fn rule_start(name: &str) -> Option<&'static str> {
 }
 
 pub(super) fn text(explicit: Option<&Path>) -> String {
+    text_with(explicit, false)
+}
+
+pub(super) fn printed(explicit: Option<&Path>) -> String {
+    text_with(explicit, true)
+}
+
+fn inline_code(text: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        if c == '`' {
+            run += 1;
+            longest = longest.max(run);
+        } else {
+            run = 0;
+        }
+    }
+    let fence = "`".repeat(longest + 1);
+    if text.starts_with('`') || text.ends_with('`') {
+        format!("{fence} {text} {fence}")
+    } else {
+        format!("{fence}{text}{fence}")
+    }
+}
+
+fn powershell_quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '\'' | '\u{2018}' | '\u{2019}') {
+            out.push(c);
+            out.push(c);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn text_with(explicit: Option<&Path>, mapped: bool) -> String {
     let folder = snapshot_folder(explicit);
     let cmd = run_cmd(folder.as_deref());
     let entries = folder
@@ -79,7 +119,19 @@ pub(super) fn text(explicit: Option<&Path>) -> String {
             (!name.is_empty()
                 && !place.is_empty()
                 && name.chars().chain(place.chars()).all(|c| c >= ' '))
-            .then(|| format!("`{place}` on {name}"))
+            .then(|| {
+                let (name, place) = if mapped {
+                    (ascii(name), ascii(place))
+                } else {
+                    (name.to_owned(), place.to_owned())
+                };
+                let label = if name.contains('`') {
+                    inline_code(&name)
+                } else {
+                    name
+                };
+                format!("{} on {label}", inline_code(&place))
+            })
         })
         .collect::<Vec<_>>();
     include_str!("rules.txt")
@@ -97,22 +149,29 @@ pub(super) fn text(explicit: Option<&Path>) -> String {
 fn run_cmd(folder: Option<&Path>) -> String {
     let Some(folder) = folder else {
         let base = if cfg!(windows) {
-            "python <folder>\\aac-usage`"
+            "python <folder>\\aac-usage"
         } else {
-            "python3 <folder>/aac-usage`"
+            "python3 <folder>/aac-usage"
         };
-        return format!("{base} (<folder> is the shared folder the dashboard writes to)");
+        return format!(
+            "{} (<folder> is the shared folder the dashboard writes to)",
+            inline_code(base)
+        );
     };
     let reader = path_text(&folder.join("aac-usage"));
     if cfg!(windows) {
-        let powershell = format!("python '{}'", reader.replace('\'', "''"));
+        let powershell = format!("python '{}'", powershell_quote(&reader));
         let bash = format!(
             "python '{}'",
             reader.replace('\\', "/").replace('\'', "'\\''")
         );
-        format!("{powershell}` in PowerShell (from Git Bash: `{bash}`)")
+        format!(
+            "{} in PowerShell (from Git Bash: {})",
+            inline_code(&powershell),
+            inline_code(&bash)
+        )
     } else {
-        format!("python3 '{}'`", reader.replace('\'', "'\\''"))
+        inline_code(&format!("python3 '{}'", reader.replace('\'', "'\\''")))
     }
 }
 

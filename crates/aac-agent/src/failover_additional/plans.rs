@@ -691,13 +691,6 @@ pub(crate) fn parse_kimi(payload: &Value) -> Result<(Option<String>, Vec<Value>)
     Ok((plan, valid_windows(ordered)?))
 }
 
-fn py_format_opt_num(v: Option<f64>) -> String {
-    match v {
-        Some(n) => aac_num::py::repr(n),
-        None => "None".to_owned(),
-    }
-}
-
 fn py_format_unit(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => "None".to_owned(),
@@ -808,15 +801,9 @@ pub(crate) fn parse_zai(payload: &Value) -> Result<(Option<String>, Vec<Value>),
             "Plan limit".to_owned()
         };
         let meter_prefix = meter_type.to_ascii_lowercase().replace("_limit", "");
-        let mut key = format!(
-            "{meter_prefix}-{}-{}",
-            py_format_unit(unit_val),
-            py_format_opt_num(count)
-        );
-        if !seen.insert(key.clone()) {
-            key = format!("{key}-{index}");
-            seen.insert(key.clone());
-        }
+        let unit_text = py_format_unit(unit_val);
+        let key =
+            aac_num::zai_windows::window_key(&meter_prefix, &unit_text, count, index, &mut seen);
         let used = obj.get("currentValue").and_then(api_number);
         let limit = obj.get("usage").and_then(api_number);
         let ratio = match (used, limit) {
@@ -925,9 +912,17 @@ pub(crate) fn parse_zai_reset_packs(
     let current = crate::failover_additional::desktop::utc_now_iso_secs(now_secs);
     let mut windows = Vec::new();
     let mut recognized = false;
-    for (field, prefix, label) in [
-        ("fiveHourResets", "5h", "5-hour"),
-        ("weekResets", "weekly", "Weekly"),
+    for (field, kind, label) in [
+        (
+            "fiveHourResets",
+            aac_num::zai_windows::ResetPackKind::FiveHour,
+            "5-hour",
+        ),
+        (
+            "weekResets",
+            aac_num::zai_windows::ResetPackKind::Weekly,
+            "Weekly",
+        ),
     ] {
         let Some(rows) = data.get(field).and_then(Value::as_array) else {
             continue;
@@ -964,7 +959,7 @@ pub(crate) fn parse_zai_reset_packs(
             }
         }
         let min_expiry = expiries.into_iter().min().map(Value::String);
-        let key = format!("reset-packs-{prefix}");
+        let key = kind.key();
         let wlabel = format!("{label} reset packs");
         windows.push(usage_window(UsageWindowSpec {
             key: &key,

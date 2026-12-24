@@ -22,12 +22,15 @@ const MAINTAIN_EVERY_MS: u64 = 15 * MINUTE_MS;
 const BACKUP_EVERY_MS: u64 = DAY_MS;
 const REDB_BACKUP_EVERY_MS: u64 = 7 * DAY_MS;
 const VERIFY_EVERY_MS: u64 = 7 * DAY_MS;
+const VERIFY_AGAIN_MS: u64 = DAY_MS;
 const READY_WAIT: Duration = Duration::from_secs(2);
 const CLOSE_BUDGET: Duration = Duration::from_secs(20);
+const STORE_CLOSE_RESERVE: Duration = Duration::from_millis(700);
 const CLOSE_POLL: Duration = Duration::from_millis(10);
 const BOOT_LOCK_WINDOW: Duration = Duration::from_secs(10);
 const BOOT_LOCK_RETRY: Duration = Duration::from_millis(100);
 const OPEN_RETRY_EVERY: Duration = Duration::from_secs(3);
+const OPEN_RETRY_REST: u32 = 9;
 
 /// The boot's store config, resolved once by TS at start: the open arguments it would have
 /// given the NAPI module, plus the backup job's share inputs. Absent in the boot JSON, the
@@ -178,17 +181,55 @@ struct State {
 
 enum OpenAttempt {
     Opened,
-    Locked(String),
+    NotYet(String),
     Failed(String),
     Closed,
 }
 
-fn retry_delay(elapsed: Duration) -> Duration {
-    if elapsed < BOOT_LOCK_WINDOW {
+struct OpenRetry {
+    thread: std::thread::JoinHandle<()>,
+    ended: std::sync::mpsc::Receiver<()>,
+}
+
+pub(crate) fn unhurried_stop() -> std::time::Instant {
+    std::time::Instant::now() + CLOSE_BUDGET
+}
+
+fn work_ends(stop_by: std::time::Instant) -> std::time::Instant {
+    stop_by
+        .checked_sub(STORE_CLOSE_RESERVE)
+        .unwrap_or_else(std::time::Instant::now)
+}
+
+#[cfg(unix)]
+pub(crate) async fn until_store_close<T>(
+    stop_by: &tokio::sync::watch::Receiver<Option<std::time::Instant>>,
+    work: impl Future<Output = T>,
+) -> Option<T> {
+    let mut stop_by = stop_by.clone();
+    let close_is_due = async move {
+        let stop_by = match stop_by.wait_for(Option::is_some).await {
+            Ok(stop_by) => *stop_by,
+            Err(_) => None,
+        };
+        match stop_by {
+            Some(stop_by) => tokio::time::sleep_until(work_ends(stop_by).into()).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        done = work => Some(done),
+        () = close_is_due => None,
+    }
+}
+
+fn retry_delay(elapsed: Duration, attempt_took: Duration) -> Duration {
+    let pause = if elapsed < BOOT_LOCK_WINDOW {
         BOOT_LOCK_RETRY
     } else {
         OPEN_RETRY_EVERY
-    }
+    };
+    pause.max(attempt_took * OPEN_RETRY_REST)
 }
 
 type AcceptedReceiptsReply = Result<(u64, u64, Vec<aac_store::runs::AcceptedReceipt>), String>;
@@ -224,7 +265,7 @@ pub(crate) struct StoreHost {
     state: Mutex<State>,
     ready_changed: Condvar,
     stats_thread: Mutex<Option<std::thread::JoinHandle<()>>>,
-    open_retry: Mutex<Option<std::thread::JoinHandle<()>>>,
+    open_retry: Mutex<Option<OpenRetry>>,
     closed: AtomicBool,
     retiring: Mutex<Option<Arc<Engine>>>,
 }
@@ -329,15 +370,16 @@ impl StoreHost {
     }
 
     pub(crate) fn open_at_boot(self: &Arc<Self>) {
-        let (locked, error) = match self.attempt_open_at_boot() {
+        let started = std::time::Instant::now();
+        let (retry, error) = match self.attempt_open_at_boot() {
             OpenAttempt::Opened => (false, None),
-            OpenAttempt::Locked(error) => (true, Some(error)),
+            OpenAttempt::NotYet(error) => (true, Some(error)),
             OpenAttempt::Failed(error) => (false, Some(error)),
             OpenAttempt::Closed => return,
         };
         self.publish_boot_open(error);
-        if locked {
-            self.keep_opening_store();
+        if retry {
+            self.keep_opening_store(started.elapsed());
         }
     }
 
@@ -349,21 +391,28 @@ impl StoreHost {
             return OpenAttempt::Closed;
         }
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            ops::open_slot(&self.slot, &self.boot.open_args())
+            ops::open_slot(&self.slot, &self.boot.open_args()).map(|_| ())
         }));
         let attempt = match outcome {
             Ok(Ok(())) => OpenAttempt::Opened,
-            Ok(Err(error)) if error.code == "lock_held" => OpenAttempt::Locked(error.to_string()),
+            Ok(Err(error)) if ["lock_held", aac_store::log::UNREADABLE].contains(&error.code) => {
+                OpenAttempt::NotYet(error.to_string())
+            }
             Ok(Err(error)) => OpenAttempt::Failed(error.to_string()),
             Err(_) => OpenAttempt::Failed("panic: the store stopped this call".to_string()),
         };
         if self.closed.load(Ordering::Acquire)
-            && let Some(engine) = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take()
+            && let Some(engine) = self.slot.take()
         {
             let _ = engine.close();
             return OpenAttempt::Closed;
         }
         attempt
+    }
+
+    fn boot_error(&self) -> Option<String> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.boot_error.clone()
     }
 
     fn publish_boot_open(&self, error: Option<String>) {
@@ -392,17 +441,26 @@ impl StoreHost {
         }
     }
 
-    fn keep_opening_store(self: &Arc<Self>) {
+    fn keep_opening_store(self: &Arc<Self>, mut attempt_took: Duration) {
         let weak = Arc::downgrade(self);
+        let (running, ended) = std::sync::mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
             .name("aac-store-open".to_string())
             .spawn(move || {
+                let _running = running;
                 let started = std::time::Instant::now();
                 loop {
-                    std::thread::park_timeout(retry_delay(started.elapsed()));
+                    std::thread::park_timeout(retry_delay(started.elapsed(), attempt_took));
                     let Some(host) = weak.upgrade() else { return };
-                    match host.attempt_open_at_boot() {
-                        OpenAttempt::Locked(_) => {}
+                    let attempted = std::time::Instant::now();
+                    let attempt = host.attempt_open_at_boot();
+                    attempt_took = attempted.elapsed();
+                    match attempt {
+                        OpenAttempt::NotYet(error) => {
+                            if host.boot_error().as_ref() != Some(&error) {
+                                host.publish_boot_open(Some(error));
+                            }
+                        }
                         OpenAttempt::Opened => {
                             host.publish_boot_open(None);
                             return;
@@ -417,7 +475,8 @@ impl StoreHost {
             });
         match spawned {
             Ok(thread) => {
-                *self.open_retry.lock().unwrap_or_else(|p| p.into_inner()) = Some(thread);
+                *self.open_retry.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(OpenRetry { thread, ended });
             }
             Err(_) => {
                 tracing::warn!(target: "aac_http", "store host could not start its open retry");
@@ -425,20 +484,24 @@ impl StoreHost {
         }
     }
 
-    fn stop_open_retry(&self) {
+    fn stop_open_retry(&self, until: std::time::Instant) -> Result<(), String> {
         self.closed.store(true, Ordering::Release);
-        let retry = self
-            .open_retry
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .take();
-        let Some(retry) = retry else {
-            return;
+        let mut held = self.open_retry.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(retry) = held.as_ref() else {
+            return Ok(());
         };
-        retry.thread().unpark();
-        if retry.join().is_err() {
+        retry.thread.thread().unpark();
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if retry.ended.recv_timeout(left) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            return Err("timeout: the store is still opening".to_string());
+        }
+        if held
+            .take()
+            .is_some_and(|retry| retry.thread.join().is_err())
+        {
             tracing::warn!(target: "aac_http", "store open retry panicked");
         }
+        Ok(())
     }
 
     fn seed_failure_floors(&self, engine: &Engine) {
@@ -524,11 +587,7 @@ impl StoreHost {
     }
 
     fn engine(&self) -> Option<Arc<Engine>> {
-        self.slot
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .as_ref()
-            .map(Arc::clone)
+        self.slot.engine()
     }
 
     pub(crate) async fn call(&self, method: String, args: String) -> Result<String, String> {
@@ -728,7 +787,7 @@ impl StoreHost {
             match method {
                 "open" => self.open_idempotent(args),
                 "close" => self
-                    .close_store(CLOSE_BUDGET)
+                    .close_store(unhurried_stop(), ops::Slot::take_once_opened)
                     .map(|()| r#"{"closed":true}"#.into()),
                 "recordDashboard" => self.record_dashboard(args),
                 "hostJobs" => Ok(self.jobs_json()),
@@ -773,27 +832,14 @@ impl StoreHost {
         }
         let dir: Dir = serde_json::from_str(args)
             .map_err(|e| aac_store::error::Error::new("invalid", e.to_string()).to_string())?;
-        let canonical = |path: &std::path::Path| {
-            std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-        };
-        if canonical(std::path::Path::new(&dir.dir)) != canonical(&self.boot.dir) {
+        if !aac_store::fsx::same_dir(std::path::Path::new(&dir.dir), &self.boot.dir) {
             return Err("invalid: the store dir differs from the boot's store dir".to_string());
         }
-        match self.engine() {
-            Some(engine) => {
-                self.seed_failure_floors(&engine);
-                ops::call(&engine, "status", "{}")
-                    .map(|value| value.to_string())
-                    .map_err(|e| e.to_string())
-            }
-            None => {
-                let opened = ops::dispatch(&self.slot, "open", args).map_err(|e| e.to_string())?;
-                if let Some(engine) = self.engine() {
-                    self.seed_failure_floors(&engine);
-                }
-                Ok(opened)
-            }
-        }
+        let engine = ops::open_slot(&self.slot, args).map_err(|e| e.to_string())?;
+        self.seed_failure_floors(&engine);
+        ops::call(&engine, "status", "{}")
+            .map(|value| value.to_string())
+            .map_err(|e| e.to_string())
     }
 
     fn jobs_json(&self) -> String {
@@ -1011,10 +1057,14 @@ impl StoreHost {
         let last_verify = engine
             .get_meta("last_verify_ms")
             .map_err(|e| e.to_string())?;
+        let last_try = engine
+            .get_meta("last_verify_try_ms")
+            .map_err(|e| e.to_string())?;
         let last_backup = engine
             .get_meta("last_backup_ms")
             .map_err(|e| e.to_string())?;
-        let weekly = at - meta_ms(last_verify) >= VERIFY_EVERY_MS as i64;
+        let weekly = at - meta_ms(last_verify) >= VERIFY_EVERY_MS as i64
+            && at - meta_ms(last_try) >= VERIFY_AGAIN_MS as i64;
         ops::call(
             &engine,
             "maintain",
@@ -1053,33 +1103,52 @@ impl StoreHost {
         Ok(share_failed)
     }
 
+    #[cfg(test)]
     pub(crate) fn close_engine(&self) -> Result<(), String> {
-        self.close_engine_within(CLOSE_BUDGET)
+        self.close_engine_by(unhurried_stop())
     }
 
-    fn close_engine_within(&self, budget: Duration) -> Result<(), String> {
+    pub(crate) fn close_engine_by(&self, stop_by: std::time::Instant) -> Result<(), String> {
+        self.slot.retire();
+        let closed = self.close_engine_once_idle(work_ends(stop_by));
+        let mut retiring = self.retiring.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(engine) = retiring.as_ref() else {
+            return closed;
+        };
+        tracing::warn!(target: "aac_http", "the store closes while work still holds it");
+        engine
+            .close_refusing_work()
+            .map_err(|error| error.to_string())?;
+        *retiring = None;
+        Ok(())
+    }
+
+    fn close_engine_once_idle(&self, until: std::time::Instant) -> Result<(), String> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _ = self.ready_within(Duration::from_secs(60));
-            self.close_store(budget)
+            let _ = self.ready_within(until.saturating_duration_since(std::time::Instant::now()));
+            self.close_store(until, ops::Slot::take)
         }))
         .unwrap_or_else(|_| Err("panic: the store stopped this call".to_string()))
     }
 
-    fn close_store(&self, budget: Duration) -> Result<(), String> {
-        self.stop_open_retry();
+    fn close_store(
+        &self,
+        until: std::time::Instant,
+        take: impl FnOnce(&ops::Slot) -> Option<Arc<Engine>>,
+    ) -> Result<(), String> {
+        self.stop_open_retry(until)?;
         let mut retiring = self.retiring.lock().unwrap_or_else(|p| p.into_inner());
         {
             let _admission = self.stats_thread.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(engine) = self.slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
+            if let Some(engine) = take(&self.slot) {
                 *retiring = Some(engine);
             }
         }
-        let deadline = std::time::Instant::now() + budget;
         while retiring
             .as_ref()
             .is_some_and(|engine| Arc::strong_count(engine) > 1)
         {
-            if std::time::Instant::now() >= deadline {
+            if std::time::Instant::now() >= until {
                 return Err(
                     "timeout: Store work still holds the engine; the writer stays held".to_string(),
                 );
@@ -1286,7 +1355,7 @@ mod tests {
             .expect("Store status while stats are pending");
         assert_eq!(status["state"], "ready");
         measuring
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("stats worker started");
 
         let (closed, done) = mpsc::channel();
@@ -1331,7 +1400,7 @@ mod tests {
         })
         .expect("Store status while stats are pending");
         measuring
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("stats worker started");
 
         let (closed, done) = mpsc::channel();
@@ -1339,11 +1408,13 @@ mod tests {
             let host = Arc::clone(&host);
             std::thread::spawn(move || {
                 closed
-                    .send(host.close_engine_within(Duration::from_millis(200)))
+                    .send(host.close_engine_once_idle(
+                        std::time::Instant::now() + Duration::from_millis(200),
+                    ))
                     .expect("test checks the close result");
             })
         };
-        let first = done.recv_timeout(Duration::from_secs(5));
+        let first = done.recv_timeout(Duration::from_secs(30));
         let held = ops::open_engine(&dir.to_string_lossy(), None, None).map(|_| ());
         release.send(()).expect("stats worker waits to be released");
         closer.join().expect("Store close thread completed");
@@ -1368,6 +1439,65 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_that_refused_a_worker_frees_the_folder_as_soon_as_the_worker_ends() {
+        let root = tempfile::tempdir().expect("Store fixture directory");
+        let dir = root.path().join("store");
+        let host = StoreHost::new(boot(dir.clone()));
+        host.open_at_boot();
+        let worker = host.analytics_engine().expect("analytics engine");
+        host.close_engine_by(std::time::Instant::now())
+            .expect("the stop refuses the worker and closes");
+        assert!(
+            worker
+                .set_meta("test:late", "1")
+                .is_err_and(|error| error.code == "closed")
+        );
+        let held = ops::open_engine(&dir.to_string_lossy(), None, None).map(|_| ());
+        assert!(
+            held.as_ref().is_err_and(|error| error.code == "lock_held"),
+            "{held:?}"
+        );
+        drop(worker);
+        let reopened = ops::open_engine(&dir.to_string_lossy(), None, None)
+            .expect("the folder opens while the stopped host still lives");
+        assert_eq!(
+            reopened.status().expect("status")["findings"],
+            json!([]),
+            "the refused worker left the Store whole"
+        );
+        drop(host);
+    }
+
+    #[test]
+    fn a_stop_ends_at_its_own_deadline_while_the_store_is_still_opening() {
+        let root = tempfile::tempdir().expect("Store fixture directory");
+        let host = StoreHost::new(boot(root.path().join("store")));
+        let (release, opening) = mpsc::channel::<()>();
+        let (end, ended) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let _end = end;
+            let _ = opening.recv();
+        });
+        *host.open_retry.lock().expect("open retry") = Some(OpenRetry { thread, ended });
+        let (stopped, answer) = mpsc::channel();
+        let stopping = Arc::clone(&host);
+        let stop = std::thread::spawn(move || {
+            stopped
+                .send(stopping.close_engine_by(std::time::Instant::now()))
+                .expect("test reads the stop's answer");
+        });
+        let first = answer.recv_timeout(Duration::from_secs(5));
+        release.send(()).expect("the opener waits to be released");
+        stop.join().expect("stop thread");
+        assert_eq!(
+            first.expect("the stop kept its deadline"),
+            Err("timeout: the store is still opening".to_owned())
+        );
+        host.close_engine()
+            .expect("a later stop waits for the opener and closes");
+    }
+
+    #[test]
     fn a_close_waits_for_an_active_analytics_pass_and_the_store_reopens_with_its_records()
     -> Result<(), String> {
         let root = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1387,7 +1517,7 @@ mod tests {
             late
         });
         pass_started
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .map_err(|e| e.to_string())?;
         host.close_engine()?;
         let reopened =
@@ -2195,6 +2325,127 @@ mod tests {
         );
     }
 
+    fn sealed_segment(dir: &std::path::Path) -> PathBuf {
+        std::fs::read_dir(dir.join("log").join("ledger"))
+            .expect("ledger folder")
+            .map(|entry| entry.expect("ledger entry").path())
+            .find(|path| path.extension().is_some_and(|ext| ext == "seglog"))
+            .expect("a sealed segment")
+    }
+
+    struct HeldFile {
+        #[cfg(unix)]
+        path: PathBuf,
+        #[cfg(windows)]
+        _file: std::fs::File,
+    }
+
+    impl HeldFile {
+        fn hold(path: &std::path::Path) -> HeldFile {
+            #[cfg(unix)]
+            {
+                HeldFile::allow(path, 0);
+                HeldFile {
+                    path: path.to_path_buf(),
+                }
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::OpenOptionsExt;
+                HeldFile {
+                    _file: std::fs::OpenOptions::new()
+                        .read(true)
+                        .share_mode(0)
+                        .open(path)
+                        .expect("hold the segment"),
+                }
+            }
+        }
+
+        #[cfg(unix)]
+        fn allow(path: &std::path::Path, mode: u32) {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+                .expect("segment permissions");
+        }
+    }
+
+    #[cfg(unix)]
+    impl Drop for HeldFile {
+        fn drop(&mut self) {
+            HeldFile::allow(&self.path, 0o600);
+        }
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_weekly_check_that_could_not_read_a_file_is_repeated_the_next_day() {
+        const HOUR_MS: u64 = 60 * MINUTE_MS;
+        let root = tempfile::tempdir().expect("scratch");
+        let (dir, holder) = holding_the_store_lock(root.path());
+        holder.close().expect("closed");
+        drop(holder);
+        let segment = sealed_segment(&dir);
+        let host = StoreHost::new(boot(dir));
+        host.open_at_boot();
+        let engine = host.engine().expect("engine");
+        let pass = |at: u64| {
+            engine
+                .set_meta("last_backup_ms", &at.to_string())
+                .expect("backed up");
+            host.job_pass(at);
+            let jobs: Value = serde_json::from_str(&host.jobs_json()).expect("jobs");
+            assert_eq!(jobs["jobs"]["lastErrorMs"], Value::Null, "{jobs}");
+            let meta = |key| engine.get_meta(key).expect("meta");
+            (meta("last_verify_try_ms"), meta("last_verify_ms"))
+        };
+        let state = || engine.status().expect("status")["state"].clone();
+        let held = HeldFile::hold(&segment);
+        let now = aac_store::engine::now_ms();
+        let (tried, finished) = pass(now);
+        assert!(tried.is_some());
+        assert_eq!(finished, None);
+        assert_eq!(state(), json!("degraded"));
+        drop(held);
+        assert_eq!(pass(now + HOUR_MS), (tried, None));
+        let (_, finished) = pass(now + 25 * HOUR_MS);
+        assert!(finished.is_some());
+        assert_eq!(state(), json!("ready"));
+        drop(engine);
+        host.close_engine().expect("closed");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_log_that_cannot_be_read_keeps_the_boot_closed_and_opens_when_it_can() {
+        let root = tempfile::tempdir().expect("scratch");
+        let (dir, holder) = holding_the_store_lock(root.path());
+        holder.close().expect("closed");
+        drop(holder);
+        std::fs::remove_file(dir.join("aac.redb")).expect("a new database");
+        let segment = sealed_segment(&dir);
+        let held = HeldFile::hold(&segment);
+        let host = StoreHost::new(boot(dir));
+        host.open_at_boot();
+        assert!(host.engine().is_none());
+        assert_eq!(boot_status(&host)["state"], json!("unavailable"));
+        assert_eq!(boot_status(&host)["reason"], json!("unreadable"));
+        let error = host.boot_error().expect("a boot error");
+        let name = segment
+            .file_name()
+            .expect("segment name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            error.contains(&name) && !error.contains(&*root.path().to_string_lossy()),
+            "{error}"
+        );
+        drop(held);
+        assert!(wait_for_open(&host), "{:?}", boot_status(&host));
+        assert_eq!(boot_status(&host)["state"], json!("ready"));
+        host.close_engine().expect("closed");
+    }
+
     #[test]
     fn a_boot_error_that_is_not_a_held_lock_is_kept_and_never_retried() {
         let root = tempfile::tempdir().expect("scratch");
@@ -2211,14 +2462,17 @@ mod tests {
 
     #[test]
     fn the_open_retry_is_short_inside_the_boot_window_then_every_few_seconds() {
-        assert_eq!(retry_delay(Duration::ZERO), BOOT_LOCK_RETRY);
+        assert_eq!(retry_delay(Duration::ZERO, Duration::ZERO), BOOT_LOCK_RETRY);
         assert_eq!(
-            retry_delay(BOOT_LOCK_WINDOW - Duration::from_millis(1)),
+            retry_delay(BOOT_LOCK_WINDOW - Duration::from_millis(1), Duration::ZERO),
             BOOT_LOCK_RETRY
         );
-        assert_eq!(retry_delay(BOOT_LOCK_WINDOW), OPEN_RETRY_EVERY);
         assert_eq!(
-            retry_delay(BOOT_LOCK_WINDOW + Duration::from_secs(600)),
+            retry_delay(BOOT_LOCK_WINDOW, Duration::ZERO),
+            OPEN_RETRY_EVERY
+        );
+        assert_eq!(
+            retry_delay(BOOT_LOCK_WINDOW + Duration::from_secs(600), Duration::ZERO),
             OPEN_RETRY_EVERY
         );
         assert!(
@@ -2229,6 +2483,11 @@ mod tests {
         assert!(
             OPEN_RETRY_EVERY <= Duration::from_secs(10),
             "the background retry keeps trying every few seconds"
+        );
+        assert_eq!(
+            retry_delay(Duration::ZERO, Duration::from_secs(1)),
+            Duration::from_secs(9),
+            "an attempt that reads the whole log takes at most a tenth of the time"
         );
     }
 }

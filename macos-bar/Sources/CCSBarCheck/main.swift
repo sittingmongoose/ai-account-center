@@ -706,9 +706,9 @@ private func checkVisibleUsageWindows() throws {
   try expect(goRows.map(\.id) == ["opencode-go|go-account-one", "opencode-go|go-account-two", "opencode-go|go-account-off"]
     && goRows.allSatisfy { $0.isAccountRow && $0.provider == "opencode-go" && $0.accounts.count == 1 },
     "Every OpenCode Go account must be its own tray row")
-  try expect(goRows[0].representative.glanceMeters.map(\.key) == ["go-first-hourly"]
-    && goRows[1].representative.glanceMeters.map(\.key) == ["go-second-weekly"]
-    && goRows[1].representative.glanceMeters[0].resetAt == "2027-01-07T02:00:00Z",
+  try expect(goRows[0].representative.glanceWindows.map(\.key) == ["go-first-hourly"]
+    && goRows[1].representative.glanceWindows.map(\.key) == ["go-second-weekly"]
+    && goRows[1].representative.glanceWindows[0].resetAt == "2027-01-07T02:00:00Z",
     "Each OpenCode Go row must show its own meters and exact reset")
   let at = AccountFormatting.date("2026-12-31T00:01:00Z")!
   try expect(goRows[0].meta(now: at) == "Account 2 · Live 1m ago"
@@ -1096,8 +1096,8 @@ private func checkTrayPresentation() throws {
     == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "Antigravity shows T3's four columns in concept order; an unreported pool is a muted cell, not a missing column")
   let cursor = dashboard.accounts.first { $0.provider == "cursor" }!
-  try expect(cursor.glanceMeters.map(\.key) == ["plan-reported"]
-    && TrayColumns.shortLabel(provider: "cursor", cursor.glanceMeters[0]) == "Included",
+  try expect(cursor.glanceWindows.map(\.key) == ["plan-reported"]
+    && TrayColumns.shortLabel(provider: "cursor", cursor.glanceWindows[0]) == "Included",
     "Spend and balances are amounts, not meters; Cursor captions follow the concept")
   let summary = TrayStatusSummary(dashboard: dashboard)
   try expect(summary.providers == 3 && summary.reporting == 0 && summary.allCached,
@@ -1209,9 +1209,13 @@ private func checkAntigravityColumns() throws {
   try expect(TrayColumns.antigravity([extra]).map(\.key) == ["cli-gemini-flash-8h"]
     && TrayColumns.antigravity([extra]).last?.label == "Flash 8h",
     "Like Home, an extra-only T3 reading has no canonical columns")
-  let unknownApp = try account("agy-unknown-app", windows: [window("gemini-flash-8h", "Flash 8h", ["usedPercent": 1, "windowMinutes": 480])])
+  let appOnlyPool = [window("gemini-flash-8h", "Flash 8h", ["usedPercent": 1, "windowMinutes": 480])]
+  let unknownApp = try account("agy-unknown-app", windows: appOnlyPool, status: "ok")
   try expect(TrayColumns.antigravity([unknownApp]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "A pool outside T3's service is never a tray column")
+  let failedUnknownApp = try account("agy-unknown-app", windows: appOnlyPool, status: "unavailable")
+  try expect(TrayColumns.antigravity([failedUnknownApp]).map(\.key) == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"],
+    "A failed row whose windows hold no pool reading brings the same four columns as one without windows")
 
   let agyExtraWindows = [
     window("gemini-5h", "Gemini Models · 5-hour", ["usedPercent": 21, "windowMinutes": 300]),
@@ -1228,7 +1232,7 @@ private func checkAntigravityColumns() throws {
   let extraWindow = markedExtra.visibleWindows.first { $0.key == "gemini-argon-wtu-weekly" }
   try expect(extraWindow != nil && extraWindow?.meterUsedPercent == nil && extraWindow?.resetAt == nil,
     "An agy usage extra pool without a reading stays unavailable, never zero and with no invented reset")
-  let unmarkedExtra = try account("agy-extra-pools", windows: agyExtraWindows)
+  let unmarkedExtra = try account("agy-extra-pools", windows: agyExtraWindows, status: "ok")
   try expect(TrayColumns.antigravity([unmarkedExtra]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
     "The same pools without the agy marker keep the legacy four columns")
 
@@ -1283,8 +1287,145 @@ private func checkAntigravityColumns() throws {
     "The Not reported cell's text and tooltip")
   try expect(AntigravityMissingCell.unavailable.text == "Unavailable",
     "The muted cell text is the spec's exact string")
+  let unlimitedPool = try account("agy-unlimited", windows: [
+    window("gemini-5h", "Gemini Models · 5-hour", ["usedPercent": 5, "windowMinutes": 300, "unlimited": true]),
+    window("gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 32, "windowMinutes": 10080]),
+  ], status: "ok", quotaMethod: "agy-usage")
+  let limitedPool = try account("agy-limited", windows: [
+    window("gemini-5h", "Gemini Models · 5-hour", ["usedPercent": 5, "windowMinutes": 300, "unlimited": false]),
+    window("gemini-weekly", "Gemini Models · Weekly", ["usedPercent": 32, "windowMinutes": 10080]),
+  ], status: "ok", quotaMethod: "agy-usage")
+  try expect(unlimitedPool.visibleWindows.contains { $0.key == "gemini-5h" }
+    && !unlimitedPool.visibleWindows.contains { $0.key == "gemini-5h" && $0.isMeter }
+    && TrayColumns.antigravity([unlimitedPool]).map(\.key) == ["gemini-weekly"]
+    && unlimitedPool.fiveHourWindow == nil && unlimitedPool.glanceWindows.filter(\.isMeter).map(\.key) == ["gemini-weekly"],
+    "An unlimited pool is an amount, not a tray column or meter")
+  try expect(TrayColumns.antigravity([limitedPool]).map(\.key) == ["gemini-5h", "gemini-weekly"]
+    && limitedPool.fiveHourWindow?.meterUsedPercent == 5,
+    "The same pool stays a column and reading while it is limited")
+  let noQuotaMarked = try account("agy-no-quota", status: "no_quota", quotaMethod: "agy-usage")
+  let noQuotaLegacy = try account("agy-no-quota-legacy", status: "no_quota")
+  let failedMarked = try account("agy-failed-marked", status: "error", quotaMethod: "agy-usage")
+  try expect(TrayColumns.antigravity([noQuotaMarked]).isEmpty
+    && noQuotaMarked.antigravityMissingCell("gemini-5h") == .blank
+    && noQuotaLegacy.antigravityMissingCell("cli-gemini-5h") == .blank
+    && AntigravityMissingCell.blank.text.isEmpty
+    && TrayColumns.antigravity([failedMarked]).map(\.key)
+      == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"]
+    && failedMarked.antigravityMissingCell("gemini-5h") == .unavailable,
+    "A no-quota row is blank with no invented columns; a lone failed marked row keeps Unavailable columns")
 }
 
+private struct TrayTable: Decodable {
+  struct Words: Decodable {
+    let amounts: [String: [String: String]]
+    let signInLine: [String: String]
+
+    func own(_ home: String) -> String {
+      home.components(separatedBy: " · ").map { amounts["mac"]?[$0] ?? $0 }.joined(separator: " · ")
+    }
+  }
+
+  struct AntigravityCase: Decodable {
+    let name: String
+    let rows: [String]
+    let columns: [[String]]
+    let cells: [String: [String]]
+  }
+
+  struct Shown: Decodable {
+    let key: String
+    let text: String
+    let unlimitedBeside: Bool?
+    let resetBeside: Bool?
+    let estimateBeside: Bool?
+  }
+
+  struct UsageCase: Decodable {
+    let name: String
+    let note: String?
+    let row: [Shown]?
+    let meters: [Shown]
+    let amounts: [Shown]
+  }
+
+  let now: String
+  let trayWords: Words
+  let rows: [String: DashboardAccount]
+  let antigravity: [AntigravityCase]
+  let usage: [UsageCase]
+
+  static func read() throws -> TrayTable {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    return try JSONDecoder().decode(TrayTable.self,
+      from: Data(contentsOf: root.appendingPathComponent("tests/fixtures/tray-shared-rows.json")))
+  }
+}
+
+private func readingText(_ window: AccountQuotaWindow) -> String {
+  if let used = window.meterUsedPercent { return "\(TrayFormat.number(used))%" }
+  return window.isOff ? AccountQuotaWindow.offWord : AntigravityMissingCell.unavailable.text
+}
+
+private func checkSharedTrayTable() throws {
+  let table = try TrayTable.read()
+  let words = table.trayWords
+  let saved = TrayFormat.referenceNow
+  defer { TrayFormat.referenceNow = saved }
+  TrayFormat.referenceNow = AccountFormatting.date(table.now)
+  var different: [String] = []
+  func same<Value: Equatable>(_ place: String, _ shown: Value, _ expected: Value) {
+    if shown != expected { different.append("\(place): shows \(shown), the table says \(expected)") }
+  }
+  same("sign-in line", DashboardAccount.antigravitySignInLine, words.signInLine["mac"] ?? "")
+
+  for entry in table.antigravity {
+    let accounts = entry.rows.map { table.rows[$0]! }
+    let columns = TrayColumns.antigravityProjection(accounts)
+    same("\(entry.name) columns", columns.map { [$0.key, $0.label] }, entry.columns)
+    for (name, account) in zip(entry.rows, accounts) where account.status != "needs_sign_in" {
+      let texts = columns.map { column -> String in
+        switch account.antigravityCell(column.key, legacyEligible: column.legacyEligible) {
+        case .blank: return ""
+        case .reading(let window): return readingText(window)
+        case .missing(let missing): return missing.text
+        }
+      }
+      same("\(entry.name) cells of \(name)", texts, entry.cells[name]!)
+    }
+  }
+
+  for entry in table.usage {
+    let account = table.rows[entry.name]!
+    if let note = entry.note, let row = entry.row {
+      let glance = account.glanceWindows
+      same("\(entry.name) row", glance.map { [$0.key, $0.glanceText(provider: account.provider) ?? readingText($0)] },
+        row.map { [$0.key, words.own($0.text)] })
+      same("\(entry.name) note", glance.isEmpty ? account.message ?? "Usage unavailable" : "", note)
+    }
+    let meters = account.visibleWindows.filter(\.isMeter)
+    same("\(entry.name) meters", meters.map { [$0.key, readingText($0)] }.sorted { $0[0] < $1[0] },
+      entry.meters.map { [$0.key, $0.text] }.sorted { $0[0] < $1[0] })
+    let amounts = account.visibleWindows.filter { !$0.isMeter }
+    same("\(entry.name) amounts", amounts.map(\.key).sorted(), entry.amounts.map(\.key).sorted())
+    for expected in entry.amounts {
+      guard let window = amounts.first(where: { $0.key == expected.key }) else { continue }
+      let sub = window.amountSub(provider: account.provider) ?? ""
+      let beside = sub.components(separatedBy: " · ")
+      same("\(entry.name) \(expected.key)", window.amountValue(provider: account.provider), words.own(expected.text))
+      same("\(entry.name) \(expected.key) Unlimited beside", beside.contains("Unlimited"), expected.unlimitedBeside ?? false)
+      same("\(entry.name) \(expected.key) Estimate beside", beside.contains("Estimate"), expected.estimateBeside ?? false)
+      if expected.key == "api_credits" {
+        print("mac tray \(entry.name) api_credits: \(window.amountValue(provider: account.provider)) || \(sub)")
+      }
+      if expected.resetBeside == true {
+        same("\(entry.name) \(expected.key) reset beside", beside.contains { $0.hasPrefix("Resets ") }, true)
+      }
+    }
+  }
+  try expect(different.isEmpty, "The tray differs from the shared table:\n" + different.joined(separator: "\n"))
+}
 
 private func checkAntigravityHasNoPlanDisplay() throws {
   try expect(TrayFormat.planLabel("Google AI Pro", provider: "antigravity").isEmpty
@@ -3049,7 +3190,7 @@ private func checkApiCreditsDetails() throws {
       "\(provider): api_credits must stay visible in details")
     try expect(!account.compactWindows.contains { $0.key == "api_credits" },
       "\(provider): api_credits must never appear in compact rows")
-    try expect(!account.glanceMeters.contains { $0.key == "api_credits" },
+    try expect(!account.glanceWindows.contains { $0.key == "api_credits" },
       "\(provider): api_credits must never appear in glance meters")
     if provider == "antigravity" {
       try expect(!account.visibleWindows.contains { $0.key == "google-ai-credits" },
@@ -3085,6 +3226,53 @@ private func checkApiCreditsDetails() throws {
   let aSub = aWin.apiCreditsSub(now: now) ?? "" 
   try expect(!aSub.contains("used") && aSub.contains("Resets ") && !aSub.contains("No expiration"),
     "rolling sub must omit 0 used and No expiration: \(aSub)")
+
+  let estimatedWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "used": 40.26, "limit": 200.0, "remaining": 159.74, "estimated": true,
+    "resetAt": "2027-01-01T00:00:00Z",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let exhaustedWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "used": NSNull(), "limit": 200.0, "remaining": 0.0, "estimated": false, "exhausted": true,
+    "resetAt": "2027-01-01T00:00:00Z",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let unknownWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "resetAt": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let estimatedAcc = try decode("claude", [estimatedWin])
+  let exhaustedAcc = try decode("claude", [exhaustedWin])
+  let unknownAcc = try decode("claude", [unknownWin])
+  guard let eWin = estimatedAcc.visibleWindows.first(where: { $0.key == "api_credits" }),
+        let xWin = exhaustedAcc.visibleWindows.first(where: { $0.key == "api_credits" }),
+        let uWin = unknownAcc.visibleWindows.first(where: { $0.key == "api_credits" }) else {
+    try expect(false, "missing api_credits states")
+    return
+  }
+  let eSub = eWin.apiCreditsSub(now: now) ?? ""
+  let xSub = xWin.apiCreditsSub(now: now) ?? ""
+  let uSub = uWin.apiCreditsSub(now: now) ?? ""
+  try expect(eWin.apiCreditsValue == "$159.74 of $200 left" && eSub.contains("Estimate"),
+    "estimated credits: \(eWin.apiCreditsValue) || \(eSub)")
+  try expect(xWin.apiCreditsValue == "Exhausted" && !xSub.contains("$0") && !xSub.contains("Estimate"),
+    "exhausted credits: \(xWin.apiCreditsValue) || \(xSub)")
+  try expect(uWin.apiCreditsValue == "Not reported",
+    "unknown credits: \(uWin.apiCreditsValue) || \(uSub)")
+  let legacyWin: [String: Any] = [
+    "key": "api_credits", "label": "API credits", "kind": "balance", "unit": "USD",
+    "used": NSNull(), "limit": 200.0, "remaining": 0.0, "resetAt": "2027-01-01T00:00:00Z",
+    "usedPercent": NSNull(), "remainingPercent": NSNull(), "windowMinutes": NSNull(),
+  ]
+  let legacyAcc = try decode("claude", [legacyWin])
+  let legacy = legacyAcc.visibleWindows.first(where: { $0.key == "api_credits" })
+  try expect(legacy?.apiCreditsValue == "$0 of $200 left",
+    "legacy tray form reads used up: \(legacy?.apiCreditsValue ?? "missing")")
+  print("mac api credits estimated: \(eWin.apiCreditsValue) || \(eSub)")
+  print("mac api credits exhausted: \(xWin.apiCreditsValue) || \(xSub)")
+  print("mac api credits unknown: \(uWin.apiCreditsValue) || \(uSub)")
 }
 
 private func checkDynamicClaudeWindows() throws {
@@ -3412,12 +3600,22 @@ private func checkReviewR2() async throws {
   }
   let app = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("CCSBar")
   guard FileManager.default.isExecutableFile(atPath: app.path) else { throw CheckFailure(description: "Run swift build before native view checks") }
+  let refused = try refusedCommand(app, arguments: ["--check-tray-cards"], timeout: 10)
+  try expect(refused.finished && refused.status != 0 && refused.message.contains("--check-tray-cards"),
+    "An unknown flag must print its name and exit non-zero before the app starts (finished: \(refused.finished), status: \(refused.status), message: \(refused.message))")
+}
+
+private func checkNativeViews() throws {
   let process = Process()
-  process.executableURL = app
+  process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().appendingPathComponent("CCSBar")
   process.arguments = ["--check-review-r2"]
+  let pipe = Pipe()
+  process.standardOutput = pipe
   try process.run()
+  let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
   process.waitUntilExit()
-  try expect(process.terminationStatus == 0, "Native view and view-model regression checks")
+  try expect(process.terminationReason == .exit && process.terminationStatus == 0,
+    "Native view and view-model regression checks:\n" + output)
 }
 
 private func checkAntigravityCLIOnly() throws {
@@ -3531,6 +3729,78 @@ private func checkAntigravityCLIOnly() throws {
   if !failed.isEmpty { throw CheckFailure(description: failed.joined(separator: "; ")) }
 }
 
+private func refusedCommand(_ executable: URL, arguments: [String], timeout: TimeInterval)
+  -> (finished: Bool, status: Int32, message: String) {
+  let process = Process()
+  process.executableURL = executable
+  process.arguments = arguments
+  let pipe = Pipe()
+  process.standardError = pipe
+  let exited = DispatchSemaphore(value: 0)
+  process.terminationHandler = { _ in exited.signal() }
+  do { try process.run() } catch { return (false, -1, "") }
+  var finished = exited.wait(timeout: .now() + timeout) == .success
+  if !finished {
+    process.terminate()
+    finished = exited.wait(timeout: .now() + 5) == .success
+  }
+  let message = finished ? String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) : ""
+  return (finished, finished ? process.terminationStatus : -1, message)
+}
+
+private func checkTrayCommandLine() throws {
+  let valid: [([String], TrayLaunch)] = [
+    ([], .gui),
+    (["--check-review-r2"], .reviewR2),
+    (["--check-signin"], .checkSignIn),
+    (["--check-menu-bar-prefs"], .checkMenuBarPrefs),
+    (["--check-native-tooltips", "fixture.json"], .checkNativeTooltips("fixture.json")),
+    (["--check-hover-occlusion", "fixture.json"], .checkHoverOcclusion("fixture.json")),
+    (["--check-meter-geometry", "fixture.json"], .checkMeterGeometry("fixture.json")),
+    (["--check-native-packs", "fixture.json", "packs.png"], .checkNativePacks("fixture.json", "packs.png")),
+    (["--self-test", "fixture.json"], .selfTest("fixture.json")),
+    (["--toggle-test", "fixture.json"], .toggleTest("fixture.json")),
+    (["--render-preview", "fixture.json", "panel.png"], .renderPreview("fixture.json", "panel.png", [])),
+    (["--render-preview", "fixture.json", "panel.png", "--dark", "--settings", "--plain", "--connect",
+      "--width=760", "--details=alpha", "--signin=first-run", "--hover=alpha", "--reduce-transparency",
+      "--increase-contrast"],
+     .renderPreview("fixture.json", "panel.png", ["--dark", "--settings", "--plain", "--connect",
+      "--width=760", "--details=alpha", "--signin=first-run", "--hover=alpha", "--reduce-transparency",
+      "--increase-contrast"])),
+    (["-AppleLanguages", "(de)"], .gui),
+    (["-NSDocumentRevisionsDebugMode", "YES", "--check-signin"], .checkSignIn),
+    (["--check-signin", "-AppleLanguages", "(de)"], .checkSignIn),
+    (["--e2e", "http://127.0.0.1:3901"], .e2e(["http://127.0.0.1:3901"])),
+    (["--e2e", "http://127.0.0.1:3901", "main"], .e2e(["http://127.0.0.1:3901", "main"])),
+    (["--click-at", "10", "20"], .clickAt(10, 20)),
+  ]
+  for (arguments, expected) in valid {
+    guard case .success(let parsed) = TrayCommandLine.parse(arguments), parsed == expected else {
+      throw CheckFailure(description: "\(arguments) must parse as \(expected)")
+    }
+  }
+  let refused: [([String], String)] = [
+    (["--check-tray-cards"], "--check-tray-cards"),
+    (["--launch"], "--launch"),
+    (["--self-test"], "--self-test"),
+    (["--check-signin", "--old-flag"], "--old-flag"),
+    (["--render-preview", "fixture.json", "panel.png", "--old-flag"], "--old-flag"),
+    (["--render-preview", "fixture.json", "panel.png", "--width=wide"], "--width=wide"),
+    (["--e2e", "http://127.0.0.1:3901", "main", "--old-flag"], "--old-flag"),
+    (["--click-at", "10", "x"], "--click-at"),
+    (["-AppleLanguages"], "-AppleLanguages"),
+    (["-NSDocumentRevisionsDebugMode"], "-NSDocumentRevisionsDebugMode"),
+    (["-NSUnknown"], "-NSUnknown"),
+    (["-some-other", "value"], "-some-other"),
+    (["-AppleLanguages", "(de)", "--check-tray-cards"], "--check-tray-cards"),
+  ]
+  for (arguments, needle) in refused {
+    guard case .failure(let error) = TrayCommandLine.parse(arguments), error.description.contains(needle) else {
+      throw CheckFailure(description: "\(arguments) must be refused with \(needle)")
+    }
+  }
+}
+
 private func checkNoTrayCards() throws {
   let root = URL(fileURLWithPath: #filePath)
     .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -3548,92 +3818,111 @@ private func checkNoTrayCards() throws {
 if CommandLine.arguments.contains("--check-live") {
   await checkLive()
 } else {
-do {
-  try checkNoTrayCards()
-  print("PASS tray menu has no cards section or status cards read")
-  try await checkReviewR2()
-  print("PASS review R2 transport, sign-out and native views")
-  try await checkSessionAndQueries()
-  print("PASS session sharing and Mac dashboard queries")
-  try await checkWrites()
-  print("PASS Origin, JSON, and Claude launch contract")
-  try await checkRejectedProfileIdentifiers()
-  print("PASS rejected profile identifiers and Claude allowlist")
-  try await checkExpiredSession()
-  print("PASS bounded expired-session retry")
-  try await checkLoginBackoffAndBadPayload()
-  print("PASS failed-login backoff and malformed payload handling")
-  try await checkSafeHTTPFailures()
-  print("PASS 29 private-error canary cases and local action isolation")
-  try checkUnknownQuotaAndExactReset()
-  print("PASS unknown quota and exact reset timestamps")
-  try checkUsageMetadata()
-  print("PASS optional usage metadata, balances, and independent expiration")
-  try checkCachedWindowProvenance()
-  print("PASS retained optional-window Cached labels and original sample timestamps")
-  try checkProviderGrouping()
-  print("PASS provider grouping preserves accounts, actual active quota, and all detail windows")
-  try checkVisibleUsageWindows()
-  print("PASS provider-scoped visible windows, real zero quota, reset packs, and distinct Go accounts")
-  try await checkPrivateConnectionFile()
-  print("PASS private connection file and origin validation")
-  try checkCodexCompactFullDashboardDTO()
-  print("PASS complete Codex dashboard DTO, exact compact cores, no aliases, raw Details, and provider isolation")
-  try checkDashboardAdditions()
-  try checkClaudeSignInNeeded()
-  print("PASS Claude Sign-in needed per computer before Open, read loosely")
-  print("PASS retired switching fields ignored, tray order, and tray-hidden providers and accounts")
-  try checkTrayPresentation()
-  print("PASS Fable plan labels, exact Codex cells, menu-bar reading, two-decimal numbers, and no-overshoot motion")
-  try checkAccountHeading()
-  print("PASS account rows head with the Label and carry the email on their second line")
-  try checkAntigravityColumns()
-  print("PASS Antigravity four-column order, muted missing cells, and pool labels")
-  try checkAntigravityHasNoPlanDisplay()
-  print("PASS Antigravity rows show no plan, credits or project line; other providers keep their plan")
-  try checkAntigravityCLIOnly()
-  print("PASS Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard read Unavailable, never summed")
-  try checkMenuBarSelection()
-  print("PASS menu-bar provider, account, window and value selection with pending hiding the number")
-  try await checkConnectionChange()
-  print("PASS sign-in and Change verify before saving: wrong address, wrong login, cancel, timeout, success, first run")
-  try checkResetPending()
-  print("PASS readings from before their reset show as new reading pending, never 0%")
-  try checkStatusItemToggle()
-  print("PASS status-item presses toggle instead of dismissing; presses elsewhere still dismiss")
-  try await checkClaudeOpenProgress()
-  print("PASS Claude Open progress: 200, 202 polling with counts, failed, blocked_uncertain, 409, deadline, one POST")
-  try checkClaudeOpenPartialCopy()
-  print("PASS Claude Open that ends with part of the history copied says how much")
-  try await checkConnectionVersions()
-  print("PASS connection file versions 1 and 2 and signed out: one shape, 0600 in 0700, never a password next to a key")
-  try await checkBearerClient()
-  print("PASS device key as Bearer on every tray route, no login, 401 device codes as sign-outs with who and when, 503 kept")
-  try checkLocalNetwork()
-  print("PASS local-network check: private, loopback and fc00::/7 local; public, CGNAT, link-local and unknown refused")
-  try await checkAddressStates()
-  print("PASS address check states: not local (tray and dashboard), pairing off, setup code, sign-in off, unreachable, wrong address, numeric address for plain HTTP")
-  try await checkPairingFlow()
-  print("PASS pairing: wrong password with tries, refusals, verify before saving, Re-pair under a new install id (unconfirmed, unsaved, cancelled), one install id per session, rate limit, password fallback")
-  try await checkSetupFlow()
-  print("PASS first-run setup code, form checks and strength meter, then pairing")
-  try await checkMigrationFlow()
-  print("PASS migration from a stored password: rollback copy until the first 200, restore on a device code, 24-hour rollback limit, hourly retry after a refusal")
-  try await checkSignOutAndDisconnect()
-  print("PASS sign-out keeps the address and username without the key; Disconnect revokes on the dashboard, then forgets it")
-  try await checkRotation()
-  print("PASS rotation after rotateAfter: saved before first use, refusals keep the key and wait, revocation surfaces")
-  try checkResetPassedField()
-  print("PASS dashboard resetPassed mark honoured with the tray's own F6 rule")
-  try checkPlanClassGate()
-  print("PASS plan class gate: Max-class Ultra shows Fable, Pro class beats a Max name, absent class falls back to the name, malformed class degrades")
-  try checkDynamicClaudeWindows()
-  print("PASS dynamic Claude windows: exact Fable vs surface, no scoped substitution, clears refill text, session allowance amount")
-  try checkApiCreditsDetails()
-  print("PASS API credits detail rows: visible for Claude/Codex/Antigravity/Muse, hidden from compact rows, clean USD formatting")
+let steps: [(name: String, run: () async throws -> Void)] = [
+  ("tray menu has no cards section or status cards read",
+    checkNoTrayCards),
+  ("tray command line accepts Cocoa default pairs and refuses unknown flags",
+    checkTrayCommandLine),
+  ("review R2 transport, sign-out and native views",
+    checkReviewR2),
+  ("native review rows, tooltips, sign-out and Antigravity views",
+    checkNativeViews),
+  ("session sharing and Mac dashboard queries",
+    checkSessionAndQueries),
+  ("Origin, JSON, and Claude launch contract",
+    checkWrites),
+  ("rejected profile identifiers and Claude allowlist",
+    checkRejectedProfileIdentifiers),
+  ("bounded expired-session retry",
+    checkExpiredSession),
+  ("failed-login backoff and malformed payload handling",
+    checkLoginBackoffAndBadPayload),
+  ("29 private-error canary cases and local action isolation",
+    checkSafeHTTPFailures),
+  ("unknown quota and exact reset timestamps",
+    checkUnknownQuotaAndExactReset),
+  ("optional usage metadata, balances, and independent expiration",
+    checkUsageMetadata),
+  ("retained optional-window Cached labels and original sample timestamps",
+    checkCachedWindowProvenance),
+  ("provider grouping preserves accounts, actual active quota, and all detail windows",
+    checkProviderGrouping),
+  ("provider-scoped visible windows, real zero quota, reset packs, and distinct Go accounts",
+    checkVisibleUsageWindows),
+  ("private connection file and origin validation",
+    checkPrivateConnectionFile),
+  ("complete Codex dashboard DTO, exact compact cores, no aliases, raw Details, and provider isolation",
+    checkCodexCompactFullDashboardDTO),
+  ("Claude Sign-in needed per computer before Open, read loosely",
+    checkClaudeSignInNeeded),
+  ("retired switching fields ignored, tray order, and tray-hidden providers and accounts",
+    checkDashboardAdditions),
+  ("Fable plan labels, exact Codex cells, menu-bar reading, two-decimal numbers, and no-overshoot motion",
+    checkTrayPresentation),
+  ("account rows head with the Label and carry the email on their second line",
+    checkAccountHeading),
+  ("Antigravity four-column order, muted missing cells, and pool labels",
+    checkAntigravityColumns),
+  ("shared table: every row the dashboard sends shows Home's columns, cells, notes and amounts",
+    checkSharedTrayTable),
+  ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
+    checkAntigravityHasNoPlanDisplay),
+  ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard read Unavailable, never summed",
+    checkAntigravityCLIOnly),
+  ("menu-bar provider, account, window and value selection with pending hiding the number",
+    checkMenuBarSelection),
+  ("sign-in and Change verify before saving: wrong address, wrong login, cancel, timeout, success, first run",
+    checkConnectionChange),
+  ("readings from before their reset show as new reading pending, never 0%",
+    checkResetPending),
+  ("status-item presses toggle instead of dismissing; presses elsewhere still dismiss",
+    checkStatusItemToggle),
+  ("Claude Open progress: 200, 202 polling with counts, failed, blocked_uncertain, 409, deadline, one POST",
+    checkClaudeOpenProgress),
+  ("Claude Open that ends with part of the history copied says how much",
+    checkClaudeOpenPartialCopy),
+  ("connection file versions 1 and 2 and signed out: one shape, 0600 in 0700, never a password next to a key",
+    checkConnectionVersions),
+  ("device key as Bearer on every tray route, no login, 401 device codes as sign-outs with who and when, 503 kept",
+    checkBearerClient),
+  ("local-network check: private, loopback and fc00::/7 local; public, CGNAT, link-local and unknown refused",
+    checkLocalNetwork),
+  ("address check states: not local (tray and dashboard), pairing off, setup code, sign-in off, unreachable, wrong address, numeric address for plain HTTP",
+    checkAddressStates),
+  ("pairing: wrong password with tries, refusals, verify before saving, Re-pair under a new install id (unconfirmed, unsaved, cancelled), one install id per session, rate limit, password fallback",
+    checkPairingFlow),
+  ("first-run setup code, form checks and strength meter, then pairing",
+    checkSetupFlow),
+  ("migration from a stored password: rollback copy until the first 200, restore on a device code, 24-hour rollback limit, hourly retry after a refusal",
+    checkMigrationFlow),
+  ("sign-out keeps the address and username without the key; Disconnect revokes on the dashboard, then forgets it",
+    checkSignOutAndDisconnect),
+  ("rotation after rotateAfter: saved before first use, refusals keep the key and wait, revocation surfaces",
+    checkRotation),
+  ("dashboard resetPassed mark honoured with the tray's own F6 rule",
+    checkResetPassedField),
+  ("plan class gate: Max-class Ultra shows Fable, Pro class beats a Max name, absent class falls back to the name, malformed class degrades",
+    checkPlanClassGate),
+  ("dynamic Claude windows: exact Fable vs surface, no scoped substitution, clears refill text, session allowance amount",
+    checkDynamicClaudeWindows),
+  ("API credits detail rows: visible for Claude/Codex/Antigravity/Muse, hidden from compact rows, clean USD formatting",
+    checkApiCreditsDetails),
+]
+var failures: [String] = []
+for step in steps {
+  do {
+    try await step.run()
+    print("PASS \(step.name)")
+  } catch {
+    print("FAIL \(step.name)")
+    failures.append("\(step.name): \(error)")
+  }
+}
+if failures.isEmpty {
   print("AI Account Center core checks passed (offline; no real credentials or network)")
-} catch {
-  fputs("AI Account Center core check failed: \(error)\n", stderr)
+} else {
+  fputs("AI Account Center core check failed in \(failures.count) of \(steps.count) checks:\n"
+    + failures.joined(separator: "\n") + "\n", stderr)
   exit(1)
 }
 }

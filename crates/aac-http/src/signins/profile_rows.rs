@@ -12,6 +12,7 @@ const ERRORS: &[&str] = &[
     "auth file missing or unreadable",
     "profile discovery was incomplete; this machine's list may be missing homes",
     "sign-in state changed during collection; recheck pending",
+    aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP,
 ];
 const CODEX_FIELDS: &[&str] = &[
     "OPENAI_API_KEY",
@@ -129,6 +130,9 @@ fn row(value: &Value, machine: &str) -> Option<Map<String, Value>> {
     ] {
         row.insert(key.into(), value);
     }
+    if let Some(email) = aac_views::antigravity::email_value(value.get("email")) {
+        row.insert("email".into(), json!(email));
+    }
     if let Some(path) = cut_dir(&value["configDir"]) {
         row.insert("configDir".into(), json!(path));
     }
@@ -202,6 +206,16 @@ pub(super) fn profiles(reply: &Value, machine: &str) -> Option<Vec<Value>> {
             if !reserved.contains(&candidate) && used.insert(candidate.clone()) {
                 row.insert("name".to_owned(), json!(candidate));
                 break;
+            }
+        }
+    }
+    let checked = reply.get("generatedAt").and_then(stamp).map(str::to_owned);
+    if let Some(checked) = checked {
+        for row in &mut profiles {
+            if row.get("error").and_then(Value::as_str)
+                == Some(aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP)
+            {
+                row.insert("checkedAt".into(), json!(checked));
             }
         }
     }

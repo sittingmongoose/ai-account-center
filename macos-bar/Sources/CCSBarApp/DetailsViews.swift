@@ -127,55 +127,9 @@ struct AmountRow: View {
     }
   }
 
-  private func quantity(_ value: Double) -> String {
-    if window.unit == "USD" { return value.formatted(.currency(code: "USD").precision(.fractionLength(0...2))) }
-    let unit = window.unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
-    return TrayFormat.number(value) + (unit.map { " \($0)" } ?? "")
-  }
+  private var value: String { window.amountValue(provider: provider) }
 
-  private var rolledUpPacks: Bool { provider == "zai" && ["reset-packs-5h", "reset-packs-weekly"].contains(window.key) }
-
-  private var value: String {
-    if window.enabled == false { return window.kind == "extra_usage" ? "Off" : "Disabled" }
-    if window.unlimited == true { return "Unlimited" }
-    if rolledUpPacks, let remaining = window.remaining, let limit = window.limit {
-      return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
-    }
-    if window.isApiCredits {
-      return window.apiCreditsValue
-    }
-    if let remaining = window.remaining { return "\(quantity(remaining)) left" }
-    if let used = window.used, let limit = window.limit { return "\(quantity(used)) of \(quantity(limit))" }
-    if let used = window.used { return "\(quantity(used)) used" }
-    if let limit = window.limit { return "Limit \(quantity(limit))" }
-    return "Not reported"
-  }
-
-  var sub: String? {
-    var parts: [String] = []
-    if let cached = AccountFormatting.cachedSample(status: window.status, sampledAt: window.sampledAt) { parts.append(cached) }
-    if rolledUpPacks {
-      if let used = window.used, used > 0 { parts.append("\(TrayFormat.number(used)) used") }
-      if window.expiresAt != nil {
-        parts.append(AccountFormatting.expiration(window.expiresAt, prefix: (window.remaining ?? 0) > 1 ? "Next expires" : "Expires"))
-      }
-      return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-    if window.isApiCredits {
-      return window.apiCreditsSub()
-    }
-    if window.key == "session_reset_allowance" {
-      if !TrayFormat.nextAvailable(window.resetAt).isEmpty { parts.append(TrayFormat.nextAvailable(window.resetAt)) }
-      if !window.clearsText.isEmpty { parts.append(window.clearsText) }
-      return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-    if window.remaining != nil, let used = window.used, let limit = window.limit { parts.append("\(quantity(used)) of \(quantity(limit)) used") }
-    if window.resetAt != nil { parts.append(TrayFormat.longReset(window.resetAt)) }
-    if window.expiresAt != nil || (window.kind == "balance" && window.clearsText.isEmpty) { parts.append(AccountFormatting.expiration(window.expiresAt)) }
-    if !window.clearsText.isEmpty { parts.append(window.clearsText) }
-    if window.enabled == true && window.kind == "extra_usage" { parts.append("Extra usage enabled") }
-    return parts.isEmpty ? nil : parts.joined(separator: " · ")
-  }
+  var sub: String? { window.amountSub(provider: provider) }
 }
 
 struct ProviderRow: View {
@@ -193,7 +147,7 @@ struct ProviderRow: View {
   var body: some View {
     withPalette { palette in
       let rep = group.representative
-      let meters = rep.glanceMeters
+      let meters = rep.glanceWindows
       HStack(spacing: 12) {
         ProviderMark(provider: group.provider, size: 24).frame(width: 24)
         VStack(alignment: .leading, spacing: 1) {
@@ -214,15 +168,15 @@ struct ProviderRow: View {
           Text(rep.message ?? "Usage unavailable").font(.system(size: 12)).foregroundStyle(palette.label3)
             .lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
         } else if group.provider == "qwen" {
-          meter(meters[0], label: TrayColumns.shortLabel(provider: group.provider, meters[0]), amount: true)
+          glance(meters[0], label: TrayColumns.shortLabel(provider: group.provider, meters[0]), amount: true)
             .frame(maxWidth: .infinity, alignment: .leading)
           let packs = group.accounts.flatMap { account in account.creditPacks.map { (account, $0) } }
           if !packs.isEmpty { QwenPacksButton(packs: packs, showAccount: group.accounts.count > 1, maxHeight: maxDetailHeight) }
         } else {
-          ForEach(0..<3, id: \.self) { index in
+          ForEach(0..<(meters.allSatisfy(\.isMoney) ? meters.count : 3), id: \.self) { index in
             Group {
               if index < meters.count {
-                meter(meters[index], label: TrayColumns.shortLabel(provider: group.provider, meters[index]), amount: meters.count == 1)
+                glance(meters[index], label: TrayColumns.shortLabel(provider: group.provider, meters[index]), amount: meters.count == 1)
               } else {
                 Color.clear.frame(height: 1)
               }
@@ -255,11 +209,46 @@ struct ProviderRow: View {
 
   private var meta: String { group.meta() }
 
+  @ViewBuilder private func glance(_ window: AccountQuotaWindow, label: String, amount: Bool) -> some View {
+    if let text = window.glanceText(provider: group.provider) {
+      GlanceText(window: window, label: label, text: text)
+    } else {
+      meter(window, label: label, amount: amount)
+    }
+  }
+
   private func meter(_ window: AccountQuotaWindow, label: String, amount: Bool) -> some View {
     let key = "\(group.representative.id)|\(window.key)"
     return MeterView(key: key, window: window, sampledAt: group.representative.sampledAt,
       pendingReset: group.representative.pendingReset(window), labelText: label, showAmount: amount, hovered: rowHovered,
       motion: open.motion(key, block: block))
+  }
+}
+
+struct GlanceText: View {
+  let window: AccountQuotaWindow
+  let label: String
+  let text: String
+
+  var body: some View {
+    withPalette { palette in
+      HStack(alignment: .firstTextBaseline, spacing: 5) {
+        Text(label).font(.system(size: 11.5, weight: .medium)).foregroundStyle(palette.label2)
+          .lineLimit(1).truncationMode(.tail)
+        Spacer(minLength: 4)
+        Text(text).font(.system(size: 12, weight: .medium)).monospacedDigit().foregroundStyle(palette.label2)
+          .lineLimit(1).minimumScaleFactor(0.8)
+      }
+      .frame(height: 17)
+      .padding(.trailing, 8)
+      .trayHelp(help)
+    }
+  }
+
+  private var help: String {
+    var parts = [window.label, text]
+    parts.append(window.resetAt == nil ? "No reset reported" : TrayFormat.longReset(window.resetAt))
+    return parts.joined(separator: " · ")
   }
 }
 

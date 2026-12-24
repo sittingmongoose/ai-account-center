@@ -1,4 +1,5 @@
 //! Additional-provider registry admission for the native collector.
+use crate::last_readable::{LastReadable, Listed};
 use aac_files::read::{Ancestors, Mode, Owner, Read};
 use aac_providers::{PROVIDERS, ProviderId};
 use aac_views::decline::Decline;
@@ -287,7 +288,60 @@ pub fn read_registry(root: &Path) -> Result<Sources, Decline> {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct AccountList {
+    pub(crate) sources: Vec<Source>,
+    pub(crate) legacy: bool,
+}
+
+static ACCOUNT_LISTS: LastReadable<AccountList> = LastReadable::new();
+
+type Problem = (&'static str, &'static str);
+
+fn current(root: &Path) -> Result<Option<AccountList>, Problem> {
+    match read_registry(root) {
+        Ok(Sources::V2(sources)) => Ok(Some(AccountList {
+            sources,
+            legacy: false,
+        })),
+        Ok(Sources::Legacy) => {
+            let (sources, valid, present) = legacy_list(Some(root));
+            if !valid {
+                Err(("error", "Account usage source configuration is invalid."))
+            } else if present {
+                Ok(Some(AccountList {
+                    sources,
+                    legacy: true,
+                }))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(_) => Err(("unavailable", "Account list could not be read safely.")),
+    }
+}
+
+fn empty_list() -> AccountList {
+    AccountList {
+        sources: legacy(None).0,
+        legacy: true,
+    }
+}
+
+pub(crate) fn listed(root: &Path) -> Listed<AccountList, Problem> {
+    ACCOUNT_LISTS.listed(root, empty_list, |_| current(root))
+}
+
+pub(crate) fn account_removed(root: &Path) {
+    ACCOUNT_LISTS.after_removal(root, empty_list, |_| current(root));
+}
+
 pub(crate) fn legacy(root: Option<&Path>) -> (Vec<Source>, bool) {
+    let (sources, valid, _) = legacy_list(root);
+    (sources, valid)
+}
+
+fn legacy_list(root: Option<&Path>) -> (Vec<Source>, bool, bool) {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
     struct Override {
@@ -310,6 +364,7 @@ pub(crate) fn legacy(root: Option<&Path>) -> (Vec<Source>, bool) {
     let order: Vec<&str> = aac_providers::additional_providers()
         .map(|row| row.id.as_str())
         .collect();
+    let present = matches!(&read, Some(Read::Bytes(..)));
     let mut valid = matches!(&read, None | Some(Read::Absent));
     let mut overrides = BTreeMap::new();
     let config = match read {
@@ -350,7 +405,7 @@ pub(crate) fn legacy(root: Option<&Path>) -> (Vec<Source>, bool) {
             }
         })
         .collect();
-    (sources, valid)
+    (sources, valid, present)
 }
 
 #[cfg(test)]

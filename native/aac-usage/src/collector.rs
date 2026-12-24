@@ -1464,6 +1464,7 @@ impl Collector {
         } else {
             None
         };
+        let settled_before_messages = prior.filter(|_| same).and_then(PriorPrint::pre_message_settled_slot);
         let aggregate_resume = prior.is_some_and(PriorPrint::has_read_through_key);
         let needs_checkpoint = current.path_key.is_some() && prior.is_some_and(|p| !p.has_path_key());
         let resuming = resume.is_some();
@@ -1521,7 +1522,9 @@ impl Collector {
                 },
             );
         }
-        let unsent = self.messages_wanted && (current.msg_through.is_none() || current.msg_head.is_none());
+        let unsent = self.messages_wanted
+            && settled_before_messages.is_none()
+            && (current.msg_through.is_none() || current.msg_head.is_none());
         if recheck_omp_skipped {
             self.usage_skip_rechecks.insert(key.clone());
         }
@@ -1538,6 +1541,9 @@ impl Collector {
             && !reread_codex
             && !recheck_grok;
         current.evidence_only = unchanged && backfill;
+        if current.evidence_only {
+            current.settled_checked_slot = settled_before_messages;
+        }
         self.pending
             .entry(kind.to_string())
             .or_default()

@@ -1789,6 +1789,330 @@ fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
     );
 }
 
+fn code_span_after(text: &str, marker: &str) -> String {
+    let after = text
+        .split_once(marker)
+        .unwrap_or_else(|| panic!("missing {marker:?} in {text}"))
+        .1;
+    let fence_len = after.chars().take_while(|c| *c == '`').count();
+    assert!(fence_len > 0, "no code fence after {marker:?} in {text}");
+    let rest = &after[fence_len..];
+    let bytes = rest.as_bytes();
+    let mut index = 0;
+    let mut close = None;
+    while index < bytes.len() {
+        if bytes[index] == b'`' {
+            let start = index;
+            while index < bytes.len() && bytes[index] == b'`' {
+                index += 1;
+            }
+            if index - start == fence_len {
+                close = Some((start, index));
+                break;
+            }
+        } else {
+            index += 1;
+        }
+    }
+    let (start, _) = close.unwrap_or_else(|| panic!("no closing fence in {text}"));
+    let content = &rest[..start];
+    let content =
+        if content.starts_with(' ') && content.ends_with(' ') && !content.trim().is_empty() {
+            &content[1..content.len() - 1]
+        } else {
+            content
+        };
+    content.to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn printed_and_installed_rules_commands_run_with_the_real_folder_path() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::Builder::new()
+        .prefix("aac-rules-run-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let base = root
+        .path()
+        .canonicalize()
+        .expect("valid offline reader fixture");
+    let snapshot = base.join("O\u{2019}Brien $x `y");
+    let plain = base.join("plain");
+    for folder in [&snapshot, &plain] {
+        std::fs::create_dir_all(folder).expect("valid offline reader fixture");
+    }
+    let program = "#!/usr/bin/env python3\nprint(\"rules-command-ok\")\n";
+    for folder in [&snapshot, &plain] {
+        let script = folder.join("aac-usage");
+        std::fs::write(&script, program).expect("valid script fixture");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("valid script fixture");
+    }
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let native_rules = |folder: &std::path::Path| {
+        std::process::Command::new(exe)
+            .args(["rules", "--dir"])
+            .arg(folder)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("native reader runs")
+    };
+    let portable_rules = |folder: &std::path::Path| {
+        std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .args(["rules", "--dir"])
+            .arg(folder)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python runs the portable reader")
+    };
+    let run = |command: &str| {
+        let output = std::process::Command::new("sh")
+            .args(["-c", command])
+            .output()
+            .expect("sh runs");
+        assert!(
+            output.status.success(),
+            "command {command:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    let native = native_rules(&snapshot);
+    let portable = portable_rules(&snapshot);
+    assert!(native.status.success());
+    assert!(portable.status.success());
+    let native_text = String::from_utf8_lossy(&native.stdout);
+    let portable_text = String::from_utf8_lossy(&portable.stdout);
+    for text in [&native_text, &portable_text] {
+        assert!(
+            text.contains("``"),
+            "a backtick in the path needs a longer code fence: {text}"
+        );
+        assert!(run(&code_span_after(text, "Run it here as ")).contains("rules-command-ok"));
+    }
+    let native_command = code_span_after(&native_text, "Run it here as ");
+    assert!(
+        native_command.contains(&snapshot.display().to_string()),
+        "{native_text}"
+    );
+    let portable_command = code_span_after(&portable_text, "Run it here as ");
+    assert!(
+        portable_command.contains(&snapshot.display().to_string()),
+        "{portable_text}"
+    );
+    let native_rest = native_text.replacen(&native_command, "", 1);
+    let portable_rest = portable_text.replacen(&portable_command, "", 1);
+    assert!(native_rest.is_ascii(), "{native_text}");
+    assert!(portable_rest.is_ascii(), "{portable_text}");
+
+    let plain_native = String::from_utf8_lossy(&native_rules(&plain).stdout).to_string();
+    let plain_portable = String::from_utf8_lossy(&portable_rules(&plain).stdout).to_string();
+    let plain_native_command = code_span_after(&plain_native, "Run it here as ");
+    let plain_portable_command = code_span_after(&plain_portable, "Run it here as ");
+    assert_eq!(
+        code_span_after(&plain_native, "Run it here as "),
+        plain_native_command
+    );
+    assert_eq!(plain_portable_command, plain_native_command);
+    assert!(run(&plain_native_command).contains("rules-command-ok"));
+    assert!(run(&plain_portable_command).contains("rules-command-ok"));
+
+    for label in ["native", "portable"] {
+        let home = base.join(format!("{label}-home"));
+        std::fs::create_dir_all(home.join(".claude")).expect("valid home fixture");
+        let mut command = if label == "native" {
+            std::process::Command::new(exe)
+        } else {
+            let mut command = std::process::Command::new("python3");
+            command.arg("-I").arg(&reader);
+            command
+        };
+        let output = command
+            .args(["install-rules", "--dir"])
+            .arg(&snapshot)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("rules writer runs");
+        assert!(output.status.success(), "{label}");
+        let written =
+            std::fs::read_to_string(home.join(".claude/CLAUDE.md")).expect("rules file written");
+        assert!(
+            written.contains(&snapshot.display().to_string()),
+            "{label}: {written}"
+        );
+        let installed = code_span_after(&written, "Run it here as ");
+        assert!(run(&installed).contains("rules-command-ok"), "{label}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn printed_rules_commands_quote_curly_apostrophes_on_windows() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-rules-quote-win-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let base = root.path().to_path_buf();
+    let snapshot = base.join("O\u{2019}Brien $x `y");
+    std::fs::create_dir_all(&snapshot).expect("valid offline reader fixture");
+    std::fs::write(snapshot.join("aac-usage"), "print(\"rules-command-ok\")\n")
+        .expect("valid script fixture");
+    std::fs::write(snapshot.join("aac-usage.cmd"), "@echo rules-command-ok\r\n")
+        .expect("valid script fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let native_rules = |folder: &std::path::Path| {
+        std::process::Command::new(exe)
+            .args(["rules", "--dir"])
+            .arg(folder)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("native reader runs")
+    };
+    let portable_rules = |folder: &std::path::Path| {
+        std::process::Command::new("python")
+            .arg("-I")
+            .arg(&reader)
+            .args(["rules", "--dir"])
+            .arg(folder)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python runs the portable reader")
+    };
+    let powershell = |command: &str| {
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            .output()
+            .expect("powershell runs");
+        assert!(
+            output.status.success(),
+            "powershell command {command:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    let git_bash = |command: &str| {
+        let candidates = [r"C:\Program Files\Git\bin\bash.exe", "bash"];
+        let mut last = None;
+        for candidate in candidates {
+            match std::process::Command::new(candidate)
+                .args(["-c", command])
+                .output()
+            {
+                Ok(output) => {
+                    assert!(
+                        output.status.success(),
+                        "bash command {command:?} failed: {}",
+                        String::from_utf8_lossy(&output.stderr)
+                    );
+                    return String::from_utf8_lossy(&output.stdout).to_string();
+                }
+                Err(error) => last = Some(error),
+            }
+        }
+        panic!("no bash found: {last:?}");
+    };
+    let native = native_rules(&snapshot);
+    let portable = portable_rules(&snapshot);
+    assert!(native.status.success());
+    assert!(portable.status.success());
+    let native_text = String::from_utf8_lossy(&native.stdout);
+    let portable_text = String::from_utf8_lossy(&portable.stdout);
+    let native_command = code_span_after(&native_text, "Run it here as ");
+    assert!(
+        native_command.contains("O\u{2019}\u{2019}Brien"),
+        "{native_text}"
+    );
+    assert!(powershell(&native_command).contains("rules-command-ok"));
+    let portable_powershell = code_span_after(&portable_text, "Run it here as ");
+    let portable_bash = code_span_after(&portable_text, "from Git Bash: ");
+    assert!(
+        portable_powershell.contains("O\u{2019}\u{2019}Brien"),
+        "{portable_text}"
+    );
+    assert!(portable_bash.contains("O\u{2019}Brien"), "{portable_text}");
+    assert!(powershell(&portable_powershell).contains("rules-command-ok"));
+    assert!(git_bash(&portable_bash).contains("rules-command-ok"));
+    assert!(
+        native_text.replacen(&native_command, "", 1).is_ascii(),
+        "{native_text}"
+    );
+    let portable_rest = portable_text
+        .replacen(&portable_powershell, "", 1)
+        .replacen(&portable_bash, "", 1);
+    assert!(portable_rest.is_ascii(), "{portable_text}");
+}
+
+#[cfg(windows)]
+#[test]
+fn install_rules_on_windows_doubles_curly_apostrophes_for_powershell() {
+    let root = tempfile::Builder::new()
+        .prefix("aac-rules-install-win-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    let base = root.path().to_path_buf();
+    let snapshot = base.join("O\u{2019}Brien $x");
+    std::fs::create_dir_all(&snapshot).expect("valid offline reader fixture");
+    std::fs::write(snapshot.join("aac-usage"), "print(\"rules-command-ok\")\n")
+        .expect("valid script fixture");
+    std::fs::write(snapshot.join("aac-usage.cmd"), "@echo rules-command-ok\r\n")
+        .expect("valid script fixture");
+    let exe = std::path::Path::new(env!("CARGO_BIN_EXE_aac-usage"));
+    let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../scripts/agent-usage/aac-usage");
+    let powershell = |command: &str| {
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", command])
+            .output()
+            .expect("powershell runs");
+        assert!(
+            output.status.success(),
+            "powershell command {command:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    };
+    for label in ["native", "portable"] {
+        let home = base.join(format!("{label}-home"));
+        std::fs::create_dir_all(home.join(".claude")).expect("valid home fixture");
+        let mut command = if label == "native" {
+            std::process::Command::new(exe)
+        } else {
+            let mut command = std::process::Command::new("python");
+            command.arg("-I").arg(&reader);
+            command
+        };
+        let output = command
+            .args(["install-rules", "--dir"])
+            .arg(&snapshot)
+            .env("HOME", &home)
+            .env("USERPROFILE", &home)
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("rules writer runs");
+        assert!(output.status.success(), "{label}");
+        let written =
+            std::fs::read_to_string(home.join(".claude/CLAUDE.md")).expect("rules file written");
+        let installed = code_span_after(&written, "Run it here as ");
+        assert!(
+            installed.contains("O\u{2019}\u{2019}Brien"),
+            "{label}: {written}"
+        );
+        assert!(
+            powershell(&installed).contains("rules-command-ok"),
+            "{label}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn rootless_python_link_walk_checks_linked_folder_above_missing_middle() {
@@ -1948,4 +2272,173 @@ fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
             .expect("valid offline reader fixture")
             .starts_with(SECTIONS_OPEN)
     );
+}
+
+const UNREADABLE_LIST_TEXT: &str = "The account list could not be read. Kept accounts, if any, come from the last list that could be read.";
+
+#[test]
+fn an_unreadable_account_list_is_marked_in_the_snapshot_without_its_message() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    let row = |id: &str, label: &str, problem: Option<&str>| {
+        let mut row = json!({
+            "id": id,
+            "provider": "codex",
+            "providerLabel": "Codex",
+            "label": label,
+            "email": format!("{label}@example.test"),
+            "profile": label,
+            "platform": "ubuntu",
+            "source": "Codex saved login on Ubuntu",
+            "status": "ok",
+            "sampledAt": "2027-01-15T07:59:00.000Z",
+            "isActive": false,
+            "windows": [{"key": "five_hour", "label": "5-hour", "usedPercent": 12}],
+            "capabilities": {"codexProfile": label}
+        });
+        if let Some(problem) = problem {
+            row["listProblem"] = json!(problem);
+        }
+        row
+    };
+    let event = aac_snapshot::SampleEvent {
+        accounts: vec![
+            row(
+                "codex:kept",
+                "kept",
+                Some("The Codex account list cannot be read. sentinel-secret-7d1e"),
+            ),
+            row("codex:other", "other", None),
+        ],
+        history: None,
+        sampled_at: now,
+        long_burn: None,
+    };
+    let (snapshot, _) = aac_snapshot::build_snapshot_files(&event, 60.0, None, &[], None);
+    let accounts = snapshot["accounts"].as_array().expect("accounts");
+    assert_eq!(accounts.len(), 2, "{snapshot}");
+    assert_eq!(accounts[0]["id"], "codex:kept");
+    assert_eq!(accounts[0]["listUnreadable"], true);
+    assert_eq!(accounts[0]["sampledAt"], "2027-01-15T07:59:00.000Z");
+    assert!(accounts[1].get("listUnreadable").is_none(), "{snapshot}");
+    let text = serde_json::to_string(&snapshot).expect("snapshot json");
+    assert!(!text.contains("sentinel-secret-7d1e"), "{text}");
+    let markdown = aac_snapshot::markdown::render_snapshot_markdown(&snapshot, now);
+    assert!(markdown.contains(UNREADABLE_LIST_TEXT), "{markdown}");
+    assert!(!markdown.contains("sentinel-secret-7d1e"), "{markdown}");
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-list-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    std::fs::write(
+        folder.path().join("usage.json"),
+        serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let opts = Options::parse(&["--dir".into(), folder.path().display().to_string()])
+        .expect("valid offline reader fixture");
+    let native = aac_snapshot::reader::ascii(
+        &aac_snapshot::reader::run(&opts, now)
+            .expect("valid offline reader fixture")
+            .text,
+    );
+    let expected_line = format!("    {UNREADABLE_LIST_TEXT}");
+    assert!(
+        native.lines().any(|line| line == expected_line.as_str()),
+        "{native}"
+    );
+    assert!(!native.contains("sentinel-secret-7d1e"), "{native}");
+    #[cfg(unix)]
+    {
+        let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage");
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .arg("--dir")
+            .arg(folder.path())
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let portable = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{portable}");
+        assert!(
+            portable.lines().any(|line| line == expected_line.as_str()),
+            "{portable}"
+        );
+        assert!(!portable.contains("sentinel-secret-7d1e"), "{portable}");
+    }
+}
+
+#[test]
+fn markdown_and_both_readers_name_an_unreadable_account_list() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    let snapshot = json!({
+        "version": 1,
+        "generatedAt": "2027-01-15T08:00:00.000Z",
+        "refreshSeconds": 60,
+        "staleAfterSeconds": 300,
+        "accounts": [{
+            "id": "codex:kept",
+            "provider": "codex",
+            "providerLabel": "Codex",
+            "label": "kept",
+            "email": null,
+            "profile": "kept",
+            "source": "Codex saved login on Ubuntu",
+            "plan": null,
+            "platform": "ubuntu",
+            "host": "ubuntu",
+            "active": false,
+            "status": "unavailable",
+            "sampledAt": null,
+            "ageSeconds": null,
+            "hidden": false,
+            "listUnreadable": true,
+            "windows": []
+        }]
+    });
+    let markdown = aac_snapshot::markdown::render_snapshot_markdown(&snapshot, now);
+    assert!(markdown.contains(UNREADABLE_LIST_TEXT), "{markdown}");
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-list-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    std::fs::write(
+        folder.path().join("usage.json"),
+        serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let opts = Options::parse(&["--dir".into(), folder.path().display().to_string()])
+        .expect("valid offline reader fixture");
+    let native = aac_snapshot::reader::ascii(
+        &aac_snapshot::reader::run(&opts, now)
+            .expect("valid offline reader fixture")
+            .text,
+    );
+    let expected_line = format!("    {UNREADABLE_LIST_TEXT}");
+    assert!(
+        native.lines().any(|line| line == expected_line.as_str()),
+        "{native}"
+    );
+    #[cfg(unix)]
+    {
+        let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage");
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .arg("--dir")
+            .arg(folder.path())
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let portable = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{portable}");
+        assert!(
+            portable.lines().any(|line| line == expected_line.as_str()),
+            "{portable}"
+        );
+    }
 }

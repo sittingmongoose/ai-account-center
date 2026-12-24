@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""aac-usage: read AI Account Center's account usage snapshot (quota left, resets, burn rate).
+"""aac-usage: read AI Account Center's account usage snapshot (quota left, resets, burn rate) and machine readings.
 
-The AI Account Center dashboard writes usage.json, usage.md and history.json into a shared folder
+The AI Account Center dashboard writes usage.json, usage.md, history.json and machines.json into a shared folder
 every agent can read (`ai-account-center dashboard usage-snapshot set <folder>`) after every refresh
 (every minute by default). This command reads them; it never contacts a provider or the dashboard
 and changes nothing. Run the copy in that folder, or point --dir or AAC_USAGE_DIR at the folder.
@@ -14,7 +14,7 @@ and changes nothing. Run the copy in that folder, or point --dir or AAC_USAGE_DI
   aac-usage history [filters] [--hours N] [--json]
                                      the measured readings behind the burn rates (7 days)
   aac-usage machines [--machine <text>] [--json]
-                                     CPU, memory and disk on every computer, read every minute
+                                     CPU, memory, disk and graphics cards on every computer, read every minute
   aac-usage rules [claude|other]     the short rules block for agent instruction files
   aac-usage install-rules            write that block into this computer's agent rules files
 
@@ -1837,6 +1837,8 @@ def cmd_show(args):
                        "source_changed": "saved sign-in changed; next provider read is pending",
                        "outcome_unknown": "last provider read outcome was not recorded"}
             print("    " + reasons.get(account.get("cacheReason"), reasons["outcome_unknown"]))
+        if account.get("listUnreadable"):
+            print("    The account list could not be read. Kept accounts, if any, come from the last list that could be read.")
         if account.get("status") in ("ok", "cached"):
             for window in account.get("windows", []):
                 print(window_line(window, now, account.get("sampledAt"), stale_after))
@@ -2193,30 +2195,55 @@ def cmd_history(args):
             print("  %s  %s" % (time, ", ".join(values)))
 
 
+def inline_code(text):
+    longest = run = 0
+    for character in text:
+        if character == "`":
+            run += 1
+            if run > longest:
+                longest = run
+        else:
+            run = 0
+    fence = "`" * (longest + 1)
+    if text.startswith("`") or text.endswith("`"):
+        return fence + " " + text + " " + fence
+    return fence + text + fence
+
+
+def powershell_quote(text):
+    return text.replace("'", "''").replace("\u2018", "\u2018\u2018").replace("\u2019", "\u2019\u2019")
+
+
 def run_cmd(explicit=None):
     folder = snapshot_folder(explicit)
     if folder is None:
-        return ("python <folder>\\aac-usage`" if os.name == "nt" else "python3 <folder>/aac-usage`") + \
-            " (<folder> is the shared folder the dashboard writes to)"
+        command = "python <folder>\\aac-usage" if os.name == "nt" else "python3 <folder>/aac-usage"
+        return inline_code(command) + " (<folder> is the shared folder the dashboard writes to)"
     reader = folder / "aac-usage"
+    raw = str(reader)
     if os.name == "nt":
-        text = str(reader)
-        powershell = "python '%s'" % text.replace("'", "''")
-        bash = "python '%s'" % text.replace("\\", "/").replace("'", "'\\''")
-        return "%s` in PowerShell (from Git Bash: `%s`)" % (powershell, bash)
-    return "python3 '%s'`" % str(reader).replace("'", "'\\''")
+        powershell = "python '%s'" % powershell_quote(raw)
+        bash = "python '%s'" % raw.replace("\\", "/").replace("'", "'\\''")
+        return "%s in PowerShell (from Git Bash: %s)" % (inline_code(powershell), inline_code(bash))
+    return inline_code("python3 '%s'" % raw.replace("'", "'\\''"))
 
 
-def rules_text(kind="other", explicit=None):
+def rules_text(kind="other", explicit=None, mapped=False):
     cmd = run_cmd(explicit)
     places = locations(snapshot_folder(explicit))
-    where = " (%s)" % ", ".join("`%s` on %s" % (path, name) for name, path in places) if places else ""
+    def place_text(entry):
+        where, place = entry
+        if mapped:
+            where, place = ascii(where), ascii(place)
+        label = inline_code(where) if "`" in where else where
+        return "%s on %s" % (inline_code(place), label)
+    where = " (%s)" % ", ".join(place_text(entry) for entry in places) if places else ""
     lines = [
         "# AI account usage",
         "",
         "AI Account Center publishes how much quota is left on every AI account the dashboard tracks (Claude, Codex, "
         "Antigravity, Muse, Cursor, Kimi Code, Qwen, Z.ai/GLM, OpenCode), refreshed every minute, in a shared "
-        "folder" + where + ". Run it here as `" + cmd + "; below, `aac-usage` means that command.",
+        "folder" + where + ". Run it here as " + cmd + "; below, `aac-usage` means that command.",
         "",
         "- `aac-usage` lists every account (provider, label, email, AAC profile, computer, plan, ACTIVE flag) with each "
         "window's used %, reset time, burn rate (%/h over the last 5 and 15 minutes, 1, 6 and 24 hours) and when it will "
@@ -2227,9 +2254,10 @@ def rules_text(kind="other", explicit=None):
         "- Check it before a long or parallel run on a quota-limited account, when a provider starts refusing requests, "
         "and when choosing between providers or accounts. Find your own login by its email (T3 names provider "
         "instances after their account email).",
-        "- `aac-usage machines` shows CPU busy %, free memory and free disk on every computer, read every minute "
-        "(`--machine <name>` narrows it, `--json` prints machines.json). Check it before choosing a computer for heavy, "
-        "long or parallel work, and prefer the one with room; treat a computer marked STALE or with problems as unknown.",
+        "- `aac-usage machines` shows CPU busy %, free memory, free disk and graphics card busy %, free memory and "
+        "temperature on every computer, read every minute (`--machine <name>` narrows it, `--json` prints machines.json). "
+        "Check it before choosing a computer for heavy, long or parallel work, and prefer the one with room; treat a "
+        "computer marked STALE or with problems as unknown.",
         "- A window marked `full in ... BEFORE the reset` will run out at the current pace, sometimes within minutes: "
         "slow down, finish the current step, or tell the user rather than running the account dry. One marked "
         "`at its limit until the reset` is already used up: use another account or provider.",
@@ -2558,7 +2586,7 @@ def main(argv=None):
     signins.add_argument("--account", default=argparse.SUPPRESS)
     signins.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     signins.add_argument("--dir", default=argparse.SUPPRESS)
-    machines = sub.add_parser("machines", help="CPU, memory and disk on every computer, read every minute")
+    machines = sub.add_parser("machines", help="CPU, memory, disk and graphics cards on every computer, read every minute")
     machines.add_argument("--machine", help="only computers whose id or label contains this")
     machines.add_argument("--json", action="store_true", default=argparse.SUPPRESS)
     machines.add_argument("--dir", default=argparse.SUPPRESS)
@@ -2568,7 +2596,11 @@ def main(argv=None):
     if args.cmd == "history":
         cmd_history(args)
     elif args.cmd == "rules":
-        print(rules_text(args.kind, args.dir), end="")
+        text = rules_text(args.kind, args.dir, mapped=True)
+        if hasattr(sys.stdout, "buffer"):
+            sys.stdout.buffer.write(text.encode("utf-8"))
+        else:
+            sys.stdout.write(text)
     elif args.cmd == "install-rules":
         if cmd_install_rules(args):
             raise SystemExit(1)

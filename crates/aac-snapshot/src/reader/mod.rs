@@ -194,7 +194,7 @@ pub fn run(o: &Options, now: i64) -> Result<Outcome, String> {
     let folder = snapshot_folder(o.directory.as_deref());
     if o.command == "rules" {
         return Ok(Outcome {
-            text: rules::text(o.directory.as_deref()),
+            text: rules::printed(o.directory.as_deref()),
             failed: false,
         });
     }

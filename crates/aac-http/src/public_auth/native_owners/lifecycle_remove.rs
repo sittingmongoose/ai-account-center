@@ -199,7 +199,7 @@ pub(super) async fn handle(native: &NativeOwners, raw_id: &str, request: Request
                     return Err(Refusal::Running);
                 }
                 remove(&native, &source).await?;
-                native.changed();
+                native.removed(&source.id).await;
                 Ok(())
             })
             .await
@@ -315,7 +315,7 @@ async fn remove_saved(
     .await
     {
         Ok(Ok(())) => {
-            native.changed();
+            native.removed(id).await;
             removed_reply()
         }
         Ok(Err(reason)) => saved_error(reason, true),
@@ -384,13 +384,13 @@ fn approve(native: &NativeOwners, review: Review<'_>) -> Option<Reply> {
 fn remove_rollback_failed_message(state: codex::RemoveRollbackState) -> &'static str {
     match state {
         codex::RemoveRollbackState::Unpinned => {
-            "The account was unpinned, and codex-profiles.yaml could not be updated. Reload to check the Codex accounts."
+            "The removal failed and the account is still in the list without a pin. Reload to check the Codex accounts."
         }
         codex::RemoveRollbackState::Restored => {
-            "The removal failed, and the account stayed pinned in logins-step3.json and codex-profiles.yaml. Reload to check the Codex accounts."
+            "The removal failed and the account stayed in the list and pinned. Reload to check the Codex accounts."
         }
         codex::RemoveRollbackState::Unknown => {
-            "The removal failed and logins-step3.json could not be verified afterwards. Reload to check the Codex accounts."
+            "The removal failed and whether the account is pinned could not be checked afterwards. Reload to check the Codex accounts."
         }
     }
 }
@@ -401,11 +401,7 @@ fn saved_error(reason: RemoveError, commit: bool) -> Reply {
         RemoveError::Missing | RemoveError::Stale => return Refusal::Stale.reply(),
         RemoveError::Failed => return Refusal::Failed.reply(),
         RemoveError::RollbackFailed(state) => {
-            return error(
-                500,
-                "rollback_failed",
-                remove_rollback_failed_message(state),
-            );
+            return super::rollback_failed(state.word(), remove_rollback_failed_message(state));
         }
         RemoveError::Running => return Refusal::Running.reply(),
         RemoveError::Active => (
@@ -642,13 +638,17 @@ mod tests {
     }
 
     fn removal(access: DashboardAccess) -> Request {
+        removal_with(access, "{}")
+    }
+
+    fn removal_with(access: DashboardAccess, body: &str) -> Request {
         Request::builder()
             .method(Method::POST)
             .uri("/api/accounts/opencode-go:acct:52f3251b/remove")
             .header(axum::http::header::CONTENT_TYPE, "application/json")
-            .header(axum::http::header::CONTENT_LENGTH, "2")
+            .header(axum::http::header::CONTENT_LENGTH, body.len())
             .extension(access)
-            .body(axum::body::Body::from("{}"))
+            .body(axum::body::Body::from(body.to_owned()))
             .unwrap()
     }
 
@@ -722,6 +722,84 @@ mod tests {
             sources::Sources::V2(rows) => rows.iter().any(|row| row.id == id),
             sources::Sources::Legacy => false,
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removed_account_stays_away_when_its_list_breaks_before_the_next_reading() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        let going = named_key("ubuntu", None);
+        let staying = Source {
+            id: "opencode-go:acct:aaaaaaaa".into(),
+            credential: Credential::AacKey {
+                key_id: "aaaaaaaa".into(),
+            },
+            ..named_key("ubuntu", None)
+        };
+        let (writer, _) = super::claim_registry_async(&root, &native.owners)
+            .await
+            .unwrap();
+        super::save_registry(&writer, &[going.clone(), staying.clone()]).unwrap();
+        drop(writer);
+        let kept = || {
+            sources::listed(&root).known().map(|list| {
+                list.sources
+                    .into_iter()
+                    .map(|row| row.id)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(kept(), Some(vec![going.id.clone(), staying.id.clone()]));
+
+        let mut body = "{}".to_owned();
+        for step in ["confirmation", "removed"] {
+            let reply =
+                super::handle(&native, &going.id, removal_with(access(true, true), &body)).await;
+            assert_eq!(reply.status(), 200);
+            let answer: serde_json::Value = serde_json::from_slice(
+                &axum::body::to_bytes(reply.into_body(), 4096).await.unwrap(),
+            )
+            .unwrap();
+            assert!(!answer[step].is_null(), "{answer}");
+            body = serde_json::json!({"confirmationToken": answer["confirmation"]["token"]})
+                .to_string();
+        }
+        std::fs::write(root.join("account-usage-accounts.json"), b"half a file").unwrap();
+        assert_eq!(kept(), Some(vec![staying.id]));
+        jobs.stop().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_removal_never_acts_on_a_kept_account_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let (native, jobs) = start_native(&root).await;
+        let account = named_key("ubuntu", None);
+        let (writer, _) = super::claim_registry_async(&root, &native.owners)
+            .await
+            .unwrap();
+        super::save_registry(&writer, std::slice::from_ref(&account)).unwrap();
+        drop(writer);
+        assert_eq!(sources::listed(&root).known().unwrap().sources.len(), 1);
+        let ask = || super::handle(&native, &account.id, removal(access(true, true)));
+        assert_eq!(ask().await.status(), 200);
+        let file = root.join("account-usage-accounts.json");
+        std::fs::write(&file, b"half a file").unwrap();
+        assert_eq!(sources::listed(&root).known().unwrap().sources.len(), 1);
+        assert_eq!(ask().await.status(), 500);
+        assert_eq!(std::fs::read(&file).unwrap(), b"half a file");
+        jobs.stop().await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -862,15 +940,45 @@ mod tests {
     fn remove_rollback_failed_messages_match_reread_state() {
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unpinned)
-                .contains("was unpinned")
+                .contains("still in the list without a pin")
         );
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Restored)
-                .contains("stayed pinned")
+                .contains("stayed in the list and pinned")
         );
         assert!(
             super::remove_rollback_failed_message(super::codex::RemoveRollbackState::Unknown)
-                .contains("could not be verified")
+                .contains("could not be checked afterwards")
         );
+    }
+
+    #[tokio::test]
+    async fn remove_rollback_failed_replies_carry_the_reread_state() {
+        for (state, word) in [
+            (super::codex::RemoveRollbackState::Unpinned, "unpinned"),
+            (super::codex::RemoveRollbackState::Restored, "restored"),
+            (super::codex::RemoveRollbackState::Unknown, "unknown"),
+        ] {
+            let reply = super::saved_error(super::codex::RemoveError::RollbackFailed(state), true);
+            assert_eq!(reply.status().as_u16(), 500);
+            assert_eq!(
+                reply
+                    .headers()
+                    .get("cache-control")
+                    .and_then(|value| value.to_str().ok()),
+                Some("no-store")
+            );
+            let bytes = axum::body::to_bytes(reply.into_body(), 1 << 20)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["code"], "rollback_failed");
+            assert_eq!(body["rollbackState"], word);
+            assert!(
+                body["error"]
+                    .as_str()
+                    .is_some_and(|message| !message.is_empty())
+            );
+        }
     }
 }

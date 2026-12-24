@@ -2,6 +2,8 @@ use super::primitives::{CompactProblem, CompactSha, write_json_str};
 use super::reports::CompactAgentReportsState;
 use super::status_docs::CompactStatusDocsState;
 use aac_files::registry::{self, Owners, Role};
+use aac_status::computers::exact_computer;
+use aac_status::produce::pin_lists::OwnedPins;
 use aac_status::share::check::{READERS_CHECK_SCHEMA, RunRow, normalise_thread_id};
 use aac_status::share::{Problem, compare};
 use aac_status::validate::is_writer_name;
@@ -9,6 +11,10 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::PathBuf;
+
+fn writer_computer(writer: &str) -> Option<&'static str> {
+    writer.split('.').next().and_then(exact_computer)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum CheckFile {
@@ -237,21 +243,24 @@ impl CompactReadersCheckWriter {
     fn match_pin_compact(
         &mut self,
         id: Option<&str>,
+        computer_answered: bool,
         norm_pins: &[(String, &str, &str)],
     ) -> CheckPin {
-        let Some(id) = id.filter(|id| !id.is_empty()) else {
-            return CheckPin::Null;
+        let unmatched = if computer_answered {
+            CheckPin::Null
+        } else {
+            CheckPin::Absent
         };
-        let want = normalise_thread_id(id);
+        let want = normalise_thread_id(id.unwrap_or_default());
         if want.is_empty() {
-            return CheckPin::Null;
+            return unmatched;
         }
         for (norm_pin, pin_id, title) in norm_pins {
             if norm_pin == &want {
                 return CheckPin::Matched(self.pin_pool.intern(pin_id, title));
             }
         }
-        CheckPin::Null
+        unmatched
     }
 
     #[cfg(test)]
@@ -261,29 +270,46 @@ impl CompactReadersCheckWriter {
         statuses: &CompactStatusDocsState,
         pins: &[(String, String)],
     ) {
-        self.record_status_scan_optional(reports, statuses, Some(pins));
+        let owned = OwnedPins {
+            every_computer: true,
+            answered: Vec::new(),
+            pins: pins
+                .iter()
+                .map(|(id, title)| aac_status::produce::pin_lists::OwnedPin {
+                    id: id.clone(),
+                    title: title.clone(),
+                })
+                .collect(),
+        };
+        self.record_status_scan_known(reports, statuses, &owned);
     }
 
-    pub(crate) fn record_status_scan_optional(
+    pub(crate) fn record_status_scan_known(
         &mut self,
         reports: &CompactAgentReportsState,
         statuses: &CompactStatusDocsState,
-        pins: Option<&[(String, String)]>,
+        pins: &OwnedPins,
     ) {
-        let norm_pins: Option<Vec<(String, &str, &str)>> = pins.map(|pins| {
-            pins.iter()
-                .map(|(pin_id, title)| {
-                    (normalise_thread_id(pin_id), pin_id.as_str(), title.as_str())
-                })
-                .collect()
-        });
+        let norm_pins: Vec<(String, &str, &str)> = pins
+            .pins
+            .iter()
+            .map(|pin| {
+                (
+                    normalise_thread_id(&pin.id),
+                    pin.id.as_str(),
+                    pin.title.as_str(),
+                )
+            })
+            .collect();
         let mut current: HashSet<String> = HashSet::new();
 
         for row in &reports.threads {
-            let pin = match &norm_pins {
-                Some(norm_pins) => self.match_pin_compact(row.thread_t3_thread(), norm_pins),
-                None => CheckPin::Absent,
-            };
+            let computer = row
+                .thread_machine()
+                .and_then(exact_computer)
+                .or_else(|| writer_computer(&row.writer));
+            let pin =
+                self.match_pin_compact(row.thread_t3_thread(), pins.knows(computer), &norm_pins);
             let check_row = CompactCheckRow {
                 file: CheckFile::Thread,
                 seq: Some(row.seq()),
@@ -327,10 +353,8 @@ impl CompactReadersCheckWriter {
         for entry in &statuses.docs {
             let t3_thread =
                 (!entry.doc.t3_thread.is_empty()).then_some(entry.doc.t3_thread.as_ref());
-            let pin = match &norm_pins {
-                Some(norm_pins) => self.match_pin_compact(t3_thread, norm_pins),
-                None => CheckPin::Absent,
-            };
+            let computer = writer_computer(&entry.writer);
+            let pin = self.match_pin_compact(t3_thread, pins.knows(computer), &norm_pins);
             let check_row = CompactCheckRow {
                 file: CheckFile::Status,
                 seq: Some(entry.doc.seq),
@@ -345,7 +369,7 @@ impl CompactReadersCheckWriter {
 
         let problems = reports.problems.iter().chain(statuses.problems.iter());
         for problem in problems {
-            self.record_status_problem(problem, &mut current, norm_pins.is_some());
+            self.record_status_problem(problem, &mut current, pins);
         }
     }
 
@@ -353,7 +377,7 @@ impl CompactReadersCheckWriter {
         &mut self,
         problem: &CompactProblem,
         current: &mut HashSet<String>,
-        pins_collected: bool,
+        pins: &OwnedPins,
     ) {
         let Some((writer, rest)) = writer_and_file(&problem.file) else {
             return;
@@ -365,7 +389,9 @@ impl CompactReadersCheckWriter {
         if current.contains(&key) {
             return;
         }
-        let pin = if pins_collected && (rest == "thread.json" || rest == "status.json") {
+        let pin = if pins.knows(writer_computer(writer))
+            && (rest == "thread.json" || rest == "status.json")
+        {
             CheckPin::Null
         } else {
             CheckPin::Absent

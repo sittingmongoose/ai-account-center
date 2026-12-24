@@ -7,9 +7,14 @@ pub(crate) struct Live {
     refresh_gen: AtomicU64,
     answered_gen: AtomicU64,
     collection_stopped: AtomicBool,
+    findings: crate::usage_findings::UsageFindings,
 }
 
 impl Live {
+    pub(crate) fn findings(&self) -> &crate::usage_findings::UsageFindings {
+        &self.findings
+    }
+
     pub(crate) fn scanning(&self) -> bool {
         self.scanning.load(Ordering::Acquire)
     }

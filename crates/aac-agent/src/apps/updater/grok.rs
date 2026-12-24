@@ -2,7 +2,9 @@ use crate::apps::GrokInstall;
 
 use super::{
     AppRow, AppUpdater, BoxFuture, CommandOutput, CommandSpec, Context, Detection, Installed,
-    Platform, Probe, Status, UpdateFailure, shared,
+    Platform, Probe, Status, UpdateFailure,
+    release::{self, Attempt, Change, change, row},
+    shared,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -12,9 +14,6 @@ const APP: &str = "grok-build";
 const PROBE: Duration = Duration::from_secs(20);
 const UPDATE: Duration = Duration::from_secs(180);
 
-static RELEASE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\A[0-9]+\.[0-9]+\.[0-9]+\z").expect("Grok Build release pattern")
-});
 static VERSION_LINE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?m)^[ \t]*grok ([0-9]+\.[0-9]+\.[0-9]+) \([0-9a-f]+(?:, public [^()\s]+)?\)(?: \[[a-z0-9-]+\])?\r?$",
@@ -142,57 +141,6 @@ pub(super) async fn detect(cx: &Context) -> Option<Installed> {
     Some(install)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Change {
-    Up,
-    Same,
-    Down,
-    Unknown,
-}
-
-fn release_numbers(value: &str) -> Option<Vec<&str>> {
-    RELEASE.is_match(value).then(|| {
-        value
-            .split('.')
-            .map(|number| number.trim_start_matches('0'))
-            .collect()
-    })
-}
-
-fn decimal_order(left: &[&str], right: &[&str]) -> std::cmp::Ordering {
-    left.iter()
-        .zip(right)
-        .map(|(left, right)| left.len().cmp(&right.len()).then_with(|| left.cmp(right)))
-        .find(|order| order.is_ne())
-        .unwrap_or(std::cmp::Ordering::Equal)
-}
-
-fn change(before: Option<&str>, after: &str) -> Change {
-    let Some(before) = before.and_then(release_numbers) else {
-        return Change::Unknown;
-    };
-    let Some(after) = release_numbers(after) else {
-        return Change::Unknown;
-    };
-    match decimal_order(&after, &before) {
-        std::cmp::Ordering::Less => Change::Down,
-        std::cmp::Ordering::Greater => Change::Up,
-        std::cmp::Ordering::Equal => Change::Same,
-    }
-}
-
-fn row(
-    install: &Installed,
-    status: Status,
-    before: Option<&str>,
-    after: Option<&str>,
-    code: &str,
-    attempted: bool,
-) -> AppRow {
-    let row = AppRow::of(install, status, before, after, code);
-    if attempted { row.attempted(0) } else { row }
-}
-
 async fn self_update(
     cx: &Context,
     grok: &GrokInstall,
@@ -216,19 +164,18 @@ async fn self_update(
         .map(|_| ())
 }
 
-#[derive(Default)]
-struct Attempt {
-    started: bool,
-    observed: Option<String>,
-}
-
 pub(super) async fn update(cx: &Context, install: &Installed) -> AppRow {
-    let before = install.version.clone();
     let mut attempt = Attempt::default();
     cx.record(|record| record.owner = install.owner.clone());
     match flow(cx, install, &mut attempt).await {
         Ok(row) => row,
-        Err(error) => failed(cx, install, before, attempt, error).await,
+        Err(error) => {
+            let reread = async {
+                let grok = standard(cx, &install.path)?;
+                read_version(cx, &grok).await.0
+            };
+            release::failed(cx, install, attempt, error, reread).await
+        }
     }
 }
 
@@ -278,43 +225,6 @@ async fn flow(
     ))
 }
 
-async fn failed(
-    cx: &Context,
-    install: &Installed,
-    before: Option<String>,
-    attempt: Attempt,
-    error: UpdateFailure,
-) -> AppRow {
-    if let Some(cause) = error.cause {
-        cx.record(|record| record.blame(cause, error.reason));
-    }
-    let after = match (attempt.observed, attempt.started) {
-        (Some(observed), _) => Some(observed),
-        (None, false) => before.clone(),
-        (None, true) => match standard(cx, &install.path) {
-            Some(grok) => read_version(cx, &grok).await.0,
-            None => None,
-        },
-    };
-    let before = before.as_deref();
-    let after = after.as_deref();
-    let went_down = before
-        .zip(after)
-        .is_some_and(|(before, after)| change(Some(before), after) == Change::Down);
-    row(
-        install,
-        Status::Failed,
-        before,
-        after,
-        if went_down {
-            "version_went_down"
-        } else {
-            error.code
-        },
-        attempt.started,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::{Shared, System, attempt, updater};
@@ -327,7 +237,6 @@ mod tests {
     const PROMOTE_STAGED: &str = "# cursor-agent-promote-staged\r\n$ErrorActionPreference='Stop'\r\n& \"$PSScriptRoot\\versions\\2026.12.02-8b70b6c\\node.exe\" $args\r\n";
     const HOST_SHIM: &str = "# cursor-agent-host-switch\r\n$exe = (Join-Path $env:USERPROFILE '.grok\\bin\\agent-host.exe')\r\nif (-not (Test-Path -LiteralPath $exe)) {\r\n  exit 1\r\n}\r\n& $exe @args\r\nexit $LASTEXITCODE\r\n";
     const HOST_COMMAND: &str = "@echo off\r\nrem cursor-agent-host-switch\r\nif not exist \"%USERPROFILE%\\.grok\\bin\\agent-host.exe\" (exit /b 1)\r\ngoto #_undefined_# 2>NUL || title %COMSPEC% & \"%USERPROFILE%\\.grok\\bin\\agent-host.exe\" %*\r\n";
-    #[cfg(unix)]
     fn context(root: &Path, platform: Platform, system: Arc<dyn System>) -> Context {
         Context::new(
             platform,
@@ -449,43 +358,6 @@ mod tests {
             "",
         ] {
             assert_eq!(version_output(other), None, "{other:?}");
-        }
-    }
-
-    #[test]
-    fn release_change_reads_three_numbers_only() {
-        for (before, after, expected) in [
-            ("2.0.8", "2.0.9", Change::Up),
-            ("2.0.9", "2.0.10", Change::Up),
-            ("2.9.9", "2.10.0", Change::Up),
-            ("2.0.9", "2.0.9", Change::Same),
-            ("2.0.9", "2.0.8", Change::Down),
-            ("2.10.0", "2.9.9", Change::Down),
-            ("18446744073709551616.0.0", "1.0.0", Change::Down),
-            ("1.0.0", "18446744073709551616.0.0", Change::Up),
-            (
-                "18446744073709551616.0.0",
-                "18446744073709551617.0.0",
-                Change::Up,
-            ),
-            (
-                "2.0.18446744073709551616",
-                "2.0.18446744073709551616",
-                Change::Same,
-            ),
-            ("02.0.9", "2.0.9", Change::Same),
-        ] {
-            assert_eq!(change(Some(before), after), expected, "{before} {after}");
-        }
-        for (before, after) in [
-            (None, "2.0.9"),
-            (Some("2.0"), "2.0.9"),
-            (Some("2.0.9-beta"), "2.0.9"),
-            (Some("2026.12.02-8b70b6c"), "2.0.9"),
-            (Some("2.0.9"), "2.0"),
-            (Some("2.0.9"), "2.0.10-beta.1"),
-        ] {
-            assert_eq!(change(before, after), Change::Unknown, "{before:?} {after}");
         }
     }
 
@@ -829,7 +701,7 @@ error: update stopped"#,
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn the_grok_update_process_gets_the_null_device_for_every_stream() {
+    async fn linux_the_grok_update_process_gets_the_null_device_for_every_stream() {
         let root = tempfile::tempdir().expect("root");
         let streams = root.path().join("streams");
         let bin = root.path().join("home").join(".grok").join("bin");
@@ -992,13 +864,11 @@ error: update stopped"#,
         }
     }
 
-    #[cfg(unix)]
     fn managed(root: &Path, system: Arc<dyn System>) -> Context {
         executable(&root.join("home/.grok/bin/agent-host"), "fixture");
         context(root, Platform::Ubuntu, system)
     }
 
-    #[cfg(unix)]
     fn versions_then(
         reads: &'static [Option<&'static str>],
         update: Result<CommandOutput, UpdateFailure>,
@@ -1020,7 +890,6 @@ error: update stopped"#,
         })
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_failed_update_that_left_a_lower_version_keeps_no_vendor_text() {
         let root = tempfile::tempdir().expect("root");
@@ -1054,7 +923,6 @@ error: update stopped"#,
         assert_eq!(row["diagnostics"]["exitCode"], 1);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn the_lower_version_seen_at_verification_is_the_one_reported() {
         let root = tempfile::tempdir().expect("root");
@@ -1160,7 +1028,7 @@ error: update stopped"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_standard_entry_relinked_outside_during_the_update_is_never_probed() {
+    async fn unix_symlink_a_standard_entry_relinked_outside_during_the_update_is_never_probed() {
         let root = tempfile::tempdir().expect("root");
         let (link, elsewhere, owner) = managed_path_link(root.path());
         let runs = Arc::new(Mutex::new(Vec::new()));
@@ -1180,7 +1048,8 @@ error: update stopped"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_standard_entry_relinked_outside_before_the_update_is_refused_without_a_probe() {
+    async fn unix_symlink_a_standard_entry_relinked_outside_before_the_update_is_refused_without_a_probe()
+     {
         let root = tempfile::tempdir().expect("root");
         let (link, elsewhere, owner) = managed_path_link(root.path());
         let runs = Arc::new(Mutex::new(Vec::new()));
@@ -1203,7 +1072,6 @@ error: update stopped"#,
         assert_eq!(words(&runs.lock().expect("runs")), ["--version"]);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn a_zero_exit_update_that_left_a_lower_version_keeps_no_vendor_text() {
         let root = tempfile::tempdir().expect("root");
@@ -1300,7 +1168,8 @@ error: update stopped"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn grok_on_path_outside_the_standard_entry_is_not_installed_and_never_runs() {
+    async fn unix_symlink_grok_on_path_outside_the_standard_entry_is_not_installed_and_never_runs()
+    {
         let root = tempfile::tempdir().expect("root");
         let download = root
             .path()
@@ -1359,7 +1228,7 @@ error: update stopped"#,
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_standard_link_moving_between_versioned_downloads_still_verifies() {
+    async fn unix_symlink_the_standard_link_moving_between_versioned_downloads_still_verifies() {
         let root = tempfile::tempdir().expect("root");
         let downloads = root.path().join("home/.grok/downloads");
         for version in ["2.0.9", "2.0.10"] {

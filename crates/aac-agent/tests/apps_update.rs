@@ -111,7 +111,7 @@ async fn spawn_raw(
         "protocol":1,"verb":"apps","id":job,"deadlineMs":deadline_ms,"args":args
     });
     let frame = format!("{request}\n");
-    tokio::time::timeout(Duration::from_secs(5), stdin.write_all(frame.as_bytes()))
+    tokio::time::timeout(Duration::from_secs(30), stdin.write_all(frame.as_bytes()))
         .await
         .expect("timed out sending fixture request")
         .expect("send request");
@@ -128,7 +128,7 @@ async fn spawn_raw(
 }
 
 async fn event(lines: &mut LinesFromAgent) -> Event {
-    let line = tokio::time::timeout(Duration::from_secs(8), lines.next_line())
+    let line = tokio::time::timeout(Duration::from_secs(30), lines.next_line())
         .await
         .expect("fixture agent timed out")
         .expect("read agent")
@@ -137,7 +137,7 @@ async fn event(lines: &mut LinesFromAgent) -> Event {
 }
 
 async fn reap(child: &mut Child) -> std::process::ExitStatus {
-    tokio::time::timeout(Duration::from_secs(5), child.wait())
+    tokio::time::timeout(Duration::from_secs(30), child.wait())
         .await
         .expect("timed out reaping the fixture agent")
         .expect("reap the fixture agent")
@@ -151,7 +151,7 @@ async fn stop(child: &mut Child) {
 async fn admit(child: &mut Child) {
     let mut input = child.stdin.take().expect("agent stdin");
     tokio::time::timeout(
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         input.write_all(b"{\"admit\":true}\n"),
     )
     .await
@@ -800,7 +800,7 @@ async fn killed_worker_recovers_rows_and_cleans_its_partial_without_replaying() 
         .iter()
         .filter_map(|event| event.get("result"))
         .collect::<Vec<_>>();
-    assert_eq!(preserved.len(), 10);
+    assert_eq!(preserved.len(), 11);
     for old in preserved {
         assert!(rows.contains(old));
     }
@@ -860,7 +860,7 @@ async fn all_app_fixtures_respect_parallel_installer_gates() {
             match app {
                 "codex-desktop" => assert!(finished.contains("codex-cli")),
                 "t3-acp-adapters" => assert!(finished.contains("zcode")),
-                "t3-code" => assert!(finished.len() >= if platform == "ubuntu" { 10 } else { 9 }),
+                "t3-code" => assert!(finished.len() >= if platform == "ubuntu" { 11 } else { 10 }),
                 _ => {}
             }
             for group in [

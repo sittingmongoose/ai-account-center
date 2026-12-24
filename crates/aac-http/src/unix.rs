@@ -1155,93 +1155,98 @@ async fn handle(state: AppState, row: Arc<Row>, req: Request) -> Response {
             }
         }
         Handler::HomeInputs => {
+            let headers = req.headers().clone();
             let Ok(bytes) = to_bytes(req.into_body(), INPUT_CAP).await else {
                 return decline(row.handler, Decline::Shape);
             };
             let Ok(inputs) = serde_json::from_slice::<crate::home_producer::Inputs>(&bytes) else {
                 return decline(row.handler, Decline::Shape);
             };
+            let Some(mode) = one_header(&headers, crate::home_fed::ANSWER_HEADER) else {
+                return decline(row.handler, Decline::Shape);
+            };
+            let details = match mode {
+                "home" => false,
+                "details" => true,
+                _ => return decline(row.handler, Decline::Shape),
+            };
+            let Some(now) = one_header(&headers, crate::home_fed::NOW_HEADER)
+                .and_then(|text| text.parse::<i64>().ok())
+            else {
+                return decline(row.handler, Decline::Shape);
+            };
+            let Some(updated_at) =
+                one_header(&headers, crate::home_fed::UPDATED_HEADER).map(str::to_owned)
+            else {
+                return decline(row.handler, Decline::Shape);
+            };
+            let contexts = headers
+                .get_all(crate::home_fed::CONTEXT_HEADER)
+                .iter()
+                .count();
+            if contexts > 1 {
+                return decline(row.handler, Decline::Shape);
+            }
+            let page = one_header(&headers, crate::home_fed::CONTEXT_HEADER).map(str::to_owned);
+            let details_id =
+                one_header(&headers, crate::home_fed::DETAILS_ID_HEADER).map(str::to_owned);
+            if details {
+                let Some(id) = details_id.as_deref() else {
+                    return decline(row.handler, Decline::Shape);
+                };
+                if id.is_empty() || id.len() > 512 {
+                    return decline(row.handler, Decline::Shape);
+                }
+            } else if headers.contains_key(crate::home_fed::DETAILS_ID_HEADER) {
+                return decline(row.handler, Decline::Shape);
+            }
+            let root = shared.boot.ccs_dir.clone();
             let feeds = shared.feeds.clone();
             let producer = shared.producer.clone();
-            match shared
-                .limits
-                .blocking(row.pool, move || producer.produce(&feeds, &inputs))
-                .await
-            {
-                Ok(value) => Json(value).into_response(),
-                Err(reason) => decline(row.handler, reason),
-            }
-        }
-        Handler::Details if req.headers().contains_key(crate::home_fed::FEED_HEADER) => {
-            let feed = one_header(req.headers(), crate::home_fed::FEED_HEADER).map(str::to_owned);
-            let contexts = req
-                .headers()
-                .get_all(crate::home_fed::CONTEXT_HEADER)
-                .iter()
-                .count();
-            let page =
-                one_header(req.headers(), crate::home_fed::CONTEXT_HEADER).map(str::to_owned);
-            let id = one_header(req.headers(), "x-aac-details-id").map(str::to_owned);
-            let query = req.uri().query().is_some();
-            let Ok(body) = to_bytes(req.into_body(), 0).await else {
-                return decline(row.handler, Decline::Shape);
-            };
-            let (Some(feed), Some(id), false, true, true) =
-                (feed, id, query, body.is_empty(), contexts <= 1)
+            let platform = inputs.platform.clone();
+            let Ok((details, outcome)) = tokio::task::spawn_blocking(move || {
+                let outcome = producer
+                    .capture(&feeds, &inputs)
+                    .map_err(|reason| ("produce", reason))
+                    .and_then(|captured| {
+                        crate::home_fed::answer_captured(crate::home_fed::AnswerRequest {
+                            root: &root,
+                            captured: &captured,
+                            platform: &platform,
+                            now,
+                            updated_at: &updated_at,
+                            page: page.as_deref(),
+                            details: details_id.as_deref(),
+                        })
+                        .map_err(|reason| ("answer", reason))
+                    });
+                (details, outcome)
+            })
+            .await
             else {
-                return decline(row.handler, Decline::Shape);
+                return decline(row.handler, Decline::Internal);
             };
-            if id.is_empty() || id.len() > 512 {
-                return decline(row.handler, Decline::Shape);
-            }
-            let root = shared.boot.ccs_dir.clone();
-            let feeds = shared.feeds.clone();
-            match shared
-                .limits
-                .blocking(row.pool, move || {
-                    crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), Some(&id))
-                })
-                .await
-            {
+            match outcome {
                 Ok(answer) => {
-                    crate::view_reply::respond_tagged("details", 1, answer.bytes, &answer.etag)
+                    if details {
+                        crate::view_reply::respond_tagged("details", 1, answer.bytes, &answer.etag)
+                    } else {
+                        crate::view_reply::respond_tagged(
+                            aac_views::home::fed::VIEW,
+                            aac_views::home::fed::VERSION,
+                            answer.bytes,
+                            &answer.etag,
+                        )
+                    }
                 }
-                Err(reason) => decline(row.handler, reason),
-            }
-        }
-        Handler::Home if req.headers().contains_key(crate::home_fed::FEED_HEADER) => {
-            let feed = one_header(req.headers(), crate::home_fed::FEED_HEADER).map(str::to_owned);
-            let contexts = req
-                .headers()
-                .get_all(crate::home_fed::CONTEXT_HEADER)
-                .iter()
-                .count();
-            let page =
-                one_header(req.headers(), crate::home_fed::CONTEXT_HEADER).map(str::to_owned);
-            let query = req.uri().query().is_some();
-            let Ok(body) = to_bytes(req.into_body(), 0).await else {
-                return decline(row.handler, Decline::Shape);
-            };
-            let (Some(feed), false, true, true) = (feed, query, body.is_empty(), contexts <= 1)
-            else {
-                return decline(row.handler, Decline::Shape);
-            };
-            let root = shared.boot.ccs_dir.clone();
-            let feeds = shared.feeds.clone();
-            match shared
-                .limits
-                .blocking(row.pool, move || {
-                    crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), None)
-                })
-                .await
-            {
-                Ok(answer) => crate::view_reply::respond_tagged(
-                    aac_views::home::fed::VIEW,
-                    aac_views::home::fed::VERSION,
-                    answer.bytes,
-                    &answer.etag,
-                ),
-                Err(reason) => decline(row.handler, reason),
+                Err((stage, reason)) => {
+                    let mut response = decline(row.handler, reason);
+                    response.headers_mut().insert(
+                        crate::home_fed::STAGE_HEADER,
+                        HeaderValue::from_static(stage),
+                    );
+                    response
+                }
             }
         }
         Handler::Status if req.headers().contains_key("x-aac-owned") => {
@@ -1845,7 +1850,7 @@ pub async fn serve(
 ) -> io::Result<()> {
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         None,
         false,
         Default::default(),
@@ -1857,9 +1862,14 @@ pub async fn serve(
     .await
 }
 
+async fn unhurried(shutdown: impl Future<Output = ()> + Send + 'static) -> std::time::Instant {
+    shutdown.await;
+    crate::store_host::unhurried_stop()
+}
+
 pub(crate) async fn serve_embedded(
     boot: Boot,
-    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    shutdown: impl std::future::Future<Output = std::time::Instant> + Send + 'static,
     ready: tokio::sync::oneshot::Sender<LocalService>,
     agents: Arc<crate::agent_transport::Agents>,
 ) -> io::Result<()> {
@@ -1885,7 +1895,7 @@ pub async fn serve_with_app_update_jobs(
 ) -> io::Result<()> {
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         Some(jobs),
         false,
         Default::default(),
@@ -1904,7 +1914,7 @@ pub async fn serve_composed(
 ) -> io::Result<()> {
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         None,
         true,
         Default::default(),
@@ -1922,7 +1932,18 @@ pub async fn serve_with_account_usage_cache(
     shutdown: impl Future<Output = ()> + Send + 'static,
     cache: crate::account_usage::AccountUsageCache,
 ) -> io::Result<()> {
-    serve_inner(boot, shutdown, None, false, cache, None, None, None, None).await
+    serve_inner(
+        boot,
+        unhurried(shutdown),
+        None,
+        false,
+        cache,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
 }
 
 /// Native owner callbacks share the dashboard with the public listener, hub and store.
@@ -1953,7 +1974,7 @@ pub async fn serve_with_native_account_usage(
     let app_updates = std::env::var("AAC_RUST_NATIVE_APP_UPDATES").as_deref() == Ok("1");
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         None,
         app_updates,
         cache,
@@ -1974,7 +1995,7 @@ pub async fn serve_with_claude_open(
 ) -> io::Result<()> {
     serve_inner(
         boot,
-        shutdown,
+        unhurried(shutdown),
         None,
         false,
         Default::default(),
@@ -1995,7 +2016,7 @@ fn configured_claude_open_package() -> Option<PathBuf> {
 #[allow(clippy::too_many_arguments)]
 async fn serve_inner(
     boot: Boot,
-    shutdown: impl Future<Output = ()> + Send + 'static,
+    shutdown: impl Future<Output = std::time::Instant> + Send + 'static,
     app_update_jobs: Option<Arc<dyn AppUpdateJobs>>,
     native_app_updates: bool,
     cache: crate::account_usage::AccountUsageCache,
@@ -2282,6 +2303,14 @@ async fn serve_inner(
         let jobs = Arc::clone(owner);
         let stop = Arc::clone(&jobs_stop);
         tokio::spawn(async move { crate::status_produce::Produce::jobs(jobs, stop).await });
+        let findings = Arc::clone(owner).follow_usage_findings(Arc::clone(&state.0.analytics_live));
+        let mut stopped = jobs_stop_tx.subscribe();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = findings => {}
+                _ = stopped.wait_for(|stopped| *stopped) => {}
+            }
+        });
     }
     if let Some(owner) = &status_owned {
         let jobs = Arc::clone(owner);
@@ -2364,27 +2393,39 @@ async fn serve_inner(
         })
     });
     let stopping = cancel.clone();
-    let served = axum::serve(listener, router)
-        .with_graceful_shutdown(async move {
-            shutdown.await;
-            stopping.cancel();
-            collection.stop();
-        })
-        .await;
-    cancel.cancel();
-    if let Some(task) = task {
-        let _ = task.await;
-    }
-    if let Some(jobs) = lifecycle_jobs {
-        jobs.stop().await;
-    }
+    let (stop_asked, stop_by) = tokio::sync::watch::channel(None);
+    let serving = axum::serve(listener, router).with_graceful_shutdown(async move {
+        let stop_by = shutdown.await;
+        stopping.cancel();
+        collection.stop();
+        stop_asked.send_replace(Some(stop_by));
+    });
+    let served = crate::store_host::until_store_close(&stop_by, async move {
+        let served = serving.await;
+        cancel.cancel();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
+        if let Some(jobs) = lifecycle_jobs {
+            jobs.stop().await;
+        }
+        served
+    })
+    .await
+    .unwrap_or_else(|| {
+        tracing::warn!(target: "aac_http", "the private service stops with work still in flight");
+        Ok(())
+    });
     jobs_stop.store(true, Ordering::Release);
     let _ = jobs_stop_tx.send(true);
     if let Some(owner) = answers_owned {
-        let _ = tokio::task::spawn_blocking(move || owner.close()).await;
+        let closing = tokio::task::spawn_blocking(move || owner.close());
+        let _ = crate::store_host::until_store_close(&stop_by, closing).await;
     }
+    let stop_by = (*stop_by.borrow()).unwrap_or_else(crate::store_host::unhurried_stop);
     if let Some(host) = store
-        && let Ok(Err(error)) = tokio::task::spawn_blocking(move || host.close_engine()).await
+        && let Ok(Err(error)) =
+            tokio::task::spawn_blocking(move || host.close_engine_by(stop_by)).await
     {
         tracing::warn!(target: "aac_http", "store host did not close: {error}");
     }
@@ -2408,6 +2449,123 @@ fn analytics_snapshot(
 #[cfg(test)]
 mod dto_tests {
     use super::*;
+    use aac_test_support::Heartbeat;
+
+    #[test]
+    fn a_route_declines_when_its_budget_ends_and_not_before() {
+        const CHILD: &str = "AAC_TEST_ROUTE_BUDGET_CCS";
+        if let Some(ccs) = std::env::var_os(CHILD).map(PathBuf::from) {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(stalled_requests_end_with_their_route_budget(ccs));
+            return;
+        }
+        let scratch = crate::private_root::private_root("budget").expect("scratch");
+        let root = scratch.path();
+        for folder in [
+            "ccs",
+            "ccs/run",
+            "ccs/run/aac-http-abcdefabcdefabcdefabcdef",
+            "run",
+        ] {
+            fs::create_dir(root.join(folder)).expect("fixture folder");
+            fs::set_permissions(root.join(folder), fs::Permissions::from_mode(0o700))
+                .expect("fixture folder mode");
+        }
+        let child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "unix::dto_tests::a_route_declines_when_its_budget_ends_and_not_before",
+                "--test-threads=1",
+            ])
+            .env(CHILD, root.join("ccs"))
+            .env("HOME", root)
+            .env("CCS_HOME", root)
+            .env("AAC_RUST_RUN_DIR", root.join("run"))
+            .env("XDG_RUNTIME_DIR", root.join("run"))
+            .output()
+            .expect("the child test");
+        let stdout = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && stdout.contains("test result: ok. 1 passed"),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+    }
+
+    async fn stalled_requests_end_with_their_route_budget(ccs: PathBuf) {
+        let ccs = fs::canonicalize(ccs).expect("private root");
+        let secret = "c".repeat(64);
+        let boot = Boot::from_json(
+            &serde_json::to_vec(&json!({
+                "ccsDir": ccs,
+                "socketPath": ccs.join("run/aac-http-abcdefabcdefabcdefabcdef/http.sock"),
+                "secret": secret,
+                "bootId": "abcdefabcdefabcdefabcdef",
+            }))
+            .expect("boot"),
+        )
+        .expect("boot");
+        let agents = Arc::new(crate::agent_transport::Agents::with_default(ccs, false));
+        let (ready, started) = tokio::sync::oneshot::channel();
+        let service = tokio::spawn(serve_embedded(boot, std::future::pending(), ready, agents));
+        let local = started.await.expect("the service started");
+        tokio::time::pause();
+        for (path, principal, budget_ms) in [
+            (
+                "/api/accounts/settings",
+                r#"{"kind":"session","id":"fixture-admin","role":"admin"}"#,
+                400,
+            ),
+            (
+                "/internal/collection-cache/fixture/fixture",
+                r#"{"kind":"session","id":"front-door","role":"service"}"#,
+                450,
+            ),
+        ] {
+            let stalled_body = axum::body::Body::from_stream(futures_util::stream::pending::<
+                Result<axum::body::Bytes, io::Error>,
+            >());
+            let request = Request::builder()
+                .method(axum::http::Method::PUT)
+                .uri(path)
+                .header(SECRET_HEADER, &secret)
+                .header(PRINCIPAL_HEADER, principal)
+                .body(stalled_body)
+                .expect("request");
+            let asked = tokio::time::Instant::now();
+            let heartbeat = Heartbeat::start();
+            let response = tokio::time::timeout(Duration::from_secs(3_600), local.call(request))
+                .await
+                .unwrap_or_else(|_| panic!("{path} never ended a stalled request"))
+                .expect("an answer");
+            heartbeat.assert_never_blocked("the stalled route's deadline answer");
+            let waited = asked.elapsed();
+            assert_eq!(
+                (
+                    response.status(),
+                    response
+                        .headers()
+                        .get(DECLINE_HEADER)
+                        .map(HeaderValue::as_bytes)
+                ),
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Some(Decline::Deadline.as_str().as_bytes())
+                ),
+                "{path}"
+            );
+            let budget = Duration::from_millis(budget_ms);
+            assert!(
+                (budget..=budget + Duration::from_millis(1)).contains(&waited),
+                "{path} answered a stalled request after {waited:?}, not at its {budget:?} budget"
+            );
+        }
+        service.abort();
+    }
+
     #[test]
     fn store_binding_identity_is_checked_before_any_open() -> Result<(), Box<dyn std::error::Error>>
     {

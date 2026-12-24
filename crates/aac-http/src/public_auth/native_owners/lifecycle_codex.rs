@@ -3,7 +3,7 @@ use aac_core::signin::ErrorCode;
 use aac_files::{
     codex_identity::{self, Identity},
     codex_registry::{self, Field, Meta, Registry},
-    login_rollback::{self, CodexPin, PinError, SWITCH_ROW},
+    login_rollback::{self, CodexPin, MANIFEST_ROW, PinError, SWITCH_ROW},
     profile_staging,
     profile_writes::{CodexLease, LoginInstallError},
     read,
@@ -80,7 +80,8 @@ pub(super) fn install(
     let metadata = CodexLease::registry(root).map_err(|_| ErrorCode::WriteFailed)?;
     let mut registry = registry(root)?;
     if add {
-        if registry.profiles.len() >= 16 || name_in_use(root, name, &registry) {
+        let quarantined = login_rollback::has_quarantined_codex(root, name).unwrap_or(true);
+        if registry.profiles.len() >= 16 || name_in_use(root, name, &registry) || quarantined {
             return Err(ErrorCode::WriteFailed);
         }
     } else {
@@ -202,11 +203,31 @@ pub(super) enum PinRollbackState {
     Unknown,
 }
 
+impl PinRollbackState {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Self::Unpinned => "unpinned",
+            Self::StillPinned => "stillPinned",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RemoveRollbackState {
     Unpinned,
     Restored,
     Unknown,
+}
+
+impl RemoveRollbackState {
+    pub(super) fn word(self) -> &'static str {
+        match self {
+            Self::Unpinned => "unpinned",
+            Self::Restored => "restored",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +269,7 @@ pub(super) enum Step3PinError {
     Busy,
     TooMany,
     NameInUse,
+    QuarantinedName,
     DuplicateIdentity(Option<String>),
     WriteFailed,
     RollbackFailed(PinRollbackState),
@@ -334,6 +356,13 @@ where
         }
     })?;
     let rows = aac_files::registry::rows().map_err(|_| Step3PinError::WriteFailed)?;
+    let _manifest_store = owners
+        .claim(rows, MANIFEST_ROW, root, None)
+        .map_err(|failure| match failure.cause {
+            aac_core::Cause::Busy => Step3PinError::Busy,
+            aac_core::Cause::Damaged => Step3PinError::RollbackRecordDamaged,
+            _ => Step3PinError::WriteFailed,
+        })?;
     let switch_store =
         owners
             .claim(rows, SWITCH_ROW, root, None)
@@ -350,7 +379,7 @@ where
         return Err(Step3PinError::NameInUse);
     }
     match login_rollback::has_quarantined_codex(root, name) {
-        Ok(true) => return Err(Step3PinError::NameInUse),
+        Ok(true) => return Err(Step3PinError::QuarantinedName),
         Ok(false) => {}
         Err(_) => return Err(Step3PinError::RollbackRecordDamaged),
     }
@@ -601,7 +630,29 @@ where
         }
         return Err(RemoveError::Failed);
     }
+    clear_step3_instance(root, name);
     Ok(())
+}
+
+fn clear_step3_instance(root: &Path, name: &str) {
+    let folder = root.join("codex-instances").join(name);
+    let Ok(meta) = std::fs::symlink_metadata(&folder) else {
+        return;
+    };
+    if !meta.is_dir() || meta.file_type().is_symlink() {
+        return;
+    }
+    let link = folder.join("config.toml");
+    if let Ok(link_meta) = std::fs::symlink_metadata(&link)
+        && link_meta.file_type().is_symlink()
+        && let Ok(target) = std::fs::read_link(&link)
+        && target
+            .file_name()
+            .is_some_and(|file| file == std::ffi::OsStr::new("config.toml"))
+    {
+        let _ = std::fs::remove_file(&link);
+    }
+    let _ = std::fs::remove_dir(&folder);
 }
 
 pub(super) fn review(root: &Path, name: &str, running: bool) -> Result<String, RemoveError> {
@@ -1035,7 +1086,7 @@ mod tests {
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
-            Err(Step3PinError::NameInUse)
+            Err(Step3PinError::QuarantinedName)
         );
 
         pin_step3(
@@ -1052,18 +1103,310 @@ mod tests {
         std::fs::create_dir_all(&removed_folder).unwrap();
         let fp = review(&ccs, "removed", false).unwrap();
         remove(&ccs, &owners, "removed", &fp).unwrap();
+        assert!(!removed_folder.exists());
+        pin_step3(
+            &ccs,
+            &owners,
+            "removed",
+            &"d".repeat(64),
+            "newowner@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        pin_step3(
+            &ccs,
+            &owners,
+            "filled",
+            &"e".repeat(64),
+            "filled@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        let filled = ccs.join("codex-instances/filled");
+        std::fs::create_dir_all(&filled).unwrap();
+        std::fs::write(filled.join("notes"), b"keep").unwrap();
+        let fp = review(&ccs, "filled", false).unwrap();
+        remove(&ccs, &owners, "filled", &fp).unwrap();
         assert_eq!(
             pin_step3(
                 &ccs,
                 &owners,
-                "removed",
-                &"d".repeat(64),
-                "newowner@example.test",
+                "filled",
+                &"f".repeat(64),
+                "filled2@example.test",
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
             Err(Step3PinError::NameInUse)
         );
+    }
+
+    #[test]
+    fn a_folder_with_the_product_config_link_frees_its_name_after_remove() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        pin_step3(
+            &ccs,
+            &owners,
+            "other",
+            &"1".repeat(64),
+            "other@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        pin_step3(
+            &ccs,
+            &owners,
+            "older",
+            &"2".repeat(64),
+            "older@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        let shared = root.join("config.toml");
+        std::fs::write(&shared, b"model = \"x\"\n").unwrap();
+        profile_staging::prepare(&ccs, ".staging-job_0123456789abcdef", &shared).unwrap();
+        let folder = ccs.join("codex-instances/older");
+        std::fs::rename(
+            ccs.join("codex-instances/.staging-job_0123456789abcdef"),
+            &folder,
+        )
+        .unwrap();
+        let fp = review(&ccs, "older", false).unwrap();
+        remove(&ccs, &owners, "older", &fp).unwrap();
+        assert!(shared.exists());
+        let pin_again = pin_step3(
+            &ccs,
+            &owners,
+            "older",
+            &"3".repeat(64),
+            "older3@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        );
+        let left: Vec<_> = std::fs::read_dir(&folder)
+            .map(|entries| entries.map(|entry| entry.unwrap().file_name()).collect())
+            .unwrap_or_default();
+        assert_eq!(pin_again, Ok(()), "left in folder: {left:?}");
+    }
+
+    #[test]
+    fn a_real_config_file_or_extra_entry_keeps_the_removed_name_taken() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        for (name, digit) in [("real", "4"), ("extra", "5")] {
+            pin_step3(
+                &ccs,
+                &owners,
+                name,
+                &digit.repeat(64),
+                &format!("{name}@example.test"),
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            )
+            .unwrap();
+        }
+        let real = ccs.join("codex-instances/real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("config.toml"), b"model = \"real\"\n").unwrap();
+        let fp = review(&ccs, "real", false).unwrap();
+        remove(&ccs, &owners, "real", &fp).unwrap();
+        assert_eq!(
+            std::fs::read(real.join("config.toml")).unwrap(),
+            b"model = \"real\"\n"
+        );
+        assert_eq!(
+            pin_step3(
+                &ccs,
+                &owners,
+                "real",
+                &"6".repeat(64),
+                "real2@example.test",
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            ),
+            Err(Step3PinError::NameInUse)
+        );
+
+        let shared = root.join("config.toml");
+        std::fs::write(&shared, b"model = \"shared\"\n").unwrap();
+        profile_staging::prepare(&ccs, ".staging-job_0123456789abcdef", &shared).unwrap();
+        let extra = ccs.join("codex-instances/extra");
+        std::fs::rename(
+            ccs.join("codex-instances/.staging-job_0123456789abcdef"),
+            &extra,
+        )
+        .unwrap();
+        std::fs::write(extra.join("notes"), b"keep").unwrap();
+        let fp = review(&ccs, "extra", false).unwrap();
+        remove(&ccs, &owners, "extra", &fp).unwrap();
+        assert!(shared.exists());
+        assert_eq!(std::fs::read(extra.join("notes")).unwrap(), b"keep");
+        assert!(
+            std::fs::symlink_metadata(extra.join("config.toml")).is_err(),
+            "the product link is gone after Remove"
+        );
+        assert_eq!(
+            pin_step3(
+                &ccs,
+                &owners,
+                "extra",
+                &"7".repeat(64),
+                "extra2@example.test",
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            ),
+            Err(Step3PinError::NameInUse)
+        );
+    }
+
+    #[test]
+    fn removing_an_unpinned_account_needs_another_account_first() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        pin_step3(
+            &ccs,
+            &owners,
+            "solo",
+            &"1".repeat(64),
+            "solo@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        let fp = review(&ccs, "existing", false).unwrap();
+        remove(&ccs, &owners, "existing", &fp).unwrap();
+        login_rollback::unpin_codex_as_agent(&ccs, "solo").unwrap();
+        assert_eq!(review(&ccs, "solo", false), Err(RemoveError::Last));
+        pin_step3(
+            &ccs,
+            &owners,
+            "other",
+            &"2".repeat(64),
+            "other@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        let fp = review(&ccs, "solo", false).unwrap();
+        remove(&ccs, &owners, "solo", &fp).unwrap();
+        assert_eq!(
+            pin_step3(
+                &ccs,
+                &owners,
+                "solo",
+                &"3".repeat(64),
+                "solo3@example.test",
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_second_account_lets_an_unpinned_account_be_removed_and_added_again() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        pin_step3(
+            &ccs,
+            &owners,
+            "other",
+            &"2".repeat(64),
+            "other@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        pin_step3(
+            &ccs,
+            &owners,
+            "solo",
+            &"1".repeat(64),
+            "solo@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        login_rollback::unpin_codex_as_agent(&ccs, "solo").unwrap();
+        let fp = review(&ccs, "solo", false).unwrap();
+        remove(&ccs, &owners, "solo", &fp).unwrap();
+        assert_eq!(
+            pin_step3(
+                &ccs,
+                &owners,
+                "solo",
+                &"3".repeat(64),
+                "solo3@example.test",
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            ),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn a_default_unpinned_account_stays_refused_after_adding_another() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        pin_step3(
+            &ccs,
+            &owners,
+            "solo",
+            &"1".repeat(64),
+            "solo@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        pin_step3(
+            &ccs,
+            &owners,
+            "other",
+            &"2".repeat(64),
+            "other@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        let mut reg = registry(&ccs).unwrap();
+        reg.default = Some("solo".into());
+        std::fs::write(
+            ccs.join("codex-profiles.yaml"),
+            codex_registry::emit(&reg).unwrap(),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                ccs.join("codex-profiles.yaml"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
+        login_rollback::unpin_codex_as_agent(&ccs, "solo").unwrap();
+        assert_eq!(review(&ccs, "solo", false), Err(RemoveError::Default));
+        pin_step3(
+            &ccs,
+            &owners,
+            "third",
+            &"3".repeat(64),
+            "third@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+        )
+        .unwrap();
+        assert_eq!(review(&ccs, "solo", false), Err(RemoveError::Default));
     }
 
     #[test]
@@ -1541,5 +1884,71 @@ mod tests {
             ),
             Err(Step3PinError::RollbackRecordDamaged)
         );
+    }
+
+    #[test]
+    fn step3_pin_holds_manifest_lease_against_restore_between_guard_and_registry_write() {
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, owners) = step3_fixture_with_owners(&root);
+        let places = login_rollback::Places {
+            home: root.join("home"),
+            ccs: ccs.clone(),
+        };
+        std::fs::create_dir_all(&places.home).unwrap();
+        let auth_path = ccs.join("codex-instances/fresh/auth.json");
+        std::fs::create_dir_all(auth_path.parent().unwrap()).unwrap();
+        std::fs::write(&auth_path, b"{\"tokens\":\"old-fresh-login\"}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&auth_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        login_rollback::quarantine(
+            &places,
+            &[login_rollback::Planned {
+                kind: login_rollback::Kind::CodexSaved,
+                profile: "fresh".into(),
+            }],
+            None,
+            "2026-12-14T19:00:00Z",
+            "aac-agent --logins-restore",
+        )
+        .unwrap();
+        let manifest_path = ccs.join("disabled-rollback/manifest.json");
+        let manifest_bytes = std::fs::read(&manifest_path).unwrap();
+        std::fs::remove_file(&manifest_path).unwrap();
+        std::fs::remove_dir(auth_path.parent().unwrap()).unwrap();
+
+        let mut restore_refused = false;
+        let err = pin_step3_ops(
+            &ccs,
+            &owners,
+            "fresh",
+            &"b".repeat(64),
+            "fresh@example.test",
+            Some("pro"),
+            "2026-12-14T19:00:00Z",
+            |metadata, dir, bytes| {
+                std::fs::write(&manifest_path, &manifest_bytes).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(
+                        &manifest_path,
+                        std::fs::Permissions::from_mode(0o600),
+                    )
+                    .unwrap();
+                }
+                restore_refused = login_rollback::restore(&places).is_err();
+                metadata.writer().codex_metadata(dir, bytes)
+            },
+            login_rollback::pin_codex_with,
+            login_rollback::unpin_codex_with,
+        );
+        assert_eq!(err, Ok(()));
+        assert!(restore_refused);
+        assert!(!auth_path.exists());
+        assert!(ccs.join("disabled-rollback/0001.moved").exists());
     }
 }

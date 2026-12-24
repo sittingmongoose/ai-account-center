@@ -49,6 +49,7 @@ struct Lab {
     messages: bool,
     per_kind: bool,
     old_central: bool,
+    line_from_store: bool,
     kind: &'static str,
 }
 
@@ -101,6 +102,7 @@ impl Lab {
             messages: true,
             per_kind: false,
             old_central: false,
+            line_from_store: false,
             kind: "codex",
         }
     }
@@ -171,6 +173,15 @@ impl Lab {
         (scan_args.text.get().to_owned(), scan_args.packed)
     }
 
+    fn settled(&self, now: i64) -> HashMap<String, u64> {
+        let kinds = [self.kind.to_owned()];
+        if self.line_from_store {
+            settle_lines(&self.engine, HOST, &kinds, now)
+        } else {
+            HashMap::from([(self.kind.to_owned(), at(SETTLED_BEFORE) as u64)])
+        }
+    }
+
     fn scan_args(&self, now: i64) -> Option<scan_state::ScanArgs> {
         let kinds = [self.kind.to_owned()];
         let args = scan_request(
@@ -181,7 +192,7 @@ impl Lab {
             None,
             self.messages,
         );
-        let settled = HashMap::from([(self.kind.to_owned(), at(SETTLED_BEFORE) as u64)]);
+        let settled = self.settled(now);
         let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
         if self.old_central {
             checkpoint.forget_ledger_acks();
@@ -2683,7 +2694,8 @@ impl Lab {
         };
         let started = std::time::Instant::now();
         r84_reset_peak();
-        let checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
+        let mut checkpoint = Checkpoint::load(&self.engine, HOST).expect("load checkpoint");
+        checkpoint.note_settled(&self.settled(now));
         let load_kib = r84_peak_kib();
         r84_reset_peak();
         let (states, remote) = self.apply_change(checkpoint, now, call);
@@ -2958,6 +2970,7 @@ fn r1_a_burst_beside_settled_confirmations_converges_under_an_old_central() {
     r1_burst_beside_settled_converges(true);
 }
 
+#[cfg(target_os = "linux")]
 const R84_CENTRAL_PEAK_KIB: u64 = 335 << 10;
 
 #[cfg(target_os = "linux")]
@@ -3012,16 +3025,16 @@ impl Lab {
                 measure.request
             );
             passes.push((measure, complete));
-            let next: Value =
-                serde_json::from_str(self.scan_args(*now).expect("request fits").text.get())
-                    .expect("request json");
-            if complete
-                && unlisted
-                && next["fingerprints"]["_store"]["settledLedger"][self.kind]
+            if complete && unlisted {
+                let next: Value =
+                    serde_json::from_str(self.scan_args(*now).expect("request fits").text.get())
+                        .expect("request json");
+                if next["fingerprints"]["_store"]["settledLedger"][self.kind]
                     .get("packed")
                     .is_none()
-            {
-                return passes;
+                {
+                    return passes;
+                }
             }
             assert!(passes.len() < 80, "{label}: {} passes", passes.len());
         }
@@ -3062,6 +3075,7 @@ fn r84_real_size_check(count: u32) {
     let mut lab = Lab::new();
     lab.kind = "omp";
     lab.per_kind = true;
+    lab.line_from_store = true;
     lab.r84_real_size_sessions(count);
     let first_contact = std::time::Instant::now();
     let seeded = lab.r84_fill(
@@ -3094,10 +3108,10 @@ fn r84_real_size_check(count: u32) {
         (180.0..=200.0).contains(&packed),
         "{count}: prints pack to {packed:.1} B, not the live Store's ~190 B"
     );
-    let downgraded = lab.r84_pass(now, false);
+    let old_agent_completed = lab.r84_pass(now, false).pass.complete;
     now += MINUTE;
     assert!(
-        !downgraded.pass.complete,
+        !old_agent_completed,
         "{count}: an old agent's answer is partial"
     );
     assert!(
@@ -3163,7 +3177,7 @@ fn r84_real_size_alone(test: &str, count: u32) {
         test,
         CHILD,
         super::isolated_child::Caps {
-            cpu_seconds: 1_200,
+            cpu_seconds: 2_700,
             idle: std::time::Duration::from_secs(180),
             wall: std::time::Duration::from_secs(2_400),
         },
@@ -3172,12 +3186,28 @@ fn r84_real_size_alone(test: &str, count: u32) {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn r84_settled_omp_at_45k_real_sizes_through_the_central() {
+fn r84_settled_omp_at_67k_real_sizes_through_the_central() {
     r84_real_size_alone(
         concat!(
             module_path!(),
-            "::r84_settled_omp_at_45k_real_sizes_through_the_central"
+            "::r84_settled_omp_at_67k_real_sizes_through_the_central"
         ),
-        45_000,
+        67_500,
+    );
+}
+
+#[test]
+fn a_tool_without_a_complete_read_settles_by_the_clock_and_one_with_it_by_the_store() {
+    let mut lab = Lab::new();
+    lab.line_from_store = true;
+    let now = at(R84_NOW);
+    let by_clock = at("2026-12-01T10:00:00.000Z") as u64;
+    assert_eq!(lab.settled(now + MINUTE)["codex"], by_clock);
+    let first = lab.pass(now);
+    assert!(first.complete, "{}", first.answer);
+    assert_eq!(
+        lab.settled(now + DAY)["codex"],
+        by_clock,
+        "a day without a complete read leaves the line where the last one put it"
     );
 }

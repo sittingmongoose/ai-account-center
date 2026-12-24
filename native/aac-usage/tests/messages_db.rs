@@ -161,7 +161,6 @@ fn field_bytes(field: u64, value: &[u8]) -> Vec<u8> {
     [varint(field * 8 + 2), varint(value.len() as u64), value.to_vec()].concat()
 }
 
-#[cfg(unix)]
 fn antigravity_step(connection: &Connection, idx: i64, seconds: u64, record: &[u8]) {
     let usage = [
         field_number(2, 100),
@@ -182,12 +181,10 @@ fn antigravity_step(connection: &Connection, idx: i64, seconds: u64, record: &[u
         .unwrap();
 }
 
-#[cfg(unix)]
 fn antigravity_db(home: &Path) -> std::path::PathBuf {
     home.join(".gemini/antigravity/conversations/fixture.db")
 }
 
-#[cfg(unix)]
 fn antigravity_home() -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let db = home.path().join(".gemini/antigravity/conversations/fixture.db");
@@ -200,7 +197,6 @@ fn antigravity_home() -> tempfile::TempDir {
     home
 }
 
-#[cfg(unix)]
 #[test]
 fn antigravity_emits_one_message_per_counted_step() {
     let home = antigravity_home();
@@ -224,7 +220,6 @@ fn antigravity_emits_one_message_per_counted_step() {
     assert!(step["s"].as_str().is_some_and(|s| s.len() == 16));
 }
 
-#[cfg(unix)]
 #[test]
 fn antigravity_messages_backfill_once_for_unchanged_stores() {
     let home = antigravity_home();
@@ -479,7 +474,6 @@ fn devin_changed_store_sends_only_the_new_reply() {
     assert!(quiet["rows"].as_array().unwrap().is_empty(), "{quiet}");
 }
 
-#[cfg(unix)]
 #[test]
 fn antigravity_changed_store_sends_only_the_new_step() {
     let home = antigravity_home();
@@ -644,7 +638,6 @@ fn devin_streaming_reply_completing_before_mark_emits_on_next_scan() {
     assert!(messages(&quiet).is_empty(), "unchanged store must stay quiet: {quiet}");
 }
 
-#[cfg(unix)]
 #[test]
 fn antigravity_overlapping_conversation_step_emits_within_lookback() {
     let home = tempfile::tempdir().unwrap();
@@ -1006,7 +999,6 @@ fn store_messages_false_changed_read_preserves_mark_and_sends_new_rows() {
     assert!(messages(&pass4).is_empty(), "steady state must be quiet: {pass4}");
 }
 
-#[cfg(unix)]
 #[test]
 fn antigravity_messages_false_changed_read_preserves_mark_and_sends_new_step() {
     let home = tempfile::tempdir().unwrap();
@@ -1134,7 +1126,6 @@ fn devin_widened_window_sends_the_reply_it_now_includes() {
     );
 }
 
-#[cfg(unix)]
 fn antigravity_step_ids(connection: &Connection, idx: i64, seconds: u64, field7: Option<&[u8]>, record11: &[u8]) {
     let mut usage = [
         field_number(2, 100),
@@ -1158,7 +1149,6 @@ fn antigravity_step_ids(connection: &Connection, idx: i64, seconds: u64, field7:
         .unwrap();
 }
 
-#[cfg(unix)]
 #[test]
 fn antigravity_later_record_linking_two_steps_keeps_the_sent_key() {
     let home = tempfile::tempdir().unwrap();
@@ -3109,7 +3099,7 @@ fn r71_missing_logs_do_not_use_recovery_slots() {
             .unwrap()
             .set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_millis(at as u64)))
             .unwrap();
-        paths.insert(util::filekey("omp", &path), path);
+        paths.insert(util::filekey("omp", &util::realpath(&path)), path);
     }
     let mut request = json!({"kinds":["omp"], "minDateMs":at - 60_000,
         "fingerprints":{"_store":{"settledBefore":{"omp":at + 86_400_000}}}});

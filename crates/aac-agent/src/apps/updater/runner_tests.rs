@@ -117,7 +117,7 @@ async fn a_damaged_stage_is_never_removed_and_reports_readiness_unknown() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_grok_worker_row_carries_no_vendor_text_and_keeps_its_exit_status() {
+async fn unix_shell_a_grok_worker_row_carries_no_vendor_text_and_keeps_its_exit_status() {
     let root = tempfile::tempdir().expect("root");
     let bin = root.path().join("home/.grok/bin");
     std::fs::create_dir_all(&bin).expect("Grok folder");
@@ -226,7 +226,7 @@ async fn grok_failure_row(lines: &[&str]) -> Value {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_grok_worker_row_shows_nothing_from_any_recheck_line() {
+async fn unix_shell_a_grok_worker_row_shows_nothing_from_any_recheck_line() {
     for batch in [
         &[
             "error: could not write //home/example-user/.grok/bin/agent-host",
@@ -295,7 +295,7 @@ async fn grok_update_over_the_capture_cap(update: &str, after: &str) -> (Value, 
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_zero_exit_grok_update_over_the_capture_cap_is_still_updated() {
+async fn unix_shell_a_zero_exit_grok_update_over_the_capture_cap_is_still_updated() {
     let (row, _) = grok_update_over_the_capture_cap(
         "i=0; while [ $i -lt 3000 ]; do echo \"downloading agent-host chunk $i of 3000\"; i=$((i+1)); done",
         "2.1.0",
@@ -315,7 +315,8 @@ async fn a_zero_exit_grok_update_over_the_capture_cap_is_still_updated() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_its_status_and_no_vendor_text() {
+async fn unix_shell_a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_its_status_and_no_vendor_text()
+ {
     for update in [
         "i=0; while [ $i -lt 3000 ]; do echo \"error: retrying agent-host chunk $i of 3000\"; i=$((i+1)); done\n\
          echo \"error: rolled back to 2.0.1 at $HOME_PATH/.grok/bin/agent-host\" >&2",
@@ -342,7 +343,7 @@ async fn a_zero_exit_grok_downgrade_over_the_capture_cap_keeps_its_status_and_no
 
 #[cfg(unix)]
 #[tokio::test]
-async fn an_unterminated_grok_progress_downgrade_keeps_its_status_and_no_vendor_text() {
+async fn unix_shell_an_unterminated_grok_progress_downgrade_keeps_its_status_and_no_vendor_text() {
     let (row, _) = grok_update_over_the_capture_cap(
         "head -c 65535 /dev/zero | tr '\\0' '.'\n\
          printf 'error: rolled back to 2.0.1\\r\\n' >&2",

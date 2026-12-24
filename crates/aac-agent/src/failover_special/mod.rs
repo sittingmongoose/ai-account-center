@@ -87,7 +87,12 @@ pub struct SpecialEnv<'a> {
     pub agy_binary: Option<PathBuf>,
     /// Override Google's account check for T3's Antigravity sign-ins.
     pub identity: Option<&'a dyn IdentityTransport>,
+    /// Override the clock a sign-in renewal's wait for `agy` runs on.
+    pub renewal_clock: Option<RenewalClock>,
 }
+
+/// The clock a sign-in renewal's wait for `agy` runs on.
+pub type RenewalClock = std::sync::Arc<dyn Fn() -> std::time::Instant + Send + Sync>;
 
 /// Stateful adapter entrypoint aligned with `failover::Adapter`.
 #[derive(Debug, Default)]

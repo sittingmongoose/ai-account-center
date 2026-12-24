@@ -205,6 +205,370 @@ impl SignInHealth {
     }
 }
 
+fn desktop_profile_from_row_name(name: &str) -> Option<&str> {
+    if name == "Claude Desktop" {
+        Some("default")
+    } else {
+        name.strip_prefix("Claude Desktop ")
+            .filter(|id| !id.is_empty())
+    }
+}
+
+struct DesktopAccountProof {
+    host: String,
+    email: String,
+    profiles: Vec<String>,
+    sampled_at: i64,
+}
+
+fn timestamp_ms(value: Option<&Value>) -> Option<i64> {
+    let text = value?.as_str()?;
+    aac_views::js::parse_date(text).ok().flatten()
+}
+
+fn desktop_account_proofs(accounts: &[Value]) -> Vec<DesktopAccountProof> {
+    accounts
+        .iter()
+        .filter_map(|row| {
+            if row.get("provider").and_then(Value::as_str) != Some("claude")
+                || row.get("status").and_then(Value::as_str) != Some("ok")
+            {
+                return None;
+            }
+            let read = row.get("claudeDesktop")?.as_object()?;
+            let host = read.get("host")?.as_str()?.trim();
+            if host.is_empty() {
+                return None;
+            }
+            let profiles: Vec<String> = read
+                .get("profiles")?
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if profiles.is_empty() {
+                return None;
+            }
+            let email = row.get("email").and_then(Value::as_str)?;
+            let sampled_at = timestamp_ms(row.get("sampledAt"))?;
+            Some(DesktopAccountProof {
+                host: host.to_owned(),
+                email: email.to_owned(),
+                profiles,
+                sampled_at,
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn drop_accounted_desktop_rows(
+    mut machines: Map<String, Value>,
+    accounts: &[Value],
+) -> Map<String, Value> {
+    let fresh = desktop_account_proofs(accounts);
+    if fresh.is_empty() {
+        return machines;
+    }
+    for (host, value) in machines.iter_mut() {
+        let Some(rows) = value.as_array_mut() else {
+            continue;
+        };
+        rows.retain(|row| {
+            if row.get("provider").and_then(Value::as_str) != Some("claude")
+                || row.get("error").and_then(Value::as_str)
+                    != Some(aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP)
+            {
+                return true;
+            }
+            let Some(email) = row.get("email").and_then(Value::as_str) else {
+                return true;
+            };
+            let row_host = row
+                .get("machine")
+                .and_then(Value::as_str)
+                .unwrap_or(host.as_str());
+            let Some(profile) = row
+                .get("name")
+                .and_then(Value::as_str)
+                .and_then(desktop_profile_from_row_name)
+            else {
+                return true;
+            };
+            let Some(checked_at) = timestamp_ms(row.get("checkedAt")) else {
+                return true;
+            };
+            !fresh.iter().any(|proof| {
+                proof.host == row_host
+                    && proof.email.eq_ignore_ascii_case(email)
+                    && proof.profiles.iter().any(|id| id == profile)
+                    && proof.sampled_at > checked_at
+            })
+        });
+    }
+    machines
+}
+
+#[cfg(test)]
+fn desktop_step_row(name: &str, email: &str, host: &str, checked_at: Option<&str>) -> Value {
+    let mut row = json!({
+        "name": name, "provider": "claude", "email": email,
+        "machine": host, "platform": "windows",
+        "state": "unavailable",
+        "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+    });
+    if let Some(checked_at) = checked_at {
+        row["checkedAt"] = json!(checked_at);
+    }
+    row
+}
+
+#[cfg(test)]
+fn desktop_reading_row(
+    status: &str,
+    host: &str,
+    profiles: &[&str],
+    email: &str,
+    sampled_at: Option<&str>,
+) -> Value {
+    let mut row = json!({
+        "provider": "claude", "status": status, "email": email,
+        "platform": "windows",
+        "capabilities": {
+            "claudeProfileId": profiles.first().copied().unwrap_or("account-row-id"),
+            "claudePlatforms": []
+        }
+    });
+    if !profiles.is_empty() {
+        row["claudeDesktop"] = json!({"host": host, "profiles": profiles});
+    }
+    if let Some(sampled_at) = sampled_at {
+        row["sampledAt"] = json!(sampled_at);
+    }
+    row
+}
+
+#[cfg(test)]
+fn machine_names(value: &Map<String, Value>) -> std::collections::BTreeSet<String> {
+    value
+        .iter()
+        .flat_map(|(host, rows)| {
+            rows.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(move |row| Some(format!("{host}:{}", row["name"].as_str()?)))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+#[test]
+fn a_desktop_account_reading_drops_only_the_profiles_its_computer_really_read() {
+    let checked_at = Some("2026-12-20T09:00:00Z");
+    let sampled_at = Some("2026-12-20T09:01:00Z");
+    let machines = Map::from_iter([
+        (
+            "windows".to_owned(),
+            json!([
+                desktop_step_row(
+                    "Claude Desktop work",
+                    "work@example.test",
+                    "windows",
+                    checked_at
+                ),
+                desktop_step_row(
+                    "Claude Desktop other",
+                    "work@example.test",
+                    "windows",
+                    checked_at
+                )
+            ]),
+        ),
+        (
+            "alexis".to_owned(),
+            json!([
+                desktop_step_row(
+                    "Claude Desktop work",
+                    "work@example.test",
+                    "alexis",
+                    checked_at
+                ),
+                desktop_step_row(
+                    "Claude Desktop other",
+                    "work@example.test",
+                    "alexis",
+                    checked_at
+                )
+            ]),
+        ),
+        (
+            "mac".to_owned(),
+            json!([desktop_step_row(
+                "Claude Desktop work",
+                "work@example.test",
+                "mac",
+                checked_at
+            )]),
+        ),
+    ]);
+    assert_eq!(machine_names(&machines).len(), 5);
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[desktop_reading_row(
+            "ok",
+            "alexis",
+            &["work"],
+            "work@example.test",
+            sampled_at,
+        )],
+    );
+    assert_eq!(
+        machine_names(&dropped),
+        std::collections::BTreeSet::from([
+            "alexis:Claude Desktop other".to_owned(),
+            "mac:Claude Desktop work".to_owned(),
+            "windows:Claude Desktop other".to_owned(),
+            "windows:Claude Desktop work".to_owned(),
+        ])
+    );
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[desktop_reading_row(
+            "ok",
+            "alexis",
+            &["other"],
+            "work@example.test",
+            sampled_at,
+        )],
+    );
+    assert!(!machine_names(&dropped).contains("alexis:Claude Desktop other"));
+    assert!(machine_names(&dropped).contains("alexis:Claude Desktop work"));
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[desktop_reading_row(
+            "ok",
+            "alexis",
+            &["work"],
+            "WORK@example.test",
+            sampled_at,
+        )],
+    );
+    assert_eq!(machine_names(&dropped).len(), 4);
+    let dropped = drop_accounted_desktop_rows(
+        machines.clone(),
+        &[desktop_reading_row(
+            "ok",
+            "mac",
+            &["work"],
+            "work@example.test",
+            sampled_at,
+        )],
+    );
+    assert!(!machine_names(&dropped).contains("mac:Claude Desktop work"));
+    assert!(machine_names(&dropped).contains("alexis:Claude Desktop work"));
+    let mut wrong_profile = desktop_reading_row(
+        "ok",
+        "alexis",
+        &["default"],
+        "work@example.test",
+        sampled_at,
+    );
+    wrong_profile["capabilities"]["claudeProfileId"] = json!("work");
+    assert_eq!(
+        drop_accounted_desktop_rows(machines.clone(), &[wrong_profile]),
+        machines
+    );
+    for accounts in [
+        vec![desktop_reading_row(
+            "ok",
+            "alexis",
+            &[],
+            "work@example.test",
+            sampled_at,
+        )],
+        vec![desktop_reading_row(
+            "cached",
+            "alexis",
+            &["work"],
+            "work@example.test",
+            sampled_at,
+        )],
+        vec![desktop_reading_row(
+            "ok",
+            "alexis",
+            &["work"],
+            "other@example.test",
+            sampled_at,
+        )],
+        vec![desktop_reading_row(
+            "unavailable",
+            "alexis",
+            &["work"],
+            "work@example.test",
+            sampled_at,
+        )],
+        vec![desktop_reading_row(
+            "ok",
+            "alexis",
+            &["work"],
+            "work@example.test",
+            None,
+        )],
+    ] {
+        assert_eq!(
+            drop_accounted_desktop_rows(machines.clone(), &accounts),
+            machines
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_desktop_reading_clears_a_step_only_when_taken_after_it_was_found() {
+    let machines = Map::from_iter([(
+        "alexis".to_owned(),
+        json!([
+            desktop_step_row(
+                "Claude Desktop work",
+                "work@example.test",
+                "alexis",
+                Some("2026-12-20T09:00:00Z")
+            ),
+            desktop_step_row("Claude Desktop other", "work@example.test", "alexis", None),
+            desktop_step_row(
+                "Claude Desktop bad",
+                "work@example.test",
+                "alexis",
+                Some("not-a-time")
+            )
+        ]),
+    )]);
+    let names = |sampled_at: Option<&str>, profiles: &[&str]| {
+        machine_names(&drop_accounted_desktop_rows(
+            machines.clone(),
+            &[desktop_reading_row(
+                "ok",
+                "alexis",
+                profiles,
+                "work@example.test",
+                sampled_at,
+            )],
+        ))
+    };
+    assert_eq!(names(Some("2026-12-20T08:59:59Z"), &["work"]).len(), 3);
+    assert_eq!(names(Some("2026-12-20T09:00:00Z"), &["work"]).len(), 3);
+    let after = names(Some("2026-12-20T09:00:01Z"), &["work", "other", "bad"]);
+    assert_eq!(
+        after,
+        std::collections::BTreeSet::from([
+            "alexis:Claude Desktop bad".to_owned(),
+            "alexis:Claude Desktop other".to_owned(),
+        ])
+    );
+    assert_eq!(names(None, &["work", "other", "bad"]).len(), 3);
+}
+
 #[cfg(test)]
 #[test]
 fn signin_health_cache_uses_the_earlier_of_crossed_expiry_and_ttl() {
@@ -354,6 +718,21 @@ impl PublicSampling {
             self.share.accept_native(payload);
         }
     }
+}
+
+async fn companion_blocking<T: Send + 'static>(
+    codex: impl FnOnce() -> (lifecycle_codex::Step3State, Option<usize>) + Send + 'static,
+    other: impl FnOnce() -> T + Send + 'static,
+) -> (
+    (lifecycle_codex::Step3State, Option<usize>),
+    Result<T, tokio::task::JoinError>,
+) {
+    let codex_task = tokio::task::spawn_blocking(codex);
+    let other_task = tokio::task::spawn_blocking(other);
+    let codex_facts = codex_task
+        .await
+        .unwrap_or((lifecycle_codex::Step3State::Damaged, None));
+    (codex_facts, other_task.await)
 }
 
 fn lifecycle_facts() -> crate::account_usage::dashboard::Lifecycle {
@@ -715,17 +1094,15 @@ impl NativeOwners {
         refresh: bool,
     ) -> CompanionInputs {
         if let Some(usage) = &self.usage {
-            let usage_bg = usage.clone();
-            let (codex_step3, codex_registered_count, antigravity) =
-                tokio::task::spawn_blocking(move || {
-                    let (step3, count) = usage_bg.codex_step3_facts();
-                    let antigravity = usage_bg.antigravity_accounts(refresh);
-                    (step3, count, antigravity)
-                })
-                .await
-                .unwrap_or((lifecycle_codex::Step3State::Damaged, None, None));
-            facts.lifecycle = usage.lifecycle(codex_step3, codex_registered_count);
-            facts.antigravity = antigravity;
+            let codex_usage = usage.clone();
+            let other_usage = usage.clone();
+            let (codex_facts, antigravity) = companion_blocking(
+                move || codex_usage.codex_step3_facts(),
+                move || other_usage.antigravity_accounts(refresh),
+            )
+            .await;
+            facts.lifecycle = usage.lifecycle(codex_facts.0, codex_facts.1);
+            (facts.antigravity, facts.antigravity_problem) = antigravity.unwrap_or_default();
         }
         facts
     }
@@ -742,6 +1119,15 @@ impl NativeOwners {
         if let Some(usage) = &self.usage {
             let _ = usage.cache.rename(id, label, owner_email);
         }
+        self.changed();
+    }
+
+    async fn removed(&self, id: &str) {
+        let (root, id) = (self.agents.root().to_owned(), id.to_owned());
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::account_usage::producer::account_removed(&root, &id);
+        })
+        .await;
         self.changed();
     }
 
@@ -978,12 +1364,19 @@ impl Usage {
         }
     }
 
-    fn antigravity_accounts(&self, refresh: bool) -> Option<Vec<Value>> {
-        self.antigravity.as_ref().and_then(|host| {
-            crate::antigravity_runtime::has_profiles(&self.root)
-                .then(|| host.accounts(refresh, super::now()))
-                .flatten()
-        })
+    fn antigravity_accounts(&self, refresh: bool) -> (Option<Vec<Value>>, Option<String>) {
+        let Some(host) = &self.antigravity else {
+            return (None, None);
+        };
+        let listed = crate::antigravity_runtime::listed(&self.root);
+        let problem = listed.problem("Antigravity");
+        let saved = listed
+            .known()
+            .is_some_and(|state| !state.profiles.is_empty());
+        let accounts = saved
+            .then(|| host.accounts(refresh, super::now()))
+            .flatten();
+        (accounts, problem)
     }
 
     async fn collect_companions(
@@ -991,24 +1384,34 @@ impl Usage {
         sampling: Arc<PublicSampling>,
         refresh: bool,
     ) -> CompanionInputs {
-        let usage = self.clone();
+        let codex_usage = self.clone();
+        let other_usage = self.clone();
         let server = sampling.server.clone();
         let fallback_server = server.clone();
-        tokio::task::spawn_blocking(move || {
-            let (step3, count) = usage.codex_step3_facts();
-            CompanionInputs {
-                lifecycle: usage.lifecycle(step3, count),
+        let (codex_facts, other) = companion_blocking(
+            move || codex_usage.codex_step3_facts(),
+            move || {
+                let signins = sampling.signins.read().map(|report| report.to_json());
+                let antigravity = other_usage.antigravity_accounts(refresh);
+                (server, signins, antigravity)
+            },
+        )
+        .await;
+        let lifecycle = self.lifecycle(codex_facts.0, codex_facts.1);
+        match other {
+            Ok((server, signins, (antigravity, antigravity_problem))) => CompanionInputs {
+                lifecycle,
                 server: Some(server),
-                signins: sampling.signins.read().map(|report| report.to_json()),
-                antigravity: usage.antigravity_accounts(refresh),
-            }
-        })
-        .await
-        .unwrap_or_else(|_| CompanionInputs {
-            lifecycle: self.lifecycle(lifecycle_codex::Step3State::Damaged, None),
-            server: Some(fallback_server),
-            ..Default::default()
-        })
+                signins,
+                antigravity,
+                antigravity_problem,
+            },
+            Err(_) => CompanionInputs {
+                lifecycle,
+                server: Some(fallback_server),
+                ..Default::default()
+            },
+        }
     }
 
     fn publish(&self) {
@@ -1067,7 +1470,7 @@ impl Usage {
             .flatten()
             .map(|report| report.to_json());
         let sign_in = if active {
-            self.sign_in_facts(report.as_ref()).await
+            self.sign_in_facts(&accounts, report.as_ref()).await
         } else {
             json!({ "rows": [], "failed": false, "since": now })
         };
@@ -1080,7 +1483,7 @@ impl Usage {
         }))
     }
 
-    async fn sign_in_facts(&self, renewal: Option<&Value>) -> Value {
+    async fn sign_in_facts(&self, accounts: &[Value], renewal: Option<&Value>) -> Value {
         let now = super::now();
         let cached = self
             .signin_cache
@@ -1099,12 +1502,11 @@ impl Usage {
                 health
             }
         };
+        let machines = drop_accounted_desktop_rows(health.machines.clone(), accounts);
         let rows = match renewal {
-            Some(renewal) => {
-                crate::signins::merge_renewal(health.machines.clone(), renewal, super::now())
-                    .unwrap_or(health.machines)
-            }
-            None => health.machines,
+            Some(renewal) => crate::signins::merge_renewal(machines.clone(), renewal, super::now())
+                .unwrap_or(machines),
+            None => machines,
         };
         let rows: Vec<Value> = rows
             .values()
@@ -1234,6 +1636,13 @@ pub(super) fn no_store(mut reply: Reply) -> Reply {
     reply
 }
 
+pub(super) fn rollback_failed(state: &str, message: &str) -> Reply {
+    no_store(super::response(
+        500,
+        json!({"error": message, "code": "rollback_failed", "rollbackState": state}),
+    ))
+}
+
 pub(super) fn collection_unavailable() -> Reply {
     super::error(
         503,
@@ -1248,4 +1657,853 @@ fn unavailable() -> Reply {
 
 pub(super) fn is_recheck(request: &Request) -> bool {
     recheck::route(request.method(), request.uri().path().trim_end_matches('/')).is_some()
+}
+
+#[cfg(test)]
+mod companion_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use aac_files::codex_registry::{self, Field, Registry};
+    use aac_files::login_rollback::{CodexPin, Switch};
+    use std::collections::BTreeMap;
+    use std::path::Path;
+
+    fn set_mode(path: &Path, mode: u32) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = (path, mode);
+    }
+
+    fn write_private(path: &Path, bytes: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+            set_mode(parent, 0o700);
+        }
+        std::fs::write(path, bytes).unwrap();
+        set_mode(path, 0o600);
+    }
+
+    fn active_step3_root() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap().join("ccs");
+        std::fs::create_dir_all(&root).unwrap();
+        set_mode(&root, 0o700);
+        let switch = Switch {
+            version: 1,
+            since: "2026-11-29T22:41:20Z".into(),
+            codex: Some(BTreeMap::from([(
+                "work".into(),
+                CodexPin {
+                    identity: "a".repeat(64),
+                    email: "work@example.test".into(),
+                },
+            )])),
+            claude_renewal_host: Some("ubuntu".into()),
+        };
+        write_private(
+            &root.join("logins-step3.json"),
+            &serde_json::to_vec_pretty(&switch).unwrap(),
+        );
+        let mut registry = Registry::empty();
+        registry
+            .create(
+                "work",
+                "2026-11-01T00:00:00Z",
+                vec![("email".into(), Field::Str("work@example.test".into()))],
+            )
+            .unwrap();
+        write_private(
+            &root.join("codex-profiles.yaml"),
+            codex_registry::emit(&registry).unwrap().as_bytes(),
+        );
+        (dir, root)
+    }
+
+    fn panicking_antigravity(root: &Path) -> Arc<crate::antigravity_host::Host> {
+        let identity = json!({
+            "email": "alpha@example.test",
+            "subject": "sub-alpha",
+            "verifiedAt": "2026-10-01T16:40:00.000Z",
+            "source": "provider-userinfo"
+        });
+        let identity_key = crate::antigravity_runtime::LiveIdentity::from_value(&identity)
+            .unwrap()
+            .identity_key();
+        let registry = json!({
+            "version": 1,
+            "revision": 1,
+            "profiles": [{
+                "id": "alpha",
+                "email": "alpha@example.test",
+                "identityKey": identity_key,
+                "credential": {
+                    "fingerprint": "b".repeat(64),
+                    "format": "antigravity-consumer-json",
+                    "identity": identity,
+                    "savedAt": "2026-10-01T16:40:00.000Z"
+                }
+            }],
+            "active": null,
+            "transaction": null
+        });
+        write_private(
+            &root.join("antigravity-profiles/registry-000000000001.json"),
+            registry.to_string().as_bytes(),
+        );
+        let host = Arc::new(crate::antigravity_host::Host::native(root, root));
+        host.panic_on_reads_for_test();
+        host
+    }
+
+    fn test_usage(root: &Path) -> Arc<Usage> {
+        let rows = aac_files::registry::rows().unwrap();
+        let owners = aac_files::registry::Owners::defaults(rows);
+        let agents = Arc::new(crate::agent_transport::Agents::with_default(
+            root.to_path_buf(),
+            true,
+        ));
+        let producer = Arc::new(
+            Producer::shared(
+                root.to_path_buf(),
+                owners.clone(),
+                agents.clone(),
+                Arc::default(),
+                Arc::default(),
+            )
+            .with_home(None),
+        );
+        Arc::new(Usage {
+            root: root.to_path_buf(),
+            producer,
+            cache: AccountUsageCache::default(),
+            publication: Publication::Public(HubCache::default()),
+            events: DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            jobs: None,
+            recheck_limit: Mutex::default(),
+            antigravity: Some(panicking_antigravity(root)),
+            owners,
+            agents,
+            signin_cache: Mutex::default(),
+            signin_rows: Mutex::default(),
+        })
+    }
+
+    fn sampling(root: &Path) -> Arc<PublicSampling> {
+        Arc::new(PublicSampling {
+            signins: ClaudeSignInRenewalReader::new(root.to_path_buf(), Default::default()),
+            server: json!({"version": "fixture"}),
+            status: std::sync::Weak::new(),
+            #[cfg(unix)]
+            store: false,
+            #[cfg(unix)]
+            share_without_store: None,
+            #[cfg(windows)]
+            share: crate::usage_snapshot::UsageSnapshot::new(root.to_path_buf(), None),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_panicking_antigravity_read_leaves_collected_codex_step3_lifecycle_unchanged() {
+        let (_dir, root) = active_step3_root();
+        let usage = test_usage(&root);
+        let facts = usage
+            .clone()
+            .collect_companions(sampling(&root), false)
+            .await;
+        assert!(facts.lifecycle.codex_step3);
+        assert_eq!(facts.lifecycle.codex_step3_registered_count, Some(1));
+        assert!(!facts.lifecycle.blocked.contains_key("codex"));
+        assert!(facts.antigravity.is_none());
+        assert!(facts.signins.is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_panicking_antigravity_read_leaves_private_codex_step3_lifecycle_unchanged() {
+        let (_dir, root) = active_step3_root();
+        let usage = test_usage(&root);
+        let native = NativeOwners {
+            agents: usage.agents.clone(),
+            owners: usage.owners.clone(),
+            queues: Arc::new(crate::lifecycle_queue::LifecycleQueues::new(root.clone())),
+            lifecycle_jobs: None,
+            trash: None,
+            events: usage.events.clone(),
+            usage: Some(usage),
+            login_event_sink: None,
+            writes: true,
+            limits: Limits::new(),
+        };
+        let facts = native
+            .private_companions(CompanionInputs::default(), false)
+            .await;
+        assert!(facts.lifecycle.codex_step3);
+        assert_eq!(facts.lifecycle.codex_step3_registered_count, Some(1));
+        assert!(!facts.lifecycle.blocked.contains_key("codex"));
+        assert!(facts.antigravity.is_none());
+    }
+
+    fn reading_usage(root: &Path) -> Arc<Usage> {
+        let _ = panicking_antigravity(root);
+        let mut usage = Arc::into_inner(test_usage(root)).unwrap();
+        usage.antigravity = Some(Arc::new(crate::antigravity_host::Host::native(root, root)));
+        Arc::new(usage)
+    }
+
+    async fn published(usage: &Arc<Usage>, root: &Path) -> Vec<Value> {
+        let facts = usage
+            .clone()
+            .collect_companions(sampling(root), false)
+            .await;
+        let samples = usage.producer.collect(facts).await.unwrap();
+        samples[0].dashboard["accounts"].as_array().unwrap().clone()
+    }
+
+    fn of<'a>(rows: &'a [Value], provider: &str) -> Vec<&'a Value> {
+        rows.iter()
+            .filter(|row| row["provider"] == provider)
+            .collect()
+    }
+
+    fn problem(row: &Value) -> &str {
+        row["listProblem"].as_str().unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_damaged_antigravity_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let rows = published(&usage, &root).await;
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+        assert_eq!(problem(of(&rows, "antigravity")[0]), "");
+
+        let second = root.join("antigravity-profiles/registry-000000000002.json");
+        write_private(&second, b"half a file");
+        let rows = published(&usage, &root).await;
+        let kept = of(&rows, "antigravity");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["email"], "alpha@example.test");
+        assert!(
+            problem(kept[0]).starts_with("The Antigravity account list cannot be read."),
+            "{:?}",
+            kept[0]
+        );
+        assert!(
+            kept[0]["message"]
+                .as_str()
+                .is_some_and(|words| words.ends_with(problem(kept[0])))
+        );
+        assert!(
+            of(&rows, "codex").iter().all(|row| problem(row).is_empty()),
+            "only the list that broke says so"
+        );
+
+        write_private(
+            &second,
+            br#"{"version":1,"revision":2,"profiles":[],"active":null,"transaction":null}"#,
+        );
+        let rows = published(&usage, &root).await;
+        assert!(
+            of(&rows, "antigravity")
+                .iter()
+                .all(|row| row["email"] != "alpha@example.test" && problem(row).is_empty()),
+            "an account that was removed goes: {rows:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_antigravity_list_never_read_says_so_and_stops_no_other_provider() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        write_private(
+            &root.join("antigravity-profiles/registry-000000000001.json"),
+            b"half a file",
+        );
+        let rows = published(&usage, &root).await;
+        let shown = of(&rows, "antigravity");
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0]["status"], "unavailable");
+        assert_eq!(
+            problem(shown[0]),
+            "The Antigravity account list cannot be read, so its accounts are not shown."
+        );
+        assert_eq!(of(&rows, "codex")[0]["id"], "codex:work");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_claude_or_codex_list_stops_no_other_provider() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let rows = published(&usage, &root).await;
+        assert!(rows.iter().all(|row| problem(row).is_empty()), "{rows:?}");
+
+        write_private(&root.join("claude-desktop-profiles.json"), b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+        assert_eq!(of(&rows, "codex")[0]["id"], "codex:work");
+        let claude = of(&rows, "claude");
+        assert!(!claude.is_empty());
+        assert!(
+            claude
+                .iter()
+                .all(|row| problem(row).starts_with("The Claude account list cannot be read")),
+            "{claude:?}"
+        );
+
+        write_private(&root.join("codex-profiles.yaml"), b"profiles: [half");
+        let rows = published(&usage, &root).await;
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+        let codex = of(&rows, "codex");
+        assert_eq!(codex[0]["id"], "codex:work");
+        assert!(problem(codex[0]).starts_with("The Codex account list cannot be read."));
+        assert!(
+            !codex[0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("missing from the profile list")
+        );
+    }
+
+    fn waiting(id: &str) -> Vec<u8> {
+        let host =
+            json!({"sshHost": "fixture", "launcherName": "Claude", "profilePath": "/fixture/new"});
+        json!({"version": 1, "profiles": [{
+            "id": id, "label": "New", "createdAt": "2026-12-01T00:00:00.000Z",
+            "mac": host, "windows": host,
+        }]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn signed_in(id: &str) -> Vec<u8> {
+        json!({"version": 1, "profiles": [{
+            "id": id, "email": format!("{id}@example.test"),
+            "mac": {"launcherName": "Claude", "launcherPath": "/Applications/Claude.app"},
+        }]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn told(rows: &[Value]) -> Vec<(&str, &str)> {
+        of(rows, "claude")
+            .into_iter()
+            .map(|row| (row["id"].as_str().unwrap(), problem(row)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_damaged_list_of_waiting_claude_accounts_speaks_only_of_the_waiting_ones() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("accounts/claude-pending.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        write_private(&file, &waiting("new-one"));
+        let before = published(&usage, &root).await;
+        assert_eq!(
+            told(&before),
+            [("claude:one", ""), ("claude:new-one", "")],
+            "a readable list says nothing"
+        );
+        write_private(&file, b"half a file");
+        let after = published(&usage, &root).await;
+        assert_eq!(
+            told(&after),
+            [
+                ("claude:one", ""),
+                (
+                    "claude:new-one",
+                    "The waiting Claude account list cannot be read. These accounts come from the last list that could be read."
+                )
+            ]
+        );
+        let words = |rows: &[Value]| of(rows, "claude")[0]["message"].clone();
+        assert_eq!(
+            words(&after),
+            words(&before),
+            "a shown account keeps its own words"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_of_waiting_claude_accounts_never_read_denies_no_shown_account() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("accounts/claude-pending.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        let unread = [
+            ("claude:one", ""),
+            (
+                "claude:usage",
+                "The waiting Claude account list cannot be read, so its accounts are not shown.",
+            ),
+        ];
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), unread);
+        write_private(&file, br#"{"version":1,"profiles":[]}"#);
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), [("claude:one", "")]);
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(
+            told(&rows),
+            unread,
+            "a kept list of none names no accounts either"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_readable_again_shows_only_the_accounts_it_names_now() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("claude-desktop-profiles.json");
+        write_private(&file, &signed_in("one"));
+        published(&usage, &root).await;
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        let kept = told(&rows);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].0, "claude:one");
+        assert!(!kept[0].1.is_empty());
+        assert!(of(&rows, "codex").iter().all(|row| problem(row).is_empty()));
+        write_private(&file, &signed_in("two"));
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), [("claude:two", "")]);
+    }
+
+    #[tokio::test]
+    async fn an_account_list_damaged_since_the_start_says_so_and_stops_no_other_provider() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        write_private(&root.join("account-usage-accounts.json"), b"half a file");
+        let rows = published(&usage, &root).await;
+        let shown = of(&rows, "zai");
+        assert!(!shown.is_empty());
+        for row in shown {
+            assert_eq!(row["status"], "unavailable");
+            assert_eq!(row["windows"], json!([]));
+            assert!(
+                row["message"]
+                    .as_str()
+                    .is_some_and(|words| words.contains("could not be read")),
+                "{row}"
+            );
+        }
+        assert_eq!(of(&rows, "codex")[0]["id"], "codex:work");
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_account_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let list = root.join("account-usage-accounts.json");
+        let key = |id: &str, label: &str| {
+            json!({"id": format!("zai:acct:{id}"), "provider": "zai", "platform": "ubuntu",
+                "sshHost": null, "label": label, "credential": {"kind": "aac-key", "keyId": id},
+                "createdAt": null, "createdBy": null})
+        };
+        let both =
+            json!({"version": 2, "accounts": [key("aaaaaaaa", "Z one"), key("bbbbbbbb", "Z two")]});
+        let ids = |rows: &[Value]| {
+            of(rows, "zai")
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let named = ["zai:acct:aaaaaaaa", "zai:acct:bbbbbbbb"];
+        write_private(&list, both.to_string().as_bytes());
+        let rows = published(&usage, &root).await;
+        assert_eq!(ids(&rows), named);
+        assert!(of(&rows, "zai").iter().all(|row| problem(row).is_empty()));
+
+        write_private(&list, b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(ids(&rows), named);
+        assert!(
+            of(&rows, "zai")
+                .iter()
+                .all(|row| problem(row).starts_with("The saved account list cannot be read."))
+        );
+
+        write_private(
+            &list,
+            json!({"version": 2, "accounts": [key("bbbbbbbb", "Z two")]})
+                .to_string()
+                .as_bytes(),
+        );
+        let rows = published(&usage, &root).await;
+        assert_eq!(ids(&rows), ["zai:acct:bbbbbbbb"]);
+        assert!(of(&rows, "zai").iter().all(|row| problem(row).is_empty()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lists_that_may_not_be_opened_keep_their_accounts() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let before = published(&usage, &root).await;
+        for file in [
+            "codex-profiles.yaml",
+            "antigravity-profiles/registry-000000000001.json",
+        ] {
+            set_mode(&root.join(file), 0o000);
+        }
+        let after = published(&usage, &root).await;
+        for provider in ["codex", "antigravity"] {
+            let ids = |rows: &[Value]| {
+                of(rows, provider)
+                    .iter()
+                    .map(|row| row["id"].clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids(&after), ids(&before));
+            assert!(
+                of(&after, provider)
+                    .iter()
+                    .all(|row| !problem(row).is_empty())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_account_never_comes_back_from_the_kept_lists() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let removed = |id: &str| crate::account_usage::producer::account_removed(&root, id);
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            br#"{"version":1,"profiles":[{"id":"one","email":"one@example.test","mac":{"launcherName":"Claude","launcherPath":"/Applications/Claude.app"}}]}"#,
+        );
+        let rows = published(&usage, &root).await;
+        assert!(
+            of(&rows, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:one"),
+            "{rows:?}"
+        );
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+
+        let claude = root.join("claude-desktop-profiles.json");
+        write_private(&claude, br#"{"version":1,"profiles":[]}"#);
+        removed("claude:one");
+        write_private(&claude, b"half a file");
+        write_private(
+            &root.join("antigravity-profiles/registry-000000000002.json"),
+            b"half a file",
+        );
+        removed("antigravity:profile:alpha");
+        let rows = published(&usage, &root).await;
+        assert!(rows.iter().all(|row| row["id"] != "claude:one"), "{rows:?}");
+        assert!(
+            rows.iter().all(|row| row["email"] != "alpha@example.test"),
+            "{rows:?}"
+        );
+        for provider in ["claude", "antigravity"] {
+            assert!(
+                of(&rows, provider)
+                    .iter()
+                    .all(|row| !problem(row).is_empty())
+            );
+        }
+        assert!(of(&rows, "codex").iter().all(|row| problem(row).is_empty()));
+    }
+
+    fn zai_key(id: &str, label: &str) -> Value {
+        json!({"id": format!("zai:acct:{id}"), "provider": "zai", "platform": "ubuntu",
+            "sshHost": null, "label": label, "credential": {"kind": "aac-key", "keyId": id},
+            "createdAt": null, "createdBy": null})
+    }
+
+    fn zai_list(keys: &[Value]) -> Vec<u8> {
+        json!({"version": 2, "accounts": keys})
+            .to_string()
+            .into_bytes()
+    }
+
+    fn zai_ids(rows: &[Value]) -> Vec<String> {
+        of(rows, "zai")
+            .iter()
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_missing_claude_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("claude-desktop-profiles.json");
+        write_private(&file, &signed_in("one"));
+        let before = published(&usage, &root).await;
+        assert_eq!(told(&before), [("claude:one", "")]);
+        std::fs::remove_file(&file).unwrap();
+        let after = published(&usage, &root).await;
+        assert_eq!(
+            told(&after),
+            [(
+                "claude:one",
+                "The Claude account list cannot be read. These accounts come from the last list that could be read."
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_waiting_claude_list_keeps_them_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("accounts/claude-pending.json");
+        write_private(&file, &waiting("new-one"));
+        let before = published(&usage, &root).await;
+        assert_eq!(told(&before), [("claude:new-one", "")]);
+        std::fs::remove_file(&file).unwrap();
+        let after = published(&usage, &root).await;
+        assert_eq!(
+            told(&after),
+            [(
+                "claude:new-one",
+                "The waiting Claude account list cannot be read. These accounts come from the last list that could be read."
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_codex_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let before = published(&usage, &root).await;
+        let work = |rows: &[Value]| {
+            of(rows, "codex")
+                .into_iter()
+                .find(|row| row["id"] == "codex:work")
+                .cloned()
+        };
+        assert_eq!(problem(&work(&before).expect("codex:work before")), "");
+        std::fs::remove_file(root.join("codex-profiles.yaml")).unwrap();
+        let after = published(&usage, &root).await;
+        let kept = work(&after).expect("codex:work is kept");
+        assert_eq!(
+            problem(&kept),
+            "The Codex account list cannot be read. These accounts come from the last list that could be read."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_account_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("account-usage-accounts.json");
+        write_private(
+            &file,
+            &zai_list(&[zai_key("aaaaaaaa", "Z one"), zai_key("bbbbbbbb", "Z two")]),
+        );
+        let before = published(&usage, &root).await;
+        assert_eq!(zai_ids(&before), ["zai:acct:aaaaaaaa", "zai:acct:bbbbbbbb"]);
+        assert!(of(&before, "zai").iter().all(|row| problem(row).is_empty()));
+        std::fs::remove_file(&file).unwrap();
+        let after = published(&usage, &root).await;
+        assert_eq!(zai_ids(&after), ["zai:acct:aaaaaaaa", "zai:acct:bbbbbbbb"]);
+        assert!(of(&after, "zai").iter().all(|row| {
+            problem(row)
+                == "The saved account list cannot be read. These accounts come from the last list that could be read."
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_missing_antigravity_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let before = published(&usage, &root).await;
+        assert_eq!(of(&before, "antigravity")[0]["email"], "alpha@example.test");
+        assert_eq!(problem(of(&before, "antigravity")[0]), "");
+        std::fs::remove_file(root.join("antigravity-profiles/registry-000000000001.json")).unwrap();
+        let after = published(&usage, &root).await;
+        let kept = of(&after, "antigravity");
+        assert_eq!(kept.len(), 1, "{after:?}");
+        assert_eq!(kept[0]["email"], "alpha@example.test");
+        assert_eq!(
+            problem(kept[0]),
+            "The Antigravity account list cannot be read. These accounts come from the last list that could be read."
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_never_present_stay_empty_and_quiet() {
+        let (_dir, root) = active_step3_root();
+        std::fs::remove_file(root.join("codex-profiles.yaml")).unwrap();
+        let usage = reading_usage(&root);
+        std::fs::remove_file(root.join("antigravity-profiles/registry-000000000001.json")).unwrap();
+        let rows = published(&usage, &root).await;
+        assert!(rows.iter().all(|row| problem(row).is_empty()), "{rows:?}");
+        assert!(of(&rows, "claude").is_empty(), "{rows:?}");
+        assert!(
+            of(&rows, "antigravity")
+                .iter()
+                .all(|row| row["email"].is_null()),
+            "{rows:?}"
+        );
+        let codex = of(&rows, "codex");
+        assert!(
+            !codex.is_empty()
+                && codex.iter().all(|row| row["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("missing from the profile list"))),
+            "{codex:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_emptied_by_aac_empty_at_once() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let list = root.join("account-usage-accounts.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        write_private(
+            &root.join("accounts/claude-pending.json"),
+            &waiting("new-one"),
+        );
+        write_private(&list, &zai_list(&[zai_key("aaaaaaaa", "Z one")]));
+        let before = published(&usage, &root).await;
+        assert!(
+            of(&before, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:one")
+        );
+        assert!(
+            of(&before, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:new-one")
+        );
+        assert!(
+            of(&before, "zai")
+                .iter()
+                .any(|row| row["id"] == "zai:acct:aaaaaaaa")
+        );
+        assert!(
+            of(&before, "antigravity")
+                .iter()
+                .any(|row| row["email"] == "alpha@example.test")
+        );
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            br#"{"version":1,"profiles":[]}"#,
+        );
+        write_private(
+            &root.join("accounts/claude-pending.json"),
+            br#"{"version":1,"profiles":[]}"#,
+        );
+        write_private(
+            &root.join("codex-profiles.yaml"),
+            codex_registry::emit(&Registry::empty()).unwrap().as_bytes(),
+        );
+        write_private(
+            &root.join("antigravity-profiles/registry-000000000002.json"),
+            br#"{"version":1,"revision":2,"profiles":[],"active":null,"transaction":null}"#,
+        );
+        write_private(&list, br#"{"version":2,"accounts":[]}"#);
+        let after = published(&usage, &root).await;
+        assert!(after.iter().all(|row| problem(row).is_empty()), "{after:?}");
+        for provider in ["claude", "antigravity"] {
+            assert!(of(&after, provider).is_empty(), "{provider}: {after:?}");
+        }
+        assert!(of(&after, "zai").is_empty(), "{after:?}");
+        let codex = of(&after, "codex");
+        assert!(
+            !codex.is_empty()
+                && codex.iter().all(|row| row["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("missing from the profile list"))),
+            "{codex:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deliberate_removal_still_empties_missing_lists_at_once() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let list = root.join("account-usage-accounts.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        write_private(
+            &root.join("accounts/claude-pending.json"),
+            &waiting("new-one"),
+        );
+        write_private(&list, &zai_list(&[zai_key("aaaaaaaa", "Z one")]));
+        let before = published(&usage, &root).await;
+        assert!(
+            of(&before, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:one")
+        );
+        assert!(
+            of(&before, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:new-one")
+        );
+        assert!(
+            of(&before, "zai")
+                .iter()
+                .any(|row| row["id"] == "zai:acct:aaaaaaaa")
+        );
+        assert!(
+            of(&before, "antigravity")
+                .iter()
+                .any(|row| row["email"] == "alpha@example.test")
+        );
+        for file in [
+            "claude-desktop-profiles.json",
+            "accounts/claude-pending.json",
+            "codex-profiles.yaml",
+            "antigravity-profiles/registry-000000000001.json",
+            "account-usage-accounts.json",
+        ] {
+            std::fs::remove_file(root.join(file)).unwrap();
+        }
+        for id in [
+            "claude:one",
+            "claude:new-one",
+            "codex:work",
+            "antigravity:profile:alpha",
+            "zai:acct:aaaaaaaa",
+        ] {
+            crate::account_usage::producer::account_removed(&root, id);
+        }
+        let after = published(&usage, &root).await;
+        assert!(after.iter().all(|row| problem(row).is_empty()), "{after:?}");
+        assert!(of(&after, "claude").is_empty(), "{after:?}");
+        assert!(
+            of(&after, "antigravity")
+                .iter()
+                .all(|row| row["email"] != "alpha@example.test"),
+            "{after:?}"
+        );
+        assert!(
+            of(&after, "zai")
+                .iter()
+                .all(|row| row["id"] != "zai:acct:aaaaaaaa"),
+            "{after:?}"
+        );
+        let codex = of(&after, "codex");
+        assert!(
+            !codex.is_empty()
+                && codex.iter().all(|row| row["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("missing from the profile list"))),
+            "{codex:?}"
+        );
+    }
 }

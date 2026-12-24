@@ -1,12 +1,14 @@
 use crate::db::{self, Bytes, Index, Key};
-use crate::engine::{Batch, DAY_MS, Engine, LogId, Projector, ReplayReadings, begin, civil_from_days, now_ms};
+use crate::engine::{
+    Batch, DAY_MS, Db, Engine, LogId, Projector, ReplayReadings, begin, civil_from_days, now_ms, readings_consumed,
+};
 use crate::error::Result;
 use crate::event::Event;
 use crate::fail;
 use crate::log::Finding;
 use crate::msgpack;
 use crate::pack;
-use redb::{ReadableDatabase, ReadableTable, ReadableTableMetadata, WriteTransaction};
+use redb::{ReadableTable, ReadableTableMetadata, WriteTransaction};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
 
@@ -599,12 +601,12 @@ pub fn migrate_account_states(engine: &Engine, legacy: bool) -> Result<Json> {
     if !legacy && engine.get_meta("account_state_format")?.as_deref() == Some("2") {
         return Ok(json!({ "rewrittenStates": 0, "valueVersion": 2 }));
     }
-    let _rollback_lock = legacy.then(|| engine.lock_logs());
+    let _rollback_lock = if legacy { Some(engine.lock_logs()?) } else { None };
     let mut rewritten = 0;
     let mut repacked = false;
     let mut after: Option<Vec<u8>> = None;
     loop {
-        let _logs = if legacy { None } else { Some(engine.lock_logs()) };
+        let _logs = if legacy { None } else { Some(engine.lock_logs()?) };
         let (last, count) = engine.with_db(|database| {
             let txn = begin(database)?;
             let mut pending = Vec::new();
@@ -844,6 +846,9 @@ impl Projector for UsageProjector {
                     &event.payload,
                 ))]);
             }
+            "store.integrity_cleared" => {
+                crate::engine::forget_findings(txn, &msgpack::to_json(&event.payload))?;
+            }
             _ => {}
         }
         Ok(Vec::new())
@@ -873,7 +878,7 @@ impl Projector for UsageProjector {
         }
         self.apply(txn, log, event)
     }
-    fn finish_replay(&self, db: &redb::Database) -> Result<()> {
+    fn finish_replay(&self, db: &Db<'_>) -> Result<()> {
         finish_closed_rollups(db)
     }
     fn reset(&self, txn: &WriteTransaction) -> Result<()> {
@@ -1732,7 +1737,7 @@ fn retained_hour_correction<'a>(
     })
 }
 
-fn finish_closed_rollups(db: &redb::Database) -> Result<()> {
+fn finish_closed_rollups(db: &Db<'_>) -> Result<()> {
     let (has_corrections, has_replay_days) = {
         let read = db.begin_read()?;
         (
@@ -2340,6 +2345,9 @@ fn decide(batch: &Batch<'_>, obs: &Sampled) -> Result<Decision> {
 }
 
 pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
+    if let Some(file) = engine.day_close_waits_for(now)? {
+        return Ok(json!({ "closed": [], "waitsFor": file }));
+    }
     let mut closed = Vec::new();
     loop {
         let day = engine.commit(LogId::Ledger, |batch| {
@@ -2455,7 +2463,7 @@ pub fn prune(engine: &Engine, now: u64) -> Result<Json> {
     let cutoff = now.saturating_sub(engine.config.retention_days * DAY_MS);
     let mut removed = 0usize;
     loop {
-        let _logs = engine.lock_logs();
+        let _logs = engine.lock_logs()?;
         let n = engine.with_db(|db| {
             let txn = begin(db)?;
             let mut victims: Vec<(Vec<u8>, Option<Vec<u8>>)> = Vec::new();
@@ -2464,6 +2472,7 @@ pub fn prune(engine: &Engine, now: u64) -> Result<Json> {
                 let series = txn.open_table(db::SERIES)?;
                 let readings = txn.open_table(db::READING_DAY)?;
                 'scan: for item in series.iter()? {
+                    db.ask()?;
                     let (k, _) = item?;
                     let base = Key::new().bytes(k.value());
                     let last = base.clone().u32(day_key(cutoff));
@@ -2538,49 +2547,40 @@ pub fn retire_segments(engine: &Engine, now: u64, backed_up_through: Option<u64>
     if engine.config.retention_days == 0 {
         return Ok(json!({ "retired": 0, "policy": "forever" }));
     }
-    let cutoff = now.saturating_sub(engine.config.retention_days * DAY_MS);
-    let (consumed, closed_through) = engine.with_db(|db| {
-        let read = db.begin_read()?;
-        let table = read.open_table(db::CHECKPOINT)?;
-        let mut cp = u64::MAX;
-        for name in ["usage/readings", "activity/readings"] {
-            let seq = db::read_checkpoint(&table, name)?
-                .map(|c| c.last_sequence_id)
-                .unwrap_or(0);
-            cp = cp.min(seq);
-        }
-        let meta = read.open_table(db::META)?;
-        let closed: Option<u64> = meta
-            .get("closed_through_day")?
-            .and_then(|v| String::from_utf8_lossy(v.value()).parse().ok());
-        Ok((cp, closed))
-    })?;
+    let consumed = engine.with_db(readings_consumed)?;
+    let closed_through: Option<u64> = engine.get_meta("closed_through_day")?.and_then(|v| v.parse().ok());
     let activity_open = crate::activity::oldest_open_day(engine)?;
-    let mut logs = engine.lock_logs();
-    let log = logs.get(LogId::Readings);
+    let mut logs = engine.lock_logs()?;
+    let log = logs.peek(LogId::Readings);
+    let segments = &log.manifest().segments;
+    let leaving = engine.leaving_by_retention(segments, now, consumed.min(backed_up_through.unwrap_or(u64::MAX)));
     let mut through = None;
-    for s in &log.manifest().segments {
-        let ok = s.end_ms < cutoff
-            && s.end_seq <= consumed
+    for s in segments {
+        let ok = Some(s.start_seq) <= leaving
             && closed_through.map(|d| s.end_ms / DAY_MS <= d).unwrap_or(false)
-            && activity_open.map(|d| s.end_ms / DAY_MS < d as u64).unwrap_or(true)
-            && backed_up_through.map(|b| s.end_seq <= b).unwrap_or(true);
+            && activity_open.map(|d| s.end_ms / DAY_MS < d as u64).unwrap_or(true);
         if !ok {
             break;
         }
         through = Some(s.start_seq);
     }
-    let gone = match through {
-        Some(start) => log.retire_through(start)?,
-        None => Vec::new(),
+    let Some(through) = through else {
+        return Ok(json!({ "retired": 0 }));
     };
-    drop(logs);
-    if !gone.is_empty() {
-        let payload = json!({ "log": "readings", "segments": gone.iter().map(|s| json!({"start_seq": s.start_seq, "end_seq": s.end_seq})).collect::<Vec<_>>() });
-        let event = Event::new("store.segment_retired", now_ms(), msgpack::from_json(&payload)?);
-        engine.commit(LogId::Ledger, |batch| batch.push(event).map(|_| ()))?;
+    let mut retirement = log.retirement(through, &|| engine.gate.ask())?;
+    let retired = retirement.gone.len();
+    let answer = json!({ "retired": retired, "waitsFor": retirement.waits_for });
+    if retired == 0 {
+        return Ok(answer);
     }
-    Ok(json!({ "retired": gone.len() }))
+    let payload = json!({ "log": "readings", "segments": retirement.gone.iter().map(|s| json!({"start_seq": s.start_seq, "end_seq": s.end_seq})).collect::<Vec<_>>() });
+    let event = Event::new("store.segment_retired", now_ms(), msgpack::from_json(&payload)?);
+    engine.commit_locked(&mut logs, LogId::Ledger, |batch| batch.push(event).map(|_| ()))?;
+    let losses = std::mem::take(&mut retirement.losses);
+    logs.get(LogId::Readings).retire(retirement)?;
+    drop(logs);
+    engine.disclose(losses)?;
+    Ok(answer)
 }
 
 pub fn iso(ms: i64) -> String {
