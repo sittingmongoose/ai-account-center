@@ -21,7 +21,7 @@
     {"type": "activity.backfill", "log": "ledger", "durability": "group", "schemaVersion": "1.0.0", "payload": "{c, t, state, files_read, files_total, oldest_h, cause, at, started}", "producer": "activity::backfill_mark (the one-time backfill)", "retention": "kept for good"}
   ],
   "tables": [
-    {"name": "meta", "key": "&str", "value": "UTF-8 text", "owner": "core", "authority": "derived_rebuildable", "notes": "store_schema_version, instance_id, created_ms, clean_shutdown, closed_through_day, last_*_ms; ts:* keys are the TypeScript side's (backfill markers)"},
+    {"name": "meta", "key": "&str", "value": "UTF-8 text", "owner": "core", "authority": "derived_rebuildable", "notes": "store_schema_version, instance_id, created_ms, clean_shutdown, closed_through_day, filled_without_v1 (JSON array: first sequences of the readings files the tables were filled without), last_*_ms; ts:* keys are the TypeScript side's (backfill markers)"},
     {"name": "dict", "key": "kind u8 | id u32", "value": "UTF-8 text", "owner": "core", "authority": "derived_rebuildable"},
     {"name": "dict_rev", "key": "kind u8 | text bytes", "value": "id u32", "owner": "core", "authority": "derived_rebuildable"},
     {"name": "checkpoint", "key": "<projector>/<log>", "value": "msgpack Checkpoint", "owner": "core", "authority": "derived_rebuildable"},

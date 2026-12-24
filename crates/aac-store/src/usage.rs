@@ -1,5 +1,7 @@
 use crate::db::{self, Bytes, Index, Key};
-use crate::engine::{Batch, DAY_MS, Db, Engine, LogId, Projector, ReplayReadings, begin, civil_from_days, now_ms};
+use crate::engine::{
+    Batch, DAY_MS, Db, Engine, LogId, Projector, ReplayReadings, begin, civil_from_days, now_ms, readings_consumed,
+};
 use crate::error::Result;
 use crate::event::Event;
 use crate::fail;
@@ -2343,6 +2345,9 @@ fn decide(batch: &Batch<'_>, obs: &Sampled) -> Result<Decision> {
 }
 
 pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
+    if let Some(file) = engine.day_close_waits_for(now)? {
+        return Ok(json!({ "closed": [], "waitsFor": file }));
+    }
     let mut closed = Vec::new();
     loop {
         let day = engine.commit(LogId::Ledger, |batch| {
@@ -2542,33 +2547,18 @@ pub fn retire_segments(engine: &Engine, now: u64, backed_up_through: Option<u64>
     if engine.config.retention_days == 0 {
         return Ok(json!({ "retired": 0, "policy": "forever" }));
     }
-    let cutoff = now.saturating_sub(engine.config.retention_days * DAY_MS);
-    let (consumed, closed_through) = engine.with_db(|db| {
-        let read = db.begin_read()?;
-        let table = read.open_table(db::CHECKPOINT)?;
-        let mut cp = u64::MAX;
-        for name in ["usage/readings", "activity/readings"] {
-            let seq = db::read_checkpoint(&table, name)?
-                .map(|c| c.last_sequence_id)
-                .unwrap_or(0);
-            cp = cp.min(seq);
-        }
-        let meta = read.open_table(db::META)?;
-        let closed: Option<u64> = meta
-            .get("closed_through_day")?
-            .and_then(|v| String::from_utf8_lossy(v.value()).parse().ok());
-        Ok((cp, closed))
-    })?;
+    let consumed = engine.with_db(readings_consumed)?;
+    let closed_through: Option<u64> = engine.get_meta("closed_through_day")?.and_then(|v| v.parse().ok());
     let activity_open = crate::activity::oldest_open_day(engine)?;
     let mut logs = engine.lock_logs()?;
     let log = logs.peek(LogId::Readings);
+    let segments = &log.manifest().segments;
+    let leaving = engine.leaving_by_retention(segments, now, consumed.min(backed_up_through.unwrap_or(u64::MAX)));
     let mut through = None;
-    for s in &log.manifest().segments {
-        let ok = s.end_ms < cutoff
-            && s.end_seq <= consumed
+    for s in segments {
+        let ok = Some(s.start_seq) <= leaving
             && closed_through.map(|d| s.end_ms / DAY_MS <= d).unwrap_or(false)
-            && activity_open.map(|d| s.end_ms / DAY_MS < d as u64).unwrap_or(true)
-            && backed_up_through.map(|b| s.end_seq <= b).unwrap_or(true);
+            && activity_open.map(|d| s.end_ms / DAY_MS < d as u64).unwrap_or(true);
         if !ok {
             break;
         }

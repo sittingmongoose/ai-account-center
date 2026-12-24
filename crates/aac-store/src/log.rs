@@ -165,6 +165,14 @@ impl Finding {
     pub fn range(&self) -> (Option<u64>, Option<u64>) {
         (self.start_seq, self.end_seq)
     }
+
+    pub fn ends_when_the_file_is_back(&self) -> bool {
+        match self.kind.as_str() {
+            SEGMENT_MISSING | SEGMENT_UNREADABLE => true,
+            SEGMENT_DEGRADED => self.detail == NOT_AS_SEALED,
+            _ => false,
+        }
+    }
 }
 
 struct Active {
@@ -230,6 +238,7 @@ pub const SEGMENT_DEGRADED: &str = "segment_degraded";
 pub const SEGMENT_UNREADABLE: &str = "segment_unreadable";
 const FILE_FINDINGS: [&str; 4] = [SEGMENT_NOT_READ, SEGMENT_MISSING, SEGMENT_DEGRADED, SEGMENT_UNREADABLE];
 const HASH_MISMATCH: &str = "hash mismatch";
+const NOT_AS_SEALED: &str = "hash mismatch on read";
 const SEALED_INCOMPLETE: &str = "sealed frames are damaged or incomplete";
 
 pub fn scan(buf: &[u8]) -> Scan {
@@ -1186,8 +1195,8 @@ impl Log {
             Content::NotNow(e) => return Err(e),
         };
         let loss = match entry.loss.as_deref() {
+            _ if !as_sealed => NOT_AS_SEALED,
             Some(loss) => loss,
-            None if !as_sealed => "hash mismatch on read",
             None => match sealed_frames(entry, &bytes) {
                 Some(frames) => return Ok((bytes, frames, None)),
                 None => SEALED_INCOMPLETE,

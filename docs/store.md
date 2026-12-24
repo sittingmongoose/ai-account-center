@@ -366,7 +366,7 @@ present, then their rollups in order.
 
 | Table | Key | Value |
 |---|---|---|
-| `meta` | `&str` | `store_schema_version`, `instance_id`, `created_ms`, `writer_build`, `clean_shutdown`, `last_integrity_ms`, `last_backup_ms`, `retention_revision` |
+| `meta` | `&str` | `store_schema_version`, `instance_id`, `created_ms`, `writer_build`, `clean_shutdown`, `filled_without_v1`, `last_integrity_ms`, `last_backup_ms`, `retention_revision` |
 | `dict` | `kind u8, id u32` | UTF-8 text (at most 512 bytes) |
 | `dict_rev` | `kind u8, text bytes` (`&[u8]`) | `id u32` |
 | `checkpoint` | `&str` `<projector>/<log>`, such as `usage/readings` | checkpoint (2.7) |
@@ -435,7 +435,7 @@ present, then their rollups in order.
 
 | Projector | Reads | Maintains |
 |---|---|---|
-| `usage` | `usage.sampled`, `usage.seen`, `usage.day_closed` | `account` to `rollup_day`. A reading updates its hour and day rollup and its period at once. At 02:00 UTC it appends `usage.day_closed` for the previous day; readings for a closed day still enter `reading_day` but leave its rollups alone (counted in `late_rows`). Replaying a `day_closed` keeps its durable summaries when retained readings cannot account for the closed interval. When the retained readings confirm a reset-rule change, replay keeps the corrected periods and rollups while excluding late readings from the closed rollups |
+| `usage` | `usage.sampled`, `usage.seen`, `usage.day_closed` | `account` to `rollup_day`. A reading updates its hour and day rollup and its period at once. At 02:00 UTC it appends `usage.day_closed` for the previous day; readings for a closed day still enter `reading_day` but leave its rollups alone (counted in `late_rows`). No day closes, here or in `activity`, while the tables were filled without a readings file that may still come back: `Engine::day_close_waits_for` decides it from `filled_without_v1` in `meta`, and `maintain` names the file in `waitsFor`. The wait ends when a start has used the file again, or when retention takes it for good. Replaying a `day_closed` keeps its durable summaries when retained readings cannot account for the closed interval. When the retained readings confirm a reset-rule change, replay keeps the corrected periods and rollups while excluding late readings from the closed rollups |
 | `attribution` | `attribution.*`, `activity.hour` | session, token, share and model-effort tables; appends `attribution.day_closed` the same way |
 | `runs` | `run.recorded`, plus `attribution` checkpoints | run tables; recomputes `run_cost` for runs whose time overlaps newly projected account-hours (found through `run_by_time`) |
 | `answers`, `ops` | their events | their tables |

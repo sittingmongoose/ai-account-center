@@ -14,6 +14,7 @@ const MIN: u64 = 60_000;
 const HOUR: u64 = 60 * MIN;
 const DAY: u64 = 24 * HOUR;
 const KEPT_DAYS: u64 = 7;
+const DAYS_BEFORE_TODAY: u64 = 3;
 const LOGS: [&str; 2] = ["readings", "ledger"];
 
 type Checked<T = ()> = Result<T, String>;
@@ -25,9 +26,11 @@ enum Step {
     Gone(usize),
     Held(usize),
     Damaged(usize),
+    CutShort(usize),
     Back(usize),
     AllBack,
     Compress,
+    CloseDay,
     WeeklyCheck,
     Retention,
     Backup { with_database: bool },
@@ -57,6 +60,8 @@ struct Rows {
     written: BTreeSet<String>,
     expected: BTreeSet<String>,
     lost: bool,
+    summed: Vec<(u64, f64)>,
+    closed_days: BTreeSet<u64>,
 }
 
 struct World {
@@ -66,6 +71,7 @@ struct World {
     engine: Option<Engine>,
     first: u64,
     next: u64,
+    only_held: bool,
     rows: Rows,
     away: Vec<Away>,
     backup: Option<(PathBuf, Rows)>,
@@ -97,8 +103,9 @@ impl World {
             backups: root.join("backups-0"),
             root,
             engine: None,
-            first: now_ms() - 12 * HOUR,
+            first: now_ms() / DAY * DAY - DAYS_BEFORE_TODAY * DAY + HOUR,
             next: 0,
+            only_held: true,
             rows: Rows::default(),
             away: Vec::new(),
             backup: None,
@@ -150,6 +157,9 @@ impl World {
             ensure(refusal.code == "unreadable" && self.held(), || {
                 format!("start: {refusal}")
             })?;
+            ensure(!self.only_held, || {
+                format!("refused although files were only ever held: {refusal}")
+            })?;
             self.refused += 1;
             self.away.retain(|a| !matches!(a.fault, Fault::Held { .. }));
             self.try_start().map_err(|e| format!("start after a refusal: {e}"))?;
@@ -175,6 +185,7 @@ impl World {
             ensure(missing.is_empty(), || {
                 format!("started with every file here, rows not shown: {missing:?}")
             })?;
+            self.sums_are_right()?;
         }
         Ok(())
     }
@@ -193,21 +204,60 @@ impl World {
         (status["state"].as_str().unwrap().to_owned(), format!("{findings:?}"))
     }
 
+    fn points(&self, resolution: &str) -> Checked<Vec<Json>> {
+        let today = now_ms() / DAY * DAY;
+        let days = json!({ "fromMs": today - 5 * DAY, "toMs": today + 2 * DAY, "resolution": resolution });
+        let answer = call(self.engine(), "seriesPoints", days)?;
+        let series = answer["series"].as_array().unwrap().iter();
+        Ok(series.flat_map(|s| s["points"].as_array().unwrap()).cloned().collect())
+    }
+
+    fn sums_are_right(&self) -> Checked {
+        if self.rows.lost {
+            return Ok(());
+        }
+        for (resolution, length) in [("hour", HOUR), ("day", DAY)] {
+            let mut wanted: Vec<(u64, f64, f64, f64, u64)> = Vec::new();
+            let mut before = None;
+            for (at, used) in &self.rows.summed {
+                let start = at / length * length;
+                if wanted.last().is_none_or(|sum| sum.0 != start) {
+                    wanted.push((start, 0.0, 0.0, 0.0, 0));
+                }
+                let sum = wanted.last_mut().unwrap();
+                sum.1 += used - before.unwrap_or(*used);
+                (sum.2, sum.3, sum.4) = (*used, *used, sum.4 + 1);
+                before = Some(*used);
+            }
+            let number = |point: &Json, at: usize| point[at].as_f64().unwrap_or(-1.0);
+            let whole = |point: &Json, at: usize| point[at].as_u64().unwrap();
+            let shown: Vec<_> = self
+                .points(resolution)?
+                .iter()
+                .map(|p| (whole(p, 0), number(p, 1), number(p, 2), number(p, 3), whole(p, 5)))
+                .collect();
+            ensure(shown == wanted, || {
+                format!(
+                    "{resolution} values (start, consumed, last, highest, readings): {shown:?}, but written {wanted:?}"
+                )
+            })?;
+        }
+        Ok(())
+    }
+
     fn shown(&self) -> Checked<BTreeSet<String>> {
-        let readings = call(
-            self.engine(),
-            "seriesPoints",
-            json!({ "fromMs": self.first - HOUR, "toMs": self.first + DAY, "resolution": "raw" }),
-        )?;
-        let readings = readings["series"].as_array().unwrap().iter();
-        let points = readings.flat_map(|s| s["points"].as_array().unwrap()).map(|p| &p[0]);
+        let readings = self.points("raw")?;
+        let points = readings.iter().map(|p| &p[0]);
         let runs = call(self.engine(), "runsQuery", json!({}))?;
         let ids = runs["runs"]
             .as_array()
             .unwrap()
             .iter()
             .map(|run| run["doc"]["id"].as_str().unwrap().to_owned());
-        Ok(points.map(Json::to_string).chain(ids).collect())
+        let rows: Vec<String> = points.map(Json::to_string).chain(ids).collect();
+        let shown: BTreeSet<String> = rows.iter().cloned().collect();
+        ensure(shown.len() == rows.len(), || format!("a row is shown twice: {rows:?}"))?;
+        Ok(shown)
     }
 
     fn holds_after_every_step(&self) -> Checked {
@@ -235,7 +285,7 @@ impl World {
 
     fn write(&mut self) -> Checked {
         for _ in 0..3 {
-            let at = self.first + self.next * MIN;
+            let at = self.first + self.next * 7 * MIN;
             let used = 1.0 + self.next as f64 / 4.0;
             self.next += 1;
             let reading = json!({
@@ -246,6 +296,9 @@ impl World {
                     "kind": "rate_limit", "used_pct": used, "remaining_pct": 100.0 - used }],
             });
             call(self.engine(), "record", json!({ "observations": [reading] }))?;
+            if !self.rows.closed_days.contains(&(at / DAY)) {
+                self.rows.summed.push((at, used));
+            }
             let id = format!("vm.lead--{at}");
             let run = json!({
                 "schema": "agent-reports/run@1", "id": id, "writer": "vm.lead", "seq": self.next,
@@ -306,6 +359,7 @@ impl World {
     }
 
     fn lose_record(&mut self, pick: usize) -> Checked {
+        self.only_held = false;
         let name = LOGS[pick % 2];
         if self.written_frames(name).is_empty() {
             self.write()?;
@@ -367,6 +421,24 @@ impl World {
         }
     }
 
+    fn maintain(&mut self, now: u64) -> Checked<Json> {
+        let answer = call(self.engine(), "maintain", json!({ "nowMs": now }))?;
+        let closed = answer["closed"]["closed"].as_array().unwrap();
+        self.rows
+            .closed_days
+            .extend(closed.iter().map(|day| day.as_u64().unwrap()));
+        Ok(answer)
+    }
+
+    fn close_day(&mut self) -> Checked<Json> {
+        let next_day = (self.first / DAY + 1) * DAY;
+        let answer = self.maintain(next_day + 3 * HOUR)?;
+        if next_day / DAY < now_ms() / DAY {
+            self.first += DAY;
+        }
+        Ok(answer)
+    }
+
     fn retention(&mut self) -> Checked {
         let before: Vec<String> = {
             let logs = self.engine().lock_logs().unwrap();
@@ -377,11 +449,7 @@ impl World {
                 .map(|s| s.start_seq.to_string())
                 .collect()
         };
-        let answer = call(
-            self.engine(),
-            "maintain",
-            json!({ "nowMs": now_ms() + (KEPT_DAYS + 2) * DAY }),
-        )?;
+        let answer = self.maintain(now_ms() + (KEPT_DAYS + 2) * DAY)?;
         let retired = answer["retired"]["retired"].as_u64().unwrap() as usize;
         self.retired += retired as u64;
         let readings = self.store.join("log/readings");
@@ -433,6 +501,7 @@ impl World {
     }
 
     fn take(&mut self, step: Step) -> Checked {
+        self.only_held &= !matches!(step, Gone(_) | Damaged(_) | CutShort(_) | LoseDatabase { .. });
         match step {
             Write => self.write()?,
             LoseRecord(pick) => self.lose_record(pick)?,
@@ -453,12 +522,22 @@ impl World {
                 fs::write(path, bytes).unwrap();
                 Fault::Damaged
             }),
+            CutShort(pick) => self.take_away(pick, |path, kept| {
+                fs::copy(path, kept).unwrap();
+                let bytes = fs::read(path).unwrap();
+                let last = log::scan(&bytes).frames.last().map_or(bytes.len() - 1, |f| f.offset);
+                fs::write(path, &bytes[..last]).unwrap();
+                Fault::Damaged
+            }),
             Back(_) if self.away.is_empty() => {}
             Back(pick) => self.back(pick % self.away.len()),
             AllBack => (0..self.away.len()).rev().for_each(|index| self.back(index)),
             Compress => {
                 let later = now_ms() + 2 * DAY;
                 self.engine().seal_and_compress(later).map_err(|e| e.to_string())?;
+            }
+            CloseDay => {
+                self.close_day()?;
             }
             WeeklyCheck => {
                 self.engine().verify().map_err(|e| format!("verify: {e}"))?;
@@ -528,12 +607,13 @@ impl Random {
 
     fn step(&mut self) -> Step {
         let pick = self.below(64) as usize;
-        match self.below(26) {
+        match self.below(27) {
             0..=2 => Write,
             3 => LoseRecord(pick),
             4..=6 => Gone(pick),
             7..=8 => Held(pick),
-            9..=10 => Damaged(pick),
+            9 => Damaged(pick),
+            10 => CutShort(pick),
             11..=12 => Back(pick),
             13 => Compress,
             14..=15 => WeeklyCheck,
@@ -545,6 +625,7 @@ impl Random {
             21..=22 => Restart,
             23 => Crash,
             24 => CrashAndHoldTheFileBeingWritten(pick),
+            25 => CloseDay,
             _ => LoseDatabase {
                 clean: pick.is_multiple_of(2),
             },
@@ -563,9 +644,10 @@ impl Random {
     fn life_of_a_file(&mut self) -> Vec<Step> {
         [
             self.any_steps(3),
-            self.one_of(|pick| vec![Gone(pick), Held(pick), Damaged(pick)]),
+            self.one_of(|pick| vec![Gone(pick), Held(pick), Damaged(pick), CutShort(pick)]),
             self.one_of(|_| vec![Restart, Crash, LoseDatabase { clean: true }, WeeklyCheck]),
-            self.any_steps(3),
+            self.one_of(|_| vec![CloseDay, CloseDay, Write, WeeklyCheck]),
+            self.any_steps(2),
             self.one_of(|pick| vec![Back(pick), AllBack]),
             self.one_of(|_| vec![WeeklyCheck, Retention, Backup { with_database: false }, Restart, Write]),
             self.any_steps(2),
@@ -750,4 +832,147 @@ fn a_record_lost_at_the_end_of_the_file_being_written_is_named_from_the_next_sta
         ends(&[Write, lost, Restart, Restart], "degraded", 5);
     }
     ends(&[Write, Restart, Restart], "ready", 6);
+}
+
+const CLOSED_WHILE_AWAY: [&[Step]; 5] = [
+    &[Gone(0), Restart, CloseDay],
+    &[Damaged(0), Crash, CloseDay],
+    &[CutShort(1), Crash, CloseDay],
+    &[Gone(0), Restart, Back(0), Held(1), Crash, CloseDay],
+    &[Damaged(0), Restart, Gone(1), Restart, CloseDay],
+];
+
+#[test]
+fn a_day_waits_to_close_until_a_file_that_may_return_is_used_again() {
+    for away in CLOSED_WHILE_AWAY {
+        for database in [Restart, LoseDatabase { clean: true }] {
+            let steps = [away, &[AllBack, CloseDay, Restart, CloseDay, database]].concat();
+            let world = run_new(&after_two_files(&steps));
+            assert_eq!(world.status().0, "ready", "{steps:?}");
+            assert_eq!(world.rows.closed_days.len(), DAYS_BEFORE_TODAY as usize, "{steps:?}");
+            assert_eq!(world.rows.summed.len(), 6, "{steps:?}");
+            world.sums_are_right().unwrap();
+        }
+    }
+}
+
+#[test]
+fn a_day_closes_when_the_tables_hold_all_its_readings() {
+    let neighbours: [&[Step]; 6] = [
+        &[],
+        &[Held(0), Crash],
+        &[Damaged(0), WeeklyCheck],
+        &[Gone(0)],
+        &[Gone(0), Restart, AllBack, Restart],
+        &[Gone(2), Restart],
+    ];
+    for before in neighbours {
+        let mut world = run_new(&after_two_files(before));
+        let answer = world.close_day().unwrap();
+        assert_eq!(
+            answer["closed"]["closed"].as_array().unwrap().len(),
+            1,
+            "{before:?} {answer}"
+        );
+        let world = run(world, &[AllBack, Restart, LoseDatabase { clean: true }]).unwrap();
+        world.sums_are_right().unwrap();
+        assert_eq!(world.status().0, "ready", "{before:?}");
+    }
+    let closed_before = [CloseDay, Gone(0), Restart, CloseDay, AllBack, Restart];
+    ends(&after_two_files(&closed_before), "ready", 12);
+}
+
+#[test]
+fn a_file_that_never_comes_back_holds_the_days_only_until_retention_takes_it() {
+    let backed_up = after_two_files(&[Backup { with_database: false }, Gone(0), Restart]);
+    let mut world = run_new(&backed_up);
+    let gone = file_name(&world.away[0].path);
+    let answer = world.close_day().unwrap();
+    assert_eq!(answer["closed"], json!({ "closed": [], "waitsFor": gone }));
+    assert_eq!(answer["activity"]["closed"], json!({ "closed": [], "waitsFor": gone }));
+    let world = run(world, &[Restart, Retention]).unwrap();
+    assert!(!world.rows.closed_days.is_empty());
+    assert_eq!(world.retired, 2);
+    let world = run(world, &[Restart, LoseDatabase { clean: true }]).unwrap();
+    assert_eq!(world.status().0, "degraded");
+    let readings: Vec<u64> = world
+        .points("day")
+        .unwrap()
+        .iter()
+        .map(|p| p[5].as_u64().unwrap())
+        .collect();
+    assert_eq!(readings, [3], "the day keeps what the file left");
+}
+
+#[test]
+fn a_loss_in_one_log_ends_although_the_other_log_was_trusted() {
+    let found_while_filling = [Damaged(2), Restart, Gone(0), Restart, Back(0), Crash, AllBack, Restart];
+    ends(&after_two_files(&found_while_filling), "ready", 12);
+    let both_at_once = [Damaged(2), Restart, Gone(0), Restart, AllBack, Restart];
+    ends(&after_two_files(&both_at_once), "ready", 12);
+    let its_ledger_file_away = [Gone(1), Restart, Restart, Back(0), Gone(5)];
+    for database in [LoseDatabase { clean: true }, Restart] {
+        let told_again = [&its_ledger_file_away[..], &[database, AllBack, Restart, Restart]].concat();
+        ends(&after_two_files(&told_again), "ready", 12);
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_compressed_is_named_once() {
+    let failures = |steps: &[Step]| {
+        let (_, findings) = run_new(&after_two_files(steps)).status();
+        findings.matches("compress_failed").count()
+    };
+    assert_eq!(failures(&[Gone(0), Compress, Compress, Compress]), 1);
+    assert_eq!(failures(&[Gone(0), Gone(0), Compress, Compress]), 2);
+    assert_eq!(failures(&[Compress, Compress]), 0);
+}
+
+fn analytics_after_a_close(fault: Option<Step>) -> (String, Vec<String>) {
+    let mut world = World::new().unwrap();
+    let day = world.first / DAY * DAY;
+    for hours in [&[2][..], &[2, 5][..]] {
+        let read = day + (hours[hours.len() - 1] + 1) * HOUR;
+        let cells: Vec<Json> = hours
+            .iter()
+            .map(|hour| {
+                json!({ "hour": iso(day + hour * HOUR), "sessionKey": "0123456789abcdef", "route": "", "modelRaw": "gpt-6",
+                    "inputTokens": 100 * hour, "outputTokens": 0, "cacheCreationTokens": 0, "cacheReadTokens": 0,
+                    "costUsd": *hour as f64 / 1e4, "fallbackCostUsd": 0.0, "events": 2 })
+            })
+            .collect();
+        let report = json!({ "schema": "aac.usage-report.v1", "computer": "ubuntu", "tool": "codex", "readAt": iso(read),
+            "state": "ok", "complete": true, "coverFrom": iso(read - 31 * DAY), "cells": cells, "messages": [] });
+        let answer = call(world.engine(), "activityIngest", json!({ "reports": [report] })).unwrap();
+        assert_eq!(answer["accepted"], json!(1), "{answer}");
+        world.close().unwrap();
+        world.start().unwrap();
+    }
+    if let Some(fault) = fault {
+        world = run(world, &[fault, Restart]).unwrap();
+    }
+    world.maintain(day + DAY + 75 * HOUR).unwrap();
+    let mut world = run(world, &[AllBack, Restart]).unwrap();
+    let answer = world.maintain(day + DAY + 75 * HOUR).unwrap();
+    let closed_late = answer["activity"]["closed"]["closed"].as_array().unwrap().len();
+    assert_eq!(closed_late, usize::from(fault == Some(Gone(0))), "{fault:?} {answer}");
+    let world = run(world, &[LoseDatabase { clean: true }]).unwrap();
+    let range = json!({ "fromMs": day, "toMs": day + DAY });
+    let answer = call(world.engine(), "activityRange", range).unwrap();
+    let mut rows: Vec<String> = answer["rows"].as_array().unwrap().iter().map(Json::to_string).collect();
+    rows.sort();
+    (world.status().0, rows)
+}
+
+#[test]
+fn an_analytics_day_waits_for_the_same_files() {
+    let (state, wanted) = analytics_after_a_close(None);
+    assert_eq!((state.as_str(), wanted.len()), ("ready", 2), "{wanted:?}");
+    for fault in [Gone(0), Gone(2)] {
+        assert_eq!(
+            analytics_after_a_close(Some(fault)),
+            (state.clone(), wanted.clone()),
+            "{fault:?}"
+        );
+    }
 }

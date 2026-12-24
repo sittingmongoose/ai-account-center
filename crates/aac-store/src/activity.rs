@@ -2713,6 +2713,9 @@ pub fn backfill_mark(engine: &Engine, computer: &str, tool: &str, row: BackfillR
 }
 
 pub fn close_days(engine: &Engine, now: u64) -> Result<Json> {
+    if let Some(file) = engine.day_close_waits_for(now)? {
+        return Ok(json!({ "closed": [], "waitsFor": file }));
+    }
     let mut closed = Vec::new();
     loop {
         let day = engine.commit(LogId::Ledger, |batch| {

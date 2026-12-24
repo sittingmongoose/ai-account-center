@@ -6,10 +6,11 @@ use crate::fsx;
 use crate::gate::{Ask, Gate, begin_alone};
 use crate::log::{
     BufferedEvent, Content, EncodedEvent, Finding, Log, SEGMENT_DEGRADED, SEGMENT_MISSING, SEGMENT_NOT_READ,
-    SEGMENT_UNREADABLE, UNREADABLE,
+    SEGMENT_UNREADABLE, SegmentEntry, UNREADABLE,
 };
 use redb::{Database, ReadableDatabase, ReadableTable, WriteTransaction};
 use serde_json::{Value as Json, json};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -29,6 +30,7 @@ const RESTORE_STAGING_PREFIX: &str = "restore-";
 pub const STATS_META: &str = "redb_stats_v1";
 pub const STATS_REFRESH_MS: u64 = 6 * 60 * 60 * 1000;
 pub const VERIFIED_GENERATION_META: &str = "verified_generation_v1";
+const FILLED_WITHOUT_META: &str = "filled_without_v1";
 const VERIFIED_RULE: u32 = 2;
 
 fn checkpoint_digest<T: ReadableTable<&'static str, &'static [u8]>>(table: &T) -> Result<String> {
@@ -790,7 +792,7 @@ impl Engine {
             let Checked {
                 lost,
                 mut findings,
-                read,
+                mut read,
                 unanchored,
             } = self.check_checkpoints(&logs, db, open_findings, verified)?;
             let readings = if findings
@@ -818,6 +820,13 @@ impl Engine {
             for f in findings.iter().filter(|f| is_loss(&f.kind)) {
                 keep_finding(&txn, f, false)?;
             }
+            let mut filled_without = if read.contains(&LogId::Readings) {
+                BTreeSet::new()
+            } else {
+                readings_filled_without(&txn.open_table(db::META)?)?
+            };
+            filled_without.extend(readings_that_may_return(&findings));
+            write_filled_without(&txn, &filled_without)?;
             for (projector, refill) in self.projectors.iter().zip(refills) {
                 match refill {
                     Refill::Lost => projector.reset(&txn)?,
@@ -833,6 +842,7 @@ impl Engine {
             db::create_tables(&txn)?;
             txn.commit()?;
 
+            let mut met_while_filling = Vec::new();
             for log_id in LogId::ALL {
                 let log = logs.peek(log_id);
                 let mut checkpoints: Vec<(usize, Checkpoint)> = Vec::new();
@@ -875,7 +885,7 @@ impl Engine {
                     pending.clear();
                     Ok(())
                 };
-                log.read_after(if floor == 0 { None } else { Some(floor) }, |event| {
+                let met = log.read_after(if floor == 0 { None } else { Some(floor) }, |event| {
                     for index in 0..checkpoints.len() {
                         let (projector, checkpoint) = &checkpoints[index];
                         if event.sequence_id > checkpoint.last_sequence_id {
@@ -890,6 +900,20 @@ impl Engine {
                     Ok(())
                 })?;
                 flush(&mut pending, &mut checkpoints)?;
+                met_while_filling.extend(met);
+                if floor == 0 && !read.contains(&log_id) {
+                    read.push(log_id);
+                }
+            }
+            if !met_while_filling.is_empty() {
+                for log_id in LogId::ALL {
+                    logs.get(log_id).note_files(&met_while_filling)?;
+                }
+                filled_without.extend(readings_that_may_return(&met_while_filling));
+                let txn = begin(db)?;
+                write_filled_without(&txn, &filled_without)?;
+                txn.commit()?;
+                findings.append(&mut met_while_filling);
             }
             for projector in &self.projectors {
                 projector.finish_replay(db)?;
@@ -1164,14 +1188,46 @@ impl Engine {
                     logs.get(id).finish_compress(start, &temp, bytes)?;
                     compressed += 1;
                 }
-                Err(e) => self
-                    .findings
-                    .lock()
-                    .unwrap()
-                    .push(finding(id.name(), "compress_failed", &e.message)),
+                Err(e) => {
+                    let failed = Finding {
+                        start_seq: Some(start),
+                        ..finding(id.name(), "compress_failed", &e.message)
+                    };
+                    merge_findings(&mut self.findings.lock().unwrap(), [failed]);
+                }
             }
         }
         Ok(json!({ "compressed": compressed }))
+    }
+
+    pub(crate) fn leaving_by_retention(&self, segments: &[SegmentEntry], now: u64, through: u64) -> Option<u64> {
+        if self.config.retention_days == 0 {
+            return None;
+        }
+        let cutoff = now.saturating_sub(self.config.retention_days * DAY_MS);
+        let leaving = segments
+            .iter()
+            .take_while(|s| s.end_ms < cutoff && s.end_seq <= through);
+        leaving.last().map(|s| s.start_seq)
+    }
+
+    pub(crate) fn day_close_waits_for(&self, now: u64) -> Result<Option<String>> {
+        let filled_without = self.with_db(|db| readings_filled_without(&db.begin_read()?.open_table(db::META)?))?;
+        if filled_without.is_empty() {
+            return Ok(None);
+        }
+        let backed_up: Option<u64> = self.get_meta("backup_readings_seq")?.and_then(|v| v.parse().ok());
+        let through = self.with_db(readings_consumed)?.min(backed_up.unwrap_or(0));
+        let logs = self.lock_logs()?;
+        let log = logs.peek(LogId::Readings);
+        let segments = &log.manifest().segments;
+        let Some(last) = segments.iter().rfind(|s| filled_without.contains(&s.start_seq)) else {
+            return Ok(None);
+        };
+        if self.leaving_by_retention(segments, now, through) < Some(last.start_seq) {
+            return Ok(Some(last.file_name()));
+        }
+        Ok(log.retirement(last.start_seq, &|| self.gate.ask())?.waits_for)
     }
 
     pub fn verify(&self) -> Result<Json> {
@@ -1513,6 +1569,35 @@ fn ended_losses(log: &Log, now: &[Finding], saved: &[Finding]) -> Vec<Finding> {
         }
     };
     losses().filter(has_ended).cloned().collect()
+}
+
+pub(crate) fn readings_consumed(db: &Db<'_>) -> Result<u64> {
+    let read = db.begin_read()?;
+    let table = read.open_table(db::CHECKPOINT)?;
+    let mut consumed = u64::MAX;
+    for name in ["usage/readings", "activity/readings"] {
+        consumed = consumed.min(db::read_checkpoint(&table, name)?.map_or(0, |cp| cp.last_sequence_id));
+    }
+    Ok(consumed)
+}
+
+fn readings_that_may_return(findings: &[Finding]) -> impl Iterator<Item = u64> {
+    let may_return = |f: &&Finding| f.log == LogId::Readings.name() && f.ends_when_the_file_is_back();
+    findings.iter().filter(may_return).filter_map(|f| f.start_seq)
+}
+
+fn readings_filled_without(meta: &impl ReadableTable<&'static str, &'static [u8]>) -> Result<BTreeSet<u64>> {
+    match meta.get(FILLED_WITHOUT_META)? {
+        Some(starts) => Ok(serde_json::from_slice(starts.value())?),
+        None => Ok(BTreeSet::new()),
+    }
+}
+
+fn write_filled_without(txn: &WriteTransaction, starts: &BTreeSet<u64>) -> Result<()> {
+    if readings_filled_without(&txn.open_table(db::META)?)? != *starts {
+        db::set_meta(txn, FILLED_WITHOUT_META, &serde_json::to_string(starts)?)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn forget_findings(txn: &WriteTransaction, cleared: &Json) -> Result<()> {
