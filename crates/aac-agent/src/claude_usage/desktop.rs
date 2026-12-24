@@ -388,8 +388,7 @@ fn profile_key(root: &Path) -> Result<Vec<u8>, Unavailable> {
     unprotect(&wrapped[5..], Some(32)).ok_or_else(unreadable)
 }
 
-/// How one computer's Claude Desktop cache is unwrapped once its base64 blob is read.
-pub(crate) type Unprotect = fn(&Path, &[u8]) -> Result<Vec<u8>, Unavailable>;
+pub(crate) type CacheBlobOpener = fn(&Path, &[u8]) -> Result<Vec<u8>, Unavailable>;
 
 pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>), Unavailable> {
     decrypt_cache_with(root, unprotect_platform)
@@ -397,7 +396,7 @@ pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>),
 
 pub(crate) fn decrypt_cache_with(
     root: &Path,
-    open: Unprotect,
+    open: CacheBlobOpener,
 ) -> Result<(String, Map<String, Value>), Unavailable> {
     let config = read_json(&root.join("config.json"))?;
     let account = config

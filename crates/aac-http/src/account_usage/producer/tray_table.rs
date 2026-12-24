@@ -522,6 +522,51 @@ async fn collected() -> Vec<(&'static str, Value)> {
             ));
         }
     }
+    for (name, kind, numbers) in [
+        ("money-balance-owed", "balance", json!({"remaining": -2.25})),
+        ("money-balance-held", "balance", json!({"remaining": 2.25})),
+        (
+            "money-balance-owed-and-limit",
+            "balance",
+            json!({"remaining": -2.25, "limit": 20.0}),
+        ),
+        (
+            "money-balance-held-and-limit",
+            "balance",
+            json!({"remaining": 2.25, "limit": 20.0}),
+        ),
+        (
+            "money-balance-owed-credits",
+            "balance",
+            json!({"remaining": -2.25, "unit": "credits"}),
+        ),
+        (
+            "money-extra-unlimited-and-percent",
+            "extra_usage",
+            json!({"usedPercent": 40.0, "remainingPercent": 60.0, "unlimited": true}),
+        ),
+    ] {
+        for state in ["on", "off", "cached"] {
+            let name = Box::leak(format!("{name}-{state}").into_boxed_str());
+            rows.push((
+                name,
+                claude_with_windows(name, vec![money_window(kind, numbers.clone(), state)]),
+            ));
+        }
+    }
+    for (name, remaining, status) in [
+        ("wallet-owed", json!(-2.25), None),
+        ("wallet-held", json!(2.25), None),
+        ("wallet-unread", Value::Null, Some("unavailable")),
+    ] {
+        let mut window = json!({"key": "zen-balance", "label": "Wallet", "kind": "balance", "unit": "USD",
+            "usedPercent": null, "remainingPercent": null, "resetAt": null, "expiresAt": null,
+            "windowMinutes": null, "used": null, "limit": null, "remaining": remaining});
+        if let Some(status) = status {
+            window["status"] = json!(status);
+        }
+        rows.push((name, from_computer(name, "cursor", vec![window]).await));
+    }
     rows
 }
 
