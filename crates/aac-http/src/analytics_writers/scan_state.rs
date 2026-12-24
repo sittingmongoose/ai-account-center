@@ -612,26 +612,6 @@ fn is_unusable_read(kind: &str, state: &Value, truncated: &Value) -> bool {
         ) || kind == "antigravity" && state["unreadable"] == true)
 }
 
-fn is_enumerated(
-    kind: &str,
-    state: &Value,
-    truncated: &Value,
-    snapshot: CursorSnapshot,
-    complete: bool,
-) -> bool {
-    snapshot != CursorSnapshot::Legacy
-        || complete
-        || kind == "cursor"
-            && *truncated == false
-            && state["state"] == "ok"
-            && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
-            && ["readFailures", "unreadableFolders"]
-                .iter()
-                .all(|field| state[field].as_u64().unwrap_or(0) == 0)
-            && state["searchLimit"].is_null()
-            && state["walUnread"] != true
-}
-
 fn with_settled_slot(saved: Print, print: &Print, edit: bool) -> Print {
     if edit {
         let slot = print
@@ -2814,7 +2794,7 @@ impl Change<'_, '_, '_> {
         if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || unpresented) {
             return Ok(false);
         }
-        let enumerated = is_enumerated(kind, state, &truncated, snapshot, complete);
+        let enumerated = snapshot != CursorSnapshot::Legacy || complete;
         if kind == "cursor" && enumerated && !dropped_prior {
             for bucket in &held {
                 if !by_bucket.contains_key(bucket)
@@ -3541,7 +3521,7 @@ impl Cache {
             self.fingerprints.insert(kind.to_owned(), prior);
             return false;
         }
-        let enumerated = is_enumerated(kind, state, &truncated, snapshot, complete);
+        let enumerated = snapshot != CursorSnapshot::Legacy || complete;
         for (key, old) in prior.0 {
             let carried = carries_tombstone(sends_tombstones, presented.contains(&key), &old);
             if (!enumerated || carried) && !replace.contains(&key) && !rejected.contains(&key) {

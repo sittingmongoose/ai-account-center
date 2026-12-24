@@ -777,3 +777,259 @@ fn a_cursor_run_born_in_a_delta_scan_and_deleted_keeps_its_usage_at_the_next_who
 fn a_cursor_run_born_before_delta_scans_and_deleted_keeps_its_usage_at_the_next_whole() {
     assert_eq!(run_deleted_after_delta_scans(false), (238, 1));
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum CursorTrouble {
+    UnreadableRun,
+    UnreadLog,
+}
+
+impl CursorTrouble {
+    fn beside(db: &Path, suffix: &str) -> PathBuf {
+        PathBuf::from(format!("{}{suffix}", db.display()))
+    }
+
+    fn cause(self, db: &Path, at: i64) {
+        let conn = rusqlite::Connection::open(db).expect("cursor db");
+        match self {
+            Self::UnreadableRun => {
+                let when = aac_num::ecma::to_iso_string(at).expect("iso");
+                conn.execute(
+                    "INSERT INTO runs VALUES ('run-bad', 'agent-one', 'fixture-model', ?1, ?1, '{\"outputTokens\":20}')",
+                    [when],
+                )
+                .expect("unreadable run");
+            }
+            Self::UnreadLog => {
+                conn.execute_batch(
+                    "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE late (v INTEGER);",
+                )
+                .expect("write-ahead log");
+                std::fs::copy(db, Self::beside(db, ".held")).expect("hold the store");
+                std::fs::copy(Self::beside(db, "-wal"), Self::beside(db, ".held-wal"))
+                    .expect("hold the log");
+                drop(conn);
+                std::fs::copy(Self::beside(db, ".held"), db).expect("store back");
+                std::fs::copy(Self::beside(db, ".held-wal"), Self::beside(db, "-wal"))
+                    .expect("log back");
+                let _ = std::fs::remove_file(Self::beside(db, "-shm"));
+                std::fs::create_dir(Self::beside(db, "-shm")).expect("block the shared memory");
+            }
+        }
+    }
+
+    fn clear(self, db: &Path) {
+        match self {
+            Self::UnreadableRun => cursor_delete(db, "run-bad"),
+            Self::UnreadLog => {
+                std::fs::remove_dir(Self::beside(db, "-shm")).expect("free the shared memory");
+            }
+        }
+    }
+
+    fn visible_in(self, read: &Value) -> bool {
+        match self {
+            Self::UnreadableRun => read["unreadableRecords"] == 1,
+            Self::UnreadLog => read["walUnread"] == true,
+        }
+    }
+}
+
+struct MovedRun {
+    lab: Lab,
+    when: i64,
+    gone: PathBuf,
+    now_in: PathBuf,
+    other: PathBuf,
+}
+
+impl MovedRun {
+    fn ready(kept_elsewhere: bool) -> (Self, u64) {
+        let lab = Lab::new();
+        let gone = cursor_store(&lab, "a-project");
+        let now_in = cursor_store(&lab, "c-project");
+        let other = cursor_store(&lab, "d-project");
+        cursor_runs(
+            &gone,
+            &[
+                ("run-moved".into(), lab.old_at, 100),
+                ("run-a".into(), lab.old_at + HOUR, 30),
+            ],
+        );
+        cursor_runs(&now_in, &[("run-c".into(), lab.old_at + 3 * HOUR, 1000)]);
+        cursor_runs(&other, &[("run-d".into(), lab.old_at + HOUR, 5)]);
+        if kept_elsewhere {
+            cursor_runs(&other, &[("run-d-deleted".into(), lab.old_at, 50_000)]);
+        }
+        let total = if kept_elsewhere { 51_135 } else { 1_135 };
+        let when = lab.now;
+        let mut moved = Self {
+            lab,
+            when,
+            gone,
+            now_in,
+            other,
+        };
+        assert_eq!(moved.pass().1, total);
+        if kept_elsewhere {
+            cursor_delete(&moved.other, "run-d-deleted");
+        }
+        (moved, total)
+    }
+
+    fn pass(&mut self) -> (Value, u64) {
+        self.when += 30_000;
+        let (_, _, answer) = self
+            .lab
+            .pass_answer("cursor", self.when, Agent::Indexed, None);
+        (answer["kinds"]["cursor"].clone(), self.lab.input_total())
+    }
+
+    fn move_the_run(&mut self) {
+        remove_store(&self.gone);
+        cursor_runs(&self.now_in, &[("run-moved".into(), self.lab.old_at, 100)]);
+    }
+}
+
+fn a_store_deleted_after_its_run_moved_keeps_every_total(
+    trouble: CursorTrouble,
+    kept_elsewhere: bool,
+) {
+    let (mut moved, total) = MovedRun::ready(kept_elsewhere);
+    cursor_delete(&moved.gone, "run-moved");
+    assert_eq!(moved.pass().1, total);
+    moved.move_the_run();
+    trouble.cause(&moved.now_in, moved.lab.old_at);
+    for _ in 0..2 {
+        let (read, stored) = moved.pass();
+        assert_eq!(read["partial"], true, "{read}");
+        assert!(trouble.visible_in(&read), "{trouble:?}: {read}");
+        assert_eq!(stored, total, "{trouble:?}: {read}");
+    }
+    trouble.clear(&moved.now_in);
+    for _ in 0..4 {
+        assert_eq!(moved.pass().1, total, "{trouble:?}");
+    }
+    let (read, _) = moved.pass();
+    assert!(read.get("partial").is_none(), "{read}");
+}
+
+#[test]
+fn a_cursor_store_gone_after_its_run_moved_beside_an_unreadable_run_keeps_its_other_runs() {
+    a_store_deleted_after_its_run_moved_keeps_every_total(CursorTrouble::UnreadableRun, false);
+}
+
+#[test]
+fn a_cursor_store_gone_after_its_run_moved_beside_an_unreadable_run_keeps_what_other_stores_kept() {
+    a_store_deleted_after_its_run_moved_keeps_every_total(CursorTrouble::UnreadableRun, true);
+}
+
+#[test]
+fn a_cursor_store_gone_after_its_run_moved_beside_an_unread_log_keeps_its_other_runs() {
+    a_store_deleted_after_its_run_moved_keeps_every_total(CursorTrouble::UnreadLog, false);
+}
+
+#[test]
+fn a_cursor_store_gone_after_its_run_moved_beside_an_unread_log_keeps_what_other_stores_kept() {
+    a_store_deleted_after_its_run_moved_keeps_every_total(CursorTrouble::UnreadLog, true);
+}
+
+#[test]
+fn a_held_back_cursor_answer_leaves_a_deleted_stores_usage_alone() {
+    let (mut moved, total) = MovedRun::ready(true);
+    moved.lab.messages.set(false);
+    remove_store(&moved.gone);
+    assert_eq!(moved.pass().1, total);
+    quiet_until_delta(&moved.lab, &mut moved.when);
+    let held = moved.lab.held_prints("cursor");
+    cursor_runs(
+        &moved.now_in,
+        &[
+            ("run-moved".into(), moved.lab.old_at, 100),
+            ("run-d-deleted".into(), moved.lab.old_at, 50_000),
+        ],
+    );
+    let (read, stored) = moved.pass();
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(read["fingerprints"], json!({}), "{read}");
+    for full_list in ["cursorSnapshot", "cursorComplete", "replacedFiles"] {
+        assert!(read.get(full_list).is_none(), "{full_list}: {read}");
+    }
+    assert_eq!(stored, total, "{read}");
+    assert_eq!(moved.lab.held_prints("cursor"), held);
+    for _ in 0..3 {
+        assert_eq!(moved.pass().1, total);
+    }
+    assert!(moved.pass().0.get("partial").is_none());
+}
+
+#[test]
+fn a_whole_cursor_answer_still_replaces_every_earlier_store() {
+    let (mut moved, total) = MovedRun::ready(true);
+    cursor_delete(&moved.gone, "run-moved");
+    assert_eq!(moved.pass().1, total);
+    moved.move_the_run();
+    let (read, stored) = moved.pass();
+    assert_eq!(read["cursorSnapshot"], "whole", "{read}");
+    assert_eq!(read["cursorComplete"], true, "{read}");
+    assert!(read.get("partial").is_none(), "{read}");
+    assert_eq!(stored, total);
+    let (_, again) = moved.pass();
+    assert_eq!(again, total, "the moved run counts once");
+}
+
+fn a_store_gone_after_an_older_one(trouble: Option<CursorTrouble>) {
+    let (mut moved, total) = MovedRun::ready(false);
+    remove_store(&moved.other);
+    assert_eq!(moved.pass().1, total);
+    cursor_delete(&moved.gone, "run-moved");
+    assert_eq!(moved.pass().1, total);
+    moved.move_the_run();
+    if let Some(trouble) = trouble {
+        trouble.cause(&moved.now_in, moved.lab.old_at);
+    }
+    let (read, stored) = moved.pass();
+    assert_eq!(read["partial"] == true, trouble.is_some(), "{read}");
+    assert_eq!(stored, total, "{read}");
+    assert_eq!(moved.lab.held_prints("cursor"), 3, "{read}");
+    if let Some(trouble) = trouble {
+        trouble.clear(&moved.now_in);
+    }
+    for _ in 0..4 {
+        assert_eq!(moved.pass().1, total);
+    }
+}
+
+#[test]
+fn a_cursor_store_gone_after_an_older_one_beside_an_unreadable_run_keeps_both() {
+    a_store_gone_after_an_older_one(Some(CursorTrouble::UnreadableRun));
+}
+
+#[test]
+fn a_cursor_store_gone_after_an_older_one_keeps_both() {
+    a_store_gone_after_an_older_one(None);
+}
+
+fn a_store_deleted_beside(trouble: CursorTrouble) {
+    let (mut moved, total) = MovedRun::ready(false);
+    moved.move_the_run();
+    trouble.cause(&moved.now_in, moved.lab.old_at);
+    let during: Vec<u64> = (0..2).map(|_| moved.pass().1).collect();
+    trouble.clear(&moved.now_in);
+    let after: Vec<u64> = (0..3).map(|_| moved.pass().1).collect();
+    assert_eq!(
+        (during, after),
+        (vec![total; 2], vec![total; 3]),
+        "{trouble:?}"
+    );
+}
+
+#[test]
+fn a_store_deleted_beside_an_unreadable_run_keeps_its_other_runs() {
+    a_store_deleted_beside(CursorTrouble::UnreadableRun);
+}
+
+#[test]
+fn a_store_deleted_beside_an_unread_log_keeps_its_other_runs() {
+    a_store_deleted_beside(CursorTrouble::UnreadLog);
+}
