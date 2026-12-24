@@ -1057,8 +1057,9 @@ is missing, and the sum of an hour ahead still counts when that hour comes.
 A message that waits is noted in the read's scan state once: with its hour's sum when that sum is ahead
 too, and on its own otherwise. Refused ones are noted there as `unusable_messages` and
 `messages_without_usage`. The pass also hands Status what it found per computer and tool
-(`crates/aac-http/src/usage_findings.rs`). Waiting messages are shown as many as there are; refused
-ones add up from the first, until a day has passed without another.
+(`crates/aac-http/src/usage_findings.rs`). Waiting messages are shown as many as there are; of
+the refused ones Status shows the most that one pass refused, as "at least" that many, because the same
+message can be read again. That goes once a day has passed without another, also while its computer is off.
 
 **Quality flags.** A cell or session may carry `quality` words from `QUALITY_FLAGS`, kept with it for
 good (cell value format 2; format 1 values read as clean). `outputIncludesReasoningTwice`: the output

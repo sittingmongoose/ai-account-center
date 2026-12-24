@@ -2413,7 +2413,7 @@ fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
             }
         };
         let mut warnings = warnings(sample)?;
-        warnings.extend(usage_findings::machine_warnings(c, when)?);
+        warnings.extend(usage_findings::machine_warnings(c, i.now, when)?);
         let bs = array(&i.parts.index("browsers")["data"]);
         let browser = bs.iter().find(|b| b["machine"] == id);
         let b = browser.unwrap_or(&V::Null);

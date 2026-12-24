@@ -3,15 +3,9 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::watch;
 
-pub(crate) type ByComputer = BTreeMap<String, Vec<Found>>;
+pub(crate) type ByComputer = BTreeMap<String, Vec<Finding>>;
 
 const MISSING_RECORDS_SHOWN_FOR_MS: i64 = 24 * 3_600_000;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Found {
-    pub(crate) finding: Finding,
-    grew_at: i64,
-}
 
 pub(crate) struct Judged {
     pub(crate) kind: FindingKind,
@@ -40,53 +34,35 @@ impl UsageFindings {
     ) {
         self.change(|found| {
             let mut kept = found.remove(computer).unwrap_or_default();
-            kept.retain(|held| match held.finding.kind.measure() {
-                Measure::AllThereAreNow => true,
-                Measure::NewOnesEachTime => now - held.grew_at < MISSING_RECORDS_SHOWN_FOR_MS,
-            });
+            kept.retain(|held| held.is_shown(now));
             for Judged { kind, tool, count } in judged {
                 let held = kept
                     .iter()
-                    .position(|held| held.finding.kind == kind && held.finding.tool == tool)
+                    .position(|held| held.kind == kind && held.tool == tool)
                     .map(|index| kept.swap_remove(index));
-                let next = match (kind.measure(), held) {
-                    (Measure::AllThereAreNow, _) | (Measure::NewOnesEachTime, None)
-                        if count == 0 =>
-                    {
-                        None
-                    }
-                    (Measure::AllThereAreNow, Some(mut held)) => {
-                        held.finding.count = count;
-                        Some(held)
-                    }
-                    (Measure::NewOnesEachTime, Some(mut held)) => {
-                        if count > 0 {
-                            held.finding.count = held.finding.count.saturating_add(count);
-                            held.grew_at = now;
-                        }
-                        Some(held)
-                    }
-                    (measure, None) => {
-                        let noted = match measure {
-                            Measure::AllThereAreNow => noted_since(&tool),
-                            Measure::NewOnesEachTime => None,
-                        };
-                        Some(Found {
-                            finding: Finding {
-                                kind,
-                                tool,
-                                count,
-                                since: noted.unwrap_or(now),
-                            },
-                            grew_at: now,
-                        })
-                    }
-                };
-                kept.extend(next);
+                kept.extend(match (kind.measure(), count) {
+                    (Measure::AllThereAreNow, 0) => None,
+                    (Measure::MostInOnePass, 0) => held,
+                    (Measure::AllThereAreNow, _) => Some(Finding {
+                        kind,
+                        count,
+                        since: held
+                            .map(|held| held.since)
+                            .or_else(|| noted_since(&tool))
+                            .unwrap_or(now),
+                        shown_until: None,
+                        tool,
+                    }),
+                    (Measure::MostInOnePass, _) => Some(Finding {
+                        kind,
+                        count: held.as_ref().map_or(count, |held| held.count.max(count)),
+                        since: held.map_or(now, |held| held.since),
+                        shown_until: Some(now + MISSING_RECORDS_SHOWN_FOR_MS),
+                        tool,
+                    }),
+                });
             }
-            kept.sort_by(|a, b| {
-                (a.finding.kind, &a.finding.tool).cmp(&(b.finding.kind, &b.finding.tool))
-            });
+            kept.sort_by(|a, b| (a.kind, &a.tool).cmp(&(b.kind, &b.tool)));
             if !kept.is_empty() {
                 found.insert(computer.to_owned(), kept);
             }
@@ -126,10 +102,7 @@ mod tests {
         held.get(computer)
             .into_iter()
             .flatten()
-            .map(|held| {
-                let finding = &held.finding;
-                (finding.tool.clone(), finding.count, finding.since)
-            })
+            .map(|held| (held.tool.clone(), held.count, held.since))
             .collect()
     }
 
@@ -162,29 +135,54 @@ mod tests {
         assert_eq!(rows(&held, "mac"), [row("claude", 1, 100)]);
     }
 
+    const REFUSED: [FindingKind; 3] = [
+        FindingKind::ClockMoreThanADayAhead,
+        FindingKind::Unusable,
+        FindingKind::WithoutUsageInTheirHour,
+    ];
+
     #[test]
-    fn missing_records_add_up_since_the_first_and_stay_for_a_day_after_the_last() {
-        for kind in [
-            FindingKind::ClockMoreThanADayAhead,
-            FindingKind::Unusable,
-            FindingKind::WithoutUsageInTheirHour,
-        ] {
+    fn the_most_records_one_pass_refused_stay_for_a_day_after_the_last() {
+        for kind in REFUSED {
             let findings = UsageFindings::default();
             let judge = |count, now| {
                 findings.judge("mac", vec![judged(kind, "codex", count)], now, |_| Some(1));
                 rows(&findings.subscribe().borrow(), "mac")
             };
             assert!(judge(0, 50).is_empty());
-            assert_eq!(judge(5, 100), [row("codex", 5, 100)]);
-            assert_eq!(judge(0, 200), [row("codex", 5, 100)]);
-            assert_eq!(judge(1, 300), [row("codex", 6, 100)]);
+            for pass in 0..10 {
+                assert_eq!(judge(1, 100 + pass), [row("codex", 1, 100)], "{kind:?}");
+            }
+            assert_eq!(judge(3, 200), [row("codex", 3, 100)]);
+            assert_eq!(judge(1, 300), [row("codex", 3, 100)]);
             let last_shown = 300 + MISSING_RECORDS_SHOWN_FOR_MS - 1;
-            assert_eq!(judge(0, last_shown), [row("codex", 6, 100)]);
+            assert_eq!(judge(0, last_shown), [row("codex", 3, 100)]);
             assert!(judge(0, last_shown + 1).is_empty());
             assert_eq!(
                 judge(2, last_shown + 2),
                 [row("codex", 2, last_shown + 2)],
                 "a new one starts a new time"
+            );
+        }
+    }
+
+    #[test]
+    fn missing_records_leave_status_after_their_day_though_their_computer_is_off() {
+        for kind in REFUSED {
+            let findings = UsageFindings::default();
+            let judged = vec![judged(kind, "codex", 2), clock_ahead("codex", 1)];
+            findings.judge("mac", judged, 100, |_| None);
+            let machine = serde_json::json!({"findings": findings.subscribe().borrow()["mac"]});
+            let shown_at = |now| {
+                aac_status::usage_findings::machine_warnings(&machine, now, |_| String::new())
+                    .expect("findings Status can read")
+                    .len()
+            };
+            let end = 100 + MISSING_RECORDS_SHOWN_FOR_MS;
+            assert_eq!(
+                (shown_at(end - 1), shown_at(end)),
+                (2, 1),
+                "{kind:?}: only the waiting one stays"
             );
         }
     }

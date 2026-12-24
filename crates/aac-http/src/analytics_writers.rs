@@ -3994,7 +3994,7 @@ mod tests {
             .borrow()
             .values()
             .flatten()
-            .map(|held| (held.finding.kind, held.finding.count))
+            .map(|held| (held.kind, held.count))
             .collect()
     }
 
@@ -4192,12 +4192,12 @@ mod tests {
     }
 
     #[test]
-    fn messages_more_than_a_day_ahead_add_up_from_pass_to_pass() {
+    fn the_most_messages_more_than_a_day_ahead_in_one_pass_are_shown() {
         let dir = tempfile::tempdir().expect("temp dir");
         let engine = scratch_store(dir.path());
         let findings = UsageFindings::default();
         let clock = early_in_an_hour();
-        for (pass, refused, so_far) in [(0, 5, 5), (1, 1, 6), (2, 0, 6)] {
+        for (pass, refused, so_far) in [(0, 3, 3), (1, 1, 3), (2, 0, 3)] {
             let mut answer = late_answer("file", clock - 1_000);
             answer["kinds"]["codex"]["fingerprints"]["file"]["size"] = json!(640 + pass);
             for message in 0..refused {
@@ -4214,6 +4214,35 @@ mod tests {
             );
         }
         assert_eq!(stored_message_times(&engine), [(clock - 1_000) as u64]);
+    }
+
+    #[test]
+    fn a_refused_message_read_again_in_every_pass_stays_one_missing_record() {
+        let clock = early_in_an_hour();
+        for (kind, key, at) in [
+            (
+                FindingKind::ClockMoreThanADayAhead,
+                "1111111111111111",
+                clock + 25 * 3_600_000,
+            ),
+            (FindingKind::Unusable, "not-a-key", clock - 1_000),
+            (
+                FindingKind::WithoutUsageInTheirHour,
+                "2222222222222222",
+                clock - 5 * 3_600_000,
+            ),
+        ] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let engine = scratch_store(dir.path());
+            let findings = UsageFindings::default();
+            let mut answer = late_answer("file", clock - 1_000);
+            with_message(&mut answer, key, at);
+            for pass in 0..10 {
+                answer["kinds"]["codex"]["fingerprints"]["file"]["size"] = json!(640 + pass);
+                land_codex_and_judge(&engine, dir.path(), clock + pass, &answer, &findings);
+                assert_eq!(judged_so_far(&findings), [(kind, 1)], "pass {pass}");
+            }
+        }
     }
 
     #[test]
@@ -4435,7 +4464,6 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .flat_map(|(host, found)| {
                 found
                     .iter()
-                    .map(|held| &held.finding)
                     .map(move |f| (host.clone(), f.kind, f.tool.clone(), f.count))
             })
             .collect();

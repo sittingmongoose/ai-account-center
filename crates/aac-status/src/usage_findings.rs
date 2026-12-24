@@ -13,7 +13,7 @@ pub enum FindingKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Measure {
     AllThereAreNow,
-    NewOnesEachTime,
+    MostInOnePass,
 }
 
 impl FindingKind {
@@ -21,7 +21,7 @@ impl FindingKind {
     pub fn measure(self) -> Measure {
         match self {
             Self::ClockAhead => Measure::AllThereAreNow,
-            Self::ClockMoreThanADayAhead | Self::Unusable | Self::WithoutUsageInTheirHour => Measure::NewOnesEachTime,
+            Self::ClockMoreThanADayAhead | Self::Unusable | Self::WithoutUsageInTheirHour => Measure::MostInOnePass,
         }
     }
 }
@@ -32,9 +32,16 @@ pub struct Finding {
     pub tool: String,
     pub count: u64,
     pub since: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_until: Option<i64>,
 }
 
 impl Finding {
+    #[must_use]
+    pub fn is_shown(&self, now: i64) -> bool {
+        self.shown_until.is_none_or(|end| now < end)
+    }
+
     #[must_use]
     pub fn words(&self, since: &str) -> String {
         let Self { kind, tool, count, .. } = self;
@@ -47,17 +54,17 @@ impl Finding {
                 if one { "its" } else { "their" }
             ),
             FindingKind::ClockMoreThanADayAhead => format!(
-                "Clock more than a day ahead since {since}: {count} single {tool} {records} {} missing; {} still {}",
+                "Clock more than a day ahead since {since}: at least {count} single {tool} {records} {} missing; {} still {}",
                 if one { "is" } else { "are" },
                 if one { "its hour's total" } else { "their hours' totals" },
                 if one { "counts" } else { "count" }
             ),
             FindingKind::Unusable => format!(
-                "Since {since}: {count} single {tool} {records} {} missing, written without a usable time, id, count or cost",
+                "Since {since}: at least {count} single {tool} {records} {} missing, written without a usable time, id, count or cost",
                 if one { "is" } else { "are" }
             ),
             FindingKind::WithoutUsageInTheirHour => format!(
-                "Since {since}: {count} single {tool} {records} {} missing, because {} no usage",
+                "Since {since}: at least {count} single {tool} {records} {} missing, because {} no usage",
                 if one { "is" } else { "are" },
                 if one { "its hour has" } else { "their hours have" }
             ),
@@ -66,7 +73,7 @@ impl Finding {
 }
 
 #[must_use]
-pub fn machine_warnings(machine: &Value, when: impl Fn(i64) -> String) -> Option<Vec<String>> {
+pub fn machine_warnings(machine: &Value, now: i64, when: impl Fn(i64) -> String) -> Option<Vec<String>> {
     let Some(found) = machine.get("findings") else {
         return Some(Vec::new());
     };
@@ -74,6 +81,7 @@ pub fn machine_warnings(machine: &Value, when: impl Fn(i64) -> String) -> Option
     Some(
         found
             .iter()
+            .filter(|finding| finding.is_shown(now))
             .map(|finding| finding.words(&when(finding.since)))
             .collect(),
     )
@@ -92,6 +100,7 @@ mod tests {
                 tool,
                 count,
                 since: 0,
+                shown_until: None,
             }
             .words("9:00 AM")
         };
@@ -105,19 +114,19 @@ mod tests {
         );
         assert_eq!(
             words(FindingKind::ClockMoreThanADayAhead, 1),
-            "Clock more than a day ahead since 9:00 AM: 1 single Codex usage record is missing; its hour's total still counts"
+            "Clock more than a day ahead since 9:00 AM: at least 1 single Codex usage record is missing; its hour's total still counts"
         );
         assert_eq!(
             words(FindingKind::ClockMoreThanADayAhead, 6),
-            "Clock more than a day ahead since 9:00 AM: 6 single Codex usage records are missing; their hours' totals still count"
+            "Clock more than a day ahead since 9:00 AM: at least 6 single Codex usage records are missing; their hours' totals still count"
         );
         assert_eq!(
             words(FindingKind::Unusable, 2),
-            "Since 9:00 AM: 2 single Codex usage records are missing, written without a usable time, id, count or cost"
+            "Since 9:00 AM: at least 2 single Codex usage records are missing, written without a usable time, id, count or cost"
         );
         assert_eq!(
             words(FindingKind::WithoutUsageInTheirHour, 1),
-            "Since 9:00 AM: 1 single Codex usage record is missing, because its hour has no usage"
+            "Since 9:00 AM: at least 1 single Codex usage record is missing, because its hour has no usage"
         );
     }
 }

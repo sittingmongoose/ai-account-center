@@ -3097,7 +3097,7 @@ fn machine_findings(machine: &str, found: &ByComputer) -> Vec<Finding> {
     found
         .iter()
         .filter(|(computer, _)| computers[computer.as_str()]["machineId"] == machine)
-        .flat_map(|(_, found)| found.iter().map(|held| held.finding.clone()))
+        .flat_map(|(_, found)| found.iter().cloned())
         .map(|mut finding| {
             if let Some((_, label)) = labels.iter().find(|(tool, _)| *tool == finding.tool) {
                 finding.tool = (*label).to_owned();
