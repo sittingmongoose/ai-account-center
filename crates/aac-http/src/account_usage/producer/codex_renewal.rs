@@ -578,6 +578,26 @@ for line in sys.stdin:
         assert_ne!(renewed, before, "the login is what the renewal answers");
         assert!(renewed.contains("renewed-by-the-stand-in"), "{renewed}");
         std::fs::write(&auth, login_at(NOW + 2 * DAY_MS, account, email)).expect("login again");
+        let listed = producer
+            .instance_inventory("codex", "ubuntu", None)
+            .await
+            .expect("the inventory of the login");
+        let row = super::super::codex_instances::own_login(
+            &Some(listed.clone()),
+            &CodexPin {
+                identity: identity.clone(),
+                email: email.into(),
+            },
+        )
+        .cloned()
+        .unwrap_or_else(|why| panic!("{why:?} {listed}"));
+        assert_eq!(row["_refreshTokenPresent"], json!(true), "{row}");
+        assert!(
+            row["_accessEndsAt"]
+                .as_i64()
+                .is_some_and(|ends| ends <= NOW + 3 * DAY_MS),
+            "{row}"
+        );
         producer.codex_renewal_round(NOW).await;
         let after = std::fs::read_to_string(&auth).expect("login");
         assert!(
