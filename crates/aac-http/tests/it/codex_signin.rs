@@ -354,7 +354,8 @@ impl World {
         let signed_in = client
             .post(format!("{base}/api/auth/login"))
             .header(header::ORIGIN, &base)
-            .json(&json!({"username": USERNAME, "password": PASSWORD}))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(json!({"username": USERNAME, "password": PASSWORD}).to_string())
             .send()
             .await
             .unwrap();
@@ -395,12 +396,14 @@ impl World {
             .post(format!("{}{path}", self.base))
             .header(header::ORIGIN, &self.base)
             .header(header::COOKIE, &self.cookie)
-            .json(&json!({}))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
             .send()
             .await
             .unwrap();
         let status = reply.status();
-        (status, reply.json().await.unwrap())
+        let body = reply.bytes().await.unwrap();
+        (status, serde_json::from_slice(&body).unwrap())
     }
 
     async fn job(&mut self, id: &str, wanted: &[&str]) -> Value {
