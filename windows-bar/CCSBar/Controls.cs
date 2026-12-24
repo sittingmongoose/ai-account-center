@@ -297,7 +297,7 @@ public sealed class Meter : Grid
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         double Width(string text, TextBlock style) => new FormattedText(text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             new Typeface(style.FontFamily, style.FontStyle, style.FontWeight, style.FontStretch), style.FontSize, Brushes.Black, dpi).WidthIncludingTrailingWhitespace;
-        var shownValue = Target is double target ? Formatting.Percent(target) : spec.NaText;
+        var shownValue = Target is double target ? Formatting.Counting(target, target) : spec.NaText;
         foreach (var withClock in new[] { true, false })
         {
             var available = top.ActualWidth - Width(shownValue, value) - reset.Margin.Left - (withClock ? 15 : 0);
@@ -331,7 +331,7 @@ public sealed class Meter : Grid
         var width = track.ActualWidth;
         if (severity == "na") { value.Text = naShown; return; }
         var shown = Shown;
-        value.Text = Formatting.Percent(shown);
+        value.Text = Formatting.Counting(shown, Target ?? shown);
         if (width <= 0) return;
         fill.Width = width * Math.Clamp(shown, 0, 100) / 100;
         if (Target is double target && target > 100 && shown > 100)

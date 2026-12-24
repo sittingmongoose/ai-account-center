@@ -250,6 +250,7 @@ public static partial class Checks
         report.Checks["claude_launch_ids_follow_the_data"] = new[] { "fixture-a", "fixture-b", "me", "claude-example-1", "work_2" }.All(Formatting.IsSafeClaudeProfile);
         CompactListCheck(report);
         NumberWordsCheck(report);
+        CountUpCheck(report);
         NewBehaviourChecks(report);
         report.Checks["connection_with_path_rejected"] = RejectConnection("http://127.0.0.1:3000/account");
         report.Checks["cleartext_remote_connection_rejected"] = RejectConnection("http://example.com");
@@ -1506,6 +1507,25 @@ public static partial class Checks
             numbers.Add(-(double)(Next() % 1_000_000) / 1000.0);
         }
         return numbers;
+    }
+
+    private static void CountUpCheck(CheckReport report)
+    {
+        var wrong = new List<string>();
+        foreach (var target in new[] { 42.0, 42.5, 12.345, 100.0 })
+        {
+            var last = Formatting.Percent(target);
+            var places = Formatting.Places(last);
+            var frames = Enumerable.Range(0, 21).Select(step => Formatting.Counting(target * step / 20, target)).ToList();
+            foreach (var frame in frames.Where(frame => Formatting.Places(frame) > places).Take(2))
+                wrong.Add($"to {last}: {frame}");
+            if (frames[^1] != last) wrong.Add($"to {last}: the last frame is {frames[^1]}");
+            Console.WriteLine($"windows count-up to {last}: {string.Join(" ", frames.Take(4))} ... {frames[^1]}");
+        }
+        var two = Enumerable.Range(1, 4).Select(step => Formatting.Counting(12.345 * step / 4, 12.345)).ToList();
+        if (two.Any(frame => Formatting.Places(frame) != 2)) wrong.Add($"a target with two decimals: {string.Join(" ", two)}");
+        report.Checks["count_up_keeps_the_target_s_precision"] = wrong.Count == 0;
+        if (wrong.Count > 0) report.Notes["count_up_keeps_the_target_s_precision"] = string.Join("; ", wrong.Take(4));
     }
 
     private static void NumberWordsCheck(CheckReport report)

@@ -9,6 +9,7 @@ struct MeterMotion {
 
 struct CountingPercent: View, Animatable {
   var value: Double
+  let target: Double
   var size: CGFloat = 15
   var weight: Font.Weight = .semibold
   var animatableData: Double {
@@ -16,7 +17,7 @@ struct CountingPercent: View, Animatable {
     set { value = newValue }
   }
   var body: some View {
-    Text(TrayFormat.percent(value))
+    Text(TrayFormat.counting(value, to: target))
       .font(.system(size: size, weight: weight))
       .monospacedDigit()
       .lineLimit(1)
@@ -144,7 +145,7 @@ struct MeterView: View {
 
   @ViewBuilder private func value(_ palette: TrayPalette, _ severity: MeterSeverity, size: CGFloat) -> some View {
     if let target {
-      CountingPercent(value: shown ?? target, size: size)
+      CountingPercent(value: shown ?? target, target: target, size: size)
         .foregroundStyle(palette.valueText(severity))
     } else {
       Text(missingText).font(.system(size: 12, weight: .medium)).foregroundStyle(palette.label3).lineLimit(1)

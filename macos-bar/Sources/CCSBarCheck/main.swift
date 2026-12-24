@@ -1613,6 +1613,26 @@ private func checkNumberWords() throws {
     "The tray's writers write Home's words for \(said) numbers, dollars, compact, counted, packs and percent: \(differ.prefix(6).joined(separator: "; "))")
 }
 
+private func checkCountingPercent() throws {
+  for target in [42.0, 42.5, 12.345, 100.0] {
+    let last = TrayFormat.percent(target)
+    let places = TrayFormat.places(in: last)
+    var frames: [String] = []
+    for step in 0...20 {
+      frames.append(TrayFormat.counting(target * Double(step) / 20, to: target))
+    }
+    let tooMany = frames.filter { TrayFormat.places(in: $0) > places }
+    try expect(tooMany.isEmpty,
+      "A count-up to \(last) writes no more than \(places) decimals, and these do: \(tooMany.prefix(3).joined(separator: ", "))")
+    try expect(frames.last == last,
+      "The last frame of a count-up to \(last) is \(last), and it is \(frames.last ?? "nothing")")
+    print("mac count-up to \(last): \(frames.prefix(4).joined(separator: " ")) ... \(frames.last ?? "")")
+  }
+  let two = (1...4).map { TrayFormat.counting(12.345 * Double($0) / 4, to: 12.345) }
+  try expect(two.allSatisfy { TrayFormat.places(in: $0) == 2 },
+    "A target with two decimals counts with two: \(two.joined(separator: " "))")
+}
+
 private func checkAntigravityHasNoPlanDisplay() throws {
   try expect(TrayFormat.planLabel("Google AI Pro", provider: "antigravity").isEmpty
     && TrayFormat.planLabel("ultra", provider: "antigravity").isEmpty,
@@ -4056,6 +4076,8 @@ let steps: [(name: String, run: () async throws -> Void)] = [
     checkCompactList),
   ("Home's number writers, over the reviewer's 120,024 numbers",
     checkNumberWords),
+  ("The percent count-up keeps the target's precision, frame by frame",
+    checkCountingPercent),
   ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
     checkAntigravityHasNoPlanDisplay),
   ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard keep no invented columns or app numbers",

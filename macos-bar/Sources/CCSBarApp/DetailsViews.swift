@@ -320,7 +320,7 @@ private struct QwenPacksPopover: View {
                   Text(status(pack)).font(.system(size: 11)).foregroundStyle(palette.label2)
                 }
                 if pack.remaining != nil, let used = pack.used, let limit = pack.limit {
-                  Text("\(TrayFormat.quantity(used, unit: pack.unit)) / \(TrayFormat.quantity(limit, unit: pack.unit)) used")
+                  Text("\(TrayFormat.decimal2(used)) of \(TrayFormat.quantity(limit, unit: pack.unit)) used")
                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.label2)
                 }
                 Text(AccountFormatting.expiration(pack.expiresAt)).font(.system(size: 11)).foregroundStyle(palette.label2)
@@ -342,7 +342,7 @@ private struct QwenPacksPopover: View {
 
   private func amount(_ pack: AccountQuotaWindow) -> String {
     if let remaining = pack.remaining { return "\(TrayFormat.quantity(remaining, unit: pack.unit)) remaining" }
-    if let used = pack.used, let limit = pack.limit { return "\(TrayFormat.quantity(used, unit: pack.unit)) / \(TrayFormat.quantity(limit, unit: pack.unit)) used" }
+    if let used = pack.used, let limit = pack.limit { return "\(TrayFormat.decimal2(used)) of \(TrayFormat.quantity(limit, unit: pack.unit)) used" }
     if let limit = pack.limit { return "\(TrayFormat.quantity(limit, unit: pack.unit)) total" }
     if let used = pack.used { return "\(TrayFormat.quantity(used, unit: pack.unit)) used" }
     return "Amount not supplied"

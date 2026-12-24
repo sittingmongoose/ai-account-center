@@ -808,6 +808,22 @@ public static class Formatting
 
     public static string Percent(double value) => Decimal2(value) + "%";
 
+    public static string Counting(double value, double target)
+    {
+        if (!double.IsFinite(value)) return Percent(value);
+        var (whole, fraction) = ShortestDigits(Math.Abs(value));
+        (whole, fraction) = RoundedDigits(whole, fraction, Places(Decimal2(target)));
+        var text = fraction.Length == 0 ? whole : whole + "." + fraction;
+        var magnitude = double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact) ? exact : Math.Abs(value);
+        return Percent(double.IsNegative(value) ? -magnitude : magnitude);
+    }
+
+    public static int Places(string words)
+    {
+        var dot = words.IndexOf('.');
+        return dot < 0 ? 0 : words.Length - dot - 1;
+    }
+
     public static string TrayTooltip(AccountDashboard? dashboard, bool stale = false, bool configured = true, string? signInState = null)
     {
         const string name = "AI Account Center";

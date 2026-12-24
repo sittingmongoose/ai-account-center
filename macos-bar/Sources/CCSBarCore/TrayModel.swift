@@ -861,6 +861,25 @@ public enum TrayFormat {
     decimal2(value) + "%"
   }
 
+  public static func counting(_ value: Double, to target: Double) -> String {
+    percent(roundedToPlaces(value, places: places(in: decimal2(target))))
+  }
+
+  public static func places(in words: String) -> Int {
+    guard let dot = words.firstIndex(of: ".") else { return 0 }
+    return words.distance(from: words.index(after: dot), to: words.endIndex)
+  }
+
+  private static func roundedToPlaces(_ value: Double, places: Int) -> Double {
+    if !value.isFinite {
+      return value
+    }
+    let (whole, fraction) = roundedDigits(abs(value), places: places)
+    let text = fraction.isEmpty ? whole : whole + "." + fraction
+    let magnitude = Double(text) ?? abs(value)
+    return value.sign == .minus ? -magnitude : magnitude
+  }
+
   public static func usedOf(_ used: Double, of limit: Double, unit: String?) -> String {
     let shown = abs(limit) >= 1_000_000 ? compact(limit) : decimal2(limit)
     return compact(used) + " of " + shown + (unit.map { " \($0)" } ?? "")
