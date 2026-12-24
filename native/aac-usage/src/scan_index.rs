@@ -1176,17 +1176,50 @@ impl Book {
     }
 
     pub(crate) fn header(&mut self, path: &Path) -> Option<CachedHeader> {
-        let meta = fsx::metadata(path).ok()?;
+        if book_debug() {
+            eprintln!("DBG header called {}", path.display());
+        }
+        let meta = match fsx::metadata(path) {
+            Ok(meta) => meta,
+            Err(_) => {
+                if book_debug() {
+                    eprintln!("DBG header no metadata");
+                }
+                return None;
+            }
+        };
         if !meta.is_file() || fsx::placeholder(&meta) {
+            if book_debug() {
+                eprintln!("DBG header not a plain file");
+            }
             return None;
         }
-        let ((device, inode), changed) = fsx::identity_and_change_stamp(path, &meta)?;
-        let key = self.key(path)?;
+        let ((device, inode), changed) = match fsx::identity_and_change_stamp(path, &meta) {
+            Some(found) => found,
+            None => {
+                if book_debug() {
+                    eprintln!("DBG header no stamp");
+                }
+                return None;
+            }
+        };
+        let key = match self.key(path) {
+            Some(key) => key,
+            None => {
+                if book_debug() {
+                    eprintln!("DBG header no key");
+                }
+                return None;
+            }
+        };
         let pass = self.pass;
         if book_debug() && !self.logs.contains_key(&key) {
             eprintln!("DBG header no entry {} known={}", path.display(), self.logs.len());
         }
-        let entry = self.logs.get_mut(&key)?;
+        let entry = match self.logs.get_mut(&key) {
+            Some(entry) => entry,
+            None => return None,
+        };
         entry.mark = pass;
         if book_debug()
             && (entry.device != device || entry.inode != inode || entry.size != meta.len() || entry.changed != changed)
@@ -1209,6 +1242,9 @@ impl Book {
         }
         let session = entry.session.clone();
         if !valid_session(&session) {
+            if book_debug() {
+                eprintln!("DBG header invalid session {session:?}");
+            }
             return None;
         }
         Some(CachedHeader {

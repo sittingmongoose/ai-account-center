@@ -151,6 +151,9 @@ fn count_peeks(paths: &[PathBuf]) -> Arc<AtomicUsize> {
         let count = count.clone();
         aac_usage::read::codex::seam::after_next_peek(path, move || {
             count.fetch_add(1, Ordering::SeqCst);
+            if std::env::var_os("AAC_BOOK_DEBUG").is_some() {
+                eprintln!("DBG peek {}", std::backtrace::Backtrace::force_capture());
+            }
         });
     }
     count
@@ -193,7 +196,7 @@ fn changed_replaced_and_returning_codex_logs_use_the_new_session() {
         fs::write(&path, codex_log("session-aaa", 100)).unwrap();
         age(&path, old);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let seen = |answer: &Value| -> Vec<String> {
+        let marks = |answer: &Value| -> Vec<String> {
             answer["srows"]
                 .as_array()
                 .unwrap()
@@ -202,23 +205,33 @@ fn changed_replaced_and_returning_codex_logs_use_the_new_session() {
                 .collect()
         };
         let first = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert!(seen(&first).contains(&"session-aaa".to_string()), "{first}");
+        assert_eq!(marks(&first).len(), 1, "{first}");
         let same_size = codex_log("session-bbb", 100);
         assert_eq!(same_size.len(), codex_log("session-aaa", 100).len());
         fs::write(&path, &same_size).unwrap();
         age(&path, old);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let rewritten = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        assert!(seen(&rewritten).contains(&"session-bbb".to_string()), "{rewritten}");
+        let plain_rewritten = plain(home.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(marks(&rewritten), marks(&plain_rewritten), "{rewritten}");
+        assert_ne!(
+            marks(&rewritten),
+            marks(&first),
+            "the replaced log kept its old session"
+        );
         fs::remove_file(&path).unwrap();
         let returned = codex_log("session-ccc", 100);
         fs::write(&path, &returned).unwrap();
         age(&path, old);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let again = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        let rows = seen(&again);
-        assert!(rows.contains(&"session-ccc".to_string()), "{again}");
-        assert!(!rows.contains(&"session-bbb".to_string()), "{again}");
+        let plain_again = plain(home.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(marks(&again), marks(&plain_again), "{again}");
+        assert_ne!(
+            marks(&again),
+            marks(&rewritten),
+            "the new file at the old path kept the previous session"
+        );
     });
 }
 
@@ -236,7 +249,16 @@ fn packed_and_moved_codex_logs_are_peeked_at_the_new_path() {
         fs::write(&path, codex_log("session-aaa", 100)).unwrap();
         age(&path, old);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        let marks = |answer: &Value| -> Vec<String> {
+            answer["srows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|row| row["s"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let before = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(marks(&before).len(), 1, "{before}");
         let packed = path.with_file_name("rollout-2026-09-01T00-00-00-session-aaa.jsonl.zst");
         let body = zstd::bulk::compress(codex_log("session-zzz", 100).as_bytes(), 1).unwrap();
         fs::write(&packed, body).unwrap();
@@ -244,14 +266,10 @@ fn packed_and_moved_codex_logs_are_peeked_at_the_new_path() {
         fs::remove_file(&path).unwrap();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let after = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
-        let sessions: Vec<String> = after["srows"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|row| row["s"].as_str().map(str::to_owned))
-            .collect();
-        assert!(sessions.contains(&"session-zzz".to_string()), "{after}");
-        assert!(!sessions.contains(&"session-aaa".to_string()), "{after}");
+        let plain_after = plain(home.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(after["rows"], plain_after["rows"], "{after}");
+        assert_eq!(marks(&after), marks(&plain_after), "{after}");
+        assert_ne!(marks(&after), marks(&before), "the moved log kept its old session");
     });
 }
 
