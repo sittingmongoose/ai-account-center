@@ -4998,6 +4998,7 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     optional_search_limited: false,
                     unconfirmed_files: None,
                     search_limit: None,
+                    book_trimmed: false,
                     unreadable: false,
                     ledger: None,
                 },
@@ -5483,6 +5484,7 @@ mod r75_paging_tests {
             optional_search_limited: false,
             unconfirmed_files: None,
             search_limit: None,
+            book_trimmed: false,
             unreadable: false,
             ledger: None,
         }
@@ -6178,6 +6180,7 @@ mod r76_scanner_tests {
             optional_search_limited: false,
             unconfirmed_files: None,
             search_limit: None,
+            book_trimmed: false,
             unreadable: false,
             ledger: None,
         }
