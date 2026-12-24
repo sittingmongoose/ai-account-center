@@ -1461,7 +1461,7 @@ public partial class MainWindow : Window
 
     private static string RowAmount(QuotaWindow window)
     {
-        if (window.Enabled == false && Formatting.IsMoney(window) && !Formatting.IsApiCredits(window))
+        if (window.Enabled == false && Formatting.IsMoney(window) && window.Kind != "balance" && !Formatting.IsApiCredits(window))
             return ReportedAmount(window) is { } numbers ? numbers + " · Disabled" : "Disabled";
         return AmountValue(window);
     }

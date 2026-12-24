@@ -122,7 +122,7 @@ extension AccountQuotaWindow {
   public func amountValue(provider: String) -> String {
     if isApiCredits { return apiCreditsValue }
     if isUnlimited && !isMoney { return "Unlimited" }
-    if isOff && isMoney { return Self.offWord }
+    if isOff && isMoney && kind != "balance" { return Self.offWord }
     return reportedAmount(provider) ?? "Not reported"
   }
 
