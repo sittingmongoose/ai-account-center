@@ -366,7 +366,11 @@ fn the_limit_ends_a_program_that_says_nothing() {
     let answer = fixture.ask_within(&fixture.request(), NOW, std::time::Duration::from_secs(2));
     let took = asked.elapsed();
     assert_eq!(answer["reason"], "no-answer", "{answer}");
-    assert!(took < std::time::Duration::from_secs(8), "took {took:?}");
+    assert!(took >= LIMIT, "took {took:?}");
+    assert!(
+        took < LIMIT + std::time::Duration::from_secs(3),
+        "took {took:?}"
+    );
     let grandchild: u32 = std::fs::read_to_string(&fixture.grandchild)
         .unwrap()
         .trim()
