@@ -573,15 +573,6 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         tree.drawn.place("flapping_share", share);
         tree.omp("flapping_share", "PM-Experiments/flap/p/q/other", "flap-other");
     }
-    if chance(seed, 39) {
-        tree.drawn.feature("experiments_linked");
-        let real = tree.dir("PM-Experiments-real");
-        fs::create_dir_all(real.join("omp/agent/sessions/-home")).unwrap();
-        let tokens = tree.tokens();
-        let log = real.join("omp/agent/sessions/-home").join(session_name("linked"));
-        fs::write(&log, omp_text("linked", tokens)).unwrap();
-        tree.drawn.place_log("experiments_linked", log, tokens);
-    }
     if chance(seed, 43) {
         tree.drawn.feature("checkout_blocked_kind");
         let repo = tree.dir("PM-Experiments/checkout-blocked");
@@ -599,6 +590,14 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         tree.drawn.place_log("root_behind_door", log, tokens);
     }
     fs::create_dir_all(home.join("PM-Experiments/perm/inner")).unwrap();
+    if chance(seed, 39) {
+        tree.drawn.feature("experiments_linked");
+        let real = home.join("PM-Experiments-real");
+        fs::rename(home.join("PM-Experiments"), &real).unwrap();
+        if link(&real, &home.join("PM-Experiments")) {
+            tree.drawn.place("experiments_linked", home.join("PM-Experiments"));
+        }
+    }
     tree.drawn
 }
 
