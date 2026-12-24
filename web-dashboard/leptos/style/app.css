@@ -1624,6 +1624,10 @@ body { min-height: 100dvh; }
   .chrome-in { gap: 12px; padding: 0 20px; }
   .chrome .nav a { padding: 0 10px; }
 }
+@media (max-width: 1439.98px) {
+  .chrome .nav a { padding: 0 6px; }
+  .chrome .nav a .ic { display: none; }
+}
 @media (max-width: 1039.98px) { .chrome .nav a { padding: 0 10px; font-size: 12.5px; } .chrome .nav a .ic, .chrome .chrome-sep { display: none; } }
 @media (max-width: 859.98px) { .chrome .upd-btn { font-size: 0; gap: 0; padding: 0 8px; } }
 :root[data-chrome='phone'] .shell { grid-template-rows: auto minmax(0, 1fr) auto; }
