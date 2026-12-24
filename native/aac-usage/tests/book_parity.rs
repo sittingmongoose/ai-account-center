@@ -110,8 +110,16 @@ fn first_difference(left: &Value, right: &Value) -> String {
             .filter(|row| !book.contains(row))
             .map(|row| row.to_string())
             .collect();
+        for row in &only_book {
+            println!("ONLY book {field} {row}");
+        }
+        for row in &only_plain {
+            println!("ONLY plain {field} {row}");
+        }
         out.push_str(&format!(
-            "{field}: {field}_book_only={only_book:?} {field}_plain_only={only_plain:?}; "
+            "{field}: book_only={} plain_only={}; ",
+            only_book.len(),
+            only_plain.len()
         ));
     }
     for field in ["truncated", "discoveryTruncated"] {
