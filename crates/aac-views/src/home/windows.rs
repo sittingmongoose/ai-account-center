@@ -376,11 +376,20 @@ fn is_unlimited(w: &Win) -> bool {
 
 /// view-model.mjs `isMeterWindow`.
 pub fn is_meter(w: &Win) -> bool {
-    !is_money(w) && !is_true(w.get("unlimited"))
+    !is_money(w) && !is_unlimited(w)
 }
 
 pub(super) fn tells_usage(w: &Win) -> bool {
-    !is_money(w) || is_unlimited(w)
+    if !is_money(w) {
+        return true;
+    }
+    if is_unlimited(w) || is_off(w) {
+        return true;
+    }
+    w.num("used").is_some()
+        || w.num("remaining").is_some()
+        || w.num("limit").is_some()
+        || used_percent(w).is_some()
 }
 
 /// view-model.mjs `usedPercent` over a bare window-shaped object (an analytics history point is read by the
@@ -989,6 +998,145 @@ fn strip_prefix_ci<'s>(s: &'s str, prefix: &str) -> Option<&'s str> {
     })
 }
 
+/// The money rule of a balance, spend or extra-usage window: every number it knows is shown, and "Unavailable" stands
+/// only where it knows none. The value and unit are the amount, `beside` the rest of the numbers and any state word.
+struct MoneyWords {
+    value: String,
+    unit: String,
+    beside: Vec<String>,
+}
+
+impl MoneyWords {
+    /// The whole phrase this window says when it is switched on: every known number, in Home's words.
+    fn phrase(&self) -> String {
+        [self.value.clone(), self.unit.clone(), self.beside.join(" ")]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+fn money_words(cx: &Ctx, w: &Win) -> R<MoneyWords> {
+    let kind = w.text("kind");
+    let unit = Some(w.text("unit"));
+    let amount = |value: f64| unit_amount(cx.quota_number(Some(value)), unit);
+    let used = w.num("used");
+    let left = w.num("remaining");
+    let limit = w.num("limit");
+    let used_text = match used {
+        Some(value) => Some(amount(value)?),
+        None => None,
+    };
+    let left_text = match left {
+        Some(value) => Some(amount(value)?),
+        None => None,
+    };
+    let limit_text = match limit {
+        Some(value) => Some(amount(value)?),
+        None => None,
+    };
+    let percent = display_percent(cx, w);
+    let percent_text_of = match percent {
+        Some(value) => Some(percent_text(cx, Some(w), value)?),
+        None => None,
+    };
+    let mut beside = Vec::new();
+    let limits = |word: &str| limit_text.as_ref().map(|text| format!("of {text} {word}"));
+    let (value, rest) = match kind {
+        "balance" => match (&left_text, limits("left")) {
+            (Some(text), Some(of)) => (text.clone(), of),
+            (Some(text), None) => (text.clone(), String::new()),
+            (None, _) => match (&used_text, limits("used")) {
+                (Some(text), Some(of)) => (text.clone(), of),
+                (Some(text), None) => (text.clone(), "used".into()),
+                (None, _) => match (&percent_text_of, &limit_text) {
+                    (Some(text), Some(total)) => {
+                        beside.push(format!("of {total}"));
+                        (text.clone(), String::new())
+                    }
+                    (Some(text), None) => (text.clone(), String::new()),
+                    (None, Some(total)) => (format!("Limit {total}"), String::new()),
+                    (None, None) => ("Unavailable".into(), String::new()),
+                },
+            },
+        },
+        "spend" => match (&used_text, limits("spent")) {
+            (Some(text), Some(of)) => (text.clone(), of),
+            (Some(text), None) => (text.clone(), "spent".into()),
+            (None, _) => match (&left_text, limits("left")) {
+                (Some(text), Some(of)) => (text.clone(), of),
+                (Some(text), None) => (format!("{text} left"), String::new()),
+                (None, _) => match (&percent_text_of, &limit_text) {
+                    (Some(text), Some(total)) => {
+                        beside.push(format!("of {total}"));
+                        (text.clone(), String::new())
+                    }
+                    (Some(text), None) => (text.clone(), String::new()),
+                    (None, Some(total)) => (format!("Limit {total}"), String::new()),
+                    (None, None) => ("Unavailable".into(), String::new()),
+                },
+            },
+        },
+        _ => match (&used_text, &limit_text) {
+            (Some(text), Some(total)) => {
+                beside.push(format!("of {total}"));
+                (text.clone(), "used".into())
+            }
+            (Some(text), None) => (text.clone(), "used".into()),
+            (None, _) => match (&percent_text_of, &limit_text) {
+                (Some(text), Some(total)) => {
+                    beside.push(format!("of {total}"));
+                    (text.clone(), String::new())
+                }
+                (Some(text), None) => (text.clone(), String::new()),
+                (None, _) => match (&left_text, limits("left")) {
+                    (Some(text), Some(of)) => (text.clone(), of),
+                    (Some(text), None) => (format!("{text} left"), String::new()),
+                    (None, Some(total)) => (format!("Limit {total}"), String::new()),
+                    (None, None) => ("Unavailable".into(), String::new()),
+                },
+            },
+        },
+    };
+    let leads_with_used = used_text.is_some() && kind != "balance";
+    let mut shows_used = leads_with_used;
+    if leads_with_used {
+        if let Some(text) = &left_text {
+            beside.push(format!("{text} left"));
+        }
+    } else if kind == "balance"
+        && left_text.is_some()
+        && let Some(shown) = &used_text
+        && used != Some(0.0)
+    {
+        beside.push(format!("{shown} used"));
+        shows_used = true;
+    }
+    let percent_shown = percent_text_of.as_ref().is_some_and(|text| *text == value);
+    if let Some(text) = &percent_text_of
+        && !percent_shown
+        && !(shows_used && limit_text.is_some())
+    {
+        beside.push(text.clone());
+    }
+    Ok(MoneyWords {
+        value,
+        unit: rest,
+        beside,
+    })
+}
+
+/// A switched-off spend or extra-usage window leads with Off and carries the numbers it knows beside it.
+fn switched_off_numbers(words: &MoneyWords) -> String {
+    let phrase = words.phrase();
+    if phrase == "Unavailable" {
+        String::new()
+    } else {
+        phrase
+    }
+}
+
 /// view-model.mjs `amountView`.
 pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<AmountView> {
     let unit = w.text("unit");
@@ -1064,57 +1212,31 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             expires,
         ]);
     } else if is_str(w.get("kind"), "spend") {
-        let spent_so_far = or_unavailable(unit_amount(num("used"), unit_opt)?);
-        let beside = match num("limit") {
-            Some(l) => format!("of {} spent", unit_amount(Some(l), unit_opt)?),
-            None => "spent".into(),
-        };
+        let words = money_words(cx, w)?;
         if is_off(w) {
             value = "Off".into();
-            sub = joined(&[format!("{spent_so_far} {beside}"), reset()?]);
+            sub = joined(&[switched_off_numbers(&words), reset()?]);
         } else {
-            value = spent_so_far;
-            suffix = beside;
-            sub = reset()?;
+            value = words.value;
+            suffix = words.unit;
+            let beside = joined(&words.beside);
+            sub = joined(&[beside, reset()?]);
         }
     } else if is_str(w.get("kind"), "extra_usage") {
         icon = "zap";
-        if is_false(w.get("enabled")) {
+        let words = money_words(cx, w)?;
+        let percent_shown = w.num("used").is_none() && display_percent(cx, w).is_some();
+        let mut beside = words.beside.clone();
+        if percent_shown {
+            beside.push(expires.clone());
+        }
+        if is_off(w) {
             value = "Off".into();
-            sub = match (num("limit"), num("used")) {
-                (Some(l), _) => format!("Limit {}", unit_amount(Some(l), unit_opt)?),
-                (None, Some(u)) if !unit.is_empty() => {
-                    format!("{} used", unit_amount(Some(u), unit_opt)?)
-                }
-                _ => String::new(),
-            };
+            sub = joined(&[switched_off_numbers(&words), joined(&beside)]);
         } else {
-            let percent = if w.num("used").is_none() && !is_true(w.get("unlimited")) {
-                display_percent(cx, w)
-            } else {
-                None
-            };
-            value = match (num("used"), percent) {
-                (Some(u), _) => unit_amount(Some(u), unit_opt)?,
-                (None, Some(p)) => format!("{}% used", percent_text(cx, Some(w), p)?),
-                _ => "Unavailable".into(),
-            };
-            suffix = if num("used").is_some() {
-                "used".into()
-            } else {
-                String::new()
-            };
-            sub = joined(&[
-                match num("limit") {
-                    Some(l) => format!("of {}", unit_amount(Some(l), unit_opt)?),
-                    None => String::new(),
-                },
-                if percent.is_some() {
-                    expires.clone()
-                } else {
-                    String::new()
-                },
-            ]);
+            value = words.value;
+            suffix = words.unit;
+            sub = joined(&beside);
         }
     } else if unit == "resets" {
         icon = "rotate";
@@ -1195,6 +1317,16 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
             reset()?,
             if same_exp { String::new() } else { expires },
         ]);
+    } else if is_money(w) {
+        let words = money_words(cx, w)?;
+        value = words.value;
+        suffix = words.unit;
+        let mut beside = words.beside;
+        if is_off(w) {
+            beside.push("Off".into());
+        }
+        beside.push(expires.clone());
+        sub = joined(&beside);
     } else {
         value = match (num("remaining"), num("used")) {
             (Some(r), _) => unit_amount(Some(r), unit_opt)?,

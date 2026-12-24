@@ -492,12 +492,21 @@ async fn collected() -> Vec<(&'static str, Value)> {
             "claude-extra-percent",
             json!({"enabled": true, "usedPercent": 40.0, "remainingPercent": 60.0}),
         ),
+        (
+            "claude-extra-percent-and-limit",
+            json!({"enabled": true, "usedPercent": 40.0, "remainingPercent": 60.0, "limit": 20.0}),
+        ),
     ] {
         rows.push((name, claude_with_extra_usage(name, fields)));
     }
     for (name, fields) in [
         ("claude-only-balance", json!({})),
         ("claude-balance-off", off.clone()),
+        ("claude-balance-left-and-limit", json!({"limit": 20.0})),
+        (
+            "claude-balance-used-and-limit",
+            json!({"used": 3.25, "limit": 20.0, "remaining": null}),
+        ),
     ] {
         rows.push((
             name,
@@ -735,14 +744,11 @@ fn money_glances(window: &Value) -> bool {
             .as_f64()
             .is_some_and(|value| value.is_finite())
     };
-    match window["kind"].as_str() {
-        Some("balance") => number("remaining") || number("used"),
-        Some("spend") => number("used"),
-        Some("extra_usage") => {
-            number("used") || number("usedPercent") || number("remainingPercent")
-        }
-        _ => false,
-    }
+    number("remaining")
+        || number("used")
+        || number("limit")
+        || number("usedPercent")
+        || number("remainingPercent")
 }
 
 fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value> {
@@ -776,7 +782,17 @@ fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value>
         }
         let amount = named(amounts, window)?;
         let text = amount["text"].as_str()?;
-        let shown = if amount["unlimitedBeside"] == true {
+        let numbers = amount["detail"]
+            .as_str()
+            .filter(|detail| !detail.is_empty())
+            .unwrap_or(text);
+        let shown = if window["enabled"] == false {
+            if numbers == MISSING_AMOUNT || numbers.is_empty() {
+                "Off".to_owned()
+            } else {
+                format!("{numbers} · Off")
+            }
+        } else if amount["unlimitedBeside"] == true {
             if text == MISSING_AMOUNT {
                 "Unlimited".to_owned()
             } else {

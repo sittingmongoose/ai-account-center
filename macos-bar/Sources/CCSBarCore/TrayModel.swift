@@ -100,6 +100,12 @@ extension AccountQuotaWindow {
     if isRolledUpPacks(provider), let remaining, let limit {
       return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
     }
+    if kind == "balance" {
+      if let remaining, let limit, limit > 0 {
+        return "\(quantity(remaining)) of \(quantity(limit)) left"
+      }
+      if let used, let limit { return "\(quantity(used)) of \(quantity(limit)) used" }
+    }
     if let used, let limit { return "\(quantity(used)) of \(quantity(limit))" }
     if let used { return "\(quantity(used)) used" }
     if !isUnlimited, let percent = meterUsedPercent {
@@ -116,6 +122,7 @@ extension AccountQuotaWindow {
   public func amountValue(provider: String) -> String {
     if isApiCredits { return apiCreditsValue }
     if isUnlimited && !isMoney { return "Unlimited" }
+    if isOff && isMoney { return Self.offWord }
     return reportedAmount(provider) ?? "Not reported"
   }
 
@@ -131,7 +138,12 @@ extension AccountQuotaWindow {
       }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    if isOff && isMoney { parts.append(Self.offWord) }
+    if isOff && isMoney {
+      if let numbers = reportedAmount(provider) { parts.append(numbers) }
+      parts.append(Self.offWord)
+      if resetAt != nil { parts.append(TrayFormat.longReset(resetAt)) }
+      return parts.joined(separator: " · ")
+    }
     if key == "session_reset_allowance" {
       if !TrayFormat.nextAvailable(resetAt).isEmpty { parts.append(TrayFormat.nextAvailable(resetAt)) }
       if !clearsText.isEmpty { parts.append(clearsText) }
@@ -149,7 +161,10 @@ extension AccountQuotaWindow {
 
   public func glanceText(provider: String) -> String? {
     if isUnlimitedMoney { return reportedAmount(provider).map { "\($0) · Unlimited" } ?? "Unlimited" }
-    if isMoney && !isApiCredits { return amountValue(provider: provider) }
+    if isMoney && !isApiCredits {
+      if isOff { return reportedAmount(provider).map { "\($0) · \(Self.offWord)" } ?? Self.offWord }
+      return amountValue(provider: provider)
+    }
     return isUnlimited ? amountValue(provider: provider) : nil
   }
 

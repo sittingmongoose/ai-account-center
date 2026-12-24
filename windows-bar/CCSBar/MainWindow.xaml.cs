@@ -1143,7 +1143,7 @@ public partial class MainWindow : Window
                 var label = Ui.Text(ShortLabel(provider, window), 12, "Ink2", FontWeights.Medium); label.Margin = new Thickness(0, 0, 8, 0);
                 var text = Formatting.IsUnlimitedMoney(window)
                     ? (ReportedAmount(window) is { } reported ? reported + " · Unlimited" : "Unlimited")
-                    : AmountValue(window);
+                    : RowAmount(window);
                 var amount = Ui.Text(text, 12, "Ink", FontWeights.SemiBold);
                 amount.Uid = "row-money:" + representative.Id + "|" + window.Key;
                 line.Children.Add(label); line.Children.Add(amount); lines.Children.Add(line);
@@ -1422,6 +1422,10 @@ public partial class MainWindow : Window
                 var subParts = new List<string>();
                 if (Formatting.IsUnlimitedMoney(window)) subParts.Add("Unlimited");
                 if (window.Enabled == false && !Formatting.IsApiCredits(window)) subParts.Add("Disabled");
+                if (window.Enabled == false && Formatting.IsMoney(window) && !Formatting.IsApiCredits(window) && ReportedAmount(window) is { } offNumbers) subParts.Add(offNumbers);
+                if (Formatting.IsMoney(window) && window.Remaining is double moneyLeft && double.IsFinite(moneyLeft) && moneyLeft >= 0
+                    && (window.Used is not null || window.DisplayPercent is not null))
+                    subParts.Add(Formatting.Amount(moneyLeft, window.Unit) + " left");
                 var allowance = window.Key == "session_reset_allowance";
                 var refill = Formatting.ClearsText(window);
                 if (rollup) { var packs = Formatting.ResetPackRollupDetail(window); if (packs.Length > 0) subParts.Add(packs); }
@@ -1451,7 +1455,15 @@ public partial class MainWindow : Window
     private static string AmountValue(QuotaWindow window)
     {
         if (window.Unlimited && !Formatting.IsMoney(window)) return "Unlimited";
+        if (window.Enabled == false && Formatting.IsMoney(window)) return "Disabled";
         return ReportedAmount(window) ?? "Unavailable";
+    }
+
+    private static string RowAmount(QuotaWindow window)
+    {
+        if (window.Enabled == false && Formatting.IsMoney(window) && !Formatting.IsApiCredits(window))
+            return ReportedAmount(window) is { } numbers ? numbers + " · Disabled" : "Disabled";
+        return AmountValue(window);
     }
 
     private static string? ReportedAmount(QuotaWindow window)
