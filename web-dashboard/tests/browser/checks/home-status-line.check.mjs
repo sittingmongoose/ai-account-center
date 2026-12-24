@@ -47,10 +47,14 @@ const MEASURE = (job) => {
 	const right = chrome?.querySelector('.chrome-right');
 	const desk = document.documentElement.dataset.chrome === 'desk';
 	const navRight = () => (desk && nav && visible(nav) ? edge(nav) : null);
-	const rightBox = () =>
-		desk && right && visible(right)
-			? { left: Math.round(right.getBoundingClientRect().left), right: edge(right) }
-			: null;
+	const rightBox = () => {
+		if (!(desk && right && visible(right))) return null;
+		const buttons = [...right.children].filter(visible);
+		return {
+			left: Math.round(right.getBoundingClientRect().left),
+			right: buttons.length > 0 ? Math.max(...buttons.map(edge)) : edge(right),
+		};
+	};
 	return {
 		theme: document.documentElement.dataset.theme,
 		chrome: document.documentElement.dataset.chrome,
