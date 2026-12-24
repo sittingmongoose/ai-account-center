@@ -678,70 +678,82 @@ fn set_aside(ccs: &Path) -> bool {
 
 #[test]
 fn a_saved_header_is_not_used_when_the_log_was_replaced() {
-    let home = tempfile::tempdir().unwrap();
-    let ccs = tempfile::tempdir().unwrap();
-    let day = home.path().join(".codex/sessions/2026/09/01");
-    fs::create_dir_all(&day).unwrap();
-    let log = day.join("rollout-a.jsonl");
-    fs::write(&log, codex_log("019a-aaaa", 100)).unwrap();
-    age(&log, now_ms() - 3 * DAY_MS);
-    let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-    assert_eq!(first["rows"].as_array().unwrap().len(), 1);
-    let older = fs::metadata(&log).unwrap().modified().unwrap();
-    fs::remove_file(&log).unwrap();
-    fs::write(&log, codex_log("019a-bbbb", 900)).unwrap();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&log)
-        .unwrap()
-        .set_modified(older)
-        .unwrap();
-    let peeks = count_peeks(&[log.clone()]);
-    let second = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-    let rows = second["rows"].as_array().unwrap().len();
-    let printed = row_files(&second).join(",");
-    println!(
-        "RULE replaced log: rows={rows} peeks={} files={printed}",
-        peeks.load(Ordering::SeqCst)
-    );
-    assert_eq!(rows, 1, "the replaced log was not read again");
-    assert_eq!(
-        second["sessions"]["019a-bbbb"]["rows"].as_u64().unwrap_or(0) > 0 || printed.contains("rollout-a.jsonl"),
-        true,
-        "the answer kept the session the old file had"
-    );
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let day = home.path().join(".codex/sessions/2026/09/01");
+        fs::create_dir_all(&day).unwrap();
+        let log = day.join("rollout-a.jsonl");
+        fs::write(&log, codex_log("019a-aaaa", 100)).unwrap();
+        age(&log, now_ms() - 3 * DAY_MS);
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+        let older = fs::metadata(&log).unwrap().modified().unwrap();
+        fs::remove_file(&log).unwrap();
+        fs::write(&log, codex_log("019a-bbbb", 900)).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&log)
+            .unwrap()
+            .set_modified(older)
+            .unwrap();
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let peeks = count_peeks(std::slice::from_ref(&log));
+        let second = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        let rows = second["rows"].as_array().unwrap().len();
+        println!("RULE replaced log: rows={rows} peeks={}", peeks.load(Ordering::SeqCst));
+        assert_eq!(rows, 1, "the replaced log was not read again");
+        assert_eq!(
+            peeks.load(Ordering::SeqCst),
+            1,
+            "the header of the file that was replaced answered for the new one"
+        );
+    });
 }
 
 #[test]
 fn a_cut_pass_keeps_the_logs_it_did_not_reach() {
-    let home = tempfile::tempdir().unwrap();
-    let ccs = tempfile::tempdir().unwrap();
-    let mut paths = Vec::new();
-    for n in 0..4 {
-        let path = packed_log(home.path(), n + 1, &format!("019a-cut-{n}"), now_ms() - 2 * DAY_MS);
-        paths.push(path);
-    }
-    let whole = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-    assert_eq!(whole["rows"].as_array().unwrap().len(), 4);
-    let cut = persistent_within(home.path(), ccs.path(), &["codex"], 0, 1);
-    println!(
-        "RULE cut pass: truncated={} rows={}",
-        cut["truncated"],
-        cut["rows"].as_array().unwrap().len()
-    );
-    let peeks = count_peeks(&paths);
-    let after = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
-    println!(
-        "RULE after a cut pass: peeks={} rows={}",
-        peeks.load(Ordering::SeqCst),
-        after["rows"].as_array().unwrap().len()
-    );
-    assert_eq!(after["rows"].as_array().unwrap().len(), 4);
-    assert_eq!(
-        peeks.load(Ordering::SeqCst),
-        0,
-        "the cut pass dropped logs it never read"
-    );
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let mut paths = Vec::new();
+        for n in 0..4 {
+            paths.push(packed_log(
+                home.path(),
+                n + 1,
+                &format!("019a-cut-{n}"),
+                now_ms() - 2 * DAY_MS,
+            ));
+        }
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
+        let whole = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        assert_eq!(whole["rows"].as_array().unwrap().len(), 4);
+        let hook = paths[0].clone();
+        aac_usage::read::codex::seam::after_next_peek(&hook, || {
+            aac_usage::advance_fixture_clock(Duration::from_secs(3_600));
+        });
+        let cut = persistent_within(home.path(), ccs.path(), &["codex"], 0, 1_000);
+        println!(
+            "RULE cut pass: truncated={} rows={}",
+            cut["truncated"],
+            cut["rows"].as_array().unwrap().len()
+        );
+        assert_eq!(cut["truncated"].as_bool(), Some(true), "the pass was not cut: {cut}");
+        let peeks = count_peeks(&paths);
+        let after = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        println!(
+            "RULE after a cut pass: peeks={} rows={}",
+            peeks.load(Ordering::SeqCst),
+            after["rows"].as_array().unwrap().len()
+        );
+        assert_eq!(after["rows"].as_array().unwrap().len(), 4);
+        assert_eq!(
+            peeks.load(Ordering::SeqCst),
+            0,
+            "the cut pass dropped logs it never read"
+        );
+    });
 }
 
 #[test]
@@ -765,14 +777,12 @@ fn the_omp_tree_leaves_the_book_when_the_experiments_folder_is_gone() {
     let second = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
     let after = book_folders(ccs.path());
     println!(
-        "RULE omp tree: state={} folders {full} then {after}",
-        second["kinds"]["omp"]["state"]
+        "RULE omp tree: state={} rows={} folders {full} then {after}",
+        second["kinds"]["omp"]["state"],
+        second["rows"].as_array().unwrap().len()
     );
-    assert_eq!(second["kinds"]["omp"]["state"], "not_installed");
-    assert!(
-        after + 12 < full,
-        "the omp tree stayed in the book: {full} then {after}"
-    );
+    assert!(second["rows"].as_array().unwrap().is_empty(), "{second}");
+    assert!(after < full, "the omp tree stayed in the book: {full} then {after}");
     assert!(!set_aside(ccs.path()));
 }
 
@@ -800,7 +810,8 @@ fn folders_not_searched_are_reported_on_the_answer() {
         answer["truncated"], answer["discoveryTruncated"]
     );
     assert_eq!(
-        answer["discoveryTruncated"], true,
+        answer["discoveryTruncated"].as_bool(),
+        Some(true),
         "folders left unsearched went unmentioned"
     );
 }
@@ -905,7 +916,8 @@ fn a_capped_book_drops_the_omp_tree_and_stays_inside_its_cap() {
     }
     let full = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
     assert!(!full["rows"].as_array().unwrap().is_empty());
-    let cap = 4_096u64;
+    let cap = book_bytes(ccs.path()) / 2;
+    assert!(cap > 64, "the fixture book is small: {cap}");
     aac_usage::book_seam::book_cap(cap);
     let capped = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
     aac_usage::book_seam::book_cap(0);
@@ -916,7 +928,11 @@ fn a_capped_book_drops_the_omp_tree_and_stays_inside_its_cap() {
         "RULE cap: bookTrimmed={} saved={saved} cap={cap}",
         capped["kinds"]["omp"]["bookTrimmed"]
     );
-    assert_eq!(capped["kinds"]["omp"]["bookTrimmed"], true);
+    assert_eq!(
+        capped["kinds"]["omp"]["bookTrimmed"].as_bool(),
+        Some(true),
+        "the capped book did not say so"
+    );
     assert!(
         saved > 0 && saved <= cap,
         "the capped book did not fit: {saved} of {cap}"

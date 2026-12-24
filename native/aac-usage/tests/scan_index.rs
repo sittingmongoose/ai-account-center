@@ -178,7 +178,7 @@ fn unix_a_restored_folder_time_still_shows_a_new_log() {
 }
 
 #[test]
-fn a_folder_changed_a_moment_ago_is_listed_again_and_a_settled_one_is_not() {
+fn a_folder_changed_a_moment_ago_is_listed_again_and_a_settled_one_is_looked_at_once() {
     for (offset_ms, listed_again) in [(10i128, true), (60i128, false)] {
         let home = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
@@ -201,17 +201,20 @@ fn a_folder_changed_a_moment_ago_is_listed_again_and_a_settled_one_is_not() {
         });
         if listed_again {
             assert!(
-                listed > 0,
+                listed > 1,
                 "a change younger than the settle margin was trusted at {offset_ms} ms"
             );
         } else {
-            assert_eq!(listed, 0, "a settled folder was listed again at {offset_ms} ms");
+            assert_eq!(
+                listed, 1,
+                "a settled tree was listed again at {offset_ms} ms, not one look at its log folder"
+            );
         }
     }
 }
 
 #[test]
-fn an_unchanged_experiment_tree_is_listed_once() {
+fn an_unchanged_experiment_tree_is_listed_once_and_each_log_folder_is_looked_at_once() {
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     for lab in 0..12 {
@@ -233,8 +236,9 @@ fn an_unchanged_experiment_tree_is_listed_once() {
     });
     assert!(listed_first > 20, "the first pass lists the tree ({listed_first})");
     assert_eq!(
-        listed_second, 0,
-        "an unchanged tree is listed once ({listed_first} against {listed_second})"
+        listed_second, 12,
+        "an unchanged tree is listed once and each of its 12 log folders is looked at once \
+         ({listed_first} against {listed_second})"
     );
 }
 
@@ -486,9 +490,10 @@ fn a_log_written_into_a_probed_folder_is_found_on_the_next_pass_for_every_kind()
         fs::write(folder.join("sessions").join(name), "{}\n").unwrap();
         std::thread::sleep(Duration::from_millis(60));
         let second = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+        let expected = vec![folder.clone()];
         assert_eq!(
             second.found.get(kind),
-            Some(&vec![folder.clone()]),
+            Some(&expected),
             "{kind}: the log written into the probed folder was not found"
         );
     }

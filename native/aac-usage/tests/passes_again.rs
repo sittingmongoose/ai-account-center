@@ -100,6 +100,12 @@ fn link_dir(target: &Path, link: &Path) {
     assert!(status.success());
 }
 
+fn unlink_dir(path: &Path) {
+    if fs::remove_file(path).is_err() {
+        fs::remove_dir(path).unwrap();
+    }
+}
+
 fn set_aside(ccs: &Path) -> bool {
     ccs.join("analytics-scan-index-v1/book-v2.bin.stale").exists()
 }
@@ -392,7 +398,7 @@ fn repointed_experiments_folder() {
         settle();
         let before = scan(home.path(), Some(ccs.path()), "omp");
         say("h2c first target", "omp", &before);
-        fs::remove_file(home.path().join("PM-Experiments")).unwrap();
+        unlink_dir(&home.path().join("PM-Experiments"));
         link_dir(&second, &home.path().join("PM-Experiments"));
         settle();
         let after = scan(home.path(), Some(ccs.path()), "omp");

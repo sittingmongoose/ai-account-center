@@ -981,24 +981,23 @@ impl Book {
         Fresh::Listed
     }
 
-    fn probe(&mut self, id: u32, path: &Path) -> usize {
+    fn probe(&mut self, id: u32, path: &Path) {
         let kind = self.folders[id as usize].kind;
         if !(1..=KINDS.len() as u8).contains(&kind) {
-            return 0;
+            return;
         }
         let kind = KINDS[kind as usize - 1];
         if let Err(error) = folder_stamp(path, fsx::Links::Refuse) {
             if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) {
                 self.drop_subtree(id);
-                return 1;
+                return;
             }
             self.fail(id, HOME_FOLDER_DEPTH + 1);
-            return 1;
+            return;
         }
         let (holds, failed) = discover::holds_logs(kind, path);
         self.set_flag(id, HOLDS, holds);
         self.set_flag(id, FAILED, failed);
-        1
     }
 
     fn for_each(&self, root: u32, root_path: &Path, visit: &mut dyn FnMut(u32, &Path, usize)) {
@@ -1062,7 +1061,8 @@ impl Book {
 
     fn visit(&mut self, id: u32, path: &Path, depth: usize, stack: &mut Vec<(u32, PathBuf, usize)>) -> usize {
         if self.folders[id as usize].kind != 0 {
-            return self.probe(id, path);
+            self.probe(id, path);
+            return 0;
         }
         let rules = Rules {
             child: &experiment_child,
