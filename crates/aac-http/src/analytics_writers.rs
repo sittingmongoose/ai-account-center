@@ -779,6 +779,30 @@ fn has_readable_records(answer: &Answer, cache: &scan_state::Cache, kind: &str) 
             .any(|row| &*row.kind == kind)
 }
 
+fn trimmed_book(tool: &str, answer: &Answer) -> Option<String> {
+    (answer.read(tool)["bookTrimmed"] == true)
+        .then(|| format!("Analytics scanner trimmed its book of remembered folders for {tool}"))
+}
+
+#[cfg(test)]
+mod trimmed_book_lines {
+    use super::{Answer, trimmed_book};
+    use serde_json::json;
+
+    #[test]
+    fn a_capped_book_says_so_and_a_whole_one_says_nothing() {
+        let capped = Answer::from_value(&json!({
+            "kinds": {"codex": {"state": "ok", "bookTrimmed": true}}
+        }));
+        assert_eq!(
+            trimmed_book("codex", &capped).as_deref(),
+            Some("Analytics scanner trimmed its book of remembered folders for codex")
+        );
+        let whole = Answer::from_value(&json!({"kinds": {"codex": {"state": "ok"}}}));
+        assert_eq!(trimmed_book("codex", &whole), None);
+    }
+}
+
 fn answer_incomplete(answer: &Answer, kind: &str) -> bool {
     let read = answer.read(kind);
     read["unreadable"] == true
@@ -1435,6 +1459,9 @@ fn apply_calls<'h>(
                                 continue;
                             }
                             scanned = true;
+                            if let Some(line) = trimmed_book(kind, &answer) {
+                                tracing::info!(host, "{line}");
+                            }
                             let (limited, discovering) = flags(kind);
                             let mut cache = change.tool(kind)?;
                             let claude_identities = (kind == "claude").then(|| {
