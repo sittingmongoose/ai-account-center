@@ -15,6 +15,7 @@ const EMAIL: &str = "work@example.test";
 const OTHER: &str = "acct-other-9";
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 const NOW: i64 = 1_800_000_000_000;
+const LIMIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn stamp(ms: i64) -> String {
     chrono::DateTime::from_timestamp_millis(ms)
@@ -191,12 +192,17 @@ impl Fixture {
     }
 
     fn ask(&self, request: &Value, now: i64) -> Value {
+        self.ask_within(request, now, LIMIT)
+    }
+
+    fn ask_within(&self, request: &Value, now: i64, limit: std::time::Duration) -> Value {
         aac_agent::codex_renew::handle_at(
             request,
             &self.home,
             Some(&self.xdg),
             Some(std::ffi::OsStr::new("/usr/bin:/bin")),
             now,
+            limit,
         )
     }
 
@@ -349,6 +355,50 @@ fn nothing_of_the_program_survives_a_timeout() {
         homes.is_empty(),
         "a temporary home was left behind: {homes:?}"
     );
+}
+
+#[test]
+fn the_limit_ends_a_program_that_says_nothing() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.install("hang", NOW + 9 * DAY_MS, &stamp(NOW));
+
+    let asked = std::time::Instant::now();
+    let answer = fixture.ask_within(&fixture.request(), NOW, std::time::Duration::from_secs(2));
+    let took = asked.elapsed();
+    assert_eq!(answer["reason"], "no-answer", "{answer}");
+    assert!(took < std::time::Duration::from_secs(8), "took {took:?}");
+    let grandchild: u32 = std::fs::read_to_string(&fixture.grandchild)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut ended = false;
+    for _ in 0..40 {
+        if aac_files::process::is_dead(grandchild) {
+            ended = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(ended, "the program outlived its limit");
+}
+
+#[test]
+fn a_refused_reading_is_renewed_although_days_are_left() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + 5 * DAY_MS, NOW - DAY_MS, "chatgpt");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let plain = fixture.ask(&fixture.request(), NOW);
+    assert_eq!(plain["outcome"], "not-due", "{plain}");
+    assert_eq!(fixture.launched(), 0);
+
+    let mut request = fixture.request();
+    request["refused"] = json!(true);
+    let asked = fixture.ask(&request, NOW);
+    assert_eq!(asked["outcome"], "renewed", "{asked}");
+    assert_eq!(fixture.launched(), 1);
 }
 
 #[test]

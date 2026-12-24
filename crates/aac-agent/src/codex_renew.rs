@@ -23,7 +23,8 @@ use std::{
 
 /// Less than three days of access token left is due.
 pub const RENEW_DUE_MS: i64 = 3 * 24 * 60 * 60 * 1000;
-const DEADLINE: Duration = Duration::from_secs(60);
+/// The longest a single renewal may take, however much of its budget the caller left.
+pub const RENEW_LIMIT: Duration = Duration::from_secs(60);
 const MAX_AUTH_BYTES: u64 = 1024 * 1024;
 const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 const CLIENT_NAME: &str = "ai_account_center";
@@ -295,24 +296,33 @@ const ALLOWED_ENVIRONMENT: &[&str] = &[
     "WINDIR",
 ];
 
-fn next_frame(reader: &mut impl BufRead, want: u64, deadline: Instant) -> Option<Value> {
+fn reader(stream: impl Read + Send + 'static) -> std::sync::mpsc::Receiver<Value> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut lines = BufReader::new(stream);
+        loop {
+            let mut line = Vec::new();
+            let read = lines
+                .by_ref()
+                .take(MAX_FRAME_BYTES as u64 + 1)
+                .read_until(b'\n', &mut line);
+            if !matches!(read, Ok(read) if read > 0) || line.len() > MAX_FRAME_BYTES {
+                return;
+            }
+            if let Ok(value) = serde_json::from_slice::<Value>(&line)
+                && send.send(value).is_err()
+            {
+                return;
+            }
+        }
+    });
+    receive
+}
+
+fn frame(frames: &std::sync::mpsc::Receiver<Value>, want: u64, deadline: Instant) -> Option<Value> {
     loop {
         let left = deadline.checked_duration_since(Instant::now())?;
-        if left.is_zero() {
-            return None;
-        }
-        let mut line = Vec::new();
-        let read = reader
-            .by_ref()
-            .take(MAX_FRAME_BYTES as u64 + 1)
-            .read_until(b'\n', &mut line)
-            .ok()?;
-        if read == 0 || line.len() > MAX_FRAME_BYTES {
-            return None;
-        }
-        let Ok(value) = serde_json::from_slice::<Value>(&line) else {
-            return None;
-        };
+        let value = frames.recv_timeout(left).ok()?;
         if value["id"].as_u64() == Some(want) {
             return Some(value);
         }
@@ -328,7 +338,7 @@ fn say(stdin: &mut impl Write, frame: Value) -> Option<()> {
 
 fn converse(server: &mut Server, deadline: Instant) -> Option<bool> {
     let mut stdin = server.child.stdin.take()?;
-    let mut reader = BufReader::new(server.child.stdout.take()?);
+    let frames = reader(server.child.stdout.take()?);
     say(
         &mut stdin,
         json!({"id":1,"method":"initialize","params":{
@@ -337,14 +347,14 @@ fn converse(server: &mut Server, deadline: Instant) -> Option<bool> {
         }}),
     )?;
     say(&mut stdin, json!({"method":"initialized"}))?;
-    next_frame(&mut reader, 1, deadline)?;
+    frame(&frames, 1, deadline)?;
     say(
         &mut stdin,
         json!({"id":2,"method":"getAuthStatus","params":{
             "includeToken":true,"refreshToken":true
         }}),
     )?;
-    let reply = next_frame(&mut reader, 2, deadline)?;
+    let reply = frame(&frames, 2, deadline)?;
     if reply.get("error").is_some_and(|error| !error.is_null()) {
         return None;
     }
@@ -362,8 +372,8 @@ fn lock_path(runtime_dir: Option<&Path>, parent: &Path, tag: &str) -> PathBuf {
     }
 }
 
-fn due(before: &AuthFile, now: i64) -> bool {
-    before.has_refresh && before.expires <= now.saturating_add(RENEW_DUE_MS)
+fn due(before: &AuthFile, now: i64, refused: bool) -> bool {
+    before.has_refresh && (refused || before.expires <= now.saturating_add(RENEW_DUE_MS))
 }
 
 fn settle(before: &AuthFile, latest: &AuthFile, renewed: bool) -> Value {
@@ -402,6 +412,8 @@ fn renew(
     runtime_dir: Option<&Path>,
     path_env: Option<&OsStr>,
     now: i64,
+    refused: bool,
+    limit: Duration,
 ) -> Value {
     let auth = login.folder.join("auth.json");
     let tag = tag_of(&auth);
@@ -426,7 +438,7 @@ fn renew(
     if state.refused(&before) {
         return answer("signed-out", Some(before.expires));
     }
-    if !due(&before, now) {
+    if !due(&before, now, refused) {
         return answer("not-due", Some(before.expires));
     }
     if now < state.next_attempt {
@@ -446,7 +458,7 @@ fn renew(
     };
     let renewed = match Server::start(temp.path(), &binary) {
         Some(mut server) => {
-            let renewed = converse(&mut server, Instant::now() + DEADLINE);
+            let renewed = converse(&mut server, Instant::now() + limit);
             server.stop();
             renewed
         }
@@ -507,16 +519,24 @@ pub fn handle_at(
     runtime_dir: Option<&Path>,
     path_env: Option<&OsStr>,
     now: i64,
+    limit: Duration,
 ) -> Value {
     let Some(object) = request.as_object() else {
         return failed("shape");
     };
     if object
         .keys()
-        .any(|key| !matches!(key.as_str(), "pinIdentity" | "pinEmail"))
+        .any(|key| !matches!(key.as_str(), "pinIdentity" | "pinEmail" | "refused"))
     {
         return failed("shape");
     }
+    if object
+        .get("refused")
+        .is_some_and(|refused| refused != true && refused != false)
+    {
+        return failed("shape");
+    }
+    let refused = object.get("refused") == Some(&json!(true));
     let Some(identity) = object
         .get("pinIdentity")
         .and_then(Value::as_str)
@@ -544,11 +564,21 @@ pub fn handle_at(
     if !login.email.eq_ignore_ascii_case(email) {
         return failed("identity-changed");
     }
-    renew(&login, &ccs, home, runtime_dir, path_env, now)
+    renew(
+        &login,
+        &ccs,
+        home,
+        runtime_dir,
+        path_env,
+        now,
+        refused,
+        limit,
+    )
 }
 
-/// The `codex-renew` agent verb: this process's `HOME`, `XDG_RUNTIME_DIR`, `PATH` and clock.
-pub fn run(args: &Value) -> Result<Value, aac_core::Failure> {
+/// The `codex-renew` agent verb: this process's `HOME`, `XDG_RUNTIME_DIR`, `PATH`, clock, and the
+/// deadline the caller gave the request.
+pub fn run(args: &Value, deadline_ms: u64) -> Result<Value, aac_core::Failure> {
     let Some(home) = std::env::var_os("HOME")
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
@@ -559,11 +589,13 @@ pub fn run(args: &Value) -> Result<Value, aac_core::Failure> {
         .map(PathBuf::from)
         .filter(|path| path.is_absolute());
     let path_env = std::env::var_os("PATH");
+    let limit = Duration::from_millis(deadline_ms).min(RENEW_LIMIT);
     Ok(handle_at(
         args,
         &home,
         runtime_dir.as_deref(),
         path_env.as_deref(),
         now_ms(),
+        limit,
     ))
 }
