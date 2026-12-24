@@ -2280,11 +2280,14 @@ fn printed_rules_commands_quote_curly_apostrophes_on_windows() {
     let native_text = String::from_utf8_lossy(&native.stdout);
     let portable_text = String::from_utf8_lossy(&portable.stdout);
     let native_command = code_span_after(&native_text, "Run it here as ");
+    let native_bash = code_span_after(&native_text, "from Git Bash: ");
     assert!(
         native_command.contains("O\u{2019}\u{2019}Brien"),
         "{native_text}"
     );
+    assert!(native_bash.contains("O\u{2019}Brien"), "{native_text}");
     assert!(powershell(&native_command).contains("rules-command-ok"));
+    assert!(git_bash(&native_bash).contains("rules-command-ok"));
     let portable_powershell = code_span_after(&portable_text, "Run it here as ");
     let portable_bash = code_span_after(&portable_text, "from Git Bash: ");
     assert!(
@@ -2294,10 +2297,10 @@ fn printed_rules_commands_quote_curly_apostrophes_on_windows() {
     assert!(portable_bash.contains("O\u{2019}Brien"), "{portable_text}");
     assert!(powershell(&portable_powershell).contains("rules-command-ok"));
     assert!(git_bash(&portable_bash).contains("rules-command-ok"));
-    assert!(
-        native_text.replacen(&native_command, "", 1).is_ascii(),
-        "{native_text}"
-    );
+    let native_rest = native_text
+        .replacen(&native_command, "", 1)
+        .replacen(&native_bash, "", 1);
+    assert!(native_rest.is_ascii(), "{native_text}");
     let portable_rest = portable_text
         .replacen(&portable_powershell, "", 1)
         .replacen(&portable_bash, "", 1);
