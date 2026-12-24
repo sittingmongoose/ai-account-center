@@ -641,6 +641,7 @@ impl Producer {
                     let renewed = self
                         .codex_login_reply(
                             &codex_renewal::Scope::Computer(computer.id.clone()),
+                            inventory.as_ref(),
                             &login,
                             pin,
                             now,
@@ -957,7 +958,9 @@ impl Producer {
                 let current = inventory.lock().await.clone();
                 let primary = match login_of(current.as_ref(), pin) {
                     Ok(login) => {
-                        let renewed = self.codex_login_reply(scope, &login, pin, now).await;
+                        let renewed = self
+                            .codex_login_reply(scope, current.as_ref(), &login, pin, now)
+                            .await;
                         if let Some(fresh) = renewed.inventory {
                             *inventory.lock().await = Some(fresh);
                         }

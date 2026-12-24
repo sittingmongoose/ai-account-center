@@ -22,21 +22,51 @@ impl Scope {
     }
 }
 
-pub(super) fn renewable(login: &Value) -> bool {
-    login["_refreshTokenPresent"] == true
+pub(super) struct LoginFacts {
+    pub(super) ends_at: Option<i64>,
+    pub(super) renewable: bool,
 }
 
-pub(super) fn due(login: &Value, now: i64) -> bool {
-    renewable(login)
-        && login["_accessEndsAt"]
-            .as_i64()
-            .is_some_and(|ends| ends <= now.saturating_add(aac_agent::codex_renew::RENEW_DUE_MS))
+fn listed(inventory: &Value) -> &[Value] {
+    inventory["logins"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default()
 }
 
-pub(super) fn ended(login: &Value, now: i64) -> bool {
-    login["_accessEndsAt"]
-        .as_i64()
-        .is_some_and(|ends| ends <= now)
+fn facts(entry: &Value) -> LoginFacts {
+    LoginFacts {
+        ends_at: entry["endsAt"].as_i64(),
+        renewable: entry["refreshTokenPresent"] == true,
+    }
+}
+
+pub(super) fn facts_of(inventory: Option<&Value>, locator: &str) -> Option<LoginFacts> {
+    listed(inventory?)
+        .iter()
+        .find(|entry| entry["locator"].as_str() == Some(locator))
+        .map(facts)
+}
+
+pub(super) fn facts_of_identity(inventory: Option<&Value>, identity: &str) -> Vec<LoginFacts> {
+    inventory
+        .map(listed)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry["identity"].as_str() == Some(identity))
+        .map(facts)
+        .collect()
+}
+
+pub(super) fn due(login: &LoginFacts, now: i64) -> bool {
+    login
+        .ends_at
+        .is_some_and(|ends| ends <= now.saturating_add(aac_agent::codex_renew::RENEW_DUE_MS))
+        && login.renewable
+}
+
+pub(super) fn ended(login: &LoginFacts, now: i64) -> bool {
+    login.ends_at.is_some_and(|ends| ends <= now)
 }
 
 pub(super) fn refused(reply: &(Option<Value>, Option<String>)) -> bool {
@@ -53,6 +83,7 @@ impl Producer {
     pub(super) async fn codex_login_reply(
         &self,
         scope: &Scope,
+        inventory: Option<&Value>,
         login: &Value,
         pin: &CodexPin,
         now: i64,
@@ -61,7 +92,10 @@ impl Producer {
         let reply = self
             .read_primary_reply(platform, alias, "codex", login, now)
             .await;
-        if !renewable(login) || !(refused(&reply) || ended(login, now)) {
+        let facts = facts_of(inventory, login["locator"].as_str().unwrap_or_default());
+        if !facts.as_ref().is_some_and(|login| login.renewable)
+            || !(refused(&reply) || facts.is_some_and(|login| ended(&login, now)))
+        {
             return Renewed {
                 reply,
                 inventory: None,
@@ -110,11 +144,10 @@ impl Producer {
                 continue;
             };
             for pin in pins.values() {
-                let listed = Some(inventory.clone());
-                let Ok(login) = super::codex_instances::own_login(&listed, pin) else {
-                    continue;
-                };
-                if due(login, now) {
+                if facts_of_identity(Some(&inventory), &pin.identity)
+                    .iter()
+                    .any(|login| due(login, now))
+                {
                     self.codex_renewed(&scope, pin, false).await;
                 }
             }
@@ -319,7 +352,7 @@ mod tests {
         let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
         let renewed = producer
-            .codex_login_reply(&primary(), &login, &pin(), NOW)
+            .codex_login_reply(&primary(), None, &login, &pin(), NOW)
             .await;
         let (sample, failure) = renewed.reply;
         assert_eq!(failure, None, "{sample:?}");
@@ -349,7 +382,7 @@ mod tests {
         let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
         let renewed = producer
-            .codex_login_reply(&primary(), &login, &pin(), NOW)
+            .codex_login_reply(&primary(), None, &login, &pin(), NOW)
             .await;
         assert_eq!(renewed.reply.1, None);
         assert!(renewed.reply.0.is_some() && renewed.inventory.is_none());
@@ -363,7 +396,7 @@ mod tests {
         let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
         let renewed = producer
-            .codex_login_reply(&primary(), &login, &pin(), NOW)
+            .codex_login_reply(&primary(), None, &login, &pin(), NOW)
             .await;
         assert!(renewed.reply.0.is_none());
         assert_eq!(renewed.reply.1.as_deref(), Some("needs_sign_in"));
@@ -382,7 +415,7 @@ mod tests {
         let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
         let renewed = producer
-            .codex_login_reply(&primary(), &login, &pin(), NOW)
+            .codex_login_reply(&primary(), None, &login, &pin(), NOW)
             .await;
         assert!(renewed.reply.0.is_none());
         assert_eq!(
@@ -404,7 +437,7 @@ mod tests {
         let producer = producer(dir.path(), fake_agent(&agent));
         let before = agent.login();
         let renewed = producer
-            .codex_login_reply(&primary(), &before, &pin(), NOW)
+            .codex_login_reply(&primary(), None, &before, &pin(), NOW)
             .await;
         let found = super::super::CodexFound::new(None, &renewed.login, renewed.reply);
         assert_eq!(
