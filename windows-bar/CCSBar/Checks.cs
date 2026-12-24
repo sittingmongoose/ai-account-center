@@ -209,7 +209,7 @@ public static partial class Checks
         var availableGrantAccount = new DashboardAccount { Provider = "claude", Windows = new List<QuotaWindow> { availableGrant } };
         report.Checks["reset_grant_says_its_left_and_the_used_pair"] = MainWindow.RowAmount(availableGrantAccount, availableGrant) == "2 resets left"
             && MainWindow.AmountValue(availableGrantAccount, availableGrant) == "2 resets left"
-            && MainWindow.MoneyDetail(availableGrantAccount, availableGrant).SequenceEqual(new[] { "1 resets of 3 resets used" });
+            && MainWindow.MoneyDetail(availableGrantAccount, availableGrant).SequenceEqual(new[] { "1 reset of 3 resets used" });
         var balance = JsonSerializer.Deserialize<QuotaWindow>("{\"kind\":\"balance\",\"remaining\":42.75,\"expiresAt\":\"2027-01-01T00:00:00Z\",\"unlimited\":true,\"enabled\":false}", Formatting.Json)!;
         report.Checks["optional_usage_metadata_decoded"] = balance.Kind == "balance" && balance.Remaining == 42.75 && balance.ExpiresAt == "2027-01-01T00:00:00Z" && balance.Unlimited && balance.Enabled == false && balance.DisplayPercent is null;
         var cachedWindow = JsonSerializer.Deserialize<QuotaWindow>("{\"kind\":\"balance\",\"remaining\":42.75,\"status\":\"cached\",\"sampledAt\":\"2026-09-28T13:00:00Z\"}", Formatting.Json)!;
