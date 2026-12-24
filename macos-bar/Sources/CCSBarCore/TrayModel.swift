@@ -178,7 +178,7 @@ extension AccountQuotaWindow {
   public func glanceText(provider: String) -> String? {
     if isUnlimitedMoney { return reportedAmount(provider).map { "\($0) · Unlimited" } ?? "Unlimited" }
     if isMoney && !isApiCredits { return amountValue(provider: provider) }
-    return unlimited == true ? amountValue(provider: provider) : nil
+    return isUnlimited ? amountValue(provider: provider) : nil
   }
 
   public var showsMoneyGlance: Bool {

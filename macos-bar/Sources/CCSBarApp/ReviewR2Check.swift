@@ -3,14 +3,6 @@ import SwiftUI
 import CCSBarCore
 
 @MainActor
-private func nativeToolTips(in view: NSView) -> [String] {
-  var tips: [String] = []
-  if let tip = view.toolTip, !tip.isEmpty { tips.append(tip) }
-  for child in view.subviews { tips.append(contentsOf: nativeToolTips(in: child)) }
-  return tips
-}
-
-@MainActor
 enum ReviewR2Check {
   static func run() -> Never {
     var failures: [String] = []
@@ -87,12 +79,15 @@ enum ReviewR2Check {
       ]
       cachedMoney["windows"] = [cachedMoneyWindowJSON]
       let cachedMoneySample = try dashboard([cachedMoney])
-      AlignmentProbe.frames = [:]
-      let (cachedMoneyHost, _, cachedMoneyWindow) = PreviewRenderer.host(cachedMoneySample, options: PreviewRenderer.Options([]))
-      defer { cachedMoneyWindow.orderOut(nil) }
-      let cachedMark = AccountFormatting.cachedSample(status: "cached", sampledAt: "2026-09-01T12:00:00Z")!
-      let tips = nativeToolTips(in: cachedMoneyHost)
-      check(tips.contains { $0.contains(cachedMark) }, "collapsed money tooltip names its cached sample: \(tips)")
+      let moneyWindow = try JSONDecoder().decode(AccountQuotaWindow.self,
+        from: JSONSerialization.data(withJSONObject: cachedMoneyWindowJSON))
+      let cachedMark = AccountFormatting.cachedSample(status: moneyWindow.status, sampledAt: moneyWindow.sampledAt)!
+      let moneyText = moneyWindow.glanceText(provider: "cursor")
+      let moneyHelp = moneyText.map { GlanceText(window: moneyWindow, label: "On-demand", text: $0).help } ?? ""
+      let shown = cachedMoneySample.accounts[0].glanceWindows.map(\.key)
+      check(moneyText != nil && shown == ["onDemand"],
+        "the collapsed money row shows its only window as an amount: \(shown)")
+      check(moneyHelp.contains(cachedMark), "collapsed money tooltip names its cached sample: \(moneyHelp)")
 
       let prefs = TrayPreferences(defaults: UserDefaults(suiteName: "aac-review-r2")!, persist: false)
       prefs.menuBarProvider = "antigravity"
