@@ -821,7 +821,10 @@ public static class Formatting
     public static int Places(string words)
     {
         var dot = words.IndexOf('.');
-        return dot < 0 ? 0 : words.Length - dot - 1;
+        if (dot < 0) return 0;
+        var places = 0;
+        for (var index = dot + 1; index < words.Length && char.IsDigit(words[index]); index++) places++;
+        return places;
     }
 
     public static string TrayTooltip(AccountDashboard? dashboard, bool stale = false, bool configured = true, string? signInState = null)

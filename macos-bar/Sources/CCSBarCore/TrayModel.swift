@@ -867,7 +867,12 @@ public enum TrayFormat {
 
   public static func places(in words: String) -> Int {
     guard let dot = words.firstIndex(of: ".") else { return 0 }
-    return words.distance(from: words.index(after: dot), to: words.endIndex)
+    var places = 0
+    for character in words[words.index(after: dot)...] {
+      guard character.isNumber else { break }
+      places += 1
+    }
+    return places
   }
 
   private static func roundedToPlaces(_ value: Double, places: Int) -> Double {
