@@ -41,7 +41,7 @@ const runningUpdate = () => ({
 	done: false,
 });
 
-async function openHome(t, width, theme, { update = false } = {}) {
+async function openHome(t, width, theme, { update = false, line = false } = {}) {
 	await t.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
 	await t.page.addInitScript((mode) => window.localStorage.setItem('aac-theme', mode), theme);
 	await t.app.signIn();
@@ -57,6 +57,17 @@ async function openHome(t, width, theme, { update = false } = {}) {
 	await t.until('the frame is drawn', () => !!document.querySelector('.shell'), null, { timeout: 60000, hard: true });
 	await t.until(`the page is in the ${theme} theme`, (mode) => document.documentElement.dataset.theme === mode, theme, { timeout: 20000 });
 	await t.page.addStyleTag({ content: 'html { overflow-y: scroll } html::-webkit-scrollbar { width: 15px }' });
+	if (line) {
+		await t.until(
+			'the line says its own words',
+			() => {
+				const el = [...document.querySelectorAll('.status-line')].find((e) => e.getClientRects().length > 0);
+				return !!el && el.textContent.trim() !== '';
+			},
+			null,
+			{ timeout: 30000, hard: true }
+		);
+	}
 }
 
 const MEASURE = (job) => {
@@ -215,7 +226,7 @@ export const tests = {
 	async 'the status line is whole exactly where it is shown, in light and dark'(t) {
 		for (const theme of THEMES) {
 			for (const want of WIDTHS) {
-				await openHome(t, want.width, theme);
+				await openHome(t, want.width, theme, { line: want.line });
 				const seen = await measure(t, TEXTS);
 				const at = `${want.width}px ${theme}`;
 				await t.equal(`${at}: the page is in the ${theme} theme`, seen.theme, theme);
@@ -253,7 +264,7 @@ export const tests = {
 			for (const width of TIGHT) {
 				const at = `${width}px ${theme}`;
 
-				await openHome(t, width, theme);
+				await openHome(t, width, theme, { line: true });
 				let seen = await measure(t, TEXTS);
 				await t.equal(`${at} idle: the hologram button says Hologram`, seen.holo, 'Hologram');
 				await t.equal(`${at} idle: the update button says Update apps`, seen.pill, 'Update apps');
@@ -263,7 +274,7 @@ export const tests = {
 				seen = await measure(t, TEXTS);
 				await judge(t, `${at}, the hologram being read`, seen, { whole: 'every' });
 
-				await openHome(t, width, theme, { update: true });
+				await openHome(t, width, theme, { update: true, line: true });
 				await runsAnUpdate(t);
 				seen = await measure(t, TEXTS);
 				await judge(t, `${at}, an update running`, seen, { whole: 'every' });
@@ -282,11 +293,11 @@ export const tests = {
 	async 'the pictures at 1240 and 1280, idle and with both'(t) {
 		for (const theme of THEMES) {
 			for (const width of [1240, 1280]) {
-				await openHome(t, width, theme);
+				await openHome(t, width, theme, { line: true });
 				await writesTheLine(t, LONGEST);
 				await t.shot(`header-${width}-${theme}-idle`, `the longest status words at ${width} px in ${theme}, idle`);
 
-				await openHome(t, width, theme, { update: true });
+				await openHome(t, width, theme, { update: true, line: true });
 				await runsAnUpdate(t);
 				await readsTheHologram(t);
 				await writesTheLine(t, LONGEST);
@@ -298,7 +309,7 @@ export const tests = {
 	async 'the pictures at 1440 and 390, light and dark'(t) {
 		for (const theme of THEMES) {
 			for (const width of [1440, 390]) {
-				await openHome(t, width, theme);
+				await openHome(t, width, theme, { line: true });
 				await writesTheLine(t, 'Offline 23h 59m ago · old reading');
 				await t.shot(`status-line-${width}-${theme}`, `the longest status words at ${width} px in ${theme}`);
 			}
