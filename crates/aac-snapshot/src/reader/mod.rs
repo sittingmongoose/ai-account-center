@@ -169,6 +169,7 @@ fn load(folder: &Path, name: &str) -> Result<Value, String> {
 /// Resolve the published native reader's sibling snapshot, after explicit and environment paths.
 pub fn snapshot_folder(explicit: Option<&Path>) -> Option<PathBuf> {
     explicit
+        .filter(|p| !p.as_os_str().is_empty())
         .map(|p| p.components().collect::<PathBuf>())
         .or_else(|| {
             std::env::var_os("AAC_USAGE_DIR")

@@ -1818,6 +1818,24 @@ fn installed_program(prefix: &str) -> InstalledProgram {
 }
 
 #[cfg(unix)]
+struct RunOutput {
+    stdout: String,
+    stderr: String,
+    code: i32,
+}
+
+#[cfg(unix)]
+impl std::fmt::Display for RunOutput {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "code {}: {}{}",
+            self.code, self.stdout, self.stderr
+        )
+    }
+}
+
+#[cfg(unix)]
 impl InstalledProgram {
     fn write(&self, path: &std::path::Path, data: &str) {
         std::fs::create_dir_all(path.parent().expect("parent"))
@@ -1825,26 +1843,37 @@ impl InstalledProgram {
         std::fs::write(path, data).expect("valid offline reader fixture");
     }
 
-    fn run(&self, snapshot: Option<&std::path::Path>) -> CliRun {
-        let mut command = std::process::Command::new(&self.program);
-        command.arg("install-rules");
-        if let Some(snapshot) = snapshot {
-            command.arg("--dir").arg(snapshot);
-        }
+    fn output(&self, args: &[String], portable: bool) -> RunOutput {
+        let mut command = if portable {
+            let mut command = std::process::Command::new("python3");
+            command.arg("-I").arg(portable_reader());
+            command
+        } else {
+            std::process::Command::new(&self.program)
+        };
         let output = command
+            .args(args)
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("T3SP_CONFIG_HOME", self.box_dir.join("config"))
             .env_remove("AAC_USAGE_DIR")
             .env_remove("XDG_CONFIG_HOME")
             .output()
-            .expect("installed writer runs");
-        let out = String::from_utf8_lossy(&output.stdout).to_string();
-        let err = String::from_utf8_lossy(&output.stderr).to_string();
-        CliRun {
-            out: format!("{out}{err}"),
+            .expect("installed reader runs");
+        RunOutput {
+            stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+            stderr: String::from_utf8_lossy(&output.stderr).to_string(),
             code: output.status.code().unwrap_or(-1),
         }
+    }
+
+    fn run(&self, snapshot: Option<&std::path::Path>) -> RunOutput {
+        let mut args = vec!["install-rules".to_string()];
+        if let Some(snapshot) = snapshot {
+            args.push("--dir".to_string());
+            args.push(snapshot.display().to_string());
+        }
+        self.output(&args, false)
     }
 
     fn target(&self) -> std::path::PathBuf {
@@ -1867,14 +1896,14 @@ fn install_rules_reads_the_mail_folder_beside_the_program_folder() {
     case.write(&case.box_dir.join("Inbox/settings.json"), settings);
     case.write(&case.target(), "# Mine\n");
     let beside = case.run(None);
-    assert_eq!(beside.code, 0, "{}", beside.out);
-    assert!(beside.out.contains("skip"), "{}", beside.out);
+    assert_eq!(beside.code, 0, "{beside}");
+    assert!(beside.stdout.contains("skip"), "{beside}");
     assert_eq!(case.target_text(), "# Mine\n");
     assert!(!case.home.join(".agent-rules-history-v1").exists());
 
     let with_dir = case.run(Some(&elsewhere.join("snapshot")));
-    assert_eq!(with_dir.code, 0, "{}", with_dir.out);
-    assert!(with_dir.out.contains("skip"), "{}", with_dir.out);
+    assert_eq!(with_dir.code, 0, "{with_dir}");
+    assert!(with_dir.stdout.contains("skip"), "{with_dir}");
     assert_eq!(case.target_text(), "# Mine\n");
 
     std::fs::remove_dir_all(case.box_dir.join("Inbox")).expect("valid offline reader fixture");
@@ -1883,23 +1912,55 @@ fn install_rules_reads_the_mail_folder_beside_the_program_folder() {
         settings,
     );
     let own_folder = case.run(None);
-    assert_eq!(own_folder.code, 0, "{}", own_folder.out);
-    assert!(
-        case.target_text().contains(RULES_BEGIN),
-        "{}",
-        own_folder.out
-    );
+    assert_eq!(own_folder.code, 0, "{own_folder}");
+    assert!(case.target_text().contains(RULES_BEGIN), "{own_folder}");
 
     std::fs::remove_dir_all(case.box_dir.join("aac-usage/Inbox"))
         .expect("valid offline reader fixture");
     case.write(&elsewhere.join("Inbox/settings.json"), settings);
     case.write(&case.target(), "# Mine\n");
     let beside_snapshot = case.run(Some(&elsewhere.join("snapshot")));
-    assert_eq!(beside_snapshot.code, 0, "{}", beside_snapshot.out);
+    assert_eq!(beside_snapshot.code, 0, "{beside_snapshot}");
     assert!(
         case.target_text().contains(RULES_BEGIN),
-        "{}",
-        beside_snapshot.out
+        "{beside_snapshot}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_directory_argument_counts_as_none_for_both_writers() {
+    let case = installed_program("aac-rules-empty-dir-");
+    case.write(&case.box_dir.join("aac-usage/usage.json"), "{}\n");
+    let empty = vec!["rules".to_string(), "--dir".to_string(), String::new()];
+    let unset = vec!["rules".to_string()];
+    for portable in [false, true] {
+        let from_empty = case.output(&empty, portable);
+        let from_unset = case.output(&unset, portable);
+        assert_eq!(from_empty.code, 0, "{from_empty}");
+        assert_eq!(from_empty.stdout, from_unset.stdout, "{from_empty}");
+        assert!(from_empty.stderr.is_empty(), "{from_empty}");
+        assert!(
+            from_empty
+                .stdout
+                .contains(&format!("{}/aac-usage/aac-usage'", case.box_dir.display())),
+            "{from_empty}"
+        );
+    }
+    let native = case.output(&empty, false);
+    let portable = case.output(&empty, true);
+    assert_eq!(native.stdout, portable.stdout, "{native}{portable}");
+
+    let view = vec!["--dir".to_string(), String::new()];
+    let native_view = case.output(&view, false);
+    let portable_view = case.output(&view, true);
+    assert_eq!(native_view.code, 0, "{native_view}");
+    assert_eq!(portable_view.code, 0, "{portable_view}");
+    let usage_file = format!("{}/usage.json", case.box_dir.join("aac-usage").display());
+    assert!(native_view.stdout.contains(&usage_file), "{native_view}");
+    assert!(
+        portable_view.stdout.contains(&usage_file),
+        "{portable_view}"
     );
 }
 
