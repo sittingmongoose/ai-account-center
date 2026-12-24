@@ -92,27 +92,27 @@ export const tests = {
 					continue;
 				}
 				await t.check(`${at}: one status line is shown here`, seen.count === 1, `${seen.count} lines shown`);
-				for (const row of seen.rows) {
-					for (const line of row.lines) {
+				for (const [index, text] of TEXTS.entries()) {
+					for (const line of seen.rows[index] ?? []) {
 						await t.check(
-							`${at} in the ${line.where}: "${row.text}" is whole`,
+							`${at} in the ${line.where}: "${text}" is whole`,
 							line.whole,
 							`${line.widest} px of ${line.room} px`
 						);
 						await t.check(
-							`${at} in the ${line.where}: "${row.text}" stays inside the viewport`,
+							`${at} in the ${line.where}: "${text}" stays inside the viewport`,
 							line.inside,
 							`the line ends outside the ${seen.viewport} px viewport`
 						);
 					}
 					if (seen.rightBox) {
 						await t.check(
-							`${at}: the button row stays inside the viewport with "${row.text}"`,
+							`${at}: the button row stays inside the viewport with "${text}"`,
 							seen.rightBox.right <= seen.viewport,
 							`ends at ${seen.rightBox.right} of ${seen.viewport} px`
 						);
 						await t.check(
-							`${at}: the tabs and the buttons beside "${row.text}" do not overlap`,
+							`${at}: the tabs and the buttons beside "${text}" do not overlap`,
 							seen.navRight <= seen.rightBox.left,
 							`tabs end at ${seen.navRight}, buttons start at ${seen.rightBox.left}`
 						);
