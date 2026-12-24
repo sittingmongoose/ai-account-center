@@ -4434,22 +4434,13 @@ mod tests {
     }
 
     #[test]
-    fn layout_constants_match_pinned_layout_when_present() {
-        let path = std::env::var_os("AAC_LAYOUT_JSON")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(
-                    "/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/top26/layout.json",
-                )
-            });
-        let Ok(raw) = std::fs::read(&path) else {
-            return;
-        };
+    fn layout_constants_match_the_pinned_layout() {
+        let raw = include_bytes!("../../tests/fixtures/layout.json");
         assert_eq!(
-            aac_core::sha256_hex(&raw),
+            aac_core::sha256_hex(raw),
             "db791d4ac0a0c3dba6aad99dc09a39896294c7d846eb658d8103a80951fa5d9e"
         );
-        let spec: Value = serde_json::from_slice(&raw).expect("pinned layout parses");
+        let spec: Value = serde_json::from_slice(raw).expect("pinned layout parses");
         assert_eq!(spec["key"], RULE_VERSION);
         assert_eq!(spec["opening"], RULE_OPENING);
         assert_eq!(spec["closing"], RULE_CLOSING);
@@ -4471,22 +4462,13 @@ mod tests {
     }
 
     #[test]
-    fn placement_vectors_match_when_present() {
-        let path = std::env::var_os("AAC_LAYOUT_CASES")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| {
-                PathBuf::from(
-                    "/mnt/Cursor/PM-Experiments/worknode-integration/rules/revision/top26/layout-cases.json",
-                )
-            });
-        let Ok(raw) = std::fs::read(&path) else {
-            return;
-        };
+    fn placement_vectors_match_the_pinned_cases() {
+        let raw = include_bytes!("../../tests/fixtures/layout-cases.json");
         assert_eq!(
-            aac_core::sha256_hex(&raw),
+            aac_core::sha256_hex(raw),
             "7f9c88a2937ea44ed54aee8cbb149694c5d757c504d853e04e5fc2c6c237eb35"
         );
-        let cases: Value = serde_json::from_slice(&raw).expect("pinned cases parse");
+        let cases: Value = serde_json::from_slice(raw).expect("pinned cases parse");
         let cases = cases.as_array().expect("cases array");
         assert_eq!(cases.len(), 280);
         let mut succeeded = 0usize;
@@ -4521,10 +4503,10 @@ mod tests {
     }
 
     #[test]
-    fn placement_pool_matches_when_present() {
-        let Ok(path) = std::env::var("AAC_LAYOUT_POOL") else {
-            return;
-        };
+    #[ignore = "needs the generated pool, which is not in the repository: set AAC_LAYOUT_POOL to a pool of 5000 or more cases on the computer that holds it (docs/release-process.md)"]
+    fn placement_pool_matches_the_pinned_cases() {
+        let path = std::env::var("AAC_LAYOUT_POOL")
+            .expect("set AAC_LAYOUT_POOL to the pool file, or run the suite without --ignored");
         let raw = std::fs::read(&path).expect("pool file readable");
         let cases: Value = serde_json::from_slice(&raw).expect("pool parses");
         let cases = cases.as_array().expect("pool array");
