@@ -1803,15 +1803,6 @@ fn installed_program(prefix: &str) -> InstalledProgram {
         .expect("valid offline reader fixture")
         .keep();
     let box_dir = std::fs::canonicalize(&root).expect("valid offline reader fixture");
-    let store = box_dir.join("store");
-    std::fs::create_dir_all(&store).expect("valid offline reader fixture");
-    std::fs::copy(
-        env!("CARGO_BIN_EXE_aac-usage"),
-        store.join("aac-usage-native"),
-    )
-    .expect("copied native writer");
-    std::fs::copy(portable_reader(), store.join("aac-usage-portable"))
-        .expect("copied portable writer");
     let home = box_dir.join("home");
     std::fs::create_dir_all(&home).expect("valid offline reader fixture");
     InstalledProgram { box_dir, home }
@@ -1843,31 +1834,38 @@ impl InstalledProgram {
         std::fs::write(path, data).expect("valid offline reader fixture");
     }
 
-    fn program(&self) -> std::path::PathBuf {
-        self.box_dir.join("aac-usage/aac-usage")
-    }
-
-    fn install(&self, portable: bool) {
-        let source = if portable {
+    fn program(&self, portable: bool) -> std::path::PathBuf {
+        let name = if portable {
             "aac-usage-portable"
         } else {
             "aac-usage-native"
         };
-        std::fs::create_dir_all(self.program().parent().expect("program folder"))
+        self.box_dir.join("aac-usage").join(name)
+    }
+
+    fn install(&self, portable: bool) {
+        let path = self.program(portable);
+        if path.exists() {
+            return;
+        }
+        std::fs::create_dir_all(path.parent().expect("program folder"))
             .expect("valid offline reader fixture");
-        let staged = self.box_dir.join("aac-usage/aac-usage.next");
-        std::fs::copy(self.box_dir.join("store").join(source), &staged).expect("installed writer");
-        std::fs::rename(&staged, self.program()).expect("installed writer");
+        let source = if portable {
+            portable_reader()
+        } else {
+            std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-usage"))
+        };
+        std::fs::copy(source, &path).expect("installed writer");
     }
 
     fn output(&self, args: &[String], portable: bool) -> RunOutput {
         self.install(portable);
         let mut command = if portable {
             let mut command = std::process::Command::new("python3");
-            command.arg("-I").arg(self.program());
+            command.arg("-I").arg(self.program(true));
             command
         } else {
-            std::process::Command::new(self.program())
+            std::process::Command::new(self.program(false))
         };
         let output = command
             .args(args)
