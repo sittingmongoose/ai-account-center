@@ -25,15 +25,20 @@ pub(crate) fn owned_directory(dir: &Path) -> io::Result<()> {
     open_owned_dir(dir).map(|_| ())
 }
 
-pub(crate) fn random_hex_16() -> io::Result<String> {
-    let mut bytes = [0u8; 8];
+/// Return lowercase hexadecimal text for `byte_len` random bytes.
+pub fn random_hex(byte_len: usize) -> io::Result<String> {
+    let mut bytes = vec![0u8; byte_len];
     getrandom::fill(&mut bytes).map_err(|_| refused())?;
-    let mut out = String::with_capacity(16);
+    let mut out = String::with_capacity(byte_len.saturating_mul(2));
     for byte in bytes {
         use std::fmt::Write as _;
         let _ = write!(&mut out, "{byte:02x}");
     }
     Ok(out)
+}
+
+pub(crate) fn random_hex_16() -> io::Result<String> {
+    random_hex(8)
 }
 
 pub(crate) fn open_owned_dir(dir: &Path) -> io::Result<File> {

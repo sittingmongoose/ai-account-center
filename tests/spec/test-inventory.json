@@ -755,9 +755,10 @@
     },
     {
       "file": "crates/aac-files/src/windows_acl.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
     },
     {
       "file": "crates/aac-files/src/zoneinfo.rs",
@@ -2330,9 +2331,11 @@
     },
     {
       "file": "crates/aac-snapshot/src/reader/rules.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper",
+        "table"
+      ]
     },
     {
       "file": "crates/aac-snapshot/src/renewal.rs",
@@ -3896,6 +3899,14 @@
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
+    },
+    {
+      "file": "scripts/agent-usage/test_install_rules.py",
+      "kind": "helper",
+      "evidence": [
+        "helper",
+        "table"
+      ]
     },
     {
       "file": "tests/integration/web-server/m0-spec.test.ts",
