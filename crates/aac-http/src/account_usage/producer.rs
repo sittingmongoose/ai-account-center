@@ -635,10 +635,10 @@ impl Producer {
         let mut unreadable = Vec::new();
         let mut best: Option<CodexFound<'a>> = None;
         for computer in computers {
-            let inventory = self.fallback_inventory(computer, "codex", false).await;
+            let inventory = self.fallback_inventory(computer, "codex").await;
             match login_of(inventory.as_ref(), pin) {
                 Ok(login) => {
-                    let (reply, _) = self
+                    let renewed = self
                         .codex_login_reply(
                             &codex_renewal::Scope::Computer(computer.id.clone()),
                             &login,
@@ -646,7 +646,10 @@ impl Producer {
                             now,
                         )
                         .await;
-                    let found = CodexFound::new(Some(computer), &login, reply);
+                    if let Some(fresh) = renewed.inventory {
+                        *computer.inventory.lock().await = Some(Some(fresh));
+                    }
+                    let found = CodexFound::new(Some(computer), &renewed.login, renewed.reply);
                     if found.grade == Grade::Refused {
                         self.forget_codex_last_good(pin, &computer.id, None, now)
                             .await;
@@ -733,10 +736,9 @@ impl Producer {
         &self,
         computer: &FallbackComputer,
         provider: &str,
-        fresh: bool,
     ) -> Option<Value> {
         let mut held = computer.inventory.lock().await;
-        if !fresh && let Some(cached) = held.as_ref() {
+        if let Some(cached) = held.as_ref() {
             return cached.clone();
         }
         let value = self.computer_inventory(&computer.id, provider).await;
@@ -955,11 +957,11 @@ impl Producer {
                 let current = inventory.lock().await.clone();
                 let primary = match login_of(current.as_ref(), pin) {
                     Ok(login) => {
-                        let (reply, fresh) = self.codex_login_reply(scope, &login, pin, now).await;
-                        if let Some(fresh) = fresh {
+                        let renewed = self.codex_login_reply(scope, &login, pin, now).await;
+                        if let Some(fresh) = renewed.inventory {
                             *inventory.lock().await = Some(fresh);
                         }
-                        let found = CodexFound::new(None, &login, reply);
+                        let found = CodexFound::new(None, &renewed.login, renewed.reply);
                         if found.grade == Grade::Refused {
                             self.forget_codex_last_good(
                                 pin,

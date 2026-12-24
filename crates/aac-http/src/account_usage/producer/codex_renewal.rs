@@ -1,4 +1,3 @@
-//! Asking Codex, through the agent, to renew a pinned login before its access token ends.
 use super::{Producer, row_needs_reauth};
 use aac_files::login_rollback::CodexPin;
 use serde_json::{Value, json};
@@ -44,6 +43,12 @@ pub(super) fn refused(reply: &(Option<Value>, Option<String>)) -> bool {
     row_needs_reauth(false, reply.1.as_deref(), reply.0.as_ref())
 }
 
+pub(super) struct Renewed {
+    pub(super) reply: (Option<Value>, Option<String>),
+    pub(super) inventory: Option<Value>,
+    pub(super) login: Value,
+}
+
 impl Producer {
     pub(super) async fn codex_login_reply(
         &self,
@@ -51,27 +56,45 @@ impl Producer {
         login: &Value,
         pin: &CodexPin,
         now: i64,
-    ) -> ((Option<Value>, Option<String>), Option<Value>) {
+    ) -> Renewed {
         let (platform, alias) = scope.target();
         let reply = self
             .read_primary_reply(platform, alias, "codex", login, now)
             .await;
         if !renewable(login) || !(refused(&reply) || ended(login, now)) {
-            return (reply, None);
+            return Renewed {
+                reply,
+                inventory: None,
+                login: login.clone(),
+            };
         }
         if !self.codex_renewed(scope, pin, true).await {
-            return (reply, None);
+            return Renewed {
+                reply,
+                inventory: None,
+                login: login.clone(),
+            };
         }
         let Some(fresh) = self.inventory_of(scope).await else {
-            return (reply, None);
+            return Renewed {
+                reply,
+                inventory: None,
+                login: login.clone(),
+            };
         };
         match super::codex_instances::own_login(&Some(fresh.clone()), pin) {
-            Ok(again) => (
-                self.read_primary_reply(platform, alias, "codex", again, now)
+            Ok(again) => Renewed {
+                reply: self
+                    .read_primary_reply(platform, alias, "codex", again, now)
                     .await,
-                Some(fresh),
-            ),
-            Err(_) => (reply, Some(fresh)),
+                inventory: Some(fresh),
+                login: again.clone(),
+            },
+            Err(_) => Renewed {
+                reply,
+                inventory: Some(fresh),
+                login: login.clone(),
+            },
         }
     }
 
@@ -295,15 +318,19 @@ mod tests {
         let agent = Agent::new(true, NOW - 3_600_000, true);
         let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
-        let ((sample, failure), fresh) = producer
+        let renewed = producer
             .codex_login_reply(&primary(), &login, &pin(), NOW)
             .await;
+        let (sample, failure) = renewed.reply;
         assert_eq!(failure, None, "{sample:?}");
         assert_eq!(
             sample.expect("the reading of the renewed login")["status"],
             "ok"
         );
-        assert!(fresh.is_some(), "the pass keeps the fresh inventory");
+        assert!(
+            renewed.inventory.is_some(),
+            "the pass keeps the fresh inventory"
+        );
         assert_eq!(
             agent.asked(),
             [
@@ -321,11 +348,11 @@ mod tests {
         let agent = Agent::new(true, NOW + 4 * DAY_MS, true);
         let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
-        let ((sample, failure), fresh) = producer
+        let renewed = producer
             .codex_login_reply(&primary(), &login, &pin(), NOW)
             .await;
-        assert_eq!(failure, None);
-        assert!(sample.is_some() && fresh.is_none());
+        assert_eq!(renewed.reply.1, None);
+        assert!(renewed.reply.0.is_some() && renewed.inventory.is_none());
         assert_eq!(agent.asked(), ["failover-collect".to_owned()]);
     }
 
@@ -335,12 +362,12 @@ mod tests {
         let agent = Agent::new(false, 0, false);
         let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
-        let ((sample, failure), fresh) = producer
+        let renewed = producer
             .codex_login_reply(&primary(), &login, &pin(), NOW)
             .await;
-        assert!(sample.is_none());
-        assert_eq!(failure.as_deref(), Some("needs_sign_in"));
-        assert!(fresh.is_none());
+        assert!(renewed.reply.0.is_none());
+        assert_eq!(renewed.reply.1.as_deref(), Some("needs_sign_in"));
+        assert!(renewed.inventory.is_none());
         assert_eq!(
             agent.asked(),
             ["failover-collect".to_owned()],
@@ -354,10 +381,10 @@ mod tests {
         let agent = Agent::new(true, NOW + 5 * DAY_MS, false);
         let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
-        let ((sample, _), _) = producer
+        let renewed = producer
             .codex_login_reply(&primary(), &login, &pin(), NOW)
             .await;
-        assert!(sample.is_none());
+        assert!(renewed.reply.0.is_none());
         assert_eq!(
             agent.asked(),
             [
@@ -368,6 +395,25 @@ mod tests {
             ],
             "the renewal is asked for by name, and read once more after it"
         );
+    }
+
+    #[tokio::test]
+    async fn a_renewed_reading_is_found_at_the_login_s_new_revision() {
+        let dir = tempfile::tempdir().expect("root");
+        let agent = Agent::new(true, NOW - 3_600_000, true);
+        let producer = producer(dir.path(), fake_agent(&agent));
+        let before = agent.login();
+        let renewed = producer
+            .codex_login_reply(&primary(), &before, &pin(), NOW)
+            .await;
+        let found = super::super::CodexFound::new(None, &renewed.login, renewed.reply);
+        assert_eq!(
+            found.login["revision"],
+            json!(format!("{:064x}", 2)),
+            "{}",
+            found.login
+        );
+        assert_ne!(found.login["revision"], before["revision"]);
     }
 
     #[cfg(unix)]

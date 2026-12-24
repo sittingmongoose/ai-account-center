@@ -1,10 +1,3 @@
-//! Codex login renewal: asks Codex itself to refresh a pinned T3 login before it ends.
-//!
-//! The login is Codex's own file, and only Codex may change it. This module never talks to
-//! OpenAI's token service: it starts Codex's app-server on a private temporary `CODEX_HOME` whose
-//! `auth.json` is a link to the instance's file, and Codex resolves that link and replaces the
-//! instance's file with an atomic rename. Success is what the file says afterwards, never what the
-//! program printed.
 #[cfg(unix)]
 use crate::codex_reset::SANITIZED_HOME_PREFIX;
 use crate::{
