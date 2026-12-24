@@ -23,20 +23,20 @@ pub const STEP3_RENEWAL_DUE: &str = "step3-reset-renewal-due";
 
 const RENEWAL_MARGIN_MS: i64 = 15 * 60 * 1000;
 const RENEWAL_AGE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
-const SANITIZED_HOME_PREFIX: &str = "aac-codex-reset-";
+pub(crate) const SANITIZED_HOME_PREFIX: &str = "aac-codex-reset-";
 const MAX_STDIN_BYTES: usize = 2 * 1024 * 1024;
 const STALE_PID_FALLBACK_AGE: Duration = Duration::from_secs(3600);
 const STALE_UNTAGGED_AGE: Duration = Duration::from_secs(120);
 
 type Res<T> = Result<T, &'static str>;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-fn jwt_payload(token: &str) -> Option<Value> {
+pub(crate) fn jwt_payload(token: &str) -> Option<Value> {
     let parts: Vec<&str> = token.split('.').collect();
     let segment = |part: &str| {
         !part.is_empty()
@@ -204,7 +204,7 @@ fn ensure_owned_dir(path: &Path) -> Res<()> {
     Ok(())
 }
 
-fn sanitized_codex_parent(
+pub(crate) fn sanitized_codex_parent(
     ccs: &Path,
     home: Option<&Path>,
     runtime_dir: Option<&Path>,
@@ -435,7 +435,7 @@ impl SanitizedCodexHome {
     }
 }
 
-fn is_executable_file(candidate: &Path) -> bool {
+pub(crate) fn is_executable_file(candidate: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(candidate) else {
         return false;
     };
@@ -457,7 +457,7 @@ fn is_executable_file(candidate: &Path) -> bool {
     }
 }
 
-fn resolve_codex_binary(home: &Path, path_env: Option<&OsStr>) -> PathBuf {
+pub(crate) fn resolve_codex_binary(home: &Path, path_env: Option<&OsStr>) -> PathBuf {
     let exe = if cfg!(windows) { "codex.exe" } else { "codex" };
     if let Some(paths) = path_env {
         for dir in std::env::split_paths(paths) {

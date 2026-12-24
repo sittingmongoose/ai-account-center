@@ -3,6 +3,7 @@ mod antigravity;
 mod claude;
 mod codex_instances;
 mod codex_local;
+mod codex_renewal;
 mod failover;
 mod history;
 mod holds;
@@ -629,7 +630,7 @@ impl Producer {
             match codex_instances::own_login(inventory, pin) {
                 Ok(login) => {
                     let reply = self
-                        .read_primary_reply("ubuntu", Some(&computer.id), "codex", login, now)
+                        .codex_login_reply("ubuntu", Some(&computer.id), login, pin, now)
                         .await;
                     let found = CodexFound::new(Some(computer), login, reply);
                     if found.grade == Grade::Refused {
@@ -892,7 +893,7 @@ impl Producer {
                         let found = CodexFound::new(
                             None,
                             login,
-                            self.read_primary_reply(platform, alias_ref, "codex", login, now)
+                            self.codex_login_reply(platform, alias_ref, login, pin, now)
                                 .await,
                         );
                         if found.grade == Grade::Refused {

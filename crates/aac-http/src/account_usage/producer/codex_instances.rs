@@ -302,8 +302,9 @@ pub(super) fn read_row(
     let mut row = rows::codex(name, active, refused, Some(login), sample, None, display);
     row["source"] = json!(SOURCE);
     if refused {
-        row["message"] =
-            json!("OpenAI refused this T3 instance's Codex login; sign in again in that instance.");
+        row["message"] = json!(
+            "OpenAI no longer accepts this Codex login, so it cannot be renewed. Use Sign in again."
+        );
     }
     row
 }

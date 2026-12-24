@@ -667,7 +667,13 @@ fn core_candidates_captured(
                 json!([tokens, binding]),
                 address,
                 plan,
-                json!({"_token":access_token,"_account":account,"_loginChangedAt":snapshot.last_refresh}),
+                json!({
+                    "_token":access_token,
+                    "_account":account,
+                    "_loginChangedAt":snapshot.last_refresh,
+                    "_accessEndsAt":access.get("exp").and_then(Value::as_i64).and_then(|seconds| seconds.checked_mul(1000)),
+                    "_refreshTokenPresent":tokens["refresh_token"].as_str().is_some_and(|token| !token.is_empty()),
+                }),
                 Some(snapshot),
             )
         } else {

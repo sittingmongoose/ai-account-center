@@ -445,6 +445,7 @@ impl Call {
             "key-store",
             "claude-history",
             "failover-inventory",
+            "codex-renew",
             "signin-session",
         ]
         .contains(&verb)
@@ -468,6 +469,7 @@ impl Call {
                 "claude-history",
                 "failover-inventory",
                 "failover-collect",
+                "codex-renew",
                 "launch",
                 "claude-host",
                 "signin-session",
