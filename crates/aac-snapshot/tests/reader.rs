@@ -2357,6 +2357,33 @@ fn an_empty_directory_argument_counts_as_none_for_both_writers() {
 
 #[cfg(unix)]
 #[test]
+fn both_writers_name_a_lone_dot_folder_as_a_dot() {
+    let case = installed_program("aac-rules-dot-folder-");
+    let in_place = vec!["signins".to_string(), "--dir".to_string(), ".".to_string()];
+    let native = case.output_with(&in_place, false, Some(&case.box_dir), &[]);
+    let portable = case.output_with(&in_place, true, Some(&case.box_dir), &[]);
+    assert_eq!(native.code, 1, "{native}");
+    assert_eq!(portable.code, 1, "{portable}");
+    assert!(native.stderr.contains("publishes into ."), "{native}");
+    assert_eq!(native.stderr, portable.stderr, "{native}{portable}");
+
+    let under = case.box_dir.join("x");
+    std::fs::create_dir_all(&under).expect("valid offline reader fixture");
+    let plain = vec![
+        "signins".to_string(),
+        "--dir".to_string(),
+        "./x".to_string(),
+    ];
+    let native = case.output_with(&plain, false, Some(&case.box_dir), &[]);
+    let portable = case.output_with(&plain, true, Some(&case.box_dir), &[]);
+    assert_eq!(native.code, 1, "{native}");
+    assert_eq!(portable.code, 1, "{portable}");
+    assert!(native.stderr.contains("publishes into x."), "{native}");
+    assert_eq!(native.stderr, portable.stderr, "{native}{portable}");
+}
+
+#[cfg(unix)]
+#[test]
 fn both_writers_name_the_folder_in_use_in_one_spelling() {
     let case = installed_program("aac-rules-dir-spelling-");
     let share = case.box_dir.join("share/aac-usage");

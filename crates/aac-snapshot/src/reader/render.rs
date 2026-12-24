@@ -392,7 +392,7 @@ pub(super) fn show(
         .unwrap_or_else(|| "?".into());
     let mut out = format!(
         "AI Account Center usage, snapshot {age} ago ({})\n",
-        folder.join("usage.json").display()
+        super::folder_and_name(folder, "usage.json").display()
     );
     if let Some(note) = stale(v, now) {
         let _ = writeln!(out, "{note}");

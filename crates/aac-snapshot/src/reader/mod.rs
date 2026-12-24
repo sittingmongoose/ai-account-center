@@ -183,13 +183,28 @@ pub fn snapshot_folder(explicit: Option<&Path>) -> Option<PathBuf> {
         })
 }
 pub(super) fn folder_spelling(folder: &Path) -> PathBuf {
-    if folder.is_absolute() {
-        return std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf());
+    let folded = if folder.is_absolute() {
+        std::path::absolute(folder).unwrap_or_else(|_| folder.to_path_buf())
+    } else {
+        folder
+            .components()
+            .filter(|component| *component != std::path::Component::CurDir)
+            .collect()
+    };
+    if folded.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        folded
     }
-    folder
-        .components()
-        .filter(|component| *component != std::path::Component::CurDir)
-        .collect()
+}
+
+pub(super) fn folder_and_name(folder: &Path, name: &str) -> PathBuf {
+    let folder = folder_spelling(folder);
+    if folder.as_os_str() == "." {
+        PathBuf::from(name)
+    } else {
+        folder.join(name)
+    }
 }
 
 /// One offline command's printed text and whether it failed.

@@ -175,7 +175,7 @@ fn run_cmd(folder: Option<&Path>) -> String {
             inline_code(base)
         );
     };
-    let reader = path_text(&super::folder_spelling(folder).join("aac-usage"));
+    let reader = path_text(&super::folder_and_name(folder, "aac-usage"));
     if cfg!(windows) {
         let powershell = format!("python '{}'", powershell_quote(&reader));
         let bash = format!(
