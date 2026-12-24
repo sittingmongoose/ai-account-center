@@ -941,7 +941,7 @@ public partial class MainWindow : Window
         else if (window.DisplayPercent is double used)
         {
             var text = Formatting.Percent(used) + " used";
-            if (window.Used is double amount && window.Limit is double limit) text += $" ({AmountPair(amount, limit, window.Unit)})";
+            if (AmountText(account, window) is { } line) text += " (" + line + ")";
             if (used > 100) text += " · +" + Formatting.Percent(used - 100) + " over";
             parts.Add(text);
         }
@@ -1090,7 +1090,7 @@ public partial class MainWindow : Window
         return Formatting.Amount(used, null) + " of " + limitText + (string.IsNullOrWhiteSpace(unit) ? "" : " " + unit);
     }
 
-    private static string? AmountText(QuotaWindow window)
+    internal static string? AmountText(DashboardAccount account, QuotaWindow window)
     {
         if (window.Used is not double used || window.Limit is not double limit || limit <= 0 || !double.IsFinite(used)) return null;
         return AmountPair(used, limit, window.Unit);
@@ -1165,7 +1165,7 @@ public partial class MainWindow : Window
                 ? PendingSpec(representative, window, pending, MeterKind.Labeled, ShortLabel(provider, window))
                 : new MeterSpec(used, MeterTip(representative, window), Label: ShortLabel(provider, window),
                 Reset: window.ResetAt is null ? null : Formatting.ResetShort(window.ResetAt), ResetSoon: ResetSoon(window.ResetAt),
-                Amount: qwen || windows.Length == 1 ? AmountText(window) : null, NaText: window.Enabled == false ? "Disabled" : window.Unlimited ? "Unlimited" : "Unavailable"));
+                Amount: qwen || windows.Length == 1 ? AmountText(representative, window) : null, NaText: window.Enabled == false ? "Disabled" : window.Unlimited ? "Unlimited" : "Unavailable"));
             Grid.SetColumn(meter, 4 + 2 * i); grid.Children.Add(meter);
         }
         if (qwen)
@@ -1390,7 +1390,7 @@ public partial class MainWindow : Window
                     ? new MeterSpec(null, Formatting.WindowLabel(account, window), Label: Formatting.WindowLabel(account, window))
                     : Formatting.PendingReset(account, window) is DateTimeOffset pending
                     ? PendingSpec(account, window, pending, MeterKind.Detail, Formatting.WindowLabel(account, window))
-                    : new MeterSpec(used, MeterTip(account, window), Label: Formatting.WindowLabel(account, window), Reset: reset, Amount: AmountText(window),
+                    : new MeterSpec(used, MeterTip(account, window), Label: Formatting.WindowLabel(account, window), Reset: reset, Amount: AmountText(account, window),
                     NaText: window.Enabled == false ? "Disabled" : "Unavailable"));
                 meter.Margin = new Thickness(0, i >= 2 ? 12 : 0, 8, 0);
                 Grid.SetRow(meter, i / 2); Grid.SetColumn(meter, i % 2 == 0 ? 0 : 2); grid.Children.Add(meter);

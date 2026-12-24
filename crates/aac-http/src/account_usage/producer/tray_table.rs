@@ -398,6 +398,37 @@ async fn collected() -> Vec<(&'static str, Value)> {
         both_services("same-model-both-services"),
     ));
 
+    let weighted = |key: &str, label: &str, used: f64, limit: f64, percent: f64, minutes: f64| {
+        json!({"key": key, "label": label, "kind": "rate_limit", "unit": "weighted tokens",
+            "usedPercent": percent, "remainingPercent": 100.0 - percent, "resetAt": null, "expiresAt": null,
+            "windowMinutes": minutes, "used": used, "limit": limit, "remaining": null, "enabled": true})
+    };
+    rows.push((
+        "muse-weighted-tokens",
+        from_computer(
+            "muse-weighted-tokens",
+            "muse",
+            vec![
+                weighted(
+                    "window",
+                    "5-hour",
+                    79_938_587_900.0,
+                    1_600_000_000_000.0,
+                    5.0,
+                    300.0,
+                ),
+                weighted(
+                    "weekly",
+                    "Weekly",
+                    4_323_329_364_180.0,
+                    4_800_000_000_000.0,
+                    90.07,
+                    10_080.0,
+                ),
+            ],
+        )
+        .await,
+    ));
     let limited = json!({});
     for (name, five_hour, weekly) in [
         ("muse-limited", &limited, &limited),
@@ -691,6 +722,28 @@ async fn collected() -> Vec<(&'static str, Value)> {
             "money-usd-meter",
             "rate_limit",
             json!({"used": 7.5, "limit": 45.0, "usedPercent": 16.67, "remainingPercent": 83.33}),
+        ),
+        (
+            "meter-count-45109",
+            "rate_limit",
+            json!({"used": 45109.83, "limit": 180000.0, "usedPercent": 25.06, "remainingPercent": 74.94,
+                "unit": "credits"}),
+        ),
+        (
+            "meter-round-up",
+            "rate_limit",
+            json!({"used": 999999.0, "limit": 1000000.0, "usedPercent": 99.9, "remainingPercent": 0.1,
+                "unit": "credits"}),
+        ),
+        (
+            "meter-restates",
+            "rate_limit",
+            json!({"used": 21.0, "limit": 100.0, "usedPercent": 21.0, "remainingPercent": 79.0}),
+        ),
+        (
+            "meter-failed",
+            "rate_limit",
+            json!({"used": 21.0, "limit": 100.0, "status": "unavailable"}),
         ),
     ] {
         rows.push((

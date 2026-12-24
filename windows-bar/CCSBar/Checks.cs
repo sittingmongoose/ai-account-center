@@ -105,7 +105,19 @@ public static partial class Checks
         report.Checks["the_line_under_a_meter_is_home_s_own"] =
             MainWindow.AmountPair(7.5, 45, "USD") == "7.5 of 45 USD"
             && MainWindow.AmountPair(7.5, 45, "EUR") == "7.5 of 45 EUR"
-            && MainWindow.AmountPair(180, 2000000, "credits") == "180 of 2M credits";
+            && MainWindow.AmountPair(180, 2000000, "credits") == "180 of 2M credits"
+            && MainWindow.AmountPair(79938587900, 1600000000000, "weighted tokens") == "79.94B of 1.6T weighted tokens"
+            && MainWindow.AmountPair(4323329364180, 4800000000000, "weighted tokens") == "4.32T of 4.8T weighted tokens"
+            && MainWindow.AmountPair(45109.83, 180000, "credits") == "45.11K of 180,000 credits"
+            && MainWindow.AmountPair(999999, 1000000, "credits") == "1M of 1M credits"
+            && MainWindow.AmountPair(21, 100, null) == "21 of 100";
+        report.Checks["home_s_compact_words"] =
+            Formatting.Compact(0) == "0" && Formatting.Compact(999) == "999"
+            && Formatting.Compact(1000) == "1K" && Formatting.Compact(1234) == "1.23K"
+            && Formatting.Compact(45109.83) == "45.11K" && Formatting.Compact(999999) == "1M"
+            && Formatting.Compact(1600000000000) == "1.6T" && Formatting.Compact(-2500) == "-2.5K"
+            && Formatting.Decimal2(999) == "999" && Formatting.Decimal2(1234.5) == "1,234.5"
+            && Formatting.Decimal2(180000) == "180,000" && Formatting.Decimal2(1.005) == "1.01";
         var rawQuota = new QuotaWindow { Key = "monthly", Label = "Monthly", Used = 49.8765, Limit = 500.4321, UsedPercent = 9.966683, Remaining = 450.5556 };
         Formatting.Amount(rawQuota.Remaining.Value, null);
         report.Checks["presentation_rounding_preserves_raw_precision"] = rawQuota.Used == 49.8765 && rawQuota.Limit == 500.4321 && rawQuota.UsedPercent == 9.966683 && rawQuota.Remaining == 450.5556;
@@ -229,6 +241,7 @@ public static partial class Checks
         report.Checks["cached_window_missing_sample_time_stays_unknown"] = Formatting.WindowSample(new QuotaWindow { Status = "cached" }.SampledAt) == "Sample time unavailable" && Formatting.WindowSample("invalid") == "Sample time unavailable";
         report.Checks["profile_path_and_uri_injection_rejected"] = !Formatting.IsSafeProfile("../gmail") && !Formatting.IsSafeProfile("gmail?x=1") && !Formatting.IsSafeClaudeProfile("gmail/../../") && !Formatting.IsSafeClaudeProfile("me?x=1") && !Formatting.IsSafeClaudeProfile("") && !Formatting.IsSafeClaudeProfile(null) && !Formatting.IsSafeClaudeProfile("-leading") && !Formatting.IsSafeClaudeProfile(new string('a', 65));
         report.Checks["claude_launch_ids_follow_the_data"] = new[] { "fixture-a", "fixture-b", "me", "claude-example-1", "work_2" }.All(Formatting.IsSafeClaudeProfile);
+        CompactListCheck(report);
         NewBehaviourChecks(report);
         report.Checks["connection_with_path_rejected"] = RejectConnection("http://127.0.0.1:3000/account");
         report.Checks["cleartext_remote_connection_rejected"] = RejectConnection("http://example.com");
@@ -1421,10 +1434,10 @@ public static partial class Checks
         SameAsTable(report, entry.Name + " details meters",
             open.OfType<Meter>().Where(meter => meter.Kind == MeterKind.Detail).Select(meter => meter.Key + "=" + MeterText(meter)).Order(StringComparer.Ordinal),
             entry.Meters.Select(shown => "detail:" + account.Id + "|" + shown.Key + "=" + shown.Text).Order(StringComparer.Ordinal));
-        foreach (var shown in entry.Meters.Where(shown => !string.IsNullOrEmpty(shown.Amount)))
+        foreach (var shown in entry.Meters)
         {
             var meter = open.OfType<Meter>().FirstOrDefault(candidate => candidate.Kind == MeterKind.Detail && candidate.Key == "detail:" + account.Id + "|" + shown.Key);
-            SameAsTable(report, entry.Name + " meter amount " + shown.Key, [meter?.AmountShown ?? "meter missing"], [shown.Amount!]);
+            SameAsTable(report, entry.Name + " meter amount " + shown.Key, [meter?.AmountShown ?? "meter missing"], [shown.Amount ?? ""]);
         }
         SameAsTable(report, entry.Name + " details amounts",
             open.OfType<System.Windows.Controls.TextBlock>().Where(block => block.Uid.StartsWith("amount:", StringComparison.Ordinal))
@@ -1449,6 +1462,34 @@ public static partial class Checks
             if (shown.Key == "api_credits")
                 Console.WriteLine($"windows tray {entry.Name} api_credits: {UidText(open, "amount:" + account.Id + "|" + shown.Key)} || {sub}");
         }
+    }
+
+    private static void CompactListCheck(CheckReport report)
+    {
+        var path = Environment.GetEnvironmentVariable("AAC_COMPACT_LIST") ?? "";
+        if (path.Length == 0 || !File.Exists(path))
+        {
+            report.Checks["compact_list_is_home_s_words"] = false;
+            report.Notes["compact_list_is_home_s_words"] = "AAC_COMPACT_LIST names the list Home's own writer printed, and it is missing";
+            return;
+        }
+        var culture = System.Globalization.CultureInfo.InvariantCulture;
+        var counted = 0;
+        var different = 0;
+        var first = new List<string>();
+        foreach (var line in File.ReadLines(path))
+        {
+            var parts = line.Split('\t', 2);
+            if (parts.Length != 2 || !double.TryParse(parts[0], System.Globalization.NumberStyles.Float, culture, out var number)) continue;
+            counted++;
+            var mine = Formatting.Compact(number);
+            if (mine == parts[1]) continue;
+            different++;
+            if (first.Count < 8) first.Add($"{parts[0]}: shows {mine}, Home says {parts[1]}");
+        }
+        Console.WriteLine($"windows compact list: {counted} counted, {different} different");
+        report.Checks["compact_list_is_home_s_words"] = counted >= 1000 && different == 0;
+        if (counted < 1000 || different > 0) report.Notes["compact_list_is_home_s_words"] = $"{different} of {counted} differ: {string.Join("; ", first)}";
     }
 
     private static AccountDashboard AgyExtraPoolsFixture()

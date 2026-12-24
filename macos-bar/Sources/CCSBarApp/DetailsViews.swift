@@ -61,8 +61,9 @@ struct AccountDetailsBody: View {
                 MeterView(key: "\(account.id)|\(window.key)", window: window, sampledAt: account.sampledAt,
                   pendingReset: account.pendingReset(window),
                   labelText: parts?.title ?? label, labelSubtitle: parts?.subtitle,
+                  amountLine: account.amountLine(window),
                   motion: MeterMotion(animate: false), detail: true)
-                if account.pendingReset(window) == nil, let amount = window.amountLine {
+                if let amount = account.amountLine(window) {
                   Text(amount)
                     .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(palette.label2).lineLimit(1)
                 }
@@ -220,7 +221,8 @@ struct ProviderRow: View {
   private func meter(_ window: AccountQuotaWindow, label: String, amount: Bool) -> some View {
     let key = "\(group.representative.id)|\(window.key)"
     return MeterView(key: key, window: window, sampledAt: group.representative.sampledAt,
-      pendingReset: group.representative.pendingReset(window), labelText: label, showAmount: amount, hovered: rowHovered,
+      pendingReset: group.representative.pendingReset(window), labelText: label, showAmount: amount,
+      amountLine: group.representative.amountLine(window), hovered: rowHovered,
       motion: open.motion(key, block: block))
   }
 }

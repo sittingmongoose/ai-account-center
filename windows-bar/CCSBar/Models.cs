@@ -337,6 +337,133 @@ public static class Formatting
         return (negative ? "-" : "") + "$" + money;
     }
 
+    public static string Compact(double amount)
+    {
+        if (!double.IsFinite(amount)) return (double.IsNegative(amount) ? "-" : "") + (double.IsNaN(amount) ? "NaN" : "∞");
+        var (start, startFraction) = ShortestDigits(Math.Abs(amount));
+        var magnitude = Magnitude(start, startFraction);
+        var multiplier = MultiplierFor(magnitude);
+        var (whole, fraction) = Shifted(start, startFraction, multiplier);
+        (whole, fraction) = RoundedDigits(whole, fraction, 2);
+        if (!(whole == "0" && fraction.All(digit => digit == '0')) && whole.Length - 1 != magnitude - multiplier)
+        {
+            var next = MultiplierFor(magnitude + 1);
+            if (next != multiplier)
+            {
+                (whole, fraction) = Shifted(whole, fraction, next - multiplier);
+                (whole, fraction) = RoundedDigits(whole, fraction, 2);
+                multiplier = next;
+            }
+        }
+        var part = fraction.TrimEnd('0');
+        return (double.IsNegative(amount) ? "-" : "") + Grouped(whole, 2) + (part.Length == 0 ? "" : "." + part) + MultiplierSuffix(multiplier);
+    }
+
+    public static string Decimal2(double amount)
+    {
+        if (!double.IsFinite(amount)) return (double.IsNegative(amount) ? "-" : "") + (double.IsNaN(amount) ? "NaN" : "∞");
+        var (whole, fraction) = ShortestDigits(Math.Abs(amount));
+        (whole, fraction) = RoundedDigits(whole, fraction, 2);
+        var part = fraction.TrimEnd('0');
+        return (double.IsNegative(amount) ? "-" : "") + Grouped(whole, 1) + (part.Length == 0 ? "" : "." + part);
+    }
+
+    private static (string Whole, string Fraction) ShortestDigits(double value)
+    {
+        var text = value.ToString("R", CultureInfo.InvariantCulture);
+        var mantissa = text;
+        var exponent = 0;
+        var marker = text.IndexOfAny(new[] { 'E', 'e' });
+        if (marker >= 0)
+        {
+            mantissa = text[..marker];
+            exponent = int.Parse(text[(marker + 1)..], CultureInfo.InvariantCulture);
+        }
+        var point = mantissa.IndexOf('.');
+        var whole = point < 0 ? mantissa : mantissa[..point];
+        var fraction = point < 0 ? "" : mantissa[(point + 1)..];
+        var digits = whole + fraction;
+        var places = whole.Length + exponent;
+        if (places <= 0) return ("0", new string('0', -places) + digits);
+        if (places >= digits.Length) return (digits + new string('0', places - digits.Length), "");
+        return (digits[..places], digits[places..]);
+    }
+
+    private static (string Whole, string Fraction) RoundedDigits(string whole, string fraction, int places)
+    {
+        if (fraction.Length <= places) return (whole, fraction);
+        var digits = (whole + fraction[..places]).ToCharArray();
+        if (fraction[places] >= '5')
+        {
+            var index = digits.Length;
+            while (true)
+            {
+                if (index == 0)
+                {
+                    digits = ("1" + new string(digits)).ToCharArray();
+                    break;
+                }
+                index--;
+                if (digits[index] == '9')
+                {
+                    digits[index] = '0';
+                    continue;
+                }
+                digits[index] = (char)(digits[index] + 1);
+                break;
+            }
+        }
+        var text = new string(digits);
+        var cut = text.Length - places;
+        var head = text[..cut].TrimStart('0');
+        return (head.Length == 0 ? "0" : head, text[cut..]);
+    }
+
+    private static (string Whole, string Fraction) Shifted(string whole, string fraction, int places)
+    {
+        var padded = whole.Length <= places ? new string('0', places - whole.Length + 1) + whole : whole;
+        var cut = padded.Length - places;
+        var head = padded[..cut].TrimStart('0');
+        return (head.Length == 0 ? "0" : head, padded[cut..] + fraction);
+    }
+
+    private static int Magnitude(string whole, string fraction)
+    {
+        if (whole != "0") return whole.Length - 1;
+        var first = fraction.IndexOfAny("123456789".ToCharArray());
+        return first < 0 ? 0 : -first - 1;
+    }
+
+    private static int MultiplierFor(int magnitude) => magnitude switch
+    {
+        <= 2 => 0,
+        <= 5 => 3,
+        <= 8 => 6,
+        <= 11 => 9,
+        _ => 12,
+    };
+
+    private static string MultiplierSuffix(int multiplier) => multiplier switch
+    {
+        3 => "K",
+        6 => "M",
+        9 => "B",
+        12 => "T",
+        _ => "",
+    };
+
+    private static string Grouped(string whole, int digits)
+    {
+        if (whole.Length < 3 + digits) return whole;
+        var grouped = new System.Text.StringBuilder();
+        for (var index = 0; index < whole.Length; index++)
+        {
+            if (index > 0 && (whole.Length - index) % 3 == 0) grouped.Append(',');
+            grouped.Append(whole[index]);
+        }
+        return grouped.ToString();
+    }
+
     public static string ApiCreditsValue(QuotaWindow window)
     {
         if (window.Exhausted == true) return "Exhausted";
