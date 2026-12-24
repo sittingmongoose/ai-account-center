@@ -661,3 +661,264 @@ fn a_folder_replaced_by_a_link_is_never_followed() {
         );
     });
 }
+
+fn book_folders(ccs: &Path) -> u32 {
+    let bytes = fs::read(index_dir(ccs).join("book-v2.bin")).unwrap();
+    let magic = b"aac-usage-book-v2\n";
+    assert!(bytes.starts_with(magic), "no book");
+    let at = magic.len();
+    let name = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let at = at + 4 + name + 12;
+    u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+}
+
+fn set_aside(ccs: &Path) -> bool {
+    index_dir(ccs).join("book-v2.bin.stale").exists()
+}
+
+#[test]
+fn a_saved_header_is_not_used_when_the_log_was_replaced() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    let day = home.path().join(".codex/sessions/2026/09/01");
+    fs::create_dir_all(&day).unwrap();
+    let log = day.join("rollout-a.jsonl");
+    fs::write(&log, codex_log("019a-aaaa", 100)).unwrap();
+    age(&log, now_ms() - 3 * DAY_MS);
+    let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    assert_eq!(first["rows"].as_array().unwrap().len(), 1);
+    let older = fs::metadata(&log).unwrap().modified().unwrap();
+    fs::remove_file(&log).unwrap();
+    fs::write(&log, codex_log("019a-bbbb", 900)).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&log)
+        .unwrap()
+        .set_modified(older)
+        .unwrap();
+    let peeks = count_peeks(&[log.clone()]);
+    let second = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    let rows = second["rows"].as_array().unwrap().len();
+    let printed = row_files(&second).join(",");
+    println!(
+        "RULE replaced log: rows={rows} peeks={} files={printed}",
+        peeks.load(Ordering::SeqCst)
+    );
+    assert_eq!(rows, 1, "the replaced log was not read again");
+    assert_eq!(
+        second["sessions"]["019a-bbbb"]["rows"].as_u64().unwrap_or(0) > 0 || printed.contains("rollout-a.jsonl"),
+        true,
+        "the answer kept the session the old file had"
+    );
+}
+
+#[test]
+fn a_cut_pass_keeps_the_logs_it_did_not_reach() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    let mut paths = Vec::new();
+    for n in 0..4 {
+        let path = packed_log(home.path(), n + 1, &format!("019a-cut-{n}"), now_ms() - 2 * DAY_MS);
+        paths.push(path);
+    }
+    let whole = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    assert_eq!(whole["rows"].as_array().unwrap().len(), 4);
+    let cut = persistent_within(home.path(), ccs.path(), &["codex"], 0, 1);
+    println!(
+        "RULE cut pass: truncated={} rows={}",
+        cut["truncated"],
+        cut["rows"].as_array().unwrap().len()
+    );
+    let peeks = count_peeks(&paths);
+    let after = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    println!(
+        "RULE after a cut pass: peeks={} rows={}",
+        peeks.load(Ordering::SeqCst),
+        after["rows"].as_array().unwrap().len()
+    );
+    assert_eq!(after["rows"].as_array().unwrap().len(), 4);
+    assert_eq!(
+        peeks.load(Ordering::SeqCst),
+        0,
+        "the cut pass dropped logs it never read"
+    );
+}
+
+#[test]
+fn the_omp_tree_leaves_the_book_when_the_experiments_folder_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    for n in 0..6 {
+        write_omp_file(
+            home.path(),
+            &format!("run-{n}/codex"),
+            "a.jsonl",
+            1_793_000_000_000,
+            100,
+            now_ms() - 2 * DAY_MS,
+        );
+    }
+    let first = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+    assert!(!first["rows"].as_array().unwrap().is_empty());
+    let full = book_folders(ccs.path());
+    fs::remove_dir_all(home.path().join("PM-Experiments")).unwrap();
+    let second = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+    let after = book_folders(ccs.path());
+    println!(
+        "RULE omp tree: state={} folders {full} then {after}",
+        second["kinds"]["omp"]["state"]
+    );
+    assert_eq!(second["kinds"]["omp"]["state"], "not_installed");
+    assert!(
+        after + 12 < full,
+        "the omp tree stayed in the book: {full} then {after}"
+    );
+    assert!(!set_aside(ccs.path()));
+}
+
+#[test]
+fn folders_not_searched_are_reported_on_the_answer() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    let mut deep = String::from("run");
+    for n in 0..12 {
+        deep.push_str(&format!("/level-{n:02}"));
+    }
+    let dir = home.path().join("PM-Experiments").join(&deep);
+    fs::create_dir_all(dir.join("inner")).unwrap();
+    write_omp_file(
+        home.path(),
+        &format!("{deep}/codex"),
+        "a.jsonl",
+        1_793_000_000_000,
+        100,
+        now_ms() - 2 * DAY_MS,
+    );
+    let answer = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+    println!(
+        "RULE deep tree: truncated={} discoveryTruncated={}",
+        answer["truncated"], answer["discoveryTruncated"]
+    );
+    assert_eq!(
+        answer["discoveryTruncated"], true,
+        "folders left unsearched went unmentioned"
+    );
+}
+
+fn checkout_above_a_kind_folder(depth_below_repo: usize) {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    let repo = home.path().join("PM-Experiments/run/example-repo");
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let mut at = repo.clone();
+    for n in 0..depth_below_repo {
+        at = at.join(format!("level-{n}"));
+    }
+    let kind = at.join("codex");
+    fs::create_dir_all(&kind).unwrap();
+    let log = kind.join("rollout-a.jsonl");
+    fs::write(&log, codex_log("019a-repo", 100)).unwrap();
+    age(&log, now_ms() - 2 * DAY_MS);
+    let answer = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    println!(
+        "RULE checkout above: rows={} files={}",
+        answer["rows"].as_array().unwrap().len(),
+        row_files(&answer).join(",")
+    );
+    assert!(
+        row_files(&answer).is_empty(),
+        "usage under a checkout supplied rows: {:?}",
+        row_files(&answer)
+    );
+}
+
+#[test]
+fn a_checkout_above_a_kind_folder_keeps_its_usage_out_of_the_result() {
+    checkout_above_a_kind_folder(0);
+}
+
+#[test]
+fn a_book_of_another_home_is_set_aside_and_the_home_is_listed_afresh() {
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    let log = first.path().join(".codex/sessions/2026/09/01/rollout-a.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, codex_log("019a-first", 100)).unwrap();
+    age(&log, now_ms() - 2 * DAY_MS);
+    persistent(first.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    let other = second.path().join(".codex/sessions/2026/09/01/rollout-b.jsonl");
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    fs::write(&other, codex_log("019a-second", 200)).unwrap();
+    age(&other, now_ms() - 2 * DAY_MS);
+    let answer = persistent(second.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    println!(
+        "RULE other home: rows={} set aside={}",
+        answer["rows"].as_array().unwrap().len(),
+        set_aside(ccs.path())
+    );
+    assert!(!answer["rows"].as_array().unwrap().is_empty());
+    assert!(
+        set_aside(ccs.path()),
+        "the book of another home was read as this home's"
+    );
+}
+
+#[test]
+fn a_damaged_book_is_set_aside_and_the_home_is_listed_afresh() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    let log = home.path().join(".codex/sessions/2026/09/01/rollout-a.jsonl");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(&log, codex_log("019a-a", 100)).unwrap();
+    age(&log, now_ms() - 2 * DAY_MS);
+    persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    let path = index_dir(ccs.path()).join("book-v2.bin");
+    let mut bytes = fs::read(&path).unwrap();
+    let last = bytes.len() - 24;
+    bytes[last] ^= 0x40;
+    fs::write(&path, &bytes).unwrap();
+    let answer = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+    println!(
+        "RULE damaged book: rows={} set aside={}",
+        answer["rows"].as_array().unwrap().len(),
+        set_aside(ccs.path())
+    );
+    assert_eq!(answer["rows"].as_array().unwrap().len(), 1);
+    assert!(set_aside(ccs.path()), "a damaged book was used as if it were whole");
+}
+
+#[test]
+fn a_capped_book_drops_the_omp_tree_and_stays_inside_its_cap() {
+    let home = tempfile::tempdir().unwrap();
+    let ccs = tempfile::tempdir().unwrap();
+    for n in 0..40 {
+        write_omp_file(
+            home.path(),
+            &format!("run-{n:02}/codex"),
+            "a.jsonl",
+            1_793_000_000_000,
+            100,
+            now_ms() - 2 * DAY_MS,
+        );
+    }
+    let full = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+    assert!(!full["rows"].as_array().unwrap().is_empty());
+    let cap = 4_096u64;
+    aac_usage::book_seam::book_cap(cap);
+    let capped = persistent(home.path(), ccs.path(), &["omp"], 0, &json!({}), false);
+    aac_usage::book_seam::book_cap(0);
+    let saved = fs::metadata(index_dir(ccs.path()).join("book-v2.bin"))
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    println!(
+        "RULE cap: bookTrimmed={} saved={saved} cap={cap}",
+        capped["kinds"]["omp"]["bookTrimmed"]
+    );
+    assert_eq!(capped["kinds"]["omp"]["bookTrimmed"], true);
+    assert!(
+        saved > 0 && saved <= cap,
+        "the capped book did not fit: {saved} of {cap}"
+    );
+}

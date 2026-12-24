@@ -461,3 +461,35 @@ fn a_reparse_point_is_a_link_only_when_its_tag_is_a_name_surrogate() {
     assert!(!fsx::link_by_tag(DIRECTORY, 0));
     assert!(!fsx::link_by_tag(REPARSE | DIRECTORY, 0));
 }
+
+#[test]
+fn a_log_written_into_a_probed_folder_is_found_on_the_next_pass_for_every_kind() {
+    for kind in ["codex", "claude", "omp", "muse"] {
+        let home = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let folder = home.path().join(format!("lab/{kind}"));
+        fs::create_dir_all(folder.join("sessions")).unwrap();
+        fs::write(folder.join("config.toml"), "x").unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+        assert!(
+            first.found.get(kind).is_none_or(|roots| roots.is_empty()),
+            "{kind} was found before it had a log: {:?}",
+            first.found.get(kind)
+        );
+        let name = match kind {
+            "codex" => "rollout-a.jsonl",
+            "muse" => "session.jsonl",
+            "omp" => "a_b.jsonl",
+            _ => "a.jsonl",
+        };
+        fs::write(folder.join("sessions").join(name), "{}\n").unwrap();
+        std::thread::sleep(Duration::from_millis(60));
+        let second = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
+        assert_eq!(
+            second.found.get(kind),
+            Some(&vec![folder.clone()]),
+            "{kind}: the log written into the probed folder was not found"
+        );
+    }
+}

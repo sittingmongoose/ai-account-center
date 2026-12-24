@@ -71,14 +71,17 @@ fn codex_log(folder: &Path, session: &str) -> PathBuf {
     path
 }
 
+fn omp_text(input: u64) -> String {
+    json!({"type": "message", "id": "m1", "timestamp": now_ms() - 3_600_000,
+        "message": {"role": "assistant", "model": "fixture-model", "provider": "fixture-provider",
+        "usage": {"input": input, "output": 10, "cacheRead": 0, "cacheWrite": 0}}})
+    .to_string()
+        + "\n"
+}
+
 fn omp_log(folder: &Path) {
     fs::create_dir_all(folder).unwrap();
-    let text = json!({"type": "message", "id": "m1", "timestamp": now_ms() - 3_600_000,
-        "message": {"role": "assistant", "model": "fixture-model", "provider": "fixture-provider",
-        "usage": {"input": 100, "output": 10, "cacheRead": 0, "cacheWrite": 0}}})
-    .to_string()
-        + "\n";
-    fs::write(folder.join("2026-12-24T00-00-00_a.jsonl"), text).unwrap();
+    fs::write(folder.join("2026-12-24T00-00-00_a.jsonl"), omp_text(100)).unwrap();
 }
 
 #[cfg(unix)]
@@ -102,7 +105,7 @@ fn set_aside(ccs: &Path) -> bool {
 }
 
 #[test]
-fn h1_log_written_after_the_folder_was_first_probed() {
+fn a_log_written_into_a_probed_folder_is_found_on_the_next_pass() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
@@ -124,7 +127,7 @@ fn h1_log_written_after_the_folder_was_first_probed() {
 }
 
 #[test]
-fn h1n_neighbour_log_comes_with_its_sessions_folder() {
+fn a_log_that_arrives_with_its_sessions_folder_is_found() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
@@ -143,7 +146,7 @@ fn h1n_neighbour_log_comes_with_its_sessions_folder() {
 
 #[cfg(unix)]
 #[test]
-fn h1b_a_repaired_permission_is_noticed() {
+fn a_repair_of_an_unreadable_sessions_folder_is_noticed() {
     use std::os::unix::fs::PermissionsExt;
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
@@ -194,17 +197,17 @@ fn linked_experiments(linked: bool) {
 }
 
 #[test]
-fn h2_experiments_folder_that_is_a_link() {
+fn an_experiments_folder_that_is_a_link_is_searched() {
     linked_experiments(true);
 }
 
 #[test]
-fn h2n_neighbour_experiments_folder_that_is_plain() {
+fn an_experiments_folder_that_is_plain_is_searched() {
     linked_experiments(false);
 }
 
 #[test]
-fn h2b_a_linked_experiments_folder_makes_every_pass_a_first_pass() {
+fn a_linked_experiments_folder_keeps_the_book_readable() {
     for (linked, kinds) in [
         (false, ["omp", "codex"]),
         (true, ["omp", "codex"]),
@@ -262,7 +265,7 @@ fn h2b_a_linked_experiments_folder_makes_every_pass_a_first_pass() {
 }
 
 #[test]
-fn h3_home_that_is_a_link() {
+fn a_home_that_is_a_link_is_searched_with_the_book() {
     aac_usage::with_fixture_clock(|| {
         let root = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
@@ -312,17 +315,17 @@ fn failed_entry(skip: bool) {
 }
 
 #[test]
-fn m1_a_folder_that_did_not_answer_once_is_searched_again() {
+fn a_folder_that_did_not_answer_once_is_searched_again() {
     failed_entry(true);
 }
 
 #[test]
-fn m1n_neighbour_a_folder_that_always_answered() {
+fn a_folder_that_always_answered_is_not_listed_again() {
     failed_entry(false);
 }
 
 #[test]
-fn l1_folders_of_deleted_logs_leave_the_book() {
+fn folders_of_deleted_logs_leave_the_book() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
@@ -356,7 +359,7 @@ fn l1_folders_of_deleted_logs_leave_the_book() {
 }
 
 #[test]
-fn n1_the_folder_change_time_moves_for_create_rename_delete() {
+fn the_folder_change_time_moves_for_create_rename_delete_and_a_new_subfolder() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path().join("d");
     fs::create_dir(&dir).unwrap();
@@ -374,4 +377,61 @@ fn n1_the_folder_change_time_moves_for_create_rename_delete() {
     step("rename", &|| fs::rename(dir.join("a"), dir.join("b")).unwrap());
     step("delete", &|| fs::remove_file(dir.join("b")).unwrap());
     step("subfolder", &|| fs::create_dir(dir.join("s")).unwrap());
+}
+
+fn repointed_experiments_folder() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        let first = home.path().join("store").join("one");
+        let second = home.path().join("store").join("two");
+        omp_log(&first.join("run"));
+        omp_log(&second.join("run"));
+        fs::write(second.join("run").join("2026-12-24T00-00-00_b.jsonl"), omp_text(300)).unwrap();
+        link_dir(&first, &home.path().join("PM-Experiments"));
+        settle();
+        let before = scan(home.path(), Some(ccs.path()), "omp");
+        say("h2c first target", "omp", &before);
+        fs::remove_file(home.path().join("PM-Experiments")).unwrap();
+        link_dir(&second, &home.path().join("PM-Experiments"));
+        settle();
+        let after = scan(home.path(), Some(ccs.path()), "omp");
+        say("h2c other target", "omp", &after);
+        assert!(
+            rows(&after) > rows(&before),
+            "the stamp of the old target answered for the new one"
+        );
+        assert!(!set_aside(ccs.path()), "the book was thrown away");
+    });
+}
+
+#[test]
+fn a_repointed_experiments_link_is_read_as_another_folder() {
+    repointed_experiments_folder();
+}
+
+#[test]
+fn a_search_root_that_is_gone_and_comes_back_is_searched_again() {
+    aac_usage::with_fixture_clock(|| {
+        let home = tempfile::tempdir().unwrap();
+        let ccs = tempfile::tempdir().unwrap();
+        omp_log(&home.path().join("PM-Experiments/run"));
+        settle();
+        let first = scan(home.path(), Some(ccs.path()), "omp");
+        say("h2d first", "omp", &first);
+        fs::remove_dir_all(home.path().join("PM-Experiments")).unwrap();
+        settle();
+        let gone = scan(home.path(), Some(ccs.path()), "omp");
+        say("h2d gone", "omp", &gone);
+        assert!(!set_aside(ccs.path()), "the book was thrown away when the root went");
+        omp_log(&home.path().join("PM-Experiments/later"));
+        settle();
+        let back = scan(home.path(), Some(ccs.path()), "omp");
+        say("h2d back", "omp", &back);
+        assert_eq!(rows(&back), 1, "a root that came back was not searched");
+        assert!(
+            !set_aside(ccs.path()),
+            "the book was thrown away when the root came back"
+        );
+    });
 }
