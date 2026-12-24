@@ -89,11 +89,12 @@ enum ReviewR2Check {
       HelpProbe.texts = []
       HelpProbe.live = true
       AlignmentProbe.frames = [:]
-      let (_, _, moneyWindowHandle) = PreviewRenderer.host(cachedMoneySample, options: PreviewRenderer.Options([]))
+      let (moneyHost, _, moneyWindowHandle) = PreviewRenderer.host(cachedMoneySample, options: PreviewRenderer.Options([]))
+      let moneyDrawn = try PreviewRenderer.recognizedText(moneyHost).joined(separator: " ")
       moneyWindowHandle.orderOut(nil)
       HelpProbe.live = false
       let moneyHelp = HelpProbe.texts.joined(separator: " | ")
-      check(moneyHelp.contains(cachedMark), "collapsed money tooltip names its cached sample: \(moneyHelp)")
+      check(moneyHelp.contains(cachedMark), "collapsed money tooltip names its cached sample: \(moneyHelp) \(moneyDrawn)")
 
       let prefs = TrayPreferences(defaults: UserDefaults(suiteName: "aac-review-r2")!, persist: false)
       prefs.menuBarProvider = "antigravity"
