@@ -250,24 +250,18 @@ public static class FixtureRender
             report.Checks[$"{name}_row_click_opens_details"] = FindUid(window.ContentPanel, "details") is not null;
             window.ToggleDetailsForCheck("claude:example-1");
 
-            var museTwo = Clone(fixture);
-            var museTwin = Clone(new AccountDashboard { Accounts = { museTwo.Accounts.First(account => account.Id == "muse:example-1") } }).Accounts[0];
-            museTwin.Id = "muse:example-2";
-            museTwin.Label = "Muse Code account 2";
-            museTwin.Email = "muse-2@example.com";
-            museTwo.Accounts.Add(museTwin);
-            window.ApplyDashboardSample(museTwo);
-            window.ToggleDetailsForCheck("muse:example-1");
+            window.ApplyDashboardSample(Clone(fixture));
+            window.ToggleDetailsForCheck("prov:muse");
             await Settle(window);
             window.ContentScroll.ScrollToVerticalOffset(1180);
             await Settle(window);
             SavePng(window, Path.Combine(directory, $"panel-{name}-muse-details.png"));
-            var museMeter = FindUid(window.ContentPanel, "detail:muse:example-1|weekly") as Meter;
+            var museMeter = DetailMeter(window.ContentPanel, "detail:muse:example-1|weekly");
             report.Checks[$"{name}_muse_details_keeps_its_compact_line"] = museMeter?.AmountShown == "19.02B of 300B weighted tokens";
             if (museMeter is null) report.Notes[$"{name}_muse_details_keeps_its_compact_line"] = "the Muse detail meter is not drawn";
             else if (museMeter.AmountShown != "19.02B of 300B weighted tokens") report.Notes[$"{name}_muse_details_keeps_its_compact_line"] = "shows [" + museMeter.AmountShown + "]";
             window.ContentScroll.ScrollToHome();
-            window.ToggleDetailsForCheck("muse:example-1");
+            window.ToggleDetailsForCheck("prov:muse");
 
             window.OpenSettings();
             await Settle(window);
@@ -789,6 +783,16 @@ public static class FixtureRender
         var source = PresentationSource.FromVisual(window);
         if (source is null) return;
         window.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, Key.Escape) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+    }
+
+    private static Meter? DetailMeter(DependencyObject parent, string key)
+    {
+        foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+        {
+            if (child is Meter meter && meter.Kind == MeterKind.Detail && meter.Key == key) return meter;
+            if (DetailMeter(child, key) is { } found) return found;
+        }
+        return null;
     }
 
     public static FrameworkElement? FindUid(DependencyObject parent, string uid)
