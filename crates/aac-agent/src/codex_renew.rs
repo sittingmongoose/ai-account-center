@@ -405,22 +405,22 @@ fn tag_of(auth: &Path) -> String {
     tag[..32].to_owned()
 }
 
-fn renew(
-    login: &ToolCodexLogin,
-    ccs: &Path,
-    home: &Path,
-    runtime_dir: Option<&Path>,
-    path_env: Option<&OsStr>,
+struct Terms<'a> {
+    home: &'a Path,
+    runtime_dir: Option<&'a Path>,
+    path_env: Option<&'a OsStr>,
     now: i64,
     refused: bool,
     limit: Duration,
-) -> Value {
+}
+
+fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>) -> Value {
     let auth = login.folder.join("auth.json");
     let tag = tag_of(&auth);
-    let Ok(parent) = sanitized_codex_parent(ccs, Some(home), runtime_dir) else {
+    let Ok(parent) = sanitized_codex_parent(ccs, Some(terms.home), terms.runtime_dir) else {
         return failed("unsafe-profile");
     };
-    let lease = aac_files::try_lock_file(&lock_path(runtime_dir, &parent, &tag)).ok();
+    let lease = aac_files::try_lock_file(&lock_path(terms.runtime_dir, &parent, &tag)).ok();
     let Some(lease) = lease else {
         return failed("busy");
     };
@@ -438,27 +438,27 @@ fn renew(
     if state.refused(&before) {
         return answer("signed-out", Some(before.expires));
     }
-    if !due(&before, now, refused) {
+    if !due(&before, terms.now, terms.refused) {
         return answer("not-due", Some(before.expires));
     }
-    if now < state.next_attempt {
+    if terms.now < state.next_attempt {
         return failed("waiting");
     }
-    let binary = resolve_codex_binary(home, path_env);
+    let binary = resolve_codex_binary(terms.home, terms.path_env);
     if !is_executable_file(&binary) {
-        state.waited(now);
+        state.waited(terms.now);
         state.write(&parent, &state_name);
         return failed("tool-missing");
     }
-    reclaim_orphaned_codex_homes_live_safe(ccs, Some(home), runtime_dir);
-    let Some(temp) = Home::create(ccs, home, runtime_dir, &auth) else {
-        state.waited(now);
+    reclaim_orphaned_codex_homes_live_safe(ccs, Some(terms.home), terms.runtime_dir);
+    let Some(temp) = Home::create(ccs, terms.home, terms.runtime_dir, &auth) else {
+        state.waited(terms.now);
         state.write(&parent, &state_name);
         return failed("unsafe-profile");
     };
     let renewed = match Server::start(temp.path(), &binary) {
         Some(mut server) => {
-            let renewed = converse(&mut server, Instant::now() + limit);
+            let renewed = converse(&mut server, Instant::now() + terms.limit);
             server.stop();
             renewed
         }
@@ -466,7 +466,7 @@ fn renew(
     };
     drop(temp);
     let Some(after) = AuthFile::snapshot(&auth, &login.folder) else {
-        state.waited(now);
+        state.waited(terms.now);
         state.write(&parent, &state_name);
         return failed("unreadable");
     };
@@ -503,7 +503,7 @@ fn renew(
             state.write(&parent, &state_name);
         }
         _ => {
-            state.waited(now);
+            state.waited(terms.now);
             state.write(&parent, &state_name);
         }
     }
@@ -567,12 +567,14 @@ pub fn handle_at(
     renew(
         &login,
         &ccs,
-        home,
-        runtime_dir,
-        path_env,
-        now,
-        refused,
-        limit,
+        &Terms {
+            home,
+            runtime_dir,
+            path_env,
+            now,
+            refused,
+            limit,
+        },
     )
 }
 
