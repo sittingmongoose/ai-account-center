@@ -32,6 +32,12 @@ size_of() {
 count_of() {
   find "$1" -type f | wc -l | tr -d ' '
 }
+say() {
+  local state=passes
+  [ "$1" -eq 0 ] || state=fails
+  echo "$2: $state"
+  [ "$1" -eq 0 ]
+}
 
 tray_mac() {
   target=aarch64-apple-darwin
@@ -45,25 +51,33 @@ tray_mac() {
   zip="$bare/dist/AI-Account-Center.app.zip"
   [ -x "$app/Contents/MacOS/CCSBar" ] || { echo "release-trays: the packaged app has no CCSBar"; return 1; }
   [ -f "$zip" ] || { echo "release-trays: the packaged app has no zip beside it"; return 1; }
-  codesign --verify --deep --strict "$app" || { echo "release-trays: codesign --verify --deep --strict on the app fails"; return 1; }
-  signed=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)
-  [ "$signed" = "$version" ] || { echo "release-trays: Info.plist says $signed, macos-bar/VERSION says $version"; return 1; }
-  ( cd "$bare" && swift run ccs-bar-check ) > "$work/ccs-bar-check.log" 2>&1 || { echo "release-trays: ccs-bar-check fails"; grep -E "FAIL|rror" "$work/ccs-bar-check.log" | cut -c1-240 | head -20; return 1; }
 
   mkdir -p "$keep"
   ( cd "$src" && tar -cf - --exclude=macos-bar/.build macos-bar ) | ( cd "$keep" && tar -xf - ) || { echo "release-trays: the mac tray did not copy"; return 1; }
-  cp "$work/ccs-bar-check.log" "$keep/macos-bar/ccs-bar-check.log"
+
+  codesign --verify --deep --strict "$app" > "$work/codesign.log" 2>&1
+  signed_by_mac=$?
+  signed=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)
+  version_lands=1
+  [ "$signed" = "$version" ] && version_lands=0
+  ( cd "$bare" && swift run ccs-bar-check ) > "$keep/macos-bar/ccs-bar-check.log" 2>&1
+  checked=$?
+
   binary="$keep/macos-bar/dist/AI Account Center.app/Contents/MacOS/CCSBar"
   arch=$(file -b "$binary")
   minos=$(vtool -show-build "$binary" 2>/dev/null | sed -n 's/^ *minos *//p' | head -1)
-  {
-    echo "codesign --verify --deep --strict \"dist/AI Account Center.app\": passes"
-    echo "swift run ccs-bar-check: passes"
-    echo "Info.plist CFBundleShortVersionString: $signed"
+  { say "$signed_by_mac" "codesign --verify --deep --strict \"dist/AI Account Center.app\""
+    say "$version_lands" "Info.plist CFBundleShortVersionString $signed is macos-bar/VERSION $version"
+    say "$checked" "swift run ccs-bar-check, log in ccs-bar-check.log"
     echo "signing: adhoc, as package_app.sh defaults to; no Developer ID, no notarization"
   } > "$keep/checks.txt"
+  cat "$keep/checks.txt"
+  if [ "$checked" -ne 0 ]; then
+    grep -E "FAIL|rror" "$keep/macos-bar/ccs-bar-check.log" | cut -c1-240 | head -20
+  fi
   echo "TRAY $target mac version=$version arch=\"$arch\" minos=${minos:-unknown} package=macos-bar/dist/AI Account Center.app zip=macos-bar/dist/$(basename "$zip") binarySize=$(size_of "$binary") binarySha256=$(sha_of "$binary") zipSize=$(size_of "$zip") zipSha256=$(sha_of "$zip") files=$(count_of "$keep")"
-  echo "TRAY_CHECK $target mac codesign=passes ccs-bar-check=passes plistVersion=$signed"
+  echo "TRAY_CHECK $target mac codesign=$([ "$signed_by_mac" -eq 0 ] && echo passes || echo fails) ccs-bar-check=$([ "$checked" -eq 0 ] && echo passes || echo fails) plistVersion=${signed:-none}"
+  [ "$signed_by_mac" -eq 0 ] && [ "$version_lands" -eq 0 ] && [ "$checked" -eq 0 ]
 }
 
 tray_windows() {
@@ -74,15 +88,15 @@ tray_windows() {
   echo "=== windows tray $commit on $(uname -s) ==="
   sdks=$("$ps" -NoProfile -NonInteractive -Command 'dotnet --list-sdks' 2>/dev/null || true)
   case "$sdks" in
-    *10.*) echo "[i] .NET 10 SDK here: $(printf '%s' "$sdks" | head -1)" ;;
+    *10.*) echo "[i] .NET 10 SDK here: $(printf '%s\n' "$sdks" | sed -n '/^10\./p' | head -1)" ;;
     *) echo "[i] no .NET 10 SDK; installing it as windows-bar/scripts/Install-Sdk.ps1 does"
        "$ps" -NoProfile -ExecutionPolicy Bypass -File "$bare/scripts/Install-Sdk.ps1" || { echo "release-trays: the .NET 10 SDK did not install"; return 1; } ;;
   esac
   "$ps" -NoProfile -ExecutionPolicy Bypass -File "$bare/scripts/Build.ps1" -OutputDirectory "$bare/publish" || { echo "release-trays: windows-bar/scripts/Build.ps1 did not publish the tray"; return 1; }
-  exe="$bare/publish/CCSBar.exe"
-  [ -f "$exe" ] || { echo "release-trays: the publish folder has no CCSBar.exe"; return 1; }
-  "$ps" -NoProfile -ExecutionPolicy Bypass -File "$bare/scripts/Check.ps1" -PublishDirectory "$bare/publish" -ReportDirectory "$bare/evidence" || { echo "release-trays: windows-bar/scripts/Check.ps1 fails"; return 1; }
-  [ -f "$bare/evidence/checks.json" ] || { echo "release-trays: Check.ps1 left no evidence/checks.json"; return 1; }
+  [ -f "$bare/publish/CCSBar.exe" ] || { echo "release-trays: the publish folder has no CCSBar.exe"; return 1; }
+
+  "$ps" -NoProfile -ExecutionPolicy Bypass -File "$bare/scripts/Check.ps1" -PublishDirectory "$bare/publish" -ReportDirectory "$bare/evidence"
+  checked=$?
 
   mkdir -p "$keep"
   ( cd "$src" && tar -cf - windows-bar ) | ( cd "$keep" && tar -xf - ) || { echo "release-trays: the windows tray did not copy"; return 1; }
@@ -91,13 +105,23 @@ tray_windows() {
   done
   exe="$keep/windows-bar/publish/CCSBar.exe"
   version=$("$ps" -NoProfile -NonInteractive -Command "(Get-Item -LiteralPath '$(cygpath -w "$exe")').VersionInfo.FileVersion" 2>/dev/null | tr -d '\r' | head -1)
-  {
+  reported="n/a"
+  if [ -f "$keep/windows-bar/evidence/checks.json" ]; then
+    reported=$(sed -n 's/.*"passed": *\(true\|false\).*/\1/p' "$keep/windows-bar/evidence/checks.json" | head -1)
+    reported=${reported:-unknown}
+  else
+    checked=1
+  fi
+  { say "$checked" "windows-bar/scripts/Check.ps1, evidence in windows-bar/evidence"
     echo "windows-bar/scripts/Build.ps1 -OutputDirectory windows-bar/publish: publishes"
-    echo "windows-bar/scripts/Check.ps1: passes, evidence in windows-bar/evidence"
   } > "$keep/checks.txt"
-  reported=$(sed -n 's/.*"passed": *\(true\|false\).*/\1/p' "$keep/windows-bar/evidence/checks.json" | head -1)
-  echo "TRAY $target windows version=${version:-unknown} package=windows-bar/publish exeSize=$(size_of "$exe") exeSha256=$(sha_of "$exe") files=$(count_of "$keep/windows-bar/publish") evidence=$(ls "$keep/windows-bar/evidence" | tr '\n' ' ')"
-  echo "TRAY_CHECK $target windows build=passes Check.ps1=passes checks.json passed=${reported:-unknown} installScripts=$(ls "$keep/windows-bar/evidence" | grep -c install-script)"
+  cat "$keep/checks.txt"
+  if [ "$checked" -ne 0 ]; then
+    grep -h "false" "$keep/windows-bar/evidence/checks.json" | cut -c1-200 | head -20
+  fi
+  echo "TRAY $target windows version=${version:-unknown} package=windows-bar/publish exeSize=$(size_of "$exe") exeSha256=$(sha_of "$exe") files=$(count_of "$keep/windows-bar/publish") evidence=$(ls "$keep/windows-bar/evidence" 2>/dev/null | tr '\n' ' ')"
+  echo "TRAY_CHECK $target windows build=passes Check.ps1=$([ "$checked" -eq 0 ] && echo passes || echo fails) checks.jsonPassed=$reported installScripts=$([ -f "$keep/windows-bar/evidence/install-script-checks.json" ] && echo present || echo missing)"
+  [ "$checked" -eq 0 ]
 }
 
 case "$(uname -s)" in
