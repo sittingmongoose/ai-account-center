@@ -1573,6 +1573,7 @@ mod tests {
     use super::*;
     use aac_renewal::renewal::CodexProfileRenewalProfileStatus;
     use aac_renewal::{CodexRenewalReason, CodexRenewalState};
+    use aac_test_support::tempfile;
     use std::fs;
     #[cfg(unix)]
     use std::os::unix::fs::PermissionsExt;

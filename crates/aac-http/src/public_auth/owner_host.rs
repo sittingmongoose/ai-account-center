@@ -1034,6 +1034,7 @@ fn remove_descriptor(descriptor: &aac_files::OwnedStore, boot_id: &str) {
 mod tests {
     #![allow(unsafe_code, clippy::unwrap_used)]
     use super::*;
+    use aac_test_support::tempfile;
 
     #[test]
     fn a_missing_runtime_root_keeps_a_long_home_bootable() {
@@ -1148,15 +1149,24 @@ mod tests {
             )
             .unwrap();
         }
+        let share = aac_status::share::machine_share_root();
+        let expected_reports = share.join("agent-reports");
+        let expected_registry = share.join("Inbox/registry");
         let host = OwnerHost::new(root.clone(), false);
         let boot = host
             .boot_config_from(None, None)
             .expect("a boot without share overrides");
-        assert_eq!(boot["owned"]["reportsRoot"], "/mnt/Cursor/agent-reports");
-        assert_eq!(boot["owned"]["registryDir"], "/mnt/Cursor/Inbox/registry");
+        assert_eq!(
+            boot["owned"]["reportsRoot"],
+            expected_reports.to_str().expect("reports root")
+        );
+        assert_eq!(
+            boot["owned"]["registryDir"],
+            expected_registry.to_str().expect("registry dir")
+        );
         let (reports, registry) = share_roots(None, None);
-        assert_eq!(reports, PathBuf::from("/mnt/Cursor/agent-reports"));
-        assert_eq!(registry, PathBuf::from("/mnt/Cursor/Inbox/registry"));
+        assert_eq!(reports, expected_reports);
+        assert_eq!(registry, expected_registry);
         let ccs = root.canonicalize().unwrap();
         let owners = crate::owners::Owners::start(
             crate::owners::Config {

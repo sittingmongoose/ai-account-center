@@ -5,33 +5,10 @@ use std::path::Path;
 #[cfg(unix)]
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 
-fn process_uid() -> u32 {
-    #[cfg(unix)]
-    {
-        static UID: std::sync::LazyLock<u32> = std::sync::LazyLock::new(|| {
-            fs::read_to_string("/proc/self/status")
-                .ok()
-                .and_then(|status| {
-                    status.lines().find_map(|line| {
-                        line.strip_prefix("Uid:")
-                            .and_then(|rest| rest.split_whitespace().next())
-                            .and_then(|real| real.parse().ok())
-                    })
-                })
-                .unwrap_or(u32::MAX)
-        });
-        *UID
-    }
-    #[cfg(not(unix))]
-    {
-        u32::MAX
-    }
-}
-
 pub(super) fn owner_ok(meta: &fs::Metadata) -> bool {
     #[cfg(unix)]
     {
-        meta.uid() == process_uid()
+        meta.uid() == aac_files::path::uid()
     }
     #[cfg(not(unix))]
     {
@@ -63,7 +40,7 @@ pub(super) fn owned_private(meta: &fs::Metadata, directory: bool) -> bool {
         };
         right_kind
             && !file_type.is_symlink()
-            && meta.uid() == process_uid()
+            && meta.uid() == aac_files::path::uid()
             && meta.permissions().mode() & 0o777 == if directory { 0o700 } else { 0o600 }
             && (directory || meta.nlink() == 1)
     }

@@ -64,5 +64,7 @@ fn bases() -> Vec<PathBuf> {
     candidates
         .into_iter()
         .filter(|base| base.is_dir())
+        .filter_map(|base| std::fs::canonicalize(base).ok())
+        .filter(|base| base.is_dir())
         .collect()
 }

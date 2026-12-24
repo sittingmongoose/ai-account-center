@@ -2089,7 +2089,12 @@ async fn step3_offhost_codex_reset_claims_run_over_ssh_through_pinned_agent() {
     let auth_binding = "c".repeat(64);
 
     let fake_ssh = format!(
-        r#"#!/usr/bin/python3
+        r#"#!/bin/sh
+""":"
+case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
+exec /usr/bin/python3 "$0" "$@"
+":"""
 import hashlib, json, sys, time
 argv = sys.argv[1:]
 if '-G' in argv:
@@ -2475,7 +2480,12 @@ async fn step3_offhost_preconsume_refusals_settle_not_sent_while_postconsume_sta
     let auth_binding = "c".repeat(64);
 
     let fake_ssh = format!(
-        r#"#!/usr/bin/python3
+        r#"#!/bin/sh
+""":"
+case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
+exec /usr/bin/python3 "$0" "$@"
+":"""
 import hashlib, json, sys, time
 argv = sys.argv[1:]
 if '-G' in argv:
@@ -3324,7 +3334,12 @@ for line in sys.stdin:
         });
 
         let fake_ssh = format!(
-            r#"#!/usr/bin/python3
+            r#"#!/bin/sh
+""":"
+case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
+exec /usr/bin/python3 "$0" "$@"
+":"""
 import socket, sys
 if '-G' in sys.argv[1:]:
     sys.exit(0)
@@ -3687,7 +3702,12 @@ for line in sys.stdin:
     });
 
     let fake_ssh = format!(
-        r#"#!/usr/bin/python3
+        r#"#!/bin/sh
+""":"
+case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
+exec /usr/bin/python3 "$0" "$@"
+":"""
 import socket, sys
 if '-G' in sys.argv[1:]:
     sys.exit(0)
@@ -4076,7 +4096,12 @@ fn build_claude_fake_ssh(
     source_binding: &str,
 ) -> String {
     format!(
-        r#"#!/usr/bin/python3
+        r#"#!/bin/sh
+""":"
+case " $* " in *" -G "*) exit 0 ;; esac
+if command -v python3 >/dev/null 2>&1; then exec python3 "$0" "$@"; fi
+exec /usr/bin/python3 "$0" "$@"
+":"""
 import base64, json, sys, time
 argv = sys.argv[1:]
 if '-G' in argv:

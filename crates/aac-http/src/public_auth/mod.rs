@@ -1741,6 +1741,7 @@ async fn parse_body(body: Body, auth: bool) -> Result<(Value, Bytes), Reply> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use aac_test_support::tempfile;
     use futures_util::StreamExt;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio_tungstenite::{

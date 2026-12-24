@@ -245,8 +245,11 @@ struct GlanceText: View {
     }
   }
 
-  private var help: String {
+  var help: String {
     var parts = [window.label, text]
+    if let cached = AccountFormatting.cachedSample(status: window.status, sampledAt: window.sampledAt) {
+      parts.append(cached)
+    }
     parts.append(window.resetAt == nil ? "No reset reported" : TrayFormat.longReset(window.resetAt))
     return parts.joined(separator: " · ")
   }

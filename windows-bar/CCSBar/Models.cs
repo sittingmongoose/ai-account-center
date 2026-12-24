@@ -317,19 +317,6 @@ public static class Formatting
     public static bool IsResetPackRollup(DashboardAccount account, QuotaWindow window) =>
         account.Provider == "zai" && window.Key is "reset-packs-5h" or "reset-packs-weekly";
 
-    public static string? ResetPackRollupValue(QuotaWindow window) =>
-        window.Remaining is double left && double.IsFinite(left) && window.Limit is double total && double.IsFinite(total)
-            ? Amount(left, null) + " of " + Amount(total, total == 1 ? "pack" : window.Unit) + " left"
-            : null;
-
-    public static string ResetPackRollupDetail(QuotaWindow window)
-    {
-        var parts = new List<string>();
-        if (window.Used is double used && double.IsFinite(used) && used > 0) parts.Add(Amount(used, null) + " used");
-        if (window.ExpiresAt is not null) parts.Add(Expiration(window.ExpiresAt, window.Remaining is double left && left > 1 ? "Next expires" : "Expires"));
-        return string.Join(" · ", parts);
-    }
-
     public static bool IsApiCredits(QuotaWindow window) => window.Key == "api_credits";
 
     public static bool IsMoney(QuotaWindow window) => window.Kind is "balance" or "extra_usage" or "spend";

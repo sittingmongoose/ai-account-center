@@ -1056,6 +1056,15 @@ private func checkTrayPresentation() throws {
   let maximal = try decode(account("claude-maxim", "claude", plan: "Maximal", windows: claudeWindows))
   try expect(!maximal.isMaxPlan,
     "Only real Max plan names count as Max")
+  let grant = try decode(account("claude-reset-grant", "claude", plan: "max", windows: [
+    window("reset_credit_available_grant_1", "Available rate-limit reset grant 1",
+      ["kind": "balance", "unit": "resets", "remaining": 2, "used": 1, "limit": 3]),
+  ])).visibleWindows.first { $0.key == "reset_credit_available_grant_1" }
+  let grantBeside = (grant?.amountSub(provider: "claude") ?? "").components(separatedBy: " · ")
+  try expect(grant?.amountValue(provider: "claude") == "2 resets left"
+    && grant?.glanceText(provider: "claude") == "2 resets left"
+    && grantBeside.contains("1 reset of 3 resets used"),
+    "A reset grant says how many resets are left and, under it, how many of its allowance it used")
 
   let codex = try decode(account("codex-pro", "codex", plan: "pro", windows: [
     window("additional_requests", "5h extra", ["windowMinutes": 300, "usedPercent": 70]),
@@ -1211,8 +1220,8 @@ private func checkAntigravityColumns() throws {
     "Like Home, an extra-only T3 reading has no canonical columns")
   let appOnlyPool = [window("gemini-flash-8h", "Flash 8h", ["usedPercent": 1, "windowMinutes": 480])]
   let unknownApp = try account("agy-unknown-app", windows: appOnlyPool, status: "ok")
-  try expect(TrayColumns.antigravity([unknownApp]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
-    "A pool outside T3's service is never a tray column")
+  try expect(TrayColumns.antigravity([unknownApp]).isEmpty,
+    "A pool outside T3's service brings no tray column")
   let failedUnknownApp = try account("agy-unknown-app", windows: appOnlyPool, status: "unavailable")
   try expect(TrayColumns.antigravity([failedUnknownApp]).map(\.key) == ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"],
     "A failed row whose windows hold no pool reading brings the same four columns as one without windows")
@@ -1233,8 +1242,8 @@ private func checkAntigravityColumns() throws {
   try expect(extraWindow != nil && extraWindow?.meterUsedPercent == nil && extraWindow?.resetAt == nil,
     "An agy usage extra pool without a reading stays unavailable, never zero and with no invented reset")
   let unmarkedExtra = try account("agy-extra-pools", windows: agyExtraWindows, status: "ok")
-  try expect(TrayColumns.antigravity([unmarkedExtra]).map(\.key) == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
-    "The same pools without the agy marker keep the legacy four columns")
+  try expect(TrayColumns.antigravity([unmarkedExtra]).isEmpty,
+    "A row with no T3 pool reading brings no invented T3 columns")
 
   try expect(TrayColumns.detailsMeterOrder(provider: "antigravity", scrambled.visibleWindows).map(\.key)
     == ["cli-gemini-5h", "cli-gemini-weekly", "cli-3p-5h", "cli-3p-weekly"],
@@ -1338,6 +1347,8 @@ private struct TrayTable: Decodable {
     let text: String
     let unlimitedBeside: Bool?
     let resetBeside: Bool?
+    let numbers: [String]?
+    let offBeside: Bool?
     let estimateBeside: Bool?
   }
 
@@ -1366,6 +1377,12 @@ private struct TrayTable: Decodable {
 private func readingText(_ window: AccountQuotaWindow) -> String {
   if let used = window.meterUsedPercent { return "\(TrayFormat.number(used))%" }
   return window.isOff ? AccountQuotaWindow.offWord : AntigravityMissingCell.unavailable.text
+}
+
+private func namesAnAmount(_ part: String) -> Bool {
+  if part.hasPrefix("Limit ") { return true }
+  guard let first = part.first, first == "$" || first.isNumber else { return false }
+  return part.contains(" of ") || [" left", " used", " spent"].contains { part.hasSuffix($0) }
 }
 
 private func checkSharedTrayTable() throws {
@@ -1422,8 +1439,11 @@ private func checkSharedTrayTable() throws {
       if expected.resetBeside == true {
         same("\(entry.name) \(expected.key) reset beside", beside.contains { $0.hasPrefix("Resets ") }, true)
       }
+      same("\(entry.name) \(expected.key) numbers beside", beside.filter(namesAnAmount), (expected.numbers ?? []).map(words.own))
+      same("\(entry.name) \(expected.key) off beside", beside.contains(AccountQuotaWindow.offWord), expected.offBeside ?? false)
     }
   }
+  for line in different { print("DIFF \(line)") }
   try expect(different.isEmpty, "The tray differs from the shared table:\n" + different.joined(separator: "\n"))
 }
 
@@ -3691,9 +3711,10 @@ private func checkAntigravityCLIOnly() throws {
   scenario("app-only older dashboard") {
     let (oldDashboard, old) = try only("antigravity:app-only")
     let oldColumns = TrayColumns.antigravity([old])
-    try expect(oldColumns.map(\.key) == cliKeys, "An app-only dashboard still shows T3's four columns")
-    try expect(oldColumns.allSatisfy { shown(old, $0.key) == nil && old.antigravityMissingCell($0.key) == .unavailable },
-      "Each of them reads Unavailable")
+    try expect(oldColumns.isEmpty, "An app-only dashboard with no T3 pool reading brings no columns")
+    try expect(old.antigravityMissingCell("cli-gemini-5h") == .unavailable
+      && old.antigravityMissingCell("cli-3p-weekly") == .unavailable,
+      "T3's missing pools still read Unavailable")
     try expect(trayNumbers(old, oldColumns).isEmpty && old.antigravityHeadlineWindow == nil && old.fiveHourWindow == nil
       && MenuBarReading.make(dashboard: oldDashboard, provider: "antigravity", mode: .remaining) == nil,
       "No app number reaches the row, Details or the menu bar")
@@ -3867,7 +3888,7 @@ let steps: [(name: String, run: () async throws -> Void)] = [
     checkSharedTrayTable),
   ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
     checkAntigravityHasNoPlanDisplay),
-  ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard read Unavailable, never summed",
+  ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard keep no invented columns or app numbers",
     checkAntigravityCLIOnly),
   ("menu-bar provider, account, window and value selection with pending hiding the number",
     checkMenuBarSelection),

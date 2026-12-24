@@ -2284,6 +2284,7 @@ impl FailoverCoordinator {
 mod tests {
     use super::*;
     use aac_files::registry;
+    use aac_test_support::tempfile;
     use std::collections::BTreeMap;
 
     #[test]

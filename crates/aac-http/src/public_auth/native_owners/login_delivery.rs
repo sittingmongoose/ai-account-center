@@ -3313,6 +3313,7 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use aac_api::login_delivery::ToolUse;
+    use aac_test_support::tempfile;
     use std::{collections::BTreeMap, path::PathBuf};
 
     const TOKEN: &str = "sk-ant-oat01-TESTONLY-delivery-token-00000000000";

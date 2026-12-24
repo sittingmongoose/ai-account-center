@@ -50,7 +50,10 @@ private struct TrayHoverLayer: ViewModifier {
 private struct TrayNativeHelp: ViewModifier {
   let text: String
   @Environment(\.trayHoverSuppressed) private var suppressed
-  func body(content: Content) -> some View { content.help(suppressed ? "" : text) }
+  func body(content: Content) -> some View {
+    let shown = suppressed ? "" : text
+    return content.help(shown)
+  }
 }
 
 extension View {

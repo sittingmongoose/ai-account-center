@@ -1,5 +1,6 @@
 #![cfg(test)]
 use super::*;
+use aac_test_support::tempfile;
 
 #[test]
 fn helper_rows_match_typescript_bytes() {

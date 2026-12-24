@@ -4266,6 +4266,7 @@ mod tests {
     use crate::compact_share::check::CompactReadersCheckWriter;
     use crate::store_host::{StoreBoot, StoreHost};
     use aac_files::registry::Owners;
+    use aac_test_support::tempfile;
     use serde_json::json;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};

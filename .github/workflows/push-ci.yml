@@ -1021,9 +1021,57 @@ jobs:
         if: ${{ !cancelled() }}
         run: cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast
 
+  mac-tray-checks:
+    needs: [landed]
+    if: >-
+      needs.landed.outputs.proven != 'true' &&
+      (github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association))
+    runs-on: macos-latest
+    name: mac-tray-checks
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: macos-bar
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Build the Mac tray
+        run: swift build
+
+      - name: Run the Mac tray checks
+        run: swift run ccs-bar-check
+
+  windows-tray-checks:
+    needs: [landed]
+    if: >-
+      needs.landed.outputs.proven != 'true' &&
+      (github.event_name != 'pull_request' ||
+      contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association))
+    runs-on: windows-latest
+    name: windows-tray-checks
+    timeout-minutes: 30
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Fetch the .NET 10 SDK the tray builds with
+        run: pwsh -NoProfile -File windows-bar/scripts/Install-Sdk.ps1
+
+      - name: Build the Windows tray
+        run: pwsh -NoProfile -File windows-bar/scripts/Build.ps1
+
+      - name: Run the Windows tray checks
+        run: pwsh -NoProfile -File windows-bar/scripts/Check.ps1
+
   ci-gate:
     if: always()
-    needs: [landed, validate, build, copied-dist, test, rust-tests, rust-feature-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests, windows-store-tests, windows-agent-tests, windows-native-tests, mac-tests]
+    needs: [landed, validate, build, copied-dist, test, rust-tests, rust-feature-tests, rust-dist-tests, rust-memory, rust-native, store-check, windows-tests, windows-store-tests, windows-agent-tests, windows-native-tests, mac-tests, mac-tray-checks, windows-tray-checks]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'CI Gate (untrusted fork, not run)' || 'CI Gate' }}

@@ -1,3 +1,15 @@
+extern crate tempfile as tempfile_crate;
+
+pub mod tempfile {
+    pub use tempfile_crate::{
+        Builder, NamedTempFile, TempDir, TempPath, tempdir_in, tempfile, tempfile_in,
+    };
+
+    pub fn tempdir() -> std::io::Result<tempfile_crate::TempDir> {
+        tempfile_crate::tempdir_in(crate::temp_root_without_links())
+    }
+}
+
 mod clock;
 pub use clock::{DrivenClock, Heartbeat};
 

@@ -194,23 +194,45 @@ fn cursor_windows(unlimited_plan: bool, individual_usage: Value) -> Vec<Value> {
     }))
 }
 
-fn claude_with_extra_usage(name: &str, used: Value, flags: Value) -> Value {
-    let extra = with(
+fn extra_usage_window(fields: Value) -> Value {
+    with(
         json!({"key": "extra_usage", "label": "Extra usage", "kind": "extra_usage",
             "usedPercent": null, "remainingPercent": null, "resetAt": RESET, "expiresAt": null,
-            "windowMinutes": null, "used": used, "limit": null, "remaining": null, "unit": "USD"}),
+            "windowMinutes": null, "used": null, "limit": null, "remaining": null, "unit": "USD"}),
+        fields,
+    )
+}
+
+fn balance_window(remaining: f64, flags: Value) -> Value {
+    with(
+        json!({"key": "prepaid_balance", "label": "Prepaid balance", "kind": "balance",
+            "usedPercent": null, "remainingPercent": null, "resetAt": null, "expiresAt": RESET,
+            "windowMinutes": null, "used": null, "limit": null, "remaining": remaining, "unit": "USD"}),
         flags,
-    );
+    )
+}
+
+fn claude_with_windows(name: &str, windows: Vec<Value>) -> Value {
     rows::claude(
         &json!({"id": name, "email": format!("{name}@claude.example.test")}),
         Desktop::Mac,
         Some(
             &json!({"status": "ok", "plan": "max", "planClass": "max", "sampledAt": NOW,
-            "fetchedAt": NOW, "windows": [percent("five_hour", "5-hour usage", 21.0, 300), extra]}),
+            "fetchedAt": NOW, "windows": windows}),
         ),
         None,
     )
     .expect("claude row")
+}
+
+fn claude_with_extra_usage(name: &str, fields: Value) -> Value {
+    claude_with_windows(
+        name,
+        vec![
+            percent("five_hour", "5-hour usage", 21.0, 300),
+            extra_usage_window(fields),
+        ],
+    )
 }
 
 async fn collected() -> Vec<(&'static str, Value)> {
@@ -278,6 +300,103 @@ async fn collected() -> Vec<(&'static str, Value)> {
     ] {
         rows.push((name, antigravity(name, &replies).await));
     }
+    let live_row = rows
+        .iter()
+        .find(|(name, _)| *name == "live")
+        .map(|(_, row)| row.clone())
+        .expect("live row");
+    let older = |name: &str, windows: Vec<Value>| {
+        let mut row = live_row.clone();
+        let object = row.as_object_mut().expect("antigravity row");
+        object.remove("quotaMethod");
+        object.insert("id".into(), json!(format!("antigravity:profile:{name}")));
+        object.insert(
+            "label".into(),
+            json!(format!("{name}@antigravity.example.test")),
+        );
+        object.insert(
+            "email".into(),
+            json!(format!("{name}@antigravity.example.test")),
+        );
+        object.insert("sampledAt".into(), json!(NOW));
+        object.insert("fetchedAt".into(), json!(NOW));
+        object.insert("windows".into(), json!(windows));
+        if let Some(capabilities) = object
+            .get_mut("capabilities")
+            .and_then(Value::as_object_mut)
+        {
+            capabilities.insert("antigravityProfileId".into(), json!(name));
+            capabilities.insert("antigravityHostIds".into(), json!(["ubuntu"]));
+        }
+        row
+    };
+    rows.push((
+        "older-live-credits",
+        older("older-live-credits", Vec::new()),
+    ));
+    rows.push((
+        "older-pools",
+        older(
+            "older-pools",
+            vec![
+                json!({"key": "cli-gemini-weekly", "label": "Gemini Models · Weekly",
+                    "usedPercent": 63.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+                json!({"key": "cli-alpha-weekly", "label": "Alpha Models · Weekly",
+                    "usedPercent": 72.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+                json!({"key": "cli-beta-weekly", "label": "Beta Models · Weekly",
+                    "usedPercent": 82.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+            ],
+        ),
+    ));
+    rows.push((
+        "older-pools-labelled",
+        older(
+            "older-pools-labelled",
+            vec![
+                json!({"key": "cli-gemini-weekly", "label": "Gemini Models · Weekly",
+                    "usedPercent": 63.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+                json!({"key": "cli-alpha-weekly", "label": "Alpha Models · Weekly · In T3 (Antigravity CLI)",
+                    "usedPercent": 72.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+                json!({"key": "cli-beta-weekly", "label": "Beta Models · Weekly · In T3 (Antigravity CLI)",
+                    "usedPercent": 82.0, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET}),
+            ],
+        ),
+    ));
+    let both_services = |name: &str| {
+        let mut row = live_row.clone();
+        let object = row.as_object_mut().expect("antigravity row");
+        object.insert("id".into(), json!(format!("antigravity:profile:{name}")));
+        object.insert(
+            "label".into(),
+            json!(format!("{name}@antigravity.example.test")),
+        );
+        object.insert(
+            "email".into(),
+            json!(format!("{name}@antigravity.example.test")),
+        );
+        object.insert("sampledAt".into(), json!(NOW));
+        object.insert("fetchedAt".into(), json!(NOW));
+        object.insert(
+            "windows".into(),
+            json!([
+                {"key": "cli-gemini-argon-wtu-weekly", "label": "Gemini 4 Argon · Weekly · In T3 (Antigravity CLI)",
+                    "usedPercent": 66.5, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET},
+                {"key": "gemini-argon-wtu-weekly", "label": "Gemini 4 Argon · Weekly · In the Antigravity app",
+                    "usedPercent": 12.5, "windowMinutes": 10080, "kind": "rate_limit", "resetAt": RESET},
+            ]),
+        );
+        if let Some(capabilities) = object
+            .get_mut("capabilities")
+            .and_then(Value::as_object_mut)
+        {
+            capabilities.insert("antigravityProfileId".into(), json!(name));
+        }
+        row
+    };
+    rows.push((
+        "same-model-both-services",
+        both_services("same-model-both-services"),
+    ));
 
     let limited = json!({});
     for (name, five_hour, weekly) in [
@@ -319,6 +438,12 @@ async fn collected() -> Vec<(&'static str, Value)> {
     let plan = || json!({"totalPercentUsed": 25, "autoPercentUsed": 10, "apiPercentUsed": 40});
     let spent = |flags: &Value| with(json!({"used": 1234}), flags.clone());
     let spent_of = |flags: &Value| with(json!({"used": 1234, "limit": 2000}), flags.clone());
+    let spent_with_left = |flags: &Value| {
+        with(
+            json!({"used": 1234, "limit": 2000, "remaining": 766}),
+            flags.clone(),
+        )
+    };
     for (name, unlimited_plan, usage) in [
         ("cursor-limited", false, json!({"plan": plan()})),
         ("cursor-unlimited", true, json!({"plan": plan()})),
@@ -331,6 +456,11 @@ async fn collected() -> Vec<(&'static str, Value)> {
             "cursor-on-demand-limited",
             false,
             json!({"plan": plan(), "onDemand": spent_of(&limited)}),
+        ),
+        (
+            "cursor-on-demand-limited-remaining",
+            false,
+            json!({"plan": plan(), "onDemand": spent_with_left(&limited)}),
         ),
         (
             "cursor-on-demand-unlimited",
@@ -368,6 +498,11 @@ async fn collected() -> Vec<(&'static str, Value)> {
             json!({"plan": spent_of(&limited)}),
         ),
         (
+            "cursor-spend-limited-remaining",
+            false,
+            json!({"plan": spent_with_left(&limited)}),
+        ),
+        (
             "cursor-spend-unlimited",
             false,
             json!({"plan": spent(&unlimited)}),
@@ -384,22 +519,228 @@ async fn collected() -> Vec<(&'static str, Value)> {
     }
 
     let on_and_unlimited = json!({"enabled": true, "unlimited": true});
-    for (name, used, flags) in [
-        ("claude-extra-unlimited", json!(12.34), &on_and_unlimited),
+    for (name, fields) in [
+        (
+            "claude-extra-unlimited",
+            with(json!({"used": 12.34}), on_and_unlimited.clone()),
+        ),
         (
             "claude-extra-unlimited-without-amount",
-            Value::Null,
-            &on_and_unlimited,
+            with(json!({}), on_and_unlimited.clone()),
         ),
         (
             "claude-extra-off-and-unlimited",
-            json!(12.34),
-            &off_and_unlimited,
+            with(json!({"used": 12.34}), off_and_unlimited.clone()),
+        ),
+        (
+            "claude-extra-limited-remaining",
+            json!({"enabled": true, "used": 12.34, "limit": 20.0, "remaining": 7.66,
+                "usedPercent": 61.7, "remainingPercent": 38.3}),
+        ),
+        (
+            "claude-extra-percent",
+            json!({"enabled": true, "usedPercent": 40.0, "remainingPercent": 60.0}),
+        ),
+        (
+            "claude-extra-percent-and-limit",
+            json!({"enabled": true, "usedPercent": 40.0, "remainingPercent": 60.0, "limit": 20.0}),
         ),
     ] {
-        rows.push((name, claude_with_extra_usage(name, used, flags.clone())));
+        rows.push((name, claude_with_extra_usage(name, fields)));
+    }
+    for (name, fields) in [
+        ("claude-only-balance", json!({})),
+        ("claude-balance-off", off.clone()),
+        ("claude-balance-left-and-limit", json!({"limit": 20.0})),
+        (
+            "claude-balance-used-and-limit",
+            json!({"used": 3.25, "limit": 20.0, "remaining": null}),
+        ),
+    ] {
+        rows.push((
+            name,
+            claude_with_windows(name, vec![balance_window(12.34, fields)]),
+        ));
+    }
+    for (name, kind, numbers) in money_shapes() {
+        for state in ["on", "off", "cached"] {
+            let name = Box::leak(format!("money-{name}-{state}").into_boxed_str());
+            rows.push((
+                name,
+                claude_with_windows(name, vec![money_window(kind, numbers.clone(), state)]),
+            ));
+        }
+    }
+    for (name, kind, numbers) in [
+        ("money-balance-owed", "balance", json!({"remaining": -2.25})),
+        ("money-balance-held", "balance", json!({"remaining": 2.25})),
+        (
+            "money-balance-owed-and-limit",
+            "balance",
+            json!({"remaining": -2.25, "limit": 20.0}),
+        ),
+        (
+            "money-balance-held-and-limit",
+            "balance",
+            json!({"remaining": 2.25, "limit": 20.0}),
+        ),
+        (
+            "money-balance-owed-credits",
+            "balance",
+            json!({"remaining": -2.25, "unit": "credits"}),
+        ),
+        (
+            "money-extra-unlimited-and-percent",
+            "extra_usage",
+            json!({"usedPercent": 40.0, "remainingPercent": 60.0, "unlimited": true}),
+        ),
+    ] {
+        for state in ["on", "off", "cached"] {
+            let name = Box::leak(format!("{name}-{state}").into_boxed_str());
+            rows.push((
+                name,
+                claude_with_windows(name, vec![money_window(kind, numbers.clone(), state)]),
+            ));
+        }
+    }
+    for (name, key, label, fields) in [
+        (
+            "count-reset-allowance",
+            "session_reset_allowance",
+            "Weekly session reset",
+            json!({"remaining": 1, "used": 0, "limit": 1, "unit": "resets"}),
+        ),
+        (
+            "count-reset-left",
+            "reset_credits_available",
+            "Rate-limit resets available",
+            json!({"remaining": 2, "unit": "resets"}),
+        ),
+        (
+            "count-pack",
+            "addon-pack-000000000000",
+            "Additional credit pack 1",
+            json!({"remaining": 7, "used": 3, "limit": 10, "unit": "credits"}),
+        ),
+    ] {
+        let mut window = money_window("balance", fields, "on");
+        window["key"] = json!(key);
+        window["label"] = json!(label);
+        rows.push((name, claude_with_windows(name, vec![window])));
+    }
+    let mut rolled = claude_with_windows(
+        "count-reset-packs",
+        vec![with(
+            money_window(
+                "balance",
+                json!({"remaining": 2, "used": 3, "limit": 5, "unit": "packs", "expiresAt": RESET}),
+                "on",
+            ),
+            json!({"key": "reset-packs-weekly", "label": "Weekly reset packs"}),
+        )],
+    );
+    rolled["provider"] = json!("zai");
+    rows.push(("count-reset-packs", rolled));
+    for (name, fields) in [
+        (
+            "money-balance-limit-past",
+            json!({"remaining": 7.66, "limit": 1e16}),
+        ),
+        (
+            "money-balance-used-past",
+            json!({"remaining": 7.66, "used": 1e16}),
+        ),
+        (
+            "money-balance-zero-limit-percent",
+            json!({"remaining": 7.66, "limit": 0.0, "usedPercent": 40.0, "remainingPercent": 60.0}),
+        ),
+        (
+            "money-balance-no-limit-percent",
+            json!({"remaining": 7.66, "usedPercent": 40.0, "remainingPercent": 60.0}),
+        ),
+        (
+            "money-balance-limit-and-percent",
+            json!({"remaining": 7.66, "limit": 20.0, "usedPercent": 40.0, "remainingPercent": 60.0}),
+        ),
+    ] {
+        rows.push((
+            name,
+            claude_with_windows(name, vec![money_window("balance", fields, "on")]),
+        ));
+    }
+    for (name, remaining, status) in [
+        ("wallet-owed", json!(-2.25), None),
+        ("wallet-held", json!(2.25), None),
+        ("wallet-unread", Value::Null, Some("unavailable")),
+    ] {
+        let mut window = json!({"key": "zen-balance", "label": "Wallet", "kind": "balance", "unit": "USD",
+            "usedPercent": null, "remainingPercent": null, "resetAt": null, "expiresAt": null,
+            "windowMinutes": null, "used": null, "limit": null, "remaining": remaining});
+        if let Some(status) = status {
+            window["status"] = json!(status);
+        }
+        rows.push((name, from_computer(name, "cursor", vec![window]).await));
     }
     rows
+}
+
+fn money_shapes() -> Vec<(&'static str, &'static str, Value)> {
+    let left = json!({"remaining": 7.66});
+    let limit = json!({"limit": 20.0});
+    let used = json!({"used": 3.25});
+    let percent = json!({"usedPercent": 40.0, "remainingPercent": 60.0});
+    let mut shapes = Vec::new();
+    for (kind, short) in [
+        ("balance", "balance"),
+        ("spend", "spend"),
+        ("extra_usage", "extra"),
+    ] {
+        let mut named = |name: &str, numbers: Value| {
+            let name: &'static str = Box::leak(format!("{short}-{name}").into_boxed_str());
+            shapes.push((name, kind, numbers));
+        };
+        named("left", left.clone());
+        named("left-and-limit", with(left.clone(), limit.clone()));
+        named("used", used.clone());
+        named("used-and-limit", with(used.clone(), limit.clone()));
+        named("percent", percent.clone());
+        named("percent-and-limit", with(percent.clone(), limit.clone()));
+        named("limit", limit.clone());
+        named("nothing", json!({}));
+    }
+    shapes.push((
+        "balance-left-and-used",
+        "balance",
+        with(left.clone(), used.clone()),
+    ));
+    shapes.push((
+        "spend-left-and-used-and-limit",
+        "spend",
+        with(with(left.clone(), used.clone()), limit.clone()),
+    ));
+    shapes.push(("extra-left-and-percent", "extra_usage", with(left, percent)));
+    shapes
+}
+
+fn money_window(kind: &str, numbers: Value, state: &str) -> Value {
+    let mut window = json!({
+        "key": "money", "label": "Money", "kind": kind, "unit": "USD",
+        "usedPercent": null, "remainingPercent": null, "resetAt": null, "expiresAt": null,
+        "windowMinutes": null, "used": null, "limit": null, "remaining": null,
+        "enabled": true,
+    });
+    for (key, number) in numbers.as_object().expect("numbers") {
+        window[key] = number.clone();
+    }
+    match state {
+        "off" => window["enabled"] = json!(false),
+        "cached" => {
+            window["status"] = json!("cached");
+            window["sampledAt"] = json!(NOW);
+        }
+        _ => {}
+    }
+    window
 }
 
 fn credits_for(rows: &[(&'static str, Value)]) -> api_credits::ApiCredits {
@@ -586,6 +927,11 @@ fn usage_case(name: &str, home: &Surface) -> Value {
             let words = |field: &str| amount[field].as_str().expect("amount text");
             let beside: Vec<&str> = words("sub").split(" · ").collect();
             let limit = beside.iter().find(|part| part.starts_with("of "));
+            let numbers: Vec<&str> = beside
+                .iter()
+                .copied()
+                .filter(|part| names_an_amount(part))
+                .collect();
             let text: Vec<&str> = [words("value"), words("unit")]
                 .into_iter()
                 .chain(limit.copied())
@@ -596,6 +942,8 @@ fn usage_case(name: &str, home: &Surface) -> Value {
                 "text": text.join(" "),
                 "unlimitedBeside": beside.contains(&"Unlimited"),
                 "resetBeside": beside.iter().any(|part| part.starts_with("Resets ")),
+                "offBeside": beside.contains(&"Off"),
+                "numbers": numbers,
                 "estimateBeside": beside.contains(&"Estimate")
             })
         })
@@ -611,6 +959,32 @@ fn usage_case(name: &str, home: &Surface) -> Value {
         case["row"] = json!(collapsed(account, &meters, &amounts));
     }
     case
+}
+
+fn names_an_amount(part: &str) -> bool {
+    let counted = part.starts_with(|first: char| first == '$' || first.is_ascii_digit());
+    let ends = [" left", " used", " spent"];
+    part.starts_with("Limit ")
+        || counted && (part.contains(" of ") || ends.iter().any(|end| part.ends_with(end)))
+}
+
+fn money_glances(window: &Value) -> bool {
+    if window["key"] == "api_credits" {
+        return false;
+    }
+    if window["enabled"] == false || window["unlimited"] == true {
+        return true;
+    }
+    let number = |field: &str| {
+        window[field]
+            .as_f64()
+            .is_some_and(|value| value.is_finite())
+    };
+    number("remaining")
+        || number("used")
+        || number("limit")
+        || number("usedPercent")
+        || number("remainingPercent")
 }
 
 fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value> {
@@ -639,15 +1013,32 @@ fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value>
         return rates;
     }
     shown(&|window| {
-        let amount = named(amounts, window).filter(|amount| amount["unlimitedBeside"] == true)?;
+        if !money_glances(window) {
+            return None;
+        }
+        let amount = named(amounts, window)?;
         let text = amount["text"].as_str()?;
-        Some(
-            json!({"key": amount["key"], "text": if text == MISSING_AMOUNT {
+        let numbers = if text == "Off" {
+            amount["numbers"][0].as_str().unwrap_or("")
+        } else {
+            text
+        };
+        let shown = if window["enabled"] == false {
+            if numbers == MISSING_AMOUNT || numbers.is_empty() {
+                "Off".to_owned()
+            } else {
+                format!("{numbers} · Off")
+            }
+        } else if amount["unlimitedBeside"] == true {
+            if text == MISSING_AMOUNT {
                 "Unlimited".to_owned()
             } else {
                 format!("{text} · Unlimited")
-            }}),
-        )
+            }
+        } else {
+            text.to_owned()
+        };
+        Some(json!({"key": amount["key"], "text": shown}))
     })
 }
 
@@ -693,6 +1084,13 @@ async fn made_table() -> Value {
         vec!["one-off"],
         vec!["one-off", "failed"],
         vec!["one-off-and-unlimited"],
+        vec!["older-live-credits"],
+        vec!["older-live-credits", "live"],
+        vec!["older-pools"],
+        vec!["older-pools", "live"],
+        vec!["older-pools", "failed"],
+        vec!["older-pools-labelled"],
+        vec!["same-model-both-services"],
     ]);
     let mut sent = Map::new();
     let mut keep = |name: &str, shown: &Value| match sent.get(name) {
@@ -768,7 +1166,11 @@ fn amounts_on_home(table: &Value) -> BTreeSet<&str> {
         .expect("usage cases")
         .iter()
         .flat_map(|case| case["amounts"].as_array().expect("amounts"))
-        .filter_map(|amount| amount["text"].as_str())
+        .flat_map(|amount| {
+            let numbers = amount["numbers"].as_array().expect("numbers");
+            std::iter::once(&amount["text"]).chain(numbers)
+        })
+        .filter_map(Value::as_str)
         .collect()
 }
 
