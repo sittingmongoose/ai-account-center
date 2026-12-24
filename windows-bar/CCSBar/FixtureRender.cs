@@ -251,14 +251,14 @@ public static class FixtureRender
             window.ToggleDetailsForCheck("claude:example-1");
 
             window.ApplyDashboardSample(Clone(fixture));
-            window.ToggleDetailsForCheck("prov:muse");
+            window.ToggleDetailsForCheck("prov:muse:muse:example-1");
             await Settle(window);
             SavePng(window, Path.Combine(directory, $"panel-{name}-muse-details.png"));
             var museMeter = FindUid(window.ContentPanel, "detail:muse:example-1|weekly") as Meter;
             report.Checks[$"{name}_muse_details_keeps_its_compact_line"] = museMeter?.AmountShown == "19.02B of 300B weighted tokens";
             if (museMeter is null) report.Notes[$"{name}_muse_details_keeps_its_compact_line"] = "the Muse detail meter is not drawn";
             else if (museMeter.AmountShown != "19.02B of 300B weighted tokens") report.Notes[$"{name}_muse_details_keeps_its_compact_line"] = "shows [" + museMeter.AmountShown + "]";
-            window.ToggleDetailsForCheck("prov:muse");
+            window.ToggleDetailsForCheck("prov:muse:muse:example-1");
 
             window.OpenSettings();
             await Settle(window);
