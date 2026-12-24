@@ -1527,7 +1527,7 @@ public static partial class Checks
             {
                 var parts = line.Split('\t');
                 if (parts.Length == 2 && parts[0] == "numbers" && int.TryParse(parts[1], out var count)) said = count;
-                else if (parts.Length == 2 && ulong.TryParse(parts[1], System.Globalization.NumberStyles.HexNumber, CultureInfo.InvariantCulture, out var hash)) home[parts[0]] = hash;
+                else if (parts.Length == 2 && ulong.TryParse(parts[1], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hash)) home[parts[0]] = hash;
                 else if (parts.Length == 8 && parts[0] == "sample" && int.TryParse(parts[1], out var index)) samples.Add((index, parts[2..]));
             }
         }
