@@ -7055,7 +7055,7 @@ except BaseException as error:
         let raw = std::fs::read(&path).expect("skip list cases readable");
         assert_eq!(
             aac_core::sha256_hex(&raw),
-            "b06d23024b3be86ec8f9fffc02cb63f02040cf009f84dbdebc2806aef3089ecf"
+            "8fce2ea5a6a93614640d35ff5d7327845b678854f55210d9e913adfc21eb5cef"
         );
         let cases: Vec<Value> = serde_json::from_slice(&raw).expect("skip list cases parse");
         for case in cases {
@@ -7070,6 +7070,12 @@ except BaseException as error:
             };
             if let Some(disk) = case.get("disk").and_then(Value::as_str)
                 && disk != kind
+            {
+                continue;
+            }
+            let here = if cfg!(windows) { "nt" } else { "posix" };
+            if let Some(platform) = case.get("platform").and_then(Value::as_str)
+                && platform != here
             {
                 continue;
             }

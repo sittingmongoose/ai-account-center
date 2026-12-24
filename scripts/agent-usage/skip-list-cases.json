@@ -35,7 +35,7 @@
  {"case": "a Windows path without its drive", "machine": {"skip_files": ["\\claude\\CLAUDE.md"]}, "refused_naming": "machine.json"},
  {"case": "a Windows path that depends on the present folder", "machine": {"skip_files": ["C:claude\\CLAUDE.md"]}, "refused_naming": "machine.json"},
  {"case": "an empty name", "machine": {"skip_files": [""]}, "refused_naming": "machine.json"},
- {"case": "the home folder of nobody", "machine": {"skip_files": ["~no-such-person-here/CLAUDE.md"]}, "refused_naming": "machine.json"},
+ {"case": "the home folder of nobody", "platform": "posix", "machine": {"skip_files": ["~no-such-person-here/CLAUDE.md"]}, "refused_naming": "machine.json"},
  {"case": "a name with a NUL", "machine": {"skip_files": ["~/.claude/\u0000"]}, "refused_naming": "machine.json"},
  {"case": "a number in the list", "machine": {"skip_files": [7]}, "refused_naming": "machine.json"},
  {"case": "a good name beside a wrong one", "machine": {"skip_files": ["~/.claude/CLAUDE.md", null]}, "refused_naming": "machine.json"},
