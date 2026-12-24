@@ -147,14 +147,17 @@ impl<'a> CodexFound<'a> {
 
     fn after_renewal(mut self, renewal: Option<&Value>) -> Self {
         use reading::Grade;
-        let signed_out = renewal.is_some_and(|answer| answer["outcome"] == "signed-out");
-        if self.grade == Grade::Refused && renewal.is_some() && !signed_out {
+        let outcome = renewal.and_then(|answer| answer["outcome"].as_str());
+        if self.grade == Grade::Refused && renewal.is_some() && outcome != Some("signed-out") {
+            let renewed = matches!(outcome, Some("renewed"))
+                || renewal.is_some_and(|answer| answer["reason"] == "renewed-before");
             self.grade = Grade::Failed;
             self.sample = None;
             self.failure = Some(
-                match renewal.and_then(|answer| answer["reason"].as_str()) {
-                    Some("renewed-before") => "renewed-refused",
-                    _ => "renewal-failed",
+                if renewed {
+                    "renewed-refused"
+                } else {
+                    "renewal-failed"
                 }
                 .to_owned(),
             );

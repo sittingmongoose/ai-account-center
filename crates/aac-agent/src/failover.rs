@@ -574,15 +574,6 @@ impl Captured {
             "refreshTokenPresent": self.renewable,
         })
     }
-
-    pub(crate) fn t3(&self) -> bool {
-        self.row["selectors"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .any(|selector| selector == "t3")
-    }
 }
 
 fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
@@ -920,6 +911,11 @@ pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
     )
 }
 
+/// Central Logins step 3 reset claims: the tool-owned Codex login (a T3 instance's home or the
+/// computer's own `~/.codex`, never an AAC saved copy) whose identity key is `identity`. It is found
+/// with the quota inventory's own discovery and identity rule, and the first of
+/// [`codex_login_order`] wins when several match. Read-only: captures the file once into memory and
+/// strips the refresh token so callers can run Codex only in a private sanitized temporary home.
 pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
     let Some(found) = captured_logins(home, ccs, identity) else {
         return ToolLogin::NotListed;

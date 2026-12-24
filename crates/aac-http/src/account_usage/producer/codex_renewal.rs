@@ -625,14 +625,23 @@ for line in sys.stdin:
         .expect("switch");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
             .expect("switch mode");
-        let computers = json!({
-            "ubuntu": {"label": "Ubuntu", "os": "linux", "sshAlias": "ubuntu"},
-            "second": {"label": "Second", "os": "linux", "sshAlias": "second"},
-            "off": {"label": "Off", "os": "linux", "sshAlias": "off"},
-        })
-        .to_string();
+        computers(ccs, &[("ubuntu", "Ubuntu")]);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn computers(ccs: &std::path::Path, table: &[(&str, &str)]) {
+        use std::os::unix::fs::PermissionsExt;
+        let table: serde_json::Map<String, Value> = table
+            .iter()
+            .map(|(id, label)| {
+                (
+                    (*id).to_owned(),
+                    json!({"label": label, "os": "linux", "sshAlias": id}),
+                )
+            })
+            .collect();
         let file = ccs.join("computers.json");
-        std::fs::write(&file, computers).expect("computers");
+        std::fs::write(&file, Value::Object(table).to_string()).expect("computers");
         std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
             .expect("computers mode");
     }
@@ -761,6 +770,10 @@ for line in sys.stdin:
     #[tokio::test]
     async fn the_round_renews_every_computer_the_first_one_included_and_skips_one_that_is_off() {
         let half = Half::new(now() + 2 * DAY_MS, false);
+        computers(
+            &half.root,
+            &[("ubuntu", "Ubuntu"), ("second", "Second"), ("off", "Off")],
+        );
         let agents = Agents::new(half.root.clone()).with_fixture_registry();
         let mut producer = half.produced(agents);
         producer.ask_fixture = Some(half.answers(false, &["off"]));
