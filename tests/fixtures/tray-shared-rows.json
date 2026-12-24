@@ -2948,6 +2948,62 @@
       "hidden": false,
       "trayHidden": false
     },
+    "claude-extra-percent-and-limit": {
+      "id": "claude:claude-extra-percent-and-limit",
+      "provider": "claude",
+      "providerLabel": "Claude",
+      "label": "claude-extra-percent-and-limit",
+      "email": "claude-extra-percent-and-limit@claude.example.test",
+      "plan": "max",
+      "platform": "mac",
+      "source": "Verified quota on Windows",
+      "status": "ok",
+      "planClass": "max",
+      "message": null,
+      "fetchedAt": "2026-11-02T00:00:00.000Z",
+      "sampledAt": "2026-11-02T00:00:00.000Z",
+      "windows": [
+        {
+          "key": "five_hour",
+          "label": "5-hour usage",
+          "usedPercent": 21,
+          "remainingPercent": 79,
+          "resetAt": "2026-11-04T07:00:00.000Z",
+          "windowMinutes": 300,
+          "used": null,
+          "limit": null,
+          "unit": null,
+          "kind": "rate_limit"
+        },
+        {
+          "key": "extra_usage",
+          "label": "Extra usage",
+          "usedPercent": 40,
+          "remainingPercent": 60,
+          "resetAt": "2026-11-04T07:00:00.000Z",
+          "windowMinutes": null,
+          "used": null,
+          "limit": 20,
+          "unit": "USD",
+          "kind": "extra_usage",
+          "remaining": null,
+          "expiresAt": null,
+          "enabled": true
+        }
+      ],
+      "isActive": false,
+      "capabilities": {
+        "codexProfile": null,
+        "claudeProfileId": "claude-extra-percent-and-limit",
+        "claudePlatforms": []
+      },
+      "lifecycle": {
+        "state": "ready",
+        "jobId": null
+      },
+      "hidden": false,
+      "trayHidden": false
+    },
     "claude-only-balance": {
       "id": "claude:claude-only-balance",
       "provider": "claude",
@@ -3026,6 +3082,92 @@
       "capabilities": {
         "codexProfile": null,
         "claudeProfileId": "claude-balance-off",
+        "claudePlatforms": []
+      },
+      "lifecycle": {
+        "state": "ready",
+        "jobId": null
+      },
+      "hidden": false,
+      "trayHidden": false
+    },
+    "claude-balance-left-and-limit": {
+      "id": "claude:claude-balance-left-and-limit",
+      "provider": "claude",
+      "providerLabel": "Claude",
+      "label": "claude-balance-left-and-limit",
+      "email": "claude-balance-left-and-limit@claude.example.test",
+      "plan": "max",
+      "platform": "mac",
+      "source": "Verified quota on Windows",
+      "status": "ok",
+      "planClass": "max",
+      "message": null,
+      "fetchedAt": "2026-11-02T00:00:00.000Z",
+      "sampledAt": "2026-11-02T00:00:00.000Z",
+      "windows": [
+        {
+          "key": "prepaid_balance",
+          "label": "Prepaid balance",
+          "usedPercent": null,
+          "remainingPercent": null,
+          "resetAt": null,
+          "windowMinutes": null,
+          "used": null,
+          "limit": 20,
+          "unit": "USD",
+          "kind": "balance",
+          "remaining": 12.34,
+          "expiresAt": "2026-11-04T07:00:00.000Z"
+        }
+      ],
+      "isActive": false,
+      "capabilities": {
+        "codexProfile": null,
+        "claudeProfileId": "claude-balance-left-and-limit",
+        "claudePlatforms": []
+      },
+      "lifecycle": {
+        "state": "ready",
+        "jobId": null
+      },
+      "hidden": false,
+      "trayHidden": false
+    },
+    "claude-balance-used-and-limit": {
+      "id": "claude:claude-balance-used-and-limit",
+      "provider": "claude",
+      "providerLabel": "Claude",
+      "label": "claude-balance-used-and-limit",
+      "email": "claude-balance-used-and-limit@claude.example.test",
+      "plan": "max",
+      "platform": "mac",
+      "source": "Verified quota on Windows",
+      "status": "ok",
+      "planClass": "max",
+      "message": null,
+      "fetchedAt": "2026-11-02T00:00:00.000Z",
+      "sampledAt": "2026-11-02T00:00:00.000Z",
+      "windows": [
+        {
+          "key": "prepaid_balance",
+          "label": "Prepaid balance",
+          "usedPercent": null,
+          "remainingPercent": null,
+          "resetAt": null,
+          "windowMinutes": null,
+          "used": 3.25,
+          "limit": 20,
+          "unit": "USD",
+          "kind": "balance",
+          "remaining": null,
+          "expiresAt": "2026-11-04T07:00:00.000Z"
+        }
+      ],
+      "isActive": false,
+      "capabilities": {
+        "codexProfile": null,
+        "claudeProfileId": "claude-balance-used-and-limit",
         "claudePlatforms": []
       },
       "lifecycle": {
@@ -5206,7 +5348,7 @@
           "unlimitedBeside": false,
           "resetBeside": false,
           "offBeside": false,
-          "detail": null,
+          "detail": "$7.66 left",
           "estimateBeside": false
         }
       ],
@@ -5288,11 +5430,11 @@
       "amounts": [
         {
           "key": "onDemand",
-          "text": "$12.34 used of $20.00",
+          "text": "Off of $20.00",
           "unlimitedBeside": false,
           "resetBeside": false,
-          "offBeside": true,
-          "detail": null,
+          "offBeside": false,
+          "detail": "$12.34 used of $20.00",
           "estimateBeside": false
         }
       ],
@@ -5331,11 +5473,11 @@
       "amounts": [
         {
           "key": "onDemand",
-          "text": "$12.34 used",
+          "text": "Off",
           "unlimitedBeside": false,
           "resetBeside": false,
-          "offBeside": true,
-          "detail": null,
+          "offBeside": false,
+          "detail": "$12.34 used",
           "estimateBeside": false
         }
       ],
@@ -5405,11 +5547,11 @@
       "amounts": [
         {
           "key": "onDemand",
-          "text": "$12.34 used",
+          "text": "Off",
           "unlimitedBeside": false,
           "resetBeside": false,
-          "offBeside": true,
-          "detail": null,
+          "offBeside": false,
+          "detail": "$12.34 used",
           "estimateBeside": false
         }
       ],
@@ -5417,7 +5559,7 @@
       "row": [
         {
           "key": "onDemand",
-          "text": "Off"
+          "text": "$12.34 used · Off"
         }
       ]
     },
@@ -5493,11 +5635,11 @@
       "amounts": [
         {
           "key": "plan",
-          "text": "$12.34 of $20.00 spent",
+          "text": "Off",
           "unlimitedBeside": false,
           "resetBeside": true,
-          "offBeside": true,
-          "detail": null,
+          "offBeside": false,
+          "detail": "$12.34 of $20.00 spent",
           "estimateBeside": false
         }
       ],
@@ -5505,7 +5647,7 @@
       "row": [
         {
           "key": "plan",
-          "text": "Off"
+          "text": "$12.34 of $20.00 spent · Off"
         }
       ]
     },
@@ -5515,11 +5657,11 @@
       "amounts": [
         {
           "key": "plan",
-          "text": "$12.34 spent",
+          "text": "Off",
           "unlimitedBeside": false,
           "resetBeside": true,
-          "offBeside": true,
-          "detail": null,
+          "offBeside": false,
+          "detail": "$12.34 spent",
           "estimateBeside": false
         }
       ],
@@ -5527,7 +5669,7 @@
       "row": [
         {
           "key": "plan",
-          "text": "Off"
+          "text": "$12.34 spent · Off"
         }
       ]
     },
@@ -5582,11 +5724,11 @@
       "amounts": [
         {
           "key": "extra_usage",
-          "text": "$12.34 used",
+          "text": "Off",
           "unlimitedBeside": false,
           "resetBeside": false,
-          "offBeside": true,
-          "detail": null,
+          "offBeside": false,
+          "detail": "$12.34 used",
           "estimateBeside": false
         }
       ]
@@ -5622,7 +5764,27 @@
       "amounts": [
         {
           "key": "extra_usage",
-          "text": "40% used",
+          "text": "40",
+          "unlimitedBeside": false,
+          "resetBeside": false,
+          "offBeside": false,
+          "detail": null,
+          "estimateBeside": false
+        }
+      ]
+    },
+    {
+      "name": "claude-extra-percent-and-limit",
+      "meters": [
+        {
+          "key": "five_hour",
+          "text": "21%"
+        }
+      ],
+      "amounts": [
+        {
+          "key": "extra_usage",
+          "text": "40 of $20.00",
           "unlimitedBeside": false,
           "resetBeside": false,
           "offBeside": false,
@@ -5656,6 +5818,36 @@
           "unlimitedBeside": false,
           "resetBeside": false,
           "offBeside": true,
+          "detail": null,
+          "estimateBeside": false
+        }
+      ]
+    },
+    {
+      "name": "claude-balance-left-and-limit",
+      "meters": [],
+      "amounts": [
+        {
+          "key": "prepaid_balance",
+          "text": "$12.34 of $20.00 left",
+          "unlimitedBeside": false,
+          "resetBeside": false,
+          "offBeside": false,
+          "detail": null,
+          "estimateBeside": false
+        }
+      ]
+    },
+    {
+      "name": "claude-balance-used-and-limit",
+      "meters": [],
+      "amounts": [
+        {
+          "key": "prepaid_balance",
+          "text": "$3.25 of $20.00 used",
+          "unlimitedBeside": false,
+          "resetBeside": false,
+          "offBeside": false,
           "detail": null,
           "estimateBeside": false
         }
