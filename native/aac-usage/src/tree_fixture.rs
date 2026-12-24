@@ -726,6 +726,10 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             changes.push("nothing".to_string());
         }
     }
+    if pass == 4 {
+        allow(&home.join("PM-Experiments/perm"));
+        allow(&home.join("PM-Experiments/flap/p/q/share"));
+    }
     changes
 }
 

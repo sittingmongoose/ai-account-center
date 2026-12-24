@@ -219,6 +219,25 @@ fn book_diff(lived: &Path, fresh: &Path, home: &Path) -> i32 {
     );
     println!("BOOKLOGS lived={} fresh={}", lived_logs.len(), fresh_logs.len());
     let mut differences = 0;
+    let base = home.to_string_lossy().to_string();
+    for (label, folders) in [
+        ("lived", lived_folders.difference(&fresh_folders)),
+        ("fresh", fresh_folders.difference(&lived_folders)),
+    ] {
+        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        for path in folders {
+            let rest = path.strip_prefix(&base).unwrap_or(path);
+            let key: Vec<&str> = rest
+                .split(std::path::MAIN_SEPARATOR)
+                .filter(|part| !part.is_empty())
+                .take(2)
+                .collect();
+            *counts.entry(key.join("/")).or_default() += 1;
+        }
+        for (key, count) in counts {
+            println!("BOOKONLY {label} {key} {count}");
+        }
+    }
     for path in lived_folders.difference(&fresh_folders).take(20) {
         println!("BOOKDIFF folder-only-lived {path}");
         differences += 1;
