@@ -125,6 +125,18 @@ impl Default for Folder {
 }
 
 impl Folder {
+    fn kind_of(&self, depth: usize) -> u8 {
+        if self.kind != 0 {
+            return self.kind;
+        }
+        if depth < HOME_FOLDER_DEPTH {
+            return 0;
+        }
+        changed_kind(&self.name)
+            .and_then(|kind| KINDS.iter().position(|candidate| *candidate == kind))
+            .map_or(0, |index| index as u8 + 1)
+    }
+
     fn root() -> Self {
         Self::blank(NONE, 0, Name::default())
     }
@@ -769,12 +781,10 @@ impl Book {
     }
 
     fn fail(&mut self, id: u32, depth: usize) {
-        let kind = self.folders[id as usize].kind;
+        let named = changed_kind(&self.folders[id as usize].name).filter(|_| depth >= HOME_FOLDER_DEPTH);
         self.folders[id as usize].stamp = 0;
-        if kind != 0 {
-            self.folders[id as usize].flags |= FAILED;
-        }
-        if kind == 0 || depth == HOME_FOLDER_DEPTH {
+        self.folders[id as usize].flags |= FAILED;
+        if named.is_none() || depth == HOME_FOLDER_DEPTH {
             self.limited = true;
         }
         self.dirty = true;
@@ -944,7 +954,7 @@ impl Book {
         let folder = &mut self.folders[id as usize];
         folder.stamp = stamp;
         folder.entries = entries;
-        folder.flags = (folder.flags & !(SESSION | SYNTHETIC | MANIFEST | UNSEEN_DIRS)) | flags;
+        folder.flags = (folder.flags & !(FAILED | SESSION | SYNTHETIC | MANIFEST | UNSEEN_DIRS)) | flags;
         self.dirty = true;
         Fresh::Listed
     }
@@ -1070,12 +1080,13 @@ impl Book {
         };
         let mut kinds: Vec<(&'static str, Vec<PathBuf>, Vec<PathBuf>)> =
             KINDS.iter().map(|kind| (*kind, Vec::new(), Vec::new())).collect();
-        self.for_each(root, home, &mut |id, path, _| {
+        self.for_each(root, home, &mut |id, path, depth| {
             let folder = &self.folders[id as usize];
-            if folder.kind == 0 {
+            let kind = folder.kind_of(depth);
+            if kind == 0 {
                 return;
             }
-            let slot = &mut kinds[folder.kind as usize - 1];
+            let slot = &mut kinds[kind as usize - 1];
             if folder.flags & HOLDS != 0 && within_home(home, path) && !is_checkout(home, path) {
                 slot.1.push(path.to_path_buf());
             }
