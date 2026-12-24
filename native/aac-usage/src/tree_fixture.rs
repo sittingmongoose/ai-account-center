@@ -7,7 +7,7 @@ const GOLDEN: u64 = 0x9e37_79b9_7f4a_7c15;
 
 pub struct Drawn {
     pub features: Vec<&'static str>,
-    pub placed: Vec<(&'static str, PathBuf)>,
+    pub placed: Vec<(&'static str, PathBuf, i64)>,
 }
 
 impl Drawn {
@@ -23,7 +23,11 @@ impl Drawn {
     }
 
     fn place(&mut self, role: &'static str, path: PathBuf) {
-        self.placed.push((role, path));
+        self.placed.push((role, path, 0));
+    }
+
+    fn place_log(&mut self, role: &'static str, path: PathBuf, tokens: i64) {
+        self.placed.push((role, path, tokens));
     }
 }
 
@@ -47,13 +51,17 @@ fn pick(seed: u64, slot: u64, count: usize) -> usize {
 }
 
 fn codex_text(session: &str, model: &str, stamp: &str) -> String {
+    codex_text_with(session, model, stamp, 100)
+}
+
+fn codex_text_with(session: &str, model: &str, stamp: &str, tokens: i64) -> String {
     let lines = [
         format!(
             "{{\"timestamp\":\"{stamp}\",\"type\":\"session_meta\",\"payload\":{{\"id\":\"{session}\",\"model_provider\":\"openai\",\"cwd\":\"/home/fixture/project\"}}}}"
         ),
         format!("{{\"timestamp\":\"{stamp}\",\"type\":\"turn_context\",\"payload\":{{\"model\":\"{model}\"}}}}"),
         format!(
-            "{{\"timestamp\":\"{stamp}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":100,\"output_tokens\":10}},\"last_token_usage\":{{\"input_tokens\":100,\"output_tokens\":10}}}}}}}}"
+            "{{\"timestamp\":\"{stamp}\",\"type\":\"event_msg\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"total_token_usage\":{{\"input_tokens\":{tokens},\"output_tokens\":10}},\"last_token_usage\":{{\"input_tokens\":{tokens},\"output_tokens\":10}}}}}}}}"
         ),
     ];
     lines.join("\n") + "\n"
@@ -63,15 +71,15 @@ fn codex_no_header(model: &str, stamp: &str) -> String {
     format!("{{\"timestamp\":\"{stamp}\",\"type\":\"turn_context\",\"payload\":{{\"model\":\"{model}\"}}}}\n")
 }
 
-fn claude_text(session: &str, stamp: &str) -> String {
+fn claude_text(session: &str, stamp: &str, tokens: i64) -> String {
     format!(
-        "{{\"type\":\"assistant\",\"timestamp\":\"{stamp}\",\"sessionId\":\"{session}\",\"requestId\":\"req-{session}\",\"message\":{{\"id\":\"msg-{session}\",\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"usage\":{{\"input_tokens\":10,\"output_tokens\":5}}}}}}\n"
+        "{{\"type\":\"assistant\",\"timestamp\":\"{stamp}\",\"sessionId\":\"{session}\",\"requestId\":\"req-{session}\",\"message\":{{\"id\":\"msg-{session}\",\"role\":\"assistant\",\"model\":\"claude-opus-5-6\",\"usage\":{{\"input_tokens\":{tokens},\"output_tokens\":5}}}}}}\n"
     )
 }
 
-fn omp_text(id: &str) -> String {
+fn omp_text(id: &str, tokens: i64) -> String {
     format!(
-        "{{\"type\":\"message\",\"id\":\"{id}\",\"timestamp\":{LOG_MS},\"message\":{{\"role\":\"assistant\",\"model\":\"fixture-model\",\"provider\":\"fixture-provider\",\"usage\":{{\"input\":100,\"output\":10,\"cacheRead\":0,\"cacheWrite\":0}}}}}}\n"
+        "{{\"type\":\"message\",\"id\":\"{id}\",\"timestamp\":{LOG_MS},\"message\":{{\"role\":\"assistant\",\"model\":\"fixture-model\",\"provider\":\"fixture-provider\",\"usage\":{{\"input\":{tokens},\"output\":10,\"cacheRead\":0,\"cacheWrite\":0}}}}}}\n"
     )
 }
 
@@ -86,6 +94,7 @@ fn rollout_name(stem: &str) -> String {
 struct Tree {
     home: PathBuf,
     drawn: Drawn,
+    tokens: i64,
 }
 
 impl Tree {
@@ -104,19 +113,33 @@ impl Tree {
         path
     }
 
-    fn codex(&mut self, relative_dir: &str, stem: &str) -> PathBuf {
-        let text = codex_text(stem, "gpt-6.1-sol", LOG_STAMP);
-        self.put(&format!("{relative_dir}/{}", rollout_name(stem)), &text)
+    fn tokens(&mut self) -> i64 {
+        self.tokens += 1;
+        100 + self.tokens
     }
 
-    fn claude(&mut self, relative_dir: &str, stem: &str) -> PathBuf {
-        let text = claude_text(stem, LOG_STAMP);
-        self.put(&format!("{relative_dir}/{stem}.jsonl"), &text)
+    fn codex(&mut self, role: &'static str, relative_dir: &str, stem: &str) -> PathBuf {
+        let tokens = self.tokens();
+        let text = codex_text_with(stem, "gpt-6.1-sol", LOG_STAMP, tokens);
+        let path = self.put(&format!("{relative_dir}/{}", rollout_name(stem)), &text);
+        self.drawn.place_log(role, path.clone(), tokens);
+        path
     }
 
-    fn omp(&mut self, relative_dir: &str, stem: &str) -> PathBuf {
-        let text = omp_text(stem);
-        self.put(&format!("{relative_dir}/{}", session_name(stem)), &text)
+    fn claude(&mut self, role: &'static str, relative_dir: &str, stem: &str) -> PathBuf {
+        let tokens = self.tokens();
+        let text = claude_text(stem, LOG_STAMP, tokens);
+        let path = self.put(&format!("{relative_dir}/{stem}.jsonl"), &text);
+        self.drawn.place_log(role, path.clone(), tokens);
+        path
+    }
+
+    fn omp(&mut self, role: &'static str, relative_dir: &str, stem: &str) -> PathBuf {
+        let tokens = self.tokens();
+        let text = omp_text(stem, tokens);
+        let path = self.put(&format!("{relative_dir}/{}", session_name(stem)), &text);
+        self.drawn.place_log(role, path.clone(), tokens);
+        path
     }
 }
 
@@ -203,27 +226,36 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
     let mut tree = Tree {
         home: home.to_path_buf(),
         drawn: Drawn::new(),
+        tokens: 0,
     };
     fs::create_dir_all(home).unwrap();
     tree.dir(".codex/sessions/2026/06/15");
-    tree.codex(".codex/sessions/2026/06/15", "own");
+    tree.codex("own_codex", ".codex/sessions/2026/06/15", "own");
     tree.put(".codex/config.toml", "model = \"gpt-6.1-sol\"\n");
     tree.dir(".claude/projects");
-    tree.claude(".claude/projects/-home-fixture-project", "claude-own");
+    tree.claude("own_claude", ".claude/projects/-home-fixture-project", "claude-own");
     tree.dir("PM-Experiments");
 
-    let run = tree.omp(
+    tree.omp(
+        "experiment_omp",
         "PM-Experiments/2026-06-14-run/omp/agent/sessions/-home-fixture-project",
         "run",
     );
-    tree.drawn.place("experiment_omp", run);
     if chance(seed, 1) {
         tree.drawn.feature("experiment_codex");
-        tree.codex("PM-Experiments/2026-06-14-run/codex/sessions/2026/06/15", "lab");
+        tree.codex(
+            "experiment_codex",
+            "PM-Experiments/2026-06-14-run/codex/sessions/2026/06/15",
+            "lab",
+        );
     }
     if chance(seed, 2) {
         tree.drawn.feature("experiment_claude");
-        tree.claude("PM-Experiments/2026-06-14-run/claude/projects/-home", "lab-claude");
+        tree.claude(
+            "experiment_claude",
+            "PM-Experiments/2026-06-14-run/claude/projects/-home",
+            "lab-claude",
+        );
     }
     if chance(seed, 3) {
         tree.drawn.feature("sandbox_marker");
@@ -247,39 +279,25 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         fs::write(folder.join("MANIFEST.json"), "{\"other\":true}\n").unwrap();
         tree.drawn.place("manifest_plain", folder);
     }
-    if chance(seed, 7) {
-        tree.drawn.feature("deep_sessions_12");
-        let sessions = deep_chain(&mut tree, 12, "sessions");
-        tree.drawn.place("sessions_12", sessions.clone());
+    for (slot, feature, levels) in [
+        (7u64, "deep_sessions_12", 12usize),
+        (8, "deep_sessions_13", 13),
+        (9, "deep_sessions_11", 11),
+    ] {
+        if !chance(seed, slot) {
+            continue;
+        }
+        tree.drawn.feature(feature);
+        let sessions = deep_chain(&mut tree, levels, "sessions");
+        tree.drawn.place(feature, sessions.clone());
+        let stem = format!("deep{levels}");
         tree.omp(
+            feature,
             &format!(
                 "{}/-home-fixture-proj",
                 sessions.strip_prefix(home).unwrap().to_string_lossy()
             ),
-            "deep12",
-        );
-    }
-    if chance(seed, 8) {
-        tree.drawn.feature("deep_sessions_13");
-        let sessions = deep_chain(&mut tree, 13, "sessions");
-        tree.drawn.place("sessions_13", sessions.clone());
-        tree.omp(
-            &format!(
-                "{}/-home-fixture-proj",
-                sessions.strip_prefix(home).unwrap().to_string_lossy()
-            ),
-            "deep13",
-        );
-    }
-    if chance(seed, 9) {
-        tree.drawn.feature("deep_sessions_11");
-        let sessions = deep_chain(&mut tree, 11, "sessions");
-        tree.omp(
-            &format!(
-                "{}/-home-fixture-proj",
-                sessions.strip_prefix(home).unwrap().to_string_lossy()
-            ),
-            "deep11",
+            &stem,
         );
     }
     if chance(seed, 10) {
@@ -292,6 +310,7 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         tree.drawn.feature("sessions_direct_log");
         let sessions = tree.dir("PM-Experiments/direct/omp/agent/sessions");
         tree.omp(
+            "sessions_direct_log",
             sessions.strip_prefix(home).unwrap().to_string_lossy().as_ref(),
             "direct",
         );
@@ -301,20 +320,32 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         let repo = tree.dir("PM-Experiments/checkout-dir/source");
         fs::create_dir_all(repo.join(".git")).unwrap();
         fs::write(repo.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
-        tree.codex("PM-Experiments/checkout-dir/source/lab/codex/sessions", "in-checkout");
+        tree.codex(
+            "checkout_dir",
+            "PM-Experiments/checkout-dir/source/lab/codex/sessions",
+            "in-checkout",
+        );
     }
     if chance(seed, 13) {
         tree.drawn.feature("checkout_file");
         let repo = tree.dir("PM-Experiments/checkout-file/source");
         fs::write(repo.join(".git"), "gitdir: /elsewhere/.git/worktrees/w\n").unwrap();
-        tree.codex("PM-Experiments/checkout-file/source/lab/codex/sessions", "in-worktree");
+        tree.codex(
+            "checkout_file",
+            "PM-Experiments/checkout-file/source/lab/codex/sessions",
+            "in-worktree",
+        );
     }
     if chance(seed, 14) {
         tree.drawn.feature("checkout_link");
         let repo = tree.dir("PM-Experiments/checkout-link/source");
         let holder = tree.dir("PM-Experiments/checkout-link/holder");
         if link(&holder, &repo.join(".git")) {
-            tree.codex("PM-Experiments/checkout-link/source/lab/codex/sessions", "linked-git");
+            tree.codex(
+                "checkout_link",
+                "PM-Experiments/checkout-link/source/lab/codex/sessions",
+                "linked-git",
+            );
         }
     }
     if chance(seed, 15) {
@@ -323,6 +354,7 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         let holder = home.join("PM-Experiments/checkout-dangling/absent");
         if link(&holder, &repo.join(".git")) {
             tree.codex(
+                "checkout_dangling",
                 "PM-Experiments/checkout-dangling/source/lab/codex/sessions",
                 "dangling-git",
             );
@@ -335,19 +367,31 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         let data = repo.join("data");
         fs::create_dir_all(&data).unwrap();
         deny(&data);
-        tree.codex("PM-Experiments/checkout-sealed/seen/codex/sessions", "sealed-neighbour");
+        tree.codex(
+            "checkout_sealed_inside",
+            "PM-Experiments/checkout-sealed/seen/codex/sessions",
+            "sealed-neighbour",
+        );
     }
     if chance(seed, 17) {
         tree.drawn.feature("sealed_folder");
         let sealed = tree.dir("PM-Experiments/sealed/closed");
         deny(&sealed);
-        tree.codex("PM-Experiments/sealed/open/codex/sessions", "near-sealed");
+        tree.codex(
+            "sealed_folder",
+            "PM-Experiments/sealed/open/codex/sessions",
+            "near-sealed",
+        );
     }
     if chance(seed, 18) {
         tree.drawn.feature("sealed_kind");
         let kind = tree.dir("PM-Experiments/sealed-kind/deep/codex");
         deny(&kind);
-        tree.codex("PM-Experiments/sealed-kind-beside/codex/sessions", "beside-sealed");
+        tree.codex(
+            "sealed_kind",
+            "PM-Experiments/sealed-kind-beside/codex/sessions",
+            "beside-sealed",
+        );
     }
     if chance(seed, 19) {
         tree.drawn.feature("empty_rollout_alone");
@@ -365,35 +409,48 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
     }
     if chance(seed, 21) {
         tree.drawn.feature("packed_rollout");
-        let text = codex_text("packed", "gpt-6.1-sol", LOG_STAMP);
+        let tokens = tree.tokens();
+        let text = codex_text_with("packed", "gpt-6.1-sol", LOG_STAMP, tokens);
         let packed = zstd::encode_all(text.as_bytes(), 3).unwrap();
         let relative = ".codex/sessions/2026/06/15/rollout-2026-06-15T12-00-00-packed.jsonl.zst";
         let path = home.join(relative);
         fs::write(&path, packed).unwrap();
-        tree.drawn.place("packed", path);
+        tree.drawn.place_log("packed_rollout", path, tokens);
     }
     if chance(seed, 22) {
         tree.drawn.feature("skipped_names");
         for name in ["target", "node_modules", "tests", "fixtures", "dist"] {
-            tree.codex(&format!("PM-Experiments/skipped/{name}/codex/sessions"), name);
+            tree.codex(
+                "skipped_names",
+                &format!("PM-Experiments/skipped/{name}/codex/sessions"),
+                name,
+            );
         }
-        tree.codex(".codex/sessions/2026/06/15/target/codex/sessions", "skipped-own");
+        tree.codex(
+            "skipped_names",
+            ".codex/sessions/2026/06/15/target/codex/sessions",
+            "skipped-own",
+        );
     }
     if chance(seed, 23) {
         tree.drawn.feature("personal_names");
         for name in ["Documents", "Library", "OneDrive - Contoso"] {
-            tree.codex(&format!("PM-Experiments/personal/{name}/codex/sessions"), "personal");
+            tree.codex(
+                "personal_names",
+                &format!("PM-Experiments/personal/{name}/codex/sessions"),
+                "personal",
+            );
         }
     }
     if chance(seed, 24) {
         tree.drawn.feature("dot_folder");
-        tree.codex("PM-Experiments/dotted/.hidden/codex/sessions", "hidden");
-        tree.codex("PM-Experiments/dotted/seen/codex/sessions", "dotted-seen");
+        tree.codex("dot_folder", "PM-Experiments/dotted/.hidden/codex/sessions", "hidden");
+        tree.codex("dot_folder", "PM-Experiments/dotted/seen/codex/sessions", "dotted-seen");
     }
     if chance(seed, 25) {
         tree.drawn.feature("link_inside");
         let target = tree.dir("PM-Experiments/links/real");
-        tree.codex("PM-Experiments/links/real/codex/sessions", "link-target");
+        tree.codex("link_inside", "PM-Experiments/links/real/codex/sessions", "link-target");
         if link(&target, &home.join("PM-Experiments/links/alias")) {
             tree.drawn.place("link_inside", home.join("PM-Experiments/links/alias"));
         }
@@ -402,11 +459,11 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         tree.drawn.feature("link_outside");
         let away = home.join("elsewhere/share");
         fs::create_dir_all(&away).unwrap();
-        fs::write(
-            away.join("rollout-away.jsonl"),
-            codex_text("away", "gpt-6.1-sol", LOG_STAMP),
-        )
-        .unwrap();
+        let tokens = tree.tokens();
+        let text = codex_text_with("away", "gpt-6.1-sol", LOG_STAMP, tokens);
+        fs::write(away.join("rollout-away.jsonl"), text).unwrap();
+        tree.drawn
+            .place_log("link_outside", away.join("rollout-away.jsonl"), tokens);
         if link(&away, &home.join("PM-Experiments/links/outside")) {
             tree.drawn
                 .place("link_outside", home.join("PM-Experiments/links/outside"));
@@ -429,40 +486,42 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
     }
     if chance(seed, 29) {
         tree.drawn.feature("sealed_log");
-        let path = tree.codex("PM-Experiments/sealed-log/codex/sessions", "sealed-log");
+        let path = tree.codex("sealed_log", "PM-Experiments/sealed-log/codex/sessions", "sealed-log");
         deny(&path);
-        tree.drawn.place("sealed_log", path);
     }
-    if chance(seed, 30) {
+    if chance(seed, 30)
+        && let Some(name) = invalid_name(drawn(seed, 30) % 90)
+    {
         tree.drawn.feature("invalid_name");
-        if let Some(name) = invalid_name(drawn(seed, 30) % 90) {
-            let folder = home.join("PM-Experiments").join(&name);
-            fs::create_dir_all(&folder).unwrap();
-            let inside = folder.join("codex/sessions");
-            fs::create_dir_all(&inside).unwrap();
-            fs::write(
-                inside.join(rollout_name("odd")),
-                codex_text("odd", "gpt-6.1-sol", LOG_STAMP),
-            )
-            .unwrap();
-            tree.drawn.place("invalid_name", folder);
-        }
+        let folder = home.join("PM-Experiments").join(&name);
+        fs::create_dir_all(&folder).unwrap();
+        let inside = folder.join("codex/sessions");
+        fs::create_dir_all(&inside).unwrap();
+        let tokens = tree.tokens();
+        let path = inside.join(rollout_name("odd"));
+        fs::write(&path, codex_text_with("odd", "gpt-6.1-sol", LOG_STAMP, tokens)).unwrap();
+        tree.drawn.place_log("invalid_name", path, tokens);
+        tree.drawn.place("invalid_name_folder", folder);
     }
     if chance(seed, 31) {
         tree.drawn.feature("omp_root");
-        tree.omp(".omp/agent/sessions/-home-fixture-project", "home-omp");
+        tree.omp("omp_root", ".omp/agent/sessions/-home-fixture-project", "home-omp");
     }
     if chance(seed, 32) {
         tree.drawn.feature("omp_profiles");
-        tree.omp(".omp/profiles/work/agent/sessions/-home-fixture-project", "profile-omp");
+        tree.omp(
+            "omp_profiles",
+            ".omp/profiles/work/agent/sessions/-home-fixture-project",
+            "profile-omp",
+        );
     }
     if chance(seed, 33) {
         tree.drawn.feature("lab_codex");
-        tree.codex("lab/codex/sessions", "lab-signature");
+        tree.codex("lab_codex", "lab/codex/sessions", "lab-signature");
     }
     if chance(seed, 34) {
         tree.drawn.feature("lab_claude");
-        tree.claude("lab/claude/projects/-home", "lab-claude-signature");
+        tree.claude("lab_claude", "lab/claude/projects/-home", "lab-claude-signature");
     }
     if chance(seed, 35) {
         tree.drawn.feature("home_git");
@@ -480,8 +539,11 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
     }
     if chance(seed, 38) {
         tree.drawn.feature("sessions_beside_run");
-        let path = tree.omp("PM-Experiments/beside/omp/agent/sessions/sub/-home", "beside");
-        tree.drawn.place("sessions_beside", path);
+        tree.omp(
+            "sessions_beside",
+            "PM-Experiments/beside/omp/agent/sessions/sub/-home",
+            "beside",
+        );
     }
     if chance(seed, 39) {
         tree.drawn.feature("wide_sessions");
@@ -489,23 +551,24 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         for index in 0..250 {
             fs::create_dir_all(sessions.join(format!("proj-{index:03}"))).unwrap();
         }
+        let tokens = tree.tokens();
         let found = sessions.join("proj-000").join(session_name("wide"));
-        fs::write(&found, omp_text("wide")).unwrap();
-        tree.drawn.place("wide_sessions", found);
+        fs::write(&found, omp_text("wide", tokens)).unwrap();
+        tree.drawn.place_log("wide_sessions", found, tokens);
     }
     if chance(seed, 40) {
         tree.drawn.feature("second_hour");
-        let text = codex_text("earlier", "gpt-6.1-sol", "2026-06-15T09:00:00.000Z");
+        let tokens = tree.tokens();
+        let text = codex_text_with("earlier", "gpt-6.1-sol", "2026-06-15T09:00:00.000Z", tokens);
         let path = tree.put(
             ".codex/sessions/2026/06/15/rollout-2026-06-15T09-00-00-earlier.jsonl",
             &text,
         );
-        tree.drawn.place("second_hour", path);
+        tree.drawn.place_log("second_hour", path, tokens);
     }
     if chance(seed, 41) {
         tree.drawn.feature("appendable");
-        let path = tree.codex(".codex/sessions/2026/06/15", "append");
-        tree.drawn.place("appendable", path);
+        tree.codex("appendable", ".codex/sessions/2026/06/15", "append");
     }
     if chance(seed, 42) {
         tree.drawn.feature("flapping_share");
@@ -514,10 +577,12 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         for index in 0..40 {
             fs::create_dir_all(share.join(format!("run-{index:03}/work/deeper"))).unwrap();
         }
+        let tokens = tree.tokens();
         let log = share.join("run-000/work").join(session_name("flap"));
-        fs::write(&log, omp_text("flap")).unwrap();
+        fs::write(&log, omp_text("flap", tokens)).unwrap();
+        tree.drawn.place_log("flapping_share", log, tokens);
         tree.drawn.place("flapping_share", share);
-        tree.omp("PM-Experiments/flap/p/q/other", "flap-other");
+        tree.omp("flapping_share", "PM-Experiments/flap/p/q/other", "flap-other");
     }
     tree.drawn
 }

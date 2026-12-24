@@ -13,8 +13,8 @@ fn main() {
             for feature in &drawn.features {
                 println!("FEATURE {feature}");
             }
-            for (role, path) in &drawn.placed {
-                println!("PLACED {role} {}", path.display());
+            for (role, path, tokens) in &drawn.placed {
+                println!("PLACED {role} {} {tokens}", path.display());
             }
             0
         }
