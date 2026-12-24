@@ -1122,6 +1122,66 @@ impl LegacyLease {
         Ok(())
     }
 
+    /// Put a signed-in login into the folder its name already owns, keeping everything that is
+    /// there. The folder must hold no saved login yet; a link or a file in its place is refused.
+    pub fn codex_fill(&self, root: &Path, home: &Path, old: &str, new: &str) -> io::Result<()> {
+        self.check(&home.join(".ccs-activation.lock"))?;
+        if !codex_location(old) || !codex_location(new) {
+            return Err(refused());
+        }
+        let parent = root.join("codex-instances");
+        owned_directory(&parent)?;
+        let previous = parent.join(old);
+        let next = parent.join(new);
+        owned_directory(&previous)?;
+        owned_directory(&next)?;
+        let empty = |path: &Path| match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            _ => Err(refused()),
+        };
+        empty(&next.join("auth.json"))?;
+        fs::rename(previous.join("auth.json"), next.join("auth.json"))?;
+        let signed_in = previous.join("config.toml");
+        if fs::symlink_metadata(&signed_in).is_ok()
+            && fs::symlink_metadata(next.join("config.toml")).is_err()
+        {
+            fs::rename(&signed_in, next.join("config.toml"))?;
+        }
+        let _ = sync_directory(&parent);
+        Ok(())
+    }
+
+    /// Take a login back out of the folder a failed Add filled, so the folder is as it was.
+    pub fn codex_unfill(
+        &self,
+        root: &Path,
+        home: &Path,
+        filled: &str,
+        back: &str,
+    ) -> io::Result<()> {
+        self.check(&home.join(".ccs-activation.lock"))?;
+        if !codex_location(filled) || !codex_location(back) {
+            return Err(refused());
+        }
+        let parent = root.join("codex-instances");
+        owned_directory(&parent)?;
+        let from = parent.join(filled);
+        let to = parent.join(back);
+        let vacate = |path: &Path| match fs::symlink_metadata(path) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            _ => Err(refused()),
+        };
+        vacate(&to.join("auth.json"))?;
+        fs::rename(from.join("auth.json"), to.join("auth.json"))?;
+        if fs::symlink_metadata(from.join("config.toml")).is_ok()
+            && fs::symlink_metadata(to.join("config.toml")).is_err()
+        {
+            fs::rename(from.join("config.toml"), to.join("config.toml"))?;
+        }
+        let _ = sync_directory(&parent);
+        Ok(())
+    }
+
     /// Preserve one staged removal under the same activation lease. The backup
     /// must be vacant and must name the same profile as the staged directory.
     pub fn codex_preserve(

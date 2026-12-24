@@ -31,10 +31,20 @@ pub(super) fn registry(root: &Path) -> Result<Registry, ErrorCode> {
 }
 
 pub(super) fn name_in_use(root: &Path, name: &str, registry: &Registry) -> bool {
-    registry.has(name)
-        || auth(root, name)
-            .parent()
-            .is_none_or(|folder| read::entry_exists(folder).unwrap_or(true))
+    if registry.has(name) {
+        return true;
+    }
+    let folder = root.join("codex-instances").join(name);
+    match std::fs::symlink_metadata(&folder) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => true,
+        Ok(meta) => {
+            if !meta.is_dir() || meta.file_type().is_symlink() {
+                return true;
+            }
+            read::entry_exists(&folder.join("auth.json")).unwrap_or(true)
+        }
+    }
 }
 
 pub(super) fn prepare(root: &Path, job_id: &str, cli: &Path) -> Result<Value, ErrorCode> {
@@ -126,16 +136,41 @@ pub(super) fn install(
             .create(name, stamp, display_fields(&fresh))
             .map_err(|_| ErrorCode::WriteFailed)?;
         let next = codex_registry::emit(&registry).ok_or(ErrorCode::WriteFailed)?;
-        activation
-            .writer()
-            .codex_move(root, &home, &staging, name)
-            .map_err(|_| ErrorCode::WriteFailed)?;
+        let folder = root.join("codex-instances").join(name);
+        let signed_in = match std::fs::symlink_metadata(&folder) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return Err(ErrorCode::WriteFailed),
+            Ok(meta) => {
+                if !meta.is_dir() || meta.file_type().is_symlink() {
+                    return Err(ErrorCode::WriteFailed);
+                }
+                true
+            }
+        };
+        if signed_in {
+            activation
+                .writer()
+                .codex_fill(root, &home, &staging, name)
+                .map_err(|_| ErrorCode::WriteFailed)?;
+        } else {
+            activation
+                .writer()
+                .codex_move(root, &home, &staging, name)
+                .map_err(|_| ErrorCode::WriteFailed)?;
+        }
         if metadata
             .writer()
             .codex_metadata(root, next.as_bytes())
             .is_err()
         {
-            let _ = activation.writer().codex_move(root, &home, name, &staging);
+            let undo = if signed_in {
+                activation
+                    .writer()
+                    .codex_unfill(root, &home, name, &staging)
+            } else {
+                activation.writer().codex_move(root, &home, name, &staging)
+            };
+            let _ = undo;
             return Err(ErrorCode::WriteFailed);
         }
         return Ok(fresh);
@@ -1294,7 +1329,7 @@ mod tests {
     }
 
     #[test]
-    fn a_real_config_file_or_extra_entry_keeps_the_removed_name_taken() {
+    fn a_folder_with_a_real_config_file_or_extra_entries_takes_its_name_again() {
         let scope = tempfile::tempdir().unwrap();
         let root = scope.path().canonicalize().unwrap();
         let (ccs, owners) = step3_fixture_with_owners(&root);
@@ -1329,7 +1364,13 @@ mod tests {
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
-            Err(Step3PinError::NameInUse)
+            Ok(()),
+            "a folder with no saved login does not keep the name"
+        );
+        assert_eq!(
+            std::fs::read(real.join("config.toml")).unwrap(),
+            b"model = \"real\"\n",
+            "a config file that is not the product's stays"
         );
 
         let shared = root.join("config.toml");
@@ -1360,8 +1401,10 @@ mod tests {
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
-            Err(Step3PinError::NameInUse)
+            Ok(()),
+            "an entry that is not a saved login does not keep the name"
         );
+        assert_eq!(std::fs::read(extra.join("notes")).unwrap(), b"keep");
     }
 
     #[test]
@@ -1567,6 +1610,86 @@ mod tests {
             }
         }))
         .unwrap()
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn a_signed_in_folder_without_a_login_takes_the_new_one_and_keeps_what_is_there() {
+        let _guard = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let scope = tempfile::tempdir().unwrap();
+        let root = scope.path().canonicalize().unwrap();
+        let (ccs, _owners) = step3_fixture_with_owners(&root);
+        let folder = ccs.join("codex-instances/held");
+        std::fs::create_dir_all(folder.join("log")).unwrap();
+        std::fs::create_dir_all(folder.join("sessions")).unwrap();
+        std::fs::write(folder.join("log/codex-login.log"), b"login log\n").unwrap();
+        std::fs::write(folder.join("sessions/s1.json"), b"{\"session\":1}\n").unwrap();
+        let job = "job_0123456789abcdef";
+        let staging = ccs.join("codex-instances").join(format!(".staging-{job}"));
+        std::fs::create_dir_all(&staging).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let login = signed_in_login("held@example.test");
+        std::fs::write(staging.join("auth.json"), &login).unwrap();
+
+        let registry = registry(&ccs).unwrap();
+        assert!(
+            !name_in_use(&ccs, "held", &registry),
+            "a folder that holds no saved login does not keep the name"
+        );
+        let taken = ccs.join("codex-instances/taken");
+        std::fs::create_dir_all(&taken).unwrap();
+        std::fs::write(taken.join("auth.json"), b"{\"tokens\":\"TESTONLY-old\"}").unwrap();
+        assert!(
+            name_in_use(&ccs, "taken", &registry),
+            "a folder that holds a saved login keeps the name"
+        );
+        std::fs::write(ccs.join("codex-instances/blocked"), b"not a folder").unwrap();
+        assert!(name_in_use(&ccs, "blocked", &registry));
+        let elsewhere = root.join("elsewhere");
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&elsewhere, ccs.join("codex-instances/linked")).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_dir(&elsewhere, ccs.join("codex-instances/linked")).unwrap();
+        assert!(
+            name_in_use(&ccs, "linked", &registry),
+            "a link in the name's place keeps the name"
+        );
+
+        let home = root.join("home");
+        let previous = std::env::var_os("HOME");
+        unsafe { std::env::set_var("HOME", &home) };
+        let added = install(&ccs, job, "held", true, "2026-12-14T19:00:00Z", || false);
+        unsafe {
+            match previous {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
+        }
+        assert_eq!(
+            added.map(|identity| identity.email),
+            Ok("held@example.test".to_owned()),
+            "the name that was free signs in"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("auth.json")).unwrap(),
+            login,
+            "the new login is in the folder the name already had"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("log/codex-login.log")).unwrap(),
+            b"login log\n"
+        );
+        assert_eq!(
+            std::fs::read(folder.join("sessions/s1.json")).unwrap(),
+            b"{\"session\":1}\n"
+        );
     }
 
     #[test]
