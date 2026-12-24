@@ -948,11 +948,12 @@ impl Book {
                 flags |= (rules.file)(&name);
             }
         }
-        let failure = unknown || !unread.is_empty();
+        let refusal = flags & CHECKOUT != 0 && rules.checkouts == Checkouts::Refuse;
+        let failure = (unknown || !unread.is_empty()) && !refusal;
         if failure {
             flags |= FAILED;
         }
-        let refused_checkout = flags & CHECKOUT != 0 && rules.checkouts == Checkouts::Refuse;
+        let refused_checkout = refusal;
         let mut existing = self.collect_children(id);
         self.folders[id as usize].first = NONE;
         for (_, child) in existing.iter() {
