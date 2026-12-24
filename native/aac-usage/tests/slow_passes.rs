@@ -965,6 +965,10 @@ fn an_unreadable_folder_leaves_the_book_alone_once_it_is_written() {
         persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let settled = book_stamp(ccs.path());
+        println!(
+            "DIAG permission before third: bytes={} stamp={settled:?}",
+            book_bytes(ccs.path())
+        );
         let third = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let quiet = book_stamp(ccs.path());
@@ -983,12 +987,20 @@ fn an_unreadable_folder_leaves_the_book_alone_once_it_is_written() {
         persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let grown = book_stamp(ccs.path());
+        println!(
+            "DIAG permission after the new log: bytes={} stamp={grown:?}",
+            book_bytes(ccs.path())
+        );
         assert_ne!(grown, quiet, "a new log in another folder wrote nothing");
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let repaired = book_stamp(ccs.path());
+        println!(
+            "DIAG permission after the repair: bytes={} stamp={repaired:?}",
+            book_bytes(ccs.path())
+        );
         assert_ne!(repaired, grown, "a folder that became readable wrote nothing");
     });
 }
@@ -1009,9 +1021,18 @@ fn a_folder_with_an_entry_that_does_not_answer_leaves_the_book_alone() {
         let second = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let settled = book_stamp(ccs.path());
+        println!(
+            "DIAG permission before third: bytes={} stamp={settled:?}",
+            book_bytes(ccs.path())
+        );
         let third = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let quiet_again = book_stamp(ccs.path());
+        println!(
+            "DIAG avoided: settled={settled:?} third={quiet_again:?} bytes={} answer={}",
+            book_bytes(ccs.path()),
+            unreadable_note(&third)
+        );
         assert!(unreadable_note(&second) >= 1, "{second}");
         assert!(
             unreadable_note(&third) >= 1,
