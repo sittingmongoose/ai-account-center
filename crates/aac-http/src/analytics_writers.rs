@@ -7036,20 +7036,12 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
 
     #[cfg(unix)]
     fn fixture_remote_platform() -> &'static str {
-        if cfg!(target_os = "macos") {
-            "ubuntu"
-        } else {
-            "mac"
-        }
+        "mac"
     }
 
     #[cfg(unix)]
     fn fixture_remote_target() -> &'static str {
-        if cfg!(target_os = "macos") {
-            "x86_64-unknown-linux-gnu"
-        } else {
-            FIXTURE_MAC_TARGET
-        }
+        FIXTURE_MAC_TARGET
     }
 
     #[cfg(unix)]

@@ -2680,12 +2680,13 @@ if action == 'read':
                     "resetsLeft": 3
                 }
             }));
-            assert_eq!(
-                read(&fixture.ctx, &fixture.db, "claude:dual"),
-                Err(expected),
-                "windows {win_mode}, mac {mac_mode}"
-            );
+            let result = read(&fixture.ctx, &fixture.db, "claude:dual");
             let calls = fixture.take_calls();
+            assert_eq!(
+                result,
+                Err(expected),
+                "windows {win_mode}, mac {mac_mode}, calls {calls:?}"
+            );
             assert!(
                 calls.iter().any(|c| c["alias"] == "fixture-mac"),
                 "windows {win_mode} must fall back to the Mac: {calls:?}"
