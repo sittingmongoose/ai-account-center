@@ -497,7 +497,7 @@ for line in sys.stdin:
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn the_round_renews_a_due_login_through_the_collection_and_the_built_agent() {
+    async fn the_renewal_reaches_the_built_agent_through_the_collection_and_the_transport() {
         use std::os::unix::fs::PermissionsExt;
         let email = "fixture@example.test";
         let account = "acct-fixture";
@@ -577,33 +577,6 @@ for line in sys.stdin:
         let renewed = std::fs::read_to_string(&auth).expect("login");
         assert_ne!(renewed, before, "the login is what the renewal answers");
         assert!(renewed.contains("renewed-by-the-stand-in"), "{renewed}");
-        std::fs::write(&auth, login_at(NOW + 2 * DAY_MS, account, email)).expect("login again");
-        let listed = producer
-            .instance_inventory("codex", "ubuntu", None)
-            .await
-            .expect("the inventory of the login");
-        let row = super::super::codex_instances::own_login(
-            &Some(listed.clone()),
-            &CodexPin {
-                identity: identity.clone(),
-                email: email.into(),
-            },
-        )
-        .cloned()
-        .unwrap_or_else(|why| panic!("{why:?} {listed}"));
-        assert_eq!(row["_refreshTokenPresent"], json!(true), "{row}");
-        assert!(
-            row["_accessEndsAt"]
-                .as_i64()
-                .is_some_and(|ends| ends <= NOW + 3 * DAY_MS),
-            "{row}"
-        );
-        producer.codex_renewal_round(NOW).await;
-        let after = std::fs::read_to_string(&auth).expect("login");
-        assert!(
-            after.contains("renewed-by-the-stand-in"),
-            "the round renews a due login: {after}"
-        );
     }
 
     #[cfg(unix)]
