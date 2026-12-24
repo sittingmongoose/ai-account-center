@@ -1459,7 +1459,7 @@ public partial class MainWindow : Window
     private static string AmountValue(QuotaWindow window)
     {
         if (window.Unlimited && !Formatting.IsMoney(window)) return "Unlimited";
-        if (window.Enabled == false && Formatting.IsMoney(window)) return "Disabled";
+        if (window.Enabled == false && Formatting.IsMoney(window) && window.Kind != "balance") return "Disabled";
         return ReportedAmount(window) ?? "Unavailable";
     }
 
@@ -1472,11 +1472,13 @@ public partial class MainWindow : Window
 
     private static string? ReportedAmount(QuotaWindow window)
     {
+        if (window.Kind == "balance" && window.Remaining is double balanceLeft
+            && double.IsFinite(balanceLeft) && balanceLeft >= 0)
+            return window.Limit is double balanceTotal && double.IsFinite(balanceTotal) && balanceTotal > 0
+                ? Formatting.Amount(balanceLeft, window.Unit) + " of " + Formatting.Amount(balanceTotal, window.Unit) + " left"
+                : Formatting.Amount(balanceLeft, window.Unit) + " left";
         if (window.Kind == "balance")
         {
-            if (window.Remaining is double balanceLeft && window.Limit is double balanceTotal
-                && double.IsFinite(balanceLeft) && double.IsFinite(balanceTotal) && balanceTotal > 0)
-                return Formatting.Amount(balanceLeft, window.Unit) + " of " + Formatting.Amount(balanceTotal, window.Unit) + " left";
             if (window.Used is double balanceUsed && window.Limit is double balanceCap
                 && double.IsFinite(balanceUsed) && double.IsFinite(balanceCap))
                 return Formatting.Amount(balanceUsed, null) + " of " + Formatting.Amount(balanceCap, window.Unit) + " used";
