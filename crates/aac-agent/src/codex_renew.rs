@@ -506,7 +506,7 @@ fn renew(login: &ToolCodexLogin, ccs: &Path, terms: &Terms<'_>, others: &[String
     if terms.now < state.next_attempt {
         return failed("waiting");
     }
-    if others.iter().any(|digest| *digest == before.refresh_digest) {
+    if others.contains(&before.refresh_digest) {
         return failed("shared");
     }
     let binary = resolve_codex_binary(terms.home, terms.path_env);
