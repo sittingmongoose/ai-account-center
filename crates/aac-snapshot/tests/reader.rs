@@ -1860,15 +1860,6 @@ impl InstalledProgram {
         self.output_with(args, portable, None, &[])
     }
 
-    fn output_in(
-        &self,
-        args: &[String],
-        portable: bool,
-        cwd: Option<&std::path::Path>,
-    ) -> RunOutput {
-        self.output_with(args, portable, cwd, &[])
-    }
-
     fn output_with(
         &self,
         args: &[String],
@@ -2016,7 +2007,7 @@ impl LaunchedShare {
         std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o755))
             .expect("installed writer");
         aac_test_support::write_executable(
-            &bin.join("ai-account-center"),
+            bin.join("ai-account-center"),
             "#!/bin/sh\n[ \"$1\" = usage ] || exit 23\nshift\nexec \"$AAC_READER_BIN\" \"$@\"\n",
             0o755,
         )
@@ -2204,20 +2195,28 @@ fn finish(mut command: std::process::Command) -> RunOutput {
 fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
     let case = LaunchedShare::new("aac-rules-mail-launcher-");
     case.write(&case.target(), "# Mine\n");
-    let skips_target = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
-    case.write(&case.box_dir.join("Inbox/settings.json"), skips_target);
+    let listed = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
+    case.write(&case.box_dir.join("Inbox/settings.json"), listed);
     let args = ["install-rules"];
     let native = case.run(&args, &[]);
+    assert_eq!(native.code, 0, "{native}");
+    assert!(native.stdout.contains("(listed in skip_files)"), "{native}");
+    assert_eq!(case.target_text(), "# Mine\n");
     let portable = case.python(&args, &[]);
-    for output in [&native, &portable] {
-        assert_eq!(output.code, 0, "{output}");
-        assert!(output.stdout.contains("skip"), "{output}");
-    }
+    assert_eq!(portable.code, 0, "{portable}");
+    assert!(
+        portable.stdout.contains("(listed in skip_files)"),
+        "{portable}"
+    );
     assert_eq!(case.target_text(), "# Mine\n");
 
     case.write(&case.box_dir.join("Inbox/settings.json"), "{}");
     for output in [case.run(&args, &[]), case.python(&args, &[])] {
         assert_eq!(output.code, 0, "{output}");
+        assert!(
+            !output.stdout.contains("(listed in skip_files)"),
+            "{output}"
+        );
         assert!(case.target_text().contains(RULES_BEGIN), "{output}");
         case.write(&case.target(), "# Mine\n");
     }
@@ -2242,27 +2241,29 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
 fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
     let case = LaunchedShare::new("aac-rules-mail-launcher-");
     case.write(&case.target(), "# Mine\n");
-    case.write(&case.home.join(".codex/AGENTS.md"), "# Theirs\n");
-    let skips_target = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
-    case.write(&case.box_dir.join("Inbox/settings.json"), skips_target);
+    let listed = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
+    case.write(&case.box_dir.join("Inbox/settings.json"), listed);
     let args = ["install-rules"];
     let native = case.run(&args, &[]);
     assert_eq!(native.code, 0, "{native}");
-    assert!(native.stdout.contains("skip"), "{native}");
+    assert!(native.stdout.contains("(listed in skip_files)"), "{native}");
     assert_eq!(case.target_text(), "# Mine\n");
     assert!(!case.home.join(".agent-rules-history-v1").exists());
     let portable = case.python(&args, &[]);
     assert_eq!(portable.code, 0, "{portable}");
-    assert!(portable.stdout.contains("skip"), "{portable}");
+    assert!(
+        portable.stdout.contains("(listed in skip_files)"),
+        "{portable}"
+    );
     assert_eq!(case.target_text(), "# Mine\n");
 
+    case.write(&case.home.join(".codex/AGENTS.md"), "# Theirs\n");
     case.write(
         &case.box_dir.join("Inbox/settings.json"),
         "{\"skip_files\": [\"~/.codex/AGENTS.md\"]}",
     );
     for output in [case.run(&args, &[]), case.python(&args, &[])] {
         assert_eq!(output.code, 0, "{output}");
-        assert!(!output.stdout.contains("skip"), "{output}");
         assert!(case.target_text().contains(RULES_BEGIN), "{output}");
         assert_eq!(
             std::fs::read_to_string(case.home.join(".codex/AGENTS.md")).expect("other rules"),
@@ -2273,11 +2274,11 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
 
     let second = case.box_dir.join("second");
     case.write(&second.join("usage.json"), "{}\n");
-    case.write(&second.join("Inbox/settings.json"), skips_target);
+    case.write(&second.join("Inbox/settings.json"), listed);
     let configured = [("AAC_USAGE_DIR", second.as_path())];
     let native = case.run(&args, &configured);
     assert_eq!(native.code, 0, "{native}");
-    assert!(native.stdout.contains("skip"), "{native}");
+    assert!(native.stdout.contains("(listed in skip_files)"), "{native}");
     assert_eq!(case.target_text(), "# Mine\n");
     let portable = case.python(&args, &configured);
     assert_eq!(portable.code, 0, "{portable}");
@@ -2287,7 +2288,10 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
     case.write(&case.target(), "# Mine\n");
     let native = case.run(&args, &configured);
     assert_eq!(native.code, 0, "{native}");
-    assert!(!native.stdout.contains("skip"), "{native}");
+    assert!(
+        !native.stdout.contains("(listed in skip_files)"),
+        "{native}"
+    );
     assert!(case.target_text().contains(RULES_BEGIN), "{native}");
 }
 

@@ -3768,13 +3768,20 @@ fn rule_file_guard(home: &Path, mail_folders: &[PathBuf]) -> Result<RuleFileGuar
 }
 
 fn mail_folders_for(explicit: Option<&Path>) -> Vec<PathBuf> {
-    let beside_usage = snapshot_folder(explicit).map(|folder| py_resolve(&folder));
-    let beside_program = std::env::current_exe().ok().map(|exe| py_resolve(&exe));
+    let beside_usage = snapshot_folder(explicit)
+        .map(|folder| py_resolve(&folder))
+        .and_then(|resolved| resolved.parent().map(|parent| parent.join("Inbox")));
+    let beside_program = std::env::current_exe()
+        .ok()
+        .map(|exe| py_resolve(&exe))
+        .and_then(|resolved| {
+            resolved
+                .parent()
+                .and_then(Path::parent)
+                .map(|folder| folder.join("Inbox"))
+        });
     let mut folders: Vec<PathBuf> = Vec::new();
-    for resolved in [beside_usage, beside_program].into_iter().flatten() {
-        let Some(inbox) = resolved.parent().map(|parent| parent.join("Inbox")) else {
-            continue;
-        };
+    for inbox in [beside_usage, beside_program].into_iter().flatten() {
         if inbox.is_dir() && !folders.contains(&inbox) {
             folders.push(inbox);
         }
