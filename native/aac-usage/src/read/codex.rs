@@ -951,7 +951,7 @@ pub fn parse_line(line: &str, collector: &mut Collector, kind: &str, filekey: &s
     }
 }
 
-pub fn collect(
+pub(crate) fn collect(
     collector: &mut Collector,
     home: &Path,
     env: &Env,

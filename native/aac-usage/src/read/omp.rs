@@ -1205,7 +1205,7 @@ fn emit_recovered_offsets(
     Some(any_failed)
 }
 
-pub fn collect(
+pub(crate) fn collect(
     collector: &mut Collector,
     home: &Path,
     env: &Env,

@@ -7451,7 +7451,8 @@ mod g2_invariant_and_picker_tests {
             collector.evidence = ev;
             collector.lines_left = Some(3);
             if first_kind == "omp" {
-                read::omp::collect(&mut collector, home.path(), &env, &[], &[], &[], None);
+                let mut book = crate::scan_index::Book::open(Some(&index), home.path());
+                read::omp::collect(&mut collector, home.path(), &env, &[], &[], &[], &mut book);
             } else {
                 read::claude::collect(&mut collector, home.path(), &env, &[], &[], &[]);
             }
