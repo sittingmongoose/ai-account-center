@@ -872,9 +872,6 @@ fn captured_logins(home: &Path, ccs: &Path, identity: &str) -> Option<Vec<Captur
     Some(found)
 }
 
-/// Every tool-owned Codex login of `identity` on this computer, T3's own homes before `~/.codex`,
-/// found with the same discovery and tool-owned rule as [`codex_tool_login`]; two paths to one file
-/// are one login. Read-only, and the refresh token is stripped from every entry.
 /// The one order of an identity's tool-owned logins: a T3 instance's own home before the
 /// computer's `~/.codex`, then the lowest locator. Reading, reset claims, renewing and signing in
 /// all pick the first of it, so they mean the same login.
@@ -892,6 +889,9 @@ pub fn codex_login_order(a: &Value, b: &Value) -> std::cmp::Ordering {
         .then_with(|| a["locator"].as_str().cmp(&b["locator"].as_str()))
 }
 
+/// Every tool-owned Codex login of `identity` on this computer, in [`codex_login_order`], found
+/// with the same discovery and tool-owned rule as [`codex_tool_login`]; two paths to one file are
+/// one login. Read-only, and the refresh token is stripped from every entry.
 pub(crate) fn codex_tool_logins(home: &Path, ccs: &Path, identity: &str) -> Vec<ToolCodexLogin> {
     captured_logins(home, ccs, identity)
         .unwrap_or_default()

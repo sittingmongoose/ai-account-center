@@ -427,6 +427,51 @@ fn a_refused_reading_is_renewed_although_days_are_left() {
 }
 
 #[test]
+fn the_pick_is_the_t3_instance_when_the_computer_also_has_its_own_codex_home() {
+    let fixture = Fixture::new();
+    fixture.write_login_with(
+        &fixture.home.join(".codex"),
+        ACCOUNT,
+        NOW + 2 * DAY_MS,
+        NOW - 8 * DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-OWN-CODEX",
+    );
+    fixture.write_login(ACCOUNT, NOW + 2 * DAY_MS, NOW - 8 * DAY_MS, "chatgpt");
+
+    let ccs = fixture.home.join(".ccs");
+    let aac_agent::ToolLogin::Found(found) =
+        aac_agent::codex_tool_login(&fixture.home, &ccs, &identity(ACCOUNT))
+    else {
+        panic!("a login of the identity is there");
+    };
+    assert_eq!(found.folder, fixture.folder, "the T3 instance is the login");
+    assert_eq!(found.email, EMAIL);
+}
+
+#[test]
+fn the_pick_is_the_own_codex_home_when_that_is_the_only_login() {
+    let fixture = Fixture::new();
+    let own = fixture.home.join(".codex");
+    fixture.write_login_with(
+        &own,
+        ACCOUNT,
+        NOW + 2 * DAY_MS,
+        NOW - 8 * DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-OWN-CODEX",
+    );
+
+    let ccs = fixture.home.join(".ccs");
+    let aac_agent::ToolLogin::Found(found) =
+        aac_agent::codex_tool_login(&fixture.home, &ccs, &identity(ACCOUNT))
+    else {
+        panic!("the computer's own login is there");
+    };
+    assert_eq!(found.folder, own);
+}
+
+#[test]
 fn every_login_of_the_identity_on_this_computer_is_renewed_one_after_another() {
     let fixture = Fixture::new();
     let second = fixture.home.join(".codex-t3").join("second");
