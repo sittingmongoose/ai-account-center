@@ -636,9 +636,13 @@ pub fn folder_change_stamp(_path: &Path, _links: Links) -> io::Result<Option<(u6
             return Ok(None);
         };
         if _links == Links::Refuse {
-            let link = match opened_tag(&file) {
-                Some(tag) => link_by_tag(attributes, tag),
-                None => attributes & REPARSE_POINT != 0,
+            let link = if attributes & REPARSE_POINT != 0 {
+                match opened_tag(&file) {
+                    Some(tag) => link_by_tag(attributes, tag),
+                    None => true,
+                }
+            } else {
+                false
             };
             if link {
                 return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
