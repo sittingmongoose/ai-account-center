@@ -305,7 +305,7 @@ mod tests {
             seals.note(
                 "codex",
                 Path::new(&folder),
-                stamp(i128::from(n)),
+                stamp(n as i128),
                 1,
                 std::slice::from_ref(&name),
             );
