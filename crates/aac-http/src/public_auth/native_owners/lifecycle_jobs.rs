@@ -760,8 +760,13 @@ case $request in
 esac
 id=$(printf '%s' "$request" | sed -n 's/.*"jobId":"\(job_[0-9a-f]*\)".*/\1/p')
 result() { printf '{"type":"result","protocol":1,"id":"%s","value":%s}\n' "$id" "$1"; }
+mode=add
+account=null
+case $request in
+*'"mode":"signin-again"'*) mode=signin-again; account='"codex:fixture"' ;;
+esac
 job() {
-  printf '{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"add","accountId":null,"profileName":"fixture","platform":"ubuntu","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":false}' "$id" "$1" "$2"
+  printf '{"job":{"id":"%s","provider":"codex","kind":"device-code","mode":"%s","accountId":%s,"profileName":"fixture","platform":"ubuntu","state":"%s","verification":null,"result":null,"error":%s,"startedAt":"2026-12-23T00:00:00.000Z","updatedAt":"2026-12-23T00:00:00.000Z","expiresAt":"2026-12-23T00:15:00.000Z"},"installPending":false}' "$id" "$mode" "$account" "$1" "$2"
 }
 if [ -f "$here/running" ] && kill -0 "$(cat "$here/running")" 2>/dev/null; then
   result '{"conflict":{"code":"job_running","jobId":null}}'
@@ -905,6 +910,17 @@ exit 1
             }
         }
 
+        impl FrontDoor {
+            async fn ended(&mut self, id: &str) -> (String, Option<String>) {
+                loop {
+                    let job = self.next(id).await;
+                    if job.0 != "verifying" {
+                        return job;
+                    }
+                }
+            }
+        }
+
         const STILL_RUNNING: (&str, Option<&str>) = ("failed", Some("still_running"));
         const CANCELLED: (&str, Option<&str>) = ("cancelled", None);
 
@@ -960,7 +976,8 @@ exit 1
 
             let id = door.start_flow(door.codex_instance_flow()).await;
 
-            assert_eq!(door.next(&id).await, ("succeeded".into(), None));
+            assert_eq!(door.next(&id).await, ("verifying".into(), None));
+            assert_eq!(door.ended(&id).await, ("succeeded".into(), None));
             assert!(matches!(
                 door.events.recv().await.unwrap(),
                 DashboardEvent::AccountsChanged {}
@@ -1003,7 +1020,7 @@ exit 1
                 let id = door.start_flow(door.codex_instance_flow()).await;
 
                 assert_eq!(
-                    door.next(&id).await,
+                    door.ended(&id).await,
                     ("failed".into(), Some(expected.into())),
                     "{step} {answer:?}"
                 );

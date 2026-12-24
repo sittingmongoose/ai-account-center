@@ -635,7 +635,7 @@ mod tests {
         let computers = root.join("computers.json");
         fs::write(
             &computers,
-            json!({"ubuntu":{"label":"Ubuntu","os":"linux"}}).to_string(),
+            json!({"mac":{"label":"Mac","os":"mac"}}).to_string(),
         )
         .expect("computers");
         set_mode(&computers, 0o600);
