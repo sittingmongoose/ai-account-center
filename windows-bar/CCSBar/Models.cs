@@ -386,7 +386,7 @@ public static class Formatting
         if (IsUsd(unit)) return UsdAmount(amount);
         var number = amount.ToString("N2", CultureInfo.CurrentCulture).TrimEnd('0').TrimEnd(CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator.ToCharArray());
         var word = unit ?? "";
-        if (amount == 1 && word.EndsWith("s", StringComparison.Ordinal)) word = word[..^1];
+        if (amount == 1 && word.Length > 2 && word.EndsWith("s", StringComparison.Ordinal)) word = word[..^1];
         return string.IsNullOrWhiteSpace(word) ? number : number + " " + word;
     }
 
