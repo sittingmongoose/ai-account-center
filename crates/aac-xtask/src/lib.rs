@@ -12,6 +12,7 @@ mod pins;
 pub mod reimport;
 pub mod release;
 pub mod scratch;
+mod test_part;
 pub mod test_run;
 pub mod ui;
 pub mod wire_words;
@@ -98,6 +99,7 @@ pub fn dispatch(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
         "fixture" => fixture::run(rest),
         "reimport-hours" => reimport::run(rest),
         "test" => test_run::run(root, rest),
+        "test-part" => test_part::run(rest),
         "scratch" => scratch::run(root, rest),
         other => Err(format!("Unknown xtask command: {other}").into()),
     }
@@ -105,7 +107,7 @@ pub fn dispatch(root: &Path, args: &[String]) -> Result<(), Box<dyn Error>> {
 
 fn print_usage() {
     println!(
-        "Usage: aac-xtask <command> [args...]\n\nCommands:\n  build          Build dashboard UI and native artifacts\n  clean          Remove generated outputs and preserve the built UI\n  ui-validate    Validate built Leptos UI artifacts\n  release        Verify, stage, and rehearse release packages\n  check          Check personal details, line endings, docs, inventory, and wire vocabulary\n  perf           Run memory budget benchmark or generate synthetic fixture\n  fixture        Generate Status or Scoreboard reports\n  reimport-hours Add missing per-message Analytics records and compare hour totals\n  test           Run the fast, slow, or all Bun test buckets\n  scratch        Report free scratch space and its biggest entries"
+        "Usage: aac-xtask <command> [args...]\n\nCommands:\n  build          Build dashboard UI and native artifacts\n  clean          Remove generated outputs and preserve the built UI\n  ui-validate    Validate built Leptos UI artifacts\n  release        Verify, stage, and rehearse release packages\n  check          Check personal details, line endings, docs, inventory, and wire vocabulary\n  perf           Run memory budget benchmark or generate synthetic fixture\n  fixture        Generate Status or Scoreboard reports\n  reimport-hours Add missing per-message Analytics records and compare hour totals\n  test           Run the fast, slow, or all Bun test buckets\n  test-part      Run one part of a Rust test binary, for cargo to use as its runner\n  scratch        Report free scratch space and its biggest entries"
     );
     println!("  dev            Serve Leptos with local fixture data");
 }

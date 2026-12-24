@@ -1,5 +1,6 @@
 //! Deterministic Leptos packaging and source validation.
 use crate::build::{Result, execute, mode, read_json, sha, write_json};
+use crate::test_part::Part;
 use aac_sw::policy::{is_scene_file, page_identity};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1090,11 +1091,12 @@ pub(crate) fn validate_manifest_stamps(
     }
     Ok(source)
 }
-fn dashboard_tests(root: &Path) -> Result<Vec<String>> {
+fn dashboard_tests(root: &Path, part: Part) -> Result<Vec<String>> {
     let mut tests = list_files(&root.join("web-dashboard/tests"))?
         .into_iter()
         .filter(|s| !s.contains('/') && s.ends_with(".test.mjs"))
         .map(|s| format!("web-dashboard/tests/{s}"))
+        .filter(|s| part.holds(s))
         .collect::<Vec<_>>();
     tests.sort();
     Ok(tests)
@@ -1124,11 +1126,20 @@ fn require_test_programs(installed: impl Fn(&str) -> bool) -> Result<()> {
     .into())
 }
 /// UI validation entry point using the release package verifier.
-pub fn run(root: &Path, _args: &[String]) -> Result<()> {
-    validate_with(root, |dir| crate::bundle::verify(dir).map(|_| ()))
+pub fn run(root: &Path, args: &[String]) -> Result<()> {
+    let part = match args {
+        [] => Part::WHOLE,
+        [flag, part] if flag == "--part" => Part::parse(part)?,
+        _ => return Err("Usage: aac-xtask ui-validate [--part <part>/<parts>]".into()),
+    };
+    validate_with(root, part, |dir| crate::bundle::verify(dir).map(|_| ()))
 }
 /// Validate source stamps together with the complete release verifier.
-pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
+fn validate_with(
+    root: &Path,
+    part: Part,
+    verify_bundle: impl FnOnce(&Path) -> Result<()>,
+) -> Result<()> {
     let crate_dir = root.join("web-dashboard/leptos");
     assert_pins(&crate_dir)?;
     execute(
@@ -1142,7 +1153,7 @@ pub fn validate_with(root: &Path, verify_bundle: impl FnOnce(&Path) -> Result<()
     execute(
         Command::new("node")
             .arg("--test")
-            .args(dashboard_tests(root)?)
+            .args(dashboard_tests(root, part)?)
             .current_dir(root),
     )?;
     verify_bundle(&root.join("dist/ui"))?;
@@ -1231,12 +1242,31 @@ mod tests {
             fs::write(tests.join(name), b"")?;
         }
         assert_eq!(
-            dashboard_tests(dir.path())?,
+            dashboard_tests(dir.path(), Part::WHOLE)?,
             [
                 "web-dashboard/tests/alpine.test.mjs",
                 "web-dashboard/tests/worlds.test.mjs"
             ]
         );
+        Ok(())
+    }
+
+    #[test]
+    fn the_parts_together_list_every_dashboard_test_of_this_checkout_once() -> Result<()> {
+        let root = crate::find_repo_root()?;
+        let whole = dashboard_tests(&root, Part::WHOLE)?;
+        assert!(whole.len() > 100, "{} dashboard tests", whole.len());
+        for parts in 2..=4 {
+            let mut listed = Vec::new();
+            for number in 1..=parts {
+                listed.extend(dashboard_tests(
+                    &root,
+                    Part::parse(&format!("{number}/{parts}"))?,
+                )?);
+            }
+            listed.sort();
+            assert_eq!(listed, whole, "{parts} parts");
+        }
         Ok(())
     }
 
