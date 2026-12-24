@@ -275,6 +275,7 @@ enum Facts {
         ranks: Arc<Ranks>,
         missing: Cell<bool>,
     },
+    Page,
 }
 
 /// The en-US formatters of view-model.mjs at one `now`: the display-zone clock and day words of each instant and the
@@ -313,11 +314,23 @@ impl Fmt {
         }
     }
 
+    /// The page's own formatters: words come from its zone, and words sort in the order the page itself uses
+    /// (`aac_num::intl::ascii_compare`), so no fact can be missing.
+    pub fn page(style: Style, zone: Zone, now: i64) -> Self {
+        Fmt {
+            facts: Facts::Page,
+            style,
+            zone,
+            now,
+        }
+    }
+
     /// Every fact asked for was present.
     pub fn valid(&self) -> bool {
         match &self.facts {
             Facts::Envelope(ctx) => ctx.valid(),
             Facts::Fed { missing, .. } => !missing.get(),
+            Facts::Page => true,
         }
     }
 
@@ -326,7 +339,7 @@ impl Fmt {
     pub fn clock(&self, ms: i64) -> R<String> {
         let ctx = match &self.facts {
             Facts::Envelope(ctx) => ctx,
-            Facts::Fed { .. } => {
+            Facts::Fed { .. } | Facts::Page => {
                 let word = self.zone.words(ms).ok_or(Decline("zone"))?.0;
                 let Some((hm, half)) = word.split_once(' ') else {
                     return Err(Decline("zone"));
@@ -360,7 +373,7 @@ impl Fmt {
                 self.date(ms)?;
                 Ok(ctx.day(ms))
             }
-            Facts::Fed { .. } => Ok(self.zone.words(ms).ok_or(Decline("zone"))?.1),
+            Facts::Fed { .. } | Facts::Page => Ok(self.zone.words(ms).ok_or(Decline("zone"))?.1),
         }
     }
 
@@ -370,7 +383,9 @@ impl Fmt {
     pub fn date(&self, ms: i64) -> R<(i64, i64, i64)> {
         let ctx = match &self.facts {
             Facts::Envelope(ctx) => ctx,
-            Facts::Fed { .. } => return self.zone.local_date(ms).ok_or(Decline("zone")),
+            Facts::Fed { .. } | Facts::Page => {
+                return self.zone.local_date(ms).ok_or(Decline("zone"));
+            }
         };
         let fact = Err(Decline("fact"));
         let word = ctx.day(ms);
@@ -461,6 +476,7 @@ impl Fmt {
                     Ok(a.cmp(b))
                 }
             },
+            Facts::Page => Ok(browser),
         }
     }
 

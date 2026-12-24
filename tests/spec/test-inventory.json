@@ -791,6 +791,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-files/tests/read_under_replacement.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-files/tests/root_identity.rs",
       "kind": "safety",
       "evidence": [
@@ -1137,6 +1143,12 @@
       "behaviourTest": "uncovered"
     },
     {
+      "file": "crates/aac-http/src/analytics_writers/zai_seen_tests.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-http/src/answers_owned.rs",
       "kind": "internal",
       "evidence": [],
@@ -1390,6 +1402,12 @@
     },
     {
       "file": "crates/aac-http/src/key_lifecycle.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-http/src/last_readable.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -2122,6 +2140,12 @@
     },
     {
       "file": "crates/aac-num/src/view.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-num/src/zai_windows.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3285,6 +3309,13 @@
       ]
     },
     {
+      "file": "crates/aac-views/tests/home_kept.rs",
+      "kind": "table",
+      "evidence": [
+        "table"
+      ]
+    },
+    {
       "file": "crates/aac-views/tests/home_missing_by_read.rs",
       "kind": "table",
       "evidence": [
@@ -3361,6 +3392,12 @@
     },
     {
       "file": "crates/aac-xtask/src/scratch.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-xtask/src/test_part.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
@@ -3452,6 +3489,12 @@
     },
     {
       "file": "crates/aac-xtask/tests/sw_shell_stamp.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-xtask/tests/test_part.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

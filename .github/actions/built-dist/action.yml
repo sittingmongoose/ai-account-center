@@ -1,0 +1,22 @@
+name: Fetch the built dashboard
+description: Downloads the dist artifact of the build job into dist/ and restores the executable bits an artifact loses.
+
+runs:
+  using: composite
+  steps:
+    - name: Download dist artifact
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        name: dist
+        path: dist/
+
+    - name: Restore executable bits on native binaries
+      shell: bash
+      run: |
+        set -euo pipefail
+        for directory in dist/native dist/agent; do
+          test -d "$directory" || { echo "::error::$directory is missing from the dist artifact"; exit 1; }
+        done
+        find dist/native dist/agent -type f ! -name '*.json' ! -name '*.md' ! -name '*.txt' -exec chmod +x {} +
+        test -n "$(find dist/native dist/agent -type f -perm -u+x -print -quit)" || { echo "::error::no native binary found in the dist artifact"; exit 1; }
+        ls -l dist/native

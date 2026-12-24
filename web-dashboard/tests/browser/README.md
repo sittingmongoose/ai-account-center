@@ -120,18 +120,18 @@ computed-padding seam. Each edge must update safe properties and content clearan
 **Home built by Rust.** The cut launcher serves Home natively, and the fixture servers answer the served view by
 default. `RUST_SERVICE_BINARY` names the `aac-http` binary the kit's own Rust service runs (else
 `dist/native/aac-http`, else `--set rustBinary=<path>`); a run without one refuses at setup, and `--set rustHome=0`
-leaves `GET /api/views/home` to the server under test. The page composes no Home: an answer with no view shows the
-preparing state, and one that names a reason shows the server's line. The service gets the stubbed answers through
-the front door's native path — the three Home answers become its held generations (`/internal/home-inputs`), the
-composed Claude profiles become the manifest it reads, and the page's context header plus the feed ids answer
-`GET /api/views/home` and `GET /api/views/details`. `t.app.rustHome()` counts what it built and refused for the
-check that reads it, and the run folder's `rust-home.json` counts the whole run (the last refusal's `x-aac-decline`
-word included). A check that stubs Home's answers for
+leaves `GET /api/views/home` to the server under test. An answer with no view shows the preparing state, and one that
+names a reason shows the server's line. The page keeps the reading of the last answer and draws it at every draw with
+the server's own builder (`aac_views::home::kept`), so ages and passed resets go on while no answer comes. The service gets the stubbed answers through
+the front door's native path — one `/internal/home-inputs` request carries the three Home answers and the page's
+context, and the service answers from those captured generations; the composed Claude profiles become the
+manifest it reads. `t.app.rustHome()` counts what it built and refused for the check that reads it, and the run folder's
+`rust-home.json` counts the whole run (the last refusal's `x-aac-decline` word included). A check that stubs Home's answers for
 its own purposes builds the served view with `t.app.homeView({ dashboard, profiles, antigravity, contextHeader,
 platform })` and answers `GET /api/views/home` with it; the inventory envelope it passes must be the shape the
 composer proves (`{ schemaVersion: 1, hostId, profiles }`), and Home's refresh reads only that route.
 `checks/home-server-view.check.mjs` covers the offer, the real front door, fixture Home on desktop and phone,
-and recovery from a server refusal. `checks/claude-signins.check.mjs` checks a 202 Open through completion and
+a Home kept over a passed reset, a removed account and an awaited answer, and recovery from a server refusal. `checks/claude-signins.check.mjs` checks a 202 Open through completion and
 the resulting progress in served Details.
 The home stub lets a request go when its page or context closes mid-read: a fetch or fulfill on the closed target is
 caught, nothing is built for it and no rejection reaches the run. `checks/home-server-view.check.mjs` parks a read,

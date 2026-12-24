@@ -51,6 +51,7 @@ extension AccountQuotaWindow {
   }
 
   public var apiCreditsValue: String {
+    if exhausted == true { return "Exhausted" }
     if enabled == false { return "Disabled" }
     if unlimited == true { return "Unlimited" }
     if let remaining, remaining.isFinite, remaining >= 0 {
@@ -68,12 +69,13 @@ extension AccountQuotaWindow {
     if let limit, limit.isFinite, limit >= 0 {
       return "Limit \(creditQuantity(limit))"
     }
-    return "Unavailable"
+    return "Not reported"
   }
 
   public func apiCreditsSub(now: Date = TrayFormat.now) -> String? {
     var parts: [String] = []
     if let cached = AccountFormatting.cachedSample(status: status, sampledAt: sampledAt) { parts.append(cached) }
+    if estimated == true { parts.append("Estimate") }
     let hasRemaining = remaining.map { $0.isFinite && $0 >= 0 } == true
     if hasRemaining, let used, used.isFinite, used > 0 { parts.append("\(creditQuantity(used)) used") }
     if resetAt != nil { parts.append(TrayFormat.longReset(resetAt, now: now)) }

@@ -22,6 +22,7 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - 'crates/aac-xtask/**'
       - '.github/workflows/docs-parity.yml'
+      - '.github/actions/land-marks/**'
   pull_request:
     paths:
       - 'docs/quickstart-snippet.md'
@@ -41,6 +42,7 @@ on:
       - '.github/ISSUE_TEMPLATE/**'
       - 'crates/aac-xtask/**'
       - '.github/workflows/docs-parity.yml'
+      - '.github/actions/land-marks/**'
 
 permissions:
   contents: read
@@ -50,11 +52,35 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  docs-parity:
-    name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'Assert documentation parity and freshness (untrusted fork, not run)' || 'Assert documentation parity and freshness' }}
+  landed:
+    name: landed
     if: >-
       contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
       || github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      statuses: read
+    outputs:
+      proven: ${{ steps.marks.outputs.proven }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Look for both land gate marks on this commit
+        id: marks
+        uses: ./.github/actions/land-marks
+
+  docs-parity:
+    name: ${{ github.event_name == 'pull_request' && !contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association) && 'Assert documentation parity and freshness (untrusted fork, not run)' || 'Assert documentation parity and freshness' }}
+    needs: [landed]
+    if: >-
+      needs.landed.outputs.proven != 'true' &&
+      (contains(fromJSON('["COLLABORATOR","MEMBER","OWNER"]'), github.event.pull_request.author_association)
+      || github.event_name != 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

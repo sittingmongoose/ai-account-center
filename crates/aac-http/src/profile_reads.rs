@@ -1,28 +1,64 @@
 use crate::antigravity_runtime::{RegistryRead, empty_inventory, read_registry};
+use crate::last_readable::{LastReadable, Listed};
 use aac_files::read::Read;
 use aac_status::read_context::Envelope;
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 
-pub(crate) fn desktop_profiles(root: &Path) -> Option<Value> {
-    compose_manifest(desktop_manifest(root)?.as_deref())
+pub(crate) struct Manifest {
+    pub(crate) bytes: Option<Vec<u8>>,
+    pub(crate) composed: Value,
 }
 
-pub(crate) fn desktop_manifest(root: &Path) -> Option<Option<Vec<u8>>> {
+impl Manifest {
+    fn compose(bytes: Option<Vec<u8>>) -> Option<Self> {
+        let composed = match &bytes {
+            None => json!({ "profiles": [] }),
+            Some(bytes) => aac_views::claude_desktop::profiles(bytes).ok()?,
+        };
+        Some(Self { bytes, composed })
+    }
+
+    fn empty() -> Self {
+        Self {
+            bytes: None,
+            composed: json!({ "profiles": [] }),
+        }
+    }
+}
+
+static MANIFESTS: LastReadable<Arc<Manifest>> = LastReadable::new();
+
+fn read_manifest(root: &Path, last: Option<&Arc<Manifest>>) -> Option<Arc<Manifest>> {
     let (file, policy) = crate::registered::file(root, "claude-desktop-profiles")?;
-    match aac_files::read::read(&file, &policy) {
-        Read::Absent => Some(None),
-        Read::Bytes(bytes, _) => Some(Some(bytes)),
-        _ => None,
+    let bytes = match aac_files::read::read(&file, &policy) {
+        Read::Absent => None,
+        Read::Bytes(bytes, _) => Some(bytes),
+        _ => return None,
+    };
+    match last {
+        Some(kept) if kept.bytes == bytes => Some(kept.clone()),
+        _ => Manifest::compose(bytes).map(Arc::new),
     }
 }
 
-pub(crate) fn compose_manifest(bytes: Option<&[u8]>) -> Option<Value> {
-    match bytes {
-        None => Some(json!({ "profiles": [] })),
-        Some(bytes) => aac_views::claude_desktop::profiles(bytes).ok(),
-    }
+pub(crate) fn listed_manifest(root: &Path) -> Listed<Arc<Manifest>, ()> {
+    MANIFESTS.listed(root, |last| read_manifest(root, last).ok_or(()))
+}
+
+pub(crate) fn claude_account_removed(root: &Path) {
+    MANIFESTS.after_removal(root, |last| read_manifest(root, last).ok_or(()));
+}
+
+pub(crate) fn shown_manifest(root: &Path) -> Arc<Manifest> {
+    listed_manifest(root)
+        .known()
+        .unwrap_or_else(|| Arc::new(Manifest::empty()))
+}
+
+pub(crate) fn desktop_profiles(root: &Path) -> Option<Value> {
+    read_manifest(root, None).map(|manifest| manifest.composed.clone())
 }
 
 fn antigravity_host(root: &Path) -> Option<Arc<crate::antigravity_host::Host>> {
@@ -46,9 +82,19 @@ pub(crate) fn antigravity_inventory(root: &Path) -> Option<Value> {
     }
     match read_registry(root) {
         RegistryRead::Absent => Some(empty_inventory()),
-        RegistryRead::Available(_) => antigravity_host(root)?.inventory(now_ms()),
+        RegistryRead::Available(state) => antigravity_host(root)?.inventory(&state, now_ms()),
         RegistryRead::Unreadable => None,
     }
+}
+
+pub(crate) fn shown_antigravity_inventory(root: &Path) -> Value {
+    if !cfg!(target_os = "linux") {
+        return empty_inventory();
+    }
+    crate::antigravity_runtime::listed(root)
+        .known()
+        .and_then(|state| antigravity_host(root)?.inventory(&state, now_ms()))
+        .unwrap_or_else(empty_inventory)
 }
 
 pub(crate) fn antigravity_quotas(root: &Path, refresh: bool, at: i64) -> Option<Value> {
@@ -110,6 +156,38 @@ pub(crate) fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const LIST: &[u8] = br#"{"version":1,"profiles":[{"id":"work","email":"work@example.test","mac":{"launcherName":"Claude","launcherPath":"/Applications/Claude.app"}}]}"#;
+
+    #[test]
+    fn a_damaged_claude_list_keeps_the_last_readable_one_and_a_strict_read_still_refuses() {
+        let dir = tempfile::tempdir().expect("root");
+        let file = dir.path().join("claude-desktop-profiles.json");
+        assert_eq!(
+            desktop_profiles(dir.path()).expect("no app is empty"),
+            json!({"profiles": []})
+        );
+        std::fs::write(&file, b"half a file").expect("damaged list");
+        assert!(matches!(listed_manifest(dir.path()), Listed::Unknown(())));
+        assert_eq!(shown_manifest(dir.path()).composed, json!({"profiles": []}));
+        std::fs::write(&file, LIST).expect("list");
+        let Listed::Current(read) = listed_manifest(dir.path()) else {
+            panic!("a readable list is current");
+        };
+        assert_eq!(read.composed["profiles"][0]["id"], "work");
+        std::fs::write(&file, b"half a file").expect("damaged list");
+        assert!(matches!(listed_manifest(dir.path()), Listed::Held(_, ())));
+        assert_eq!(
+            shown_manifest(dir.path()).composed["profiles"][0]["id"],
+            "work"
+        );
+        assert_eq!(desktop_profiles(dir.path()), None);
+        std::fs::remove_file(&file).expect("removed list");
+        let Listed::Current(gone) = listed_manifest(dir.path()) else {
+            panic!("a list that is gone is readable as empty");
+        };
+        assert_eq!(gone.composed, json!({"profiles": []}));
+    }
 
     #[test]
     fn an_adopted_generation_answers_codex_profile_quotas() {

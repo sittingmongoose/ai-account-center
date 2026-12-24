@@ -26,7 +26,29 @@ pub(super) struct Home {
     open: Arc<ClaudeOpen>,
     collection: lifecycle_host::Routes,
     feeds: Feeds,
-    producer: HomeProducer,
+    producer: Arc<HomeProducer>,
+}
+
+struct ReadRequest<'a> {
+    platform: &'static str,
+    refresh: bool,
+    page: Option<&'a str>,
+    validators: Option<&'a str>,
+    accept_gzip: bool,
+    head: bool,
+}
+
+struct FedRequest<'a> {
+    inputs: Inputs,
+    platform: &'a str,
+    now: i64,
+    updated_at: &'a str,
+    page: Option<&'a str>,
+    validators: Option<&'a str>,
+    accept_gzip: bool,
+    head: bool,
+    details: Option<&'a str>,
+    version: &'a str,
 }
 
 impl Home {
@@ -42,7 +64,7 @@ impl Home {
             open,
             collection,
             feeds: Feeds::new(),
-            producer: HomeProducer::default(),
+            producer: Arc::new(HomeProducer::default()),
         }
     }
 
@@ -217,12 +239,11 @@ impl Home {
         let now = aac_core::UtcMs::now().ok()?.get() as i64;
         let dashboard = offered_views(dashboard);
         let root = self.root.clone();
-        let antigravity =
-            tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
+        let antigravity = tokio::task::spawn_blocking(move || {
+            crate::profile_reads::shown_antigravity_inventory(&root)
+        })
+        .await
+        .ok()?;
         let inputs = Inputs {
             platform: query.platform.into(),
             secure,
@@ -230,17 +251,18 @@ impl Home {
             opens: self.open.open_pairs(),
             antigravity,
         };
-        let produced = self.producer.produce(&self.feeds, &inputs).ok()?;
-        let feed = feed_header(query.platform, secure, now, &updated, &produced)?;
-        self.fed(
-            &feed,
+        self.fed(FedRequest {
+            inputs,
+            platform: query.platform,
+            now,
+            updated_at: &updated,
             page,
-            None,
+            validators: None,
             accept_gzip,
             head,
-            Some(&query.id),
-            "details@1",
-        )
+            details: Some(&query.id),
+            version: "details@1",
+        })
         .await
         .ok()
     }
@@ -269,16 +291,18 @@ impl Home {
         let reply = self
             .read(
                 access,
-                platform,
-                refresh,
-                page.as_deref(),
-                validators,
-                accept_gzip,
-                head,
+                ReadRequest {
+                    platform,
+                    refresh,
+                    page: page.as_deref(),
+                    validators,
+                    accept_gzip,
+                    head,
+                },
             )
             .await
             .map(set_no_store)
-            .unwrap_or_else(|| set_no_store(super::plain(500, UNREADABLE)));
+            .unwrap_or_else(|| set_no_store(super::plain(503, UNREADABLE)));
         if reload {
             reply
         } else {
@@ -286,17 +310,15 @@ impl Home {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn read(
-        &self,
-        access: &DashboardAccess,
-        platform: &'static str,
-        refresh: bool,
-        page: Option<&str>,
-        validators: Option<&str>,
-        accept_gzip: bool,
-        head: bool,
-    ) -> Option<Reply> {
+    async fn read(&self, access: &DashboardAccess, request: ReadRequest<'_>) -> Option<Reply> {
+        let ReadRequest {
+            platform,
+            refresh,
+            page,
+            validators,
+            accept_gzip,
+            head,
+        } = request;
         let secure = access.secure_transport;
         let host = self.host.upgrade()?;
         let cache = host.public_owners().and_then(|owners| owners.usage_cache());
@@ -308,12 +330,11 @@ impl Home {
         let now = aac_core::UtcMs::now().ok()?.get() as i64;
         let dashboard = offered_views(dashboard);
         let root = self.root.clone();
-        let antigravity =
-            tokio::task::spawn_blocking(move || crate::profile_reads::antigravity_inventory(&root))
-                .await
-                .ok()
-                .flatten()
-                .unwrap_or(Value::Null);
+        let antigravity = tokio::task::spawn_blocking(move || {
+            crate::profile_reads::shown_antigravity_inventory(&root)
+        })
+        .await
+        .ok()?;
         let inputs = Inputs {
             platform: platform.into(),
             secure,
@@ -321,18 +342,23 @@ impl Home {
             opens: self.open.open_pairs(),
             antigravity,
         };
-        let reason = match self.producer.produce(&self.feeds, &inputs) {
+        let reason = match self
+            .fed(FedRequest {
+                inputs: inputs.clone(),
+                platform,
+                now,
+                updated_at: &updated,
+                page,
+                validators,
+                accept_gzip,
+                head,
+                details: None,
+                version: "home@3",
+            })
+            .await
+        {
+            Ok(answer) => return Some(answer),
             Err(decline) => Some(decline),
-            Ok(produced) => match feed_header(platform, secure, now, &updated, &produced) {
-                None => Some(aac_views::decline::Decline::Internal),
-                Some(feed) => match self
-                    .fed(&feed, page, validators, accept_gzip, head, None, "home@3")
-                    .await
-                {
-                    Ok(answer) => return Some(answer),
-                    Err(decline) => Some(decline),
-                },
-            },
         };
         let dashboard_bytes = aac_views::js_json::write(&inputs.dashboard);
         Some(super::json_bytes(
@@ -366,25 +392,38 @@ impl Home {
         Some((dashboard, updated))
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn fed(
-        &self,
-        feed: &str,
-        page: Option<&str>,
-        validators: Option<&str>,
-        accept_gzip: bool,
-        head: bool,
-        details: Option<&str>,
-        version: &str,
-    ) -> Result<Reply, Decline> {
-        let feeds = self.feeds.clone();
+    async fn fed(&self, request: FedRequest<'_>) -> Result<Reply, Decline> {
+        let FedRequest {
+            inputs,
+            platform,
+            now,
+            updated_at,
+            page,
+            validators,
+            accept_gzip,
+            head,
+            details,
+            version,
+        } = request;
         let root = self.root.clone();
-        let feed = feed.to_owned();
+        let feeds = self.feeds.clone();
+        let producer = Arc::clone(&self.producer);
+        let platform = platform.to_owned();
+        let updated_at = updated_at.to_owned();
         let has_context = page.is_some();
         let page = page.map(str::to_owned);
         let details = details.map(str::to_owned);
         let answer = tokio::task::spawn_blocking(move || {
-            crate::home_fed::answer(&feeds, &root, &feed, page.as_deref(), details.as_deref())
+            let captured = producer.capture(&feeds, &inputs)?;
+            crate::home_fed::answer_captured(crate::home_fed::AnswerRequest {
+                root: &root,
+                captured: &captured,
+                platform: &platform,
+                now,
+                updated_at: &updated_at,
+                page: page.as_deref(),
+                details: details.as_deref(),
+            })
         })
         .await
         .map_err(|_| Decline::Internal)??;
@@ -493,37 +532,18 @@ fn offered_views(mut dashboard: Value) -> Value {
     dashboard
 }
 
-fn feed_header(
-    platform: &str,
-    secure: bool,
-    now: i64,
-    updated_at: &str,
-    produced: &Value,
-) -> Option<String> {
-    let mut feed = serde_json::Map::new();
-    feed.insert("platform".into(), json!(platform));
-    feed.insert("secure".into(), json!(secure));
-    feed.insert("now".into(), json!(now));
-    feed.insert("updatedAt".into(), json!(updated_at));
-    for key in ["dashboard", "opens", "antigravity"] {
-        feed.insert(key.into(), produced.get(key)?.clone());
-    }
-    String::from_utf8(aac_views::js_json::write(&Value::Object(feed))).ok()
-}
-
 fn legacy(
     dashboard: &[u8],
     inputs: &Inputs,
     root: &std::path::Path,
     decline: Option<Decline>,
 ) -> Option<Vec<u8>> {
-    let manifest = crate::profile_reads::desktop_manifest(root)?;
-    let composed = crate::profile_reads::compose_manifest(manifest.as_deref())?;
+    let manifest = crate::profile_reads::shown_manifest(root);
     let opens = match fed::prepare_opens(&aac_views::js_json::write(&inputs.opens)) {
         Ok(opens) => opens,
         Err(_) => return None,
     };
-    let profiles = match fed::profiles_with_opens(&composed, &opens) {
+    let profiles = match fed::profiles_with_opens(&manifest.composed, &opens) {
         Ok(profiles) => profiles,
         Err(_) => return None,
     };
@@ -561,6 +581,18 @@ fn set_no_store(mut reply: Reply) -> Reply {
 mod tests {
     use super::*;
     use axum::http::Method;
+
+    fn percent_encode(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for byte in text.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+                out.push(char::from(byte));
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
+    }
 
     fn access(auth_enabled: bool, principal: DashboardPrincipal) -> DashboardAccess {
         DashboardAccess {
@@ -719,5 +751,184 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[tokio::test]
+    async fn home_read_answers_the_route_the_browser_uses() {
+        let dir = tempfile::tempdir().expect("root");
+        let root = dir.path().canonicalize().expect("canonical root");
+        let host = OwnerHost::new(root.clone(), false);
+        let agents = Arc::new(crate::agent_transport::Agents::with_default(
+            root.clone(),
+            true,
+        ));
+        let groups = crate::public_auth::native_owners::Groups::from_config(&json!({
+            "rustService": {
+                "store": "off",
+                "groups": {
+                    "collection": "on", "home": "on", "writes": "off", "renewal": "off"
+                }
+            }
+        }));
+        host.start_public(
+            groups,
+            crate::public_auth::HubCache::default(),
+            crate::public_auth::DashboardEvents(tokio::sync::broadcast::channel(4).0),
+            Arc::clone(&agents),
+        )
+        .expect("public owners");
+        let cache = host
+            .public_owners()
+            .and_then(|owners| owners.usage_cache())
+            .expect("usage cache");
+        cache
+            .publish(
+                crate::account_usage::Desktop::Mac,
+                true,
+                1,
+                json!({
+                    "schemaVersion": 1,
+                    "updatedAt": "2026-01-01T00:00:00.000Z",
+                    "accounts": [{
+                        "id": "claude:a", "provider": "claude", "label": "A",
+                        "email": "a@example.invalid", "plan": "pro", "message": null,
+                        "source": "fixture", "platform": "mac", "host": "mac",
+                        "sampledAt": "2026-01-01T00:00:00.000Z",
+                        "fetchedAt": "2026-01-01T00:00:00.000Z",
+                        "providerLabel": "Claude", "capabilities": {},
+                        "status": "ok", "windows": [],
+                        "listProblem": "The Claude account list cannot be read."
+                    }]
+                }),
+                json!({"order": {"claude:a": 0}, "epochs": {}}),
+            )
+            .expect("dashboard published");
+        let remote = Arc::new(crate::claude_open::remote::AgentRemote::new(
+            Arc::clone(&agents),
+            root.clone(),
+        ));
+        let open = Arc::new(ClaudeOpen::new(root.clone(), remote, Box::new(|| true)));
+        let collection = lifecycle_host::Routes::new(&host);
+        let home = Home::new(&host, root.clone(), open, collection);
+        let now = 1_794_650_400_000_i64;
+        let context = aac_api::home::HomeContext {
+            now,
+            time_zone: "UTC".into(),
+            platform: "mac".into(),
+            interval_seconds: 60,
+            username: "fixture".into(),
+            host: "fixture".into(),
+            format_probe: aac_num::intl::probe(aac_num::intl::STYLES[0]),
+            zone: aac_api::home::HomeZone {
+                from: 0,
+                to: 4_102_444_800_000,
+                offsets: vec![[0, 0]],
+            },
+        };
+        let context = percent_encode(&serde_json::to_string(&context).expect("context"));
+        let reply = home
+            .read(
+                &access(
+                    true,
+                    DashboardPrincipal::Browser {
+                        username: "owner".into(),
+                    },
+                ),
+                ReadRequest {
+                    platform: "mac",
+                    refresh: false,
+                    page: Some(&context),
+                    validators: None,
+                    accept_gzip: false,
+                    head: false,
+                },
+            )
+            .await
+            .expect("Home answers");
+        assert_eq!(reply.status(), 200);
+        let body = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
+            .await
+            .expect("body");
+        let value: Value = serde_json::from_slice(&body).expect("JSON");
+        assert_eq!(value["view"]["version"], 3, "{value}");
+        assert_eq!(value["dashboard"]["accounts"][0]["id"], "claude:a");
+        let foot = &value["view"]["sections"][0]["foot"];
+        assert_eq!(foot["shown"], true, "{foot}");
+        assert_eq!(foot["warn"], true, "{foot}");
+        assert_eq!(
+            foot["runs"][0]["text"],
+            "The Claude account list cannot be read."
+        );
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let directory = root.join("antigravity-profiles");
+            std::fs::create_dir(&directory).expect("registry directory");
+            let file = directory.join("registry-000000000001.json");
+            std::fs::write(&file, b"not json").expect("broken registry");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+                .expect("private mode");
+            let reply = home
+                .read(
+                    &access(
+                        true,
+                        DashboardPrincipal::Browser {
+                            username: "owner".into(),
+                        },
+                    ),
+                    ReadRequest {
+                        platform: "mac",
+                        refresh: false,
+                        page: Some(&context),
+                        validators: None,
+                        accept_gzip: false,
+                        head: false,
+                    },
+                )
+                .await
+                .expect("Home answers beside a damaged Antigravity list");
+            assert_eq!(reply.status(), 200);
+            let body = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
+                .await
+                .expect("body");
+            let value: Value = serde_json::from_slice(&body).expect("JSON");
+            assert_eq!(value["view"]["version"], 3, "{value}");
+            assert_ne!(value["dashboard"]["accounts"], json!([]), "{value}");
+
+            let manifest = root.join("claude-desktop-profiles.json");
+            std::fs::write(&manifest, b"not json").expect("broken Claude list");
+            std::fs::set_permissions(&manifest, std::fs::Permissions::from_mode(0o600))
+                .expect("private mode");
+            for (page, shows) in [(context.as_str(), true), ("unreadable", false)] {
+                let reply = home
+                    .read(
+                        &access(
+                            true,
+                            DashboardPrincipal::Browser {
+                                username: "owner".into(),
+                            },
+                        ),
+                        ReadRequest {
+                            platform: "mac",
+                            refresh: false,
+                            page: Some(page),
+                            validators: None,
+                            accept_gzip: false,
+                            head: false,
+                        },
+                    )
+                    .await
+                    .expect("Home answers beside a damaged Claude list");
+                assert_eq!(reply.status(), 200);
+                let body = axum::body::to_bytes(reply.into_body(), 4 * 1024 * 1024)
+                    .await
+                    .expect("body");
+                let value: Value = serde_json::from_slice(&body).expect("JSON");
+                assert_ne!(value["dashboard"]["accounts"], json!([]), "{value}");
+                assert_eq!(value["view"]["version"] == 3, shows, "{value}");
+                assert_eq!(value["decline"].is_string(), !shows, "{value}");
+            }
+        }
+        host.stop_public().await;
     }
 }

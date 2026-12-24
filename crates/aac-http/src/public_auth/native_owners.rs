@@ -738,7 +738,7 @@ impl NativeOwners {
             )
             .await;
             facts.lifecycle = usage.lifecycle(codex_facts.0, codex_facts.1);
-            facts.antigravity = antigravity.unwrap_or(None);
+            (facts.antigravity, facts.antigravity_problem) = antigravity.unwrap_or_default();
         }
         facts
     }
@@ -755,6 +755,15 @@ impl NativeOwners {
         if let Some(usage) = &self.usage {
             let _ = usage.cache.rename(id, label, owner_email);
         }
+        self.changed();
+    }
+
+    async fn removed(&self, id: &str) {
+        let (root, id) = (self.agents.root().to_owned(), id.to_owned());
+        let _ = tokio::task::spawn_blocking(move || {
+            crate::account_usage::producer::account_removed(&root, &id);
+        })
+        .await;
         self.changed();
     }
 
@@ -991,12 +1000,19 @@ impl Usage {
         }
     }
 
-    fn antigravity_accounts(&self, refresh: bool) -> Option<Vec<Value>> {
-        self.antigravity.as_ref().and_then(|host| {
-            crate::antigravity_runtime::has_profiles(&self.root)
-                .then(|| host.accounts(refresh, super::now()))
-                .flatten()
-        })
+    fn antigravity_accounts(&self, refresh: bool) -> (Option<Vec<Value>>, Option<String>) {
+        let Some(host) = &self.antigravity else {
+            return (None, None);
+        };
+        let listed = crate::antigravity_runtime::listed(&self.root);
+        let problem = listed.problem("Antigravity");
+        let saved = listed
+            .known()
+            .is_some_and(|state| !state.profiles.is_empty());
+        let accounts = saved
+            .then(|| host.accounts(refresh, super::now()))
+            .flatten();
+        (accounts, problem)
     }
 
     async fn collect_companions(
@@ -1019,11 +1035,12 @@ impl Usage {
         .await;
         let lifecycle = self.lifecycle(codex_facts.0, codex_facts.1);
         match other {
-            Ok((server, signins, antigravity)) => CompanionInputs {
+            Ok((server, signins, (antigravity, antigravity_problem))) => CompanionInputs {
                 lifecycle,
                 server: Some(server),
                 signins,
                 antigravity,
+                antigravity_problem,
             },
             Err(_) => CompanionInputs {
                 lifecycle,
@@ -1465,5 +1482,377 @@ mod companion_tests {
         assert_eq!(facts.lifecycle.codex_step3_registered_count, Some(1));
         assert!(!facts.lifecycle.blocked.contains_key("codex"));
         assert!(facts.antigravity.is_none());
+    }
+
+    fn reading_usage(root: &Path) -> Arc<Usage> {
+        let _ = panicking_antigravity(root);
+        let mut usage = Arc::into_inner(test_usage(root)).unwrap();
+        usage.antigravity = Some(Arc::new(crate::antigravity_host::Host::native(root, root)));
+        Arc::new(usage)
+    }
+
+    async fn published(usage: &Arc<Usage>, root: &Path) -> Vec<Value> {
+        let facts = usage
+            .clone()
+            .collect_companions(sampling(root), false)
+            .await;
+        let samples = usage.producer.collect(facts).await.unwrap();
+        samples[0].dashboard["accounts"].as_array().unwrap().clone()
+    }
+
+    fn of<'a>(rows: &'a [Value], provider: &str) -> Vec<&'a Value> {
+        rows.iter()
+            .filter(|row| row["provider"] == provider)
+            .collect()
+    }
+
+    fn problem(row: &Value) -> &str {
+        row["listProblem"].as_str().unwrap_or_default()
+    }
+
+    #[tokio::test]
+    async fn a_damaged_antigravity_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let rows = published(&usage, &root).await;
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+        assert_eq!(problem(of(&rows, "antigravity")[0]), "");
+
+        let second = root.join("antigravity-profiles/registry-000000000002.json");
+        write_private(&second, b"half a file");
+        let rows = published(&usage, &root).await;
+        let kept = of(&rows, "antigravity");
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0]["email"], "alpha@example.test");
+        assert!(
+            problem(kept[0]).starts_with("The Antigravity account list cannot be read."),
+            "{:?}",
+            kept[0]
+        );
+        assert!(
+            kept[0]["message"]
+                .as_str()
+                .is_some_and(|words| words.ends_with(problem(kept[0])))
+        );
+        assert!(
+            of(&rows, "codex").iter().all(|row| problem(row).is_empty()),
+            "only the list that broke says so"
+        );
+
+        write_private(
+            &second,
+            br#"{"version":1,"revision":2,"profiles":[],"active":null,"transaction":null}"#,
+        );
+        let rows = published(&usage, &root).await;
+        assert!(
+            of(&rows, "antigravity")
+                .iter()
+                .all(|row| row["email"] != "alpha@example.test" && problem(row).is_empty()),
+            "an account that was removed goes: {rows:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_antigravity_list_never_read_says_so_and_stops_no_other_provider() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        write_private(
+            &root.join("antigravity-profiles/registry-000000000001.json"),
+            b"half a file",
+        );
+        let rows = published(&usage, &root).await;
+        let shown = of(&rows, "antigravity");
+        assert_eq!(shown.len(), 1, "{shown:?}");
+        assert_eq!(shown[0]["status"], "unavailable");
+        assert_eq!(
+            problem(shown[0]),
+            "The Antigravity account list cannot be read, so its accounts are not shown."
+        );
+        assert_eq!(of(&rows, "codex")[0]["id"], "codex:work");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_claude_or_codex_list_stops_no_other_provider() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let rows = published(&usage, &root).await;
+        assert!(rows.iter().all(|row| problem(row).is_empty()), "{rows:?}");
+
+        write_private(&root.join("claude-desktop-profiles.json"), b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+        assert_eq!(of(&rows, "codex")[0]["id"], "codex:work");
+        let claude = of(&rows, "claude");
+        assert!(!claude.is_empty());
+        assert!(
+            claude
+                .iter()
+                .all(|row| problem(row).starts_with("The Claude account list cannot be read")),
+            "{claude:?}"
+        );
+
+        write_private(&root.join("codex-profiles.yaml"), b"profiles: [half");
+        let rows = published(&usage, &root).await;
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+        let codex = of(&rows, "codex");
+        assert_eq!(codex[0]["id"], "codex:work");
+        assert!(problem(codex[0]).starts_with("The Codex account list cannot be read."));
+        assert!(
+            !codex[0]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("missing from the profile list")
+        );
+    }
+
+    fn waiting(id: &str) -> Vec<u8> {
+        let host =
+            json!({"sshHost": "fixture", "launcherName": "Claude", "profilePath": "/fixture/new"});
+        json!({"version": 1, "profiles": [{
+            "id": id, "label": "New", "createdAt": "2026-12-01T00:00:00.000Z",
+            "mac": host, "windows": host,
+        }]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn signed_in(id: &str) -> Vec<u8> {
+        json!({"version": 1, "profiles": [{
+            "id": id, "email": format!("{id}@example.test"),
+            "mac": {"launcherName": "Claude", "launcherPath": "/Applications/Claude.app"},
+        }]})
+        .to_string()
+        .into_bytes()
+    }
+
+    fn told(rows: &[Value]) -> Vec<(&str, &str)> {
+        of(rows, "claude")
+            .into_iter()
+            .map(|row| (row["id"].as_str().unwrap(), problem(row)))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_damaged_list_of_waiting_claude_accounts_speaks_only_of_the_waiting_ones() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("accounts/claude-pending.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        write_private(&file, &waiting("new-one"));
+        let before = published(&usage, &root).await;
+        assert_eq!(
+            told(&before),
+            [("claude:one", ""), ("claude:new-one", "")],
+            "a readable list says nothing"
+        );
+        write_private(&file, b"half a file");
+        let after = published(&usage, &root).await;
+        assert_eq!(
+            told(&after),
+            [
+                ("claude:one", ""),
+                (
+                    "claude:new-one",
+                    "The waiting Claude account list cannot be read. These accounts come from the last list that could be read."
+                )
+            ]
+        );
+        let words = |rows: &[Value]| of(rows, "claude")[0]["message"].clone();
+        assert_eq!(
+            words(&after),
+            words(&before),
+            "a shown account keeps its own words"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_of_waiting_claude_accounts_never_read_denies_no_shown_account() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("accounts/claude-pending.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        let unread = [
+            ("claude:one", ""),
+            (
+                "claude:usage",
+                "The waiting Claude account list cannot be read, so its accounts are not shown.",
+            ),
+        ];
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), unread);
+        write_private(&file, br#"{"version":1,"profiles":[]}"#);
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), [("claude:one", "")]);
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(
+            told(&rows),
+            unread,
+            "a kept list of none names no accounts either"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_readable_again_shows_only_the_accounts_it_names_now() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("claude-desktop-profiles.json");
+        write_private(&file, &signed_in("one"));
+        published(&usage, &root).await;
+        write_private(&file, b"half a file");
+        let rows = published(&usage, &root).await;
+        let kept = told(&rows);
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(kept[0].0, "claude:one");
+        assert!(!kept[0].1.is_empty());
+        assert!(of(&rows, "codex").iter().all(|row| problem(row).is_empty()));
+        write_private(&file, &signed_in("two"));
+        let rows = published(&usage, &root).await;
+        assert_eq!(told(&rows), [("claude:two", "")]);
+    }
+
+    #[tokio::test]
+    async fn an_account_list_damaged_since_the_start_says_so_and_stops_no_other_provider() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        write_private(&root.join("account-usage-accounts.json"), b"half a file");
+        let rows = published(&usage, &root).await;
+        let shown = of(&rows, "zai");
+        assert!(!shown.is_empty());
+        for row in shown {
+            assert_eq!(row["status"], "unavailable");
+            assert_eq!(row["windows"], json!([]));
+            assert!(
+                row["message"]
+                    .as_str()
+                    .is_some_and(|words| words.contains("could not be read")),
+                "{row}"
+            );
+        }
+        assert_eq!(of(&rows, "codex")[0]["id"], "codex:work");
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+    }
+
+    #[tokio::test]
+    async fn a_damaged_account_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let list = root.join("account-usage-accounts.json");
+        let key = |id: &str, label: &str| {
+            json!({"id": format!("zai:acct:{id}"), "provider": "zai", "platform": "ubuntu",
+                "sshHost": null, "label": label, "credential": {"kind": "aac-key", "keyId": id},
+                "createdAt": null, "createdBy": null})
+        };
+        let both =
+            json!({"version": 2, "accounts": [key("aaaaaaaa", "Z one"), key("bbbbbbbb", "Z two")]});
+        let ids = |rows: &[Value]| {
+            of(rows, "zai")
+                .iter()
+                .map(|row| row["id"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let named = ["zai:acct:aaaaaaaa", "zai:acct:bbbbbbbb"];
+        write_private(&list, both.to_string().as_bytes());
+        let rows = published(&usage, &root).await;
+        assert_eq!(ids(&rows), named);
+        assert!(of(&rows, "zai").iter().all(|row| problem(row).is_empty()));
+
+        write_private(&list, b"half a file");
+        let rows = published(&usage, &root).await;
+        assert_eq!(ids(&rows), named);
+        assert!(
+            of(&rows, "zai")
+                .iter()
+                .all(|row| problem(row).starts_with("The saved account list cannot be read."))
+        );
+
+        write_private(
+            &list,
+            json!({"version": 2, "accounts": [key("bbbbbbbb", "Z two")]})
+                .to_string()
+                .as_bytes(),
+        );
+        let rows = published(&usage, &root).await;
+        assert_eq!(ids(&rows), ["zai:acct:bbbbbbbb"]);
+        assert!(of(&rows, "zai").iter().all(|row| problem(row).is_empty()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn lists_that_may_not_be_opened_keep_their_accounts() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let before = published(&usage, &root).await;
+        for file in [
+            "codex-profiles.yaml",
+            "antigravity-profiles/registry-000000000001.json",
+        ] {
+            set_mode(&root.join(file), 0o000);
+        }
+        let after = published(&usage, &root).await;
+        for provider in ["codex", "antigravity"] {
+            let ids = |rows: &[Value]| {
+                of(rows, provider)
+                    .iter()
+                    .map(|row| row["id"].clone())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(ids(&after), ids(&before));
+            assert!(
+                of(&after, provider)
+                    .iter()
+                    .all(|row| !problem(row).is_empty())
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_removed_account_never_comes_back_from_the_kept_lists() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let removed = |id: &str| crate::account_usage::producer::account_removed(&root, id);
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            br#"{"version":1,"profiles":[{"id":"one","email":"one@example.test","mac":{"launcherName":"Claude","launcherPath":"/Applications/Claude.app"}}]}"#,
+        );
+        let rows = published(&usage, &root).await;
+        assert!(
+            of(&rows, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:one"),
+            "{rows:?}"
+        );
+        assert_eq!(of(&rows, "antigravity")[0]["email"], "alpha@example.test");
+
+        let claude = root.join("claude-desktop-profiles.json");
+        write_private(&claude, br#"{"version":1,"profiles":[]}"#);
+        removed("claude:one");
+        write_private(&claude, b"half a file");
+        write_private(
+            &root.join("antigravity-profiles/registry-000000000002.json"),
+            b"half a file",
+        );
+        removed("antigravity:profile:alpha");
+        let rows = published(&usage, &root).await;
+        assert!(rows.iter().all(|row| row["id"] != "claude:one"), "{rows:?}");
+        assert!(
+            rows.iter().all(|row| row["email"] != "alpha@example.test"),
+            "{rows:?}"
+        );
+        for provider in ["claude", "antigravity"] {
+            assert!(
+                of(&rows, provider)
+                    .iter()
+                    .all(|row| !problem(row).is_empty())
+            );
+        }
+        assert!(of(&rows, "codex").iter().all(|row| problem(row).is_empty()));
     }
 }
