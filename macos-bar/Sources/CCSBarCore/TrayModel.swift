@@ -148,6 +148,8 @@ extension AccountQuotaWindow {
     }
     if isOff && isMoney {
       if let numbers = reportedAmount(provider) { parts.append(numbers) }
+      if let remaining, remaining.isFinite, remaining >= 0 { parts.append("\(quantity(remaining)) left") }
+      if kind == "balance", let used { parts.append("\(quantity(used)) used") }
       parts.append(Self.offWord)
       if resetAt != nil { parts.append(TrayFormat.longReset(resetAt)) }
       return parts.joined(separator: " · ")
