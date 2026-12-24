@@ -1,94 +1,125 @@
 import { homeAccounts, homeProfiles } from '../home-fixture.mjs';
 
-const WIDTHS = [1440, 1280, 1260, 1240, 1180, 1024, 820, 720, 390, 320];
-const THEMES = ['light', 'dark'];
 const TEXTS = [
 	'Updated 23h 59m ago · old reading',
 	'Offline 23h 59m ago · old reading',
 	'Refreshing 23h 59m ago · old reading',
 	'Offline 23h 59m ago · live',
 ];
+const THEMES = ['light', 'dark'];
+const WIDTHS = [
+	{ width: 1440, chrome: 'desk', line: true, brand: true },
+	{ width: 1280, chrome: 'desk', line: true, brand: true },
+	{ width: 1260, chrome: 'desk', line: true, brand: false },
+	{ width: 1240, chrome: 'desk', line: true, brand: false },
+	{ width: 1180, chrome: 'desk', line: false, brand: false },
+	{ width: 1024, chrome: 'desk', line: false, brand: false },
+	{ width: 820, chrome: 'desk', line: false, brand: false },
+	{ width: 720, chrome: 'phone', line: true, brand: false },
+	{ width: 390, chrome: 'phone', line: true, brand: false },
+	{ width: 320, chrome: 'phone', line: true, brand: false },
+];
 
 async function openHome(t, width, theme) {
 	await t.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1, serviceWorkers: 'block' });
+	await t.page.addInitScript((mode) => window.localStorage.setItem('aac-theme', mode), theme);
 	await t.app.signIn();
 	await t.app.stub('/api/accounts/dashboard', homeAccounts());
 	await t.app.stub('/api/claude/desktop-profiles', homeProfiles());
 	await t.goto('/app/home', { settleMs: 300 });
 	await t.until('the frame is drawn', () => !!document.querySelector('.shell'), null, { timeout: 60000, hard: true });
-	await t.page.evaluate((mode) => {
-		document.documentElement.setAttribute('data-theme', mode);
-		window.localStorage.setItem('aac-theme', mode);
-	}, theme);
-	await t.page.waitForTimeout(120);
+	await t.until(`the page is in the ${theme} theme`, (mode) => document.documentElement.dataset.theme === mode, theme, { timeout: 20000 });
 }
 
-const MEASURE = (texts) => {
-	const shown = () => [...document.querySelectorAll('.status-line')].filter((el) => el.getClientRects().length > 0 && el.clientWidth > 0);
-	const box = (el) => {
-		const r = el.getBoundingClientRect();
-		return { left: Math.round(r.left), right: Math.round(r.right) };
+const MEASURE = (job) => {
+	const visible = (el) => el.getClientRects().length > 0;
+	const room = (el) => {
+		if (el.clientWidth > 0) return el.clientWidth;
+		const parent = el.parentElement;
+		const style = getComputedStyle(parent);
+		return parent.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
 	};
-	return texts.map((text) => {
-		const lines = shown().map((el) => {
-			el.textContent = text;
-			return {
-				where: el.closest('.chrome') ? 'chrome' : el.closest('.topbar') ? 'topbar' : 'elsewhere',
-				scroll: el.scrollWidth,
-				client: el.clientWidth,
-				whole: el.scrollWidth <= el.clientWidth,
-			};
-		});
-		const chrome = document.querySelector('.chrome');
-		const nav = chrome?.querySelector('.nav');
-		const right = chrome?.querySelector('.chrome-right');
-		const rowShown = !!chrome && chrome.getClientRects().length > 0 && !!nav && !!right;
-		return {
-			text,
-			lines,
-			navRight: rowShown ? box(nav).right : null,
-			rightBox: rowShown ? box(right) : null,
-			viewport: window.innerWidth,
-		};
-	});
+	const edge = (el) => Math.round(el.getBoundingClientRect().right);
+	const lines = [...document.querySelectorAll('.status-line')].filter(visible);
+	const brand = document.querySelector('.chrome .brand-name');
+	const chrome = document.querySelector('.chrome');
+	const nav = chrome?.querySelector('.nav');
+	const right = chrome?.querySelector('.chrome-right');
+	const desk = document.documentElement.dataset.chrome === 'desk';
+	return {
+		theme: document.documentElement.dataset.theme,
+		chrome: document.documentElement.dataset.chrome,
+		brandShown: !!brand && visible(brand),
+		count: lines.length,
+		navRight: desk && nav && visible(nav) ? edge(nav) : null,
+		rightBox: desk && right && visible(right) ? { left: Math.round(right.getBoundingClientRect().left), right: edge(right) } : null,
+		viewport: window.innerWidth,
+		rows: job.texts.map((text) =>
+			lines.map((el) => {
+				el.textContent = text;
+				const range = document.createRange();
+				range.selectNodeContents(el);
+				const widest = Math.max(0, ...[...range.getClientRects()].map((r) => r.width));
+				const space = room(el);
+				return {
+					where: el.closest('.chrome') ? 'chrome' : el.closest('.topbar') ? 'topbar' : 'elsewhere',
+					widest: Math.round(widest),
+					room: Math.round(space),
+					whole: widest <= space + 0.5,
+					inside: edge(el) <= window.innerWidth,
+				};
+			})
+		),
+	};
 };
 
 export const tests = {
-	async 'the status line is whole at every width it is shown, in light and dark'(t) {
-		const unshown = [];
+	async 'the status line is whole exactly where it is shown, in light and dark'(t) {
 		for (const theme of THEMES) {
-			for (const width of WIDTHS) {
-				await openHome(t, width, theme);
-				const rows = await t.page.evaluate(MEASURE, TEXTS);
-				const lines = rows.flatMap((row) => row.lines);
-				if (lines.length === 0) {
-					unshown.push(`${width}/${theme}`);
+			for (const want of WIDTHS) {
+				await openHome(t, want.width, theme);
+				const seen = await t.page.evaluate(MEASURE, { texts: TEXTS });
+				const at = `${want.width}px ${theme}`;
+				await t.equal(`${at}: the page is in the ${theme} theme`, seen.theme, theme);
+				await t.equal(`${at}: the layout is the ${want.chrome} one`, seen.chrome, want.chrome);
+				await t.check(
+					`${at}: the brand name is ${want.brand ? 'shown' : 'not shown'}`,
+					seen.brandShown === want.brand,
+					`brand name shown: ${seen.brandShown}`
+				);
+				if (!want.line) {
+					await t.check(`${at}: no status line is shown here`, seen.count === 0, `${seen.count} lines shown`);
 					continue;
 				}
-				for (const row of rows) {
+				await t.check(`${at}: one status line is shown here`, seen.count === 1, `${seen.count} lines shown`);
+				for (const row of seen.rows) {
 					for (const line of row.lines) {
 						await t.check(
-							`${width}px ${theme} in the ${line.where}: "${row.text}" is whole`,
+							`${at} in the ${line.where}: "${row.text}" is whole`,
 							line.whole,
-							`${line.scroll} px of ${line.client} px`
+							`${line.widest} px of ${line.room} px`
+						);
+						await t.check(
+							`${at} in the ${line.where}: "${row.text}" stays inside the viewport`,
+							line.inside,
+							`the line ends outside the ${seen.viewport} px viewport`
 						);
 					}
-					if (row.rightBox) {
+					if (seen.rightBox) {
 						await t.check(
-							`${width}px ${theme}: the button row stays inside the viewport with "${row.text}"`,
-							row.rightBox.right <= row.viewport,
-							`ends at ${row.rightBox.right} of ${row.viewport} px`
+							`${at}: the button row stays inside the viewport with "${row.text}"`,
+							seen.rightBox.right <= seen.viewport,
+							`ends at ${seen.rightBox.right} of ${seen.viewport} px`
 						);
 						await t.check(
-							`${width}px ${theme}: the tabs and the buttons beside "${row.text}" do not overlap`,
-							row.navRight <= row.rightBox.left,
-							`tabs end at ${row.navRight}, buttons start at ${row.rightBox.left}`
+							`${at}: the tabs and the buttons beside "${row.text}" do not overlap`,
+							seen.navRight <= seen.rightBox.left,
+							`tabs end at ${seen.navRight}, buttons start at ${seen.rightBox.left}`
 						);
 					}
 				}
 			}
 		}
-		await t.check('every width the line is not shown at is named', true, unshown.length ? `not shown: ${unshown.join(', ')}` : 'shown everywhere');
 	},
 
 	async 'the pictures at 1440 and 390, light and dark'(t) {
