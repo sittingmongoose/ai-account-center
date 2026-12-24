@@ -450,3 +450,14 @@ fn a_checkout_nested_in_an_experiment_folder_is_never_a_log_folder() {
         indexed.found
     );
 }
+
+#[test]
+fn a_reparse_point_is_a_link_only_when_its_tag_is_a_name_surrogate() {
+    const REPARSE: u32 = 0x400;
+    const DIRECTORY: u32 = 0x10;
+    assert!(fsx::link_by_tag(REPARSE | DIRECTORY, 0xA000_000C));
+    assert!(fsx::link_by_tag(REPARSE | DIRECTORY, 0xA000_0003));
+    assert!(!fsx::link_by_tag(REPARSE | DIRECTORY, 0x9000_001A));
+    assert!(!fsx::link_by_tag(DIRECTORY, 0));
+    assert!(!fsx::link_by_tag(REPARSE | DIRECTORY, 0));
+}

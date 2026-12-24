@@ -601,6 +601,13 @@ pub enum Links {
     Refuse,
 }
 
+const REPARSE_POINT: u32 = 0x400;
+const NAME_SURROGATE: u32 = 0x2000_0000;
+
+pub fn link_by_tag(attributes: u32, tag: u32) -> bool {
+    attributes & REPARSE_POINT != 0 && tag & NAME_SURROGATE != 0
+}
+
 pub fn folder_change_stamp(_path: &Path, _links: Links) -> io::Result<Option<(u64, u64, i128)>> {
     if avoided(_path) {
         return Err(io::Error::new(io::ErrorKind::TimedOut, "did not answer"));
@@ -624,13 +631,18 @@ pub fn folder_change_stamp(_path: &Path, _links: Links) -> io::Result<Option<(u6
     }
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
         let file = open_folder(_path, _links)?;
         let Some((attributes, identity)) = opened_attributes_identity(&file) else {
             return Ok(None);
         };
-        if _links == Links::Refuse && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
+        if _links == Links::Refuse {
+            let link = match opened_tag(&file) {
+                Some(tag) => link_by_tag(attributes, tag),
+                None => attributes & REPARSE_POINT != 0,
+            };
+            if link {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "not followed"));
+            }
         }
         Ok(folder_changed(windows_change_ns(&file)).map(|changed| (identity.0, identity.1, changed)))
     }
@@ -680,6 +692,25 @@ fn windows_change_ns(file: &fs::File) -> Option<i128> {
         return None;
     }
     Some(i128::from(ticks) * 100 - 11_644_473_600_000_000_000)
+}
+
+#[cfg(windows)]
+fn opened_tag(file: &fs::File) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_TAG_INFO, FileAttributeTagInfo, GetFileInformationByHandleEx,
+    };
+    let mut info = FILE_ATTRIBUTE_TAG_INFO::default();
+    let size = std::mem::size_of::<FILE_ATTRIBUTE_TAG_INFO>() as u32;
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            FileAttributeTagInfo,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
+    if ok == 0 { None } else { Some(info.ReparseTag) }
 }
 
 #[cfg(windows)]
