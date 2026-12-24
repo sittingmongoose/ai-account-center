@@ -845,7 +845,10 @@ struct MovedRun {
 
 impl MovedRun {
     fn ready(kept_elsewhere: bool) -> (Self, u64) {
-        let lab = Lab::new();
+        Self::ready_in(Lab::new(), kept_elsewhere)
+    }
+
+    fn ready_in(lab: Lab, kept_elsewhere: bool) -> (Self, u64) {
         let gone = cursor_store(&lab, "a-project");
         let now_in = cursor_store(&lab, "c-project");
         let other = cursor_store(&lab, "d-project");
@@ -961,6 +964,52 @@ fn a_held_back_cursor_answer_leaves_a_deleted_stores_usage_alone() {
         assert_eq!(moved.pass().1, total);
     }
     assert!(moved.pass().0.get("partial").is_none());
+}
+
+#[test]
+fn a_held_back_cursor_answer_beside_an_unreadable_run_keeps_every_stores_kept_runs() {
+    let trouble = CursorTrouble::UnreadableRun;
+    let (mut moved, _) = MovedRun::ready(true);
+    moved.lab.messages.set(false);
+    let old_at = moved.lab.old_at;
+    let fourth = cursor_store(&moved.lab, "e-project");
+    cursor_runs(
+        &fourth,
+        &[
+            ("run-e".into(), old_at, 1),
+            ("run-e-deleted".into(), old_at, 7_000),
+        ],
+    );
+    assert_eq!(moved.pass().1, 58_136);
+    cursor_delete(&fourth, "run-e-deleted");
+    assert_eq!(moved.pass().1, 58_136);
+    quiet_until_delta(&moved.lab, &mut moved.when);
+    cursor_runs(&moved.now_in, &[("run-d-deleted".into(), old_at, 50_000)]);
+    trouble.cause(&moved.now_in, old_at);
+    let (read, during) = moved.pass();
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(read["fingerprints"], json!({}), "{read}");
+    assert!(trouble.visible_in(&read), "{read}");
+    let held = moved.lab.held_prints("cursor");
+    trouble.clear(&moved.now_in);
+    let after: Vec<u64> = (0..3).map(|_| moved.pass().1).collect();
+    assert_eq!((during, held, after), (58_136, 4, vec![58_136; 3]));
+}
+
+#[test]
+fn a_whole_cursor_list_beside_an_unreadable_run_drops_a_deleted_store_without_tombstones() {
+    let trouble = CursorTrouble::UnreadableRun;
+    let lab = Lab::new();
+    lab.central_declares_cursor_tombstones.set(false);
+    let (mut moved, _) = MovedRun::ready_in(lab, false);
+    remove_store(&moved.other);
+    trouble.cause(&moved.now_in, moved.lab.old_at);
+    let (read, _) = moved.pass();
+    assert_eq!(read["partial"], true, "{read}");
+    assert!(trouble.visible_in(&read), "{read}");
+    assert_eq!(moved.lab.held_prints("cursor"), 2, "{read}");
+    trouble.clear(&moved.now_in);
+    assert_eq!(moved.pass().1, 1_130);
 }
 
 #[test]
