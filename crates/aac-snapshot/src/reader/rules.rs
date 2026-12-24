@@ -3471,11 +3471,15 @@ fn skip_windows_home(
 }
 
 fn skip_windows_absolute(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.len() >= 3 && bytes[1] == b':' && matches!(bytes[2], b'\\' | b'/') {
+    let mut characters = name.chars();
+    let first = characters.next();
+    let second = characters.next();
+    let third = characters.next();
+    let separator = |character: Option<char>| matches!(character, Some('\\') | Some('/'));
+    if separator(first) && separator(second) {
         return true;
     }
-    bytes.len() >= 2 && matches!(bytes[0], b'\\' | b'/') && matches!(bytes[1], b'\\' | b'/')
+    !separator(first) && second == Some(':') && separator(third)
 }
 
 fn skip_is_whole_path(name: &str) -> bool {
@@ -7149,11 +7153,13 @@ except BaseException as error:
     }
 
     #[test]
-    fn skip_whole_path_takes_any_character_before_the_colon() {
+    fn skip_whole_path_takes_a_drive_character_before_the_colon() {
         assert!(skip_is_whole_path("1:\\x"));
         assert!(skip_is_whole_path("C:/x"));
+        assert!(skip_is_whole_path("é:\\x"));
         assert!(skip_is_whole_path("\\\\server"));
         assert!(skip_is_whole_path("~/x"));
+        assert!(!skip_is_whole_path("\\:\\x"));
         assert!(!skip_is_whole_path("\\x"));
         assert!(!skip_is_whole_path("C:x"));
         assert!(!skip_is_whole_path(".claude/CLAUDE.md"));
