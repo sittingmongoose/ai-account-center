@@ -1789,6 +1789,120 @@ fn install_rules_maps_punctuation_and_sorts_accounts_like_python() {
     );
 }
 
+#[cfg(unix)]
+struct InstalledProgram {
+    box_dir: std::path::PathBuf,
+    program: std::path::PathBuf,
+    home: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+fn installed_program(prefix: &str) -> InstalledProgram {
+    let root = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir()
+        .expect("valid offline reader fixture")
+        .keep();
+    let box_dir = std::fs::canonicalize(&root).expect("valid offline reader fixture");
+    let program = box_dir.join("aac-usage/aac-usage");
+    std::fs::create_dir_all(program.parent().expect("program folder"))
+        .expect("valid offline reader fixture");
+    std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &program).expect("copied program");
+    let home = box_dir.join("home");
+    std::fs::create_dir_all(&home).expect("valid offline reader fixture");
+    InstalledProgram {
+        program,
+        box_dir,
+        home,
+    }
+}
+
+#[cfg(unix)]
+impl InstalledProgram {
+    fn write(&self, path: &std::path::Path, data: &str) {
+        std::fs::create_dir_all(path.parent().expect("parent"))
+            .expect("valid offline reader fixture");
+        std::fs::write(path, data).expect("valid offline reader fixture");
+    }
+
+    fn run(&self, snapshot: Option<&std::path::Path>) -> CliRun {
+        let mut command = std::process::Command::new(&self.program);
+        command.arg("install-rules");
+        if let Some(snapshot) = snapshot {
+            command.arg("--dir").arg(snapshot);
+        }
+        let output = command
+            .env("HOME", &self.home)
+            .env("USERPROFILE", &self.home)
+            .env("T3SP_CONFIG_HOME", self.box_dir.join("config"))
+            .env_remove("AAC_USAGE_DIR")
+            .env_remove("XDG_CONFIG_HOME")
+            .output()
+            .expect("installed writer runs");
+        let out = String::from_utf8_lossy(&output.stdout).to_string();
+        let err = String::from_utf8_lossy(&output.stderr).to_string();
+        CliRun {
+            out: format!("{out}{err}"),
+            code: output.status.code().unwrap_or(-1),
+        }
+    }
+
+    fn target(&self) -> std::path::PathBuf {
+        self.home.join(".claude/CLAUDE.md")
+    }
+
+    fn target_text(&self) -> String {
+        std::fs::read_to_string(self.target()).expect("rules file")
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn install_rules_reads_the_mail_folder_beside_the_program_folder() {
+    let case = installed_program("aac-rules-mail-");
+    let settings = "{\"skip_files\": [\"~/.claude/CLAUDE.md\"]}";
+    let elsewhere = case.box_dir.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join("snapshot")).expect("valid offline reader fixture");
+
+    case.write(&case.box_dir.join("Inbox/settings.json"), settings);
+    case.write(&case.target(), "# Mine\n");
+    let beside = case.run(None);
+    assert_eq!(beside.code, 0, "{}", beside.out);
+    assert!(beside.out.contains("skip"), "{}", beside.out);
+    assert_eq!(case.target_text(), "# Mine\n");
+    assert!(!case.home.join(".agent-rules-history-v1").exists());
+
+    let with_dir = case.run(Some(&elsewhere.join("snapshot")));
+    assert_eq!(with_dir.code, 0, "{}", with_dir.out);
+    assert!(with_dir.out.contains("skip"), "{}", with_dir.out);
+    assert_eq!(case.target_text(), "# Mine\n");
+
+    std::fs::remove_dir_all(case.box_dir.join("Inbox")).expect("valid offline reader fixture");
+    case.write(
+        &case.box_dir.join("aac-usage/Inbox/settings.json"),
+        settings,
+    );
+    let own_folder = case.run(None);
+    assert_eq!(own_folder.code, 0, "{}", own_folder.out);
+    assert!(
+        case.target_text().contains(RULES_BEGIN),
+        "{}",
+        own_folder.out
+    );
+
+    std::fs::remove_dir_all(case.box_dir.join("aac-usage/Inbox"))
+        .expect("valid offline reader fixture");
+    case.write(&elsewhere.join("Inbox/settings.json"), settings);
+    case.write(&case.target(), "# Mine\n");
+    let beside_snapshot = case.run(Some(&elsewhere.join("snapshot")));
+    assert_eq!(beside_snapshot.code, 0, "{}", beside_snapshot.out);
+    assert!(
+        case.target_text().contains(RULES_BEGIN),
+        "{}",
+        beside_snapshot.out
+    );
+}
+
 fn code_span_after(text: &str, marker: &str) -> String {
     let after = text
         .split_once(marker)

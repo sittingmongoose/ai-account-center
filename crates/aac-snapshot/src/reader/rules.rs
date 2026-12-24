@@ -3692,16 +3692,14 @@ fn rule_file_guard(home: &Path, mail_folders: &[PathBuf]) -> Result<RuleFileGuar
     rule_file_guard_for(home, &config_home, mail_folders)
 }
 
-fn mail_folders_for(explicit: Option<&Path>) -> Vec<PathBuf> {
-    let own = match explicit {
-        Some(path) => Some(py_resolve(path)),
-        None => std::env::current_exe().ok().map(|exe| py_resolve(&exe)),
-    };
-    let Some(own) = own else {
+fn mail_folders_for() -> Vec<PathBuf> {
+    let Some(program) = std::env::current_exe().ok().map(|exe| py_resolve(&exe)) else {
         return Vec::new();
     };
-    own.parent()
-        .map(|parent| parent.join("Inbox"))
+    program
+        .parent()
+        .and_then(Path::parent)
+        .map(|folder| folder.join("Inbox"))
         .filter(|inbox| inbox.is_dir())
         .into_iter()
         .collect()
@@ -4264,7 +4262,7 @@ fn home_from_env() -> Option<PathBuf> {
 
 #[cfg(test)]
 pub(super) fn install_at(home: &Path, explicit: Option<&Path>) -> (String, bool) {
-    let folders = mail_folders_for(explicit);
+    let folders = mail_folders_for();
     match rule_file_guard(home, &folders) {
         Ok(guard) => install_with_guard(home, explicit, &guard),
         Err(error) => (format!("{error}\n"), true),
@@ -4274,7 +4272,7 @@ pub(super) fn install_at(home: &Path, explicit: Option<&Path>) -> (String, bool)
 pub(super) fn install(explicit: Option<&Path>) -> Result<(String, bool), String> {
     let home = home_from_env().ok_or("aac-usage: home unavailable")?;
     let resolved = py_resolve(&home);
-    let folders = mail_folders_for(explicit);
+    let folders = mail_folders_for();
     let guard = rule_file_guard(&resolved, &folders)?;
     Ok(install_with_guard(&resolved, explicit, &guard))
 }
@@ -7215,19 +7213,6 @@ except BaseException as error:
             String::from_utf8_lossy(&std::fs::read(&gemini).expect("gemini"))
                 .starts_with(RULE_OPENING)
         );
-    }
-
-    #[test]
-    fn mail_folders_for_uses_inbox_beside_explicit_snapshot() {
-        let temp = tempfile::tempdir().expect("mail folder fixture");
-        let root = py_resolve(temp.path());
-        let snapshot = root.join("aac-usage");
-        std::fs::create_dir_all(&snapshot).expect("snapshot fixture");
-        let inbox = root.join("Inbox");
-        std::fs::create_dir_all(&inbox).expect("inbox fixture");
-        assert_eq!(mail_folders_for(Some(&snapshot)), vec![py_resolve(&inbox)]);
-        std::fs::remove_dir(&inbox).expect("remove inbox");
-        assert!(mail_folders_for(Some(&snapshot)).is_empty());
     }
 
     #[test]
