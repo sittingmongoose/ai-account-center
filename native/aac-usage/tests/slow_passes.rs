@@ -698,17 +698,24 @@ fn a_cut_pass_keeps_the_logs_it_did_not_reach() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let old = now_ms() - 40 * DAY_MS;
-        let min_date = now_ms() - 31 * DAY_MS;
+        let mut paths = Vec::new();
         for n in 0..4 {
-            packed_log(home.path(), n + 1, &format!("019a-cut-{n}"), old);
+            paths.push(packed_log(
+                home.path(),
+                n + 1,
+                &format!("019a-cut-{n}"),
+                now_ms() - 2 * DAY_MS,
+            ));
         }
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         let kept = book_logs(ccs.path());
         assert_eq!(kept, 4, "the first pass did not save four logs");
-        aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let cut = persistent_within(home.path(), ccs.path(), &["codex"], min_date, 1);
+        let hook = paths[0].clone();
+        aac_usage::read::codex::seam::after_next_peek(&hook, || {
+            aac_usage::advance_fixture_clock(Duration::from_secs(3_600));
+        });
+        let cut = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         let after = book_logs(ccs.path());
         println!(
             "RULE cut pass: truncated={} logs in the book {kept} then {after}",

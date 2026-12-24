@@ -93,11 +93,8 @@ impl Name {
 impl Name {
     fn os(&self) -> Cow<'_, OsStr> {
         use std::os::windows::ffi::OsStringExt;
-        let units: Vec<u16> = self
-            .0
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
+        let (pairs, _) = self.0.as_chunks::<2>();
+        let units: Vec<u16> = pairs.iter().map(|pair| u16::from_le_bytes(*pair)).collect();
         Cow::Owned(std::ffi::OsString::from_wide(&units))
     }
 
