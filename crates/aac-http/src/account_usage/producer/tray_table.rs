@@ -641,6 +641,53 @@ async fn collected() -> Vec<(&'static str, Value)> {
     );
     rolled["provider"] = json!("zai");
     rows.push(("count-reset-packs", rolled));
+    let mut one_pack = claude_with_windows(
+        "count-one-reset-pack",
+        vec![with(
+            money_window(
+                "balance",
+                json!({"remaining": 1, "used": 0, "limit": 1, "unit": "packs", "expiresAt": RESET}),
+                "on",
+            ),
+            json!({"key": "reset-packs-weekly", "label": "Weekly reset packs"}),
+        )],
+    );
+    one_pack["provider"] = json!("zai");
+    rows.push(("count-one-reset-pack", one_pack));
+    for (name, fields) in [
+        (
+            "count-two-packs",
+            json!({"remaining": 2, "used": 0, "unit": "packs"}),
+        ),
+        ("count-no-resets", json!({"remaining": 0, "unit": "resets"})),
+    ] {
+        let mut window = money_window("balance", fields, "on");
+        window["key"] = json!("reset_credits_available");
+        window["label"] = json!("Rate-limit resets available");
+        rows.push((name, claude_with_windows(name, vec![window])));
+    }
+    for (name, kind, numbers) in [
+        (
+            "money-balance-two-fifty",
+            "balance",
+            json!({"remaining": 2.5}),
+        ),
+        (
+            "money-balance-twenty",
+            "balance",
+            json!({"remaining": 20.0}),
+        ),
+        (
+            "money-spend-above-thousand",
+            "spend",
+            json!({"used": 1234.5, "limit": 2000.0}),
+        ),
+    ] {
+        rows.push((
+            name,
+            claude_with_windows(name, vec![money_window(kind, numbers, "on")]),
+        ));
+    }
     for (name, fields) in [
         (
             "money-balance-limit-past",

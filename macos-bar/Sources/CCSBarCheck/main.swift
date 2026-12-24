@@ -3238,11 +3238,11 @@ private func checkApiCreditsDetails() throws {
     try expect(false, "missing decoded api_credits windows")
     return
   }
-  try expect(cWin.apiCreditsValue == "$187.50 of $200 left", "expiring value: \(cWin.apiCreditsValue)")
+  try expect(cWin.apiCreditsValue == "$187.50 of $200.00 left", "expiring value: \(cWin.apiCreditsValue)")
   let cSub = cWin.apiCreditsSub(now: now) ?? ""
   try expect(cSub.contains("$12.50 used") && cSub.contains("Resets ") && !cSub.contains("Expires "),
     "expiring sub must show used + reset without duplicate expiry: \(cSub)")
-  try expect(aWin.apiCreditsValue == "$100 of $100 left", "rolling value: \(aWin.apiCreditsValue)")
+  try expect(aWin.apiCreditsValue == "$100.00 of $100.00 left", "rolling value: \(aWin.apiCreditsValue)")
   let aSub = aWin.apiCreditsSub(now: now) ?? "" 
   try expect(!aSub.contains("used") && aSub.contains("Resets ") && !aSub.contains("No expiration"),
     "rolling sub must omit 0 used and No expiration: \(aSub)")
@@ -3275,7 +3275,7 @@ private func checkApiCreditsDetails() throws {
   let eSub = eWin.apiCreditsSub(now: now) ?? ""
   let xSub = xWin.apiCreditsSub(now: now) ?? ""
   let uSub = uWin.apiCreditsSub(now: now) ?? ""
-  try expect(eWin.apiCreditsValue == "$159.74 of $200 left" && eSub.contains("Estimate"),
+  try expect(eWin.apiCreditsValue == "$159.74 of $200.00 left" && eSub.contains("Estimate"),
     "estimated credits: \(eWin.apiCreditsValue) || \(eSub)")
   try expect(xWin.apiCreditsValue == "Exhausted" && !xSub.contains("$0") && !xSub.contains("Estimate"),
     "exhausted credits: \(xWin.apiCreditsValue) || \(xSub)")
@@ -3288,7 +3288,7 @@ private func checkApiCreditsDetails() throws {
   ]
   let legacyAcc = try decode("claude", [legacyWin])
   let legacy = legacyAcc.visibleWindows.first(where: { $0.key == "api_credits" })
-  try expect(legacy?.apiCreditsValue == "$0 of $200 left",
+  try expect(legacy?.apiCreditsValue == "$0.00 of $200.00 left",
     "legacy tray form reads used up: \(legacy?.apiCreditsValue ?? "missing")")
   print("mac api credits estimated: \(eWin.apiCreditsValue) || \(eSub)")
   print("mac api credits exhausted: \(xWin.apiCreditsValue) || \(xSub)")

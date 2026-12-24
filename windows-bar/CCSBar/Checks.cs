@@ -78,7 +78,22 @@ public static partial class Checks
         report.Checks["old_sample_displays_date"] = Formatting.Sampled("2025-01-01T00:00:00Z") == "Updated " + DateTimeOffset.Parse("2025-01-01T00:00:00Z").ToLocalTime().ToString("MMM d, h:mm tt", System.Globalization.CultureInfo.CurrentCulture);
         report.Checks["expiration_is_distinct_from_reset"] = Formatting.Expiration("2027-01-01T00:00:00Z").StartsWith("Expires ", StringComparison.Ordinal) && Formatting.Expiration(null) == "Expiration date unavailable";
         report.Checks["balance_fraction_preserved_without_currency_inference"] = Formatting.Amount(42.75, null).Contains(42.75.ToString("0.##", System.Globalization.CultureInfo.CurrentCulture), StringComparison.Ordinal) && !Formatting.Amount(42.75, null).Contains("USD", StringComparison.Ordinal);
-        report.Checks["displayed_fractions_round_to_two_decimals"] = Formatting.Amount(123.4567, "USD") == (123.46).ToString("N2", System.Globalization.CultureInfo.CurrentCulture) + " USD" && Formatting.Amount(1000, null) == (1000).ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+        report.Checks["displayed_fractions_round_to_two_decimals"] = Formatting.Amount(123.4567, "USD") == "$123.46" && Formatting.Amount(1000, null) == (1000).ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+        report.Checks["money_is_written_the_way_home_writes_it"] =
+            Formatting.Amount(2.5, "USD") == "$2.50"
+            && Formatting.Amount(20, "USD") == "$20.00"
+            && Formatting.Amount(1, "USD") == "$1.00"
+            && Formatting.Amount(-2.25, "USD") == "-$2.25"
+            && Formatting.Amount(1234.5, "USD") == "$1,234.50"
+            && Formatting.Amount(1000000, "USD") == "$1,000,000.00"
+            && Formatting.Amount(0.004, "USD") == "$0.00";
+        report.Checks["a_counted_unit_drops_its_s_at_exactly_one"] =
+            Formatting.Amount(1, "packs") == "1 pack"
+            && Formatting.Amount(2, "packs") == "2 packs"
+            && Formatting.Amount(1, "resets") == "1 reset"
+            && Formatting.Amount(0, "resets") == "0 resets"
+            && Formatting.Amount(1, "quota") == "1 quota"
+            && Formatting.Amount(1, null) == "1";
         var rawQuota = new QuotaWindow { Key = "monthly", Label = "Monthly", Used = 49.8765, Limit = 500.4321, UsedPercent = 9.966683, Remaining = 450.5556 };
         Formatting.Amount(rawQuota.Remaining.Value, null);
         report.Checks["presentation_rounding_preserves_raw_precision"] = rawQuota.Used == 49.8765 && rawQuota.Limit == 500.4321 && rawQuota.UsedPercent == 9.966683 && rawQuota.Remaining == 450.5556;
@@ -1174,8 +1189,8 @@ public static partial class Checks
         var expiringDetail = Formatting.ApiCreditsDetail(expiring, now);
         var rollingDetail = Formatting.ApiCreditsDetail(rolling, now);
         report.Checks["api_credits_value_and_detail_format"] =
-            Formatting.ApiCreditsValue(expiring) == "$187.50 of $200 left"
-            && Formatting.ApiCreditsValue(rolling) == "$100 of $100 left"
+            Formatting.ApiCreditsValue(expiring) == "$187.50 of $200.00 left"
+            && Formatting.ApiCreditsValue(rolling) == "$100.00 of $100.00 left"
             && expiringDetail.Contains("$12.50 used", StringComparison.Ordinal)
             && expiringDetail.Contains("Resets ", StringComparison.Ordinal)
             && !expiringDetail.Contains("Expires ", StringComparison.Ordinal)
@@ -1204,13 +1219,13 @@ public static partial class Checks
         var exhaustedDetail = Formatting.ApiCreditsDetail(exhausted, now);
         var unknownDetail = Formatting.ApiCreditsDetail(unknown, now);
         report.Checks["api_credits_estimate_exhausted_unknown"] =
-            Formatting.ApiCreditsValue(estimated) == "$159.74 of $200 left"
+            Formatting.ApiCreditsValue(estimated) == "$159.74 of $200.00 left"
             && estimatedDetail.Contains("Estimate", StringComparison.Ordinal)
             && Formatting.ApiCreditsValue(exhausted) == "Exhausted"
             && !exhaustedDetail.Contains("$0", StringComparison.Ordinal)
             && !exhaustedDetail.Contains("Estimate", StringComparison.Ordinal)
             && Formatting.ApiCreditsValue(unknown) == "Unavailable"
-            && Formatting.ApiCreditsValue(legacy) == "$0 of $200 left";
+            && Formatting.ApiCreditsValue(legacy) == "$0.00 of $200.00 left";
         Console.WriteLine($"windows api credits estimated: {Formatting.ApiCreditsValue(estimated)} || {estimatedDetail}");
         Console.WriteLine($"windows api credits exhausted: {Formatting.ApiCreditsValue(exhausted)} || {exhaustedDetail}");
         Console.WriteLine($"windows api credits unknown: {Formatting.ApiCreditsValue(unknown)} || {unknownDetail}");
