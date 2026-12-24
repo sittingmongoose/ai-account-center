@@ -542,6 +542,8 @@ pub enum Kept {
     MoveFailed,
     /// A saved Codex copy whose profile is not on this computer's list any more.
     NotListed,
+    /// A saved Codex copy on a computer whose Codex profile list is not there: nobody knows.
+    NoCodexList,
     /// A saved Codex copy whose name was used again, so it is never put back.
     SetAside,
 }
@@ -559,6 +561,7 @@ impl Kept {
             }
             Kept::MoveFailed => "the move back failed",
             Kept::NotListed => "that name is not on this computer's list any more",
+            Kept::NoCodexList => "this computer has no Codex profile list",
             Kept::SetAside => "that name was used for another account, so it is never put back",
         }
     }
@@ -713,13 +716,20 @@ pub fn restore(places: &Places, at: &str) -> Result<Restored, Failure> {
         out.kept.push((entry.moved.clone(), Kept::SetAside));
     }
     for m in manifest.iter().flat_map(|manifest| manifest.moved.iter()) {
-        if m.kind == Kind::CodexSaved && !listed.contains(&m.profile) {
-            aside.push(SetAside {
-                moved: m.clone(),
-                at: at.to_owned(),
-            });
-            out.kept.push((m.clone(), Kept::NotListed));
-            continue;
+        match &listed {
+            Listed::NoList if m.kind == Kind::CodexSaved => {
+                out.kept.push((m.clone(), Kept::NoCodexList));
+                continue;
+            }
+            Listed::Names(names) if m.kind == Kind::CodexSaved && !names.contains(&m.profile) => {
+                aside.push(SetAside {
+                    moved: m.clone(),
+                    at: at.to_owned(),
+                });
+                out.kept.push((m.clone(), Kept::NotListed));
+                continue;
+            }
+            _ => {}
         }
         let from = PathBuf::from(&m.from);
         if places.place(m.kind, &m.profile).as_deref() != Some(from.as_path()) {
@@ -801,11 +811,23 @@ pub fn restore(places: &Places, at: &str) -> Result<Restored, Failure> {
     Ok(out)
 }
 
-/// The Codex profile names on this computer's list. A list that cannot be read stops a restore
-/// before it moves anything, because it could not tell a freed name from a used one.
-fn listed_codex(ccs: &Path) -> Result<BTreeSet<String>, Failure> {
-    crate::codex_registry::read(&ccs.join("codex-profiles.yaml"))
-        .map(|registry| registry.list().into_iter().map(str::to_owned).collect())
+/// What this computer's Codex profile list says. A list that cannot be read stops a restore before
+/// it moves anything, because it could not tell a freed name from a used one; a list that is not
+/// there at all is not the same as an empty one, because nobody wrote down what is taken.
+enum Listed {
+    Names(BTreeSet<String>),
+    NoList,
+}
+
+fn listed_codex(ccs: &Path) -> Result<Listed, Failure> {
+    let path = ccs.join("codex-profiles.yaml");
+    match std::fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Listed::NoList),
+        Err(_) => return Err(damaged("the Codex profile list cannot be read")),
+        Ok(_) => {}
+    }
+    crate::codex_registry::read(&path)
+        .map(|registry| Listed::Names(registry.list().into_iter().map(str::to_owned).collect()))
         .ok_or_else(|| damaged("the Codex profile list is not valid"))
 }
 
@@ -1068,7 +1090,7 @@ fn mark_set_aside(
         }
     } else {
         match listed_codex(ccs) {
-            Ok(names) if !names.contains(name) => {}
+            Ok(Listed::Names(names)) if !names.contains(name) => {}
             _ => return Ok(false),
         }
         let (taken, kept): (Vec<SetAside>, Vec<SetAside>) = std::mem::take(&mut manifest.set_aside)
@@ -2083,6 +2105,56 @@ mod tests {
         let record = read_manifest(&p.ccs).unwrap().unwrap();
         assert_eq!(record.moved.len(), 1);
         assert!(record.set_aside.is_empty());
+    }
+
+    #[test]
+    fn a_computer_without_a_codex_list_sets_nothing_aside_for_good() {
+        let (_dir, root) = temp_root();
+        let p = quarantined_saved_login(&root);
+        let codex = p.codex_copy("work").unwrap();
+        std::fs::remove_file(p.ccs.join("codex-profiles.yaml")).unwrap();
+
+        let back = restore(&p, "2026-12-15T00:00:00Z").unwrap();
+        assert_eq!(back.back.len(), 1, "the Claude sign-in comes back");
+        assert_eq!(
+            back.kept
+                .iter()
+                .find(|(moved, _)| moved.profile == "work")
+                .map(|(_, kept)| *kept),
+            Some(Kept::NoCodexList)
+        );
+        assert!(!codex.exists());
+        let left = read_manifest(&p.ccs).unwrap().unwrap();
+        assert_eq!(left.moved.len(), 1, "the login stays in the restore list");
+        assert!(
+            left.set_aside.is_empty(),
+            "nobody knows the names, so nothing is set aside"
+        );
+        assert!(p.folder().join("0001.moved").exists());
+
+        listed(&p.ccs, &[]);
+        let again = restore(&p, "2026-12-16T00:00:00Z").unwrap();
+        assert_eq!(
+            again
+                .kept
+                .iter()
+                .find(|(moved, _)| moved.profile == "work")
+                .map(|(_, kept)| *kept),
+            Some(Kept::NotListed),
+            "a list that is there and empty still sets the name aside"
+        );
+        assert_eq!(read_manifest(&p.ccs).unwrap().unwrap().set_aside.len(), 1);
+
+        let before = std::fs::read(p.ccs.join("disabled-rollback/manifest.json")).unwrap();
+        std::fs::write(p.ccs.join("codex-profiles.yaml"), b"not a list\n").unwrap();
+        assert!(
+            restore(&p, "2026-12-17T00:00:00Z").is_err(),
+            "a damaged list refuses and changes nothing"
+        );
+        assert_eq!(
+            std::fs::read(p.ccs.join("disabled-rollback/manifest.json")).unwrap(),
+            before
+        );
     }
 
     #[test]
