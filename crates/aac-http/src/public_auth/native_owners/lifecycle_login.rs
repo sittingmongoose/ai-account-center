@@ -1224,8 +1224,16 @@ mod step3_http_tests {
         fs::create_dir_all(&root).unwrap();
         set_private(&root, 0o700);
         write_step3(&root, &[("work", &"a".repeat(64), "work@example.test")]);
+        let computers = root.join("computers.json");
+        fs::write(
+            &computers,
+            json!({"ubuntu":{"label":"Ubuntu","os":"linux","sshAlias":"login.invalid"}})
+                .to_string(),
+        )
+        .unwrap();
+        set_private(&computers, 0o600);
         let (mut native, jobs) = start_native(&root).await;
-        native.attach_test_codex_inventory(Some("ubuntu"), Arc::new(|_, _, _, _| Err("unused")));
+        native.attach_test_codex_inventory(None, Arc::new(|_, _, _, _| Err("unused")));
 
         let plain = DashboardAccess {
             secure_transport: false,
