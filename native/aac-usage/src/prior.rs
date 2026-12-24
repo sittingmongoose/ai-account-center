@@ -56,6 +56,13 @@ const FLAG_SESSION_REBOUND: u32 = 1 << 25;
 const FLAG_APPEND_PREFIX: u32 = 1 << 26;
 const FLAG_RECORDED: u32 = 1 << 27;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct KeptPlace {
+    pub(crate) place: CompactHash,
+    pub(crate) size: u64,
+    pub(crate) tail: CompactHash,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum CompactHash {
     Sha256([u8; 32]),
@@ -997,6 +1004,7 @@ pub struct PriorRare {
     pub msg_through: Option<u64>,
     pub msg_head: Option<CompactHash>,
     codex_message_prefix: Option<crate::util::CodexMessagePrefix>,
+    kept_place: Option<KeptPlace>,
     pub read_through: Option<u64>,
     pub read_from: Option<u64>,
     pub read_state: Option<Box<RawValue>>,
@@ -1339,6 +1347,10 @@ impl PriorPrint {
         self.rare.as_deref().and_then(|r| r.msg_head.as_ref())
     }
 
+    pub(crate) fn kept_place(&self) -> Option<&KeptPlace> {
+        self.rare.as_deref()?.kept_place.as_ref()
+    }
+
     pub(crate) fn codex_message_prefix(&self) -> Option<&crate::util::CodexMessagePrefix> {
         self.rare.as_deref()?.codex_message_prefix.as_ref()
     }
@@ -1581,6 +1593,8 @@ impl PriorPrint {
                 map.insert("msgHead".into(), Value::from(head.to_hex_string()));
             } else if let Some(prefix) = &rare.codex_message_prefix {
                 map.insert("msgHead".into(), json!(prefix));
+            } else if let Some(kept) = &rare.kept_place {
+                map.insert("msgHead".into(), json!(kept));
             }
             if let Some(count) = rare.unreadable_records {
                 map.insert("unreadableRecords".into(), Value::from(count));
@@ -1897,6 +1911,8 @@ impl PriorPrint {
                     self.rare_mut().msg_head = Some(CompactHash::from_text(s));
                 } else if let Ok(prefix) = serde_json::from_value(v.clone()) {
                     self.rare_mut().codex_message_prefix = Some(prefix);
+                } else if let Ok(kept) = serde_json::from_value(v.clone()) {
+                    self.rare_mut().kept_place = Some(kept);
                 }
             }
             "readThrough" => {
@@ -2386,6 +2402,8 @@ impl<'de> DeserializeSeed<'de> for OptionPriorPrintSeed<'_> {
                                 print.rare_mut().msg_head = Some(CompactHash::from_text(&text));
                             } else if let Ok(prefix) = serde_json::from_str(head.get()) {
                                 print.rare_mut().codex_message_prefix = Some(prefix);
+                            } else if let Ok(kept) = serde_json::from_str(head.get()) {
+                                print.rare_mut().kept_place = Some(kept);
                             }
                         }
                         "readThrough" => {

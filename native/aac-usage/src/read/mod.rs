@@ -1095,7 +1095,7 @@ fn prepare_plain_append(collector: &Collector, key: &str, file: &mut std::fs::Fi
     Some(())
 }
 
-fn end_hashes(file: &mut std::fs::File, size: u64) -> Option<(String, String)> {
+pub(crate) fn end_hashes(file: &mut std::fs::File, size: u64) -> Option<(String, String)> {
     let mut buffer = [0; 256];
     let sample = &mut buffer[..size.min(256) as usize];
     file.seek(SeekFrom::Start(0)).ok()?;
