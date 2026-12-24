@@ -1572,7 +1572,7 @@ impl FailoverCoordinator {
                         target,
                         &primaries[0].0,
                         &primaries[0].1,
-                        asked_stamp(self.now()),
+                        None,
                     ),
                 });
                 state.fresh = Some(template.get("status").and_then(Value::as_str) == Some("ok"));
@@ -4994,6 +4994,33 @@ mod tests {
         assert!(
             later.is_empty(),
             "the pair matches when the reading is newer: {later:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rv2_a_reading_that_was_already_there_carries_no_asked_at() {
+        let dir = tempfile::tempdir().expect("ccs");
+        let root = dir.path().canonicalize().expect("ccs");
+        let (fixture, target, template) = windows_claude_setup(&root);
+        let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let first = saved_configured_reading(&fixture, &coordinator, &target, &template).await;
+        assert!(
+            first["claudeDesktop"].get("askedAt").is_some(),
+            "a reading the server asked for carries the time it asked: {first}"
+        );
+
+        fixture.advance_by(60_000.0);
+        let recovered = coordinator.recover(&target, &first).await;
+        assert_eq!(recovered["status"], "ok", "{recovered}");
+        assert!(
+            recovered["claudeDesktop"].get("askedAt").is_none(),
+            "nobody asked for this reading again, so no time is known: {recovered}"
+        );
+        let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
+        let read = restarted.peek(&target, &template);
+        assert!(
+            read["claudeDesktop"].get("askedAt").is_none(),
+            "the saved reading keeps no time it never had: {read}"
         );
     }
 }
