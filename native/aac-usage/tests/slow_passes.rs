@@ -151,9 +151,6 @@ fn count_peeks(paths: &[PathBuf]) -> Arc<AtomicUsize> {
         let count = count.clone();
         aac_usage::read::codex::seam::after_next_peek(path, move || {
             count.fetch_add(1, Ordering::SeqCst);
-            if std::env::var_os("AAC_BOOK_DEBUG").is_some() {
-                eprintln!("DBG peek {}", std::backtrace::Backtrace::force_capture());
-            }
         });
     }
     count
@@ -278,15 +275,16 @@ fn a_header_read_within_the_settle_margin_is_read_again() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
+        let min_date = now_ms() - 31 * DAY_MS;
         let path = home
             .path()
             .join(".codex/sessions/2026/11/03/rollout-2026-11-03T03-38-31-u.jsonl");
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, codex_log("s-u", 100)).unwrap();
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let second = count_peeks(std::slice::from_ref(&path));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         assert_eq!(
             second.load(Ordering::SeqCst),
             1,
@@ -294,7 +292,7 @@ fn a_header_read_within_the_settle_margin_is_read_again() {
         );
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let third = count_peeks(std::slice::from_ref(&path));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         assert_eq!(third.load(Ordering::SeqCst), 0, "a settled header was not kept");
     });
 }
@@ -304,6 +302,7 @@ fn entries_of_deleted_logs_leave_the_book() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
+        let min_date = now_ms() - 31 * DAY_MS;
         let old = now_ms() - 40 * DAY_MS;
         let dir = home.path().join(".codex/sessions/2026/09/01");
         fs::create_dir_all(&dir).unwrap();
@@ -316,7 +315,7 @@ fn entries_of_deleted_logs_leave_the_book() {
             paths.push(path);
         }
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         let full = book_bytes(ccs.path());
         for path in paths.iter().take(110) {
             fs::remove_file(path).unwrap();
@@ -325,9 +324,9 @@ fn entries_of_deleted_logs_leave_the_book() {
         let body = zstd::bulk::compress(codex_log("session-new", 100).as_bytes(), 1).unwrap();
         fs::write(dir.join("rollout-2026-09-01T00-00-00-session-new.jsonl.zst"), body).unwrap();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         let opened = count_peeks(std::slice::from_ref(&kept));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         let shrunk = book_bytes(ccs.path());
         assert_eq!(opened.load(Ordering::SeqCst), 0, "a live log was read again");
         assert!(
@@ -342,6 +341,7 @@ fn a_capped_book_keeps_the_newest_logs_and_says_so() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
+        let min_date = now_ms() - 31 * DAY_MS;
         let dir = home.path().join(".codex/sessions/2026/09/01");
         fs::create_dir_all(&dir).unwrap();
         let mut paths = Vec::new();
@@ -354,13 +354,13 @@ fn a_capped_book_keeps_the_newest_logs_and_says_so() {
             paths.push(path);
         }
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         let full = book_bytes(ccs.path());
         let newest = dir.join("rollout-2026-09-01T00-00-00-z.jsonl");
         fs::write(&newest, codex_log("session-z", 100)).unwrap();
         aac_usage::book_seam::book_cap(full - 150);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
-        let capped = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        let capped = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         aac_usage::book_seam::book_cap(0);
         assert_eq!(
             capped["kinds"]["codex"]["bookTrimmed"].as_bool(),
@@ -371,7 +371,7 @@ fn a_capped_book_keeps_the_newest_logs_and_says_so() {
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let newest_peeks = count_peeks(std::slice::from_ref(&newest));
         let oldest_peeks = count_peeks(std::slice::from_ref(&oldest));
-        persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
+        persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         assert_eq!(
             newest_peeks.load(Ordering::SeqCst),
             0,

@@ -255,10 +255,6 @@ fn book_cap() -> u64 {
     MAX_BYTES
 }
 
-fn book_debug() -> bool {
-    std::env::var_os("AAC_BOOK_DEBUG").is_some()
-}
-
 fn mix(hash: u64, value: u64) -> u64 {
     let mut next = hash ^ value.wrapping_mul(0x9e37_79b9_7f4a_7c15);
     next ^= next >> 29;
@@ -452,20 +448,8 @@ impl Book {
         let readable = fsx::private_files::read_capped(&saved, book_cap())
             .is_some_and(|bytes| book.decode(&bytes, home).is_some());
         if !readable {
-            if book_debug() {
-                eprintln!("DBG open set aside {}", saved.display());
-            }
             let _ = fs::rename(&saved, cache.join(BOOK_ASIDE));
             book.reset();
-        }
-        if book_debug() {
-            eprintln!(
-                "DBG open {} folders={} logs={} roots={:?}",
-                saved.display(),
-                book.folders.len(),
-                book.logs.len(),
-                (book.home_root, book.omp_root, book.log_root)
-            );
         }
         book.cache = Some(cache.to_path_buf());
         book
@@ -640,14 +624,6 @@ impl Book {
         if bytes.len() as u64 > book_cap() {
             trimmed.listings = true;
             return trimmed;
-        }
-        if book_debug() {
-            eprintln!(
-                "DBG save bytes={} folders={} logs={}",
-                bytes.len(),
-                self.folders.len(),
-                self.logs.len()
-            );
         }
         let Ok((temp, mut file)) = fsx::private_files::open_temp(&cache, BOOK) else {
             return trimmed;
@@ -1176,75 +1152,20 @@ impl Book {
     }
 
     pub(crate) fn header(&mut self, path: &Path) -> Option<CachedHeader> {
-        if book_debug() {
-            eprintln!("DBG header called {}", path.display());
-        }
-        let meta = match fsx::metadata(path) {
-            Ok(meta) => meta,
-            Err(_) => {
-                if book_debug() {
-                    eprintln!("DBG header no metadata");
-                }
-                return None;
-            }
-        };
+        let meta = fsx::metadata(path).ok()?;
         if !meta.is_file() || fsx::placeholder(&meta) {
-            if book_debug() {
-                eprintln!("DBG header not a plain file");
-            }
             return None;
         }
-        let ((device, inode), changed) = match fsx::identity_and_change_stamp(path, &meta) {
-            Some(found) => found,
-            None => {
-                if book_debug() {
-                    eprintln!("DBG header no stamp");
-                }
-                return None;
-            }
-        };
-        let key = match self.key(path) {
-            Some(key) => key,
-            None => {
-                if book_debug() {
-                    eprintln!("DBG header no key");
-                }
-                return None;
-            }
-        };
+        let ((device, inode), changed) = fsx::identity_and_change_stamp(path, &meta)?;
+        let key = self.key(path)?;
         let pass = self.pass;
-        if book_debug() && !self.logs.contains_key(&key) {
-            eprintln!("DBG header no entry {} known={}", path.display(), self.logs.len());
-        }
-        let entry = match self.logs.get_mut(&key) {
-            Some(entry) => entry,
-            None => return None,
-        };
+        let entry = self.logs.get_mut(&key)?;
         entry.mark = pass;
-        if book_debug()
-            && (entry.device != device || entry.inode != inode || entry.size != meta.len() || entry.changed != changed)
-        {
-            eprintln!(
-                "DBG header mismatch {} dev {} {} ino {} {} size {} {} changed {} {}",
-                path.display(),
-                entry.device,
-                device,
-                entry.inode,
-                inode,
-                entry.size,
-                meta.len(),
-                entry.changed,
-                changed
-            );
-        }
         if entry.device != device || entry.inode != inode || entry.size != meta.len() || entry.changed != changed {
             return None;
         }
         let session = entry.session.clone();
         if !valid_session(&session) {
-            if book_debug() {
-                eprintln!("DBG header invalid session {session:?}");
-            }
             return None;
         }
         Some(CachedHeader {
@@ -1263,14 +1184,6 @@ impl Book {
         changed: i128,
         session: &str,
     ) {
-        if book_debug() && (crate::read::codex::settled_change(changed).is_none() || !valid_session(session)) {
-            eprintln!(
-                "DBG remember refused {} settled={} session={}",
-                path.display(),
-                crate::read::codex::settled_change(changed).is_some(),
-                valid_session(session)
-            );
-        }
         if crate::read::codex::settled_change(changed).is_none() || !valid_session(session) {
             return;
         }
