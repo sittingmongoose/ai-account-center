@@ -179,7 +179,7 @@ fn row(value: &Value, machine: &str) -> Option<Map<String, Value>> {
     Some(row)
 }
 
-pub(super) fn profiles(reply: &Value, machine: &str, checked_at: &str) -> Option<Vec<Value>> {
+pub(crate) fn profiles(reply: &Value, machine: &str, checked_at: &str) -> Option<Vec<Value>> {
     if reply["schemaVersion"] != 1 {
         return None;
     }

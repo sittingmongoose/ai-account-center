@@ -4961,11 +4961,32 @@ mod tests {
         let coordinator = FailoverCoordinator::new(fixture.clone(), collection_owners());
         let read = saved_configured_reading(&fixture, &coordinator, &target, &template).await;
         let asked_at = fixture.now() as i64;
-        let mut row = rv2_row("default", &read);
-        row["sampledAt"] = json!(
-            aac_num::ecma::to_iso_string(asked_at - 3_600_000).expect("a computer an hour behind")
-        );
-        let left = rv2_left_on("alexis", &["Claude Desktop"], asked_at + 30_000, &[row]);
+        fixture.advance_by(30_000.0);
+        let arrived = aac_num::ecma::to_iso_string(fixture.now() as i64).expect("arrived");
+        let early = aac_num::ecma::to_iso_string(asked_at - 3_600_000).expect("an hour behind");
+        let reply = json!({
+            "schemaVersion": 1,
+            "generatedAt": early,
+            "profiles": [{
+                "name": "Claude Desktop",
+                "provider": "claude",
+                "email": "owner@example.test",
+                "state": "unavailable",
+                "fixCommand": "",
+                "error": aac_core::signin::CLAUDE_DESKTOP_UNREADABLE_STEP
+            }]
+        });
+        let steps =
+            crate::signins::profile_rows::profiles(&reply, "alexis", &arrived).expect("rows");
+        let left: Vec<String> = crate::public_auth::native_owners::drop_accounted_desktop_rows(
+            serde_json::Map::from_iter([("alexis".to_owned(), Value::Array(steps))]),
+            &[rv2_row("default", &read)],
+        )["alexis"]
+            .as_array()
+            .expect("rows")
+            .iter()
+            .map(|row| row["name"].as_str().expect("name").to_owned())
+            .collect();
         assert_eq!(left, ["Claude Desktop"]);
         let later = rv2_left_on(
             "alexis",

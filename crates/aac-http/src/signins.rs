@@ -1,5 +1,5 @@
 pub mod poll;
-mod profile_rows;
+pub(crate) mod profile_rows;
 pub(crate) mod step3_static;
 pub(crate) mod tool_inventory;
 
