@@ -591,7 +591,7 @@ if os.fork() == 0:
         let pids = folder.path().join("pids");
         let finished = folder.path().join("finished");
         aac_test_support::write_executable(
-            &bin.join("ssh"),
+            bin.join("ssh"),
             format!(
                 r#"#!/usr/bin/python3
 import os, time

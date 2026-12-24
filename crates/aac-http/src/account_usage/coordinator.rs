@@ -2461,8 +2461,10 @@ mod tests {
             "the row still names the platform the dashboard reads: {signed}"
         );
 
-        let mut platform_only = State::default();
-        platform_only.primary_sign_in = vec!["windows".to_owned()];
+        let platform_only = State {
+            primary_sign_in: vec!["windows".to_owned()],
+            ..State::default()
+        };
         let signed = coordinator.with_sign_in(&target, template, &platform_only);
         assert_eq!(
             signed.get("signInNeeded"),

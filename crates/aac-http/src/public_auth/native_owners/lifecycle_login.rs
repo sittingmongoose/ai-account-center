@@ -1376,9 +1376,9 @@ mod step3_http_tests {
         }
     }
 
-    #[tokio::test]
+    #[test]
     #[allow(unsafe_code)]
-    async fn a_signed_in_add_refuses_a_name_whose_saved_login_is_in_quarantine() {
+    fn a_signed_in_add_refuses_a_name_whose_saved_login_is_in_quarantine() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap().join("ccs");
         fs::create_dir_all(&root).unwrap();
@@ -1410,17 +1410,25 @@ mod step3_http_tests {
             .unwrap_or_else(|error| error.into_inner());
         let previous = std::env::var_os("CCS_CODEX_PATH");
         unsafe { std::env::set_var("CCS_CODEX_PATH", &cli) };
-        let (native, jobs) = start_native(&root).await;
-        let sign_in = json!({"provider":"codex","profileName":"held"});
-        let (status, _, answer) =
-            read_reply(add_codex(&native, sign_in.as_object().unwrap(), true).await).await;
-        assert_eq!(status, 409);
-        assert_eq!(answer["code"], "name_quarantined");
-        assert!(answer["error"].as_str().unwrap().contains("quarantine"));
+        let answer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let (native, jobs) = start_native(&root).await;
+                let sign_in = json!({"provider":"codex","profileName":"held"});
+                let (status, _, answer) =
+                    read_reply(add_codex(&native, sign_in.as_object().unwrap(), true).await).await;
+                assert_eq!(status, 409);
+                assert_eq!(answer["code"], "name_quarantined");
+                assert!(answer["error"].as_str().unwrap().contains("quarantine"));
 
-        fs::remove_file(&manifest).unwrap();
-        let (_, _, answer) =
-            read_reply(add_codex(&native, sign_in.as_object().unwrap(), true).await).await;
+                fs::remove_file(&manifest).unwrap();
+                let (_, _, answer) =
+                    read_reply(add_codex(&native, sign_in.as_object().unwrap(), true).await).await;
+                jobs.stop().await;
+                answer
+            });
         unsafe {
             match previous {
                 Some(value) => std::env::set_var("CCS_CODEX_PATH", value),
@@ -1431,6 +1439,5 @@ mod step3_http_tests {
             answer["code"], "name_quarantined",
             "the record is what refuses the name: {answer}"
         );
-        jobs.stop().await;
     }
 }
