@@ -5,14 +5,13 @@ use aac_store::{
     scan_row::ScanRow,
 };
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-pub(super) use super::claude_owners::Owners;
 pub(super) use super::scan_print::Identities;
+use aac_store::claude_copies::Copies;
+pub(super) use aac_store::claude_copies::{HISTORY_OWNERS as HISTORY, LIVE_OWNERS as LIVE, Owners};
 
-pub(super) const LIVE: &str = "live/claude-mirror-owners";
-pub(super) const HISTORY: &str = "history/claude-mirror-owners";
 pub(super) const HISTORY_MIRRORS: &str = "history/claude-published-mirrors";
 const MAX_BYTES: usize = 16 * 1024 * 1024;
 
@@ -260,77 +259,42 @@ pub(super) fn choose(
     owners
 }
 
-pub(super) struct Choice {
-    configured: HashSet<String>,
-    complete: HashSet<String>,
-    present: HashMap<String, HashSet<Box<str>>>,
-    originals: Owners,
-    owners: Owners,
-}
+pub(super) struct Choice(Copies);
 
 impl Choice {
     pub(super) fn new(states: &[Value]) -> Self {
-        Choice {
-            configured: states
+        Choice(Copies::among(
+            states
                 .iter()
                 .filter(|state| state["tool"] == "claude")
                 .filter_map(|state| state["host"].as_str())
-                .map(str::to_owned)
-                .collect(),
-            complete: HashSet::new(),
-            present: HashMap::new(),
-            originals: Owners::new(),
-            owners: Owners::new(),
-        }
+                .map(str::to_owned),
+        ))
     }
 
     pub(super) fn observe(&mut self, part: &Part<'_>, states: &[Value]) {
-        let host = part.host;
         if matches!(
             states[part.state_index]["state"].as_str(),
             Some("ok" | "no_usage" | "not_installed")
         ) {
-            self.complete.insert(host.to_owned());
+            self.0.whole_answer_from(part.host);
         }
-        let present = self.present.entry(host.to_owned()).or_default();
-        for identity in part.identities.values() {
-            if let (name, false) = identity {
-                if !present.contains(name) {
-                    present.insert(Box::from(name));
-                }
-                self.originals.insert_absent(name, host);
-            }
-        }
-        for row in part.rows.iter().chain(&part.sessions) {
-            if let Some((name, true)) = row_identity(row, &part.identities) {
-                if !present.contains(name) {
-                    present.insert(Box::from(name));
-                }
-                self.owners.insert_absent(name, host);
-            }
-        }
+        let copies_with_usage = part
+            .rows
+            .iter()
+            .chain(&part.sessions)
+            .filter_map(|row| row_identity(row, &part.identities))
+            .filter_map(|(name, copied)| copied.then_some(name));
+        self.0
+            .observe(part.host, part.identities.values(), copies_with_usage);
     }
 
     pub(super) fn owners(&mut self, previous: &Owners, committed: &Owners) -> Owners {
-        let mut owners = std::mem::take(&mut self.owners);
-        for (name, host) in previous.iter() {
-            if self.configured.contains(host)
-                && (!self.complete.contains(host)
-                    || self
-                        .present
-                        .get(host)
-                        .is_some_and(|names| names.contains(&*name)))
-            {
-                owners.insert(&name, host);
-            }
-        }
-        owners.extend_from(committed);
-        owners.extend_from(&self.originals);
-        owners
+        self.0.owners(previous, committed)
     }
 
     pub(super) fn keeps_mirror(&self, owners: &Owners, host: &str, name: &str) -> bool {
-        !self.originals.contains_key(name) && owners.get(name).is_some_and(|owner| owner == host)
+        self.0.counts_here(owners, host, name)
     }
 
     pub(super) fn keep(&self, owners: &Owners, part: &mut Part<'_>, states: &mut [Value]) {

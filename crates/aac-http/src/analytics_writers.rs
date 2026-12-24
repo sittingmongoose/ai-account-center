@@ -15,7 +15,6 @@ use std::time::Duration;
 mod analytics_jsonl;
 mod claude_contributions;
 mod claude_mirrors;
-mod claude_owners;
 mod experiment_roots;
 mod experiment_signatures;
 mod fixed_scanner;

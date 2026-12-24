@@ -58,6 +58,17 @@ pub fn get(engine: &Engine, key: &str) -> Result<Option<Vec<u8>>> {
     })
 }
 
+pub fn read_only(dir: &std::path::Path, key: &str) -> Result<Option<Vec<u8>>> {
+    let Some(db) = engine::open_read_only(dir)? else {
+        return Ok(None);
+    };
+    match db.begin_read()?.open_table(TABLE) {
+        Ok(table) => Ok(table.get(key)?.map(|value| value.value().to_vec())),
+        Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub fn put(engine: &Engine, key: &str, bytes: &[u8]) -> Result<()> {
     engine.with_db(|db| {
         let txn = engine::begin(db)?;

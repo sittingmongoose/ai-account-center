@@ -1004,12 +1004,6 @@
       "behaviourTest": "uncovered"
     },
     {
-      "file": "crates/aac-http/src/analytics_writers/claude_owners.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
-    },
-    {
       "file": "crates/aac-http/src/analytics_writers/experiment_roots.rs",
       "kind": "internal",
       "evidence": [],
@@ -2713,6 +2707,12 @@
     },
     {
       "file": "crates/aac-store/src/activity.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-store/src/claude_copies.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"
