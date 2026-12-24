@@ -22,7 +22,14 @@ impl Adapter for Native {
                 proof::reject();
                 return Value::Null;
             }
-            json!({"candidates":super::core_candidates(&c.provider,&c.home,&c.ccs)})
+            let mut answer =
+                json!({"candidates":super::core_candidates(&c.provider,&c.home,&c.ccs)});
+            if c.provider == "codex"
+                && let Some(logins) = super::codex_login_facts(&c.home, &c.ccs)
+            {
+                answer["logins"] = json!(logins);
+            }
+            answer
         })
         .ok_or(())
     }

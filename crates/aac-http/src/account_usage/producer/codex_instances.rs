@@ -231,7 +231,7 @@ pub(super) fn own_login<'a>(
                 && row["identity"]["kind"] == "codex-principal-v1"
                 && row["identity"]["key"] == pin.identity.as_str()
         })
-        .min_by(|a, b| a["locator"].as_str().cmp(&b["locator"].as_str()))
+        .min_by(|a, b| aac_agent::codex_login_order(a, b))
         .ok_or(Unavailable::NoLogin)
 }
 
@@ -305,6 +305,9 @@ pub(super) fn read_row(
         row["message"] = json!(
             "OpenAI no longer accepts this Codex login, so it cannot be renewed. Use Sign in again."
         );
+    }
+    if failure == Some("renewed-refused") {
+        row["message"] = json!("OpenAI refuses AAC's reading although Codex renewed the login.");
     }
     row
 }

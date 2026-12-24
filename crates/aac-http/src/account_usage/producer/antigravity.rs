@@ -232,9 +232,7 @@ impl Producer {
     ) -> Option<Search<'a>> {
         let mut best = None;
         for computer in computers {
-            let inventory = self
-                .fallback_inventory(computer, "antigravity", false)
-                .await;
+            let inventory = self.fallback_inventory(computer, "antigravity").await;
             let Some(login) = login(&inventory, account) else {
                 continue;
             };

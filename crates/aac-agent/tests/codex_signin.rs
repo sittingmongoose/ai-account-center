@@ -1,4 +1,4 @@
-#![cfg(unix)]
+#![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
 
 use aac_agent::signin_session::process::relay_argv;
@@ -131,6 +131,48 @@ impl Computer {
         command
     }
 
+    fn default_login(&self) -> PathBuf {
+        self.home.join(".codex/auth.json")
+    }
+
+    fn inventory(&self) -> Value {
+        self.agent(
+            "failover-inventory",
+            json!({"version":1,"action":"inventory","provider":"codex",
+                "homeDir":self.home,"ccsDir":self.home.join(".ccs")}),
+        )
+    }
+
+    fn locator(&self, selector: &str) -> String {
+        self.inventory()["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| {
+                row["selectors"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|own| own == selector)
+            })
+            .unwrap()["locator"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn instance_listed_after_the_default(&self, who: &str) -> String {
+        for number in 0..64 {
+            let name = format!("work-{number}");
+            self.sign_in_instance(&name, &login(who, "instance"));
+            if self.locator("t3") > self.locator("discover") {
+                return name;
+            }
+            std::fs::remove_dir_all(self.instance(&name)).unwrap();
+        }
+        panic!("no instance name sorts after the default login");
+    }
+
     fn agent(&self, verb: &str, args: Value) -> Value {
         let request = json!({"protocol":1,"verb":verb,"id":"test","deadlineMs":30000,"args":args});
         let mut child = self
@@ -150,12 +192,7 @@ impl Computer {
     fn pin(&self, who: &str) -> String {
         let other = Computer::new();
         other.sign_in_instance("pinned", &login(who, "pinned"));
-        let inventory = other.agent(
-            "failover-inventory",
-            json!({"version":1,"action":"inventory","provider":"codex",
-                "homeDir":other.home,"ccsDir":other.home.join(".ccs")}),
-        );
-        inventory["candidates"][0]["identity"]["key"]
+        other.inventory()["candidates"][0]["identity"]["key"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -472,6 +509,49 @@ fn a_damaged_login_that_cannot_be_told_to_be_the_accounts_is_left_alone() {
     );
     assert_eq!(computer.read_instance("work").unwrap(), "{\"tokens\":");
     assert_eq!(computer.staged_homes(), 0);
+}
+
+#[test]
+fn the_t3_instances_login_is_replaced_rather_than_the_computers_own() {
+    let computer = Computer::new();
+    file(&computer.default_login(), &login("work", "own"));
+    let instance = computer.instance_listed_after_the_default("work");
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+    assert_eq!(computer.read_instance(&instance).unwrap(), issued);
+    assert_eq!(
+        std::fs::read_to_string(computer.default_login()).unwrap(),
+        login("work", "own")
+    );
+}
+
+#[test]
+fn a_signed_out_instance_named_for_the_account_comes_before_the_computers_own_login() {
+    for (label, takes_the_login) in [("work@example.test", true), ("Spare", false)] {
+        let computer = Computer::new();
+        file(&computer.default_login(), &login("work", "own"));
+        computer.name_instances(&[("work", label)]);
+        let issued = login("work", "new");
+        file(&computer.home.join("issued.json"), &issued);
+
+        assert!(computer.run_cli(computer.prepared("work", JOB)));
+        assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+        assert_eq!(
+            computer.read_instance("work"),
+            takes_the_login.then(|| issued.clone()),
+            "{label}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(computer.default_login()).unwrap() == issued,
+            !takes_the_login,
+            "{label}"
+        );
+    }
 }
 
 #[test]

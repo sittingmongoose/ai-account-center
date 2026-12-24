@@ -927,9 +927,10 @@
     },
     {
       "file": "crates/aac-http/src/account_usage/producer/codex_renewal.rs",
-      "kind": "internal",
-      "evidence": [],
-      "behaviourTest": "uncovered"
+      "kind": "helper",
+      "evidence": [
+        "helper"
+      ]
     },
     {
       "file": "crates/aac-http/src/account_usage/producer/failover.rs",

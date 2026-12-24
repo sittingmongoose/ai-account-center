@@ -157,6 +157,28 @@ impl Fixture {
     }
 
     fn write_login(&self, account: &str, ends_at: i64, refreshed: i64, auth_mode: &str) -> String {
+        self.write_login_with(
+            &self.folder,
+            account,
+            ends_at,
+            refreshed,
+            auth_mode,
+            "SYNTHETIC-NEVER-EXPOSE-REFRESH",
+        )
+    }
+
+    fn write_login_with(
+        &self,
+        folder: &std::path::Path,
+        account: &str,
+        ends_at: i64,
+        refreshed: i64,
+        auth_mode: &str,
+        refresh: &str,
+    ) -> String {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let login = folder.join("auth.json");
         let auth = json!({
             "auth_mode": auth_mode,
             "tokens": {
@@ -165,14 +187,14 @@ impl Fixture {
                     "https://api.openai.com/auth": {"chatgpt_account_id": account}
                 })),
                 "access_token": jwt(json!({"exp": ends_at / 1000})),
-                "refresh_token": "SYNTHETIC-NEVER-EXPOSE-REFRESH",
+                "refresh_token": refresh,
                 "account_id": account,
             },
             "last_refresh": stamp(refreshed),
         });
         let bytes = auth.to_string();
-        std::fs::write(self.login(), &bytes).unwrap();
-        std::fs::set_permissions(self.login(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::write(&login, &bytes).unwrap();
+        std::fs::set_permissions(&login, std::fs::Permissions::from_mode(0o600)).unwrap();
         bytes
     }
 
@@ -402,6 +424,107 @@ fn a_refused_reading_is_renewed_although_days_are_left() {
     let asked = fixture.ask(&request, NOW);
     assert_eq!(asked["outcome"], "renewed", "{asked}");
     assert_eq!(fixture.launched(), 1);
+}
+
+#[test]
+fn the_pick_is_the_t3_instance_when_the_computer_also_has_its_own_codex_home() {
+    let fixture = Fixture::new();
+    fixture.write_login_with(
+        &fixture.home.join(".codex"),
+        ACCOUNT,
+        NOW + 2 * DAY_MS,
+        NOW - 8 * DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-OWN-CODEX",
+    );
+    fixture.write_login(ACCOUNT, NOW + 2 * DAY_MS, NOW - 8 * DAY_MS, "chatgpt");
+
+    let ccs = fixture.home.join(".ccs");
+    let aac_agent::ToolLogin::Found(found) =
+        aac_agent::codex_tool_login(&fixture.home, &ccs, &identity(ACCOUNT))
+    else {
+        panic!("a login of the identity is there");
+    };
+    assert_eq!(found.folder, fixture.folder, "the T3 instance is the login");
+    assert_eq!(found.email, EMAIL);
+}
+
+#[test]
+fn the_pick_is_the_own_codex_home_when_that_is_the_only_login() {
+    let fixture = Fixture::new();
+    let own = fixture.home.join(".codex");
+    fixture.write_login_with(
+        &own,
+        ACCOUNT,
+        NOW + 2 * DAY_MS,
+        NOW - 8 * DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-OWN-CODEX",
+    );
+
+    let ccs = fixture.home.join(".ccs");
+    let aac_agent::ToolLogin::Found(found) =
+        aac_agent::codex_tool_login(&fixture.home, &ccs, &identity(ACCOUNT))
+    else {
+        panic!("the computer's own login is there");
+    };
+    assert_eq!(found.folder, own);
+}
+
+#[test]
+fn every_login_of_the_identity_on_this_computer_is_renewed_one_after_another() {
+    let fixture = Fixture::new();
+    let second = fixture.home.join(".codex-t3").join("second");
+    fixture.write_login_with(
+        &second,
+        ACCOUNT,
+        NOW + 2 * DAY_MS,
+        NOW - 8 * DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-SECOND-HOME",
+    );
+    fixture.write_login(ACCOUNT, NOW + 2 * DAY_MS, NOW - 8 * DAY_MS, "chatgpt");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+    assert_eq!(answer["outcome"], "renewed", "{answer}");
+    let rows = answer["logins"].as_array().cloned().unwrap_or_default();
+    assert_eq!(rows.len(), 2, "{answer}");
+    assert!(
+        rows.iter().all(|row| row["outcome"] == "renewed"),
+        "{answer}"
+    );
+    assert_eq!(fixture.launched(), 2, "{answer}");
+    let text = answer.to_string();
+    assert!(!text.contains("auth.json"), "{text}");
+    assert!(!text.contains(".codex-t3"), "{text}");
+    assert!(!text.contains("SYNTHETIC"), "{text}");
+}
+
+#[test]
+fn a_login_another_home_shares_is_not_renewed() {
+    let fixture = Fixture::new();
+    let second = fixture.home.join(".codex-t3").join("second");
+    let shared = fixture.write_login_with(
+        &second,
+        ACCOUNT,
+        NOW + 2 * DAY_MS,
+        NOW - 8 * DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-NEVER-EXPOSE-REFRESH",
+    );
+    let before = fixture.write_login(ACCOUNT, NOW + 2 * DAY_MS, NOW - 8 * DAY_MS, "chatgpt");
+    fixture.install("renew", NOW + 10 * DAY_MS, &stamp(NOW));
+
+    let answer = fixture.ask(&fixture.request(), NOW);
+    assert_eq!(answer["outcome"], "failed", "{answer}");
+    assert_eq!(answer["reason"], "shared", "{answer}");
+    assert_eq!(fixture.launched(), 0, "nothing is spent twice");
+    assert_eq!(std::fs::read_to_string(fixture.login()).unwrap(), before);
+    assert_eq!(
+        std::fs::read_to_string(second.join("auth.json")).unwrap(),
+        shared
+    );
 }
 
 #[test]
