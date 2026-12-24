@@ -159,7 +159,8 @@ fn a_settled_tree_answers_as_it_does_without_a_book_and_a_quiet_pass_writes_noth
                 }
                 let with_book = scan(home.path(), Some(ccs.path()));
                 if pass >= QUIET_FROM {
-                    let without = scan(home.path(), None);
+                    let plain_ccs = tempfile::tempdir().unwrap();
+                    let without = scan(home.path(), Some(plain_ccs.path()));
                     let difference = first_difference(&normal(&with_book), &normal(&without));
                     if !difference.is_empty() {
                         for (role, path, tokens) in &drawn.placed {
