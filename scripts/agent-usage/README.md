@@ -70,6 +70,13 @@ Claude account with an allowlisted word (`surface`, `cli_version`, `config_off`,
 are invented, and both `aac-usage` and `usage.md` print why resets were
 unavailable.
 
+Version 1 snapshots may include the optional `listUnreadable: true` on an account
+when the list that names that provider's accounts could not be read. The account
+keeps its own reading time; accounts shown may come from the last list that could
+be read, and the provider's accounts may be missing. No message, file path or
+file name is published. Both `aac-usage` and `usage.md` print that the account
+list could not be read, and older readers ignore the field.
+
 
 Each window carries the provider's own `usedPercent`/`remainingPercent`, amounts (`used`, `limit`,
 `remaining`, `unit`) and `resetAt`. A missing number was not reported, not zero. `resetPassed: true`

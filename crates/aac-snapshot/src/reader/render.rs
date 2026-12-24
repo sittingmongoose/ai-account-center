@@ -471,6 +471,9 @@ pub(super) fn show(
             };
             let _ = writeln!(out, "    {reason}");
         }
+        if js::truthy(&a["listUnreadable"]) {
+            let _ = writeln!(out, "    {}", crate::markdown::UNREADABLE_LIST_TEXT);
+        }
         if matches!(s(a, "status"), "ok" | "cached") {
             for w in rows(a, "windows") {
                 let _ = writeln!(out, "{}", window(w, a, now, stale_limit(v)));
