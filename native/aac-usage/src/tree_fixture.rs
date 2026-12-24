@@ -195,7 +195,7 @@ pub fn restore(home: &Path) {
 #[cfg(not(unix))]
 pub fn restore(_home: &Path) {}
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn invalid_name(_index: u64) -> Option<std::ffi::OsString> {
     None
 }
