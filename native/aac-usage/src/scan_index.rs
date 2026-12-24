@@ -344,6 +344,14 @@ fn is_checkout(home: &Path, path: &Path) -> bool {
     }
 }
 
+fn header_says_the_same_file(entry: &LogEntry, device: u64, inode: u64, size: u64, changed: i128) -> bool {
+    entry.device == device && entry.inode == inode && entry.size == size && entry.changed == changed
+}
+
+fn usable_root(home: &Path, path: &Path) -> bool {
+    within_home(home, path) && !is_checkout(home, path)
+}
+
 fn valid_session(text: &str) -> bool {
     !text.is_empty() && text.chars().count() <= util::SESSION_MAX_LEN && !text.chars().any(char::is_control)
 }
@@ -1052,7 +1060,6 @@ impl Book {
             }
             seen += self.visit(id, &path, depth, &mut stack);
         }
-        let root = self.root_of(Root::Home);
         self.result(root, home, cut)
     }
 
@@ -1098,7 +1105,7 @@ impl Book {
                 return;
             }
             let slot = &mut kinds[kind as usize - 1];
-            if folder.flags & HOLDS != 0 && within_home(home, path) && !is_checkout(home, path) {
+            if folder.flags & HOLDS != 0 && usable_root(home, path) {
                 slot.1.push(path.to_path_buf());
             }
             if folder.flags & FAILED != 0 {
@@ -1172,7 +1179,7 @@ impl Book {
         let pass = self.pass;
         let entry = self.logs.get_mut(&key)?;
         entry.mark = pass;
-        if entry.device != device || entry.inode != inode || entry.size != meta.len() || entry.changed != changed {
+        if !header_says_the_same_file(entry, device, inode, meta.len(), changed) {
             return None;
         }
         let session = entry.session.clone();
@@ -1279,4 +1286,86 @@ pub(crate) fn walk(home: &Path, cache: &Path, budget: Duration, cap: usize) -> d
     let result = book.experiment_roots(home, budget, cap);
     book.save();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_header_is_the_same_file_only_with_the_same_size_identity_and_change() {
+        let entry = LogEntry {
+            device: 7,
+            inode: 11,
+            size: 100,
+            changed: 1_700_000_000_000,
+            session: "019a-1".to_string(),
+            mark: 1,
+        };
+        assert!(header_says_the_same_file(&entry, 7, 11, 100, 1_700_000_000_000));
+        assert!(!header_says_the_same_file(&entry, 8, 11, 100, 1_700_000_000_000));
+        assert!(!header_says_the_same_file(&entry, 7, 12, 100, 1_700_000_000_000));
+        assert!(!header_says_the_same_file(&entry, 7, 11, 101, 1_700_000_000_000));
+        assert!(!header_says_the_same_file(&entry, 7, 11, 100, 1_700_000_000_001));
+    }
+
+    #[test]
+    fn a_root_is_usable_inside_the_home_but_not_a_checkout_and_not_through_a_link() {
+        let home = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let plain = home.path().join("PM-Experiments/2026-12-01-run/codex");
+        std::fs::create_dir_all(&plain).unwrap();
+        let in_checkout = home.path().join("PM-Experiments/2026-12-02-run/codex");
+        std::fs::create_dir_all(&in_checkout).unwrap();
+        std::fs::create_dir_all(home.path().join("PM-Experiments/2026-12-02-run/.git")).unwrap();
+        assert!(usable_root(home.path(), &plain));
+        assert!(!usable_root(home.path(), &in_checkout));
+        assert!(!usable_root(home.path(), elsewhere.path()));
+        #[cfg(unix)]
+        {
+            let linked = home.path().join("PM-Experiments/2026-12-03-run");
+            std::os::unix::fs::symlink(&plain, &linked).unwrap();
+            assert!(!usable_root(home.path(), &linked));
+        }
+    }
+
+    #[test]
+    fn a_freed_slot_is_no_longer_named_by_any_root() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut book = Book::open(Some(cache.path()), home.path());
+        let home_root = book.root_of(Root::Home);
+        let omp_root = book.root_of(Root::Omp);
+        let log_root = book.alloc(Folder::root());
+        book.log_root = log_root;
+        book.drop_subtree(home_root);
+        assert_eq!(book.home_root, NONE);
+        book.drop_subtree(omp_root);
+        assert_eq!(book.omp_root, NONE);
+        book.drop_subtree(log_root);
+        assert_eq!(book.log_root, NONE);
+    }
+
+    #[test]
+    fn a_cut_pass_keeps_the_logs_it_never_marked() {
+        let home = tempfile::tempdir().unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let mut book = Book::open(Some(cache.path()), home.path());
+        let name = Name::from_os(std::ffi::OsStr::new("rollout-a.jsonl"));
+        book.logs.insert(
+            (0, name),
+            LogEntry {
+                device: 1,
+                inode: 2,
+                size: 3,
+                changed: 4,
+                session: "019a-1".to_string(),
+                mark: 0,
+            },
+        );
+        book.finish_logs(false);
+        assert_eq!(book.logs.len(), 1);
+        book.finish_logs(true);
+        assert_eq!(book.logs.len(), 0);
+    }
 }

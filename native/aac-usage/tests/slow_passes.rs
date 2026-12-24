@@ -698,23 +698,23 @@ fn a_cut_pass_keeps_the_logs_it_did_not_reach() {
     aac_usage::with_fixture_clock(|| {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
-        let mut paths = Vec::new();
-        for n in 0..4 {
-            paths.push(packed_log(
-                home.path(),
-                n + 1,
-                &format!("019a-cut-{n}"),
-                now_ms() - 2 * DAY_MS,
-            ));
+        let old = now_ms() - 2 * DAY_MS;
+        let mut first = None;
+        for day in 1..=20 {
+            for slot in 0..10 {
+                let path = packed_log(home.path(), day, &format!("019a-cut-{day:02}-{slot:02}"), old);
+                first.get_or_insert(path);
+            }
         }
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         let kept = book_logs(ccs.path());
-        assert_eq!(kept, 4, "the first pass did not save four logs");
-        let hook = paths[0].clone();
+        assert_eq!(kept, 200, "the first pass did not save the logs it read");
+        let hook = first.expect("a packed log");
         aac_usage::read::codex::seam::after_next_peek(&hook, || {
             aac_usage::advance_fixture_clock(Duration::from_secs(3_600));
         });
+        aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let cut = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         let after = book_logs(ccs.path());
         println!(
@@ -722,7 +722,7 @@ fn a_cut_pass_keeps_the_logs_it_did_not_reach() {
             cut["truncated"]
         );
         assert_eq!(cut["truncated"].as_bool(), Some(true), "the pass was not cut: {cut}");
-        assert_eq!(after, 4, "the cut pass dropped logs it never read");
+        assert_eq!(after, 200, "the cut pass dropped logs it never read");
     });
 }
 
