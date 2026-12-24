@@ -87,8 +87,8 @@ impl Producer {
                 continue;
             };
             for pin in pins.values() {
-                let Ok(login) = super::codex_instances::own_login(&Some(inventory.clone()), pin)
-                else {
+                let listed = Some(inventory.clone());
+                let Ok(login) = super::codex_instances::own_login(&listed, pin) else {
                     continue;
                 };
                 if due(login, now) {
@@ -140,6 +140,7 @@ mod tests {
     struct Agent {
         revision: AtomicU64,
         asked: Mutex<Vec<String>>,
+        calls: Mutex<Vec<(String, String)>>,
         present: bool,
         ends: i64,
         answers: bool,
@@ -150,6 +151,7 @@ mod tests {
             Arc::new(Self {
                 revision: AtomicU64::new(1),
                 asked: Mutex::new(Vec::new()),
+                calls: Mutex::new(Vec::new()),
                 present,
                 ends,
                 answers,
@@ -174,11 +176,30 @@ mod tests {
         fn asked(&self) -> Vec<String> {
             self.asked.lock().unwrap().clone()
         }
+
+        fn calls(&self) -> Vec<(String, String)> {
+            self.calls.lock().unwrap().clone()
+        }
+
+        fn renewed_on(&self) -> Vec<String> {
+            let mut hosts: Vec<String> = self
+                .calls()
+                .into_iter()
+                .filter(|(_, verb)| verb == RENEW_VERB)
+                .map(|(host, _)| host)
+                .collect();
+            hosts.sort();
+            hosts
+        }
     }
 
-    fn agent(agent: &Arc<Agent>) -> AskFixture {
-        let held = Arc::clone(agent);
-        Arc::new(move |_, _, verb, args| {
+    fn fake_agent(source: &Arc<Agent>) -> AskFixture {
+        let held = Arc::clone(source);
+        Arc::new(move |_, alias, verb, args| {
+            held.calls
+                .lock()
+                .unwrap()
+                .push((alias.unwrap_or_default().to_owned(), verb.to_owned()));
             held.asked.lock().unwrap().push(format!(
                 "{verb}{}",
                 if args.get("refused") == Some(&json!(true)) {
@@ -271,7 +292,7 @@ mod tests {
     async fn an_ended_login_is_renewed_and_read_at_its_new_revision() {
         let dir = tempfile::tempdir().expect("root");
         let agent = Agent::new(true, NOW - 3_600_000, true);
-        let producer = producer(dir.path(), agent(&agent));
+        let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
         let ((sample, failure), fresh) = producer
             .codex_login_reply(&primary(), &login, &pin(), NOW)
@@ -296,7 +317,7 @@ mod tests {
     async fn a_reading_with_days_left_is_never_interrupted() {
         let dir = tempfile::tempdir().expect("root");
         let agent = Agent::new(true, NOW + 4 * DAY_MS, true);
-        let producer = producer(dir.path(), agent(&agent));
+        let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
         let ((sample, failure), fresh) = producer
             .codex_login_reply(&primary(), &login, &pin(), NOW)
@@ -310,7 +331,7 @@ mod tests {
     async fn an_agent_without_the_new_fields_is_read_as_before() {
         let dir = tempfile::tempdir().expect("root");
         let agent = Agent::new(false, 0, false);
-        let producer = producer(dir.path(), agent(&agent));
+        let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
         let ((sample, failure), fresh) = producer
             .codex_login_reply(&primary(), &login, &pin(), NOW)
@@ -329,7 +350,7 @@ mod tests {
     async fn a_refused_reading_with_days_left_asks_for_the_renewal_by_name() {
         let dir = tempfile::tempdir().expect("root");
         let agent = Agent::new(true, NOW + 5 * DAY_MS, false);
-        let producer = producer(dir.path(), agent(&agent));
+        let producer = producer(dir.path(), fake_agent(&agent));
         let login = agent.login();
         let ((sample, _), _) = producer
             .codex_login_reply(&primary(), &login, &pin(), NOW)
@@ -347,28 +368,92 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn agent_skipping(source: &Arc<Agent>, off: &str) -> AskFixture {
+        let inner = fake_agent(source);
+        let off = off.to_owned();
+        Arc::new(move |platform, alias, verb, args| {
+            if alias == Some(off.as_str()) {
+                return Err("transport fixture unavailable");
+            }
+            inner(platform, alias, verb, args)
+        })
+    }
+
+    #[cfg(unix)]
+    fn two_computers(root: &std::path::Path) -> std::path::PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let ccs = producer_root(root);
+        std::fs::create_dir_all(&ccs).expect("ccs");
+        std::fs::set_permissions(&ccs, std::fs::Permissions::from_mode(0o700)).expect("ccs mode");
+        let file = ccs.join("computers.json");
+        std::fs::write(
+            &file,
+            br#"{"ubuntu":{"label":"Ubuntu","os":"linux","sshAlias":"ubuntu"},
+                  "second":{"label":"Second","os":"linux","sshAlias":"second"}}"#,
+        )
+        .expect("computers");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))
+            .expect("computers mode");
+        ccs
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
-    async fn the_round_renews_each_pinned_login_that_is_due() {
+    async fn the_round_renews_a_due_login_on_every_computer_the_first_one_included() {
         let dir = tempfile::tempdir().expect("root");
+        let ccs = two_computers(dir.path());
         let agent = Agent::new(true, NOW - 60_000, true);
-        let producer = producer(dir.path(), agent(&agent));
-        write_switch(&producer_root(dir.path()), IDENTITY);
+        let producer = producer(dir.path(), fake_agent(&agent));
+        write_switch(&ccs, IDENTITY);
         producer.codex_renewal_round(NOW).await;
         assert_eq!(
-            agent.asked(),
-            ["failover-inventory".to_owned(), RENEW_VERB.to_owned()]
+            agent.renewed_on(),
+            ["second".to_owned(), "ubuntu".to_owned()],
+            "{:?}",
+            agent.calls()
+        );
+        let mut read: Vec<String> = agent
+            .calls()
+            .into_iter()
+            .filter(|(_, verb)| verb == "failover-inventory")
+            .map(|(host, _)| host)
+            .collect();
+        read.sort();
+        assert_eq!(
+            read,
+            ["second".to_owned(), "ubuntu".to_owned()],
+            "{:?}",
+            agent.calls()
         );
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_round_leaves_a_login_that_is_not_due_alone() {
+    async fn the_round_starts_nothing_while_no_login_is_due() {
         let dir = tempfile::tempdir().expect("root");
+        let ccs = two_computers(dir.path());
         let agent = Agent::new(true, NOW + 5 * DAY_MS, true);
-        let producer = producer(dir.path(), agent(&agent));
-        write_switch(&producer_root(dir.path()), IDENTITY);
+        let producer = producer(dir.path(), fake_agent(&agent));
+        write_switch(&ccs, IDENTITY);
         producer.codex_renewal_round(NOW).await;
-        assert_eq!(agent.asked(), ["failover-inventory".to_owned()]);
+        assert!(agent.renewed_on().is_empty(), "{:?}", agent.calls());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_computer_that_cannot_be_read_is_skipped_and_the_round_goes_on() {
+        let dir = tempfile::tempdir().expect("root");
+        let ccs = two_computers(dir.path());
+        let agent = Agent::new(true, NOW - 60_000, true);
+        let producer = producer(dir.path(), agent_skipping(&agent, "second"));
+        write_switch(&ccs, IDENTITY);
+        producer.codex_renewal_round(NOW).await;
+        assert_eq!(
+            agent.renewed_on(),
+            ["ubuntu".to_owned()],
+            "{:?}",
+            agent.calls()
+        );
     }
 
     #[cfg(unix)]

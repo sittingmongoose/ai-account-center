@@ -786,7 +786,7 @@ impl Producer {
         let record = codex_instances::last_good_record(
             &key,
             pin,
-            found.login,
+            &found.login,
             reading,
             found.computer.map_or(primary, |computer| {
                 (computer.id.as_str(), computer.label.as_str())
@@ -846,7 +846,7 @@ impl Producer {
                 .map(|(id, label)| FallbackComputer {
                     id: id.clone(),
                     label: label.clone(),
-                    inventory: OnceCell::new(),
+                    inventory: Mutex::new(None),
                 })
                 .collect(),
         )
@@ -1046,7 +1046,7 @@ impl Producer {
                 let mut row = codex_instances::read_row(
                     &name,
                     is_active,
-                    found.login,
+                    &found.login,
                     found.sample.as_ref(),
                     found.failure.as_deref(),
                     label.as_deref(),
