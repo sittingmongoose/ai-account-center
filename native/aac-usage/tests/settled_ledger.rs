@@ -735,6 +735,66 @@ fn a_covered_tombstone_does_not_swallow_its_messages_when_their_new_file_goes_to
 }
 
 #[test]
+fn a_file_or_tombstone_without_a_note_is_named_only_after_a_whole_walk() {
+    for (buried, list) in [(false, "goneWithoutNote"), (true, "tombstonesWithoutNote")] {
+        let mut own = OwnTurn::settled();
+        if buried {
+            fs::remove_file(&own.file).unwrap();
+            own.scan(false);
+        }
+        fs::remove_file(note_path(own.home.path(), "omp", &own.key).unwrap()).unwrap();
+        if !buried {
+            fs::remove_file(&own.file).unwrap();
+        }
+        let blocked = own.write("blocked", &turn(USED - 10_000, 7));
+        let block = Unreadable::new(&blocked);
+        let during = own.scan(false)["kinds"]["omp"].clone();
+        assert_eq!(during["partial"], true, "{during}");
+        for either in ["goneWithoutNote", "tombstonesWithoutNote"] {
+            assert!(during.get(either).is_none(), "{either}: {during}");
+        }
+        drop(block);
+        fs::remove_file(&blocked).unwrap();
+        let after = own.scan(false)["kinds"]["omp"].clone();
+        assert_eq!(after[list], json!([own.key]), "{after}");
+    }
+}
+
+#[test]
+fn a_tombstone_whose_note_cannot_be_read_is_not_named_as_having_none() {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(false);
+    fs::write(note_path(own.home.path(), "omp", &own.key).unwrap(), b"damaged").unwrap();
+    let reading = own.scan(false)["kinds"]["omp"].clone();
+    assert_eq!(reading["partial"], true, "{reading}");
+    assert!(reading.get("tombstonesWithoutNote").is_none(), "{reading}");
+}
+
+#[test]
+fn an_answer_names_a_thousand_files_without_a_note_and_the_next_one_the_rest() {
+    let (home, files, mut central) = settled_tool(&OMP, 1_001);
+    central.scan(home.path());
+    held_everything(&OMP, &mut central, home.path());
+    for file in &files {
+        fs::remove_file(note_path(home.path(), "omp", &central.key_of(file)).unwrap()).unwrap();
+        fs::remove_file(file).unwrap();
+    }
+    let named = |central: &mut Central| -> Vec<String> {
+        let reading = central.scan(home.path()).0["kinds"]["omp"].clone();
+        serde_json::from_value(reading["goneWithoutNote"].clone()).unwrap()
+    };
+    let first = named(&mut central);
+    assert_eq!(first.len(), 1_000);
+    for key in &first {
+        central.prints.remove(key);
+    }
+    let rest = named(&mut central);
+    assert_eq!(rest.len(), 1);
+    assert!(central.prints.contains_key(&rest[0]));
+}
+
+#[test]
 fn a_tombstone_without_a_note_is_named_apart_from_recorded_files() {
     let mut own = OwnTurn::settled();
     fs::remove_file(&own.file).unwrap();

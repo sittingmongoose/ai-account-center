@@ -840,6 +840,7 @@ struct MovedRun {
     when: i64,
     gone: PathBuf,
     now_in: PathBuf,
+    other: PathBuf,
 }
 
 impl MovedRun {
@@ -867,10 +868,11 @@ impl MovedRun {
             when,
             gone,
             now_in,
+            other,
         };
         assert_eq!(moved.pass().1, total);
         if kept_elsewhere {
-            cursor_delete(&other, "run-d-deleted");
+            cursor_delete(&moved.other, "run-d-deleted");
         }
         (moved, total)
     }
@@ -889,23 +891,20 @@ impl MovedRun {
     }
 }
 
-fn a_held_back_cursor_answer_keeps_every_total(trouble: CursorTrouble, kept_elsewhere: bool) {
+fn a_store_deleted_after_its_run_moved_keeps_every_total(
+    trouble: CursorTrouble,
+    kept_elsewhere: bool,
+) {
     let (mut moved, total) = MovedRun::ready(kept_elsewhere);
     cursor_delete(&moved.gone, "run-moved");
     assert_eq!(moved.pass().1, total);
-    let held = moved.lab.held_prints("cursor");
     moved.move_the_run();
     trouble.cause(&moved.now_in, moved.lab.old_at);
     for _ in 0..2 {
         let (read, stored) = moved.pass();
         assert_eq!(read["partial"], true, "{read}");
         assert!(trouble.visible_in(&read), "{trouble:?}: {read}");
-        assert_eq!(read["fingerprints"], json!({}), "{read}");
-        for full_list in ["cursorSnapshot", "cursorComplete", "replacedFiles"] {
-            assert!(read.get(full_list).is_none(), "{full_list}: {read}");
-        }
-        assert_eq!(stored, total, "{trouble:?}");
-        assert_eq!(moved.lab.held_prints("cursor"), held);
+        assert_eq!(stored, total, "{trouble:?}: {read}");
     }
     trouble.clear(&moved.now_in);
     for _ in 0..4 {
@@ -916,23 +915,50 @@ fn a_held_back_cursor_answer_keeps_every_total(trouble: CursorTrouble, kept_else
 }
 
 #[test]
-fn a_cursor_answer_held_back_beside_an_unreadable_run_keeps_a_deleted_store() {
-    a_held_back_cursor_answer_keeps_every_total(CursorTrouble::UnreadableRun, false);
+fn a_cursor_store_gone_after_its_run_moved_beside_an_unreadable_run_keeps_its_other_runs() {
+    a_store_deleted_after_its_run_moved_keeps_every_total(CursorTrouble::UnreadableRun, false);
 }
 
 #[test]
-fn a_cursor_answer_held_back_beside_an_unreadable_run_keeps_what_other_stores_kept() {
-    a_held_back_cursor_answer_keeps_every_total(CursorTrouble::UnreadableRun, true);
+fn a_cursor_store_gone_after_its_run_moved_beside_an_unreadable_run_keeps_what_other_stores_kept() {
+    a_store_deleted_after_its_run_moved_keeps_every_total(CursorTrouble::UnreadableRun, true);
 }
 
 #[test]
-fn a_cursor_answer_held_back_beside_an_unread_log_keeps_a_deleted_store() {
-    a_held_back_cursor_answer_keeps_every_total(CursorTrouble::UnreadLog, false);
+fn a_cursor_store_gone_after_its_run_moved_beside_an_unread_log_keeps_its_other_runs() {
+    a_store_deleted_after_its_run_moved_keeps_every_total(CursorTrouble::UnreadLog, false);
 }
 
 #[test]
-fn a_cursor_answer_held_back_beside_an_unread_log_keeps_what_other_stores_kept() {
-    a_held_back_cursor_answer_keeps_every_total(CursorTrouble::UnreadLog, true);
+fn a_cursor_store_gone_after_its_run_moved_beside_an_unread_log_keeps_what_other_stores_kept() {
+    a_store_deleted_after_its_run_moved_keeps_every_total(CursorTrouble::UnreadLog, true);
+}
+
+#[test]
+fn a_held_back_cursor_answer_leaves_a_deleted_stores_usage_alone() {
+    let (mut moved, total) = MovedRun::ready(true);
+    remove_store(&moved.gone);
+    assert_eq!(moved.pass().1, total);
+    let held = moved.lab.held_prints("cursor");
+    cursor_runs(
+        &moved.now_in,
+        &[
+            ("run-moved".into(), moved.lab.old_at, 100),
+            ("run-d-deleted".into(), moved.lab.old_at, 50_000),
+        ],
+    );
+    let (read, stored) = moved.pass();
+    assert_eq!(read["partial"], true, "{read}");
+    assert_eq!(read["fingerprints"], json!({}), "{read}");
+    for full_list in ["cursorSnapshot", "cursorComplete", "replacedFiles"] {
+        assert!(read.get(full_list).is_none(), "{full_list}: {read}");
+    }
+    assert_eq!(stored, total, "{read}");
+    assert_eq!(moved.lab.held_prints("cursor"), held);
+    for _ in 0..3 {
+        assert_eq!(moved.pass().1, total);
+    }
+    assert!(moved.pass().0.get("partial").is_none());
 }
 
 #[test]

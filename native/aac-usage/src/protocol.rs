@@ -3363,13 +3363,16 @@ fn list_kind(
     partial_from_run: bool,
     optional_limited: bool,
 ) -> KindListing {
-    let mut partial = partial_from_run;
+    let withheld = collector.withheld(kind);
+    let mut partial = partial_from_run || withheld;
     let read_failures = collector.read_failures.get(kind).filter(|f| !f.is_empty()).map(|f| {
         partial = true;
         f.len()
     });
     let cursor_snapshot = (kind == "cursor" && ran).then_some(collector.cursor_snapshot).flatten();
-    let replaced_files = if cursor_snapshot == Some("whole") {
+    let replaced_files = if withheld {
+        None
+    } else if cursor_snapshot == Some("whole") {
         collector
             .prior_kind(kind)
             .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
@@ -3520,7 +3523,7 @@ fn finalize_kind(
         search_limit,
         unreadable,
     } = if held_back {
-        list_kind(collector, kind, state, ran, true, optional_limited)
+        list_kind(collector, kind, state, ran, partial_from_run, optional_limited)
     } else {
         listed
     };
@@ -7309,6 +7312,25 @@ mod g2_invariant_and_picker_tests {
             "read_evidence",
         ] {
             assert!(!raw.contains(forbidden), "leaked {forbidden} in scan answer");
+        }
+    }
+
+    #[test]
+    fn a_withheld_tool_is_listed_as_partial_and_names_no_replaced_files() {
+        for (kind, snapshot) in [("claude", None), ("grok", None), ("cursor", Some("whole"))] {
+            let mut collector = Collector::new(1_000, 60.0, Map::new());
+            collector.cursor_snapshot = snapshot;
+            collector.force_replaced_for_test(kind, &"a".repeat(64), ReplaceReason::Moved);
+            let list = |collector: &Collector| list_kind(collector, kind, "ok", true, false, false);
+            let whole = list(&collector);
+            assert!(whole.whole && !whole.partial, "{kind}");
+            assert_eq!(whole.cursor_snapshot, snapshot, "{kind}");
+            assert_eq!(whole.replaced_files.is_some(), snapshot.is_none(), "{kind}");
+            collector.withhold_kind(kind);
+            let withheld = list(&collector);
+            assert!(!withheld.whole && withheld.partial, "{kind}");
+            assert_eq!(withheld.cursor_snapshot, None, "{kind}");
+            assert_eq!(withheld.replaced_files, None, "{kind}");
         }
     }
 

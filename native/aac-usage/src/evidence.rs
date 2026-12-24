@@ -53,7 +53,7 @@ pub(crate) fn is_tombstone(print: &PriorPrint) -> bool {
 }
 
 fn is_emptied_tombstone(print: &PriorPrint) -> bool {
-    print.newest_usage_ms().is_none() && print.head_string() == Some(grave_head(&Records::default(), &[]))
+    print.head_string() == Some(grave_head(&Records::default(), &[]))
 }
 
 pub(crate) fn is_fresh_tombstone(print: &crate::util::Print) -> bool {
@@ -1700,20 +1700,21 @@ impl Evidence {
     }
 
     fn vanished(collector: &Collector, kind: &str, filekey: &str, complete: bool) -> bool {
-        complete || kind == crate::read::grok::KIND && collector.is_replaced(kind, filekey)
+        complete
+            || kind == crate::read::grok::KIND && collector.is_replaced(kind, filekey)
+            || kind == "cursor" && collector.cursor_snapshot == Some("whole")
     }
 
     pub fn wait_for_absent_holders(collector: &mut Collector, kind: &str, complete: bool) -> bool {
         let Some(mut evidence) = collector.evidence.take() else {
             return false;
         };
-        let mut waits = false;
-        for holder in evidence.absent_holders.remove(kind).unwrap_or_default() {
-            if !Self::vanished(collector, kind, &holder, complete) {
-                evidence.reread_next.insert((kind.to_string(), holder));
-                waits = true;
-            }
-        }
+        let waits = evidence
+            .absent_holders
+            .remove(kind)
+            .unwrap_or_default()
+            .iter()
+            .any(|holder| !Self::vanished(collector, kind, holder, complete));
         if waits {
             collector.withhold_kind(kind);
         }
@@ -2045,14 +2046,8 @@ impl Evidence {
     }
 
     pub fn tombstones(collector: &mut Collector, kind: &str, complete: bool) -> Burial {
-        if !Self::buries(collector, kind) {
+        if !Self::buries(collector, kind) || collector.withheld(kind) {
             return Burial::default();
-        }
-        if collector.withheld(kind) {
-            return Burial {
-                incomplete: true,
-                ..Burial::default()
-            };
         }
         let Some(mut evidence) = collector.evidence.take() else {
             return Burial::default();
@@ -2219,7 +2214,7 @@ impl Evidence {
                     let Some(old) = self.load(kind, key) else {
                         if withheld.contains(key) {
                             whole = false;
-                            if complete && self.dirs.existing_mask(kind, key) == 0 {
+                            if self.dirs.existing_mask(kind, key) == 0 {
                                 without_note.insert(key.clone());
                             }
                         } else {
