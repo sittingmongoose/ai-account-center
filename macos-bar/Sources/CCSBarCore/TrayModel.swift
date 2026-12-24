@@ -870,11 +870,11 @@ public enum TrayFormat {
   }
 
   public static func packUsedWords(used: Double, limit: Double, unit: String?) -> String {
-    decimal2(used) + " of " + quantity(limit, unit: unit) + " used"
+    decimal2(used) + " " + (unit ?? "") + " of " + decimal2(limit) + " " + (unit ?? "") + " used"
   }
 
   public static func packAmountWords(remaining: Double?, used: Double?, limit: Double?, unit: String?) -> String {
-    if let remaining { return quantity(remaining, unit: unit) + " remaining" }
+    if let remaining { return decimal2(remaining) + " " + (unit ?? "") + " remaining" }
     if let used, let limit { return packUsedWords(used: used, limit: limit, unit: unit) }
     if let limit { return quantity(limit, unit: unit) + " total" }
     if let used { return quantity(used, unit: unit) + " used" }

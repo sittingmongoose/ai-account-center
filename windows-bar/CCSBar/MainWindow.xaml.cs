@@ -1193,9 +1193,9 @@ public partial class MainWindow : Window
     internal static List<string> PackAmountWords(QuotaWindow item)
     {
         var amounts = new List<string>();
-        if (item.Used is double used && double.IsFinite(used) && used >= 0) amounts.Add("Used " + Formatting.Amount(used, item.Unit));
-        if (item.Limit is double limit && double.IsFinite(limit) && limit >= 0) amounts.Add("Limit " + Formatting.Amount(limit, item.Unit));
-        if (item.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0) amounts.Add("Remaining " + Formatting.Amount(remaining, item.Unit));
+        if (item.Used is double used && double.IsFinite(used) && used >= 0) amounts.Add("Used " + Formatting.Decimal2(used) + " " + item.Unit);
+        if (item.Limit is double limit && double.IsFinite(limit) && limit >= 0) amounts.Add("Limit " + Formatting.Decimal2(limit) + " " + item.Unit);
+        if (item.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0) amounts.Add("Remaining " + Formatting.Decimal2(remaining) + " " + item.Unit);
         return amounts;
     }
 
