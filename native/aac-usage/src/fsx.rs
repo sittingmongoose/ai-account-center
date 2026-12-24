@@ -668,7 +668,6 @@ pub fn open_folder(path: &Path) -> io::Result<std::fs::File> {
 
 #[cfg(windows)]
 fn windows_identity(path: &Path) -> Option<(u64, u64)> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_FLAG_BACKUP_SEMANTICS, FILE_SHARE_DELETE, FILE_SHARE_READ,
