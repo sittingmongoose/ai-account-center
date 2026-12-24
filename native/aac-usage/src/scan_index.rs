@@ -847,6 +847,14 @@ impl Book {
         root
     }
 
+    pub(crate) fn forget_stamp(&mut self, id: u32) {
+        if id == NONE || id as usize >= self.folders.len() {
+            return;
+        }
+        self.folders[id as usize].stamp = 0;
+        self.dirty = true;
+    }
+
     pub(crate) fn refresh(&mut self, id: u32, path: &Path, depth: usize, rules: &Rules<'_>) -> Fresh {
         let stamp = match folder_stamp(path) {
             Ok(stamp) => stamp,
@@ -1036,12 +1044,17 @@ impl Book {
         let mut seen = 0usize;
         let mut cut = false;
         let mut stack = vec![(root, home.to_path_buf(), 0usize)];
+        let mut last = NONE;
         while let Some((id, path, depth)) = stack.pop() {
             if seen >= cap || crate::clock::now() >= deadline {
                 cut = true;
                 break;
             }
+            last = id;
             seen += self.visit(id, &path, depth, &mut stack);
+        }
+        if cut {
+            self.forget_stamp(last);
         }
         self.result(root, home, cut)
     }

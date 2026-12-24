@@ -165,8 +165,12 @@ fn scan_session_roots(home: &Path, collector: &mut Collector, book: &mut Book) -
     let mut examined = 0usize;
     let mut truncated = false;
     let mut limit_read: Option<usize> = None;
+    let mut last: Option<u32> = None;
     while let Some((id, path, depth)) = stack.pop() {
         if visited >= SCAN_MAX_DIRS || examined > SCAN_MAX_ENTRIES || crate::clock::now() >= deadline {
+            if let Some(id) = last {
+                book.forget_stamp(id);
+            }
             limit_read = Some(book.held_paths(root, &base).len());
             break;
         }
@@ -174,6 +178,7 @@ fn scan_session_roots(home: &Path, collector: &mut Collector, book: &mut Book) -
             continue;
         }
         visited += 1;
+        last = Some(id);
         let fresh = book.refresh(id, &path, depth, &rules);
         if matches!(fresh, Fresh::Gone | Fresh::Unreadable) {
             continue;
