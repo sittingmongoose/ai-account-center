@@ -601,7 +601,7 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             fs::create_dir_all(&path).unwrap();
             fs::write(
                 path.join(session_name(&format!("add{pass}"))),
-                omp_text(&format!("add{pass}")),
+                omp_text(&format!("add{pass}"), 400 + i64::from(pass)),
             )
             .unwrap();
             changes.push(format!("add {target}"));
@@ -612,7 +612,12 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             if path.exists() {
                 fs::remove_file(&path).unwrap();
             } else {
-                fs::write(&path, codex_text(&format!("gone{pass}"), "gpt-6.1-sol", LOG_STAMP)).unwrap();
+                let tokens = 420 + i64::from(pass);
+                fs::write(
+                    &path,
+                    codex_text_with(&format!("gone{pass}"), "gpt-6.1-sol", LOG_STAMP, tokens),
+                )
+                .unwrap();
             }
             changes.push(format!("toggle {}", path.display()));
         }
@@ -621,7 +626,7 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             fs::create_dir_all(&source).unwrap();
             fs::write(
                 source.join(session_name(&format!("rename{pass}"))),
-                omp_text(&format!("rename{pass}")),
+                omp_text(&format!("rename{pass}"), 440 + i64::from(pass)),
             )
             .unwrap();
             let renamed = home.join(format!("PM-Experiments/renamed-{pass}"));
@@ -634,7 +639,7 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             fs::create_dir_all(&source).unwrap();
             fs::write(
                 source.join(rollout_name(&format!("move{pass}"))),
-                codex_text(&format!("move{pass}"), "gpt-6.1-sol", LOG_STAMP),
+                codex_text_with(&format!("move{pass}"), "gpt-6.1-sol", LOG_STAMP, 460 + i64::from(pass)),
             )
             .unwrap();
             let destination = home.join("PM-Experiments/moved-to");
@@ -646,13 +651,13 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
         4 => {
             let log = home.join(".codex/sessions/2026/06/15/rollout-2026-06-15T12-00-00-own.jsonl");
             let current = fs::read_to_string(&log).unwrap();
-            let session = if current.contains("\"id\":\"own\"") {
-                "0wn"
+            let next = if current.contains("\"id\":\"own\"") {
+                current.replace("\"id\":\"own\"", "\"id\":\"0wn\"")
             } else {
-                "own"
+                current.replace("\"id\":\"0wn\"", "\"id\":\"own\"")
             };
-            fs::write(&log, codex_text(session, "gpt-6.1-sol", LOG_STAMP)).unwrap();
-            changes.push(format!("replace same size session={session}"));
+            fs::write(&log, next).unwrap();
+            changes.push("replace same size".to_string());
         }
         5 => {
             let folder = home.join(&target);
@@ -692,7 +697,7 @@ pub fn mutate(home: &Path, seed: u64, pass: u32, kind: &str) -> Vec<String> {
             fs::create_dir_all(folder.join("two")).unwrap();
             fs::write(
                 folder.join("one").join(session_name(&format!("two-changes{pass}"))),
-                omp_text("two"),
+                omp_text("two", 480 + i64::from(pass)),
             )
             .unwrap();
             fs::write(folder.join("two").join("note.txt"), "x\n").unwrap();
