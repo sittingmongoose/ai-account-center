@@ -1622,14 +1622,15 @@ body { min-height: 100dvh; }
 @media (max-width: 1239.98px) { .chrome-in { gap: 14px; padding: 0 16px; } .chrome .status-line { display: none; } }
 @media (min-width: 1240px) {
   .chrome-in { gap: 12px; padding: 0 20px; }
-  .chrome .nav a { padding: 0 10px; }
-}
-@media (min-width: 1240px) and (max-width: 1319.98px) {
   .chrome .nav a { padding: 0 6px; }
 }
 @media (min-width: 1240px) and (max-width: 1279.98px) {
   .chrome-in { gap: 8px; padding: 0 16px; }
   .chrome-right { gap: 4px; }
+  .chrome-sep { margin: 0 2px; }
+  .chrome .status-line { margin-right: 2px; }
+}
+@media (min-width: 1440px) {
   .chrome-sep { margin: 0 2px; }
   .chrome .status-line { margin-right: 2px; }
 }
