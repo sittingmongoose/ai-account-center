@@ -1136,6 +1136,13 @@ mod tests {
         };
         let mpath = ccs.join("disabled-rollback/manifest.json");
         std::fs::create_dir_all(mpath.parent().unwrap()).unwrap();
+        let held = mpath.with_file_name("0001.moved");
+        std::fs::write(&held, b"old-login-bytes").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -1189,8 +1196,9 @@ mod tests {
             login_rollback::has_quarantined_codex(&ccs, "quarantined"),
             Ok(false)
         );
-        assert!(
-            std::fs::symlink_metadata(ccs.join("disabled-rollback/0001.moved")).is_ok(),
+        assert_eq!(
+            std::fs::read(&held).unwrap(),
+            b"old-login-bytes",
             "the old login stays where it is"
         );
 

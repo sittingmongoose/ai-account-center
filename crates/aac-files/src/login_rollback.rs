@@ -1481,7 +1481,7 @@ mod tests {
         }
         std::fs::write(alpha.join("auth.json"), b"alpha-login").unwrap();
         std::fs::write(beta.join("auth.json"), b"beta-login").unwrap();
-        listed(&places.ccs, &["alpha"]);
+        listed(&places.ccs, &["alpha", "beta"]);
         let planned = vec![
             Planned {
                 kind: Kind::CodexSaved,
