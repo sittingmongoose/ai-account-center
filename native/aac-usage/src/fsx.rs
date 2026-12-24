@@ -592,9 +592,8 @@ pub fn folder_change_stamp(_path: &Path, _metadata: &fs::Metadata) -> Option<(u6
     #[cfg(windows)]
     {
         let file = open_folder(_path).ok()?;
-        let opened = file.metadata().ok()?;
-        let identity = opened_identity(&file, &opened)?;
-        let changed = opened_change_time_ns(&file, &opened)?;
+        let identity = opened_identity(&file, _metadata)?;
+        let changed = opened_change_time_ns(&file, _metadata)?;
         (changed != 0).then_some((identity.0, identity.1, changed))
     }
     #[cfg(not(any(unix, windows)))]
