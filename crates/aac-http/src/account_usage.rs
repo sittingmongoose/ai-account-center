@@ -604,4 +604,34 @@ mod tests {
             Ok(false)
         );
     }
+
+    #[test]
+    fn a_reading_taken_before_a_newer_publish_still_renders_that_reading() {
+        let cache = AccountUsageCache::default();
+        let source = source("mac", false);
+        cache
+            .publish(
+                Desktop::Mac,
+                false,
+                10,
+                dashboard(row("ok", "fixture", 10)),
+                facts(),
+            )
+            .expect("first publish");
+        let taken = cache.feeds.latest(&source).expect("the taken generation");
+        cache
+            .publish(
+                Desktop::Mac,
+                false,
+                11,
+                dashboard(row("ok", "fixture", 90)),
+                facts(),
+            )
+            .expect("second publish");
+        let rendered = prepared(&cache.feeds, &source, &taken)
+            .expect("the taken generation still prepares")
+            .render(ISO, TS);
+        let value: Value = serde_json::from_slice(&rendered).expect("rendered dashboard");
+        assert_eq!(value["accounts"][0]["windows"][0]["usedPercent"], json!(10));
+    }
 }

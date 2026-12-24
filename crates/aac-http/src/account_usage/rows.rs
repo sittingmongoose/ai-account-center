@@ -215,6 +215,52 @@ pub(super) fn additional(
     row
 }
 
+pub(super) fn list_problem(row: &mut Value, problem: &str) {
+    row["listProblem"] = json!(problem);
+    row["message"] = match row["message"].as_str().filter(|words| !words.is_empty()) {
+        Some(words) => json!(format!("{words} {problem}")),
+        None => json!(problem),
+    };
+}
+
+pub(super) fn tell_list_problem(
+    rows: &mut Vec<Value>,
+    provider: &str,
+    problem: &str,
+    desktop: Desktop,
+) {
+    if !rows.iter().any(|row| row["provider"] == provider) {
+        rows.push(unlisted(provider, desktop));
+    }
+    for row in rows.iter_mut().filter(|row| row["provider"] == provider) {
+        list_problem(row, problem);
+    }
+}
+
+fn unlisted(provider: &str, desktop: Desktop) -> Value {
+    let platform = if provider == "claude" {
+        desktop.word()
+    } else {
+        "ubuntu"
+    };
+    let source = Source {
+        id: format!("{provider}:usage"),
+        provider: provider.into(),
+        platform: platform.into(),
+        ssh_host: None,
+        label: None,
+        email: None,
+        credential: super::sources::Credential::Discover,
+        created_at: None,
+        created_by: None,
+        discovered_key: None,
+    };
+    let (host, name) = super::producer::source_host(platform, None);
+    let mut row = additional(&source, &host, &name, None);
+    row["message"] = Value::Null;
+    row
+}
+
 fn apply_verified_source(row: &mut Value, host: &str, verified: &Value) {
     let computers: Value =
         serde_json::from_str(crate::account_reads::COMPUTERS).expect("bundled computers");

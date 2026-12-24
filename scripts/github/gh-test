@@ -61,10 +61,8 @@ jobs:
             ~/.cargo/registry/cache
             ${{{{ runner.os == 'Linux' && '~/.cargo/git/db' || '~/.cargo/registry/src' }}}}
             target
-          key: ${{{{ runner.os }}}}-rust-tests-v2-${{{{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}}}-${{{{ github.run_id }}}}
-          restore-keys: |
-            ${{{{ runner.os }}}}-rust-tests-v2-${{{{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}}}-
-            ${{{{ runner.os }}}}-rust-tests-v2-
+          key: ${{{{ runner.os }}}}-rust-tests-v3-${{{{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}}}
+          restore-keys: ${{{{ runner.os }}}}-rust-tests-v3-
       - name: Carry out the experiment and report its result
         shell: bash
         run: |
@@ -81,6 +79,12 @@ KEEP_STEP = """      - name: Keep the folder {folder}
           include-hidden-files: true
           retention-days: 1
 """
+
+
+NEVER_CANCEL = "Never cancel a run, not even an outdated one: GitHub mails the repository's owner about it. Leave it to run out."
+LISTED = r"\[([^\[\]]+)\]"
+MATRIX_LINE = (rf"        [\w-]+: (?:{LISTED}|\$\{{\{{ fromJSON\(needs\.landed\.outputs\.proven == 'true'"
+               rf" && '\[[^\[\]]+\]' \|\| '{LISTED}'\) \}}\}})")
 
 
 def workflow_path(branch):
@@ -113,10 +117,10 @@ def computers_of(job):
         return 1
     count = 1
     for line in matrix.group(1).splitlines():
-        values = re.fullmatch(r"        [\w-]+: \[([^\[\]]+)\]", line)
+        values = re.fullmatch(MATRIX_LINE, line)
         if not values:
             refuse(f"push-ci.yml changed its shape: cannot count the matrix line {line.strip()}")
-        count *= len(values.group(1).split(","))
+        count *= len((values.group(1) or values.group(2)).split(","))
     return count
 
 
@@ -188,6 +192,7 @@ def bring_back(run, artifact, target):
 
 def main():
     parser = argparse.ArgumentParser(
+        epilog=NEVER_CANCEL,
         description="Run a bash script on GitHub's free computers against the committed HEAD of this checkout. "
                     "Ends 0 only when the script passed on every computer, 1 when it did not, 2 when GitHub could "
                     "not carry it out or the call was refused. The colour of the run on GitHub says only that it was carried out: "
@@ -227,7 +232,7 @@ def main():
                  workflow_path(branch): workflow}
     commit = push_lane(branch, head, files)
     run = find_run(branch, commit)
-    print(f"head {head} run {run} https://github.com/{REPO}/actions/runs/{run}", flush=True)
+    print(f"head {head} run {run} https://github.com/{REPO}/actions/runs/{run}\n{NEVER_CANCEL}", flush=True)
     view = wait(run)
     logs = pathlib.Path(args.logs)
     logs.mkdir(parents=True, exist_ok=True)

@@ -2,6 +2,7 @@ use crate::api::*;
 use crate::fmt;
 use crate::live::Live;
 use crate::media::LiveMediaList;
+use crate::pin_lists;
 use crate::roster::*;
 use crate::status::{SheetGrab, cached_notice, report_problem_lines, sheet_drag_style};
 use crate::ui::*;
@@ -135,6 +136,7 @@ fn lead(p: &Pin) -> String {
                 .or_else(|| now_text(p))
         }
         Word::Quiet => p.u.stale_note.clone(),
+        Word::NotRead => p.u.report_note.clone(),
         _ => now_text(p),
     };
     text.map(|line| first_sentence(&line, 140))
@@ -895,7 +897,7 @@ fn sheet_heading(p: &Pin, elapsed: i64) -> impl IntoView + use<> {
     .flatten()
     .collect::<Vec<_>>();
     let problems = p.problems();
-    let said = (!matches!(p.word, Word::NotReporting))
+    let said = (!matches!(p.word, Word::NotRead | Word::NotReporting))
         .then(|| said_line(p, elapsed))
         .flatten();
     view! {
@@ -939,7 +941,7 @@ fn LivePinBody(pin: Memo<Option<Pin>>) -> impl IntoView {
     let silent = Memo::new(move |_| {
         pin.with(|p| {
             p.as_ref().is_none_or(|p| {
-                matches!(p.word, Word::NotReporting)
+                matches!(p.word, Word::NotRead | Word::NotReporting)
                     || (matches!(p.word, Word::Quiet) && !quiet_has_lists(p))
             })
         })
@@ -991,13 +993,14 @@ fn LivePinBody(pin: Memo<Option<Pin>>) -> impl IntoView {
     }
 }
 
-const ORDER: [&str; 7] = [
+const ORDER: [&str; 8] = [
     "Needs you",
     "Blocked",
     "Working",
     "Waiting",
     "Done",
     "Quiet",
+    "Report not read",
     "Not reporting",
 ];
 
@@ -1087,6 +1090,7 @@ fn RosterRow(
     p: Pin,
     selected: Signal<bool>,
     open: Signal<bool>,
+    saved: Memo<Option<String>>,
     on_pick: Callback<String>,
 ) -> impl IntoView {
     let id = p.u.id.clone();
@@ -1100,7 +1104,9 @@ fn RosterRow(
     let problem = p.problems().into_iter().next();
     let late = (p.u.late_count > 0).then(|| format!("{} late", p.u.late_count));
     let mute = matches!(p.word, Word::Quiet);
-    let reporting = !matches!(p.word, Word::Quiet | Word::NotReporting);
+    let reporting = !matches!(p.word, Word::Quiet | Word::NotRead | Word::NotReporting);
+    let word = (p.word != Word::NotRead)
+        .then(|| view! { <b data-tone=p.word.tone()>{p.word.text()}</b>" " });
     let needs = p.word == Word::WaitingOnYou;
     let next = (reporting && !needs).then(|| {
         let time = p.u.next_time.clone();
@@ -1135,7 +1141,7 @@ fn RosterRow(
             <button class="c2-row" class:sel=move || selected.get() class:open=move || open.get() class:quiet=mute aria-current=move || selected.get().then_some("true")
                 on:click=move |_| on_pick.run(id.clone())>
                 <span class="c2-l1"><span class="c2-title">{p.title()}</span><span class="c2-ages" title=age_title><span class="c2-age" data-tone=age_tone>{corner}</span>{active.map(|a| view! { <span class="c2-active">{a}</span> })}</span></span>
-                <span class="c2-l2"><b data-tone=p.word.tone()>{p.word.text()}</b>{format!(" {}", lead(&p))}</span>
+                <span class="c2-l2">{word}{lead(&p)}</span>
                 {next}
                 {(!needs).then(|| view! {
                     <span class="c2-l3">{strip}<span class="c2-stage">{foot}</span>
@@ -1143,6 +1149,7 @@ fn RosterRow(
                         {thin.map(|t| view! { <span class="c2-thin-n" data-tone="warn">{t}</span> })}
                     </span>
                 })}
+                {move || saved.get().map(|t| view! { <span class="c2-saved">{t}</span> })}
                 {late.map(|t| view! { <span class="c2-prob" data-tone="warn">{t}</span> })}
                 {problem.map(|(short, full)| view! { <span class="c2-prob" data-tone="warn" title=full>{short}</span> })}
             </button>
@@ -1269,6 +1276,21 @@ pub fn PinnedPanelView() -> impl IntoView {
         }
     });
     let close_sheet = Callback::new(move |_: ()| sheet_id.set(None));
+    let list_lines = Memo::new(move |_| {
+        data.with(|d| {
+            d.as_ref()
+                .map(|(panel, _)| pin_lists::list_lines(panel, live.server_now_ms()))
+                .unwrap_or_default()
+        })
+    });
+    let saved_lists = Memo::new(move |_| {
+        data.with(|d| pin_lists::header_words(&d.as_ref()?.0, live.server_now_ms()))
+    });
+    let saved_row = move |machine: String| {
+        Memo::new(move |_| {
+            data.with(|d| pin_lists::row_words(&d.as_ref()?.0, &machine, live.server_now_ms()))
+        })
+    };
     let report_problems = Memo::new(move |_| {
         live.view
             .with(|v| v.as_ref().map(report_problem_lines).unwrap_or_default())
@@ -1286,12 +1308,20 @@ pub fn PinnedPanelView() -> impl IntoView {
                 <h2>"Pinned threads"</h2>
                 <span class="plate-meta">{move || data.with(|d| d.as_ref().map(|(panel, pins)| {
                     let needs = pins.iter().filter(|p| p.word == Word::WaitingOnYou).count();
+                    let count = pin_lists::count_words(panel);
+                    let saved = saved_lists.get();
+                    let after_count = count.is_some() && saved.is_some();
                     view! {
-                        <b>{panel.counts.pinned.to_string()}</b>" pinned in T3"
+                        {count.map(|(n, words)| view! { <b>{n}</b>{words} })}
+                        {after_count.then_some(", ")}
+                        {saved.map(|words| view! { <span class="c2-saved-n">{words}</span> })}
                         {(needs > 0).then(|| view! { ", "<b data-tone="warn">{format!("{needs} need you")}</b> })}
                     }
                 }))}</span>
             </div>
+            <p class="c2-lists" hidden=move || list_lines.with(Vec::is_empty)>
+                {move || list_lines.get().into_iter().map(|line| view! { <span>{line}</span> }).collect_view()}
+            </p>
             <details class="c2-report-problems" hidden=move || report_problems.with(Vec::is_empty)>
                 <summary data-tone="warn">{move || {
                     let count = report_problems.with(Vec::len);
@@ -1302,7 +1332,7 @@ pub fn PinnedPanelView() -> impl IntoView {
             <ComingUp data=data on_pick=on_pick/>
             {move || data.with(|d| match d {
                 None => Some("Pinned threads are unavailable: this server doesn't send them yet.".to_string()),
-                Some((p, pins)) => p.unavailable.clone().or_else(|| pins.is_empty().then(|| "No threads are pinned in T3.".to_string())),
+                Some((panel, _)) => pin_lists::empty_words(panel),
             }).map(|words| view! { <p class="empty">{words}</p> })}
             <div class="c2-body" hidden=move || shown_id.with(Option::is_none)>
                 <div class="c2-roster">
@@ -1327,7 +1357,8 @@ pub fn PinnedPanelView() -> impl IntoView {
                                     let id2 = id.clone();
                                     let sel = Signal::derive(move || shown_id.get().as_deref() == Some(id.as_str()));
                                     let open = Signal::derive(move || sheet_id.get().as_deref() == Some(id2.as_str()));
-                                    view! { <RosterRow p=p selected=sel open=open on_pick=on_pick/> }
+                                    let saved = saved_row(p.u.machine.clone());
+                                    view! { <RosterRow p=p selected=sel open=open saved=saved on_pick=on_pick/> }
                                 }).collect_view()}
                             </ul>
                         }).collect_view()
@@ -1342,11 +1373,11 @@ pub fn PinnedPanelView() -> impl IntoView {
             </div>
             {move || data.with(|d| {
                 let (_, pins) = d.as_ref()?;
-                let silent: Vec<_> = pins.iter().filter(|p| is_silent(p)).map(Pin::title).collect();
+                let silent: Vec<_> = pins.iter().filter(|p| is_silent(p)).map(|p| (p.title(), saved_row(p.u.machine.clone()))).collect();
                 (!silent.is_empty()).then(|| view! {
                     <div class="c2-silent">
                         <h3 class="cap c2-group">"Not reporting "<span class="n">{silent.len().to_string()}</span></h3>
-                        <ul>{silent.into_iter().map(|title| view! { <li><b>{title}</b><span class="q3">"no report yet"</span></li> }).collect_view()}</ul>
+                        <ul>{silent.into_iter().map(|(title, saved)| view! { <li><b>{title}</b><span class="q3">{move || saved.get().map(|words| view! { <span class="c2-saved">{words}</span>", " })}"no report yet"</span></li> }).collect_view()}</ul>
                         <p class="c2-note">"A pin shows its status once its thread runs agent-report update."</p>
                     </div>
                 })

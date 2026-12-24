@@ -9,6 +9,7 @@ use aac_status::read_context::{
     Context, Date, Presentation, age, age_of, array, js_whitespace, number, plural, rows, s,
 };
 use aac_status::read_status::Unproven;
+use aac_status::report_scan::{ReportScan, source_is_unread};
 use serde_json::{Value as V, json};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
@@ -944,8 +945,16 @@ fn collected_source_wire(
         ("stale", format!("No new reading since {}.", i.clock(at?)))
     } else {
         let problems = array(&c["problems"]);
+        let waiting = aac_status::read_status::still_waiting(
+            c,
+            i.parts.index("machineLabels"),
+            &i.clock(at?),
+        );
         if problems.is_empty() {
-            ("ok", format!("Read {}.", i.clock(at?)))
+            match waiting {
+                Some(words) => ("waiting", words),
+                None => ("ok", format!("Read {}.", i.clock(at?))),
+            }
         } else {
             let text = if registry {
                 let since = problems.iter().filter_map(|p| i.at(&p["since"])).min()?;
@@ -974,7 +983,10 @@ fn collected_source_wire(
             };
             (
                 if registry { "unreadable" } else { "error" },
-                format!("{text} The rest read {}.", i.clock(at?)),
+                match waiting {
+                    Some(words) => format!("{text} {words}"),
+                    None => format!("{text} The rest read {}.", i.clock(at?)),
+                },
             )
         }
     };
@@ -1067,18 +1079,8 @@ fn reports_source(i: &Inputs) -> Option<V> {
     let (state, detail) = match i.reports {
         ReportsInput::Compact(owned) => {
             let st = owned.state.as_ref();
-            if at.is_none() {
-                ("missing", "Waiting for the first scan.".into())
-            } else if st.state == "missing" {
-                (
-                    "missing",
-                    format!("No agent reports folder at {}.", st.root),
-                )
-            } else if st.state == "error" {
-                (
-                    "error",
-                    "The agent reports folder could not be listed.".into(),
-                )
+            if let Some(words) = ReportScan::of(st.state, at.is_some(), &st.root).source_words() {
+                words
             } else if number(&out["ageSeconds"])? > 60.0 {
                 (
                     "stale",
@@ -1162,18 +1164,9 @@ fn reports_source(i: &Inputs) -> Option<V> {
             }
         }
         ReportsInput::Wire(r) => {
-            if at.is_none() {
-                ("missing", "Waiting for the first scan.".into())
-            } else if r["state"] == "missing" {
-                (
-                    "missing",
-                    format!("No agent reports folder at {}.", s(&r["root"])),
-                )
-            } else if r["state"] == "error" {
-                (
-                    "error",
-                    "The agent reports folder could not be listed.".into(),
-                )
+            let unread = ReportScan::of(s(&r["state"]), at.is_some(), s(&r["root"])).source_words();
+            if let Some(words) = unread {
+                words
             } else if number(&out["ageSeconds"])? > 60.0 {
                 (
                     "stale",
@@ -2432,7 +2425,11 @@ fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
             "recordings": b["recordings"],
             "gpuPct": b["gpuPct"],
             "sessions": b.get("sessions").cloned().unwrap_or(json!([])),
-            "slotsSource": part_ref(i, browsers, i.parts.index("browsers"), browser, "browser-check has no row for this machine.")?,
+            "slotsSource": if aac_status::read_status::awaits(i.parts.index("browsers"), id) {
+                aac_status::read_status::waiting_ref(browsers)
+            } else {
+                part_ref(i, browsers, i.parts.index("browsers"), browser, "browser-check has no row for this machine.")?
+            },
             "warnings": warnings(sample)?
         }));
     }
@@ -2458,29 +2455,7 @@ fn machines_source(i: &Inputs, machine_rows: &[V]) -> Option<V> {
         if at.is_none() && machine_rows.iter().all(|r| r["state"] != "unreachable") {
             ("missing", "Waiting for the first reading.".into())
         } else {
-            let off: Vec<_> = machine_rows.iter().filter(|r| r["state"] != "ok").collect();
-            if off.is_empty() {
-                (
-                    "ok",
-                    format!(
-                        "All {} machines read by {}.",
-                        machine_rows.len(),
-                        i.clock_or_now(at)
-                    ),
-                )
-            } else {
-                (
-                    "stale",
-                    off.iter()
-                        .map(|r| {
-                            format!("{} {}: {}", s(&r["label"]), s(&r["state"]), s(&r["detail"]))
-                                .trim_matches(js_whitespace)
-                                .to_owned()
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                )
-            }
+            aac_status::read_status::machines_reading(machine_rows, &i.clock_or_now(at))
         };
     out["state"] = json!(state);
     out["detail"] = json!(detail);
@@ -3144,7 +3119,7 @@ fn strip_compose(view: &V) -> Option<V> {
     let decisions = counts["decisions"].as_u64()? as usize;
     let sources = view["sources"].as_array()?;
     let reports = sources.iter().find(|s| s["id"] == "agent-reports")?;
-    let unread = ["missing", "error"].contains(&s(&reports["state"]));
+    let unread = source_is_unread(reports);
     let mut items = vec![if n == 0 && unread {
         json!({
             "key": "questions",
@@ -3353,7 +3328,7 @@ fn strip_compose(view: &V) -> Option<V> {
     }
     let behind: Vec<_> = sources
         .iter()
-        .filter(|s| s["state"] != "ok" && s["state"] != "unconfigured")
+        .filter(|s| aac_status::read_status::source_is_behind(s))
         .collect();
     if !behind.is_empty() {
         let n = behind.len();

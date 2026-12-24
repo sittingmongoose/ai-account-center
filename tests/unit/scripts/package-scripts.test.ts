@@ -8,6 +8,20 @@ const scripts: Record<string, string> = JSON.parse(
 ).scripts;
 
 describe('package scripts', () => {
+  test('the tests optimize only the libraries, so our own crates keep their overflow checks and debug assertions', () => {
+    const { profile } = Bun.TOML.parse(fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8')) as {
+      profile: Record<string, Record<string, unknown>>;
+    };
+    expect(profile.dev).toEqual({
+      debug: 0,
+      strip: 'symbols',
+      package: { '*': { 'opt-level': 2 }, sha2: { 'opt-level': 3 } },
+    });
+    expect(profile.test).toEqual({ debug: 0, strip: 'symbols' });
+    const cargoSettings = fs.existsSync(path.join(root, '.cargo')) ? fs.readdirSync(path.join(root, '.cargo')) : [];
+    expect(cargoSettings).toEqual([]);
+  });
+
   test('the store and status checks use the release-check profile inside their crate', () => {
     const cargoConfig = 'scripts/release-check.toml';
     const parsed = Bun.TOML.parse(fs.readFileSync(path.join(root, cargoConfig), 'utf8')) as {

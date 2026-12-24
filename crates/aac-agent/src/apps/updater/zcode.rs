@@ -3721,7 +3721,6 @@ mod tests {
     }
 
     #[tokio::test]
-    #[cfg_attr(windows, ignore = "Ubuntu prefixes are shown with the host separator")]
     async fn adapters_are_detected_with_each_part_and_null_for_a_missing_one() {
         let rig = Rig::start();
         let root = rig.path();
@@ -3747,9 +3746,14 @@ mod tests {
             |platform: Platform| owned_parts(&discover_owners(&rig.host(platform), &nothing));
         let ten = || Some("0.10.0".to_owned());
         assert_eq!(parts(Platform::Ubuntu), [ten(), None]);
+        let prefix = if cfg!(windows) {
+            r"~\.local"
+        } else {
+            "~/.local"
+        };
         assert_eq!(
             install.owner.as_ref().expect("owner")["packages"],
-            json!([{"package": "muse-acp", "manager": "npm", "prefix": "~/.local", "source": "default", "version": "0.10.0"}])
+            json!([{"package": "muse-acp", "manager": "npm", "prefix": prefix, "source": "default", "version": "0.10.0"}])
         );
         for (package, version) in [
             ("@brokkai/muse-acp", "0.10.0"),
@@ -6647,7 +6651,8 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn pnpm_and_bun_install_into_their_own_global_folders_never_into_pnpm_store() {
+    async fn unix_symlink_pnpm_and_bun_install_into_their_own_global_folders_never_into_pnpm_store()
+    {
         {
             let mut rig = Rig::start();
             let global_dir = rig.path().join(".local/share/pnpm/global");
@@ -6877,7 +6882,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn unwritable_owner_folder_runs_nothing_and_sibling_still_updates() {
+    async fn unix_permissions_unwritable_owner_folder_runs_nothing_and_sibling_still_updates() {
         use std::os::unix::fs::PermissionsExt as _;
         if std::fs::metadata("/proc/self").is_ok_and(|info| {
             use std::os::unix::fs::MetadataExt as _;
@@ -7116,7 +7121,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn mixed_explicit_and_bare_commands_resolve_or_skip_honestly() {
+    async fn unix_symlink_mixed_explicit_and_bare_commands_resolve_or_skip_honestly() {
         {
             let mut rig = Rig::start();
             let first = write_npm_prefix_adapter(rig.path(), "first", "0.84.2");
@@ -7299,7 +7304,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn a_failed_adapter_install_keeps_the_npm_error_line() {
+    async fn unix_symlink_a_failed_adapter_install_keeps_the_npm_error_line() {
         let mut rig = Rig::start();
         let prefix = write_npm_prefix_adapter(rig.path(), "opt/homebrew", "0.95.1");
         write_t3_consumers(rig.path(), &[prefix.join("zcode-acp-server/dist/cli.js")]);

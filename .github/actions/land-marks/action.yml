@@ -1,0 +1,33 @@
+name: Look for the land gate marks
+description: Answers whether this is a push to main of a commit that already carries both land gate statuses. Every doubt answers false, and the caller then does the whole job.
+
+outputs:
+  proven:
+    description: true only for a push to main whose commit carries both marks, otherwise false
+    value: ${{ steps.look.outputs.proven }}
+
+runs:
+  using: composite
+  steps:
+    - name: Look for both marks on this commit
+      id: look
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        proven=false
+        if [ "$GITHUB_EVENT_NAME" != push ] || [ "$GITHUB_REF" != refs/heads/main ]; then
+          echo "[i] Not a push to main: every job runs"
+        elif ! statuses="$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/statuses?per_page=100")"; then
+          echo "[!] GitHub did not say which marks this commit carries: every job runs"
+        elif jq -e '
+            [.[] | select(.creator.login == "github-actions[bot]" and .creator.type == "Bot")] as $marks
+            | ["Land gate: Push CI", "Land gate: docs parity"]
+            | all(. as $context | [$marks[] | select(.context == $context)][0].state == "success")
+          ' <<< "$statuses" > /dev/null; then
+          proven=true
+          echo "[OK] This commit carries both land gate marks: nothing is proven twice"
+        else
+          echo "[!] This commit does not carry both land gate marks: every job runs"
+        fi
+        echo "proven=$proven" >> "$GITHUB_OUTPUT"

@@ -6,7 +6,7 @@ type Step = { name?: string; uses?: string; run?: string; with?: Record<string, 
 type Job = {
   name?: string;
   'continue-on-error'?: boolean;
-  strategy?: { matrix?: Record<string, string[]> };
+  strategy?: { matrix?: Record<string, string[] | string> };
   steps: Step[];
 };
 export type StandInWorkflow = {
@@ -46,7 +46,9 @@ function logLine(job: string, step: string, text: string): string {
 export function computersOf(key: string, job: Job): { name: string; os?: string }[] {
   let picks: Record<string, string>[] = [{}];
   for (const [axis, values] of Object.entries(job.strategy?.matrix ?? {})) {
-    picks = picks.flatMap((pick) => values.map((value) => ({ ...pick, [axis]: value })));
+    const listed: string[] =
+      typeof values === 'string' ? JSON.parse(values.match(/ \|\| '(\[.*\])'\) \}\}$/)![1]) : values;
+    picks = picks.flatMap((pick) => listed.map((value) => ({ ...pick, [axis]: value })));
   }
   return picks.map((pick) => ({
     name: (job.name ?? key).replace(/\$\{\{ matrix\.([\w-]+) \}\}/g, (_, axis: string) => pick[axis]),

@@ -72,6 +72,11 @@ strip = "symbols"
 debug = 0
 strip = "symbols"
 
+# The tests spend most of their time in the libraries (the Store engine, bundled SQLite, JSON). Optimizing those
+# leaves the overflow checks and debug assertions of our own crates on; crates/aac-xtask/tests/test_part.rs holds that.
+[profile.dev.package."*"]
+opt-level = 2
+
 # L1: the service hashes its own executable at start (build check); keep that fast in dev/test
 # builds too.
 [profile.dev.package.sha2]

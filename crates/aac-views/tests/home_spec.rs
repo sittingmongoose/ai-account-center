@@ -37,8 +37,8 @@ fn spec_dir() -> std::path::PathBuf {
 fn zai_hides_empty_pack_summaries_and_keeps_individual_records() {
     let account = serde_json::json!({
         "windows": [
-            {"key": "reset-packs-5h", "label": "Available 5-hour reset packs", "remaining": 0},
-            {"key": "reset-packs-weekly", "label": "Available weekly reset packs", "remaining": null},
+            {"key": aac_num::zai_windows::ResetPackKind::FiveHour.key(), "label": "Available 5-hour reset packs", "remaining": 0},
+            {"key": aac_num::zai_windows::ResetPackKind::Weekly.key(), "label": "Available weekly reset packs", "remaining": null},
             {"key": "reset-pack-positive", "label": "Available reset packs", "remaining": 2},
             {"key": "pack-spent", "label": "Individual pack", "remaining": 0, "expiresAt": "2026-11-01T00:00:00Z"},
             {"key": "pack-adjustment", "label": "Individual pack adjustment", "remaining": -2.5},

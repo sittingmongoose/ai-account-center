@@ -811,7 +811,7 @@ async fn another_vibe_t3_runs_is_said_in_the_details_only() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_program_started_through_a_link_runs_from_uvs_files() {
+async fn unix_symlink_a_program_started_through_a_link_runs_from_uvs_files() {
     for (name, status, code, after) in [
         ("mistral-vibe", "action_required", "in_use", OLD),
         ("black", "updated", "vibe_updated", NEW),
@@ -830,7 +830,7 @@ async fn a_program_started_through_a_link_runs_from_uvs_files() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_link_to_uvs_vibe_is_uvs_own_copy() {
+async fn unix_symlink_a_link_to_uvs_vibe_is_uvs_own_copy() {
     let mut rig = Rig::new(Platform::Ubuntu, NEW);
     let links = rig.home().join("links");
     std::fs::create_dir_all(&links).expect("folder");

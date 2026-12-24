@@ -12,10 +12,12 @@ pub mod details;
 pub mod details_view;
 #[cfg(feature = "server")]
 pub mod fed;
+pub mod kept;
 pub mod memo;
 #[cfg(feature = "server")]
 mod server;
 mod signins;
+mod view;
 pub use aac_api::details::{API_CREDITS_KEY, API_CREDITS_LABEL};
 pub mod windows;
 
@@ -175,8 +177,21 @@ fn words_of(runs: &[Run]) -> Vec<Run> {
 fn runs_text(runs: &[Run]) -> String {
     runs.iter().map(|r| r.text.as_str()).collect()
 }
-fn no_foot() -> FootView {
-    FootView::default()
+fn list_foot(accounts: &[Acc]) -> FootView {
+    let Some(problem) = accounts
+        .iter()
+        .find_map(|account| account.get("listProblem")?.as_str())
+    else {
+        return FootView::default();
+    };
+    let runs = vec![plain(problem)];
+    FootView {
+        shown: true,
+        warn: true,
+        words: words_of(&runs),
+        runs,
+        when: String::new(),
+    }
 }
 fn joined(parts: &[String]) -> String {
     parts
@@ -636,7 +651,7 @@ fn claude_section(
         meta: runs_text(&meta_runs),
         meta_words: words_of(&meta_runs),
         meta_runs,
-        foot: no_foot(),
+        foot: list_foot(accounts),
         empty: "No Claude accounts are reported yet.".into(),
         columns,
         rows,
@@ -810,7 +825,7 @@ fn codex_section(cx: &Ctx, accounts: &[Acc]) -> R<SectionView> {
         meta: format!("{n} {}", plural(n)),
         meta_words: words_of(&meta_runs),
         meta_runs,
-        foot: no_foot(),
+        foot: list_foot(accounts),
         empty: "No Codex accounts are reported yet.".into(),
         columns,
         rows,
@@ -1007,7 +1022,7 @@ fn antigravity_section(
         meta: format!("Google Antigravity CLI · {n} {}", plural(n)),
         meta_words: words_of(&meta_runs),
         meta_runs,
-        foot: no_foot(),
+        foot: list_foot(accounts),
         empty: "No Antigravity accounts are reported yet.".into(),
         columns,
         rows,

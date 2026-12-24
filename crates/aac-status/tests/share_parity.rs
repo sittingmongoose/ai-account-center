@@ -328,3 +328,16 @@ fn a_continuing_catalog_listing_failure_keeps_its_first_time() {
     catalog.scan(&ok, 2_000 + 7_200_000);
     assert_eq!(catalog.snapshot().failed_since, None, "a successful listing clears it");
 }
+
+#[test]
+fn a_first_listing_that_fails_for_a_moment_is_not_waited_for_for_ever() {
+    let fs = MemFs {
+        tree: indexmap::IndexMap::new(),
+        errors: json!({"/reports/v1/writers": {"list": "ESTALE"}}),
+    };
+    let mut reader = AgentReportsReader::new(PathBuf::from("/reports"), Limits::default());
+    assert!(reader.scan(&fs, 1_000));
+    let first = reader.snapshot();
+    assert_eq!((first.state, first.scanned_at), ("error", Some(1_000)));
+    assert!(!reader.scan(&fs, 11_000), "a later moment keeps what is held");
+}

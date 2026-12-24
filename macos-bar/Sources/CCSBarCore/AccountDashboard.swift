@@ -198,6 +198,8 @@ public struct AccountQuotaWindow: Decodable, Identifiable, Sendable {
   public let kind: String?
   public let remaining: Double?
   public let expiresAt: String?
+  public let exhausted: Bool?
+  public let estimated: Bool?
   public let unlimited: Bool?
   public let enabled: Bool?
   public let status: String?
@@ -209,7 +211,7 @@ public struct AccountQuotaWindow: Decodable, Identifiable, Sendable {
   public var id: String { key }
 
   private enum CodingKeys: String, CodingKey {
-    case key, label, usedPercent, remainingPercent, resetAt, windowMinutes, used, limit, unit, kind, remaining, expiresAt, unlimited, enabled, status, cached, sampledAt, poolId, resetPassed, clears
+    case key, label, usedPercent, remainingPercent, resetAt, windowMinutes, used, limit, unit, kind, remaining, expiresAt, exhausted, estimated, unlimited, enabled, status, cached, sampledAt, poolId, resetPassed, clears
   }
 
   public init(from decoder: Decoder) throws {
@@ -226,6 +228,8 @@ public struct AccountQuotaWindow: Decodable, Identifiable, Sendable {
     kind = try container.decodeIfPresent(String.self, forKey: .kind)
     remaining = try container.decodeIfPresent(Double.self, forKey: .remaining)
     expiresAt = try container.decodeIfPresent(String.self, forKey: .expiresAt)
+    exhausted = try container.decodeIfPresent(Bool.self, forKey: .exhausted)
+    estimated = try container.decodeIfPresent(Bool.self, forKey: .estimated)
     unlimited = try container.decodeIfPresent(Bool.self, forKey: .unlimited)
     enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled)
     status = try container.decodeIfPresent(String.self, forKey: .status)

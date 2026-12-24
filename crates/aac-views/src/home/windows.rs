@@ -170,7 +170,7 @@ fn zai_pack_like(desc: &str) -> bool {
 
 /// `/^reset-packs-(?:5h|weekly)$/`.
 pub fn reset_pack_summary(key: &str) -> bool {
-    key == "reset-packs-5h" || key == "reset-packs-weekly"
+    aac_num::zai_windows::is_reset_pack(key)
 }
 
 /// visible-usage.mjs `visibleUsageWindows`.
@@ -1138,8 +1138,13 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
         value = or_unavailable(unit_amount(num("remaining"), Some("packs"))?);
     } else if w.key() == Some(super::API_CREDITS_KEY) {
         icon = "wallet";
+        let estimated = is_true(w.get("estimated"));
         let show_used_in_sub: bool;
-        if is_false(w.get("enabled")) {
+        if is_true(w.get("exhausted")) {
+            value = "Exhausted".into();
+            spent = true;
+            show_used_in_sub = false;
+        } else if is_false(w.get("enabled")) {
             value = "Disabled".into();
             show_used_in_sub = false;
         } else if is_true(w.get("unlimited")) {
@@ -1174,6 +1179,11 @@ pub fn amount_view(cx: &Ctx, account: Acc, w: &Win, no_expiry: bool) -> R<Amount
         let same_exp = valid_date(w.get("expiresAt"))?.is_some()
             && valid_date(w.get("expiresAt"))? == valid_date(w.get("resetAt"))?;
         sub = joined(&[
+            if estimated {
+                "Estimate".into()
+            } else {
+                String::new()
+            },
             if show_used_in_sub {
                 match num("used") {
                     Some(u) if u > 0.0 => format!("{} used", unit_amount(Some(u), unit_opt)?),
@@ -1481,23 +1491,53 @@ mod tests {
                 {
                     "key": "api_credits",
                     "label": "API credits",
-                    "kind": "balance",
-                    "unit": "USD",
+                    "usedPercent": null,
+                    "remainingPercent": null,
+                    "resetAt": "2027-01-01T00:00:00Z",
+                    "windowMinutes": null,
                     "used": 12.5,
                     "limit": 200.0,
+                    "unit": "USD",
+                    "kind": "balance",
                     "remaining": 187.5,
+                    "estimated": true,
+                    "expiresAt": "2027-01-01T00:00:00Z"
+                },
+                {
+                    "key": "api_credits",
+                    "label": "API credits",
+                    "usedPercent": null,
+                    "remainingPercent": null,
                     "resetAt": "2027-01-01T00:00:00Z",
+                    "windowMinutes": null,
+                    "used": 0.0,
+                    "limit": 100.0,
+                    "unit": "USD",
+                    "kind": "balance",
+                    "remaining": 100.0,
+                    "estimated": true
+                },
+                {
+                    "key": "api_credits",
+                    "label": "API credits",
+                    "usedPercent": null,
+                    "remainingPercent": null,
+                    "resetAt": "2027-01-01T00:00:00Z",
+                    "windowMinutes": null,
+                    "used": null,
+                    "limit": 200.0,
+                    "unit": "USD",
+                    "kind": "balance",
+                    "remaining": 0.0,
+                    "estimated": false,
+                    "exhausted": true,
                     "expiresAt": "2027-01-01T00:00:00Z"
                 },
                 {
                     "key": "api_credits",
                     "label": "API credits",
                     "kind": "balance",
-                    "unit": "USD",
-                    "used": 0.0,
-                    "limit": 100.0,
-                    "remaining": 100.0,
-                    "resetAt": "2027-01-01T00:00:00Z"
+                    "unit": "USD"
                 }
             ]
         });
@@ -1507,7 +1547,7 @@ mod tests {
         let Ok(vis) = visible(Some("claude"), acc) else {
             panic!("visible");
         };
-        assert_eq!(vis.len(), 2);
+        assert_eq!(vis.len(), 4);
 
         let Ok(expiring) = amount_view(&cx, acc, &vis[0], false) else {
             panic!("amount_view expiring");
@@ -1516,6 +1556,7 @@ mod tests {
         assert_eq!(expiring.value, "$187.50");
         assert_eq!(expiring.unit, "of $200.00 left");
         assert!(expiring.sub.contains("$12.50 used"), "{}", expiring.sub);
+        assert!(expiring.sub.contains("Estimate"), "{}", expiring.sub);
         assert!(expiring.sub.contains("Resets "), "{}", expiring.sub);
         assert!(
             !expiring.sub.contains("Expires "),
@@ -1532,5 +1573,22 @@ mod tests {
         assert!(!rolling.sub.contains("used"), "{}", rolling.sub);
         assert!(rolling.sub.contains("Resets "), "{}", rolling.sub);
         assert!(!rolling.sub.contains("Expires "), "{}", rolling.sub);
+
+        let Ok(exhausted) = amount_view(&cx, acc, &vis[2], false) else {
+            panic!("amount_view exhausted");
+        };
+        assert_eq!(exhausted.label, "API credits");
+        assert_eq!(exhausted.value, "Exhausted");
+        assert_eq!(exhausted.unit, "");
+        assert!(exhausted.spent);
+        assert!(!exhausted.sub.contains("$0.00"), "{}", exhausted.sub);
+        assert!(!exhausted.sub.contains("left"), "{}", exhausted.sub);
+        assert!(exhausted.sub.contains("Resets "), "{}", exhausted.sub);
+
+        let Ok(unknown) = amount_view(&cx, acc, &vis[3], false) else {
+            panic!("amount_view unknown");
+        };
+        assert_eq!(unknown.value, "Unavailable");
+        assert!(!unknown.value.contains("$0.00"), "{}", unknown.value);
     }
 }

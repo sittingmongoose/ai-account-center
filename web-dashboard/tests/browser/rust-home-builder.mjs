@@ -39,7 +39,13 @@ export async function startRustBuilder(binary, _repo) {
 		if (child.exitCode !== null || waited > 5000) throw new Error('the harness\'s aac-http did not start');
 		await new Promise((resolve) => setTimeout(resolve, 20));
 	}
-	const stats = { built: 0, refused: 0, noContext: 0, failed: 0, details: 0, views: 0, viewsRefused: 0, viewsFailed: 0 };
+	const stats = { built: 0, refused: 0, noContext: 0, failed: 0, details: 0, views: 0, viewsRefused: 0, viewsFailed: 0, lastDecline: '', lastRefusal: null, detailsDecline: '' };
+	const noteRefusal = (request, reply, stage) => {
+		const wall = Date.now();
+		const decline = reply?.headers?.['x-aac-decline'] || `status ${reply?.status ?? 0}`;
+		stats.lastDecline = decline;
+		stats.lastRefusal = { at: new Date(wall).toISOString(), wall, request, stage, status: reply?.status ?? 0, decline };
+	};
 	const call = (target, { method = 'GET', principal = ADMIN, headers = {}, body = null } = {}) =>
 		new Promise((resolve) => {
 			const request = http.request(
@@ -109,6 +115,15 @@ export async function startRustBuilder(binary, _repo) {
 				return out;
 			}),
 	});
+	const profilesFile = path.join(root, 'claude-desktop-profiles.json');
+	let profilesWritten = null;
+	const writeProfiles = (text) => {
+		if (text === profilesWritten) return;
+		const next = `${profilesFile}.next`;
+		fs.writeFileSync(next, text, { mode: 0o600 });
+		fs.renameSync(next, profilesFile);
+		profilesWritten = text;
+	};
 	const contextNow = (header) => {
 		try {
 			const ctx = JSON.parse(decodeURIComponent(header ?? ''));
@@ -117,30 +132,47 @@ export async function startRustBuilder(binary, _repo) {
 			return null;
 		}
 	};
-	const fed = async ({ dashboard, profiles, antigravity, contextHeader, platform }) => {
+	const prepare = ({ dashboard, profiles, antigravity, contextHeader, platform }) => {
 		const now = contextNow(contextHeader) ?? Date.now();
 		const updatedAt = typeof dashboard?.updatedAt === 'string' && dashboard.updatedAt ? dashboard.updatedAt : new Date(now).toISOString();
-		fs.writeFileSync(path.join(root, 'claude-desktop-profiles.json'), JSON.stringify(manifest(profiles)), { mode: 0o600 });
+		writeProfiles(JSON.stringify(manifest(profiles)));
 		const opens = (Array.isArray(profiles) ? profiles : [])
 			.filter((row) => row && typeof row.id === 'string' && row.openOperation && typeof row.openOperation === 'object')
 			.map((row) => [row.id, row.openOperation]);
 		const platformWord = platform === 'windows' ? 'windows' : 'mac';
-		const produced = await call('/internal/home-inputs', {
-			method: 'PUT',
-			principal: FRONT_DOOR,
-			body: JSON.stringify({ platform: platformWord, secure: false, dashboard, opens, antigravity: antigravity ?? null }),
-		});
-		if (produced.status !== 200 || !produced.json || typeof produced.json.dashboard !== 'string') return null;
-		const feed = JSON.stringify({
-			platform: platformWord,
-			secure: false,
+		return {
 			now,
 			updatedAt,
-			dashboard: produced.json.dashboard,
-			opens: produced.json.opens,
-			antigravity: produced.json.antigravity,
+			platformWord,
+			opens,
+			accounts: Array.isArray(dashboard?.accounts) ? dashboard.accounts.length : null,
+			profileCount: Array.isArray(profiles) ? profiles.length : null,
+			body: JSON.stringify({ platform: platformWord, secure: false, dashboard, opens, antigravity: antigravity ?? null }),
+		};
+	};
+	const answer = async (input, mode, detailsId) => {
+		const prepared = prepare(input);
+		const headers = {
+			'x-aac-home-answer': mode,
+			'x-aac-now': String(prepared.now),
+			'x-aac-updated-at': prepared.updatedAt,
+			'x-aac-home-context': input.contextHeader ?? '',
+		};
+		if (detailsId !== undefined) headers['x-aac-details-id'] = detailsId;
+		const request = {
+			method: 'PUT', path: '/internal/home-inputs', mode, detailsId: detailsId ?? null,
+			platform: prepared.platformWord, secure: false, now: prepared.now, updatedAt: prepared.updatedAt,
+			contextLength: (input.contextHeader ?? '').length, accounts: prepared.accounts, profiles: prepared.profileCount,
+			opens: prepared.opens.length,
+			antigravity: input.antigravity == null ? 'null' : typeof input.antigravity,
+		};
+		const reply = await call('/internal/home-inputs', {
+			method: 'PUT',
+			principal: FRONT_DOOR,
+			headers,
+			body: prepared.body,
 		});
-		return { feed, now };
+		return { reply, request };
 	};
 	const fallback = (input) => ({
 		schemaVersion: 1,
@@ -159,42 +191,40 @@ export async function startRustBuilder(binary, _repo) {
 				: dashboard;
 		},
 		async reply(input) {
-			const made = await fed(input);
-			if (!made) {
+			const { reply, request } = await answer(input, 'home');
+			if (reply.status === 200 && reply.json?.schemaVersion === 1) {
+				stats.built++;
+				return reply.json;
+			}
+			const stage = reply.headers?.['x-aac-home-stage'] || (reply.status === 0 ? 'network' : 'answer');
+			noteRefusal(request, reply, stage);
+			if (reply.status === 0 || stage === 'produce') {
 				stats.noContext++;
-				return fallback(input);
-			}
-			const answer = await call('/api/views/home', {
-				headers: { 'x-aac-feed': made.feed, 'x-aac-home-context': input.contextHeader ?? '' },
-			});
-			if (answer.status !== 200 || !answer.json) {
+			} else {
 				stats.refused++;
-				stats.lastDecline = answer.headers?.['x-aac-decline'] || `status ${answer.status}`;
-				return fallback(input);
 			}
-			stats.built++;
-			stats.lastDecline = '';
-			return answer.json;
+			return fallback(input);
 		},
 		async details({ id, ...input }) {
-			const made = await fed(input);
-			if (!made || typeof id !== 'string' || !id) {
+			if (typeof id !== 'string' || !id) {
 				stats.noContext++;
 				return null;
 			}
-			const answer = await call('/api/views/details', {
-				headers: {
-					'x-aac-feed': made.feed,
-					'x-aac-home-context': input.contextHeader ?? '',
-					'x-aac-details-id': id,
-				},
-			});
-			if (answer.status !== 200 || !answer.json || answer.json.id !== id) {
-				stats.refused++;
-				return null;
+			const { reply, request } = await answer(input, 'details', id);
+			if (reply.status === 200 && reply.json && reply.json.id === id) {
+				stats.details++;
+				stats.detailsDecline = '';
+				return reply.json;
 			}
-			stats.details++;
-			return answer.json;
+			const stage = reply.headers?.['x-aac-home-stage'] || (reply.status === 0 ? 'network' : 'answer');
+			noteRefusal(request, reply, stage);
+			stats.detailsDecline = stats.lastDecline;
+			if (reply.status === 0 || stage === 'produce') {
+				stats.noContext++;
+			} else {
+				stats.refused++;
+			}
+			return null;
 		},
 		stop() {
 			child.stdin.end();
