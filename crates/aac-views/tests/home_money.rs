@@ -1,3 +1,5 @@
+#![doc = "The words Home shows for every combination of money numbers, switched on and off."]
+
 //! Home's money words for every known number, read through `aac_views::home::build`.
 use aac_status::read_context::Envelope;
 use aac_views::home::build;

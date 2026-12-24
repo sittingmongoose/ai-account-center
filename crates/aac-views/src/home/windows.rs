@@ -376,7 +376,7 @@ fn is_unlimited(w: &Win) -> bool {
 
 /// view-model.mjs `isMeterWindow`.
 pub fn is_meter(w: &Win) -> bool {
-    !is_money(w) && !is_true(w.get("unlimited"))
+    !is_money(w) && !is_unlimited(w)
 }
 
 pub(super) fn tells_usage(w: &Win) -> bool {
