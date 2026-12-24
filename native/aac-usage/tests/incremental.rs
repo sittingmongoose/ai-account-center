@@ -942,6 +942,7 @@ fn twelve_thousand_settled_claude_files(first_cap: Option<usize>, index: Index) 
         let mut req = json!({
             "kinds": ["claude"],
             "minDateMs": 0,
+            "deadlineMs": 120_000,
             "cwd": false,
             "fingerprints": {
                 "_store": {

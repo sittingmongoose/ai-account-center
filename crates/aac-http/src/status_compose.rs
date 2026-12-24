@@ -10,6 +10,7 @@ use aac_status::read_context::{
 };
 use aac_status::read_status::Unproven;
 use aac_status::report_scan::{ReportScan, source_is_unread};
+use aac_status::usage_findings;
 use serde_json::{Value as V, json};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::cmp::Ordering;
@@ -2396,6 +2397,16 @@ fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
             );
             detail = Some(detail.map(|d| format!("{d} {words}")).unwrap_or(words));
         }
+        let when = |at: i64| {
+            let (day, clock) = (i.day(at), i.clock(at));
+            if day == i.day(i.now) {
+                clock
+            } else {
+                format!("{day}, {clock}")
+            }
+        };
+        let mut warnings = warnings(sample)?;
+        warnings.extend(usage_findings::machine_warnings(c, i.now, when)?);
         let bs = array(&i.parts.index("browsers")["data"]);
         let browser = bs.iter().find(|b| b["machine"] == id);
         let b = browser.unwrap_or(&V::Null);
@@ -2430,7 +2441,7 @@ fn machines(i: &Inputs, browsers: &V) -> Option<Vec<V>> {
             } else {
                 part_ref(i, browsers, i.parts.index("browsers"), browser, "browser-check has no row for this machine.")?
             },
-            "warnings": warnings(sample)?
+            "warnings": warnings
         }));
     }
     Some(out_rows)

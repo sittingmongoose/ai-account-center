@@ -15,7 +15,7 @@ The panel is 760 logical pixels wide (850 tall), clamped to the monitor's work a
   when a successful read omits it. Pro rows show "Not on plan." Each Claude row ends with the Open on Mac / Open on
   Windows pair. Antigravity shows T3's CLI quota under
   "In T3 (Antigravity CLI)". When any canonical pool is reported, the tray uses Home's four captions in order:
-  T3 Gemini 5hr, T3 Gemini wk, T3 Claude GPT 5hr, T3 Claude GPT wk. Extra T3 pools follow, up to five compact columns total.
+  T3 Gemini 5hr, T3 Gemini wk, T3 Claude GPT 5hr, T3 Claude GPT wk. Extra T3 pools follow on the same row.
   A missing extra pool shows "Not reported" when T3 has a live reading. The tray uses "Unavailable" for failed CLI
   readings. Antigravity rows show no plan name, Google AI credits or Google Cloud project: the CLI usage reading
   does not report them, and an older dashboard's plan, credits and project keys are ignored. App quotas are

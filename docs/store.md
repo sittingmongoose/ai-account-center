@@ -202,7 +202,7 @@ append whose key is already there returns the original sequence and writes nothi
 | `answer.delivery` | ledger | group | `id:step:attempts` | `id`, `step` (`share`, `doorbell`, `summary`), `state`, `at_ms`, `detail`, `attempts` |
 | `switch.recorded` | ledger | barrier | `provider:at_ms:to` | `provider`, `from_account`, `to_account`, `trigger` (`auto`, `manual`, `cli`), `reason`, `threshold_pct`, `outcome`, `approval_ref` (no secrets) |
 | `update.job_finished` | ledger | group | `job_id` | `job_id`, `started_ms`, `finished_ms`, `state`, `hosts[]`, `results[] {app, host, outcome}` |
-| `store.*` | ledger | barrier | deterministic | `store.opened`, `store.integrity_detected`, `store.segment_retired`, `store.backup_verified`, `store.import_completed`, `store.migrated`, `store.loss_accepted` |
+| `store.*` | ledger | barrier | deterministic | `store.opened`, `store.integrity_detected`, `store.integrity_cleared`, `store.segment_retired`, `store.backup_verified`, `store.import_completed`, `store.migrated`, `store.loss_accepted` |
 
 No event holds a secret, token, cookie, raw prompt or local credential path, and `activity.*` and
 `capture.report` / agent-report events also enforce the full secret policy's email scan. Usage
@@ -291,7 +291,7 @@ names, and hashes rather than separate intent files), and finally replay project
 | Manifest missing or unreadable, segments present | rebuild the manifest by validating every frame; the watermark becomes the last valid frame | `store.integrity_detected` |
 | `aac.redb` fails to open for any reason but another holder (`check_integrity()` fails, a file left by a kill while redb was creating it, which has no magic number, an empty or unreadable file) | move it to a unique private `quarantine/<YYYYMMDDTHHMMSSZ>-<reason>/` folder (`redb_corrupt` or `redb_unreadable`, suffixed on same-second collisions), create a new file, replay both logs from the start to rebuild logged projections (redb-only tables such as `analytics_cache` start empty; restoring migrated legacy Analytics archive blobs after losing both `aac.redb` and their source files requires a verified backup containing `aac.redb`). A new redb (new store, rebuild, restore without redb) is made under `tmp/aac.redb.<random>` and renamed into place only after its first commit, so a kill mid-creation leaves only that temporary file, which the next open removes | `redb_quarantined`; rebuild in progress |
 | A projector checkpoint that does not match the surviving events: an acknowledged event it was built from is gone or no longer validates (for example a bit flip in a sealed segment that is already projected), or the chain over retired events is not recorded | rebuild that projector's tables from the surviving events, then record the loss in the ledger | `projection_missing_events` (or `projection_unverifiable_missing`) with ordered bounds that hold the loss: from the first damaged or missing segment, or past the last surviving event, through the checkpoint (the whole covered range when neither is known); `projector_rebuilt`; the store is `degraded` |
-| Any disclosed loss, on a later open | kept in the `finding` table in the same transaction as the rows it explains (loss found by the checkpoint check, with the rebuild it causes), restored from the ledger's `store.integrity_detected` after a rebuild; each is written to the ledger once, in groups of at most a projector batch, each group marking its findings ledgered in its own commit, so a kill between groups leaves the rest for the next open | the same finding, until it is resolved (`accept-loss`, later) |
+| Any disclosed loss, on a later open | kept in the `finding` table in the same transaction as the rows it explains (loss found by the checkpoint check, with the rebuild it causes), restored from the ledger's `store.integrity_detected` after a rebuild; each is written to the ledger once, in groups of at most a projector batch, each group marking its findings ledgered in its own commit, so a kill between groups leaves the rest for the next open | the same finding, until a start that checks in full finds the file whole again, has filled the tables from it and writes `store.integrity_cleared`, or it is resolved (`accept-loss`, later) |
 | Store newer than the code (a higher `store/release`, `store_schema_version`, or an unknown frame/header version) | `store/release` refuses before modifying store data or pending restores (after `private_dir` and `store.lock`); `store_schema_version` refuses via a read-only redb probe before any writable redb open (after `store.lock`, pending restore handling, and temp-file cleanup); an unknown log frame/header version fails in `Log::open` after startup metadata is committed | `newer_store`: the dashboard runs without history |
 | Store written by one of the branch's unreleased test builds: logs or a redb file but no `store/release` marker, or a marker other than `1` (owner decision 2026-11-07: no upgrade from those builds) | open nothing, change nothing, delete nothing (after `private_dir` and `store.lock`); a backup without `storeRelease: 1` is refused the same way | `unreleased_store`: "This store was written by an unreleased test build; move it aside and AAC will start a new one." The dashboard runs without history until the folder is moved |
 
@@ -366,7 +366,7 @@ present, then their rollups in order.
 
 | Table | Key | Value |
 |---|---|---|
-| `meta` | `&str` | `store_schema_version`, `instance_id`, `created_ms`, `writer_build`, `clean_shutdown`, `last_integrity_ms`, `last_backup_ms`, `retention_revision` |
+| `meta` | `&str` | `store_schema_version`, `instance_id`, `created_ms`, `writer_build`, `clean_shutdown`, `filled_without_v1`, `last_integrity_ms`, `last_backup_ms`, `retention_revision` |
 | `dict` | `kind u8, id u32` | UTF-8 text (at most 512 bytes) |
 | `dict_rev` | `kind u8, text bytes` (`&[u8]`) | `id u32` |
 | `checkpoint` | `&str` `<projector>/<log>`, such as `usage/readings` | checkpoint (2.7) |
@@ -435,7 +435,7 @@ present, then their rollups in order.
 
 | Projector | Reads | Maintains |
 |---|---|---|
-| `usage` | `usage.sampled`, `usage.seen`, `usage.day_closed` | `account` to `rollup_day`. A reading updates its hour and day rollup and its period at once. At 02:00 UTC it appends `usage.day_closed` for the previous day; readings for a closed day still enter `reading_day` but leave its rollups alone (counted in `late_rows`). Replaying a `day_closed` keeps its durable summaries when retained readings cannot account for the closed interval. When the retained readings confirm a reset-rule change, replay keeps the corrected periods and rollups while excluding late readings from the closed rollups |
+| `usage` | `usage.sampled`, `usage.seen`, `usage.day_closed` | `account` to `rollup_day`. A reading updates its hour and day rollup and its period at once. At 02:00 UTC it appends `usage.day_closed` for the previous day; readings for a closed day still enter `reading_day` but leave its rollups alone (counted in `late_rows`). No day closes, here or in `activity`, while the tables were filled without a readings file that may still come back: `Engine::day_close_waits_for` decides it from `filled_without_v1` in `meta`, and `maintain` names the file in `waitsFor`. The wait ends when a start has used the file again, or when retention takes it for good. Replaying a `day_closed` keeps its durable summaries when retained readings cannot account for the closed interval. When the retained readings confirm a reset-rule change, replay keeps the corrected periods and rollups while excluding late readings from the closed rollups |
 | `attribution` | `attribution.*`, `activity.hour` | session, token, share and model-effort tables; appends `attribution.day_closed` the same way |
 | `runs` | `run.recorded`, plus `attribution` checkpoints | run tables; recomputes `run_cost` for runs whose time overlaps newly projected account-hours (found through `run_by_time`) |
 | `answers`, `ops` | their events | their tables |
@@ -1045,6 +1045,22 @@ in `crates/aac-store/src/collect.rs`; `build_activity_reports_owned` and `rows_r
 remote host's clock, a bad log line) moved the source's settle line past now and froze every live
 write for that source.
 
+"Now" is the time that computer's answer arrived, not the start of the pass. A message up to 24 hours
+ahead (`CLOCK_WAIT_MS`) stays in the message outbox and is stored once its time has come and its
+computer answers. It holds up no other message, unless the outbox is full: at 200,000 messages of one
+computer and tool no new ones are taken until fewer than 100,000 wait, while the hours' sums go on and
+the scanner keeps its position. A message read again takes the place of the waiting one with the same
+key, in whatever hour. One further ahead, or without a usable time, key, count or cost, or due in an
+hour without usage, is refused, because the scanner's position has already passed it: its single record
+is missing, and the sum of an hour ahead still counts when that hour comes.
+
+A message that waits is noted in the read's scan state once: with its hour's sum when that sum is ahead
+too, and on its own otherwise. Refused ones are noted there as `unusable_messages` and
+`messages_without_usage`. The pass also hands Status what it found per computer and tool
+(`crates/aac-http/src/usage_findings.rs`). Waiting messages are shown as many as there are; of
+the refused ones Status shows the most that one pass refused, as "at least" that many, because the same
+message can be read again. That goes once a day has passed without another, also while its computer is off.
+
 **Quality flags.** A cell or session may carry `quality` words from `QUALITY_FLAGS`, kept with it for
 good (cell value format 2; format 1 values read as clean). `outputIncludesReasoningTwice`: the output
 count holds the reasoning tokens twice and cannot be split (12.8); input and cached input are exact.
@@ -1094,7 +1110,9 @@ Missing per-message records can be
 back-filled by additive re-import: `aac-xtask reimport-hours --computer <id> --tool <kind> --from <ISO hour> --to <ISO hour> [--ccs-home <dir>] [--store <dir>] [--dry-run] [--answer <file>] [--scan-bin <path>] [--home <dir>]`
 (`crates/aac-xtask/src/reimport.rs`, both UTC hour starts inclusive) re-reads the source logs for a chosen
 hour range and adds only per-message records whose `(computer, tool, key)` is not already stored
-for an hour that already has durable stored cells. It never deletes, clears, lowers, or overwrites
+for an hour that already has durable stored cells. A Claude session copied from another
+computer is left out by the rule the live path uses (`crates/aac-store/src/claude_copies.rs`); an answer that does
+not list its Claude sessions is refused. It never deletes, clears, lowers, or overwrites
 stored messages or hour cells; same-key records with differing values keep the stored record and are
 counted as conflicts. Re-read hour totals are compared against stored hour totals and reported per
 hour (`higher`, `lower`, `missing_in_store`, `missing_in_reread`) without modifying cells; hours

@@ -99,6 +99,7 @@ impl Limits {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aac_test_support::Heartbeat;
     use std::{sync::atomic::AtomicUsize, time::Duration};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -304,23 +305,32 @@ mod tests {
         hold.release().await;
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[tokio::test]
     async fn a_status_read_waits_a_few_milliseconds_then_declines_busy() {
         let limits = Limits::new();
-        let running = Arc::new(AtomicUsize::new(0));
-        let hold = held(&limits, Pool::Status, STATUS_PERMITS, &running).await;
-        let elapsed = tokio::time::timeout(Duration::from_secs(10), async {
-            let started = std::time::Instant::now();
-            assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
-            started.elapsed()
-        })
-        .await
-        .expect("the status busy probe did not return within 10 seconds");
+        let mut permits = Vec::new();
+        for _ in 0..STATUS_PERMITS {
+            permits.push(
+                limits
+                    .status
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .expect("a status permit"),
+            );
+        }
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let heartbeat = Heartbeat::start();
+        assert_eq!(limits.blocking_status(|| Ok(())).await, Err(Decline::Busy));
+        heartbeat.assert_never_blocked("the wait of a status read");
+        let elapsed = started.elapsed();
+        tokio::time::resume();
         assert!(
-            elapsed < Duration::from_millis(150),
+            elapsed <= Duration::from_millis(20),
             "the wait is a few ms, not the hold: {elapsed:?}"
         );
-        hold.release().await;
+        drop(permits);
         let waited = tokio::time::timeout(
             Duration::from_secs(10),
             limits.blocking_for(Pool::Status, Duration::from_millis(500), || Ok(7)),

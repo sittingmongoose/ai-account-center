@@ -298,11 +298,9 @@ impl<'m> OrderedMessages<'m> {
                 )
             })
             .collect();
-        order.sort_unstable_by(|a, b| {
-            (a.0, &a.2.message.key, a.1).cmp(&(b.0, &b.2.message.key, b.1))
-        });
+        order.sort_unstable_by(|a, b| (&a.2.message.key, a.1).cmp(&(&b.2.message.key, b.1)));
         order.dedup_by(|new, old| {
-            if (new.0, &new.2.message.key) != (old.0, &old.2.message.key) {
+            if new.2.message.key != old.2.message.key {
                 return false;
             }
             let keep_primary = old.2.claude_mirror.is_none();
@@ -312,6 +310,7 @@ impl<'m> OrderedMessages<'m> {
             }
             true
         });
+        order.sort_unstable_by(|a, b| (a.0, &a.2.message.key).cmp(&(b.0, &b.2.message.key)));
         Self(order)
     }
 
@@ -611,26 +610,6 @@ fn is_unusable_read(kind: &str, state: &Value, truncated: &Value) -> bool {
             state["state"].as_str(),
             Some("pending" | "error" | "unreadable")
         ) || kind == "antigravity" && state["unreadable"] == true)
-}
-
-fn is_enumerated(
-    kind: &str,
-    state: &Value,
-    truncated: &Value,
-    snapshot: CursorSnapshot,
-    complete: bool,
-) -> bool {
-    snapshot != CursorSnapshot::Legacy
-        || complete
-        || kind == "cursor"
-            && *truncated == false
-            && state["state"] == "ok"
-            && state["unreadableRecords"].as_u64().is_some_and(|n| n > 0)
-            && ["readFailures", "unreadableFolders"]
-                .iter()
-                .all(|field| state[field].as_u64().unwrap_or(0) == 0)
-            && state["searchLimit"].is_null()
-            && state["walUnread"] != true
 }
 
 fn with_settled_slot(saved: Print, print: &Print, edit: bool) -> Print {
@@ -1923,6 +1902,26 @@ fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outc
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Staged {
+    pub accepted: bool,
+    pub not_yet_due: BTreeMap<i64, u64>,
+}
+
+fn not_yet_due<'m>(messages: impl Iterator<Item = &'m Message>, now: i64) -> BTreeMap<i64, u64> {
+    let due_until = aac_store::usage::iso(now + aac_store::collect::FUTURE_SLACK_MS);
+    let mut by_hour = BTreeMap::new();
+    for at in messages
+        .filter(|message| message.at > due_until)
+        .filter_map(|message| aac_store::contract::parse_iso(&message.at))
+    {
+        *by_hour
+            .entry((at / aac_store::contract::HOUR_MS) as i64)
+            .or_default() += 1;
+    }
+    by_hour
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MessageCursors {
     Accept,
@@ -2010,6 +2009,15 @@ fn keep_old_message_cursor(
         kept = kept.with("sqliteMinDateMs", old_min);
     }
     kept
+}
+
+fn place_to_check(proof: &RawValue, old: &scan_print::Fields<'_>) -> Option<Box<RawValue>> {
+    if !scan_print::is_string(Some(proof)) {
+        return Some(proof.to_owned());
+    }
+    let tail = old.tail.filter(|tail| scan_print::is_string(Some(tail)))?;
+    let kept = json!({"place": proof, "size": old.size?, "tail": tail});
+    serde_json::value::to_raw_value(&kept).ok()
 }
 
 fn keep_old_message_marks(
@@ -2152,19 +2160,23 @@ fn keep_old_message_marks(
             }
         };
     }
-    let grew_same_head = old_fields.msg_head.is_some_and(|v| v.get() != "null")
-        && scan_print::as_u64(old_fields.size)
-            .zip(scan_print::as_u64(saved_fields.size))
-            .is_some_and(|(old_size, new_size)| old_size <= new_size)
+    let old_proof = old_fields.msg_head.filter(|v| v.get() != "null");
+    let grew_same_head = scan_print::as_u64(old_fields.size)
+        .zip(scan_print::as_u64(saved_fields.size))
+        .is_some_and(|(old_size, new_size)| old_size <= new_size)
         && scan_print::as_u64(Some(old_through))
             .zip(scan_print::as_u64(saved_fields.size))
             .is_some_and(|(through, new_size)| through <= new_size)
         && scan_print::is_string(old_fields.head)
         && scan_print::same(old_fields.head, saved_fields.head);
-    if grew_same_head {
-        saved.with("msgThrough", old_through).without("msgHead")
-    } else {
-        saved.with("msgThrough", &zero).without("msgHead")
+    match old_proof
+        .filter(|_| grew_same_head)
+        .and_then(|proof| place_to_check(proof, &old_fields))
+    {
+        Some(proof) => saved
+            .with("msgThrough", old_through)
+            .with("msgHead", &proof),
+        None => saved.with("msgThrough", &zero).without("msgHead"),
     }
 }
 
@@ -2244,7 +2256,12 @@ impl Change<'_, '_, '_> {
     /// back-pressure. Never drops an unacked message: when the outbox is full or paused above
     /// `MESSAGES_LOW_WATER`, refuses to stage more and marks the active plan to keep old message
     /// cursors so hours still commit while messages retry after the outbox drains.
-    pub fn stage_tool_messages(&mut self, tool: &str, incoming: &[StagedMessage]) -> Result<bool> {
+    pub fn stage_tool_messages(
+        &mut self,
+        tool: &str,
+        incoming: &[StagedMessage],
+        now: i64,
+    ) -> Result<Staged> {
         let key = messages_key(self.host, tool);
         let paused_key = messages_paused_key(self.host, tool);
         let pending: Vec<StagedMessage> = self
@@ -2254,6 +2271,10 @@ impl Change<'_, '_, '_> {
             })?
             .transpose()?
             .unwrap_or_default();
+        let held = Staged {
+            accepted: false,
+            not_yet_due: not_yet_due(pending.iter().map(|entry| &entry.message), now),
+        };
         let was_paused = self.txn.read(&paused_key, |_| ())?.is_some();
         if was_paused {
             if pending.len() < MESSAGES_LOW_WATER {
@@ -2273,7 +2294,7 @@ impl Change<'_, '_, '_> {
                 if let Some(plan) = &mut self.plan {
                     plan.message_cursors = MessageCursors::Backpressured;
                 }
-                return Ok(false);
+                return Ok(held);
             }
         }
         if pending.len() >= MAX_MESSAGES {
@@ -2293,10 +2314,13 @@ impl Change<'_, '_, '_> {
             if let Some(plan) = &mut self.plan {
                 plan.message_cursors = MessageCursors::Backpressured;
             }
-            return Ok(false);
+            return Ok(held);
         }
         if incoming.is_empty() {
-            return Ok(true);
+            return Ok(Staged {
+                accepted: true,
+                ..held
+            });
         }
         let messages = OrderedMessages::merge(&pending, incoming);
         if messages.len() > MAX_MESSAGES {
@@ -2315,7 +2339,7 @@ impl Change<'_, '_, '_> {
             if let Some(plan) = &mut self.plan {
                 plan.message_cursors = MessageCursors::Backpressured;
             }
-            return Ok(false);
+            return Ok(held);
         }
         let size = if tool == "grok" && messages.len() >= GROK_DIRECT_JSON_ROWS {
             let messages = CompactMessages { ordered: &messages };
@@ -2334,7 +2358,10 @@ impl Change<'_, '_, '_> {
             self.written.keys += 1;
             self.written.bytes += 1;
         }
-        Ok(true)
+        Ok(Staged {
+            accepted: true,
+            not_yet_due: not_yet_due(messages.0.iter().map(|(_, _, entry)| entry.message), now),
+        })
     }
 
     pub fn defer_retry_messages(&mut self) {
@@ -2780,7 +2807,7 @@ impl Change<'_, '_, '_> {
         if snapshot == CursorSnapshot::Delta && (!rejected.is_empty() || unpresented) {
             return Ok(false);
         }
-        let enumerated = is_enumerated(kind, state, &truncated, snapshot, complete);
+        let enumerated = snapshot != CursorSnapshot::Legacy || complete;
         if kind == "cursor" && enumerated && !dropped_prior {
             for bucket in &held {
                 if !by_bucket.contains_key(bucket)
@@ -3507,7 +3534,7 @@ impl Cache {
             self.fingerprints.insert(kind.to_owned(), prior);
             return false;
         }
-        let enumerated = is_enumerated(kind, state, &truncated, snapshot, complete);
+        let enumerated = snapshot != CursorSnapshot::Legacy || complete;
         for (key, old) in prior.0 {
             let carried = carries_tombstone(sends_tombstones, presented.contains(&key), &old);
             if (!enumerated || carried) && !replace.contains(&key) && !rejected.contains(&key) {
@@ -3812,15 +3839,16 @@ mod tests {
         let morning = "2026-12-06T06:00:00.000Z";
         let later = "2026-12-06T06:01:00.000Z";
         let noon = "2026-12-06T12:00:00.000Z";
-        let pending = [message(noon, 9, Some("mirror")), message(morning, 10, None)];
+        let mut other = message(noon, 9, Some("mirror"));
+        other.message.key = "2222222222222222".into();
+        let pending = [other.clone(), message(morning, 10, None)];
         let incoming = [
             message(later, 20, Some("mirror")),
             message(later, 30, Some("next")),
         ];
         let ordered = OrderedMessages::merge(&pending, &incoming);
-        let expected =
-            serde_json::to_vec(&[message(later, 30, None), message(noon, 9, Some("mirror"))])
-                .expect("encode the expected ordered messages");
+        let expected = serde_json::to_vec(&[message(later, 30, None), other])
+            .expect("encode the expected ordered messages");
         assert_eq!(
             serde_json::to_vec(&ordered).expect("encode the merged message order"),
             expected
@@ -3832,6 +3860,34 @@ mod tests {
     }
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn a_new_reading_takes_the_place_of_every_waiting_one_with_its_id_in_any_hour() {
+        let message = |at: &str, tokens| StagedMessage {
+            message: Message {
+                at: at.into(),
+                key: "1111111111111111".into(),
+                input_tokens: tokens,
+                ..Default::default()
+            },
+            claude_mirror: None,
+        };
+        let (morning, noon, evening) = (
+            "2026-12-06T06:00:00.000Z",
+            "2026-12-06T12:00:00.000Z",
+            "2026-12-06T18:00:00.000Z",
+        );
+        for read_again in [morning, noon, evening] {
+            let pending = [message(evening, 7), message(noon, 8), message(morning, 6)];
+            let incoming = [message(read_again, 9)];
+            let left: Vec<_> = OrderedMessages::merge(&pending, &incoming)
+                .0
+                .iter()
+                .map(|(_, _, entry)| (entry.message.at.clone(), entry.message.input_tokens))
+                .collect();
+            assert_eq!(left, [(read_again.to_owned(), 9)]);
+        }
+    }
 
     #[test]
     fn zcode_checkpoint_keeps_hourly_sessions_distinct() {
@@ -6313,6 +6369,10 @@ mod tests {
             .collect()
     }
 
+    fn now_ms() -> i64 {
+        aac_store::engine::now_ms() as i64
+    }
+
     fn cursor_answer_staged(answer: &Value) -> Vec<StagedMessage> {
         answer["messages"]
             .as_array()
@@ -6397,7 +6457,9 @@ mod tests {
             .change(store, host, cutoff, None, |change| {
                 let mut cache = change.tool(kind)?;
                 change.apply(kind, &mut cache, &mut Answer::from_value(answer), true)?;
-                let accepted = change.stage_tool_messages(kind, &staged)?;
+                let accepted = change
+                    .stage_tool_messages(kind, &staged, now_ms())?
+                    .accepted;
                 change.put(kind, cache)?;
                 Ok((accepted, true))
             })
@@ -6407,6 +6469,177 @@ mod tests {
             .expect("checkpoint saved")
             .expect("checkpoint write");
         changed.out
+    }
+
+    struct ClaudeLog {
+        home: tempfile::TempDir,
+        _store_dir: tempfile::TempDir,
+        store: Engine,
+        writes: u64,
+    }
+
+    impl ClaudeLog {
+        fn new() -> Self {
+            let store_dir = tempfile::tempdir().expect("store dir");
+            let store = fixture_store(store_dir.path());
+            Self {
+                home: tempfile::tempdir().expect("fixture home"),
+                _store_dir: store_dir,
+                store,
+                writes: 0,
+            }
+        }
+
+        fn write(&mut self, requests: &[u64]) {
+            let path = self
+                .home
+                .path()
+                .join(".claude/projects/-home-u-work/s-1.jsonl");
+            std::fs::create_dir_all(path.parent().expect("folder")).expect("log folder");
+            let text: String = requests
+                .iter()
+                .map(|request| {
+                    let line = json!({
+                        "type": "assistant", "timestamp": format!("2026-12-01T10:{:02}:00.000Z", request - 100),
+                        "sessionId": "s-1", "requestId": format!("r-{request}"),
+                        "message": {"id": format!("m-{request}"), "model": "claude-opus-5-5",
+                            "usage": {"input_tokens": request, "output_tokens": 20}}
+                    });
+                    format!("{line}\n")
+                })
+                .collect();
+            std::fs::write(&path, text).expect("write log");
+            self.writes += 1;
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .expect("open log")
+                .set_modified(
+                    std::time::UNIX_EPOCH
+                        + std::time::Duration::from_secs(1_796_200_000 + self.writes),
+                )
+                .expect("write time");
+        }
+
+        fn pass(&self, messages: bool) -> (Vec<u64>, bool) {
+            let mut prints = json!({"_store": {"settledBefore": {}, "settledSlot": 1}});
+            prints["claude"] = checkpoint_prints(&self.store, "fixture", "claude");
+            let request = aac_usage::protocol::parse_request(
+                json!({"kinds": ["claude"], "minDateMs": 0, "messages": messages, "cwd": false, "fingerprints": prints})
+                    .to_string()
+                    .as_bytes(),
+            )
+            .expect("request");
+            let home = self.home.path();
+            let env = aac_usage::discover::Env::from([
+                ("HOME".into(), home.to_string_lossy().into_owned()),
+                (
+                    "CCS_HOME".into(),
+                    home.join("ccs").to_string_lossy().into_owned(),
+                ),
+                ("PATH".into(), String::new()),
+            ]);
+            let answer = aac_usage::protocol::scan(&request, home, &env);
+            let sent = answer["messages"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|message| message["i"].as_u64().expect("input tokens"))
+                .collect();
+            let accepted = apply_writer_pass(&self.store, "fixture", "claude", &answer, 0);
+            (sent, accepted)
+        }
+
+        fn outbox(&self, messages: usize) {
+            let messages = serde_json::to_vec(&dummy_staged_messages(messages)).expect("outbox");
+            analytics_cache::put(&self.store, &messages_key("fixture", "claude"), &messages)
+                .expect("fill outbox");
+        }
+
+        fn after_a_busy_pass(before: &[u64], after: &[u64], messages: bool) -> Vec<u64> {
+            let mut log = Self::new();
+            log.write(before);
+            assert_eq!(log.pass(true), (before.to_vec(), true));
+            log.outbox(MAX_MESSAGES);
+            log.write(after);
+            assert!(!log.pass(messages).1, "the outbox is full");
+            log.outbox(0);
+            let (sent, accepted) = log.pass(true);
+            assert!(accepted, "the outbox is empty");
+            assert_eq!(log.pass(true), (Vec::new(), true), "everything was sent");
+            sent
+        }
+    }
+
+    #[test]
+    fn a_request_that_moved_up_in_a_pass_with_a_full_outbox_is_sent_afterwards() {
+        for messages in [true, false] {
+            assert_eq!(
+                ClaudeLog::after_a_busy_pass(
+                    &[100, 101, 102, 103],
+                    &[100, 101, 102, 104, 105],
+                    messages
+                ),
+                [100, 101, 102, 104, 105],
+                "messages asked for in the busy pass: {messages}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_log_that_only_grew_in_a_pass_with_a_full_outbox_sends_only_what_is_new() {
+        for messages in [true, false] {
+            assert_eq!(
+                ClaudeLog::after_a_busy_pass(
+                    &[100, 101, 102, 103],
+                    &[100, 101, 102, 103, 104, 105],
+                    messages
+                ),
+                [104, 105],
+                "messages asked for in the busy pass: {messages}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_kept_place_and_its_proof_stay_together_until_the_place_goes() {
+        let print = |size: u64, at: u64, start: &str| {
+            json!({
+                "pathKey": "pk-1", "size": size, "mtimeMs": at, "newestUsageMs": at,
+                "head": start, "tail": format!("tail-{at}"),
+                "msgThrough": size, "msgHead": format!("proof-{at}")
+            })
+        };
+        let keep = |fresh: Value, old: &Print| {
+            keep_old_message_cursor(
+                "claude",
+                Print::from_value(&fresh),
+                Some(old),
+                MessageCursors::Backpressured,
+                0,
+            )
+        };
+        let sent = Print::from_value(&print(500, 50, "start"));
+        let untouched = keep(print(500, 50, "start"), &sent).to_value();
+        assert_eq!(untouched["msgHead"], json!("proof-50"), "{untouched}");
+        let grown = keep(print(700, 60, "start"), &sent);
+        let still_busy = keep(print(700, 60, "start"), &grown);
+        let grown_again = keep(print(900, 70, "start"), &still_busy);
+        for kept in [&grown, &still_busy, &grown_again] {
+            let value = kept.to_value();
+            assert_eq!(value["msgThrough"], json!(500), "{value}");
+            assert_eq!(
+                value["msgHead"],
+                json!({"place": "proof-50", "size": 500, "tail": "tail-50"}),
+                "{value}"
+            );
+            assert!(!scan_print::settled(&kept.fields(), 100), "{value}");
+        }
+        for fresh in [print(400, 80, "start"), print(900, 80, "another start")] {
+            let value = keep(fresh, &grown_again).to_value();
+            assert_eq!(value["msgThrough"], json!(0), "{value}");
+            assert!(value.get("msgHead").is_none(), "{value}");
+        }
     }
 
     #[test]
@@ -7806,7 +8039,9 @@ mod tests {
                         &mut Answer::from_value(answer),
                         complete,
                     )?;
-                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    let accepted = change
+                        .stage_tool_messages("cursor", &staged, now_ms())?
+                        .accepted;
                     change.put("cursor", cache)?;
                     Ok((accepted, true))
                 })
@@ -7902,7 +8137,9 @@ mod tests {
                         &mut Answer::from_value(answer),
                         complete,
                     )?;
-                    let accepted = change.stage_tool_messages("cursor", &staged)?;
+                    let accepted = change
+                        .stage_tool_messages("cursor", &staged, now_ms())?
+                        .accepted;
                     change.put("cursor", cache)?;
                     Ok((accepted, true))
                 })

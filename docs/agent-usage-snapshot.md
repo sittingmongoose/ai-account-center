@@ -78,6 +78,12 @@ Every account and window field is copied from an allowlist (`crates/aac-snapshot
 file paths, raw provider answers, credentials and tokens never reach the folder. A missing
 percentage, amount or reset stays missing.
 
+When a provider's account list could not be read, its accounts carry the additive field
+`listUnreadable: true` and keep their own reading times. Accounts shown may come from the last
+list that could be read, or the provider's accounts may be missing; no list message, location or
+file name is published. `aac-usage` and `usage.md` print that the account list could not be read.
+Older readers ignore the field.
+
 Pace comes from the quota history (every changed reading of the last hour, 5-minute buckets to a
 day, hourly beyond) plus the one-minute readings the dashboard saw in the last hour, kept in
 memory, so a burst is measured within a few minutes. A rate needs two real readings of the same

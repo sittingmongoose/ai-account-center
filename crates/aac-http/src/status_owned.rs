@@ -702,6 +702,7 @@ pub(crate) async fn initialize_reports(root: std::path::PathBuf) {
 mod tests {
     use super::*;
     use crate::compact_share::reports::{CompactSeenReport, ReportKind};
+    use aac_test_support::tempfile;
 
     fn many_cards(count: usize, changed: Option<usize>) -> CompactAgentReportsState {
         let cards = (0..count)

@@ -158,6 +158,7 @@ fn drain_nonblocking(pipe: &mut Option<std::process::ChildStderr>, out: &mut Vec
 fn run_probe_option(
     mut child: std::process::Child,
     opt_deadline: Instant,
+    now: &impl Fn() -> Instant,
 ) -> Result<(std::process::ExitStatus, String), ()> {
     use std::os::fd::AsRawFd;
     let mut stderr_pipe = child.stderr.take();
@@ -174,7 +175,7 @@ fn run_probe_option(
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
-                let now = Instant::now();
+                let now = now();
                 if now >= opt_deadline {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -213,7 +214,7 @@ fn run_probe_option(
         {
             break;
         }
-        let now = Instant::now();
+        let now = now();
         if now >= opt_deadline {
             break;
         }
@@ -230,6 +231,7 @@ fn run_probe_option(
 fn run_probe_option(
     mut child: std::process::Child,
     opt_deadline: Instant,
+    now: &impl Fn() -> Instant,
 ) -> Result<(std::process::ExitStatus, String), ()> {
     let rx = child.stderr.take().map(|mut pipe| {
         let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
@@ -262,7 +264,7 @@ fn run_probe_option(
         }
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < opt_deadline => {
+            Ok(None) if now() < opt_deadline => {
                 std::thread::sleep(Duration::from_millis(5));
             }
             _ => {
@@ -277,7 +279,7 @@ fn run_probe_option(
     }
     if let Some(rx) = rx {
         loop {
-            let now = Instant::now();
+            let now = now();
             if now >= opt_deadline {
                 break;
             }
@@ -302,22 +304,23 @@ fn run_probe_option(
     Ok((status, String::from_utf8_lossy(&stderr_bytes).into_owned()))
 }
 
+fn probe_deadline(deadline: Option<Instant>, now: Instant) -> Option<Instant> {
+    let limit = deadline.map_or(now + PROBE_TIMEOUT, |limit| limit.min(now + PROBE_TIMEOUT));
+    (limit > now).then_some(limit)
+}
+
 fn probe(
     file: &Path,
     path_env: &OsStr,
     deadline: Option<Instant>,
     on_downgrade: &impl Fn(&str),
+    now: &impl Fn() -> Instant,
 ) -> Result<Vec<String>, ()> {
     let mut args = Vec::new();
     for option in CAPABILITY_OPTIONS {
-        let now = Instant::now();
-        let budget = match deadline {
-            Some(limit) => limit.saturating_duration_since(now).min(PROBE_TIMEOUT),
-            None => PROBE_TIMEOUT,
-        };
-        if budget.is_zero() {
+        let Some(opt_deadline) = probe_deadline(deadline, now()) else {
             return Err(());
-        }
+        };
         let mut command = Command::new(file);
         ssh_environment(&mut command, Some(path_env));
         let child = command
@@ -327,8 +330,7 @@ fn probe(
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| ())?;
-        let opt_deadline = Instant::now() + budget;
-        let (status, stderr) = run_probe_option(child, opt_deadline)?;
+        let (status, stderr) = run_probe_option(child, opt_deadline, now)?;
         if status.success() {
             args.extend(["-o".to_owned(), option.to_owned()]);
         } else if stderr.to_ascii_lowercase().contains("bad configuration option:") {
@@ -345,6 +347,15 @@ pub fn capabilities(
     deadline: Option<Instant>,
     on_downgrade: impl Fn(&str),
 ) -> Result<(PathBuf, Vec<String>), &'static str> {
+    capabilities_at(path_env, deadline, on_downgrade, Instant::now)
+}
+
+fn capabilities_at(
+    path_env: &OsStr,
+    deadline: Option<Instant>,
+    on_downgrade: impl Fn(&str),
+    now: impl Fn() -> Instant,
+) -> Result<(PathBuf, Vec<String>), &'static str> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let executable = std::env::split_paths(path_env)
         .map(|dir| {
@@ -360,7 +371,7 @@ pub fn capabilities(
             entry.identity != identity || (entry.result.is_err() && entry.at.elapsed() >= PROBE_FAILURE_TTL)
         });
         if stale {
-            let result = probe(&file, path_env, deadline, &on_downgrade);
+            let result = probe(&file, path_env, deadline, &on_downgrade, &now);
             probes.insert(
                 file.clone(),
                 Probe {
@@ -401,9 +412,10 @@ pub fn verify_launch(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use aac_test_support::DrivenClock;
 
     #[test]
-    fn bounded_probe_uses_minus_g_minus_f_none_and_respects_tight_deadline() {
+    fn bounded_probe_uses_minus_g_minus_f_none() {
         let dir = tempfile::tempdir().unwrap();
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
@@ -415,7 +427,8 @@ mod tests {
             ), 0o755)
         .unwrap();
 
-        let (exe, opts) = capabilities(bin.as_os_str(), Some(Instant::now() + Duration::from_secs(5)), |_| {})
+        let now = Instant::now();
+        let (exe, opts) = capabilities_at(bin.as_os_str(), Some(now + Duration::from_secs(5)), |_| {}, || now)
             .expect("probe must succeed");
         assert_eq!(exe, ssh);
         assert_eq!(
@@ -431,94 +444,159 @@ mod tests {
         for argv in lines {
             assert_eq!(&argv[0..3], &["-G", "-F", "none"]);
         }
+    }
 
-        let hang_dir = tempfile::tempdir().unwrap();
-        let hang_ssh = hang_dir.path().join("ssh");
-        aac_test_support::write_executable(&hang_ssh, "#!/usr/bin/python3\nimport time\ntime.sleep(30)\n", 0o755)
+    struct HeldProbe {
+        folder: tempfile::TempDir,
+        clock: DrivenClock,
+    }
+
+    impl HeldProbe {
+        fn new(limit: Duration, ending: &str) -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let gate = folder.path().join("gate");
+            let ready = folder.path().join("ready");
+            assert!(Command::new("mkfifo").arg(&gate).status().unwrap().success());
+            aac_test_support::write_executable(
+                folder.path().join("ssh"),
+                format!(
+                    r#"#!/usr/bin/python3
+import os
+probe = os.getpid()
+if os.fork() == 0:
+    gate = os.open({gate:?}, os.O_RDONLY)
+    with open({staged:?}, "w") as staged:
+        staged.write(str(probe))
+    os.rename({staged:?}, {ready:?})
+    if os.read(gate, 1):
+        try:
+            for _ in range(256):
+                os.write(2, b"x" * 4096)
+            open({read_on:?}, "w").close()
+        except BrokenPipeError:
+            pass
+    os._exit(0)
+{ending}
+"#,
+                    staged = folder.path().join("staged"),
+                    read_on = folder.path().join("read-on"),
+                ),
+                0o755,
+            )
             .unwrap();
-        let start = Instant::now();
-        let err = capabilities(
-            hang_dir.path().as_os_str(),
-            Some(Instant::now() + Duration::from_millis(250)),
-            |_| {},
-        )
-        .unwrap_err();
-        assert_eq!(err, "ssh-unavailable");
-        assert!(
-            start.elapsed() < Duration::from_millis(750),
-            "a 250 ms probe deadline must not become a two-second stall (took {:?})",
-            start.elapsed()
-        );
+            let mut opened = std::fs::OpenOptions::new();
+            let opened = opened.read(true).write(true).open(&gate).unwrap();
+            let waits_for_exit = ending == EXITS;
+            let missing = if waits_for_exit {
+                "the ssh probe did not exit and get reaped"
+            } else {
+                "the ssh probe did not reach its gate"
+            };
+            let clock = DrivenClock::new(limit, missing, move || {
+                std::fs::read_to_string(&ready).is_ok_and(|probe| !waits_for_exit || reaped(probe.parse().unwrap()))
+            })
+            .at_limit(move || {
+                use std::io::Write;
+                (&opened).write_all(b"g").unwrap();
+            });
+            Self { folder, clock }
+        }
+
+        fn run(&self, deadline: Option<Instant>) {
+            let result = capabilities_at(self.folder.path().as_os_str(), deadline, |_| {}, || self.clock.now());
+            self.clock.assert_deadline_kept("the ssh probe");
+            assert!(
+                !self.folder.path().join("read-on").exists(),
+                "the ssh probe read stderr to its end after its deadline"
+            );
+            self.clock.assert_returned_at_the_deadline("the ssh probe");
+            assert_eq!(result.unwrap_err(), "ssh-unavailable");
+        }
+    }
+
+    const STALLS: &str = r#"os.close(2); os.execv("/bin/sleep", ["sleep", "60"])"#;
+    const EXITS: &str = "os._exit(1)";
+
+    fn reaped(pid: i32) -> bool {
+        #[allow(unsafe_code)]
+        let found = unsafe { libc::kill(pid, 0) == 0 };
+        !found
     }
 
     #[test]
-    fn bounded_probe_does_not_block_when_descendant_holds_stderr_open() {
-        let kill_pid = |pid_file: &Path| {
-            if let Ok(text) = std::fs::read_to_string(pid_file)
-                && let Ok(pid) = text.trim().parse::<i32>()
-                && pid > 0
-            {
-                #[allow(unsafe_code)]
-                unsafe {
-                    libc::kill(pid, libc::SIGKILL);
-                }
-            }
-        };
+    fn a_stalled_probe_ends_at_the_callers_deadline_or_the_probe_limit_whichever_is_first() {
+        let tight = Duration::from_millis(250);
+        for (given, limit) in [
+            (Some(tight), tight),
+            (Some(PROBE_TIMEOUT * 3), PROBE_TIMEOUT),
+            (None, PROBE_TIMEOUT),
+        ] {
+            let held = HeldProbe::new(limit, STALLS);
+            held.run(given.map(|given| held.clock.start() + given));
+        }
+    }
 
-        let d1 = tempfile::tempdir().unwrap();
-        let pid1 = d1.path().join("child.pid");
-        let ssh1 = d1.path().join("ssh");
+    #[test]
+    fn an_exited_probe_stops_reading_at_the_deadline_while_a_descendant_holds_stderr() {
+        let limit = Duration::from_millis(250);
+        let held = HeldProbe::new(limit, EXITS);
+        held.run(Some(held.clock.start() + limit));
+    }
+
+    #[test]
+    fn a_deadline_that_has_passed_never_starts_ssh() {
+        type Call = fn(&OsStr, Option<Instant>) -> bool;
+        let calls: [(&str, Call); 2] = [
+            ("capabilities", |path, deadline| {
+                capabilities(path, deadline, |_| {}).is_err()
+            }),
+            ("verify_launch", |path, deadline| {
+                verify_launch(path, &[], deadline, |_| {}).is_err()
+            }),
+        ];
+        for (name, refuses) in calls {
+            let folder = tempfile::tempdir().unwrap();
+            let started = folder.path().join("started");
+            aac_test_support::write_executable(
+                folder.path().join("ssh"),
+                format!("#!/bin/sh\n: > '{}'\n", started.display()),
+                0o755,
+            )
+            .unwrap();
+            let refused = refuses(folder.path().as_os_str(), Some(Instant::now()));
+            assert!(
+                refused && !started.exists(),
+                "{name} ignored a deadline that had passed"
+            );
+        }
+    }
+
+    #[test]
+    fn capabilities_stops_a_stalled_probe_at_the_callers_deadline() {
+        let folder = tempfile::tempdir().unwrap();
+        let bin = folder.path().join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let finished = folder.path().join("finished");
+        let ssh = bin.join("ssh");
         aac_test_support::write_executable(
-            &ssh1,
+            &ssh,
             format!(
-                "#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null &\necho $! > '{}'\n/bin/sleep 8\n",
-                pid1.display()
+                "#!/usr/bin/python3\nimport time\ntime.sleep(5)\nopen({:?}, 'w').write('done')\n",
+                finished.to_string_lossy()
             ),
             0o755,
         )
         .unwrap();
-        let path1 = std::env::join_paths([d1.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-        let start1 = Instant::now();
-        let err1 = capabilities(
-            path1.as_os_str(),
-            Some(Instant::now() + Duration::from_millis(250)),
-            |_| {},
-        )
-        .unwrap_err();
-        let elapsed1 = start1.elapsed();
-        kill_pid(&pid1);
-        assert_eq!(err1, "ssh-unavailable");
-        assert!(
-            elapsed1 < Duration::from_millis(750),
-            "Finding 4: timeout probe must stop reading stderr at deadline (took {elapsed1:?})"
+        let deadline = Some(Instant::now() + Duration::from_millis(250));
+        let result = capabilities(bin.as_os_str(), deadline, |_| {});
+        assert_eq!(
+            result.map(|_| ()),
+            Err("ssh-unavailable"),
+            "capabilities accepted a probe that outlived its deadline"
         );
-
-        let d2 = tempfile::tempdir().unwrap();
-        let pid2 = d2.path().join("child.pid");
-        let ssh2 = d2.path().join("ssh");
-        aac_test_support::write_executable(
-            &ssh2,
-            format!(
-                "#!/bin/sh\n/bin/sleep 8 </dev/null >/dev/null &\necho $! > '{}'\nexit 1\n",
-                pid2.display()
-            ),
-            0o755,
-        )
-        .unwrap();
-        let path2 = std::env::join_paths([d2.path(), Path::new("/usr/bin"), Path::new("/bin")]).unwrap();
-        let start2 = Instant::now();
-        let err2 = capabilities(
-            path2.as_os_str(),
-            Some(Instant::now() + Duration::from_millis(250)),
-            |_| {},
-        )
-        .unwrap_err();
-        let elapsed2 = start2.elapsed();
-        kill_pid(&pid2);
-        assert_eq!(err2, "ssh-unavailable");
         assert!(
-            elapsed2 < Duration::from_millis(750),
-            "Finding 4: exited probe must bound stderr read by deadline (took {elapsed2:?})"
+            !finished.exists(),
+            "capabilities left the stalled probe running after its deadline"
         );
     }
 }

@@ -837,6 +837,8 @@ struct KindAnswer {
     unreadable_folders: Option<usize>,
     optional_search_limited: bool,
     unconfirmed_files: Option<usize>,
+    gone_without_note: Vec<String>,
+    tombstones_without_note: Vec<String>,
     search_limit: Option<(usize, Option<usize>)>,
     book_trimmed: bool,
     unreadable: bool,
@@ -995,6 +997,12 @@ impl Serialize for KindAnswer {
         }
         if let Some(count) = self.unconfirmed_files {
             map.serialize_entry("unconfirmedFiles", &count)?;
+        }
+        if !self.gone_without_note.is_empty() {
+            map.serialize_entry("goneWithoutNote", &self.gone_without_note)?;
+        }
+        if !self.tombstones_without_note.is_empty() {
+            map.serialize_entry("tombstonesWithoutNote", &self.tombstones_without_note)?;
         }
         if let Some((read, seen)) = self.search_limit {
             map.serialize_entry("searchLimit", &json!({"read": read, "found": seen}))?;
@@ -1526,6 +1534,8 @@ impl KindAnswer {
             unreadable_folders: None,
             optional_search_limited: false,
             unconfirmed_files: None,
+            gone_without_note: Vec::new(),
+            tombstones_without_note: Vec::new(),
             search_limit: None,
             book_trimmed: false,
             unreadable: false,
@@ -3327,37 +3337,43 @@ fn finalize_kind_clocks(collector: &mut Collector, kind: &str) {
     collector.fresh.insert(kind.to_string(), fresh);
 }
 
-#[allow(clippy::too_many_arguments)]
-fn finalize_kind(
-    collector: &mut Collector,
+struct KindListing {
+    whole: bool,
+    partial: bool,
+    read_failures: Option<usize>,
+    cursor_snapshot: Option<&'static str>,
+    replaced_files: Option<Vec<String>>,
+    compressed_unread: Option<usize>,
+    unfinished: Option<(Vec<Value>, usize)>,
+    wal_unread: bool,
+    unread_usage: bool,
+    estimated_clock: bool,
+    unreadable_records: Option<usize>,
+    unreadable_folders: Option<usize>,
+    optional_search_limited: bool,
+    unconfirmed_files: Option<usize>,
+    search_limit: Option<(usize, Option<usize>)>,
+    unreadable: bool,
+}
+
+fn list_kind(
+    collector: &Collector,
     kind: &str,
-    mut state: &'static str,
+    state: &str,
     ran: bool,
     partial_from_run: bool,
-    packed: bool,
     optional_limited: bool,
-    home: &Path,
-    env: &Env,
-    instances: &[discover::T3Instance],
-) -> (KindAnswer, Option<Value>) {
-    if ran {
-        if collector.truncated || collector.row_cap {
-            collector.keep_confirmed_kind(kind);
-        }
-        finalize_kind_clocks(collector, kind);
-    }
-    let revision = read::reader_revision(kind);
-    for print in collector.fresh.get_mut(kind).into_iter().flat_map(BTreeMap::values_mut) {
-        print.reader_revision = revision;
-    }
-
-    let mut partial = partial_from_run;
+) -> KindListing {
+    let withheld = collector.withheld(kind);
+    let mut partial = partial_from_run || withheld;
     let read_failures = collector.read_failures.get(kind).filter(|f| !f.is_empty()).map(|f| {
         partial = true;
         f.len()
     });
     let cursor_snapshot = (kind == "cursor" && ran).then_some(collector.cursor_snapshot).flatten();
-    let mut replaced_files = if cursor_snapshot == Some("whole") {
+    let replaced_files = if withheld {
+        None
+    } else if cursor_snapshot == Some("whole") {
         collector
             .prior_kind(kind)
             .map(|prior| prior.keys().map(|key| key.to_hex_string()).collect())
@@ -3439,12 +3455,77 @@ fn finalize_kind(
         partial = true;
     }
     let unreadable = kind == "antigravity" && collector.agy_unreadable > 0;
-    let enumerated = ran
-        && !partial
-        && matches!(state, "ok" | "no_usage" | "not_installed")
-        && !collector.truncated
-        && !collector.row_cap
-        && !collector.expired();
+    KindListing {
+        whole: ran
+            && !partial
+            && matches!(state, "ok" | "no_usage" | "not_installed")
+            && !collector.truncated
+            && !collector.row_cap
+            && !collector.expired(),
+        partial,
+        read_failures,
+        cursor_snapshot,
+        replaced_files,
+        compressed_unread,
+        unfinished,
+        wal_unread,
+        unread_usage,
+        estimated_clock,
+        unreadable_records,
+        unreadable_folders,
+        optional_search_limited,
+        unconfirmed_files,
+        search_limit,
+        unreadable,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finalize_kind(
+    collector: &mut Collector,
+    kind: &str,
+    mut state: &'static str,
+    ran: bool,
+    partial_from_run: bool,
+    packed: bool,
+    optional_limited: bool,
+    home: &Path,
+    env: &Env,
+    instances: &[discover::T3Instance],
+) -> (KindAnswer, Option<Value>) {
+    if ran {
+        if collector.truncated || collector.row_cap {
+            collector.keep_confirmed_kind(kind);
+        }
+        finalize_kind_clocks(collector, kind);
+    }
+    let revision = read::reader_revision(kind);
+    for print in collector.fresh.get_mut(kind).into_iter().flat_map(BTreeMap::values_mut) {
+        print.reader_revision = revision;
+    }
+
+    let list = |collector: &Collector| list_kind(collector, kind, state, ran, partial_from_run, optional_limited);
+    if ran {
+        crate::evidence::Evidence::wait_for_absent_holders(collector, kind, |collector| list(collector).whole);
+    }
+    let KindListing {
+        whole: enumerated,
+        mut partial,
+        read_failures,
+        cursor_snapshot,
+        mut replaced_files,
+        compressed_unread,
+        unfinished,
+        wal_unread,
+        unread_usage,
+        estimated_clock,
+        unreadable_records,
+        unreadable_folders,
+        optional_search_limited,
+        unconfirmed_files,
+        search_limit,
+        unreadable,
+    } = list(collector);
 
     let discovery = if ran {
         let mut discovered = discover::discovery_kind(collector, home, env, kind, instances);
@@ -3473,9 +3554,12 @@ fn finalize_kind(
         None
     };
 
-    if ran && !crate::evidence::Evidence::tombstones(collector, kind, enumerated) {
-        partial = true;
-    }
+    let burial = if ran {
+        crate::evidence::Evidence::tombstones(collector, kind, enumerated)
+    } else {
+        crate::evidence::Burial::default()
+    };
+    partial |= burial.incomplete;
     if state == "not_installed"
         && collector
             .fresh
@@ -3675,6 +3759,8 @@ fn finalize_kind(
         unreadable_folders,
         optional_search_limited,
         unconfirmed_files,
+        gone_without_note: burial.without_note,
+        tombstones_without_note: burial.tombstones_without_note,
         search_limit,
         book_trimmed: false,
         unreadable,
@@ -4820,6 +4906,8 @@ fn r74_page_aggregate_bounds_oversized_answer_with_no_active_kind() {
         unreadable_folders: None,
         optional_search_limited: false,
         unconfirmed_files: None,
+        gone_without_note: Vec::new(),
+        tombstones_without_note: Vec::new(),
         search_limit: None,
         book_trimmed: false,
         unreadable: false,
@@ -4997,6 +5085,8 @@ fn r74_page_aggregate_cursor_over_estimate_strips_meta_without_empty_livelock() 
                     unreadable_folders: None,
                     optional_search_limited: false,
                     unconfirmed_files: None,
+                    gone_without_note: Vec::new(),
+                    tombstones_without_note: Vec::new(),
                     search_limit: None,
                     book_trimmed: false,
                     unreadable: false,
@@ -5483,6 +5573,8 @@ mod r75_paging_tests {
             unreadable_folders: None,
             optional_search_limited: false,
             unconfirmed_files: None,
+            gone_without_note: Vec::new(),
+            tombstones_without_note: Vec::new(),
             search_limit: None,
             book_trimmed: false,
             unreadable: false,
@@ -6179,6 +6271,8 @@ mod r76_scanner_tests {
             unreadable_folders: None,
             optional_search_limited: false,
             unconfirmed_files: None,
+            gone_without_note: Vec::new(),
+            tombstones_without_note: Vec::new(),
             search_limit: None,
             book_trimmed: false,
             unreadable: false,
@@ -7232,6 +7326,25 @@ mod g2_invariant_and_picker_tests {
             "read_evidence",
         ] {
             assert!(!raw.contains(forbidden), "leaked {forbidden} in scan answer");
+        }
+    }
+
+    #[test]
+    fn a_withheld_tool_is_listed_as_partial_and_names_no_replaced_files() {
+        for (kind, snapshot) in [("claude", None), ("grok", None), ("cursor", Some("whole"))] {
+            let mut collector = Collector::new(1_000, 60.0, Map::new());
+            collector.cursor_snapshot = snapshot;
+            collector.force_replaced_for_test(kind, &"a".repeat(64), ReplaceReason::Moved);
+            let list = |collector: &Collector| list_kind(collector, kind, "ok", true, false, false);
+            let whole = list(&collector);
+            assert!(whole.whole && !whole.partial, "{kind}");
+            assert_eq!(whole.cursor_snapshot, snapshot, "{kind}");
+            assert_eq!(whole.replaced_files.is_some(), snapshot.is_none(), "{kind}");
+            collector.withhold_kind(kind);
+            let withheld = list(&collector);
+            assert!(!withheld.whole && withheld.partial, "{kind}");
+            assert_eq!(withheld.cursor_snapshot, None, "{kind}");
+            assert_eq!(withheld.replaced_files, None, "{kind}");
         }
     }
 

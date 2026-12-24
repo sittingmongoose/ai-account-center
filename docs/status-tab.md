@@ -67,7 +67,7 @@ A writer name cannot contain `--` (a card id is split on the first one); such a 
 **Scan limits.** One scan reads the thread and tasks files of at most 1000 writer folders (over that, the most recently
 changed) and of every writer with an open card, the cards of every writer, and 64 MB in total. Every card is read once;
 after that an open or damaged card is always kept, past every limit, and of the closed ones the 10000 most recently
-changed. A card written again past that limit is read within six scans. A file over its own size cap is never read, so it takes nothing from the 64 MB. Anything past a limit is not read and is named in the Source (`limits/writers`, `limits/cards`,
+changed. A card written again past that limit is read within six scans. A file over its own size cap is never read, so it takes nothing from the 64 MB. Anything past a limit is not read, or is an open or damaged card that is still read, and is named in the Source (`limits/writers`, `limits/cards`,
 `limits/bytes`), never dropped silently. The Scoreboard has its own limits (`docs/scoreboard.md`, Reading runs).
 
 **Collectors.** Agent reports: rescanned every 10 s (stat every file, read only changed ones; the share has no change
@@ -360,7 +360,10 @@ with no good reading yet has no row; the registry's `detail` names it.
 detail, cpu: { cores, load1, busyPct }, memory: { availableGb, totalGb }, disk: [ { mount, freeGb, totalGb } ],
 browsers: { running, max }, recordings: { running, max }, gpuPct, sessions: [ { id, url, owner, recording,
 ageSeconds } ], slotsSource, warnings: [ "Disk 17.7 GB free, under the 50 GB floor" ] }`. Floors: 50 GB disk, 6 GB memory (the
-shared machine rules). GB here is GiB (as `free -g` and `df -h`). `unreachable` keeps the last good reading with its
+shared machine rules). A finding of the usage pass is a warning too. Waiting records ("Clock ahead since 4:12 PM: 3 Codex usage
+records wait until their time has come and this computer answers") go when a later pass no longer finds them. Missing
+ones ("Since 4:12 PM: at least 2 single Codex usage records are missing, ...") show the most that one pass refused and go
+a day after the last. GB here is GiB (as `free -g` and `df -h`). `unreachable` keeps the last good reading with its
 time in `detail`. Windows has no load average (`load1: null`). Session URLs are host and path only (a file URL shows its
 path); query strings and fragments are never shown. `browsers`, `recordings`, `gpuPct` and `sessions` come from
 `browser-check` (null or empty when it has no row for that machine); `slotsSource` is that source's `SourceRef`, apart

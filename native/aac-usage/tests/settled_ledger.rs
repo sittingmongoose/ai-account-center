@@ -415,6 +415,464 @@ fn a_removed_settled_file_whose_records_live_in_other_files_is_named_gone() {
     assert!(!central.prints.contains_key(&key));
 }
 
+fn note_path(home: &Path, kind: &str, key: &str) -> Option<PathBuf> {
+    let root = home.join(".ccs/analytics-records-v1");
+    fs::read_dir(root)
+        .unwrap()
+        .flatten()
+        .filter(|folder| folder.file_name().to_string_lossy().starts_with(&format!("{kind}.")))
+        .flat_map(|folder| fs::read_dir(folder.path()).unwrap().flatten())
+        .map(|entry| entry.path())
+        .find(|path| path.file_stem().is_some_and(|stem| stem.to_string_lossy() == key))
+}
+
+#[test]
+fn a_removed_file_whose_one_answer_was_lost_reads_complete_on_the_next_pass() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    assert!(note_path(home.path(), kind, &key).is_some());
+    fs::remove_file(&files[7]).unwrap();
+    let before = (central.prints.clone(), central.ack.clone());
+    central.scan(home.path());
+    (central.prints, central.ack) = before;
+    let marks: Vec<bool> = (0..3)
+        .map(|_| {
+            let reading = central.scan(home.path()).0["kinds"][kind].clone();
+            assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
+            reading["partial"] == true
+        })
+        .collect();
+    assert_eq!(marks, [false; 3], "partial marks of the passes after the lost answer");
+    assert!(!central.prints.contains_key(&key));
+}
+
+#[test]
+fn a_moved_file_whose_one_answer_was_lost_reads_complete_on_the_next_pass() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    let moved = home.path().join(".omp/agent/sessions/moved/session.jsonl");
+    fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    fs::rename(&files[7], &moved).unwrap();
+    let before = (central.prints.clone(), central.ack.clone());
+    central.scan(home.path());
+    (central.prints, central.ack) = before;
+    let marks: Vec<bool> = (0..3)
+        .map(|_| central.scan(home.path()).0["kinds"][kind]["partial"] == true)
+        .collect();
+    assert_eq!(marks, [false; 3], "partial marks of the passes after the lost answer");
+    assert!(!central.prints.contains_key(&key));
+    assert_eq!(central.prints.len(), FILES, "the file counts at its new place");
+}
+
+#[test]
+fn the_note_of_a_removed_file_goes_one_pass_after_the_dashboard_let_go() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    fs::remove_file(&files[7]).unwrap();
+    central.scan(home.path());
+    assert!(!central.prints.contains_key(&key), "the dashboard let go");
+    assert!(
+        note_path(home.path(), kind, &key).is_some(),
+        "the note stays while the answer may still get lost"
+    );
+    central.scan(home.path());
+    assert!(note_path(home.path(), kind, &key).is_none(), "the next pass removes it");
+    assert!(note_path(home.path(), kind, &central.key_of(&files[8])).is_some());
+}
+
+#[test]
+fn a_removed_file_without_a_note_is_named_until_the_dashboard_lets_go() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    fs::remove_file(note_path(home.path(), kind, &key).unwrap()).unwrap();
+    fs::remove_file(&files[7]).unwrap();
+    for scan in 0..2 {
+        let reading = central.scan(home.path()).0["kinds"][kind].clone();
+        assert_eq!(reading["partial"], true, "scan {scan}: {reading}");
+        assert_eq!(reading["goneWithoutNote"], json!([key]), "scan {scan}: {reading}");
+    }
+    central.prints.remove(&key);
+    let reading = central.scan(home.path()).0["kinds"][kind].clone();
+    assert!(reading.get("partial").is_none(), "{reading}");
+    assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
+}
+
+#[test]
+fn a_removed_file_whose_note_cannot_be_read_is_not_named_as_having_none() {
+    let tool = OMP;
+    let kind = tool.kind;
+    let (home, files, mut central) = settled_tool(&tool, FILES);
+    central.scan(home.path());
+    held_everything(&tool, &mut central, home.path());
+    let key = central.key_of(&files[7]);
+    fs::write(note_path(home.path(), kind, &key).unwrap(), b"damaged").unwrap();
+    fs::remove_file(&files[7]).unwrap();
+    let reading = central.scan(home.path()).0["kinds"][kind].clone();
+    assert_eq!(reading["partial"], true, "{reading}");
+    assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
+}
+
+fn session(home: &Path, folder: &str) -> PathBuf {
+    home.join(".omp/agent/sessions").join(folder).join("session.jsonl")
+}
+
+fn turn(at: i64, input: u64) -> String {
+    json!({"type":"message","timestamp":at,"message":{"role":"assistant","model":"fixture-model",
+        "provider":"fixture-provider","usage":{"input":input,"output":1,"cacheRead":0,"cacheWrite":0}}})
+    .to_string()
+        + "\n"
+}
+
+#[cfg(unix)]
+struct Unreadable(PathBuf);
+
+#[cfg(unix)]
+impl Unreadable {
+    fn new(path: &Path) -> Self {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+        Self(path.to_owned())
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Unreadable {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
+#[cfg(windows)]
+struct Unreadable {
+    _exclusive: fs::File,
+}
+
+#[cfg(windows)]
+impl Unreadable {
+    fn new(path: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt;
+        let _exclusive = fs::OpenOptions::new().read(true).share_mode(0).open(path).unwrap();
+        Self { _exclusive }
+    }
+}
+
+struct OwnTurn {
+    home: tempfile::TempDir,
+    file: PathBuf,
+    key: String,
+    text: String,
+    central: Central,
+}
+
+impl OwnTurn {
+    fn settled() -> Self {
+        let home = tempfile::tempdir().unwrap();
+        for index in 0..FILES {
+            omp_file(home.path(), index);
+        }
+        let file = session(home.path(), "own");
+        let text = turn(USED - 60_000, 1_000);
+        write_old(&file, &text);
+        let mut central = Central::new("omp", true);
+        assert_eq!(input(&central.scan(home.path()).0), FILES as u64 * 10 + 1_000);
+        central.scan(home.path());
+        held_everything(&OMP, &mut central, home.path());
+        let key = central.key_of(&file);
+        Self {
+            home,
+            file,
+            key,
+            text,
+            central,
+        }
+    }
+
+    fn write(&self, folder: &str, text: &str) -> PathBuf {
+        let path = session(self.home.path(), folder);
+        write_old(&path, text);
+        path
+    }
+
+    fn scan(&mut self, lost: bool) -> Value {
+        let before = (self.central.prints.clone(), self.central.ack.clone());
+        let answer = self.central.scan(self.home.path()).0;
+        if lost {
+            (self.central.prints, self.central.ack) = before;
+        }
+        answer
+    }
+
+    fn passes(&mut self, count: usize) -> Vec<(bool, u64)> {
+        (0..count)
+            .map(|_| {
+                let answer = self.scan(false);
+                (answer["kinds"]["omp"]["partial"] == true, input(&answer))
+            })
+            .collect()
+    }
+}
+
+fn messages_come_back_in_another_file(lost: bool) {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(lost);
+    own.write("back", &own.text);
+    assert_eq!(own.passes(3), [(false, 1_000), (false, 0), (false, 0)]);
+    assert!(!own.central.prints.contains_key(&own.key));
+    own.write("later", &turn(USED - 30_000, 5_000));
+    assert_eq!(own.passes(2), [(false, 5_000), (false, 0)]);
+}
+
+#[test]
+fn messages_back_in_another_file_after_a_delivered_answer_let_new_usage_in() {
+    messages_come_back_in_another_file(false);
+}
+
+#[test]
+fn messages_back_in_another_file_after_a_lost_answer_let_new_usage_in() {
+    messages_come_back_in_another_file(true);
+}
+
+#[test]
+fn messages_back_in_another_file_wait_for_a_whole_walk_after_a_lost_answer() {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(true);
+    own.write("back", &own.text);
+    let blocked = own.write("blocked", &turn(USED - 10_000, 7));
+    let block = Unreadable::new(&blocked);
+    assert_eq!(own.passes(2), [(true, 0), (true, 0)]);
+    assert!(own.central.prints.contains_key(&own.key));
+    drop(block);
+    assert_eq!(own.passes(2), [(false, 1_007), (false, 0)]);
+    assert!(!own.central.prints.contains_key(&own.key));
+}
+
+fn claude_session(home: &Path, name: &str, text: &str) -> PathBuf {
+    let path = home.join(".claude/projects/fixture").join(format!("{name}.jsonl"));
+    write_old(&path, text);
+    path
+}
+
+fn claude_turn(id: &str, input: u64) -> String {
+    json!({"type":"assistant","timestamp":USED_TEXT,"sessionId":"fixture","cwd":"/work","message":{"id":id,
+        "role":"assistant","model":"claude-sonnet-5","usage":{"input_tokens":input,"output_tokens":1,
+        "cache_read_input_tokens":0,"cache_creation_input_tokens":0}}})
+    .to_string()
+        + "\n"
+}
+
+fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> Value {
+    let home = tempfile::tempdir().unwrap();
+    let moved = claude_turn("moved", 1_000);
+    let own = claude_session(home.path(), "own", &moved);
+    let other = claude_session(home.path(), "other", &claude_turn("first", 7));
+    set_mtime(&other, NOW - 86_400_000);
+    let mut central = Central::new("claude", true);
+    for _ in 0..3 {
+        central.scan(home.path());
+    }
+    fs::remove_file(&own).unwrap();
+    let before = (central.prints.clone(), central.ack.clone());
+    central.scan(home.path());
+    (central.prints, central.ack) = before;
+    fs::write(&other, claude_turn("second", 70_000) + &moved).unwrap();
+    set_mtime(&other, NOW - 3_600_000);
+    let peer = claude_session(home.path(), "peer", &claude_turn("third", 3));
+    let block = blocked.then(|| Unreadable::new(&peer));
+    let answer = central.scan(home.path()).0;
+    drop(block);
+    answer
+}
+
+#[test]
+fn a_claude_answer_held_back_for_an_absent_file_names_no_replaced_file() {
+    let held_back = claude_messages_come_back_in_a_rewritten_file(true);
+    let reading = &held_back["kinds"]["claude"];
+    assert_eq!(reading["partial"], true, "{held_back}");
+    assert_eq!(input(&held_back), 0, "{held_back}");
+    assert!(reading.get("replacedFiles").is_none(), "{held_back}");
+}
+
+#[test]
+fn a_claude_answer_after_a_whole_walk_names_every_file_it_sends() {
+    let whole = claude_messages_come_back_in_a_rewritten_file(false);
+    let reading = &whole["kinds"]["claude"];
+    assert!(reading.get("partial").is_none(), "{whole}");
+    assert_eq!(input(&whole), 71_003, "{whole}");
+    let named: BTreeSet<String> = serde_json::from_value(reading["replacedFiles"].clone()).unwrap();
+    let sent: BTreeSet<String> = whole["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["f"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(sent.len(), 2, "{whole}");
+    assert_eq!(named, sent, "{whole}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_with_kept_records_in_an_unreadable_folder_still_holds_the_tool_back() {
+    let mut own = OwnTurn::settled();
+    let folder = own.file.parent().unwrap().to_owned();
+    let aside = own.home.path().join("aside");
+    fs::rename(&folder, &aside).unwrap();
+    own.scan(true);
+    fs::rename(&aside, &folder).unwrap();
+    assert_eq!(own.passes(1), [(false, 0)]);
+    own.write("back", &own.text);
+    let block = Unreadable::new(&folder);
+    assert_eq!(own.passes(2), [(true, 0), (true, 0)]);
+    drop(block);
+    assert_eq!(own.passes(2), [(false, 2_000), (false, 0)]);
+    assert!(own.central.prints.contains_key(&own.key));
+}
+
+fn a_tombstone_is_covered_in_a_partial_pass(lost: bool) -> (OwnTurn, PathBuf) {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(false);
+    assert!(
+        own.central.prints[&own.key]["head"]
+            .as_str()
+            .unwrap()
+            .starts_with("aac-gone-v1:")
+    );
+    let back = own.write("back", &own.text);
+    let blocked = own.write("blocked", &turn(USED - 10_000, 7));
+    let block = Unreadable::new(&blocked);
+    let during = own.scan(lost);
+    assert_eq!(during["kinds"]["omp"]["partial"], true, "{during}");
+    assert_eq!(input(&during), 1_000, "{during}");
+    drop(block);
+    fs::remove_file(&blocked).unwrap();
+    (own, back)
+}
+
+#[test]
+fn a_tombstone_covered_in_a_partial_pass_goes_after_a_delivered_answer() {
+    let (mut own, _) = a_tombstone_is_covered_in_a_partial_pass(false);
+    assert_eq!(own.passes(3), [(false, 0); 3]);
+    assert!(!own.central.prints.contains_key(&own.key));
+    assert!(note_path(own.home.path(), "omp", &own.key).is_none());
+}
+
+#[test]
+fn a_tombstone_covered_in_a_partial_pass_goes_after_a_lost_answer() {
+    let (mut own, _) = a_tombstone_is_covered_in_a_partial_pass(true);
+    assert!(
+        note_path(own.home.path(), "omp", &own.key).is_some(),
+        "the note stays while the answer may still get lost"
+    );
+    assert_eq!(own.passes(3), [(false, 1_000), (false, 0), (false, 0)]);
+    assert!(!own.central.prints.contains_key(&own.key));
+    assert!(note_path(own.home.path(), "omp", &own.key).is_none());
+}
+
+#[test]
+fn a_covered_tombstone_does_not_swallow_its_messages_when_their_new_file_goes_too() {
+    let (mut own, back) = a_tombstone_is_covered_in_a_partial_pass(false);
+    let key = own.central.key_of(&back);
+    fs::remove_file(&back).unwrap();
+    assert_eq!(own.passes(2), [(false, 1_000), (false, 0)]);
+    assert!(own.central.prints.contains_key(&key));
+    assert!(!own.central.prints.contains_key(&own.key));
+}
+
+#[test]
+fn a_file_or_tombstone_without_a_note_is_named_only_after_a_whole_walk() {
+    for (buried, list) in [(false, "goneWithoutNote"), (true, "tombstonesWithoutNote")] {
+        let mut own = OwnTurn::settled();
+        if buried {
+            fs::remove_file(&own.file).unwrap();
+            own.scan(false);
+        }
+        fs::remove_file(note_path(own.home.path(), "omp", &own.key).unwrap()).unwrap();
+        if !buried {
+            fs::remove_file(&own.file).unwrap();
+        }
+        let blocked = own.write("blocked", &turn(USED - 10_000, 7));
+        let block = Unreadable::new(&blocked);
+        let during = own.scan(false)["kinds"]["omp"].clone();
+        assert_eq!(during["partial"], true, "{during}");
+        for either in ["goneWithoutNote", "tombstonesWithoutNote"] {
+            assert!(during.get(either).is_none(), "{either}: {during}");
+        }
+        drop(block);
+        fs::remove_file(&blocked).unwrap();
+        let after = own.scan(false)["kinds"]["omp"].clone();
+        assert_eq!(after[list], json!([own.key]), "{after}");
+    }
+}
+
+#[test]
+fn a_tombstone_whose_note_cannot_be_read_is_not_named_as_having_none() {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(false);
+    fs::write(note_path(own.home.path(), "omp", &own.key).unwrap(), b"damaged").unwrap();
+    let reading = own.scan(false)["kinds"]["omp"].clone();
+    assert_eq!(reading["partial"], true, "{reading}");
+    assert!(reading.get("tombstonesWithoutNote").is_none(), "{reading}");
+}
+
+#[test]
+fn an_answer_names_a_thousand_files_without_a_note_and_the_next_one_the_rest() {
+    let (home, files, mut central) = settled_tool(&OMP, 1_001);
+    central.scan(home.path());
+    held_everything(&OMP, &mut central, home.path());
+    for file in &files {
+        fs::remove_file(note_path(home.path(), "omp", &central.key_of(file)).unwrap()).unwrap();
+        fs::remove_file(file).unwrap();
+    }
+    let named = |central: &mut Central| -> Vec<String> {
+        let reading = central.scan(home.path()).0["kinds"]["omp"].clone();
+        serde_json::from_value(reading["goneWithoutNote"].clone()).unwrap()
+    };
+    let first = named(&mut central);
+    assert_eq!(first.len(), 1_000);
+    for key in &first {
+        central.prints.remove(key);
+    }
+    let rest = named(&mut central);
+    assert_eq!(rest.len(), 1);
+    assert!(central.prints.contains_key(&rest[0]));
+}
+
+#[test]
+fn a_tombstone_without_a_note_is_named_apart_from_recorded_files() {
+    let mut own = OwnTurn::settled();
+    fs::remove_file(&own.file).unwrap();
+    own.scan(false);
+    fs::remove_file(note_path(own.home.path(), "omp", &own.key).unwrap()).unwrap();
+    let reading = own.scan(false)["kinds"]["omp"].clone();
+    assert_eq!(reading["partial"], true, "{reading}");
+    assert_eq!(reading["tombstonesWithoutNote"], json!([own.key]), "{reading}");
+    assert!(reading.get("goneWithoutNote").is_none(), "{reading}");
+    own.central.prints.remove(&own.key);
+    let reading = own.scan(false)["kinds"]["omp"].clone();
+    assert!(reading.get("partial").is_none(), "{reading}");
+    assert!(reading.get("tombstonesWithoutNote").is_none(), "{reading}");
+}
+
 #[test]
 fn a_removed_settled_file_without_the_record_index_is_named_gone() {
     for tool in [CODEX, OMP] {

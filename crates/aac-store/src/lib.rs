@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod analytics_cache;
 pub mod capture;
+pub mod claude_copies;
 pub mod collect;
 pub mod contract;
 pub mod db;

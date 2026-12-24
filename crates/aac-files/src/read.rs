@@ -393,7 +393,27 @@ pub fn open(path: &Path, policy: &ReadPolicy) -> Result<(File, Meta), Read> {
 /// reference confines the resolved path; `None` where the platform cannot say.
 #[allow(unsafe_code)]
 pub fn opened_path(file: &File) -> Option<PathBuf> {
-    #[cfg(unix)]
+    #[cfg(target_vendor = "apple")]
+    {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::ffi::OsStringExt;
+        let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+        let result = unsafe {
+            libc::fcntl(
+                file.as_raw_fd(),
+                libc::F_GETPATH,
+                buffer.as_mut_ptr().cast::<libc::c_char>(),
+            )
+        };
+        if result == -1 {
+            return None;
+        }
+        let end = buffer.iter().position(|byte| *byte == 0)?;
+        Some(PathBuf::from(std::ffi::OsString::from_vec(
+            buffer[..end].to_vec(),
+        )))
+    }
+    #[cfg(all(unix, not(target_vendor = "apple")))]
     {
         use std::os::fd::AsRawFd;
         fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok()

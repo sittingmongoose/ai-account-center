@@ -30,25 +30,33 @@ impl Manifest {
 
 static MANIFESTS: LastReadable<Arc<Manifest>> = LastReadable::new();
 
-fn read_manifest(root: &Path, last: Option<&Arc<Manifest>>) -> Option<Arc<Manifest>> {
-    let (file, policy) = crate::registered::file(root, "claude-desktop-profiles")?;
+fn read_manifest(root: &Path, last: Option<&Arc<Manifest>>) -> Result<Option<Arc<Manifest>>, ()> {
+    let (file, policy) = crate::registered::file(root, "claude-desktop-profiles").ok_or(())?;
     let bytes = match aac_files::read::read(&file, &policy) {
-        Read::Absent => None,
+        Read::Absent => return Ok(None),
         Read::Bytes(bytes, _) => Some(bytes),
-        _ => return None,
+        _ => return Err(()),
     };
     match last {
-        Some(kept) if kept.bytes == bytes => Some(kept.clone()),
-        _ => Manifest::compose(bytes).map(Arc::new),
+        Some(kept) if kept.bytes == bytes => Ok(Some(kept.clone())),
+        _ => Manifest::compose(bytes).map(Arc::new).map(Some).ok_or(()),
     }
 }
 
 pub(crate) fn listed_manifest(root: &Path) -> Listed<Arc<Manifest>, ()> {
-    MANIFESTS.listed(root, |last| read_manifest(root, last).ok_or(()))
+    MANIFESTS.listed(
+        root,
+        || Arc::new(Manifest::empty()),
+        |last| read_manifest(root, last),
+    )
 }
 
 pub(crate) fn claude_account_removed(root: &Path) {
-    MANIFESTS.after_removal(root, |last| read_manifest(root, last).ok_or(()));
+    MANIFESTS.after_removal(
+        root,
+        || Arc::new(Manifest::empty()),
+        |last| read_manifest(root, last),
+    );
 }
 
 pub(crate) fn shown_manifest(root: &Path) -> Arc<Manifest> {
@@ -58,7 +66,11 @@ pub(crate) fn shown_manifest(root: &Path) -> Arc<Manifest> {
 }
 
 pub(crate) fn desktop_profiles(root: &Path) -> Option<Value> {
-    read_manifest(root, None).map(|manifest| manifest.composed.clone())
+    match read_manifest(root, None) {
+        Ok(Some(manifest)) => Some(manifest.composed.clone()),
+        Ok(None) => Some(Manifest::empty().composed),
+        Err(()) => None,
+    }
 }
 
 fn antigravity_host(root: &Path) -> Option<Arc<crate::antigravity_host::Host>> {
@@ -183,10 +195,20 @@ mod tests {
         );
         assert_eq!(desktop_profiles(dir.path()), None);
         std::fs::remove_file(&file).expect("removed list");
-        let Listed::Current(gone) = listed_manifest(dir.path()) else {
-            panic!("a list that is gone is readable as empty");
+        let gone = listed_manifest(dir.path());
+        assert!(
+            gone.problem("Claude").is_some(),
+            "a list that was there and is gone is not silent"
+        );
+        assert_eq!(
+            gone.known().expect("a kept list").composed["profiles"][0]["id"],
+            "work"
+        );
+        claude_account_removed(dir.path());
+        let Listed::Current(empty) = listed_manifest(dir.path()) else {
+            panic!("a removed list is empty");
         };
-        assert_eq!(gone.composed, json!({"profiles": []}));
+        assert_eq!(empty.composed, json!({"profiles": []}));
     }
 
     #[test]

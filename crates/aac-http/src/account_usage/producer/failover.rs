@@ -225,6 +225,22 @@ mod tests {
     }
 
     #[test]
+    fn claude_target_keeps_the_hashed_windows_source_for_any_alias() {
+        for alias in ["alexis-windows", "owner-windows", "fixture-windows"] {
+            let profile = json!({
+                "email":"owner@example.test","id":"work",
+                "windows":{"launcherName":"Claude","profilePath":"C:\\Users\\x\\AppData\\Local\\Claude",
+                           "isDefault":true,"sshHost":alias}
+            });
+            let target = claude_target(std::path::Path::new("/fixture"), &profile).unwrap();
+            let source = &target.primary_sources[0];
+            assert_eq!(source.host.host, "windows", "{alias}");
+            assert_eq!(source.host.platform, "windows", "{alias}");
+            assert_eq!(source.host.ssh_host.as_deref(), Some(alias));
+        }
+    }
+
+    #[test]
     fn a_mac_only_profile_has_no_quota_source() {
         let profile = json!({
             "email":"mac@example.com",

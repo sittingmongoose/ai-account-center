@@ -1111,7 +1111,7 @@ textarea.note::placeholder { color: var(--ink-4); }
 .flow-title { font-size: 14px; font-weight: 640; font-variation-settings: 'wght' 640; line-height: 1.35; }
 .flow-done { display: flex; gap: 8px; align-items: center; }
 .flow-done .ic { width: 18px; height: 18px; flex: none; }
-.flow-body { font-size: var(--fs-small); color: var(--ink-2); line-height: 1.5; }
+.flow-body { font-size: var(--fs-small); color: var(--ink-2); line-height: 1.5; overflow-wrap: anywhere; }
 .code-box { display: flex; flex-wrap: wrap; gap: 10px 16px; justify-content: space-between; align-items: center; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 10px; background: var(--paper); }
 .cb-page { display: grid; gap: 2px; min-width: 0; flex: 1 1 200px; }
 .cb-url { font-size: 12.5px; font-weight: 560; font-variation-settings: 'wght' 560; color: var(--accent-text); overflow-wrap: anywhere; user-select: all; }
@@ -1618,7 +1618,22 @@ body { min-height: 100dvh; }
 .chrome, .topbar, .tabbar, .rail, .band-head { display: none; }
 :root[data-chrome='desk'] .chrome { display: block; }
 .chrome-in { min-width: 0; }
-@media (max-width: 1239.98px) { .chrome-in { gap: 14px; padding: 0 16px; } .chrome .brand-name, .chrome .status-line { display: none; } }
+@media (max-width: 1439.98px) { .chrome .brand-name { display: none; } }
+@media (max-width: 1239.98px) { .chrome-in { gap: 14px; padding: 0 16px; } .chrome .status-line { display: none; } }
+@media (min-width: 1240px) {
+  .chrome-in { gap: 12px; padding: 0 20px; }
+  .chrome .nav a { padding: 0 6px; }
+}
+@media (min-width: 1240px) and (max-width: 1279.98px) {
+  .chrome-in { gap: 8px; padding: 0 16px; }
+  .chrome-right { gap: 4px; }
+  .chrome-sep { margin: 0 2px; }
+  .chrome .status-line { margin-right: 2px; }
+}
+@media (min-width: 1440px) {
+  .chrome-sep { margin: 0 2px; }
+  .chrome .status-line { margin-right: 2px; }
+}
 @media (max-width: 1039.98px) { .chrome .nav a { padding: 0 10px; font-size: 12.5px; } .chrome .nav a .ic, .chrome .chrome-sep { display: none; } }
 @media (max-width: 859.98px) { .chrome .upd-btn { font-size: 0; gap: 0; padding: 0 8px; } }
 :root[data-chrome='phone'] .shell { grid-template-rows: auto minmax(0, 1fr) auto; }

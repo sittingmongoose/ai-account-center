@@ -70,6 +70,28 @@ enum ReviewR2Check {
         && MeterView(key: "undated", window: undated, sampledAt: sample.updatedAt).helpText.contains("Sample time unavailable"), "cached views never borrow account time")
 
       check(MeterView(key: "pending", window: undated, sampledAt: sample.updatedAt, pendingReset: Date()).helpText.contains("Sample time unavailable"), "reset-pending cached tooltip keeps unknown window sample")
+      var cachedMoney = account("cached-money", provider: "cursor")
+      cachedMoney["status"] = "ok"
+      let cachedMoneyWindowJSON: [String: Any] = [
+        "key": "onDemand", "label": "On-demand usage", "kind": "extra_usage",
+        "used": 12.34, "unit": "USD", "unlimited": true, "enabled": true,
+        "status": "cached", "sampledAt": "2026-09-01T12:00:00Z",
+      ]
+      cachedMoney["windows"] = [cachedMoneyWindowJSON]
+      let cachedMoneySample = try dashboard([cachedMoney])
+      let moneyWindow = try JSONDecoder().decode(AccountQuotaWindow.self,
+        from: JSONSerialization.data(withJSONObject: cachedMoneyWindowJSON))
+      let cachedMark = AccountFormatting.cachedSample(status: moneyWindow.status, sampledAt: moneyWindow.sampledAt)!
+      let moneyText = moneyWindow.glanceText(provider: "cursor")
+      let shown = cachedMoneySample.accounts[0].glanceWindows.map(\.key)
+      check(moneyText != nil && shown == ["onDemand"],
+        "the collapsed money row shows its only window as an amount: \(shown)")
+      AlignmentProbe.frames = [:]
+      let (moneyHost, _, moneyWindowHandle) = PreviewRenderer.host(cachedMoneySample, options: PreviewRenderer.Options([]))
+      let moneyDrawn = try PreviewRenderer.recognizedText(moneyHost).joined(separator: " ")
+      moneyWindowHandle.orderOut(nil)
+      let moneyHelp = GlanceText(window: moneyWindow, label: moneyWindow.label, text: moneyText ?? "").help
+      check(moneyHelp.contains(cachedMark), "collapsed money tooltip names its cached sample: \(moneyHelp) \(moneyDrawn)")
 
       let prefs = TrayPreferences(defaults: UserDefaults(suiteName: "aac-review-r2")!, persist: false)
       prefs.menuBarProvider = "antigravity"

@@ -610,6 +610,11 @@ pub(super) async fn add_codex(
                     "id_in_use",
                     "That name is already used by another account.",
                 ),
+                Ok(Err(codex::Step3PinError::QuarantinedName)) => error(
+                    409,
+                    "name_quarantined",
+                    "That name belongs to a saved login AAC keeps in quarantine, so it cannot be reused.",
+                ),
                 Ok(Err(codex::Step3PinError::DuplicateIdentity(Some(other)))) => {
                     super::no_store(response(
                         409,
@@ -767,6 +772,21 @@ async fn codex_start(native: &NativeOwners, name: &str, add: bool) -> Reply {
             }
             if codex::name_in_use(&root, &name, &registry) {
                 return Err(("id_in_use", "That name is already used by another account."));
+            }
+            match aac_files::login_rollback::has_quarantined_codex(&root, &name) {
+                Ok(true) => {
+                    return Err((
+                        "name_quarantined",
+                        "That name belongs to a saved login AAC keeps in quarantine, so it cannot be reused.",
+                    ));
+                }
+                Err(_) => {
+                    return Err((
+                        "rollback_record_damaged",
+                        "disabled-rollback/manifest.json cannot be read safely on the dashboard computer.",
+                    ));
+                }
+                Ok(false) => {}
             }
         }
         Ok(Flow::Codex { name, add, cli })
@@ -1265,6 +1285,35 @@ mod step3_http_tests {
                 .unwrap()
                 .contains("disabled-rollback/manifest.json")
         );
+        fs::remove_file(&manifest).unwrap();
+
+        let held = json!({
+            "version": 1,
+            "at": "2026-11-29T22:41:20Z",
+            "restore": "aac-agent --logins-restore",
+            "moved": [{
+                "id": "0001",
+                "kind": "codex-saved",
+                "profile": "held",
+                "from": root.join("codex-instances/held/auth.json").to_string_lossy(),
+                "size": 10,
+                "digest": "f".repeat(16)
+            }]
+        });
+        fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+        set_private(manifest.parent().unwrap(), 0o700);
+        fs::write(&manifest, serde_json::to_vec_pretty(&held).unwrap()).unwrap();
+        set_private(&manifest, 0o600);
+        let held_body = json!({
+            "provider": "codex",
+            "profileName": "held",
+            "identity": team_id
+        });
+        let (status, _, body) =
+            read_reply(add_codex(&native, held_body.as_object().unwrap(), false).await).await;
+        assert_eq!(status, 409);
+        assert_eq!(body["code"], "name_quarantined");
+        assert!(body["error"].as_str().unwrap().contains("quarantine"));
         fs::remove_file(&manifest).unwrap();
 
         let (status, _, body) =

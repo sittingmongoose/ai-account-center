@@ -635,10 +635,10 @@ pub(crate) fn restore_message_cursor(
     }
     let complete = prior.msg_head().is_some();
     let stamp = file_stamp(file);
-    let prefix = prior
-        .codex_message_prefix()
-        .cloned()
-        .or_else(|| CodexMessagePrefix::from_complete(through, &prior.msg_head()?.to_hex_string()));
+    let prefix = prior.codex_message_prefix().cloned().or_else(|| {
+        let proof = prior.msg_head().or(prior.kept_place().map(|kept| &kept.place))?;
+        CodexMessagePrefix::from_complete(through, &proof.to_hex_string())
+    });
     let (boundary, prefix, hasher) = match prefix {
         Some(prefix) => {
             if through > prefix.end || prefix.end > current.size {

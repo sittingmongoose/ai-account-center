@@ -52,9 +52,11 @@ type Step = {
   run?: string;
   if?: string;
   'continue-on-error'?: boolean;
+  'working-directory'?: string;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
 };
+type RunDefaults = { run?: { 'working-directory'?: string } };
 type Job = {
   name?: string;
   if?: string;
@@ -65,6 +67,7 @@ type Job = {
   'runs-on': string;
   'timeout-minutes'?: number;
   env?: Record<string, string>;
+  defaults?: RunDefaults;
   strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, (string | number)[] | string> };
   steps: Step[];
 };
@@ -72,6 +75,7 @@ type Workflow = {
   on: Record<string, unknown>;
   permissions?: Record<string, string>;
   concurrency?: { group: string; 'cancel-in-progress': string | boolean };
+  defaults?: RunDefaults;
   jobs: Record<string, Job>;
 };
 
@@ -582,7 +586,9 @@ describe('push ci workflow policy', () => {
     );
     for (const [name, job] of Object.entries(jobs)) {
       expect(job['runs-on'], `${name} runner`).toBe(
-        name === 'mac-tests' ? 'macos-latest' : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
+        name === 'mac-tests' || name === 'mac-tray-checks'
+          ? 'macos-latest'
+          : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
       );
     }
   });
@@ -1815,11 +1821,42 @@ describe('the commands each job runs', () => {
       'store-check': 40,
       'windows-tests': 45,
       'windows-store-tests': 45,
+      'mac-tray-checks': 30,
+      'windows-tray-checks': 30,
       'windows-agent-tests': 45,
       'windows-native-tests': 45,
       'mac-tests': 45,
       'ci-gate': 5,
     });
+  });
+
+  test('every step that runs swift or a pwsh file runs where that file is', () => {
+    const folderOf = (job: Job, candidate: Step) =>
+      path.join(
+        repoRoot,
+        workflow.defaults?.run?.['working-directory'] ?? '.',
+        job.defaults?.run?.['working-directory'] ?? '.',
+        candidate['working-directory'] ?? '.'
+      );
+    const runs = (line: string) => {
+      if (/^swiftc?\b/.test(line)) return 'Package.swift';
+      return /\bpwsh\b.*?\s-File\s+(\S+)/.exec(line)?.[1];
+    };
+    const misplaced: string[] = [];
+    for (const [name, job] of Object.entries(jobs)) {
+      for (const candidate of job.steps) {
+        const folder = folderOf(job, candidate);
+        for (const line of (candidate.run ?? '').split('\n').map((each) => each.trim())) {
+          const file = runs(line);
+          if (file && !fs.existsSync(path.join(folder, file))) {
+            misplaced.push(
+              `${name} / ${candidate.name} runs "${line}" in ${path.relative(repoRoot, folder) || '.'}, which holds no ${file}`
+            );
+          }
+        }
+      }
+    }
+    expect(misplaced).toEqual([]);
   });
 });
 

@@ -305,6 +305,7 @@ fn key_text(key: &str) -> String {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+    use aac_test_support::tempfile;
     use serde_json::json;
 
     #[test]

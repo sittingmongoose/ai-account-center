@@ -617,7 +617,8 @@ public partial class MainWindow : Window
         .Where(window => account.Provider != "qwen" || !Formatting.IsQwenDuplicateMetadata(window) && !window.Key.StartsWith("addon-", StringComparison.Ordinal))
         .ToArray();
 
-    internal static QuotaWindow[] Meters(DashboardAccount account) => UsageWindows(account).Where(window => !window.Unlimited).ToArray();
+    internal static QuotaWindow[] Meters(DashboardAccount account) => UsageWindows(account)
+        .Where(window => !Formatting.IsMoney(window) && !(window.Unlimited && window.Enabled != false)).ToArray();
 
     internal static QuotaWindow? ClaudeWindow(DashboardAccount account, string key)
     {
@@ -653,7 +654,7 @@ public partial class MainWindow : Window
         var keys = marked.Concat(legacy).Select(window => window.Key).ToHashSet(StringComparer.Ordinal);
         bool hasLegacy = AntigravityKeys.Any(item => keys.Contains(item.Key));
         var canonical = agy ? AgyQuotaKeys.Where(item => hasLegacy || keys.Contains(item.Key))
-            : AntigravityKeys.Where(_ => keys.Count == 0 || hasLegacy);
+            : AntigravityKeys.Where(_ => hasLegacy);
         var columns = canonical
             .Select(item => new Column(item.Key, item.Caption, account => AntigravityWindow(account, item.Key))).ToList();
         var included = columns.Select(column => column.Key).ToHashSet(StringComparer.Ordinal);
@@ -662,12 +663,9 @@ public partial class MainWindow : Window
         {
             foreach (var sample in windows)
             {
-                if (!agy && columns.Count >= 5) break;
                 if (agy && !usesAgy && !legacyKeys.Contains(sample.Key)) continue;
                 if (!included.Add(sample.Key)) continue;
-                var caption = usesAgy
-                    ? (string.IsNullOrEmpty(sample.Label) ? "Usage" : sample.Label)
-                    : sample.Label.Replace(" · " + AntigravityCliLabel, "", StringComparison.Ordinal);
+                var caption = string.IsNullOrEmpty(sample.Label) ? "Usage" : sample.Label;
                 columns.Add(new Column(sample.Key, caption, account => Meters(account).FirstOrDefault(w => w.Key == sample.Key),
                     LegacyEligible: !agy || legacyKeys.Contains(sample.Key)));
             }
@@ -780,6 +778,7 @@ public partial class MainWindow : Window
             var last = i == columns.Count - 1;
             var caption = Ui.Text(columns[i].Caption, 11, "Ink3", FontWeights.Medium, trim: widths is null && !last);
             caption.Uid = "agy-caption:" + columns[i].Key;
+            if (widths is null && !last) caption.ToolTip = Ui.Tip(columns[i].Caption);
             Grid.SetColumn(caption, Ui.MeterColumn(i));
             Grid.SetColumnSpan(caption, widths is null ? (last ? 3 : 2) : 1);
             grid.Children.Add(caption);
@@ -1079,6 +1078,12 @@ public partial class MainWindow : Window
         return per ?? Formatting.WindowLabel(new DashboardAccount { Provider = provider }, window);
     }
 
+    private static bool GlancesAsMoney(DashboardAccount account, QuotaWindow window)
+    {
+        if (!Formatting.IsMoney(window) || Formatting.IsApiCredits(window)) return false;
+        return window.Enabled == false || Formatting.IsUnlimitedMoney(window) || CountWordsOf(account, window) is not null || MoneyWordsOf(window) is not null;
+    }
+
     private static string? AmountText(QuotaWindow window)
     {
         if (window.Used is not double used || window.Limit is not double limit || limit <= 0 || !double.IsFinite(used)) return null;
@@ -1123,15 +1128,18 @@ public partial class MainWindow : Window
             identity.Children.Add(metaText);
         }
         Grid.SetColumn(identity, 2); grid.Children.Add(identity);
-        QuotaWindow[] unlimitedMoney = windows.Length > 0 ? [] : Formatting.VisibleWindows(representative).Where(Formatting.IsUnlimitedMoney).Take(3).ToArray();
-        if (unlimitedMoney.Length > 0)
+        QuotaWindow[] moneyWindows = windows.Length > 0 ? [] : Formatting.VisibleWindows(representative).Where(window => GlancesAsMoney(representative, window)).Take(3).ToArray();
+        if (moneyWindows.Length > 0)
         {
             var lines = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            foreach (var window in unlimitedMoney)
+            foreach (var window in moneyWindows)
             {
-                var line = new StackPanel { Orientation = Orientation.Horizontal, ToolTip = Ui.Tip(Formatting.WindowLabel(representative, window) + " · " + (window.ResetAt is null ? "No reset reported" : Formatting.ResetLong(window.ResetAt))) };
+                var tip = Formatting.WindowLabel(representative, window) + " · " + (window.ResetAt is null ? "No reset reported" : Formatting.ResetLong(window.ResetAt));
+                if (window.Enabled == false && !Formatting.IsApiCredits(window)) tip += " · Disabled";
+                if (window.Status == "cached") tip += " · Cached · " + Formatting.WindowSample(window.SampledAt);
+                var line = new StackPanel { Orientation = Orientation.Horizontal, ToolTip = Ui.Tip(tip) };
                 var label = Ui.Text(ShortLabel(provider, window), 12, "Ink2", FontWeights.Medium); label.Margin = new Thickness(0, 0, 8, 0);
-                var amount = Ui.Text(ReportedAmount(window) is { } reported ? reported + " · Unlimited" : "Unlimited", 12, "Ink", FontWeights.SemiBold);
+                var amount = Ui.Text(RowAmount(representative, window), 12, "Ink", FontWeights.SemiBold);
                 amount.Uid = "row-money:" + representative.Id + "|" + window.Key;
                 line.Children.Add(label); line.Children.Add(amount); lines.Children.Add(line);
             }
@@ -1405,12 +1413,12 @@ public partial class MainWindow : Window
                 var label = Ui.Text(Formatting.WindowLabel(account, window), 12.5, "Ink2", trim: true); Grid.SetColumn(label, 2); row.Children.Add(label);
                 var rollup = Formatting.IsResetPackRollup(account, window);
                 var apiCredits = Formatting.IsApiCredits(window);
-                var value = Ui.Text((rollup ? Formatting.ResetPackRollupValue(window) : apiCredits ? Formatting.ApiCreditsValue(window) : null) ?? AmountValue(window), 12.5, "Ink", FontWeights.SemiBold); value.Uid = "amount:" + account.Id + "|" + window.Key; Grid.SetColumn(value, 3); row.Children.Add(value);
+                var value = Ui.Text((apiCredits ? Formatting.ApiCreditsValue(window) : null) ?? AmountValue(account, window), 12.5, "Ink", FontWeights.SemiBold); value.Uid = "amount:" + account.Id + "|" + window.Key; Grid.SetColumn(value, 3); row.Children.Add(value);
                 var subParts = new List<string>();
-                if (Formatting.IsUnlimitedMoney(window)) subParts.Add("Unlimited");
+                if (!apiCredits) subParts.AddRange(MoneyDetail(account, window));
                 var allowance = window.Key == "session_reset_allowance";
                 var refill = Formatting.ClearsText(window);
-                if (rollup) { var packs = Formatting.ResetPackRollupDetail(window); if (packs.Length > 0) subParts.Add(packs); }
+                if (rollup) { var packs = PackExpiry(window); if (packs.Length > 0) subParts.Add(packs); }
                 else if (apiCredits) { var credits = Formatting.ApiCreditsDetail(window); if (credits.Length > 0) subParts.Add(credits); }
                 else if (window.ExpiresAt is not null || (window.Kind is "balance" && !allowance)) subParts.Add(Formatting.Expiration(window.ExpiresAt));
                 if (window.ResetAt is not null && !allowance && !rollup && !apiCredits) subParts.Add(Formatting.ResetLong(window.ResetAt));
@@ -1434,20 +1442,81 @@ public partial class MainWindow : Window
         return AgyQuotaKeys.Length + (index >= 0 ? index : AntigravityKeys.Length);
     }
 
-    private static string AmountValue(QuotaWindow window)
+    internal sealed record MoneyWords(string Value, string[] Beside);
+
+    private static MoneyWords? MoneyWordsOf(QuotaWindow window)
     {
-        if (window.Enabled == false) return "Disabled";
-        if (window.Unlimited && !Formatting.IsMoney(window)) return "Unlimited";
-        return ReportedAmount(window) ?? "Unavailable";
+        static double? Known(double? number) => number is double value && (value == 0 || Math.Abs(value) >= 1e-22 && Math.Abs(value) <= 1e15) ? value : null;
+        static string[] Said(params string?[] parts) => parts.OfType<string>().ToArray();
+        string Money(double amount) => Formatting.Amount(amount, window.Unit);
+        double? used = Known(window.Used), left = Known(window.Remaining), limit = Known(window.Limit);
+        var balance = window.Kind == "balance";
+        var percent = window.Unlimited ? null : window.DisplayPercent is double share ? Formatting.Percent(share) + " used" : null;
+        var percentBeside = limit is double above && above > 0 ? null : percent;
+        var leftWords = left is double rest ? Money(rest) + " left" : null;
+        if (left is double remaining && (balance || (used is null && percent is null)))
+            return new(limit is double whole && whole > 0 ? Money(remaining) + " of " + Money(whole) + " left" : Money(remaining) + " left",
+                Said(used is double gone && gone > 0 ? Money(gone) + " used" : null, percentBeside));
+        if (used is double spent)
+            return new(limit is double cap ? Formatting.Amount(spent, null) + " of " + Money(cap) + (balance ? " used" : "") : Money(spent) + " used",
+                Said(leftWords, percentBeside));
+        if (percent is not null) return new(limit is double most ? percent + " of " + Money(most) : percent, Said(leftWords));
+        return limit is double only ? new("Limit " + Money(only), []) : null;
     }
 
-    private static string? ReportedAmount(QuotaWindow window)
+    internal static MoneyWords? CountWordsOf(DashboardAccount account, QuotaWindow window)
     {
-        if (window.Remaining is double remaining && double.IsFinite(remaining) && remaining >= 0) return Formatting.Amount(remaining, window.Unit) + " left";
-        if (window.Used is double used && window.Limit is double limit) return Formatting.Amount(used, null) + " of " + Formatting.Amount(limit, window.Unit);
-        if (window.Used is double spent && double.IsFinite(spent)) return Formatting.Amount(spent, window.Unit) + " used";
-        if (!window.Unlimited && window.DisplayPercent is double percent) return Formatting.Percent(percent) + " used";
-        return null;
+        var packs = Formatting.IsResetPackRollup(account, window) || (window.Label.Contains("pack", StringComparison.OrdinalIgnoreCase) && window.Limit is not null);
+        if (!packs && window.Unit != "resets") return null;
+        static double? Known(double? number) => number is double value && (value == 0 || Math.Abs(value) >= 1e-22 && Math.Abs(value) <= 1e15) ? value : null;
+        double? used = Known(window.Used), left = Known(window.Remaining), limit = Known(window.Limit);
+        if (packs)
+        {
+            var value = left is double rest
+                ? limit is double total ? Formatting.Amount(rest, null) + " of " + Formatting.Amount(total, window.Unit) + " left" : Formatting.Amount(rest, window.Unit) + " left"
+                : null;
+            if (value is null) return null;
+            var spent = used is double gone && gone > 0 ? new[] { Formatting.Amount(gone, null) + " used" } : Array.Empty<string>();
+            return new(value, Formatting.IsResetPackRollup(account, window) ? spent : Array.Empty<string>());
+        }
+        var counted = left is double remaining ? Formatting.Amount(remaining, window.Unit) + " left"
+            : used is double paid ? limit is double cap ? Formatting.Amount(paid, window.Unit) + " of " + Formatting.Amount(cap, window.Unit) : Formatting.Amount(paid, window.Unit) + " used"
+            : limit is double only ? "Limit " + Formatting.Amount(only, window.Unit) : null;
+        if (counted is null) return null;
+        var beside = window.Key != "session_reset_allowance" && left is not null && used is double spentAmount && limit is double whole
+            ? new[] { Formatting.Amount(spentAmount, window.Unit) + " of " + Formatting.Amount(whole, window.Unit) + " used" }
+            : Array.Empty<string>();
+        return new(counted, beside);
+    }
+
+    private static bool LeadsWithOff(QuotaWindow window) =>
+        window.Enabled == false && Formatting.IsMoney(window) && window.Kind != "balance";
+
+    internal static string AmountValue(DashboardAccount account, QuotaWindow window)
+    {
+        if (window.Unlimited && !Formatting.IsMoney(window)) return "Unlimited";
+        if (LeadsWithOff(window)) return "Disabled";
+        return (CountWordsOf(account, window) ?? MoneyWordsOf(window))?.Value ?? (window.Enabled == false && Formatting.IsMoney(window) ? "Disabled" : "Unavailable");
+    }
+
+    internal static IEnumerable<string> MoneyDetail(DashboardAccount account, QuotaWindow window)
+    {
+        if (Formatting.IsUnlimitedMoney(window)) yield return "Unlimited";
+        var words = CountWordsOf(account, window) ?? (Formatting.IsMoney(window) ? MoneyWordsOf(window) : null);
+        if (words is null) yield break;
+        if (LeadsWithOff(window)) yield return words.Value;
+        foreach (var number in words.Beside) yield return number;
+        if (window.Enabled == false && !LeadsWithOff(window)) yield return "Disabled";
+    }
+
+    internal static string PackExpiry(QuotaWindow window) =>
+        window.ExpiresAt is null ? "" : Formatting.Expiration(window.ExpiresAt, window.Remaining is double left && left > 1 ? "Next expires" : "Expires");
+
+    internal static string RowAmount(DashboardAccount account, QuotaWindow window)
+    {
+        var state = window.Enabled == false ? "Disabled" : Formatting.IsUnlimitedMoney(window) ? "Unlimited" : null;
+        var shown = new[] { (CountWordsOf(account, window) ?? MoneyWordsOf(window))?.Value, state }.OfType<string>().ToArray();
+        return shown.Length > 0 ? string.Join(" · ", shown) : "Unavailable";
     }
 
     private static void AddDetailFooter(StackPanel panel, DashboardAccount account)

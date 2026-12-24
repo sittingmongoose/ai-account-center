@@ -103,6 +103,8 @@ public static partial class Checks
 
     private static Task Drained(Window window) => window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ContextIdle).Task;
 
+    private static Task AboveBackground(Window window) => window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Normal).Task;
+
     private static void TrayToggle(MainWindow window) => window.Dispatcher.BeginInvoke(new Action(async () => await window.TogglePopup()));
 
     private static bool InOrder(string trace, params string[] steps)
@@ -272,6 +274,7 @@ public static partial class Checks
                     && foreignBefore.Contains(", kept: panel is opening") && InOrder(foreignBefore, "panel deactivated, foreground", "panel opened inactive");
                 report.Notes["foreign_focus_change_queued_before_the_first_frame_keeps_the_panel"] = foreignBefore;
 
+                if (window.IsVisible) { window.HidePopup(); await Drained(window); }
                 var afterPanel = FreshPanel(fixture); extra.Add(afterPanel);
                 Task? afterChange = null;
                 afterPanel.ContentRendered += (_, _) =>
@@ -331,22 +334,36 @@ public static partial class Checks
                 report.Notes["foreign_show_and_activate_after_the_first_frame_hides_the_panel"] = "shown active=" + shownAfter.IsActive + " | " + showAfter;
 
                 var chosenPanel = FreshPanel(fixture); extra.Add(chosenPanel);
+                var chosenOutside = new Window { Width = 320, Height = 320, Left = -3800, Top = -4200, ShowInTaskbar = false };
+                extra.Add(chosenOutside);
                 var outsideChosen = false;
-                chosenPanel.ContentRendered += (_, _) =>
+                var chosenReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                chosenPanel.ContentRendered += async (_, _) =>
                 {
-                    SetActiveWindow(Handle(chosenPanel));
-                    var panelWasActive = chosenPanel.IsActive;
-                    SetActiveWindow(Handle(outside));
-                    outsideChosen = panelWasActive && outside.IsActive;
+                    try
+                    {
+                        SetActiveWindow(Handle(chosenPanel));
+                        chosenPanel.Activate();
+                        await AboveBackground(chosenPanel);
+                        var panelWasActive = chosenPanel.IsActive;
+                        chosenOutside.Show();
+                        chosenOutside.Activate();
+                        await Drained(chosenOutside);
+                        var grabbedBack = chosenPanel.IsActive;
+                        await Drained(chosenPanel);
+                        outsideChosen = panelWasActive && chosenOutside.IsActive && !grabbedBack && !chosenPanel.IsActive;
+                        chosenReady.TrySetResult();
+                    }
+                    catch (Exception error) { chosenReady.TrySetException(error); }
                 };
                 lines.Next();
                 chosenPanel.ShowPanel();
-                await Drained(chosenPanel);
+                await chosenReady.Task;
                 var chosen = lines.Next();
                 var afterChoice = chosen.Split(" | ").SkipWhile(line => !line.StartsWith("panel deactivated,")).ToArray();
                 report.Checks["focus_change_after_the_first_frame_hides_the_panel"] = outsideChosen && !chosenPanel.IsVisible;
                 report.Notes["focus_change_after_the_first_frame_hides_the_panel"] = chosen;
-                report.Checks["panel_does_not_take_focus_back_from_a_window_chosen_after_it_was_visible"] = outsideChosen && outside.IsActive
+                report.Checks["panel_does_not_take_focus_back_from_a_window_chosen_after_it_was_visible"] = outsideChosen && chosenOutside.IsActive
                     && afterChoice.Length > 0 && !afterChoice.Skip(1).Any(line => line.StartsWith("panel opened") || line.StartsWith("panel activate"));
 
                 var clickedPanel = FreshPanel(fixture); extra.Add(clickedPanel);

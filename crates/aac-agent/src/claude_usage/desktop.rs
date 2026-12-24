@@ -388,7 +388,16 @@ fn profile_key(root: &Path) -> Result<Vec<u8>, Unavailable> {
     unprotect(&wrapped[5..], Some(32)).ok_or_else(unreadable)
 }
 
+pub(crate) type CacheBlobOpener = fn(&Path, &[u8]) -> Result<Vec<u8>, Unavailable>;
+
 pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>), Unavailable> {
+    decrypt_cache_with(root, unprotect_platform)
+}
+
+pub(crate) fn decrypt_cache_with(
+    root: &Path,
+    open: CacheBlobOpener,
+) -> Result<(String, Map<String, Value>), Unavailable> {
     let config = read_json(&root.join("config.json"))?;
     let account = config
         .get("lastKnownAccountUuid")
@@ -400,24 +409,7 @@ pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>),
         None | Some(Value::Null) => return Err(Unavailable::new("needs_sign_in")),
         Some(value) => decode_base64(Some(value))?,
     };
-    let decoded = if cfg!(target_os = "macos") {
-        if !blob.starts_with(b"v10") || blob.len() < 19 || (blob.len() - 3) % 16 != 0 {
-            return Err(Unavailable::new("unavailable"));
-        }
-        let secret = super::keychain::read("Claude Safe Storage", "Claude Key", false)
-            .ok()
-            .filter(|s| !s.is_empty())
-            .ok_or(Unavailable::new("unavailable"))?;
-        let key = safe_storage_key(&secret);
-        super::keychain::aes128_cbc_decrypt(&key, &[b' '; 16], &blob[3..])
-            .ok_or(Unavailable::new("unavailable"))?
-    } else {
-        if !blob.starts_with(b"v10") || blob.len() < 31 {
-            return Err(Unavailable::new("unavailable"));
-        }
-        let key = profile_key(root)?;
-        aes_gcm_open(&key, &blob[3..15], &blob[15..]).ok_or(Unavailable::new("unavailable"))?
-    };
+    let decoded = open(root, &blob)?;
     if decoded.len() > MAX_BYTES {
         return Err(Unavailable::new("unavailable"));
     }
@@ -425,6 +417,35 @@ pub(crate) fn decrypt_cache(root: &Path) -> Result<(String, Map<String, Value>),
         Ok(Value::Object(cache)) if cache.len() <= 128 => Ok((account, cache)),
         _ => Err(Unavailable::new("unavailable")),
     }
+}
+
+fn unprotect_platform(root: &Path, blob: &[u8]) -> Result<Vec<u8>, Unavailable> {
+    if cfg!(target_os = "macos") {
+        unprotect_mac(root, blob)
+    } else {
+        unprotect_windows(root, blob)
+    }
+}
+
+fn unprotect_mac(_root: &Path, blob: &[u8]) -> Result<Vec<u8>, Unavailable> {
+    if !blob.starts_with(b"v10") || blob.len() < 19 || !(blob.len() - 3).is_multiple_of(16) {
+        return Err(Unavailable::new("unavailable"));
+    }
+    let secret = super::keychain::read("Claude Safe Storage", "Claude Key", false)
+        .ok()
+        .filter(|s| !s.is_empty())
+        .ok_or(Unavailable::new("unavailable"))?;
+    let key = safe_storage_key(&secret);
+    super::keychain::aes128_cbc_decrypt(&key, &[b' '; 16], &blob[3..])
+        .ok_or(Unavailable::new("unavailable"))
+}
+
+pub(crate) fn unprotect_windows(root: &Path, blob: &[u8]) -> Result<Vec<u8>, Unavailable> {
+    if !blob.starts_with(b"v10") || blob.len() < 31 {
+        return Err(Unavailable::new("unavailable"));
+    }
+    let key = profile_key(root)?;
+    aes_gcm_open(&key, &blob[3..15], &blob[15..]).ok_or(Unavailable::new("unavailable"))
 }
 
 #[derive(Clone)]

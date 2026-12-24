@@ -153,6 +153,9 @@ pub struct ProjectedAccount {
     pub age_seconds: Option<i64>,
     /// Hidden on the dashboard by its owner.
     pub hidden: bool,
+    /// The provider's account list could not be read; these accounts may come from the last list
+    /// that could be read.
+    pub list_unreadable: bool,
     /// The projected windows.
     pub windows: Vec<ProjectedWindow>,
 }
@@ -232,6 +235,9 @@ impl ProjectedAccount {
         }
         if let Some(reason) = &self.reset_ineligible_reason {
             members.push(("resetIneligibleReason", json!(reason)));
+        }
+        if self.list_unreadable {
+            members.push(("listUnreadable", json!(true)));
         }
         members.extend([
             ("sampledAt", js::opt_str(self.sampled_at.as_deref())),
@@ -525,6 +531,9 @@ fn account_of(account: &Value, now: i64) -> Option<ProjectedAccount> {
         .as_str()
         .filter(|reason| is_reset_ineligible_reason(reason))
         .map(str::to_owned);
+    let list_unreadable = member(account, "listProblem")
+        .as_str()
+        .is_some_and(|problem| !problem.is_empty());
     let windows = member(account, "windows")
         .as_array()
         .map(|items| {
@@ -557,6 +566,7 @@ fn account_of(account: &Value, now: i64) -> Option<ProjectedAccount> {
         sampled_at,
         age_seconds,
         hidden: member(account, "hidden") == &json!(true),
+        list_unreadable,
         windows,
     })
 }

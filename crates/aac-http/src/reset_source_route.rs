@@ -1808,6 +1808,7 @@ pub(crate) fn send(ctx: &SourceContext, db: &Path, write: &Value) -> Res<Value> 
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+    use aac_test_support::tempfile;
 
     #[cfg(unix)]
     #[test]
@@ -2035,7 +2036,9 @@ mod tests {
     fn write_fake_ssh(bin_dir: &Path, body: &str) {
         aac_test_support::write_executable(
             bin_dir.join("ssh"),
-            format!("#!/usr/bin/python3\n{body}\n"),
+            format!(
+                "#!/bin/sh\n\"\"\":\"\ncase \" $* \" in *\" -G \"*) exit 0 ;; esac\nif command -v python3 >/dev/null 2>&1; then exec python3 \"$0\" \"$@\"; fi\nexec /usr/bin/python3 \"$0\" \"$@\"\n\":\"\"\"\n{body}\n"
+            ),
             0o755,
         )
         .unwrap();
@@ -2670,12 +2673,13 @@ if action == 'read':
                     "resetsLeft": 3
                 }
             }));
-            assert_eq!(
-                read(&fixture.ctx, &fixture.db, "claude:dual"),
-                Err(expected),
-                "windows {win_mode}, mac {mac_mode}"
-            );
+            let result = read(&fixture.ctx, &fixture.db, "claude:dual");
             let calls = fixture.take_calls();
+            assert_eq!(
+                result,
+                Err(expected),
+                "windows {win_mode}, mac {mac_mode}, calls {calls:?}"
+            );
             assert!(
                 calls.iter().any(|c| c["alias"] == "fixture-mac"),
                 "windows {win_mode} must fall back to the Mac: {calls:?}"

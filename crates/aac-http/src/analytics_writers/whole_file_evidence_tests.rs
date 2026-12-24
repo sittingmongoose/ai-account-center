@@ -1417,6 +1417,39 @@ fn a_deleted_grok_fork_parent_counts_each_copied_turn_once() {
 }
 
 #[test]
+fn a_grok_session_joining_a_parent_beside_an_unfinished_turn_keeps_its_deleted_forks_turns() {
+    let lab = Lab::of("grok");
+    let joining = lab.grok_session("g-joining", None, &[("t-1", 100, 0), ("t-2", 50, 1)]);
+    let fork = lab.grok_session(
+        "g-fork",
+        Some("g-joining"),
+        &[("t-1", 100, 0), ("t-3", 12, 2)],
+    );
+    let peer = lab.grok_session("g-peer", None, &[("t-9", 5, 0)]);
+    lab.scan(true);
+    assert_eq!(lab.total(), 167);
+    std::fs::remove_dir_all(&fork).expect("delete the fork");
+    lab.scan(true);
+    assert_eq!(lab.total(), 167);
+    let usage = peer.join("usage.json");
+    let mut unfinished: Value =
+        serde_json::from_str(&std::fs::read_to_string(&usage).expect("peer")).expect("json");
+    unfinished["turns"][0]["usageIsIncomplete"] = json!(true);
+    lab.write(&usage, &unfinished.to_string());
+    lab.grok_session("g-parent", None, &[("t-1", 100, 0), ("t-4", 30, 2)]);
+    lab.write(&joining.join("grok-fork"), "g-parent");
+    let during = lab.scan(true);
+    assert!(lab.partial(&during), "{during}");
+    assert_eq!(lab.graves(&during), 1, "{during}");
+    assert_eq!(lab.total(), 197, "{during}");
+    lab.grok_session("g-peer", None, &[("t-9", 5, 0)]);
+    for _ in 0..3 {
+        lab.scan(true);
+        assert_eq!(lab.total(), 197);
+    }
+}
+
+#[test]
 fn a_deleted_grok_fork_keeps_its_own_turns_in_its_parents_group() {
     let lab = Lab::of("grok");
     lab.grok_session("g-parent", None, &[("t-1", 30, 0)]);

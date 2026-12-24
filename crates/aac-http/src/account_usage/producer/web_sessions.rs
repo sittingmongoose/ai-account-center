@@ -686,6 +686,7 @@ mod tests {
     use super::*;
     use crate::account_usage::sources::Credential;
     use aac_files::web_session::{PasteOptions, parse_pasted, save_as_agent};
+    use aac_test_support::tempfile;
     use axum::{Router, extract::Request, routing::any};
     use std::sync::{
         Arc,
