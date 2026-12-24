@@ -449,9 +449,13 @@ fn the_verb_is_answered_without_a_secret_in_every_shape() {
         assert!(!text.contains("SYNTHETIC"), "{text}");
         assert!(!text.contains("eyJ"), "{text}");
         assert!(!text.contains("e30."), "{text}");
-        assert_eq!(answer["outcome"], "failed", "{text}");
     }
-    assert_eq!(fixture.launched(), 0);
+    assert_eq!(answers[0]["outcome"], "failed", "{}", answers[0]);
+    assert_eq!(answers[1]["outcome"], "failed", "{}", answers[1]);
+    assert_eq!(answers[2]["outcome"], "failed", "{}", answers[2]);
+    assert_eq!(answers[3]["outcome"], "failed", "{}", answers[3]);
+    assert_eq!(answers[4]["outcome"], "no-login", "{}", answers[4]);
+    assert_eq!(fixture.launched(), 0, "no answer needed the program");
 }
 
 #[test]
@@ -469,21 +473,20 @@ fn the_installed_binary_answers_the_verb_through_the_framed_dispatch() {
         .stderr(Stdio::null())
         .spawn()
         .unwrap();
+    let mut frame = json!({
+        "protocol": 1,
+        "verb": "codex-renew",
+        "id": "renew-fixture",
+        "deadlineMs": 75_000,
+        "args": fixture.request(),
+    })
+    .to_string();
+    frame.push('\n');
     child
         .stdin
         .take()
         .unwrap()
-        .write_all(
-            json!({
-                "protocol": 1,
-                "verb": "codex-renew",
-                "id": "renew-fixture",
-                "deadlineMs": 75_000,
-                "args": fixture.request(),
-            })
-            .to_string()
-            .as_bytes(),
-        )
+        .write_all(frame.as_bytes())
         .unwrap();
     let out = child.wait_with_output().unwrap();
     let text = String::from_utf8(out.stdout).unwrap();
