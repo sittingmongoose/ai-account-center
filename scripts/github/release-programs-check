@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+root=$(cd "$here/../.." && pwd)
+
 folders=()
 source_note=
+commit=
 live=
 want_version=0.1.0
 max_size=67108864
@@ -11,22 +15,54 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --folder) folders+=("$2"); shift 2 ;;
     --source) source_note=$2; shift 2 ;;
+    --commit) commit=$2; shift 2 ;;
     --live) live=$2; shift 2 ;;
     --version) want_version=$2; shift 2 ;;
     *) echo "release-programs-check: unknown option $1"; exit 2 ;;
   esac
 done
 
-[ ${#folders[@]} -gt 0 ] || { echo "release-programs-check: give at least one --folder"; exit 2; }
-[ -n "$source_note" ] && [ -f "$source_note" ] || { echo "release-programs-check: --source needs the agenthash note of the commit"; exit 2; }
-[ -n "$live" ] && [ -d "$live" ] || { echo "release-programs-check: --live needs the folder of the programs already in use"; exit 2; }
+refuse_arg() { echo "release-programs-check: $*"; exit 2; }
+
+[ ${#folders[@]} -gt 0 ] || refuse_arg "give at least one --folder"
+[ -n "$source_note" ] || [ -n "$commit" ] || refuse_arg "--source needs the agenthash note of the commit, or --commit the commit itself"
+[ -z "$source_note" ] || [ -z "$commit" ] || refuse_arg "give either --source or --commit, not both"
+[ -n "$live" ] && [ -d "$live" ] || refuse_arg "--live needs the folder of the programs already in use"
+
+if [ -n "$commit" ]; then
+  [ -f "$here/agenthash.py" ] || refuse_arg "there is no agenthash.py beside the check, so --commit cannot be read"
+  source_note=$(mktemp)
+  trap 'rm -f "$source_note"' EXIT
+  if ! python3 "$here/agenthash.py" "$root" "$commit" > "$source_note" 2>&1; then
+    said=$(tr '\n' ' ' < "$source_note")
+    refuse_arg "agenthash.py cannot read $commit here: $said"
+  fi
+elif [ ! -f "$source_note" ]; then
+  refuse_arg "--source needs the agenthash note of the commit"
+fi
 
 declare -A want
-while read -r _ kind hash; do
-  [ -n "${kind:-}" ] || continue
+lines=0
+while IFS= read -r line || [ -n "$line" ]; do
+  line=${line%$'\r'}
+  [ -n "${line//[[:space:]]/}" ] || continue
+  read -r -a fields <<< "$line"
+  [ ${#fields[@]} -eq 3 ] || refuse_arg "the note line '$line' does not read '<commit> <kind> <hash>'"
+  kind=${fields[1]}
+  case "$kind" in
+    agent|cursor|usage) ;;
+    *) refuse_arg "the note names '$kind', which is not agent, cursor or usage" ;;
+  esac
+  [ -z "${want[$kind]:-}" ] || refuse_arg "the note names $kind twice"
+  hash=$(printf '%s' "${fields[2]}" | tr 'A-F' 'a-f')
+  printf '%s' "$hash" | grep -qE '^[0-9a-f]{16,}$' || refuse_arg "the note's $kind hash '${fields[2]}' is not 16 hex digits or more"
   want[$kind]=$hash
+  lines=$((lines + 1))
 done < "$source_note"
-[ ${#want[@]} -eq 3 ] || { echo "release-programs-check: the note does not hold agent, cursor and usage"; exit 2; }
+[ "$lines" -eq 3 ] || refuse_arg "the note holds $lines lines, not the three of agent, cursor and usage"
+for kind in agent cursor usage; do
+  [ -n "${want[$kind]:-}" ] || refuse_arg "the note holds no line for $kind"
+done
 
 failures=0
 refuse() { echo "[X] $*"; failures=$((failures + 1)); }
@@ -94,135 +130,201 @@ if minos is None:
 print(f'{arch} {minos}')
 PY
 }
+name_of() { case "$1" in agent) printf aac-agent ;; cursor) printf aac-cursor-account ;; usage) printf aac-usage-scan ;; esac; }
+ext_of() { [ "$1" = x86_64-pc-windows-msvc ] && printf .exe; }
+protocol_of() { if [ "$1" = agent ]; then printf 1; else printf -; fi; }
 
-declare -A seen_source
-found=0
+targets=(x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc)
+slots=(agent cursor usage)
+known_top="agent-catalog.json SHA256SUMS USAGE-SHA256SUMS"
+shopt -s nullglob dotglob
+
+walk_slot() {
+  local dir=$1 target=$2 slot=$3 path file name
+  file="$(name_of "$slot")$(ext_of "$target")"
+  for path in "$dir"/*; do
+    name=${path##*/}
+    if [ -L "$path" ]; then refuse "$path is a link, not a file"; continue; fi
+    case "$name" in
+      "$file"|"$file.json") [ -f "$path" ] || refuse "$path is not a file" ;;
+      *) refuse "$path is not part of a delivery: $target $slot holds only $file and $file.json" ;;
+    esac
+  done
+}
+walk_target() {
+  local dir=$1 target=$2 path name
+  for path in "$dir"/*; do
+    name=${path##*/}
+    if [ -L "$path" ]; then refuse "$path is a link, not a file"; continue; fi
+    case "$name" in
+      agent|cursor|usage) [ -d "$path" ] || { refuse "$path is not a folder"; continue; }; walk_slot "$path" "$target" "$name" ;;
+      codesign.txt)
+        if [ "$target" != aarch64-apple-darwin ]; then refuse "$path is not part of a delivery: only the Mac folder has a codesign.txt"; continue; fi
+        [ -f "$path" ] || refuse "$path is not a file" ;;
+      *) refuse "$path is not part of a delivery: $target holds agent, cursor and usage" ;;
+    esac
+  done
+}
 for folder in "${folders[@]}"; do
   [ -d "$folder" ] || { refuse "$folder is not a folder"; continue; }
-  for target in x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-pc-windows-msvc; do
-    ext=
-    [ "$target" = x86_64-pc-windows-msvc ] && ext=.exe
-    for pair in "agent aac-agent aac-agent 1" "cursor aac-cursor-account aac-cursor-account -" "usage aac-usage-scan aac-usage-scan -"; do
-      set -- $pair
-      slot=$1 name=$2 file=$3 want_protocol=$4
-      dir="$folder/$target/$slot"
-      [ -d "$dir" ] || continue
-      found=$((found + 1))
-      path="$dir/$file$ext"
-      note="$path.json"
-      old="$live/$target/$slot/$file$ext"
-      kind=$slot
-      if [ ! -f "$path" ]; then refuse "$target $name is missing"; continue; fi
-      if [ ! -f "$note" ]; then refuse "$target $name has no note"; continue; fi
-      if [ ! -f "$old" ]; then refuse "$target $name has no live program to compare with"; continue; fi
+  for path in "$folder"/*; do
+    name=${path##*/}
+    if [ -L "$path" ]; then refuse "$path is a link, not a file"; continue; fi
+    case "$name" in
+      x86_64-unknown-linux-gnu|aarch64-apple-darwin|x86_64-pc-windows-msvc)
+        [ -d "$path" ] || { refuse "$path is not a folder"; continue; }
+        walk_target "$path" "$name" ;;
+      agent-catalog.json|SHA256SUMS|USAGE-SHA256SUMS)
+        [ -f "$path" ] || refuse "$path is not a file" ;;
+      *) refuse "$path is not part of a delivery: $folder holds the three targets and $known_top" ;;
+    esac
+  done
+done
 
-      note_target=$(note_field target "$note")
-      [ "$note_target" = "$target" ] || refuse "$target $name is noted for ${note_target:-nothing}"
-
-      bytes=$(size_of "$path")
-      note_size=$(note_field size "$note")
-      [ "$bytes" = "$note_size" ] || refuse "$target $name is ${bytes:-nothing} bytes, its note says ${note_size:-nothing}"
-      [ "${bytes:-0}" -lt "$max_size" ] || refuse "$target $name is $bytes bytes, over 64 MiB"
-
-      digest=$(sha_of "$path")
-      note_sha=$(note_field sha256 "$note")
-      [ "$digest" = "$note_sha" ] || refuse "$target $name hashes $digest, its note says ${note_sha:-nothing}"
-
-      note_version=$(note_field version "$note")
-      [ "$note_version" = "$want_version" ] || refuse "$target $name is version ${note_version:-nothing}, not $want_version"
-
-      if [ "$want_protocol" != - ]; then
-        note_protocol=$(note_field protocol "$note")
-        [ "$note_protocol" = "$want_protocol" ] || refuse "$target $name speaks protocol ${note_protocol:-nothing}, not $want_protocol"
-      fi
-
-      note_source=$(note_field sourceSha256 "$note")
-      case "$note_source" in
-        "${want[$kind]}"*) ;;
-        *) refuse "$target $name was built from ${note_source:-nothing}; the commit's sources hash to ${want[$kind]}" ;;
-      esac
-      if [ -n "${seen_source[$kind]:-}" ] && [ "${seen_source[$kind]}" != "$note_source" ]; then
-        refuse "$name differs between the systems: ${seen_source[$kind]} and $note_source"
-      fi
-      seen_source[$kind]=$note_source
-
-      if [ "$target" = x86_64-unknown-linux-gnu ]; then
-        needs=$(glibc_of "$path")
-        used=$(glibc_of "$old")
-        if [ -z "$needs" ]; then
-          refuse "$target $name names no glibc version that could be read"
-        elif [ -z "$used" ]; then
-          refuse "$target $name: the live program names no glibc version that could be read"
-        elif ! ver_le "$needs" "$used"; then
-          refuse "$target $name needs glibc $needs, newer than the live program's $used"
-        else
-          agree "$target $name needs glibc $needs, the live program $used"
-        fi
-      fi
-
-      if [ "$target" = x86_64-pc-windows-msvc ]; then
-        imported=$(pe_imports "$path")
-        in_use=$(pe_imports "$old")
-        if [ -z "$imported" ]; then
-          refuse "$target $name imports no DLL that could be read"
-        elif [ -z "$in_use" ]; then
-          refuse "$target $name: the live program imports no DLL that could be read"
-        else
-          extra=0
-          for dll in $imported; do
-            if ! has_word "$dll" "$in_use"; then
-              refuse "$target $name imports $dll, which the live program does not"
-              extra=$((extra + 1))
-            fi
-          done
-          [ "$extra" -eq 0 ] && agree "$target $name imports $(printf '%s\n' "$imported" | wc -l) DLLs, none of them the live program lacks"
-        fi
-      fi
-
-      if [ "$target" = aarch64-apple-darwin ]; then
-        facts=$(macho_facts "$path")
-        live_facts=$(macho_facts "$old")
-        if [ -z "$facts" ]; then
-          refuse "$target $name has no Mach-O header that could be read"
-        elif [ -z "$live_facts" ]; then
-          refuse "$target $name: the live program has no Mach-O header that could be read"
-        else
-          arch=${facts% *}
-          minos=${facts#* }
-          live_arch=${live_facts% *}
-          live_minos=${live_facts#* }
-          [ "$arch" = arm64 ] || refuse "$target $name is $arch, not arm64"
-          [ "$live_arch" = arm64 ] || refuse "$target $name: the live program is $live_arch, not arm64"
-          if [ -z "$minos" ]; then
-            refuse "$target $name names no minimum macOS"
-          elif [ -z "$live_minos" ]; then
-            refuse "$target $name: the live program names no minimum macOS"
-          elif ! ver_le "$minos" "$live_minos"; then
-            refuse "$target $name needs macOS $minos, newer than the live program's $live_minos"
-          else
-            agree "$target $name is $arch on macOS $minos and up, the live program $live_arch on $live_minos"
-          fi
-        fi
-        signature="$folder/$target/codesign.txt"
-        recorded=
-        [ -f "$signature" ] && recorded=$(sed -n "s/^$name \([0-9a-f]\{64\}\) passes\$/\1/p" "$signature" | head -1)
-        if [ ! -f "$signature" ]; then
-          refuse "$target $name has no codesign line: release-programs writes it on a Mac"
-        elif [ -z "$recorded" ]; then
-          refuse "$target $name is not recorded as passing codesign -v by a line '$name <sha256> passes'"
-        elif [ "$recorded" != "$digest" ]; then
-          refuse "$target $name is recorded as passing codesign -v as ${recorded:0:16}, but this program is ${digest:0:16}: a line of another build"
-        else
-          agree "$target $name is recorded as passing codesign -v, sha256 ${digest:0:16}"
-        fi
-      fi
-
-      agree "$target $name size=$bytes sha256=${digest:0:16} source=${note_source:0:16} version=$note_version"
+declare -A holders
+for folder in "${folders[@]}"; do
+  [ -d "$folder" ] || continue
+  for target in "${targets[@]}"; do
+    for slot in "${slots[@]}"; do
+      [ -d "$folder/$target/$slot" ] || continue
+      holders["$target $slot"]="${holders["$target $slot"]:-}$folder"$'\n'
     done
   done
 done
 
-[ "$found" -eq 9 ] || refuse "$found of the nine programs came back, in ${folders[*]}"
+declare -A seen_source
+for target in "${targets[@]}"; do
+  ext=$(ext_of "$target")
+  for slot in "${slots[@]}"; do
+    key="$target $slot"
+    name=$(name_of "$slot")
+    want_protocol=$(protocol_of "$slot")
+    where=()
+    mapfile -t where < <(printf '%s' "${holders[$key]:-}")
+    if [ ${#where[@]} -eq 0 ]; then
+      refuse "$target $name is missing: no folder holds it"
+      continue
+    fi
+    if [ ${#where[@]} -gt 1 ]; then
+      listed=$(printf ', %s' "${where[@]}")
+      refuse "$target $name comes back ${#where[@]} times: ${listed#, }"
+      continue
+    fi
+    folder=${where[0]}
+    dir="$folder/$target/$slot"
+    path="$dir/$name$ext"
+    note="$path.json"
+    old="$live/$target/$slot/$name$ext"
+    kind=$slot
+    if [ ! -f "$path" ]; then refuse "$target $name is missing"; continue; fi
+    if [ ! -f "$note" ]; then refuse "$target $name has no note"; continue; fi
+    if [ ! -f "$old" ]; then refuse "$target $name has no live program to compare with"; continue; fi
+
+    note_target=$(note_field target "$note")
+    [ "$note_target" = "$target" ] || refuse "$target $name is noted for ${note_target:-nothing}"
+
+    bytes=$(size_of "$path")
+    note_size=$(note_field size "$note")
+    [ "$bytes" = "$note_size" ] || refuse "$target $name is ${bytes:-nothing} bytes, its note says ${note_size:-nothing}"
+    [ "${bytes:-0}" -lt "$max_size" ] || refuse "$target $name is $bytes bytes, over 64 MiB"
+
+    digest=$(sha_of "$path")
+    note_sha=$(note_field sha256 "$note")
+    [ "$digest" = "$note_sha" ] || refuse "$target $name hashes $digest, its note says ${note_sha:-nothing}"
+
+    note_version=$(note_field version "$note")
+    [ "$note_version" = "$want_version" ] || refuse "$target $name is version ${note_version:-nothing}, not $want_version"
+
+    if [ "$want_protocol" != - ]; then
+      note_protocol=$(note_field protocol "$note")
+      [ "$note_protocol" = "$want_protocol" ] || refuse "$target $name speaks protocol ${note_protocol:-nothing}, not $want_protocol"
+    fi
+
+    note_source=$(note_field sourceSha256 "$note")
+    case "$note_source" in
+      "${want[$kind]}"*) ;;
+      *) refuse "$target $name was built from ${note_source:-nothing}; the commit's sources hash to ${want[$kind]}" ;;
+    esac
+    if [ -n "${seen_source[$kind]:-}" ] && [ "${seen_source[$kind]}" != "$note_source" ]; then
+      refuse "$name differs between the systems: ${seen_source[$kind]} and $note_source"
+    fi
+    seen_source[$kind]=$note_source
+
+    if [ "$target" = x86_64-unknown-linux-gnu ]; then
+      needs=$(glibc_of "$path")
+      used=$(glibc_of "$old")
+      if [ -z "$needs" ]; then
+        refuse "$target $name names no glibc version that could be read"
+      elif [ -z "$used" ]; then
+        refuse "$target $name: the live program names no glibc version that could be read"
+      elif ! ver_le "$needs" "$used"; then
+        refuse "$target $name needs glibc $needs, newer than the live program's $used"
+      else
+        agree "$target $name needs glibc $needs, the live program $used"
+      fi
+    fi
+
+    if [ "$target" = x86_64-pc-windows-msvc ]; then
+      imported=$(pe_imports "$path")
+      in_use=$(pe_imports "$old")
+      if [ -z "$imported" ]; then
+        refuse "$target $name imports no DLL that could be read"
+      elif [ -z "$in_use" ]; then
+        refuse "$target $name: the live program imports no DLL that could be read"
+      else
+        extra=0
+        for dll in $imported; do
+          if ! has_word "$dll" "$in_use"; then
+            refuse "$target $name imports $dll, which the live program does not"
+            extra=$((extra + 1))
+          fi
+        done
+        [ "$extra" -eq 0 ] && agree "$target $name imports $(printf '%s\n' "$imported" | wc -l) DLLs, none of them the live program lacks"
+      fi
+    fi
+
+    if [ "$target" = aarch64-apple-darwin ]; then
+      facts=$(macho_facts "$path")
+      live_facts=$(macho_facts "$old")
+      if [ -z "$facts" ]; then
+        refuse "$target $name has no Mach-O header that could be read"
+      elif [ -z "$live_facts" ]; then
+        refuse "$target $name: the live program has no Mach-O header that could be read"
+      else
+        arch=${facts% *}
+        minos=${facts#* }
+        live_arch=${live_facts% *}
+        live_minos=${live_facts#* }
+        [ "$arch" = arm64 ] || refuse "$target $name is $arch, not arm64"
+        [ "$live_arch" = arm64 ] || refuse "$target $name: the live program is $live_arch, not arm64"
+        if [ -z "$minos" ]; then
+          refuse "$target $name names no minimum macOS"
+        elif [ -z "$live_minos" ]; then
+          refuse "$target $name: the live program names no minimum macOS"
+        elif ! ver_le "$minos" "$live_minos"; then
+          refuse "$target $name needs macOS $minos, newer than the live program's $live_minos"
+        else
+          agree "$target $name is $arch on macOS $minos and up, the live program $live_arch on $live_minos"
+        fi
+      fi
+      signature="$folder/$target/codesign.txt"
+      recorded=
+      [ -f "$signature" ] && recorded=$(sed -n "s/^$name \([0-9a-f]\{64\}\) passes\$/\\1/p" "$signature" | head -1)
+      if [ ! -f "$signature" ]; then
+        refuse "$target $name has no codesign line: release-programs writes it on a Mac"
+      elif [ -z "$recorded" ]; then
+        refuse "$target $name is not recorded as passing codesign -v by a line '$name <sha256> passes'"
+      elif [ "$recorded" != "$digest" ]; then
+        refuse "$target $name is recorded as passing codesign -v as ${recorded:0:16}, but this program is ${digest:0:16}: a line of another build"
+      else
+        agree "$target $name is recorded as passing codesign -v, sha256 ${digest:0:16}"
+      fi
+    fi
+
+    agree "$target $name size=$bytes sha256=${digest:0:16} source=${note_source:0:16} version=$note_version"
+  done
+done
+
 if [ "$failures" -ne 0 ]; then
   echo "RELEASE_PROGRAMS_CHECK_REFUSED $failures"
   exit 1
