@@ -8,15 +8,16 @@
 //! the report. `--dry-run` previews from a read-only snapshot without writing or taking the
 //! writer lock.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::error::Error;
 use std::io::Write as _;
-use std::path::PathBuf;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
+use aac_store::claude_copies::{Copies, HISTORY_OWNERS, LIVE_OWNERS, Owners};
 use aac_store::collect::{self, Pricing, PricingResolution, Rates};
 use aac_store::scan_row::{Interner, ScanMessage, ScanRow};
-use aac_store::{activity, contract, ops, report};
+use aac_store::{activity, analytics_cache, contract, ops, report};
 use serde_json::{Value, json};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -145,24 +146,48 @@ impl Pricing for Pricer {
     }
 }
 
-fn scan_answer(o: &Options) -> Result<Vec<u8>> {
+fn scan_answer(o: &Options) -> Result<Value> {
     if let Some(path) = &o.answer {
-        return Ok(std::fs::read(path)?);
+        return Ok(serde_json::from_slice(&std::fs::read(path)?)?);
     }
+    scan(
+        o,
+        json!({
+            "kinds": [&o.tool],
+            "minDateMs": o.from_ms,
+            "messagesBeforeMs": o.to_end_ms(),
+            "messages": true,
+            "cwd": true,
+            "deadlineMs": 120_000,
+            "presence": true,
+        }),
+    )
+}
+
+fn claude_sessions(o: &Options, answer: &Value) -> Result<Value> {
+    let listed = |answer: &Value| answer["kinds"]["claude"]["fingerprints"].clone();
+    let sessions = listed(answer);
+    if o.answer.is_some() || sessions.as_object().is_some_and(|list| !list.is_empty()) {
+        return Ok(sessions);
+    }
+    let answer = scan(
+        o,
+        json!({
+            "kinds": ["claude"],
+            "minDateMs": o.from_ms,
+            "deadlineMs": 120_000,
+            "presence": true,
+        }),
+    )?;
+    Ok(listed(&answer))
+}
+
+fn scan(o: &Options, mut request: Value) -> Result<Value> {
     let bin = o
         .scan_bin
         .clone()
         .or_else(|| std::env::var_os("AAC_USAGE_SCAN").map(PathBuf::from))
         .unwrap_or_else(|| PathBuf::from("aac-usage-scan"));
-    let mut request = json!({
-        "kinds": [&o.tool],
-        "minDateMs": o.from_ms,
-        "messagesBeforeMs": o.to_end_ms(),
-        "messages": true,
-        "cwd": true,
-        "deadlineMs": 120_000,
-        "presence": true,
-    });
     let cache = tempfile::tempdir()?;
     let run_scan = |request: &Value| -> Result<std::process::Output> {
         let mut cmd = std::process::Command::new(&bin);
@@ -195,7 +220,64 @@ fn scan_answer(o: &Options) -> Result<Vec<u8>> {
     if !output.status.success() {
         return Err(format!("the usage scanner exited with {}", output.status).into());
     }
-    Ok(output.stdout)
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+fn copies_counted_elsewhere(
+    store: &Path,
+    computer: &str,
+    prints: &Value,
+    files_with_usage: impl Iterator<Item = Arc<str>>,
+) -> Result<HashSet<Arc<str>>> {
+    let sessions: HashMap<&str, (&str, bool)> = prints
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter_map(|(file, print)| {
+            let name = print["claudeName"]
+                .as_str()
+                .filter(|name| !name.is_empty())?;
+            Some((file.as_str(), (name, print["claudeMirror"].as_bool()?)))
+        })
+        .collect();
+    let mut copies: Vec<(Arc<str>, &str)> = Vec::new();
+    for file in files_with_usage.collect::<HashSet<_>>() {
+        let (name, copied) = *sessions.get(&*file).ok_or(
+            "the scan does not say which Claude sessions are copies from another computer; run it again",
+        )?;
+        if copied {
+            copies.push((file, name));
+        }
+    }
+    if copies.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let saved = |key| -> Result<Owners> {
+        let bytes = analytics_cache::read_only(store, key).map_err(|e| e.to_string())?;
+        Ok(match bytes {
+            Some(bytes) => serde_json::from_slice(&bytes)?,
+            None => Owners::new(),
+        })
+    };
+    let (live, history) = (saved(LIVE_OWNERS)?, saved(HISTORY_OWNERS)?);
+    let mut rule = Copies::among(
+        live.values()
+            .chain([computer])
+            .map(str::to_owned)
+            .collect::<HashSet<_>>(),
+    );
+    rule.whole_answer_from(computer);
+    rule.observe(
+        computer,
+        sessions.values().copied(),
+        copies.iter().map(|(_, name)| *name),
+    );
+    let owners = rule.owners(&live, &history);
+    Ok(copies
+        .into_iter()
+        .filter(|(_, name)| !rule.counts_here(&owners, computer, name))
+        .map(|(file, _)| file)
+        .collect())
 }
 
 /// Run `aac-xtask reimport-hours`.
@@ -211,8 +293,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let to_h = (o.to_ms / contract::HOUR_MS) as u32;
     let now = aac_store::engine::now_ms() as i64;
 
-    let bytes = scan_answer(&o)?;
-    let answer: Value = serde_json::from_slice(&bytes)?;
+    let answer = scan_answer(&o)?;
     if answer["version"] != 2 || answer["reader"]["name"] != "aac-usage-scan" {
         return Err("the scan answer is not an aac-usage-scan v2 answer".into());
     }
@@ -257,15 +338,31 @@ pub fn run(args: &[String]) -> Result<()> {
         })
         .unwrap_or_default();
     let to_end_ms = o.to_end_ms();
+    let elsewhere = if o.tool == "claude" {
+        let rows = rows_all.iter().chain(&srows_all).map(|row| &row.file);
+        let files = rows
+            .chain(msgs_all.iter().map(|msg| &msg.file))
+            .filter(|file| !file.is_empty())
+            .cloned();
+        copies_counted_elsewhere(
+            &store_dir,
+            &o.computer,
+            &claude_sessions(&o, &answer)?,
+            files,
+        )?
+    } else {
+        HashSet::new()
+    };
     let rows: Vec<_> = rows_all
         .iter()
         .filter(|row| &*row.kind == o.tool.as_str() && !row.file.is_empty())
+        .filter(|row| !elsewhere.contains(&row.file))
         .collect();
     let srows: Vec<&ScanRow> = srows_all
         .iter()
-        .filter(|row| &*row.kind == o.tool.as_str())
+        .filter(|row| &*row.kind == o.tool.as_str() && !elsewhere.contains(&row.file))
         .collect();
-    let msgs: Vec<_> = msgs_all
+    let (copied, msgs): (Vec<&ScanMessage>, Vec<&ScanMessage>) = msgs_all
         .iter()
         .filter(|msg| {
             &*msg.kind == o.tool.as_str()
@@ -274,7 +371,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     at >= 0 && (at as u64) >= o.from_ms && (at as u64) < to_end_ms
                 })
         })
-        .collect();
+        .partition(|msg| elsewhere.contains(&msg.file));
 
     let pricing = Pricer {
         resolver: Mutex::new(aac_views::pricing::Resolver::new(&ccs_home)),
@@ -367,6 +464,12 @@ pub fn run(args: &[String]) -> Result<()> {
             result.message_conflicts,
             skipped,
             result.events
+        );
+    }
+    if !copied.is_empty() {
+        println!(
+            "messages of copied sessions left out, counted on another computer: {}",
+            copied.len()
         );
     }
     if result.hour_diffs.is_empty() {

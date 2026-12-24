@@ -1222,3 +1222,128 @@ fn reimport_dry_run_recovers_one_older_hour_when_newer_messages_exceed_the_cap()
         "{stderr}"
     );
 }
+
+const COPIES: &str = "ssh-01234567-89ab-cdef-0123-456789abcdef";
+
+#[test]
+fn a_copied_claude_session_is_refilled_only_where_it_counts() {
+    let hour = aac_store::contract::parse_iso("2025-09-09T23:00:00Z").expect("hour");
+    let turn = |minute: u32, id: &str| {
+        let at = format!("2025-09-09T23:{minute:02}:00.000Z");
+        claude_assistant_line(&at, "s-1", id, "claude-opus-4-6", 100, 10)
+    };
+    let short = turn(5, "msg_1");
+    let whole = short.clone() + &turn(6, "msg_2");
+    for (case, folder, counted_on, added) in [
+        ("the original", "demo-proj", Some("ubuntu"), 1),
+        ("a copy that counts here", COPIES, Some("ubuntu"), 1),
+        ("a copy no other computer has", COPIES, None, 1),
+        (
+            "a copy of a session on another computer",
+            COPIES,
+            Some("mac"),
+            0,
+        ),
+    ] {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ccs = tmp.path().join("ccs");
+        let store = ccs.join("store");
+        let home = tmp.path().join("home");
+        let log = home.join(".claude/projects").join(folder).join("s-1.jsonl");
+        std::fs::create_dir_all(log.parent().expect("folder")).expect("claude folder");
+        let scan = || {
+            run_real_scanner(
+                &home,
+                &json!({"kinds": ["claude"], "minDateMs": hour, "messages": true, "cwd": true, "deadlineMs": 60_000, "presence": true}),
+            )
+        };
+        std::fs::write(&log, &short).expect("write the first turn");
+        let answer = scan();
+        let prints = answer["kinds"]["claude"]["fingerprints"]
+            .as_object()
+            .expect("prints");
+        let print = prints.values().next().expect("one session");
+        assert_eq!(print["claudeMirror"], folder == COPIES, "{case}");
+        let name = print["claudeName"]
+            .as_str()
+            .expect("session name")
+            .to_owned();
+        ingest_real_answer(
+            &ccs,
+            &store,
+            "ubuntu",
+            "claude",
+            &answer,
+            (hour + 2 * H) as i64,
+        );
+        if let Some(computer) = counted_on {
+            let engine = open(&store);
+            aac_store::analytics_cache::put(
+                &engine,
+                "live/claude-mirror-owners",
+                json!({ name: computer }).to_string().as_bytes(),
+            )
+            .expect("the live pass's list");
+            engine.close().expect("close");
+        }
+        std::fs::write(&log, &whole).expect("write both turns");
+        for (dry, messages_after) in [(true, 1), (false, 1 + added), (false, 1 + added)] {
+            let out = run_cli(&scan_args("claude", &ccs, &store, &home, hour, dry));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success(),
+                "{case}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                stdout.contains("counted on another computer: 2"),
+                added == 0,
+                "{case}: {stdout}"
+            );
+            assert_eq!(
+                totals_for(&store, "ubuntu", "claude", hour),
+                (1, 110, messages_after),
+                "{case}: {stdout}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_claude_answer_without_its_session_list_is_refused() {
+    let hour = aac_store::contract::parse_iso("2025-09-09T23:00:00Z").expect("hour");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let ccs = tmp.path().join("ccs");
+    let store = ccs.join("store");
+    let home = tmp.path().join("home");
+    let folder = home.join(".claude/projects").join(COPIES);
+    std::fs::create_dir_all(&folder).expect("claude folder");
+    let line = claude_assistant_line(
+        "2025-09-09T23:05:00.000Z",
+        "s-1",
+        "msg_1",
+        "claude-opus-4-6",
+        100,
+        10,
+    );
+    std::fs::write(folder.join("s-1.jsonl"), line).expect("write the session");
+    let request = json!({"kinds": ["claude"], "minDateMs": hour, "messages": true, "cwd": true, "deadlineMs": 60_000, "presence": true});
+    let mut bounded = request.clone();
+    bounded["messagesBeforeMs"] = json!(hour + H);
+    for (request, understood) in [(request, true), (bounded, false)] {
+        let answer = tmp.path().join("answer.json");
+        std::fs::write(&answer, run_real_scanner(&home, &request).to_string())
+            .expect("save the answer");
+        let mut args = scan_args("claude", &ccs, &store, &home, hour, true);
+        args.extend(["--answer".into(), answer.to_string_lossy().into_owned()]);
+        let out = run_cli(&args);
+        let refused = String::from_utf8_lossy(&out.stderr)
+            .contains("does not say which Claude sessions are copies");
+        assert_eq!(
+            (out.status.success(), refused),
+            (understood, !understood),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

@@ -1110,7 +1110,9 @@ Missing per-message records can be
 back-filled by additive re-import: `aac-xtask reimport-hours --computer <id> --tool <kind> --from <ISO hour> --to <ISO hour> [--ccs-home <dir>] [--store <dir>] [--dry-run] [--answer <file>] [--scan-bin <path>] [--home <dir>]`
 (`crates/aac-xtask/src/reimport.rs`, both UTC hour starts inclusive) re-reads the source logs for a chosen
 hour range and adds only per-message records whose `(computer, tool, key)` is not already stored
-for an hour that already has durable stored cells. It never deletes, clears, lowers, or overwrites
+for an hour that already has durable stored cells. A Claude session copied from another
+computer is left out by the rule the live path uses (`crates/aac-store/src/claude_copies.rs`); an answer that does
+not list its Claude sessions is refused. It never deletes, clears, lowers, or overwrites
 stored messages or hour cells; same-key records with differing values keep the stored record and are
 counted as conflicts. Re-read hour totals are compared against stored hour totals and reported per
 hour (`higher`, `lower`, `missing_in_store`, `missing_in_reread`) without modifying cells; hours

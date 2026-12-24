@@ -1,4 +1,4 @@
-use crate::prior::{CompactHash, CompactShaIndex, PriorKindMap, PriorPrint, PriorState, decode_sha256_hex};
+use crate::prior::{CompactHash, CompactShaIndex, KeptPlace, PriorKindMap, PriorPrint, PriorState, decode_sha256_hex};
 use crate::util::{self, Print, ReadProgress};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -545,6 +545,21 @@ fn path_index(prints: &PriorKindMap, keep: impl Fn(&PriorPrint) -> bool) -> Sett
         }
     }
     by_path
+}
+
+fn place_still_fits(path: &Path, prior: &PriorPrint, through: u64) -> bool {
+    let kept = prior.kept_place();
+    let Some(proof) = prior.msg_head().or(kept.map(|kept| &kept.place)) else {
+        return false;
+    };
+    let size = kept.map_or(prior.size(), |kept| Some(kept.size));
+    let same_ends = size
+        .filter(|size| through <= *size && proof.as_sha256().is_some())
+        .and_then(|size| crate::read::end_hashes(&mut crate::fsx::open_regular(path).ok()?, size))
+        .is_some_and(|(head, tail)| {
+            prior.head_eq(&head) && kept.map_or_else(|| prior.tail_eq(&tail), |kept| kept.tail.eq_str(&tail))
+        });
+    same_ends || util::place_digest(path, through).is_some_and(|digest| proof.eq_str(&digest))
 }
 
 impl Collector {
@@ -1410,6 +1425,7 @@ impl Collector {
         }
         if let Some(deps) = deps {
             current.tail = util::sha256_hex(format!("{}\n{}", current.tail, deps).as_bytes());
+            current.tail_names_copies = true;
         }
         let prior = self.prior_print(kind, &key);
         let held_same = prior.is_some_and(|p| Self::holds_same_file(p, &current));
@@ -1492,20 +1508,19 @@ impl Collector {
         } else if let Some(prior) = prior
             && let Some(through) = prior.msg_through()
         {
-            if let Some(head) = prior.msg_head()
-                && if compressed {
-                    same && head.eq_str(&current.head)
-                } else {
-                    through <= current.size
-                        && util::head_digest(path, through).is_some_and(|digest| head.eq_str(&digest))
+            let holds = match (prior.msg_head(), prior.kept_place()) {
+                (None, None) => same,
+                (Some(proof), _) | (None, Some(KeptPlace { place: proof, .. })) if compressed => {
+                    same && proof.eq_str(&current.head)
                 }
-            {
+                (Some(proof), _) if same => through <= current.size && proof.as_sha256().is_some(),
+                _ => place_still_fits(path, prior, through),
+            };
+            if holds {
                 current.msg_through = Some(through);
                 if same || self.messages_wanted {
-                    current.msg_head = Some(head.to_hex_string());
+                    current.msg_head = prior.msg_head().map(CompactHash::to_hex_string);
                 }
-            } else if prior.msg_head().is_none() && same {
-                current.msg_through = Some(through);
             }
         }
         if let Some(point) = committed_resume {
@@ -1653,7 +1668,12 @@ impl Collector {
         if !self.messages_wanted || self.is_evidence_only(kind, key) {
             return;
         }
-        let Some(size) = self.pending.get(kind).and_then(|m| m.get(key)).map(|p| p.size) else {
+        let Some((size, tail_names_copies)) = self
+            .pending
+            .get(kind)
+            .and_then(|m| m.get(key))
+            .map(|p| (p.size, p.tail_names_copies))
+        else {
             return;
         };
         if self.messages_cut {
@@ -1674,12 +1694,13 @@ impl Collector {
         }
         self.msg_cursor.remove(&(kind.to_string(), key.to_string()));
         let end = through.unwrap_or(size);
-        let head_len = if util::path_text(path).ends_with(".zst") {
-            size
+        let head = if util::path_text(path).ends_with(".zst") {
+            util::head_digest(path, size)
+        } else if tail_names_copies || end > size {
+            util::place_digest(path, end)
         } else {
-            end
+            util::head_digest(path, end)
         };
-        let head = util::head_digest(path, head_len);
         self.set_pending(kind, key, |print| {
             print.msg_through = Some(end);
             print.msg_head = head;

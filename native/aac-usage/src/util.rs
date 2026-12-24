@@ -426,6 +426,7 @@ pub struct Print {
     pub mtime_ms: i64,
     pub head: String,
     pub tail: String,
+    pub(crate) tail_names_copies: bool,
     pub claude_name: Option<String>,
     pub claude_mirror: Option<bool>,
     pub claude_group: Option<String>,
@@ -541,6 +542,7 @@ impl Print {
             mtime_ms,
             head,
             tail,
+            tail_names_copies: false,
             claude_name: None,
             claude_mirror: None,
             claude_group: None,
@@ -1205,6 +1207,22 @@ pub fn head_digest(path: &Path, length: u64) -> Option<String> {
     let read = read_up_to(&mut handle, &mut buffer).ok()?;
     if read != buffer.len() {
         return None;
+    }
+    Some(sha256_hex(&buffer))
+}
+
+const PLACE_WINDOW: u64 = 256;
+
+pub fn place_digest(path: &Path, through: u64) -> Option<String> {
+    let mut file = crate::fsx::open_regular(path).ok()?;
+    let head = through.min(PLACE_WINDOW);
+    let before = (through - head).min(PLACE_WINDOW);
+    let mut buffer = vec![0u8; (head + before) as usize];
+    let (start, end) = buffer.split_at_mut(head as usize);
+    file.read_exact(start).ok()?;
+    if before > 0 {
+        file.seek(SeekFrom::Start(through - before)).ok()?;
+        file.read_exact(end).ok()?;
     }
     Some(sha256_hex(&buffer))
 }

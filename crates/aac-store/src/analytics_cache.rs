@@ -1,6 +1,6 @@
 use crate::engine::{self, Engine};
 use crate::error::Result;
-use redb::{ReadableTable, TableDefinition};
+use redb::{ReadableDatabase, ReadableTable, TableDefinition};
 use serde_json::Value;
 
 pub(crate) const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("analytics_cache");
@@ -57,6 +57,17 @@ pub fn get(engine: &Engine, key: &str) -> Result<Option<Vec<u8>>> {
         let table = txn.open_table(TABLE)?;
         Ok(table.get(key)?.map(|value| value.value().to_vec()))
     })
+}
+
+pub fn read_only(dir: &std::path::Path, key: &str) -> Result<Option<Vec<u8>>> {
+    let Some(db) = engine::open_read_only(dir)? else {
+        return Ok(None);
+    };
+    match db.begin_read()?.open_table(TABLE) {
+        Ok(table) => Ok(table.get(key)?.map(|value| value.value().to_vec())),
+        Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub fn put(engine: &Engine, key: &str, bytes: &[u8]) -> Result<()> {
