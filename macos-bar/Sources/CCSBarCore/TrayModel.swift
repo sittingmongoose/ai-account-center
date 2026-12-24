@@ -40,35 +40,24 @@ extension AccountQuotaWindow {
 
   public var isApiCredits: Bool { key == "api_credits" }
 
-  private func creditQuantity(_ value: Double) -> String {
-    if unit == "USD" {
-      let whole = abs(value - value.rounded()) < 0.000_001
-      let style = FloatingPointFormatStyle<Double>.Currency(code: "USD", locale: Locale(identifier: "en_US"))
-        .precision(.fractionLength(whole ? 0 : 2))
-      return value.formatted(style)
-    }
-    let u = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
-    return TrayFormat.number(value) + (u.map { " \($0)" } ?? "")
-  }
-
   public var apiCreditsValue: String {
     if exhausted == true { return "Exhausted" }
     if enabled == false { return "Disabled" }
     if unlimited == true { return "Unlimited" }
     if let remaining, remaining.isFinite, remaining >= 0 {
       if let limit, limit.isFinite, limit > 0 {
-        return "\(creditQuantity(remaining)) of \(creditQuantity(limit)) left"
+        return "\(quantity(remaining)) of \(quantity(limit)) left"
       }
-      return "\(creditQuantity(remaining)) left"
+      return "\(quantity(remaining)) left"
     }
     if let used, used.isFinite, used >= 0 {
       if let limit, limit.isFinite, limit > 0 {
-        return "\(creditQuantity(used)) of \(creditQuantity(limit)) used"
+        return "\(quantity(used)) of \(quantity(limit)) used"
       }
-      return "\(creditQuantity(used)) used"
+      return "\(quantity(used)) used"
     }
     if let limit, limit.isFinite, limit >= 0 {
-      return "Limit \(creditQuantity(limit))"
+      return "Limit \(quantity(limit))"
     }
     return "Not reported"
   }
@@ -78,7 +67,7 @@ extension AccountQuotaWindow {
     if let cached = AccountFormatting.cachedSample(status: status, sampledAt: sampledAt) { parts.append(cached) }
     if estimated == true { parts.append("Estimate") }
     let hasRemaining = remaining.map { $0.isFinite && $0 >= 0 } == true
-    if hasRemaining, let used, used.isFinite, used > 0 { parts.append("\(creditQuantity(used)) used") }
+    if hasRemaining, let used, used.isFinite, used > 0 { parts.append("\(quantity(used)) used") }
     if resetAt != nil { parts.append(TrayFormat.longReset(resetAt, now: now)) }
     if let expiresAt,
        AccountFormatting.date(expiresAt) != AccountFormatting.date(resetAt) {
@@ -88,7 +77,7 @@ extension AccountQuotaWindow {
   }
 
   private func quantity(_ value: Double) -> String {
-    if unit == "USD" { return value.formatted(.currency(code: "USD").precision(.fractionLength(0...2))) }
+    if unit == "USD" { return TrayFormat.usd(value) }
     let word = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
     return TrayFormat.number(value) + (word.map { " \($0)" } ?? "")
   }
@@ -139,17 +128,20 @@ extension AccountQuotaWindow {
   private func moneyWords() -> MoneyWords? {
     let used = known(self.used), left = known(remaining), limit = known(self.limit)
     let spent = used.flatMap { $0 > 0 ? $0 : nil }
+    let verb = kind == "spend" ? "spent" : "used"
     let percentWords = unlimited == true ? nil : knownUsedPercent.map { "\(TrayFormat.number($0))% used" }
     let percentBeside: String? = limit.map { $0 > 0 } == true ? nil : percentWords
     let leftWords = left.map { "\(quantity($0)) left" }
     if let left, let leftWords, kind == "balance" || (used == nil && percentWords == nil) {
       let whole = limit.flatMap { $0 > 0 ? "\(quantity(left)) of \(quantity($0)) left" : nil }
       return MoneyWords(value: whole ?? leftWords,
-        beside: [spent.map { "\(quantity($0)) used" }, percentBeside].compactMap { $0 })
+        beside: [spent.map { "\(quantity($0)) \(verb)" }, percentBeside].compactMap { $0 })
     }
     if let used {
-      let whole = limit.map { "\(quantity(used)) of \(quantity($0))" + (kind == "balance" ? " used" : "") }
-      return MoneyWords(value: whole ?? "\(quantity(used)) used", beside: [leftWords, percentBeside].compactMap { $0 })
+      let whole = limit.map { kind == "extra_usage"
+        ? "\(quantity(used)) \(verb) of \(quantity($0))"
+        : "\(quantity(used)) of \(quantity($0)) \(verb)" }
+      return MoneyWords(value: whole ?? "\(quantity(used)) \(verb)", beside: [leftWords, percentBeside].compactMap { $0 })
     }
     if let percentWords {
       return MoneyWords(value: limit.map { "\(percentWords) of \(quantity($0))" } ?? percentWords,
@@ -716,6 +708,24 @@ public enum TrayFormat {
 
   public static func number(_ value: Double) -> String {
     value.formatted(.number.precision(.fractionLength(0...2)))
+  }
+
+  public static func usd(_ value: Double) -> String {
+    let negative = value.sign == .minus
+    if !value.isFinite { return (negative ? "-" : "") + (value.isNaN ? "$NaN" : "$∞") }
+    var source = Decimal(abs(value)), rounded = Decimal()
+    NSDecimalRound(&rounded, &source, 2, .plain)
+    let text = NSDecimalNumber(decimal: rounded).description(withLocale: Locale(identifier: "en_US_POSIX"))
+    let parts = text.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+    let whole = parts[0]
+    var fraction = parts.count > 1 ? parts[1] : ""
+    while fraction.count < 2 { fraction += "0" }
+    var grouped = ""
+    for (index, digit) in whole.enumerated() {
+      if index > 0 && (whole.count - index) % 3 == 0 { grouped += "," }
+      grouped.append(digit)
+    }
+    return (negative ? "-" : "") + "$" + grouped + "." + fraction
   }
 
   public static func decimals(_ value: Double) -> Int {

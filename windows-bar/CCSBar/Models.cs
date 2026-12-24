@@ -324,17 +324,18 @@ public static class Formatting
     public static bool IsUnlimitedMoney(QuotaWindow window) =>
         IsMoney(window) && window.Unlimited && window.Enabled != false && !IsApiCredits(window);
 
+    public static bool IsUsd(string? unit) => string.Equals(unit, "USD", StringComparison.OrdinalIgnoreCase);
+
     public static string UsdAmount(double amount)
     {
-        var formatted = amount.ToString("N2", CultureInfo.CurrentCulture);
-        var dec = CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator;
-        if (formatted.EndsWith(dec + "00", StringComparison.Ordinal))
-            formatted = formatted[..^(dec.Length + 2)];
-        return "$" + formatted;
+        var negative = double.IsNegative(amount);
+        if (!double.IsFinite(amount)) return (negative ? "-" : "") + (double.IsNaN(amount) ? "$NaN" : "$∞");
+        var shortest = Math.Abs(amount).ToString("R", CultureInfo.InvariantCulture);
+        var money = decimal.TryParse(shortest, NumberStyles.Float, CultureInfo.InvariantCulture, out var exact)
+            ? Math.Round(exact, 2, MidpointRounding.AwayFromZero).ToString("N2", CultureInfo.InvariantCulture)
+            : Math.Abs(amount).ToString("N2", CultureInfo.InvariantCulture);
+        return (negative ? "-" : "") + "$" + money;
     }
-
-    private static string CreditQuantity(double amount, string? unit) =>
-        string.Equals(unit, "USD", StringComparison.OrdinalIgnoreCase) ? UsdAmount(amount) : Amount(amount, unit);
 
     public static string ApiCreditsValue(QuotaWindow window)
     {
@@ -343,20 +344,20 @@ public static class Formatting
         if (window.Unlimited) return "Unlimited";
         if (window.Remaining is double left && double.IsFinite(left) && left >= 0)
         {
-            var leftText = CreditQuantity(left, window.Unit);
+            var leftText = Amount(left, window.Unit);
             if (window.Limit is double total && double.IsFinite(total) && total > 0)
-                return leftText + " of " + CreditQuantity(total, window.Unit) + " left";
+                return leftText + " of " + Amount(total, window.Unit) + " left";
             return leftText + " left";
         }
         if (window.Used is double used && double.IsFinite(used) && used >= 0)
         {
-            var usedText = CreditQuantity(used, window.Unit);
+            var usedText = Amount(used, window.Unit);
             if (window.Limit is double total && double.IsFinite(total) && total > 0)
-                return usedText + " of " + CreditQuantity(total, window.Unit) + " used";
+                return usedText + " of " + Amount(total, window.Unit) + " used";
             return usedText + " used";
         }
         if (window.Limit is double limitOnly && double.IsFinite(limitOnly) && limitOnly >= 0)
-            return "Limit " + CreditQuantity(limitOnly, window.Unit);
+            return "Limit " + Amount(limitOnly, window.Unit);
         return "Unavailable";
     }
 
@@ -366,7 +367,7 @@ public static class Formatting
         if (window.Estimated == true) parts.Add("Estimate");
         bool hasRemaining = window.Remaining is double left && double.IsFinite(left) && left >= 0;
         if (hasRemaining && window.Used is double used && double.IsFinite(used) && used > 0)
-            parts.Add(CreditQuantity(used, window.Unit) + " used");
+            parts.Add(Amount(used, window.Unit) + " used");
         if (!string.IsNullOrWhiteSpace(window.ResetAt))
             parts.Add(Reset(window.ResetAt, now));
         if (!string.IsNullOrWhiteSpace(window.ExpiresAt)
@@ -382,8 +383,11 @@ public static class Formatting
 
     public static string Amount(double amount, string? unit)
     {
-        return amount.ToString("N2", CultureInfo.CurrentCulture).TrimEnd('0').TrimEnd(CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator.ToCharArray()) +
-            (string.IsNullOrWhiteSpace(unit) ? "" : " " + unit);
+        if (IsUsd(unit)) return UsdAmount(amount);
+        var number = amount.ToString("N2", CultureInfo.CurrentCulture).TrimEnd('0').TrimEnd(CultureInfo.CurrentCulture.NumberFormat.NumberDecimalSeparator.ToCharArray());
+        var word = unit ?? "";
+        if (amount == 1 && word.EndsWith("s", StringComparison.Ordinal)) word = word[..^1];
+        return string.IsNullOrWhiteSpace(word) ? number : number + " " + word;
     }
 
     public static QuotaWindow[] CodexPrimaryWindows(DashboardAccount account)

@@ -941,7 +941,7 @@ public partial class MainWindow : Window
         else if (window.DisplayPercent is double used)
         {
             var text = Formatting.Percent(used) + " used";
-            if (window.Used is double amount && window.Limit is double limit) text += $" ({Formatting.Amount(amount, null)} of {Formatting.Amount(limit, window.Unit)})";
+            if (window.Used is double amount && window.Limit is double limit) text += $" ({AmountPair(amount, limit, window.Unit)})";
             if (used > 100) text += " · +" + Formatting.Percent(used - 100) + " over";
             parts.Add(text);
         }
@@ -1084,11 +1084,17 @@ public partial class MainWindow : Window
         return window.Enabled == false || Formatting.IsUnlimitedMoney(window) || CountWordsOf(account, window) is not null || MoneyWordsOf(window) is not null;
     }
 
+    private static string AmountPair(double used, double limit, string? unit)
+    {
+        if (Formatting.IsUsd(unit)) return Formatting.Amount(used, unit) + " of " + Formatting.Amount(limit, unit);
+        var limitText = limit >= 1e6 ? (limit / 1e6).ToString("0.##", CultureInfo.CurrentCulture) + "M" : Formatting.Amount(limit, null);
+        return Formatting.Amount(used, null) + " of " + limitText + (string.IsNullOrWhiteSpace(unit) ? "" : " " + unit);
+    }
+
     private static string? AmountText(QuotaWindow window)
     {
         if (window.Used is not double used || window.Limit is not double limit || limit <= 0 || !double.IsFinite(used)) return null;
-        var limitText = limit >= 1e6 ? (limit / 1e6).ToString("0.##", CultureInfo.CurrentCulture) + "M" : Formatting.Amount(limit, null);
-        return Formatting.Amount(used, null) + " of " + limitText + (string.IsNullOrWhiteSpace(window.Unit) ? "" : " " + window.Unit);
+        return AmountPair(used, limit, window.Unit);
     }
 
     private UIElement ProviderCard(string provider, DashboardAccount[] accounts, bool accountRow = false)
@@ -1451,14 +1457,17 @@ public partial class MainWindow : Window
         string Money(double amount) => Formatting.Amount(amount, window.Unit);
         double? used = Known(window.Used), left = Known(window.Remaining), limit = Known(window.Limit);
         var balance = window.Kind == "balance";
+        var verb = window.Kind == "spend" ? "spent" : "used";
         var percent = window.Unlimited ? null : window.DisplayPercent is double share ? Formatting.Percent(share) + " used" : null;
         var percentBeside = limit is double above && above > 0 ? null : percent;
         var leftWords = left is double rest ? Money(rest) + " left" : null;
         if (left is double remaining && (balance || (used is null && percent is null)))
             return new(limit is double whole && whole > 0 ? Money(remaining) + " of " + Money(whole) + " left" : Money(remaining) + " left",
-                Said(used is double gone && gone > 0 ? Money(gone) + " used" : null, percentBeside));
+                Said(used is double gone && gone > 0 ? Money(gone) + " " + verb : null, percentBeside));
         if (used is double spent)
-            return new(limit is double cap ? Formatting.Amount(spent, null) + " of " + Money(cap) + (balance ? " used" : "") : Money(spent) + " used",
+            return new(limit is double cap
+                    ? window.Kind == "extra_usage" ? Money(spent) + " " + verb + " of " + Money(cap) : Money(spent) + " of " + Money(cap) + " " + verb
+                    : Money(spent) + " " + verb,
                 Said(leftWords, percentBeside));
         if (percent is not null) return new(limit is double most ? percent + " of " + Money(most) : percent, Said(leftWords));
         return limit is double only ? new("Limit " + Money(only), []) : null;
