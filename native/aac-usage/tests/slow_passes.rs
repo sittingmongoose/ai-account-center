@@ -419,6 +419,18 @@ fn a_damaged_or_foreign_book_is_set_aside_and_read_afresh() {
                 || index_dir(ccs.path()).join("index.json.stale").exists(),
             "the damaged book was not set aside"
         );
+        fs::write(book_file(ccs.path()), &saved).unwrap();
+        let _ = fs::remove_file(index_dir(ccs.path()).join("book-v2.bin.stale"));
+        let mut nudged = saved.clone();
+        let at = book_folders_at(&nudged) + 16;
+        nudged[at] ^= 1;
+        fs::write(book_file(ccs.path()), &nudged).unwrap();
+        let nudge_pass = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        assert_eq!(row_files(&nudge_pass), expected, "{nudge_pass}");
+        assert!(
+            set_aside(ccs.path()),
+            "a book with one changed byte inside its body was read as sound"
+        );
         let other_home = tempfile::tempdir().unwrap();
         let other_ccs = tempfile::tempdir().unwrap();
         fs::create_dir_all(index_dir(other_ccs.path())).unwrap();
@@ -689,6 +701,12 @@ fn book_logs(ccs: &Path) -> u32 {
     u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
 }
 
+fn book_folders_at(bytes: &[u8]) -> usize {
+    const MAGIC: usize = "aac-usage-book-v2\n".len();
+    let named = u32::from_le_bytes(bytes[MAGIC..MAGIC + 4].try_into().unwrap()) as usize;
+    MAGIC + 4 + named + 16
+}
+
 fn set_aside(ccs: &Path) -> bool {
     index_dir(ccs).join("book-v2.bin.stale").exists()
 }
@@ -711,6 +729,9 @@ fn a_cut_pass_keeps_the_logs_it_did_not_reach() {
         let kept = book_logs(ccs.path());
         assert_eq!(kept, 200, "the first pass did not save the logs it read");
         let hook = first.expect("a packed log");
+        let grown = zstd::bulk::compress(codex_log("019a-cut-01-00", 200).as_bytes(), 1).unwrap();
+        fs::write(&hook, grown).unwrap();
+        age(&hook, old);
         aac_usage::read::codex::seam::after_next_peek(&hook, || {
             aac_usage::advance_fixture_clock(Duration::from_secs(3_600));
         });
