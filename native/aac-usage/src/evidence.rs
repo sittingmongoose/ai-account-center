@@ -1699,6 +1699,10 @@ impl Evidence {
         Self::listed(collector, kind, filekey) || Self::settled(collector, kind, &CompactHash::from_text(filekey))
     }
 
+    fn accounted(collector: &Collector, kind: &str, filekey: &str, read: &HashSet<u64>) -> bool {
+        read.contains(&key_hash(filekey)) || Self::settled(collector, kind, &CompactHash::from_text(filekey))
+    }
+
     fn vanished(collector: &Collector, kind: &str, filekey: &str, complete: bool) -> bool {
         complete
             || kind == crate::read::grok::KIND && collector.is_replaced(kind, filekey)
@@ -1792,7 +1796,7 @@ impl Evidence {
             };
             let kept_undelivered: Vec<String> = kept_candidates
                 .into_iter()
-                .filter(|filekey| !delivered.contains(&key_hash(filekey)))
+                .filter(|filekey| !Self::accounted(collector, kind, filekey, &delivered))
                 .collect();
             delivered_hashes = Some(delivered);
             if !kept_undelivered.is_empty() {
