@@ -61,7 +61,7 @@ jobs:
             ~/.cargo/registry/cache
             ${{{{ runner.os == 'Linux' && '~/.cargo/git/db' || '~/.cargo/registry/src' }}}}
             target
-          key: ${{{{ runner.os }}}}-rust-tests-v3-${{{{ hashFiles('Cargo.lock', 'Cargo.toml', 'rust-toolchain.toml') }}}}
+          key: ${{{{ runner.os }}}}-rust-tests-v3-${{{{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'rust-toolchain.toml') }}}}
           restore-keys: ${{{{ runner.os }}}}-rust-tests-v3-
       - name: Carry out the experiment and report its result
         shell: bash
@@ -79,6 +79,11 @@ KEEP_STEP = """      - name: Keep the folder {folder}
           include-hidden-files: true
           retention-days: 1
 """
+
+
+LISTED = r"\[([^\[\]]+)\]"
+MATRIX_LINE = (rf"        [\w-]+: (?:{LISTED}|\$\{{\{{ fromJSON\(needs\.landed\.outputs\.proven == 'true'"
+               rf" && '\[[^\[\]]+\]' \|\| '{LISTED}'\) \}}\}})")
 
 
 def workflow_path(branch):
@@ -111,10 +116,10 @@ def computers_of(job):
         return 1
     count = 1
     for line in matrix.group(1).splitlines():
-        values = re.fullmatch(r"        [\w-]+: \[([^\[\]]+)\]", line)
+        values = re.fullmatch(MATRIX_LINE, line)
         if not values:
             refuse(f"push-ci.yml changed its shape: cannot count the matrix line {line.strip()}")
-        count *= len(values.group(1).split(","))
+        count *= len((values.group(1) or values.group(2)).split(","))
     return count
 
 

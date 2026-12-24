@@ -65,7 +65,7 @@ type Job = {
   'runs-on': string;
   'timeout-minutes'?: number;
   env?: Record<string, string>;
-  strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, (string | number)[]> };
+  strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, (string | number)[] | string> };
   steps: Step[];
 };
 type Workflow = {
@@ -269,7 +269,11 @@ const source = fs.readFileSync(path.join(workflowDirectory, 'push-ci.yml'), 'utf
 const workflow = Bun.YAML.parse(source) as Workflow;
 const jobs = workflow.jobs;
 const sourceJobs = Object.entries(jobs).filter(([name]) => name !== 'ci-gate');
-const preLandJob = 'mac-signin-tests';
+const preLandJob = 'mac-tests';
+const appUpdates = [
+  'cargo test --locked -p aac-agent --lib apps:: --no-fail-fast',
+  'cargo test --locked -p aac-agent --test apps_update --features parity-fixtures --no-fail-fast',
+];
 const everyEventJobs = sourceJobs.filter(([name]) => name !== preLandJob);
 
 function commandsOf(job: Job): string {
@@ -578,7 +582,7 @@ describe('push ci workflow policy', () => {
     );
     for (const [name, job] of Object.entries(jobs)) {
       expect(job['runs-on'], `${name} runner`).toBe(
-        name === 'mac-signin-tests' ? 'macos-latest' : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
+        name === 'mac-tests' ? 'macos-latest' : name.startsWith('windows-') ? 'windows-latest' : 'ubuntu-latest'
       );
     }
   });
@@ -1278,6 +1282,7 @@ describe('push ci workflow coverage', () => {
       [
         'Cargo.lock',
         'Cargo.toml',
+        'crates/*/Cargo.toml',
         'crates/aac-status/rust-toolchain.toml',
         'crates/aac-store/rust-toolchain.toml',
         'rust-toolchain.toml',
@@ -1314,14 +1319,15 @@ describe('push ci workflow coverage', () => {
     expect(commandsOf(windows)).toContain('cargo test --locked -p aac-files');
   });
 
-  test('the sign-in tests run on a Mac and gate the result', () => {
-    const mac = jobs['mac-signin-tests'];
+  test('the sign-in and app update tests run on a Mac and gate the result', () => {
+    const mac = jobs['mac-tests'];
     expect(mac['runs-on']).toBe('macos-latest');
-    expect(jobs['ci-gate'].needs).toContain('mac-signin-tests');
+    expect(jobs['ci-gate'].needs).toContain('mac-tests');
     expect(commandsOf(mac).split('\n').map((line) => line.trim()).filter(Boolean)).toEqual([
       'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
       'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+      ...appUpdates,
     ]);
   });
 
@@ -1345,10 +1351,10 @@ describe('push ci workflow coverage', () => {
 
   test('the Windows scanner and Store jobs pin their commands and shards', () => {
     expect(commandsOf(jobs['windows-store-tests'])).toContain(
-      'cargo test --locked -p aac-store --no-fail-fast'
+      'cargo test --locked -p aac-store --lib --bins --tests --examples --no-fail-fast'
     );
     const native = jobs['windows-native-tests'];
-    expect(native.strategy?.matrix?.shard).toEqual(['scanners', 'agy-paging']);
+    expect(computersOf(native, landCheck).map((computer) => computer['matrix.shard'])).toEqual(['scanners', 'agy-paging']);
     const commands = commandsOf(native);
     expect(commands).toContain('if [ "${{ matrix.shard }}" = "agy-paging" ]; then');
     expect(commands).toContain(
@@ -1373,10 +1379,16 @@ const mainWithoutMarks: Situation = { event: 'push', ref: 'refs/heads/main', pro
 const landCheck: Situation = { event: 'workflow_dispatch', ref: 'refs/heads/ci/x', proven: 'false', cacheHit: 'true' };
 const ownPullRequest: Situation = { event: 'pull_request', ref: 'refs/pull/1/merge', proven: 'false', cacheHit: 'true' };
 
-function computersOf(job: Job): Record<string, string>[] {
+function computersOf(job: Job, situation: Situation): Record<string, string>[] {
   const [axis, ...others] = Object.entries(job.strategy?.matrix ?? {});
   expect(others).toEqual([]);
-  return axis ? axis[1].map((value) => ({ [`matrix.${axis[0]}`]: String(value) })) : [{}];
+  if (!axis) return [{}];
+  const [name, listed] = axis;
+  const values =
+    typeof listed === 'string'
+      ? (evalActionsTemplate(listed, { 'needs.landed.outputs.proven': situation.proven }) as (string | number)[])
+      : listed;
+  return values.map((value) => ({ [`matrix.${name}`]: String(value) }));
 }
 
 function stepsThatRun(job: Job, situation: Situation, computer: Record<string, string>): Step[] {
@@ -1402,7 +1414,7 @@ function stepsThatRun(job: Job, situation: Situation, computer: Record<string, s
 
 function skippedSteps(situation: Situation): string[] {
   return sourceJobs.flatMap(([name, job]) =>
-    computersOf(job).flatMap((computer) => {
+    computersOf(job, situation).flatMap((computer) => {
       const running = stepsThatRun(job, situation, computer);
       return job.steps
         .filter((candidate) => !running.includes(candidate))
@@ -1414,7 +1426,7 @@ function skippedSteps(situation: Situation): string[] {
 function commandsThatRun(situation: Situation): Record<string, string[]> {
   return Object.fromEntries(
     sourceJobs.flatMap(([name, job]) =>
-      computersOf(job).flatMap((computer) => {
+      computersOf(job, situation).flatMap((computer) => {
         const commands = stepsThatRun(job, situation, computer)
           .flatMap((candidate) => (candidate.run ?? '').split('\n'))
           .map((line) => line.trim())
@@ -1426,7 +1438,7 @@ function commandsThatRun(situation: Situation): Record<string, string[]> {
 }
 
 const cacheKeeping = sourceJobs.flatMap(([name, job]) =>
-  computersOf(job).flatMap((computer) =>
+  computersOf(job, landCheck).flatMap((computer) =>
     job.steps
       .filter((candidate) => /^(?:Leave only the libraries for|Save) the /.test(candidate.name ?? ''))
       .map((candidate) => [name, ...Object.values(computer), candidate.name].join(' / '))
@@ -1445,7 +1457,7 @@ describe('what the push to main repeats', () => {
   test('a commit with both marks and kept libraries runs no build and no test again', () => {
     expect(commandsThatRun(mainWithBothMarks)).toEqual({});
     const jobsThatRun = sourceJobs
-      .filter(([, job]) => computersOf(job).some((computer) => stepsThatRun(job, mainWithBothMarks, computer).length > 0))
+      .filter(([, job]) => computersOf(job, mainWithBothMarks).some((computer) => stepsThatRun(job, mainWithBothMarks, computer).length > 0))
       .map(([name]) => name);
     expect(jobsThatRun).toEqual([
       'landed',
@@ -1457,6 +1469,35 @@ describe('what the push to main repeats', () => {
       'windows-tests',
       'windows-native-tests',
     ]);
+  });
+
+  test('a commit with both marks and kept libraries only looks at each cache once, and sets no tool up', () => {
+    for (const [name, job] of sourceJobs) {
+      const ran = computersOf(job, mainWithBothMarks)
+        .map((computer) => stepsThatRun(job, mainWithBothMarks, computer))
+        .filter((steps) => steps.length > 0)
+        .map((steps) => steps.map((candidate) => candidate.uses?.split('@')[0] ?? `the commands of ${candidate.name}`));
+      if (ran.length === 0) continue;
+      const second = name === 'landed' ? './.github/actions/land-marks' : 'actions/cache/restore';
+      expect(ran, name).toEqual([['actions/checkout', second]]);
+      if (name !== 'landed') {
+        expect(job.steps[1].with!['lookup-only'], name).toBe("${{ needs.landed.outputs.proven == 'true' }}");
+      }
+    }
+  });
+
+  test('a computer that compiles has set up every tool first', () => {
+    const isSetup = (candidate: Step) => /^(?:Setup|Install) /.test(candidate.name ?? '');
+    for (const situation of [landCheck, { ...mainWithBothMarks, cacheHit: 'false' as const }]) {
+      for (const [name, job] of sourceJobs.filter(([, candidate]) => candidate.steps.some(({ id }) => id === 'compile'))) {
+        for (const computer of computersOf(job, situation)) {
+          const ran = stepsThatRun(job, situation, computer);
+          const compile = ran.findIndex((candidate) => candidate.id === 'compile');
+          expect(compile, name).toBeGreaterThan(0);
+          expect(ran.slice(0, compile).filter(isSetup), name).toEqual(job.steps.filter(isSetup));
+        }
+      }
+    }
   });
 
   test('a commit with both marks whose libraries are not kept yet only compiles them, once for each cache', () => {
@@ -1482,7 +1523,7 @@ describe('what the push to main repeats', () => {
     const missing = { ...mainWithoutMarks, cacheHit: 'false' } as const;
     const keeps = (situation: Situation) =>
       sourceJobs.flatMap(([name, job]) =>
-        computersOf(job).flatMap((computer) =>
+        computersOf(job, situation).flatMap((computer) =>
           stepsThatRun(job, situation, computer).some((candidate) => candidate.uses?.startsWith('actions/cache/save@'))
             ? [name]
             : []
@@ -1507,6 +1548,10 @@ describe('what the push to main repeats', () => {
         const [, prefix] = key.match(/^\$\{\{ runner\.os \}\}-([\w-]+-v\d+)-\$\{\{ hashFiles\(.*'rust-toolchain\.toml'.*\) \}\}$/)!;
         expect(key).toContain("Cargo.lock'");
         expect(key).toContain("Cargo.toml'");
+        const holdsOurWorkspace = /^target\b/m.test(String(restore.with!.path));
+        expect(key.includes("'crates/*/Cargo.toml'"), `${name} makes a new cache when a crate asks for other features`).toBe(
+          holdsOurWorkspace
+        );
         expect(restore.with!['restore-keys'], `${name} starts from other libraries only before main`).toBe(
           `\${{ github.ref != 'refs/heads/main' && format('{0}-${prefix}-', runner.os) || '' }}`
         );
@@ -1618,19 +1663,21 @@ describe('the commands each job runs', () => {
   const release = '--profile release-check --config ../../scripts/release-check.toml';
   const scanner = 'cargo test --locked --manifest-path native/aac-usage/Cargo.toml';
   const http = 'cargo test -p aac-http --features aac-providers/synthetic-table --locked';
-  const workspace = 'cargo test --workspace --locked --no-fail-fast -- --exact';
+  const testPrograms = '--lib --bins --tests --examples';
+  const workspace = `cargo test --workspace --locked ${testPrograms} --no-fail-fast -- --exact`;
   const expected: Record<string, string[]> = {
     validate: ['cargo run --locked -p aac-xtask -- check personal', 'cargo run --locked -p aac-xtask -- check inventory'],
     build: ['bun run build:all'],
     'copied-dist': ['bash scripts/test-copied-dist.sh --part ${{ matrix.part }}/2'],
     test: ['cargo build --locked -p aac-xtask', 'if bun run test:fast; then', 'bun run test:slow'],
-    'rust-tests': ['cargo test --workspace --locked --no-run', workspace],
+    'rust-tests': [`cargo test --workspace --locked ${testPrograms} --no-run`, workspace],
     'rust-feature-tests': [
       'cargo test -p aac-providers --features aac-providers/synthetic-table --locked synthetic_rows_join_the_end_of_each_table',
       'cargo test -p aac-views --features aac-providers/synthetic-table --locked --test home_spec synthetic_provider_reaches_the_registry_and_cards',
       `${http} synthetic_provider_reaches_the_visibility_filter`,
       `${http} synthetic_usage_log_tool_reaches_the_source_rule`,
       'cargo test -p aac-agent --locked --features parity-fixtures',
+      'cargo test --workspace --locked --doc --no-fail-fast',
     ],
     'rust-dist-tests': ['cargo test -p aac-xtask --locked --test dev_server'],
     'rust-memory': [
@@ -1663,28 +1710,33 @@ describe('the commands each job runs', () => {
     ],
     'windows-tests': [
       'cargo test --locked --lib -p aac-http --no-run',
-      'cargo test --locked -p aac-files -p aac-store --no-run',
+      `cargo test --locked -p aac-files -p aac-store ${testPrograms} --no-run`,
       'cargo build --locked -p aac-xtask',
       'cargo test --locked --lib -p aac-http --no-fail-fast',
-      'cargo test --locked -p aac-files --no-fail-fast',
+      `cargo test --locked -p aac-files ${testPrograms} --no-fail-fast`,
     ],
-    'windows-store-tests': ['cargo build --locked -p aac-xtask', 'cargo test --locked -p aac-store --no-fail-fast'],
+    'windows-store-tests': [
+      'cargo build --locked -p aac-xtask',
+      `cargo test --locked -p aac-store ${testPrograms} --no-fail-fast`,
+    ],
+    'windows-agent-tests': [...appUpdates, 'cargo test --locked -p aac-files -p aac-store --doc --no-fail-fast'],
     'windows-native-tests': [
       `${scanner} --no-run`,
       `${scanner} --no-fail-fast --test agy_paging`,
       `${scanner} --no-fail-fast --lib "\${tests[@]}"`,
     ],
-    'mac-signin-tests': [
+    'mac-tests': [
       'cargo test --locked -p aac-agent --lib signin_session --no-fail-fast',
       'cargo test --locked -p aac-agent --test signin_cancel --test antigravity_driver_parity --no-fail-fast',
       'cargo test --locked -p aac-http --lib --no-fail-fast -- lifecycle_jobs signin_callbacks',
+      ...appUpdates,
     ],
   };
 
   test('every job runs exactly its commands, on every computer it uses', () => {
     const ran: Record<string, string[]> = {};
     for (const [name, job] of sourceJobs) {
-      for (const computer of computersOf(job)) {
+      for (const computer of computersOf(job, landCheck)) {
         const commands = stepsThatRun(job, landCheck, computer)
           .flatMap((candidate) => (candidate.run ?? '').split('\n'))
           .map((line) => line.trim().replace(/ --skip \S+/g, ''))
@@ -1701,8 +1753,8 @@ describe('the commands each job runs', () => {
     const inParts = sourceJobs.filter(([, job]) => job.strategy?.matrix?.part);
     expect(inParts.map(([name]) => name)).toEqual(['copied-dist', 'rust-tests', 'windows-tests', 'windows-store-tests']);
     for (const [name, job] of inParts) {
-      const parts = job.strategy!.matrix!.part;
-      expect(parts, name).toEqual(parts.map((_, index) => index + 1));
+      const parts = computersOf(job, landCheck).map((computer) => computer['matrix.part']);
+      expect(parts, name).toEqual(parts.map((_, index) => String(index + 1)));
       expect(job.strategy!['fail-fast'], name).toBe(false);
       const whole = `\${{ matrix.part }}/${parts.length}`;
       const tests = job.steps.filter(
@@ -1714,8 +1766,60 @@ describe('the commands each job runs', () => {
         const taken = runner ? runner[1] : candidate.run!.trim();
         expect(taken, `${name}: ${candidate.name}`).toMatch(/aac-xtask test-part |test-copied-dist\.sh --part /);
         expect(taken.endsWith(` ${whole}`), `${name}: ${candidate.name} takes ${whole}`).toBe(true);
+        if (!runner) continue;
+        expect(candidate.run, `${name}: a documentation test program cannot list its tests`).toMatch(
+          / --lib (?:-p aac-http|--bins --tests --examples) /
+        );
       }
     }
+  });
+
+  test('only the test steps of jobs in parts put a program between cargo and the tests', () => {
+    const runners = (at: string, env: Record<string, string> | undefined) =>
+      Object.keys(env ?? {})
+        .filter((key) => /^CARGO_TARGET_\w+_RUNNER$|^CARGO_BUILD_TARGET$/.test(key))
+        .map(() => at);
+    const found = [
+      ...runners('workflow', (workflow as { env?: Record<string, string> }).env),
+      ...Object.entries(jobs).flatMap(([name, job]) => [
+        ...runners(name, job.env),
+        ...job.steps.flatMap((candidate) => runners(`${name} / ${candidate.name}`, candidate.env)),
+      ]),
+    ];
+    expect(found).toEqual([
+      'rust-tests / Test this part of the Rust workspace',
+      'windows-tests / Test this part of the aac-http Windows lib suite',
+      'windows-tests / Test this part of aac-files on Windows (lib and integration)',
+      'windows-store-tests / Test this part of aac-store on Windows',
+    ]);
+    const actions = path.join(repoRoot, '.github/actions');
+    const commands = [
+      ...Object.values(jobs).map(commandsOf),
+      ...fs.readdirSync(actions).map((name) => fs.readFileSync(path.join(actions, name, 'action.yml'), 'utf8')),
+    ];
+    for (const command of commands) expect(command).not.toMatch(/_RUNNER\b(?!_)|GITHUB_ENV|target\.[^\n]*runner/);
+  });
+
+  test('every job has the time limit its longest run was measured against', () => {
+    expect(Object.fromEntries(Object.entries(jobs).map(([name, job]) => [name, job['timeout-minutes']]))).toEqual({
+      landed: 5,
+      validate: 20,
+      build: 45,
+      'copied-dist': 30,
+      test: 20,
+      'rust-tests': 45,
+      'rust-feature-tests': 30,
+      'rust-dist-tests': 30,
+      'rust-memory': 40,
+      'rust-native': 40,
+      'store-check': 40,
+      'windows-tests': 45,
+      'windows-store-tests': 45,
+      'windows-agent-tests': 45,
+      'windows-native-tests': 45,
+      'mac-tests': 45,
+      'ci-gate': 5,
+    });
   });
 });
 
