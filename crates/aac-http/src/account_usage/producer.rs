@@ -2566,7 +2566,7 @@ for line in sys.stdin:
         let mut producer = codex_fallback_producer(&root);
         producer.dashboard_computer_fixture = Some(None);
         let asked = agent.clone();
-        let readable = new_access.clone();
+        let (readable, saved) = (new_access.clone(), instance.join("auth.json"));
         let renewals = Arc::new(std::sync::Mutex::new(Vec::new()));
         let heard = renewals.clone();
         producer.ask_fixture = Some(Arc::new(move |_, host, verb, args| {
@@ -2577,7 +2577,9 @@ for line in sys.stdin:
                     heard.lock().expect("renewals").push(answer.clone());
                     Ok(answer)
                 }
-                ("ubuntu", "failover-collect") if args["candidate"]["_token"] == *readable => {
+                ("ubuntu", "failover-collect")
+                    if fs::read_to_string(&saved).is_ok_and(|text| text.contains(&readable)) =>
+                {
                     outage_collect(args, None, 30.0, &stamp(now))
                 }
                 ("ubuntu", "failover-collect") => {
