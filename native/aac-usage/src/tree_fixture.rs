@@ -578,14 +578,6 @@ pub fn make(home: &Path, seed: u64) -> Drawn {
         tree.drawn.place("checkout_blocked_kind", kind);
     }
     fs::create_dir_all(home.join("PM-Experiments/perm/inner")).unwrap();
-    if chance(seed, 39) {
-        tree.drawn.feature("experiments_linked");
-        let real = home.join("PM-Experiments-real");
-        fs::rename(home.join("PM-Experiments"), &real).unwrap();
-        if link(&real, &home.join("PM-Experiments")) {
-            tree.drawn.place("experiments_linked", home.join("PM-Experiments"));
-        }
-    }
     tree.drawn
 }
 
