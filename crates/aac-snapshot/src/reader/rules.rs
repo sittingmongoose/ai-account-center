@@ -3418,18 +3418,26 @@ fn skip_expand_home(name: &str, home: &Path) -> Result<PathBuf, String> {
         }
         return Ok(home.join(after));
     }
+    #[cfg(unix)]
     let user = &rest[..end];
-    #[cfg(windows)]
-    let _ = user;
     #[cfg(unix)]
     let user_home = aac_files::install_gate::home_in_passwd(Some(user))
         .ok_or("Could not determine home directory.".to_string())?;
     #[cfg(windows)]
-    let user_home = home.to_path_buf();
+    let user_home = skip_windows_home().ok_or("Could not determine home directory.".to_string())?;
     if after.is_empty() {
         return Ok(user_home);
     }
     Ok(user_home.join(after))
+}
+
+#[cfg(windows)]
+fn skip_windows_home() -> Option<PathBuf> {
+    let drive = std::env::var_os("HOMEDRIVE")?;
+    let path = std::env::var_os("HOMEPATH")?;
+    let mut joined = drive;
+    joined.push(&path);
+    Some(PathBuf::from(joined))
 }
 
 fn skip_windows_absolute(name: &str) -> bool {
@@ -7047,7 +7055,7 @@ except BaseException as error:
         let raw = std::fs::read(&path).expect("skip list cases readable");
         assert_eq!(
             aac_core::sha256_hex(&raw),
-            "715f133f1c5e1ce196be56be0819584774a6db2322b9f172d49d177bce4c278b"
+            "b06d23024b3be86ec8f9fffc02cb63f02040cf009f84dbdebc2806aef3089ecf"
         );
         let cases: Vec<Value> = serde_json::from_slice(&raw).expect("skip list cases parse");
         for case in cases {
