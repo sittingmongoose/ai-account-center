@@ -433,8 +433,6 @@
     {"name":"r2-usd-2674","meters":[],"amounts":[{"key":"prepaid_balance","text":"$2.67","unlimitedBeside":false,"resetBeside":false,"offBeside":false,"numbers":[],"estimateBeside":false}]},
     {"name":"r2-spend-mistral","meters":[],"amounts":[{"key":"api-monthly","text":"$0.09 of $30.00 spent","unlimitedBeside":false,"resetBeside":false,"offBeside":false,"numbers":[],"estimateBeside":false}]},
     {"name":"r2-vibe-mistral","meters":[{"key":"vibe-monthly","text":"54.04%","amount":"162.11 of 300 USD"}],"amounts":[]},
-    {"name":"r2-grant-one-of-three","meters":[],"amounts":[{"key":"reset_credit_available_grant_1","text":"1 of 3 resets used","unlimitedBeside":false,"resetBeside":false,"offBeside":false,"numbers":[],"estimateBeside":false}]},
-    {"name":"r2-grant-two-of-three","meters":[],"amounts":[{"key":"reset_credit_available_grant_1","text":"2 of 3 resets used","unlimitedBeside":false,"resetBeside":false,"offBeside":false,"numbers":[],"estimateBeside":false}]},
     {"name":"r2-grant-no-left","meters":[],"amounts":[{"key":"reset_credit_used_grant_1","text":"1 of 3 resets used","unlimitedBeside":false,"resetBeside":false,"offBeside":false,"numbers":[],"estimateBeside":false}]},
     {"name":"r2-meter-off","meters":[{"key":"monthly","text":"Disabled","amount":"45 of 90 credits"}],"amounts":[]},
     {"name":"r2-meter-unlimited","meters":[],"amounts":[{"key":"monthly","text":"Unlimited","unlimitedBeside":false,"resetBeside":false,"offBeside":false,"numbers":[],"estimateBeside":false}]},
