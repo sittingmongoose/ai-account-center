@@ -1844,6 +1844,10 @@ impl InstalledProgram {
     }
 
     fn output(&self, args: &[String], portable: bool) -> RunOutput {
+        self.output_at(&self.home, args, portable)
+    }
+
+    fn output_at(&self, home: &std::path::Path, args: &[String], portable: bool) -> RunOutput {
         let mut command = if portable {
             let mut command = std::process::Command::new("python3");
             command.arg("-I").arg(portable_reader());
@@ -1853,8 +1857,8 @@ impl InstalledProgram {
         };
         let output = command
             .args(args)
-            .env("HOME", &self.home)
-            .env("USERPROFILE", &self.home)
+            .env("HOME", home)
+            .env("USERPROFILE", home)
             .env("T3SP_CONFIG_HOME", self.box_dir.join("config"))
             .env_remove("AAC_USAGE_DIR")
             .env_remove("XDG_CONFIG_HOME")
@@ -1956,6 +1960,27 @@ fn skip_files_names_another_users_home_and_a_single_part_unc() {
         assert!(output.stderr.contains("no-such-person-here"), "{output}");
         assert_eq!(case.target_text(), "# Mine\n");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn both_writers_report_a_home_folder_that_is_not_there() {
+    let case = installed_program("aac-rules-missing-home-");
+    std::fs::remove_dir_all(&case.home).expect("valid offline reader fixture");
+    let args = vec!["install-rules".to_string()];
+    let line = format!(
+        "aac-usage: the home folder is not there: {}",
+        case.home.display()
+    );
+    let mut reported = Vec::new();
+    for portable in [false, true] {
+        let output = case.output_at(&case.home, &args, portable);
+        assert_eq!(output.code, 1, "{output}");
+        assert!(output.stdout.is_empty(), "{output}");
+        assert_eq!(output.stderr, format!("{line}\n"), "{output}");
+        reported.push(output.stderr);
+    }
+    assert_eq!(reported[0], reported[1]);
 }
 
 #[cfg(unix)]

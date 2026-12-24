@@ -2505,6 +2505,9 @@ def _print_install(plan, applied, blocked_note):
 
 def cmd_install_rules(args):
     home = Path.home().resolve()
+    if not home.is_dir():
+        print("aac-usage: the home folder is not there: %s" % home, file=sys.stderr)
+        return True
     explicit = getattr(args, "dir", None)
     may_write = rule_file_guard(home, *filter(os.path.isdir, [Path(__file__).resolve().parent.parent / "Inbox"]))
     failed = False

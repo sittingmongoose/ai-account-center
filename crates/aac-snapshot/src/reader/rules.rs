@@ -4256,17 +4256,27 @@ fn install_with_guard(
 }
 
 fn home_from_env() -> Option<PathBuf> {
-    if cfg!(windows) {
-        if let Some(profile) = std::env::var_os("USERPROFILE").filter(|value| !value.is_empty()) {
-            return Some(PathBuf::from(profile));
-        }
-        let drive = std::env::var_os("HOMEDRIVE")?;
-        let path = std::env::var_os("HOMEPATH")?;
-        let mut joined = drive;
-        joined.push(&path);
-        Some(PathBuf::from(joined))
-    } else {
-        std::env::var_os("HOME").map(PathBuf::from)
+    home_from(|key| std::env::var_os(key))
+}
+
+#[cfg(windows)]
+fn home_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    if let Some(profile) = get("USERPROFILE").filter(|value| !value.is_empty()) {
+        return Some(PathBuf::from(profile));
+    }
+    let drive = get("HOMEDRIVE")?;
+    let path = get("HOMEPATH")?;
+    let mut joined = drive;
+    joined.push(&path);
+    Some(PathBuf::from(joined))
+}
+
+#[cfg(unix)]
+fn home_from(get: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match get("HOME") {
+        Some(home) if home.is_empty() => Some(PathBuf::from("/")),
+        Some(home) => Some(PathBuf::from(home)),
+        None => aac_files::install_gate::home_in_passwd(None),
     }
 }
 
@@ -4282,6 +4292,12 @@ pub(super) fn install_at(home: &Path, explicit: Option<&Path>) -> (String, bool)
 pub(super) fn install(explicit: Option<&Path>) -> Result<(String, bool), String> {
     let home = home_from_env().ok_or("aac-usage: home unavailable")?;
     let resolved = py_resolve(&home);
+    if !resolved.is_dir() {
+        return Err(format!(
+            "aac-usage: the home folder is not there: {}",
+            path_text(&resolved)
+        ));
+    }
     let folders = mail_folders_for();
     let guard = rule_file_guard(&resolved, &folders)?;
     Ok(install_with_guard(&resolved, explicit, &guard))
@@ -7223,6 +7239,29 @@ except BaseException as error:
             String::from_utf8_lossy(&std::fs::read(&gemini).expect("gemini"))
                 .starts_with(RULE_OPENING)
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn home_answers_what_path_home_answers() {
+        assert_eq!(
+            home_from(|key| (key == "HOME").then(|| std::ffi::OsString::from(""))),
+            Some(PathBuf::from("/"))
+        );
+        assert_eq!(
+            home_from(|key| (key == "HOME").then(|| std::ffi::OsString::from("/tmp/mine"))),
+            Some(PathBuf::from("/tmp/mine"))
+        );
+        let output = std::process::Command::new("python3")
+            .arg("-c")
+            .arg("import pathlib; print(pathlib.Path.home())")
+            .env_remove("HOME")
+            .output()
+            .expect("python3 runs");
+        assert!(output.status.success(), "{}", output.status);
+        let shown = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let answered = home_from(|_| None).map(|home| home.display().to_string());
+        assert_eq!(answered, Some(shown));
     }
 
     #[test]
