@@ -1526,9 +1526,14 @@ public static partial class Checks
             while (reader.ReadLine() is { } line)
             {
                 var parts = line.Split('\t');
-                if (parts.Length == 2 && parts[0] == "numbers" && int.TryParse(parts[1], out var count)) said = count;
-                else if (parts.Length == 2 && ulong.TryParse(parts[1], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hash)) home[parts[0]] = hash;
-                else if (parts.Length == 8 && parts[0] == "sample" && int.TryParse(parts[1], out var index)) samples.Add((index, parts[2..]));
+                if (parts.Length == 8 && parts[0] == "sample" && int.TryParse(parts[1], out var index))
+                {
+                    samples.Add((index, parts[2..]));
+                    continue;
+                }
+                var pair = line.Split(' ');
+                if (pair.Length == 2 && pair[0] == "numbers" && int.TryParse(pair[1], out var count)) said = count;
+                else if (pair.Length == 2 && ulong.TryParse(pair[1], System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out var hash)) home[pair[0]] = hash;
             }
         }
         var words = NumberWordsNumbers().Select(value => new[]

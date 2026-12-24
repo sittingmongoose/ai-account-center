@@ -1574,12 +1574,15 @@ private func checkNumberWords() throws {
   var samples: [(index: Int, words: [String])] = []
   for line in text.split(separator: "\n") {
     let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-    if parts.count == 2, parts[0] == "numbers", let count = Int(parts[1]) {
-      said = count
-    } else if parts.count == 2, let hash = UInt64(parts[1], radix: 16) {
-      home[parts[0]] = hash
-    } else if parts.count == 8, parts[0] == "sample", let index = Int(parts[1]) {
+    if parts.count == 8, parts[0] == "sample", let index = Int(parts[1]) {
       samples.append((index, Array(parts[2...])))
+      continue
+    }
+    let pair = line.split(separator: " ").map(String.init)
+    if pair.count == 2, pair[0] == "numbers", let count = Int(pair[1]) {
+      said = count
+    } else if pair.count == 2, let hash = UInt64(pair[1], radix: 16) {
+      home[pair[0]] = hash
     }
   }
   let numbers = trayNumberWordsNumbers()
