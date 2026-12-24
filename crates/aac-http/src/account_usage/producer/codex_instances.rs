@@ -39,7 +39,7 @@ impl Unavailable {
                 "The Central Logins switch file cannot be read, so no Codex login is read."
             }
             Unavailable::Unpinned => {
-                "This profile has no step-3 account pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account first; if it is the default account, it cannot be removed here. Add it again if you want it."
+                "This profile has no step-3 account pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here. Add it again if you want it."
             }
             Unavailable::PinOnly => {
                 "Pinned in step 3 but missing from the profile list. Repair it through Add account or remove it."
@@ -622,7 +622,7 @@ mod tests {
         let message = row["message"].as_str().expect("message");
         assert!(
             message.contains(
-                "If it is the only account, add another account first; if it is the default account, it cannot be removed here."
+                "If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here."
             ),
             "{message}"
         );
@@ -634,7 +634,7 @@ mod tests {
         assert_eq!(unpinned["status"], "unavailable");
         assert_eq!(
             unpinned["message"],
-            "This profile has no step-3 account pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account first; if it is the default account, it cannot be removed here. Add it again if you want it."
+            "This profile has no step-3 account pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here. Add it again if you want it."
         );
         assert!(
             !unpinned["message"]

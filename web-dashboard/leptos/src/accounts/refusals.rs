@@ -143,7 +143,7 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
         "rollback_failed" => match field(payload, "rollbackState") {
             "unpinned" => plain(
                 "Saved partially",
-                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account first; if it is the default account, it cannot be removed here. Add it again if you want it.",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here. Add it again if you want it.",
             ),
             "stillPinned" => plain(
                 "Saved partially",
@@ -1086,7 +1086,7 @@ mod tests {
         for (state, expected) in [
             (
                 Some("unpinned"),
-                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account first; if it is the default account, it cannot be removed here. Add it again if you want it.",
+                "The change failed and the account is still in the list but has no pin, so AAC does not read it now. Reload to check the Codex accounts. Remove it if Remove is offered. If it is the only account, add another account before you remove it; if it is the default account, it cannot be removed here. Add it again if you want it.",
             ),
             (
                 Some("stillPinned"),
