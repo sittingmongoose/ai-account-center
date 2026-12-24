@@ -288,7 +288,7 @@ pub(crate) fn is_plain(kind: &str, path: &Path) -> bool {
 
 const BIND_SETTLE_NS: i128 = 50_000_000;
 
-pub(super) fn settled_change(changed: i128) -> Option<i128> {
+pub(crate) fn settled_change(changed: i128) -> Option<i128> {
     crate::clock::now_unix_ns()
         .filter(|now| now.saturating_sub(changed) >= BIND_SETTLE_NS)
         .map(|_| changed)
