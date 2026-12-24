@@ -683,7 +683,8 @@ for line in sys.stdin:
             .instance_inventory("codex", "ubuntu", None)
             .await
             .expect("the inventory of the real half");
-        let login = codex_instances::own_login(&inventory, &pin)
+        let listing = Some(inventory.clone());
+        let login = codex_instances::own_login(&listing, &pin)
             .expect("the login the dashboard reads")
             .clone();
         let renewed = producer
@@ -726,7 +727,8 @@ for line in sys.stdin:
             .instance_inventory("codex", "ubuntu", None)
             .await
             .expect("the inventory of the real half");
-        let login = codex_instances::own_login(&inventory, &pin)
+        let listing = Some(inventory.clone());
+        let login = codex_instances::own_login(&listing, &pin)
             .expect("the login the dashboard reads")
             .clone();
         let first = producer
