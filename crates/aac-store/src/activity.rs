@@ -630,6 +630,10 @@ pub struct CountsRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub future_dated: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unusable_messages: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages_without_usage: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unmeasured_files: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unread_usage: Option<bool>,
@@ -673,6 +677,12 @@ pub struct ReadRow {
 }
 
 impl ReadRow {
+    fn refused_messages(&self) -> bool {
+        self.counts
+            .as_ref()
+            .is_some_and(|c| c.unusable_messages.is_some() || c.messages_without_usage.is_some())
+    }
+
     fn signature(
         &self,
     ) -> (
@@ -2320,6 +2330,8 @@ fn counts_row(c: &contract::Counts) -> CountsRow {
         failed: c.files_failed,
         newest_ms: c.newest_mtime.as_ref().and_then(contract::Mtime::ms),
         future_dated: c.future_dated.filter(|n| *n > 0),
+        unusable_messages: c.unusable_messages.filter(|n| *n > 0),
+        messages_without_usage: None,
         unmeasured_files: c.unmeasured_files.filter(|n| *n > 0),
         unread_usage: c.unread_usage.filter(|on| *on),
         estimated_clock: c.estimated_clock.filter(|on| *on),
@@ -2546,7 +2558,9 @@ fn ingest_reports(engine: &Engine, reports: &[Report], verified_scanner: bool) -
                 None => true,
                 Some(old) => {
                     entry.read.at > old.at
-                        && (old.signature() != entry.read.signature()
+                        && (entry.read.refused_messages()
+                            || old.refused_messages()
+                            || old.signature() != entry.read.signature()
                             || entry.read.at >= old.at + READ_LOG_EVERY_MS
                             || entry.read.cover_to_h > old.cover_to_h
                             || entry.read.kind != old.kind)
@@ -3442,6 +3456,31 @@ pub fn settled_before(engine: &Engine, computer: &str) -> Result<HashMap<String,
             }
         }
         Ok(result)
+    })
+}
+
+pub fn note_messages_without_usage(engine: &Engine, computer: &str, tool: &str, messages: u64) -> Result<()> {
+    engine.commit(LogId::Ledger, |batch| {
+        let key = live_read_key(computer, tool);
+        let Some(row) = get_bytes(batch.txn, ACT_LIVE, key.as_slice())? else {
+            return Ok(());
+        };
+        let mut read: ReadRow = db::unpack(&row)?;
+        read.counts.get_or_insert_default().messages_without_usage = Some(messages);
+        put_bytes(batch.txn, ACT_LIVE, key.as_slice(), &db::pack(&read)?)?;
+        let noted = ReadEv {
+            reads: vec![ReadEvEntry {
+                c: computer.to_owned(),
+                t: tool.to_owned(),
+                read,
+            }],
+        };
+        batch.push(Event::new(
+            "activity.read",
+            now_ms(),
+            msgpack::from_json(&serde_json::to_value(&noted)?)?,
+        ))?;
+        Ok(())
     })
 }
 

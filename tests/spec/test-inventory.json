@@ -2484,6 +2484,12 @@
       ]
     },
     {
+      "file": "crates/aac-status/src/usage_findings.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
       "file": "crates/aac-status/src/writer_lock.rs",
       "kind": "internal",
       "evidence": [],
@@ -3082,6 +3088,12 @@
     },
     {
       "file": "crates/aac-views/src/analytics_usage_trend.rs",
+      "kind": "internal",
+      "evidence": [],
+      "behaviourTest": "uncovered"
+    },
+    {
+      "file": "crates/aac-views/src/analytics_usage_view.rs",
       "kind": "internal",
       "evidence": [],
       "behaviourTest": "uncovered"

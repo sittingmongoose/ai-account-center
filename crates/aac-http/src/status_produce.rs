@@ -3097,7 +3097,7 @@ fn machine_findings(machine: &str, found: &ByComputer) -> Vec<Finding> {
     found
         .iter()
         .filter(|(computer, _)| computers[computer.as_str()]["machineId"] == machine)
-        .flat_map(|(_, findings)| findings.iter().cloned())
+        .flat_map(|(_, found)| found.iter().map(|held| held.finding.clone()))
         .map(|mut finding| {
             if let Some((_, label)) = labels.iter().find(|(tool, _)| *tool == finding.tool) {
                 finding.tool = (*label).to_owned();
@@ -3309,13 +3309,13 @@ mod flicker_tests {
                 vec![(
                     json!("mac"),
                     json!([
-                        "Clock ahead since 11:05 AM: 3 Codex usage records will be counted when their time comes"
+                        "Clock ahead since 11:05 AM: 3 Codex usage records wait until their time has come and this computer answers"
                     ]),
                 )],
             ),
             (0, vec![]),
         ] {
-            live.findings().judge("mac", judged(count), |_| since);
+            live.findings().judge("mac", judged(count), since, |_| None);
             tokio::time::timeout(Duration::from_secs(30), async {
                 while warnings(&produce).await != expected {
                     published.changed().await.expect("the publisher runs");

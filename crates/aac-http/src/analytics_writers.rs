@@ -1,5 +1,5 @@
 use crate::store_host::StoreHost;
-use crate::usage_findings::Judged;
+use crate::usage_findings::{Judged, UsageFindings};
 use aac_status::usage_findings::FindingKind;
 use aac_store::activity;
 use aac_store::collect::{self, Pricing, PricingResolution, Rates};
@@ -1090,26 +1090,32 @@ struct Applied<'h> {
     judged: Vec<Judged>,
 }
 
-fn note_future_dated(source: &mut Value, messages: u64) {
+fn note_messages(source: &mut Value, count: &str, messages: u64) {
     if messages > 0 {
-        let existing = source["counts"]["futureDated"].as_u64().unwrap_or(0);
-        source["counts"]["futureDated"] = json!(existing.saturating_add(messages));
+        source["counts"][count] = json!(messages);
     }
 }
 
-fn stage_tool_messages(
-    source: &mut Value,
+#[derive(Default)]
+struct UsableMessages {
+    staged: Vec<scan_state::StagedMessage>,
+    more_than_a_day_ahead: std::collections::BTreeMap<i64, u64>,
+    unusable: u64,
+}
+
+fn usable_messages(
+    source: &Value,
     msgs: &[aac_store::scan_row::ScanMessage],
     (now, cutoff): (i64, i64),
     pricing: &dyn Pricing,
     claude_identities: Option<&scan_print::Identities>,
-) -> (Vec<scan_state::StagedMessage>, u64) {
+) -> UsableMessages {
     use aac_store::contract::{Message, REPORT_SCHEMA, Report};
 
     const STAGE_MESSAGE_BATCH: usize = 4_096;
 
     if msgs.is_empty() {
-        return (Vec::new(), 0);
+        return UsableMessages::default();
     }
     let cutoff_hour = cutoff.div_euclid(3_600_000) * 3_600_000;
     let mut groups: std::collections::BTreeMap<
@@ -1126,7 +1132,7 @@ fn stage_tool_messages(
         groups.entry(mirror).or_default().push(msg);
     }
     if groups.is_empty() {
-        return (Vec::new(), 0);
+        return UsableMessages::default();
     }
     let computer = source["host"].as_str().unwrap_or_default().to_owned();
     let tool = source["tool"].as_str().unwrap_or_default().to_owned();
@@ -1135,7 +1141,7 @@ fn stage_tool_messages(
     let latest = now + collect::CLOCK_WAIT_MS;
     let mut refused = collect::RefusedMessages::default();
     let mut staged = Vec::new();
-    let mut skipped = 0usize;
+    let mut skipped = 0u64;
     let make_report = |messages: Vec<Message>| Report {
         schema: REPORT_SCHEMA.into(),
         computer: computer.clone(),
@@ -1188,7 +1194,6 @@ fn stage_tool_messages(
         refused.future += group.future;
         refused.unusable += group.unusable;
     }
-    note_future_dated(source, refused.future);
     if skipped > 0 || refused != collect::RefusedMessages::default() {
         tracing::warn!(
             host = computer.as_str(),
@@ -1199,20 +1204,57 @@ fn stage_tool_messages(
             "Refused Analytics messages during scan staging"
         );
     }
-    (staged, refused.future)
+    let mut more_than_a_day_ahead = std::collections::BTreeMap::new();
+    if refused.future > 0 {
+        for at in msgs
+            .iter()
+            .filter_map(|msg| msg.at.filter(|at| *at > latest))
+        {
+            *more_than_a_day_ahead
+                .entry(at.div_euclid(3_600_000))
+                .or_default() += 1;
+        }
+    }
+    UsableMessages {
+        staged,
+        more_than_a_day_ahead,
+        unusable: refused.unusable + skipped,
+    }
 }
 
+fn judge_usage(
+    findings: &UsageFindings,
+    engine: &aac_store::engine::Engine,
+    host: &str,
+    judged: Vec<Judged>,
+    now: i64,
+) {
+    findings.judge(host, judged, now, |tool| {
+        activity::dated_ahead_since(engine, host, tool)
+            .ok()
+            .flatten()
+            .map(|since| since as i64)
+    });
+}
+
+#[cfg(test)]
 fn ingest_live_reports(
     engine: &aac_store::engine::Engine,
     reports: Vec<aac_store::contract::Report>,
 ) -> aac_store::error::Result<activity::IngestResult> {
-    ingest_live_reports_at(engine, reports, aac_store::engine::now_ms())
+    ingest_live_reports_at(
+        engine,
+        reports,
+        aac_store::engine::now_ms(),
+        &UsageFindings::default(),
+    )
 }
 
 fn ingest_live_reports_at(
     engine: &aac_store::engine::Engine,
     mut reports: Vec<aac_store::contract::Report>,
     now_ms: u64,
+    findings: &UsageFindings,
 ) -> aac_store::error::Result<activity::IngestResult> {
     use aac_store::contract::Report;
     const PUBLISH_WINDOW: usize = 65_536;
@@ -1266,7 +1308,24 @@ fn ingest_live_reports_at(
                 &read.tool,
                 &published.entries,
                 outbox.receipt,
-            )
+            )?;
+            if published.refused_without_usage > 0 {
+                let count = published.refused_without_usage as u64;
+                let judged = Judged {
+                    kind: FindingKind::WithoutUsageInTheirHour,
+                    tool: read.tool.clone(),
+                    count,
+                };
+                judge_usage(
+                    findings,
+                    engine,
+                    &read.computer,
+                    vec![judged],
+                    now_ms as i64,
+                );
+                activity::note_messages_without_usage(engine, &read.computer, &read.tool, count)?;
+            }
+            Ok(())
         };
         if let Err(error) = publish() {
             tracing::warn!(
@@ -1390,29 +1449,43 @@ fn apply_calls<'h>(
                                 .into_iter()
                                 .filter(|msg| change.accepted_file(&msg.file))
                                 .collect();
-                            let (tool_staged, more_than_a_day_ahead) = stage_tool_messages(
-                                &mut source,
+                            let usable = usable_messages(
+                                &source,
                                 &msgs,
                                 (now, cutoff),
                                 pricing,
                                 claude_identities.as_ref(),
                             );
-                            if !msgs.is_empty() {
-                                applied.judged.push(Judged {
-                                    kind: FindingKind::ClockMoreThanADayAhead,
-                                    tool: kind.clone(),
-                                    count: more_than_a_day_ahead,
-                                });
-                            }
                             drop(msgs);
-                            let waiting = change.stage_tool_messages(kind, &tool_staged, now)?;
-                            note_future_dated(&mut source, waiting.not_yet_due);
-                            applied.judged.push(Judged {
-                                kind: FindingKind::ClockAhead,
-                                tool: kind.clone(),
-                                count: waiting.not_yet_due,
-                            });
-                            drop(tool_staged);
+                            let waiting = change.stage_tool_messages(kind, &usable.staged, now)?;
+                            drop(usable.staged);
+                            let mut judge = |finding, count| {
+                                applied.judged.push(Judged {
+                                    kind: finding,
+                                    tool: kind.clone(),
+                                    count,
+                                });
+                            };
+                            judge(FindingKind::ClockAhead, waiting.not_yet_due.values().sum());
+                            if waiting.accepted && !hours_only_retry {
+                                judge(
+                                    FindingKind::ClockMoreThanADayAhead,
+                                    usable.more_than_a_day_ahead.values().sum(),
+                                );
+                                judge(FindingKind::Unusable, usable.unusable);
+                                note_messages(&mut source, "unusableMessages", usable.unusable);
+                            }
+                            let mut ahead = waiting.not_yet_due;
+                            for (hour, messages) in usable.more_than_a_day_ahead {
+                                *ahead.entry(hour).or_default() += messages;
+                            }
+                            let not_noted_yet = if ahead.is_empty() {
+                                0
+                            } else {
+                                let rows = scan_state::of_kind(&cache.rows, kind);
+                                collect::not_noted_by_their_hours(&ahead, &rows, now)
+                            };
+                            note_messages(&mut source, "futureDated", not_noted_yet);
                             if hours_only_retry {
                                 change.defer_retry_messages();
                             }
@@ -1703,13 +1776,13 @@ async fn activity_pass(
                     bytes = written.bytes,
                     "Analytics scanner state saved"
                 );
-                live.findings()
-                    .judge(host, std::mem::take(&mut applied.judged), |judged| {
-                        activity::dated_ahead_since(engine, host, &judged.tool)
-                            .ok()
-                            .flatten()
-                            .map_or(answered_at, |since| since as i64)
-                    });
+                judge_usage(
+                    live.findings(),
+                    engine,
+                    host,
+                    std::mem::take(&mut applied.judged),
+                    answered_at,
+                );
             }
             Some(Err(error)) if error.code != "source_limit" => tracing::warn!(
                 code = error.code,
@@ -1774,7 +1847,8 @@ async fn activity_pass(
     if let Some((typed, remember)) = shaped.finish()
         && !typed.is_empty()
     {
-        match ingest_live_reports(engine, typed) {
+        let now_ms = aac_store::engine::now_ms();
+        match ingest_live_reports_at(engine, typed, now_ms, live.findings()) {
             Ok(result) => {
                 guard.ingestor.accept(remember, &result);
             }
@@ -3783,15 +3857,32 @@ mod tests {
         engine: &Arc<aac_store::engine::Engine>,
         home: &Path,
         host: &str,
+        time: (i64, i64),
+        checkpoint: scan_state::Checkpoint,
+        calls: Vec<(Vec<String>, Call)>,
+        owned: &HashSet<String>,
+    ) -> (Vec<Value>, Value) {
+        let findings = UsageFindings::default();
+        land_calls_and_judge(
+            engine, home, host, time, checkpoint, calls, owned, &findings,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn land_calls_and_judge(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        host: &str,
         (at, cutoff): (i64, i64),
         mut checkpoint: scan_state::Checkpoint,
         calls: Vec<(Vec<String>, Call)>,
         owned: &HashSet<String>,
+        findings: &UsageFindings,
     ) -> (Vec<Value>, Value) {
         let pricing = ResolverPricing::new(home);
         let none: HashSet<String> = HashSet::new();
         let mut states = Vec::new();
-        let (applied, saved) = apply_calls(
+        let (mut applied, saved) = apply_calls(
             &mut checkpoint,
             engine,
             host,
@@ -3805,6 +3896,13 @@ mod tests {
         if let Some(Err(error)) = saved {
             panic!("checkpoint not saved: {}", error.code);
         }
+        judge_usage(
+            findings,
+            engine,
+            host,
+            std::mem::take(&mut applied.judged),
+            at,
+        );
         drop(checkpoint);
         let frame = ReportFrame {
             window_from_ms: cutoff,
@@ -3816,7 +3914,7 @@ mod tests {
         let mut shaped = Shaped::default();
         shaped.keep_scanned(&frame, &ingestor, &states, 0, applied);
         if let Some((typed, _)) = shaped.finish() {
-            ingest_live_reports_at(engine, typed, at as u64).expect("ingest");
+            ingest_live_reports_at(engine, typed, at as u64, findings).expect("ingest");
         }
         let activity = crate::analytics_route::compose(
             engine.clone(),
@@ -3857,8 +3955,18 @@ mod tests {
         clock: i64,
         answer: &Value,
     ) -> Value {
+        land_codex_and_judge(engine, home, clock, answer, &UsageFindings::default())
+    }
+
+    fn land_codex_and_judge(
+        engine: &Arc<aac_store::engine::Engine>,
+        home: &Path,
+        clock: i64,
+        answer: &Value,
+        findings: &UsageFindings,
+    ) -> Value {
         let kinds = vec!["codex".to_owned()];
-        let (states, _) = land_calls(
+        let (states, _) = land_calls_and_judge(
             engine,
             home,
             "ubuntu",
@@ -3875,8 +3983,38 @@ mod tests {
                 },
             )],
             &kinds.into_iter().collect(),
+            findings,
         );
         states[0].clone()
+    }
+
+    fn judged_so_far(findings: &UsageFindings) -> Vec<(FindingKind, u64)> {
+        findings
+            .subscribe()
+            .borrow()
+            .values()
+            .flatten()
+            .map(|held| (held.finding.kind, held.finding.count))
+            .collect()
+    }
+
+    fn scratch_store(dir: &Path) -> Arc<aac_store::engine::Engine> {
+        Arc::new(
+            aac_store::ops::open_engine(
+                dir.join("store").to_str().expect("store path"),
+                None,
+                None,
+            )
+            .expect("open store"),
+        )
+    }
+
+    fn with_message(answer: &mut Value, key: &str, at: i64) {
+        let messages = answer["messages"].as_array_mut().expect("messages");
+        let mut message = messages[0].clone();
+        message["key"] = json!(key);
+        message["at"] = json!(at);
+        messages.push(message);
     }
 
     fn stored_message_times(engine: &aac_store::engine::Engine) -> Vec<u64> {
@@ -3985,6 +4123,119 @@ mod tests {
             .collect();
         waiting.sort();
         assert_eq!(waiting, ["1111111111111111", "2222222222222222"]);
+    }
+
+    #[test]
+    fn a_message_read_again_after_the_clock_was_set_right_is_kept_with_its_final_counts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = scratch_store(dir.path());
+        let clock = early_in_an_hour();
+        let ahead = clock + 2 * 3_600_000;
+        land_codex(&engine, dir.path(), clock, &late_answer("file", ahead));
+        assert!(stored_message_times(&engine).is_empty());
+
+        let written = clock + 60_000;
+        let mut answer = late_answer("file", written);
+        answer["kinds"]["codex"]["fingerprints"]["file"]["size"] = json!(700);
+        answer["rows"][0]["i"] = json!(9);
+        answer["messages"][0]["i"] = json!(9);
+        for later in [written, ahead, ahead + 3_600_000] {
+            land_codex(&engine, dir.path(), later, &answer);
+            answer["messages"] = json!([]);
+            let stored: Vec<_> = activity::dump_messages(&engine)
+                .expect("dump messages")
+                .into_iter()
+                .map(|(_, _, message)| (message.at, message.i))
+                .collect();
+            assert_eq!(stored, [(written as u64, 9)]);
+        }
+    }
+
+    #[test]
+    fn a_waiting_message_is_noted_once_with_or_without_its_hours_sum() {
+        for sums_of_the_later_hour in [0, 1, 2] {
+            let dir = tempfile::tempdir().expect("temp dir");
+            let engine = scratch_store(dir.path());
+            let findings = UsageFindings::default();
+            let clock = early_in_an_hour();
+            let mut answer = late_answer("file", clock + 2 * 3_600_000);
+            if sums_of_the_later_hour == 0 {
+                answer["rows"] = json!([]);
+            } else {
+                answer["rows"][0]["n"] = json!(sums_of_the_later_hour);
+            }
+            for _ in 0..2 {
+                land_codex_and_judge(&engine, dir.path(), clock, &answer, &findings);
+                answer["messages"] = json!([]);
+                assert_eq!(
+                    codex_source(&engine, clock)["futureDated"],
+                    sums_of_the_later_hour.max(1)
+                );
+                assert_eq!(judged_so_far(&findings), [(FindingKind::ClockAhead, 1)]);
+            }
+        }
+    }
+
+    #[test]
+    fn messages_more_than_a_day_ahead_add_up_from_pass_to_pass() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = scratch_store(dir.path());
+        let findings = UsageFindings::default();
+        let clock = early_in_an_hour();
+        for (pass, refused, so_far) in [(0, 5, 5), (1, 1, 6), (2, 0, 6)] {
+            let mut answer = late_answer("file", clock - 1_000);
+            answer["kinds"]["codex"]["fingerprints"]["file"]["size"] = json!(640 + pass);
+            for message in 0..refused {
+                with_message(
+                    &mut answer,
+                    &format!("{pass}{message:015}"),
+                    clock + 25 * 3_600_000,
+                );
+            }
+            land_codex_and_judge(&engine, dir.path(), clock + pass, &answer, &findings);
+            assert_eq!(
+                judged_so_far(&findings),
+                [(FindingKind::ClockMoreThanADayAhead, so_far)]
+            );
+        }
+        assert_eq!(stored_message_times(&engine), [(clock - 1_000) as u64]);
+    }
+
+    #[test]
+    fn every_refused_message_is_noted_in_the_store_and_on_status() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let engine = scratch_store(dir.path());
+        let findings = UsageFindings::default();
+        let clock = early_in_an_hour();
+        let noted = || {
+            let source = codex_source(&engine, clock);
+            let counts = &source["counts"];
+            (
+                counts["unusable_messages"].clone(),
+                counts["messages_without_usage"].clone(),
+            )
+        };
+        let mut answer = late_answer("file", clock - 1_000);
+        land_codex_and_judge(&engine, dir.path(), clock, &answer, &findings);
+        assert_eq!(noted(), (Value::Null, Value::Null));
+        assert!(judged_so_far(&findings).is_empty());
+
+        with_message(&mut answer, "not-a-key", clock - 1_000);
+        with_message(&mut answer, "2222222222222222", clock - 5 * 3_600_000);
+        with_message(&mut answer, "3333333333333333", clock - 5 * 3_600_000);
+        land_codex_and_judge(&engine, dir.path(), clock + 1, &answer, &findings);
+        assert_eq!(noted(), (json!(1), json!(2)));
+        let missing = [
+            (FindingKind::Unusable, 1),
+            (FindingKind::WithoutUsageInTheirHour, 2),
+        ];
+        assert_eq!(judged_so_far(&findings), missing);
+
+        answer["messages"] = json!([]);
+        land_codex_and_judge(&engine, dir.path(), clock + 2, &answer, &findings);
+        assert_eq!(noted(), (Value::Null, Value::Null));
+        assert_eq!(judged_so_far(&findings), missing);
+        assert_eq!(stored_message_times(&engine), [(clock - 1_000) as u64]);
     }
 
     #[test]
@@ -4169,6 +4420,7 @@ print(json.dumps({{"type": "result", "protocol": 1, "id": req["id"], "value": an
             .flat_map(|(host, found)| {
                 found
                     .iter()
+                    .map(|held| &held.finding)
                     .map(move |f| (host.clone(), f.kind, f.tool.clone(), f.count))
             })
             .collect();

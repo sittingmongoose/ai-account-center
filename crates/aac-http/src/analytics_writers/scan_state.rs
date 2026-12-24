@@ -298,11 +298,9 @@ impl<'m> OrderedMessages<'m> {
                 )
             })
             .collect();
-        order.sort_unstable_by(|a, b| {
-            (a.0, &a.2.message.key, a.1).cmp(&(b.0, &b.2.message.key, b.1))
-        });
+        order.sort_unstable_by(|a, b| (&a.2.message.key, a.1).cmp(&(&b.2.message.key, b.1)));
         order.dedup_by(|new, old| {
-            if (new.0, &new.2.message.key) != (old.0, &old.2.message.key) {
+            if new.2.message.key != old.2.message.key {
                 return false;
             }
             let keep_primary = old.2.claude_mirror.is_none();
@@ -312,6 +310,7 @@ impl<'m> OrderedMessages<'m> {
             }
             true
         });
+        order.sort_unstable_by(|a, b| (a.0, &a.2.message.key).cmp(&(b.0, &b.2.message.key)));
         Self(order)
     }
 
@@ -1918,15 +1917,24 @@ fn outcome(print: &Print, old: Option<&Print>, snapshot: CursorSnapshot) -> Outc
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Staged {
     pub accepted: bool,
-    pub not_yet_due: u64,
+    pub not_yet_due: BTreeMap<i64, u64>,
 }
 
-fn not_yet_due<'m>(messages: impl Iterator<Item = &'m Message>, now: i64) -> u64 {
+fn not_yet_due<'m>(messages: impl Iterator<Item = &'m Message>, now: i64) -> BTreeMap<i64, u64> {
     let due_until = aac_store::usage::iso(now + aac_store::collect::FUTURE_SLACK_MS);
-    messages.filter(|message| message.at > due_until).count() as u64
+    let mut by_hour = BTreeMap::new();
+    for at in messages
+        .filter(|message| message.at > due_until)
+        .filter_map(|message| aac_store::contract::parse_iso(&message.at))
+    {
+        *by_hour
+            .entry((at / aac_store::contract::HOUR_MS) as i64)
+            .or_default() += 1;
+    }
+    by_hour
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -3833,15 +3841,16 @@ mod tests {
         let morning = "2026-12-06T06:00:00.000Z";
         let later = "2026-12-06T06:01:00.000Z";
         let noon = "2026-12-06T12:00:00.000Z";
-        let pending = [message(noon, 9, Some("mirror")), message(morning, 10, None)];
+        let mut other = message(noon, 9, Some("mirror"));
+        other.message.key = "2222222222222222".into();
+        let pending = [other.clone(), message(morning, 10, None)];
         let incoming = [
             message(later, 20, Some("mirror")),
             message(later, 30, Some("next")),
         ];
         let ordered = OrderedMessages::merge(&pending, &incoming);
-        let expected =
-            serde_json::to_vec(&[message(later, 30, None), message(noon, 9, Some("mirror"))])
-                .expect("encode the expected ordered messages");
+        let expected = serde_json::to_vec(&[message(later, 30, None), other])
+            .expect("encode the expected ordered messages");
         assert_eq!(
             serde_json::to_vec(&ordered).expect("encode the merged message order"),
             expected
@@ -3853,6 +3862,34 @@ mod tests {
     }
     use serde_json::json;
     use std::io::Write;
+
+    #[test]
+    fn a_new_reading_takes_the_place_of_every_waiting_one_with_its_id_in_any_hour() {
+        let message = |at: &str, tokens| StagedMessage {
+            message: Message {
+                at: at.into(),
+                key: "1111111111111111".into(),
+                input_tokens: tokens,
+                ..Default::default()
+            },
+            claude_mirror: None,
+        };
+        let (morning, noon, evening) = (
+            "2026-12-06T06:00:00.000Z",
+            "2026-12-06T12:00:00.000Z",
+            "2026-12-06T18:00:00.000Z",
+        );
+        for read_again in [morning, noon, evening] {
+            let pending = [message(evening, 7), message(noon, 8), message(morning, 6)];
+            let incoming = [message(read_again, 9)];
+            let left: Vec<_> = OrderedMessages::merge(&pending, &incoming)
+                .0
+                .iter()
+                .map(|(_, _, entry)| (entry.message.at.clone(), entry.message.input_tokens))
+                .collect();
+            assert_eq!(left, [(read_again.to_owned(), 9)]);
+        }
+    }
 
     #[test]
     fn zcode_checkpoint_keeps_hourly_sessions_distinct() {

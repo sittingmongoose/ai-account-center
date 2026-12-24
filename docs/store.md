@@ -1046,10 +1046,19 @@ remote host's clock, a bad log line) moved the source's settle line past now and
 write for that source.
 
 "Now" is the time that computer's answer arrived, not the start of the pass. A message up to 24 hours
-ahead (`CLOCK_WAIT_MS`) stays in the message outbox and is stored once its time comes; it holds up no
-other message. One further ahead, or without a usable time, key, count or cost, is refused and named
-in the log, because the scanner's position has already passed it. The pass also hands Status what it
-found per computer and tool (`crates/aac-http/src/usage_findings.rs`: what, how many, since when).
+ahead (`CLOCK_WAIT_MS`) stays in the message outbox and is stored once its time has come and its
+computer answers. It holds up no other message, unless the outbox is full: at 200,000 messages of one
+computer and tool no new ones are taken until fewer than 100,000 wait, while the hours' sums go on and
+the scanner keeps its position. A message read again takes the place of the waiting one with the same
+key, in whatever hour. One further ahead, or without a usable time, key, count or cost, or due in an
+hour without usage, is refused, because the scanner's position has already passed it: its single record
+is missing, and the sum of an hour ahead still counts when that hour comes.
+
+A message that waits is noted in the read's scan state once: with its hour's sum when that sum is ahead
+too, and on its own otherwise. Refused ones are noted there as `unusable_messages` and
+`messages_without_usage`. The pass also hands Status what it found per computer and tool
+(`crates/aac-http/src/usage_findings.rs`). Waiting messages are shown as many as there are; refused
+ones add up from the first, until a day has passed without another.
 
 **Quality flags.** A cell or session may carry `quality` words from `QUALITY_FLAGS`, kept with it for
 good (cell value format 2; format 1 values read as clean). `outputIncludesReasoningTwice`: the output

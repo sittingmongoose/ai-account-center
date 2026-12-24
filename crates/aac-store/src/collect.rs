@@ -2,7 +2,7 @@ use crate::scan_row::{Interner, ScanMessage, ScanRow};
 use aac_num::ecma::{parse_instant, to_iso_string};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 const HOUR: i64 = 3_600_000;
@@ -182,6 +182,26 @@ fn entry_tokens(row: &ScanRow) -> [u64; 4] {
 
 const TOKEN_FIELDS: [&str; 4] = ["inputTokens", "outputTokens", "cacheCreationTokens", "cacheReadTokens"];
 
+fn hour_start(label: &str) -> Option<i64> {
+    parse_instant(&format!("{}:00Z", label.replace(' ', "T")))
+}
+
+pub fn not_noted_by_their_hours(messages_ahead: &BTreeMap<i64, u64>, rows: &[&ScanRow], now: i64) -> u64 {
+    let mut noted: BTreeMap<i64, u64> = BTreeMap::new();
+    let mut hours: HashMap<&str, Option<i64>> = HashMap::new();
+    for row in rows {
+        let label = row.hour.as_deref().unwrap_or("");
+        let at = *hours.entry(label).or_insert_with(|| hour_start(label));
+        if let Some(at) = at.filter(|at| *at > now + FUTURE_SLACK_MS) {
+            *noted.entry(at.div_euclid(HOUR)).or_default() += row.events.max(1);
+        }
+    }
+    messages_ahead
+        .iter()
+        .map(|(hour, messages)| messages.saturating_sub(noted.get(hour).copied().unwrap_or(0)))
+        .sum()
+}
+
 struct Slot {
     hour: String,
     session_key: Option<String>,
@@ -225,9 +245,7 @@ fn assemble_cells<T>(
     let mut future = 0u64;
     for row in rows {
         let hour = row.hour.as_deref().unwrap_or("");
-        let at = *hours
-            .entry(hour)
-            .or_insert_with(|| parse_instant(&format!("{}:00Z", hour.replace(' ', "T"))));
+        let at = *hours.entry(hour).or_insert_with(|| hour_start(hour));
         let Some(at) = at else {
             continue;
         };
