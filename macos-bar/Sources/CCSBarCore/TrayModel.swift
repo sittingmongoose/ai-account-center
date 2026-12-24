@@ -721,6 +721,10 @@ public enum TrayFormat {
     value.formatted(.number.precision(.fractionLength(0...2)))
   }
 
+  public static func percent(_ value: Double) -> String {
+    number(value) + "%"
+  }
+
   public static func usd(_ value: Double) -> String {
     let negative = value.sign == .minus
     if !value.isFinite { return (negative ? "-" : "") + (value.isNaN ? "$NaN" : "$∞") }

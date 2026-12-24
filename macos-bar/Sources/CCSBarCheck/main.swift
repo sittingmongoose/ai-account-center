@@ -1090,7 +1090,7 @@ private func checkTrayPresentation() throws {
   ]
   let dashboard = try JSONDecoder().decode(AccountDashboard.self, from: JSONSerialization.data(withJSONObject: object))
   let remaining = MenuBarReading.make(dashboard: dashboard, provider: "codex", mode: .remaining)
-  try expect(remaining?.text == "\(TrayFormat.number(59.5))%" && remaining?.detail == "Codex · codex-2@example.invalid · 5-hour remaining",
+  try expect(remaining?.text == TrayFormat.percent(59.5) && remaining?.detail == "Codex · codex-2@example.invalid · 5-hour remaining",
     "The menu bar must show the active Codex account's 5-hour window as % remaining")
   try expect(MenuBarReading.make(dashboard: dashboard, provider: "codex", mode: .used)?.value == 40.5,
     "% used must show the reading itself")
@@ -1112,10 +1112,9 @@ private func checkTrayPresentation() throws {
   try expect(summary.providers == 3 && summary.reporting == 0 && summary.allCached,
     "The status line must count only providers that actually report")
 
-  try expect(TrayFormat.decimals(9) == 0 && TrayFormat.decimals(0.0886) == 2 && TrayFormat.decimals(25.06101) == 2
-    && TrayFormat.decimals(1.5) == 1, "Count-ups keep the reading's own decimal places, at most two")
-  try expect(TrayFormat.number(0.0886) == 0.09.formatted(.number.precision(.fractionLength(0...2))),
-    "Readings round to at most two decimals")
+  try expect(TrayFormat.percent(9) == "9%" && TrayFormat.percent(0.0886) == "0.09%" && TrayFormat.percent(25.06101) == "25.06%"
+    && TrayFormat.percent(1.5) == "1.5%" && TrayFormat.percent(12.345) == "12.35%",
+    "Every percent, the count-up included, keeps Home's digits: the shortest text, rounded half up, two decimals at most")
   try expect(TrayFormat.usd(2.5) == "$2.50" && TrayFormat.usd(20) == "$20.00" && TrayFormat.usd(1) == "$1.00"
     && TrayFormat.usd(-2.25) == "-$2.25" && TrayFormat.usd(1234.5) == "$1,234.50"
     && TrayFormat.usd(1_000_000) == "$1,000,000.00" && TrayFormat.usd(0.004) == "$0.00"
@@ -1434,7 +1433,7 @@ private struct TrayTable: Decodable {
 }
 
 private func readingText(_ window: AccountQuotaWindow) -> String {
-  if let used = window.meterUsedPercent { return "\(TrayFormat.number(used))%" }
+  if let used = window.meterUsedPercent { return TrayFormat.percent(used) }
   return window.isOff ? AccountQuotaWindow.offWord : AntigravityMissingCell.unavailable.text
 }
 
@@ -1532,6 +1531,86 @@ private func checkCompactList() throws {
   print("mac compact list: \(counted) counted, \(different) different")
   try expect(counted >= 1_000 && different == 0,
     "Home's compact words, \(different) of \(counted) differ:\n" + first.joined(separator: "\n"))
+}
+
+private func trayNumberWordsScale(_ power: Int) -> Double {
+  var value = 1.0
+  for _ in 0..<abs(power) {
+    if power > 0 { value *= 10 } else { value /= 10 }
+  }
+  return value
+}
+
+private func trayNumberWordsNumbers() -> [Double] {
+  var seed: UInt64 = 0x5eed_2024_1224
+  func next() -> UInt64 {
+    seed ^= seed << 13
+    seed ^= seed >> 7
+    seed ^= seed << 17
+    return seed
+  }
+  var numbers: [Double] = [0, -0.0, 1e-7, 5e-5, -0.005, 0.005, 0.015, 0.125, 1.005, 2.675, 8.345, 1.045, 0.575,
+    999.995, 999.999, 1000.005, 9999.995, 999_999.995, 1_000_000.005, 999_994_999.0,
+    999_995_000.0, 1e15, -1e15, 1e-22]
+  for _ in 0..<40_000 {
+    numbers.append(Double(next() % 2_000_000) / 1000.0)
+    let power = Int(next() % 16) - 3
+    numbers.append(Double(next() % 1_000_000) / 1000.0 * trayNumberWordsScale(power))
+    numbers.append(-Double(next() % 1_000_000) / 1000.0)
+  }
+  return numbers
+}
+
+private func checkNumberWords() throws {
+  let root = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+  let path = root.appendingPathComponent("tests/fixtures/tray-number-words.txt")
+  guard let text = try? String(contentsOf: path, encoding: .utf8) else {
+    throw CheckFailure(description: "cannot read Home's words at \(path.path)")
+  }
+  let writers = ["usd", "compact", "decimal2", "counted", "packs", "percent"]
+  var said = 0
+  var home: [String: UInt64] = [:]
+  var samples: [(index: Int, words: [String])] = []
+  for line in text.split(separator: "\n") {
+    let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+    if parts.count == 8, parts[0] == "sample", let index = Int(parts[1]) {
+      samples.append((index, Array(parts[2...])))
+      continue
+    }
+    let pair = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
+    if pair.count == 2, pair[0] == "numbers", let count = Int(pair[1]) {
+      said = count
+    } else if pair.count == 2, let hash = UInt64(pair[1], radix: 16) {
+      home[pair[0]] = hash
+    }
+  }
+  let numbers = trayNumberWordsNumbers()
+  var words: [[String]] = []
+  for value in numbers {
+    words.append([TrayFormat.usd(value), TrayFormat.compact(value), TrayFormat.decimal2(value),
+      TrayFormat.quantity(value, unit: "credits"), TrayFormat.quantity(value, unit: "packs"),
+      TrayFormat.percent(value)])
+  }
+  var differ: [String] = []
+  for (column, name) in writers.enumerated() {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for line in words {
+      for byte in (line[column] + "\u{1f}").utf8 {
+        hash ^= UInt64(byte)
+        hash = hash &* 0x100_0000_01b3
+      }
+    }
+    if home[name] != hash { differ.append(name) }
+  }
+  for (index, want) in samples where index < words.count {
+    for (column, name) in writers.enumerated() where words[index][column] != want[column] {
+      differ.append("#\(index) \(name): tray \(words[index][column]) | Home \(want[column])")
+    }
+  }
+  print("mac number words: \(words.count) numbers against Home's \(said); differ: \(differ.isEmpty ? "none" : differ.prefix(6).joined(separator: ", "))")
+  try expect(said == words.count && differ.isEmpty,
+    "The tray's writers write Home's words for \(said) numbers, dollars, compact, counted, packs and percent: \(differ.prefix(6).joined(separator: "; "))")
 }
 
 private func checkAntigravityHasNoPlanDisplay() throws {
@@ -2136,7 +2215,7 @@ private func checkResetPending() throws {
   let pending = try dashboard(sampledAt: older, resetAt: past)
   let fresh = try dashboard(sampledAt: newer, resetAt: past)
   try expect(MenuBarReading.make(dashboard: pending, provider: "codex", mode: .remaining) == nil
-    && MenuBarReading.make(dashboard: fresh, provider: "codex", mode: .remaining)?.text == "\(TrayFormat.number(90.75))%",
+    && MenuBarReading.make(dashboard: fresh, provider: "codex", mode: .remaining)?.text == TrayFormat.percent(90.75),
     "The menu bar hides a weekly reading from before its reset and shows a newer one")
   let soon = try dashboard(sampledAt: older, resetAt: "2026-10-02T12:00:30Z")
   try expect(soon.pendingResetKeys(now: now).isEmpty && soon.pendingResetKeys(now: now.addingTimeInterval(60)) == ["codex:a|seven_day"],
@@ -3975,6 +4054,8 @@ let steps: [(name: String, run: () async throws -> Void)] = [
     checkSharedTrayTable),
   ("Home's compact words over the list it printed for the bars",
     checkCompactList),
+  ("Home's number writers, over the reviewer's 120,024 numbers",
+    checkNumberWords),
   ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
     checkAntigravityHasNoPlanDisplay),
   ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard keep no invented columns or app numbers",
