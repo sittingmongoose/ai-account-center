@@ -172,8 +172,8 @@ struct MeterView: View {
         ResetLabel(iso: window.resetAt)
       }
       Spacer(minLength: 0)
-      if showAmount, pendingReset == nil, let window, let used = window.used, let limit = window.limit, limit > 0 {
-        Text("\(TrayFormat.number(used)) of \(limit >= 1_000_000 ? limit.formatted(.number.notation(.compactName)) : TrayFormat.number(limit))\(window.unit.map { " \($0)" } ?? "")")
+      if showAmount, pendingReset == nil, let window, let amount = window.amountLine {
+        Text(amount)
           .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(palette.label2).lineLimit(1)
       }
     }.frame(height: pendingReset != nil && detail ? nil : 14)
@@ -191,7 +191,7 @@ struct MeterView: View {
     if let cached { parts.append(cached) }
     if let target {
       var used = "\(TrayFormat.number(target))% used"
-      if let amount = window.used, let limit = window.limit { used += " (\(TrayFormat.number(amount)) of \(TrayFormat.number(limit))\(window.unit.map { " \($0)" } ?? ""))" }
+      if let amount = window.amountLine { used += " (\(amount))" }
       if target > 100 { used += " · +\(TrayFormat.number(target - 100))% over" }
       parts.append(used)
     } else {

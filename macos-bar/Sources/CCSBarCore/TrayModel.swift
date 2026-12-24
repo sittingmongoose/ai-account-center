@@ -36,6 +36,11 @@ extension AccountQuotaWindow {
 
   public var isMeter: Bool { isRate && !isUnlimited }
 
+  public var amountLine: String? {
+    guard let used, used.isFinite, let limit, limit.isFinite, limit > 0 else { return nil }
+    return TrayFormat.usedOf(used, of: limit, unit: unit)
+  }
+
   public var isFable: Bool { key == "seven_day_fable" }
 
   public var isApiCredits: Bool { key == "api_credits" }
@@ -78,8 +83,7 @@ extension AccountQuotaWindow {
 
   private func quantity(_ value: Double) -> String {
     if unit == "USD" { return TrayFormat.usd(value) }
-    let word = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
-    return TrayFormat.number(value) + (word.map { " \($0)" } ?? "")
+    return TrayFormat.quantity(value, unit: unit)
   }
 
   private func isRolledUpPacks(_ provider: String) -> Bool {
@@ -120,7 +124,7 @@ extension AccountQuotaWindow {
     guard let counted else { return nil }
     var beside: [String] = []
     if key != "session_reset_allowance", left != nil, let used, let limit {
-      beside.append("\(quantity(used)) of \(quantity(limit)) used")
+      beside.append("\(TrayFormat.number(used)) of \(quantity(limit)) used")
     }
     return MoneyWords(value: counted, beside: beside)
   }
@@ -713,19 +717,74 @@ public enum TrayFormat {
   public static func usd(_ value: Double) -> String {
     let negative = value.sign == .minus
     if !value.isFinite { return (negative ? "-" : "") + (value.isNaN ? "$NaN" : "$∞") }
-    var source = Decimal(abs(value)), rounded = Decimal()
-    NSDecimalRound(&rounded, &source, 2, .plain)
-    let text = NSDecimalNumber(decimal: rounded).description(withLocale: Locale(identifier: "en_US_POSIX"))
-    let parts = text.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
-    let whole = parts[0]
-    var fraction = parts.count > 1 ? parts[1] : ""
-    while fraction.count < 2 { fraction += "0" }
-    var grouped = ""
-    for (index, digit) in whole.enumerated() {
-      if index > 0 && (whole.count - index) % 3 == 0 { grouped += "," }
-      grouped.append(digit)
+    let (int, fraction) = roundedDigits(abs(value), places: 2)
+    let cents = fraction + String(repeating: "0", count: max(0, 2 - fraction.count))
+    return (negative ? "-" : "") + "$" + grouped(int) + "." + cents
+  }
+
+  private static func roundedDigits(_ value: Double, places: Int) -> (String, String) {
+    let (int, fraction) = shortestDigits(value)
+    guard fraction.count > places else { return (int, fraction) }
+    let point = fraction.index(fraction.startIndex, offsetBy: places)
+    var digits = Array(int) + Array(fraction[..<point])
+    if fraction[point] >= "5" {
+      var index = digits.count
+      while true {
+        if index == 0 { digits.insert("1", at: 0); break }
+        index -= 1
+        if digits[index] == "9" { digits[index] = "0"; continue }
+        digits[index] = Character(String(Int(String(digits[index]))! + 1))
+        break
+      }
     }
-    return (negative ? "-" : "") + "$" + grouped + "." + fraction
+    let text = String(digits)
+    let cut = text.count - places
+    let head = String(text[..<text.index(text.startIndex, offsetBy: cut)])
+    let tail = String(text[text.index(text.startIndex, offsetBy: cut)...])
+    return (head.isEmpty ? "0" : head, tail)
+  }
+
+  private static func shortestDigits(_ value: Double) -> (String, String) {
+    let text = "\(value)"
+    var mantissa = text
+    var exponent = 0
+    if let marker = text.firstIndex(where: { $0 == "e" || $0 == "E" }) {
+      mantissa = String(text[..<marker])
+      exponent = Int(text[text.index(after: marker)...]) ?? 0
+    }
+    var whole = mantissa, fraction = ""
+    if let point = mantissa.firstIndex(of: ".") {
+      whole = String(mantissa[..<point])
+      fraction = String(mantissa[mantissa.index(after: point)...])
+    }
+    let digits = Array(whole + fraction)
+    let places = whole.count + exponent
+    if places <= 0 {
+      return ("0", String(repeating: "0", count: -places) + String(digits))
+    }
+    if places >= digits.count {
+      return (String(digits) + String(repeating: "0", count: places - digits.count), "")
+    }
+    return (String(digits[..<places]), String(digits[places...]))
+  }
+
+  private static func grouped(_ int: String) -> String {
+    var out = ""
+    for (index, digit) in int.enumerated() {
+      if index > 0 && (int.count - index) % 3 == 0 { out += "," }
+      out.append(digit)
+    }
+    return out
+  }
+
+  public static func quantity(_ value: Double, unit: String?) -> String {
+    let word = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
+    return number(value) + (word.map { " \($0)" } ?? "")
+  }
+
+  public static func usedOf(_ used: Double, of limit: Double, unit: String?) -> String {
+    let shown = limit >= 1_000_000 ? limit.formatted(.number.notation(.compactName)) : number(limit)
+    return "\(number(used)) of \(shown)\(unit.map { " \($0)" } ?? "")"
   }
 
   public static func decimals(_ value: Double) -> Int {

@@ -62,8 +62,8 @@ struct AccountDetailsBody: View {
                   pendingReset: account.pendingReset(window),
                   labelText: parts?.title ?? label, labelSubtitle: parts?.subtitle,
                   motion: MeterMotion(animate: false), detail: true)
-                if account.pendingReset(window) == nil, let used = window.used, let limit = window.limit {
-                  Text("\(TrayFormat.number(used)) of \(TrayFormat.number(limit))\(window.unit.map { " \($0)" } ?? "")")
+                if account.pendingReset(window) == nil, let amount = window.amountLine {
+                  Text(amount)
                     .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(palette.label2).lineLimit(1)
                 }
                 if let cached = AccountFormatting.cachedSample(status: window.status, sampledAt: window.sampledAt) {
@@ -318,7 +318,7 @@ private struct QwenPacksPopover: View {
                   Text(status(pack)).font(.system(size: 11)).foregroundStyle(palette.label2)
                 }
                 if pack.remaining != nil, let used = pack.used, let limit = pack.limit {
-                  Text("\(TrayFormat.number(used)) / \(TrayFormat.number(limit))\(unit(pack)) used")
+                  Text("\(TrayFormat.number(used)) / \(TrayFormat.quantity(limit, unit: pack.unit)) used")
                     .font(.system(size: 11)).monospacedDigit().foregroundStyle(palette.label2)
                 }
                 Text(AccountFormatting.expiration(pack.expiresAt)).font(.system(size: 11)).foregroundStyle(palette.label2)
@@ -338,12 +338,11 @@ private struct QwenPacksPopover: View {
     }
   }
 
-  private func unit(_ pack: AccountQuotaWindow) -> String { pack.unit.map { " \($0)" } ?? "" }
   private func amount(_ pack: AccountQuotaWindow) -> String {
-    if let remaining = pack.remaining { return "\(TrayFormat.number(remaining))\(unit(pack)) remaining" }
-    if let used = pack.used, let limit = pack.limit { return "\(TrayFormat.number(used)) / \(TrayFormat.number(limit))\(unit(pack)) used" }
-    if let limit = pack.limit { return "\(TrayFormat.number(limit))\(unit(pack)) total" }
-    if let used = pack.used { return "\(TrayFormat.number(used))\(unit(pack)) used" }
+    if let remaining = pack.remaining { return "\(TrayFormat.quantity(remaining, unit: pack.unit)) remaining" }
+    if let used = pack.used, let limit = pack.limit { return "\(TrayFormat.number(used)) / \(TrayFormat.quantity(limit, unit: pack.unit)) used" }
+    if let limit = pack.limit { return "\(TrayFormat.quantity(limit, unit: pack.unit)) total" }
+    if let used = pack.used { return "\(TrayFormat.quantity(used, unit: pack.unit)) used" }
     return "Amount not supplied"
   }
   private func status(_ pack: AccountQuotaWindow) -> String {
