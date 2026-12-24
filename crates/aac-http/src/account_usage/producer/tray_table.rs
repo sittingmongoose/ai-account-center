@@ -768,9 +768,11 @@ fn usage_case(name: &str, home: &Surface) -> Value {
             let words = |field: &str| amount[field].as_str().expect("amount text");
             let beside: Vec<&str> = words("sub").split(" · ").collect();
             let limit = beside.iter().find(|part| part.starts_with("of "));
-            let detail = beside
+            let numbers: Vec<&str> = beside
                 .iter()
-                .find(|part| part.starts_with('$') || part.starts_with("Limit "));
+                .copied()
+                .filter(|part| names_an_amount(part))
+                .collect();
             let text: Vec<&str> = [words("value"), words("unit")]
                 .into_iter()
                 .chain(limit.copied())
@@ -782,7 +784,7 @@ fn usage_case(name: &str, home: &Surface) -> Value {
                 "unlimitedBeside": beside.contains(&"Unlimited"),
                 "resetBeside": beside.iter().any(|part| part.starts_with("Resets ")),
                 "offBeside": beside.contains(&"Off"),
-                "detail": detail.copied(),
+                "numbers": numbers,
                 "estimateBeside": beside.contains(&"Estimate")
             })
         })
@@ -798,6 +800,13 @@ fn usage_case(name: &str, home: &Surface) -> Value {
         case["row"] = json!(collapsed(account, &meters, &amounts));
     }
     case
+}
+
+fn names_an_amount(part: &str) -> bool {
+    let counted = part.starts_with(|first: char| first == '$' || first.is_ascii_digit());
+    let ends = [" left", " used", " spent"];
+    part.starts_with("Limit ")
+        || counted && (part.contains(" of ") || ends.iter().any(|end| part.ends_with(end)))
 }
 
 fn money_glances(window: &Value) -> bool {
@@ -850,10 +859,11 @@ fn collapsed(account: &Value, meters: &[Value], amounts: &[Value]) -> Vec<Value>
         }
         let amount = named(amounts, window)?;
         let text = amount["text"].as_str()?;
-        let numbers = amount["detail"]
-            .as_str()
-            .filter(|detail| !detail.is_empty())
-            .unwrap_or(text);
+        let numbers = if text == "Off" {
+            amount["numbers"][0].as_str().unwrap_or("")
+        } else {
+            text
+        };
         let shown = if window["enabled"] == false {
             if numbers == MISSING_AMOUNT || numbers.is_empty() {
                 "Off".to_owned()
@@ -995,8 +1005,11 @@ fn amounts_on_home(table: &Value) -> BTreeSet<&str> {
         .expect("usage cases")
         .iter()
         .flat_map(|case| case["amounts"].as_array().expect("amounts"))
-        .flat_map(|amount| [amount["text"].as_str(), amount["detail"].as_str()])
-        .flatten()
+        .flat_map(|amount| {
+            let numbers = amount["numbers"].as_array().expect("numbers");
+            std::iter::once(&amount["text"]).chain(numbers)
+        })
+        .filter_map(Value::as_str)
         .collect()
 }
 

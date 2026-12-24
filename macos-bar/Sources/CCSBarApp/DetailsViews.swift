@@ -247,7 +247,6 @@ struct GlanceText: View {
 
   var help: String {
     var parts = [window.label, text]
-    if window.isOff { parts.append(AccountQuotaWindow.offWord) }
     if let cached = AccountFormatting.cachedSample(status: window.status, sampledAt: window.sampledAt) {
       parts.append(cached)
     }

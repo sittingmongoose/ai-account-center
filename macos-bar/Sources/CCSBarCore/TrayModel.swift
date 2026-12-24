@@ -26,14 +26,9 @@ extension AccountQuotaWindow {
 
   public var isUnlimitedMoney: Bool { isMoney && isUnlimited && !isApiCredits }
 
-  public var meterUsedPercent: Double? {
-    if isOff { return nil }
-    if let used = clampedUsedPercent { return used }
-    if let remaining = clampedRemainingPercent { return 100 - remaining }
-    return nil
-  }
+  public var meterUsedPercent: Double? { isOff ? nil : knownUsedPercent }
 
-  public var moneyPercent: Double? {
+  private var knownUsedPercent: Double? {
     if let used = clampedUsedPercent { return used }
     if let remaining = clampedRemainingPercent { return 100 - remaining }
     return nil
@@ -102,36 +97,49 @@ extension AccountQuotaWindow {
     provider == "zai" && ["reset-packs-5h", "reset-packs-weekly"].contains(key)
   }
 
-  private func reportedAmount(_ provider: String) -> String? {
-    if isRolledUpPacks(provider), let remaining, let limit {
-      return "\(TrayFormat.number(remaining)) of \(quantity(limit)) left"
-    }
-    if kind == "balance", let remaining, remaining.isFinite, remaining >= 0 {
-      if let limit, limit > 0 {
-        return "\(quantity(remaining)) of \(quantity(limit)) left"
-      }
-      return "\(quantity(remaining)) left"
-    }
-    if kind == "balance", let used, let limit { return "\(quantity(used)) of \(quantity(limit)) used" }
-    if let used, let limit { return "\(quantity(used)) of \(quantity(limit))" }
-    if let used { return "\(quantity(used)) used" }
-    if !isUnlimited, let percent = moneyPercent {
-      return limit.map { "\(TrayFormat.number(percent))% used of \(quantity($0))" }
-        ?? "\(TrayFormat.number(percent))% used"
-    }
-    if let remaining, let limit, limit > 0 {
-      return "\(quantity(remaining)) of \(quantity(limit)) left"
-    }
-    if let remaining { return "\(quantity(remaining)) left" }
-    return limit.map { "Limit \(quantity($0))" }
+  private struct MoneyWords {
+    let value: String
+    var beside: [String] = []
   }
+
+  private func moneyWords(_ provider: String) -> MoneyWords? {
+    func known(_ number: Double?) -> Double? { number.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil } }
+    let used = known(self.used), left = known(remaining), limit = known(self.limit)
+    let spent = used.flatMap { $0 > 0 ? $0 : nil }
+    if isRolledUpPacks(provider), let left, let limit {
+      return MoneyWords(value: "\(TrayFormat.number(left)) of \(quantity(limit)) left",
+        beside: spent.map { ["\(TrayFormat.number($0)) used"] } ?? [])
+    }
+    let percentWords = isUnlimited ? nil : knownUsedPercent.map { "\(TrayFormat.number($0))% used" }
+    let percentBeside = limit == nil ? percentWords : nil
+    let leftWords = left.map { "\(quantity($0)) left" }
+    if let left, let leftWords, kind == "balance" || (used == nil && percentWords == nil) {
+      let whole = limit.flatMap { $0 > 0 ? "\(quantity(left)) of \(quantity($0)) left" : nil }
+      return MoneyWords(value: whole ?? leftWords,
+        beside: [spent.map { "\(quantity($0)) used" }, percentBeside].compactMap { $0 })
+    }
+    if let used {
+      let whole = limit.map { "\(quantity(used)) of \(quantity($0))" + (kind == "balance" ? " used" : "") }
+      return MoneyWords(value: whole ?? "\(quantity(used)) used", beside: [leftWords, percentBeside].compactMap { $0 })
+    }
+    if let percentWords {
+      return MoneyWords(value: limit.map { "\(percentWords) of \(quantity($0))" } ?? percentWords,
+        beside: [leftWords].compactMap { $0 })
+    }
+    return limit.map { MoneyWords(value: "Limit \(quantity($0))") }
+  }
+
+  private var countsPieces: Bool {
+    key == "session_reset_allowance" || (label.localizedCaseInsensitiveContains("pack") && limit != nil)
+  }
+
+  private var leadsWithOff: Bool { isOff && isMoney && kind != "balance" }
 
   public func amountValue(provider: String) -> String {
     if isApiCredits { return apiCreditsValue }
     if isUnlimited && !isMoney { return "Unlimited" }
-    if isOff && isMoney && kind != "balance" { return Self.offWord }
-    if isOff && isMoney { return reportedAmount(provider) ?? Self.offWord }
-    return reportedAmount(provider) ?? "Not reported"
+    if leadsWithOff { return Self.offWord }
+    return moneyWords(provider)?.value ?? (isOff && isMoney ? Self.offWord : "Not reported")
   }
 
   public func amountSub(provider: String) -> String? {
@@ -139,29 +147,21 @@ extension AccountQuotaWindow {
     var parts: [String] = []
     if let cached = AccountFormatting.cachedSample(status: status, sampledAt: sampledAt) { parts.append(cached) }
     if isUnlimitedMoney { parts.append("Unlimited") }
+    if isMoney || isRolledUpPacks(provider), let words = moneyWords(provider) {
+      if leadsWithOff { parts.append(words.value) }
+      if isRolledUpPacks(provider) || !countsPieces { parts += words.beside }
+      if isOff && !leadsWithOff { parts.append(Self.offWord) }
+    }
     if isRolledUpPacks(provider) {
-      if let used, used > 0 { parts.append("\(TrayFormat.number(used)) used") }
       if expiresAt != nil {
         parts.append(AccountFormatting.expiration(expiresAt, prefix: (remaining ?? 0) > 1 ? "Next expires" : "Expires"))
       }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
-    if isOff && isMoney {
-      if let numbers = reportedAmount(provider) { parts.append(numbers) }
-      if let remaining, remaining.isFinite, remaining >= 0 { parts.append("\(quantity(remaining)) left") }
-      if kind == "balance", let used { parts.append("\(quantity(used)) used") }
-      parts.append(Self.offWord)
-      if resetAt != nil { parts.append(TrayFormat.longReset(resetAt)) }
-      return parts.joined(separator: " · ")
-    }
     if key == "session_reset_allowance" {
       if !TrayFormat.nextAvailable(resetAt).isEmpty { parts.append(TrayFormat.nextAvailable(resetAt)) }
       if !clearsText.isEmpty { parts.append(clearsText) }
       return parts.isEmpty ? nil : parts.joined(separator: " · ")
-    }
-    if isMoney, let remaining, remaining.isFinite, remaining >= 0, used != nil || meterUsedPercent != nil {
-      parts.append("\(quantity(remaining)) left")
-      if kind == "balance", let used { parts.append("\(quantity(used)) used") }
     }
     if resetAt != nil { parts.append(TrayFormat.longReset(resetAt)) }
     if expiresAt != nil || (kind == "balance" && clearsText.isEmpty) { parts.append(AccountFormatting.expiration(expiresAt)) }
@@ -171,19 +171,15 @@ extension AccountQuotaWindow {
   }
 
   public func glanceText(provider: String) -> String? {
-    if isUnlimitedMoney { return reportedAmount(provider).map { "\($0) · Unlimited" } ?? "Unlimited" }
-    if isMoney && !isApiCredits {
-      if isOff { return reportedAmount(provider).map { "\($0) · \(Self.offWord)" } ?? Self.offWord }
-      return amountValue(provider: provider)
-    }
-    return isUnlimited ? amountValue(provider: provider) : nil
+    guard isMoney, !isApiCredits else { return isUnlimited ? amountValue(provider: provider) : nil }
+    let state = isOff ? Self.offWord : isUnlimited ? "Unlimited" : nil
+    let shown = [moneyWords(provider)?.value, state].compactMap { $0 }
+    return shown.isEmpty ? "Not reported" : shown.joined(separator: " · ")
   }
 
   public var showsMoneyGlance: Bool {
     guard isMoney, !isApiCredits else { return false }
-    if isOff || isUnlimitedMoney { return true }
-    let known: (Double?) -> Bool = { $0?.isFinite == true }
-    return known(remaining) || known(used) || known(limit) || meterUsedPercent != nil
+    return isOff || isUnlimitedMoney || moneyWords("") != nil
   }
 
   public static let offWord = "Disabled"

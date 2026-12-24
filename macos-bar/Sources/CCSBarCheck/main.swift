@@ -1338,7 +1338,7 @@ private struct TrayTable: Decodable {
     let text: String
     let unlimitedBeside: Bool?
     let resetBeside: Bool?
-    let detail: String?
+    let numbers: [String]?
     let offBeside: Bool?
     let estimateBeside: Bool?
   }
@@ -1368,6 +1368,12 @@ private struct TrayTable: Decodable {
 private func readingText(_ window: AccountQuotaWindow) -> String {
   if let used = window.meterUsedPercent { return "\(TrayFormat.number(used))%" }
   return window.isOff ? AccountQuotaWindow.offWord : AntigravityMissingCell.unavailable.text
+}
+
+private func namesAnAmount(_ part: String) -> Bool {
+  if part.hasPrefix("Limit ") { return true }
+  guard let first = part.first, first == "$" || first.isNumber else { return false }
+  return part.contains(" of ") || [" left", " used", " spent"].contains { part.hasSuffix($0) }
 }
 
 private func checkSharedTrayTable() throws {
@@ -1424,12 +1430,8 @@ private func checkSharedTrayTable() throws {
       if expected.resetBeside == true {
         same("\(entry.name) \(expected.key) reset beside", beside.contains { $0.hasPrefix("Resets ") }, true)
       }
-      if let detail = expected.detail {
-        same("\(entry.name) \(expected.key) detail", beside.contains(words.own(detail)), true)
-      }
-      if expected.offBeside == true {
-        same("\(entry.name) \(expected.key) off beside", beside.contains(AccountQuotaWindow.offWord), true)
-      }
+      same("\(entry.name) \(expected.key) numbers beside", beside.filter(namesAnAmount), (expected.numbers ?? []).map(words.own))
+      same("\(entry.name) \(expected.key) off beside", beside.contains(AccountQuotaWindow.offWord), expected.offBeside ?? false)
     }
   }
   for line in different { print("DIFF \(line)") }

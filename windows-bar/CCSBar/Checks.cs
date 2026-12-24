@@ -1272,7 +1272,7 @@ public static partial class Checks
     }
     private sealed record AntigravityCase(string Name, string[] Rows, string[][] Columns, Dictionary<string, string[]> Cells);
     private sealed record UsageCase(string Name, string? Note, ShownWindow[]? Row, ShownWindow[] Meters, ShownWindow[] Amounts);
-    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside, string? Detail = null, bool? OffBeside = null);
+    private sealed record ShownWindow(string Key, string Text, bool UnlimitedBeside, bool ResetBeside, bool EstimateBeside, string[]? Numbers = null, bool? OffBeside = null);
 
     private static void SharedTrayTableChecks(CheckReport report)
     {
@@ -1346,6 +1346,12 @@ public static partial class Checks
         }
     }
 
+    private static bool NamesAnAmount(string part) =>
+        part.StartsWith("Limit ", StringComparison.Ordinal)
+        || (part.Length > 0 && (part[0] == '$' || char.IsAsciiDigit(part[0]))
+            && (part.Contains(" of ", StringComparison.Ordinal)
+                || new[] { " left", " used", " spent" }.Any(end => part.EndsWith(end, StringComparison.Ordinal))));
+
     private static void UsageTableCase(CheckReport report, MainWindow window, TrayTable table, UsageCase entry)
     {
         var account = table.Rows[entry.Name];
@@ -1381,12 +1387,10 @@ public static partial class Checks
             SameAsTable(report, entry.Name + " beside " + shown.Key,
                 [beside.Contains("Unlimited").ToString(), (!shown.ResetBeside || beside.Any(part => part.StartsWith("Resets ", StringComparison.Ordinal))).ToString()],
                 [shown.UnlimitedBeside.ToString(), true.ToString()]);
-            if (shown.Detail is not null)
-                SameAsTable(report, entry.Name + " detail " + shown.Key,
-                    [beside.Contains(table.TrayWords.Own(shown.Detail)).ToString()], [true.ToString()]);
-            if (shown.OffBeside == true)
-                SameAsTable(report, entry.Name + " off beside " + shown.Key,
-                    [beside.Contains("Disabled").ToString()], [true.ToString()]);
+            SameAsTable(report, entry.Name + " numbers beside " + shown.Key,
+                beside.Where(NamesAnAmount), (shown.Numbers ?? []).Select(table.TrayWords.Own));
+            SameAsTable(report, entry.Name + " off beside " + shown.Key,
+                [beside.Contains("Disabled").ToString()], [(shown.OffBeside == true).ToString()]);
             SameAsTable(report, entry.Name + " estimate " + shown.Key,
                 [beside.Contains("Estimate").ToString()], [shown.EstimateBeside.ToString()]);
             if (shown.Key == "api_credits")
