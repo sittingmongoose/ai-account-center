@@ -13,7 +13,7 @@ use base64::Engine;
 pub(crate) use dispatch::{Adapter, Context};
 use serde_json::{Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -307,7 +307,19 @@ fn jwt(value: &Value) -> Value {
     }
     decoded.pop().unwrap_or_else(|| json!({}))
 }
+struct T3Instance {
+    name: String,
+    homes: Vec<PathBuf>,
+}
+
 fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
+    t3_instances(home, ccs, provider)
+        .into_iter()
+        .flat_map(|instance| instance.homes)
+        .collect()
+}
+
+fn t3_instances(home: &Path, ccs: &Path, provider: &str) -> Vec<T3Instance> {
     let mut t3 = Vec::new();
     let settings =
         foreign(&home.join(".t3/userdata/settings.json"), CORE_CAP).unwrap_or(Value::Null);
@@ -316,7 +328,7 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
             if instances.len() > 64 {
                 proof::reject();
             }
-            for item in instances.values().take(64) {
+            for (id, item) in instances.iter().take(64) {
                 if item.is_null() {
                     continue;
                 }
@@ -340,6 +352,7 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
                     proof::reject();
                     continue;
                 }
+                let mut homes = Vec::new();
                 for field in if provider == "codex" {
                     &["homePath", "shadowHomePath"][..]
                 } else {
@@ -372,11 +385,15 @@ fn t3_settings_roots(home: &Path, ccs: &Path, provider: &str) -> Vec<PathBuf> {
                     };
                     let path = files::lexical(&path);
                     if path.is_absolute() && (path.starts_with(home) || path.starts_with(ccs)) {
-                        t3.push(path);
+                        homes.push(path);
                     } else {
                         proof::reject();
                     }
                 }
+                t3.push(T3Instance {
+                    name: item["displayName"].as_str().unwrap_or(id).to_owned(),
+                    homes,
+                });
             }
         } else {
             proof::reject();
@@ -558,6 +575,170 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
     }
     out
 }
+struct CodexPrincipal<'a> {
+    binding: Value,
+    account: &'a str,
+    email: String,
+    plan: Option<String>,
+    id_token: &'a str,
+    access_token: &'a str,
+}
+
+fn codex_principal(raw: &Value) -> Option<CodexPrincipal<'_>> {
+    let tokens = &raw["tokens"];
+    let claims = jwt(&tokens["id_token"]);
+    let auth = &claims["https://api.openai.com/auth"];
+    let account = id(&auth["chatgpt_account_id"])?;
+    let address_raw = if py_truth(&claims["email"]) {
+        &claims["email"]
+    } else {
+        &claims["https://api.openai.com/profile"]["email"]
+    };
+    let address = email(address_raw, false)?;
+    if !tokens["account_id"].is_null() && tokens["account_id"] != account {
+        return None;
+    }
+    let fields = [
+        &auth["chatgpt_user_id"],
+        &auth["user_id"],
+        &claims["sub"],
+        &claims["iss"],
+    ];
+    if fields.iter().any(|v| !v.is_null() && id(v).is_none()) {
+        return None;
+    }
+    if py_truth(fields[0]) && py_truth(fields[1]) && fields[0] != fields[1] {
+        return None;
+    }
+    let user = if py_truth(fields[0]) {
+        fields[0]
+    } else {
+        fields[1]
+    };
+    let binding = json!([
+        account,
+        user,
+        claims["sub"],
+        claims["iss"],
+        if py_truth(user) || (py_truth(&claims["sub"]) && py_truth(&claims["iss"])) {
+            Value::Null
+        } else {
+            json!(address)
+        }
+    ]);
+    let access = jwt(&tokens["access_token"]);
+    let access_auth = &access["https://api.openai.com/auth"];
+    if [
+        ("chatgpt_account_id", &auth["chatgpt_account_id"]),
+        ("chatgpt_user_id", user),
+        ("user_id", user),
+    ]
+    .iter()
+    .any(|(key, expected)| {
+        access_auth
+            .get(key)
+            .is_some_and(|v| py_truth(expected) && v != *expected)
+    }) || [("sub", &claims["sub"]), ("iss", &claims["iss"])]
+        .iter()
+        .any(|(key, expected)| {
+            access
+                .get(key)
+                .is_some_and(|v| py_truth(expected) && v != *expected)
+        })
+    {
+        return None;
+    }
+    let access_token = secret(&tokens["access_token"])?;
+    let id_token = tokens["id_token"].as_str()?;
+    Some(CodexPrincipal {
+        binding,
+        account,
+        email: address,
+        plan: desktop_text(&auth["chatgpt_plan_type"], 64),
+        id_token,
+        access_token,
+    })
+}
+
+fn identity_key(provider: &str, binding: &Value) -> String {
+    digest(&json!([provider, binding]))
+}
+
+pub(crate) struct CodexLoginFile {
+    pub identity: String,
+    pub email: String,
+    pub plan: Option<String>,
+    pub renewable: bool,
+}
+
+pub(crate) fn codex_login_file(bytes: &[u8]) -> Option<CodexLoginFile> {
+    let raw = proof::scope_opt(|| proof::lenient_json(bytes, CORE_CAP, true))??;
+    let login = codex_principal(&raw)?;
+    Some(CodexLoginFile {
+        identity: identity_key("codex", &login.binding),
+        email: login.email,
+        plan: login.plan,
+        renewable: secret(&raw["tokens"]["refresh_token"]).is_some(),
+    })
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum SignInHome {
+    Found(PathBuf),
+    Unknown,
+    Unreadable,
+}
+
+pub(crate) fn codex_sign_in_home(
+    home: &Path,
+    ccs: &Path,
+    identity: &str,
+    address: &str,
+) -> SignInHome {
+    match codex_row_login(home, ccs, identity) {
+        None => SignInHome::Unreadable,
+        Some(Some(login)) => SignInHome::Found(login.folder),
+        Some(None) => match proof::scope_opt(|| signed_out_t3_home(home, ccs, address)) {
+            None => SignInHome::Unreadable,
+            Some(None) => SignInHome::Unknown,
+            Some(Some(folder)) => SignInHome::Found(folder),
+        },
+    }
+}
+
+fn names_account(label: &str, address: &str) -> Option<bool> {
+    let mut addresses = label
+        .split(|c: char| c.is_whitespace() || "()<>[],;".contains(c))
+        .filter(|word| word.contains('@'))
+        .peekable();
+    addresses.peek()?;
+    Some(addresses.any(|word| word.eq_ignore_ascii_case(address)))
+}
+
+fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<PathBuf> {
+    let mut named = BTreeSet::new();
+    let mut unnamed = BTreeSet::new();
+    for instance in t3_instances(home, ccs, "codex") {
+        let folder = instance
+            .homes
+            .last()
+            .cloned()
+            .unwrap_or_else(|| home.join(".codex"));
+        if !metadata(&folder).is_some_and(|m| m.is_dir())
+            || metadata(&folder.join("auth.json")).is_some()
+        {
+            continue;
+        }
+        match names_account(&instance.name, address) {
+            Some(true) => named.insert(folder),
+            None => unnamed.insert(folder),
+            Some(false) => false,
+        };
+    }
+    let candidates = if named.is_empty() { unnamed } else { named };
+    (candidates.len() == 1).then(|| candidates.into_iter().next())?
+}
+
 fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
     core_candidates_captured(provider, home, ccs)
         .into_iter()
@@ -579,95 +760,24 @@ fn core_candidates_captured(
         {
             let storage = root.join("auth.json");
             let raw = foreign(&storage, CORE_CAP).unwrap_or(Value::Null);
-            let tokens = &raw["tokens"];
-            let claims = jwt(&tokens["id_token"]);
-            let auth = &claims["https://api.openai.com/auth"];
-            let Some(account) = id(&auth["chatgpt_account_id"]) else {
+            let Some(login) = codex_principal(&raw) else {
                 continue;
             };
-            let address_raw = if py_truth(&claims["email"]) {
-                &claims["email"]
-            } else {
-                &claims["https://api.openai.com/profile"]["email"]
-            };
-            let Some(address) = email(address_raw, false) else {
-                continue;
-            };
-            if !tokens["account_id"].is_null() && tokens["account_id"] != account {
-                continue;
-            }
-            let fields = [
-                &auth["chatgpt_user_id"],
-                &auth["user_id"],
-                &claims["sub"],
-                &claims["iss"],
-            ];
-            if fields.iter().any(|v| !v.is_null() && id(v).is_none()) {
-                continue;
-            }
-            if py_truth(fields[0]) && py_truth(fields[1]) && fields[0] != fields[1] {
-                continue;
-            }
-            let user = if py_truth(fields[0]) {
-                fields[0]
-            } else {
-                fields[1]
-            };
-            let binding = json!([
-                account,
-                user,
-                claims["sub"],
-                claims["iss"],
-                if py_truth(user) || (py_truth(&claims["sub"]) && py_truth(&claims["iss"])) {
-                    Value::Null
-                } else {
-                    json!(address)
-                }
-            ]);
-            let access = jwt(&tokens["access_token"]);
-            let access_auth = &access["https://api.openai.com/auth"];
-            if [
-                ("chatgpt_account_id", &auth["chatgpt_account_id"]),
-                ("chatgpt_user_id", user),
-                ("user_id", user),
-            ]
-            .iter()
-            .any(|(key, expected)| {
-                access_auth
-                    .get(key)
-                    .is_some_and(|v| py_truth(expected) && v != *expected)
-            }) || [("sub", &claims["sub"]), ("iss", &claims["iss"])]
-                .iter()
-                .any(|(key, expected)| {
-                    access
-                        .get(key)
-                        .is_some_and(|v| py_truth(expected) && v != *expected)
-                })
-            {
-                continue;
-            }
-            let Some(access_token) = secret(&tokens["access_token"]) else {
-                continue;
-            };
-            let Some(id_token) = tokens["id_token"].as_str() else {
-                continue;
-            };
-            let plan = desktop_text(&auth["chatgpt_plan_type"], 64);
             let snapshot = ToolCodexLogin {
                 folder: root.clone(),
-                account: account.to_owned(),
-                email: address.clone(),
+                account: login.account.to_owned(),
+                email: login.email.clone(),
                 last_refresh: raw["last_refresh"].as_str().map(str::to_owned),
-                id_token: id_token.to_owned(),
-                access_token: access_token.to_owned(),
+                id_token: login.id_token.to_owned(),
+                access_token: login.access_token.to_owned(),
             };
             (
                 storage,
-                binding.clone(),
-                json!([tokens, binding]),
-                address,
-                plan,
-                json!({"_token":access_token,"_account":account,"_loginChangedAt":snapshot.last_refresh}),
+                login.binding.clone(),
+                json!([raw["tokens"], login.binding]),
+                login.email,
+                login.plan,
+                json!({"_token":login.access_token,"_account":login.account,"_loginChangedAt":snapshot.last_refresh}),
                 Some(snapshot),
             )
         } else {
@@ -704,7 +814,7 @@ fn core_candidates_captured(
             )
         };
         let mut item = json!({"locator":digest(&json!([provider, storage.to_string_lossy().replace('\\', "/")])), "selectors":selectors,
-            "identity":{"kind": if provider == "codex" { "codex-principal-v1" } else { "claude-account-org-v1" }, "key":digest(&json!([provider, binding]))},
+            "identity":{"kind": if provider == "codex" { "codex-principal-v1" } else { "claude-account-org-v1" }, "key":identity_key(provider, &binding)},
             "revision":digest(&revision), "email":address, "plan":plan});
         item.as_object_mut()
             .expect("candidate")
@@ -789,16 +899,24 @@ pub enum ToolLogin {
 /// memory and strips the refresh token so callers can run Codex only in a private sanitized temp
 /// home without ever touching T3's live login.
 pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
-    if !cfg!(target_os = "linux")
-        || !home.is_absolute()
+    if !cfg!(target_os = "linux") {
+        return ToolLogin::NotListed;
+    }
+    match codex_row_login(home, ccs, identity) {
+        None => ToolLogin::NotListed,
+        Some(None) => ToolLogin::Absent,
+        Some(Some(snapshot)) => ToolLogin::Found(snapshot),
+    }
+}
+
+fn codex_row_login(home: &Path, ccs: &Path, identity: &str) -> Option<Option<ToolCodexLogin>> {
+    if !home.is_absolute()
         || !proof::ascii(&home.to_string_lossy())
         || !proof::ascii(&ccs.to_string_lossy())
     {
-        return ToolLogin::NotListed;
+        return None;
     }
-    let Some(listed) = proof::scope_opt(|| core_candidates_captured("codex", home, ccs)) else {
-        return ToolLogin::NotListed;
-    };
+    let listed = proof::scope_opt(|| core_candidates_captured("codex", home, ccs))?;
     let tool_owned = |row: &Value| {
         let selectors: Vec<&str> = row["selectors"]
             .as_array()
@@ -811,18 +929,15 @@ pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
                 .iter()
                 .all(|s| !s.starts_with("codex-profile:") || *s == "codex-profile:default")
     };
-    let Some((_, Some(snapshot))) = listed
+    let found = listed
         .into_iter()
         .filter(|(row, _)| {
             tool_owned(row)
                 && row["identity"]["kind"] == "codex-principal-v1"
                 && row["identity"]["key"] == identity
         })
-        .min_by(|(a, _), (b, _)| a["locator"].as_str().cmp(&b["locator"].as_str()))
-    else {
-        return ToolLogin::Absent;
-    };
-    ToolLogin::Found(snapshot)
+        .min_by(|(a, _), (b, _)| a["locator"].as_str().cmp(&b["locator"].as_str()));
+    Some(found.and_then(|(_, snapshot)| snapshot))
 }
 fn py_truth(v: &Value) -> bool {
     match v {

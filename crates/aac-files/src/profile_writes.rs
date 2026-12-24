@@ -1658,6 +1658,70 @@ fn publish_at(
     }
 }
 
+/// Codex's own two write locks of a home, in the order Codex takes them.
+#[cfg(unix)]
+const CODEX_WRITE_LOCKS: [&str; 2] = ["auth.lock", "auth.json.lock"];
+
+#[cfg(unix)]
+fn hold_codex_lock(home: &File, name: &str) -> io::Result<File> {
+    use rustix::fs::OFlags;
+    let file = File::from(
+        rustix::fs::openat(
+            home,
+            name,
+            OFlags::RDWR | OFlags::CREATE | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            super::file_mode(0o600),
+        )
+        .map_err(io::Error::from)?,
+    );
+    let meta = file.metadata()?;
+    if !meta.is_file() || super::path::foreign(&meta) {
+        return Err(refused());
+    }
+    fs2::FileExt::lock_exclusive(&file)?;
+    Ok(file)
+}
+
+/// Replaces `auth.json` of a tool's own Codex home while holding Codex's write locks, so a running
+/// Codex cannot save over it halfway. `next` sees the login under those locks (`None` when the
+/// home is signed out) and returns the replacement, or `None` to leave the home unchanged (the
+/// answer is then `false`). A login or lock file that is a link, has a second name or belongs to
+/// someone else is refused.
+#[cfg(unix)]
+pub fn replace_codex_login(
+    home: &Path,
+    next: impl FnOnce(Option<&[u8]>) -> Option<Vec<u8>>,
+) -> io::Result<bool> {
+    use super::read::{Owner, Read, ReadPolicy};
+    let folder = open_owned_dir(home)?;
+    let mut held = Vec::with_capacity(CODEX_WRITE_LOCKS.len());
+    for name in CODEX_WRITE_LOCKS {
+        held.push(hold_codex_lock(&folder, name)?);
+    }
+    let policy = ReadPolicy::capped(MAX_PROFILE_BYTES as u64).owner(Owner::Mine);
+    let current = match super::read::read_at(&folder, OsStr::new("auth.json"), &policy) {
+        Read::Absent => None,
+        Read::Bytes(current, _) => {
+            let named =
+                rustix::fs::statat(&folder, "auth.json", rustix::fs::AtFlags::SYMLINK_NOFOLLOW)
+                    .map_err(io::Error::from)?;
+            if named.st_nlink != 1 {
+                return Err(refused());
+            }
+            Some(current)
+        }
+        _ => return Err(refused()),
+    };
+    let Some(replacement) = next(current.as_deref()) else {
+        return Ok(false);
+    };
+    replace(
+        stage_at(folder, home, &replacement)?,
+        &home.join("auth.json"),
+    )?;
+    Ok(true)
+}
+
 /// The saved-file and live-file result keeps the existing public job error mapping.
 #[derive(Debug, PartialEq, Eq)]
 pub enum LoginInstallError {
@@ -1872,6 +1936,63 @@ mod tests {
                 .exists()
         );
         let _next = AntigravityMaintenanceLease::claim(&root, b"third-holder")?;
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_login_behind_a_link_or_a_second_name_is_left_alone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scope = tempfile::tempdir()?;
+        let root = scope.path().canonicalize()?;
+        let elsewhere = root.join("elsewhere.json");
+        fs::write(&elsewhere, b"kept")?;
+        for (name, plant) in [("linked", true), ("twice-named", false)] {
+            let home = root.join(name);
+            fs::create_dir(&home)?;
+            if plant {
+                std::os::unix::fs::symlink(&elsewhere, home.join("auth.json"))?;
+            } else {
+                fs::hard_link(&elsewhere, home.join("auth.json"))?;
+            }
+            assert!(
+                replace_codex_login(&home, |_| Some(b"new".to_vec())).is_err(),
+                "{name}"
+            );
+            assert_eq!(fs::read(&elsewhere)?, b"kept", "{name}");
+        }
+        let home = root.join("plain");
+        fs::create_dir(&home)?;
+        assert!(replace_codex_login(&home, |current| {
+            current.is_none().then(|| b"first".to_vec())
+        })?);
+        assert!(!replace_codex_login(&home, |_| None)?);
+        assert_eq!(fs::read(home.join("auth.json"))?, b"first");
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_codex_login_waits_for_the_lock_codex_holds() -> Result<(), Box<dyn std::error::Error>> {
+        let scope = tempfile::tempdir()?;
+        let home = scope.path().canonicalize()?;
+        fs::write(home.join("auth.json"), b"old")?;
+        let codex = File::create(home.join("auth.json.lock"))?;
+        fs2::FileExt::lock_exclusive(&codex)?;
+        let (done, written) = std::sync::mpsc::channel();
+        let writer = {
+            let home = home.clone();
+            std::thread::spawn(move || {
+                let replaced = replace_codex_login(&home, |_| Some(b"new".to_vec()));
+                let _ = done.send(replaced.is_ok_and(|replaced| replaced));
+            })
+        };
+        assert!(written.recv_timeout(Duration::from_millis(300)).is_err());
+        assert_eq!(fs::read(home.join("auth.json"))?, b"old");
+        fs2::FileExt::unlock(&codex)?;
+        assert!(written.recv_timeout(Duration::from_secs(30))?);
+        writer.join().expect("writer");
+        assert_eq!(fs::read(home.join("auth.json"))?, b"new");
         Ok(())
     }
 

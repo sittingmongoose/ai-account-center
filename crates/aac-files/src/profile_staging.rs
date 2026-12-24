@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::windows::fs::symlink_file;
 use std::{
     fs, io,
-    path::Path,
+    path::{Path, PathBuf},
     time::{Duration, UNIX_EPOCH},
 };
 
@@ -86,12 +86,20 @@ pub fn sweep(root: &Path, now_ms: u64) -> io::Result<usize> {
 }
 
 fn sweep_expired(parent: &Path, now_ms: u64, valid: fn(&str) -> bool) -> io::Result<usize> {
+    let cutoff = Duration::from_millis(now_ms).saturating_sub(Duration::from_secs(3600));
+    sweep_where(parent, valid, |_, modified| modified <= cutoff)
+}
+
+fn sweep_where(
+    parent: &Path,
+    valid: fn(&str) -> bool,
+    doomed: impl Fn(&str, Duration) -> bool,
+) -> io::Result<usize> {
     match owned_directory(parent) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error),
         Ok(()) => {}
     }
-    let cutoff = Duration::from_millis(now_ms).saturating_sub(Duration::from_secs(3600));
     let mut removed = 0;
     for entry in fs::read_dir(parent)?.flatten() {
         let name = entry.file_name();
@@ -106,7 +114,7 @@ fn sweep_expired(parent: &Path, now_ms: u64, valid: fn(&str) -> bool) -> io::Res
                     .modified()
                     .ok()
                     .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                    .is_some_and(|age| age <= cutoff)
+                    .is_some_and(|modified| doomed(name, modified))
         }) {
             continue;
         }
@@ -115,6 +123,75 @@ fn sweep_expired(parent: &Path, now_ms: u64, valid: fn(&str) -> bool) -> io::Res
         }
     }
     Ok(removed)
+}
+
+const CODEX_SIGNIN_DIR: &str = "codex-signin";
+const CODEX_SIGNIN_STALE: Duration = Duration::from_secs(30 * 60);
+
+fn lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn codex_signin_name(name: &str) -> bool {
+    name.split_once("-job_")
+        .is_some_and(|(account, job)| lower_hex(account, 16) && lower_hex(job, 16))
+}
+
+fn codex_signin_leaf(identity: &str, job: &str) -> io::Result<String> {
+    let name = format!("{}-{job}", identity.get(..16).unwrap_or_default());
+    if !codex_signin_name(&name) {
+        return Err(io::Error::other("invalid staging name"));
+    }
+    Ok(name)
+}
+
+/// The private Codex home one sign-in job writes into on the computer that keeps the account's
+/// login in a tool's own home: `<root>/codex-signin/<account>-<job>`.
+pub fn codex_signin_path(root: &Path, identity: &str, job: &str) -> io::Result<PathBuf> {
+    Ok(root
+        .join(CODEX_SIGNIN_DIR)
+        .join(codex_signin_leaf(identity, job)?))
+}
+
+/// Creates that home, owner-only, before the CLI starts.
+pub fn prepare_codex_signin(root: &Path, identity: &str, job: &str) -> io::Result<PathBuf> {
+    let path = codex_signin_path(root, identity, job)?;
+    let mut missing = fs::DirBuilder::new();
+    missing.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut missing, 0o700);
+    missing.create(root)?;
+    let root_dir = open_owned_dir(root)?;
+    let parent_dir = ensure_owned_child_dir(&root_dir, CODEX_SIGNIN_DIR, false)?;
+    create_private_dir_at(&parent_dir, codex_signin_leaf(identity, job)?)?;
+    Ok(path)
+}
+
+/// Removes that home; a home already removed by the sign-in itself is fine.
+pub fn discard_codex_signin(root: &Path, identity: &str, job: &str) -> io::Result<()> {
+    let parent = root.join(CODEX_SIGNIN_DIR);
+    let name = codex_signin_leaf(identity, job)?;
+    match owned_directory(&parent) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+        Ok(()) => remove(&parent, &name, codex_signin_name).map(|_| ()),
+    }
+}
+
+/// Removes sign-in homes no job will return to: every earlier one of this account (only one
+/// sign-in per account runs at a time) and any other left for half an hour, past the life of a
+/// device code.
+pub fn sweep_codex_signins(root: &Path, identity: &str, now_ms: u64) -> io::Result<usize> {
+    let account = identity.get(..16).unwrap_or_default();
+    let cutoff = Duration::from_millis(now_ms).saturating_sub(CODEX_SIGNIN_STALE);
+    sweep_where(
+        &root.join(CODEX_SIGNIN_DIR),
+        codex_signin_name,
+        |name, modified| name.starts_with(account) || modified <= cutoff,
+    )
 }
 
 fn antigravity_name(name: &str) -> bool {

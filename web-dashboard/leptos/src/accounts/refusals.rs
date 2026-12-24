@@ -96,9 +96,13 @@ pub fn error_text(failure: Failure<'_>, ctx: Ctx<'_>) -> Refusal {
             "Something failed on the dashboard",
             "Nothing was changed. Try again.",
         ),
-        "step3_t3_signin" => plain(
-            "Sign in through T3 instead",
-            "While Central Logins step 3 is active, Codex accounts sign in inside their T3 instance rather than through AAC.",
+        "codex_computer_unavailable" => plain(
+            "That computer is not set up",
+            "The computer with this Codex login needs a plain SSH alias on the dashboard computer.",
+        ),
+        "codex_not_pinned" => plain(
+            "Not tied to a T3 sign-in",
+            "Remove this Codex account and add it again, so it is tied to its T3 sign-in.",
         ),
         "codex_candidate_missing" => plain(
             "T3 Codex sign-in is no longer available",
@@ -609,11 +613,10 @@ pub fn unavailable_text(reason: &str, provider: &str) -> String {
             format!("Needs setup: a second {label} account cannot be kept apart yet.")
         }
         "extension_update_required" => "Needs an update of the browser extension first.".into(),
-        "step3_t3_signin" => {
-            "Sign in to Codex through T3 on your computer while Central Logins step 3 is active."
-                .into()
-        }
         "step3_damaged" => "The Central Logins switch file cannot be read safely.".into(),
+        "codex_computer_unavailable" => {
+            "The computer with this Codex login needs a plain SSH alias on the dashboard computer.".into()
+        }
         _ => String::new(),
     }
 }
@@ -1014,10 +1017,6 @@ mod tests {
             "Needs an update of the browser extension first."
         );
         assert_eq!(
-            unavailable_text("step3_t3_signin", "codex"),
-            "Sign in to Codex through T3 on your computer while Central Logins step 3 is active."
-        );
-        assert_eq!(
             unavailable_text("step3_damaged", "codex"),
             "The Central Logins switch file cannot be read safely."
         );
@@ -1032,7 +1031,8 @@ mod tests {
             ("step3_busy", "Switch is busy"),
             ("registry_unavailable", "Account list unavailable"),
             ("rollback_failed", "Saved partially"),
-            ("step3_t3_signin", "Sign in through T3 instead"),
+            ("codex_not_pinned", "Not tied to a T3 sign-in"),
+            ("codex_computer_unavailable", "That computer is not set up"),
             (
                 "codex_candidate_missing",
                 "T3 Codex sign-in is no longer available",

@@ -1,0 +1,440 @@
+#![cfg(unix)]
+#![allow(clippy::unwrap_used, clippy::expect_used, missing_docs)]
+
+use aac_agent::signin_session::process::relay_argv;
+use base64::Engine;
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+};
+
+const STAND_IN_CODEX: &str = r#"#!/bin/sh
+printf '%s\n' "$*" > "$HOME/codex-arguments"
+if [ -f "$HOME/codex-waits" ]; then
+  echo "started $$"
+  exec sleep 600
+fi
+if [ -f "$HOME/codex-is-refused" ]; then
+  echo 'device code expired' >&2
+  exit 1
+fi
+cat "$HOME/issued.json" > "$CODEX_HOME/auth.json"
+"#;
+
+const JOB: &str = "job_00000000000000aa";
+const NEXT_JOB: &str = "job_00000000000000bb";
+
+fn private(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+fn folder(path: &Path) {
+    std::fs::create_dir_all(path).unwrap();
+    private(path, 0o700);
+}
+
+fn file(path: &Path, text: &str) {
+    folder(path.parent().unwrap());
+    std::fs::write(path, text).unwrap();
+    private(path, 0o600);
+}
+
+fn jwt(claims: &Value) -> String {
+    let encode =
+        |value: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+    format!("{}.{}.c2ln", encode(&json!({"alg":"none"})), encode(claims))
+}
+
+fn login(who: &str, refresh: &str) -> String {
+    let account = json!({
+        "chatgpt_account_id": format!("account-{who}"),
+        "chatgpt_user_id": format!("person-{who}"),
+        "chatgpt_plan_type": "pro",
+    });
+    let claims = json!({
+        "email": format!("{who}@example.test"),
+        "sub": format!("subject-{who}"),
+        "iss": "https://auth.example.test",
+        "https://api.openai.com/auth": account,
+    });
+    json!({
+        "auth_mode": "chatgpt",
+        "tokens": {
+            "id_token": jwt(&claims),
+            "access_token": jwt(&claims),
+            "refresh_token": refresh,
+            "account_id": format!("account-{who}"),
+        },
+        "last_refresh": "2026-12-14T00:00:00Z",
+    })
+    .to_string()
+}
+
+struct Computer {
+    _scope: tempfile::TempDir,
+    home: PathBuf,
+}
+
+impl Computer {
+    fn new() -> Self {
+        let scope = tempfile::tempdir().unwrap();
+        let home = scope.path().canonicalize().unwrap().join("home");
+        folder(&home);
+        aac_test_support::write_executable(&home.join(".local/bin/codex"), STAND_IN_CODEX, 0o755)
+            .unwrap();
+        Self {
+            _scope: scope,
+            home,
+        }
+    }
+
+    fn instance(&self, name: &str) -> PathBuf {
+        self.home.join(".codex-t3").join(name)
+    }
+
+    fn sign_in_instance(&self, name: &str, text: &str) {
+        file(&self.instance(name).join("auth.json"), text);
+    }
+
+    fn read_instance(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.instance(name).join("auth.json")).ok()
+    }
+
+    fn name_instances(&self, instances: &[(&str, &str)]) {
+        let entries: serde_json::Map<String, Value> = instances
+            .iter()
+            .enumerate()
+            .map(|(index, (name, label))| {
+                folder(&self.instance(name));
+                (
+                    format!("codex_{index}"),
+                    json!({"driver":"codex","displayName":label,
+                        "config":{"homePath":self.instance(name)}}),
+                )
+            })
+            .collect();
+        file(
+            &self.home.join(".t3/userdata/settings.json"),
+            &json!({"providerInstances": entries}).to_string(),
+        );
+    }
+
+    fn command(&self, program: &str) -> Command {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("HOME", &self.home)
+            .env("PATH", "/usr/bin:/bin");
+        command
+    }
+
+    fn agent(&self, verb: &str, args: Value) -> Value {
+        let request = json!({"protocol":1,"verb":verb,"id":"test","deadlineMs":30000,"args":args});
+        let mut child = self
+            .command(env!("CARGO_BIN_EXE_aac-agent"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        let last = String::from_utf8(output.stdout).unwrap();
+        let event: Value = serde_json::from_str(last.lines().last().unwrap()).unwrap();
+        assert_eq!(event["type"], "result", "{event}");
+        event["value"].clone()
+    }
+
+    fn pin(&self, who: &str) -> String {
+        let other = Computer::new();
+        other.sign_in_instance("pinned", &login(who, "pinned"));
+        let inventory = other.agent(
+            "failover-inventory",
+            json!({"version":1,"action":"inventory","provider":"codex",
+                "homeDir":other.home,"ccsDir":other.home.join(".ccs")}),
+        );
+        inventory["candidates"][0]["identity"]["key"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    fn step(&self, action: &str, who: &str, job: &str) -> Value {
+        self.agent(
+            "codex-signin",
+            json!({"action":action,"jobId":job,"identity":self.pin(who),
+                "email":format!("{who}@example.test")}),
+        )
+    }
+
+    fn prepared(&self, who: &str, job: &str) -> Vec<String> {
+        let reply = self.step("prepare", who, job);
+        assert_eq!(reply["status"], "ok", "{reply}");
+        serde_json::from_value(reply["argv"].clone()).unwrap()
+    }
+
+    fn start(&self, argv: Vec<String>) -> Child {
+        let relayed = relay_argv(true, argv);
+        self.command(&relayed[0])
+            .args(&relayed[1..])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    fn run_cli(&self, argv: Vec<String>) -> bool {
+        let mut child = self.start(argv);
+        let input = child.stdin.take();
+        let status = child.wait_with_output().unwrap().status;
+        drop(input);
+        status.success()
+    }
+
+    fn staged_homes(&self) -> usize {
+        std::fs::read_dir(self.home.join(".ccs/codex-signin"))
+            .map(|entries| entries.count())
+            .unwrap_or(0)
+    }
+}
+
+#[test]
+fn the_same_account_replaces_the_instance_login_and_leaves_nothing_staged() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    computer.sign_in_instance("team", &login("team", "team"));
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    let argv = computer.prepared("work", JOB);
+    assert_eq!(computer.staged_homes(), 1);
+    assert!(computer.run_cli(argv));
+    let arguments = std::fs::read_to_string(computer.home.join("codex-arguments")).unwrap();
+    assert!(arguments.ends_with("login --device-auth\n"), "{arguments}");
+    assert_eq!(
+        computer.read_instance("work").unwrap(),
+        login("work", "old")
+    );
+
+    let reply = computer.step("install", "work", JOB);
+    assert_eq!(
+        reply,
+        json!({"status":"ok","email":"work@example.test","plan":"pro"})
+    );
+    assert_eq!(computer.read_instance("work").unwrap(), issued);
+    assert_eq!(
+        computer.read_instance("team").unwrap(),
+        login("team", "team")
+    );
+    let saved = std::fs::metadata(computer.instance("work").join("auth.json")).unwrap();
+    assert_eq!(saved.permissions().mode() & 0o777, 0o600);
+    assert_eq!(computer.staged_homes(), 0);
+}
+
+#[test]
+fn another_account_is_refused_and_the_instance_stays_byte_for_byte() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    file(&computer.home.join("issued.json"), &login("team", "new"));
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    let reply = computer.step("install", "work", JOB);
+
+    assert_eq!(
+        reply,
+        json!({"status":"refused","code":"identity_mismatch"})
+    );
+    assert_eq!(
+        computer.read_instance("work").unwrap(),
+        login("work", "old")
+    );
+    assert_eq!(computer.staged_homes(), 0);
+}
+
+#[test]
+fn a_login_renewed_while_the_code_was_open_is_still_replaced() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    computer.sign_in_instance("work", &login("work", "renewed"));
+
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+    assert_eq!(computer.read_instance("work").unwrap(), issued);
+}
+
+#[test]
+fn saved_accounts_beside_the_login_are_kept() {
+    let computer = Computer::new();
+    let mut old: Value = serde_json::from_str(&login("work", "old")).unwrap();
+    old["other_sessions"] = json!([{"label":"kept"}]);
+    computer.sign_in_instance("work", &old.to_string());
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+    let saved: Value = serde_json::from_str(&computer.read_instance("work").unwrap()).unwrap();
+    assert_eq!(saved["other_sessions"], old["other_sessions"]);
+    assert_eq!(saved["tokens"]["refresh_token"], "new");
+}
+
+#[test]
+fn a_cancel_ends_the_cli_and_removes_the_staged_home() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    file(&computer.home.join("codex-waits"), "");
+
+    let mut child = computer.start(computer.prepared("work", JOB));
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let pid = line.trim().strip_prefix("started ").unwrap().to_owned();
+    assert_eq!(computer.staged_homes(), 1);
+    drop(child.stdin.take());
+    assert!(!child.wait().unwrap().success());
+
+    assert!(
+        !computer
+            .command("/bin/sh")
+            .args(["-c", "kill -0 \"$1\"", "sh", &pid])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(computer.staged_homes(), 0);
+    assert_eq!(
+        computer.read_instance("work").unwrap(),
+        login("work", "old")
+    );
+}
+
+#[test]
+fn an_expired_code_leaves_nothing_staged_and_changes_nothing() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    file(&computer.home.join("codex-is-refused"), "");
+
+    assert!(!computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.staged_homes(), 0);
+    assert_eq!(
+        computer.step("install", "work", JOB),
+        json!({"status":"refused","code":"unexpected_output"})
+    );
+    assert_eq!(
+        computer.read_instance("work").unwrap(),
+        login("work", "old")
+    );
+}
+
+#[test]
+fn a_login_nobody_installed_is_cleared_by_the_next_sign_in() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.staged_homes(), 1);
+
+    computer.prepared("work", NEXT_JOB);
+    assert_eq!(computer.staged_homes(), 1);
+    assert_eq!(computer.step("discard", "work", NEXT_JOB)["status"], "ok");
+    assert_eq!(computer.staged_homes(), 0);
+    assert_eq!(
+        computer.read_instance("work").unwrap(),
+        login("work", "old")
+    );
+}
+
+#[test]
+fn a_linked_login_is_never_written_through() {
+    let computer = Computer::new();
+    let elsewhere = computer.home.join("elsewhere/auth.json");
+    file(&elsewhere, &login("work", "old"));
+    folder(&computer.instance("work"));
+    std::os::unix::fs::symlink(&elsewhere, computer.instance("work").join("auth.json")).unwrap();
+    file(&computer.home.join("issued.json"), &login("work", "new"));
+    computer.name_instances(&[("work", "work@example.test")]);
+
+    let prepared = computer.step("prepare", "work", JOB);
+
+    assert_eq!(prepared["status"], "refused", "{prepared}");
+    assert_eq!(
+        std::fs::read_to_string(&elsewhere).unwrap(),
+        login("work", "old")
+    );
+}
+
+#[test]
+fn a_signed_out_instance_named_for_the_account_takes_the_login() {
+    let computer = Computer::new();
+    computer.name_instances(&[
+        ("first", "work@example.test"),
+        ("second", "team@example.test"),
+        ("third", "Spare"),
+    ]);
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+    assert_eq!(computer.read_instance("first").unwrap(), issued);
+    assert_eq!(computer.read_instance("second"), None);
+    assert_eq!(computer.read_instance("third"), None);
+}
+
+#[test]
+fn the_only_signed_out_instance_takes_the_login() {
+    let computer = Computer::new();
+    computer.sign_in_instance("team", &login("team", "team"));
+    computer.name_instances(&[("team", "Team"), ("spare", "Spare")]);
+    let issued = login("work", "new");
+    file(&computer.home.join("issued.json"), &issued);
+
+    assert!(computer.run_cli(computer.prepared("work", JOB)));
+    assert_eq!(computer.step("install", "work", JOB)["status"], "ok");
+
+    assert_eq!(computer.read_instance("spare").unwrap(), issued);
+    assert_eq!(
+        computer.read_instance("team").unwrap(),
+        login("team", "team")
+    );
+}
+
+#[test]
+fn a_computer_where_the_instance_cannot_be_told_starts_nothing() {
+    for instances in [
+        vec![("first", "One"), ("second", "Two")],
+        vec![("first", "team@example.test")],
+        vec![],
+    ] {
+        let computer = Computer::new();
+        computer.name_instances(&instances);
+
+        assert_eq!(
+            computer.step("prepare", "work", JOB),
+            json!({"status":"refused","code":"instance_missing"}),
+            "{instances:?}"
+        );
+        assert_eq!(computer.staged_homes(), 0);
+    }
+}
+
+#[test]
+fn a_computer_without_codex_says_so() {
+    let computer = Computer::new();
+    computer.sign_in_instance("work", &login("work", "old"));
+    std::fs::remove_file(computer.home.join(".local/bin/codex")).unwrap();
+
+    assert_eq!(
+        computer.step("prepare", "work", JOB),
+        json!({"status":"refused","code":"codex_missing"})
+    );
+    assert_eq!(computer.staged_homes(), 0);
+}

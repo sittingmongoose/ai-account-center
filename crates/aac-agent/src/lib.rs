@@ -8,6 +8,8 @@ mod claude_host;
 mod claude_usage;
 /// Step-3 Codex reset host (`--codex-reset`) and shared sanitized temp-home helpers.
 pub mod codex_reset;
+#[cfg(unix)]
+mod codex_signin;
 /// In-memory Codex update process runtime.
 pub mod codex_update;
 mod cursor_open;
@@ -604,6 +606,11 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
         })
         .await;
     }
+    #[cfg(unix)]
+    if request.verb == "codex-signin" {
+        let args = request.args.clone();
+        return blocking(move || codex_signin::run(&args)).await;
+    }
     if request.verb == "cursor-open" {
         return cursor_open::run(&request.args).await;
     }
@@ -626,7 +633,7 @@ async fn dispatch(request: &Request) -> Result<serde_json::Value, Failure> {
         return inventory::run(&request.args).await;
     }
     if request.verb != "health" {
-        return Err(Failure::new(Cause::Refused, "unsupported agent verb"));
+        return Err(Failure::new(Cause::Refused, aac_protocol::UNSUPPORTED_VERB));
     }
     if request.args.as_object().is_none_or(|args| !args.is_empty()) {
         return Err(Failure::new(Cause::Refused, "health takes no arguments"));

@@ -457,30 +457,26 @@ fn is_executable_file(candidate: &Path) -> bool {
     }
 }
 
+const CODEX_EXE: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
+
 fn resolve_codex_binary(home: &Path, path_env: Option<&OsStr>) -> PathBuf {
-    let exe = if cfg!(windows) { "codex.exe" } else { "codex" };
-    if let Some(paths) = path_env {
-        for dir in std::env::split_paths(paths) {
-            if !dir.is_absolute() {
-                continue;
-            }
-            let candidate = dir.join(exe);
-            if is_executable_file(&candidate) {
-                return candidate;
-            }
-        }
-    }
+    installed_codex(home, path_env).unwrap_or_else(|| PathBuf::from(CODEX_EXE))
+}
+
+pub(crate) fn installed_codex(home: &Path, path_env: Option<&OsStr>) -> Option<PathBuf> {
+    let searched = path_env
+        .into_iter()
+        .flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute());
     let fallbacks = [
-        home.join(".local").join("bin").join(exe),
-        home.join(".bun").join("bin").join(exe),
-        PathBuf::from("/usr/local/bin").join(exe),
+        home.join(".local").join("bin"),
+        home.join(".bun").join("bin"),
+        PathBuf::from("/usr/local/bin"),
     ];
-    for candidate in fallbacks {
-        if is_executable_file(&candidate) {
-            return candidate;
-        }
-    }
-    PathBuf::from(exe)
+    searched
+        .chain(fallbacks)
+        .map(|dir| dir.join(CODEX_EXE))
+        .find(|candidate| is_executable_file(candidate))
 }
 
 fn valid_hex64(value: &str) -> bool {

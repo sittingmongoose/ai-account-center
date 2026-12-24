@@ -156,7 +156,7 @@ pub(crate) fn run(verb: &str, args: &Value) -> Result<Value, Failure> {
         "login-unapply" if args.get("tool").is_some() => tool_unapply(args),
         "login-apply" => apply(args),
         "login-unapply" => unapply(args),
-        _ => Err(refused("unsupported agent verb")),
+        _ => Err(refused(aac_protocol::UNSUPPORTED_VERB)),
     }
 }
 

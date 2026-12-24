@@ -18,7 +18,10 @@ mod web_sessions;
 use super::coordinator::FailoverCoordinator;
 use super::{AccountUsageCache, Desktop, dashboard, rows, sampler, sources};
 use crate::last_readable::{LastReadable, Listed};
-use crate::{agent_transport::Agents, collection::Collection};
+use crate::{
+    agent_transport::{Agents, Selector},
+    collection::Collection,
+};
 use aac_core::UtcMs;
 use aac_files::{
     login_rollback::CodexPin,
@@ -227,6 +230,19 @@ impl Producer {
     pub(crate) fn with_home(mut self, home: Option<PathBuf>) -> Self {
         self.home = home;
         self
+    }
+
+    pub(crate) fn codex_home_computer(&self) -> &'static str {
+        self.dashboard_computer()
+            .unwrap_or_else(aac_status::computers::t3_codex_computer_id)
+    }
+
+    pub(crate) fn is_this_computer(&self, computer: &Selector) -> bool {
+        let here = self.dashboard_computer();
+        computer
+            .ssh_host
+            .as_deref()
+            .is_none_or(|alias| crate::dashboard_host::names(here, alias))
     }
 
     fn dashboard_computer(&self) -> Option<&'static str> {
