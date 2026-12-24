@@ -1,3 +1,4 @@
+use crate::analytics_live::Live;
 use crate::answers_owned::AnswersOwned;
 use crate::compact_share::registry::CompactRegistrySnapshot;
 use crate::compact_share::reports::CompactAgentReportsState;
@@ -12,6 +13,7 @@ use crate::status_run::{
     RunCancel, deadline_budget, run, run_machine_cancellable, run_sync, ssh_argv,
 };
 use crate::status_tools;
+use crate::usage_findings::ByComputer;
 use aac_num::intl::Zone;
 use aac_status::answers_engine::closing_card_versions;
 use aac_status::produce::answered::{ResolvedWaits, resolved_card_waits};
@@ -24,6 +26,7 @@ use aac_status::produce::pinned_input;
 use aac_status::produce::simlock::{self, Status as SimlockStatus};
 pub(crate) use aac_status::produce::usage::UsageInput;
 use aac_status::share::js_text;
+use aac_status::usage_findings::Finding;
 use sha2::Digest;
 
 #[derive(Default)]
@@ -293,6 +296,7 @@ struct State {
     simlock: Collected<SimlockStatus>,
     simlock_workers: Option<Vec<&'static str>>,
     usage: Option<Arc<UsageInput>>,
+    usage_findings: Arc<ByComputer>,
     answers: Arc<AnswersFeed>,
     pins: Arc<PinLists>,
     pinned: Arc<Json>,
@@ -321,6 +325,7 @@ struct PublishSnapshot {
     browsers: Collected<Vec<BrowserMachine>>,
     simlock: Collected<SimlockStatus>,
     usage: Option<Arc<UsageInput>>,
+    usage_findings: Arc<ByComputer>,
     answers: Arc<AnswersFeed>,
     pins: Arc<PinLists>,
     pinned: Arc<Json>,
@@ -401,6 +406,7 @@ impl State {
             simlock: Collected::empty(),
             simlock_workers: None,
             usage: None,
+            usage_findings: Arc::default(),
             answers: Arc::new(AnswersFeed {
                 answers: Vec::new(),
                 sends: Vec::new(),
@@ -435,6 +441,7 @@ impl State {
             browsers: self.browsers.clone(),
             simlock: self.simlock.clone(),
             usage: self.usage.clone(),
+            usage_findings: Arc::clone(&self.usage_findings),
             answers: Arc::clone(&self.answers),
             pins: Arc::clone(&self.pins),
             pinned: Arc::clone(&self.pinned),
@@ -719,6 +726,31 @@ impl Produce {
         {
             let mut state = self.state();
             state.usage = usage.map(Arc::new);
+            state.sources_dirty = true;
+            state.sources_gen = state.sources_gen.wrapping_add(1);
+        }
+        self.trigger_publish();
+    }
+
+    pub(crate) async fn follow_usage_findings(self: Arc<Self>, live: Arc<Live>) {
+        let mut findings = live.findings().subscribe();
+        drop(live);
+        loop {
+            let found = Arc::clone(&findings.borrow_and_update());
+            self.set_usage_findings(found);
+            if findings.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn set_usage_findings(self: &Arc<Self>, found: Arc<ByComputer>) {
+        {
+            let mut state = self.state();
+            if state.usage_findings == found {
+                return;
+            }
+            state.usage_findings = found;
             state.sources_dirty = true;
             state.sources_gen = state.sources_gen.wrapping_add(1);
         }
@@ -1807,7 +1839,7 @@ impl Produce {
         let facts_data = aac_status::produce::sources::facts_data(&zone.name);
         let facts_data_text = js_text(&facts_data);
 
-        let machines = machines_json(&snap.machines);
+        let machines = machines_json(&snap.machines, &snap.usage_findings);
         let browsers = json!(snap.browsers);
         let simlock = json!(snap.simlock);
         let usage_value = snap
@@ -3468,7 +3500,23 @@ fn remote_pins_command(host: HostOs) -> String {
     )
 }
 
-fn machines_json(machines: &BTreeMap<String, Collected<Sample>>) -> Json {
+fn machine_findings(machine: &str, found: &ByComputer) -> Vec<Finding> {
+    let computers = aac_status::computers::registry();
+    let labels = aac_views::analytics_usage::source_tools();
+    found
+        .iter()
+        .filter(|(computer, _)| computers[computer.as_str()]["machineId"] == machine)
+        .flat_map(|(_, found)| found.iter().cloned())
+        .map(|mut finding| {
+            if let Some((_, label)) = labels.iter().find(|(tool, _)| *tool == finding.tool) {
+                finding.tool = (*label).to_owned();
+            }
+            finding
+        })
+        .collect()
+}
+
+fn machines_json(machines: &BTreeMap<String, Collected<Sample>>, found: &ByComputer) -> Json {
     let mut out = Map::new();
     for machine in aac_status::computers::machine_ids() {
         let Some(collected) = machines.get(machine) else {
@@ -3498,6 +3546,10 @@ fn machines_json(machines: &BTreeMap<String, Collected<Sample>>) -> Json {
         }
         if let Some(problems) = &collected.problems {
             value.insert("problems".into(), json!(problems));
+        }
+        let findings = machine_findings(machine, found);
+        if !findings.is_empty() {
+            value.insert("findings".into(), json!(findings));
         }
         out.insert(machine.to_owned(), Json::Object(value));
     }
@@ -3623,6 +3675,75 @@ mod flicker_tests {
                 "links": [],
             }),
         )
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_clock_ahead_is_a_warning_on_its_machine_until_the_usage_pass_clears_it() {
+        use crate::usage_findings::Judged;
+        use aac_status::usage_findings::FindingKind;
+
+        let scratch = tempfile::tempdir().expect("scratch");
+        let ccs = scratch.path().join("ccs");
+        let reports = scratch.path().join("reports");
+        std::fs::create_dir_all(&ccs).expect("ccs folder");
+        std::fs::create_dir_all(&reports).expect("reports folder");
+        let answers = AnswersOwned::new(ccs.clone(), reports);
+        let produce = Produce::new(Feeds::new(), answers, ccs);
+        let live = Arc::new(Live::default());
+        let now = 1_795_000_000_000_u64;
+        let since = clamp_i64(now) - 60_000;
+        let mut published = produce.published_rx.clone();
+        let warnings = |produce: &Arc<Produce>| {
+            let produce = Arc::clone(produce);
+            async move {
+                let (body, _) = tokio::task::spawn_blocking(move || {
+                    produce.view(now, "UTC", &utc_zone(now)).expect("Status")
+                })
+                .await
+                .expect("the Status read");
+                let view: Json = serde_json::from_slice(&body).expect("Status JSON");
+                view["machines"]["rows"]
+                    .as_array()
+                    .expect("machine rows")
+                    .iter()
+                    .filter(|row| row["warnings"] != json!([]))
+                    .map(|row| (row["id"].clone(), row["warnings"].clone()))
+                    .collect::<Vec<_>>()
+            }
+        };
+        assert!(warnings(&produce).await.is_empty());
+
+        let follower = tokio::spawn(Arc::clone(&produce).follow_usage_findings(Arc::clone(&live)));
+        let judged = |count| {
+            vec![Judged {
+                kind: FindingKind::ClockAhead,
+                tool: "codex".to_owned(),
+                count,
+            }]
+        };
+        for (count, expected) in [
+            (
+                3,
+                vec![(
+                    json!("mac"),
+                    json!([
+                        "Clock ahead since 11:05 AM: 3 Codex usage records wait until their time has come and this computer answers"
+                    ]),
+                )],
+            ),
+            (0, vec![]),
+        ] {
+            live.findings().judge("mac", judged(count), since, |_| None);
+            tokio::time::timeout(Duration::from_secs(30), async {
+                while warnings(&produce).await != expected {
+                    published.changed().await.expect("the publisher runs");
+                }
+            })
+            .await
+            .expect("Status shows what the last usage pass found");
+        }
+        drop(live);
+        follower.await.expect("the follower ends with its source");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
