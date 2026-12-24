@@ -231,7 +231,7 @@ pub(super) fn own_login<'a>(
                 && row["identity"]["kind"] == "codex-principal-v1"
                 && row["identity"]["key"] == pin.identity.as_str()
         })
-        .min_by(|a, b| a["locator"].as_str().cmp(&b["locator"].as_str()))
+        .min_by(|a, b| aac_agent::codex_login_order(a, b))
         .ok_or(Unavailable::NoLogin)
 }
 

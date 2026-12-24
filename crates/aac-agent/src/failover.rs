@@ -865,18 +865,31 @@ fn captured_logins(home: &Path, ccs: &Path, identity: &str) -> Option<Vec<Captur
                 && captured.login.is_some()
         })
         .collect();
-    found.sort_by(|a, b| {
-        b.t3()
-            .cmp(&a.t3())
-            .then_with(|| a.row["locator"].as_str().cmp(&b.row["locator"].as_str()))
-    });
+    found.sort_by(|a, b| codex_login_order(&a.row, &b.row));
     Some(found)
 }
 
 /// Every tool-owned Codex login of `identity` on this computer, T3's own homes before `~/.codex`,
 /// found with the same discovery and tool-owned rule as [`codex_tool_login`]; two paths to one file
 /// are one login. Read-only, and the refresh token is stripped from every entry.
-pub fn codex_tool_logins(home: &Path, ccs: &Path, identity: &str) -> Vec<ToolCodexLogin> {
+/// The one order of an identity's tool-owned logins: a T3 instance's own home before the
+/// computer's `~/.codex`, then the lowest locator. Reading, reset claims, renewing and signing in
+/// all pick the first of it, so they mean the same login.
+pub fn codex_login_order(a: &Value, b: &Value) -> std::cmp::Ordering {
+    let t3 = |row: &Value| {
+        row["selectors"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|selector| selector == "t3")
+    };
+    t3(b)
+        .cmp(&t3(a))
+        .then_with(|| a["locator"].as_str().cmp(&b["locator"].as_str()))
+}
+
+pub(crate) fn codex_tool_logins(home: &Path, ccs: &Path, identity: &str) -> Vec<ToolCodexLogin> {
     captured_logins(home, ccs, identity)
         .unwrap_or_default()
         .into_iter()
@@ -911,11 +924,7 @@ pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
     if found.is_empty() {
         return ToolLogin::Absent;
     }
-    match found
-        .into_iter()
-        .min_by(|a, b| a.row["locator"].as_str().cmp(&b.row["locator"].as_str()))
-        .and_then(|captured| captured.login)
-    {
+    match found.into_iter().next().and_then(|captured| captured.login) {
         Some(login) => ToolLogin::Found(login),
         None => ToolLogin::Absent,
     }
