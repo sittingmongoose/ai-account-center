@@ -343,6 +343,7 @@ fn a_capped_book_keeps_the_newest_logs_and_says_so() {
         let home = tempfile::tempdir().unwrap();
         let ccs = tempfile::tempdir().unwrap();
         let min_date = now_ms() - 31 * DAY_MS;
+        let old = now_ms() - 40 * DAY_MS;
         let dir = home.path().join(".codex/sessions/2026/09/01");
         fs::create_dir_all(&dir).unwrap();
         let mut paths = Vec::new();
@@ -352,22 +353,29 @@ fn a_capped_book_keeps_the_newest_logs_and_says_so() {
                 name = (b'a' + index) as char
             ));
             fs::write(&path, codex_log(&format!("session-{}", (b'a' + index) as char), 100)).unwrap();
+            age(&path, old);
             paths.push(path);
+            std::thread::sleep(Duration::from_millis(3));
         }
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
         let full = book_bytes(ccs.path());
         let newest = dir.join("rollout-2026-09-01T00-00-00-z.jsonl");
         fs::write(&newest, codex_log("session-z", 100)).unwrap();
-        aac_usage::book_seam::book_cap(full - 150);
+        age(&newest, old);
+        std::thread::sleep(Duration::from_millis(3));
+        let cap = full - 150;
+        aac_usage::book_seam::book_cap(cap);
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let capped = persistent(home.path(), ccs.path(), &["codex"], min_date, &json!({}), false);
+        let written = book_bytes(ccs.path());
         aac_usage::book_seam::book_cap(0);
         assert_eq!(
             capped["kinds"]["codex"]["bookTrimmed"].as_bool(),
             Some(true),
             "the capped book did not say so above {full} bytes: {capped}"
         );
+        assert!(written <= cap, "the capped book wrote {written} bytes over {cap}");
         let oldest = paths.first().unwrap().clone();
         aac_usage::advance_fixture_clock(Duration::from_secs(5));
         let newest_peeks = count_peeks(std::slice::from_ref(&newest));
