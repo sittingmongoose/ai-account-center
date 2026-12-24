@@ -808,6 +808,17 @@ public static class Formatting
 
     public static string Percent(double value) => Decimal2(value) + "%";
 
+    public static string Counting(double value, double target) => Percent(value);
+
+    public static int Places(string words)
+    {
+        var dot = words.IndexOf('.');
+        if (dot < 0) return 0;
+        var places = 0;
+        for (var index = dot + 1; index < words.Length && char.IsDigit(words[index]); index++) places++;
+        return places;
+    }
+
     public static string TrayTooltip(AccountDashboard? dashboard, bool stale = false, bool configured = true, string? signInState = null)
     {
         const string name = "AI Account Center";
