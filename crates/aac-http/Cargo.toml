@@ -89,6 +89,7 @@ aac-renewal = { workspace = true, features = ["parity-fixtures"] }
 aac-store = { workspace = true, features = ["trim-oracle"] }
 aac-xtask = { path = "../aac-xtask" }
 tokio-tungstenite = "0.29"
+toml = "0.8"
 
 # Linux global allocator (MEM7 lane 1): mimalloc v3 kept ~220-245 MiB of freed pages on
 # live; jemalloc with background purging held a flat trough on the MEM6 twin. Prefixed

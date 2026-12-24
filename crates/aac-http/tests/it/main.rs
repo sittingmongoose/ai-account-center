@@ -491,23 +491,29 @@ mod tree_layout {
         }
     }
 
-    fn eval_cfg(expr: &CfgExpr, target: &Target) -> Poss {
+    fn eval_cfg(expr: &CfgExpr, target: &Target, world: &World) -> Poss {
         match expr {
             CfgExpr::Atom(name, value) => match (name.as_str(), value.as_deref()) {
                 ("windows", None) => Poss::exact(target.windows),
                 ("unix", None) => Poss::exact(target.unix),
                 ("macos", None) => Poss::exact(target.macos),
                 ("linux", None) => Poss::exact(target.linux),
-                ("test", None) if target.current => Poss::exact(cfg!(test)),
+                ("test", None) => Poss::exact(cfg!(test)),
                 ("debug_assertions", None) if target.current => Poss::exact(cfg!(debug_assertions)),
-                ("target_os", Some(os)) if ["linux", "windows", "macos"].contains(&os) => {
-                    Poss::exact(target.os == os)
-                }
-                ("target_family", Some(family)) if ["unix", "windows"].contains(&family) => {
-                    Poss::exact(target.family == family)
-                }
+                ("target_os", Some(os)) => Poss::exact(target.os == os),
+                ("target_family", Some(family)) => Poss::exact(target.family == family),
                 ("target_arch", Some(arch)) if target.current => {
                     Poss::exact(std::env::consts::ARCH == arch)
+                }
+                ("feature", Some(feature)) => {
+                    if world.features.contains(feature) {
+                        Poss {
+                            can_true: true,
+                            can_false: true,
+                        }
+                    } else {
+                        Poss::exact(false)
+                    }
                 }
                 _ => Poss {
                     can_true: true,
@@ -515,7 +521,7 @@ mod tree_layout {
                 },
             },
             CfgExpr::Not(inner) => {
-                let inner = eval_cfg(inner, target);
+                let inner = eval_cfg(inner, target, world);
                 Poss {
                     can_true: inner.can_false,
                     can_false: inner.can_true,
@@ -525,7 +531,7 @@ mod tree_layout {
                 let mut can_true = false;
                 let mut can_false = true;
                 for item in items {
-                    let poss = eval_cfg(item, target);
+                    let poss = eval_cfg(item, target, world);
                     can_true |= poss.can_true;
                     can_false &= poss.can_false;
                 }
@@ -538,7 +544,7 @@ mod tree_layout {
                 let mut can_true = true;
                 let mut can_false = false;
                 for item in items {
-                    let poss = eval_cfg(item, target);
+                    let poss = eval_cfg(item, target, world);
                     can_true &= poss.can_true;
                     can_false |= poss.can_false;
                 }
@@ -550,38 +556,94 @@ mod tree_layout {
         }
     }
 
-    fn possible_targets() -> Vec<Target> {
+    struct World {
+        systems: Vec<&'static str>,
+        features: BTreeSet<String>,
+    }
+
+    impl World {
+        fn discovered() -> Result<Self, Box<dyn Error>> {
+            Ok(Self {
+                systems: workflow_systems()?,
+                features: manifest_features()?,
+            })
+        }
+    }
+
+    fn workflow_systems() -> Result<Vec<&'static str>, Box<dyn Error>> {
+        let workflows = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.github/workflows");
+        let mut systems = BTreeSet::new();
+        for entry in fs::read_dir(&workflows)? {
+            let path = entry?.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("yml") {
+                continue;
+            }
+            for line in fs::read_to_string(&path)?.lines() {
+                let Some(runner) = line.trim().strip_prefix("runs-on:") else {
+                    continue;
+                };
+                let runner = runner.trim();
+                let system = if runner.starts_with("ubuntu") {
+                    "linux"
+                } else if runner.starts_with("windows") {
+                    "windows"
+                } else if runner.starts_with("macos") {
+                    "macos"
+                } else {
+                    return Err(format!(
+                        "{} runs on {runner}, which this test does not know how to judge",
+                        path.display()
+                    )
+                    .into());
+                };
+                systems.insert(system);
+            }
+        }
+        if systems.is_empty() {
+            return Err(
+                "no workflow in .github/workflows says which computers run these tests".into(),
+            );
+        }
+        Ok(systems.into_iter().collect())
+    }
+
+    fn manifest_features() -> Result<BTreeSet<String>, Box<dyn Error>> {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
+        let parsed: toml::Value = toml::from_str(&fs::read_to_string(&manifest)?)?;
+        let mut features = BTreeSet::new();
+        if let Some(toml::Value::Table(table)) = parsed.get("features") {
+            features.extend(table.keys().cloned());
+        }
+        Ok(features)
+    }
+
+    fn moved_to(system: &'static str, current: Target) -> Target {
+        Target {
+            windows: system == "windows",
+            unix: system != "windows",
+            macos: system == "macos",
+            linux: system == "linux",
+            os: system,
+            family: if system == "windows" {
+                "windows"
+            } else {
+                "unix"
+            },
+            current: current.os == system,
+        }
+    }
+
+    fn possible_targets(world: &World) -> Vec<Target> {
         let current = current_target();
-        vec![
-            Target {
-                windows: true,
-                unix: false,
-                macos: false,
-                linux: false,
-                os: "windows",
-                family: "windows",
-                current: current.windows,
-            },
-            Target {
-                windows: false,
-                unix: true,
-                macos: true,
-                linux: false,
-                os: "macos",
-                family: "unix",
-                current: current.macos,
-            },
-            Target {
-                windows: false,
-                unix: true,
-                macos: false,
-                linux: true,
-                os: "linux",
-                family: "unix",
-                current: current.linux,
-            },
-            current,
-        ]
+        let mut targets: Vec<Target> = world
+            .systems
+            .iter()
+            .map(|system| moved_to(system, current))
+            .collect();
+        if !targets.iter().any(|target| target.current) {
+            targets.push(current);
+        }
+        targets
     }
 
     fn module_candidates(file: &Path, name: &str, path: Option<String>, it: &Path) -> Vec<PathBuf> {
@@ -599,7 +661,12 @@ mod tree_layout {
         ]
     }
 
-    fn check_layout(tests: &Path, it: &Path, compiled: &BTreeSet<PathBuf>) -> Result<(), String> {
+    fn check_layout(
+        tests: &Path,
+        it: &Path,
+        compiled: &BTreeSet<PathBuf>,
+        world: &World,
+    ) -> Result<(), String> {
         let it_root = it
             .canonicalize()
             .map_err(|error| format!("tests/it unreadable: {error}"))?;
@@ -634,11 +701,11 @@ mod tree_layout {
                 if !is_compiled {
                     if !parent_excluded {
                         let gate = cfg_gate(&decl.attrs);
-                        let current = eval_cfg(&gate, &current_target());
+                        let current = eval_cfg(&gate, &current_target(), world);
                         let definitely_true = current.can_true && !current.can_false;
-                        let satisfiable = possible_targets()
+                        let satisfiable = possible_targets(world)
                             .iter()
-                            .any(|target| eval_cfg(&gate, target).can_true);
+                            .any(|target| eval_cfg(&gate, target, world).can_true);
                         if definitely_true || !satisfiable {
                             continue;
                         }
@@ -718,7 +785,7 @@ mod tree_layout {
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
         let it = tests.join("it");
         let compiled = compiled_sources()?;
-        check_layout(&tests, &it, &compiled)?;
+        check_layout(&tests, &it, &compiled, &World::discovered()?)?;
         let own = rust_files(&tests)?;
         let declared_own: BTreeSet<String> =
             OWN_PROGRAMS.iter().map(|name| (*name).to_owned()).collect();
@@ -734,6 +801,10 @@ mod tree_layout {
     {
         let false_gate = if cfg!(windows) { "unix" } else { "windows" };
         let true_gate = if cfg!(windows) { "windows" } else { "unix" };
+        let world = World {
+            systems: vec!["linux", "macos", "windows"],
+            features: ["probe".to_owned()].into_iter().collect(),
+        };
         let base = tempfile::tempdir()?;
         let base = base.path().canonicalize()?;
         let tests = base.join("tests");
@@ -747,7 +818,7 @@ mod tree_layout {
             &["active.rs", "gated.rs", "featured.rs"],
             &["main.rs", "active.rs"],
         )?;
-        check_layout(&tests, &it, &compiled)?;
+        check_layout(&tests, &it, &compiled, &world)?;
 
         let base = tempfile::tempdir()?;
         let base = base.path().canonicalize()?;
@@ -755,7 +826,7 @@ mod tree_layout {
         let it = tests.join("it");
         let main = "#[cfg(any())]\nmod active;\n";
         let compiled = write_fixture(&base, main, &["active.rs"], &["main.rs"])?;
-        assert!(check_layout(&tests, &it, &compiled).is_err());
+        assert!(check_layout(&tests, &it, &compiled, &world).is_err());
 
         let base = tempfile::tempdir()?;
         let base = base.path().canonicalize()?;
@@ -763,7 +834,7 @@ mod tree_layout {
         let it = tests.join("it");
         let main = "/* mod active; */\n";
         let compiled = write_fixture(&base, main, &["active.rs"], &["main.rs"])?;
-        assert!(check_layout(&tests, &it, &compiled).is_err());
+        assert!(check_layout(&tests, &it, &compiled, &world).is_err());
 
         let base = tempfile::tempdir()?;
         let base = base.path().canonicalize()?;
@@ -776,7 +847,7 @@ mod tree_layout {
             &["active.rs", "deeper/probe.rs"],
             &["main.rs", "active.rs"],
         )?;
-        assert!(check_layout(&tests, &it, &compiled).is_err());
+        assert!(check_layout(&tests, &it, &compiled, &world).is_err());
 
         let base = tempfile::tempdir()?;
         let base = base.path().canonicalize()?;
@@ -786,7 +857,7 @@ mod tree_layout {
         let compiled = write_fixture(&base, main, &["active.rs"], &["main.rs", "active.rs"])?;
         fs::create_dir_all(tests.join("extra"))?;
         fs::write(tests.join("extra/main.rs"), "fn main() {}\n")?;
-        assert!(check_layout(&tests, &it, &compiled).is_err());
+        assert!(check_layout(&tests, &it, &compiled, &world).is_err());
 
         let base = tempfile::tempdir()?;
         let base = base.path().canonicalize()?;
@@ -794,7 +865,32 @@ mod tree_layout {
         let it = tests.join("it");
         let main = format!("#[cfg({true_gate})]\nmod active;\n");
         let compiled = write_fixture(&base, &main, &["active.rs"], &["main.rs"])?;
-        assert!(check_layout(&tests, &it, &compiled).is_err());
+        assert!(check_layout(&tests, &it, &compiled, &world).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn gates_that_no_build_of_ours_can_open_are_refused() -> Result<(), Box<dyn Error>> {
+        let world = World {
+            systems: vec!["linux", "macos", "windows"],
+            features: ["probe".to_owned()].into_iter().collect(),
+        };
+        for gate in [
+            "not(test)",
+            "target_os = \"freebsd\"",
+            "feature = \"never\"",
+        ] {
+            let base = tempfile::tempdir()?;
+            let base = base.path().canonicalize()?;
+            let tests = base.join("tests");
+            let it = tests.join("it");
+            let main = format!("#[cfg({gate})]\nmod active;\n");
+            let compiled = write_fixture(&base, &main, &["active.rs"], &["main.rs"])?;
+            assert!(
+                check_layout(&tests, &it, &compiled, &world).is_err(),
+                "#[cfg({gate})] mod active; hid a module no build of ours can run"
+            );
+        }
         Ok(())
     }
 }
