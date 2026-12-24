@@ -684,6 +684,7 @@ fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> Value {
     let moved = claude_turn("moved", 1_000);
     let own = claude_session(home.path(), "own", &moved);
     let other = claude_session(home.path(), "other", &claude_turn("first", 7));
+    set_mtime(&other, NOW - 86_400_000);
     let mut central = Central::new("claude", true);
     for _ in 0..3 {
         central.scan(home.path());
@@ -693,6 +694,7 @@ fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> Value {
     central.scan(home.path());
     (central.prints, central.ack) = before;
     fs::write(&other, claude_turn("second", 70_000) + &moved).unwrap();
+    set_mtime(&other, NOW - 3_600_000);
     let peer = claude_session(home.path(), "peer", &claude_turn("third", 3));
     let block = blocked.then(|| Unreadable::new(&peer));
     let answer = central.scan(home.path()).0;
