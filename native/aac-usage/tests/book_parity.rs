@@ -88,7 +88,33 @@ fn first_difference(left: &Value, right: &Value) -> String {
             }
         }
     }
-    for field in ["rows", "srows", "truncated", "discoveryTruncated"] {
+    for field in ["rows", "srows"] {
+        if left[field] == right[field] {
+            continue;
+        }
+        let book: Vec<&Value> = left[field]
+            .as_array()
+            .map(|list| list.iter().collect())
+            .unwrap_or_default();
+        let plain: Vec<&Value> = right[field]
+            .as_array()
+            .map(|list| list.iter().collect())
+            .unwrap_or_default();
+        let only_book: Vec<String> = book
+            .iter()
+            .filter(|row| !plain.contains(row))
+            .map(|row| row.to_string())
+            .collect();
+        let only_plain: Vec<String> = plain
+            .iter()
+            .filter(|row| !book.contains(row))
+            .map(|row| row.to_string())
+            .collect();
+        out.push_str(&format!(
+            "{field}: {field}_book_only={only_book:?} {field}_plain_only={only_plain:?}; "
+        ));
+    }
+    for field in ["truncated", "discoveryTruncated"] {
         if left[field] != right[field] {
             out.push_str(&format!("{field}: book={} plain={}; ", left[field], right[field]));
         }
