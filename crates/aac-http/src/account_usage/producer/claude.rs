@@ -104,21 +104,22 @@ fn with_label(display: &Value, private: &Value) -> Value {
 static PENDING: LastReadable<Vec<Value>> = LastReadable::new();
 
 pub(super) fn pending(root: &std::path::Path) -> Listed<Vec<Value>, ()> {
-    match PENDING.listed(root, |_| current_pending(root)) {
+    match PENDING.listed(root, Vec::new, |_| current_pending(root)) {
         Listed::Held(none, failure) if none.is_empty() => Listed::Unknown(failure),
+        Listed::Missing(none) if none.is_empty() => Listed::Unknown(()),
         listed => listed,
     }
 }
 
 pub(super) fn pending_removed(root: &std::path::Path) {
-    PENDING.after_removal(root, |_| current_pending(root));
+    PENDING.after_removal(root, Vec::new, |_| current_pending(root));
 }
 
-fn current_pending(root: &std::path::Path) -> Result<Vec<Value>, ()> {
+fn current_pending(root: &std::path::Path) -> Result<Option<Vec<Value>>, ()> {
     use crate::account_usage::provider_caches;
     match provider_caches::load(root, "claude-pending", None, true) {
-        Ok(None) => Ok(Vec::new()),
-        Ok(Some(value)) => pending_profiles(&value).ok_or(()),
+        Ok(None) => Ok(None),
+        Ok(Some(value)) => pending_profiles(&value).map(Some).ok_or(()),
         Err(_) => Err(()),
     }
 }

@@ -1855,4 +1855,292 @@ mod companion_tests {
         }
         assert!(of(&rows, "codex").iter().all(|row| problem(row).is_empty()));
     }
+
+    fn zai_key(id: &str, label: &str) -> Value {
+        json!({"id": format!("zai:acct:{id}"), "provider": "zai", "platform": "ubuntu",
+            "sshHost": null, "label": label, "credential": {"kind": "aac-key", "keyId": id},
+            "createdAt": null, "createdBy": null})
+    }
+
+    fn zai_list(keys: &[Value]) -> Vec<u8> {
+        json!({"version": 2, "accounts": keys})
+            .to_string()
+            .into_bytes()
+    }
+
+    fn zai_ids(rows: &[Value]) -> Vec<String> {
+        of(rows, "zai")
+            .iter()
+            .filter_map(|row| row["id"].as_str().map(str::to_owned))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_missing_claude_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("claude-desktop-profiles.json");
+        write_private(&file, &signed_in("one"));
+        let before = published(&usage, &root).await;
+        assert_eq!(told(&before), [("claude:one", "")]);
+        std::fs::remove_file(&file).unwrap();
+        let after = published(&usage, &root).await;
+        assert_eq!(
+            told(&after),
+            [(
+                "claude:one",
+                "The Claude account list cannot be read. These accounts come from the last list that could be read."
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_waiting_claude_list_keeps_them_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("accounts/claude-pending.json");
+        write_private(&file, &waiting("new-one"));
+        let before = published(&usage, &root).await;
+        assert_eq!(told(&before), [("claude:new-one", "")]);
+        std::fs::remove_file(&file).unwrap();
+        let after = published(&usage, &root).await;
+        assert_eq!(
+            told(&after),
+            [(
+                "claude:new-one",
+                "The waiting Claude account list cannot be read. These accounts come from the last list that could be read."
+            )]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_codex_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let before = published(&usage, &root).await;
+        let work = |rows: &[Value]| {
+            of(rows, "codex")
+                .into_iter()
+                .find(|row| row["id"] == "codex:work")
+                .cloned()
+        };
+        assert_eq!(problem(&work(&before).expect("codex:work before")), "");
+        std::fs::remove_file(root.join("codex-profiles.yaml")).unwrap();
+        let after = published(&usage, &root).await;
+        let kept = work(&after).expect("codex:work is kept");
+        assert_eq!(
+            problem(&kept),
+            "The Codex account list cannot be read. These accounts come from the last list that could be read."
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_account_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let file = root.join("account-usage-accounts.json");
+        write_private(
+            &file,
+            &zai_list(&[zai_key("aaaaaaaa", "Z one"), zai_key("bbbbbbbb", "Z two")]),
+        );
+        let before = published(&usage, &root).await;
+        assert_eq!(zai_ids(&before), ["zai:acct:aaaaaaaa", "zai:acct:bbbbbbbb"]);
+        assert!(of(&before, "zai").iter().all(|row| problem(row).is_empty()));
+        std::fs::remove_file(&file).unwrap();
+        let after = published(&usage, &root).await;
+        assert_eq!(zai_ids(&after), ["zai:acct:aaaaaaaa", "zai:acct:bbbbbbbb"]);
+        assert!(of(&after, "zai").iter().all(|row| {
+            problem(row)
+                == "The saved account list cannot be read. These accounts come from the last list that could be read."
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_missing_antigravity_list_keeps_its_accounts_and_says_why() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let before = published(&usage, &root).await;
+        assert_eq!(of(&before, "antigravity")[0]["email"], "alpha@example.test");
+        assert_eq!(problem(of(&before, "antigravity")[0]), "");
+        std::fs::remove_file(root.join("antigravity-profiles/registry-000000000001.json")).unwrap();
+        let after = published(&usage, &root).await;
+        let kept = of(&after, "antigravity");
+        assert_eq!(kept.len(), 1, "{after:?}");
+        assert_eq!(kept[0]["email"], "alpha@example.test");
+        assert_eq!(
+            problem(kept[0]),
+            "The Antigravity account list cannot be read. These accounts come from the last list that could be read."
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_never_present_stay_empty_and_quiet() {
+        let (_dir, root) = active_step3_root();
+        std::fs::remove_file(root.join("codex-profiles.yaml")).unwrap();
+        let usage = reading_usage(&root);
+        std::fs::remove_file(root.join("antigravity-profiles/registry-000000000001.json")).unwrap();
+        let rows = published(&usage, &root).await;
+        assert!(rows.iter().all(|row| problem(row).is_empty()), "{rows:?}");
+        assert!(of(&rows, "claude").is_empty(), "{rows:?}");
+        assert!(
+            of(&rows, "antigravity")
+                .iter()
+                .all(|row| row["email"].is_null()),
+            "{rows:?}"
+        );
+        let codex = of(&rows, "codex");
+        assert!(
+            !codex.is_empty()
+                && codex.iter().all(|row| row["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("missing from the profile list"))),
+            "{codex:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn lists_emptied_by_aac_empty_at_once() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let list = root.join("account-usage-accounts.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        write_private(
+            &root.join("accounts/claude-pending.json"),
+            &waiting("new-one"),
+        );
+        write_private(&list, &zai_list(&[zai_key("aaaaaaaa", "Z one")]));
+        let before = published(&usage, &root).await;
+        assert!(
+            of(&before, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:one")
+        );
+        assert!(
+            of(&before, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:new-one")
+        );
+        assert!(
+            of(&before, "zai")
+                .iter()
+                .any(|row| row["id"] == "zai:acct:aaaaaaaa")
+        );
+        assert!(
+            of(&before, "antigravity")
+                .iter()
+                .any(|row| row["email"] == "alpha@example.test")
+        );
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            br#"{"version":1,"profiles":[]}"#,
+        );
+        write_private(
+            &root.join("accounts/claude-pending.json"),
+            br#"{"version":1,"profiles":[]}"#,
+        );
+        write_private(
+            &root.join("codex-profiles.yaml"),
+            codex_registry::emit(&Registry::empty()).unwrap().as_bytes(),
+        );
+        write_private(
+            &root.join("antigravity-profiles/registry-000000000002.json"),
+            br#"{"version":1,"revision":2,"profiles":[],"active":null,"transaction":null}"#,
+        );
+        write_private(&list, br#"{"version":2,"accounts":[]}"#);
+        let after = published(&usage, &root).await;
+        assert!(after.iter().all(|row| problem(row).is_empty()), "{after:?}");
+        for provider in ["claude", "antigravity"] {
+            assert!(of(&after, provider).is_empty(), "{provider}: {after:?}");
+        }
+        assert!(of(&after, "zai").is_empty(), "{after:?}");
+        let codex = of(&after, "codex");
+        assert!(
+            !codex.is_empty()
+                && codex.iter().all(|row| row["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("missing from the profile list"))),
+            "{codex:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_deliberate_removal_still_empties_missing_lists_at_once() {
+        let (_dir, root) = active_step3_root();
+        let usage = reading_usage(&root);
+        let list = root.join("account-usage-accounts.json");
+        write_private(
+            &root.join("claude-desktop-profiles.json"),
+            &signed_in("one"),
+        );
+        write_private(
+            &root.join("accounts/claude-pending.json"),
+            &waiting("new-one"),
+        );
+        write_private(&list, &zai_list(&[zai_key("aaaaaaaa", "Z one")]));
+        let before = published(&usage, &root).await;
+        assert!(
+            of(&before, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:one")
+        );
+        assert!(
+            of(&before, "claude")
+                .iter()
+                .any(|row| row["id"] == "claude:new-one")
+        );
+        assert!(
+            of(&before, "zai")
+                .iter()
+                .any(|row| row["id"] == "zai:acct:aaaaaaaa")
+        );
+        assert!(
+            of(&before, "antigravity")
+                .iter()
+                .any(|row| row["email"] == "alpha@example.test")
+        );
+        for file in [
+            "claude-desktop-profiles.json",
+            "accounts/claude-pending.json",
+            "codex-profiles.yaml",
+            "antigravity-profiles/registry-000000000001.json",
+            "account-usage-accounts.json",
+        ] {
+            std::fs::remove_file(root.join(file)).unwrap();
+        }
+        for id in [
+            "claude:one",
+            "claude:new-one",
+            "codex:work",
+            "antigravity:profile:alpha",
+            "zai:acct:aaaaaaaa",
+        ] {
+            crate::account_usage::producer::account_removed(&root, id);
+        }
+        let after = published(&usage, &root).await;
+        assert!(after.iter().all(|row| problem(row).is_empty()), "{after:?}");
+        assert!(of(&after, "claude").is_empty(), "{after:?}");
+        assert!(
+            of(&after, "antigravity")
+                .iter()
+                .all(|row| row["email"] != "alpha@example.test"),
+            "{after:?}"
+        );
+        assert!(
+            of(&after, "zai")
+                .iter()
+                .all(|row| row["id"] != "zai:acct:aaaaaaaa"),
+            "{after:?}"
+        );
+        let codex = of(&after, "codex");
+        assert!(
+            !codex.is_empty()
+                && codex.iter().all(|row| row["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("missing from the profile list"))),
+            "{codex:?}"
+        );
+    }
 }

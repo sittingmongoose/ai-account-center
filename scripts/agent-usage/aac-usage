@@ -325,6 +325,8 @@ def cmd_show(args):
                        "source_changed": "saved sign-in changed; next provider read is pending",
                        "outcome_unknown": "last provider read outcome was not recorded"}
             print("    " + reasons.get(account.get("cacheReason"), reasons["outcome_unknown"]))
+        if account.get("listUnreadable"):
+            print("    The account list could not be read. Kept accounts, if any, come from the last list that could be read.")
         if account.get("status") in ("ok", "cached"):
             for window in account.get("windows", []):
                 print(window_line(window, now, account.get("sampledAt"), stale_after))

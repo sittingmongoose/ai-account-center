@@ -1871,3 +1871,168 @@ fn install_rules_windows_linked_file_and_junctioned_folder_report_linked() {
             .starts_with("Before\n")
     );
 }
+
+const UNREADABLE_LIST_TEXT: &str = "The account list could not be read. Kept accounts, if any, come from the last list that could be read.";
+
+#[test]
+fn an_unreadable_account_list_is_marked_in_the_snapshot_without_its_message() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    let row = |id: &str, label: &str, problem: Option<&str>| {
+        let mut row = json!({
+            "id": id,
+            "provider": "codex",
+            "providerLabel": "Codex",
+            "label": label,
+            "email": format!("{label}@example.test"),
+            "profile": label,
+            "platform": "ubuntu",
+            "source": "Codex saved login on Ubuntu",
+            "status": "ok",
+            "sampledAt": "2027-01-15T07:59:00.000Z",
+            "isActive": false,
+            "windows": [{"key": "five_hour", "label": "5-hour", "usedPercent": 12}],
+            "capabilities": {"codexProfile": label}
+        });
+        if let Some(problem) = problem {
+            row["listProblem"] = json!(problem);
+        }
+        row
+    };
+    let event = aac_snapshot::SampleEvent {
+        accounts: vec![
+            row(
+                "codex:kept",
+                "kept",
+                Some("The Codex account list cannot be read. sentinel-secret-7d1e"),
+            ),
+            row("codex:other", "other", None),
+        ],
+        history: None,
+        sampled_at: now,
+        long_burn: None,
+    };
+    let (snapshot, _) = aac_snapshot::build_snapshot_files(&event, 60.0, None, &[], None);
+    let accounts = snapshot["accounts"].as_array().expect("accounts");
+    assert_eq!(accounts.len(), 2, "{snapshot}");
+    assert_eq!(accounts[0]["id"], "codex:kept");
+    assert_eq!(accounts[0]["listUnreadable"], true);
+    assert_eq!(accounts[0]["sampledAt"], "2027-01-15T07:59:00.000Z");
+    assert!(accounts[1].get("listUnreadable").is_none(), "{snapshot}");
+    let text = serde_json::to_string(&snapshot).expect("snapshot json");
+    assert!(!text.contains("sentinel-secret-7d1e"), "{text}");
+    let markdown = aac_snapshot::markdown::render_snapshot_markdown(&snapshot, now);
+    assert!(markdown.contains(UNREADABLE_LIST_TEXT), "{markdown}");
+    assert!(!markdown.contains("sentinel-secret-7d1e"), "{markdown}");
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-list-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    std::fs::write(
+        folder.path().join("usage.json"),
+        serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let opts = Options::parse(&["--dir".into(), folder.path().display().to_string()])
+        .expect("valid offline reader fixture");
+    let native = aac_snapshot::reader::ascii(
+        &aac_snapshot::reader::run(&opts, now).expect("valid offline reader fixture"),
+    );
+    let expected_line = format!("    {UNREADABLE_LIST_TEXT}");
+    assert!(
+        native.lines().any(|line| line == expected_line.as_str()),
+        "{native}"
+    );
+    assert!(!native.contains("sentinel-secret-7d1e"), "{native}");
+    #[cfg(unix)]
+    {
+        let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage");
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .arg("--dir")
+            .arg(folder.path())
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let portable = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{portable}");
+        assert!(
+            portable.lines().any(|line| line == expected_line.as_str()),
+            "{portable}"
+        );
+        assert!(!portable.contains("sentinel-secret-7d1e"), "{portable}");
+    }
+}
+
+#[test]
+fn markdown_and_both_readers_name_an_unreadable_account_list() {
+    let now = aac_snapshot::js::date_parse_str("2027-01-15T08:00:00Z")
+        .expect("valid offline reader fixture");
+    let snapshot = json!({
+        "version": 1,
+        "generatedAt": "2027-01-15T08:00:00.000Z",
+        "refreshSeconds": 60,
+        "staleAfterSeconds": 300,
+        "accounts": [{
+            "id": "codex:kept",
+            "provider": "codex",
+            "providerLabel": "Codex",
+            "label": "kept",
+            "email": null,
+            "profile": "kept",
+            "source": "Codex saved login on Ubuntu",
+            "plan": null,
+            "platform": "ubuntu",
+            "host": "ubuntu",
+            "active": false,
+            "status": "unavailable",
+            "sampledAt": null,
+            "ageSeconds": null,
+            "hidden": false,
+            "listUnreadable": true,
+            "windows": []
+        }]
+    });
+    let markdown = aac_snapshot::markdown::render_snapshot_markdown(&snapshot, now);
+    assert!(markdown.contains(UNREADABLE_LIST_TEXT), "{markdown}");
+    let folder = tempfile::Builder::new()
+        .prefix("aac-reader-list-")
+        .tempdir()
+        .expect("valid offline reader fixture");
+    std::fs::write(
+        folder.path().join("usage.json"),
+        serde_json::to_vec(&snapshot).expect("valid offline reader fixture"),
+    )
+    .expect("valid offline reader fixture");
+    let opts = Options::parse(&["--dir".into(), folder.path().display().to_string()])
+        .expect("valid offline reader fixture");
+    let native = aac_snapshot::reader::ascii(
+        &aac_snapshot::reader::run(&opts, now).expect("valid offline reader fixture"),
+    );
+    let expected_line = format!("    {UNREADABLE_LIST_TEXT}");
+    assert!(
+        native.lines().any(|line| line == expected_line.as_str()),
+        "{native}"
+    );
+    #[cfg(unix)]
+    {
+        let reader = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../scripts/agent-usage/aac-usage");
+        let output = std::process::Command::new("python3")
+            .arg("-I")
+            .arg(&reader)
+            .arg("--dir")
+            .arg(folder.path())
+            .env_remove("AAC_USAGE_DIR")
+            .output()
+            .expect("python3 runs the portable reader");
+        let portable = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{portable}");
+        assert!(
+            portable.lines().any(|line| line == expected_line.as_str()),
+            "{portable}"
+        );
+    }
+}
