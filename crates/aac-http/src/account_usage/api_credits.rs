@@ -632,6 +632,7 @@ pub(crate) fn load_from_dir(dir: &Path, now_ms: i64) -> ApiCredits {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aac_test_support::Heartbeat;
     use tempfile::tempdir;
 
     fn utc_ms(iso: &str) -> i64 {
@@ -686,12 +687,16 @@ mod tests {
             panic!("tempdir failed");
         };
         let cold = Loader::new(cold_dir.path().to_path_buf());
-        let started = std::time::Instant::now();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let heartbeat = Heartbeat::start();
         let empty = cold.load_bounded(now_ms, Duration::ZERO).await;
+        heartbeat.assert_never_blocked("a zero wait with no cache");
+        let waited = started.elapsed();
+        tokio::time::resume();
         assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "zero wait with no cache took {:?}",
-            started.elapsed()
+            waited < Duration::from_millis(50),
+            "zero wait with no cache took {waited:?}"
         );
         assert!(empty.entries.is_empty());
         let warm = Loader::new(dir.path().to_path_buf());
@@ -704,12 +709,16 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.in_flight = true;
         }
-        let started = std::time::Instant::now();
+        tokio::time::pause();
+        let started = tokio::time::Instant::now();
+        let heartbeat = Heartbeat::start();
         let cached = warm.load_bounded(now_ms, Duration::ZERO).await;
+        heartbeat.assert_never_blocked("a zero wait with a read in flight");
+        let waited = started.elapsed();
+        tokio::time::resume();
         assert!(
-            started.elapsed() < Duration::from_secs(1),
-            "zero wait with a read in flight took {:?}",
-            started.elapsed()
+            waited < Duration::from_millis(50),
+            "zero wait with a read in flight took {waited:?}"
         );
         assert_eq!(cached.entries.len(), 1);
         assert_eq!(

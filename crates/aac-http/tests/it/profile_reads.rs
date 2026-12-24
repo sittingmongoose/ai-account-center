@@ -11,7 +11,10 @@ use std::{
     error::Error,
     fs,
     io::Read,
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::{
+        fs::{OpenOptionsExt, PermissionsExt},
+        net::UnixStream,
+    },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
@@ -131,6 +134,41 @@ impl Service {
         self.call(path, &principal("session", "admin"), body)
     }
 
+    fn refuses_without_opening(&self, fifo: &Path, path: &str) -> Result<()> {
+        let until = Instant::now() + Duration::from_secs(60);
+        loop {
+            let (status, decline) = self.admin_decline(path)?;
+            assert_eq!(status, 503, "{} as a FIFO", fifo.display());
+            assert!(
+                !a_reader_waits_in(fifo)?,
+                "the service blocked while it opened the FIFO {}",
+                fifo.display()
+            );
+            if decline.as_deref() != Some("deadline") {
+                return Ok(());
+            }
+            assert!(
+                Instant::now() < until,
+                "no refusal of the FIFO {} before its deadline came within 60 seconds",
+                fifo.display()
+            );
+        }
+    }
+
+    fn admin_decline(&self, path: &str) -> Result<(u16, Option<String>)> {
+        let request = Self::request(path, &principal("session", "admin"), None);
+        let mut stream = UnixStream::connect(&self.socket)?;
+        stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+        socket_write::write_once(&mut stream, &request)?;
+        let mut raw = String::new();
+        stream.read_to_string(&mut raw)?;
+        let status: u16 = raw.get(9..12).ok_or("no status")?.parse()?;
+        let decline = raw
+            .split("\r\n")
+            .find_map(|line| line.strip_prefix("x-aac-decline: ").map(str::to_owned));
+        Ok((status, decline))
+    }
+
     fn write(&self, name: &str, text: &str, mode: u32) -> Result<()> {
         let file = self.dir().join(name);
         fs::write(&file, text)?;
@@ -161,6 +199,18 @@ const SESSION_ROUTES: [&str; 4] = [
     "/api/codex/profiles/quotas",
     "/api/antigravity/profiles/quotas",
 ];
+
+fn a_reader_waits_in(fifo: &Path) -> Result<bool> {
+    let opened = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(fifo);
+    match opened {
+        Ok(_) => Ok(true),
+        Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
 
 fn fifo(path: &Path) -> Result<()> {
     let status = Command::new("mkfifo").arg(path).status()?;
@@ -236,12 +286,7 @@ fn the_desktop_manifest_is_read_through_the_capped_descriptor_only() -> Result<(
     assert_eq!(s.admin(path, None)?.0, 503, "folder");
     fs::remove_dir(&file)?;
     fifo(&file)?;
-    let started = Instant::now();
-    assert_eq!(s.admin(path, None)?.0, 503, "fifo");
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "the FIFO open blocked"
-    );
+    s.refuses_without_opening(&file, path)?;
     for bad in [
         r#"{"version":1,"profiles":[{"email":"x"}]}"#,
         "\u{feff}{}",
@@ -264,22 +309,13 @@ fn part_three_files_use_the_same_descriptor_checks() -> Result<()> {
         ("dashboard-preferences.json", "/api/accounts/preferences"),
     ] {
         fifo(&s.dir().join(name))?;
-        let started = Instant::now();
-        assert_eq!(s.admin(route, None)?.0, 503, "{name} as a FIFO");
-        assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "{name}: the FIFO open blocked"
-        );
+        s.refuses_without_opening(&s.dir().join(name), route)?;
         fs::remove_file(s.dir().join(name))?;
     }
     s.write("dashboard-preferences.json", saved, 0o600)?;
     let companion = s.dir().join("dashboard-preferences-extra-sources.json");
     fifo(&companion)?;
-    assert_eq!(
-        s.admin("/api/accounts/preferences", None)?.0,
-        503,
-        "a FIFO companion"
-    );
+    s.refuses_without_opening(&companion, "/api/accounts/preferences")?;
     fs::remove_file(&companion)?;
     s.write(
         "dashboard-preferences-extra-sources.json",

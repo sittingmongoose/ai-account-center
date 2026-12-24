@@ -696,6 +696,111 @@ async fn scan_uses_the_shared_library_without_changing_its_reply_bytes() {
     );
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_scan_reads_its_files_with_huge_pages_off() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().canonicalize().unwrap().join("home");
+    let project = home.join(".claude/projects/-work");
+    std::fs::create_dir_all(&project).unwrap();
+    let transcript = project.join("00000000-0000-4000-8000-000000000001.jsonl");
+    std::fs::write(&transcript, "{\"type\":\"summary\"}\n").unwrap();
+    let receipt = root.path().join("receipt");
+    let args = json!({"kinds":["claude"],"minDateMs":0,"presence":true,"cwd":false});
+    let input =
+        json!({"protocol":1,"verb":"scan-usage","id":"huge-pages","deadlineMs":60000,"args":args})
+            .to_string()
+            + "\n";
+    let output = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("CCS_HOME", home.join(".ccs"))
+        .env(
+            "LD_PRELOAD",
+            aac_test_support::gated_read_shim(root.path()).unwrap(),
+        )
+        .env("AAC_GATED_READ_PATH", &transcript)
+        .env("AAC_GATED_READ_RECEIPT", &receipt)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            child.stdin.take().unwrap().write_all(input.as_bytes())?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    assert!(output.status.success());
+    let receipt = std::fs::read_to_string(&receipt).expect("the scan never read the transcript");
+    let seen: Vec<_> = receipt
+        .lines()
+        .filter_map(|line| line.strip_prefix("huge-pages-off "))
+        .collect();
+    assert!(!seen.is_empty(), "{receipt}");
+    assert!(
+        seen.iter().all(|off| *off == "1"),
+        "the scan read a transcript with huge pages on: {receipt}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_app_update_child_keeps_huge_pages_enabled() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("home");
+    let bin = root.path().join("bin");
+    let state = root.path().join("state");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    let marker = root.path().join("child-thp");
+    let claude = bin.join("claude");
+    aac_test_support::write_executable(
+        &claude,
+        format!(
+            "#!/bin/sh\n/bin/sed -n 's/^THP_enabled:[[:space:]]*//p' /proc/self/status > '{}'\nexit 1\n",
+            marker.display()
+        )
+        .as_bytes(),
+        0o755,
+    )
+    .unwrap();
+    let payload = "{\"protocol\":1,\"verb\":\"apps\",\"id\":\"thp-child\",\"deadlineMs\":10000,\"args\":{\"platform\":\"ubuntu\",\"jobId\":\"cdc2d248a04f48a894be80bd777d866d\",\"action\":\"update\",\"apps\":[\"claude-code\"]}}\n";
+    let output = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
+        .env_clear()
+        .env("HOME", &home)
+        .env("USERPROFILE", &home)
+        .env("CCS_HOME", home.join(".ccs"))
+        .env("AAC_APP_UPDATE_STATE_DIR", &state)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            child.stdin.take().unwrap().write_all(payload.as_bytes())?;
+            child.wait_with_output()
+        })
+        .unwrap();
+    let seen = std::fs::read_to_string(&marker).unwrap_or_else(|error| {
+        panic!(
+            "the app-update child did not run: {error}; stdout={}; stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    });
+    assert_eq!(
+        seen.trim(),
+        "1",
+        "an app-update child inherited disabled huge pages"
+    );
+}
+
 #[test]
 fn aac_agent_runs_on_tuned_mimalloc() {
     let home = tempfile::tempdir().unwrap();

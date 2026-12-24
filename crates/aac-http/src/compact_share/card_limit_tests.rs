@@ -490,3 +490,28 @@ fn an_open_card_past_the_byte_limit_is_read_in_the_first_scan() {
         Some(CardState::Open)
     );
 }
+
+#[test]
+fn open_and_damaged_cards_alone_past_the_byte_limit_name_the_overrun() {
+    let share = Share::default();
+    share.card("windows.late", "one", "open", 1, 5.0);
+    share.damaged_card("windows.late", "two", 6.0);
+    share.card("windows.late", "waiting", "open", 1, 7.0);
+    let mut desk = Desk::with_limits(
+        share,
+        Limits {
+            bytes: 0,
+            ..Limits::default()
+        },
+    );
+    let state = desk.scan();
+    assert_eq!(state_of(&state, "windows.late--one"), Some(CardState::Open));
+    assert_eq!(
+        state_of(&state, "windows.late--waiting"),
+        Some(CardState::Open)
+    );
+    assert_eq!(
+        problem(&state, "limits/bytes").as_deref(),
+        Some("3 open or damaged card files past the limit of 0 MB were read and kept")
+    );
+}

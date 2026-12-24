@@ -31,7 +31,12 @@ mod usage_cli;
 
 #[cfg(test)]
 mod tree_layout {
-    use std::{collections::BTreeSet, error::Error, fs, path::Path};
+    use std::{
+        collections::BTreeSet,
+        error::Error,
+        fs,
+        path::{Path, PathBuf},
+    };
 
     const OWN_PROGRAMS: [&str; 3] = ["allocator", "private_root_mode", "scoreboard_memory"];
 
@@ -52,26 +57,668 @@ mod tree_layout {
         Ok(names)
     }
 
+    fn nested_rust_files(
+        folder: &Path,
+        root: &Path,
+        out: &mut BTreeSet<PathBuf>,
+    ) -> Result<(), Box<dyn Error>> {
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                nested_rust_files(&path, root, out)?;
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("rs") {
+                out.insert(path.strip_prefix(root)?.to_path_buf());
+            }
+        }
+        Ok(())
+    }
+
+    fn dep_tokens(text: &str) -> Vec<String> {
+        let mut tokens = Vec::new();
+        let mut current = String::new();
+        let mut chars = text.chars().peekable();
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => match chars.peek().copied() {
+                    Some('\r') => {
+                        chars.next();
+                        if chars.peek() == Some(&'\n') {
+                            chars.next();
+                        }
+                    }
+                    Some('\n') => {
+                        chars.next();
+                    }
+                    Some(next @ (' ' | '\t' | '\\' | '#' | ':')) => {
+                        chars.next();
+                        current.push(next);
+                    }
+                    Some(_) => current.push('\\'),
+                    None => current.push('\\'),
+                },
+                c if c.is_whitespace() => {
+                    if !current.is_empty() {
+                        tokens.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(c),
+            }
+        }
+        if !current.is_empty() {
+            tokens.push(current);
+        }
+        tokens
+    }
+
+    fn compiled_sources() -> Result<BTreeSet<PathBuf>, Box<dyn Error>> {
+        let exe = std::env::current_exe()?;
+        let stem = exe
+            .file_stem()
+            .ok_or("test binary has no file stem")?
+            .to_string_lossy()
+            .into_owned();
+        let parent = exe.parent().ok_or("test binary has no folder")?;
+        let dep = [
+            parent.join(format!("{stem}.d")),
+            parent.join(format!(
+                "{}.d",
+                exe.file_name()
+                    .ok_or("test binary has no name")?
+                    .to_string_lossy()
+            )),
+        ]
+        .into_iter()
+        .find(|path| path.is_file())
+        .ok_or_else(|| format!("no dep-info beside {}", exe.display()))?;
+        let text = fs::read_to_string(&dep)?;
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let workspace = manifest.join("../..");
+        let mut sources = BTreeSet::new();
+        for (index, token) in dep_tokens(&text).into_iter().enumerate() {
+            if index == 0 && token.ends_with(':') {
+                continue;
+            }
+            let path = PathBuf::from(&token);
+            let candidates = if path.is_absolute() {
+                vec![path]
+            } else {
+                vec![manifest.join(&path), workspace.join(&path)]
+            };
+            for candidate in candidates {
+                if candidate.exists() {
+                    if let Ok(canonical) = candidate.canonicalize() {
+                        sources.insert(canonical);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(sources)
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    enum Tok {
+        Punct(char),
+        Ident(String),
+        Str(String),
+    }
+
+    fn raw_string_start(chars: &[char], index: usize) -> Option<(usize, usize)> {
+        let mut at = index;
+        if chars.get(at) == Some(&'b') {
+            at += 1;
+        }
+        if chars.get(at) != Some(&'r') {
+            return None;
+        }
+        at += 1;
+        let mut hashes = 0;
+        while chars.get(at) == Some(&'#') {
+            hashes += 1;
+            at += 1;
+        }
+        (chars.get(at) == Some(&'"')).then_some((at + 1, hashes))
+    }
+
+    fn char_literal_end(chars: &[char], index: usize) -> Option<usize> {
+        let next = *chars.get(index + 1)?;
+        if next == '\\' {
+            let mut at = index + 2;
+            if chars.get(at) == Some(&'\'') {
+                at += 1;
+            }
+            while at < chars.len() && at <= index + 16 {
+                if chars[at] == '\'' {
+                    return Some(at + 1);
+                }
+                at += 1;
+            }
+            None
+        } else if chars.get(index + 2) == Some(&'\'') {
+            Some(index + 3)
+        } else {
+            None
+        }
+    }
+
+    fn lex(source: &str) -> Vec<Tok> {
+        let chars: Vec<char> = source.chars().collect();
+        let mut out = Vec::new();
+        let mut at = 0;
+        while at < chars.len() {
+            let c = chars[at];
+            if c.is_whitespace() {
+                at += 1;
+            } else if c == '/' && chars.get(at + 1) == Some(&'/') {
+                at += 2;
+                while at < chars.len() && chars[at] != '\n' {
+                    at += 1;
+                }
+            } else if c == '/' && chars.get(at + 1) == Some(&'*') {
+                at += 2;
+                let mut depth = 1;
+                while at < chars.len() && depth > 0 {
+                    if chars[at] == '/' && chars.get(at + 1) == Some(&'*') {
+                        depth += 1;
+                        at += 2;
+                    } else if chars[at] == '*' && chars.get(at + 1) == Some(&'/') {
+                        depth -= 1;
+                        at += 2;
+                    } else {
+                        at += 1;
+                    }
+                }
+            } else if let Some((start, hashes)) = raw_string_start(&chars, at) {
+                at = start;
+                let mut text = String::new();
+                while at < chars.len() {
+                    if chars[at] == '"'
+                        && chars
+                            .get(at + 1..at + 1 + hashes)
+                            .is_some_and(|rest| rest.iter().all(|c| *c == '#'))
+                    {
+                        at += 1 + hashes;
+                        break;
+                    }
+                    text.push(chars[at]);
+                    at += 1;
+                }
+                out.push(Tok::Str(text));
+            } else if c == '"' {
+                let mut text = String::new();
+                at += 1;
+                while at < chars.len() {
+                    let ch = chars[at];
+                    if ch == '\\' && at + 1 < chars.len() {
+                        text.push(chars[at + 1]);
+                        at += 2;
+                    } else if ch == '"' {
+                        at += 1;
+                        break;
+                    } else {
+                        text.push(ch);
+                        at += 1;
+                    }
+                }
+                out.push(Tok::Str(text));
+            } else if c == '\'' {
+                if let Some(end) = char_literal_end(&chars, at) {
+                    at = end;
+                } else {
+                    at += 1;
+                }
+            } else if c.is_ascii_alphanumeric() || c == '_' {
+                let start = at;
+                while at < chars.len() && (chars[at].is_ascii_alphanumeric() || chars[at] == '_') {
+                    at += 1;
+                }
+                out.push(Tok::Ident(chars[start..at].iter().collect()));
+            } else {
+                out.push(Tok::Punct(c));
+                at += 1;
+            }
+        }
+        out
+    }
+
+    struct Decl {
+        name: String,
+        attrs: Vec<Vec<Tok>>,
+    }
+
+    fn declarations(tokens: &[Tok]) -> Vec<Decl> {
+        let mut decls = Vec::new();
+        let mut attrs: Vec<Vec<Tok>> = Vec::new();
+        let mut at = 0;
+        while at < tokens.len() {
+            if matches!(tokens[at], Tok::Punct('#'))
+                && matches!(tokens.get(at + 1), Some(Tok::Punct('[')))
+            {
+                let mut depth = 1;
+                let mut index = at + 2;
+                let mut inner = Vec::new();
+                while index < tokens.len() {
+                    match &tokens[index] {
+                        Tok::Punct('[') => {
+                            depth += 1;
+                            inner.push(tokens[index].clone());
+                            index += 1;
+                        }
+                        Tok::Punct(']') => {
+                            depth -= 1;
+                            index += 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            inner.push(tokens[index - 1].clone());
+                        }
+                        token => {
+                            inner.push(token.clone());
+                            index += 1;
+                        }
+                    }
+                }
+                attrs.push(inner);
+                at = index;
+                continue;
+            }
+            if matches!(&tokens[at], Tok::Ident(id) if id == "pub") {
+                at += 1;
+                if matches!(tokens.get(at), Some(Tok::Punct('('))) {
+                    let mut depth = 0;
+                    while at < tokens.len() {
+                        match tokens[at] {
+                            Tok::Punct('(') => depth += 1,
+                            Tok::Punct(')') => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    at += 1;
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        at += 1;
+                    }
+                }
+                continue;
+            }
+            if matches!(&tokens[at], Tok::Ident(id) if id == "unsafe") {
+                at += 1;
+                continue;
+            }
+            if matches!(&tokens[at], Tok::Ident(id) if id == "mod")
+                && let Some(Tok::Ident(name)) = tokens.get(at + 1)
+                && matches!(tokens.get(at + 2), Some(Tok::Punct(';')))
+            {
+                decls.push(Decl {
+                    name: name.clone(),
+                    attrs: std::mem::take(&mut attrs),
+                });
+                at += 3;
+                continue;
+            }
+            attrs.clear();
+            at += 1;
+        }
+        decls
+    }
+
+    #[derive(Clone, Debug)]
+    enum CfgExpr {
+        Atom(String, Option<String>),
+        Not(Box<CfgExpr>),
+        Any(Vec<CfgExpr>),
+        All(Vec<CfgExpr>),
+    }
+
+    fn cfg_attr(attr: &[Tok]) -> Option<CfgExpr> {
+        if !matches!(attr.first(), Some(Tok::Ident(id)) if id == "cfg") {
+            return None;
+        }
+        if !matches!(attr.get(1), Some(Tok::Punct('('))) {
+            return None;
+        }
+        let mut at = 2;
+        parse_cfg(attr, &mut at)
+    }
+
+    fn parse_cfg(tokens: &[Tok], at: &mut usize) -> Option<CfgExpr> {
+        let Tok::Ident(name) = tokens.get(*at)?.clone() else {
+            return None;
+        };
+        *at += 1;
+        if matches!(tokens.get(*at), Some(Tok::Punct('('))) {
+            *at += 1;
+            let mut items = Vec::new();
+            while *at < tokens.len() && !matches!(tokens[*at], Tok::Punct(')')) {
+                if matches!(tokens[*at], Tok::Punct(',')) {
+                    *at += 1;
+                    continue;
+                }
+                items.push(parse_cfg(tokens, at)?);
+                if matches!(tokens.get(*at), Some(Tok::Punct(','))) {
+                    *at += 1;
+                }
+            }
+            if !matches!(tokens.get(*at), Some(Tok::Punct(')'))) {
+                return None;
+            }
+            *at += 1;
+            return Some(match name.as_str() {
+                "not" if items.len() == 1 => CfgExpr::Not(Box::new(items.into_iter().next()?)),
+                "any" => CfgExpr::Any(items),
+                "all" => CfgExpr::All(items),
+                _ => return None,
+            });
+        }
+        if matches!(tokens.get(*at), Some(Tok::Punct('='))) {
+            *at += 1;
+            let Tok::Str(value) = tokens.get(*at)?.clone() else {
+                return None;
+            };
+            *at += 1;
+            return Some(CfgExpr::Atom(name, Some(value)));
+        }
+        Some(CfgExpr::Atom(name, None))
+    }
+
+    fn path_attr(attrs: &[Vec<Tok>]) -> Option<String> {
+        for attr in attrs {
+            if matches!(attr.first(), Some(Tok::Ident(id)) if id == "path")
+                && matches!(attr.get(1), Some(Tok::Punct('=')))
+                && let Some(Tok::Str(value)) = attr.get(2)
+            {
+                return Some(value.clone());
+            }
+        }
+        None
+    }
+
+    fn cfg_gate(attrs: &[Vec<Tok>]) -> CfgExpr {
+        CfgExpr::All(attrs.iter().filter_map(|attr| cfg_attr(attr)).collect())
+    }
+
+    #[derive(Clone, Copy)]
+    struct Poss {
+        can_true: bool,
+        can_false: bool,
+    }
+
+    impl Poss {
+        fn exact(value: bool) -> Self {
+            Self {
+                can_true: value,
+                can_false: !value,
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    struct Target {
+        windows: bool,
+        unix: bool,
+        macos: bool,
+        linux: bool,
+        os: &'static str,
+        family: &'static str,
+        current: bool,
+    }
+
+    fn current_target() -> Target {
+        Target {
+            windows: cfg!(windows),
+            unix: cfg!(unix),
+            macos: cfg!(target_os = "macos"),
+            linux: cfg!(target_os = "linux"),
+            os: if cfg!(target_os = "windows") {
+                "windows"
+            } else if cfg!(target_os = "macos") {
+                "macos"
+            } else if cfg!(target_os = "linux") {
+                "linux"
+            } else {
+                ""
+            },
+            family: if cfg!(windows) {
+                "windows"
+            } else if cfg!(unix) {
+                "unix"
+            } else {
+                ""
+            },
+            current: true,
+        }
+    }
+
+    fn eval_cfg(expr: &CfgExpr, target: &Target) -> Poss {
+        match expr {
+            CfgExpr::Atom(name, value) => match (name.as_str(), value.as_deref()) {
+                ("windows", None) => Poss::exact(target.windows),
+                ("unix", None) => Poss::exact(target.unix),
+                ("macos", None) => Poss::exact(target.macos),
+                ("linux", None) => Poss::exact(target.linux),
+                ("test", None) if target.current => Poss::exact(cfg!(test)),
+                ("debug_assertions", None) if target.current => Poss::exact(cfg!(debug_assertions)),
+                ("target_os", Some(os)) if ["linux", "windows", "macos"].contains(&os) => {
+                    Poss::exact(target.os == os)
+                }
+                ("target_family", Some(family)) if ["unix", "windows"].contains(&family) => {
+                    Poss::exact(target.family == family)
+                }
+                ("target_arch", Some(arch)) if target.current => {
+                    Poss::exact(std::env::consts::ARCH == arch)
+                }
+                _ => Poss {
+                    can_true: true,
+                    can_false: true,
+                },
+            },
+            CfgExpr::Not(inner) => {
+                let inner = eval_cfg(inner, target);
+                Poss {
+                    can_true: inner.can_false,
+                    can_false: inner.can_true,
+                }
+            }
+            CfgExpr::Any(items) => {
+                let mut can_true = false;
+                let mut can_false = true;
+                for item in items {
+                    let poss = eval_cfg(item, target);
+                    can_true |= poss.can_true;
+                    can_false &= poss.can_false;
+                }
+                Poss {
+                    can_true,
+                    can_false,
+                }
+            }
+            CfgExpr::All(items) => {
+                let mut can_true = true;
+                let mut can_false = false;
+                for item in items {
+                    let poss = eval_cfg(item, target);
+                    can_true &= poss.can_true;
+                    can_false |= poss.can_false;
+                }
+                Poss {
+                    can_true,
+                    can_false,
+                }
+            }
+        }
+    }
+
+    fn possible_targets() -> Vec<Target> {
+        let current = current_target();
+        vec![
+            Target {
+                windows: true,
+                unix: false,
+                macos: false,
+                linux: false,
+                os: "windows",
+                family: "windows",
+                current: current.windows,
+            },
+            Target {
+                windows: false,
+                unix: true,
+                macos: true,
+                linux: false,
+                os: "macos",
+                family: "unix",
+                current: current.macos,
+            },
+            Target {
+                windows: false,
+                unix: true,
+                macos: false,
+                linux: true,
+                os: "linux",
+                family: "unix",
+                current: current.linux,
+            },
+            current,
+        ]
+    }
+
+    fn module_candidates(file: &Path, name: &str, path: Option<String>, it: &Path) -> Vec<PathBuf> {
+        let parent = file.parent().unwrap_or(it);
+        if let Some(path) = path {
+            return vec![parent.join(path)];
+        }
+        let directory = match file.file_name().and_then(|name| name.to_str()) {
+            Some("main.rs" | "mod.rs") => parent.to_path_buf(),
+            _ => file.with_extension(""),
+        };
+        vec![
+            directory.join(format!("{name}.rs")),
+            directory.join(name).join("mod.rs"),
+        ]
+    }
+
+    fn check_layout(tests: &Path, it: &Path, compiled: &BTreeSet<PathBuf>) -> Result<(), String> {
+        let it_root = it
+            .canonicalize()
+            .map_err(|error| format!("tests/it unreadable: {error}"))?;
+        let main = it.join("main.rs");
+        let mut visited = BTreeSet::new();
+        let mut allowed_excluded: BTreeSet<PathBuf> = BTreeSet::new();
+        let mut queue = vec![(main, false)];
+        while let Some((file, parent_excluded)) = queue.pop() {
+            let canonical = file
+                .canonicalize()
+                .map_err(|error| format!("{} unreadable: {error}", file.display()))?;
+            if !visited.insert(canonical) {
+                continue;
+            }
+            let source = fs::read_to_string(&file)
+                .map_err(|error| format!("{} unreadable: {error}", file.display()))?;
+            for decl in declarations(&lex(&source)) {
+                let Some(candidate) =
+                    module_candidates(&file, &decl.name, path_attr(&decl.attrs), &it_root)
+                        .into_iter()
+                        .find(|candidate| candidate.is_file())
+                else {
+                    continue;
+                };
+                let candidate_canonical = candidate
+                    .canonicalize()
+                    .map_err(|error| format!("{} unreadable: {error}", candidate.display()))?;
+                if !candidate_canonical.starts_with(&it_root) {
+                    continue;
+                }
+                let is_compiled = compiled.contains(&candidate_canonical);
+                if !is_compiled {
+                    if !parent_excluded {
+                        let gate = cfg_gate(&decl.attrs);
+                        let current = eval_cfg(&gate, &current_target());
+                        let definitely_true = current.can_true && !current.can_false;
+                        let satisfiable = possible_targets()
+                            .iter()
+                            .any(|target| eval_cfg(&gate, target).can_true);
+                        if definitely_true || !satisfiable {
+                            continue;
+                        }
+                    }
+                    allowed_excluded.insert(candidate_canonical);
+                }
+                queue.push((candidate, parent_excluded || !is_compiled));
+            }
+        }
+        let mut on_disk = BTreeSet::new();
+        nested_rust_files(it, it, &mut on_disk)
+            .map_err(|error| format!("tests/it unreadable: {error}"))?;
+        let mut uncompiled = Vec::new();
+        for rel in &on_disk {
+            let file = it.join(rel);
+            let canonical = file
+                .canonicalize()
+                .map_err(|error| format!("{} unreadable: {error}", file.display()))?;
+            if !compiled.contains(&canonical) && !allowed_excluded.contains(&canonical) {
+                uncompiled.push(rel.display().to_string());
+            }
+        }
+        if !uncompiled.is_empty() {
+            return Err(format!(
+                "tests/it files not compiled into the test binary (no active mod line): {uncompiled:?}"
+            ));
+        }
+        let mut main_folders = BTreeSet::new();
+        for entry in fs::read_dir(tests).map_err(|error| format!("tests unreadable: {error}"))? {
+            let path = entry
+                .map_err(|error| format!("tests unreadable: {error}"))?
+                .path();
+            if path.is_dir() && path.join("main.rs").is_file() {
+                main_folders.insert(
+                    path.file_name()
+                        .ok_or("test folder name is not UTF-8")?
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
+        let expected_folders: BTreeSet<String> = ["it".to_owned()].into_iter().collect();
+        if main_folders != expected_folders {
+            return Err(format!(
+                "tests/*/main.rs must be exactly tests/it/main.rs; found {main_folders:?}"
+            ));
+        }
+        Ok(())
+    }
+
+    fn write_fixture(
+        base: &Path,
+        main: &str,
+        files: &[&str],
+        compiled: &[&str],
+    ) -> Result<BTreeSet<PathBuf>, Box<dyn Error>> {
+        let tests = base.join("tests");
+        let it = tests.join("it");
+        fs::create_dir_all(&it)?;
+        fs::write(it.join("main.rs"), main)?;
+        for file in files {
+            let path = it.join(file);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::write(path, "fn fixture() {}\n")?;
+        }
+        let mut sources = BTreeSet::new();
+        for file in compiled {
+            sources.insert(it.join(file).canonicalize()?);
+        }
+        Ok(sources)
+    }
+
     #[test]
     fn test_files_are_declared_where_cargo_discovers_them() -> Result<(), Box<dyn Error>> {
         let tests = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
         let it = tests.join("it");
-        let declared: BTreeSet<String> = fs::read_to_string(it.join("main.rs"))?
-            .lines()
-            .filter_map(|line| {
-                line.trim()
-                    .strip_prefix("mod ")?
-                    .strip_suffix(';')
-                    .map(str::to_owned)
-            })
-            .collect();
-        let mut modules = rust_files(&it)?;
-        modules.remove("main");
-        let undeclared: Vec<&String> = modules.difference(&declared).collect();
-        assert!(
-            undeclared.is_empty(),
-            "tests/it files without a mod line in tests/it/main.rs: {undeclared:?}"
-        );
+        let compiled = compiled_sources()?;
+        check_layout(&tests, &it, &compiled)?;
         let own = rust_files(&tests)?;
         let declared_own: BTreeSet<String> =
             OWN_PROGRAMS.iter().map(|name| (*name).to_owned()).collect();
@@ -79,6 +726,75 @@ mod tree_layout {
             own, declared_own,
             "tests/*.rs must be exactly the declared whole-process test programs {OWN_PROGRAMS:?}; found {own:?}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn cfg_gated_modules_are_accepted_and_uncompiled_files_still_fail() -> Result<(), Box<dyn Error>>
+    {
+        let false_gate = if cfg!(windows) { "unix" } else { "windows" };
+        let true_gate = if cfg!(windows) { "windows" } else { "unix" };
+        let base = tempfile::tempdir()?;
+        let base = base.path().canonicalize()?;
+        let tests = base.join("tests");
+        let it = tests.join("it");
+        let main = format!(
+            "mod active;\n#[cfg({false_gate})]\nmod gated;\n#[cfg(feature = \"probe\")]\nmod featured;\n"
+        );
+        let compiled = write_fixture(
+            &base,
+            &main,
+            &["active.rs", "gated.rs", "featured.rs"],
+            &["main.rs", "active.rs"],
+        )?;
+        check_layout(&tests, &it, &compiled)?;
+
+        let base = tempfile::tempdir()?;
+        let base = base.path().canonicalize()?;
+        let tests = base.join("tests");
+        let it = tests.join("it");
+        let main = "#[cfg(any())]\nmod active;\n";
+        let compiled = write_fixture(&base, main, &["active.rs"], &["main.rs"])?;
+        assert!(check_layout(&tests, &it, &compiled).is_err());
+
+        let base = tempfile::tempdir()?;
+        let base = base.path().canonicalize()?;
+        let tests = base.join("tests");
+        let it = tests.join("it");
+        let main = "/* mod active; */\n";
+        let compiled = write_fixture(&base, main, &["active.rs"], &["main.rs"])?;
+        assert!(check_layout(&tests, &it, &compiled).is_err());
+
+        let base = tempfile::tempdir()?;
+        let base = base.path().canonicalize()?;
+        let tests = base.join("tests");
+        let it = tests.join("it");
+        let main = "mod active;\n";
+        let compiled = write_fixture(
+            &base,
+            main,
+            &["active.rs", "deeper/probe.rs"],
+            &["main.rs", "active.rs"],
+        )?;
+        assert!(check_layout(&tests, &it, &compiled).is_err());
+
+        let base = tempfile::tempdir()?;
+        let base = base.path().canonicalize()?;
+        let tests = base.join("tests");
+        let it = tests.join("it");
+        let main = "mod active;\n";
+        let compiled = write_fixture(&base, main, &["active.rs"], &["main.rs", "active.rs"])?;
+        fs::create_dir_all(tests.join("extra"))?;
+        fs::write(tests.join("extra/main.rs"), "fn main() {}\n")?;
+        assert!(check_layout(&tests, &it, &compiled).is_err());
+
+        let base = tempfile::tempdir()?;
+        let base = base.path().canonicalize()?;
+        let tests = base.join("tests");
+        let it = tests.join("it");
+        let main = format!("#[cfg({true_gate})]\nmod active;\n");
+        let compiled = write_fixture(&base, &main, &["active.rs"], &["main.rs"])?;
+        assert!(check_layout(&tests, &it, &compiled).is_err());
         Ok(())
     }
 }

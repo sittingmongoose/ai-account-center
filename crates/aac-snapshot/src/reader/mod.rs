@@ -185,7 +185,7 @@ pub fn snapshot_folder(explicit: Option<&Path>) -> Option<PathBuf> {
 pub fn run(o: &Options, now: i64) -> Result<String, String> {
     let folder = snapshot_folder(o.directory.as_deref());
     if o.command == "rules" {
-        return Ok(rules::text(folder.as_deref()));
+        return Ok(rules::printed(folder.as_deref()));
     }
     if o.command == "install-rules" {
         return rules::install(folder.as_deref());

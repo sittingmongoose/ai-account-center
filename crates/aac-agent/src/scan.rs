@@ -59,6 +59,8 @@ pub(crate) async fn run_frame(
         std::time::Duration::from_secs_f64(request.budget + (request.budget * 0.2).clamp(1.0, 4.0));
     let stalled = protocol::stalled_answer(&request);
     let worker = tokio::task::spawn_blocking(move || {
+        #[cfg(target_os = "linux")]
+        let _thp = crate::allocator::disable_thp_for_scan();
         aac_usage::lower_priority();
         let home = home
             .filter(|home| home.is_dir())

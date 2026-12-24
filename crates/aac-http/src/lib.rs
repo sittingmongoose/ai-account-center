@@ -87,6 +87,7 @@ mod store_host;
 mod table;
 #[cfg(unix)]
 mod unix;
+mod usage_findings;
 mod usage_routes;
 mod usage_snapshot;
 pub mod view_reply;

@@ -126,6 +126,54 @@
           "providerLabel": "Codex",
           "label": "Work",
           "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": [],
+          "listUnreadable": true
+        }
+      ]
+    },
+    "args": [],
+    "expected": "AI Account Center usage, snapshot now ago (/snapshot/usage.json)\n\nCodex\n  Work  profile work  [Ubuntu VM]  current, sampled 1m ago\n    The account list could not be read. Kept accounts, if any, come from the last list that could be read.\n",
+    "history": null,
+    "signins": null
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
+          "status": "ok",
+          "host": "ubuntu",
+          "sampledAt": "2027-01-15T07:59:00Z",
+          "windows": [],
+          "listUnreadable": true
+        }
+      ]
+    },
+    "args": [
+      "--json"
+    ],
+    "expected": "{\n  \"generatedAt\": \"2027-01-15T08:00:00Z\",\n  \"staleAfterSeconds\": 300,\n  \"accounts\": [\n    {\n      \"provider\": \"codex\",\n      \"providerLabel\": \"Codex\",\n      \"label\": \"Work\",\n      \"profile\": \"work\",\n      \"status\": \"ok\",\n      \"host\": \"ubuntu\",\n      \"sampledAt\": \"2027-01-15T07:59:00Z\",\n      \"windows\": [],\n      \"listUnreadable\": true\n    }\n  ]\n}\n",
+    "history": null,
+    "signins": null
+  },
+  {
+    "snapshot": {
+      "generatedAt": "2027-01-15T08:00:00Z",
+      "staleAfterSeconds": 300,
+      "accounts": [
+        {
+          "provider": "codex",
+          "providerLabel": "Codex",
+          "label": "Work",
+          "profile": "work",
           "status": "cached",
           "host": "ubuntu",
           "sampledAt": "2027-01-15T07:59:00Z",

@@ -104,21 +104,22 @@ fn with_label(display: &Value, private: &Value) -> Value {
 static PENDING: LastReadable<Vec<Value>> = LastReadable::new();
 
 pub(super) fn pending(root: &std::path::Path) -> Listed<Vec<Value>, ()> {
-    match PENDING.listed(root, |_| current_pending(root)) {
+    match PENDING.listed(root, Vec::new, |_| current_pending(root)) {
         Listed::Held(none, failure) if none.is_empty() => Listed::Unknown(failure),
+        Listed::Missing(none) if none.is_empty() => Listed::Unknown(()),
         listed => listed,
     }
 }
 
 pub(super) fn pending_removed(root: &std::path::Path) {
-    PENDING.after_removal(root, |_| current_pending(root));
+    PENDING.after_removal(root, Vec::new, |_| current_pending(root));
 }
 
-fn current_pending(root: &std::path::Path) -> Result<Vec<Value>, ()> {
+fn current_pending(root: &std::path::Path) -> Result<Option<Vec<Value>>, ()> {
     use crate::account_usage::provider_caches;
     match provider_caches::load(root, "claude-pending", None, true) {
-        Ok(None) => Ok(Vec::new()),
-        Ok(Some(value)) => pending_profiles(&value).ok_or(()),
+        Ok(None) => Ok(None),
+        Ok(Some(value)) => pending_profiles(&value).map(Some).ok_or(()),
         Err(_) => Err(()),
     }
 }
@@ -183,20 +184,35 @@ mod tests {
 
     #[tokio::test]
     async fn the_claude_manifest_collects_the_saved_windows_quota_and_mac_sign_in() {
-        assert_saved_windows_quota_and_mac_sign_in(false, None).await;
+        assert_saved_windows_quota_and_mac_sign_in(false, None, "fixture-windows").await;
     }
 
     #[tokio::test]
     async fn a_verified_code_read_covers_both_signed_out_desktops() {
-        assert_saved_windows_quota_and_mac_sign_in(true, None).await;
+        assert_saved_windows_quota_and_mac_sign_in(true, None, "fixture-windows").await;
     }
 
     #[tokio::test]
     async fn a_renamed_signed_in_profile_shows_its_name_and_keeps_its_id() {
-        assert_saved_windows_quota_and_mac_sign_in(false, Some("Work Claude")).await;
+        assert_saved_windows_quota_and_mac_sign_in(false, Some("Work Claude"), "fixture-windows")
+            .await;
     }
 
-    async fn assert_saved_windows_quota_and_mac_sign_in(code_login: bool, label: Option<&str>) {
+    #[tokio::test]
+    async fn a_saved_reading_from_the_live_version_loads_for_an_owner_windows_profile() {
+        assert_saved_windows_quota_and_mac_sign_in(false, None, "owner-windows").await;
+    }
+
+    #[tokio::test]
+    async fn a_saved_reading_from_the_live_version_loads_for_an_alexis_windows_profile() {
+        assert_saved_windows_quota_and_mac_sign_in(false, None, "alexis-windows").await;
+    }
+
+    async fn assert_saved_windows_quota_and_mac_sign_in(
+        code_login: bool,
+        label: Option<&str>,
+        windows_alias: &str,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let root = std::fs::canonicalize(dir.path()).unwrap();
         fixture_file(&root, "config.yaml", json!({"agentTransport":"off"}));
@@ -220,7 +236,7 @@ mod tests {
             "mac":{"launcherName":"Claude Mac","launcherPath":"/Applications/Claude.app",
                    "profilePath":"/Users/fixture/Claude","sshHost":"fixture-mac"},
             "windows":{"launcherName":"Claude","profilePath":"C:\\Users\\x\\AppData\\Local\\Claude",
-                       "isDefault":true,"sshHost":"fixture-windows"}
+                       "isDefault":true,"sshHost":windows_alias}
         });
         let unnamed = profile.clone();
         let mut profile = profile;
@@ -247,7 +263,16 @@ mod tests {
             .unwrap()
             .as_millis() as i64;
         let target = super::super::failover::claude_target(root.as_path(), &profile).unwrap();
-        let key = producer.failover().key(&target);
+        let mut as_live_version = target.clone();
+        for source in &mut as_live_version.primary_sources {
+            source.host.host = "windows".into();
+        }
+        let key = producer.failover().key(&as_live_version);
+        assert_eq!(
+            producer.failover().key(&target),
+            key,
+            "the saved reading keeps the live version's file name"
+        );
         let at = stamp(now - 1_000);
         let mut candidate = json!({
             "locator":"a".repeat(64),"selectors":["claude-desktop-profile:default"],

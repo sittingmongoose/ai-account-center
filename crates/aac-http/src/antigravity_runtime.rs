@@ -194,20 +194,20 @@ pub(crate) fn read_registry(ccs: &Path) -> RegistryRead<RegistryState> {
 
 static REGISTRIES: LastReadable<RegistryState> = LastReadable::new();
 
-fn current(ccs: &Path) -> Result<RegistryState, ()> {
+fn current(ccs: &Path) -> Result<Option<RegistryState>, ()> {
     match read_registry(ccs) {
-        RegistryRead::Absent => Ok(RegistryState::default()),
-        RegistryRead::Available(state) => Ok(state),
+        RegistryRead::Absent => Ok(None),
+        RegistryRead::Available(state) => Ok(Some(state)),
         RegistryRead::Unreadable => Err(()),
     }
 }
 
 pub(crate) fn listed(ccs: &Path) -> Listed<RegistryState, ()> {
-    REGISTRIES.listed(ccs, |_| current(ccs))
+    REGISTRIES.listed(ccs, RegistryState::default, |_| current(ccs))
 }
 
 pub(crate) fn account_removed(ccs: &Path) {
-    REGISTRIES.after_removal(ccs, |_| current(ccs));
+    REGISTRIES.after_removal(ccs, RegistryState::default, |_| current(ccs));
 }
 
 pub(crate) fn read_document(ccs: &Path) -> Option<(Value, RegistryState, i64)> {
