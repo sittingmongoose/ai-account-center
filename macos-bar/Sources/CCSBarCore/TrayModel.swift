@@ -38,6 +38,7 @@ extension AccountQuotaWindow {
 
   public var amountLine: String? {
     guard let used, used.isFinite, let limit, limit.isFinite, limit > 0 else { return nil }
+    if limit == 100, (unit ?? "").isEmpty { return nil }
     return TrayFormat.usedOf(used, of: limit, unit: unit)
   }
 
@@ -303,6 +304,12 @@ public enum TrayReset {
 extension DashboardAccount {
   public func pendingReset(_ window: AccountQuotaWindow, now: Date = TrayFormat.now) -> Date? {
     TrayReset.pending(window, accountSampledAt: sampledAt, now: now)
+  }
+
+  public func amountLine(_ window: AccountQuotaWindow, now: Date = TrayFormat.now) -> String? {
+    if let status = window.status, status != "ok", status != "cached" { return nil }
+    if pendingReset(window, now: now) != nil { return nil }
+    return window.amountLine
   }
 }
 
@@ -724,6 +731,10 @@ public enum TrayFormat {
 
   private static func roundedDigits(_ value: Double, places: Int) -> (String, String) {
     let (int, fraction) = shortestDigits(value)
+    return roundedDigits(int, fraction, places: places)
+  }
+
+  private static func roundedDigits(_ int: String, _ fraction: String, places: Int) -> (String, String) {
     guard fraction.count > places else { return (int, fraction) }
     let point = fraction.index(fraction.startIndex, offsetBy: places)
     var digits = Array(int) + Array(fraction[..<point])
@@ -739,9 +750,9 @@ public enum TrayFormat {
     }
     let text = String(digits)
     let cut = text.count - places
-    let head = String(text[..<text.index(text.startIndex, offsetBy: cut)])
+    let head = String(text[..<text.index(text.startIndex, offsetBy: cut)]).drop(while: { $0 == "0" })
     let tail = String(text[text.index(text.startIndex, offsetBy: cut)...])
-    return (head.isEmpty ? "0" : head, tail)
+    return (head.isEmpty ? "0" : String(head), tail)
   }
 
   private static func shortestDigits(_ value: Double) -> (String, String) {
@@ -768,7 +779,8 @@ public enum TrayFormat {
     return (String(digits[..<places]), String(digits[places...]))
   }
 
-  private static func grouped(_ int: String) -> String {
+  private static func grouped(_ int: String, from digits: Int = 1) -> String {
+    if int.count < 3 + digits { return int }
     var out = ""
     for (index, digit) in int.enumerated() {
       if index > 0 && (int.count - index) % 3 == 0 { out += "," }
@@ -777,14 +789,80 @@ public enum TrayFormat {
     return out
   }
 
+  public static func compact(_ value: Double) -> String {
+    let negative = value.sign == .minus
+    if !value.isFinite { return (negative ? "-" : "") + (value.isNaN ? "NaN" : "∞") }
+    let (start, startFraction) = shortestDigits(abs(value))
+    let magnitude = magnitude(start, startFraction)
+    var multiplier = multiplierFor(magnitude)
+    var (int, fraction) = shifted(start, startFraction, by: multiplier)
+    (int, fraction) = roundedDigits(int, fraction, places: 2)
+    let zero = int == "0" && fraction.allSatisfy { $0 == "0" }
+    if !zero && int.count - 1 != magnitude - multiplier {
+      let next = multiplierFor(magnitude + 1)
+      if next != multiplier {
+        (int, fraction) = shifted(int, fraction, by: next - multiplier)
+        (int, fraction) = roundedDigits(int, fraction, places: 2)
+        multiplier = next
+      }
+    }
+    var part = fraction
+    while part.hasSuffix("0") { part.removeLast() }
+    return (negative ? "-" : "") + grouped(int, from: 2) + (part.isEmpty ? "" : "." + part) + suffix(multiplier)
+  }
+
+  public static func decimal2(_ value: Double) -> String {
+    let negative = value.sign == .minus
+    if !value.isFinite { return (negative ? "-" : "") + (value.isNaN ? "NaN" : "∞") }
+    let (int, fraction) = roundedDigits(abs(value), places: 2)
+    var part = fraction
+    while part.hasSuffix("0") { part.removeLast() }
+    return (negative ? "-" : "") + grouped(int) + (part.isEmpty ? "" : "." + part)
+  }
+
+  private static func magnitude(_ int: String, _ fraction: String) -> Int {
+    if int != "0" { return int.count - 1 }
+    guard let first = fraction.firstIndex(where: { $0 != "0" }) else { return 0 }
+    return -(fraction.distance(from: fraction.startIndex, to: first)) - 1
+  }
+
+  private static func multiplierFor(_ magnitude: Int) -> Int {
+    switch magnitude {
+    case ...2: return 0
+    case 3...5: return 3
+    case 6...8: return 6
+    case 9...11: return 9
+    default: return 12
+    }
+  }
+
+  private static func suffix(_ multiplier: Int) -> String {
+    switch multiplier {
+    case 3: return "K"
+    case 6: return "M"
+    case 9: return "B"
+    case 12: return "T"
+    default: return ""
+    }
+  }
+
+  private static func shifted(_ int: String, _ fraction: String, by places: Int) -> (String, String) {
+    var whole = int
+    if whole.count <= places { whole = String(repeating: "0", count: places - whole.count + 1) + whole }
+    let cut = whole.count - places
+    let point = whole.index(whole.startIndex, offsetBy: cut)
+    let head = String(whole[..<point]).drop(while: { $0 == "0" })
+    return (head.isEmpty ? "0" : String(head), String(whole[point...]) + fraction)
+  }
+
   public static func quantity(_ value: Double, unit: String?) -> String {
     let word = unit.map { value == 1 && $0.count > 2 && $0.hasSuffix("s") ? String($0.dropLast()) : $0 }
     return number(value) + (word.map { " \($0)" } ?? "")
   }
 
   public static func usedOf(_ used: Double, of limit: Double, unit: String?) -> String {
-    let shown = limit >= 1_000_000 ? limit.formatted(.number.notation(.compactName)) : number(limit)
-    return "\(number(used)) of \(shown)\(unit.map { " \($0)" } ?? "")"
+    let shown = abs(limit) >= 1_000_000 ? compact(limit) : decimal2(limit)
+    return compact(used) + " of " + shown + (unit.map { " \($0)" } ?? "")
   }
 
   public static func decimals(_ value: Double) -> Int {

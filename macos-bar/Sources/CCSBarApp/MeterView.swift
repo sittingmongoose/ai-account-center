@@ -76,6 +76,7 @@ struct MeterView: View {
   var labelText: String? = nil
   var labelSubtitle: String? = nil
   var showAmount = false
+  var amountLine: String? = nil
   var unavailableText = "Unavailable"
   var unavailableHelp = "Unavailable: no reading was reported, which is not the same as zero."
   var hovered = false
@@ -172,7 +173,7 @@ struct MeterView: View {
         ResetLabel(iso: window.resetAt)
       }
       Spacer(minLength: 0)
-      if showAmount, pendingReset == nil, let window, let amount = window.amountLine {
+      if showAmount, pendingReset == nil, let amount = amountLine {
         Text(amount)
           .font(.system(size: 11.5)).monospacedDigit().foregroundStyle(palette.label2).lineLimit(1)
       }
@@ -191,7 +192,7 @@ struct MeterView: View {
     if let cached { parts.append(cached) }
     if let target {
       var used = "\(TrayFormat.number(target))% used"
-      if let amount = window.amountLine { used += " (\(amount))" }
+      if let amount = amountLine { used += " (\(amount))" }
       if target > 100 { used += " · +\(TrayFormat.number(target - 100))% over" }
       parts.append(used)
     } else {
