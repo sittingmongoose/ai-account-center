@@ -110,7 +110,6 @@ struct Folder {
 }
 
 struct Book {
-    folders: BTreeMap<u32, Folder>,
     paths: BTreeMap<u32, String>,
     logs: BTreeSet<(String, String)>,
 }
@@ -128,9 +127,9 @@ fn decode(path: &Path, home: &Path) -> Option<Book> {
     if name_of(&saved_home) != home.as_os_str() {
         return None;
     }
-    let home_root = reader.u32();
-    let omp_root = reader.u32();
-    let log_root = reader.u32();
+    let _home_root = reader.u32();
+    let _omp_root = reader.u32();
+    let _log_root = reader.u32();
     let count = reader.u32();
     let mut folders: BTreeMap<u32, Folder> = BTreeMap::new();
     let mut order: Vec<u32> = Vec::new();
@@ -189,12 +188,7 @@ fn decode(path: &Path, home: &Path) -> Option<Book> {
         let full = Path::new(&base).join(&name).to_string_lossy().into_owned();
         found.insert((full, session));
     }
-    let _ = (home_root, omp_root, log_root);
-    Some(Book {
-        folders,
-        paths,
-        logs: found,
-    })
+    Some(Book { paths, logs: found })
 }
 
 fn book_diff(lived: &Path, fresh: &Path, home: &Path) -> i32 {
@@ -216,7 +210,6 @@ fn book_diff(lived: &Path, fresh: &Path, home: &Path) -> i32 {
         fresh_folders.len()
     );
     println!("BOOKLOGS lived={} fresh={}", lived_logs.len(), fresh_logs.len());
-    let _ = &lived.folders;
     let mut differences = 0;
     for path in lived_folders.difference(&fresh_folders).take(20) {
         println!("BOOKDIFF folder-only-lived {path}");
