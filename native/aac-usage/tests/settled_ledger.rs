@@ -693,7 +693,8 @@ fn claude_messages_come_back_in_a_rewritten_file(blocked: bool) -> Value {
     central.scan(home.path());
     (central.prints, central.ack) = before;
     fs::write(&other, claude_turn("second", 70_000) + &moved).unwrap();
-    let block = blocked.then(|| Unreadable::new(&claude_session(home.path(), "blocked", &claude_turn("third", 3))));
+    let peer = claude_session(home.path(), "peer", &claude_turn("third", 3));
+    let block = blocked.then(|| Unreadable::new(&peer));
     let answer = central.scan(home.path()).0;
     drop(block);
     answer
@@ -713,7 +714,7 @@ fn a_claude_answer_after_a_whole_walk_names_the_rewritten_file() {
     let whole = claude_messages_come_back_in_a_rewritten_file(false);
     let reading = &whole["kinds"]["claude"];
     assert!(reading.get("partial").is_none(), "{whole}");
-    assert_eq!(input(&whole), 71_000, "{whole}");
+    assert_eq!(input(&whole), 71_003, "{whole}");
     assert_eq!(reading["replacedFiles"].as_array().unwrap().len(), 1, "{whole}");
 }
 

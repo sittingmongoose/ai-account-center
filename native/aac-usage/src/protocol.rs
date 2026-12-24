@@ -3503,8 +3503,10 @@ fn finalize_kind(
         print.reader_revision = revision;
     }
 
-    let listed = list_kind(collector, kind, state, ran, partial_from_run, optional_limited);
-    let held_back = ran && crate::evidence::Evidence::wait_for_absent_holders(collector, kind, listed.whole);
+    let list = |collector: &Collector| list_kind(collector, kind, state, ran, partial_from_run, optional_limited);
+    if ran {
+        crate::evidence::Evidence::wait_for_absent_holders(collector, kind, |collector| list(collector).whole);
+    }
     let KindListing {
         whole: enumerated,
         mut partial,
@@ -3522,11 +3524,7 @@ fn finalize_kind(
         unconfirmed_files,
         search_limit,
         unreadable,
-    } = if held_back {
-        list_kind(collector, kind, state, ran, partial_from_run, optional_limited)
-    } else {
-        listed
-    };
+    } = list(collector);
 
     let discovery = if ran {
         let mut discovered = discover::discovery_kind(collector, home, env, kind, instances);

@@ -1705,21 +1705,22 @@ impl Evidence {
             || kind == "cursor" && collector.cursor_snapshot == Some("whole")
     }
 
-    pub fn wait_for_absent_holders(collector: &mut Collector, kind: &str, complete: bool) -> bool {
-        let Some(mut evidence) = collector.evidence.take() else {
-            return false;
-        };
-        let waits = evidence
-            .absent_holders
-            .remove(kind)
-            .unwrap_or_default()
+    pub fn wait_for_absent_holders(collector: &mut Collector, kind: &str, whole_walk: impl FnOnce(&Collector) -> bool) {
+        let holders = collector
+            .evidence
+            .as_mut()
+            .and_then(|evidence| evidence.absent_holders.remove(kind))
+            .unwrap_or_default();
+        if holders.is_empty() {
+            return;
+        }
+        let complete = whole_walk(collector);
+        if holders
             .iter()
-            .any(|holder| !Self::vanished(collector, kind, holder, complete));
-        if waits {
+            .any(|holder| !Self::vanished(collector, kind, holder, complete))
+        {
             collector.withhold_kind(kind);
         }
-        collector.evidence = Some(evidence);
-        waits
     }
 
     pub fn decide(collector: &mut Collector, kind: &str, cut: bool) {
