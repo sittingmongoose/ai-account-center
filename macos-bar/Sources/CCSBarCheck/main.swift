@@ -1130,8 +1130,20 @@ private func checkTrayPresentation() throws {
     "A counted unit drops its s at exactly one, and only from a unit longer than two letters")
   try expect(TrayFormat.usedOf(7.5, of: 45, unit: "USD") == "7.5 of 45 USD"
     && TrayFormat.usedOf(7.5, of: 45, unit: "EUR") == "7.5 of 45 EUR"
-    && TrayFormat.usedOf(180, of: 2_000_000, unit: "credits") == "180 of 2M credits",
-    "The line under a meter is Home's own: used of limit and the unit, no sign (home_spec's 18.75 of 300 USD)")
+    && TrayFormat.usedOf(180, of: 2_000_000, unit: "credits") == "180 of 2M credits"
+    && TrayFormat.usedOf(79_938_587_900, of: 1_600_000_000_000, unit: "weighted tokens") == "79.94B of 1.6T weighted tokens"
+    && TrayFormat.usedOf(4_323_329_364_180, of: 4_800_000_000_000, unit: "weighted tokens") == "4.32T of 4.8T weighted tokens"
+    && TrayFormat.usedOf(45_109.83, of: 180_000, unit: "credits") == "45.11K of 180,000 credits"
+    && TrayFormat.usedOf(999_999, of: 1_000_000, unit: "credits") == "1M of 1M credits"
+    && TrayFormat.usedOf(21, of: 100, unit: nil) == "21 of 100",
+    "The line under a meter is Home's own: the used number compact, the limit compact from a million and plain below it")
+  try expect(TrayFormat.compact(0) == "0" && TrayFormat.compact(999) == "999"
+    && TrayFormat.compact(1_000) == "1K" && TrayFormat.compact(1_234) == "1.23K"
+    && TrayFormat.compact(45_109.83) == "45.11K" && TrayFormat.compact(999_999) == "1M"
+    && TrayFormat.compact(1_600_000_000_000) == "1.6T" && TrayFormat.compact(-2_500) == "-2.5K"
+    && TrayFormat.decimal2(999) == "999" && TrayFormat.decimal2(1_234.5) == "1,234.5"
+    && TrayFormat.decimal2(180_000) == "180,000" && TrayFormat.decimal2(1.005) == "1.01",
+    "Home's compact words: K, M, B and T, two decimals at most, and a rounding that reaches the next power takes it")
   var halfCentDifferences = 0
   let plain = Locale(identifier: "en_US_POSIX")
   for step in 0..<200_000 {
@@ -1461,9 +1473,9 @@ private func checkSharedTrayTable() throws {
     let meters = account.visibleWindows.filter(\.isMeter)
     same("\(entry.name) meters", meters.map { [$0.key, readingText($0)] }.sorted { $0[0] < $1[0] },
       entry.meters.map { [$0.key, $0.text] }.sorted { $0[0] < $1[0] })
-    for expected in entry.meters where (expected.amount ?? "").isEmpty == false {
+    for expected in entry.meters {
       guard let window = meters.first(where: { $0.key == expected.key }) else { continue }
-      same("\(entry.name) meter amount \(expected.key)", window.amountLine ?? "", expected.amount ?? "")
+      same("\(entry.name) meter amount \(expected.key)", account.amountLine(window) ?? "", expected.amount ?? "")
     }
     let amounts = account.visibleWindows.filter { !$0.isMeter }
     same("\(entry.name) amounts", amounts.map(\.key).sorted(), entry.amounts.map(\.key).sorted())
@@ -1486,6 +1498,29 @@ private func checkSharedTrayTable() throws {
   }
   for line in different { print("DIFF \(line)") }
   try expect(different.isEmpty, "The tray differs from the shared table:\n" + different.joined(separator: "\n"))
+}
+
+private func checkCompactList() throws {
+  let path = ProcessInfo.processInfo.environment["AAC_COMPACT_LIST"] ?? ""
+  try expect(!path.isEmpty, "AAC_COMPACT_LIST names the list Home's own writer printed")
+  guard let text = try? String(contentsOfFile: path, encoding: .utf8) else {
+    throw CheckFailure(description: "cannot read Home's compact list at \(path)")
+  }
+  var counted = 0, different = 0
+  var first: [String] = []
+  for line in text.split(separator: "\n") {
+    let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+    guard parts.count == 2, let number = Double(parts[0]) else { continue }
+    counted += 1
+    let mine = TrayFormat.compact(number)
+    if mine != parts[1] {
+      different += 1
+      if first.count < 8 { first.append("\(parts[0]): shows \(mine), Home says \(parts[1])") }
+    }
+  }
+  print("mac compact list: \(counted) counted, \(different) different")
+  try expect(counted >= 1_000 && different == 0,
+    "Home's compact words, \(different) of \(counted) differ:\n" + first.joined(separator: "\n"))
 }
 
 private func checkAntigravityHasNoPlanDisplay() throws {
@@ -3927,6 +3962,8 @@ let steps: [(name: String, run: () async throws -> Void)] = [
     checkAntigravityColumns),
   ("shared table: every row the dashboard sends shows Home's columns, cells, notes and amounts",
     checkSharedTrayTable),
+  ("Home's compact words over the list it printed for the bars",
+    checkCompactList),
   ("Antigravity rows show no plan, credits or project line; other providers keep their plan",
     checkAntigravityHasNoPlanDisplay),
   ("Antigravity CLI only: T3's pools alone, a failed T3 service and an app-only dashboard keep no invented columns or app numbers",
