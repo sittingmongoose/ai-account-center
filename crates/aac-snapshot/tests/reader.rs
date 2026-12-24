@@ -1853,7 +1853,9 @@ impl InstalledProgram {
         } else {
             std::path::PathBuf::from(env!("CARGO_BIN_EXE_aac-usage"))
         };
-        std::fs::copy(source, &path).expect("installed writer");
+        let staging = path.with_extension("installing");
+        std::fs::copy(source, &staging).expect("installed writer");
+        std::fs::rename(&staging, &path).expect("installed writer");
     }
 
     fn output(&self, args: &[String], portable: bool) -> RunOutput {
@@ -2003,9 +2005,11 @@ impl LaunchedShare {
         let reader = bin.join("tool/aac-usage");
         std::fs::create_dir_all(reader.parent().expect("parent"))
             .expect("valid offline reader fixture");
-        std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &reader).expect("installed writer");
-        std::fs::set_permissions(&reader, std::fs::Permissions::from_mode(0o755))
+        let staging = reader.with_extension("installing");
+        std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &staging).expect("installed writer");
+        std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755))
             .expect("installed writer");
+        std::fs::rename(&staging, &reader).expect("installed writer");
         aac_test_support::write_executable(
             bin.join("ai-account-center"),
             "#!/bin/sh\n[ \"$1\" = usage ] || exit 23\nshift\nexec \"$AAC_READER_BIN\" \"$@\"\n",
@@ -2113,7 +2117,9 @@ impl LaunchedShare {
         let reader = bin.join("tool/aac-usage.exe");
         std::fs::create_dir_all(reader.parent().expect("parent"))
             .expect("valid offline reader fixture");
-        std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &reader).expect("installed writer");
+        let staging = reader.with_extension("installing");
+        std::fs::copy(env!("CARGO_BIN_EXE_aac-usage"), &staging).expect("installed writer");
+        std::fs::rename(&staging, &reader).expect("installed writer");
         std::fs::write(
             bin.join("ai-account-center.cmd"),
             "@echo off\r\nif not \"%~1\"==\"usage\" exit /b 23\r\nshift\r\nset \"rest=\"\r\n:args\r\nif \"%~1\"==\"\" goto run\r\nset \"rest=%rest% \"%~1\"\"\r\nshift\r\ngoto args\r\n:run\r\n\"%AAC_READER_BIN%\" %rest%\r\n",
@@ -2211,14 +2217,19 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
     assert_eq!(case.target_text(), "# Mine\n");
 
     case.write(&case.box_dir.join("Inbox/settings.json"), "{}");
-    for output in [case.run(&args, &[]), case.python(&args, &[])] {
+    for portable in [false, true] {
+        case.write(&case.target(), "# Mine\n");
+        let output = if portable {
+            case.python(&args, &[])
+        } else {
+            case.run(&args, &[])
+        };
         assert_eq!(output.code, 0, "{output}");
         assert!(
             !output.stdout.contains("(listed in skip_files)"),
             "{output}"
         );
         assert!(case.target_text().contains(RULES_BEGIN), "{output}");
-        case.write(&case.target(), "# Mine\n");
     }
 
     let dotted = format!("{}\\.", case.share.display());
@@ -2262,14 +2273,19 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
         &case.box_dir.join("Inbox/settings.json"),
         "{\"skip_files\": [\"~/.codex/AGENTS.md\"]}",
     );
-    for output in [case.run(&args, &[]), case.python(&args, &[])] {
+    for portable in [false, true] {
+        case.write(&case.target(), "# Mine\n");
+        let output = if portable {
+            case.python(&args, &[])
+        } else {
+            case.run(&args, &[])
+        };
         assert_eq!(output.code, 0, "{output}");
         assert!(case.target_text().contains(RULES_BEGIN), "{output}");
         assert_eq!(
             std::fs::read_to_string(case.home.join(".codex/AGENTS.md")).expect("other rules"),
             "# Theirs\n"
         );
-        case.write(&case.target(), "# Mine\n");
     }
 
     let second = case.box_dir.join("second");
