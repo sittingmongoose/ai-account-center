@@ -83,6 +83,8 @@ const MEASURE = (job) => {
 	const desk = document.documentElement.dataset.chrome === 'desk';
 	const client = document.documentElement.clientWidth;
 	const first = lines[0] ?? null;
+	const title = first ? first.getAttribute('title') ?? '' : '';
+	const words = first ? first.textContent.trim() : '';
 	const navRight = () => (desk && nav && shown(nav) ? edge(nav) : null);
 	const rightBox = () => {
 		if (!(desk && right && shown(right))) return null;
@@ -118,8 +120,8 @@ const MEASURE = (job) => {
 		count: lines.length,
 		client,
 		window: window.innerWidth,
-		title: first ? first.getAttribute('title') ?? '' : '',
-		words: first ? first.textContent.trim() : '',
+		title,
+		words,
 		ellipsis: first ? getComputedStyle(first).textOverflow === 'ellipsis' : false,
 		pill: chrome?.querySelector('.upd-btn')?.textContent.trim() ?? '',
 		holo: chrome?.querySelector('.holo-entry span')?.textContent.trim() ?? '',
@@ -132,12 +134,18 @@ async function measure(t, texts) {
 }
 
 async function readsTheHologram(t) {
+	const field = (name) => `.hx[open] [data-ui="${name}"]`;
 	await t.page.locator('.chrome .holo-entry').click();
+	await t.until('the hologram opens', () => !!document.querySelector('.hx[open]'), null, { timeout: 60000, hard: true });
+	await t.page.keyboard.press('Shift');
+	await t.page.locator(field('moreOpen')).click();
+	await t.page.locator('.hx[open][data-sheet="more"]').waitFor({ timeout: 20000 });
+	await t.page.locator(field('inspect')).click();
 	await t.until(
 		'the hologram is being read',
 		() => document.querySelector('.chrome .holo-entry span')?.textContent.trim() === 'Return to 3D',
 		null,
-		{ timeout: 60000, hard: true }
+		{ timeout: 30000, hard: true }
 	);
 }
 
@@ -169,10 +177,16 @@ async function judge(t, at, seen, { whole, texts = TEXTS }) {
 					line.whole,
 					`${line.widest} px of ${line.room} px`
 				);
+			} else if (whole === 'ellipsis') {
+				await t.check(
+					`${at} in the ${line.where}: a made-up line gives way in an ellipsis, not in a wider header`,
+					!line.whole && seen.ellipsis,
+					`${line.widest} px of ${line.room} px, text-overflow ${seen.ellipsis ? 'ellipsis' : 'not ellipsis'}`
+				);
 			} else {
 				await t.check(
-					`${at} in the ${line.where}: "${text}" ends in an ellipsis, not a longer header`,
-					!line.whole && seen.ellipsis,
+					`${at} in the ${line.where}: "${text}" is whole, or else gives way in an ellipsis`,
+					line.whole || (line.widest > line.room && seen.ellipsis),
 					`${line.widest} px of ${line.room} px, text-overflow ${seen.ellipsis ? 'ellipsis' : 'not ellipsis'}`
 				);
 			}
@@ -260,7 +274,7 @@ export const tests = {
 
 				await writesTheLine(t, MADE_UP);
 				seen = await measure(t, [MADE_UP]);
-				await judge(t, `${at}, both with a line three times as long`, seen, { whole: 'may cut', texts: [MADE_UP] });
+				await judge(t, `${at}, both with a line three times as long`, seen, { whole: 'ellipsis', texts: [MADE_UP] });
 			}
 		}
 	},
