@@ -136,7 +136,7 @@ fn a_settled_tree_answers_as_it_does_without_a_book_and_a_quiet_pass_writes_noth
         for seed in SEEDS {
             let home = tempfile::tempdir().unwrap();
             let ccs = tempfile::tempdir().unwrap();
-            tree_fixture::make(home.path(), seed);
+            let drawn = tree_fixture::make(home.path(), seed);
             settle();
             let mut last = None;
             for pass in 1..=PASSES {
@@ -153,10 +153,12 @@ fn a_settled_tree_answers_as_it_does_without_a_book_and_a_quiet_pass_writes_noth
                 if pass >= QUIET_FROM {
                     let without = scan(home.path(), None);
                     let difference = first_difference(&normal(&with_book), &normal(&without));
-                    assert!(
-                        difference.is_empty(),
-                        "seed {seed} pass {pass}: the book changed the answer of a settled tree: {difference}"
-                    );
+                    if !difference.is_empty() {
+                        for (role, path, tokens) in &drawn.placed {
+                            println!("PLACED {role} {} {tokens}", path.display());
+                        }
+                        panic!("seed {seed} pass {pass}: the book changed the answer of a settled tree: {difference}");
+                    }
                 }
             }
             assert_eq!(
