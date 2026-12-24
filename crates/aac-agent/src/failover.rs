@@ -560,9 +560,47 @@ fn claude_code_candidates(home: &Path, ccs: &Path, windows: bool) -> ClaudeCode 
 }
 pub(crate) struct Captured {
     pub(crate) row: Value,
+    pub(crate) file: PathBuf,
     pub(crate) login: Option<ToolCodexLogin>,
     pub(crate) ends_at: Option<i64>,
     pub(crate) renewable: bool,
+}
+
+fn folded(rows: Vec<Captured>) -> Vec<Captured> {
+    let key = |captured: &Captured| {
+        std::fs::canonicalize(&captured.file).unwrap_or_else(|_| captured.file.clone())
+    };
+    let mut out: Vec<Captured> = Vec::new();
+    for row in rows {
+        let file = key(&row);
+        match out.iter_mut().find(|held| key(held) == file) {
+            Some(held) => {
+                if codex_login_order(&row.row, &held.row).is_lt() {
+                    held.row = row.row;
+                    held.file = row.file;
+                    held.login = row.login;
+                }
+                let mut selectors: Vec<String> = held.row["selectors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .chain(row.row["selectors"].as_array().into_iter().flatten())
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                selectors.sort();
+                selectors.dedup();
+                held.row["selectors"] = json!(selectors);
+                held.renewable = held.renewable || row.renewable;
+                held.ends_at = match (held.ends_at, row.ends_at) {
+                    (Some(before), Some(after)) => Some(before.max(after)),
+                    (before, after) => before.or(after),
+                };
+            }
+            None => out.push(row),
+        }
+    }
+    out
 }
 
 impl Captured {
@@ -584,13 +622,9 @@ fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
 }
 fn core_candidates_captured(provider: &str, home: &Path, ccs: &Path) -> Vec<Captured> {
     let mut unique: Vec<Captured> = vec![];
-    let mut seen: std::collections::BTreeSet<PathBuf> = std::collections::BTreeSet::new();
     for (root, selectors) in roots(home, ccs, provider) {
         if !root.starts_with(home) && !root.starts_with(ccs) {
             proof::reject();
-            continue;
-        }
-        if !seen.insert(std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone())) {
             continue;
         }
         let (storage, binding, revision, address, plan, private, facts, captured) = if provider
@@ -762,6 +796,7 @@ fn core_candidates_captured(provider: &str, home: &Path, ccs: &Path) -> Vec<Capt
         } else if unique.len() < 64 {
             unique.push(Captured {
                 row: item,
+                file: storage.clone(),
                 login: captured,
                 ends_at,
                 renewable,
@@ -859,6 +894,7 @@ fn captured_logins(home: &Path, ccs: &Path, identity: &str) -> Option<Vec<Captur
                 && captured.login.is_some()
         })
         .collect();
+    found = folded(found);
     found.sort_by(|a, b| codex_login_order(&a.row, &b.row));
     Some(found)
 }
@@ -903,11 +939,15 @@ pub(crate) fn codex_login_facts(home: &Path, ccs: &Path) -> Option<Vec<Value>> {
     }
     let listed = proof::scope_opt(|| core_candidates_captured("codex", home, ccs))?;
     Some(
-        listed
-            .into_iter()
-            .filter(|captured| tool_owned(&captured.row) && captured.login.is_some())
-            .map(|captured| captured.facts())
-            .collect(),
+        folded(
+            listed
+                .into_iter()
+                .filter(|captured| tool_owned(&captured.row) && captured.login.is_some())
+                .collect(),
+        )
+        .iter()
+        .map(|captured| captured.facts())
+        .collect(),
     )
 }
 

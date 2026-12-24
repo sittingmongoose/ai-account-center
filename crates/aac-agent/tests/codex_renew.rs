@@ -471,6 +471,140 @@ fn the_pick_is_the_own_codex_home_when_that_is_the_only_login() {
     assert_eq!(found.folder, own);
 }
 
+fn inventory(home: &std::path::Path, ccs: &std::path::Path, provider: &str) -> Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_aac-agent"))
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut frame = json!({
+        "protocol": 1,
+        "verb": "failover-inventory",
+        "id": "inventory-fixture",
+        "deadlineMs": 15_000,
+        "args": {
+            "version": 1,
+            "action": "inventory",
+            "provider": provider,
+            "homeDir": home.to_string_lossy(),
+            "ccsDir": ccs.to_string_lossy(),
+        },
+    })
+    .to_string();
+    frame.push('\n');
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(frame.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["type"] == "result")
+        .unwrap_or_else(|| panic!("{text}"))["value"]
+        .clone()
+}
+
+fn write_settings(home: &std::path::Path, driver: &str, home_path: &str) {
+    let dir = home.join(".t3").join("userdata");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("settings.json"),
+        json!({"providerInstances":{"instance":{"driver":driver,"config":{"homePath":home_path}}}})
+            .to_string(),
+    )
+    .unwrap();
+}
+
+fn write_claude(home: &std::path::Path) {
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    std::fs::write(
+        home.join(".claude.json"),
+        json!({"oauthAccount":{
+            "accountUuid":"11111111-1111-1111-1111-111111111111",
+            "organizationUuid":"22222222-2222-2222-2222-222222222222",
+            "emailAddress":"claude@example.test"}})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        home.join(".claude").join(".credentials.json"),
+        json!({"claudeAiOauth":{
+            "accessToken":"SYNTHETIC-CLAUDE-NEVER-EXPOSE",
+            "subscriptionType":"max",
+            "expiresAt":9000000000000_i64}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_t3_instance_on_the_own_codex_home_keeps_both_selectors_and_is_one_entry() {
+    let fixture = Fixture::new();
+    fixture.write_login_with(
+        &fixture.home.join(".codex"),
+        ACCOUNT,
+        NOW + 2 * DAY_MS,
+        NOW - 8 * DAY_MS,
+        "chatgpt",
+        "SYNTHETIC-OWN-CODEX",
+    );
+    write_settings(&fixture.home, "codex", "~/.codex");
+
+    let answer = inventory(&fixture.home, &fixture.home.join(".ccs"), "codex");
+    let rows = answer["candidates"].as_array().cloned().unwrap_or_default();
+    assert_eq!(rows.len(), 1, "one file, one row: {answer}");
+    let mut selectors: Vec<String> = rows[0]["selectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    selectors.sort();
+    assert_eq!(
+        selectors,
+        ["codex-profile:default", "discover", "t3"],
+        "{answer}"
+    );
+    let logins = answer["logins"].as_array().cloned().unwrap_or_default();
+    assert_eq!(logins.len(), 1, "one file, one entry: {answer}");
+    assert_eq!(logins[0]["locator"], rows[0]["locator"], "{answer}");
+}
+
+#[test]
+fn a_t3_instance_on_the_own_claude_home_keeps_its_selector_and_gets_no_list() {
+    let fixture = Fixture::new();
+    write_claude(&fixture.home);
+    write_settings(&fixture.home, "claudeAgent", "~/.claude");
+
+    let answer = inventory(&fixture.home, &fixture.home.join(".ccs"), "claude");
+    assert!(answer.get("logins").is_none(), "{answer}");
+    let rows = answer["candidates"].as_array().cloned().unwrap_or_default();
+    assert_eq!(rows.len(), 1, "one file, one row: {answer}");
+    let mut selectors: Vec<String> = rows[0]["selectors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    selectors.sort();
+    assert_eq!(
+        selectors,
+        ["claude-profile:default", "discover", "t3"],
+        "{answer}"
+    );
+    let text = answer.to_string();
+    assert!(!text.contains("SYNTHETIC"), "{text}");
+}
+
 #[test]
 fn every_login_of_the_identity_on_this_computer_is_renewed_one_after_another() {
     let fixture = Fixture::new();
