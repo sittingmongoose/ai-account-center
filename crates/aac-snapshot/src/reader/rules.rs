@@ -7084,7 +7084,9 @@ except BaseException as error:
         assert_eq!(config_home_from(home, empty), fallback);
     }
 
-    fn skip_environment(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+    fn skip_environment<'a>(
+        pairs: &'a [(&str, &str)],
+    ) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'a {
         move |key| {
             pairs
                 .iter()
@@ -7107,7 +7109,10 @@ except BaseException as error:
         let home = profiles.join("lexx");
         let home_text = path_text(&home);
         let own = skip_environment(&[("USERNAME", "lexx"), ("USERPROFILE", home_text.as_str())]);
-        assert_eq!(skip_windows_home("~lexx/CLAUDE.md", &own), Some(home.clone()));
+        assert_eq!(
+            skip_windows_home("~lexx/CLAUDE.md", &own),
+            Some(home.clone())
+        );
         assert_eq!(
             skip_windows_home("~lexxm/CLAUDE.md", &own),
             Some(profiles.join("lexxm"))
@@ -7116,7 +7121,8 @@ except BaseException as error:
             skip_windows_home("~lexxm", &own),
             Some(profiles.join("lexxm"))
         );
-        let other = skip_environment(&[("USERNAME", "runner"), ("USERPROFILE", home_text.as_str())]);
+        let other =
+            skip_environment(&[("USERNAME", "runner"), ("USERPROFILE", home_text.as_str())]);
         assert_eq!(skip_windows_home("~lexxm/CLAUDE.md", &other), None);
         assert_eq!(
             skip_windows_home("~runner/CLAUDE.md", &other),
