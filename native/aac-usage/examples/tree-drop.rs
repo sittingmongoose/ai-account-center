@@ -19,7 +19,7 @@ fn main() {
             0
         }
         Some("mutate") if args.len() == 5 => {
-            let changes = tree_fixture::mutate(Path::new(&args[1]), parse(&args[2]), parse(&args[3]), &args[4]);
+            let changes = tree_fixture::mutate(Path::new(&args[1]), parse(&args[2]), parse32(&args[3]), &args[4]);
             for change in changes {
                 println!("CHANGE {change}");
             }
@@ -43,6 +43,10 @@ fn main() {
 }
 
 fn parse(text: &str) -> u64 {
+    text.parse().unwrap_or(0)
+}
+
+fn parse32(text: &str) -> u32 {
     text.parse().unwrap_or(0)
 }
 
