@@ -340,7 +340,8 @@ fn a_capped_book_keeps_the_newest_logs_and_says_so() {
         let first = persistent(home.path(), ccs.path(), &["codex"], 0, &json!({}), false);
         aac_usage::book_seam::book_cap(0);
         assert_eq!(
-            first["kinds"]["codex"]["bookTrimmed"], true,
+            first["kinds"]["codex"]["bookTrimmed"].as_bool(),
+            Some(true),
             "the capped book did not say so: {first}"
         );
         let newest = paths.last().unwrap().clone();

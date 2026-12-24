@@ -454,9 +454,8 @@ fn experiment_dirs(
     kind: &str,
     book: &mut crate::scan_index::Book,
 ) -> ExperimentDirs {
-    let discovered = found.get_or_insert_with(|| {
-        book.experiment_roots(home, Duration::from_secs(2), discover::EXPERIMENT_MAX_ENTRIES)
-    });
+    let discovered = found
+        .get_or_insert_with(|| book.experiment_roots(home, Duration::from_secs(2), discover::EXPERIMENT_MAX_ENTRIES));
     let mut list = paths_of(&request.experiment_roots, kind);
     for path in discovered.found.get(kind).cloned().unwrap_or_default() {
         if !list.contains(&path) {

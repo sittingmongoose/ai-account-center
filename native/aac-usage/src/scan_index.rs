@@ -3,7 +3,7 @@ use crate::fsx;
 use crate::util;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -62,7 +62,18 @@ impl Name {
     }
 
     pub(crate) fn within(parent: &Path, name: &Name) -> PathBuf {
-        parent.join(&*name.os())
+        parent.join(name.owned())
+    }
+
+    fn owned(&self) -> OsString {
+        #[cfg(not(windows))]
+        {
+            self.os().to_os_string()
+        }
+        #[cfg(windows)]
+        {
+            self.os().into_owned()
+        }
     }
 }
 
@@ -432,10 +443,6 @@ impl Book {
         book
     }
 
-    pub(crate) fn backed(&self) -> bool {
-        self.cache.is_some()
-    }
-
     fn reset(&mut self) {
         self.folders.clear();
         self.free.clear();
@@ -634,7 +641,7 @@ impl Book {
             .iter()
             .map(|(key, entry)| (entry.changed, key.clone()))
             .collect();
-        order.sort_by(|a, b| b.0.cmp(&a.0));
+        order.sort_by_key(|entry| std::cmp::Reverse(entry.0));
         let saved = std::mem::take(&mut self.logs);
         let base = self.encode().len() as u64 + 8;
         self.logs = saved;
@@ -813,10 +820,6 @@ impl Book {
 
     pub(crate) fn flag(&self, id: u32, flag: u8) -> bool {
         self.folders[id as usize].flags & flag != 0
-    }
-
-    pub(crate) fn holds(&self, id: u32) -> bool {
-        self.flag(id, HOLDS)
     }
 
     pub(crate) fn drop_omp(&mut self) {
@@ -1151,7 +1154,10 @@ impl Book {
             return None;
         }
         let session = entry.session.clone();
-        valid_session(&session).then(|| CachedHeader {
+        if !valid_session(&session) {
+            return None;
+        }
+        Some(CachedHeader {
             session,
             identity: (device, inode),
             size: meta.len(),
