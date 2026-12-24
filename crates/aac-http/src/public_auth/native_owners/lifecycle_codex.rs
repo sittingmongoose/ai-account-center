@@ -1086,12 +1086,24 @@ mod tests {
     }
 
     #[test]
-    fn step3_pin_takes_a_removed_name_and_refuses_a_listed_one_and_an_occupied_folder() {
+    fn step3_pin_takes_a_removed_name_and_refuses_a_listed_one_and_a_folder_with_a_login() {
         let scope = tempfile::tempdir().unwrap();
         let root = scope.path().canonicalize().unwrap();
         let (ccs, owners) = step3_fixture_with_owners(&root);
 
-        std::fs::create_dir_all(ccs.join("codex-instances/foldername")).unwrap();
+        let folder = ccs.join("codex-instances/foldername");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("auth.json"), b"{}").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(
+                folder.join("auth.json"),
+                std::fs::Permissions::from_mode(0o600),
+            )
+            .unwrap();
+        }
         assert_eq!(
             pin_step3(
                 &ccs,
@@ -1515,7 +1527,7 @@ mod tests {
                 &ccs,
                 &owners,
                 "other",
-                &"a".repeat(64),
+                &"d".repeat(64),
                 "other2@example.test",
                 Some("pro"),
                 "2026-12-14T19:00:00Z",

@@ -3183,6 +3183,16 @@ mod tests {
             assert!(!text.contains("TESTONLY"), "no secret in step 3 files");
         }
 
+        let mut registry = aac_files::codex_registry::Registry::empty();
+        registry
+            .create("work", "2026-11-27T18:00:00Z", vec![])
+            .unwrap();
+        write(
+            &places.ccs.join("codex-profiles.yaml"),
+            aac_files::codex_registry::emit(&registry)
+                .unwrap()
+                .as_bytes(),
+        );
         let back = rollback::restore(&places, "2026-11-27T18:00:00Z").unwrap();
         assert_eq!(back.back.len(), 3);
         assert_eq!(inventory(&places), codex_before);

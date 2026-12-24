@@ -602,6 +602,18 @@ fn a_desktop_reading_is_judged_by_the_servers_ask_not_the_computers_clock() {
             .contains("alexis:Claude Desktop work"),
         "a reading asked after the step clears it"
     );
+    let together = desktop_reading_row(
+        "ok",
+        "alexis",
+        &["work"],
+        "work@example.test",
+        Some("2026-12-20T09:00:30Z"),
+    );
+    assert_eq!(
+        drop_accounted_desktop_rows(machines.clone(), &[together]),
+        machines,
+        "a reading asked at the same instant as the step clears nothing"
+    );
 }
 
 #[cfg(test)]
