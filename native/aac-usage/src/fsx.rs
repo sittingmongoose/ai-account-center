@@ -582,13 +582,19 @@ fn opened_change_time_ns_from_metadata(metadata: &fs::Metadata) -> Option<i128> 
 }
 
 pub(crate) const SETTLE_NS: i128 = 50_000_000;
+const WHOLE_SECOND_NS: i128 = 1_000_000_000;
 
 pub(crate) fn settled(change_ns: i128) -> Option<i128> {
     settled_at(crate::clock::now_unix_ns()?, change_ns)
 }
 
 pub(crate) fn settled_at(now_ns: i128, change_ns: i128) -> Option<i128> {
-    (now_ns.saturating_sub(change_ns) >= SETTLE_NS).then_some(change_ns)
+    let margin = if change_ns.rem_euclid(WHOLE_SECOND_NS) == 0 {
+        2 * WHOLE_SECOND_NS
+    } else {
+        SETTLE_NS
+    };
+    (now_ns.saturating_sub(change_ns) >= margin).then_some(change_ns)
 }
 
 fn folder_changed(changed: Option<i128>) -> Option<i128> {

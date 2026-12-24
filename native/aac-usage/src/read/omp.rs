@@ -3,7 +3,7 @@ use crate::collector::{Collector, MAX_LINE_BYTES};
 use crate::discover::{self, Env, T3Instance};
 use crate::evidence::{Clock, Record};
 use crate::fsx;
-use crate::scan_index::{Book, Child, Fresh, HOLDS, MANIFEST, Name, Rules, SESSION, SYNTHETIC, UNSEEN_DIRS};
+use crate::scan_index::{Book, Checkouts, Child, Fresh, HOLDS, MANIFEST, Name, Rules, SESSION, SYNTHETIC, UNSEEN_DIRS};
 use crate::util::{self, abspath, path_text};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -108,6 +108,14 @@ fn child_rule(name: &Name, depth: usize) -> Child {
     Child::Skip
 }
 
+fn session_child(name: &Name, _: usize) -> Child {
+    if fsx::skipped(&name.text()) {
+        Child::Skip
+    } else {
+        Child::Descend
+    }
+}
+
 fn file_facts(name: &Name) -> u8 {
     let mut flags = 0;
     if is_session_filename(&name.text()) {
@@ -159,6 +167,12 @@ fn scan_session_roots(home: &Path, collector: &mut Collector, book: &mut Book) -
     let rules = Rules {
         child: &child_rule,
         file: &file_facts,
+        checkouts: Checkouts::Enter,
+    };
+    let session_rules = Rules {
+        child: &session_child,
+        file: &file_facts,
+        checkouts: Checkouts::Enter,
     };
     let mut stack = vec![(root, base.clone(), 0usize)];
     let mut visited = 0usize;
@@ -174,7 +188,12 @@ fn scan_session_roots(home: &Path, collector: &mut Collector, book: &mut Book) -
             continue;
         }
         visited += 1;
-        let fresh = book.refresh(id, &path, depth, &rules);
+        let listed = if book.name(id).is("sessions") {
+            &session_rules
+        } else {
+            &rules
+        };
+        let fresh = book.refresh(id, &path, depth, listed);
         if matches!(fresh, Fresh::Gone | Fresh::Unreadable) {
             continue;
         }

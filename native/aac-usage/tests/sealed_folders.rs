@@ -113,7 +113,7 @@ fn fixture(home: &Path) {
             );
         }
     }
-    std::thread::sleep(Duration::from_millis(60));
+    settle();
 }
 
 fn total_input(answer: &Value) -> u64 {
@@ -172,8 +172,13 @@ fn sealed_folders(ccs: &Path) -> usize {
     seals(ccs)["folders"].as_object().map_or(0, |folders| folders.len())
 }
 
+fn settle() {
+    aac_usage::advance_fixture_clock(Duration::from_secs(5));
+}
+
 #[test]
 fn a_sealed_folder_is_not_listed_again_and_the_answers_match() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let ccs = tempfile::tempdir().unwrap();
     fixture(home.path());
@@ -222,6 +227,7 @@ fn a_sealed_folder_is_not_listed_again_and_the_answers_match() {
 
 #[test]
 fn an_appended_settled_log_reopens_its_folder_on_the_next_slot() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let ccs = tempfile::tempdir().unwrap();
     fixture(home.path());
@@ -265,6 +271,7 @@ fn an_appended_settled_log_reopens_its_folder_on_the_next_slot() {
 
 #[test]
 fn a_new_file_in_a_sealed_folder_is_found() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let ccs = tempfile::tempdir().unwrap();
     fixture(home.path());
@@ -289,6 +296,7 @@ fn a_new_file_in_a_sealed_folder_is_found() {
 
 #[test]
 fn a_new_file_in_a_sealed_folder_whose_modified_time_is_put_back_is_found() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let ccs = tempfile::tempdir().unwrap();
     fixture(home.path());
@@ -322,6 +330,7 @@ fn a_new_file_in_a_sealed_folder_whose_modified_time_is_put_back_is_found() {
 
 #[test]
 fn a_saved_file_of_another_version_is_left_unread_and_the_folders_are_listed_afresh() {
+    let _clock = aac_usage::fixture_clock();
     let slot = NOW / SLOT_MS;
     for saved in [
         json!({"version":1,"folders":{"k":{"slot":1,"dev":1,"ino":2,"mtimeNs":3,"size":4,"seq":1,"files":"a\n"}}}),
@@ -347,6 +356,7 @@ fn a_saved_file_of_another_version_is_left_unread_and_the_folders_are_listed_afr
 
 #[test]
 fn a_sealed_folder_that_is_removed_or_replaced_is_walked_again() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let ccs = tempfile::tempdir().unwrap();
     fixture(home.path());
@@ -364,7 +374,7 @@ fn a_sealed_folder_that_is_removed_or_replaced_is_walked_again() {
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
     let settled_listings = fsx::listings();
     fs::remove_file(transcript_path(home.path(), 0, 1)).unwrap();
-    std::thread::sleep(Duration::from_millis(60));
+    settle();
     fsx::reset_listings();
     sealed = scan(home.path(), Some(ccs.path()), Some(&sealed), slot);
     let changed_listings = fsx::listings();
@@ -395,6 +405,7 @@ fn a_sealed_folder_that_is_removed_or_replaced_is_walked_again() {
 
 #[test]
 fn sealed_folders_stay_sealed_when_messages_are_requested() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let ccs = tempfile::tempdir().unwrap();
     fixture(home.path());
@@ -444,6 +455,7 @@ fn sealed_folders_stay_sealed_when_messages_are_requested() {
 
 #[test]
 fn a_lost_recorded_mark_re_reads_once_without_sealing_and_then_seals_the_same_four_folders() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let ccs = tempfile::tempdir().unwrap();
     fixture(home.path());
@@ -478,6 +490,7 @@ fn a_lost_recorded_mark_re_reads_once_without_sealing_and_then_seals_the_same_fo
 
 #[test]
 fn sealed_folders_backfill_records_for_all_sealing_tools_and_skip_recorded_neighbors() {
+    let _clock = aac_usage::fixture_clock();
     let slot = NOW / SLOT_MS;
     let cutoff = NOW - 3 * 86_400_000;
     let min_date = NOW - 31 * 86_400_000;
@@ -604,7 +617,7 @@ fn sealed_folders_backfill_records_for_all_sealing_tools_and_skip_recorded_neigh
             }
         }
 
-        std::thread::sleep(Duration::from_millis(60));
+        settle();
         let pass0 = scan_kind(kind, home.path(), ccs.path(), None);
         assert_eq!(rec_files(kind, ccs.path()), 4, "{kind}: initial records");
         let folder0_keys: Vec<String> = pass0["kinds"][kind]["fingerprints"]

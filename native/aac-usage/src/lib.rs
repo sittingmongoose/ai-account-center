@@ -13,13 +13,20 @@ mod scan_index;
 pub use crate::scan_index::seam as book_seam;
 pub mod seal;
 mod sealed_bin;
+#[cfg(feature = "tree-fixture")]
+pub mod tree_fixture;
 pub mod util;
 
 use std::path::PathBuf;
 
 #[cfg(feature = "fixture-clock")]
+pub fn fixture_clock() -> impl Drop {
+    clock::VirtualClock::install()
+}
+
+#[cfg(feature = "fixture-clock")]
 pub fn with_fixture_clock<T>(run: impl FnOnce() -> T) -> T {
-    let _clock = clock::VirtualClock::install();
+    let _clock = fixture_clock();
     run()
 }
 

@@ -25,6 +25,7 @@ pub(crate) const SESSION: u8 = 4;
 pub(crate) const SYNTHETIC: u8 = 8;
 pub(crate) const MANIFEST: u8 = 16;
 pub(crate) const UNSEEN_DIRS: u8 = 32;
+const CHECKOUT: u8 = 64;
 const DEAD: u8 = 128;
 
 #[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -190,9 +191,16 @@ pub(crate) enum Child {
     Probe(&'static str),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Checkouts {
+    Enter,
+    Refuse,
+}
+
 pub(crate) struct Rules<'a> {
     pub child: &'a dyn Fn(&Name, usize) -> Child,
     pub file: &'a dyn Fn(&Name) -> u8,
+    pub checkouts: Checkouts,
 }
 
 pub(crate) enum Fresh {
@@ -221,7 +229,7 @@ pub(crate) struct Book {
     logs: BTreeMap<LogKey, LogEntry>,
     pass: u32,
     limited: bool,
-    dirty: bool,
+    loaded: Option<[u8; SUM_BYTES]>,
 }
 
 #[cfg(feature = "test-seams")]
@@ -435,7 +443,7 @@ impl Book {
             logs: BTreeMap::new(),
             pass: 1,
             limited: false,
-            dirty: false,
+            loaded: None,
         };
         let Some(cache) = index else {
             return book;
@@ -469,6 +477,7 @@ impl Book {
         self.omp_root = NONE;
         self.log_root = NONE;
         self.logs.clear();
+        self.loaded = None;
     }
 
     fn decode(&mut self, bytes: &[u8], home: &Path) -> Option<()> {
@@ -563,12 +572,15 @@ impl Book {
         if reader.at != reader.bytes.len() {
             return None;
         }
+        let mut digest = [0u8; SUM_BYTES];
+        digest.copy_from_slice(&bytes[body_end..]);
         self.reset();
         self.folders = slots;
         self.home_root = home_root;
         self.omp_root = omp_root;
         self.log_root = log_root;
         self.logs = entries;
+        self.loaded = Some(digest);
         Some(())
     }
 
@@ -614,9 +626,6 @@ impl Book {
         let Some(cache) = self.cache.clone() else {
             return Trimmed::none();
         };
-        if !self.dirty {
-            return Trimmed::none();
-        }
         let mut trimmed = Trimmed::none();
         let mut bytes = self.encode();
         if bytes.len() as u64 > book_cap() {
@@ -630,6 +639,11 @@ impl Book {
         }
         if bytes.len() as u64 > book_cap() {
             trimmed.listings = true;
+            return trimmed;
+        }
+        let mut digest = [0u8; SUM_BYTES];
+        digest.copy_from_slice(&bytes[bytes.len() - SUM_BYTES..]);
+        if self.loaded == Some(digest) {
             return trimmed;
         }
         let Ok((temp, mut file)) = fsx::private_files::open_temp(&cache, BOOK) else {
@@ -647,7 +661,7 @@ impl Book {
             let _ = fs::remove_file(&temp);
             return trimmed;
         }
-        self.dirty = false;
+        self.loaded = Some(digest);
         trimmed
     }
 
@@ -683,7 +697,6 @@ impl Book {
     }
 
     fn alloc(&mut self, folder: Folder) -> u32 {
-        self.dirty = true;
         if let Some(id) = self.free.pop() {
             self.folders[id as usize] = folder;
             id
@@ -782,34 +795,25 @@ impl Book {
             };
             self.free.push(current);
         }
-        self.dirty = true;
     }
 
     pub(crate) fn drop_children(&mut self, id: u32) {
         let mut children = self.collect_children(id);
-        let learned = !children.is_empty() || self.folders[id as usize].stamp != 0;
         self.folders[id as usize].first = NONE;
         for (_, child) in children.drain(..) {
             self.folders[child as usize].next = NONE;
             self.drop_subtree(child);
         }
         self.folders[id as usize].stamp = 0;
-        if learned {
-            self.dirty = true;
-        }
     }
 
     fn fail(&mut self, id: u32, depth: usize) {
         let named = changed_kind(&self.folders[id as usize].name).filter(|_| depth >= HOME_FOLDER_DEPTH);
         let folder = &mut self.folders[id as usize];
-        let learned = folder.flags & FAILED == 0;
         folder.stamp = 0;
         folder.flags |= FAILED;
         if named.is_none() || depth == HOME_FOLDER_DEPTH {
             self.limited = true;
-        }
-        if learned {
-            self.dirty = true;
         }
     }
 
@@ -847,7 +851,6 @@ impl Book {
         let next = if on { current | flag } else { current & !flag };
         if next != current {
             self.folders[id as usize].flags = next;
-            self.dirty = true;
         }
     }
 
@@ -927,6 +930,9 @@ impl Book {
                     continue;
                 }
             };
+            if name.is(".git") && (entry_kind.is_dir() || fsx::exists(&Name::within(path, &name))) {
+                flags |= CHECKOUT;
+            }
             if entry_kind.is_symlink() {
                 continue;
             }
@@ -946,29 +952,39 @@ impl Book {
         if failure {
             flags |= FAILED;
         }
+        let refused_checkout = flags & CHECKOUT != 0 && rules.checkouts == Checkouts::Refuse;
         let mut existing = self.collect_children(id);
         self.folders[id as usize].first = NONE;
         for (_, child) in existing.iter() {
             self.folders[*child as usize].next = NONE;
         }
-        let mut listed: Vec<(Name, u32)> = placed
-            .into_iter()
-            .map(|(name, probe)| {
-                let child = match existing.iter().position(|(candidate, _)| *candidate == name) {
-                    Some(position) => existing.remove(position).1,
-                    None => {
-                        let kind = probe.map_or(0, |kind| {
-                            KINDS
-                                .iter()
-                                .position(|candidate| *candidate == kind)
-                                .map_or(0, |index| index as u8 + 1)
-                        });
-                        self.alloc(Folder::blank(id, kind, name.clone()))
-                    }
-                };
-                (name, child)
-            })
-            .collect();
+        let mut listed: Vec<(Name, u32)> = if refused_checkout {
+            Vec::new()
+        } else {
+            placed
+                .into_iter()
+                .map(|(name, probe)| {
+                    let child = match existing.iter().position(|(candidate, _)| *candidate == name) {
+                        Some(position) => existing.remove(position).1,
+                        None => {
+                            let kind = probe.map_or(0, |kind| {
+                                KINDS
+                                    .iter()
+                                    .position(|candidate| *candidate == kind)
+                                    .map_or(0, |index| index as u8 + 1)
+                            });
+                            self.alloc(Folder::blank(id, kind, name.clone()))
+                        }
+                    };
+                    (name, child)
+                })
+                .collect()
+        };
+        for (name, child) in existing.iter() {
+            if !refused_checkout && (unknown || unread.contains(name)) {
+                listed.push((name.clone(), *child));
+            }
+        }
         listed.sort_by(|a, b| a.0.cmp(&b.0));
         let mut after = NONE;
         for (_, child) in listed.into_iter().rev() {
@@ -977,30 +993,17 @@ impl Book {
         }
         self.folders[id as usize].first = after;
         for (name, child) in existing {
-            if unknown || unread.contains(&name) {
+            if !refused_checkout && (unknown || unread.contains(&name)) {
                 continue;
             }
             self.drop_subtree(child);
         }
-        let before = (
-            self.folders[id as usize].stamp,
-            self.folders[id as usize].entries,
-            self.folders[id as usize].flags,
-        );
         let folder = &mut self.folders[id as usize];
         folder.stamp = stamp;
-        folder.entries = entries;
-        folder.flags = (folder.flags & !(FAILED | SESSION | SYNTHETIC | MANIFEST | UNSEEN_DIRS)) | flags;
+        folder.entries = if refused_checkout { 0 } else { entries };
+        folder.flags = (folder.flags & !(FAILED | SESSION | SYNTHETIC | MANIFEST | UNSEEN_DIRS | CHECKOUT)) | flags;
         if failure {
             self.fail(id, depth);
-        }
-        let after = (
-            self.folders[id as usize].stamp,
-            self.folders[id as usize].entries,
-            self.folders[id as usize].flags,
-        );
-        if after != before {
-            self.dirty = true;
         }
         Fresh::Listed
     }
@@ -1090,6 +1093,7 @@ impl Book {
         let rules = Rules {
             child: &experiment_child,
             file: &no_file_facts,
+            checkouts: Checkouts::Refuse,
         };
         match self.refresh(id, path, depth, &rules) {
             Fresh::Known => {
@@ -1236,11 +1240,7 @@ impl Book {
             session: session.to_string(),
             mark: pass,
         };
-        let learned = self.logs.get(&key) != Some(&next);
         self.logs.insert(key, next);
-        if learned {
-            self.dirty = true;
-        }
     }
 
     pub(crate) fn finish_logs(&mut self, complete: bool) {
@@ -1248,11 +1248,7 @@ impl Book {
             return;
         }
         let pass = self.pass;
-        let before = self.logs.len();
         self.logs.retain(|_, entry| entry.mark == pass);
-        if self.logs.len() != before {
-            self.dirty = true;
-        }
         self.drop_empty_log_folders();
     }
 

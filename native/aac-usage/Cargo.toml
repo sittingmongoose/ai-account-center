@@ -18,6 +18,12 @@ path = "src/main.rs"
 [features]
 test-seams = []
 fixture-clock = []
+tree-fixture = []
+
+[[example]]
+name = "tree-drop"
+path = "examples/tree-drop.rs"
+required-features = ["tree-fixture"]
 
 [dependencies]
 base64 = "0.22"
@@ -35,7 +41,7 @@ libc = "0.2"
 windows-sys = { version = "0.61", features = ["Win32_System_Threading", "Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security", "Win32_Security_Authorization"] }
 
 [dev-dependencies]
-aac-usage = { path = ".", features = ["fixture-clock", "test-seams"] }
+aac-usage = { path = ".", features = ["fixture-clock", "test-seams", "tree-fixture"] }
 tempfile = "3"
 
 [profile.release]

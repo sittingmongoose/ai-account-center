@@ -40,7 +40,11 @@ fn put(path: PathBuf, text: &str) {
 
 fn make(home: &Path) {
     for index in 0..4_000 {
-        let day = home.join(format!(".codex/sessions/2026/{:02}/{:02}", 1 + index / 1000, 1 + index % 25));
+        let day = home.join(format!(
+            ".codex/sessions/2026/{:02}/{:02}",
+            1 + index / 1000,
+            1 + index % 25
+        ));
         put(
             day.join(format!("rollout-2026-01-01T00-00-00-own{index:05}.jsonl")),
             &codex_text(&format!("own{index:05}")),
@@ -58,24 +62,31 @@ fn make(home: &Path) {
         }
     }
     for experiment in 0..300 {
-        let base = home.join(format!("PM-Experiments/2026-12-{:02}-experiment-{experiment:03}", 1 + experiment % 28));
+        let base = home.join(format!(
+            "PM-Experiments/2026-12-{:02}-experiment-{experiment:03}",
+            1 + experiment % 28
+        ));
         for lane in 0..4 {
             for work in 0..5 {
                 fs::create_dir_all(base.join(format!("lane-{lane}/work-{work}/out"))).unwrap();
             }
         }
         put(
-            base.join("omp/agent/sessions/-home-u-proj").join("2026-12-24T00-00-00_a.jsonl"),
+            base.join("omp/agent/sessions/-home-u-proj")
+                .join("2026-12-24T00-00-00_a.jsonl"),
             &omp_text(&format!("e{experiment}")),
         );
         put(
-            base.join("codex/sessions/2026/12/24").join(format!("rollout-2026-12-24T00-00-00-lab{experiment:03}.jsonl")),
+            base.join("codex/sessions/2026/12/24")
+                .join(format!("rollout-2026-12-24T00-00-00-lab{experiment:03}.jsonl")),
             &codex_text(&format!("lab{experiment:03}")),
         );
     }
     for lab in 0..40 {
         put(
-            home.join(format!("work/lab-{lab:02}/codex/sessions/rollout-2026-12-24T00-00-00-work{lab:02}.jsonl")),
+            home.join(format!(
+                "work/lab-{lab:02}/codex/sessions/rollout-2026-12-24T00-00-00-work{lab:02}.jsonl"
+            )),
             &codex_text(&format!("work{lab:02}")),
         );
     }
@@ -130,7 +141,8 @@ fn size_step() {
             text.push_str(&codex_text("own00000"));
             fs::write(log, text).unwrap();
             put(
-                home.join("PM-Experiments/2026-12-24-new-run/omp/agent/sessions/-p").join("2026-12-24T00-00-00_n.jsonl"),
+                home.join("PM-Experiments/2026-12-24-new-run/omp/agent/sessions/-p")
+                    .join("2026-12-24T00-00-00_n.jsonl"),
                 &omp_text("new"),
             );
         }

@@ -48,7 +48,10 @@ fn say(label: &str, kind: &str, answer: &Value) {
 
 fn note(answer: &Value, kind: &str) -> String {
     let k = &answer["kinds"][kind];
-    format!("partial={} optionalLimited={}", k["partial"], k["optionalSearchLimited"])
+    format!(
+        "partial={} optionalLimited={}",
+        k["partial"], k["optionalSearchLimited"]
+    )
 }
 
 fn omp_log(folder: &Path, stem: &str) {
@@ -121,10 +124,18 @@ fn deep(levels: usize, direct: bool) -> (usize, usize) {
         }
         settle();
         let first = scan(home.path(), Some(ccs.path()), "omp");
-        say(&format!("deep sessions_depth={levels} direct={direct} pass1"), "omp", &first);
+        say(
+            &format!("deep sessions_depth={levels} direct={direct} pass1"),
+            "omp",
+            &first,
+        );
         settle();
         let second = scan(home.path(), Some(ccs.path()), "omp");
-        say(&format!("deep sessions_depth={levels} direct={direct} pass2"), "omp", &second);
+        say(
+            &format!("deep sessions_depth={levels} direct={direct} pass2"),
+            "omp",
+            &second,
+        );
         (rows(&first), rows(&second))
     })
 }
@@ -254,10 +265,12 @@ fn quiet(label: &str, kind: &str, make: &dyn Fn(&Path)) {
             let answer = scan(home.path(), Some(ccs.path()), kind);
             answers.push(rows(&answer));
             seen.push(book_identity(ccs.path()));
-            std::thread::sleep(Duration::from_millis(60));
             settle();
         }
-        println!("DIAG quiet {label}: rows={answers:?} book_bytes={} passes={seen:?}", book_len(ccs.path()));
+        println!(
+            "DIAG quiet {label}: rows={answers:?} book_bytes={} passes={seen:?}",
+            book_len(ccs.path())
+        );
         assert_eq!(seen[2], seen[3], "the fourth quiet pass wrote the book again");
         assert_eq!(seen[1], seen[2], "the third quiet pass wrote the book again");
     });
@@ -402,10 +415,17 @@ fn rules_a_log_written_deep_inside_a_probed_folder_is_found() {
         fs::create_dir_all(home.path().join("lab2/claude/projects/p")).unwrap();
         settle();
         scan(home.path(), Some(ccs.path()), "claude");
-        fs::write(home.path().join("lab2/claude/projects/p/s.jsonl"), format!("{}\n", json!({
+        fs::write(
+            home.path().join("lab2/claude/projects/p/s.jsonl"),
+            format!(
+                "{}\n",
+                json!({
             "type": "assistant", "timestamp": util::iso_from_ms(now_ms() - 3_600_000), "sessionId": "s",
             "requestId": "r1", "message": {"id": "m1", "role": "assistant", "model": "claude-opus-5-6",
-            "usage": {"input_tokens": 10, "output_tokens": 5}}}))).unwrap();
+            "usage": {"input_tokens": 10, "output_tokens": 5}}})
+            ),
+        )
+        .unwrap();
         settle();
         let second = scan(home.path(), Some(ccs.path()), "claude");
         say("probe pass2", "claude", &second);

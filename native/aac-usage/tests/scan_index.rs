@@ -1,15 +1,20 @@
 use aac_usage::{discover, fsx};
 use std::{fs, time::Duration};
 
+fn settle() {
+    aac_usage::advance_fixture_clock(Duration::from_secs(5));
+}
+
 #[test]
 fn durable_walk_advances_and_revalidates_appends_and_removals() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     for n in 0..12 {
         fs::create_dir_all(home.path().join(format!("lab-{n:02}/codex"))).unwrap();
         fs::write(home.path().join(format!("lab-{n:02}/codex/rollout-test.jsonl")), "{}\n").unwrap();
     }
-    std::thread::sleep(Duration::from_millis(60));
+    settle();
     let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 4);
     assert!(
         first.optional_limited,
@@ -133,6 +138,7 @@ fn junction(target: &std::path::Path, link: &std::path::Path) {
 
 #[test]
 fn a_linked_folder_and_a_junction_are_not_followed_beside_a_plain_folder() {
+    let _clock = aac_usage::fixture_clock();
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
     for lab in 0..2 {
@@ -146,7 +152,7 @@ fn a_linked_folder_and_a_junction_are_not_followed_beside_a_plain_folder() {
     link_directory(&home.path().join("lab-00"), &home.path().join("link-00"));
     #[cfg(windows)]
     junction(&home.path().join("lab-00"), &home.path().join("junction-00"));
-    std::thread::sleep(Duration::from_millis(60));
+    settle();
     let walk = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
     assert_eq!(
         walk.found["codex"],
@@ -404,6 +410,7 @@ fn a_kind_named_git_checkout_never_supplies_experiment_logs() {
 #[cfg(unix)]
 #[test]
 fn unix_symlinks_a_saved_candidate_never_follows_a_replaced_parent_symlink() {
+    let _clock = aac_usage::fixture_clock();
     use std::os::unix::fs::symlink;
     let home = tempfile::tempdir().unwrap();
     let cache = tempfile::tempdir().unwrap();
@@ -412,7 +419,7 @@ fn unix_symlinks_a_saved_candidate_never_follows_a_replaced_parent_symlink() {
         fs::create_dir_all(home.path().join(lab).join("codex")).unwrap();
         fs::write(home.path().join(lab).join("codex/rollout-test.jsonl"), "{}\n").unwrap();
     }
-    std::thread::sleep(Duration::from_millis(60));
+    settle();
     let mut first = None;
     for _ in 0..20 {
         let answer = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 3);
@@ -468,13 +475,14 @@ fn a_reparse_point_is_a_link_only_when_its_tag_is_a_name_surrogate() {
 
 #[test]
 fn a_log_written_into_a_probed_folder_is_found_on_the_next_pass_for_every_kind() {
+    let _clock = aac_usage::fixture_clock();
     for kind in ["codex", "claude", "omp", "muse"] {
         let home = tempfile::tempdir().unwrap();
         let cache = tempfile::tempdir().unwrap();
         let folder = home.path().join(format!("lab/{kind}"));
         fs::create_dir_all(folder.join("sessions")).unwrap();
         fs::write(folder.join("config.toml"), "x").unwrap();
-        std::thread::sleep(Duration::from_millis(60));
+        settle();
         let first = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
         assert!(
             first.found.get(kind).is_none_or(|roots| roots.is_empty()),
@@ -488,7 +496,7 @@ fn a_log_written_into_a_probed_folder_is_found_on_the_next_pass_for_every_kind()
             _ => "a.jsonl",
         };
         fs::write(folder.join("sessions").join(name), "{}\n").unwrap();
-        std::thread::sleep(Duration::from_millis(60));
+        settle();
         let second = discover::experiment_roots_indexed(home.path(), cache.path(), Duration::from_secs(5), 20_000);
         let expected = vec![folder.clone()];
         assert_eq!(
