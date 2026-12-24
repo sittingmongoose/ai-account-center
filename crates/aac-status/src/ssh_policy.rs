@@ -155,6 +155,18 @@ fn drain_nonblocking(pipe: &mut Option<std::process::ChildStderr>, out: &mut Vec
 }
 
 #[cfg(unix)]
+fn stop_probe(child: &mut std::process::Child) {
+    if let Ok(pgid) = i32::try_from(child.id()) {
+        #[allow(unsafe_code)]
+        unsafe {
+            libc::killpg(pgid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
 fn run_probe_option(
     mut child: std::process::Child,
     opt_deadline: Instant,
@@ -165,8 +177,7 @@ fn run_probe_option(
     if let Some(ref pipe) = stderr_pipe
         && !set_nonblocking(pipe.as_raw_fd())
     {
-        let _ = child.kill();
-        let _ = child.wait();
+        stop_probe(&mut child);
         return Err(());
     }
     let mut stderr_bytes = Vec::new();
@@ -177,8 +188,7 @@ fn run_probe_option(
             Ok(None) => {
                 let now = now();
                 if now >= opt_deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    stop_probe(&mut child);
                     drop(stderr_pipe);
                     return Err(());
                 }
@@ -192,8 +202,7 @@ fn run_probe_option(
                 }
             }
             Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_probe(&mut child);
                 drop(stderr_pipe);
                 return Err(());
             }
@@ -323,6 +332,11 @@ fn probe(
         };
         let mut command = Command::new(file);
         ssh_environment(&mut command, Some(path_env));
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            command.process_group(0);
+        }
         let child = command
             .args(["-G", "-F", "none", "-o", option, "--", "localhost"])
             .stdin(Stdio::null())
@@ -518,9 +532,7 @@ if os.fork() == 0:
     const EXITS: &str = "os._exit(1)";
 
     fn reaped(pid: i32) -> bool {
-        #[allow(unsafe_code)]
-        let found = unsafe { libc::kill(pid, 0) == 0 };
-        !found
+        u32::try_from(pid).is_ok_and(aac_test_support::process_is_gone)
     }
 
     #[test]
@@ -576,27 +588,55 @@ if os.fork() == 0:
         let folder = tempfile::tempdir().unwrap();
         let bin = folder.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
+        let pids = folder.path().join("pids");
         let finished = folder.path().join("finished");
-        let ssh = bin.join("ssh");
         aac_test_support::write_executable(
-            &ssh,
+            &bin.join("ssh"),
             format!(
-                "#!/usr/bin/python3\nimport time\ntime.sleep(5)\nopen({:?}, 'w').write('done')\n",
-                finished.to_string_lossy()
+                r#"#!/usr/bin/python3
+import os, time
+child = os.fork()
+if child == 0:
+    time.sleep(30)
+    open({finished:?}, "w").write("done")
+    os._exit(0)
+with open({staged:?}, "w") as written:
+    written.write("%d\n%d\n" % (os.getpid(), child))
+os.rename({staged:?}, {pids:?})
+time.sleep(30)
+open({finished:?}, "w").write("done")
+"#,
+                finished = finished.to_string_lossy(),
+                staged = pids.with_extension("staged").to_string_lossy(),
+                pids = pids.to_string_lossy()
             ),
             0o755,
         )
         .unwrap();
-        let deadline = Some(Instant::now() + Duration::from_millis(250));
-        let result = capabilities(bin.as_os_str(), deadline, |_| {});
+        let limit = Duration::from_millis(250);
+        let ready = pids.clone();
+        let clock = aac_test_support::DrivenClock::new(limit, "the ssh probe did not write the two pids", move || {
+            ready.exists()
+        });
+        let result = capabilities_at(bin.as_os_str(), Some(clock.start() + limit), |_| {}, || clock.now());
         assert_eq!(
             result.map(|_| ()),
             Err("ssh-unavailable"),
             "capabilities accepted a probe that outlived its deadline"
         );
+        clock.assert_returned_at_the_deadline("the ssh probe");
+        let written = std::fs::read_to_string(&pids).expect("the stalled probe wrote the two pids");
+        let pids: Vec<u32> = written.lines().filter_map(|line| line.trim().parse().ok()).collect();
+        assert_eq!(pids.len(), 2, "the probe wrote its own pid and its child's");
+        for pid in pids {
+            assert!(
+                aac_test_support::process_is_gone(pid),
+                "capabilities left process {pid} running after its deadline"
+            );
+        }
         assert!(
             !finished.exists(),
-            "capabilities left the stalled probe running after its deadline"
+            "capabilities left the stalled probe's child to finish"
         );
     }
 }

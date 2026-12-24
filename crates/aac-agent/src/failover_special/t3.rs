@@ -1181,10 +1181,13 @@ mod tests {
             .expect("stalled agy directory mode");
         let agy = folder.join("agy");
         let finished = tools.path().join("finished");
+        let pids = tools.path().join("pids");
         aac_test_support::write_executable(
             &agy,
             format!(
-                "#!/bin/sh\nsleep 30\necho done > '{}'\n",
+                "#!/bin/sh\nsleep 30 &\necho $$ > '{}'\necho $! >> '{}'\nsleep 30\necho done > '{}'\n",
+                pids.display(),
+                pids.display(),
                 finished.display()
             ),
             0o700,
@@ -1205,6 +1208,23 @@ mod tests {
             !finished.exists(),
             "a stalled renewal on the product clock outlasted its deadline and let agy finish"
         );
+        let written =
+            std::fs::read_to_string(&pids).expect("the stalled renewal wrote the two tool pids");
+        let pids: Vec<u32> = written
+            .lines()
+            .filter_map(|line| line.trim().parse().ok())
+            .collect();
+        assert_eq!(
+            pids.len(),
+            2,
+            "the stalled tool wrote its own pid and its child's"
+        );
+        for pid in pids {
+            assert!(
+                aac_test_support::wait_until_gone(pid, Duration::from_secs(5)),
+                "the stalled renewal left process {pid} running after its deadline"
+            );
+        }
     }
 
     #[tokio::test]

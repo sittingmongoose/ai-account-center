@@ -61,3 +61,66 @@ pub fn gated_read_shim(folder: &Path) -> io::Result<PathBuf> {
     }
     Ok(shim)
 }
+
+pub fn process_is_gone(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        && let Some(rest) = stat.rsplit(')').next()
+    {
+        let state = rest.trim_start().chars().next();
+        if matches!(state, Some('Z' | 'X')) {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    {
+        let Ok(pid) = i32::try_from(pid) else {
+            return true;
+        };
+        #[allow(unsafe_code)]
+        let alive = unsafe { libc::kill(pid, 0) == 0 };
+        !alive
+    }
+    #[cfg(windows)]
+    {
+        windows_alive::pid_alive(pid) == Some(false)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+pub fn wait_until_gone(pid: u32, budget: std::time::Duration) -> bool {
+    let until = std::time::Instant::now() + budget;
+    loop {
+        if process_is_gone(pid) {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::yield_now();
+    }
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows_alive {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
+    };
+
+    pub(super) fn pid_alive(pid: u32) -> Option<bool> {
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return Some(false);
+        }
+        let mut status = 0u32;
+        let running = unsafe { GetExitCodeProcess(handle, &mut status) } != 0 && status == 259;
+        unsafe { CloseHandle(handle) };
+        Some(running)
+    }
+}

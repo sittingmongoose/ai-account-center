@@ -318,7 +318,9 @@ dependencies = [
 name = "aac-test-support"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
