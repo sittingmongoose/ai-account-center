@@ -1312,8 +1312,16 @@ mod step3_http_tests {
         let (status, _, body) =
             read_reply(add_codex(&native, held_body.as_object().unwrap(), false).await).await;
         assert_eq!(status, 409);
-        assert_eq!(body["code"], "name_quarantined");
-        assert!(body["error"].as_str().unwrap().contains("quarantine"));
+        assert_eq!(
+            body["code"], "duplicate_identity",
+            "the freed name is refused for the account it would duplicate, not for its old login"
+        );
+        assert_eq!(body["pinnedName"], "team");
+        assert_eq!(
+            login_rollback::has_quarantined_codex(&root, "held"),
+            Ok(true),
+            "a refused add leaves the old login where restore can still reach it"
+        );
         fs::remove_file(&manifest).unwrap();
 
         let (status, _, body) =

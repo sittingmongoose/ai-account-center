@@ -17,7 +17,7 @@ use crate::read::{self, Ancestors, Mode, Owner, Read, ReadPolicy};
 use crate::registry;
 use aac_core::{Cause, Failure};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// The switch's registry row (`logins-step3.json`).
@@ -71,6 +71,16 @@ pub struct Moved {
     pub digest: String,
 }
 
+/// A moved file that restore never puts back, because its name belongs to another account now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SetAside {
+    /// The entry as it was moved: the file stays `disabled-rollback/<id>.moved`.
+    pub moved: Moved,
+    /// When the name was used for another account (UTC, seconds).
+    pub at: String,
+}
+
 /// The quarantine record.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -83,22 +93,45 @@ pub struct Manifest {
     pub restore: String,
     /// Every moved file.
     pub moved: Vec<Moved>,
+    /// Moved files restore never puts back: their name belongs to another account now.
+    #[serde(default)]
+    pub set_aside: Vec<SetAside>,
+}
+
+fn moved_shape(m: &Moved) -> bool {
+    m.id.len() == 4
+        && m.id.bytes().all(|b| b.is_ascii_digit())
+        && valid_name(&m.profile)
+        && !m.from.is_empty()
+        && m.from.len() <= 4096
+        && m.digest.len() == 16
+        && m.digest.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 impl Manifest {
     fn parse(bytes: &[u8]) -> Option<Self> {
         let manifest: Self = serde_json::from_slice(bytes).ok()?;
+        let ids: BTreeSet<&str> = manifest
+            .moved
+            .iter()
+            .map(|m| m.id.as_str())
+            .chain(
+                manifest
+                    .set_aside
+                    .iter()
+                    .map(|entry| entry.moved.id.as_str()),
+            )
+            .collect();
         (manifest.version == 1
             && valid_stamp(&manifest.at)
-            && manifest.moved.len() <= MAX_MOVES
+            && manifest.moved.len() + manifest.set_aside.len() <= MAX_MOVES
+            && ids.len() == manifest.moved.len() + manifest.set_aside.len()
             && manifest.restore.len() <= 4096
-            && manifest.moved.iter().all(|m| {
-                m.id.len() == 4
-                    && m.id.bytes().all(|b| b.is_ascii_digit())
-                    && valid_name(&m.profile)
-                    && m.digest.len() == 16
-                    && m.digest.bytes().all(|b| b.is_ascii_hexdigit())
-            }))
+            && manifest.moved.iter().all(moved_shape)
+            && manifest
+                .set_aside
+                .iter()
+                .all(|entry| moved_shape(&entry.moved) && valid_stamp(&entry.at)))
         .then_some(manifest)
     }
 }
@@ -506,6 +539,10 @@ pub enum Kept {
     UnsafeDestination,
     /// The move back failed.
     MoveFailed,
+    /// A saved Codex copy whose profile is not on this computer's list any more.
+    NotListed,
+    /// A saved Codex copy whose name was used again, so it is never put back.
+    SetAside,
 }
 
 impl Kept {
@@ -520,6 +557,8 @@ impl Kept {
                 "the destination folder chain contains a link or is not safe"
             }
             Kept::MoveFailed => "the move back failed",
+            Kept::NotListed => "that name is not on this computer's list any more",
+            Kept::SetAside => "that name was used for another account, so it is never put back",
         }
     }
 }
@@ -654,12 +693,33 @@ fn move_back_below(
 
 /// Put every quarantined file back where it was (never over a file that is there now), then
 /// remove the switch, so the computer reads and renews as before step 3. A record that cannot be
-/// read changes nothing.
-pub fn restore(places: &Places) -> Result<Restored, Failure> {
+/// read changes nothing. A saved Codex copy goes back only while its profile is still on this
+/// computer's list and its name was never used again: the rest stay in the record, which says why,
+/// so no login is ever written under a name that belongs to another account.
+pub fn restore(places: &Places, at: &str) -> Result<Restored, Failure> {
+    if !valid_stamp(at) {
+        return Err(refused("restore needs a time"));
+    }
     let manifest_store = registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None)?;
     let manifest = read_manifest(&places.ccs)?;
+    let listed = listed_codex(places)?;
     let mut out = Restored::default();
+    let mut aside: Vec<SetAside> = manifest
+        .iter()
+        .flat_map(|manifest| manifest.set_aside.iter().cloned())
+        .collect();
+    for entry in &aside {
+        out.kept.push((entry.moved.clone(), Kept::SetAside));
+    }
     for m in manifest.iter().flat_map(|manifest| manifest.moved.iter()) {
+        if m.kind == Kind::CodexSaved && !listed.contains(&m.profile) {
+            aside.push(SetAside {
+                moved: m.clone(),
+                at: at.to_owned(),
+            });
+            out.kept.push((m.clone(), Kept::NotListed));
+            continue;
+        }
         let from = PathBuf::from(&m.from);
         if places.place(m.kind, &m.profile).as_deref() != Some(from.as_path()) {
             out.kept.push((m.clone(), Kept::NotALoginPlace));
@@ -717,7 +777,13 @@ pub fn restore(places: &Places) -> Result<Restored, Failure> {
     match &manifest {
         Some(manifest) if !out.kept.is_empty() => {
             let left = Manifest {
-                moved: out.kept.iter().map(|(m, _)| m.clone()).collect(),
+                moved: out
+                    .kept
+                    .iter()
+                    .filter(|(_, kept)| !matches!(kept, Kept::SetAside | Kept::NotListed))
+                    .map(|(m, _)| m.clone())
+                    .collect(),
+                set_aside: aside,
                 ..manifest.clone()
             };
             manifest_store.write(&encode(&left)?)?;
@@ -732,6 +798,14 @@ pub fn restore(places: &Places) -> Result<Restored, Failure> {
         }
     }
     Ok(out)
+}
+
+/// The Codex profile names on this computer's list. A list that cannot be read stops a restore
+/// before it moves anything, because it could not tell a freed name from a used one.
+fn listed_codex(places: &Places) -> Result<BTreeSet<String>, Failure> {
+    crate::codex_registry::read(&places.ccs.join("codex-profiles.yaml"))
+        .map(|registry| registry.list().into_iter().map(str::to_owned).collect())
+        .ok_or_else(|| damaged("the Codex profile list is not valid"))
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -903,7 +977,8 @@ pub fn unpin_codex_with(
     Ok(Some(switch))
 }
 
-/// True when `disabled-rollback/manifest.json` holds a quarantined `codex-saved` entry for `name`.
+/// True when `disabled-rollback/manifest.json` holds a `codex-saved` entry for `name` that restore
+/// would still put back: a name used for another account is set aside and no longer counts.
 pub fn has_quarantined_codex(ccs: &Path, name: &str) -> Result<bool, Failure> {
     let Some(manifest) = read_manifest(ccs)? else {
         return Ok(false);
@@ -912,6 +987,96 @@ pub fn has_quarantined_codex(ccs: &Path, name: &str) -> Result<bool, Failure> {
         .moved
         .iter()
         .any(|entry| entry.kind == Kind::CodexSaved && entry.profile == name))
+}
+
+fn manifest_store_matches_ccs(ccs: &Path, store: &crate::OwnedStore) -> bool {
+    let Ok(row) = registry::row(MANIFEST_ROW) else {
+        return false;
+    };
+    let expected = ccs.join(&row.path);
+    if store.path() == expected {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(ccs),
+        store
+            .path()
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok()),
+        store.path().file_name(),
+    ) {
+        (Ok(canon_ccs), Some(canon_parent), Some(file_name)) => {
+            canon_ccs == canon_parent && expected.file_name() == Some(file_name)
+        }
+        _ => false,
+    }
+}
+
+/// Take the saved Codex copies of `name` out of the list [`restore`] puts back, so the name can be
+/// used for another account without its old login ever being written back under it. The files stay
+/// where they are. Returns whether the record changed.
+pub fn set_aside_codex(
+    ccs: &Path,
+    store: &crate::OwnedStore,
+    name: &str,
+    at: &str,
+) -> Result<bool, Failure> {
+    mark_set_aside(ccs, store, name, at, true)
+}
+
+/// Put the saved Codex copies of `name` back into the list [`restore`] puts back, for a step that
+/// could not finish. Returns whether the record changed.
+pub fn resume_codex(ccs: &Path, store: &crate::OwnedStore, name: &str) -> Result<bool, Failure> {
+    mark_set_aside(ccs, store, name, "", false)
+}
+
+fn mark_set_aside(
+    ccs: &Path,
+    store: &crate::OwnedStore,
+    name: &str,
+    at: &str,
+    aside: bool,
+) -> Result<bool, Failure> {
+    if !manifest_store_matches_ccs(ccs, store) {
+        return Err(refused("record lease does not match the data root"));
+    }
+    if !valid_name(name) {
+        return Err(refused("a name is not a valid profile name"));
+    }
+    let Some(mut manifest) = read_manifest(ccs)? else {
+        return Ok(false);
+    };
+    if aside {
+        if !valid_stamp(at) {
+            return Err(refused("set aside needs a time"));
+        }
+        let (taken, kept): (Vec<Moved>, Vec<Moved>) = std::mem::take(&mut manifest.moved)
+            .into_iter()
+            .partition(|entry| entry.kind == Kind::CodexSaved && entry.profile == name);
+        manifest.moved = kept;
+        for entry in &taken {
+            manifest.set_aside.push(SetAside {
+                moved: entry.clone(),
+                at: at.to_owned(),
+            });
+        }
+        if taken.is_empty() {
+            return Ok(false);
+        }
+    } else {
+        let (taken, kept): (Vec<SetAside>, Vec<SetAside>) = std::mem::take(&mut manifest.set_aside)
+            .into_iter()
+            .partition(|entry| entry.moved.profile == name);
+        manifest.set_aside = kept;
+        if taken.is_empty() {
+            return Ok(false);
+        }
+        manifest
+            .moved
+            .extend(taken.into_iter().map(|entry| entry.moved));
+    }
+    store.write(&encode(&manifest)?)?;
+    Ok(true)
 }
 
 /// Claim [`SWITCH_ROW`] as the host agent and atomically remove one Codex identity pin.
@@ -972,7 +1137,53 @@ mod tests {
         let home = dir.join("home");
         let ccs = home.join(".ccs");
         std::fs::create_dir_all(&ccs).unwrap();
+        listed(&ccs, &["work"]);
         Places { home, ccs }
+    }
+
+    fn listed(ccs: &Path, names: &[&str]) {
+        let mut registry = crate::codex_registry::Registry::empty();
+        for name in names {
+            registry
+                .create(
+                    name,
+                    "2026-11-01T00:00:00Z",
+                    vec![(
+                        "email".into(),
+                        crate::codex_registry::Field::Str(format!("{name}@example.test")),
+                    )],
+                )
+                .unwrap();
+        }
+        std::fs::write(
+            ccs.join("codex-profiles.yaml"),
+            crate::codex_registry::emit(&registry).unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn quarantined_saved_login(root: &Path) -> Places {
+        let p = places(root);
+        private_file(
+            &p.codex_copy("work").unwrap(),
+            b"{\"tokens\":\"TESTONLY-codex\"}",
+        );
+        private_file(
+            &p.claude_signin("default").unwrap(),
+            b"{\"claudeAiOauth\":\"TESTONLY-default\"}",
+        );
+        let plan = vec![
+            Planned {
+                kind: Kind::CodexSaved,
+                profile: "work".into(),
+            },
+            Planned {
+                kind: Kind::ClaudeSignin,
+                profile: "default".into(),
+            },
+        ];
+        quarantine(&p, &plan, Some(&switch()), AT, "aac-agent --logins-restore").unwrap();
+        p
     }
 
     fn private_file(path: &Path, bytes: &[u8]) {
@@ -1072,7 +1283,7 @@ mod tests {
             Err(Refused::AlreadyInPlace)
         );
 
-        let back = restore(&p).unwrap();
+        let back = restore(&p, "2026-11-27T18:00:00Z").unwrap();
         assert_eq!(back.back.len(), 3);
         assert!(back.kept.is_empty());
         assert!(back.switch_removed);
@@ -1091,7 +1302,10 @@ mod tests {
         assert_eq!(read_switch(&p.ccs).unwrap(), None);
         assert_eq!(read_manifest(&p.ccs).unwrap(), None);
         assert!(!folder.exists(), "the empty quarantine folder is gone");
-        assert_eq!(restore(&p).unwrap(), Restored::default());
+        assert_eq!(
+            restore(&p, "2026-11-27T18:00:00Z").unwrap(),
+            Restored::default()
+        );
     }
 
     #[test]
@@ -1114,7 +1328,7 @@ mod tests {
         let recorded = read_manifest(&p.ccs).unwrap().unwrap();
         assert_eq!(recorded.moved[0].size, replacement.len() as u64);
         assert_eq!(recorded.moved[0].digest, "3b941277fc8a46c1");
-        let back = restore(&p).unwrap();
+        let back = restore(&p, "2026-11-27T18:00:00Z").unwrap();
         assert!(back.kept.is_empty(), "{back:?}");
         assert_eq!(std::fs::read(&codex).unwrap(), replacement);
     }
@@ -1132,7 +1346,7 @@ mod tests {
         let done = quarantine(&p, &one, Some(&switch()), AT, "restore").unwrap();
         assert_eq!(done.moved.len(), 1);
         private_file(&moved_path(&p, &done.moved[0].id), b"tampered!!!");
-        let back = restore(&p).unwrap();
+        let back = restore(&p, "2026-11-27T18:00:00Z").unwrap();
         assert_eq!(back.back.len(), 0);
         assert_eq!(back.kept.len(), 1);
         assert_eq!(back.kept[0].1, Kept::Changed);
@@ -1156,7 +1370,7 @@ mod tests {
         private_file(&claude, b"old-claude");
         quarantine(&p, &plan(), Some(&switch()), AT, "restore").unwrap();
         private_file(&claude, b"newer-claude");
-        let back = restore(&p).unwrap();
+        let back = restore(&p, "2026-11-27T18:00:00Z").unwrap();
         assert_eq!(back.back.len(), 1);
         assert_eq!(back.kept.len(), 1);
         assert_eq!(back.kept[0].1, Kept::NewerThere);
@@ -1209,7 +1423,7 @@ mod tests {
             &json_text(&elsewhere),
         );
         private_file(&record, text.as_bytes());
-        let back = restore(&p).unwrap();
+        let back = restore(&p, "2026-11-27T18:00:00Z").unwrap();
         assert_eq!(back.kept[0].1, Kept::NotALoginPlace);
         assert!(!elsewhere.exists());
     }
@@ -1284,7 +1498,7 @@ mod tests {
         #[cfg(windows)]
         std::os::windows::fs::symlink_dir(&beta, &alpha).unwrap();
 
-        let back = restore(&places).unwrap();
+        let back = restore(&places, "2026-11-27T18:00:00Z").unwrap();
         let alpha_kept = back
             .kept
             .iter()
@@ -1344,6 +1558,7 @@ mod tests {
             at: "2026-11-27T18:00:00Z".into(),
             restore: "restore".into(),
             moved: vec![moved.clone()],
+            set_aside: Vec::new(),
         };
         std::fs::write(moved_path(&places, &moved.id), b"data").unwrap();
         let store = crate::registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None).unwrap();
@@ -1398,6 +1613,7 @@ mod tests {
             at: "2026-11-27T18:00:00Z".into(),
             restore: "restore".into(),
             moved: vec![moved.clone()],
+            set_aside: Vec::new(),
         };
         std::fs::write(moved_path(&places, &moved.id), b"data").unwrap();
         let store = crate::registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None).unwrap();
@@ -1460,6 +1676,7 @@ mod tests {
             at: "2026-11-27T18:00:00Z".into(),
             restore: "restore".into(),
             moved: vec![moved.clone()],
+            set_aside: Vec::new(),
         };
         std::fs::write(moved_path(&places, &moved.id), b"data").unwrap();
         let store = crate::registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None).unwrap();
@@ -1686,6 +1903,7 @@ mod tests {
                 size: 12,
                 digest: "a".repeat(16),
             }],
+            set_aside: Vec::new(),
         };
         let manifest_path = p.ccs.join("disabled-rollback/manifest.json");
         std::fs::create_dir_all(manifest_path.parent().unwrap()).unwrap();
@@ -1784,5 +2002,126 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err, PinError::TooMany);
+    }
+
+    #[test]
+    fn a_name_used_for_another_account_is_set_aside_and_never_put_back() {
+        let (_dir, root) = temp_root();
+        let p = quarantined_saved_login(&root);
+        let codex = p.codex_copy("work").unwrap();
+        let store = registry::claim_as_agent(MANIFEST_ROW, &p.ccs, None).unwrap();
+        assert_eq!(
+            set_aside_codex(&p.ccs, &store, "work", "2026-12-14T19:00:00Z"),
+            Ok(true)
+        );
+        assert_eq!(has_quarantined_codex(&p.ccs, "work"), Ok(false));
+        assert_eq!(
+            set_aside_codex(&p.ccs, &store, "work", "2026-12-14T19:00:00Z"),
+            Ok(false),
+            "setting the same name aside twice changes nothing"
+        );
+        drop(store);
+
+        let back = restore(&p, "2026-12-15T00:00:00Z").unwrap();
+        assert_eq!(back.back.len(), 1, "the Claude sign-in comes back");
+        assert_eq!(
+            back.kept
+                .iter()
+                .filter(|(_, kept)| *kept == Kept::SetAside)
+                .count(),
+            1
+        );
+        assert!(
+            !codex.exists(),
+            "a used name never gets another account's login"
+        );
+        let left = read_manifest(&p.ccs).unwrap().unwrap();
+        assert!(left.moved.is_empty());
+        assert_eq!(left.set_aside.len(), 1);
+        assert_eq!(left.set_aside[0].at, "2026-12-14T19:00:00Z");
+
+        let again = restore(&p, "2026-12-16T00:00:00Z").unwrap();
+        assert!(again.back.is_empty());
+        assert_eq!(
+            again.kept,
+            vec![(left.set_aside[0].moved.clone(), Kept::SetAside)]
+        );
+        assert!(!codex.exists());
+        assert!(p.folder().join("0001.moved").exists(), "the file stays put");
+    }
+
+    #[test]
+    fn a_saved_login_of_a_name_that_left_the_list_stays_and_is_never_put_back() {
+        let (_dir, root) = temp_root();
+        let p = quarantined_saved_login(&root);
+        let codex = p.codex_copy("work").unwrap();
+        listed(&p.ccs, &[]);
+        let back = restore(&p, "2026-12-15T00:00:00Z").unwrap();
+        assert_eq!(back.back.len(), 1, "the Claude sign-in still comes back");
+        assert_eq!(
+            back.kept
+                .iter()
+                .find(|(moved, _)| moved.profile == "work")
+                .map(|(_, kept)| *kept),
+            Some(Kept::NotListed)
+        );
+        assert!(!codex.exists());
+        assert_eq!(
+            has_quarantined_codex(&p.ccs, "work"),
+            Ok(false),
+            "the name is free for another account"
+        );
+        assert_eq!(read_manifest(&p.ccs).unwrap().unwrap().set_aside.len(), 1);
+
+        listed(&p.ccs, &["work"]);
+        let again = restore(&p, "2026-12-16T00:00:00Z").unwrap();
+        assert!(
+            again.back.is_empty(),
+            "a name that comes back on the list does not take the old login back"
+        );
+        assert!(!codex.exists());
+    }
+
+    #[test]
+    fn an_older_version_refuses_a_record_that_holds_a_set_aside_entry() {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct OlderRecord {
+            version: u32,
+            at: String,
+            restore: String,
+            moved: Vec<Moved>,
+        }
+        let old = OlderRecord {
+            version: 1,
+            at: AT.into(),
+            restore: "aac-agent --logins-restore".into(),
+            moved: vec![Moved {
+                id: "0001".into(),
+                kind: Kind::CodexSaved,
+                profile: "work".into(),
+                from: "/home/person/.ccs/codex-instances/work/auth.json".into(),
+                size: 10,
+                digest: "f".repeat(16),
+            }],
+        };
+        let old_bytes = serde_json::to_vec_pretty(&old).unwrap();
+        assert!(
+            Manifest::parse(&old_bytes).is_some(),
+            "a record written before the set-aside list is still read"
+        );
+
+        let mut manifest = Manifest::parse(&old_bytes).unwrap();
+        manifest.set_aside.push(SetAside {
+            moved: manifest.moved[0].clone(),
+            at: "2026-12-14T19:00:00Z".into(),
+        });
+        manifest.moved.clear();
+        let new_bytes = serde_json::to_vec_pretty(&manifest).unwrap();
+        assert!(Manifest::parse(&new_bytes).is_some());
+        assert!(
+            serde_json::from_slice::<OlderRecord>(&new_bytes).is_err(),
+            "an older version refuses the record, so it puts nothing back"
+        );
     }
 }

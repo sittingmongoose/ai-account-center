@@ -356,7 +356,7 @@ where
         }
     })?;
     let rows = aac_files::registry::rows().map_err(|_| Step3PinError::WriteFailed)?;
-    let _manifest_store = owners
+    let manifest_store = owners
         .claim(rows, MANIFEST_ROW, root, None)
         .map_err(|failure| match failure.cause {
             aac_core::Cause::Busy => Step3PinError::Busy,
@@ -378,11 +378,6 @@ where
     if name_in_use(root, name, &current) {
         return Err(Step3PinError::NameInUse);
     }
-    match login_rollback::has_quarantined_codex(root, name) {
-        Ok(true) => return Err(Step3PinError::QuarantinedName),
-        Ok(false) => {}
-        Err(_) => return Err(Step3PinError::RollbackRecordDamaged),
-    }
     for (_, meta) in &current.profiles {
         if codex_identity::same_text(word(meta, "email"), Some(email)) {
             return Err(Step3PinError::DuplicateIdentity(None));
@@ -397,6 +392,12 @@ where
         .ok_or(Step3PinError::Step3Off)?;
     let Some(pins) = switch.codex.as_ref() else {
         return Err(Step3PinError::Step3Off);
+    };
+    let aside = match login_rollback::has_quarantined_codex(root, name) {
+        Ok(true) if pins.contains_key(name) => return Err(Step3PinError::QuarantinedName),
+        Ok(true) => true,
+        Ok(false) => false,
+        Err(_) => return Err(Step3PinError::RollbackRecordDamaged),
     };
     let repair = match pins.get(name) {
         Some(existing)
@@ -429,7 +430,23 @@ where
         .create(name, stamp, fields)
         .map_err(|_| Step3PinError::WriteFailed)?;
     let next = codex_registry::emit(&current).ok_or(Step3PinError::WriteFailed)?;
-    write_registry(&metadata, root, next.as_bytes()).map_err(|_| Step3PinError::WriteFailed)?;
+    let resumed = |error: Step3PinError| -> Step3PinError {
+        if aside {
+            let _ = login_rollback::resume_codex(root, &manifest_store, name);
+        }
+        error
+    };
+    if aside
+        && let Err(failure) = login_rollback::set_aside_codex(root, &manifest_store, name, stamp)
+    {
+        return Err(match failure.cause {
+            aac_core::Cause::Busy => Step3PinError::Busy,
+            aac_core::Cause::Damaged => Step3PinError::RollbackRecordDamaged,
+            _ => Step3PinError::WriteFailed,
+        });
+    }
+    write_registry(&metadata, root, next.as_bytes())
+        .map_err(|_| resumed(Step3PinError::WriteFailed))?;
     if repair {
         return Ok(());
     }
@@ -454,27 +471,37 @@ where
                                 .as_ref()
                                 .is_some_and(|p| p.contains_key(name)) =>
                         {
-                            return Err(Step3PinError::RollbackFailed(
+                            return Err(resumed(Step3PinError::RollbackFailed(
                                 PinRollbackState::StillPinned,
-                            ));
+                            )));
                         }
                         Err(_) => {
-                            return Err(Step3PinError::RollbackFailed(PinRollbackState::Unknown));
+                            return Err(resumed(Step3PinError::RollbackFailed(
+                                PinRollbackState::Unknown,
+                            )));
                         }
                         Ok(_) => {}
                     }
                 }
                 if write_registry(&metadata, root, prior.as_bytes()).is_err() {
-                    return Err(Step3PinError::RollbackFailed(PinRollbackState::Unpinned));
+                    return Err(resumed(Step3PinError::RollbackFailed(
+                        PinRollbackState::Unpinned,
+                    )));
                 }
-                return Err(mapped);
+                return Err(resumed(mapped));
             }
-            Err(_) => return Err(Step3PinError::RollbackFailed(PinRollbackState::Unknown)),
+            Err(_) => {
+                return Err(resumed(Step3PinError::RollbackFailed(
+                    PinRollbackState::Unknown,
+                )));
+            }
             Ok(_) => {
                 if write_registry(&metadata, root, prior.as_bytes()).is_err() {
-                    return Err(Step3PinError::RollbackFailed(PinRollbackState::Unpinned));
+                    return Err(resumed(Step3PinError::RollbackFailed(
+                        PinRollbackState::Unpinned,
+                    )));
                 }
-                return Err(mapped);
+                return Err(resumed(mapped));
             }
         }
     }
@@ -1024,7 +1051,7 @@ mod tests {
     }
 
     #[test]
-    fn step3_pin_refuses_quarantined_name_and_existing_instance_folder() {
+    fn step3_pin_takes_a_removed_name_and_refuses_a_listed_one_and_an_occupied_folder() {
         let scope = tempfile::tempdir().unwrap();
         let root = scope.path().canonicalize().unwrap();
         let (ccs, owners) = step3_fixture_with_owners(&root);
@@ -1058,6 +1085,7 @@ mod tests {
                 size: 10,
                 digest: "f".repeat(16),
             }],
+            set_aside: Vec::new(),
         };
         let mpath = ccs.join("disabled-rollback/manifest.json");
         std::fs::create_dir_all(mpath.parent().unwrap()).unwrap();
@@ -1086,7 +1114,77 @@ mod tests {
                 Some("pro"),
                 "2026-12-14T19:00:00Z",
             ),
-            Err(Step3PinError::QuarantinedName)
+            Ok(()),
+            "a name that left the list takes another account while its old login stays"
+        );
+        assert!(
+            codex_registry::read(&ccs.join("codex-profiles.yaml"))
+                .unwrap()
+                .has("quarantined")
+        );
+        assert!(
+            login_rollback::read_switch(&ccs)
+                .unwrap()
+                .unwrap()
+                .codex
+                .unwrap()
+                .contains_key("quarantined")
+        );
+        let record = login_rollback::read_manifest(&ccs).unwrap().unwrap();
+        assert!(
+            record.moved.is_empty(),
+            "the old login is out of the restore list"
+        );
+        assert_eq!(record.set_aside.len(), 1);
+        assert_eq!(record.set_aside[0].moved.profile, "quarantined");
+        assert_eq!(record.set_aside[0].at, "2026-12-14T19:00:00Z");
+        assert_eq!(
+            login_rollback::has_quarantined_codex(&ccs, "quarantined"),
+            Ok(false)
+        );
+        assert!(
+            std::fs::symlink_metadata(ccs.join("disabled-rollback/0001.moved")).is_ok(),
+            "the old login stays where it is"
+        );
+
+        let mut ghost_switch = login_rollback::read_switch(&ccs).unwrap().unwrap();
+        ghost_switch.codex.as_mut().unwrap().insert(
+            "ghost".into(),
+            login_rollback::CodexPin {
+                identity: "c".repeat(64),
+                email: "ghost@example.test".into(),
+            },
+        );
+        std::fs::write(
+            ccs.join("logins-step3.json"),
+            serde_json::to_vec_pretty(&ghost_switch).unwrap(),
+        )
+        .unwrap();
+        let mut ghost_record = record.clone();
+        ghost_record.moved.push(login_rollback::Moved {
+            id: "0002".into(),
+            kind: login_rollback::Kind::CodexSaved,
+            profile: "ghost".into(),
+            from: ccs
+                .join("codex-instances/ghost/auth.json")
+                .to_string_lossy()
+                .into_owned(),
+            size: 10,
+            digest: "e".repeat(16),
+        });
+        std::fs::write(&mpath, serde_json::to_vec_pretty(&ghost_record).unwrap()).unwrap();
+        assert_eq!(
+            pin_step3(
+                &ccs,
+                &owners,
+                "ghost",
+                &"d".repeat(64),
+                "ghost2@example.test",
+                Some("pro"),
+                "2026-12-14T19:00:00Z",
+            ),
+            Err(Step3PinError::QuarantinedName),
+            "a name the switch still lists keeps the refusal"
         );
 
         pin_step3(
@@ -2185,7 +2283,7 @@ mod tests {
                     )
                     .unwrap();
                 }
-                restore_refused = login_rollback::restore(&places).is_err();
+                restore_refused = login_rollback::restore(&places, "2026-12-14T19:00:00Z").is_err();
                 metadata.writer().codex_metadata(dir, bytes)
             },
             login_rollback::pin_codex_with,

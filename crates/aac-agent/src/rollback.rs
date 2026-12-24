@@ -1667,7 +1667,14 @@ fn restore(out: &mut impl std::io::Write, data_root: Option<&str>) -> i32 {
             return 1;
         }
     };
-    match rollback::restore(&places) {
+    let at = match now_stamp() {
+        Ok(at) => at,
+        Err(why) => {
+            say(out, &format!("Refused: {why}. Nothing changed."));
+            return 1;
+        }
+    };
+    match rollback::restore(&places, &at) {
         Ok(done) => {
             for m in &done.back {
                 say(
@@ -3176,7 +3183,7 @@ mod tests {
             assert!(!text.contains("TESTONLY"), "no secret in step 3 files");
         }
 
-        let back = rollback::restore(&places).unwrap();
+        let back = rollback::restore(&places, "2026-11-27T18:00:00Z").unwrap();
         assert_eq!(back.back.len(), 3);
         assert_eq!(inventory(&places), codex_before);
         assert_eq!(claude_inventory(), claude_before);
@@ -4020,6 +4027,7 @@ agentTransportSsh:
                 size: 10,
                 digest: "f".repeat(16),
             }],
+            set_aside: Vec::new(),
         };
         let mpath = places.ccs.join("disabled-rollback/manifest.json");
         std::fs::create_dir_all(mpath.parent().unwrap()).unwrap();
@@ -4483,7 +4491,7 @@ agentTransportSsh:
                     )
                     .unwrap();
                 }
-                restore_refused = rollback::restore(&places).is_err();
+                restore_refused = rollback::restore(&places, "2026-12-14T19:00:00Z").is_err();
                 metadata.writer().codex_metadata(ccs, bytes)
             },
             rollback::pin_codex_with,
