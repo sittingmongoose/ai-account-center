@@ -21,13 +21,6 @@ done
 [ -n "$source_note" ] && [ -f "$source_note" ] || { echo "release-programs-check: --source needs the agenthash note of the commit"; exit 2; }
 [ -n "$live" ] && [ -d "$live" ] || { echo "release-programs-check: --live needs the folder of the programs already in use"; exit 2; }
 
-host=$(uname -s)
-case "$host" in
-  Darwin) host=mac ;;
-  MINGW*|MSYS*|CYGWIN*) host=windows ;;
-  Linux) host=linux ;;
-esac
-
 declare -A want
 while read -r _ kind hash; do
   [ -n "${kind:-}" ] || continue
@@ -35,7 +28,6 @@ while read -r _ kind hash; do
 done < "$source_note"
 [ ${#want[@]} -eq 3 ] || { echo "release-programs-check: the note does not hold agent, cursor and usage"; exit 2; }
 
-echo "checking on $host"
 failures=0
 refuse() { echo "[X] $*"; failures=$((failures + 1)); }
 agree() { echo "[OK] $*"; }
@@ -51,9 +43,6 @@ ver_le() {
   done
   return 0
 }
-sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$1" | cut -d' ' -f1; }
-size_of() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
-note_field() { sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$2"; }
 max_version() {
   local best= v=
   while read -r v; do
@@ -62,8 +51,49 @@ max_version() {
   done < <(cat)
   printf '%s' "$best"
 }
+sha_of() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$1" | cut -d' ' -f1; }
+size_of() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
+note_field() { sed -n "s/.*\"$1\": *\"\{0,1\}\([^\",}]*\)\"\{0,1\}.*/\1/p" "$2"; }
 glibc_of() { objdump -T "$1" 2>/dev/null | grep -oE 'GLIBC_[0-9.]+' | sed 's/^GLIBC_//' | max_version; }
-minos_of() { vtool -show-build "$1" 2>/dev/null | sed -n 's/^ *minos *\([0-9.]*\)$/\1/p' | max_version; }
+pe_imports() { objdump -p "$1" 2>/dev/null | sed -n 's/.*DLL Name: *//p' | tr 'A-Z' 'a-z' | sort -u; }
+has_word() { local word=$1 line; shift; for line in $*; do [ "$line" = "$word" ] && return 0; done; return 1; }
+macho_facts() {
+  python3 -I - "$1" <<'PY'
+import struct
+import sys
+
+try:
+    data = open(sys.argv[1], 'rb').read()
+except OSError:
+    raise SystemExit(0)
+if len(data) < 32:
+    raise SystemExit(0)
+magic = struct.unpack('<I', data[:4])[0]
+if magic != 0xFEEDFACF:
+    raise SystemExit(0)
+cpu = struct.unpack('<i', data[4:8])[0]
+ncmds = struct.unpack('<I', data[16:20])[0]
+arch = {0x0100000C: 'arm64', 0x01000007: 'x86_64'}.get(cpu, 'unknown')
+minos = None
+offset = 32
+for _ in range(ncmds):
+    if offset + 8 > len(data):
+        break
+    cmd, size = struct.unpack('<II', data[offset:offset + 8])
+    if size < 8 or offset + size > len(data):
+        break
+    if cmd == 0x32:
+        version = struct.unpack('<I', data[offset + 12:offset + 16])[0]
+        minos = f'{version >> 16}.{(version >> 8) & 0xff}'
+    elif cmd == 0x24:
+        version = struct.unpack('<I', data[offset + 8:offset + 12])[0]
+        minos = f'{version >> 16}.{(version >> 8) & 0xff}'
+    offset += size
+if minos is None:
+    raise SystemExit(0)
+print(f'{arch} {minos}')
+PY
+}
 
 declare -A seen_source
 found=0
@@ -116,40 +146,70 @@ for folder in "${folders[@]}"; do
       fi
       seen_source[$kind]=$note_source
 
-      if [ "$target" = x86_64-unknown-linux-gnu ] && [ "$host" = linux ]; then
+      if [ "$target" = x86_64-unknown-linux-gnu ]; then
         needs=$(glibc_of "$path")
         used=$(glibc_of "$old")
         if [ -z "$needs" ]; then
-          refuse "$target $name names no glibc version"
-        elif [ -n "$used" ] && ! ver_le "$needs" "$used"; then
-          refuse "$target $name needs $needs, newer than the live program's $used"
+          refuse "$target $name names no glibc version that could be read"
+        elif [ -z "$used" ]; then
+          refuse "$target $name: the live program names no glibc version that could be read"
+        elif ! ver_le "$needs" "$used"; then
+          refuse "$target $name needs glibc $needs, newer than the live program's $used"
         else
-          agree "$target $name needs $needs, the live program $used"
+          agree "$target $name needs glibc $needs, the live program $used"
         fi
       fi
 
       if [ "$target" = x86_64-pc-windows-msvc ]; then
-        command -v objdump >/dev/null || refuse "$target $name needs objdump to read the imports"
-        objdump -p "$old" 2>/dev/null | sed -n 's/.*DLL Name: *//p' | tr 'A-Z' 'a-z' | sort -u > /tmp/live-imports.$$
-        while read -r dll; do
-          [ -n "$dll" ] || continue
-          grep -qxF "$dll" /tmp/live-imports.$$ || refuse "$target $name imports $dll, which the live program does not"
-        done < <(objdump -p "$path" 2>/dev/null | sed -n 's/.*DLL Name: *//p' | tr 'A-Z' 'a-z' | sort -u)
-        agree "$target $name imports $(wc -l < /tmp/live-imports.$$) DLLs like the live program"
-        rm -f /tmp/live-imports.$$
+        imported=$(pe_imports "$path")
+        in_use=$(pe_imports "$old")
+        if [ -z "$imported" ]; then
+          refuse "$target $name imports no DLL that could be read"
+        elif [ -z "$in_use" ]; then
+          refuse "$target $name: the live program imports no DLL that could be read"
+        else
+          extra=0
+          for dll in $imported; do
+            if ! has_word "$dll" "$in_use"; then
+              refuse "$target $name imports $dll, which the live program does not"
+              extra=$((extra + 1))
+            fi
+          done
+          [ "$extra" -eq 0 ] && agree "$target $name imports $(printf '%s\n' "$imported" | wc -l) DLLs, none of them the live program lacks"
+        fi
       fi
 
-      if [ "$target" = aarch64-apple-darwin ] && [ "$host" = mac ]; then
-        codesign -v "$path" 2>/dev/null && agree "$target $name passes codesign" || refuse "$target $name does not pass codesign -v"
-        file -b "$path" | grep -q arm64 || refuse "$target $name is not arm64: $(file -b "$path")"
-        needs=$(minos_of "$path")
-        used=$(minos_of "$old")
-        if [ -z "$needs" ]; then
-          refuse "$target $name names no minimum macOS"
-        elif [ -n "$used" ] && ! ver_le "$needs" "$used"; then
-          refuse "$target $name needs macOS $needs, newer than the live program's $used"
+      if [ "$target" = aarch64-apple-darwin ]; then
+        facts=$(macho_facts "$path")
+        live_facts=$(macho_facts "$old")
+        if [ -z "$facts" ]; then
+          refuse "$target $name has no Mach-O header that could be read"
+        elif [ -z "$live_facts" ]; then
+          refuse "$target $name: the live program has no Mach-O header that could be read"
         else
-          agree "$target $name needs macOS $needs, the live program $used"
+          arch=${facts% *}
+          minos=${facts#* }
+          live_arch=${live_facts% *}
+          live_minos=${live_facts#* }
+          [ "$arch" = arm64 ] || refuse "$target $name is $arch, not arm64"
+          [ "$live_arch" = arm64 ] || refuse "$target $name: the live program is $live_arch, not arm64"
+          if [ -z "$minos" ]; then
+            refuse "$target $name names no minimum macOS"
+          elif [ -z "$live_minos" ]; then
+            refuse "$target $name: the live program names no minimum macOS"
+          elif ! ver_le "$minos" "$live_minos"; then
+            refuse "$target $name needs macOS $minos, newer than the live program's $live_minos"
+          else
+            agree "$target $name is $arch on macOS $minos and up, the live program $live_arch on $live_minos"
+          fi
+        fi
+        signature="$folder/$target/codesign.txt"
+        if [ ! -f "$signature" ]; then
+          refuse "$target $name has no codesign line: release-programs writes it on a Mac"
+        elif ! grep -qxF "$name passes" "$signature"; then
+          refuse "$target $name is not recorded as passing codesign -v"
+        else
+          agree "$target $name is recorded as passing codesign -v"
         fi
       fi
 
