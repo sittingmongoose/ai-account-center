@@ -5015,9 +5015,11 @@ mod tests {
         fixture.advance_by(3_600_000.0);
         let recovered = coordinator.recover(&target, &first).await;
         assert_eq!(recovered["status"], "ok", "{recovered}");
+        let observation = contract::read_private_cache(&coordinator.file(&target));
+        let saved = &observation["saved"]["claudeDesktop"];
         assert!(
-            recovered["claudeDesktop"].get("askedAt").is_none(),
-            "nobody asked for this reading again, so no time is known: {recovered}"
+            saved.get("askedAt").is_none(),
+            "nobody asked for this reading again, so no time is known: {saved}"
         );
         let restarted = FailoverCoordinator::new(fixture.clone(), collection_owners());
         let read = restarted.peek(&target, &template);
