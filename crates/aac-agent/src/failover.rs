@@ -119,8 +119,10 @@ fn present(path: &Path, cap: usize, private: bool) -> Option<Vec<u8>> {
     }
 }
 fn foreign(path: &Path, cap: usize) -> Option<Value> {
-    let bytes = present(path, cap, false)?;
-    let value = proof::lenient_json(&bytes, cap, true)?;
+    object(&present(path, cap, false)?, cap)
+}
+fn object(bytes: &[u8], cap: usize) -> Option<Value> {
+    let value = proof::lenient_json(bytes, cap, true)?;
     if value.is_object() {
         Some(value)
     } else {
@@ -701,7 +703,7 @@ pub(crate) fn codex_sign_in_home(
     identity: &str,
     address: &str,
 ) -> SignInHome {
-    match codex_row_login(home, ccs, identity) {
+    match codex_row_login(home, ccs, identity, Damaged::Skipped) {
         None => SignInHome::Unreadable,
         Some(Some(login)) => SignInHome::Found(login.folder),
         Some(None) => match proof::scope_opt(|| signed_out_t3_home(home, ccs, address)) {
@@ -753,7 +755,7 @@ fn signed_out_t3_home(home: &Path, ccs: &Path, address: &str) -> Option<PathBuf>
 }
 
 fn core_candidates(provider: &str, home: &Path, ccs: &Path) -> Vec<Value> {
-    core_candidates_captured(provider, home, ccs)
+    core_candidates_captured(provider, home, ccs, Damaged::Refuses)
         .into_iter()
         .map(|(item, _)| item)
         .collect()
@@ -762,6 +764,7 @@ fn core_candidates_captured(
     provider: &str,
     home: &Path,
     ccs: &Path,
+    damaged: Damaged,
 ) -> Vec<(Value, Option<ToolCodexLogin>)> {
     let mut unique: Vec<(Value, Option<ToolCodexLogin>)> = vec![];
     for (root, selectors) in roots(home, ccs, provider) {
@@ -773,8 +776,8 @@ fn core_candidates_captured(
         {
             let storage = root.join("auth.json");
             let raw = present(&storage, CORE_CAP, false)
-                .filter(|bytes| !codex_login_damaged(bytes))
-                .and_then(|bytes| proof::lenient_json(&bytes, CORE_CAP, true))
+                .filter(|bytes| damaged == Damaged::Refuses || !codex_login_damaged(bytes))
+                .and_then(|bytes| object(&bytes, CORE_CAP))
                 .unwrap_or(Value::Null);
             let Some(login) = codex_principal(&raw) else {
                 continue;
@@ -924,21 +927,32 @@ pub fn codex_tool_login(home: &Path, ccs: &Path, identity: &str) -> ToolLogin {
     if !cfg!(target_os = "linux") {
         return ToolLogin::NotListed;
     }
-    match codex_row_login(home, ccs, identity) {
+    match codex_row_login(home, ccs, identity, Damaged::Refuses) {
         None => ToolLogin::NotListed,
         Some(None) => ToolLogin::Absent,
         Some(Some(snapshot)) => ToolLogin::Found(snapshot),
     }
 }
 
-fn codex_row_login(home: &Path, ccs: &Path, identity: &str) -> Option<Option<ToolCodexLogin>> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Damaged {
+    Refuses,
+    Skipped,
+}
+
+fn codex_row_login(
+    home: &Path,
+    ccs: &Path,
+    identity: &str,
+    damaged: Damaged,
+) -> Option<Option<ToolCodexLogin>> {
     if !home.is_absolute()
         || !proof::ascii(&home.to_string_lossy())
         || !proof::ascii(&ccs.to_string_lossy())
     {
         return None;
     }
-    let listed = proof::scope_opt(|| core_candidates_captured("codex", home, ccs))?;
+    let listed = proof::scope_opt(|| core_candidates_captured("codex", home, ccs, damaged))?;
     let tool_owned = |row: &Value| {
         let selectors: Vec<&str> = row["selectors"]
             .as_array()

@@ -2540,9 +2540,16 @@ for line in sys.stdin:
         producer.dashboard_computer_fixture = Some(None);
         let asked = agent.clone();
         let readable = new_access.clone();
+        let renewals = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = renewals.clone();
         producer.ask_fixture = Some(Arc::new(move |_, host, verb, args| {
             match (host.expect("off-host computer"), verb) {
-                ("ubuntu", "failover-inventory" | "codex-renew") => Ok(asked(verb, args)),
+                ("ubuntu", "failover-inventory") => Ok(asked(verb, args)),
+                ("ubuntu", "codex-renew") => {
+                    let answer = asked(verb, args);
+                    heard.lock().expect("renewals").push(answer.clone());
+                    Ok(answer)
+                }
                 ("ubuntu", "failover-collect") if args["candidate"]["_token"] == *readable => {
                     outage_collect(args, None, 30.0, &stamp(now))
                 }
@@ -2579,7 +2586,7 @@ for line in sys.stdin:
         for pass in ["refused", "remembered"] {
             let row = read_row().await;
             assert_eq!(row["status"], "needs_sign_in", "{pass}: {row}");
-            assert_eq!(started(), "refuse\n", "{pass}");
+            assert_eq!(started(), "refuse\n", "{pass}: {:?}", renewals.lock());
         }
 
         let sign_in = |action: &str| {
