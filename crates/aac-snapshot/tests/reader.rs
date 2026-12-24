@@ -2274,6 +2274,7 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
         "{\"skip_files\": [\"~/.codex/AGENTS.md\"]}",
     );
     for portable in [false, true] {
+        let _ = std::fs::remove_dir_all(case.home.join(".agent-rules-history-v1"));
         case.write(&case.target(), "# Mine\n");
         let output = if portable {
             case.python(&args, &[])
@@ -2300,16 +2301,21 @@ fn install_rules_reads_the_mail_folder_beside_the_folder_in_use() {
     assert_eq!(portable.code, 0, "{portable}");
     assert!(case.target_text().contains(RULES_BEGIN), "{portable}");
 
-    std::fs::remove_file(second.join("Inbox/settings.json")).expect("valid offline reader fixture");
-    case.write(&case.box_dir.join("Inbox/settings.json"), "{}");
-    case.write(&case.target(), "# Mine\n");
-    let native = case.run(&args, &configured);
+    let unlisted = LaunchedShare::new("aac-rules-mail-unlisted-");
+    unlisted.write(&unlisted.target(), "# Mine\n");
+    let second_folder = unlisted.box_dir.join("second");
+    unlisted.write(&second_folder.join("usage.json"), "{}\n");
+    let plain = [("AAC_USAGE_DIR", second_folder.as_path())];
+    let native = unlisted.run(&args, &plain);
     assert_eq!(native.code, 0, "{native}");
     assert!(
         !native.stdout.contains("(listed in skip_files)"),
         "{native}"
     );
-    assert!(case.target_text().contains(RULES_BEGIN), "{native}");
+    assert!(unlisted.target_text().contains(RULES_BEGIN), "{native}");
+    let portable = unlisted.python(&args, &plain);
+    assert_eq!(portable.code, 0, "{portable}");
+    assert!(unlisted.target_text().contains(RULES_BEGIN), "{portable}");
 }
 
 #[cfg(unix)]
