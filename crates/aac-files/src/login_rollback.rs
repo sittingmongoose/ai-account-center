@@ -94,7 +94,7 @@ pub struct Manifest {
     /// Every moved file.
     pub moved: Vec<Moved>,
     /// Moved files restore never puts back: their name belongs to another account now.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub set_aside: Vec<SetAside>,
 }
 
@@ -2271,6 +2271,11 @@ mod tests {
         assert!(
             Manifest::parse(&old_bytes).is_some(),
             "a record written before the set-aside list is still read"
+        );
+        assert_eq!(
+            serde_json::to_vec_pretty(&Manifest::parse(&old_bytes).unwrap()).unwrap(),
+            old_bytes,
+            "a record with nothing set aside is written exactly as before, so the way back stays open"
         );
 
         let mut manifest = Manifest::parse(&old_bytes).unwrap();
