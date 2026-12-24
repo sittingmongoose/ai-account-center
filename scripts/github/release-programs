@@ -6,15 +6,17 @@ out=${2:-release-programs}
 root=$(git rev-parse --show-toplevel)
 
 if ! git cat-file -e "$commit_input^{commit}" 2>/dev/null; then
-  git fetch --quiet --depth=1 origin "$commit_input" || git fetch --quiet --unshallow || true
+  git fetch --quiet --depth=1 origin "$commit_input" || true
+fi
+if ! git cat-file -e "$commit_input^{commit}" 2>/dev/null; then
+  git fetch --quiet --unshallow || git fetch --quiet origin '+refs/heads/*:refs/remotes/origin/*' || true
 fi
 commit=$(git rev-parse "$commit_input^{commit}") || { echo "release-programs: $commit_input is not a commit here"; exit 1; }
 
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
 src=$work/src
-mkdir -p "$src"
-git archive "$commit" | tar -x -C "$src" || { echo "release-programs: cannot unpack $commit"; exit 1; }
+trap 'git -C "$root" worktree remove --force "$src" >/dev/null 2>&1; rm -rf "$work"' EXIT
+git -C "$root" -c core.symlinks=false worktree add --quiet --detach "$src" "$commit" || { echo "release-programs: cannot lay out $commit"; exit 1; }
 [ -f "$src/Cargo.lock" ] || { echo "release-programs: $commit has no Cargo.lock"; exit 1; }
 
 export AAC_BUILD_COMMIT=$commit
@@ -40,7 +42,6 @@ echo "target $target"
 ext=
 [ "$target" = x86_64-pc-windows-msvc ] && ext=.exe
 keep="$root/$out/$target"
-rm -rf "$keep"
 mkdir -p "$keep/agent" "$keep/cursor" "$keep/usage"
 cp "$src/crates/aac-agent/prebuilt/$target/"*.json "$src/crates/aac-agent/prebuilt/$target/aac-agent$ext" "$keep/agent/" || exit 1
 cp "$src/native/aac-cursor-account/prebuilt/$target/"*.json "$src/native/aac-cursor-account/prebuilt/$target/aac-cursor-account$ext" "$keep/cursor/" || exit 1
