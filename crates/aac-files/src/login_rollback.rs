@@ -425,12 +425,19 @@ fn quarantine_with_probe(
     }
     let manifest_store = registry::claim_as_agent(MANIFEST_ROW, &places.ccs, None)?;
     private_folder(&places.folder())?;
-    if read_manifest(&places.ccs)
-        .map_err(Refused::Failure)?
-        .is_some()
-    {
-        return Err(Refused::AlreadyInPlace);
+    let mut kept_aside: Vec<SetAside> = Vec::new();
+    if let Some(record) = read_manifest(&places.ccs).map_err(Refused::Failure)? {
+        if !record.moved.is_empty() {
+            return Err(Refused::AlreadyInPlace);
+        }
+        kept_aside = record.set_aside;
     }
+    let mut next: u32 = kept_aside
+        .iter()
+        .filter_map(|entry| entry.moved.id.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
     let mut out = Quarantined::default();
     let mut moves: Vec<(Moved, PathBuf)> = Vec::new();
     for item in planned {
@@ -446,10 +453,18 @@ fn quarantine_with_probe(
         match read::read(&from, &policy) {
             Read::Absent => out.absent.push((item.kind, item.profile.clone())),
             Read::Bytes(bytes, _) if single_link(&from) => {
-                if moves.len() >= MAX_MOVES {
+                if moves.len() + kept_aside.len() >= MAX_MOVES {
                     return Err(Refused::Failure(refused("too many files")));
                 }
-                let id = format!("{:04}", moves.len() + 1);
+                while kept_aside
+                    .iter()
+                    .any(|entry| entry.moved.id == format!("{next:04}"))
+                    || std::fs::symlink_metadata(moved_path(places, &format!("{next:04}"))).is_ok()
+                {
+                    next += 1;
+                }
+                let id = format!("{next:04}");
+                next += 1;
                 moves.push((
                     Moved {
                         id,
@@ -473,7 +488,7 @@ fn quarantine_with_probe(
         at: at.to_owned(),
         restore: restore_command.to_owned(),
         moved: moves.iter().map(|(m, _)| m.clone()).collect(),
-        set_aside: Vec::new(),
+        set_aside: kept_aside,
     };
     manifest_store.write(&encode(&manifest)?)?;
     let undo = |done: &[(Moved, PathBuf)], manifest: &Manifest| {
@@ -2105,6 +2120,46 @@ mod tests {
         let record = read_manifest(&p.ccs).unwrap().unwrap();
         assert_eq!(record.moved.len(), 1);
         assert!(record.set_aside.is_empty());
+    }
+
+    #[test]
+    fn a_record_that_holds_only_set_aside_entries_lets_step_three_go_on() {
+        let (_dir, root) = temp_root();
+        let p = quarantined_saved_login(&root);
+        let second = p.claude_signin("second").unwrap();
+        private_file(&second, b"{\"claudeAiOauth\":\"TESTONLY-second\"}");
+        let plan = [Planned {
+            kind: Kind::ClaudeSignin,
+            profile: "second".into(),
+        }];
+        assert_eq!(
+            quarantine(&p, &plan, None, "2026-12-14T00:00:00Z", "restore"),
+            Err(Refused::AlreadyInPlace),
+            "a record that still holds a login refuses another step 3"
+        );
+
+        let store = registry::claim_as_agent(MANIFEST_ROW, &p.ccs, None).unwrap();
+        assert_eq!(
+            set_aside_codex(&p.ccs, &store, "work", "2026-12-14T19:00:00Z"),
+            Ok(true)
+        );
+        drop(store);
+        assert!(read_manifest(&p.ccs).unwrap().unwrap().moved.is_empty());
+
+        private_file(&p.folder().join("0002.moved"), b"{\"stray\":\"TESTONLY\"}");
+        let done = quarantine(&p, &plan, None, "2026-12-18T00:00:00Z", "restore").unwrap();
+        assert_eq!(done.moved.len(), 1);
+        assert_eq!(
+            done.moved[0].id, "0003",
+            "a number that is taken or whose file is in the folder is skipped"
+        );
+        let after = read_manifest(&p.ccs).unwrap().unwrap();
+        assert_eq!(after.set_aside.len(), 1, "the set-aside entry is kept");
+        assert_eq!(after.set_aside[0].moved.id, "0001");
+        assert_eq!(after.moved.len(), 1);
+        assert_eq!(after.moved[0].id, "0003");
+        assert!(!second.exists());
+        assert!(p.folder().join("0003.moved").exists());
     }
 
     #[test]
