@@ -33,7 +33,14 @@ fn identity(account: &str) -> String {
     sha256_hex(serde_json::to_vec(&json!(["codex", [account, null, null, null, EMAIL]])).unwrap())
 }
 
-fn stand_in(mode_file: &str, launches: &str, seen: &str, ends_at: i64, refreshed: &str) -> String {
+fn stand_in(
+    mode_file: &str,
+    launches: &str,
+    seen: &str,
+    grandchild: &str,
+    ends_at: i64,
+    refreshed: &str,
+) -> String {
     format!(
         r#"#!/usr/bin/python3
 import base64, json, os, sys, time
@@ -66,6 +73,10 @@ elif mode == 'silent':
     renew_to({account:?})
     time.sleep(120)
 elif mode == 'hang':
+    import subprocess
+    child = subprocess.Popen(['sleep', '300'])
+    with open({grandchild:?}, 'w') as handle:
+        handle.write(str(child.pid))
     time.sleep(300)
 elif mode == 'slow':
     time.sleep(1)
@@ -85,6 +96,7 @@ for line in sys.stdin:
         mode = mode_file,
         launches = launches,
         seen = seen,
+        grandchild = grandchild,
         seconds = ends_at / 1000,
         email = EMAIL,
         refreshed = refreshed,
@@ -101,6 +113,7 @@ struct Fixture {
     mode: PathBuf,
     launches: PathBuf,
     seen: PathBuf,
+    grandchild: PathBuf,
 }
 
 impl Fixture {
@@ -119,6 +132,7 @@ impl Fixture {
             mode: dir.path().join("mode.txt"),
             launches: dir.path().join("launches.txt"),
             seen: dir.path().join("seen.txt"),
+            grandchild: dir.path().join("grandchild.txt"),
             _dir: dir,
             home,
             xdg,
@@ -131,6 +145,7 @@ impl Fixture {
             &self.mode.to_string_lossy(),
             &self.launches.to_string_lossy(),
             &self.seen.to_string_lossy(),
+            &self.grandchild.to_string_lossy(),
             ends_at,
             refreshed,
         )
@@ -298,6 +313,41 @@ fn a_server_that_hangs_without_writing_leaves_the_login_byte_for_byte() {
     assert_eq!(answer["reason"], "no-answer", "{answer}");
     assert_eq!(fixture.launched(), 1);
     assert_eq!(std::fs::read_to_string(fixture.login()).unwrap(), before);
+}
+
+#[test]
+fn nothing_of_the_program_survives_a_timeout() {
+    let fixture = Fixture::new();
+    fixture.write_login(ACCOUNT, NOW + DAY_MS, NOW - 9 * DAY_MS, "chatgpt");
+    fixture.install("hang", NOW + 9 * DAY_MS, &stamp(NOW));
+
+    assert_eq!(fixture.ask(&fixture.request(), NOW)["outcome"], "failed");
+    let grandchild: u32 = std::fs::read_to_string(&fixture.grandchild)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let mut ended = false;
+    for _ in 0..40 {
+        if aac_files::process::is_dead(grandchild) {
+            ended = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(ended, "the program's own child outlived the call");
+    let homes: Vec<_> = std::fs::read_dir(&fixture.xdg)
+        .unwrap()
+        .filter_map(Result::ok)
+        .flat_map(|entry| std::fs::read_dir(entry.path()).into_iter().flatten())
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("aac-codex-reset-"))
+        .collect();
+    assert!(
+        homes.is_empty(),
+        "a temporary home was left behind: {homes:?}"
+    );
 }
 
 #[test]
