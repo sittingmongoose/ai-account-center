@@ -683,6 +683,9 @@ impl Book {
     }
 
     fn alloc(&mut self, folder: Folder) -> u32 {
+        if std::env::var_os("AAC_BOOK_DEBUG").is_some() {
+            eprintln!("BOOK dirty: alloc");
+        }
         self.dirty = true;
         if let Some(id) = self.free.pop() {
             self.folders[id as usize] = folder;
@@ -782,6 +785,9 @@ impl Book {
             };
             self.free.push(current);
         }
+        if std::env::var_os("AAC_BOOK_DEBUG").is_some() {
+            eprintln!("BOOK dirty: drop_subtree");
+        }
         self.dirty = true;
     }
 
@@ -809,6 +815,9 @@ impl Book {
             self.limited = true;
         }
         if learned {
+            if std::env::var_os("AAC_BOOK_DEBUG").is_some() {
+                eprintln!("BOOK dirty: fail");
+            }
             self.dirty = true;
         }
     }
@@ -1000,6 +1009,9 @@ impl Book {
             self.folders[id as usize].flags,
         );
         if after != before {
+            if std::env::var_os("AAC_BOOK_DEBUG").is_some() {
+                eprintln!("BOOK dirty: refresh");
+            }
             self.dirty = true;
         }
         Fresh::Listed
